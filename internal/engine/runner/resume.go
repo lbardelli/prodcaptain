@@ -118,7 +118,7 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		resumeState.childState = nil
 	}
 	resumeState.fromStep = resolved.StepID
-	if err := validateResumeUntil(&workflow, opts.Until, resolved.StepID); err != nil {
+	if err := validateResumeUntil(&workflow, state.WorkflowFile, opts.Until, resolved.StepID); err != nil {
 		return nil, err
 	}
 	var previousStep *model.PreviousStepRecord
@@ -315,8 +315,8 @@ func ResumeWorkflow(stateFilePath string, opts *Options) (WorkflowResult, error)
 	return ExecuteFromHandle(h, opts), nil
 }
 
-func validateResumeUntil(workflow *model.Workflow, until, from string) error {
-	if err := validateUntilStep(workflow, until); err != nil {
+func validateResumeUntil(workflow *model.Workflow, workflowFile, until, from string) error {
+	if err := validateUntilStep(workflow, workflowFile, until); err != nil {
 		return err
 	}
 	if until == "" {
@@ -327,7 +327,7 @@ func validateResumeUntil(workflow *model.Workflow, until, from string) error {
 		if workflow.Steps[i].ID == from {
 			fromIndex = i
 		}
-		if workflow.Steps[i].ID == until {
+		if workflow.Steps[i].ID == untilTopLevelID(until) {
 			untilIndex = i
 		}
 	}
@@ -345,7 +345,7 @@ func completedResumeError(state *model.RunState, until string) error {
 	if err != nil {
 		return err
 	}
-	if err := validateUntilStep(&workflow, until); err != nil {
+	if err := validateUntilStep(&workflow, state.WorkflowFile, until); err != nil {
 		return err
 	}
 	return fmt.Errorf("--until step %q is already past the resume point: workflow completed", until)

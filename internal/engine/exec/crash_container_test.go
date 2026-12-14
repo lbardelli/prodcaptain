@@ -72,7 +72,7 @@ steps:
     continue_on_failure: true
   - id: skip
     command: true
-    skip_if: "sh: true"
+    skip_if: "{{step_id}}"
   - id: reader
     command: "echo {{last_step_failure_kind}} {{last_step_crash_observed}}"
 `
@@ -178,7 +178,7 @@ func TestGroupSkippedStepClearsPrecedingCrashSignal(t *testing.T) {
 	runner := &crashContainerRunner{agentCode: 1}
 	group := &model.Step{ID: "group", Steps: []model.Step{
 		crashChild(true),
-		{ID: "skip", Command: "true", SkipIf: "sh: true"},
+		{ID: "skip", Command: "true", SkipIf: "{{step_id}}"},
 		{ID: "reader", Command: "echo {{last_step_failure_kind}} {{last_step_crash_observed}}"},
 	}}
 	outcome, err := DispatchStep(group, ctx, runner, &mockGlob{}, &mockLogger{})
@@ -218,7 +218,7 @@ func TestLoopSkippedStepClearsPrecedingCrashSignal(t *testing.T) {
 	runner := &crashContainerRunner{agentCode: 1}
 	loop := &model.Step{ID: "loop", Loop: &model.Loop{Max: &maxIterations}, Steps: []model.Step{
 		crashChild(true),
-		{ID: "skip", Command: "true", SkipIf: "sh: true"},
+		{ID: "skip", Command: "true", SkipIf: "{{step_id}}"},
 		{ID: "reader", Command: "echo {{last_step_failure_kind}} {{last_step_crash_observed}}"},
 	}}
 	outcome, err := DispatchStep(loop, ctx, runner, &mockGlob{}, &mockLogger{})
@@ -261,8 +261,8 @@ func TestContainerErrorsReplaceAbsorbedCrashKind(t *testing.T) {
 		name string
 		step model.Step
 	}{
-		{"group", model.Step{ID: "group", Steps: []model.Step{crashChild(true), {ID: "bad", Command: "true", SkipIf: "sh: echo {{missing}}"}}}},
-		{"loop", model.Step{ID: "loop", Loop: &model.Loop{Max: &maxIterations}, Steps: []model.Step{crashChild(true), {ID: "bad", Command: "true", SkipIf: "sh: echo {{missing}}"}}}},
+		{"group", model.Step{ID: "group", Steps: []model.Step{crashChild(true), {ID: "bad", Command: "true", SkipIf: "{{missing}}"}}}},
+		{"loop", model.Step{ID: "loop", Loop: &model.Loop{Max: &maxIterations}, Steps: []model.Step{crashChild(true), {ID: "bad", Command: "true", SkipIf: "{{missing}}"}}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := crashContainerContext()
@@ -285,7 +285,7 @@ steps:
     continue_on_failure: true
   - id: bad
     command: true
-    skip_if: "sh: echo {{missing}}"
+    skip_if: "{{missing}}"
 `
 	if err := os.WriteFile(filepath.Join(dir, "child-v1.0.yaml"), []byte(child), 0o600); err != nil {
 		t.Fatal(err)

@@ -283,8 +283,15 @@ func TestStepSchemaExtensions(t *testing.T) {
 		}
 	})
 
-	t.Run("accepts skip_if with sh: prefix", func(t *testing.T) {
+	t.Run("rejects skip_if with sh: prefix", func(t *testing.T) {
 		s := Step{ID: "s", Command: "echo", Session: SessionNew, SkipIf: "sh: test -z foo"}
+		if err := s.Validate(nil); err == nil {
+			t.Fatal("expected error")
+		}
+	})
+
+	t.Run("accepts skip_if and break_if capture expressions", func(t *testing.T) {
+		s := Step{ID: "s", Command: "echo", Session: SessionNew, SkipIf: "{{class}} == bug", BreakIf: `{{review.accepted_count}} != "0"`}
 		if err := s.Validate(nil); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -357,7 +364,7 @@ func TestStepSchemaExtensions(t *testing.T) {
 	t.Run("accepts loop with over and as", func(t *testing.T) {
 		s := Step{
 			ID: "l", Session: SessionNew,
-			Loop:  &Loop{Over: "task_files", As: "task_file"},
+			Loop:  &Loop{Max: intPtr(10), Over: "task_files", As: "task_file"},
 			Steps: []Step{{ID: "a", Command: "echo", Session: SessionNew}},
 		}
 		if err := s.Validate(nil); err != nil {
@@ -377,25 +384,27 @@ func TestStepSchemaExtensions(t *testing.T) {
 		}
 	})
 
-	t.Run("accepts loop with max_param in place of a literal max", func(t *testing.T) {
-		s := Step{
-			ID: "l", Session: SessionNew,
-			Loop:  &Loop{MaxParam: "ci_fix_cycles"},
-			Steps: []Step{{ID: "a", Command: "echo", Session: SessionNew}},
-		}
-		if err := s.Validate(nil); err != nil {
-			t.Fatalf("unexpected error: %v", err)
+	// P17: every loop declares a literal max, its fixed ceiling.
+	t.Run("rejects every loop form without max", func(t *testing.T) {
+		for name, loop := range map[string]*Loop{
+			"max_param alone": {MaxParam: "ci_fix_cycles"},
+			"over and as":     {Over: "task_files", As: "task_file"},
+		} {
+			s := Step{ID: "l", Session: SessionNew, Loop: loop, Steps: []Step{{ID: "a", Command: "echo", Session: SessionNew}}}
+			if err := s.Validate(nil); err == nil || !strings.Contains(err.Error(), `loop requires "max"`) {
+				t.Errorf("%s: Validate() = %v, want the missing max error", name, err)
+			}
 		}
 	})
 
-	t.Run("rejects loop with both max and max_param", func(t *testing.T) {
+	t.Run("accepts loop with max_param below a literal max", func(t *testing.T) {
 		s := Step{
 			ID: "l", Session: SessionNew,
 			Loop:  &Loop{Max: intPtr(3), MaxParam: "ci_fix_cycles"},
 			Steps: []Step{{ID: "a", Command: "echo", Session: SessionNew}},
 		}
-		if err := s.Validate(nil); err == nil {
-			t.Fatal("expected error")
+		if err := s.Validate(nil); err != nil {
+			t.Fatalf("unexpected error: %v", err)
 		}
 	})
 

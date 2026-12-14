@@ -32,23 +32,31 @@ func ExecuteLoopStep(
 
 	loop := step.Loop
 
+	// Every loop declares a literal max, its fixed ceiling (P17).
+	if loop.Max == nil {
+		err := fmt.Errorf("loop %q has no \"max\"", step.ID)
+		RecordPreStartFailure(ctx, step, audit.BuildPrefix(nestingToAudit(ctx), step.ID), err)
+		return LoopResult{Outcome: OutcomeFailed, LastIteration: -1}, err
+	}
+	ceiling := *loop.Max
+
 	if loop.Over != "" && loop.As != "" {
-		return executeForEachLoop(step, loop.Over, loop.As, loop.AsIndex, step.Steps, ctx, runner, glob, log, opts, loop.RequireMatches)
+		return executeForEachLoop(step, loop.Over, loop.As, loop.AsIndex, ceiling, step.Steps, ctx, runner, glob, log, opts, loop.RequireMatches)
 	}
 
-	if loop.Max != nil {
-		return executeCountedLoop(step, *loop.Max, loop.AsIndex, step.Steps, ctx, runner, glob, log, opts)
-	}
-
+	maxIter := ceiling
 	if loop.MaxParam != "" {
-		maxIter, err := resolveMaxParam(loop.MaxParam, ctx)
+		budget, err := resolveMaxParam(loop.MaxParam, ctx)
+		if err == nil && budget > ceiling {
+			err = fmt.Errorf("loop max_param %q value %d is above the loop's max %d", loop.MaxParam, budget, ceiling)
+		}
 		if err != nil {
+			RecordPreStartFailure(ctx, step, audit.BuildPrefix(nestingToAudit(ctx), step.ID), err)
 			return LoopResult{Outcome: OutcomeFailed, LastIteration: -1}, err
 		}
-		return executeCountedLoop(step, maxIter, loop.AsIndex, step.Steps, ctx, runner, glob, log, opts)
+		maxIter = budget
 	}
-
-	return LoopResult{Outcome: OutcomeFailed, LastIteration: -1}, nil
+	return executeCountedLoop(step, maxIter, loop.AsIndex, step.Steps, ctx, runner, glob, log, opts)
 }
 
 // resolveMaxParam resolves a loop's "max_param" against the workflow's
@@ -159,6 +167,7 @@ func executeCountedLoop(
 func executeForEachLoop(
 	step *model.Step,
 	overPattern, asVar, asIndex string,
+	ceiling int,
 	steps []model.Step,
 	ctx *model.ExecutionContext,
 	runner ProcessRunner,
@@ -175,6 +184,12 @@ func executeForEachLoop(
 
 	matches, err := globExp.Expand(pattern)
 	if err != nil {
+		RecordPreStartFailure(ctx, step, audit.BuildPrefix(nestingToAudit(ctx), step.ID), err)
+		return LoopResult{Outcome: OutcomeFailed, LastIteration: -1}, err
+	}
+
+	if len(matches) > ceiling {
+		err := fmt.Errorf("for-each loop %q matched %d files, above its max %d", step.ID, len(matches), ceiling)
 		RecordPreStartFailure(ctx, step, audit.BuildPrefix(nestingToAudit(ctx), step.ID), err)
 		return LoopResult{Outcome: OutcomeFailed, LastIteration: -1}, err
 	}
@@ -590,7 +605,15 @@ func finishIterationBodyStep(
 		return iterationResult{aborted: true}, true
 	}
 
-	if flowctl.EvaluateBreakIf(step.BreakIf, string(outcome)) {
+	brk, err := flowctl.EvaluateBreakIf(step.BreakIf, string(outcome), conditionResolver(iterCtx, step.ID))
+	if err != nil {
+		RecordPreStartFailure(iterCtx, step, audit.BuildPrefix(nestingToAudit(iterCtx), step.ID), fmt.Errorf("break_if: %w", err))
+		iterCtx.StepFailure = model.StepFailure{Kind: model.FailureStep}
+		iterCtx.PropagateFailure()
+		persistIterationFailState(iterCtx, loopStepID, iteration, bodyStepID, bodyCompleted)
+		return iterationResult{failed: true}, true
+	}
+	if brk {
 		return iterationResult{breakTriggered: true}, true
 	}
 

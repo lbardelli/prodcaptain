@@ -156,7 +156,7 @@ steps:
     continue_on_failure: true
   - id: skipped
     command: "true"
-    skip_if: "sh: true"
+    skip_if: "{{step_id}}"
   - id: read
     command: "printf '%s,%s' {{last_step_failure_kind}} {{last_step_crash_observed}}"
     skip_if: previous_success
@@ -195,7 +195,7 @@ steps:
 func TestTopLevelSkipErrorDoesNotInheritCrashKind(t *testing.T) {
 	w := model.Workflow{Name: "stale-kind", Steps: []model.Step{
 		{ID: "agent", Mode: model.ModeAutonomous, Prompt: "work", Agent: "test-agent", Session: model.SessionNew, ContinueOnFailure: true},
-		{ID: "next", Command: "true", SkipIf: "sh: echo {{missing}}"},
+		{ID: "next", Command: "true", SkipIf: "{{missing}}"},
 	}}
 	w.ApplyDefaults()
 	dir := t.TempDir()

@@ -16,9 +16,22 @@ func DispatchStep(
 	glob GlobExpander,
 	log Logger,
 ) (StepOutcome, error) {
-	return runClassified(ctx, func() (StepOutcome, error) {
+	if ctx.Halt.StopReached() {
+		// The --until leaf has completed (change E3): no further step starts.
+		// The step ends aborted, so resume starts it.
+		return OutcomeAborted, nil
+	}
+	outcome, err := runClassified(ctx, func() (StepOutcome, error) {
 		return dispatchStep(step, ctx, runner, glob, log)
 	})
+	if err == nil && isLeafStep(step) && !isBlockingOutcome(step, outcome) {
+		ctx.Halt.LeafCompleted(StepIDPath(ctx, step))
+	}
+	return outcome, err
+}
+
+func isLeafStep(step *model.Step) bool {
+	return step.Loop == nil && len(step.Steps) == 0 && step.Workflow == ""
 }
 
 func runClassified(ctx *model.ExecutionContext, run func() (StepOutcome, error)) (StepOutcome, error) {
@@ -53,6 +66,13 @@ func dispatchStep(step *model.Step, ctx *model.ExecutionContext, runner ProcessR
 
 	if len(step.Steps) > 0 {
 		return executeGroupStep(step, step.Steps, ctx, runner, glob, log)
+	}
+
+	if step.Builtin != "" {
+		if ctx.PrepareStepHook != nil {
+			ctx.PrepareStepHook(false)
+		}
+		return ExecuteBuiltinStep(step, ctx, log)
 	}
 
 	if step.Command != "" {

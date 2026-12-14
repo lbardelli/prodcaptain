@@ -33,6 +33,13 @@ func ExecuteUIStep(step *model.Step, ctx *model.ExecutionContext, log Logger) (S
 		return OutcomeFailed, err
 	}
 	if result.Canceled {
+		// A ProdCaptain handler cancels to park the run (change E2); a typed
+		// park says what the run waits for.
+		if result.Park != nil {
+			park := *result.Park
+			park.Step = stepPathString(ctx, step)
+			ctx.Halt.SetPark(park)
+		}
 		emitUIEnd(ctx, prefix, startTime, step, string(OutcomeAborted), result.Outcome, nil)
 		return OutcomeAborted, nil
 	}

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"prodcaptain/internal/engine/flowctl"
+	"prodcaptain/internal/steps"
 	"gopkg.in/yaml.v3"
 )
 
@@ -121,32 +122,34 @@ type UIStepResult struct {
 	Outcome  string
 	Inputs   map[string]string
 	Canceled bool
+	// Park, with Canceled, parks the run with this typed park; the engine
+	// fills in its step. Canceled alone stops the run.
+	Park *Park
 }
 
 // Validate checks that a Loop has valid field combinations.
+//
+// Every loop declares a literal "max", its fixed ceiling (P17). A counted
+// loop runs at most max iterations; "max_param" may lower that budget at run
+// time but never raise it. A for-each loop ("over" and "as") fails before its
+// first iteration when more files match than max.
 func (l *Loop) Validate() error {
-	if l.Max != nil && l.MaxParam != "" {
-		return fmt.Errorf(`loop must use either "max" or "max_param", not both`)
+	if l.Max == nil {
+		return fmt.Errorf(`loop requires "max"`)
+	}
+	if *l.Max <= 0 {
+		return fmt.Errorf(`loop "max" must be a positive integer`)
 	}
 
-	hasMax := l.Max != nil || l.MaxParam != ""
 	hasOver := l.Over != ""
 	hasAs := l.As != ""
 
-	if hasMax && (hasOver || hasAs) {
-		return fmt.Errorf(`loop must use either "max" (or "max_param") or both "over" and "as", not both`)
+	if l.MaxParam != "" && (hasOver || hasAs) {
+		return fmt.Errorf(`loop "max_param" cannot be combined with "over" and "as"`)
 	}
 
-	if !hasMax && hasOver != hasAs {
+	if hasOver != hasAs {
 		return fmt.Errorf(`loop requires both "over" and "as"`)
-	}
-
-	if !hasMax && !hasOver && !hasAs {
-		return fmt.Errorf(`loop requires "max", "max_param", or both "over" and "as"`)
-	}
-
-	if l.Max != nil && *l.Max <= 0 {
-		return fmt.Errorf(`loop "max" must be a positive integer`)
 	}
 
 	if l.AsIndex != "" && l.AsIndex == l.As {
@@ -189,6 +192,10 @@ type Step struct {
 	Inputs         []UIInput         `yaml:"inputs,omitempty" json:"inputs,omitempty"`
 	OutcomeCapture string            `yaml:"outcome_capture,omitempty" json:"outcome_capture,omitempty"`
 	Tools          RunnerTools       `yaml:"tools,omitempty" json:"tools,omitempty"`
+	// Builtin names a registered built-in step, such as deliver.commit@2.
+	Builtin string `yaml:"builtin,omitempty" json:"builtin,omitempty"`
+	// With holds a built-in step's inputs, interpolated before the call.
+	With map[string]string `yaml:"with,omitempty" json:"with,omitempty"`
 	// Repair declares how a failed shell or script check may be repaired.
 	Repair *Repair `yaml:"repair,omitempty" json:"repair,omitempty"`
 }
@@ -206,6 +213,9 @@ func (s *Step) ApplyDefaults() {
 
 // StepType returns the classification of this step based on which fields are set.
 func (s *Step) StepType() string {
+	if s.Builtin != "" {
+		return "builtin"
+	}
 	if s.Command != "" {
 		return "shell"
 	}
@@ -231,6 +241,7 @@ func (s *Step) StepType() string {
 }
 
 func hasExactlyOneStepType(s *Step) bool {
+	isBuiltin := s.Builtin != ""
 	isShell := s.Command != ""
 	isScript := s.Script != ""
 	isUI := s.Mode == ModeUI
@@ -240,7 +251,7 @@ func hasExactlyOneStepType(s *Step) bool {
 	isGroup := s.Loop == nil && len(s.Steps) > 0
 
 	count := 0
-	for _, b := range []bool{isShell, isScript, isUI, isAgent, isLoop, isSubWorkflow, isGroup} {
+	for _, b := range []bool{isBuiltin, isShell, isScript, isUI, isAgent, isLoop, isSubWorkflow, isGroup} {
 		if b {
 			count++
 		}
@@ -282,7 +293,11 @@ func (s *Step) Validate(knownCLIs []string) error {
 	}
 
 	if !hasExactlyOneStepType(s) {
-		return fmt.Errorf(`step must have exactly one of: command, script, mode: ui, prompt/mode, loop+steps, workflow, or steps (group)`)
+		return fmt.Errorf(`step must have exactly one of: builtin, command, script, mode: ui, prompt/mode, loop+steps, workflow, or steps (group)`)
+	}
+
+	if err := s.validateBuiltinFields(); err != nil {
+		return err
 	}
 
 	if err := s.validateFieldConstraints(knownCLIs); err != nil {
@@ -371,10 +386,10 @@ func (s *Step) validateCaptureFields(isAgent, isShell bool) error {
 			return fmt.Errorf(`"capture" cannot be combined with "mode: interactive" on shell steps`)
 		}
 		switch {
-		case isShell, s.Script != "", s.Mode == ModeUI:
+		case isShell, s.Script != "", s.Mode == ModeUI, s.Builtin != "":
 			// ok
 		case !isAgent:
-			return fmt.Errorf(`"capture" is only allowed on shell, script, ui, and autonomous steps`)
+			return fmt.Errorf(`"capture" is only allowed on builtin, shell, script, ui, and autonomous steps`)
 		default:
 			// When mode is explicit, validate it directly. When mode is unset and
 			// a profile is configured (s.Agent), the profile's default_mode may
@@ -461,14 +476,16 @@ func (s *Step) validateFieldConstraints(knownCLIs []string) error {
 		return err
 	}
 
-	if s.SkipIf != "" && s.SkipIf != "previous_success" {
-		if cmd, ok := flowctl.ShellSkipCommand(s.SkipIf); !ok || cmd == "" {
-			return fmt.Errorf(`invalid skip_if value: %q`, s.SkipIf)
+	if s.SkipIf != "" {
+		if _, err := flowctl.ParseSkipIf(s.SkipIf); err != nil {
+			return err
 		}
 	}
 
-	if s.BreakIf != "" && s.BreakIf != "success" && s.BreakIf != "failure" {
-		return fmt.Errorf(`invalid break_if value: %q`, s.BreakIf)
+	if s.BreakIf != "" {
+		if _, err := flowctl.ParseBreakIf(s.BreakIf); err != nil {
+			return err
+		}
 	}
 
 	if s.Mode != "" && s.Mode != ModeInteractive && s.Mode != ModeAutonomous && s.Mode != ModeUI {
@@ -478,6 +495,52 @@ func (s *Step) validateFieldConstraints(knownCLIs []string) error {
 		return fmt.Errorf(`invalid mode: %q`, s.Mode)
 	}
 
+	return nil
+}
+
+// validateBuiltinFields checks a built-in step: a static, versioned name, and
+// none of the fields that belong to other step types. with: is only allowed
+// on built-in steps.
+func (s *Step) validateBuiltinFields() error {
+	if s.Builtin == "" {
+		if s.With != nil {
+			return fmt.Errorf(`"with" is only allowed on builtin steps`)
+		}
+		return nil
+	}
+	if !steps.ValidName(s.Builtin) {
+		return fmt.Errorf(`invalid builtin name %q: use <family>.<name>, with @<n> for a later version`, s.Builtin)
+	}
+	for _, f := range []struct {
+		name string
+		set  bool
+	}{
+		{"mode", s.Mode != ""},
+		{"session", s.Session != ""},
+		{"cli", s.CLI != ""},
+		{"model", s.Model != ""},
+		{"autonomous_backend", s.AutonomousBackend != ""},
+		{"capture_stderr", s.CaptureStderr},
+		{"capture_format", s.CaptureFormat != ""},
+		{"script_inputs", s.ScriptInputs != nil},
+		{"params", s.Params != nil},
+		{"tools", s.Tools != nil},
+		{"repair", s.Repair != nil},
+		{"outcome_capture", s.OutcomeCapture != ""},
+		{"title", s.Title != ""},
+		{"body", s.Body != ""},
+		{"actions", len(s.Actions) > 0},
+		{"inputs", len(s.Inputs) > 0},
+	} {
+		if f.set {
+			return fmt.Errorf(`%q is not valid on builtin steps`, f.name)
+		}
+	}
+	for key := range s.With {
+		if !identifierRe.MatchString(key) {
+			return fmt.Errorf(`with key %q must match ^[a-z][a-z0-9_]*$`, key)
+		}
+	}
 	return nil
 }
 

@@ -161,6 +161,7 @@ func TestResumeTopLevelForEachRestartsChangedIteration(t *testing.T) {
 steps:
   - id: implement-tasks
     loop:
+      max: 10
       over: "tasks/*.md"
       as: task_file
     steps:
@@ -254,6 +255,7 @@ func TestResumePastCompletedSubWorkflowStartsNextSubWorkflowFresh(t *testing.T) 
 
 func TestResumeAfterFailedForEachIterationScopesCaptures(t *testing.T) {
 	const loop = `    loop:
+      max: 10
       over: "tasks/*.md"
       as: task_file
     steps:

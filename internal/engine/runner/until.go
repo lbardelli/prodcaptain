@@ -1,0 +1,93 @@
+package runner
+
+import (
+	"fmt"
+	"strings"
+
+	"prodcaptain/internal/engine/loader"
+	"prodcaptain/internal/engine/model"
+)
+
+// untilPathSeparator joins the step IDs of a nested --until step.
+const untilPathSeparator = "/"
+
+// validateUntilStep checks that --until names a step. A bare ID names a
+// top-level step. A slash-separated path of step IDs names a nested leaf step
+// (change E3): each segment before the last names a loop or sub-workflow
+// step, and a sub-workflow's file must be a static path. Groups are refused:
+// resume restarts a group from its first member.
+func validateUntilStep(workflow *model.Workflow, workflowFile, until string) error {
+	if until == "" {
+		return nil
+	}
+	path := strings.Split(until, untilPathSeparator)
+	if len(path) == 1 {
+		for i := range workflow.Steps {
+			if workflow.Steps[i].ID == until {
+				return nil
+			}
+		}
+		return fmt.Errorf("--until step %q not found in top-level workflow steps", until)
+	}
+	return validateNestedUntil(workflow.Steps, workflowFile, path, until)
+}
+
+func validateNestedUntil(steps []model.Step, workflowFile string, path []string, until string) error {
+	for depth, id := range path {
+		step := findStep(steps, id)
+		if step == nil {
+			return fmt.Errorf("--until step %q: no step %q at %q", until, id, strings.Join(path[:depth], untilPathSeparator))
+		}
+		last := depth == len(path)-1
+		switch {
+		case last && (len(step.Steps) > 0 || step.Workflow != ""):
+			return fmt.Errorf("--until step %q: a nested --until must name a leaf step, and %q has steps", until, id)
+		case last:
+			return nil
+		case step.Loop == nil && len(step.Steps) > 0:
+			// A group shares its parent's state and restarts from its first
+			// member on resume, so the leaf would run again.
+			return fmt.Errorf("--until step %q: %q is a group, and resume restarts a group from its first step; name a step inside a loop or sub-workflow", until, id)
+		case len(step.Steps) > 0:
+			steps = step.Steps
+		case step.Workflow != "":
+			if strings.Contains(step.Workflow, "{{") {
+				return fmt.Errorf("--until step %q: sub-workflow step %q has no static workflow path", until, id)
+			}
+			workflowFile = loader.ResolveRelativeWorkflowPath(workflowFile, step.Workflow)
+			child, err := loader.LoadWorkflow(workflowFile, loader.Options{IsSubWorkflow: true})
+			if err != nil {
+				return fmt.Errorf("--until step %q: load sub-workflow of %q: %w", until, id, err)
+			}
+			steps = child.Steps
+		default:
+			return fmt.Errorf("--until step %q: %q is a leaf step and has no step %q", until, id, path[depth+1])
+		}
+	}
+	return nil
+}
+
+func findStep(steps []model.Step, id string) *model.Step {
+	for i := range steps {
+		if steps[i].ID == id {
+			return &steps[i]
+		}
+	}
+	return nil
+}
+
+// nestedUntil returns the path of a nested --until step, or nil when until
+// names a top-level step or nothing.
+func nestedUntil(until string) []string {
+	path := strings.Split(until, untilPathSeparator)
+	if len(path) < 2 {
+		return nil
+	}
+	return path
+}
+
+// untilTopLevelID is the top-level step that holds the --until step.
+func untilTopLevelID(until string) string {
+	id, _, _ := strings.Cut(until, untilPathSeparator)
+	return id
+}

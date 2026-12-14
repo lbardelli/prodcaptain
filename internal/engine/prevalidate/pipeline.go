@@ -12,9 +12,11 @@ import (
 
 	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/engine/config"
+	"prodcaptain/internal/engine/flowctl"
 	"prodcaptain/internal/engine/loader"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/textfmt"
+	"prodcaptain/internal/steps"
 )
 
 type Mode int
@@ -311,6 +313,12 @@ func (s *walkState) walkStep(path string, step *model.Step, params map[string]st
 	if err := checkStepReferences(path, step, params, paramNames, captured); err != nil {
 		return nil, err
 	}
+	if err := validateBuiltinStep(path, step); err != nil {
+		return nil, err
+	}
+	if err := checkConditionReferences(path, step, params, paramNames, captured); err != nil {
+		return nil, err
+	}
 	if err := validateLoopReferences(path, step, params, paramNames, captured); err != nil {
 		return nil, err
 	}
@@ -422,7 +430,64 @@ func checkStepReferences(path string, step *model.Step, params map[string]string
 			return err
 		}
 	}
+	for key, value := range step.With {
+		if err := checkReferences(path, step.ID, "with."+key, value, params, paramNames, captured, false); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// validateBuiltinStep checks that a builtin: step names a registered built-in
+// (change E1).
+func validateBuiltinStep(path string, step *model.Step) error {
+	if step.Builtin == "" {
+		return nil
+	}
+	if _, ok := steps.Lookup(step.Builtin); !ok {
+		return ValidationError{File: path, StepID: step.ID, Field: "builtin", Value: step.Builtin, Message: "unknown builtin"}
+	}
+	return nil
+}
+
+// checkConditionReferences checks the capture a skip_if or break_if
+// expression reads (change E12). Only the parsed reference is checked, so a
+// quoted literal is never read as a reference. break_if runs after its step,
+// so it may read that step's own capture.
+func checkConditionReferences(path string, step *model.Step, params map[string]string, paramNames, captured map[string]bool) error {
+	if step.SkipIf != "" {
+		cond, err := flowctl.ParseSkipIf(step.SkipIf)
+		if err != nil {
+			return ValidationError{File: path, StepID: step.ID, Field: "skip_if", Value: step.SkipIf, Message: err.Error()}
+		}
+		if err := checkConditionRef(path, step.ID, "skip_if", cond, params, paramNames, captured); err != nil {
+			return err
+		}
+	}
+	if step.BreakIf != "" {
+		cond, err := flowctl.ParseBreakIf(step.BreakIf)
+		if err != nil {
+			return ValidationError{File: path, StepID: step.ID, Field: "break_if", Value: step.BreakIf, Message: err.Error()}
+		}
+		afterStep := captured
+		if step.Capture != "" || step.OutcomeCapture != "" {
+			afterStep = copyBoolMap(captured)
+			afterStep[step.Capture] = step.Capture != ""
+			afterStep[step.OutcomeCapture] = step.OutcomeCapture != ""
+		}
+		if err := checkConditionRef(path, step.ID, "break_if", cond, params, paramNames, afterStep); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkConditionRef(path, stepID, field string, cond flowctl.Condition, params map[string]string, paramNames, captured map[string]bool) error {
+	if cond.Ref == "" {
+		return nil
+	}
+	name, _, _ := strings.Cut(cond.Ref, ".")
+	return checkReferences(path, stepID, field, "{{"+name+"}}", params, paramNames, captured, false)
 }
 
 func checkReferences(path, stepID, field, value string, params map[string]string, paramNames, captured map[string]bool, allowUnboundParams bool) error {

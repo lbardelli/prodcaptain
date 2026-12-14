@@ -336,3 +336,54 @@ func TestParseWorkflowSourceRejectsSubmitRouteOutsideBuiltInIntake(t *testing.T)
 		t.Fatalf("ParseWorkflowSource() error = %v, want submit_route eligibility failure", err)
 	}
 }
+
+// P17 (bounded loops): every loop declares a literal max, its fixed ceiling.
+func TestLoopWithoutMaxRejected(t *testing.T) {
+	body := "    steps:\n      - id: body\n        command: echo ok\n"
+	for name, loop := range map[string]string{
+		"empty loop":      "    loop: {}\n",
+		"max_param alone": "    loop:\n      max_param: rounds\n",
+		"for-each":        "    loop:\n      over: \"*.md\"\n      as: file\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			source := "name: flow\nparams:\n  - name: rounds\nsteps:\n  - id: cycle\n" + loop + body
+			_, err := ParseWorkflow([]byte(source), Options{})
+			if err == nil || !strings.Contains(err.Error(), `loop requires "max"`) {
+				t.Fatalf("ParseWorkflow() error = %v, want the missing max error", err)
+			}
+		})
+	}
+	t.Run("a loop with max loads", func(t *testing.T) {
+		source := "name: flow\nsteps:\n  - id: cycle\n    loop:\n      max: 3\n" + body
+		if _, err := ParseWorkflow([]byte(source), Options{}); err != nil {
+			t.Fatalf("ParseWorkflow() error = %v", err)
+		}
+	})
+}
+
+// E12: the loader parses each condition before any interpolation and rejects
+// every form but the keywords and the three capture expressions.
+func TestConditionFormsAtLoad(t *testing.T) {
+	load := func(field, value string) error {
+		source := "name: flow\nsteps:\n  - id: first\n    command: echo one\n  - id: cycle\n    loop:\n      max: 2\n    steps:\n      - id: seed\n        command: echo seed\n      - id: body\n        command: echo body\n        " + field + ": '" + value + "'\n"
+		_, err := ParseWorkflow([]byte(source), Options{})
+		return err
+	}
+	for _, value := range []string{"previous_success", "{{class}}", "{{class}} == bug", `{{review.accepted_count}} != "0"`} {
+		if err := load("skip_if", value); err != nil {
+			t.Errorf("skip_if %q rejected: %v", value, err)
+		}
+	}
+	for _, value := range []string{"success", "failure", "{{class}}", "{{class}} != bug"} {
+		if err := load("break_if", value); err != nil {
+			t.Errorf("break_if %q rejected: %v", value, err)
+		}
+	}
+	for _, value := range []string{"sh: true", "sh: test {{class}} = bug", "{{class}} == {{other}}", "{{class}} = bug", "always"} {
+		for _, field := range []string{"skip_if", "break_if"} {
+			if err := load(field, value); err == nil {
+				t.Errorf("%s %q loaded; want it rejected", field, value)
+			}
+		}
+	}
+}

@@ -229,6 +229,9 @@ type ExecutionContext struct {
 	// WarningOrigins is shared by child contexts and records explicitly
 	// designated terminal warnings by their complete audit prefix.
 	WarningOrigins *WarningState
+	// Halt is shared by child contexts: the park a step recorded and the
+	// nested leaf after which the run stops.
+	Halt *HaltState
 
 	// Control is the lazily-created run-scoped control server. It is
 	// intentionally opaque here to keep core model types independent of runtime
@@ -281,6 +284,9 @@ type ExecutionContext struct {
 
 // RootContextOptions configures a new root execution context.
 type RootContextOptions struct {
+	// StopAfter is the path of step IDs of the leaf after which the run stops
+	// (--until naming a nested step); nil for none.
+	StopAfter                []string
 	ExecutionSessionID       string
 	Params                   map[string]string
 	WorkflowFile             string
@@ -361,6 +367,7 @@ func NewRootContext(opts *RootContextOptions) *ExecutionContext {
 		AuditLogger:              opts.AuditLogger,
 		AgentDeprecations:        NewAgentDeprecationState(),
 		WarningOrigins:           NewWarningState(),
+		Halt:                     NewHaltState(opts.StopAfter),
 		Crashes:                  NewCrashLedger(),
 		PullRequestCaptureState:  NewPullRequestCaptureState(),
 		NamedSessions:            namedSessions,
@@ -509,6 +516,7 @@ func NewLoopIterationContext(parent *ExecutionContext, opts LoopIterationOptions
 		AuditLogger:              parent.AuditLogger,
 		AgentDeprecations:        parent.AgentDeprecations,
 		WarningOrigins:           parent.WarningOrigins,
+		Halt:                     parent.Halt,
 		Crashes:                  parent.Crashes,
 		PullRequestCaptureState:  parent.PullRequestCaptureState,
 		Control:                  parent.Control,
@@ -566,6 +574,7 @@ func NewRepairAttemptContext(owner *ExecutionContext, checkID string, attempt in
 		AuditLogger:              owner.AuditLogger,
 		AgentDeprecations:        owner.AgentDeprecations,
 		WarningOrigins:           owner.WarningOrigins,
+		Halt:                     owner.Halt,
 		Crashes:                  owner.Crashes,
 		PullRequestCaptureState:  owner.PullRequestCaptureState,
 		Control:                  owner.Control,
@@ -645,6 +654,7 @@ func NewSubWorkflowContext(parent *ExecutionContext, opts *SubWorkflowContextOpt
 		AuditLogger:              parent.AuditLogger,
 		AgentDeprecations:        parent.AgentDeprecations,
 		WarningOrigins:           parent.WarningOrigins,
+		Halt:                     parent.Halt,
 		Crashes:                  parent.Crashes,
 		PullRequestCaptureState:  parent.PullRequestCaptureState,
 		Control:                  parent.Control,

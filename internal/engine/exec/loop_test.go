@@ -33,7 +33,7 @@ func TestForEachResumeUsesRecordedLoopVariable(t *testing.T) {
 			ctx.ResumeChildState = &marker
 			runner := &mockRunner{}
 			step := model.Step{
-				ID: "implement-tasks", Loop: &model.Loop{Over: "tasks/*.md", As: "task_file"},
+				ID: "implement-tasks", Loop: &model.Loop{Max: intPtr(10), Over: "tasks/*.md", As: "task_file"},
 				Steps: []model.Step{
 					{ID: "generate", Command: "echo {{task_file}}"},
 					{ID: "verify", Command: "echo verify"},
@@ -112,7 +112,7 @@ func TestExecuteLoopStep(t *testing.T) {
 		})
 		step := model.Step{
 			ID: "loop", Session: model.SessionNew,
-			Loop:  &model.Loop{MaxParam: "ci_fix_cycles"},
+			Loop:  &model.Loop{Max: intPtr(3), MaxParam: "ci_fix_cycles"},
 			Steps: []model.Step{{ID: "a", Command: "echo", Session: model.SessionNew}},
 		}
 		result, err := ExecuteLoopStep(&step, ctx, runner, &mockGlob{}, &mockLogger{}, LoopExecuteOptions{})
@@ -273,7 +273,7 @@ func TestExecuteLoopStep(t *testing.T) {
 		glob := &mockGlob{matches: []string{"a.go", "b.go"}}
 		step := model.Step{
 			ID: "loop", Session: model.SessionNew,
-			Loop:  &model.Loop{Over: "*.go", As: "file"},
+			Loop:  &model.Loop{Max: intPtr(10), Over: "*.go", As: "file"},
 			Steps: []model.Step{{ID: "process", Command: "echo {{file}}", Session: model.SessionNew}},
 		}
 		result, err := ExecuteLoopStep(&step, makeCtx(), runner, glob, &mockLogger{}, LoopExecuteOptions{})
@@ -293,7 +293,7 @@ func TestExecuteLoopStep(t *testing.T) {
 		glob := &mockGlob{matches: []string{}}
 		step := model.Step{
 			ID: "loop", Session: model.SessionNew,
-			Loop:  &model.Loop{Over: "*.go", As: "file"},
+			Loop:  &model.Loop{Max: intPtr(10), Over: "*.go", As: "file"},
 			Steps: []model.Step{{ID: "a", Command: "echo", Session: model.SessionNew}},
 		}
 		result, _ := ExecuteLoopStep(&step, makeCtx(), runner, glob, &mockLogger{}, LoopExecuteOptions{})
@@ -307,7 +307,7 @@ func TestExecuteLoopStep(t *testing.T) {
 		glob := &mockGlob{matches: []string{}}
 		step := model.Step{
 			ID: "loop", Session: model.SessionNew,
-			Loop:  &model.Loop{Over: "*.go", As: "file", RequireMatches: boolPtr(true)},
+			Loop:  &model.Loop{Max: intPtr(10), Over: "*.go", As: "file", RequireMatches: boolPtr(true)},
 			Steps: []model.Step{{ID: "a", Command: "echo", Session: model.SessionNew}},
 		}
 		result, _ := ExecuteLoopStep(&step, makeCtx(), runner, glob, &mockLogger{}, LoopExecuteOptions{})
@@ -340,7 +340,7 @@ func TestExecuteLoopStep(t *testing.T) {
 		glob := &mockGlob{matches: []string{"a.go", "b.go"}}
 		step := model.Step{
 			ID: "loop", Session: model.SessionNew,
-			Loop:  &model.Loop{Over: "*.go", As: "file", AsIndex: "i"},
+			Loop:  &model.Loop{Max: intPtr(10), Over: "*.go", As: "file", AsIndex: "i"},
 			Steps: []model.Step{{ID: "p", Command: "echo {{i}}:{{file}}", Session: model.SessionNew}},
 		}
 		_, err := ExecuteLoopStep(&step, makeCtx(), runner, glob, &mockLogger{}, LoopExecuteOptions{})

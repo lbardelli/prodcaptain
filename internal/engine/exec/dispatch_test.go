@@ -437,12 +437,12 @@ func TestDispatchStep_PrepareStepHook(t *testing.T) {
 func intPtr(n int) *int { return &n }
 
 func TestGroupStepEvaluatesMemberSkipIf(t *testing.T) {
-	t.Run("skips a member whose shell condition exits zero", func(t *testing.T) {
+	t.Run("skips a member whose condition holds", func(t *testing.T) {
 		runner := &mockRunner{results: []ProcessResult{{ExitCode: 0}}}
 		step := model.Step{
 			ID: "g", Session: model.SessionNew,
 			Steps: []model.Step{
-				{ID: "skipped", Command: "echo skipped", Session: model.SessionNew, SkipIf: "sh: true"},
+				{ID: "skipped", Command: "echo skipped", Session: model.SessionNew, SkipIf: "{{step_id}}"},
 				{ID: "runs", Command: "echo runs", Session: model.SessionNew},
 			},
 		}
@@ -455,12 +455,12 @@ func TestGroupStepEvaluatesMemberSkipIf(t *testing.T) {
 		}
 	})
 
-	t.Run("runs a member whose shell condition exits non-zero", func(t *testing.T) {
+	t.Run("runs a member whose condition does not hold", func(t *testing.T) {
 		runner := &mockRunner{results: []ProcessResult{{ExitCode: 0}}}
 		step := model.Step{
 			ID: "g", Session: model.SessionNew,
 			Steps: []model.Step{
-				{ID: "runs", Command: "echo runs", Session: model.SessionNew, SkipIf: "sh: false"},
+				{ID: "runs", Command: "echo runs", Session: model.SessionNew, SkipIf: "{{step_id}} == never"},
 			},
 		}
 		if _, err := DispatchStep(&step, makeCtx(), runner, &mockGlob{}, &mockLogger{}); err != nil {
@@ -495,7 +495,7 @@ func TestGroupStepEvaluatesMemberSkipIf(t *testing.T) {
 		step := model.Step{
 			ID: "g", Session: model.SessionNew,
 			Steps: []model.Step{
-				{ID: "skipped", Command: "echo skipped", Session: model.SessionNew, SkipIf: "sh: true"},
+				{ID: "skipped", Command: "echo skipped", Session: model.SessionNew, SkipIf: "{{step_id}}"},
 			},
 		}
 		if _, err := DispatchStep(&step, ctx, &mockRunner{}, &mockGlob{}, &mockLogger{}); err != nil {
