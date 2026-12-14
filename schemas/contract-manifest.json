@@ -1,0 +1,86 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "feature_slug",
+    "brief",
+    "docs",
+    "base_git_sha",
+    "created_at"
+  ],
+  "properties": {
+    "feature_slug": {
+      "type": "string"
+    },
+    "brief": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      }
+    },
+    "docs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "role",
+          "path",
+          "section",
+          "sha256",
+          "git_sha",
+          "changed"
+        ],
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "brief",
+              "user_journey",
+              "customer_journey",
+              "system_design",
+              "architecture",
+              "adr_dir",
+              "roadmap"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "section": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "git_sha": {
+            "type": "string"
+          },
+          "changed": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "base_git_sha": {
+      "type": "string"
+    },
+    "created_at": {
+      "type": "string"
+    }
+  }
+}

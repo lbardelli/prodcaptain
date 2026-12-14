@@ -1,0 +1,99 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "gate",
+    "artifact",
+    "sha256",
+    "git_blob",
+    "git_sha",
+    "decision",
+    "decided_at",
+    "run_id",
+    "choice",
+    "global"
+  ],
+  "properties": {
+    "gate": {
+      "type": "string"
+    },
+    "artifact": {
+      "type": "string"
+    },
+    "sha256": {
+      "type": "string"
+    },
+    "git_blob": {
+      "type": "string"
+    },
+    "git_sha": {
+      "type": "string"
+    },
+    "decision": {
+      "type": "string",
+      "enum": [
+        "approve",
+        "reject"
+      ]
+    },
+    "decided_at": {
+      "type": "string"
+    },
+    "run_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "choice": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "recommended",
+        "chosen",
+        "reason"
+      ],
+      "properties": {
+        "recommended": {
+          "type": "string",
+          "enum": [
+            "architecture",
+            "standard_design",
+            "direct",
+            "research_first",
+            "stop"
+          ]
+        },
+        "chosen": {
+          "type": "string",
+          "enum": [
+            "architecture",
+            "standard_design",
+            "direct",
+            "research_first",
+            "stop"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "global": {
+      "type": "boolean"
+    },
+    "warning": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

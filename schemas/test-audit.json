@@ -1,0 +1,478 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "candidates",
+    "commit",
+    "evidence",
+    "findings",
+    "generated_at",
+    "mode",
+    "review",
+    "suite",
+    "version"
+  ],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "enum": [
+        1
+      ]
+    },
+    "generated_at": {
+      "type": "string"
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "interactive",
+        "scheduled"
+      ]
+    },
+    "commit": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "baseline",
+        "bounded_runs",
+        "comparable_runs",
+        "current",
+        "gaps",
+        "reports_read",
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "sufficient",
+            "insufficient"
+          ]
+        },
+        "reports_read": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "comparable_runs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bounded_runs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "baseline": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "arch",
+            "commit",
+            "groups",
+            "image",
+            "os"
+          ],
+          "properties": {
+            "groups": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "os": {
+              "type": "string"
+            },
+            "arch": {
+              "type": "string"
+            },
+            "image": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "commit": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "current": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "arch",
+            "commit",
+            "groups",
+            "image",
+            "os",
+            "runs"
+          ],
+          "properties": {
+            "groups": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "os": {
+              "type": "string"
+            },
+            "arch": {
+              "type": "string"
+            },
+            "image": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "commit": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "runs": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
+    },
+    "suite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "baseline_ms",
+        "concurrency",
+        "growth_pct",
+        "latest_ms",
+        "median_ms",
+        "recent_ms",
+        "runs",
+        "scenarios_baseline",
+        "scenarios_latest"
+      ],
+      "properties": {
+        "runs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "median_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "latest_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "baseline_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "recent_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "growth_pct": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "scenarios_latest": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "scenarios_baseline": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "concurrency": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "busy_ms",
+            "cpus",
+            "elapsed_ms",
+            "floor_ms",
+            "jobs",
+            "longest_ms",
+            "overlap",
+            "serial_ms",
+            "target_floor_ms",
+            "target_jobs"
+          ],
+          "properties": {
+            "jobs": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "cpus": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "elapsed_ms": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "busy_ms": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "longest_ms": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "serial_ms": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "overlap": {
+              "type": "number",
+              "minimum": 0
+            },
+            "floor_ms": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "target_jobs": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "target_floor_ms": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "baseline_ms",
+          "growth_pct",
+          "id",
+          "key",
+          "latest_ms",
+          "median_ms",
+          "rank",
+          "reason",
+          "recent_ms",
+          "runs",
+          "share_pct",
+          "signals"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "rank": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "signals": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "slow",
+                "regression",
+                "suite-growth",
+                "idle-jobs",
+                "more-jobs"
+              ]
+            }
+          },
+          "median_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "latest_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "baseline_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "recent_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "growth_pct": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "share_pct": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "runs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "inspected",
+        "limit",
+        "reason",
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "done",
+            "not_run",
+            "failed"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inspected": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "actionable",
+          "effort",
+          "key",
+          "preserve",
+          "simplification",
+          "timing_evidence",
+          "verify"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "actionable": {
+            "type": "boolean"
+          },
+          "timing_evidence": {
+            "type": "string"
+          },
+          "simplification": {
+            "type": "string"
+          },
+          "preserve": {
+            "type": "string"
+          },
+          "verify": {
+            "type": "string"
+          },
+          "effort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "config",
+              "code",
+              "refactor",
+              null
+            ]
+          }
+        }
+      }
+    }
+  }
+}

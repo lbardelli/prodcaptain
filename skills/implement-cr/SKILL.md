@@ -1,0 +1,261 @@
+---
+name: implement-cr
+description: Implement accepted code review suggestions on the current PR or issue branch, update tests as needed, and post a compact PR update with the reason for the changes and a short overview. Use this when review feedback has already been triaged and the accepted items should now be applied without rewriting history.
+version: 1.6.0
+capabilities: [read-repo, edit-repo, git-write, github-read, github-write]
+requires:
+  - { path: .claude/templates.md, optional: true }
+  - { path: ../security-baseline/scripts/secret-scan.sh, optional: true }
+---
+
+# Implement CR
+
+Implement accepted code review suggestions on the existing working branch and update the PR with a compact explanation of what changed and why.
+
+## Usage
+
+`/implement-cr <accepted-suggestions> [base-branch]`
+
+## Project context
+
+If a profile in `~/.factory/projects/*.json` has `worktree` equal to `git rev-parse --show-toplevel`, use its values. In factory mode, the values arrive in the contract block. Otherwise, ask the user for repository, labels and milestones; the base branch is resolved as described below (the input, else the profile, else the open PR's base, else ask). Never assume them. Ask only for the values this skill uses. Contract documents are looked up by `context.docs[]` role, never by path.
+
+## Factory Mode
+
+When a `FACTORY CONTRACT` block is present, it overrides the rest of this skill:
+
+- Apply only the accepted finding IDs listed in the contract block, using the narrowed remedy where one is given. Each accepted finding carries its `invariant` (step 2). The same-pattern search of step 5 still applies; record the invariant, the sites checked and the sites fixed in the handoff `summary`. The fails-without-the-fix check of step 5 does not: never set a fix aside in the worktree, where an interrupted run would lose it. Say in the test notes that the test was not run without the fix.
+- From cycle 2, an accepted finding also carries `previous_verdict` and `previous_evidence`: the verifier's verdict on the last cycle and what it found still broken. Fix what that evidence names; don't redo what it already accepts. If you judge the objection to be outside the accepted finding (its problem and invariant), don't guess: write `status: "blocked"` with a `reason` naming the objection.
+- Step 5's "stop and ask" becomes `status: "blocked"` with the `reason`. The re-read of earlier review findings doesn't apply: the contract block carries no earlier rounds.
+- Checks: instead of step 6's commands, before writing the handoff, run each registered check with `factory check <id>`, exactly as the contract block's tool rules give it, and fix what fails. A `NOT_APPLICABLE` check is skipped; report an optional check that fails. If a required check still fails and you can't fix it, hand off `done` with the failure in the `summary`, never `blocked`: the factory runs every check again, with its own repairs, and only its results count. Run no other test command.
+- Skip the rest of steps 6–10 (secret scan, commit, push, DB detection commands, PR comment), and run no `git` or `gh` writes. The factory runs those afterwards; its `secret-scan` check covers the scan.
+- Write the handoff to the path on the contract block's `Output:` line (never a path of your own) per `schemas/handoff.json`, with every field present: `status` (`done` or `blocked`), `reason` (`null` when done), `summary` (each check you ran and its result, and the test notes from step 5 when tests changed), `addressed_ids[]` (only accepted IDs actually applied), `db_changes[]` and `operator_actions[]`.
+- If an accepted finding can't be applied as given, write `status: "blocked"` with a `reason` and stop.
+- The `Small Output Format` does not apply.
+
+## Core Rules
+
+- Do not modify git history.
+- Do not switch to a new feature branch.
+- Stay on the current PR or issue branch.
+- The base branch is explicit: the input, else profile `github.base_branch`, else the open PR's base branch, else stop and ask.
+- Do not implement rejected or speculative suggestions; stop and ask when an accepted one is unclear.
+- Stop if a changed path is outside `allowed_paths` or inside `deny_paths`, if tests or the push fail, or if the secret scan is refused, fails or is incomplete. Report a failed PR update when it matters to the task.
+- Apply an accepted security finding (one citing a `SEC-<n>` or a secret-scan hit) like any other accepted item.
+- Keep the solution proportional to the accepted feedback.
+- Prefer the simplest production-safe change that resolves the accepted review point.
+- Update tests when behavior or coverage should change.
+- Use the Minimal Prompt Envelope and Minimal Diff Template from `.claude/templates.md` if available.
+- Final reply must follow the `Small Output Format` (step 12) exactly.
+- **SQL surface rule (mandatory):** if the accepted suggestions require any database change — new migration file, ad-hoc SQL, stored-procedure redeploy, manual data backfill, access-policy change, role grant — the SQL **must** be (a) committed to the branch (typically as a migration file matching profile `db.migration_globs`), (b) referenced in the PR update comment under a "DB changes" line with the exact command(s) to apply, and (c) surfaced verbatim in the final assistant reply. Never leave the operator to discover required SQL by reading the diff. If there are no DB changes, the final reply must say so explicitly (`SQL to run: none`).
+
+## Token economy
+
+- Batch independent read-only commands (preconditions, lookups, contract sections) into one shell call.
+- Ask `gh` only for the fields you use (`--json <fields>`, `--jq`); never print raw API JSON.
+- Read a cited document at its section (`sed -n '/^## <section>$/,/^## /p' <path>`), not whole.
+- Don't print back what this session wrote: check your own changes with `git status` and `git diff --stat`.
+- Never skip a contract read, check, scan or approval to save tokens.
+
+## Workflow
+
+### 1. Confirm Branch Context
+
+- Work on the current branch.
+- Do not create a new branch.
+- Resolve the base branch: the input, else profile `github.base_branch`, else the open PR's base branch (`baseRefName`), else stop and ask.
+- If on the base branch, stop and ask before doing anything.
+- If the PR's base differs from a base taken from the input or the profile, stop and ask.
+- If there is no active PR, continue with implementation but skip the PR update step.
+
+Suggested checks:
+
+```bash
+CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+PR_BASE="$(gh pr view --json state,baseRefName --jq 'select(.state=="OPEN") | .baseRefName' 2>/dev/null || true)"
+BASE="<input, else profile github.base_branch, else $PR_BASE, else the user's answer>"
+git fetch origin "$BASE"
+git status --porcelain --untracked-files=all   # changes already present before you edit
+```
+
+If the working tree already has changes, stop and ask.
+
+### 2. Review Accepted Suggestions Against Current Changes
+
+- Read the accepted suggestions carefully.
+- Compare them against the current branch state.
+- Review the diff first.
+- Keep scope tight to the accepted items only.
+- Write down the invariant each accepted item restores: the rule that must hold on every path, not the reported symptom. State it without naming the fix's mechanism: "a revision never files a second issue for an item", not "the issue carries this revision's marker". Take it from the challenge decision when it has one (in factory mode, the `invariant` of each accepted finding).
+
+### 3. Inspect the Diff
+
+Read the diff against the base before making changes: the stat first, then the full diff of the paths the accepted items name and of any other path the fix depends on:
+
+```bash
+git diff --stat "origin/$BASE...HEAD"
+git diff "origin/$BASE...HEAD" -- <path> [<path>...]
+```
+
+### 4. Plan Before Editing
+
+Create a short implementation plan mentally or in a local note:
+
+- accepted suggestion and its invariant
+- every site that can break the same invariant (step 5)
+- every state that can reach those sites (step 5)
+- target files
+- smallest viable fix that holds the invariant on every site
+- the test that fails without the fix
+
+Keep total touched paths as small as practical.
+
+### 5. Implement
+
+- Apply only the accepted suggestions, and fix each one at its invariant, not only at the cited line. Before editing, search the code for every other site that can break the same invariant (the same function, the same pattern, the same call to the same tool or API) and fix each one that does. That is part of the accepted fix, not a refactor. For a site you leave unchanged, say why. List the sites checked and fixed in the PR update.
+- When the fix depends on state (a status, a flag, a marker, a record), list every way an entity can reach each state the fix reads, not only the one the finding reproduced: how it was created (new or reused), its status, and whether that status changed before, during or after the run. The fix holds the invariant for each, and the tests cover each. A rule that reads data some of those entities never get (a marker only new items carry) doesn't hold for them: record the missing data in the same fix instead.
+- If the remedy given fixes only the reported input while other paths still break the invariant, stop and ask; don't ship a partial fix.
+- Avoid opportunistic refactors beyond those sites.
+- Keep production complexity flat or lower whenever possible.
+- Keep test changes focused. Before adding a test, read the tests nearest the changed code and extend a suitable existing case first. Choose the smallest scope that exercises the behavior; use integration coverage when the interaction between components is itself the contract, rather than mocking one side of it.
+- Add a new mock, fixture, helper or service setup only when no existing one fits, and justify each material one in the test notes below.
+- Write tests that pass when run in parallel and in any order. Before adding one, read how the project runs its tests (job count, which groups run concurrently, the setup helpers). Keep each test's state in its own temporary directory or under a unique name, and take home, config, port and database setup from the project's helpers; never write global config or a fixed shared path. Wait on a condition, never a fixed sleep, and fix time and randomness where a result depends on them.
+- Assert observable behavior, not implementation details, and make a failure show what was expected and what was found. For a bug fix, check that the new test fails without the fix: set the fix aside (for example `git stash push -- <path>`), run the test and see it fail, restore the fix and see it pass, and say so in the test notes. A test that passes without the fix proves nothing: fix the test, and when the cause is a fake, stub or fixture that behaves differently from the real tool it stands in for, correct the fake in the same commit. When the finding gives reproduction steps with a real tool that is installed, rerun them after the fix as well.
+- For each refusal or error the fix adds or changes, the test follows the recovery step it tells the operator, and checks that the refusal clears. A recovery step that leads back to the same refusal is a bug.
+- Outside factory mode, before running the tests, re-read this PR's earlier review findings and check that the diff doesn't break any of their invariants again.
+
+Test notes: when tests change, name the behavior each added test group protects, and the reason for each material new mock, fixture, helper or service setup. They go in the PR update's `Tests` section, or the handoff `summary` in factory mode.
+
+### 6. Run Tests
+
+When a profile exists and lists `checks[]`, run each `command` within its `timeout_s`. A failing `required` check stops the work. Report a check with a `not_applicable_reason` as not applicable, with that reason.
+
+Without a profile, or with no `checks[]`, run the smallest relevant test command first, then expand only if needed. Preferred order:
+
+```bash
+if [ -f Makefile ] && grep -q '^test:' Makefile 2>/dev/null; then
+  make test
+elif [ -f package.json ]; then
+  npm test
+elif [ -f pytest.ini ] || [ -f pyproject.toml ]; then
+  pytest
+else
+  echo "No known test command found."
+  exit 1
+fi
+```
+
+If tests fail, stop and report `FAIL`.
+
+**Secret scan.** When the `architecture` role document has a `## Security` section, run the secret scan before staging anything. It is the script of the installed `security-baseline` skill (the `requires` entry); never copy its patterns. Run it from the worktree root, as one command on its own:
+
+```bash
+sh "<this skill's directory>/../security-baseline/scripts/secret-scan.sh"
+```
+
+- `PASS` is only a completed run that exits 0 and prints nothing.
+- `NOT RUN` means only that the scanner is not installed. A refused, failed or incomplete scan blocks the commit.
+  - Not installed: no file exists at that path. Confirm it with `ls` on the path before reporting `NOT RUN — security-baseline not installed`; if that can't be confirmed, the scan is incomplete.
+  - Refused (a denied or rejected command), failed (any output, or an exit other than 0) or incomplete (no exit status): don't stage, commit or push. Never work around it with your own search or a copy of the script, and never report it as `NOT RUN`. Report `secret scan: FAIL — <reason>` and stop.
+- Report each hit as `path:line` only; never open the hit's line or print its value. The operator removes the secret (and rotates it if it was ever committed), then reruns the scan.
+- `NOT RUN` is never a pass. Report it in the PR update and the final output's `Security` line.
+
+### 7. Commit
+
+Commit the accepted review changes on the current branch. Do not rewrite previous commits.
+
+Stage only the paths you changed for the accepted items, that fall inside profile `allowed_paths` (when set) and outside `deny_paths` (always `.factory/`, `.env*`, `*.pem`, `*.key`). For any other changed or untracked path, stop and ask. Never stage the whole tree.
+
+```bash
+git status --porcelain --untracked-files=all
+git add -- <path> [<path>...]
+git commit -m "fix: address accepted review feedback"
+```
+
+### 8. Push
+
+Push the current branch:
+
+```bash
+git push
+```
+
+### 9. Detect DB Changes
+
+Before updating the PR, find the database changes the operator must apply. Use profile `db.migration_globs`; the generic default is `**/migrations/**` and `**/*.sql`.
+
+```bash
+git diff --name-only "origin/$BASE...HEAD" -- ':(glob)**/migrations/**' ':(glob)**/*.sql'
+```
+
+Also account for ad-hoc SQL that may not live in a migration file (stored-procedure redeploys, manual backfills, role grants, access-policy changes). For each required action, record one line: `<file or "ad-hoc"> — <one-line what it does> — <how to apply>`.
+
+```bash
+DB_CHANGES="$(...)"   # multi-line; use "None." if there are no DB changes
+```
+
+### 10. Update PR
+
+If the current branch has a PR, post a compact update describing:
+
+- why the review suggestions were accepted
+- what changed
+- what was tested
+- which DB changes (if any) the operator must apply
+
+Suggested commands:
+
+```bash
+PR_URL="$(gh pr view --json url --jq .url 2>/dev/null || true)"
+CHANGED_PATHS="$(git show --name-only --format= HEAD)"
+
+if [ -n "$PR_URL" ]; then
+  gh pr comment --body "$(cat <<EOF
+Addressed accepted review feedback.
+
+Reason:
+- Applied the accepted suggestions that improved correctness, safety, or maintainability without expanding scope.
+
+Overview:
+$(echo "$CHANGED_PATHS" | sed 's/^/- /')
+
+Invariant:
+- <ID>: <the rule now held on every path>
+
+Same-pattern sites:
+- checked: <sites>; fixed: <sites>; left: <site — reason, or none>
+
+DB changes:
+$DB_CHANGES
+
+Tests:
+- <command run> — <one-line result>
+- <test notes, or: no test changes>
+
+Secret scan: <PASS | NOT RUN — security-baseline not installed | not applicable: no Security section>
+EOF
+)"
+fi
+```
+
+### 11. Check the Final Diff
+
+Confirm that the new commit holds only the paths of the accepted changes. This session wrote them, so read a path's full diff only when the stat shows something unexpected:
+
+```bash
+git show --stat --format=%H HEAD
+```
+
+### 12. Final Output (Small Output Format)
+
+Return only the block below. **Always include the `SQL to run` line**, even when there are no DB changes (`none`). When non-empty, list each migration file or ad-hoc statement plus how to apply it. If there are multiple, expand into a fenced block under the line:
+
+```md
+- Branch: <branch>
+- Commit: <sha>
+- PR: <url>
+- Test: PASS/FAIL — <one line>
+- Security: secret scan PASS | FAIL — <reason> | NOT RUN — security-baseline not installed | not applicable: no Security section
+- SQL to run: none | <path/to/migration.sql> — apply with <command>
+- Note: <optional one-line rollback hint>
+```

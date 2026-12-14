@@ -1,0 +1,45 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "repo",
+    "base_branch",
+    "assessed_base_sha",
+    "reviewed_sha",
+    "decision",
+    "approver",
+    "decided_at",
+    "pr_url",
+    "merge_sha",
+    "docs"
+  ],
+  "properties": {
+    "repo": { "type": "string" },
+    "base_branch": { "type": "string" },
+    "assessed_base_sha": { "type": "string" },
+    "reviewed_sha": { "type": "string" },
+    "decision": { "type": "string", "enum": ["approve"] },
+    "approver": { "type": "string" },
+    "decided_at": { "type": "string" },
+    "pr_url": { "type": ["string", "null"] },
+    "merge_sha": { "type": ["string", "null"] },
+    "docs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["role", "path", "section", "sha256"],
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": ["brief", "user_journey", "customer_journey", "system_design", "architecture", "adr_dir", "roadmap"]
+          },
+          "path": { "type": "string" },
+          "section": { "type": ["string", "null"] },
+          "sha256": { "type": ["string", "null"] }
+        }
+      }
+    }
+  }
+}

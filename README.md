@@ -4,7 +4,7 @@ ProdCaptain runs an engineering methodology across GitHub projects with Claude C
 
 It is one Go binary, `prodcaptain`, plus a thin VS Code extension with no business logic. It replaces Old Factory and its Agent Runner fork with fewer moving parts and one approval gate.
 
-> **Status: Stage 1 in progress.** The contract documents and the Release 1 plan are written, and the code has started: the Go module, the `prodcaptain` command with its platform guard and JSON envelope, and the leak check. The first release, v1.0.0, is the production release. Until then, nothing is released, and you can only build from source ([docs/user-guide.md](docs/user-guide.md)).
+> **Status: Stage 1 in progress.** The contract documents and the Release 1 plan are written, and the code has started: the Go module, the `prodcaptain` command with its platform guard and JSON envelope, the leak check, and Old Factory's skills and schemas embedded in the binary. The first release, v1.0.0, is the production release. Until then, nothing is released, and you can only build from source ([docs/user-guide.md](docs/user-guide.md)).
 
 ## What it does
 
@@ -58,6 +58,7 @@ Once released, ProdCaptain will need:
 | [docs/plans/2026-12-14-prodcaptain-release-1.md](docs/plans/2026-12-14-prodcaptain-release-1.md) | The Release 1 implementation plan |
 | [docs/project-shape.md](docs/project-shape.md) | Repository and GitHub project structure |
 | [docs/factory-workflow.md](docs/factory-workflow.md) | How ProdCaptain is built with the factory skills |
+| [docs/imports.md](docs/imports.md) | Where each file imported from Old Factory and Agent Runner came from |
 | [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md) | The original project overview |
 | [docs/research/](docs/research/) | Research on reusing Old Factory and Agent Runner |
 
