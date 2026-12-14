@@ -31,7 +31,7 @@ How it works:
 - **Runs.** A run is a folder plus at most one process. `prodcaptain run` writes the run folder, then starts a detached driver. The driver executes steps until the run finishes, fails, or needs a person.
 - **Waiting for a person.** When a run needs a person, the driver records why and exits. A CLI command records the person's input and starts the driver again.
 - **No daemon.** There is no inter-process waiting, and no process waits for days. Closing VS Code cannot break a run ([ADR-002](adr/ADR-002-run-process-model.md)).
-- **The extension only draws.** `prodcaptain serve --stdio` reads run folders and calls the same Go functions as the CLI ([ADR-006](adr/ADR-006-serve-protocol.md)).
+- **The extension only draws.** It runs `prodcaptain <command> --json` for every read and action, and keeps one read-only `prodcaptain watch --json` open for live updates, so every UI action is a CLI call ([ADR-006](adr/ADR-006-cli-json-api-and-watch.md)).
 - **No backup.** Every external write is reconciled against git and GitHub before it happens, so a resume, a re-run or a new run never repeats one.
 
 ## Constraints
@@ -61,15 +61,15 @@ There are four kinds of process. None is long-lived unless a run is active ([ADR
 
 | Process | Started by | Lifetime | Holds |
 | --- | --- | --- | --- |
-| `prodcaptain <command>` (CLI) | the operator, scripts or `serve` (in-process) | one command | nothing: it validates, writes files and starts a driver |
-| `prodcaptain serve --stdio` | the extension, one per workspace | while VS Code is open; exits when its input closes or its parent dies | nothing: it reads run folders and calls the CLI functions in-process |
+| `prodcaptain <command> [--json]` (CLI) | the operator, scripts or the extension | one command | nothing: it validates, writes files and starts a driver. It is also the extension's only API. |
+| `prodcaptain watch --json` | the extension, one per VS Code window; the operator, for a live view | until its stdin closes or its parent dies | nothing: it only reads run folders, and accepts no requests |
 | Run driver, `prodcaptain internal drive <run-dir>` | `run`, `resume`, `approve`, `answer`, `rerun` | until the run completes, fails, is stopped, or needs a person | the run lock (`flock`); the worktree claim when the workflow edits files |
 | Attach, `prodcaptain resume <run-id> --attach` | a VS Code terminal opened by the extension, or the operator in any terminal | one interactive step | the run lock, while the interactive agent runs in the foreground terminal |
 
 Rules:
 
 1. **Only a driver or an attach process executes steps.** Both take the run lock first (AR `runlock`). A free lock means nobody is executing the run.
-2. **The driver is detached.** It is started with `SysProcAttr{Setsid: true}`, stdin `/dev/null`, and stdout and stderr in `<run>/driver.log`. Closing VS Code kills `serve`, never a driver.
+2. **The driver is detached.** It is started with `SysProcAttr{Setsid: true}`, stdin `/dev/null`, and stdout and stderr in `<run>/driver.log`. Closing VS Code ends `watch`, never a driver.
 3. **A run that needs a person parks, and the driver exits.**
    - The engine supports this already. A step that returns `OutcomeAborted` stays incomplete, `state.json` is written, `run_end` records `stopped`, and the lock is released. Resume re-runs that step (AR `runner.go:725-754`, `model/state.go:239-247`).
    - ProdCaptain adds a park record to `state.json`: `park{kind, step, reason, next, data}`. Its kinds:
@@ -93,7 +93,8 @@ Rules:
 ### CLI (internal/app)
 
 - **Responsibility.** Every operation is a command. The CLI is the only way to change state.
-- **Interface.** Each command returns a JSON envelope `{"v":1, run_id?, result | error{kind, message, next?}}` (OldFactory `cli.go:184-337`). There is one Go function per command, and `serve` calls the same functions.
+- **Interface.** Each command returns a JSON envelope `{"v":1, run_id?, result | error{kind, message, next?}}` (OldFactory `cli.go:184-337`). There is one Go function per command.
+- **The extension's only API.** The CLI also builds the view models for Home, the sidebar, the run graph, Config and doctor, the GitHub pickers and the terminal specs ([Extension interface](#extension-interface-cli-commands-and-watch)).
 - **Platform guard.** It refuses to start unless `runtime.GOOS == "darwin"` and `runtime.GOARCH == "arm64"`.
 - **Failure.** Every input is validated before anything is written. A refusal names the next action.
 - **Recovery.** Commands are idempotent. A second `approve` is a no-op, and `stop` on a stopped run reports its state.
@@ -105,7 +106,8 @@ Rules:
   - start the detached driver, take the run lock and execute the engine;
   - write park records;
   - derive the status: `running` means the lock is held, and `interrupted` means `running` without a lock;
-  - stop, resume, attach, re-run, re-run node and abandon.
+  - stop, resume, attach, re-run, re-run node and abandon;
+  - `prodcaptain watch --json`, the read-only change stream ([Extension interface](#extension-interface-cli-commands-and-watch)).
 - **Data.** `run.json`, `pins.json`, `state.json`, `events.jsonl`, `metrics.json`, `driver.log` and the `closed` marker ([Storage and data](#storage-and-data)).
 - **Failure:**
   - SIGTERM cancels the context and stops the agent's process group, with SIGKILL after 3 s.
@@ -152,10 +154,11 @@ See [ADR-001](adr/ADR-001-absorbed-engine.md).
 - **Outcomes and failure kinds.** A step ends as success, failed, aborted, exhausted or skipped. A failure is `step`, `infrastructure` or `quota`.
 - **Recovery.** `ResolveResumeStep` either re-runs the incomplete step or moves past it.
 
-**Kept.**
+**Kept: only the code a journey runs.**
 
-- **The 17 packages:** `model`, `loader`, `validate`, `prevalidate`, `runner`, `exec`, `session`, `flowctl`, `textfmt`, `stateio`, `runlock`, `runs`, `audit`, `metrics`, `control` and `config`, plus AR's `cli` package, which becomes `internal/agentcli`.
-- **The 4 packages they import:** `interactive`, `pricing`, `workflowcatalog` and `engine`.
+- **16 packages:** `model`, `loader`, `validate`, `prevalidate`, `runner`, `exec`, `session`, `flowctl`, `textfmt`, `stateio`, `runlock`, `audit`, `metrics`, `control` and `config`, plus AR's `cli` package, which becomes `internal/agentcli`. Several are trimmed inside (the Cut table below).
+- **From 3 more:** `interactive`; `workflowcatalog`; and from `measurements`, only the record types `metrics` uses (`Record`, `Payload`, `Value` and `Cost`, in `contract.go`).
+- **Reachability.** `deadcode` (`golang.org/x/tools/cmd/deadcode`, through go.mod's `tool` directive) runs on the absorbed tree before and after the cut, and Stage 1's PR records its output. A cut that it shows to be reachable is kept.
 - **The notice.** AR's MIT notice stays in `internal/engine/NOTICE` and in each absorbed package's `doc.go` (D8).
 
 **Cut.**
@@ -166,9 +169,16 @@ See [ADR-001](adr/ADR-001-absorbed-engine.md).
 | `intakeroute` and `discovery` | `isRouteEligible` returns false; delete route handling in `control` | AR's own methodology is gone |
 | `externaluser` | Delete `exec/external_user.go` and its branch | — |
 | `usersettings` | Replaced by a value carried in the run's pins | Permission mode and backend come from ProdCaptain settings |
-| `measurements` contract and validator ingestion | Keep the types `metrics.json` uses; drop `contract.go`, `ValidateRecord` and `validator_*.go` | Removes `jsonschema-go` |
+| `measurements` canonicalization and validator ingestion | Keep the record types in `contract.go` that `metrics.json` uses. Delete `canonical.go`, the validator path in `contract.go` (`ValidateRecord`), `exec/validator_*.go` and `invocation-v1.schema.json`. | Removes `jsonschema-go` |
+| `runs` | Delete. Only cut packages import it. Its status model (a held lock means active) is the design reference for `internal/runs`. | — |
+| `pricing` and cost estimation | Delete `pricing`, `metrics/cost_estimation.go` and `CostEstimate` | The brief leaves pricing out |
+| `audit` step evidence and summary | Delete `audit/stepevidence.go`, and `audit/summary.go` except `LatestRunCompleted`, which is re-implemented over `events.jsonl` | — |
+| `config` layering | Delete `LoadWithProfile`, the YAML layer parsing and `enumerate_clis.go`. E11 builds `config` values from the pins; the types and `Resolve` stay. | One settings source |
+| `engine`, the OpenSpec hook | Delete it and its references in `model`, `exec`, `prevalidate` and `runner` | No workflow declares `engine:` |
+| Files for other platforms | Delete the Linux, Windows and unsupported-platform files in `interactive`, `runlock`, `stateio`, `audit`, `control` and `exec` | macOS arm64 only |
+| `exec/nested_metrics.go`, `exec/agent_deprecation.go` | Delete once `deadcode` confirms them unreachable | — |
 | `workflows`, AR's built-in workflows | `IsRef` returns false; workflows load from the run snapshot | Tests that depend on them are rewritten against ProdCaptain fixtures or dropped |
-| Shell and script steps, `skip_if: "sh:…"` | Removed from the model. `skip_if` and `break_if` take a capture expression. | No shell in shipped workflows ([ADR-004](adr/ADR-004-builtin-steps.md)) |
+| Shell and script steps, `skip_if: "sh:…"` | Removed from the model. `skip_if` and `break_if` take a capture expression (E12). | No shell in shipped workflows ([ADR-004](adr/ADR-004-builtin-steps.md)) |
 | AR's private Codex runner home | Delete `prepareCodexRunnerHome`, `loadCodexSourceConfig`, `ensureCodexSharedState`, `linkCodexHomeEntries` and `inheritCodexHookTrust` (`cli/completion_plugin.go:84-408`), and `CodexAdapter.SpawnEnv`'s private-home branch (`cli/codex.go:100-129`) | A Codex child keeps the `CODEX_HOME` of its own environment. Kept, this code would run an interactive step for account 2 on account 1's sign-in. Interactive Codex steps get `notify` through `-c notify=…` on the command line, never through a file in `CODEX_HOME`. |
 | The copilot, cursor and opencode adapters | Delete | — |
 | `cmd/agent-runner` | Replaced by `internal/app` and `internal/runs` | — |
@@ -186,10 +196,14 @@ See [ADR-001](adr/ADR-001-absorbed-engine.md).
 | E7 | Write ProdCaptain's own `ProcessRunner`: context-aware, with process groups, per-step timeouts and signal handling in the driver | replaces `cmd/agent-runner/main.go` and `shutdown.go` |
 | E8 | Turn the audit log into real JSONL `events.jsonl`: `{seq, ts, type, path[], data}`. Large prompts and responses move to files that events reference. | `audit/logger.go`, `exec/step_audit.go` |
 | E9 | Hash the whole snapshot, not only the root file, and always load workflows from the snapshot | `runner.go:272-281,462`, `resume.go:208-213` |
-| E10 | Move control sockets to `~/.prodcaptain/sock/<8 hex>.sock` (macOS's 104-byte socket path limit). Add `prodcaptain step complete`, `prodcaptain internal turn-committed` and `prodcaptain internal watchdog`. | `control/control.go:241-280`, `agent.go:820-855` |
+| E10 | Set `ControlConfig.TempDir` to `/tmp` at its one construction site, and rename the folder prefix to `prodcaptain-`, so sockets live at `/tmp/prodcaptain-<uid>/<24 hex>.sock` whatever `TMPDIR`, `HOME` or `PRODCAPTAIN_HOME` hold (macOS's 104-byte socket path limit). The folder must be a real directory owned by the user, with mode 0700. Add `prodcaptain step complete`, `prodcaptain internal turn-committed` and `prodcaptain internal watchdog`. | `exec/agent.go:930-933`, `control/control.go:254-274`, `agent.go:820-855` |
 | E11 | Role resolution builds AR `config` values from the run's pins, not from `~/.agent-runner/config.yaml` | `config/config.go` |
+| E12 | Replace `sh:` conditions with a comparator. `skip_if` and `break_if` take AR's keywords (`previous_success`; `success`, `failure`), or a capture expression: `{{capture}} == literal`, `{{capture}} != literal`, or `{{capture}}` alone (true when not empty). A literal is a bare word or a double-quoted string. The loader parses the expression before interpolation, and rejects every other form. | `flowctl/flowctl.go`, `loader`, `prevalidate` |
+| E13 | Add `prodcaptain internal statusline-record --report <path>`, which Claude's status line runs during an interactive step, to record its token usage | `cli/claude_statusline.go:175`; ported from AR `cmd/agent-runner/statusline_cmd.go` |
 
-The kept packages' tests come along and must keep passing. They need `sh` and `git`, but no agent CLI, network or TTY.
+**AR's product strings are renamed at import:** the control variables become `PRODCAPTAIN_CONTROL_*`, `AGENT_RUNNER_EXECUTABLE` becomes `PRODCAPTAIN_EXECUTABLE`, and the completion prompt, the control hints and the socket folder prefix name ProdCaptain. `internal/engine/NOTICE` keeps AR's name, and the leak check skips it.
+
+The kept code's tests come along and must keep passing. The cut code and its tests are deleted before any other test is adapted. They need `sh` and `git`, but no agent CLI, network or TTY.
 
 ### Built-in steps (internal/steps)
 
@@ -198,8 +212,10 @@ See [ADR-004](adr/ADR-004-builtin-steps.md).
 - **Workflows are declarative YAML:** step order, conditions, loops with budgets, roles and sub-workflows. Every piece of logic that a OldFactory script held is a Go function, registered under a versioned built-in name.
 - **The interface.** Each built-in gets typed inputs (`with:`) and a context for cancellation, and returns a typed result:
   - The JSON result is written to `<run>/steps/<step-path>/output.json`.
-  - Its scalar fields are captured as a flat `map[string]string`, which conditions read, for example `skip_if: "{{review.accepted_count}} == 0"`.
+  - Its scalar fields are captured as a flat `map[string]string`, which conditions read through the E12 comparator, for example `skip_if: "{{review.accepted_count}} == 0"`.
 - **Outcomes:** `ok`, `failed{reason, next}` or `blocked{reason, next}`. `blocked` parks the run, with no gate.
+- **A blocker is a park, never a skip.** A blocked contract or handoff is the `blocked` outcome of the built-in that checks it (`contract.check`, `handoff.validate`). No condition reads a blocker.
+- **Where built-ins live.** Each built-in is registered by the package that owns its logic: mostly `internal/factory/<concern>`, and also `internal/profile`, `internal/journeys` and `internal/doctor` (`preflight.run`). `internal/steps` holds only the registry types (`Outcome`, `Result`, `Func`, `Register`), and imports none of those packages. `internal/app` calls each package's `Register` at start.
 - **Idempotence.** An incomplete built-in re-runs on resume, so every built-in is idempotent. External writes reconcile first ([Restart and recovery](#restart-and-recovery)).
 
 | Family | Built-ins |
@@ -247,7 +263,7 @@ See [ADR-004](adr/ADR-004-builtin-steps.md).
   - reads of `~/.config/gh` and of other files in the home folder;
   - network;
   - Keychain lookups.
-- **Self-test.** `doctor`, and the start of every editing run, probe these boundaries. A failed probe refuses the run with a next action.
+- **Self-test.** `doctor`, and the start of every editing run, probe these boundaries, through one check in the shared registry ([Doctor](#doctor-and-leak-check-internaldoctor)). A failed probe refuses the run with a next action.
 - **Nesting.** The seatbelt can't nest. A test that calls `sandbox-exec` itself first probes it with a trivial profile, and skips when the probe fails. The release tool runs the full set unsandboxed, on merged code only.
 
 ### Agents, roles and accounts
@@ -325,11 +341,16 @@ ProdCaptain never resumes a session started by another account.
 - **Which executable runs,** in this order:
   1. `PRODCAPTAIN_CLAUDE` or `PRODCAPTAIN_CODEX`, for test stubs;
   2. ProdCaptain's own copy of the pinned version, in `~/.prodcaptain/cli/<provider>/<version>/`;
-  3. a `claude` or `codex` on `PATH` (for Codex, also the VS Code OpenAI extension's, as OldFactory's `selection.go:767-790` finds it) that reports the pinned version;
+  3. a `claude` or `codex` on `PATH` that reports the pinned version. Unlike OldFactory's `selection.go:767-790`, the VS Code OpenAI extension's copy is not searched;
   4. any other version, with a `doctor` warning. On that version, a quota signal only stops the run and never switches accounts.
 - **What the run records.** The run records the version, the path and the source in `pins.json`.
 - **Fixtures.** Quota and output fixtures for each version live in `internal/agentcli/testdata/<provider>/<version>/`.
 - **No updates.** Every agent child launches with `DISABLE_UPDATES=1` (Claude) or `-c check_for_update_on_startup=false` (Codex).
+- **Newer releases (SEC-2).** The check `cli.newer_release` compares each pin with the vendor's newest release, at most once a day. Claude's newest is `https://downloads.claude.ai/claude-code-releases/latest`, and Codex's is `gh api repos/openai/codex/releases/latest`.
+  - `~/.prodcaptain/state/cli-releases.json` keeps the result and when it was checked.
+  - `doctor`, Home and the start of every run show a newer version as a warning, naming both versions, and a run records it in `events.jsonl`. It is never a refusal.
+  - A failed check gives a "couldn't check" warning, and the run starts.
+  - The fix action is the release step that records a new pin.
 - **Codex's `PATH`.** A Codex child gets its copy's `bin/` and `codex-path/` at the front of `PATH`.
 - **Timeouts.** A timeout (`timeouts.agent_s`, default 1800) stops the agent's process group.
 
@@ -442,25 +463,26 @@ See [ADR-005](adr/ADR-005-schema-validation-in-go.md).
 - **Suggestions.** A suggestion enters the document only when the operator picks it. "Don't know", or a slot still empty at **Done**, becomes an open question.
 - **Failure.** An invalid turn output is retried once in a new session, then the run fails. Resume continues at the same question.
 
-### serve (internal/serve)
+### Extension interface (CLI commands and watch)
 
-See [ADR-006](adr/ADR-006-serve-protocol.md).
+See [ADR-006](adr/ADR-006-cli-json-api-and-watch.md). The extension reaches Go only through CLI commands, so every UI action is a CLI command by construction.
 
-- **Protocol.** JSON-RPC 2.0 over stdio, with LSP framing (`Content-Length` headers). It is a standard-library implementation.
-- **Lifecycle.** It exits when its input closes or its parent dies, within 2 s.
-- **Reads:**
-  - `home/get`, `workflows/list` (prerequisites evaluated in Go), `sidebar/get`, `runs/list`, `run/get`, `config/get` and `doctor/get`;
-  - `pick/issues`, `pick/prs` and `pick/milestones`, which read GitHub through `gh`, cached for 60 s per `serve`.
+- **Reads,** each returning a view model built in `internal/app`:
+  - `prodcaptain home --json`: the project, progress, journeys, workflows with prerequisites evaluated in Go, and the sidebar tree;
+  - `prodcaptain runs --json`;
+  - `prodcaptain status <run> --json --graph`: the graph view model (nodes, edges, state, iteration against budget, badges) and the actions allowed now;
+  - `prodcaptain config get --json` and `prodcaptain doctor --json`;
+  - `prodcaptain pick issues|prs|milestones --json`, which read GitHub through `gh`, with no cache.
+- **Actions:** `run`, `stop`, `resume`, `resume --from <node>`, `rerun`, `abandon`, `approve`, `answer`, `config set` and `account login`, each with `--json`.
+  - `account login`, and `resume` when the next step is interactive, return a terminal spec.
+- **`prodcaptain watch --json`** writes one JSON object per line, `{"v":1, "type": …}`:
+  - `runs_changed`: run folders are polled every 1 s;
+  - `run_event{run_id, event}`: the `events.jsonl` of every run that has not ended is tailed every 250 ms;
+  - `config_changed`.
 
-  `run/get` returns the graph view model: nodes, edges, state, iteration against budget, badges, and the actions allowed now.
-- **Mutations:** `run/start`, `run/stop`, `run/resume`, `run/rerun`, `run/rerun-node`, `run/abandon`, `run/approve`, `run/answer`, `config/set`, `account/login` and `doctor/run`.
-  - Each calls the same `internal/app` function as its CLI command, and a table test asserts that every mutation maps to a CLI command.
-  - `account/login`, and `run/resume` when the next step is interactive, return a terminal spec.
-- **Notifications:**
-  - `runs/changed`: run folders are polled every 1 s;
-  - `run/event`: the `events.jsonl` of each subscribed run is tailed every 250 ms;
-  - `config/changed`.
-- **Failure.** A crash affects only the UI. The extension restarts `serve`, at most 3 times in 3 minutes.
+  It reads no input, accepts no requests and writes nothing. It exits when its stdin closes or its parent dies.
+- **Versions.** `prodcaptain version --json` reports the binary version and the envelope version.
+- **Failure.** A `watch` crash stops only the live updates. The extension restarts it, at most 3 times in 3 minutes, and runs are unaffected.
 
 ### VS Code extension (vscode/)
 
@@ -468,13 +490,14 @@ See [ADR-007](adr/ADR-007-extension-stack.md). The extension is a TypeScript shi
 
 The shim:
 
-1. **Finds `prodcaptain`:** the `prodcaptain.path` setting, then `PATH`, then `~/.local/bin`. On a protocol-version mismatch or a missing binary, it shows a fix action instead of starting.
-2. **Spawns `serve`,** and connects with `vscode-jsonrpc`.
-3. **Registers** the commands and the sidebar, a native TreeView fed by `sidebar/get`.
-4. **Hosts one `WebviewPanel`,** with a serializer and an internal router for the four screens: Home, Config, Run and the journey builder.
+1. **Finds `prodcaptain`:** the `prodcaptain.path` setting, then `PATH`, then `~/.local/bin`, and checks `prodcaptain version --json`. On a version mismatch or a missing binary, it shows a fix action instead of starting.
+2. **Runs commands** with `child_process.spawn(binary, argv)`, never through a shell, and parses the JSON envelope. `argv` is built only from a fixed command table, free text goes in as `--flag=value` or after `--`, and webview messages are validated against the table.
+3. **Starts one `prodcaptain watch --json`** per window, and on each event refreshes with `prodcaptain status <run> --json --graph` or `prodcaptain runs --json`.
+4. **Registers** the commands and the sidebar, a native TreeView fed by `prodcaptain home --json`.
+5. **Hosts one `WebviewPanel`,** with a serializer and an internal router for the four screens: Home, Config, Run and the journey builder.
    - `retainContextWhenHidden` is off.
    - The webview asks for a fresh snapshot whenever it becomes visible.
-5. **Opens terminals** only from Go-supplied `{name, shellPath, shellArgs, cwd, env}`, with `isTransient: true`, and reports each terminal's `exitStatus` back to `serve`.
+6. **Opens terminals** only from Go-supplied `{name, shellPath, shellArgs, cwd, env}`, with `isTransient: true`. When a terminal closes, it refreshes the run; nothing is reported back, because an unfinished step stays parked as `terminal{step}`.
 
 The webview:
 
@@ -483,6 +506,8 @@ The webview:
 - **Requirements.** `engines.vscode` is `^1.100.0`.
 
 ### Doctor and leak check (internal/doctor)
+
+**One check registry.** Every check has an ID and is written once. `doctor` runs all of them. `preflight.run`, which `internal/doctor` registers, runs the ones its run needs, and adds its run-specific checks: a clean worktree, at least one required check, and approved contracts. Run start runs the workflow's prerequisites from the same registry.
 
 **Doctor checks:**
 
@@ -493,6 +518,7 @@ The webview:
 - **Environment:** API-key variables.
 - **Content:** skills (name, version, required files), and profiles (valid, worktree present, documents missing).
 - **The sandbox self-test and the leak check.**
+- **Newer releases** of the pinned CLIs (`cli.newer_release`, SEC-2), a warning only.
 
 **Fix actions.** Every problem has one fix action, and these feed Home's prerequisites:
 
@@ -508,7 +534,7 @@ The webview:
   - `identity_terms[]`;
   - `leak-terms.txt`.
 - **The product's own name.** `prodcaptain` is then removed from the term set, and the check reports what it dropped.
-- **What it scans:** `skills`, `workflows`, `schemas`, `cmd`, `internal`, `tools`, `vscode` and `testdata`.
+- **What it scans:** `skills`, `workflows`, `schemas`, `cmd`, `internal`, `tools`, `vscode` and `testdata`, except `internal/engine/NOTICE`, which must keep AR's name ([ADR-012](adr/ADR-012-leak-check-product-vocabulary.md)).
 
 ### Update and extension install (internal/update, internal/extension)
 
@@ -652,7 +678,7 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | Contract changed during the run | parked as `blocked` at `contract.check` or `checks.require` | Approve the new contracts (a new design run), then `resume` |
 | GitHub rate limit (403 or 429) | — | The built-in waits for `retry-after`, else 60 s, backing off up to 15 min. After that the step fails, `resume` continues it, and publication continues from its ledger. |
 | Run folder lost | git and GitHub keep the record | `prodcaptain run` again: everything is reused or skipped by its key (below) |
-| `serve` or extension crash | nothing; runs are unaffected | The extension restarts `serve`, and the webview asks for a fresh snapshot |
+| `watch` or extension crash | nothing; runs are unaffected | The extension restarts `watch`, and the webview asks for a fresh snapshot |
 | Upgrade in the middle of a run | the run's `snapshot/` | `resume` with the new binary |
 | `prodcaptain update` interrupted | the current binary, or `prodcaptain.prev` beside the new one | Run `update` again. To roll back, rename `prodcaptain.prev` into place. |
 | Release interrupted between build and publish | `dist/<tag>/`, and the report once accepted | Run `release publish` again. If the tree changed or the tag moved, build again. |
@@ -679,12 +705,13 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | `~/.prodcaptain/runs/<project>/<run-id>/` | One run (below) | driver or attach, under the run lock; CLI for approvals and answers | Kept until the operator deletes them |
 | `~/.prodcaptain/approvals/<project>/<manifest-sha>.contracts.json` | Contract approvals reused across runs | `approve` | Bound to the sha256s and `git_sha` |
 | `~/.prodcaptain/state/quota.json` | Per account: exhausted until | drivers | `flock`, shared across runs |
+| `~/.prodcaptain/state/cli-releases.json` | The newest published version of each pinned CLI, and when it was checked (SEC-2) | `doctor`, Home and run start | `flock`; at most one check a day |
 | `~/.prodcaptain/locks/` | Publish lock per project | `publish.issues` | `flock` |
 | `~/.prodcaptain/skills/<version>/`, `current` | Extracted skills | `skills link` | |
 | `~/.prodcaptain/cli/<provider>/<version>/` | ProdCaptain's verified copy of each pinned agent CLI, with `install.json` | `install-cli` | Never on `PATH`; never updated in place |
 | `~/.prodcaptain/tmp/` | Downloads and extraction in progress | `install-cli` | Safe to delete |
 | `~/.prodcaptain/checkhome/<project>/` | `HOME` for sandboxed checks: build, module and test-tool caches | check children | Safe to delete |
-| `~/.prodcaptain/sock/<8hex>.sock` | Control sockets for interactive steps | attach process | Mode 0600 |
+| `/tmp/prodcaptain-<uid>/<24hex>.sock` | Control sockets for interactive steps | attach process | Not under `PRODCAPTAIN_HOME`, so the path stays under 104 bytes. The folder must be a real directory owned by the user, mode 0700; sockets have mode 0600. |
 | `<git-dir>/factory-claim/owner.json` | Worktree claim | `claim.take`, `claim.release` | Shared with OldFactory on purpose |
 | `<worktree>/.prodcaptain/runs/<run-id>/` | What an agent reads during a step: inputs and scratch copies | built-ins | Added to `.git/info/exclude` |
 
@@ -696,7 +723,7 @@ Inside a run folder:
 ├── snapshot/            workflows/ skills/ schemas/ + manifest.json (sha256 per file)
 ├── pins.json            roles, account order, models, efforts, budgets, CLI version/path/source, profile sha256; changes[]
 ├── state.json           engine state + status + park{kind, step, reason, next, data}
-├── events.jsonl         {seq, ts, type, path[], data}, tailed by serve
+├── events.jsonl         {seq, ts, type, path[], data}, tailed by watch
 ├── metrics.json         per step attempt: outcome, duration, usage, account
 ├── driver.log           driver stdout/stderr
 ├── lock                 run lock (flock + PID); closed marker on abandon/complete
@@ -716,9 +743,10 @@ There are no containers.
 
 | Process | Reads and writes | Environment |
 | --- | --- | --- |
-| VS Code extension host | nothing directly: everything comes through `serve` | the optional `prodcaptain.path` setting |
-| `serve` | reads `~/.prodcaptain/**` and the worktree's git state; writes only through `internal/app` | `PRODCAPTAIN_HOME`, optional |
-| Run driver | its run folder (holding the lock), the worktree (holding the claim), `quota.json`, the approvals (read) and the publish lock. It runs `git`, `gh`, `claude`, `codex` and `/usr/bin/sandbox-exec`. | To agents it passes `CLAUDE_CONFIG_DIR` or `CODEX_HOME` per account, and `PRODCAPTAIN_CONTROL_SOCKET`, `_RUN_ID`, `_STEP_ID`, `_ATTEMPT_ID` and `_TOKEN` |
+| VS Code extension host | nothing directly: everything comes through `prodcaptain` commands and `watch` | the optional `prodcaptain.path` setting |
+| `prodcaptain <command> --json` | reads `~/.prodcaptain/**` and the worktree's git state; writes only through `internal/app` | `PRODCAPTAIN_HOME`, optional |
+| `prodcaptain watch --json` | reads the run folders and `config.json`; writes nothing | `PRODCAPTAIN_HOME`, optional |
+| Run driver | its run folder (holding the lock), the worktree (holding the claim), `quota.json`, the approvals (read) and the publish lock. It runs `git`, `gh`, `claude`, `codex` and `/usr/bin/sandbox-exec`. | To agents it passes `CLAUDE_CONFIG_DIR` or `CODEX_HOME` per account, `PRODCAPTAIN_CONTROL_SOCKET`, `_RUN_ID`, `_STEP_ID`, `_ATTEMPT_ID` and `_TOKEN`, and `PRODCAPTAIN_EXECUTABLE` |
 | Attach process | the same as the driver, for one interactive step. It owns the control socket and the foreground terminal. | as the driver |
 | Agent CLI children | their own process group, `cwd` at the worktree, a per-step timeout. Sessions live under the account's `CLAUDE_CONFIG_DIR/projects/` or `CODEX_HOME/sessions/`. | the cleaned environment ([Agents, roles and accounts](#agents-roles-and-accounts)) |
 | Check children (`sandbox-exec -p <profile> /bin/sh -c <check command>`) | the worktree; `HOME` is `~/.prodcaptain/checkhome/<project>/` | only `PATH`, `LANG`, `TERM`, `TMPDIR`, `USER`, `LOGNAME`, `SHELL` and `LC_*`, plus `PRODCAPTAIN_IN_SANDBOX=1` |
@@ -739,19 +767,18 @@ ProdCaptain/
 ├── embed.go                package prodcaptain: //go:embed skills workflows schemas → Content fs.FS
 ├── cmd/prodcaptain/           main.go → internal/app.Main
 ├── internal/
-│   ├── app/                command dispatcher, flags, JSON envelope; one function per command
-│   ├── runs/               run folder, snapshot, pins, lifecycle, status, driver spawn
+│   ├── app/                command dispatcher, flags, JSON envelope; one function per command; view models, pickers, terminal specs
+│   ├── runs/               run folder, snapshot, pins, lifecycle, status, driver spawn, watch
 │   ├── engine/             absorbed AR packages + NOTICE (MIT)
 │   ├── agentcli/           absorbed AR adapters (claude, codex, shared), pins.go, quota classifiers, environment cleanup, testdata per CLI version
 │   ├── accounts/           account registry, sign-in status, quota.json, rotation, path guard
 │   ├── install/            install-cli
-│   ├── steps/              built-in registry; one file per family; versioned names
-│   ├── factory/            claim/ sandbox/ checks/ deliver/ review/ publish/ contract/ intake/ design/ inception/ onboarding/ milestone/ acceptance/ selection/
+│   ├── steps/              built-in registry types only; versioned names
+│   ├── factory/            each registers its own built-ins: claim/ sandbox/ checks/ deliver/ review/ publish/ contract/ intake/ design/ inception/ onboarding/ milestone/ acceptance/ selection/
 │   ├── profile/            profiles, user settings, merge and pins, format version and import
 │   ├── schema/             JSON Schema subset validator + per-schema rules
 │   ├── journeys/           journeys draft model, IDs, rendering, graph model
-│   ├── serve/              JSON-RPC server, run watcher, view models
-│   ├── doctor/             doctor checks, leak check, sandbox self-test
+│   ├── doctor/             one check registry (doctor, preflight.run, run start), leak check, sandbox self-test
 │   ├── ghx/ gitx/          gh and git wrappers: write pacing, rate-limit handling, test stubs
 │   ├── extension/          embedded VSIX (release build tag) and extension install
 │   └── update/             prodcaptain update
@@ -790,7 +817,7 @@ There is no hosted CI ([ADR-010](adr/ADR-010-local-release-and-ssh-signing.md)).
 | `go-test` | `go test ./...` | no |
 | `govulncheck` | `go tool govulncheck ./...`, in text mode; a reachable vulnerability fails | yes, for the vulnerability database |
 | `leak-check` | `go run ./cmd/prodcaptain doctor --leak-check` | no |
-| `vscode-test` | typecheck; the webview tests against recorded JSON-RPC fixtures; `@vscode/test-cli` against a real `prodcaptain serve` | yes, while `@vscode/test-electron` downloads VS Code into the check home |
+| `vscode-test` | typecheck; the command-table test; the webview tests against recorded JSON envelope and `watch` fixtures; `@vscode/test-cli` against a real `prodcaptain` binary | yes, while `@vscode/test-electron` downloads VS Code into the check home |
 | `secret-scan` | the reserved secret scan | no |
 
 - **Readiness.** The readiness comment lists these results for the PR's head tree, and the operator merges only at readiness.
@@ -831,7 +858,7 @@ Its public half is committed in `release/allowed_signers` and embedded in the bi
 
 After that, `prodcaptain update`. For a binary downloaded with a browser, the guide gives the fix: `xattr -d com.apple.quarantine prodcaptain`.
 
-**The extension.** The VSIX is embedded in the signed binary, so one signature covers both, and they can never be at different protocol versions.
+**The extension.** The VSIX is embedded in the signed binary, so one signature covers both, and they can never disagree on the CLI commands and envelope version.
 
 **Acceptance** (D14):
 
@@ -862,8 +889,8 @@ flowchart LR
     TERM["Transient terminal"]
   end
   subgraph BIN["prodcaptain (one Go binary)"]
-    SERVE["serve --stdio (one per workspace)"]
-    APP["internal/app: the CLI commands, the only mutation path"]
+    APP["prodcaptain CMD --json (internal/app): the only API and the only mutation path"]
+    WATCH["prodcaptain watch --json: read-only stream, one per window"]
   end
   DRV["Run driver: one detached process per active run"]
   ATT["resume --attach: one interactive step"]
@@ -878,9 +905,10 @@ flowchart LR
   OP -. "or any terminal" .-> APP
   WV <-->|postMessage| EXT
   TREE --- EXT
-  EXT <-->|"JSON-RPC over stdio"| SERVE
-  SERVE -->|"in-process calls"| APP
-  SERVE -->|"tails events.jsonl"| HOME
+  EXT -->|"argv in, JSON envelope out"| APP
+  EXT -->|"one per window"| WATCH
+  WATCH -->|"polls run folders, tails events.jsonl"| HOME
+  APP --> HOME
   APP -->|"spawn, setsid"| DRV
   TERM --> ATT
   ATT -->|"spawns the rest of the run"| DRV
@@ -957,7 +985,6 @@ These limits shape the design. The evidence and sources are in [SA Platform and 
 - Terminals are relaunched on restore unless `isTransient` is set.
 - Hidden webviews receive no messages.
 - A side-loaded VSIX is not signature-checked.
-- `vscode-jsonrpc` 10 speaks `Content-Length` framing only.
 
 ## Technology set
 
@@ -965,13 +992,13 @@ Repository-wide tooling default: the Go toolchain (`go 1.27.0`, `toolchain go1.2
 
 | Technology | Kind | Owns | Justification |
 | --- | --- | --- | --- |
-| Go 1.27 (`go 1.27.0`, `toolchain go1.27.5`) | language, runtime, build and package toolchain | the `prodcaptain` binary: engine, built-in steps, factory core, `serve`, CLI, schema validation, doctor, leak check, `install-cli`, `update`, acceptance; all Go tests and repository tooling | `docs/brief.md#constraints` (Implementation: Go only); `docs/adr/ADR-001-absorbed-engine.md` |
+| Go 1.27 (`go 1.27.0`, `toolchain go1.27.5`) | language, runtime, build and package toolchain | the `prodcaptain` binary: engine, built-in steps, factory core, CLI and `watch`, schema validation, doctor, leak check, `install-cli`, `update`, acceptance; all Go tests and repository tooling | `docs/brief.md#constraints` (Implementation: Go only); `docs/adr/ADR-001-absorbed-engine.md` |
 | Local filesystem: JSON, JSONL and YAML files under `~/.prodcaptain`, run folders, `<git-dir>/factory-claim` | data store | settings, profiles, account registry, quota state, runs, snapshots, events, approvals, claims, installed CLI copies | `docs/adr/ADR-002-run-process-model.md`; `docs/adr/ADR-003-run-folder-and-snapshot.md`; `docs/adr/ADR-015-install-cli.md` |
 | git CLI | external service (local tool) | all git reads and writes: branches, trees, commits, pushes, worktree state | `docs/2026-12-14-prodcaptain-solution-architecture.md#built-in-steps` |
-| GitHub (Free plan), through the `gh` CLI 2.x (REST, GraphQL, Projects v2, Dependabot, Releases) | external service | issues, PRs, comments, labels, milestones, Project placement, pickers, dependency alerts, private release hosting and download; the download of the pinned Codex package from the public `openai/codex` releases (`install-cli codex`) | `docs/brief.md#journeys` (J3–J7); `docs/adr/ADR-010-local-release-and-ssh-signing.md`; `docs/adr/ADR-015-install-cli.md` |
+| GitHub (Free plan), through the `gh` CLI 2.x (REST, GraphQL, Projects v2, Dependabot, Releases) | external service | issues, PRs, comments, labels, milestones, Project placement, pickers, dependency alerts, private release hosting and download; the download of the pinned Codex package from the public `openai/codex` releases (`install-cli codex`), and the newest Codex release for the SEC-2 check | `docs/brief.md#journeys` (J3–J7); `docs/adr/ADR-010-local-release-and-ssh-signing.md`; `docs/adr/ADR-015-install-cli.md` |
 | Claude Code CLI (one pinned tested version, at least 2.1.326, run from ProdCaptain's verified copy) | external service | the implementer, designer, challenger, verifier and drafter roles by default; interactive steps | `docs/brief.md#constraints` (Agent CLIs); `docs/adr/ADR-015-install-cli.md` |
 | Codex CLI (one pinned tested version, run from ProdCaptain's verified copy) | external service | the reviewer role by default; any role reassigned to it; the quota probe (`codex app-server`) | `docs/brief.md#constraints` (Agent CLIs); `docs/adr/ADR-008-accounts-and-quota.md` |
-| Claude Code release bucket (`https://downloads.claude.ai/claude-code-releases/`, Anthropic) | external service | `install-cli claude`: the pinned `darwin-arm64/claude` binary and its release `manifest.json` | `docs/adr/ADR-015-install-cli.md` |
+| Claude Code release bucket (`https://downloads.claude.ai/claude-code-releases/`, Anthropic) | external service | `install-cli claude`: the pinned `darwin-arm64/claude` binary and its release `manifest.json`; the `latest` version for the SEC-2 check | `docs/adr/ADR-015-install-cli.md` |
 | macOS Seatbelt (`/usr/bin/sandbox-exec`) | runtime (platform service) | the check sandbox: agent-run checks (`prodcaptain check`) and factory-run certification checks | `docs/adr/ADR-014-sandboxed-certification-checks.md` |
 | TypeScript 5 | language | `vscode/`: the extension shim and the webview UI | `docs/adr/ADR-007-extension-stack.md` |
 | Node.js 24 with npm | runtime and package toolchain | `vscode/` build, tests and packaging (development and checks only; the shim runs in VS Code's extension host) | `docs/adr/ADR-007-extension-stack.md` |
@@ -985,7 +1012,7 @@ Supporting components (startup, installation, build, test, CI, migration and ope
 These are libraries inside approved languages, not members:
 
 - **Go, kept from AR:** `yaml.v3`, `go-toml/v2`, `google/uuid`, `go-isatty`, `golang.org/x/sys`, `rogpeppe/go-internal`, and `go-cmp` (tests only). The [dependency allowlist](#repository-and-package-layout) enforces this list.
-- **TypeScript:** `vscode-jsonrpc`, `@dagrejs/dagre`, `@vscode/test-cli`, `@vscode/test-electron`, and Playwright (tests).
+- **TypeScript:** `@dagrejs/dagre`, `@vscode/test-cli`, `@vscode/test-electron`, and Playwright (tests).
 
 ## Production requirements
 
@@ -1011,7 +1038,7 @@ Nothing ships between stages, so every row ships in release 1.0. The owner of ev
 | Deployment and configuration: a signed binary built from a signed tag, with the extension package embedded in it | Stage 7 | Not applicable: on GitHub Free, "protected" is met as "signed by the release key" (ADR-010) | [Release, signing and acceptance](#release-signing-and-acceptance); [Release tool](#release-tool-toolsrelease) | Release-tool tests: it refuses an unsigned tag, a tag signed by another key, a tag not at `origin/main`, and a dirty tree. `prodcaptain update` tests: it refuses a tampered tarball or signature. |
 | Deployment and configuration: private distribution to invited people | Stage 7 | Not applicable: no numeric target (brief) | Private releases on GitHub Free, no Marketplace; `gh release download`, then `prodcaptain update`; `prodcaptain extension install`; `prodcaptain skills link` | Stage 7 walkthrough: a first-time operator installs from the release using only the user guide |
 | Deployment and configuration: user settings for all projects, profile overrides, and pins at run start | Stage 3 | Not applicable: no numeric target (brief) | [Settings and profiles](#settings-and-profiles-internalprofile); [Run folder and snapshot](#run-folder-and-snapshot) | Go tests of the merge order and of pin immutability. Extension end-to-end test: a model changed mid-run leaves the running node on its pin, and the next run uses the new one. |
-| Implementation: every UI action is also a CLI command | Stage 3 | Not applicable: no numeric target (brief) | [serve (internal/serve)](#serve-internalserve) | Table test: every `serve` mutation maps to an `internal/app` command |
+| Implementation: every UI action is also a CLI command | Stage 3 | Not applicable: no numeric target (brief) | [Extension interface](#extension-interface-cli-commands-and-watch): the CLI is the extension's only API (ADR-006) | Go test: every allowed action in every view model names a CLI command. TypeScript test: the shim's command table holds only CLI commands, and builds `argv` with no shell. |
 | Security: each provider CLI signs in itself; ProdCaptain never reads, copies or stores tokens | Stage 3 | Not applicable: a rule with no numeric target; the security baseline sets no threshold for it | [Agents, roles and accounts](#agents-roles-and-accounts) | Go test: the path guard in `internal/accounts` fails any ProdCaptain access under a sign-in folder except the three reads E5 names. Lint test: no `auth.json`, `.credentials.json` or Keychain API reference in Go code. Manual sign-in drill per provider (Stage 3). |
 | Security: agents never write externally; ProdCaptain makes every external write, with reconciliation | Stage 2 | Not applicable: a rule with no numeric target; the security baseline sets no threshold for it | [Built-in steps](#built-in-steps-internalsteps) (writes to GitHub and git); environment cleanup; `guard.no_git_moves` after every edit step | Go tests with the recording `gh` stub: writes occur only inside the listed built-ins; a fixture agent that commits fails the guard |
 | Security: the reviewer and challenger are read-only and run separately; reduced independence is recorded | Stage 2 | Not applicable: a rule with no numeric target; the security baseline sets no threshold for it | [Agents, roles and accounts](#agents-roles-and-accounts): read-only argument sets, the fail-closed tool check, the Codex permission profile, separate sessions, `independence.json`, the readiness comment | Fixture tests: an attempted write gives `permission_violation`; the OldFactory #243 credential-read fixtures for both CLIs, in fresh and resumed sessions |
@@ -1020,7 +1047,7 @@ Nothing ships between stages, so every row ships in release 1.0. The owner of ev
 | Security: a secret scan runs before every commit | Stage 2 | Not applicable: a rule with no numeric target; the security baseline sets no threshold for it | `secret-scan`, a reserved check ID ported to Go (`prodcaptain secret-scan`), always required by `checks.require` in `deliver.commit` (D13) | Go test: a planted fixture secret refuses the commit; the scan prints paths, never values |
 | Security: release artifacts are signed | Stage 7 | Not applicable: a rule with no numeric target; the security baseline sets no threshold for it | [Release, signing and acceptance](#release-signing-and-acceptance): the SSH-signed tag and `checksums.txt.sig` | The release-tool and `prodcaptain update` tests above |
 | Security: dependencies are pinned, with automated update alerts (Go and npm) | Stage 1 | Zero reachable vulnerabilities, and no module outside the dependency allowlist | `go.sum` and `package-lock.json`; Dependabot alerts and version updates for `gomod` and `npm`; the `govulncheck` check; the [dependency allowlist](#repository-and-package-layout) | The `govulncheck` check fails on a reachable vulnerability, on every PR and in the release tool; the allowlist test; `.github/dependabot.yml` present |
-| Security: the pinned agent CLIs are dependencies with automated update alerts | Stage 3 | Open: SEC-2 has no design yet. Which component checks for a newer Claude Code or Codex release, and which member of the technology set owns that check? | SEC-2 | Open: as the threshold |
+| Security: the operator is alerted automatically when a newer release of a pinned agent CLI is published (SEC-2) | Stage 3 | A warning within a day of the release, at the operator's next `doctor`, Home view or run start | [Agents, roles and accounts](#agents-roles-and-accounts) (newer releases): `cli.newer_release` in the shared check registry, using the Claude release bucket's `latest` and `gh`'s latest `openai/codex` release, which those two members own (ADR-015) | Go tests against a local HTTPS server and the recording `gh` stub: a newer version warns, naming both versions; the same version is silent; a second check within 24 h makes no request; a network failure gives a "couldn't check" warning, and the run starts |
 | Security: `.gitignore` ignores `.env` and `.env.local` | Stage 1 | Both files ignored | SEC-1 | The security baseline's check: `git check-ignore --no-index -q .env` and `git check-ignore --no-index -q .env.local` both exit 0 |
 | Security: project-agnostic content | Stage 1 onward | Zero leak-check matches | [Doctor and leak check](#doctor-and-leak-check-internaldoctor), with the product's name removed (ADR-012) and OldFactory profiles read while OldFactory is in use (D15) | The `leak-check` factory check and the release tool; unit tests: a `prodcaptain` self-profile does not match, and a planted project term fails |
 | Security: `install-cli` installs only the pinned, verified vendor build, and writes only in ProdCaptain's own folders | Stage 3 | Zero installed or executed files whose sha256 differs from the pin; zero writes outside `~/.prodcaptain/cli/` and `~/.prodcaptain/tmp/` | [CLI installer (internal/install)](#cli-installer-internalinstall); ADR-015 | Go tests against a local HTTPS server and the recording `gh` stub: a tampered binary, a vendor-checksum mismatch, a body over the size cap, a redirect to another host, and an archive entry or link escaping the folder are each refused with nothing installed. The path guard fails any write under a sign-in folder or a `PATH` folder. Manual drill (Stage 3) on a macOS user with no CLIs: install both; `--version` matches the pins; `~/.claude`, `~/.codex` and `~/.local/bin` are unchanged. |

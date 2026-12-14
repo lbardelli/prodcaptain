@@ -33,14 +33,15 @@ AR's `interactive.DirectRunner` needs a TTY, and AR refused to start without one
 - **Completion.** The step ends when the agent calls `prodcaptain step complete` over the control socket.
   - **Claude:** the Stop hook `prodcaptain internal turn-committed`, with `--allowedTools Bash(prodcaptain step complete*)`.
   - **Codex:** `-c notify=…` on the command line, never a file in `CODEX_HOME`.
+  - **Claude's usage:** Claude's status line runs `prodcaptain internal statusline-record`, which records the step's token usage (change E13).
 - **Hand-back.** The attach process validates the step's output, starts the detached driver for the rest of the run, and exits.
-- **Control sockets** live at `~/.prodcaptain/sock/<8 hex>.sock`, with mode 0600 (change E10).
+- **Control sockets** live at `/tmp/prodcaptain-<uid>/<24 hex>.sock`, with mode 0600 (change E10). The folder is not under `PRODCAPTAIN_HOME`, so the path stays under macOS's 104-byte limit even with a temporary home. It must be a real directory owned by the user, with mode 0700.
 - **Terminals** are opened with `isTransient: true`, so VS Code never relaunches an agent session when a workspace reopens.
 
 ## Consequences
 
 - If a terminal closes before its step completes, the run can be resumed at that step.
-- `run/resume` returns a terminal spec when the next step is interactive.
+- `prodcaptain resume <run> --json` returns a terminal spec when the next step is interactive.
 - The operator can run any interactive step from a plain terminal, without VS Code.
 
 ## Approval record

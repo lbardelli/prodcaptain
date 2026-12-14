@@ -35,7 +35,12 @@ supersedes: null
   - It never writes to `PATH` folders, sign-in folders or another program's install.
   - It never runs vendor install scripts.
   - It never installs `gh`, which every operator needs before ProdCaptain. `doctor` links to `gh`'s official instructions.
-- **The technology set.** It gains Anthropic's Claude Code release bucket, which owns `install-cli claude`. GitHub's row also owns the download of the pinned Codex package from `openai/codex`.
+- **Newer releases (SEC-2).** A check in `doctor`'s registry, `cli.newer_release`, compares each pin with the vendor's newest release, at most once a day:
+  - Claude's comes from the release bucket's `latest` object, a plain version string;
+  - Codex's comes from `gh api repos/openai/codex/releases/latest`, the newest release that isn't a prerelease.
+
+  `doctor`, Home and run start show a newer version as a warning, never a refusal. A check that fails gives a "couldn't check" warning.
+- **The technology set.** It gains Anthropic's Claude Code release bucket, which owns `install-cli claude` and Claude's newest-release check. GitHub's row also owns the download of the pinned Codex package from `openai/codex`, and Codex's newest-release check.
 
 The steps, checks and refusals are in [architecture, CLI installer](../architecture.md#cli-installer-internalinstall).
 
@@ -49,6 +54,7 @@ The steps, checks and refusals are in [architecture, CLI installer](../architect
   2. check the `codesign -dv` team (Anthropic's is `Q6L2SF6YDW`);
   3. record the fixtures with the installed copy.
 - A vendor distribution change makes `install-cli` fail closed, and `doctor`'s link is the fallback.
+- The operator learns of a newer vendor release within a day of using ProdCaptain (SEC-2). Moving to it is still a release-time step: a new pin, and new fixtures.
 - **Account 1's sign-in folder is shared** by the pinned copy and the operator's own CLI. The Stage 3 drill checks that a sign-in made with the operator's own install shows as signed in to ProdCaptain's copy without a Keychain prompt. If it doesn't, the operator signs in once through `prodcaptain account login`.
 
 ## Alternatives

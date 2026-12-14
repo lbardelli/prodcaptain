@@ -33,6 +33,7 @@ supersedes: null
 - **Where the terms come from.** Every profile in `~/.prodcaptain/projects/` and, while OldFactory is in use, every OldFactory profile in `~/.factory/projects/` (D15).
 - **The product's own vocabulary is removed.** `prodcaptain` is taken out of the term set, and the check reports what it dropped. Owners and other repository names are still searched.
 - **What it scans:** `skills`, `workflows`, `schemas`, `cmd`, `internal`, `tools`, `vscode` and `testdata`.
+- **One file is skipped:** `internal/engine/NOTICE`, which must keep Agent Runner's name and authors under its MIT licence ([ADR-001](ADR-001-absorbed-engine.md)). AR's other product strings are renamed at import, so nothing else needs an exception.
 - **Where it runs.** `prodcaptain doctor --leak-check` runs as the `leak-check` factory check and in the release tool.
 
 ## Consequences
@@ -40,6 +41,7 @@ supersedes: null
 - A ProdCaptain profile for ProdCaptain is possible, so doc triage can run on ProdCaptain itself.
 - The release repository's name is set at build time (`-ldflags -X`), never in the source.
 - A planted project term still fails the check.
+- A profile that names Agent Runner's repository does not fail on the absorbed engine's notice.
 
 ## Approval record
 

@@ -7,7 +7,7 @@ accepted_on: null
 accepted_commit: null
 deciders: operator
 issue: null
-evidence: docs/2026-12-14-prodcaptain-solution-architecture.md#serve-and-the-extension
+evidence: docs/2026-12-14-prodcaptain-solution-architecture.md#watch-and-the-extension
 supersedes: null
 ---
 
@@ -31,7 +31,8 @@ The extension holds no business logic. VS Code extensions run TypeScript or Java
 ## Decision
 
 - **A TypeScript 5 shim.** It:
-  - finds and spawns `prodcaptain serve`;
+  - finds `prodcaptain` and checks `prodcaptain version --json`;
+  - runs `prodcaptain <command> --json` for every read and action, with `spawn(binary, argv)` and no shell, and keeps one `prodcaptain watch --json` per window ([ADR-006](ADR-006-cli-json-api-and-watch.md));
   - registers commands and a native TreeView sidebar;
   - hosts one `WebviewPanel` with an internal router for the four screens;
   - opens transient terminals from specs that Go supplies.

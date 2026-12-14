@@ -43,7 +43,7 @@ OldFactory's leak check searches code for every local profile's repository owner
 
 - Imported content diffs cleanly against the OldFactory baseline `a903784`, and native skill links keep the form `<checkout>/skills/<name>`.
 - No owner name appears in any import path.
-- One commit is one release candidate and one acceptance record. A protocol change and its UI change land in one PR.
+- One commit is one release candidate and one acceptance record. A CLI change and the UI change that uses it land in one PR.
 - Checks run two toolchains: Go and Node.
 - Revisit this decision if:
   - the extension needs its own release cadence or a public Marketplace listing;
@@ -52,7 +52,7 @@ OldFactory's leak check searches code for every local profile's repository owner
 
 ## Alternatives
 
-- **Two delivery repositories,** `ProdCaptain` and `prodcaptain-vscode`. Rejected: each protocol change takes two PRs, and "accepted at the commit it ships" becomes two commits.
+- **Two delivery repositories,** `ProdCaptain` and `prodcaptain-vscode`. Rejected: each CLI change that the UI uses takes two PRs, and "accepted at the commit it ships" becomes two commits.
 - **A separate content repository,** `prodcaptain-skills`. Rejected: `go:embed` can't read another repository, so it needs a vendoring step and a pin, and the native and embedded skills can drift apart.
 
 ## Approval record

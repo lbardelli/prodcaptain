@@ -33,7 +33,7 @@ AR can already park a run. A step that returns `OutcomeAborted` stays incomplete
 
 - **Four kinds of process:**
   - the CLI, one command at a time;
-  - `serve`, one per VS Code workspace;
+  - `prodcaptain watch --json`, one per VS Code window, read-only;
   - the run driver, one per active run;
   - the attach process, one per interactive step.
 
@@ -46,7 +46,7 @@ AR can already park a run. A step that returns `OutcomeAborted` stays incomplete
   - `answer`;
   - `resume --attach`;
   - `resume`.
-- **The CLI (`internal/app`) is the only way to change state.** `serve` calls the same functions in-process.
+- **The CLI (`internal/app`) is the only way to change state,** and the extension's only API ([ADR-006](ADR-006-cli-json-api-and-watch.md)).
 - **A crashed driver** leaves `state.json` at `running` with no lock held, so the run shows as `interrupted`. An orphaned agent process group is killed only when its recorded start time matches.
 
 ## Consequences
