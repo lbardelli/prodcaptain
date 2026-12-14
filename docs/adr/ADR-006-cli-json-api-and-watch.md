@@ -17,7 +17,7 @@ supersedes: null
 
 **Proposed** on 2026-12-14, in project inception. It is accepted when the operator approves the PR that adds it.
 
-This version replaces the first draft of ADR-006, "serve speaks JSON-RPC 2.0 over stdio", before acceptance. The [Release 1 architecture review](../research/prodcaptain-release-1-architecture-review.md#52-s1-the-cli-is-the-only-api) (S1) recommended the change, and the operator accepted it.
+This version replaces the first draft of ADR-006, "serve speaks JSON-RPC 2.0 over stdio", before acceptance. An architecture review of the solution architecture recommended the change, and the operator accepted it.
 
 ## Context
 

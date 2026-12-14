@@ -26,7 +26,7 @@ The brief asks for two things here:
 
 AR is MIT-licensed (brief, Constraints: Existing assets).
 
-At `v0.6.1` (`ce610f2`), AR has 63,609 lines of production Go. The code the journeys reach is about 20,400–24,000 of them, with about 41,500–44,400 lines of tests that pass today ([research §4 and §7](../research/2026-12-14-prodcaptain-reuse.md); [review §5.3 and §6.1](../research/prodcaptain-release-1-architecture-review.md#53-s2-absorb-only-reachable-ar-code)). Together it provides:
+At `v0.6.1` (`ce610f2`), AR has 63,609 lines of production Go. The code the journeys reach is about 20,400–24,000 of them, with about 41,500–44,400 lines of tests that pass today ([research §4 and §7](../research/2026-12-14-prodcaptain-reuse.md); [SA, Engine](../2026-12-14-prodcaptain-solution-architecture.md#engine)). Together it provides:
 
 - resume;
 - nested state, loops and repair;
