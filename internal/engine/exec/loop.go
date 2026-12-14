@@ -198,7 +198,14 @@ func executeForEachLoop(
 	prefix := audit.BuildPrefix(nestingToAudit(ctx), step.ID)
 	startTime := time.Now()
 
+	savedPosition := ctx.ResumeChildState
 	resumeIter, resumeBody, recordedLoopVar, resumed := consumeLoopResume(ctx, step.ID)
+	if resumed && ctx.Halt.ResolveResumedLoop(StepIDPath(ctx, step), forEachResumeReach(matches, resumeIter, resumeBody, recordedLoopVar, asVar, asIndex)) {
+		// The nested --until leaf is passed under the current matches: start
+		// nothing and keep the saved position, so a later resume continues it.
+		ctx.LastSubWorkflowChild = savedPosition
+		return LoopResult{Outcome: OutcomeAborted, LastIteration: -1}, nil
+	}
 	if resumeIter > opts.ResumeFromIteration {
 		opts.ResumeFromIteration = resumeIter
 	}
@@ -230,10 +237,7 @@ func executeForEachLoop(
 	}
 
 	for i := startIter; i < len(matches); i++ {
-		loopVar := map[string]string{asVar: matches[i]}
-		if asIndex != "" {
-			loopVar[asIndex] = strconv.Itoa(i)
-		}
+		loopVar := forEachLoopVar(matches, i, asVar, asIndex)
 		recordLoopIterationProgress(ctx, step.ID, i, len(matches), loopVar, false)
 		iterCtx := model.NewLoopIterationContext(ctx, model.LoopIterationOptions{
 			StepID:    step.ID,
@@ -273,6 +277,31 @@ func executeForEachLoop(
 
 	emitLoopEnd(ctx, prefix, startTime, step, completed, false, "success")
 	return LoopResult{Outcome: OutcomeSuccess, LastIteration: len(matches) - 1}, nil
+}
+
+func forEachLoopVar(matches []string, i int, asVar, asIndex string) map[string]string {
+	loopVar := map[string]string{asVar: matches[i]}
+	if asIndex != "" {
+		loopVar[asIndex] = strconv.Itoa(i)
+	}
+	return loopVar
+}
+
+// forEachResumeReach says what the current matches leave of the iteration a
+// resumed for-each loop saved: it is gone, it restarts because its file
+// changed (as attachForEachResume decides), a later iteration follows it, or
+// it simply continues as the loop's last.
+func forEachResumeReach(matches []string, resumeIter int, resumeBody *model.NestedStepState, recordedLoopVar map[string]string, asVar, asIndex string) model.LoopReach {
+	switch {
+	case resumeIter >= len(matches):
+		return model.LoopReachGone
+	case resumeIter+1 < len(matches):
+		return model.LoopReachMore
+	case resumeBody != nil && len(recordedLoopVar) > 0 && !maps.Equal(recordedLoopVar, forEachLoopVar(matches, resumeIter, asVar, asIndex)):
+		return model.LoopReachMore
+	default:
+		return model.LoopReachSame
+	}
 }
 
 func attachForEachResume(iterCtx *model.ExecutionContext, resumeBody *model.NestedStepState, recordedLoopVar, loopVar map[string]string, stepID string, iteration int, log Logger) {
@@ -864,7 +893,11 @@ func buildIterationFlushChain(
 func applyIterationBodyResume(iterCtx *model.ExecutionContext, resumeBody *model.NestedStepState) {
 	restorePersistedSessions(iterCtx, resumeBody)
 	iterCtx.RestorePreviousStep(resumeBody.PreviousStep)
-	if resumeBody.Child != nil {
+	if resumeBody.Iteration != nil {
+		// The body step is a loop: it reads its iteration from its own entry,
+		// as in a sub-workflow or a group.
+		iterCtx.ResumeChildState = resumeBody
+	} else if resumeBody.Child != nil {
 		iterCtx.ResumeChildState = resumeBody.Child
 	}
 }

@@ -447,25 +447,55 @@ func TestResumeNestedUntilAgainstSavedPosition(t *testing.T) {
 		return map[string]string{"flow-v1.0.yaml": "name: flow\nparams:\n  - name: rounds\n    default: \"1\"\nsteps:\n  - id: cycle\n    loop:\n      " + loop +
 			"\n    steps:\n      - id: work\n        command: echo work\n      - id: review\n        command: echo review\n      - id: extra\n        command: echo extra\n  - id: last\n    command: echo last\n"}
 	}
-	subLoop := map[string]string{
-		"child-v1.0.yaml": strings.Replace(loop("max: 2\n      max_param: rounds")["flow-v1.0.yaml"], "name: flow", "name: child", 1),
-		"flow-v1.0.yaml":  "name: flow\nsteps:\n  - id: sub\n    workflow: child-v1.0.yaml\n  - id: after\n    command: echo after\n",
+	subLoop := func(loopLines string) map[string]string {
+		return map[string]string{
+			"child-v1.0.yaml": strings.Replace(loop(loopLines)["flow-v1.0.yaml"], "name: flow", "name: child", 1),
+			"flow-v1.0.yaml":  "name: flow\nsteps:\n  - id: sub\n    workflow: child-v1.0.yaml\n  - id: after\n    command: echo after\n",
+		}
 	}
+	forEach := "max: 2\n      over: \"*.md\"\n      as: task"
+	// Both loops read the same mock glob: each matches one file or two.
+	nestedForEach := map[string]string{"flow-v1.0.yaml": "name: flow\nsteps:\n  - id: outer\n    loop:\n      max: 2\n      over: \"*.md\"\n      as: doc\n    steps:\n" +
+		"      - id: cycle\n        loop:\n          max: 2\n          over: \"*.md\"\n          as: task\n        steps:\n" +
+		"          - id: work\n            command: echo work\n          - id: review\n            command: echo review\n          - id: extra\n            command: echo extra\n" +
+		"  - id: last\n    command: echo last\n"}
 	// A for-each loop with one match runs one iteration, whatever its max.
 	oneMatch := &mockGlob{matches: []string{"task-1.md"}}
+	// A for-each loop matches its files again on resume: these globs stand for
+	// a file added, a file replaced and every file removed since the stop.
+	twoMatches := &mockGlob{matches: []string{"task-1.md", "task-2.md"}}
+	otherMatch := &mockGlob{matches: []string{"task-2.md"}}
+	noMatch := &mockGlob{}
 	for _, tc := range []struct {
 		name, first, resume string
 		files               map[string]string
-		glob                *mockGlob
+		glob, resumeGlob    *mockGlob
 		wantErr, want       string
+		// recovered is what a resume without --until runs after a refusal.
+		recovered string
 	}{
-		{"sub-workflow, leaf already passed", "sub/sibling", "sub/interactive", sub, nil, "already past", ""},
-		{"sub-workflow, leaf ahead", "sub/sibling", "sub/tail", sub, nil, "", "echo tail"},
-		{"loop, last iteration past the leaf", "cycle/review", "cycle/work", loop("max: 1"), nil, "already past", ""},
-		{"loop, an iteration left reaches the leaf", "cycle/review", "cycle/work", loop("max: 2"), nil, "", "echo extra,echo work"},
-		{"loop, max_param leaves no iteration under max", "cycle/review", "cycle/work", loop("max: 2\n      max_param: rounds"), nil, "already past", ""},
-		{"loop in sub-workflow, max_param leaves no iteration", "sub/cycle/review", "sub/cycle/work", subLoop, nil, "already past", ""},
-		{"for-each, one match leaves no iteration under max", "cycle/review", "cycle/work", loop("max: 2\n      over: \"*.md\"\n      as: task"), oneMatch, "already past", ""},
+		{name: "sub-workflow, leaf already passed", first: "sub/sibling", resume: "sub/interactive", files: sub, wantErr: "already past"},
+		{name: "sub-workflow, leaf ahead", first: "sub/sibling", resume: "sub/tail", files: sub, want: "echo tail"},
+		{name: "loop, last iteration past the leaf", first: "cycle/review", resume: "cycle/work", files: loop("max: 1"), wantErr: "already past"},
+		{name: "loop, an iteration left reaches the leaf", first: "cycle/review", resume: "cycle/work", files: loop("max: 2"), want: "echo extra,echo work"},
+		{name: "loop, max_param leaves no iteration under max", first: "cycle/review", resume: "cycle/work", files: loop("max: 2\n      max_param: rounds"), wantErr: "already past"},
+		{name: "loop in sub-workflow, max_param leaves no iteration", first: "sub/cycle/review", resume: "sub/cycle/work", files: subLoop("max: 2\n      max_param: rounds"), wantErr: "already past"},
+		{name: "for-each, one match leaves no iteration under max", first: "cycle/review", resume: "cycle/work", files: loop(forEach), glob: oneMatch,
+			wantErr: "already past", recovered: "echo extra,echo last"},
+		{name: "for-each, a file added since the stop reaches the leaf", first: "cycle/review", resume: "cycle/work", files: loop(forEach), glob: oneMatch, resumeGlob: twoMatches,
+			want: "echo extra,echo work"},
+		{name: "for-each, the saved iteration's file replaced restarts it", first: "cycle/review", resume: "cycle/work", files: loop(forEach), glob: oneMatch, resumeGlob: otherMatch,
+			want: "echo work"},
+		{name: "for-each, the saved iteration gone leaves the leaf ahead unreachable", first: "cycle/work", resume: "cycle/review", files: loop(forEach), glob: oneMatch, resumeGlob: noMatch,
+			wantErr: "already past", recovered: "echo last"},
+		{name: "for-each in sub-workflow, one match leaves no iteration", first: "sub/cycle/review", resume: "sub/cycle/work", files: subLoop(forEach), glob: oneMatch,
+			wantErr: "already past", recovered: "echo extra,echo last,echo after"},
+		{name: "nested for-each, both on their last iteration", first: "outer/cycle/review", resume: "outer/cycle/work", files: nestedForEach, glob: oneMatch,
+			wantErr: "already past", recovered: "echo extra,echo last"},
+		{name: "nested for-each, a file added reaches the leaf", first: "outer/cycle/review", resume: "outer/cycle/work", files: nestedForEach, glob: oneMatch, resumeGlob: twoMatches,
+			want: "echo extra,echo work"},
+		{name: "for-each in sub-workflow, a file added since the stop reaches the leaf", first: "sub/cycle/review", resume: "sub/cycle/work", files: subLoop(forEach), glob: oneMatch, resumeGlob: twoMatches,
+			want: "echo extra,echo work"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
@@ -474,6 +504,10 @@ func TestResumeNestedUntilAgainstSavedPosition(t *testing.T) {
 			if glob == nil {
 				glob = &mockGlob{}
 			}
+			resumeGlob := tc.resumeGlob
+			if resumeGlob == nil {
+				resumeGlob = glob
+			}
 			sessionDir := t.TempDir()
 			if result, err := RunWorkflow(&w, map[string]string{}, &Options{
 				WorkflowFile: path, SessionDir: sessionDir, Until: tc.first,
@@ -481,9 +515,10 @@ func TestResumeNestedUntilAgainstSavedPosition(t *testing.T) {
 			}); err != nil || result != ResultSuccess {
 				t.Fatalf("RunWorkflow() = (%q, %v), want success", result, err)
 			}
+			statePath := filepath.Join(sessionDir, "state.json")
 			resumed := &mockRunner{}
-			result, err := ResumeWorkflow(filepath.Join(sessionDir, "state.json"), &Options{
-				Until: tc.resume, ProcessRunner: resumed, GlobExpander: glob, Log: &mockLog{},
+			result, err := ResumeWorkflow(statePath, &Options{
+				Until: tc.resume, ProcessRunner: resumed, GlobExpander: resumeGlob, Log: &mockLog{},
 			})
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
@@ -491,6 +526,20 @@ func TestResumeNestedUntilAgainstSavedPosition(t *testing.T) {
 				}
 				if len(resumed.calls) != 0 {
 					t.Fatalf("a refused resume ran %v", commands(resumed))
+				}
+				if tc.recovered == "" {
+					return
+				}
+				// The refusal keeps the saved position: resume without --until
+				// continues from it and runs no completed step again.
+				recovered := &mockRunner{}
+				if result, err := ResumeWorkflow(statePath, &Options{
+					ProcessRunner: recovered, GlobExpander: resumeGlob, Log: &mockLog{},
+				}); err != nil || result != ResultSuccess {
+					t.Fatalf("ResumeWorkflow() without --until = (%q, %v), want success", result, err)
+				}
+				if got := strings.Join(commands(recovered), ","); got != tc.recovered {
+					t.Fatalf("commands after the refusal = %s, want %s", got, tc.recovered)
 				}
 				return
 			}
@@ -615,6 +664,40 @@ func TestParkResumeKeepsLevelsThatShareAnID(t *testing.T) {
 			})
 			if got := strings.Join(commands(resumed), ","); err != nil || result != ResultSuccess || got != tc.resumed {
 				t.Fatalf("ResumeWorkflow() = (%q, %v), commands %s; want success with %s and no echo before", result, err, got, tc.resumed)
+			}
+		})
+	}
+}
+
+// J5.3: a loop in a loop body saves its own iteration and body position, and
+// resume hands that entry to the inner loop, so no completed step runs again.
+func TestResumeLoopInLoopKeepsInnerPosition(t *testing.T) {
+	for _, tc := range []struct{ name, outer string }{
+		{"counted outer loop", ""},
+		{"for-each outer loop", "\n      over: \"*.md\"\n      as: doc"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			w, path := writeWorkflows(t, map[string]string{"flow-v1.0.yaml": "name: flow\nsteps:\n  - id: outer\n    loop:\n      max: 1" + tc.outer + "\n    steps:\n" +
+				"      - id: cycle\n        loop:\n          max: 1\n        steps:\n" +
+				"          - id: work\n            command: echo work\n          - id: review\n            command: echo review\n          - id: extra\n            command: echo extra\n" +
+				"  - id: last\n    command: echo last\n"}, "flow-v1.0.yaml")
+			glob := &mockGlob{matches: []string{"task-1.md"}}
+			sessionDir := t.TempDir()
+			if result, err := RunWorkflow(&w, map[string]string{}, &Options{
+				WorkflowFile: path, SessionDir: sessionDir, Until: "outer/cycle/review",
+				ProcessRunner: &mockRunner{}, GlobExpander: glob, Log: &mockLog{},
+			}); err != nil || result != ResultSuccess {
+				t.Fatalf("RunWorkflow() = (%q, %v), want success", result, err)
+			}
+			resumed := &mockRunner{}
+			if result, err := ResumeWorkflow(filepath.Join(sessionDir, "state.json"), &Options{
+				ProcessRunner: resumed, GlobExpander: glob, Log: &mockLog{},
+			}); err != nil || result != ResultSuccess {
+				t.Fatalf("ResumeWorkflow() = (%q, %v), want success", result, err)
+			}
+			if got := strings.Join(commands(resumed), ","); got != "echo extra,echo last" {
+				t.Fatalf("resumed commands = %s, want echo extra,echo last without the completed steps", got)
 			}
 		})
 	}

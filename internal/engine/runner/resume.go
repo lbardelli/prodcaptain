@@ -123,7 +123,8 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		saved = state.CurrentStep.Nested
 	}
 	resumeState.fromStep = resolved.StepID
-	if err := validateResumeUntil(&workflow, state.WorkflowFile, opts.Until, resolved.StepID, saved); err != nil {
+	untilLoops, err := validateResumeUntil(&workflow, state.WorkflowFile, opts.Until, resolved.StepID, saved)
+	if err != nil {
 		return nil, err
 	}
 	var previousStep *model.PreviousStepRecord
@@ -147,6 +148,7 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		IntakeParentRunID:      state.IntakeParentRunID,
 		AgentOverride:          state.AgentOverride,
 		Until:                  opts.Until,
+		untilLoops:             untilLoops,
 		SessionIDs:             resumeState.sessionIDs,
 		SessionProfiles:        resumeState.sessionProfiles,
 		CapturedVariables:      resumeState.capturedVars,
@@ -317,18 +319,24 @@ func ResumeWorkflow(stateFilePath string, opts *Options) (WorkflowResult, error)
 		}
 		return ResultFailed, err
 	}
-	return ExecuteFromHandle(h, opts), nil
+	result := ExecuteFromHandle(h, opts)
+	if h.rs.ctx.Halt.UntilRefused() {
+		return result, errUntilPassed(opts.Until)
+	}
+	return result, nil
 }
 
 // validateResumeUntil refuses an --until step the resume point is already
 // past. saved is the recorded state of the step resume starts at, when resume
-// re-enters it; a nested --until inside that step is checked against it.
-func validateResumeUntil(workflow *model.Workflow, workflowFile, until, from string, saved *model.NestedStepState) error {
+// re-enters it; a nested --until inside that step is checked against it. The
+// check it returns names the for-each loops that finish the decision when the
+// run re-enters them.
+func validateResumeUntil(workflow *model.Workflow, workflowFile, until, from string, saved *model.NestedStepState) (model.UntilLoopCheck, error) {
 	if err := validateUntilStep(workflow, workflowFile, until); err != nil {
-		return err
+		return model.UntilLoopCheck{}, err
 	}
 	if until == "" {
-		return nil
+		return model.UntilLoopCheck{}, nil
 	}
 	fromIndex, untilIndex := -1, -1
 	for i := range workflow.Steps {
@@ -340,18 +348,24 @@ func validateResumeUntil(workflow *model.Workflow, workflowFile, until, from str
 		}
 	}
 	if untilIndex < fromIndex {
-		return fmt.Errorf("--until step %q is already past the resume point %q", until, from)
+		return model.UntilLoopCheck{}, fmt.Errorf("--until step %q is already past the resume point %q", until, from)
 	}
-	if path := nestedUntil(until); path != nil && untilIndex == fromIndex && saved != nil {
-		passed, err := nestedUntilPassed(workflow.Steps, workflowFile, path, saved)
-		if err != nil {
-			return err
-		}
-		if passed {
-			return fmt.Errorf("--until step %q is already past the resume point inside %q", until, from)
-		}
+	path := nestedUntil(until)
+	if path == nil || untilIndex != fromIndex || saved == nil {
+		return model.UntilLoopCheck{}, nil
 	}
-	return nil
+	check, err := nestedUntilCheck(workflow.Steps, workflowFile, path, saved)
+	if err != nil {
+		return model.UntilLoopCheck{}, err
+	}
+	if check.Passed && len(check.Loops) == 0 {
+		return model.UntilLoopCheck{}, errUntilPassed(until)
+	}
+	return check, nil
+}
+
+func errUntilPassed(until string) error {
+	return fmt.Errorf("--until step %q is already past the resume point inside %q", until, untilTopLevelID(until))
 }
 
 func completedResumeError(state *model.RunState, until string) error {

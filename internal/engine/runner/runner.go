@@ -37,8 +37,11 @@ const (
 
 // Options configures a workflow run.
 type Options struct {
-	From         string
-	Until        string
+	From  string
+	Until string
+	// untilLoops is the part of a resume's nested --until check that the
+	// for-each loops on the leaf's path finish when the run re-enters them.
+	untilLoops   model.UntilLoopCheck
 	WorkflowFile string
 	// IntakeHandoffContents carries the sealed intake handoff into a fresh run or
 	// restores it on resume. It is internal provenance, not a user parameter.
@@ -552,6 +555,7 @@ func buildExecutionContext(
 	if opts.ChildState != nil {
 		ctx.ResumeChildState = opts.ChildState
 	}
+	ctx.Halt.DeferUntilCheck(opts.untilLoops)
 	ctx.RestorePreviousStep(opts.PreviousStep)
 	ctx.Crashes.Restore(opts.Crashes)
 	if opts.LastSessionStepID != "" {
@@ -686,6 +690,13 @@ func executeTopLevelStep(rs *runState, step *model.Step, index int, steps []mode
 	}
 
 	if outcome == exec.OutcomeAborted {
+		if rs.ctx.Halt.UntilRefused() {
+			// A resumed for-each loop found the nested --until leaf already
+			// passed under its current matches and started nothing. Its saved
+			// position stays, so a resume without --until continues there.
+			rs.log.Printf("\nprodcaptain: %v; no step ran.\n", errUntilPassed(rs.until))
+			return ResultFailed, true, false, 0
+		}
 		if park := rs.ctx.Halt.Park(); park != nil {
 			rs.log.Printf("\nprodcaptain: run parked (%s) at step %q: %s\n", park.Kind, park.Step, park.Reason)
 			if park.Next != "" {
