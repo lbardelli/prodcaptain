@@ -1,0 +1,191 @@
+# ProdCaptain — Product brief
+
+Date: 2026-12-14
+
+Sources: the [project overview](PROJECT_OVERVIEW.md) (cited as §n) and the operator interview of 2026-12-14 (cited as *operator*).
+
+## Problem
+
+An experienced engineer runs an engineering methodology across GitHub projects with Old Factory, a skill library and Factory CLI driving Agent Runner as its workflow engine. Old Factory works: its MVP was accepted at `307658d` on 22 runs across two projects and requalified at `96cc7ea`. Its own records show what it costs to use and maintain (§1):
+
+- **Too many moving parts.** Two binaries (the Factory CLI and Agent Runner), 29 POSIX shell scripts of about 2,800 lines, `jq`, and versioned YAML that calls scripts that call the Go CLI.
+- **Most of the engine goes unused.** Agent Runner has about 63,000 lines of non-test Go, and the factory uses only a small part of it.
+- **Gates hurt.** On 2026-12-11, the gate form's hidden button selection turned two intended approvals into rejects, and both runs failed. Design runs still open up to six gates.
+- **No real VS Code experience.** The UI is VS Code tasks that open a terminal. Agent Runner refuses to start without a TTY. Gates are answered in a terminal form or with `factory approve --sha256 …`.
+- **Upgrades break in-flight runs.** Interrupted runs must be finished or abandoned before pulling an upgrade, because a run's workflow file and scripts can disappear.
+- **Requalification is heavy.** Any change to the CLI, scripts, workflows, skills, schemas or the Agent Runner pin voids acceptance for what it touches, and the operator enforces that rule by hand.
+
+## Personas
+
+- **Experienced engineer.** Already runs Claude Code, Codex and the factory skills by hand. Needs ProdCaptain to run their process consistently. It is not a chatbot or a code generator (§3).
+- **First-time operator.** New to the factory method, and also new to agent CLIs. Needs help to install and sign in to Claude Code, Codex and `gh` before learning the method, then needs the user guide and the GUI's prerequisites with their fix actions (§6.2, §9). Starts with setup (J1, then J8 or J1b), then uses every journey (*operator*).
+
+## Goals
+
+In priority order (§2):
+
+1. **An improved Old Factory.** The same methodology and journeys, with fewer stops and less friction.
+2. **Small and lean.** One binary with a small dependency set, and no daemon, database, container or external runtime.
+3. **Only the Agent Runner features the factory runs.** Everything else is left out.
+4. **Go only.** All logic is Go, and the VS Code extension contains no business logic.
+5. **Maximum reuse.** Old Factory's skills, schemas, profile format, delivery logic and Go code, and Agent Runner's engine, adapters, state and locking.
+6. **A VS Code GUI with four screens:**
+   - **Home:** the project, its progress and journeys, and the workflows with their prerequisites.
+   - **Config:** accounts, models and loop budgets.
+   - **Run:** a canvas of the workflow graph with live status and a side panel per node.
+   - **Journey builder:** guided questions beside a live graph of the project's user journeys.
+7. **As few gates as possible.** One approval gate, for contract documents. Everything else either runs or fails closed with a next action (§4).
+8. **Production from the start.** Every journey ships at production quality in the first release.
+
+## Non-goals
+
+From §2:
+
+- A visual workflow editor. Workflows ship inside the binary, and the canvas edits node settings only.
+- Agent CLIs other than Claude Code and Codex.
+- Any platform other than macOS on Apple silicon (arm64): no Linux, no Intel Macs and no Windows. The operator decided this on 2026-12-14 (§10, Decided).
+- Cloud or hosted execution, multi-tenancy, a database, Docker or a custom LLM gateway.
+- An agent chat UI. The Claude and Codex extensions stay available for interactive work, and the journey builder is a guided question form, not a chat.
+- Automatic merging, except the Milestone Runner's opt-in auto-merge.
+
+## Journeys
+
+Journey IDs are kept from Old Factory. The journey builder is J9 and on-demand skills are J10 (*operator*). Both personas take every journey. The first-time operator starts with J1, then J8 or J1b.
+
+### J1 — Configure a project
+- Persona: both personas. The first-time operator starts here.
+- Trigger: the open folder has no ProdCaptain profile, so setup runs this as the first step of New project or Onboard existing project. Or the operator checks setup with `doctor`.
+- Steps: create the local project profile, then check it against the installed CLIs, the sign-ins and GitHub access.
+- Outcome: a local project profile, checked against the installed CLIs, the sign-ins and GitHub access (§3, §6.2).
+
+### J8 — Start a project from scratch
+- Persona: both personas.
+- Trigger: the operator picks New project in a git repository that has at least one commit and no ProdCaptain profile, and confirms that no product is built yet and there is no delivery history. Missing documents alone never send a project here (§6.2).
+- Steps: configure the project (J1), then produce the product brief, research, project shape, architecture and security baseline. Write the contract documents, with the journeys from the journey builder (J9), and approve them at the contracts gate. Then write the plan and pass its independent review, set up the repository, and create the first backlog.
+- Outcome: approved contract documents, a reviewed plan, a set-up repository and the first backlog. The profile becomes active (§3, §6.2).
+
+### J1b — Onboard an existing project
+- Persona: both personas.
+- Trigger: the operator picks Onboard existing project for a repository on GitHub that has existing software, history or a backlog, or to reassess an active project.
+- Steps: configure the project (J1), then make an assessment pinned to a base revision and set the security baseline. Draft the contract documents, with the journeys from the journey builder (J9), and approve them. Verify the profile, then hand off to one goal or issue.
+- Outcome: a verified profile with approved contract documents, handed off to one goal or issue. Old Factory did this by hand; in ProdCaptain it is a workflow (§3).
+
+### J2 — Design a capability
+- Persona: both personas.
+- Trigger: a goal, or an open issue.
+- Steps: feature intake drafts a feature brief and recommends a path. The run follows the recommendation unless the launch form presets architecture, standard design or direct. Design updates the contract documents, which are approved at the contracts gate. Then comes the implementation plan, and its independent plan review must pass.
+- Outcome: a feature brief, updated and approved contract documents, and an implementation plan that passed independent review (§3, §4).
+
+### J7 — Plan to backlog
+- Persona: both personas.
+- Trigger: a plan that passed independent plan review at its current revision.
+- Steps: check the plan against the issues that already exist, then publish the new issues with acceptance criteria, dependencies, labels, milestones and Project placement. Publication is tied to the reviewed revision of the plan, so a plan edited after review is blocked as stale.
+- Outcome: deduplicated GitHub issues that cite the journey and step IDs they touch (§3, §4, §6.7).
+
+### J3 — Deliver an issue
+- Persona: both personas.
+- Trigger: an open issue picked for delivery.
+- Steps: implement the issue, run the factory checks with bounded repair, then commit, push and open the PR. Then run the review cycle and post a readiness comment.
+- Outcome: a PR at readiness, which the operator merges on GitHub (§3, §4).
+
+### J4 — Review a PR
+- Persona: both personas.
+- Trigger: an open PR picked for review.
+- Steps: review, challenge, remediate only the accepted findings, verify, and post a readiness comment.
+- Outcome: a reviewed PR with a readiness comment (§3).
+
+### J5 — Recover
+- Persona: both personas.
+- Trigger: a run is stopped, failed or blocked, including a run stopped on quota.
+- Steps: stop, resume, re-run or abandon the run, optionally on another provider.
+- Outcome: the run continues or closes, and no commit, push, PR or issue is ever repeated (§3, §6.5).
+
+### J6 — Reconcile documentation
+- Persona: both personas.
+- Trigger: Unknown — see Open questions.
+- Steps: run doc triage, which turns stale documentation into `docs` issues backed by evidence.
+- Outcome: evidence-backed `docs` issues for stale documentation (§3).
+
+### J3b — Deliver a milestone
+- Persona: both personas.
+- Trigger: a milestone with at least one open issue that nothing blocks (§6.2).
+- Steps: deliver the eligible issues one at a time (J3 for each), waiting out quota limits. Merging stays manual unless auto-merge is on.
+- Outcome: the milestone's eligible issues are delivered (§3).
+
+### J9 — Write user journeys
+- Persona: both personas.
+- Trigger: on demand; or an active project has no journeys document; or New project or Onboard existing project needs one (§6.7).
+- Steps: guided questions, one at a time. Personas come first, then each persona's goals, then a journey for each goal: what starts it, the steps, the decisions, what can go wrong and what success looks like. The journey graph updates after each answer. A suggestion counts only when the operator picks it, and anything unknown becomes an open question. **Done** opens the contracts gate, and approval opens a docs PR. During setup, the document goes into the setup's own contract approval instead.
+- Outcome: the project's journeys document, with stable journey and step IDs, merged by the operator (§6.7).
+
+### J10 — On demand
+- Persona: both personas.
+- Trigger: the operator wants to run one skill, or a test audit, with project context.
+- Steps: run the chosen skill, or the test audit, with the project's context.
+- Outcome: the skill's output for the project (§3).
+
+## Release scope
+Every delivery increment is production-quality within its scope and advances the intended final product.
+
+### In
+
+ProdCaptain is not an MVP. The first release is the production release: it includes everything below, ready for production use (§2, §9; *operator*).
+
+- Every journey above: J1, J1b, J2, J3, J3b and J4–J10.
+- The VS Code GUI: Home, Config, Run and the journey builder, plus the sidebar (§6).
+- A CLI that works without VS Code. Every UI action is also a CLI command, so the UI can do nothing the CLI cannot (§5, §6.5).
+- Claude Code and Codex as agent CLIs. Roles can be reassigned per profile or per run. Each provider can have up to three accounts, and a run moves to the next one on quota (§3, §6.3). If a CLI can't keep each account's sign-in separate, or can't tell quota errors apart from other failures, that provider is limited to one account until it can (§9).
+- Interactive steps such as interviews, which take input but ask for no approval (§4, §6.6).
+
+The work is done in this order, and nothing ships in between (§9): engine; core and delivery; VS Code extension; design and backlog; project setup; Milestone Runner and doc triage; release qualification.
+
+### Later
+
+None. Run retention and pricing are not needed and are left out (*operator*).
+
+## Constraints
+
+- **Deployment and configuration:** runs locally on the operator's machine, on macOS arm64 (Apple silicon) only (*operator*). The release is a signed binary built from a protected tag, plus a signed VS Code extension package (§9). Distribution is private for now: the operator and invited people only, with no public listing (*operator*). User settings (accounts, models, efforts, role defaults, loop budgets) apply to all projects, and a project's profile can override them. A run pins its selections when it starts (§6.3).
+- **Security:** no regulation applies. ProdCaptain's own security baseline comes later, from the security-baseline step (*operator*). ProdCaptain already must meet these rules (§6.3, §8, §9):
+  - Each provider CLI does its own sign-in. ProdCaptain never reads, copies or stores tokens.
+  - Agents never write externally. ProdCaptain makes commits, pushes, PRs, comments and issues itself, with reconciliation.
+  - The reviewer and the challenger are read-only and run separately. Reduced model-family independence is recorded, not hidden.
+  - Factory-run checks are the only certification. An agent runs checks only in a sandbox with no network, no git metadata and no credentials. A missing check is never reported as a pass.
+  - There is no silent API billing and no silent change of provider or model.
+  - A secret scan runs before every commit.
+  - Release artifacts are signed, and dependencies are pinned, with automated update alerts (SEC-3 and SEC-2 of the current security baseline).
+  - ProdCaptain is project-agnostic. Skills, workflows, schemas and fixtures contain no project's names, repositories, labels or paths.
+- **Reliability:** there are no numeric targets, because ProdCaptain runs locally and has no service to keep up (*operator*). It must meet this behavior:
+  - A run survives closing VS Code.
+  - Resume uses the run's own workflow snapshot, so an upgrade never forces finishing or abandoning a run.
+  - Resume, re-run and retries never repeat a commit, push, PR or issue.
+  - Only one run that changes files can hold a worktree at a time.
+  - Every loop has a budget with a fixed ceiling. An exhausted budget fails the run with its unresolved items and a next action.
+  - Accounts switch only on a quota error the provider reports (§5, §6.3, §6.5, §7, §8).
+- **Recovery:** no backup of run state. If run state is lost, a new run reuses the existing branch, PR and issues, and git and GitHub keep the record (*operator*; §6.5). Stop, resume, re-run and abandon are covered by J5.
+- **Support:** the operator maintains and supports ProdCaptain, best effort, with no response-time target. Users get help from the user guide and from the operator directly (*operator*). The guide is written for a first-time operator and kept up to date by running doc triage on ProdCaptain itself (§9).
+- **Implementation:** Go only. One binary with a small dependency set, and no daemon, database, container or external runtime. The VS Code extension contains no business logic (§2).
+- **Agent CLIs:** Claude Code and Codex only. By default Claude designs and implements, and Codex reviews (§3).
+- **Gates:** exactly one approval gate, for contract documents. An approval names each document's sha256, and a later edit reopens the gate (FR-09). Merging on GitHub stays manual, apart from the Milestone Runner's opt-in auto-merge (§4).
+- **Existing assets:** Old Factory, meaning its skills, handoff schemas, profile format, Factory CLI and scenario tests, and the Agent Runner fork `lbardelli/agent-runner-upstream` v0.6.1. Agent Runner's code is MIT-licensed (§5, §10).
+- **Team:** the operator alone, delivering with agents (*operator*).
+- **Deadline:** none (*operator*).
+- **Budget:** none set (*operator*).
+
+## Success measures
+
+- **Acceptance at release:** `prodcaptain acceptance verify` runs the journeys on two unrelated projects and a sandbox repository. The release pipeline runs it, and a release is accepted only at the commit it ships (§9).
+- **Production thresholds:** none of these have a threshold (*operator*):
+  - Reliability: no numeric target, because it is a local tool with no service uptime.
+  - Recovery: no backup, data-loss or time-to-restore target, because git and GitHub keep the record and a new run reuses the existing branch, PR and issues.
+  - Support: no response-time target, because distribution is private and support is best effort.
+
+## Open questions
+
+1. **J6 trigger.** What starts a documentation reconciliation run? Blocks: Journeys (J6).
+2. **Installation help for the first-time operator.** This persona needs help installing and signing in to Claude Code, Codex and `gh`. Does ProdCaptain itself help with installation, or does the user guide cover it? The overview covers sign-in (the CLI's own login, §6.3) but not installation. Blocks: Personas, J1, Release scope (In).
+3. **Contract approval in onboarding** (§10.2). Old Factory approved onboarding contracts through a docs PR. Should onboarding use the contracts gate on the canvas instead? Blocks: J1b.
+4. **Plan safety valve** (§10.3). Is an opt-in, per-profile "pause after plan review" acceptable, or should the plan never stop? §4 accepts the risk that issues are published from a plan the operator hasn't read. Blocks: Goals (7), J2, J7.
+5. **Module path and repository layout** (§10.4). What is the `prodcaptain` module path, and does the VS Code extension live in the same repository? The overview recommends yes, under `vscode/`. The overview also leaves the repository name open; this worktree's `origin` is `lbardelli/ProdCaptain`. Blocks: Constraints (Deployment and configuration).
+6. **Migration** (§10.5). Should ProdCaptain read existing Old Factory profiles and finish its runs, or must those runs be completed first? Blocks: Release scope (In).
+7. **License and attribution** (§10.6). The overview proposes keeping Agent Runner's MIT notice in the code taken from it. Confirm. Blocks: Constraints (Existing assets).

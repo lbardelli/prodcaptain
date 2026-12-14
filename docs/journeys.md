@@ -1,0 +1,205 @@
+# ProdCaptain — User journeys
+
+This is the `user_journey` contract document. It holds the [brief's journeys](brief.md#journeys), with step IDs, success conditions, edge states and priorities.
+
+Sources:
+- the [brief](brief.md);
+- the [architecture](architecture.md), which the [solution architecture](2026-12-14-prodcaptain-solution-architecture.md) feeds;
+- the operator's decisions of 2026-12-14 ([plan, Decisions](plans/2026-12-14-prodcaptain-release-1.md#decisions)), cited as D*n*.
+
+## How to read this document
+
+- **IDs.** Journey IDs come from Old Factory (OldFactory). The journey builder is J9, and on-demand skills are J10. A step ID has the form `J<n>.<m>`. IDs are stable: an ID is never reused, even after its step is removed. Issues and plans cite steps by these IDs.
+- **Personas.** The brief has two: the *experienced engineer* and the *first-time operator*. Both take every journey. A first-time operator starts with J1, then J8 or J1b.
+- **Priority.** Every step is `must`. The brief puts every journey in the first release, and that release is the production release.
+- **The one gate.** The contracts gate is the only approval. All other human input is input, not approval. A run that needs a person parks: it records why and stops, and the operator's action continues it.
+- **CLI and UI.** Every action below is also a CLI command, so the VS Code GUI can do nothing the CLI cannot.
+
+## J1 — Configure a project
+
+- **Persona:** both personas. The first-time operator starts here.
+- **Trigger:** the open folder has no ProdCaptain profile, so setup runs this journey as the first step of New project (J8) or Onboard existing project (J1b). The operator can also check their setup at any time with `doctor`.
+- **Outcome:** a local project profile, checked against the installed CLIs, the sign-ins and GitHub access.
+
+| ID | Step | Success condition | Trust and edge states | Priority |
+| --- | --- | --- | --- | --- |
+| J1.1 | Create the local project profile (`profile.init`), or import a OldFactory profile with `prodcaptain profile import` (D7) | `~/.prodcaptain/projects/<id>.json` exists, passes validation, and names the open folder as its worktree | An invalid profile is refused, and the error names the failing path. An import converts the profile only: OldFactory runs are finished in OldFactory, and ProdCaptain never reads a OldFactory run folder (D7). | must |
+| J1.2 | Check the setup (`doctor`) against the installed CLIs, the sign-ins and GitHub access | `doctor` lists every problem with one fix action, and Home shows each prerequisite as ✓ or ✗ | `doctor` checks ProdCaptain's pinned copy of Claude Code and Codex, `gh` (at least the minimum version, signed in, with the `project` scope), git, each account's sign-in and billing, API-key variables, skills, profiles, the sandbox self-test and the leak check. A CLI at another version gets a warning: runs still work, but on that version a quota signal stops the run and never switches accounts. A failed sandbox self-test refuses editing runs, with a next action. | must |
+| J1.3 | Install the pinned agent CLIs (`prodcaptain install-cli [claude\|codex]`) and sign in to each account (`prodcaptain account login <provider> <n>`) | `install-cli` prints one line per CLI (installed, already installed, or refused with its reason). Each account shows as signed in. A second `doctor` run shows no problem. | `install-cli` installs only a build whose sha256 equals the pin in the signed binary and the vendor's checksum. Any failed check installs nothing and leaves the machine as it was. Running it again starts over, and the first download is about 550 MB. ProdCaptain never installs `gh` or git: `doctor` links to `gh`'s official instructions and offers `xcode-select --install` for git (D3, [ADR-015](adr/ADR-015-install-cli.md)). Sign-in runs the CLI's own login in a terminal, and ProdCaptain never reads, copies or stores a token. Account 1 is the CLI's default sign-in. A provider stays at one account until its pinned version is qualified for several ([ADR-008](adr/ADR-008-accounts-and-quota.md)). | must |
+
+## J8 — Start a project from scratch
+
+- **Persona:** both personas.
+- **Trigger:** the operator picks New project in a git repository with at least one commit and no ProdCaptain profile, and confirms that no product is built yet and there is no delivery history. Missing documents alone never send a project here.
+- **Outcome:** approved contract documents, a reviewed plan, a set-up repository and the first backlog. The profile becomes active.
+- **Workflow:** `project-inception`.
+
+| ID | Step | Success condition | Trust and edge states | Priority |
+| --- | --- | --- | --- | --- |
+| J8.1 | Pick New project and confirm its prerequisites | The run starts, and Home shows it | When a prerequisite fails, New project is disabled and says which one. A repository with software, history or a backlog goes to J1b instead. | must |
+| J8.2 | Configure the project (J1) | The profile exists, at lifecycle `inception` | As J1. | must |
+| J8.3 | Write the product brief (*project-intake*, interactive) | The brief exists at the profile's `brief` path | The interview runs in a terminal that ProdCaptain opens (`resume --attach`). If the terminal closes before the step completes, Resume opens it again at the same step. Unknowns become open questions in the brief. | must |
+| J8.4 | Research and project shape (*research*, *project-shape*) | The research and project-shape documents exist | A failed agent step fails the run with a next action. Resume re-runs the step in a new session. | must |
+| J8.5 | Solution architecture (*solution-architecture*, interactive) | The architecture output exists, with its proposed ADRs | As J8.3. | must |
+| J8.6 | Security baseline (*security-baseline*, interactive) | The security report exists, with its `SEC-<n>` requirements | A hit in the secret scan stops the step until the operator resolves it. The report records each hit by `path:line` only, never by value. | must |
+| J8.7 | Write the journeys (J9, in setup mode) | The journeys document exists, with stable journey and step IDs | Its approval waits for J8.9, so there is one gate for all contract documents. | must |
+| J8.8 | Write the contract documents (*contract-doc-update*) | The journeys, architecture and ADR documents exist | — | must |
+| J8.9 | Approve the contract documents at the contracts gate | The approval record names each document's sha256 and HEAD | The gate shows the diff with **Approve**. There is no Reject: **Stop** leaves the gate open, and **Abandon** closes the run. An edit made after approval reopens the gate on resume. | must |
+| J8.10 | Write the plan and pass its independent review | The plan review has `verdict: pass` at the plan's current sha256 | The review runs read-only, in its own session. The review loop has a budget. When the budget is spent, the run fails with the unresolved findings and a next action. | must |
+| J8.11 | Set up the repository (`inception.apply`) | The project's labels and milestones exist on GitHub | It creates only what is missing and never deletes. | must |
+| J8.12 | Create the first backlog (J7), then activate the profile | The issues exist on GitHub, and the profile is `active` | As J7. | must |
+
+## J1b — Onboard an existing project
+
+- **Persona:** both personas.
+- **Trigger:** the operator picks Onboard existing project for a GitHub repository with existing software, history or a backlog. The same journey reassesses an active project.
+- **Outcome:** a verified profile with approved contract documents, handed off to one goal or issue.
+- **Workflow:** `onboard-project`.
+
+| ID | Step | Success condition | Trust and edge states | Priority |
+| --- | --- | --- | --- | --- |
+| J1b.1 | Pick Onboard existing project | The run starts, and Home shows it | — | must |
+| J1b.2 | Configure the project (J1) | The profile exists, at lifecycle `inception` | On an active profile (a reassessment), this step is skipped: the profile stays `active` and keeps its settings. | must |
+| J1b.3 | Assess the project, pinned to a base revision (*research*) | The assessment names the repository and its base commit | A reassessment pins the current base revision. | must |
+| J1b.4 | Set the security baseline (*security-baseline*) | The security report exists | As J8.6. | must |
+| J1b.5 | Write the journeys (J9, in setup mode) | The journeys document exists, with stable IDs | On a reassessment, this runs only when the journeys document is missing. | must |
+| J1b.6 | Draft the contract documents and approve them at the contracts gate (D4) | The approval record names each document's sha256 and HEAD, the journeys document included | This is the setup's only approval. There is no docs-PR approval (D4). On a reassessment, no existing contract document is edited, and drafting and the gate run only for a missing role. The report lists stale documents, with a next action that opens Doc triage (J6). It lists proposed contract changes, technology-set changes included, with a next action that opens Feature intake (J2). | must |
+| J1b.7 | Verify the profile (`profile.verify`) | The profile verifies | A failed check names what failed and its fix. | must |
+| J1b.8 | Hand off to one goal or issue | The run ends with a next action that opens Feature intake (for a goal) or Develop issue (for an issue), prefilled | — | must |
+
+## J2 — Design a capability
+
+- **Persona:** both personas.
+- **Trigger:** a goal, or an open issue.
+- **Outcome:** a feature brief, updated and approved contract documents, and an implementation plan that passed independent review.
+- **Workflows:** `feature-intake`, then `architecture-design`, `standard-design` or the direct path.
+
+| ID | Step | Success condition | Trust and edge states | Priority |
+| --- | --- | --- | --- | --- |
+| J2.1 | Start from a goal typed in the launch form, or an open issue picked there | The run starts. For an issue, the brief records its number. | The launch form may preset the path: architecture, standard design or direct. | must |
+| J2.2 | Feature intake drafts a feature brief and recommends a path, after a research loop | The feature brief exists, with a recommended path and its rationale | The research loop has a budget (default 3, ceiling 5). | must |
+| J2.3 | Follow the path: the recommendation, unless the launch form preset one | The run shows the path it took | — | must |
+| J2.4 | Direct path: publish one issue drafted from the brief | One issue exists, with the brief's acceptance and the guide-review criterion. When intake started from an issue, the new issue links to it. | Publication goes through J7's validation and markers, so it never creates a duplicate. | must |
+| J2.5 | Design: research (*research-codebase*), then *solution-architecture* on the architecture path only, then *contract-doc-update* | The contract documents are updated, with new ADRs on the architecture path | *solution-architecture* and *contract-doc-update* are interactive (as J8.3). | must |
+| J2.6 | Approve the contract documents at the contracts gate | The approval record names each document's sha256 and HEAD | As J8.9. | must |
+| J2.7 | Write the implementation plan and pass its independent plan review | The plan review has `verdict: pass` at the plan's current sha256 | As J8.10. | must |
+| J2.8 | Continue to the backlog (J7) | `plan-to-issues` starts with no pause | Nothing pauses between a passing plan review and publication (D5). | must |
+
+## J7 — Plan to backlog
+
+- **Persona:** both personas.
+- **Trigger:** a plan that passed independent plan review at its current revision.
+- **Outcome:** deduplicated GitHub issues that cite the journey and step IDs they touch.
+- **Workflow:** `plan-to-issues`.
+
+| ID | Step | Success condition | Trust and edge states | Priority |
+| --- | --- | --- | --- | --- |
+| J7.1 | Check the plan and its draft issues against the issues that already exist (`publish.validate`) | The validation passes with no write to GitHub | A plan edited after its review is blocked as stale. Duplicates, unknown dependencies and missing acceptance criteria are refused before any write. So is a missing guide-review criterion on the change kinds that need one (OldFactory #124). | must |
+| J7.2 | Publish the new issues (`publish.issues`) | Each issue exists once, with its acceptance criteria, dependencies, labels, milestone and the journey and step IDs it touches. A release-readiness issue labelled `release` exists for each release increment (OldFactory #128). | Writes go one at a time, at least 1 s apart. On a GitHub rate limit, the step waits and retries, then fails, and resume continues from the publication ledger. An issue found by its `factory-item:` marker is never created again. | must |
+| J7.3 | Place the issues in the GitHub Project (`publish.place`) | Every new issue is in the Project | This needs the `project` scope, which `doctor` checks. | must |
+
+## J3 — Deliver an issue
+
+- **Persona:** both personas.
+- **Trigger:** an open issue picked for delivery.
+- **Outcome:** a PR at readiness, which the operator merges on GitHub.
+- **Workflow:** `develop-issue`.
+
+| ID | Step | Success condition | Trust and edge states | Priority |
+| --- | --- | --- | --- | --- |
+| J3.1 | Pick an open issue, and pass preflight | The run starts | Preflight checks the profile, `gh` access and scope, billing for each role, the pinned CLIs and a clean worktree. It also needs at least one required check, and every contract the issue cites approved at its current revision. A failure refuses the run, with a next action. | must |
+| J3.2 | Claim the worktree, then fetch the issue and check its contracts | The run holds the worktree | A second run that edits files in the same worktree is refused, with the owner's run ID. A contract that changed parks the run as `blocked`. | must |
+| J3.3 | Branch | The branch exists, descending from `origin/<base>` | An existing branch for the issue is reused. | must |
+| J3.4 | Implement (the implementer role) | The worktree holds the change | The agent may run `prodcaptain check <id>` in the sandbox, but those results are not evidence. A timeout stops the agent's process group. On a quota signal, the account switches as [ADR-008](adr/ADR-008-accounts-and-quota.md) allows, or the run parks on `quota`. | must |
+| J3.5 | Run the factory checks, with bounded repair | Every required check passes on the candidate tree | Checks run in the sandbox, with no credentials. On failure, a repair turn runs, within the check-repair budget (default 2, ceiling 5). When the budget is spent, the run fails with the unresolved checks and a next action. A missing check never counts as a pass. | must |
+| J3.6 | Guard the change and validate the handoff | No git moves, changes in scope only, and a valid handoff | A blocked handoff parks the run as `blocked`. One example is a technology outside the approved set. | must |
+| J3.7 | Commit, push and open the PR | The PR is open, and its commit carries the `Factory-*` trailers | The secret scan runs before every commit, and a hit refuses the commit. It prints paths, never values. A push is never forced and never goes to the base branch. An open PR for the branch is reused. Resume never repeats a commit, push or PR. | must |
+| J3.8 | Run the review cycle | Every accepted finding is fixed and verified, within the remediation budget | The reviewer and challenger are read-only and run in separate sessions. Reduced model-family independence is recorded and shown. Findings that cite `#technology-set` or a `SEC-<n>` are always accepted. The budget defaults to 2, with a ceiling of 20. When it is spent, the run fails with the unresolved findings and a next action. | must |
+| J3.9 | Post the readiness comment | The PR has one readiness comment, listing the check results for its head tree, the guide disposition and the evidence. The claim is released. | The comment is posted once, found again by its marker. The operator merges on GitHub. | must |
+
+## J4 — Review a PR
+
+- **Persona:** both personas.
+- **Trigger:** an open PR picked for review.
+- **Outcome:** a reviewed PR with a readiness comment.
+- **Workflow:** `review-pr`.
+
+| ID | Step | Success condition | Trust and edge states | Priority |
+| --- | --- | --- | --- | --- |
+| J4.1 | Pick an open PR, pass preflight, claim the worktree and fetch the PR | The run starts and holds the worktree | As J3.1 and J3.2. | must |
+| J4.2 | Review, challenge, remediate only the accepted findings, and verify | Every accepted finding is fixed and verified | As J3.8. | must |
+| J4.3 | Post the readiness comment | The PR has one readiness comment, and the claim is released | As J3.9. | must |
+
+## J5 — Recover
+
+- **Persona:** both personas.
+- **Trigger:** a run is stopped, failed or blocked, including a run stopped on quota.
+- **Outcome:** the run continues or closes, and no commit, push, PR, comment or issue is ever repeated.
+
+| ID | Step | Success condition | Trust and edge states | Priority |
+| --- | --- | --- | --- | --- |
+| J5.1 | See the run's state and the actions it allows | The run shows one state, with only its allowed actions enabled. The states are running, awaiting approval, awaiting input, blocked, stopped, interrupted, failed, completed and abandoned. | A run whose driver died shows as `interrupted`, with Resume enabled. | must |
+| J5.2 | Stop the run (`prodcaptain stop`) | The run shows `stopped`. Its files, commits and PR stay. | The agent's process group gets SIGTERM, then SIGKILL after 3 s. | must |
+| J5.3 | Resume the run (`prodcaptain resume`), optionally on another role, provider, model or account | The run continues from its incomplete step | A built-in step checks git and GitHub before writing, and an agent step starts a new session. Any change of role, provider, model or account is recorded in the run's pins. A run parked on `quota` resumes after its reset time. An orphaned agent process is killed only when its recorded start time matches. A run from a release whose snapshot is no longer supported says which version can finish it. | must |
+| J5.4 | Re-run one node (`prodcaptain resume --from <node>`) | That step, and the later steps that read its output, run again | Only a read-only node can be re-run. | must |
+| J5.5 | Re-run (`prodcaptain rerun`), including after the run folder is lost | A new run reuses the existing branch, PR and issues | The branch is found by name and descent, a commit by its step trailer, the PR by its head, and issues and comments by their markers. | must |
+| J5.6 | Abandon (`prodcaptain abandon`) | The run shows `abandoned`, and its claim is released | Nothing is rolled back. | must |
+
+## J6 — Reconcile documentation
+
+- **Persona:** both personas.
+- **Trigger:** on demand only. The operator starts it from Home, the command palette or `prodcaptain run doc-triage`. Nothing schedules it (D2).
+- **Outcome:** evidence-backed `docs` issues for stale documentation.
+- **Workflow:** `doc-triage`.
+
+| ID | Step | Success condition | Trust and edge states | Priority |
+| --- | --- | --- | --- | --- |
+| J6.1 | Start doc triage | The run starts | It is read-only, so it can run beside a run that edits files in the same worktree. | must |
+| J6.2 | Find stale documentation, with evidence (the *doc triage* role, read-only) | Each stale document is listed with its evidence | — | must |
+| J6.3 | Publish `docs` issues | Each finding is one issue with a `factory-doc:` marker, up to `doc_triage_max_items`. Home shows the date of the last doc-triage run. | An issue found by its marker is never created again. | must |
+
+## J3b — Deliver a milestone
+
+- **Persona:** both personas.
+- **Trigger:** a milestone with at least one open issue that nothing blocks.
+- **Outcome:** the milestone's eligible issues are delivered.
+- **Workflow:** `deliver-milestone`.
+
+| ID | Step | Success condition | Trust and edge states | Priority |
+| --- | --- | --- | --- | --- |
+| J3b.1 | Pick the milestone | The run starts | Issues labelled `release` are never picked (OldFactory #128). | must |
+| J3b.2 | Deliver the eligible issues one at a time (J3 for each) | Each eligible issue has a PR at readiness, or is merged | At most 100 issues per run. An interrupted child run is resumed once automatically. A child that fails for any other reason, or an issue closed on GitHub during its delivery, stops the milestone run with a next action. | must |
+| J3b.3 | Wait out quota limits | The run continues after the reset | When a child parks on `quota`, the milestone run waits until the reset time, retrying after 15, 30 and 60 minutes, up to `quota_retries` (default 3, ceiling 10). **Stop** cancels the wait. | must |
+| J3b.4 | Merge | Merging stays manual, unless auto-merge is on. With auto-merge on, each PR is merged at its approved head. | A head that moved since readiness is not merged. | must |
+
+## J9 — Write user journeys
+
+- **Persona:** both personas.
+- **Trigger:** on demand; or an active project has no journeys document; or New project or Onboard existing project needs one.
+- **Outcome:** the project's journeys document, with stable journey and step IDs, merged by the operator.
+- **Workflow:** `journey-builder`.
+
+| ID | Step | Success condition | Trust and edge states | Priority |
+| --- | --- | --- | --- | --- |
+| J9.1 | Start the journey builder | The first question shows beside the journey graph | A hand-written journeys document is converted once, and the operator confirms the result. | must |
+| J9.2 | Answer guided questions, one at a time: personas first, then each persona's goals, then a journey for each goal (what starts it, the steps, the decisions, what can go wrong, what success looks like) | Each **Answer**, **Back** or **Skip** is recorded, and the next question shows | The question order is fixed. At most 200 turns. An invalid turn is retried once in a new session, then the run fails. Resume continues at the same question. | must |
+| J9.3 | See the journey graph update after each answer | The graph shows the answer | — | must |
+| J9.4 | Pick suggestions; leave unknowns open | A suggestion enters the document only when the operator picks it | An answer of "don't know", or a slot still empty at **Done**, becomes an open question in the document. | must |
+| J9.5 | Press **Done** | The journeys document and `journeys.json` exist, with stable IDs. On demand, the contracts gate opens, and approval opens a docs PR for the operator to merge. | IDs are never reused once assigned. In setup mode (J8.7, J1b.5), **Done** only writes the document, and the setup's contracts gate approves it with the other contract documents. | must |
+
+## J10 — On demand
+
+- **Persona:** both personas.
+- **Trigger:** the operator wants to run one skill, or a test audit, with project context.
+- **Outcome:** the skill's output for the project.
+- **Workflows:** `run-skill` and `audit-tests`.
+
+| ID | Step | Success condition | Trust and edge states | Priority |
+| --- | --- | --- | --- | --- |
+| J10.1 | Pick a skill, or the test audit, and its inputs | The run starts | A skill that edits files claims the worktree and needs it clean. | must |
+| J10.2 | Run it with the project's context | The skill's handoff validates | An edit-class skill is guarded against git moves before and after. A read-only one runs with read-only access. | must |
+| J10.3 | Read the output | The run's summary shows the skill's output | — | must |
+
+## Open questions
+
+None.
