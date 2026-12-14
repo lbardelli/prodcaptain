@@ -353,6 +353,15 @@ func TestLoopWithoutMaxRejected(t *testing.T) {
 			}
 		})
 	}
+	// A max that is not an integer is refused, never truncated.
+	for name, value := range map[string]string{"fraction": "2.9", "string": `"3"`} {
+		t.Run("max as "+name, func(t *testing.T) {
+			source := "name: flow\nsteps:\n  - id: cycle\n    loop:\n      max: " + value + "\n" + body
+			if _, err := ParseWorkflow([]byte(source), Options{}); err == nil || !strings.Contains(err.Error(), `loop "max" must be an integer`) {
+				t.Fatalf("ParseWorkflow() error = %v, want the integer max error", err)
+			}
+		})
+	}
 	t.Run("a loop with max loads", func(t *testing.T) {
 		source := "name: flow\nsteps:\n  - id: cycle\n    loop:\n      max: 3\n" + body
 		if _, err := ParseWorkflow([]byte(source), Options{}); err != nil {

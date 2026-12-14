@@ -10,6 +10,7 @@ import (
 	"prodcaptain/internal/engine/flowctl"
 	"prodcaptain/internal/engine/loader"
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/engine/workflowcatalog"
 )
 
 // blockerWords are the names a blocker goes by. A blocker is a park, never a
@@ -50,7 +51,15 @@ func conditionsReadingBlockers(t *testing.T, steps []model.Step) []string {
 
 // No embedded workflow's condition reads a blocker.
 func TestNoEmbeddedConditionReadsBlocker(t *testing.T) {
-	files, err := fs.Glob(Content, "workflows/*.yaml")
+	// Walk the whole tree with the catalog's extension rule, so a nested or
+	// .yml workflow is checked too.
+	var files []string
+	err := fs.WalkDir(Content, "workflows", func(file string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() && workflowcatalog.HasYAMLExtension(file) {
+			files = append(files, file)
+		}
+		return err
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

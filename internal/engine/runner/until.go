@@ -91,3 +91,53 @@ func untilTopLevelID(until string) string {
 	id, _, _ := strings.Cut(until, untilPathSeparator)
 	return id
 }
+
+// nestedUntilPassed reports whether the saved position of the step that holds
+// a nested --until leaf is already past that leaf. saved describes path[0];
+// the walk follows path down the saved chain. A position past the leaf is not
+// passed while a loop on the path has an iteration left under its max: that
+// iteration reaches the leaf again. A loop that ends earlier is caught at run
+// time, when the run stops after the step that holds the leaf.
+func nestedUntilPassed(steps []model.Step, workflowFile string, path []string, saved *model.NestedStepState) (bool, error) {
+	for depth := 0; depth < len(path)-1; depth++ {
+		step := findStep(steps, path[depth])
+		if step == nil || saved == nil || saved.Child == nil {
+			return false, nil
+		}
+		if step.Loop != nil && step.Loop.Max != nil && saved.Iteration != nil && *saved.Iteration+1 < *step.Loop.Max {
+			return false, nil
+		}
+		inner := step.Steps
+		if step.Workflow != "" {
+			workflowFile = loader.ResolveRelativeWorkflowPath(workflowFile, step.Workflow)
+			child, err := loader.LoadWorkflow(workflowFile, loader.Options{IsSubWorkflow: true})
+			if err != nil {
+				return false, fmt.Errorf("--until step %q: load sub-workflow of %q: %w", strings.Join(path, untilPathSeparator), step.ID, err)
+			}
+			inner = child.Steps
+		}
+		position := saved.Child
+		target, at := stepIndex(inner, path[depth+1]), stepIndex(inner, position.StepID)
+		switch {
+		case target < 0 || at < 0 || at < target:
+			return false, nil
+		case at == target && depth+1 < len(path)-1:
+			// At the container that holds the leaf: compare inside it.
+			steps, saved = inner, position
+		case at == target:
+			return position.Completed, nil
+		default:
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func stepIndex(steps []model.Step, id string) int {
+	for i := range steps {
+		if steps[i].ID == id {
+			return i
+		}
+	}
+	return -1
+}

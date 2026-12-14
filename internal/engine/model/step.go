@@ -97,6 +97,20 @@ type Loop struct {
 	RequireMatches *bool `yaml:"require_matches,omitempty" json:"require_matches,omitempty"`
 }
 
+// UnmarshalYAML refuses a max that is not a YAML integer: decoding 2.9 into
+// an int would silently lower the declared ceiling.
+func (l *Loop) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(value.Content); i += 2 {
+			if key, v := value.Content[i], value.Content[i+1]; key.Value == "max" && v.ShortTag() != "!!int" {
+				return fmt.Errorf(`loop "max" must be an integer, got %q`, v.Value)
+			}
+		}
+	}
+	type plainLoop Loop
+	return value.Decode((*plainLoop)(l))
+}
+
 type UIAction struct {
 	Label   string `yaml:"label" json:"label"`
 	Outcome string `yaml:"outcome" json:"outcome"`

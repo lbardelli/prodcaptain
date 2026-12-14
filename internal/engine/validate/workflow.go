@@ -69,8 +69,10 @@ func validateStepList(steps []model.Step, ctx stepContext, declared map[string]b
 		}
 
 		if len(step.Steps) > 0 {
+			// Only a loop's direct members may break it: a group never
+			// evaluates break_if, so a group member is not inside a loop body.
 			childCtx := stepContext{
-				insideLoop: ctx.insideLoop || step.Loop != nil,
+				insideLoop: step.Loop != nil,
 				isTopLevel: false,
 			}
 			if err := validateStepList(step.Steps, childCtx, declared); err != nil {

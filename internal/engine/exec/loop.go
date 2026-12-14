@@ -525,6 +525,13 @@ func executeIterationBody(
 		}
 
 		bodyStepID := steps[i].ID
+		if iterCtx.Halt.StopReached() {
+			// The --until leaf has completed (change E3): this step does not
+			// start, and its skip_if is not evaluated. Resume starts it.
+			setBody(bodyStepID, false)
+			persistIterationFailState(iterCtx, loopStepID, iteration, bodyStepID, false)
+			return iterationResult{aborted: true}, nil
+		}
 		skip, skipErr := ShouldSkipStep(steps[i].SkipIf, iterCtx, bodyStepID)
 		if skipErr != nil {
 			iterCtx.StepFailure = model.StepFailure{Kind: model.FailureStep}
@@ -537,6 +544,7 @@ func executeIterationBody(
 			setBody(bodyStepID, true)
 			emitSkippedChildStep(iterCtx, &steps[i])
 			recordPreviousStep(iterCtx, &steps[i], OutcomeSkipped)
+			markSkippedLeaf(iterCtx, &steps[i])
 			if iterCtx.FlushState != nil {
 				iterCtx.FlushState()
 			}

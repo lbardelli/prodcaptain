@@ -768,11 +768,21 @@ func persistPreviousStep(rs *runState) {
 }
 
 func stopAfterUntil(rs *runState, stepID string, stepIndex int) bool {
-	if rs.until == "" || (stepID != rs.until && !rs.ctx.Halt.StopReached()) {
+	if rs.until == "" {
+		return false
+	}
+	reached := stepID == rs.until || rs.ctx.Halt.StopReached()
+	// A step that holds a nested --until leaf ends the run even when the leaf
+	// never ran (a loop that ended first), so no later step starts.
+	if !reached && stepID != untilTopLevelID(rs.until) {
 		return false
 	}
 	rs.untilLeavesRemaining = stepIndex < len(rs.workflow.Steps)-1
-	rs.log.Printf("prodcaptain: stopped after step %q (--until).\n", stepID)
+	if reached {
+		rs.log.Printf("prodcaptain: stopped after step %q (--until).\n", stepID)
+	} else {
+		rs.log.Printf("prodcaptain: stopped after step %q: it ended without reaching --until step %q.\n", stepID, rs.until)
+	}
 	return true
 }
 

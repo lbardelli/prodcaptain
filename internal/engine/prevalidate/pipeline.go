@@ -394,7 +394,15 @@ func (s *walkState) walkNestedSteps(path string, step *model.Step, params map[st
 		return nil
 	}
 	childParams, childParamNames := childScopeForStep(step, params, paramNames)
-	_, err := s.walkSteps(path, step.Steps, childParams, childParamNames, copyBoolMap(captured), currentOrigin, parentOrigin)
+	childCaptured := copyBoolMap(captured)
+	_, err := s.walkSteps(path, step.Steps, childParams, childParamNames, childCaptured, currentOrigin, parentOrigin)
+	if err == nil && step.Loop == nil {
+		// A group shares its parent's runtime capture map, so what its
+		// members capture is in scope after the group.
+		for name := range childCaptured {
+			captured[name] = true
+		}
+	}
 	return err
 }
 
@@ -486,19 +494,21 @@ func checkConditionRef(path, stepID, field string, cond flowctl.Condition, param
 	if cond.Ref == "" {
 		return nil
 	}
-	name, _, _ := strings.Cut(cond.Ref, ".")
-	return checkReferences(path, stepID, field, "{{"+name+"}}", params, paramNames, captured, false)
+	return checkReferences(path, stepID, field, "{{"+cond.Ref+"}}", params, paramNames, captured, false)
 }
 
 func checkReferences(path, stepID, field, value string, params map[string]string, paramNames, captured map[string]bool, allowUnboundParams bool) error {
 	for _, ref := range placeholders(value) {
-		if _, ok := params[ref]; ok {
+		// {{capture.field}} resolves through its capture, so check the name
+		// before the dot.
+		name, _, _ := strings.Cut(ref, ".")
+		if _, ok := params[name]; ok {
 			continue
 		}
-		if paramNames[ref] {
+		if paramNames[name] {
 			continue
 		}
-		if captured[ref] || isBuiltin(ref) {
+		if captured[name] || isBuiltin(name) {
 			continue
 		}
 		if allowUnboundParams {
@@ -723,7 +733,9 @@ func (s *walkState) resolveWorkflowField(parentFile string, step *model.Step, pa
 	return resolved, true, nil
 }
 
-var placeholderRe = regexp.MustCompile(`\{\{(\w+)\}\}`)
+// placeholderRe is the runtime interpolation grammar (textfmt), so a dotted
+// {{capture.field}} reference is checked too.
+var placeholderRe = regexp.MustCompile(`\{\{(\w+(?:\.\w+)?)\}\}`)
 
 func placeholders(s string) []string {
 	matches := placeholderRe.FindAllStringSubmatch(s, -1)

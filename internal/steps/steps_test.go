@@ -8,7 +8,23 @@ import (
 
 func okFunc(context.Context, Input) (Result, error) { return Result{Outcome: OK()}, nil }
 
+// isolateRegistry gives the test an empty registry and restores the package
+// registry afterwards, so a test that registers names can run more than once.
+func isolateRegistry(t *testing.T) {
+	t.Helper()
+	mu.Lock()
+	saved := registry
+	registry = map[string]Func{}
+	mu.Unlock()
+	t.Cleanup(func() {
+		mu.Lock()
+		registry = saved
+		mu.Unlock()
+	})
+}
+
 func TestRegisterAndLookup(t *testing.T) {
+	isolateRegistry(t)
 	Register("test_steps.lookup", okFunc)
 	Register("test_steps.lookup@2", okFunc)
 
@@ -42,6 +58,7 @@ func TestValidName(t *testing.T) {
 }
 
 func TestRegisterRejectsProgrammingErrors(t *testing.T) {
+	isolateRegistry(t)
 	Register("test_steps.twice", okFunc)
 	for name, register := range map[string]func(){
 		"duplicate name": func() { Register("test_steps.twice", okFunc) },

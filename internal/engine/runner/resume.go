@@ -117,8 +117,13 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		// to that step and must not steer the step resume now starts.
 		resumeState.childState = nil
 	}
+	var saved *model.NestedStepState
+	if resolved.StepID == resumeState.fromStep {
+		// Resume re-enters the recorded step, so its saved position counts.
+		saved = state.CurrentStep.Nested
+	}
 	resumeState.fromStep = resolved.StepID
-	if err := validateResumeUntil(&workflow, state.WorkflowFile, opts.Until, resolved.StepID); err != nil {
+	if err := validateResumeUntil(&workflow, state.WorkflowFile, opts.Until, resolved.StepID, saved); err != nil {
 		return nil, err
 	}
 	var previousStep *model.PreviousStepRecord
@@ -315,7 +320,10 @@ func ResumeWorkflow(stateFilePath string, opts *Options) (WorkflowResult, error)
 	return ExecuteFromHandle(h, opts), nil
 }
 
-func validateResumeUntil(workflow *model.Workflow, workflowFile, until, from string) error {
+// validateResumeUntil refuses an --until step the resume point is already
+// past. saved is the recorded state of the step resume starts at, when resume
+// re-enters it; a nested --until inside that step is checked against it.
+func validateResumeUntil(workflow *model.Workflow, workflowFile, until, from string, saved *model.NestedStepState) error {
 	if err := validateUntilStep(workflow, workflowFile, until); err != nil {
 		return err
 	}
@@ -333,6 +341,15 @@ func validateResumeUntil(workflow *model.Workflow, workflowFile, until, from str
 	}
 	if untilIndex < fromIndex {
 		return fmt.Errorf("--until step %q is already past the resume point %q", until, from)
+	}
+	if path := nestedUntil(until); path != nil && untilIndex == fromIndex && saved != nil {
+		passed, err := nestedUntilPassed(workflow.Steps, workflowFile, path, saved)
+		if err != nil {
+			return err
+		}
+		if passed {
+			return fmt.Errorf("--until step %q is already past the resume point inside %q", until, from)
+		}
 	}
 	return nil
 }

@@ -47,7 +47,26 @@ func TestPipelineChecksBuiltinsAndConditions(t *testing.T) {
   - id: fix
     builtin: test_prevalidate.known
     skip_if: "{{missing.class}} == bug"
-`, "undefined variable reference {{missing}}"},
+`, "undefined variable reference {{missing.class}}"},
+		// Prevalidation uses the runtime placeholder grammar, so a dotted
+		// reference is checked like a plain one.
+		{"undefined dotted with reference", `
+  - id: classify
+    builtin: test_prevalidate.known
+    with:
+      number: "{{missing.number}}"
+`, "undefined variable reference {{missing.number}}"},
+		// A group shares its parent's capture map at run time.
+		{"condition reads a capture made inside an earlier group", `
+  - id: prepare
+    steps:
+      - id: classify
+        builtin: test_prevalidate.known
+        capture: classify
+  - id: fix
+    builtin: test_prevalidate.known
+    skip_if: "{{classify.class}} != bug"
+`, ""},
 		{"quoted literal is not a reference", `
   - id: first
     builtin: test_prevalidate.known
