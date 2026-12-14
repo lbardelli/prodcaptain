@@ -217,10 +217,10 @@ func (a *app) leakCheck() (any, error) {
 	case doctor.LeakPass:
 		return r, nil
 	case doctor.LeakFail:
-		return nil, &Error{Kind: KindLeakFound, Message: fmt.Sprintf("the leak check found project terms (%d matches): remove or reword each term at the file and line listed", len(r.Matches)), Detail: r}
+		return nil, &Error{Kind: KindLeakFound, Message: fmt.Sprintf("the leak check found project terms (%d matches): remove or reword each term at the file and line listed, and if the file is staged, stage it again with git add", len(r.Matches)), Detail: r}
 	case doctor.LeakNotRun:
 		return nil, &Error{Kind: KindLeakCheckNotRun, Message: fmt.Sprintf("the leak check has no terms: add a profile to %s or a leak-terms.txt beside it", filepath.Join(home, "projects")), Detail: r}
 	default:
-		return nil, &Error{Kind: KindLeakCheckError, Message: fmt.Sprintf("the leak check could not scan (%s): correct or remove the file it names, or run it inside a git checkout", r.Error), Detail: r}
+		return nil, &Error{Kind: KindLeakCheckError, Message: fmt.Sprintf("the leak check could not scan (%s): %s", r.Error, r.Fix), Detail: r}
 	}
 }

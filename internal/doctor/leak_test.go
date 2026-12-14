@@ -15,18 +15,10 @@ import (
 func gitTree(t *testing.T, tracked, untracked map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
-	git := func(args ...string) {
-		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Dir = root
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-	git("init", "-q")
+	git(t, root, "init", "-q")
 	write(t, root, tracked)
 	for path := range tracked {
-		git("add", "--", path)
+		git(t, root, "add", "--", path)
 	}
 	write(t, root, untracked)
 	return root
@@ -89,8 +81,9 @@ func TestLeakCheckIgnoresProductName(t *testing.T) {
 
 // A planted term fails the check with its file, line and term, in a tracked
 // or an untracked file under a scanned folder. Other folders, ignored and
-// binary files, and the engine's licence notice are not read. A checkout whose
-// folder name ends in a space is scanned itself, not its clean sibling.
+// binary files, and the engine's licence notice are not read. Staged content
+// is read too, because a commit takes it. A checkout whose folder name ends in
+// a space is scanned itself, not its clean sibling.
 func TestLeakCheckPlantedTermFails(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -114,6 +107,20 @@ func TestLeakCheckPlantedTermFails(t *testing.T) {
 	}
 	if r.Status != LeakFail || r.Terms != 1 || !reflect.DeepEqual(r.Matches, want) {
 		t.Fatalf("got %+v, want FAIL with 1 term and matches %+v", r, want)
+	}
+
+	staged := gitTree(t, map[string]string{"cmd/edited.go": "// planted-term\n", "cmd/deleted.go": "package x\n// planted-term\n"}, nil)
+	write(t, staged, map[string]string{"cmd/edited.go": "package x\n"})
+	if err := os.Remove(filepath.Join(staged, "cmd", "deleted.go")); err != nil {
+		t.Fatal(err)
+	}
+	r = LeakCheck(LeakSources{Dir: staged, Homes: []string{home}})
+	want = []LeakMatch{
+		{Path: "cmd/deleted.go", Line: 2, Term: "planted-term"},
+		{Path: "cmd/edited.go", Line: 1, Term: "planted-term"},
+	}
+	if r.Status != LeakFail || !reflect.DeepEqual(r.Matches, want) {
+		t.Fatalf("staged terms, edited or deleted in the working copy: got %+v, want FAIL with matches %+v", r, want)
 	}
 
 	parent := t.TempDir()
@@ -152,33 +159,119 @@ func TestLeakCheckReadsBFProfiles(t *testing.T) {
 	}
 }
 
-// The check never passes without scanning: no terms is NOT RUN, and a
-// folder outside a checkout or a profile that is not a JSON object is ERROR,
-// naming the profile, even when another source has terms.
+// git runs one git command in dir.
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSuffix(string(out), "\n")
+}
+
+// The check never passes without scanning: no terms is NOT RUN, and a check
+// that cannot scan is ERROR, even when another source has terms. Each ERROR
+// gives the fix for its cause, and following that fix makes the check pass.
 func TestLeakCheckFailsClosed(t *testing.T) {
 	outside, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(outside))
-	repo := gitTree(t, map[string]string{"cmd/a.go": "package a\n"}, nil)
+	clean := map[string]string{"cmd/a.go": "package a\n"}
+	repo := gitTree(t, clean, nil)
 	terms := func(files map[string]string) string {
 		home := t.TempDir()
 		write(t, home, files)
 		return home
 	}
+	withTerm := map[string]string{"leak-terms.txt": "some-term\n"}
 	for _, c := range []struct {
-		name, dir, home, want, names string
+		name, dir, home, want string
 	}{
-		{"no terms", repo, terms(nil), LeakNotRun, ""},
-		{"only the product's name", repo, terms(map[string]string{"leak-terms.txt": "ProdCaptain\n"}), LeakNotRun, ""},
-		{"outside a checkout", outside, terms(map[string]string{"leak-terms.txt": "some-term\n"}), LeakError, ""},
-		{"profile is not JSON", repo, terms(map[string]string{"projects/p.json": "{"}), LeakError, "p.json"},
-		{"profile is null", repo, terms(map[string]string{"projects/p.json": "null", "leak-terms.txt": "some-term\n"}), LeakError, "p.json"},
+		{"no terms", repo, terms(nil), LeakNotRun},
+		{"only the product's name", repo, terms(map[string]string{"leak-terms.txt": "ProdCaptain\n"}), LeakNotRun},
 	} {
-		r := LeakCheck(LeakSources{Dir: c.dir, Homes: []string{c.home}})
-		if r.Status != c.want || (c.want == LeakError) != (r.Error != "") || !strings.Contains(r.Error, c.names) {
-			t.Errorf("%s: got %+v, want %s naming %q", c.name, r, c.want, c.names)
+		if r := LeakCheck(LeakSources{Dir: c.dir, Homes: []string{c.home}}); r.Status != c.want || r.Error != "" {
+			t.Errorf("%s: got %+v, want %s", c.name, r, c.want)
+		}
+	}
+
+	// Each case returns the folder to scan, the terms home, what the error
+	// names, and the fix as the operator follows it, which gives the folder
+	// to scan again.
+	type setup func() (dir, home, names string, follow func() string)
+	badProfile := func(text string) setup {
+		return func() (string, string, string, func() string) {
+			home := terms(map[string]string{"projects/p.json": text, "leak-terms.txt": "some-term\n"})
+			return repo, home, "p.json", func() string {
+				write(t, home, map[string]string{"projects/p.json": `{"id": "projid"}`})
+				return repo
+			}
+		}
+	}
+	repairIndex := func(dir string) func() string {
+		return func() string {
+			index := git(t, dir, "rev-parse", "--git-path", "index")
+			if !filepath.IsAbs(index) {
+				index = filepath.Join(dir, index)
+			}
+			if err := os.Rename(index, index+".bak"); err != nil {
+				t.Fatal(err)
+			}
+			git(t, dir, "reset", "-q")
+			git(t, dir, "add", "cmd/a.go")
+			return dir
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		setup setup
+		fix   string
+	}{
+		{"outside a checkout", func() (string, string, string, func() string) {
+			return outside, terms(withTerm), "", func() string { return repo }
+		}, fixCheckout},
+		{"profile is not JSON", badProfile("{"), fixTerms},
+		{"profile is null", badProfile("null"), fixTerms},
+		{"damaged index", func() (string, string, string, func() string) {
+			dir := gitTree(t, clean, nil)
+			write(t, dir, map[string]string{".git/index": "damaged"})
+			return dir, terms(withTerm), "index", repairIndex(dir)
+		}, fixIndex},
+		{"staged object missing", func() (string, string, string, func() string) {
+			dir := gitTree(t, clean, nil)
+			object := git(t, dir, "rev-parse", ":cmd/a.go")
+			if err := os.Remove(filepath.Join(dir, ".git", "objects", object[:2], object[2:])); err != nil {
+				t.Fatal(err)
+			}
+			return dir, terms(withTerm), object, repairIndex(dir)
+		}, fixIndex},
+		{"unreadable file", func() (string, string, string, func() string) {
+			dir := gitTree(t, clean, nil)
+			file := filepath.Join(dir, "cmd", "a.go")
+			if err := os.Chmod(file, 0); err != nil {
+				t.Fatal(err)
+			}
+			return dir, terms(withTerm), "a.go", func() string {
+				if err := os.Chmod(file, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return dir
+			}
+		}, fixFile},
+	} {
+		if c.name == "unreadable file" && os.Geteuid() == 0 {
+			continue // root reads any file
+		}
+		dir, home, names, follow := c.setup()
+		r := LeakCheck(LeakSources{Dir: dir, Homes: []string{home}})
+		if r.Status != LeakError || r.Error == "" || !strings.Contains(r.Error, names) || r.Fix != c.fix {
+			t.Errorf("%s: got %+v, want ERROR naming %q with fix %q", c.name, r, names, c.fix)
+			continue
+		}
+		if r := LeakCheck(LeakSources{Dir: follow(), Homes: []string{home}}); r.Status != LeakPass {
+			t.Errorf("%s: after the fix (%s), got %+v, want PASS", c.name, c.fix, r)
 		}
 	}
 }

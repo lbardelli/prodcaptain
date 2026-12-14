@@ -119,7 +119,7 @@ func TestDoctorLeakCheck(t *testing.T) {
 	} {
 		code, stdout, _ := invoke(t, "darwin", "arm64", c.vars, leaky, "doctor", "--leak-check", "--json")
 		d := decode(t, stdout)
-		if code != 1 || d.Error == nil || d.Error.Kind != KindLeakFound || !strings.Contains(d.Error.Message, "remove or reword each term") {
+		if code != 1 || d.Error == nil || d.Error.Kind != KindLeakFound || !strings.Contains(d.Error.Message, "remove or reword each term at the file and line listed, and if the file is staged, stage it again with git add") {
 			t.Fatalf("%s: exit %d, %s; want exit 1 and a %s error with its fix", c.name, code, stdout, KindLeakFound)
 		}
 		var report struct {
@@ -141,8 +141,11 @@ func TestDoctorLeakCheck(t *testing.T) {
 		}
 	}
 
-	// The fix: remove the terms.
+	// The fix: remove the terms, and stage the file again.
 	writeFiles(t, leaky, map[string]string{"cmd/a.go": "package a\n"})
+	if out, err := exec.Command("git", "-C", leaky, "add", "cmd/a.go").CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v\n%s", err, out)
+	}
 	code, stdout, stderr := invoke(t, "darwin", "arm64", map[string]string{"HOME": home}, leaky, "doctor", "--leak-check")
 	if code != 0 || stdout != "leak check: PASS (2 terms)\n" || stderr != "" {
 		t.Errorf("terms removed: exit %d, stdout %q, stderr %q; want exit 0 and one PASS line", code, stdout, stderr)
@@ -152,7 +155,7 @@ func TestDoctorLeakCheck(t *testing.T) {
 	profile := filepath.Join(override, "projects", "p.json")
 	writeFiles(t, override, map[string]string{"projects/p.json": "null"})
 	vars := map[string]string{"HOME": home, "PRODCAPTAIN_HOME": override}
-	const fix = "correct or remove the file it names"
+	const fix = "make the terms source it names (a projects folder, profile or leak-terms.txt) readable and valid, or remove it"
 	code, stdout, _ = invoke(t, "darwin", "arm64", vars, leaky, "doctor", "--leak-check", "--json")
 	if d := decode(t, stdout); code != 1 || d.Error == nil || d.Error.Kind != KindLeakCheckError || !strings.Contains(d.Error.Message, profile) || !strings.Contains(d.Error.Message, fix) {
 		t.Errorf("null profile --json: exit %d, %s; want exit 1 and a %s error naming %s with its fix", code, stdout, KindLeakCheckError, profile)
