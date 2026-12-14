@@ -527,10 +527,9 @@ func TestBuildIterationFlushChainLeavesTopLevelStepForRunner(t *testing.T) {
 		Iteration: iteration,
 		LoopVar:   map[string]string{"task_file": "tasks/02.md"},
 	})
-	iterCtx.LastSubWorkflowChild = &model.NestedStepState{
-		StepID: "implement-single-task",
-		Child:  &model.NestedStepState{StepID: "run-validator"},
-	}
+	// The body step is a sub-workflow: it saves its child step's entry, and
+	// the chain adds the body step's own level.
+	iterCtx.LastSubWorkflowChild = &model.NestedStepState{StepID: "run-validator"}
 
 	gotRoot, gotChain := buildIterationFlushChain(
 		iterCtx,

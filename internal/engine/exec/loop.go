@@ -334,10 +334,12 @@ func mergeContinuingFailureCaptures(step *model.Step, parent, iterCtx *model.Exe
 }
 
 // newIterationBodyEntry builds a NestedStepState for the body step currently
-// executing inside a loop iteration. If deeperChild describes the same body
-// step (a sub-workflow or inner loop dispatched from this body step wrote
-// into iterCtx.LastSubWorkflowChild) its Iteration/Child are promoted;
-// otherwise deeperChild is attached as Child.
+// executing inside a loop iteration, or for a group's current member. If
+// deeperChild is the body step's own loop entry (same ID, with an iteration),
+// its Iteration/Child are promoted; otherwise deeperChild is attached as Child.
+// An ID match alone is not enough: a sub-workflow's child step may reuse the
+// sub-workflow step's ID, and merging them would drop a level of the saved
+// position, so resume would run completed steps again.
 func newIterationBodyEntry(iterCtx *model.ExecutionContext, bodyStepID string, bodyCompleted bool, deeperChild *model.NestedStepState) *model.NestedStepState {
 	if bodyStepID == "" {
 		return deeperChild
@@ -353,7 +355,7 @@ func newIterationBodyEntry(iterCtx *model.ExecutionContext, bodyStepID string, b
 		PreviousStep:      iterCtx.PreviousStep,
 		Repair:            iterCtx.RepairFrame,
 	}
-	if deeperChild != nil && deeperChild.StepID == bodyStepID {
+	if deeperChild != nil && deeperChild.StepID == bodyStepID && deeperChild.Iteration != nil {
 		entry.Iteration = deeperChild.Iteration
 		entry.LoopVar = deeperChild.LoopVar
 		entry.Child = deeperChild.Child

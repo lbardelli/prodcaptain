@@ -14,8 +14,9 @@ const untilPathSeparator = "/"
 // validateUntilStep checks that --until names a step. A bare ID names a
 // top-level step. A slash-separated path of step IDs names a nested leaf step
 // (change E3): each segment before the last names a loop or sub-workflow
-// step, and a sub-workflow's file must be a static path. Groups are refused:
-// resume restarts a group from its first member.
+// step, and a sub-workflow's file must be a static path. Groups are refused
+// for now (#94): a group with a saved repair frame restarts from its first
+// member on resume, so the leaf would run again.
 func validateUntilStep(workflow *model.Workflow, workflowFile, until string) error {
 	if until == "" {
 		return nil
@@ -45,9 +46,9 @@ func validateNestedUntil(steps []model.Step, workflowFile string, path []string,
 		case last:
 			return nil
 		case step.Loop == nil && len(step.Steps) > 0:
-			// A group shares its parent's state and restarts from its first
-			// member on resume, so the leaf would run again.
-			return fmt.Errorf("--until step %q: %q is a group, and resume restarts a group from its first step; name a step inside a loop or sub-workflow", until, id)
+			// A group with a saved repair frame restarts from its first member
+			// on resume, so the leaf would run again (#94).
+			return fmt.Errorf("--until step %q: %q is a group, and a nested --until cannot pass through a group yet; name a step inside a loop or sub-workflow", until, id)
 		case len(step.Steps) > 0:
 			steps = step.Steps
 		case step.Workflow != "":

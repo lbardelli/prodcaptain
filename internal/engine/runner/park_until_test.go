@@ -480,3 +480,64 @@ func TestParkInsideGroupResumesAtParkedMember(t *testing.T) {
 		})
 	}
 }
+
+// A step and the step it saves beneath it may share an ID when they sit in
+// different files. Each keeps its own level of the saved position, so resume
+// after a park runs no completed step again (J5.3). Only a loop's own entry,
+// which carries its iteration, merges into the step that runs it.
+func TestParkResumeKeepsLevelsThatShareAnID(t *testing.T) {
+	gateChild := "name: child\nparams:\n  - name: gate\nsteps:\n  - id: before\n    command: echo before\n" +
+		"  - id: s\n    builtin: test_runner.gate_file\n    with:\n      path: \"{{gate}}\"\n  - id: tail\n    command: echo tail\n"
+	sub := func(indent string) string {
+		return indent + "- id: s\n" + indent + "  workflow: child-v1.0.yaml\n" + indent + "  params:\n" + indent + "    gate: \"{{gate}}\"\n"
+	}
+	head := "name: flow\nparams:\n  - name: gate\nsteps:\n"
+	for _, tc := range []struct {
+		name    string
+		files   map[string]string
+		resumed string
+	}{
+		{"sub-workflow member of a group", map[string]string{
+			"child-v1.0.yaml": gateChild,
+			"flow-v1.0.yaml":  head + "  - id: g\n    steps:\n" + sub("      ") + "      - id: after\n        command: echo after\n  - id: last\n    command: echo last\n",
+		}, "echo tail,echo after,echo last"},
+		{"sub-workflow in a loop body", map[string]string{
+			"child-v1.0.yaml": gateChild,
+			"flow-v1.0.yaml":  head + "  - id: cycle\n    loop:\n      max: 1\n    steps:\n" + sub("      ") + "      - id: after\n        command: echo after\n  - id: last\n    command: echo last\n",
+		}, "echo tail,echo after,echo last"},
+		{"loop member of a group", map[string]string{
+			"flow-v1.0.yaml": head + "  - id: g\n    steps:\n      - id: first\n        command: echo before\n" +
+				"      - id: s\n        loop:\n          max: 1\n        steps:\n          - id: wait\n            builtin: test_runner.gate_file\n            with:\n              path: \"{{gate}}\"\n" +
+				"          - id: use\n            command: echo tail\n      - id: after\n        command: echo after\n  - id: last\n    command: echo last\n",
+		}, "echo tail,echo after,echo last"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			gate := filepath.Join(t.TempDir(), "gate")
+			w, path := writeWorkflows(t, tc.files, "flow-v1.0.yaml")
+			sessionDir := t.TempDir()
+			runner := &mockRunner{}
+			result, err := RunWorkflow(&w, map[string]string{"gate": gate}, &Options{
+				WorkflowFile: path, SessionDir: sessionDir,
+				ProcessRunner: runner, GlobExpander: &mockGlob{}, Log: &mockLog{},
+			})
+			if err != nil || result != ResultStopped {
+				t.Fatalf("RunWorkflow() = (%q, %v), want stopped by the park", result, err)
+			}
+			if got := strings.Join(commands(runner), ","); got != "echo before" {
+				t.Fatalf("commands = %s, want echo before, then the park", got)
+			}
+
+			if err := os.WriteFile(gate, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			resumed := &mockRunner{}
+			result, err = ResumeWorkflow(filepath.Join(sessionDir, "state.json"), &Options{
+				ProcessRunner: resumed, GlobExpander: &mockGlob{}, Log: &mockLog{},
+			})
+			if got := strings.Join(commands(resumed), ","); err != nil || result != ResultSuccess || got != tc.resumed {
+				t.Fatalf("ResumeWorkflow() = (%q, %v), commands %s; want success with %s and no echo before", result, err, got, tc.resumed)
+			}
+		})
+	}
+}
