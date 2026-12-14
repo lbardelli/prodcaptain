@@ -1,0 +1,85 @@
+# ProdCaptain
+
+ProdCaptain runs an engineering methodology across GitHub projects with Claude Code and Codex. It takes a project from setup through design, backlog, delivery, review and recovery, and every step is a journey you can start from the command line or from VS Code.
+
+It is one Go binary, `prodcaptain`, plus a thin VS Code extension with no business logic. It replaces Old Factory and its Agent Runner fork with fewer moving parts and one approval gate.
+
+> **Status: design complete, no code yet.** The contract documents and the Release 1 plan are written. Implementation starts with Stage 1. The first release, v1.0.0, is the production release. Until then, nothing here is installable.
+
+## What it does
+
+| Journey | What you get |
+| --- | --- |
+| J1 — Configure a project | A project profile, checked by `prodcaptain doctor` against the installed CLIs, sign-ins and GitHub access |
+| J8 — Start a project from scratch | Brief, research, architecture, security baseline, journeys, contracts, plan and a first backlog, with one approval |
+| J1b — Onboard an existing project | An assessment, security baseline, journeys and contracts for a project that already exists, then a hand-off to one goal or issue |
+| J9 — Write user journeys | Guided questions beside a live journey graph, with stable journey and step IDs |
+| J2 — Design a capability | Feature intake, then the direct, standard or architecture path through to a reviewed plan |
+| J7 — Plan to backlog | Deduplicated GitHub issues bound to the reviewed plan revision, placed in the Project |
+| J3 — Deliver an issue | Branch, implementation, factory checks, commit, PR, review cycle and a readiness comment |
+| J3b — Deliver a milestone | A milestone's eligible issues delivered one at a time, waiting out quota limits |
+| J4 — Review a PR | Review, challenge, remediation of accepted findings only, verification and readiness |
+| J5 — Recover | Stop, resume, re-run one node, re-run or abandon a run, without repeating a commit, push, PR or issue |
+| J6 — Reconcile documentation | Stale documentation found with evidence and filed as `docs` issues |
+| J10 — On demand | One skill, or the test audit, run with the project's context |
+
+The steps of each journey are in [docs/journeys.md](docs/journeys.md).
+
+## How it works
+
+- **One binary, no daemon.** Each active run has one detached driver process. When a run needs a person, it parks and the driver exits; a CLI command records the input and starts it again. A run survives closing VS Code.
+- **One gate.** Contract documents are approved once, bound to each document's sha256 and HEAD. Everything else runs, or fails closed with a next action.
+- **The CLI is the API.** The extension runs `prodcaptain <command> --json` for every read and action, and follows live changes with `prodcaptain watch --json`. Every UI action is a CLI command.
+- **Agents never write externally.** ProdCaptain makes every commit, push, PR, comment and issue itself, and reconciles each one, so resume and re-run never repeat a write.
+- **Checks are the certification.** Factory checks run in a macOS sandbox with no credentials. A secret scan runs before every commit.
+- **Pinned agent CLIs.** ProdCaptain runs the Claude Code and Codex versions it was tested with, installed by `prodcaptain install-cli` into its own folder. Each provider CLI signs in itself; ProdCaptain never reads, copies or stores tokens.
+- **No recurring cost.** GitHub Free, no hosted CI, no paid Apple program. Releases are built, accepted and signed on the operator's Mac.
+
+## Requirements
+
+Once released, ProdCaptain will need:
+
+- a Mac on Apple silicon (macOS arm64 is the only platform);
+- git and the GitHub CLI `gh`;
+- a Claude subscription for Claude Code and a ChatGPT subscription for Codex (API billing is refused unless you allow it);
+- VS Code 1.100 or later, for the extension.
+
+## Documentation
+
+| Document | What it holds |
+| --- | --- |
+| [docs/brief.md](docs/brief.md) | The product brief: problem, personas, goals, scope and success measures |
+| [docs/journeys.md](docs/journeys.md) | The user journeys and their step IDs (contract) |
+| [docs/architecture.md](docs/architecture.md) | The architecture, technology set, production requirements and security (contract) |
+| [docs/adr/](docs/adr/) | Architecture decision records ADR-001 to ADR-015 (contract) |
+| [docs/2026-12-14-prodcaptain-solution-architecture.md](docs/2026-12-14-prodcaptain-solution-architecture.md) | The full solution architecture, with research and alternatives |
+| [docs/2026-12-14-security.md](docs/2026-12-14-security.md) | The security baseline (SEC-1, SEC-2) |
+| [docs/plans/2026-12-14-prodcaptain-release-1.md](docs/plans/2026-12-14-prodcaptain-release-1.md) | The Release 1 implementation plan |
+| [docs/project-shape.md](docs/project-shape.md) | Repository and GitHub project structure |
+| [docs/factory-workflow.md](docs/factory-workflow.md) | How ProdCaptain is built with the factory skills |
+| [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md) | The original project overview |
+| [docs/research/](docs/research/) | Research on reusing Old Factory and Agent Runner |
+
+Where the Release 1 plan and the solution architecture disagree, the solution architecture wins, and the GitHub issues follow it. The user guide, `docs/user-guide.md`, starts in Stage 1.
+
+## Roadmap
+
+Release 1 is built in seven stages, one [milestone](https://github.com/lbardelli/ProdCaptain/milestones) each, tracked in the [ProdCaptain project](https://github.com/users/lbardelli/projects/10). Each stage ends with a verification issue that the next stage waits for.
+
+| Stage | Done when |
+| --- | --- |
+| 1 — Engine | The Agent Runner engine is absorbed and trimmed, runs have snapshots and detached drivers, and one skill runs end to end |
+| 2 — Core and delivery | Delivery, review and recovery (J3, J4, J5) work from the CLI, with sandboxed checks |
+| 3 — VS Code extension | Pinned CLI installs, accounts and quota rotation, `watch`, and the extension's Home, Config, canvas and interactive steps |
+| 4 — Design and backlog | The journey builder, feature intake, the design paths, the contracts gate and publication |
+| 5 — Project setup | Project inception and onboarding run as workflows |
+| 6 — Milestone Runner and doc triage | Both, and the test audit, qualified with live runs |
+| 7 — Release qualification | Signed release, update, acceptance on two projects and a sandbox, and the complete user guide |
+
+## How it is built
+
+Until v1.0.0, Old Factory's skills build ProdCaptain ([docs/factory-workflow.md](docs/factory-workflow.md)). Each issue goes through `develop-gh`, `code-review`, `challenge-cr` and `implement-cr`, and the operator merges a PR only when every required check and the secret scan pass on its head. After v1.0.0, ProdCaptain builds itself.
+
+## License
+
+This is a private repository. ProdCaptain will include code from Agent Runner, which is MIT-licensed; its notice will be kept in `internal/engine/NOTICE` and in each absorbed package (ADR-001).
