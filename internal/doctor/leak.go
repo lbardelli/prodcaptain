@@ -1,0 +1,276 @@
+// Package doctor checks the setup. This build holds the leak check only.
+package doctor
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// The statuses of a leak check. Only PASS is a pass: a check that found no
+// terms, or could not scan, never passes.
+const (
+	LeakPass   = "PASS"
+	LeakFail   = "FAIL"
+	LeakNotRun = "NOT RUN"
+	LeakError  = "ERROR"
+)
+
+// ProductName is ProdCaptain's own vocabulary. It is left out of the terms,
+// because every import path holds it (ADR-012).
+const ProductName = "prodcaptain"
+
+// LeakDirs are the folders the leak check scans, relative to the repository
+// root: the content ProdCaptain ships or tests with.
+var LeakDirs = []string{"skills", "workflows", "schemas", "cmd", "internal", "tools", "vscode", "testdata"}
+
+// leakSkipped is the one file the leak check never reads: the absorbed
+// engine's licence notice keeps its authors' names (ADR-012).
+const leakSkipped = "internal/engine/NOTICE"
+
+// binarySniff is how much of a file decides whether it is binary, as git does.
+const binarySniff = 8000
+
+// LeakSources says where the leak check looks.
+type LeakSources struct {
+	// Dir is a folder inside the repository to scan; empty means the working
+	// directory.
+	Dir string
+	// Homes hold the term sources, projects/*.json and leak-terms.txt:
+	// $PRODCAPTAIN_HOME, then the earlier factory's ~/.factory.
+	Homes []string
+}
+
+// LeakMatch is one term found on one line.
+type LeakMatch struct {
+	Path string `json:"path"`
+	Line int    `json:"line"`
+	Term string `json:"term"`
+}
+
+// LeakReport is the leak check's result. Terms is a count, so the report
+// names a term only where it was found.
+type LeakReport struct {
+	Status  string      `json:"status"`
+	Terms   int         `json:"terms"`
+	Dropped []string    `json:"dropped"` // the product's own vocabulary, left out of the terms
+	Matches []LeakMatch `json:"matches"`
+	Error   string      `json:"error,omitempty"`
+}
+
+// LeakCheck searches the repository's shipped folders, ignoring case, for the
+// terms that name the operator's projects (ADR-012, P12).
+func LeakCheck(src LeakSources) LeakReport {
+	r := LeakReport{Dropped: []string{}, Matches: []LeakMatch{}}
+	terms, err := leakTerms(src.Homes)
+	if err != nil {
+		r.Status, r.Error = LeakError, err.Error()
+		return r
+	}
+	kept := terms[:0]
+	for _, t := range terms {
+		if strings.EqualFold(t, ProductName) {
+			r.Dropped = append(r.Dropped, ProductName)
+			continue
+		}
+		kept = append(kept, t)
+	}
+	r.Terms = len(kept)
+	if len(kept) == 0 {
+		r.Status = LeakNotRun
+		return r
+	}
+	matches, err := leakScan(src.Dir, kept)
+	if err != nil {
+		r.Status, r.Error = LeakError, err.Error()
+		return r
+	}
+	r.Matches = matches
+	r.Status = LeakPass
+	if len(matches) > 0 {
+		r.Status = LeakFail
+	}
+	return r
+}
+
+// leakTerms reads every home's profiles and terms file, and returns the
+// terms with duplicates removed, ignoring case.
+func leakTerms(homes []string) ([]string, error) {
+	var terms []string
+	seen := map[string]bool{}
+	add := func(t string) {
+		t = strings.TrimSpace(t)
+		if t == "" || seen[strings.ToLower(t)] {
+			return
+		}
+		seen[strings.ToLower(t)] = true
+		terms = append(terms, t)
+	}
+	for _, home := range homes {
+		dir := filepath.Join(home, "projects")
+		entries, err := os.ReadDir(dir)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+				if err := profileTerms(filepath.Join(dir, e.Name()), add); err != nil {
+					return nil, err
+				}
+			}
+		}
+		data, err := os.ReadFile(filepath.Join(home, "leak-terms.txt"))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			if !strings.HasPrefix(strings.TrimSpace(line), "#") {
+				add(line)
+			}
+		}
+	}
+	return terms, nil
+}
+
+// profileTerms adds a profile's terms: its id; github.repo and each
+// github.repos[].repo, with their owner and name; and identity_terms[]. A
+// field of another type is skipped. A file that is not a JSON object fails
+// the check, because its terms would go unsearched.
+func profileTerms(path string, add func(string)) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var p map[string]any
+	if err := json.Unmarshal(data, &p); err != nil {
+		return fmt.Errorf("profile %s: %w", path, err)
+	}
+	str := func(v any) {
+		if s, ok := v.(string); ok {
+			add(s)
+		}
+	}
+	repo := func(v any) {
+		if s, ok := v.(string); ok {
+			add(s)
+			for _, part := range strings.Split(s, "/") {
+				add(part)
+			}
+		}
+	}
+	str(p["id"])
+	if gh, ok := p["github"].(map[string]any); ok {
+		repo(gh["repo"])
+		repos, _ := gh["repos"].([]any)
+		for _, r := range repos {
+			if m, ok := r.(map[string]any); ok {
+				repo(m["repo"])
+			}
+		}
+	}
+	ids, _ := p["identity_terms"].([]any)
+	for _, t := range ids {
+		str(t)
+	}
+	return nil
+}
+
+// leakScan searches every file under LeakDirs that git tracks, or would
+// track (untracked and not ignored), so a change is scanned before it is
+// committed.
+func leakScan(dir string, terms []string) ([]LeakMatch, error) {
+	top, err := gitOutput(dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return nil, err
+	}
+	root := strings.TrimSpace(top)
+	list, err := gitOutput(root, append([]string{"ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"}, LeakDirs...)...)
+	if err != nil {
+		return nil, err
+	}
+	lower := make([]string, len(terms))
+	for i, t := range terms {
+		lower[i] = strings.ToLower(t)
+	}
+	seen := map[string]bool{}
+	matches := []LeakMatch{}
+	for _, path := range strings.Split(list, "\x00") {
+		if path == "" || path == leakSkipped || seen[path] {
+			continue
+		}
+		seen[path] = true
+		text, err := readText(filepath.Join(root, filepath.FromSlash(path)))
+		if err != nil {
+			return nil, err
+		}
+		for n, line := range strings.Split(text, "\n") {
+			line = strings.ToLower(line)
+			for i, t := range lower {
+				if strings.Contains(line, t) {
+					matches = append(matches, LeakMatch{Path: path, Line: n + 1, Term: terms[i]})
+				}
+			}
+		}
+	}
+	sort.SliceStable(matches, func(i, j int) bool {
+		if matches[i].Path != matches[j].Path {
+			return matches[i].Path < matches[j].Path
+		}
+		return matches[i].Line < matches[j].Line
+	})
+	return matches, nil
+}
+
+// readText returns a file's text. A binary file, and a file deleted from the
+// worktree, have none. A symbolic link's text is its target.
+func readText(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return os.Readlink(path)
+	}
+	if !info.Mode().IsRegular() {
+		return "", nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	if bytes.IndexByte(data[:min(len(data), binarySniff)], 0) >= 0 {
+		return "", nil
+	}
+	return string(data), nil
+}
+
+// gitOutput runs git in dir and returns its standard output. A failure
+// carries git's first line of error output.
+func gitOutput(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		msg, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n")
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("git %s: %s", args[0], msg)
+	}
+	return string(out), nil
+}

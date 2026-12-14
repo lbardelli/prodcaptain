@@ -1,0 +1,226 @@
+// Package app is the prodcaptain command line: the command dispatcher, the JSON
+// envelope every command answers in, and the platform guard.
+package app
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"runtime/debug"
+	"strings"
+
+	"prodcaptain/internal/doctor"
+)
+
+// Version is the JSON envelope's version. It changes only when the shape of
+// the envelope or of a result breaks.
+const Version = 1
+
+// version is the binary's version. A release build sets it with
+// -ldflags "-X prodcaptain/internal/app.version=<tag>".
+var version string
+
+// Error kinds: stable strings a caller can act on.
+const (
+	KindInvalidInput        = "invalid_input"
+	KindUnsupportedPlatform = "unsupported_platform"
+	KindInternal            = "internal"
+	KindLeakFound           = "leak_found"
+	KindLeakCheckNotRun     = "leak_check_not_run"
+	KindLeakCheckError      = "leak_check_error"
+)
+
+// Error is a refusal or failure with a stable kind.
+type Error struct {
+	Kind    string `json:"kind"`
+	Message string `json:"message"`
+	Next    string `json:"next,omitempty"`   // the command that resolves a refusal, when known
+	Detail  any    `json:"detail,omitempty"` // the structured result of a command that ran and failed
+}
+
+func (e *Error) Error() string { return e.Message }
+
+func errf(kind, format string, a ...any) *Error {
+	return &Error{Kind: kind, Message: fmt.Sprintf(format, a...)}
+}
+
+// envelope is the one JSON document a command prints under --json.
+type envelope struct {
+	V      int    `json:"v"`
+	Result any    `json:"result,omitempty"`
+	Error  *Error `json:"error,omitempty"`
+}
+
+const usage = `usage:
+  prodcaptain version [--json]
+  prodcaptain doctor --leak-check [--json]`
+
+// env is what a command reads from its process. Tests stand in for another
+// platform, home or working directory with their own.
+type env struct {
+	goos, goarch string
+	getenv       func(string) string
+	dir          string // the working directory; empty means the process's own
+}
+
+type app struct {
+	out  io.Writer
+	env  env
+	json bool
+}
+
+// Main runs one command and returns the process exit code.
+func Main(args []string, stdout, stderr io.Writer) int {
+	return run(args, stdout, stderr, env{goos: runtime.GOOS, goarch: runtime.GOARCH, getenv: os.Getenv})
+}
+
+func run(args []string, stdout, stderr io.Writer, e env) int {
+	a := &app{out: stdout, env: e}
+	result, err := a.dispatch(args)
+	var fe *Error
+	if err != nil && !errors.As(err, &fe) {
+		fe = &Error{Kind: KindInternal, Message: err.Error()}
+	}
+	if a.json {
+		doc := envelope{V: Version, Error: fe}
+		if fe == nil {
+			doc.Result = result
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(doc); err != nil {
+			fmt.Fprintln(stderr, "prodcaptain:", err)
+			return 1
+		}
+	} else if fe != nil {
+		fmt.Fprintf(stderr, "prodcaptain: %s (%s)\n", fe.Message, fe.Kind)
+	}
+	if fe != nil {
+		return 1
+	}
+	return 0
+}
+
+func (a *app) dispatch(args []string) (any, error) {
+	// --json is found first, so that even a refusal is a document.
+	for _, s := range args {
+		if s == "--json" {
+			a.json = true
+		}
+	}
+	if err := platformGuard(a.env.goos, a.env.goarch); err != nil {
+		return nil, err
+	}
+	var cmd string
+	var rest []string
+	leakCheck := false
+	for _, s := range args {
+		switch {
+		case s == "--json":
+		case s == "--leak-check":
+			leakCheck = true
+		case strings.HasPrefix(s, "-"):
+			return nil, errf(KindInvalidInput, "unknown option %s", s)
+		case cmd == "":
+			cmd = s
+		default:
+			rest = append(rest, s)
+		}
+	}
+	switch {
+	case cmd != "version" && cmd != "doctor":
+		return nil, errf(KindInvalidInput, "%s", usage)
+	case len(rest) > 0:
+		return nil, errf(KindInvalidInput, "%s takes no arguments", cmd)
+	case cmd == "version" && leakCheck:
+		return nil, errf(KindInvalidInput, "version does not take --leak-check")
+	case cmd == "version":
+		v := binaryVersion()
+		a.text("prodcaptain %s", v)
+		return map[string]string{"version": v}, nil
+	case !leakCheck:
+		return nil, &Error{Kind: KindInvalidInput, Message: "this build's doctor runs only the leak check", Next: "prodcaptain doctor --leak-check"}
+	default:
+		return a.leakCheck()
+	}
+}
+
+// platformGuard refuses every command anywhere but macOS on Apple silicon,
+// the only platform ProdCaptain supports (P1).
+func platformGuard(goos, goarch string) error {
+	if goos == "darwin" && goarch == "arm64" {
+		return nil
+	}
+	return errf(KindUnsupportedPlatform, "prodcaptain runs only on macOS on Apple silicon (darwin/arm64), not on %s/%s", goos, goarch)
+}
+
+// text prints human output. Under --json, stdout carries exactly one
+// document, so it prints nothing.
+func (a *app) text(format string, args ...any) {
+	if !a.json {
+		fmt.Fprintf(a.out, format+"\n", args...)
+	}
+}
+
+// binaryVersion is the release tag, else the module version the go command
+// stamped from the checkout, else "dev".
+func binaryVersion() string {
+	if version != "" {
+		return version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return "dev"
+}
+
+// home is ProdCaptain's folder: PRODCAPTAIN_HOME, else ~/.prodcaptain.
+func (a *app) home() (string, error) {
+	if h := a.env.getenv("PRODCAPTAIN_HOME"); h != "" {
+		return h, nil
+	}
+	if h := a.env.getenv("HOME"); h != "" {
+		return filepath.Join(h, ".prodcaptain"), nil
+	}
+	return "", errf(KindInvalidInput, "neither PRODCAPTAIN_HOME nor HOME is set")
+}
+
+// leakCheck runs `doctor --leak-check` on the repository of the working
+// directory, with the terms of ProdCaptain's profiles and of the earlier
+// factory's profiles in ~/.factory (ADR-012).
+func (a *app) leakCheck() (any, error) {
+	home, err := a.home()
+	if err != nil {
+		return nil, err
+	}
+	homes := []string{home}
+	if h := a.env.getenv("HOME"); h != "" {
+		homes = append(homes, filepath.Join(h, ".factory"))
+	}
+	r := doctor.LeakCheck(doctor.LeakSources{Dir: a.env.dir, Homes: homes})
+	summary := fmt.Sprintf("leak check: %s (%d terms", r.Status, r.Terms)
+	if len(r.Dropped) > 0 {
+		summary += "; left out as the product's own name: " + strings.Join(r.Dropped, ", ")
+	}
+	a.text("%s)", summary)
+	if r.Error != "" {
+		a.text("  %s", r.Error)
+	}
+	for _, m := range r.Matches {
+		a.text("  %s:%d: %s", m.Path, m.Line, m.Term)
+	}
+	switch r.Status {
+	case doctor.LeakPass:
+		return r, nil
+	case doctor.LeakFail:
+		return nil, &Error{Kind: KindLeakFound, Message: fmt.Sprintf("the leak check found project terms (%d matches)", len(r.Matches)), Detail: r}
+	case doctor.LeakNotRun:
+		return nil, &Error{Kind: KindLeakCheckNotRun, Message: fmt.Sprintf("the leak check has no terms: add a profile to %s or a leak-terms.txt beside it", filepath.Join(home, "projects")), Detail: r}
+	default:
+		return nil, &Error{Kind: KindLeakCheckError, Message: "the leak check could not scan: " + r.Error, Detail: r}
+	}
+}

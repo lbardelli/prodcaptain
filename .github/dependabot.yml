@@ -1,0 +1,12 @@
+# Dependabot alerts and weekly version updates. There are no workflow files:
+# ProdCaptain's checks run on the operator's Mac (ADR-010).
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      go-modules:
+        patterns:
+          - "*"
