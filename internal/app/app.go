@@ -191,9 +191,10 @@ func (a *app) home() (string, error) {
 
 // leakFix resolves a leak check's matches. A staged match is removed by
 // staging only its own change, so the file's other unstaged edits stay out of
-// the commit.
-const leakFix = "remove or reword each term in the working copy; a match's line counts in its source (staged or working copy). " +
-	"Then, for each staged match, stage only the change that removes it with git add -p <file>, and leave the file's other changes unstaged"
+// the commit. The paths are the repository root's, and the ':/' pathspec
+// reads them from there in any folder of the checkout.
+const leakFix = "remove or reword each term in the working copy; each path is relative to the repository root, and a match's line counts in its source (staged or working copy). " +
+	"Then, for each staged match, stage only the change that removes it with git add -p ':/<path>', and leave the file's other changes unstaged"
 
 // leakCheck runs `doctor --leak-check` on the repository of the working
 // directory, with the terms of ProdCaptain's profiles and of the earlier

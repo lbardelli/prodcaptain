@@ -155,8 +155,12 @@ func TestDoctorLeakCheck(t *testing.T) {
 	if want := "  cmd/a.go:1: factory-term (staged)\n  cmd/a.go:3: default-term (staged)\n"; code != 1 || !strings.HasSuffix(stdout, want) || !strings.Contains(stderr, leakFix) {
 		t.Fatalf("partly staged: exit %d, stdout %q, stderr %q; want exit 1, the staged matches %q and the fix", code, stdout, stderr, want)
 	}
-	// The fix: stage only the change that removes the terms.
-	add := exec.Command("git", "-C", leaky, "add", "-p", "cmd/a.go")
+	// The fix, followed from a subfolder: stage only the change that removes
+	// the terms. The machine's git settings are shut out, because some
+	// (diff.context, diff.interHunkContext) would merge the two hunks.
+	add := exec.Command("git", "add", "-p", ":/cmd/a.go")
+	add.Dir = filepath.Join(leaky, "cmd")
+	add.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
 	add.Stdin = strings.NewReader("y\nn\n")
 	if out, err := add.CombinedOutput(); err != nil {
 		t.Fatalf("git add -p: %v\n%s", err, out)
