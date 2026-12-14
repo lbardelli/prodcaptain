@@ -1,0 +1,218 @@
+package app
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// doc is the envelope as a caller reads it.
+type doc struct {
+	V      int             `json:"v"`
+	Result json.RawMessage `json:"result"`
+	Error  *struct {
+		Kind    string          `json:"kind"`
+		Message string          `json:"message"`
+		Next    string          `json:"next"`
+		Detail  json.RawMessage `json:"detail"`
+	} `json:"error"`
+}
+
+// invoke runs one command with the platform and environment given, and
+// returns its exit code and output.
+func invoke(t *testing.T, goos, goarch string, vars map[string]string, dir string, args ...string) (int, string, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := run(args, &stdout, &stderr, env{goos: goos, goarch: goarch, getenv: func(k string) string { return vars[k] }, dir: dir})
+	return code, stdout.String(), stderr.String()
+}
+
+// decode reads stdout, which must hold exactly one JSON document.
+func decode(t *testing.T, stdout string) doc {
+	t.Helper()
+	var d doc
+	if err := json.Unmarshal([]byte(stdout), &d); err != nil || strings.Count(stdout, "\n") != 1 {
+		t.Fatalf("stdout is not one JSON document (%v): %q", err, stdout)
+	}
+	return d
+}
+
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for path, text := range files {
+		p := filepath.Join(dir, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// gitRepo makes a git repository with the files tracked, and returns its root.
+func gitRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	writeFiles(t, root, files)
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	return root
+}
+
+// Every command, --json or not, is refused anywhere but darwin/arm64 (P1).
+func TestPlatformGuard(t *testing.T) {
+	t.Parallel()
+	vars := map[string]string{"HOME": t.TempDir()}
+
+	code, stdout, _ := invoke(t, "darwin", "arm64", vars, "", "version", "--json")
+	if d := decode(t, stdout); code != 0 || d.V != 1 || d.Error != nil || !strings.Contains(string(d.Result), `"version":`) {
+		t.Fatalf("darwin/arm64: exit %d, %s; want exit 0 and a version result", code, stdout)
+	}
+
+	for _, p := range [][2]string{{"darwin", "amd64"}, {"linux", "arm64"}, {"linux", "amd64"}, {"windows", "amd64"}} {
+		for _, args := range [][]string{{"version"}, {"doctor", "--leak-check"}, {"no-such-command"}} {
+			code, stdout, _ := invoke(t, p[0], p[1], vars, "", append(args, "--json")...)
+			d := decode(t, stdout)
+			if code != 1 || d.Error == nil || d.Error.Kind != KindUnsupportedPlatform || !strings.Contains(d.Error.Message, p[0]+"/"+p[1]) || d.Result != nil {
+				t.Errorf("%s/%s %v --json: exit %d, %s; want exit 1 and an %s error naming the platform", p[0], p[1], args, code, stdout, KindUnsupportedPlatform)
+			}
+			code, stdout, stderr := invoke(t, p[0], p[1], vars, "", args...)
+			if code != 1 || stdout != "" || !strings.Contains(stderr, p[0]+"/"+p[1]) || !strings.Contains(stderr, "("+KindUnsupportedPlatform+")") {
+				t.Errorf("%s/%s %v: exit %d, stdout %q, stderr %q; want exit 1 and the refusal on stderr", p[0], p[1], args, code, stdout, stderr)
+			}
+		}
+	}
+}
+
+// doctor --leak-check reads PRODCAPTAIN_HOME (else ~/.prodcaptain) and ~/.factory,
+// answers in the envelope, and fails with the report as the error's detail
+// and a fix action that, once followed, makes the check pass.
+func TestDoctorLeakCheck(t *testing.T) {
+	t.Parallel()
+	home, override := t.TempDir(), t.TempDir()
+	writeFiles(t, home, map[string]string{
+		".factory/leak-terms.txt":  "factory-term\n",
+		".prodcaptain/leak-terms.txt": "default-term\n",
+	})
+	writeFiles(t, override, map[string]string{"leak-terms.txt": "override-term\n"})
+	// The terms are staged at the top of the file, far from its last line.
+	const filler = "\n\n\n\n\n\n\n\n\n\n"
+	leaky := gitRepo(t, map[string]string{"cmd/a.go": "// factory-term\n// override-term\n// default-term\npackage a\n" + filler + "var x = 1\n"})
+
+	for _, c := range []struct {
+		name string
+		vars map[string]string
+		want []string
+	}{
+		{"PRODCAPTAIN_HOME set", map[string]string{"HOME": home, "PRODCAPTAIN_HOME": override}, []string{"factory-term", "override-term"}},
+		{"PRODCAPTAIN_HOME unset", map[string]string{"HOME": home}, []string{"default-term", "factory-term"}},
+	} {
+		code, stdout, _ := invoke(t, "darwin", "arm64", c.vars, leaky, "doctor", "--leak-check", "--json")
+		d := decode(t, stdout)
+		if code != 1 || d.Error == nil || d.Error.Kind != KindLeakFound || !strings.Contains(d.Error.Message, leakFix) {
+			t.Fatalf("%s: exit %d, %s; want exit 1 and a %s error with its fix", c.name, code, stdout, KindLeakFound)
+		}
+		var report struct {
+			Status  string `json:"status"`
+			Matches []struct {
+				Term   string `json:"term"`
+				Source string `json:"source"`
+			} `json:"matches"`
+		}
+		if err := json.Unmarshal(d.Error.Detail, &report); err != nil {
+			t.Fatalf("%s: detail: %v", c.name, err)
+		}
+		var got, want []string
+		for _, m := range report.Matches {
+			got = append(got, m.Term+" ("+m.Source+")")
+		}
+		for _, term := range c.want {
+			want = append(want, term+" (staged)", term+" (working copy)")
+		}
+		sort.Strings(got)
+		sort.Strings(want)
+		if report.Status != "FAIL" || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: status %s, matched %v; want FAIL, matched %v", c.name, report.Status, got, want)
+		}
+	}
+
+	// The terms removed from the working copy only, beside an unrelated
+	// unstaged edit: the report names the staged lines as staged.
+	writeFiles(t, leaky, map[string]string{"cmd/a.go": "package a\n" + filler + "var x = 2\n"})
+	code, stdout, stderr := invoke(t, "darwin", "arm64", map[string]string{"HOME": home}, leaky, "doctor", "--leak-check")
+	if want := "  cmd/a.go:1: factory-term (staged)\n  cmd/a.go:3: default-term (staged)\n"; code != 1 || !strings.HasSuffix(stdout, want) || !strings.Contains(stderr, leakFix) {
+		t.Fatalf("partly staged: exit %d, stdout %q, stderr %q; want exit 1, the staged matches %q and the fix", code, stdout, stderr, want)
+	}
+	// The fix, followed from a subfolder: stage only the change that removes
+	// the terms. The machine's git settings are shut out, because some
+	// (diff.context, diff.interHunkContext) would merge the two hunks.
+	add := exec.Command("git", "add", "-p", ":/cmd/a.go")
+	add.Dir = filepath.Join(leaky, "cmd")
+	add.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+	add.Stdin = strings.NewReader("y\nn\n")
+	if out, err := add.CombinedOutput(); err != nil {
+		t.Fatalf("git add -p: %v\n%s", err, out)
+	}
+	code, stdout, stderr = invoke(t, "darwin", "arm64", map[string]string{"HOME": home}, leaky, "doctor", "--leak-check")
+	if code != 0 || stdout != "leak check: PASS (2 terms)\n" || stderr != "" {
+		t.Errorf("terms removed: exit %d, stdout %q, stderr %q; want exit 0 and one PASS line", code, stdout, stderr)
+	}
+	if out, err := exec.Command("git", "-C", leaky, "diff").Output(); err != nil || !strings.Contains(string(out), "+var x = 2") {
+		t.Errorf("the unrelated edit must stay unstaged: git diff %q, %v", out, err)
+	}
+
+	// A profile that is not a JSON object stops the scan, in both modes.
+	profile := filepath.Join(override, "projects", "p.json")
+	writeFiles(t, override, map[string]string{"projects/p.json": "null"})
+	vars := map[string]string{"HOME": home, "PRODCAPTAIN_HOME": override}
+	const fix = "make the terms source it names (a projects folder, profile or leak-terms.txt) readable and valid, or remove it"
+	code, stdout, _ = invoke(t, "darwin", "arm64", vars, leaky, "doctor", "--leak-check", "--json")
+	if d := decode(t, stdout); code != 1 || d.Error == nil || d.Error.Kind != KindLeakCheckError || !strings.Contains(d.Error.Message, profile) || !strings.Contains(d.Error.Message, fix) {
+		t.Errorf("null profile --json: exit %d, %s; want exit 1 and a %s error naming %s with its fix", code, stdout, KindLeakCheckError, profile)
+	}
+	code, stdout, stderr = invoke(t, "darwin", "arm64", vars, leaky, "doctor", "--leak-check")
+	if code != 1 || !strings.HasPrefix(stdout, "leak check: ERROR") || !strings.Contains(stderr, profile) || !strings.Contains(stderr, fix) {
+		t.Errorf("null profile: exit %d, stdout %q, stderr %q; want exit 1, ERROR, and the fix naming %s on stderr", code, stdout, stderr, profile)
+	}
+	// The fix: correct the profile.
+	writeFiles(t, override, map[string]string{"projects/p.json": `{"id": "projid"}`})
+	code, stdout, stderr = invoke(t, "darwin", "arm64", vars, leaky, "doctor", "--leak-check")
+	if code != 0 || stdout != "leak check: PASS (3 terms)\n" || stderr != "" {
+		t.Errorf("profile corrected: exit %d, stdout %q, stderr %q; want exit 0 and one PASS line", code, stdout, stderr)
+	}
+}
+
+// Malformed commands are refused as invalid input, in the envelope.
+func TestUsageErrors(t *testing.T) {
+	t.Parallel()
+	vars := map[string]string{"HOME": t.TempDir()}
+	for _, c := range []struct {
+		args []string
+		next string
+	}{
+		{args: nil},
+		{args: []string{"no-such-command"}},
+		{args: []string{"version", "--verbose"}},
+		{args: []string{"version", "extra"}},
+		{args: []string{"version", "--leak-check"}},
+		{args: []string{"doctor"}, next: "prodcaptain doctor --leak-check"},
+	} {
+		code, stdout, _ := invoke(t, "darwin", "arm64", vars, "", append(c.args, "--json")...)
+		d := decode(t, stdout)
+		if code != 1 || d.Error == nil || d.Error.Kind != KindInvalidInput || d.Error.Next != c.next {
+			t.Errorf("%v: exit %d, %s; want exit 1 and %s with next %q", c.args, code, stdout, KindInvalidInput, c.next)
+		}
+	}
+}

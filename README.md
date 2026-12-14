@@ -4,7 +4,7 @@ ProdCaptain runs an engineering methodology across GitHub projects with Claude C
 
 It is one Go binary, `prodcaptain`, plus a thin VS Code extension with no business logic. It replaces Old Factory and its Agent Runner fork with fewer moving parts and one approval gate.
 
-> **Status: design complete, no code yet.** The contract documents and the Release 1 plan are written. Implementation starts with Stage 1. The first release, v1.0.0, is the production release. Until then, nothing here is installable.
+> **Status: Stage 1 in progress.** The contract documents and the Release 1 plan are written, and the code has started: the Go module, the `prodcaptain` command with its platform guard and JSON envelope, and the leak check. The first release, v1.0.0, is the production release. Until then, nothing is released, and you can only build from source ([docs/user-guide.md](docs/user-guide.md)).
 
 ## What it does
 
@@ -48,6 +48,7 @@ Once released, ProdCaptain will need:
 
 | Document | What it holds |
 | --- | --- |
+| [docs/user-guide.md](docs/user-guide.md) | The user guide: building and installing, and each journey as it lands |
 | [docs/brief.md](docs/brief.md) | The product brief: problem, personas, goals, scope and success measures |
 | [docs/journeys.md](docs/journeys.md) | The user journeys and their step IDs (contract) |
 | [docs/architecture.md](docs/architecture.md) | The architecture, technology set, production requirements and security (contract) |
@@ -60,7 +61,7 @@ Once released, ProdCaptain will need:
 | [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md) | The original project overview |
 | [docs/research/](docs/research/) | Research on reusing Old Factory and Agent Runner |
 
-Where the Release 1 plan and the solution architecture disagree, the solution architecture wins, and the GitHub issues follow it. The user guide, `docs/user-guide.md`, starts in Stage 1.
+Where the Release 1 plan and the solution architecture disagree, the solution architecture wins, and the GitHub issues follow it. The user guide, [docs/user-guide.md](docs/user-guide.md), gains a section with each stage.
 
 ## Roadmap
 
@@ -75,6 +76,25 @@ Release 1 is built in seven stages, one [milestone](https://github.com/lbardelli
 | 5 — Project setup | Project inception and onboarding run as workflows |
 | 6 — Milestone Runner and doc triage | Both, and the test audit, qualified with live runs |
 | 7 — Release qualification | Signed release, update, acceptance on two projects and a sandbox, and the complete user guide |
+
+## Developer setup
+
+You need a Mac on Apple silicon, git, `gh` and Go 1.27.5. `go.mod` pins the toolchain, so an older Go from 1.21 on downloads it. Then, from the checkout:
+
+```sh
+go mod download                              # deps
+go vet ./...                                 # go-vet
+go test ./...                                # go-test, formatting and the dependency allowlist included
+go tool govulncheck ./...                    # govulncheck
+go run ./cmd/prodcaptain doctor --leak-check    # leak-check
+```
+
+These are the factory profile's required checks. Each PR must pass them, and the secret scan, on its head. There is no hosted CI ([ADR-010](docs/adr/ADR-010-local-release-and-ssh-signing.md)).
+
+- **The dependency allowlist.** `TestDependencyAllowlist` keeps the binary, the tests and `go.mod` to the modules listed in [architecture, Repository and package layout](docs/architecture.md#repository-and-package-layout). `govulncheck` and `deadcode` are pinned as `go tool`s in `go.mod`, and stay out of the binary.
+- **The leak check.** It searches `skills workflows schemas cmd internal tools vscode testdata`, ignoring case, for terms that name a real project ([ADR-012](docs/adr/ADR-012-leak-check-product-vocabulary.md)). The terms come from every profile in `$PRODCAPTAIN_HOME/projects/` (default `~/.prodcaptain`) and `~/.factory/projects/`, and from a `leak-terms.txt` in either folder. ProdCaptain's own name is left out, and the report says so. The check passes only after a scan with at least one term.
+
+Building and installing the binary are in the [user guide](docs/user-guide.md#building-and-installing-from-source).
 
 ## How it is built
 
