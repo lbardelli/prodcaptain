@@ -1,0 +1,182 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "slug",
+    "goal",
+    "source",
+    "personas",
+    "journey_changes",
+    "architecture_areas",
+    "acceptance",
+    "non_goals",
+    "open_questions",
+    "missing_roles",
+    "recommendation"
+  ],
+  "properties": {
+    "slug": {
+      "type": "string"
+    },
+    "goal": {
+      "type": "string"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "ref"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "goal",
+            "issue"
+          ]
+        },
+        "ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "personas": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "journey_changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "role",
+          "path",
+          "section",
+          "step",
+          "change",
+          "description"
+        ],
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "user_journey",
+              "customer_journey"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "section": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "step": {
+            "type": "string"
+          },
+          "change": {
+            "type": "string",
+            "enum": [
+              "added",
+              "changed",
+              "removed"
+            ]
+          },
+          "description": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "architecture_areas": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "section",
+          "description",
+          "new_boundary"
+        ],
+        "properties": {
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "section": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "new_boundary": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "acceptance": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "non_goals": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "open_questions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "missing_roles": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "recommendation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "rationale"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "enum": [
+            "architecture",
+            "standard_design",
+            "direct",
+            "research_first",
+            "stop"
+          ]
+        },
+        "rationale": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

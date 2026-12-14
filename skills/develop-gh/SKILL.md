@@ -1,0 +1,306 @@
+---
+name: develop-gh
+description: Implement a GitHub issue on a new feature branch, push changes, and open a pull request with gh CLI. Use this when asked to take a GitHub issue through implementation end-to-end with safe git hygiene, compact prompts and diffs, and a strict final status format.
+version: 1.2.0
+capabilities: [read-repo, edit-repo, git-write, github-read, github-write]
+requires:
+  - { path: .claude/templates.md, optional: true }
+  - { path: ../security-baseline/scripts/secret-scan.sh, optional: true }
+---
+
+# Develop GH
+
+Implement a GitHub issue in a new feature branch cut from an explicit base, and open a PR for review using `gh`.
+
+## Usage
+
+`/develop-gh <issue-number> [owner/repo] [base-branch]`
+
+Examples:
+- `/develop-gh 12`
+- `/develop-gh #12`
+- `/develop-gh 12 <owner>/<repo> <base-branch>`
+
+## Project context
+
+If a profile in `~/.factory/projects/*.json` has `worktree` equal to `git rev-parse --show-toplevel`, use its values. In factory mode, the values arrive in the contract block. Otherwise, ask the user for repository, base branch, labels and milestones. Never assume them. Ask only for the values this skill uses. Contract documents are looked up by `context.docs[]` role, never by path.
+
+## Factory Mode
+
+When a `FACTORY CONTRACT` block is present, it overrides the rest of this skill:
+
+- Do only the contract reading (step 3), the issue brief (step 5), the implementation (step 6) and the registered checks below. Take the issue, base, paths, contract documents and context from the contract block and its input manifest.
+- Checks: instead of step 7, before writing the handoff, run each registered check with `factory check <id>`, exactly as the contract block's tool rules give it, and fix what fails. A `NOT_APPLICABLE` check is skipped; report an optional check that fails. If a required check still fails and you can't fix it, hand off `done` with the failure in the `summary`, never `blocked`: the factory runs every check again, with its own repairs, and only its results count. Run no other test command.
+- Run no secret scan, commit, push or PR step, and no `git` or `gh` writes. The factory runs those afterwards; its `secret-scan` check covers the scan.
+- An unapproved contract change (see Contract rules) is `status: "blocked"` with `reason: "unapproved contract change: <path>"`.
+- Write `.factory/runs/<id>/handoff.json` per `schemas/handoff.json`, with every field present: `status` (`done` or `blocked`), `reason` (`null` when done), `summary` (each check you ran and its result, and the test notes from step 6 when tests changed), `addressed_ids[]` (empty for an issue implementation), `db_changes[]` and `operator_actions[]`.
+- If the work can't be completed (ambiguous requirements, a needed edit outside `allowed_paths` or inside `deny_paths`, a missing input), write `status: "blocked"` with a `reason` and stop.
+- The `Small Output Format` does not apply.
+
+## Contract rules
+
+The contract is what step 3 reads: the documents cited in the issue's "Contract refs" section, and the `## Security` section of the `architecture` role document.
+
+- The change must meet every journey step it cites and every `SEC-<n>` it touches.
+- It is an **unapproved contract change** when the work needs an edit to any `context.docs[]` document, contradicts a cited step, or changes or drops a `SEC-<n>`. Stop: natively, name the path and section and ask; in factory mode, block (see Factory Mode). Contract documents change only through `contract-doc-update` and its approval, never in this branch.
+- A missing role or a cited path that doesn't exist is reported, never invented. Natively, stop and ask.
+
+## Operating Rules
+
+- Never develop on the base branch, and never check it out to develop.
+- The base branch is explicit: the input, else profile `github.base_branch`, else stop and ask.
+- Abort immediately if the working tree is dirty.
+- Abort if `gh` is unavailable or unauthenticated.
+- Abort if issue lookup fails.
+- Abort if a required check or test fails.
+- Abort on an unapproved contract change (see Contract rules), and on any secret-scan hit or a refused, failed or incomplete scan.
+- Abort if branch creation, push or PR creation fails, or a changed path is outside `allowed_paths` or inside `deny_paths`.
+- If `.claude/templates.md` exists, reuse its Minimal Diff Template.
+- Final reply must follow the `Small Output Format` (step 12) exactly.
+- **SQL surface rule (mandatory):** if the work requires any database change — new migration file, ad-hoc SQL, stored-procedure redeploy, manual data backfill, access-policy change, role grant — the SQL **must** be (a) committed to the PR (typically as a migration file matching profile `db.migration_globs`), (b) referenced in the PR body under a "DB changes" section with the exact command(s) to apply, and (c) surfaced verbatim in the final assistant reply. Never leave the operator to discover required SQL by reading the diff. If there are no DB changes, the final reply must say so explicitly (`SQL to run: none`).
+
+## Token economy
+
+- Batch independent read-only commands (preconditions, lookups, contract sections) into one shell call.
+- Ask `gh` only for the fields you use (`--json <fields>`, `--jq`); never print raw API JSON.
+- Read a cited document at its section (`sed -n '/^## <section>$/,/^## /p' <path>`), not whole.
+- Don't print back what this session wrote: check your own changes with `git status` and `git diff --stat`.
+- Never skip a contract read, check, scan or approval to save tokens.
+
+## Workflow
+
+### 1. Preconditions
+
+Run:
+
+```bash
+git rev-parse --is-inside-work-tree >/dev/null || { echo "Not in a git repo"; exit 1; }
+command -v gh >/dev/null || { echo "gh CLI is required"; exit 1; }
+gh auth status >/dev/null || { echo "gh CLI is not authenticated"; exit 1; }
+
+if [ -n "$(git status --porcelain)" ]; then
+  echo "Working tree has uncommitted changes. Aborting."
+  exit 1
+fi
+
+git fetch --all --prune
+```
+
+### 2. Resolve Inputs
+
+Normalize the issue number. Resolve the repo (input, else profile `github.repo`, else ask) and the base branch (input, else profile `github.base_branch`, else stop and ask).
+
+```bash
+ISSUE_NUM="$(echo "$1" | sed 's/^#//')"
+REPO="<input, else profile github.repo, else the user's answer>"
+BASE="<input, else profile github.base_branch, else the user's answer>"
+
+if [ -z "$ISSUE_NUM" ]; then
+  echo "Usage: /develop-gh #<issue> [owner/repo] [base-branch]"
+  exit 1
+fi
+
+git rev-parse --verify --quiet "origin/$BASE" >/dev/null || { echo "Base origin/$BASE not found"; exit 1; }
+
+echo "Repo: $REPO   Base: $BASE   Issue: #$ISSUE_NUM"
+```
+
+### 3. Read Issue and Contract
+
+Fetch the issue once, with the preconditions and inputs in the same shell call. Keep run files under `.factory/runs/<id>/` (`<id>` is `issue-<n>` when run manually), with `.factory/` in the local exclude file. The snapshot is saved there because shell variables don't survive between calls:
+
+```bash
+EXCLUDE="$(git rev-parse --git-common-dir)/info/exclude"
+mkdir -p "$(dirname "$EXCLUDE")"
+grep -qxF '.factory/' "$EXCLUDE" 2>/dev/null || printf '\n.factory/\n' >> "$EXCLUDE"
+mkdir -p ".factory/runs/issue-$ISSUE_NUM"
+ISSUE_FILE=".factory/runs/issue-$ISSUE_NUM/issue.json"
+
+gh issue view "$ISSUE_NUM" --repo "$REPO" --json number,title,body,url >"$ISSUE_FILE" || { echo "Issue lookup failed"; exit 1; }
+TITLE="$(jq -r .title "$ISSUE_FILE")"
+BODY="$(jq -r .body "$ISSUE_FILE")"
+jq -r '"# Issue #\(.number) — \(.title)\nURL: \(.url)\n\n\(.body)"' "$ISSUE_FILE"
+```
+
+Then read the contract, not just the body:
+
+- **Contract refs.** List the refs in the issue's "Contract refs" section, one per line in the fixed form `- <role> \`<path>[#<section>]\` sha256:<64 hex>`:
+
+  ```bash
+  printf '%s\n' "$BODY" | sed -n '/^## Contract refs$/,/^## /p' |
+    grep -E '^- [a-z_]+ `[^`#]+(#[^`]+)?` sha256:[0-9a-f]{64}$'
+  ```
+
+  Read each cited document, at its section when one is given. If a cited file's `shasum -a 256` differs from the ref, the document changed after the issue was filed: before implementing, name each changed path and ask whether to continue or stop, then record the answer in the PR body. In factory mode the factory's contract check has already blocked a changed ref whose current revision is not approved. No section means no refs.
+- **Security.** Read the `## Security` section of the `architecture` role document, and note each `SEC-<n>` the change touches. Without that section, the Security rules don't apply; say "no Security section".
+
+Apply the Contract rules from here on.
+
+### 4. Create Feature Branch
+
+Use a deterministic, sanitized branch name:
+
+```bash
+SLUG="$(echo "$TITLE" | tr '[:upper:]' '[:lower:]' | perl -pe 's/[^a-z0-9]+/-/g; s/^-+|-+$//g' | cut -c1-50)"
+BRANCH="feat/issue-${ISSUE_NUM}-${SLUG}"
+
+git switch --no-track -c "$BRANCH" "origin/$BASE"
+```
+
+### 5. Create Local Issue Brief
+
+Write `.factory/runs/<id>/issue.md` from the snapshot step 3 saved, never from a second `gh` call: the brief then holds the same body whose contract refs were checked, and nothing is retyped. In factory mode, render it from the issue in the contract block's input manifest. Its acceptance criteria are the issue's checkbox lines; when the body has none, add every criterion to that section by hand:
+
+```bash
+ISSUE_NUM=<n>
+ISSUE_FILE=".factory/runs/issue-$ISSUE_NUM/issue.json"
+[ -s "$ISSUE_FILE" ] || { echo "No issue snapshot at $ISSUE_FILE: run step 3"; exit 1; }
+jq -r '
+  "# Issue #\(.number) — \(.title)\nURL: \(.url)\n\n## Original description\n\(.body)\n\n## Acceptance criteria\n"
+  + ([.body | splits("\r?\n") | select(test("^\\s*- \\[[ xX]\\] ")) | sub("^\\s*- \\[[ xX]\\] "; "- [ ] ")] | join("\n"))
+  + "\n\n## Done\n- [ ] Code updated\n- [ ] Tests updated\n- [ ] Relevant docs or notes updated if needed"' \
+  "$ISSUE_FILE" >".factory/runs/issue-$ISSUE_NUM/issue.md"
+```
+
+### 6. Implement
+
+- Make the smallest sufficient code and test changes.
+- Update tests with the implementation.
+- Keep test changes focused. Before adding a test, read the tests nearest the changed code and extend a suitable existing case first. Choose the smallest scope that exercises the behavior; use integration coverage when the interaction between components is itself the contract, rather than mocking one side of it.
+- Add a new mock, fixture, helper or service setup only when no existing one fits, and justify each material one in the test notes below.
+- Write tests that pass when run in parallel and in any order. Before adding one, read how the project runs its tests (job count, which groups run concurrently, the setup helpers). Keep each test's state in its own temporary directory or under a unique name, and take home, config, port and database setup from the project's helpers; never write global config or a fixed shared path. Wait on a condition, never a fixed sleep, and fix time and randomness where a result depends on them.
+- Assert observable behavior, not implementation details, and make a failure show what was expected and what was found. For a bug fix, check that the new test fails without the fix when that is practical, and say so in the test notes.
+- If the issue requirements are ambiguous, stop and ask before proceeding.
+- Meet every cited journey step and every `SEC-<n>` the change touches. Stop on an unapproved contract change (see Contract rules).
+
+Test notes: when tests change, name the behavior each added test group protects, and the reason for each material new mock, fixture, helper or service setup. They go in the PR body's `Test updates` line, or the handoff `summary` in factory mode.
+
+### 7. Run Checks
+
+When a profile exists and lists `checks[]`, run each `command` within its `timeout_s`. A failing `required` check stops the work. Report a check with a `not_applicable_reason` as not applicable, with that reason.
+
+Without a profile, or with no `checks[]`, use the first applicable command:
+
+```bash
+if [ -f Makefile ] && grep -q '^test:' Makefile 2>/dev/null; then
+  make test
+elif [ -f package.json ]; then
+  npm test
+elif [ -f pytest.ini ] || [ -f pyproject.toml ]; then
+  pytest
+else
+  echo "No known test command found. Ask before proceeding."
+  exit 1
+fi
+```
+
+If checks fail, stop.
+
+**Secret scan.** When the `architecture` role document has a `## Security` section, run the secret scan before staging anything. It is the script of the installed `security-baseline` skill (the `requires` entry); never copy its patterns. Run it from the worktree root, as one command on its own:
+
+```bash
+sh "<this skill's directory>/../security-baseline/scripts/secret-scan.sh"
+```
+
+- `PASS` is only a completed run that exits 0 and prints nothing.
+- `NOT RUN` means only that the scanner is not installed. A refused, failed or incomplete scan blocks the commit.
+  - Not installed: no file exists at that path. Confirm it with `ls` on the path before reporting `NOT RUN — security-baseline not installed`; if that can't be confirmed, the scan is incomplete.
+  - Refused (a denied or rejected command), failed (any output, or an exit other than 0) or incomplete (no exit status): don't stage, commit or push. Never work around it with your own search or a copy of the script, and never report it as `NOT RUN`. Report `secret scan: FAIL — <reason>` and stop.
+- Report each hit as `path:line` only; never open the hit's line or print its value. The operator removes the secret (and rotates it if it was ever committed), then reruns the scan.
+- `NOT RUN` is never a pass. Report it in the PR body and the final output.
+
+### 8. Commit
+
+Commit only after checks pass and the secret scan is `PASS`, `NOT RUN` (scanner not installed) or not applicable. List every changed path:
+
+```bash
+git status --porcelain --untracked-files=all
+```
+
+Stage only the paths this issue changed, that fall inside profile `allowed_paths` (when set) and outside `deny_paths`. For any other changed or untracked path, stop and ask. Never stage the whole tree.
+
+```bash
+git add -- <path> [<path>...]
+git commit -m "feat: implement #$ISSUE_NUM - $TITLE"
+```
+
+### 9. Check the Commit and Push
+
+Check that the commit holds exactly the paths this issue changed, then push. This session wrote the changes, so read the full diff of a path only when the stat shows something unexpected:
+
+```bash
+git diff --stat "origin/$BASE...HEAD"
+git push -u origin "$BRANCH"
+```
+
+### 10. Detect DB Changes
+
+Before opening the PR, find the database changes the operator must apply. Use profile `db.migration_globs`; the generic default is `**/migrations/**` and `**/*.sql`.
+
+```bash
+git diff --name-only "origin/$BASE...HEAD" -- ':(glob)**/migrations/**' ':(glob)**/*.sql'
+```
+
+Also look for ad-hoc SQL in the description or implementation notes (stored-procedure redeploys, manual backfills, role grants, access-policy changes) that may not live in a migration file. Capture each required action as a one-line entry: `<file or "ad-hoc"> — <one-line what it does> — <how to apply>`.
+
+Record this list for reuse in the PR body and the final output:
+
+```bash
+DB_CHANGES="$(...)"   # multi-line; use "None." if there are no DB changes
+```
+
+### 11. Open Pull Request
+
+Create a PR with deterministic structure. Include a **DB changes** section even when empty (write `None.` so reviewers see the explicit signal):
+
+```bash
+gh pr create \
+  --repo "$REPO" \
+  --base "$BASE" \
+  --head "$BRANCH" \
+  --title "$TITLE" \
+  --body "$(cat <<EOF
+Closes #$ISSUE_NUM
+
+## Summary
+- Brief summary of the change
+
+## Changes
+- Key implementation changes
+- Test updates: <per added test group, the behavior it protects; the reason for each material new mock, fixture, helper or service setup; or none>
+- Docs or notes updates if needed
+
+## DB changes
+$DB_CHANGES
+
+## Contract
+- Refs read: <path#section per contract ref, or none>
+Security: <SEC-1, SEC-4 applied | none touched | no Security section>
+
+## Test Results
+- <command run>
+- <one-line result>
+- Secret scan: <PASS | NOT RUN — security-baseline not installed | not applicable: no Security section>
+
+## Acceptance Criteria
+- [ ] Every criterion mapped from the issue
+
+## Rollback Plan
+Revert this PR if needed. If DB changes were applied, list the manual rollback SQL here.
+EOF
+)"
+```
+
+### 12. Final Output (Small Output Format)
+
+Return only the block below. **Always include the `SQL to run` line**, even when there are no DB changes (`none`). When non-empty, list each migration file or ad-hoc statement plus how to apply it. If there are multiple, expand into a fenced block under the line:
+
+```md
+- Branch: <branch>
+- Commit: <sha>
+- PR: <url>
+- Test: PASS/FAIL — <one line>
+- Security: <SEC-<n> applied | none touched | no Security section>; secret scan PASS | FAIL — <reason> | NOT RUN — security-baseline not installed | not applicable
+- SQL to run: none | <path/to/migration.sql> — apply with <command>
+- Note: No changes were made on the base branch; all work happened on the feature branch.
+```

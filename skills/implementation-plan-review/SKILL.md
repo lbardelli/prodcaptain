@@ -1,0 +1,146 @@
+---
+name: implementation-plan-review
+description: Expert review of an implementation plan against a GitHub issue/enhancement description (provided as a local file or a GitHub issue URL) and the current repository codebase. Use when asked to critique a plan for correctness, completeness, codebase alignment, risks, and test/rollout readiness (do not implement).
+version: 1.0.0
+capabilities: [read-repo, github-read]
+requires: []
+---
+
+# Implementation Plan Review (Expert)
+
+Review an implementation plan for coverage, correctness, and fit with the current codebase. Do not implement.
+
+## Project context
+
+If a profile in `~/.factory/projects/*.json` has `worktree` equal to `git rev-parse --show-toplevel`, use its values. In factory mode, the values arrive in the contract block. Otherwise, ask the user for repository, base branch, labels and milestones. Never assume them. Ask only for the values this skill uses. Contract documents are looked up by `context.docs[]` role, never by path.
+
+## Inputs
+
+- Implementation plan: a local file path.
+- Issue/requirements: either (a) a local file path, or (b) a GitHub issue number or URL.
+
+Contract inputs, read too:
+- the `context.docs[]` entries with role `brief`, `user_journey`, `customer_journey`, `architecture` and `system_design`, and the ADRs under `adr_dir`. In factory mode they arrive in the contract block. Report a missing role in §3; never invent it. Step 6 reads the `brief` and `architecture` roles: for a missing one, §3 names the role and the step 6 check it leaves unchecked, except the technology check, which treats a missing `architecture` document as an empty set.
+- when the plan frontmatter has `contract_manifest: <path>@<sha256>`, that manifest and the feature brief it lists.
+
+For a GitHub issue, fetch it into a temporary file (requires `gh` auth and network access; otherwise ask for a local issue description file):
+
+```bash
+ISSUE_FILE="$(mktemp)"
+gh issue view <n> --repo <owner>/<repo> --json title,body,url > "$ISSUE_FILE"
+```
+
+If `gh` is not authenticated, ask the user to run:
+
+```bash
+gh auth login
+```
+
+## Workflow
+
+1) Ensure repo startup constraints are satisfied:
+   - Follow any startup instructions in the repository's rules before doing other work.
+
+2) Read the two inputs in full:
+   - Plan file
+   - Issue description file (local, or the fetched `$ISSUE_FILE`)
+
+3) Apply strict versioning-comment policy:
+   - Do **not** request or suggest any version bump (package version, `server.json`, etc.) unless the **issue description explicitly requires** a version bump/release/publish/tag.
+   - Even if the plan changes externally-consumed surfaces (tool schemas, REST/OpenAPI, manifests), treat missing version bump steps as **intentional** unless the issue says otherwise.
+
+4) Validate codebase reality (start targeted, expand as needed):
+   - Start by finding referenced modules/configs/env vars/tests with `rg` (fast and low-noise).
+   - Prefer opening the minimal set of files *first* to confirm patterns and naming, but broaden freely if you suspect hidden coupling or cross-cutting behavior (e.g., shared helpers, config loading, response models, pagination, truncation).
+   - If the plan touches public interfaces, docs, or tests, cross-check the rules in profile `context.rules`, or `CLAUDE.md`/`AGENTS.md` if present.
+   - If it improves confidence, use any other repo investigation strategy (e.g., inspect docs like `SPEC.md`/`API.md`, check tests, use `git blame`, or run unit tests/lint locally).
+
+Suggested commands (adapt as needed):
+
+```bash
+rg -n "name_in_plan|function_in_plan|ENV_VAR_IN_PLAN" -S .
+rg -n "RouteOrHandlerPattern|LoggingHelperPattern" <source-dir> -S
+rg -n "ConfigClassPattern|ENV_PREFIX_" <config-file> -S
+rg -n "integration" <tests-dir> -S
+```
+
+5) Check the contract fit:
+   - **Manifest currency.** With `contract_manifest: <path>@<sha256>`, recompute `shasum -a 256` of the manifest and of every path it lists (`brief.path`, each `docs[].path`). Any mismatch is a Blocker naming the path: the plan was written against documents that changed. With `contract_manifest: none`, say that no manifest was checked.
+   - **Journey coverage.** Every brief `journey_changes[]` entry must be named on a phase's "Journey steps" line, and its success condition must appear in that phase's success criteria (for a `removed` step, an observable check that the step no longer happens). An uncovered journey step is a Blocker.
+   - **Architecture and ADR fit.** A phase that contradicts the architecture documents or an accepted ADR, without proposing a superseding ADR, is a Blocker. Cite the document as `path#section`.
+
+6) Check the delivery requirements (the `implementation-plan` skill's Delivery requirements). Run this check on every plan, whatever the entry: the standard-design entry skips the architecture skill, so this review is where it is caught. A Blocker blocks plan approval. Each of these is a Blocker:
+   - **Missing guide work.** No `## User guide` section; no repository or repo-relative path; neither a phase that creates the guide in the first usable increment nor the adoption of an existing guide; or an increment with no end-to-end usability acceptance check (affected journeys, representative user roles and starting conditions, observable outcomes, and the setup and tasks a representative user completes with the guide without developer help).
+   - **Missing production evidence.** A production requirement that applies to a phase's increment (a row of the `architecture` role's `## Production requirements` section, a `brief` role Constraint or Success measure, a `SEC-<n>`) that is not in that phase's success criteria with its verification method, owner and timing.
+   - **No threshold or verification method.** An applicable production requirement with no threshold or no verification method, in the plan or in the contract documents it comes from (`Open: …` counts as none). `Not applicable: <reason>` is not a gap.
+   - **Technology outside the set.** Any step that uses a technology outside the architecture's `## Technology set`, or a member for components it does not own there; without that section, the set is what the `architecture` document explicitly adopts, as `feature-intake` reads it; without an `architecture` document, the set is empty, so any technology a step uses is outside it. Cite `<architecture path>#technology-set`. Ordinary libraries within an approved language are not members; leave them to normal review and the security baseline. Recommend sending the change back through the architecture path (`solution-architecture` and an ADR); a rationale written in the plan is not approval.
+
+7) Produce the review in the required format (next section).
+
+## Required output format
+
+Start the review with this frontmatter: `plan_sha256`, the `shasum -a 256` of the plan file you reviewed, and `verdict`, `blocked` when the review has any Blocker and `pass` otherwise. The factory approves a plan only at the revision its review names, and only with `verdict: pass`.
+
+```md
+---
+plan_sha256: <sha256 of the plan file>
+verdict: pass | blocked
+---
+```
+
+Then produce a review with these sections:
+
+### 1) Understanding
+
+- Issue summary
+- Acceptance criteria (bulleted)
+
+### 2) Plan ↔ Requirements coverage
+
+- What is covered well
+- What is missing / ambiguous
+
+### 3) Codebase alignment
+
+- Key files/modules you inspected (with paths)
+- Assumptions in the plan that match the codebase
+- Assumptions that don’t match (explain and suggest correction)
+- Contract fit: manifest currency (or "no manifest"), each journey step and the phase that covers it, architecture and ADR fit, missing roles
+- Delivery requirements: the user guide's repository, path and creating phase (or adoption); per increment, its production criteria and usability acceptance check; technology set fit
+
+### 4) Review comments (actionable)
+
+Provide comments as a list. Each comment must include:
+
+- Severity: `Blocker | Major | Minor | Question | Nit`
+- Location: plan section/step + (when relevant) repo file/function/class
+- Problem: what’s wrong / missing
+- Recommendation: concrete change to the plan
+- Rationale: why it matters (bug risk / security / perf / maintainability)
+
+**Testing gaps rule:**
+
+- List every specific missing/incorrect test as an actionable comment in **§4**.
+- In **§6**, provide a consolidated checklist that references those items **without repeating full explanations**.
+
+### 5) Junior-dev readiness check
+
+- Missing prerequisites, commands, step ordering, “how to verify”
+- Where the plan needs more explicit detail
+
+### 6) Test & rollout strategy
+
+- Consolidated test checklist (Unit / Integration / E2E / Negative & security / Performance & regression), referencing §4 test comments
+- Migration/rollback plan if applicable
+- Feature flags / safe rollout suggestions if applicable
+
+## Review focus checklist (use as prompts, not new requirements)
+
+- Coverage: every acceptance criterion mapped to plan steps, and every brief journey step mapped to a phase.
+- Delivery: the user guide, each increment's production evidence and usability check, and the technology set (step 6).
+- Codebase alignment: paths, module structure, naming, existing helpers and patterns.
+- Edge cases & compatibility: pagination, timeouts, empty results, truncation limits, backward compatibility.
+- Security: input validation, SSRF/DNS rebinding boundaries, secrets handling, logging redaction, auth assumptions.
+- Performance/scale: API call counts, caching, pagination strategy, long-running tasks/progress updates.
+- Ops/observability: error handling, logs, metrics/telemetry/analytics implications, rollout/rollback.
+- Versioning: only comment if explicitly required by the issue description; otherwise assume omission is intentional.

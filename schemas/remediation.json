@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "cycle",
+    "addressed_ids",
+    "commit",
+    "checks_ref",
+    "operator_actions"
+  ],
+  "properties": {
+    "cycle": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "addressed_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "commit": {
+      "type": "string"
+    },
+    "checks_ref": {
+      "type": "string"
+    },
+    "operator_actions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}
