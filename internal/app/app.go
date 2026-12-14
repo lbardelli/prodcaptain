@@ -189,6 +189,12 @@ func (a *app) home() (string, error) {
 	return "", errf(KindInvalidInput, "neither PRODCAPTAIN_HOME nor HOME is set")
 }
 
+// leakFix resolves a leak check's matches. A staged match is removed by
+// staging only its own change, so the file's other unstaged edits stay out of
+// the commit.
+const leakFix = "remove or reword each term in the working copy; a match's line counts in its source (staged or working copy). " +
+	"Then, for each staged match, stage only the change that removes it with git add -p <file>, and leave the file's other changes unstaged"
+
 // leakCheck runs `doctor --leak-check` on the repository of the working
 // directory, with the terms of ProdCaptain's profiles and of the earlier
 // factory's profiles in ~/.factory (ADR-012).
@@ -211,13 +217,13 @@ func (a *app) leakCheck() (any, error) {
 		a.text("  %s", r.Error)
 	}
 	for _, m := range r.Matches {
-		a.text("  %s:%d: %s", m.Path, m.Line, m.Term)
+		a.text("  %s:%d: %s (%s)", m.Path, m.Line, m.Term, m.Source)
 	}
 	switch r.Status {
 	case doctor.LeakPass:
 		return r, nil
 	case doctor.LeakFail:
-		return nil, &Error{Kind: KindLeakFound, Message: fmt.Sprintf("the leak check found project terms (%d matches): remove or reword each term at the file and line listed, and if the file is staged, stage it again with git add", len(r.Matches)), Detail: r}
+		return nil, &Error{Kind: KindLeakFound, Message: fmt.Sprintf("the leak check found project terms (%d matches): %s", len(r.Matches), leakFix), Detail: r}
 	case doctor.LeakNotRun:
 		return nil, &Error{Kind: KindLeakCheckNotRun, Message: fmt.Sprintf("the leak check has no terms: add a profile to %s or a leak-terms.txt beside it", filepath.Join(home, "projects")), Detail: r}
 	default:

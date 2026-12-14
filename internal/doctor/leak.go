@@ -2,10 +2,12 @@
 package doctor
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -44,7 +46,14 @@ const (
 	fixTerms    = "make the terms source it names (a projects folder, profile or leak-terms.txt) readable and valid, or remove it"
 	fixCheckout = "run it inside a git checkout"
 	fixIndex    = "move the damaged git index aside (git rev-parse --git-path index gives its path), rebuild it with git reset, then stage your changes again with git add"
+	fixAccess   = "give the user running the check read access to the git file it names: the index, or the object's file under the folder git rev-parse --git-path objects gives"
 	fixFile     = "make the file it names readable"
+)
+
+// Where a match was found: the content a commit takes, or the file on disk.
+const (
+	SourceStaged  = "staged"
+	SourceWorking = "working copy"
 )
 
 // LeakSources says where the leak check looks.
@@ -57,11 +66,13 @@ type LeakSources struct {
 	Homes []string
 }
 
-// LeakMatch is one term found on one line.
+// LeakMatch is one term found on one line of one source. Line counts in
+// that source: the staged content's lines can differ from the working copy's.
 type LeakMatch struct {
-	Path string `json:"path"`
-	Line int    `json:"line"`
-	Term string `json:"term"`
+	Path   string `json:"path"`
+	Line   int    `json:"line"`
+	Term   string `json:"term"`
+	Source string `json:"source"` // SourceStaged or SourceWorking
 }
 
 // LeakReport is the leak check's result. Terms is a count, so the report
@@ -205,17 +216,17 @@ func profileTerms(path string, add func(string)) error {
 func leakScan(dir string, terms []string) ([]LeakMatch, string, error) {
 	top, err := gitOutput(dir, "", "rev-parse", "--show-toplevel")
 	if err != nil {
-		return nil, fixCheckout, err
+		return nil, fixFor(err, fixCheckout), err
 	}
 	// Only git's newline ends the path: a folder's name can end in a space.
 	root := strings.TrimSuffix(top, "\n")
 	index, err := gitOutput(root, "", append([]string{"ls-files", "-z", "--stage", "--"}, LeakDirs...)...)
 	if err != nil {
-		return nil, fixIndex, err
+		return nil, fixFor(err, fixIndex), err
 	}
 	untracked, err := gitOutput(root, "", append([]string{"ls-files", "-z", "--others", "--exclude-standard", "--"}, LeakDirs...)...)
 	if err != nil {
-		return nil, fixIndex, err
+		return nil, fixFor(err, fixIndex), err
 	}
 	// Each index entry is "<mode> <object> <stage>\t<path>".
 	var paths, staged, objects []string
@@ -230,10 +241,6 @@ func leakScan(dir string, terms []string) ([]LeakMatch, string, error) {
 			staged, objects = append(staged, path), append(objects, f[1])
 		}
 	}
-	blobs, err := catBlobs(root, objects)
-	if err != nil {
-		return nil, fixIndex, err
-	}
 
 	lower := make([]string, len(terms))
 	for i, t := range terms {
@@ -241,11 +248,11 @@ func leakScan(dir string, terms []string) ([]LeakMatch, string, error) {
 	}
 	found := map[LeakMatch]bool{}
 	matches := []LeakMatch{}
-	search := func(path, text string) {
+	search := func(path, source, text string) {
 		for n, line := range strings.Split(text, "\n") {
 			line = strings.ToLower(line)
 			for i, t := range lower {
-				m := LeakMatch{Path: path, Line: n + 1, Term: terms[i]}
+				m := LeakMatch{Path: path, Line: n + 1, Term: terms[i], Source: source}
 				if strings.Contains(line, t) && !found[m] {
 					found[m] = true
 					matches = append(matches, m)
@@ -253,10 +260,13 @@ func leakScan(dir string, terms []string) ([]LeakMatch, string, error) {
 			}
 		}
 	}
-	for i, path := range staged {
-		if !binary(blobs[i]) {
-			search(path, string(blobs[i]))
+	err = catBlobs(root, objects, func(i int, blob []byte) {
+		if !binary(blob) {
+			search(staged[i], SourceStaged, string(blob))
 		}
+	})
+	if err != nil {
+		return nil, fixFor(err, fixIndex), err
 	}
 	read := map[string]bool{}
 	for _, path := range append(paths, strings.Split(untracked, "\x00")...) {
@@ -268,7 +278,7 @@ func leakScan(dir string, terms []string) ([]LeakMatch, string, error) {
 		if err != nil {
 			return nil, fixFile, err
 		}
-		search(path, text)
+		search(path, SourceWorking, text)
 	}
 	sort.SliceStable(matches, func(i, j int) bool {
 		if matches[i].Path != matches[j].Path {
@@ -279,31 +289,50 @@ func leakScan(dir string, terms []string) ([]LeakMatch, string, error) {
 	return matches, "", nil
 }
 
-// catBlobs returns the content of each object, in order, read with one git
-// cat-file.
-func catBlobs(root string, objects []string) ([][]byte, error) {
+// catBlobs reads each object with one git cat-file, one at a time, and
+// passes its content to each, in order. Only one object is in memory at once.
+func catBlobs(root string, objects []string, each func(i int, blob []byte)) error {
 	if len(objects) == 0 {
-		return nil, nil
+		return nil
 	}
-	out, err := gitOutput(root, strings.Join(objects, "\n")+"\n", "cat-file", "--batch")
+	cmd := gitCommand(root, strings.Join(objects, "\n")+"\n", "cat-file", "--batch")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	blobs := make([][]byte, len(objects))
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out := bufio.NewReader(stdout)
 	for i, object := range objects {
 		// Each object is "<object> blob <size>\n<content>\n", or "<object> missing\n".
-		header, rest, _ := strings.Cut(out, "\n")
+		header, _ := out.ReadString('\n')
 		f := strings.Fields(header)
 		size := -1
 		if len(f) == 3 && f[1] == "blob" {
 			size, _ = strconv.Atoi(f[2])
 		}
-		if size < 0 || size >= len(rest) {
-			return nil, fmt.Errorf("git cat-file: staged object %s cannot be read: %s", object, header)
+		var blob []byte
+		if size >= 0 {
+			blob = make([]byte, size+1)
+			if _, err := io.ReadFull(out, blob); err != nil {
+				size = -1
+			}
 		}
-		blobs[i], out = []byte(rest[:size]), rest[size+1:]
+		if size < 0 {
+			// git writes why to stderr, which Wait collects once git has stopped.
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return gitError("cat-file", stderr.String(), fmt.Errorf("staged object %s cannot be read: %s", object, strings.TrimSpace(header)))
+		}
+		each(i, blob[:size])
 	}
-	return blobs, nil
+	if err := cmd.Wait(); err != nil {
+		return gitError("cat-file", stderr.String(), err)
+	}
+	return nil
 }
 
 // readText returns a file's text. A binary file, and a file deleted from the
@@ -338,20 +367,56 @@ func binary(data []byte) bool {
 }
 
 // gitOutput runs git in dir, with stdin as its input, and returns its
-// standard output. A failure carries git's first line of error output.
+// standard output. A failure carries git's error output (gitError).
 func gitOutput(dir, stdin string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Stdin = strings.NewReader(stdin)
+	cmd := gitCommand(dir, stdin, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		msg, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n")
-		if msg == "" {
-			msg = err.Error()
-		}
-		return "", fmt.Errorf("git %s: %s", args[0], msg)
+		return "", gitError(args[0], stderr.String(), err)
 	}
 	return string(out), nil
+}
+
+// gitCommand is git in dir, with stdin as its input. Its messages are in
+// English, so that gitError recognises a file git may not read.
+func gitCommand(dir, stdin string, args ...string) *exec.Cmd {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Stdin = strings.NewReader(stdin)
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	return cmd
+}
+
+// gitError is git's failure. When git was refused a file, it is the line that
+// says so, and it matches fs.ErrPermission. Otherwise it is git's first line
+// of error output, else cause.
+func gitError(command, stderr string, cause error) error {
+	for _, line := range strings.Split(stderr, "\n") {
+		if strings.Contains(line, "Permission denied") {
+			return deniedError(fmt.Sprintf("git %s: %s", command, strings.TrimSpace(line)))
+		}
+	}
+	msg, _, _ := strings.Cut(strings.TrimSpace(stderr), "\n")
+	if msg == "" {
+		msg = cause.Error()
+	}
+	return fmt.Errorf("git %s: %s", command, msg)
+}
+
+// deniedError is a git failure on a file git may not read.
+type deniedError string
+
+func (e deniedError) Error() string { return string(e) }
+
+func (deniedError) Is(target error) bool { return target == fs.ErrPermission }
+
+// fixFor is the fix for a git failure: read access when git was refused a
+// file, else fix.
+func fixFor(err error, fix string) string {
+	if errors.Is(err, fs.ErrPermission) {
+		return fixAccess
+	}
+	return fix
 }

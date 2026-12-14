@@ -71,8 +71,10 @@ func TestLeakCheckIgnoresProductName(t *testing.T) {
 	tracked["internal/app/owner.go"] = "package app\n\n// see someowner/ProdCaptain\n"
 	r = LeakCheck(LeakSources{Dir: gitTree(t, tracked, nil), Homes: []string{home}})
 	want := []LeakMatch{
-		{Path: "internal/app/owner.go", Line: 3, Term: "someowner/ProdCaptain"},
-		{Path: "internal/app/owner.go", Line: 3, Term: "someowner"},
+		{Path: "internal/app/owner.go", Line: 3, Term: "someowner/ProdCaptain", Source: SourceStaged},
+		{Path: "internal/app/owner.go", Line: 3, Term: "someowner", Source: SourceStaged},
+		{Path: "internal/app/owner.go", Line: 3, Term: "someowner/ProdCaptain", Source: SourceWorking},
+		{Path: "internal/app/owner.go", Line: 3, Term: "someowner", Source: SourceWorking},
 	}
 	if r.Status != LeakFail || !reflect.DeepEqual(r.Matches, want) {
 		t.Fatalf("got %+v, want FAIL with matches %+v", r, want)
@@ -82,8 +84,9 @@ func TestLeakCheckIgnoresProductName(t *testing.T) {
 // A planted term fails the check with its file, line and term, in a tracked
 // or an untracked file under a scanned folder. Other folders, ignored and
 // binary files, and the engine's licence notice are not read. Staged content
-// is read too, because a commit takes it. A checkout whose folder name ends in
-// a space is scanned itself, not its clean sibling.
+// is read too, because a commit takes it, and each match names its source. A
+// checkout whose folder name ends in a space is scanned itself, not its clean
+// sibling.
 func TestLeakCheckPlantedTermFails(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -102,8 +105,9 @@ func TestLeakCheckPlantedTermFails(t *testing.T) {
 		})
 	r := LeakCheck(LeakSources{Dir: dir, Homes: []string{home}})
 	want := []LeakMatch{
-		{Path: "cmd/x/new.go", Line: 1, Term: "planted-term"},
-		{Path: "skills/x/SKILL.md", Line: 3, Term: "planted-term"},
+		{Path: "cmd/x/new.go", Line: 1, Term: "planted-term", Source: SourceWorking},
+		{Path: "skills/x/SKILL.md", Line: 3, Term: "planted-term", Source: SourceStaged},
+		{Path: "skills/x/SKILL.md", Line: 3, Term: "planted-term", Source: SourceWorking},
 	}
 	if r.Status != LeakFail || r.Terms != 1 || !reflect.DeepEqual(r.Matches, want) {
 		t.Fatalf("got %+v, want FAIL with 1 term and matches %+v", r, want)
@@ -116,8 +120,8 @@ func TestLeakCheckPlantedTermFails(t *testing.T) {
 	}
 	r = LeakCheck(LeakSources{Dir: staged, Homes: []string{home}})
 	want = []LeakMatch{
-		{Path: "cmd/deleted.go", Line: 2, Term: "planted-term"},
-		{Path: "cmd/edited.go", Line: 1, Term: "planted-term"},
+		{Path: "cmd/deleted.go", Line: 2, Term: "planted-term", Source: SourceStaged},
+		{Path: "cmd/edited.go", Line: 1, Term: "planted-term", Source: SourceStaged},
 	}
 	if r.Status != LeakFail || !reflect.DeepEqual(r.Matches, want) {
 		t.Fatalf("staged terms, edited or deleted in the working copy: got %+v, want FAIL with matches %+v", r, want)
@@ -131,7 +135,10 @@ func TestLeakCheckPlantedTermFails(t *testing.T) {
 		}
 	}
 	r = LeakCheck(LeakSources{Dir: spaced, Homes: []string{home}})
-	want = []LeakMatch{{Path: "cmd/a.go", Line: 1, Term: "planted-term"}}
+	want = []LeakMatch{
+		{Path: "cmd/a.go", Line: 1, Term: "planted-term", Source: SourceStaged},
+		{Path: "cmd/a.go", Line: 1, Term: "planted-term", Source: SourceWorking},
+	}
 	if r.Status != LeakFail || !reflect.DeepEqual(r.Matches, want) {
 		t.Fatalf("checkout named %q: got %+v, want FAIL with matches %+v", filepath.Base(spaced), r, want)
 	}
@@ -210,6 +217,18 @@ func TestLeakCheckFailsClosed(t *testing.T) {
 			}
 		}
 	}
+	// unreadable makes a file unreadable; the fix gives its access back.
+	unreadable := func(dir, file string) func() string {
+		if err := os.Chmod(file, 0); err != nil {
+			t.Fatal(err)
+		}
+		return func() string {
+			if err := os.Chmod(file, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return dir
+		}
+	}
 	repairIndex := func(dir string) func() string {
 		return func() string {
 			index := git(t, dir, "rev-parse", "--git-path", "index")
@@ -247,21 +266,21 @@ func TestLeakCheckFailsClosed(t *testing.T) {
 			}
 			return dir, terms(withTerm), object, repairIndex(dir)
 		}, fixIndex},
+		{"unreadable index", func() (string, string, string, func() string) {
+			dir := gitTree(t, clean, nil)
+			return dir, terms(withTerm), "index", unreadable(dir, filepath.Join(dir, ".git", "index"))
+		}, fixAccess},
+		{"unreadable staged object", func() (string, string, string, func() string) {
+			dir := gitTree(t, clean, nil)
+			object := git(t, dir, "rev-parse", ":cmd/a.go")
+			return dir, terms(withTerm), object, unreadable(dir, filepath.Join(dir, ".git", "objects", object[:2], object[2:]))
+		}, fixAccess},
 		{"unreadable file", func() (string, string, string, func() string) {
 			dir := gitTree(t, clean, nil)
-			file := filepath.Join(dir, "cmd", "a.go")
-			if err := os.Chmod(file, 0); err != nil {
-				t.Fatal(err)
-			}
-			return dir, terms(withTerm), "a.go", func() string {
-				if err := os.Chmod(file, 0o644); err != nil {
-					t.Fatal(err)
-				}
-				return dir
-			}
+			return dir, terms(withTerm), "a.go", unreadable(dir, filepath.Join(dir, "cmd", "a.go"))
 		}, fixFile},
 	} {
-		if c.name == "unreadable file" && os.Geteuid() == 0 {
+		if strings.HasPrefix(c.name, "unreadable") && os.Geteuid() == 0 {
 			continue // root reads any file
 		}
 		dir, home, names, follow := c.setup()

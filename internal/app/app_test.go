@@ -107,7 +107,9 @@ func TestDoctorLeakCheck(t *testing.T) {
 		".prodcaptain/leak-terms.txt": "default-term\n",
 	})
 	writeFiles(t, override, map[string]string{"leak-terms.txt": "override-term\n"})
-	leaky := gitRepo(t, map[string]string{"cmd/a.go": "// factory-term\n// override-term\n// default-term\npackage a\n"})
+	// The terms are staged at the top of the file, far from its last line.
+	const filler = "\n\n\n\n\n\n\n\n\n\n"
+	leaky := gitRepo(t, map[string]string{"cmd/a.go": "// factory-term\n// override-term\n// default-term\npackage a\n" + filler + "var x = 1\n"})
 
 	for _, c := range []struct {
 		name string
@@ -119,36 +121,52 @@ func TestDoctorLeakCheck(t *testing.T) {
 	} {
 		code, stdout, _ := invoke(t, "darwin", "arm64", c.vars, leaky, "doctor", "--leak-check", "--json")
 		d := decode(t, stdout)
-		if code != 1 || d.Error == nil || d.Error.Kind != KindLeakFound || !strings.Contains(d.Error.Message, "remove or reword each term at the file and line listed, and if the file is staged, stage it again with git add") {
+		if code != 1 || d.Error == nil || d.Error.Kind != KindLeakFound || !strings.Contains(d.Error.Message, leakFix) {
 			t.Fatalf("%s: exit %d, %s; want exit 1 and a %s error with its fix", c.name, code, stdout, KindLeakFound)
 		}
 		var report struct {
 			Status  string `json:"status"`
 			Matches []struct {
-				Term string `json:"term"`
+				Term   string `json:"term"`
+				Source string `json:"source"`
 			} `json:"matches"`
 		}
 		if err := json.Unmarshal(d.Error.Detail, &report); err != nil {
 			t.Fatalf("%s: detail: %v", c.name, err)
 		}
-		var got []string
+		var got, want []string
 		for _, m := range report.Matches {
-			got = append(got, m.Term)
+			got = append(got, m.Term+" ("+m.Source+")")
+		}
+		for _, term := range c.want {
+			want = append(want, term+" (staged)", term+" (working copy)")
 		}
 		sort.Strings(got)
-		if report.Status != "FAIL" || !reflect.DeepEqual(got, c.want) {
-			t.Errorf("%s: status %s, matched %v; want FAIL, matched %v", c.name, report.Status, got, c.want)
+		sort.Strings(want)
+		if report.Status != "FAIL" || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: status %s, matched %v; want FAIL, matched %v", c.name, report.Status, got, want)
 		}
 	}
 
-	// The fix: remove the terms, and stage the file again.
-	writeFiles(t, leaky, map[string]string{"cmd/a.go": "package a\n"})
-	if out, err := exec.Command("git", "-C", leaky, "add", "cmd/a.go").CombinedOutput(); err != nil {
-		t.Fatalf("git add: %v\n%s", err, out)
-	}
+	// The terms removed from the working copy only, beside an unrelated
+	// unstaged edit: the report names the staged lines as staged.
+	writeFiles(t, leaky, map[string]string{"cmd/a.go": "package a\n" + filler + "var x = 2\n"})
 	code, stdout, stderr := invoke(t, "darwin", "arm64", map[string]string{"HOME": home}, leaky, "doctor", "--leak-check")
+	if want := "  cmd/a.go:1: factory-term (staged)\n  cmd/a.go:3: default-term (staged)\n"; code != 1 || !strings.HasSuffix(stdout, want) || !strings.Contains(stderr, leakFix) {
+		t.Fatalf("partly staged: exit %d, stdout %q, stderr %q; want exit 1, the staged matches %q and the fix", code, stdout, stderr, want)
+	}
+	// The fix: stage only the change that removes the terms.
+	add := exec.Command("git", "-C", leaky, "add", "-p", "cmd/a.go")
+	add.Stdin = strings.NewReader("y\nn\n")
+	if out, err := add.CombinedOutput(); err != nil {
+		t.Fatalf("git add -p: %v\n%s", err, out)
+	}
+	code, stdout, stderr = invoke(t, "darwin", "arm64", map[string]string{"HOME": home}, leaky, "doctor", "--leak-check")
 	if code != 0 || stdout != "leak check: PASS (2 terms)\n" || stderr != "" {
 		t.Errorf("terms removed: exit %d, stdout %q, stderr %q; want exit 0 and one PASS line", code, stdout, stderr)
+	}
+	if out, err := exec.Command("git", "-C", leaky, "diff").Output(); err != nil || !strings.Contains(string(out), "+var x = 2") {
+		t.Errorf("the unrelated edit must stay unstaged: git diff %q, %v", out, err)
 	}
 
 	// A profile that is not a JSON object stops the scan, in both modes.
