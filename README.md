@@ -2,7 +2,7 @@
 
 ProdCaptain runs an engineering methodology across GitHub projects with Claude Code and Codex. It takes a project from setup through design, backlog, delivery, review and recovery, and every step is a journey you can start from the command line or from VS Code.
 
-It is one Go binary, `prodcaptain`, plus a thin VS Code extension with no business logic. It replaces Old Factory and its Agent Runner fork with fewer moving parts and one approval gate.
+It is one Go binary, `prodcaptain`, plus a thin VS Code extension with no business logic. It replaces Old Factory and its workflow-engine fork with fewer moving parts and one approval gate.
 
 > **Status: Stage 1 in progress.** The contract documents and the Release 1 plan are written, and the code has started: the Go module, the `prodcaptain` command with its platform guard and JSON envelope, the leak check, and Old Factory's skills and schemas embedded in the binary. The first release, v1.0.0, is the production release. Until then, nothing is released, and you can only build from source ([docs/user-guide.md](docs/user-guide.md)).
 
@@ -58,9 +58,9 @@ Once released, ProdCaptain will need:
 | [docs/plans/2026-12-14-prodcaptain-release-1.md](docs/plans/2026-12-14-prodcaptain-release-1.md) | The Release 1 implementation plan |
 | [docs/project-shape.md](docs/project-shape.md) | Repository and GitHub project structure |
 | [docs/factory-workflow.md](docs/factory-workflow.md) | How ProdCaptain is built with the factory skills |
-| [docs/imports.md](docs/imports.md) | Where each file imported from Old Factory and Agent Runner came from |
+| [docs/imports.md](docs/imports.md) | Where each file imported from Old Factory and the absorbed engine came from |
 | [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md) | The original project overview |
-| [docs/research/](docs/research/) | Research on reusing Old Factory and Agent Runner |
+| [docs/research/](docs/research/) | Research on reusing Old Factory and its engine |
 
 Where the Release 1 plan and the solution architecture disagree, the solution architecture wins, and the GitHub issues follow it. The user guide, [docs/user-guide.md](docs/user-guide.md), gains a section with each stage.
 
@@ -70,7 +70,7 @@ Release 1 is built in seven stages, one [milestone](https://github.com/lbardelli
 
 | Stage | Done when |
 | --- | --- |
-| 1 — Engine | The Agent Runner engine is absorbed and trimmed, runs have snapshots and detached drivers, and one skill runs end to end |
+| 1 — Engine | The upstream engine is absorbed and trimmed, runs have snapshots and detached drivers, and one skill runs end to end |
 | 2 — Core and delivery | Delivery, review and recovery (J3, J4, J5) work from the CLI, with sandboxed checks |
 | 3 — VS Code extension | Pinned CLI installs, accounts and quota rotation, `watch`, and the extension's Home, Config, canvas and interactive steps |
 | 4 — Design and backlog | The journey builder, feature intake, the design paths, the contracts gate and publication |
@@ -103,4 +103,4 @@ Until v1.0.0, Old Factory's skills build ProdCaptain ([docs/factory-workflow.md]
 
 ## License
 
-This is a private repository. ProdCaptain will include code from Agent Runner, which is MIT-licensed; its notice will be kept in `internal/engine/NOTICE` and in each absorbed package (ADR-001).
+This is a private repository. ProdCaptain includes MIT-licensed code from an upstream workflow engine. Its notice, which names the source, is kept in `internal/engine/NOTICE`, and the licence is repeated in each absorbed package's `doc.go` (ADR-001).

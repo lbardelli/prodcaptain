@@ -1,0 +1,696 @@
+package exec
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"prodcaptain/internal/engine/audit"
+	"prodcaptain/internal/engine/model"
+)
+
+func TestAuditTimestampPreservesSubsecondPrecision(t *testing.T) {
+	at := time.Date(2026, time.August, 29, 20, 46, 3, 456789123, time.FixedZone("test", -4*60*60))
+	if got, want := formatAuditTimestamp(at), "2026-08-30T00:46:03.456789123Z"; got != want {
+		t.Fatalf("formatAuditTimestamp() = %q, want %q", got, want)
+	}
+}
+
+func TestExecuteSubWorkflowStep(t *testing.T) {
+	t.Run("executes child workflow steps", func(t *testing.T) {
+		// Create a temp workflow file
+		dir := t.TempDir()
+		childYAML := `name: child
+steps:
+  - id: s1
+    command: echo hello
+`
+		childPath := filepath.Join(dir, "child-v1.0.yaml")
+		os.WriteFile(childPath, []byte(childYAML), 0o644)
+
+		runner := &mockRunner{results: []ProcessResult{{ExitCode: 0}}}
+		ctx := model.NewRootContext(&model.RootContextOptions{
+			Params:       map[string]string{},
+			WorkflowFile: filepath.Join(dir, "parent-v1.0.yaml"),
+		})
+
+		step := model.Step{ID: "sub", Workflow: "child-v1.0.yaml", Session: model.SessionNew}
+		outcome, err := ExecuteSubWorkflowStep(&step, ctx, runner, &mockGlob{}, &mockLogger{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if outcome != OutcomeSuccess {
+			t.Fatalf("expected success, got %q", outcome)
+		}
+		if len(runner.calls) != 1 {
+			t.Fatalf("expected 1 call, got %d", len(runner.calls))
+		}
+	})
+
+	t.Run("passes params to child workflow", func(t *testing.T) {
+		dir := t.TempDir()
+		childYAML := `name: child
+params:
+  - name: msg
+steps:
+  - id: s1
+    command: echo {{msg}}
+`
+		childPath := filepath.Join(dir, "child-v1.0.yaml")
+		os.WriteFile(childPath, []byte(childYAML), 0o644)
+
+		runner := &mockRunner{results: []ProcessResult{{ExitCode: 0}}}
+		ctx := model.NewRootContext(&model.RootContextOptions{
+			Params:       map[string]string{"greeting": "hi"},
+			WorkflowFile: filepath.Join(dir, "parent-v1.0.yaml"),
+		})
+
+		step := model.Step{
+			ID: "sub", Workflow: "child-v1.0.yaml", Session: model.SessionNew,
+			Params: map[string]string{"msg": "{{greeting}}"},
+		}
+		outcome, err := ExecuteSubWorkflowStep(&step, ctx, runner, &mockGlob{}, &mockLogger{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if outcome != OutcomeSuccess {
+			t.Fatalf("expected success, got %q", outcome)
+		}
+		// The shell command should have been interpolated with msg=hi.
+		if len(runner.calls) != 1 {
+			t.Fatalf("expected 1 call, got %d", len(runner.calls))
+		}
+		cmd := runner.calls[0][2] // sh -c <cmd>
+		if cmd != "echo 'hi'" {
+			t.Fatalf("expected %q, got %q", "echo 'hi'", cmd)
+		}
+	})
+
+	t.Run("optional child params are available as empty strings", func(t *testing.T) {
+		dir := t.TempDir()
+		childYAML := `name: child
+params:
+  - name: task_file
+    required: false
+    default: ""
+steps:
+  - id: s1
+    command: |
+      if [ -n "{{task_file}}" ]; then
+        echo with-task
+      else
+        echo no-task
+      fi
+`
+		childPath := filepath.Join(dir, "child-v1.0.yaml")
+		if err := os.WriteFile(childPath, []byte(childYAML), 0o644); err != nil {
+			t.Fatalf("write child workflow: %v", err)
+		}
+
+		runner := &mockRunner{results: []ProcessResult{{ExitCode: 0}}}
+		ctx := model.NewRootContext(&model.RootContextOptions{
+			Params:       map[string]string{},
+			WorkflowFile: filepath.Join(dir, "parent-v1.0.yaml"),
+		})
+
+		step := model.Step{ID: "sub", Workflow: "child-v1.0.yaml", Session: model.SessionNew}
+		outcome, err := ExecuteSubWorkflowStep(&step, ctx, runner, &mockGlob{}, &mockLogger{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if outcome != OutcomeSuccess {
+			t.Fatalf("expected success, got %q", outcome)
+		}
+		if len(runner.calls) != 1 {
+			t.Fatalf("expected 1 call, got %d", len(runner.calls))
+		}
+		if cmd := runner.calls[0][2]; !strings.Contains(cmd, `[ -n "" ]`) {
+			t.Fatalf("command did not interpolate optional empty param: %q", cmd)
+		}
+	})
+
+	t.Run("child context does not inherit parent params", func(t *testing.T) {
+		dir := t.TempDir()
+		childYAML := `name: child
+steps:
+  - id: s1
+    command: echo {{parent_secret}}
+`
+		childPath := filepath.Join(dir, "child-v1.0.yaml")
+		os.WriteFile(childPath, []byte(childYAML), 0o644)
+
+		runner := &mockRunner{}
+		ctx := model.NewRootContext(&model.RootContextOptions{
+			Params:       map[string]string{"parent_secret": "x"},
+			WorkflowFile: filepath.Join(dir, "parent-v1.0.yaml"),
+		})
+
+		step := model.Step{ID: "sub", Workflow: "child-v1.0.yaml", Session: model.SessionNew}
+		// Should fail because child doesn't have parent_secret
+		_, err := ExecuteSubWorkflowStep(&step, ctx, runner, &mockGlob{}, &mockLogger{})
+		if err == nil {
+			t.Fatal("expected error for undefined variable")
+		}
+	})
+
+	t.Run("errors for missing workflow file", func(t *testing.T) {
+		runner := &mockRunner{}
+		ctx := model.NewRootContext(&model.RootContextOptions{
+			Params:       map[string]string{},
+			WorkflowFile: "/tmp/parent-v1.0.yaml",
+		})
+
+		step := model.Step{ID: "sub", Workflow: "nonexistent-v1.0.yaml", Session: model.SessionNew}
+		_, err := ExecuteSubWorkflowStep(&step, ctx, runner, &mockGlob{}, &mockLogger{})
+		if err == nil {
+			t.Fatal("expected error")
+		}
+	})
+
+	t.Run("errors for missing required params", func(t *testing.T) {
+		dir := t.TempDir()
+		childYAML := `name: child
+params:
+  - name: required_param
+steps:
+  - id: s1
+    command: echo test
+`
+		childPath := filepath.Join(dir, "child-v1.0.yaml")
+		os.WriteFile(childPath, []byte(childYAML), 0o644)
+
+		runner := &mockRunner{}
+		ctx := model.NewRootContext(&model.RootContextOptions{
+			Params:       map[string]string{},
+			WorkflowFile: filepath.Join(dir, "parent-v1.0.yaml"),
+		})
+
+		step := model.Step{ID: "sub", Workflow: "child-v1.0.yaml", Session: model.SessionNew}
+		_, err := ExecuteSubWorkflowStep(&step, ctx, runner, &mockGlob{}, &mockLogger{})
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		if !strings.Contains(err.Error(), "missing required parameter") {
+			t.Fatalf("expected 'missing required parameter', got: %v", err)
+		}
+	})
+
+	t.Run("returns failed for empty workflow field", func(t *testing.T) {
+		step := model.Step{ID: "sub", Workflow: "", Session: model.SessionNew}
+		outcome, _ := ExecuteSubWorkflowStep(&step, makeCtx(), &mockRunner{}, &mockGlob{}, &mockLogger{})
+		if outcome != OutcomeFailed {
+			t.Fatalf("expected failed, got %q", outcome)
+		}
+	})
+
+	t.Run("executes all child workflow steps", func(t *testing.T) {
+		dir := t.TempDir()
+		childYAML := `name: child
+steps:
+  - id: s1
+    command: echo hello
+  - id: s2
+    command: echo world
+`
+		os.WriteFile(filepath.Join(dir, "child-v1.0.yaml"), []byte(childYAML), 0o644)
+
+		runner := &mockRunner{results: []ProcessResult{{ExitCode: 0}, {ExitCode: 0}}}
+		log := &mockLogger{}
+		ctx := model.NewRootContext(&model.RootContextOptions{
+			Params:       map[string]string{},
+			WorkflowFile: filepath.Join(dir, "parent-v1.0.yaml"),
+		})
+
+		step := model.Step{ID: "sub", Workflow: "child-v1.0.yaml", Session: model.SessionNew}
+		outcome, err := ExecuteSubWorkflowStep(&step, ctx, runner, &mockGlob{}, log)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if outcome != OutcomeSuccess {
+			t.Fatalf("expected success, got %q", outcome)
+		}
+
+		// Both child steps should have been dispatched.
+		if len(runner.calls) != 2 {
+			t.Fatalf("expected both child steps to run; got %d call(s)", len(runner.calls))
+		}
+	})
+
+	t.Run("skips child steps matching skip_if", func(t *testing.T) {
+		dir := t.TempDir()
+		childYAML := `name: child
+steps:
+  - id: s1
+    command: echo hello
+  - id: s2
+    command: echo world
+    skip_if: previous_success
+`
+		os.WriteFile(filepath.Join(dir, "child-v1.0.yaml"), []byte(childYAML), 0o644)
+
+		// Only one result needed because s2 is skipped after s1 succeeds.
+		runner := &mockRunner{results: []ProcessResult{{ExitCode: 0}}}
+		log := &mockLogger{}
+		ctx := model.NewRootContext(&model.RootContextOptions{
+			Params:       map[string]string{},
+			WorkflowFile: filepath.Join(dir, "parent-v1.0.yaml"),
+		})
+
+		step := model.Step{ID: "sub", Workflow: "child-v1.0.yaml", Session: model.SessionNew}
+		outcome, err := ExecuteSubWorkflowStep(&step, ctx, runner, &mockGlob{}, log)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if outcome != OutcomeSuccess {
+			t.Fatalf("expected success, got %q", outcome)
+		}
+
+		// The runner should have been called exactly once (s1 ran, s2 was skipped).
+		if len(runner.calls) != 1 {
+			t.Fatalf("expected s2 to be skipped; got %d call(s)", len(runner.calls))
+		}
+	})
+
+	t.Run("emits audit events for skipped child steps", func(t *testing.T) {
+		dir := t.TempDir()
+		childYAML := `name: child
+steps:
+  - id: s1
+    command: echo hello
+  - id: s2
+    command: echo skipped
+    skip_if: previous_success
+  - id: s3
+    command: echo after
+`
+		os.WriteFile(filepath.Join(dir, "child-v1.0.yaml"), []byte(childYAML), 0o644)
+
+		runner := &mockRunner{results: []ProcessResult{{ExitCode: 0}, {ExitCode: 0}}}
+		log := &mockLogger{}
+		recorder := &mockAuditLogger{}
+		ctx := model.NewRootContext(&model.RootContextOptions{
+			Params:       map[string]string{},
+			WorkflowFile: filepath.Join(dir, "parent-v1.0.yaml"),
+			AuditLogger:  recorder,
+		})
+
+		step := model.Step{ID: "sub", Workflow: "child-v1.0.yaml", Session: model.SessionNew}
+		outcome, err := ExecuteSubWorkflowStep(&step, ctx, runner, &mockGlob{}, log)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if outcome != OutcomeSuccess {
+			t.Fatalf("expected success, got %q", outcome)
+		}
+		if len(runner.calls) != 2 {
+			t.Fatalf("expected s1 and s3 to run; got %d call(s)", len(runner.calls))
+		}
+
+		var skippedEnd *audit.Event
+		for i := range recorder.events {
+			ev := &recorder.events[i]
+			if ev.Type == audit.EventStepEnd && ev.Prefix == "[sub, sub:child, s2]" && ev.Data["outcome"] == "skipped" {
+				skippedEnd = ev
+				break
+			}
+		}
+		if skippedEnd == nil {
+			t.Fatalf("expected skipped step_end for s2, got events: %+v", recorder.events)
+		}
+		if got := skippedEnd.Data["skip_if"]; got != "previous_success" {
+			t.Fatalf("skip_if audit data = %v, want previous_success", got)
+		}
+	})
+}
+
+func TestExecuteSubWorkflowStep_StepStartIncludesResolvedPathAndParams(t *testing.T) {
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "child-v1.0.yaml")
+	childYAML := `name: child
+params:
+  - name: task
+steps:
+  - id: run
+    command: echo {{task}}
+`
+	if err := os.WriteFile(childPath, []byte(childYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	recorder := &mockAuditLogger{}
+	ctx := model.NewRootContext(&model.RootContextOptions{
+		Params:       map[string]string{"task_file": "tasks/1.md"},
+		WorkflowFile: filepath.Join(dir, "parent-v1.0.yaml"),
+		AuditLogger:  recorder,
+	})
+	step := model.Step{
+		ID:       "verify",
+		Workflow: "child-v1.0.yaml",
+		Params:   map[string]string{"task": "{{task_file}}"},
+	}
+
+	outcome, err := ExecuteSubWorkflowStep(
+		&step,
+		ctx,
+		&mockRunner{results: []ProcessResult{{ExitCode: 0}}},
+		&mockGlob{},
+		&mockLogger{},
+	)
+	if err != nil || outcome != OutcomeSuccess {
+		t.Fatalf("ExecuteSubWorkflowStep = %q, %v", outcome, err)
+	}
+	if len(recorder.events) == 0 || recorder.events[0].Type != audit.EventStepStart {
+		t.Fatalf("first audit event = %+v, want step_start", recorder.events)
+	}
+	start := recorder.events[0]
+	if got := start.Data["workflow_path"]; got != childPath {
+		t.Fatalf("workflow_path = %#v, want %q", got, childPath)
+	}
+	params, ok := start.Data["params"].(map[string]string)
+	if !ok || params["task"] != "tasks/1.md" {
+		t.Fatalf("params = %#v, want interpolated task", start.Data["params"])
+	}
+	var subStartIndex, subEndIndex = -1, -1
+	for index, event := range recorder.events {
+		switch event.Type {
+		case audit.EventSubWorkflowStart:
+			subStartIndex = index
+			if got := event.Data["workflow_path"]; got != childPath {
+				t.Fatalf("sub_workflow_start workflow_path = %#v, want %q", got, childPath)
+			}
+		case audit.EventSubWorkflowEnd:
+			subEndIndex = index
+		}
+	}
+	if subStartIndex <= 0 || subEndIndex <= subStartIndex || subEndIndex >= len(recorder.events)-1 {
+		t.Fatalf("sub-workflow lifecycle is not nested inside parent step events: %+v", recorder.events)
+	}
+}
+
+func TestExecuteSubWorkflowStep_ResumeErrorIsAudited(t *testing.T) {
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "child-v1.0.yaml")
+	childYAML := `name: child
+steps:
+  - id: create
+    command: echo create
+  - id: define
+    command: echo define
+`
+	if err := os.WriteFile(childPath, []byte(childYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	recorder := &mockAuditLogger{}
+	ctx := model.NewRootContext(&model.RootContextOptions{
+		Params:       map[string]string{},
+		WorkflowFile: filepath.Join(dir, "parent-v1.0.yaml"),
+		AuditLogger:  recorder,
+	})
+	ctx.ResumeChildState = &model.NestedStepState{StepID: "proposal"}
+
+	outcome, err := ExecuteSubWorkflowStep(
+		&model.Step{ID: "define", Workflow: "child-v1.0.yaml"},
+		ctx,
+		&mockRunner{},
+		&mockGlob{},
+		&mockLogger{},
+	)
+	if err == nil || outcome != OutcomeFailed {
+		t.Fatalf("ExecuteSubWorkflowStep = %q, %v; want failed resume error", outcome, err)
+	}
+
+	for _, event := range recorder.events {
+		if event.Type != audit.EventSubWorkflowEnd {
+			continue
+		}
+		got, _ := event.Data["error"].(string)
+		if !strings.Contains(got, `resume step "proposal" not found`) {
+			t.Fatalf("sub_workflow_end error = %q, want resume error", got)
+		}
+		return
+	}
+	t.Fatal("sub_workflow_end audit event not found")
+}
+
+func TestExecuteSubWorkflowStep_LoadsPinnedChildVersion(t *testing.T) {
+	dir := t.TempDir()
+	for filename, command := range map[string]string{
+		"child-v1.0.yaml": "echo pinned",
+		"child-v1.1.yaml": "echo newer",
+	} {
+		source := "name: child\nsteps:\n  - id: run\n    command: " + command + "\n"
+		if err := os.WriteFile(filepath.Join(dir, filename), []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runner := &mockRunner{results: []ProcessResult{{ExitCode: 0}}}
+	ctx := model.NewRootContext(&model.RootContextOptions{
+		Params:       map[string]string{},
+		WorkflowFile: filepath.Join(dir, "parent-v1.0.yaml"),
+	})
+
+	outcome, err := ExecuteSubWorkflowStep(
+		&model.Step{ID: "child", Workflow: "child-v1.0.yaml"},
+		ctx,
+		runner,
+		&mockGlob{},
+		&mockLogger{},
+	)
+	if err != nil || outcome != OutcomeSuccess {
+		t.Fatalf("ExecuteSubWorkflowStep = %q, %v", outcome, err)
+	}
+	if got := runner.calls[0][2]; got != "echo pinned" {
+		t.Fatalf("executed command = %q, want pinned child version", got)
+	}
+}
+
+func TestExecuteSubWorkflowStep_ReloadsEditedPinnedChildContents(t *testing.T) {
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "child-v1.0.yaml")
+	writeChild := func(command string) {
+		t.Helper()
+		source := "name: child\nsteps:\n  - id: run\n    command: " + command + "\n"
+		if err := os.WriteFile(childPath, []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeChild("echo before")
+
+	runner := &mockRunner{results: []ProcessResult{{ExitCode: 0}, {ExitCode: 0}}}
+	step := &model.Step{ID: "child", Workflow: "child-v1.0.yaml"}
+	newContext := func() *model.ExecutionContext {
+		return model.NewRootContext(&model.RootContextOptions{
+			Params:       map[string]string{},
+			WorkflowFile: filepath.Join(dir, "parent-v1.0.yaml"),
+		})
+	}
+	if outcome, err := ExecuteSubWorkflowStep(step, newContext(), runner, &mockGlob{}, &mockLogger{}); err != nil || outcome != OutcomeSuccess {
+		t.Fatalf("first execution = %q, %v", outcome, err)
+	}
+	writeChild("echo after")
+	if outcome, err := ExecuteSubWorkflowStep(step, newContext(), runner, &mockGlob{}, &mockLogger{}); err != nil || outcome != OutcomeSuccess {
+		t.Fatalf("second execution = %q, %v", outcome, err)
+	}
+	if got := runner.calls[1][2]; got != "echo after" {
+		t.Fatalf("second command = %q, want edited pinned contents", got)
+	}
+}
+
+func TestExecuteSubWorkflowStep_RejectsUnversionedChildReference(t *testing.T) {
+	dir := t.TempDir()
+	childPath := filepath.Join(dir, "child.yaml")
+	if err := os.WriteFile(childPath, []byte("name: child\nsteps:\n  - id: run\n    command: echo child\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := model.NewRootContext(&model.RootContextOptions{
+		Params:       map[string]string{},
+		WorkflowFile: filepath.Join(dir, "parent-v1.0.yaml"),
+	})
+
+	_, err := ExecuteSubWorkflowStep(
+		&model.Step{ID: "child", Workflow: "child.yaml"},
+		ctx,
+		&mockRunner{},
+		&mockGlob{},
+		&mockLogger{},
+	)
+	if err == nil {
+		t.Fatal("ExecuteSubWorkflowStep returned nil error")
+	}
+	if !strings.Contains(err.Error(), "child-v1.0.yaml") || !strings.Contains(strings.ToLower(err.Error()), "rename") {
+		t.Fatalf("error = %q, want actionable versioned-filename guidance", err)
+	}
+}
+
+// Regression: sub-workflow state must preserve LastSessionStepID across
+// recordChildProgress / applyResumeState so that resumed session:resume steps
+// can look up their profile in SessionProfiles. Prior bug dropped the field,
+// causing "no profile found for session-originating step \"\"" on resume.
+func TestSubWorkflowState_PreservesLastSessionStepID(t *testing.T) {
+	parent := model.NewRootContext(&model.RootContextOptions{Params: map[string]string{}})
+	child := model.NewSubWorkflowContext(parent, &model.SubWorkflowContextOptions{StepID: "plan"})
+	child.SessionProfiles["proposal"] = "planner"
+	child.LastSessionStepID = "proposal"
+
+	recordChildProgress(child, "proposal", true)
+
+	entry := parent.LastSubWorkflowChild
+	if entry == nil {
+		t.Fatal("expected LastSubWorkflowChild to be set")
+	}
+	if entry.LastSessionStepID != "proposal" {
+		t.Fatalf("entry.LastSessionStepID = %q, want %q", entry.LastSessionStepID, "proposal")
+	}
+
+	parent.ResumeChildState = entry
+	resumedChild := model.NewSubWorkflowContext(parent, &model.SubWorkflowContextOptions{StepID: "plan"})
+	resumedChild.LastSessionStepID = ""
+	applyResumeState(parent, resumedChild)
+	if resumedChild.LastSessionStepID != "proposal" {
+		t.Fatalf("resumedChild.LastSessionStepID = %q, want %q", resumedChild.LastSessionStepID, "proposal")
+	}
+}
+
+func TestRecordChildProgressPreservesSameIDSubWorkflowNesting(t *testing.T) {
+	parent := model.NewRootContext(&model.RootContextOptions{Params: map[string]string{}})
+	child := model.NewSubWorkflowContext(parent, &model.SubWorkflowContextOptions{StepID: "define"})
+	child.LastSubWorkflowChild = &model.NestedStepState{
+		StepID: "define",
+		Child: &model.NestedStepState{
+			StepID:    "proposal",
+			Completed: false,
+		},
+	}
+
+	recordChildProgress(child, "define", false)
+
+	got := parent.LastSubWorkflowChild
+	if got == nil || got.StepID != "define" {
+		t.Fatalf("recorded step = %#v, want define", got)
+	}
+	if got.Child == nil || got.Child.StepID != "define" {
+		t.Fatalf("recorded child = %#v, want define", got.Child)
+	}
+	if got.Child.Child == nil || got.Child.Child.StepID != "proposal" {
+		t.Fatalf("recorded grandchild = %#v, want proposal", got.Child.Child)
+	}
+}
+
+func TestExecuteSubWorkflowStep_RestartsExhaustedRetryLoopOnResume(t *testing.T) {
+	dir := t.TempDir()
+	childYAML := `name: child
+steps:
+  - id: retry
+    loop:
+      max: 3
+    steps:
+      - id: run
+        command: "false"
+        continue_on_failure: true
+        break_if: success
+      - id: fix
+        command: "true"
+        continue_on_failure: true
+`
+	childPath := filepath.Join(dir, "child-v1.0.yaml")
+	os.WriteFile(childPath, []byte(childYAML), 0o644)
+
+	parent := model.NewRootContext(&model.RootContextOptions{
+		Params:       map[string]string{},
+		WorkflowFile: filepath.Join(dir, "parent-v1.0.yaml"),
+	})
+	iter := 3
+	parent.ResumeChildState = &model.NestedStepState{
+		StepID:    "retry",
+		Iteration: &iter,
+		Completed: false,
+	}
+
+	runner := &mockRunner{results: []ProcessResult{{ExitCode: 0}}}
+	step := model.Step{ID: "sub", Workflow: "child-v1.0.yaml"}
+	outcome, err := ExecuteSubWorkflowStep(&step, parent, runner, &mockGlob{}, &mockLogger{})
+	if err != nil {
+		t.Fatalf("ExecuteSubWorkflowStep returned error: %v", err)
+	}
+	if outcome != OutcomeSuccess {
+		t.Fatalf("outcome = %q, want %q", outcome, OutcomeSuccess)
+	}
+	if len(runner.calls) != 1 {
+		t.Fatalf("expected exhausted retry to start a fresh cycle, got %d calls", len(runner.calls))
+	}
+	if parent.LastSubWorkflowChild == nil {
+		t.Fatal("expected sub-workflow progress to be recorded")
+	}
+	if parent.LastSubWorkflowChild.StepID != "retry" {
+		t.Fatalf("LastSubWorkflowChild.StepID = %q, want retry", parent.LastSubWorkflowChild.StepID)
+	}
+	if parent.LastSubWorkflowChild.Iteration == nil || *parent.LastSubWorkflowChild.Iteration != 1 {
+		t.Fatalf("LastSubWorkflowChild.Iteration = %v, want 1", parent.LastSubWorkflowChild.Iteration)
+	}
+	if !parent.LastSubWorkflowChild.Completed {
+		t.Fatal("expected successful resumed retry loop to be complete")
+	}
+}
+
+// Regression: a sub-workflow that runs no session of its own (here every agent
+// step is skipped) must not hide the enclosing workflow's session from a
+// grandchild's `session: inherit` step. Mirrors implement-change v2.0 ->
+// verify-change (skip_implementation_review) -> run-validator fix-violations.
+func TestExecuteSubWorkflowStep_InheritSkipsSessionlessIntermediateWorkflow(t *testing.T) {
+	dir := t.TempDir()
+	midYAML := `name: mid
+steps:
+  - id: review
+    agent: implementor
+    session: new
+    mode: autonomous
+    skip_if: 'sh: true'
+    prompt: review
+  - id: validate
+    workflow: leaf-v1.0.yaml
+`
+	leafYAML := `name: leaf
+steps:
+  - id: fix
+    session: inherit
+    cli: claude
+    mode: autonomous
+    prompt: fix the violations
+`
+	if err := os.WriteFile(filepath.Join(dir, "mid-v1.0.yaml"), []byte(midYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "leaf-v1.0.yaml"), []byte(leafYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := model.NewRootContext(&model.RootContextOptions{
+		Params:       map[string]string{},
+		WorkflowFile: filepath.Join(dir, "parent-v1.0.yaml"),
+		SessionIDs:   map[string]string{"implement": "older-session", "session-report": "implementor-session"},
+	})
+	ctx.LastSessionStepID = "session-report"
+
+	runner := &mockRunner{results: []ProcessResult{{ExitCode: 0}, {ExitCode: 0}}}
+	step := model.Step{ID: "verify", Workflow: "mid-v1.0.yaml"}
+	log := &mockLogger{}
+	outcome, err := ExecuteSubWorkflowStep(&step, ctx, runner, &mockGlob{}, log)
+	if err != nil || outcome != OutcomeSuccess {
+		t.Fatalf("ExecuteSubWorkflowStep = %q, %v; want success; log:\n%s", outcome, err, strings.Join(log.lines, "\n"))
+	}
+	var agentArgs []string
+	for _, call := range runner.calls {
+		if len(call) > 0 && call[0] == "claude" {
+			agentArgs = call
+		}
+	}
+	if agentArgs == nil {
+		t.Fatalf("inherit step did not launch the agent; calls = %v", runner.calls)
+	}
+	if got, ok := argValue(agentArgs, "--resume"); !ok || got != "implementor-session" {
+		t.Fatalf("inherit args = %v, want --resume implementor-session", agentArgs)
+	}
+}
