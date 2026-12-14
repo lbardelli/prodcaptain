@@ -96,16 +96,17 @@ func untilTopLevelID(until string) string {
 // nestedUntilPassed reports whether the saved position of the step that holds
 // a nested --until leaf is already past that leaf. saved describes path[0];
 // the walk follows path down the saved chain. A position past the leaf is not
-// passed while a loop on the path has an iteration left under its max: that
-// iteration reaches the leaf again. A loop that ends earlier is caught at run
-// time, when the run stops after the step that holds the leaf.
+// passed while a loop on the path has an iteration left under the budget it
+// runs with (its saved budget: max, max_param or for-each match count): that
+// iteration reaches the leaf again. A loop that breaks earlier is caught at
+// run time, when the run stops after the step that holds the leaf.
 func nestedUntilPassed(steps []model.Step, workflowFile string, path []string, saved *model.NestedStepState) (bool, error) {
 	for depth := 0; depth < len(path)-1; depth++ {
 		step := findStep(steps, path[depth])
 		if step == nil || saved == nil || saved.Child == nil {
 			return false, nil
 		}
-		if step.Loop != nil && step.Loop.Max != nil && saved.Iteration != nil && *saved.Iteration+1 < *step.Loop.Max {
+		if step.Loop != nil && saved.Iteration != nil && *saved.Iteration+1 < loopBudget(step, saved) {
 			return false, nil
 		}
 		inner := step.Steps
@@ -132,6 +133,18 @@ func nestedUntilPassed(steps []model.Step, workflowFile string, path []string, s
 		}
 	}
 	return false, nil
+}
+
+// loopBudget is the number of iterations the saved loop runs with. A
+// position saved without one falls back to the loop's literal max.
+func loopBudget(step *model.Step, saved *model.NestedStepState) int {
+	if saved.Budget != nil {
+		return *saved.Budget
+	}
+	if step.Loop.Max != nil {
+		return *step.Loop.Max
+	}
+	return 0
 }
 
 func stepIndex(steps []model.Step, id string) int {

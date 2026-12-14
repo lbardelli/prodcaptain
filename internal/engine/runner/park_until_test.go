@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/engine/loader"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
@@ -371,6 +372,69 @@ steps:
 	}
 }
 
+// E3: a leaf that ends the last iteration stops the run before the loop
+// counts that iteration, so a loop with a break_if never reports exhaustion
+// as a failure. Resume finds the iteration done, keeps its captures, and
+// ends the loop as an uninterrupted run would.
+func TestUntilLeafEndingLastIterationStopsBeforeExhaustion(t *testing.T) {
+	for _, tc := range []struct {
+		name, breakIf string
+		wantResume    WorkflowResult
+		wantCommands  string
+	}{
+		{"break_if never true", "\n        break_if: \"{{verdict}} == done\"", ResultFailed, ""},
+		{"no break_if", "", ResultSuccess, "echo 'again'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			w, path := writeWorkflow(t, `name: flow
+steps:
+  - id: cycle
+    loop:
+      max: 1
+    steps:
+      - id: work
+        command: echo work
+      - id: review
+        command: echo review
+        capture: verdict`+tc.breakIf+`
+  - id: last
+    command: echo {{verdict}}
+`)
+			sessionDir := t.TempDir()
+			runner := &mockRunner{results: []exec.ProcessResult{{}, {Stdout: "again"}}}
+			result, err := RunWorkflow(&w, map[string]string{}, &Options{
+				WorkflowFile: path, SessionDir: sessionDir, Until: "cycle/review",
+				ProcessRunner: runner, GlobExpander: &mockGlob{}, Log: &mockLog{},
+			})
+			if err != nil || result != ResultSuccess {
+				t.Fatalf("RunWorkflow() = (%q, %v), want success after the --until leaf", result, err)
+			}
+			if got := strings.Join(commands(runner), ","); got != "echo work,echo review" {
+				t.Fatalf("commands = %s, want echo work,echo review", got)
+			}
+			state, err := stateio.ReadState(filepath.Join(sessionDir, "state.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state.Completed {
+				t.Fatal("a run stopped by --until was marked completed")
+			}
+
+			resumed := &mockRunner{}
+			result, err = ResumeWorkflow(filepath.Join(sessionDir, "state.json"), &Options{
+				ProcessRunner: resumed, GlobExpander: &mockGlob{}, Log: &mockLog{},
+			})
+			if err != nil || result != tc.wantResume {
+				t.Fatalf("ResumeWorkflow() = (%q, %v), want %q", result, err, tc.wantResume)
+			}
+			if got := strings.Join(commands(resumed), ","); got != tc.wantCommands {
+				t.Fatalf("resumed commands = %q, want %q and no body step again", got, tc.wantCommands)
+			}
+		})
+	}
+}
+
 // E3: resume refuses a nested --until leaf its saved position is already
 // past, unless a loop iteration left reaches the leaf again; when one does,
 // the resumed run stops after the leaf in that iteration.
@@ -379,33 +443,47 @@ func TestResumeNestedUntilAgainstSavedPosition(t *testing.T) {
 		"child-v1.0.yaml": "name: child\nsteps:\n  - id: interactive\n    command: echo leaf\n  - id: sibling\n    command: echo sibling\n  - id: tail\n    command: echo tail\n",
 		"flow-v1.0.yaml":  "name: flow\nsteps:\n  - id: sub\n    workflow: child-v1.0.yaml\n  - id: last\n    command: echo last\n",
 	}
-	loop := func(max string) map[string]string {
-		return map[string]string{"flow-v1.0.yaml": "name: flow\nsteps:\n  - id: cycle\n    loop:\n      max: " + max +
+	loop := func(loop string) map[string]string {
+		return map[string]string{"flow-v1.0.yaml": "name: flow\nparams:\n  - name: rounds\n    default: \"1\"\nsteps:\n  - id: cycle\n    loop:\n      " + loop +
 			"\n    steps:\n      - id: work\n        command: echo work\n      - id: review\n        command: echo review\n      - id: extra\n        command: echo extra\n  - id: last\n    command: echo last\n"}
 	}
+	subLoop := map[string]string{
+		"child-v1.0.yaml": strings.Replace(loop("max: 2\n      max_param: rounds")["flow-v1.0.yaml"], "name: flow", "name: child", 1),
+		"flow-v1.0.yaml":  "name: flow\nsteps:\n  - id: sub\n    workflow: child-v1.0.yaml\n  - id: after\n    command: echo after\n",
+	}
+	// A for-each loop with one match runs one iteration, whatever its max.
+	oneMatch := &mockGlob{matches: []string{"task-1.md"}}
 	for _, tc := range []struct {
 		name, first, resume string
 		files               map[string]string
+		glob                *mockGlob
 		wantErr, want       string
 	}{
-		{"sub-workflow, leaf already passed", "sub/sibling", "sub/interactive", sub, "already past", ""},
-		{"sub-workflow, leaf ahead", "sub/sibling", "sub/tail", sub, "", "echo tail"},
-		{"loop, last iteration past the leaf", "cycle/review", "cycle/work", loop("1"), "already past", ""},
-		{"loop, an iteration left reaches the leaf", "cycle/review", "cycle/work", loop("2"), "", "echo extra,echo work"},
+		{"sub-workflow, leaf already passed", "sub/sibling", "sub/interactive", sub, nil, "already past", ""},
+		{"sub-workflow, leaf ahead", "sub/sibling", "sub/tail", sub, nil, "", "echo tail"},
+		{"loop, last iteration past the leaf", "cycle/review", "cycle/work", loop("max: 1"), nil, "already past", ""},
+		{"loop, an iteration left reaches the leaf", "cycle/review", "cycle/work", loop("max: 2"), nil, "", "echo extra,echo work"},
+		{"loop, max_param leaves no iteration under max", "cycle/review", "cycle/work", loop("max: 2\n      max_param: rounds"), nil, "already past", ""},
+		{"loop in sub-workflow, max_param leaves no iteration", "sub/cycle/review", "sub/cycle/work", subLoop, nil, "already past", ""},
+		{"for-each, one match leaves no iteration under max", "cycle/review", "cycle/work", loop("max: 2\n      over: \"*.md\"\n      as: task"), oneMatch, "already past", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			w, path := writeWorkflows(t, tc.files, "flow-v1.0.yaml")
+			glob := tc.glob
+			if glob == nil {
+				glob = &mockGlob{}
+			}
 			sessionDir := t.TempDir()
 			if result, err := RunWorkflow(&w, map[string]string{}, &Options{
 				WorkflowFile: path, SessionDir: sessionDir, Until: tc.first,
-				ProcessRunner: &mockRunner{}, GlobExpander: &mockGlob{}, Log: &mockLog{},
+				ProcessRunner: &mockRunner{}, GlobExpander: glob, Log: &mockLog{},
 			}); err != nil || result != ResultSuccess {
 				t.Fatalf("RunWorkflow() = (%q, %v), want success", result, err)
 			}
 			resumed := &mockRunner{}
 			result, err := ResumeWorkflow(filepath.Join(sessionDir, "state.json"), &Options{
-				Until: tc.resume, ProcessRunner: resumed, GlobExpander: &mockGlob{}, Log: &mockLog{},
+				Until: tc.resume, ProcessRunner: resumed, GlobExpander: glob, Log: &mockLog{},
 			})
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {

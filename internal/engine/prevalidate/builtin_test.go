@@ -56,6 +56,19 @@ func TestPipelineChecksBuiltinsAndConditions(t *testing.T) {
     with:
       number: "{{missing.number}}"
 `, "undefined variable reference {{missing.number}}"},
+		// The runtime reads a field only from a map capture, never from a
+		// param or a built-in.
+		{"field of a param", `
+  - id: classify
+    builtin: test_prevalidate.known
+    with:
+      number: "{{issue.number}}"
+`, `field reference {{issue.number}} needs a map capture, and "issue" is not a capture`},
+		{"field of a built-in in a condition", `
+  - id: classify
+    builtin: test_prevalidate.known
+    skip_if: "{{step_id.name}} == x"
+`, `field reference {{step_id.name}} needs a map capture`},
 		// A group shares its parent's capture map at run time.
 		{"condition reads a capture made inside an earlier group", `
   - id: prepare

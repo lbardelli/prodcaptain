@@ -112,7 +112,7 @@ func executeCountedLoop(
 	completed := 0
 	if startIter >= maxIter {
 		if resumed {
-			flushAndKeepLoopIterationProgress(ctx, stepID, startIter, false)
+			flushAndKeepLoopIterationProgress(ctx, stepID, startIter, maxIter, false)
 		}
 		emitLoopEnd(ctx, prefix, startTime, step, completed, false, "exhausted")
 		return LoopResult{Outcome: OutcomeExhausted, LastIteration: maxIter - 1}, nil
@@ -124,11 +124,12 @@ func executeCountedLoop(
 		if asIndex != "" {
 			loopVar = map[string]string{asIndex: strconv.Itoa(i)}
 		}
-		recordLoopIterationProgress(ctx, stepID, i, loopVar, false)
+		recordLoopIterationProgress(ctx, stepID, i, maxIter, loopVar, false)
 		iterCtx := model.NewLoopIterationContext(ctx, model.LoopIterationOptions{
 			StepID:    stepID,
 			Iteration: i,
 			LoopVar:   loopVar,
+			Budget:    maxIter,
 		})
 		if i == resumeIter && resumeBody != nil {
 			iterCtx.ResumeChildState = resumeBody
@@ -153,7 +154,7 @@ func executeCountedLoop(
 			return LoopResult{Outcome: OutcomeFailed, LastIteration: i}, nil
 		}
 		mergeIterationCaptures(ctx, iterCtx)
-		flushAndKeepLoopIterationProgress(ctx, stepID, i+1, false)
+		flushAndKeepLoopIterationProgress(ctx, stepID, i+1, maxIter, false)
 		if result.breakTriggered {
 			emitLoopEnd(ctx, prefix, startTime, step, completed, true, "success")
 			return LoopResult{Outcome: OutcomeSuccess, LastIteration: i}, nil
@@ -222,7 +223,7 @@ func executeForEachLoop(
 	completed := 0
 	if startIter >= len(matches) {
 		if resumed {
-			flushAndKeepLoopIterationProgress(ctx, step.ID, startIter, false)
+			flushAndKeepLoopIterationProgress(ctx, step.ID, startIter, len(matches), false)
 		}
 		emitLoopEnd(ctx, prefix, startTime, step, completed, false, "success")
 		return LoopResult{Outcome: OutcomeSuccess, LastIteration: len(matches) - 1}, nil
@@ -233,11 +234,12 @@ func executeForEachLoop(
 		if asIndex != "" {
 			loopVar[asIndex] = strconv.Itoa(i)
 		}
-		recordLoopIterationProgress(ctx, step.ID, i, loopVar, false)
+		recordLoopIterationProgress(ctx, step.ID, i, len(matches), loopVar, false)
 		iterCtx := model.NewLoopIterationContext(ctx, model.LoopIterationOptions{
 			StepID:    step.ID,
 			Iteration: i,
 			LoopVar:   loopVar,
+			Budget:    len(matches),
 		})
 		if i == resumeIter && resumeBody != nil {
 			attachForEachResume(iterCtx, resumeBody, recordedLoopVar, loopVar, step.ID, i, log)
@@ -262,7 +264,7 @@ func executeForEachLoop(
 			return LoopResult{Outcome: OutcomeFailed, LastIteration: i}, nil
 		}
 		mergeIterationCaptures(ctx, iterCtx)
-		flushAndKeepLoopIterationProgress(ctx, step.ID, i+1, false)
+		flushAndKeepLoopIterationProgress(ctx, step.ID, i+1, len(matches), false)
 		if result.breakTriggered {
 			emitLoopEnd(ctx, prefix, startTime, step, completed, true, "success")
 			return LoopResult{Outcome: OutcomeSuccess, LastIteration: i}, nil
@@ -286,22 +288,23 @@ func attachForEachResume(iterCtx *model.ExecutionContext, resumeBody *model.Nest
 // in recordChildProgress (triggered when the stored StepID matches childStepID)
 // and the top-level branch in writeStepState both recognise this and promote
 // Iteration onto the correct entry in the state chain.
-func recordLoopIterationProgress(ctx *model.ExecutionContext, loopStepID string, iteration int, loopVar map[string]string, loopCompleted bool) {
-	entry := newLoopStepMarker(ctx, loopStepID, iteration, loopVar, nil)
+func recordLoopIterationProgress(ctx *model.ExecutionContext, loopStepID string, iteration, budget int, loopVar map[string]string, loopCompleted bool) {
+	entry := newLoopStepMarker(ctx, loopStepID, iteration, &budget, loopVar, nil)
 	entry.Completed = loopCompleted
 	ctx.LastSubWorkflowChild = entry
 }
 
-func flushAndKeepLoopIterationProgress(ctx *model.ExecutionContext, loopStepID string, iteration int, loopCompleted bool) {
-	recordLoopIterationProgress(ctx, loopStepID, iteration, nil, loopCompleted)
+func flushAndKeepLoopIterationProgress(ctx *model.ExecutionContext, loopStepID string, iteration, budget int, loopCompleted bool) {
+	recordLoopIterationProgress(ctx, loopStepID, iteration, budget, nil, loopCompleted)
 	flushLoopState(ctx)
-	recordLoopIterationProgress(ctx, loopStepID, iteration, nil, loopCompleted)
+	recordLoopIterationProgress(ctx, loopStepID, iteration, budget, nil, loopCompleted)
 }
 
-// newLoopStepMarker builds a NestedStepState whose StepID is the loop step
-// and whose Iteration points to iteration. Session-scope fields are copied
+// newLoopStepMarker builds a NestedStepState whose StepID is the loop step,
+// whose Iteration points to iteration and whose Budget is the loop's
+// iteration count. Session-scope fields are copied
 // from src (the loop-driving context). Child is attached as provided.
-func newLoopStepMarker(src *model.ExecutionContext, loopStepID string, iteration int, loopVar map[string]string, child *model.NestedStepState) *model.NestedStepState {
+func newLoopStepMarker(src *model.ExecutionContext, loopStepID string, iteration int, budget *int, loopVar map[string]string, child *model.NestedStepState) *model.NestedStepState {
 	iter := iteration
 	return &model.NestedStepState{
 		StepID:            loopStepID,
@@ -311,6 +314,7 @@ func newLoopStepMarker(src *model.ExecutionContext, loopStepID string, iteration
 		LastSessionStepID: src.LastSessionStepID,
 		Iteration:         &iter,
 		LoopVar:           maps.Clone(loopVar),
+		Budget:            copyIntPtr(budget),
 		Child:             child,
 	}
 }
@@ -358,6 +362,7 @@ func newIterationBodyEntry(iterCtx *model.ExecutionContext, bodyStepID string, b
 	if deeperChild != nil && deeperChild.StepID == bodyStepID && deeperChild.Iteration != nil {
 		entry.Iteration = deeperChild.Iteration
 		entry.LoopVar = deeperChild.LoopVar
+		entry.Budget = deeperChild.Budget
 		entry.Child = deeperChild.Child
 	} else {
 		entry.Child = deeperChild
@@ -501,7 +506,10 @@ func executeIterationBody(
 		return iterationResult{failed: true}, err
 	}
 	if resumeBody != nil && resolvedStartID == "" {
-		// All body steps completed on the previous run; nothing to do.
+		// All body steps completed on the previous run; nothing to run. Keep
+		// the iteration's captures and sessions, so the loop publishes them.
+		restorePersistedSessions(iterCtx, resumeBody)
+		iterCtx.RestorePreviousStep(resumeBody.PreviousStep)
 		return iterationResult{}, nil
 	}
 	reached := resolvedStartID == ""
@@ -582,6 +590,13 @@ func executeIterationBody(
 		if result, done := finishIterationBodyStep(iterCtx, loopStepID, iteration, bodyStepID, &steps[i], outcome, setBody); done {
 			return result, nil
 		}
+	}
+	if len(steps) > 0 && iterCtx.Halt.StopReached() {
+		// The --until leaf completed in this iteration (change E3): the loop
+		// stops here, before it counts the iteration toward its max, so it
+		// never reports exhaustion. Resume finds every body step done.
+		persistIterationFailState(iterCtx, loopStepID, iteration, steps[len(steps)-1].ID, true)
+		return iterationResult{aborted: true}, nil
 	}
 	return iterationResult{}, nil
 }
@@ -737,7 +752,7 @@ func persistIterationFailState(iterCtx *model.ExecutionContext, loopStepID strin
 	deep := iterCtx.LastSubWorkflowChild
 	iterCtx.LastSubWorkflowChild = nil
 	bodyEntry := newIterationBodyEntry(iterCtx, bodyStepID, bodyCompleted, deep)
-	parent.LastSubWorkflowChild = newLoopStepMarker(parent, loopStepID, *iteration, iterationLoopVar(iterCtx), bodyEntry)
+	parent.LastSubWorkflowChild = newLoopStepMarker(parent, loopStepID, *iteration, iterationBudget(iterCtx), iterationLoopVar(iterCtx), bodyEntry)
 }
 
 // loopSegmentOf returns the loop step ID and iteration index from the
@@ -762,6 +777,21 @@ func iterationLoopVar(iterCtx *model.ExecutionContext) map[string]string {
 	return iterCtx.NestingPath[len(iterCtx.NestingPath)-1].LoopVar
 }
 
+func iterationBudget(iterCtx *model.ExecutionContext) *int {
+	if len(iterCtx.NestingPath) == 0 {
+		return nil
+	}
+	return iterCtx.NestingPath[len(iterCtx.NestingPath)-1].Budget
+}
+
+func copyIntPtr(v *int) *int {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
+}
+
 // buildIterationFlushChain constructs, non-destructively, the full nested
 // state chain for a mid-iteration flush. It snapshots iterCtx and its
 // ancestors' NestingPath segments to produce a fresh *NestedStepState tree
@@ -784,7 +814,7 @@ func buildIterationFlushChain(
 	bodyEntry := newIterationBodyEntry(iterCtx, bodyStepID, bodyCompleted, iterCtx.LastSubWorkflowChild)
 
 	if loopStepID != "" && iteration != nil && iterCtx.ParentContext != nil {
-		chain = newLoopStepMarker(iterCtx.ParentContext, loopStepID, *iteration, iterationLoopVar(iterCtx), bodyEntry)
+		chain = newLoopStepMarker(iterCtx.ParentContext, loopStepID, *iteration, iterationBudget(iterCtx), iterationLoopVar(iterCtx), bodyEntry)
 	} else {
 		chain = bodyEntry
 	}
@@ -819,6 +849,7 @@ func buildIterationFlushChain(
 			iter := *seg.Iteration
 			entry.Iteration = &iter
 			entry.LoopVar = maps.Clone(seg.LoopVar)
+			entry.Budget = copyIntPtr(seg.Budget)
 		}
 		chain = entry
 		cur = parent

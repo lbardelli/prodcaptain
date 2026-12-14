@@ -1142,7 +1142,7 @@ func RunWorkflow(
 
 func writeStepState(step *model.Step, ctx *model.ExecutionContext, workflow *model.Workflow, workflowHash, stateDir string, loopResult *exec.LoopResult, completed bool) {
 	var child *model.NestedStepState
-	var iteration *int
+	var iteration, budget *int
 	var loopVar map[string]string
 
 	// When the loop executor wrote iteration metadata onto ctx.LastSubWorkflowChild
@@ -1163,6 +1163,7 @@ func writeStepState(step *model.Step, ctx *model.ExecutionContext, workflow *mod
 		ctx.LastSubWorkflowChild.Iteration != nil:
 		iteration = ctx.LastSubWorkflowChild.Iteration
 		loopVar = ctx.LastSubWorkflowChild.LoopVar
+		budget = ctx.LastSubWorkflowChild.Budget
 		child = ctx.LastSubWorkflowChild.Child
 	case ctx.LastSubWorkflowChild != nil:
 		child = ctx.LastSubWorkflowChild
@@ -1186,6 +1187,7 @@ func writeStepState(step *model.Step, ctx *model.ExecutionContext, workflow *mod
 		Completed:          completed,
 		Iteration:          iteration,
 		LoopVar:            loopVar,
+		Budget:             budget,
 		Child:              child,
 		InteractiveAttempt: ctx.InteractiveAttempt,
 		LastAgent:          ctx.LastAgentRef(),

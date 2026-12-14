@@ -320,6 +320,7 @@ func recordChildProgress(childCtx *model.ExecutionContext, childStepID string, c
 	if nestedChild != nil && nestedChild.StepID == childStepID && nestedChild.Iteration != nil {
 		entry.Iteration = nestedChild.Iteration
 		entry.LoopVar = nestedChild.LoopVar
+		entry.Budget = nestedChild.Budget
 		entry.Child = nestedChild.Child
 	} else {
 		entry.Child = nestedChild

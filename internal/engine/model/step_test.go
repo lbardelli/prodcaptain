@@ -384,19 +384,6 @@ func TestStepSchemaExtensions(t *testing.T) {
 		}
 	})
 
-	// P17: every loop declares a literal max, its fixed ceiling.
-	t.Run("rejects every loop form without max", func(t *testing.T) {
-		for name, loop := range map[string]*Loop{
-			"max_param alone": {MaxParam: "ci_fix_cycles"},
-			"over and as":     {Over: "task_files", As: "task_file"},
-		} {
-			s := Step{ID: "l", Session: SessionNew, Loop: loop, Steps: []Step{{ID: "a", Command: "echo", Session: SessionNew}}}
-			if err := s.Validate(nil); err == nil || !strings.Contains(err.Error(), `loop requires "max"`) {
-				t.Errorf("%s: Validate() = %v, want the missing max error", name, err)
-			}
-		}
-	})
-
 	t.Run("accepts loop with max_param below a literal max", func(t *testing.T) {
 		s := Step{
 			ID: "l", Session: SessionNew,

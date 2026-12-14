@@ -17,6 +17,9 @@ type NestingSegment struct {
 	// RepairAttempt, when set, renders an "attempt:N" token in the audit
 	// prefix for a replayed rerun target or an inline repair agent.
 	RepairAttempt *int `json:"repairAttempt,omitempty"`
+	// Budget is the iteration count of the loop this segment iterates. It is
+	// saved with the loop's position, never in audit records.
+	Budget *int `json:"-"`
 }
 
 // AgentDeprecationState is shared by every execution context in one workflow
@@ -454,6 +457,8 @@ type LoopIterationOptions struct {
 	StepID    string
 	Iteration int
 	LoopVar   map[string]string
+	// Budget is the number of iterations the loop runs with.
+	Budget int
 }
 
 // NewLoopIterationContext creates a child context for a loop iteration.
@@ -462,6 +467,7 @@ func NewLoopIterationContext(parent *ExecutionContext, opts LoopIterationOptions
 		StepID:    opts.StepID,
 		Iteration: &opts.Iteration,
 		LoopVar:   opts.LoopVar,
+		Budget:    &opts.Budget,
 	}
 
 	params := make(map[string]string)

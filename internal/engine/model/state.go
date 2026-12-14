@@ -36,6 +36,10 @@ type NestedStepState struct {
 	PreviousStep *PreviousStepRecord `json:"previousStep,omitempty"`
 	// Repair carries the in-progress repair frame for a check in this scope.
 	Repair *RepairFrame `json:"repair,omitempty"`
+	// Budget is the number of iterations a loop runs with: its max, its
+	// max_param value or a for-each loop's match count. Resume reads it to
+	// know whether an iteration is left.
+	Budget *int `json:"budget,omitempty"`
 }
 
 // Repair phase constants, mirroring RepairFrame.Phase.

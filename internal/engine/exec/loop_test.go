@@ -576,6 +576,7 @@ func TestFlushLoopStateLeavesTopLevelStepForRunner(t *testing.T) {
 		"implement-tasks",
 		iteration,
 		nil,
+		nil,
 		&model.NestedStepState{StepID: "implement-single-task"},
 	)
 

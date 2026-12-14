@@ -353,10 +353,16 @@ func TestLoopWithoutMaxRejected(t *testing.T) {
 			}
 		})
 	}
-	// A max that is not an integer is refused, never truncated.
-	for name, value := range map[string]string{"fraction": "2.9", "string": `"3"`} {
+	// A max that is not an integer is refused, never truncated, also when a
+	// YAML merge key supplies it.
+	for name, value := range map[string]string{
+		"fraction":           "max: 2.9",
+		"string":             `max: "3"`,
+		"merged fraction":    "<<: {max: 2.9}",
+		"fraction in a list": "<<: [{max: 2.9}]",
+	} {
 		t.Run("max as "+name, func(t *testing.T) {
-			source := "name: flow\nsteps:\n  - id: cycle\n    loop:\n      max: " + value + "\n" + body
+			source := "name: flow\nsteps:\n  - id: cycle\n    loop:\n      " + value + "\n" + body
 			if _, err := ParseWorkflow([]byte(source), Options{}); err == nil || !strings.Contains(err.Error(), `loop "max" must be an integer`) {
 				t.Fatalf("ParseWorkflow() error = %v, want the integer max error", err)
 			}
@@ -366,6 +372,17 @@ func TestLoopWithoutMaxRejected(t *testing.T) {
 		source := "name: flow\nsteps:\n  - id: cycle\n    loop:\n      max: 3\n" + body
 		if _, err := ParseWorkflow([]byte(source), Options{}); err != nil {
 			t.Fatalf("ParseWorkflow() error = %v", err)
+		}
+	})
+	t.Run("an aliased integer max loads", func(t *testing.T) {
+		source := "name: flow\nsteps:\n  - id: first\n    loop:\n      max: &rounds 3\n" + body +
+			"  - id: second\n    loop:\n      max: *rounds\n" + body
+		w, err := ParseWorkflow([]byte(source), Options{})
+		if err != nil {
+			t.Fatalf("ParseWorkflow() error = %v", err)
+		}
+		if got := w.Steps[1].Loop.Max; got == nil || *got != 3 {
+			t.Fatalf("second loop max = %v, want 3", got)
 		}
 	})
 }

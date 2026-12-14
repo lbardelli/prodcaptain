@@ -499,9 +499,24 @@ func checkConditionRef(path, stepID, field string, cond flowctl.Condition, param
 
 func checkReferences(path, stepID, field, value string, params map[string]string, paramNames, captured map[string]bool, allowUnboundParams bool) error {
 	for _, ref := range placeholders(value) {
-		// {{capture.field}} resolves through its capture, so check the name
-		// before the dot.
-		name, _, _ := strings.Cut(ref, ".")
+		// {{capture.field}} resolves only through a map capture, so check the
+		// name before the dot, and only against captures: the runtime never
+		// reads a field of a param or a built-in.
+		name, _, dotted := strings.Cut(ref, ".")
+		if dotted {
+			if captured[name] {
+				continue
+			}
+			if _, ok := params[name]; ok || paramNames[name] || isBuiltin(name) {
+				return ValidationError{
+					File:    path,
+					StepID:  stepID,
+					Field:   field,
+					Value:   ref,
+					Message: fmt.Sprintf("field reference {{%s}} needs a map capture, and %q is not a capture", ref, name),
+				}
+			}
+		}
 		if _, ok := params[name]; ok {
 			continue
 		}
