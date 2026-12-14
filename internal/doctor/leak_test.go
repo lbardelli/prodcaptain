@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -88,7 +89,8 @@ func TestLeakCheckIgnoresProductName(t *testing.T) {
 
 // A planted term fails the check with its file, line and term, in a tracked
 // or an untracked file under a scanned folder. Other folders, ignored and
-// binary files, and the engine's licence notice are not read.
+// binary files, and the engine's licence notice are not read. A checkout whose
+// folder name ends in a space is scanned itself, not its clean sibling.
 func TestLeakCheckPlantedTermFails(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -112,6 +114,19 @@ func TestLeakCheckPlantedTermFails(t *testing.T) {
 	}
 	if r.Status != LeakFail || r.Terms != 1 || !reflect.DeepEqual(r.Matches, want) {
 		t.Fatalf("got %+v, want FAIL with 1 term and matches %+v", r, want)
+	}
+
+	parent := t.TempDir()
+	spaced := filepath.Join(parent, "tree ")
+	for path, text := range map[string]string{spaced: "// planted-term\n", filepath.Join(parent, "tree"): "package a\n"} {
+		if err := os.Rename(gitTree(t, map[string]string{"cmd/a.go": text}, nil), path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r = LeakCheck(LeakSources{Dir: spaced, Homes: []string{home}})
+	want = []LeakMatch{{Path: "cmd/a.go", Line: 1, Term: "planted-term"}}
+	if r.Status != LeakFail || !reflect.DeepEqual(r.Matches, want) {
+		t.Fatalf("checkout named %q: got %+v, want FAIL with matches %+v", filepath.Base(spaced), r, want)
 	}
 }
 
@@ -138,7 +153,8 @@ func TestLeakCheckReadsBFProfiles(t *testing.T) {
 }
 
 // The check never passes without scanning: no terms is NOT RUN, and a
-// folder outside a checkout or an unreadable profile is ERROR.
+// folder outside a checkout or a profile that is not a JSON object is ERROR,
+// naming the profile, even when another source has terms.
 func TestLeakCheckFailsClosed(t *testing.T) {
 	outside, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -152,16 +168,17 @@ func TestLeakCheckFailsClosed(t *testing.T) {
 		return home
 	}
 	for _, c := range []struct {
-		name, dir, home, want string
+		name, dir, home, want, names string
 	}{
-		{"no terms", repo, terms(nil), LeakNotRun},
-		{"only the product's name", repo, terms(map[string]string{"leak-terms.txt": "ProdCaptain\n"}), LeakNotRun},
-		{"outside a checkout", outside, terms(map[string]string{"leak-terms.txt": "some-term\n"}), LeakError},
-		{"profile is not JSON", repo, terms(map[string]string{"projects/p.json": "{"}), LeakError},
+		{"no terms", repo, terms(nil), LeakNotRun, ""},
+		{"only the product's name", repo, terms(map[string]string{"leak-terms.txt": "ProdCaptain\n"}), LeakNotRun, ""},
+		{"outside a checkout", outside, terms(map[string]string{"leak-terms.txt": "some-term\n"}), LeakError, ""},
+		{"profile is not JSON", repo, terms(map[string]string{"projects/p.json": "{"}), LeakError, "p.json"},
+		{"profile is null", repo, terms(map[string]string{"projects/p.json": "null", "leak-terms.txt": "some-term\n"}), LeakError, "p.json"},
 	} {
 		r := LeakCheck(LeakSources{Dir: c.dir, Homes: []string{c.home}})
-		if r.Status != c.want || (c.want == LeakError) != (r.Error != "") {
-			t.Errorf("%s: got %+v, want %s", c.name, r, c.want)
+		if r.Status != c.want || (c.want == LeakError) != (r.Error != "") || !strings.Contains(r.Error, c.names) {
+			t.Errorf("%s: got %+v, want %s naming %q", c.name, r, c.want, c.names)
 		}
 	}
 }

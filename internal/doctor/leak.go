@@ -155,6 +155,9 @@ func profileTerms(path string, add func(string)) error {
 	if err := json.Unmarshal(data, &p); err != nil {
 		return fmt.Errorf("profile %s: %w", path, err)
 	}
+	if p == nil {
+		return fmt.Errorf("profile %s: not a JSON object", path)
+	}
 	str := func(v any) {
 		if s, ok := v.(string); ok {
 			add(s)
@@ -193,7 +196,8 @@ func leakScan(dir string, terms []string) ([]LeakMatch, error) {
 	if err != nil {
 		return nil, err
 	}
-	root := strings.TrimSpace(top)
+	// Only git's newline ends the path: a folder's name can end in a space.
+	root := strings.TrimSuffix(top, "\n")
 	list, err := gitOutput(root, append([]string{"ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"}, LeakDirs...)...)
 	if err != nil {
 		return nil, err

@@ -82,22 +82,23 @@ func TestPlatformGuard(t *testing.T) {
 	}
 
 	for _, p := range [][2]string{{"darwin", "amd64"}, {"linux", "arm64"}, {"linux", "amd64"}, {"windows", "amd64"}} {
-		for _, args := range [][]string{{"version", "--json"}, {"--json", "doctor", "--leak-check"}, {"no-such-command", "--json"}} {
-			code, stdout, _ := invoke(t, p[0], p[1], vars, "", args...)
+		for _, args := range [][]string{{"version"}, {"doctor", "--leak-check"}, {"no-such-command"}} {
+			code, stdout, _ := invoke(t, p[0], p[1], vars, "", append(args, "--json")...)
 			d := decode(t, stdout)
 			if code != 1 || d.Error == nil || d.Error.Kind != KindUnsupportedPlatform || !strings.Contains(d.Error.Message, p[0]+"/"+p[1]) || d.Result != nil {
-				t.Errorf("%s/%s %v: exit %d, %s; want exit 1 and an %s error naming the platform", p[0], p[1], args, code, stdout, KindUnsupportedPlatform)
+				t.Errorf("%s/%s %v --json: exit %d, %s; want exit 1 and an %s error naming the platform", p[0], p[1], args, code, stdout, KindUnsupportedPlatform)
 			}
-		}
-		code, stdout, stderr := invoke(t, p[0], p[1], vars, "", "version")
-		if code != 1 || stdout != "" || !strings.Contains(stderr, "("+KindUnsupportedPlatform+")") {
-			t.Errorf("%s/%s without --json: exit %d, stdout %q, stderr %q; want exit 1 and the refusal on stderr", p[0], p[1], code, stdout, stderr)
+			code, stdout, stderr := invoke(t, p[0], p[1], vars, "", args...)
+			if code != 1 || stdout != "" || !strings.Contains(stderr, p[0]+"/"+p[1]) || !strings.Contains(stderr, "("+KindUnsupportedPlatform+")") {
+				t.Errorf("%s/%s %v: exit %d, stdout %q, stderr %q; want exit 1 and the refusal on stderr", p[0], p[1], args, code, stdout, stderr)
+			}
 		}
 	}
 }
 
 // doctor --leak-check reads PRODCAPTAIN_HOME (else ~/.prodcaptain) and ~/.factory,
-// answers in the envelope, and fails with the report as the error's detail.
+// answers in the envelope, and fails with the report as the error's detail
+// and a fix action that, once followed, makes the check pass.
 func TestDoctorLeakCheck(t *testing.T) {
 	t.Parallel()
 	home, override := t.TempDir(), t.TempDir()
@@ -118,8 +119,8 @@ func TestDoctorLeakCheck(t *testing.T) {
 	} {
 		code, stdout, _ := invoke(t, "darwin", "arm64", c.vars, leaky, "doctor", "--leak-check", "--json")
 		d := decode(t, stdout)
-		if code != 1 || d.Error == nil || d.Error.Kind != KindLeakFound {
-			t.Fatalf("%s: exit %d, %s; want exit 1 and a %s error", c.name, code, stdout, KindLeakFound)
+		if code != 1 || d.Error == nil || d.Error.Kind != KindLeakFound || !strings.Contains(d.Error.Message, "remove or reword each term") {
+			t.Fatalf("%s: exit %d, %s; want exit 1 and a %s error with its fix", c.name, code, stdout, KindLeakFound)
 		}
 		var report struct {
 			Status  string `json:"status"`
@@ -140,10 +141,31 @@ func TestDoctorLeakCheck(t *testing.T) {
 		}
 	}
 
-	clean := gitRepo(t, map[string]string{"cmd/a.go": "package a\n"})
-	code, stdout, stderr := invoke(t, "darwin", "arm64", map[string]string{"HOME": home}, clean, "doctor", "--leak-check")
+	// The fix: remove the terms.
+	writeFiles(t, leaky, map[string]string{"cmd/a.go": "package a\n"})
+	code, stdout, stderr := invoke(t, "darwin", "arm64", map[string]string{"HOME": home}, leaky, "doctor", "--leak-check")
 	if code != 0 || stdout != "leak check: PASS (2 terms)\n" || stderr != "" {
-		t.Errorf("clean tree: exit %d, stdout %q, stderr %q; want exit 0 and one PASS line", code, stdout, stderr)
+		t.Errorf("terms removed: exit %d, stdout %q, stderr %q; want exit 0 and one PASS line", code, stdout, stderr)
+	}
+
+	// A profile that is not a JSON object stops the scan, in both modes.
+	profile := filepath.Join(override, "projects", "p.json")
+	writeFiles(t, override, map[string]string{"projects/p.json": "null"})
+	vars := map[string]string{"HOME": home, "PRODCAPTAIN_HOME": override}
+	const fix = "correct or remove the file it names"
+	code, stdout, _ = invoke(t, "darwin", "arm64", vars, leaky, "doctor", "--leak-check", "--json")
+	if d := decode(t, stdout); code != 1 || d.Error == nil || d.Error.Kind != KindLeakCheckError || !strings.Contains(d.Error.Message, profile) || !strings.Contains(d.Error.Message, fix) {
+		t.Errorf("null profile --json: exit %d, %s; want exit 1 and a %s error naming %s with its fix", code, stdout, KindLeakCheckError, profile)
+	}
+	code, stdout, stderr = invoke(t, "darwin", "arm64", vars, leaky, "doctor", "--leak-check")
+	if code != 1 || !strings.HasPrefix(stdout, "leak check: ERROR") || !strings.Contains(stderr, profile) || !strings.Contains(stderr, fix) {
+		t.Errorf("null profile: exit %d, stdout %q, stderr %q; want exit 1, ERROR, and the fix naming %s on stderr", code, stdout, stderr, profile)
+	}
+	// The fix: correct the profile.
+	writeFiles(t, override, map[string]string{"projects/p.json": `{"id": "projid"}`})
+	code, stdout, stderr = invoke(t, "darwin", "arm64", vars, leaky, "doctor", "--leak-check")
+	if code != 0 || stdout != "leak check: PASS (3 terms)\n" || stderr != "" {
+		t.Errorf("profile corrected: exit %d, stdout %q, stderr %q; want exit 0 and one PASS line", code, stdout, stderr)
 	}
 }
 
