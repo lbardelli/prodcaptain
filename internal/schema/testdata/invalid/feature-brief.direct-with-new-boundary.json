@@ -1,0 +1,30 @@
+{
+  "slug": "export-report",
+  "goal": "Let people export a report",
+  "source": {
+    "kind": "goal",
+    "ref": null
+  },
+  "personas": [
+    "analyst"
+  ],
+  "journey_changes": [],
+  "architecture_areas": [
+    {
+      "path": "docs/architecture.md",
+      "section": null,
+      "description": "reporting",
+      "new_boundary": true
+    }
+  ],
+  "acceptance": [
+    "export downloads a file"
+  ],
+  "non_goals": [],
+  "open_questions": [],
+  "missing_roles": [],
+  "recommendation": {
+    "path": "direct",
+    "rationale": "small"
+  }
+}

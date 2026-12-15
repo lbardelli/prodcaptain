@@ -1,0 +1,36 @@
+{
+  "source": {
+    "kind": "feature-brief",
+    "path": "docs/plan.md",
+    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  },
+  "items": [
+    {
+      "item_id": "S1-1",
+      "kind": "issue",
+      "repo": "example-owner/example-repo",
+      "title": "Add a thing",
+      "body": "Context",
+      "labels": [
+        "feature"
+      ],
+      "milestone": null,
+      "depends_on": [],
+      "source_refs": [
+        "docs/plan.md#one"
+      ],
+      "acceptance": [
+        "it works"
+      ],
+      "evidence": [],
+      "contract_refs": [
+        {
+          "role": "user_journey",
+          "path": "docs/journeys.md",
+          "section": null,
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ]
+    }
+  ]
+}

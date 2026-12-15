@@ -1,0 +1,9 @@
+{
+  "id": "sample",
+  "worktree": "/path/to/worktree",
+  "context": {},
+  "github": {
+    "repo": "owner/repo",
+    "base_branch": "main"
+  }
+}

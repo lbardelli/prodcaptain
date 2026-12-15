@@ -1,0 +1,19 @@
+{
+  "feature_slug": "export-report",
+  "brief": {
+    "path": "docs/plans/export-report.brief.json",
+    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  },
+  "docs": [
+    {
+      "role": "notes",
+      "path": "docs/journeys.md",
+      "section": null,
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "git_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "changed": true
+    }
+  ],
+  "base_git_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "created_at": "2030-01-01T00:00:00Z"
+}

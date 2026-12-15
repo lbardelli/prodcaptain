@@ -1,0 +1,6 @@
+{
+  "reviewer": {"cli": "codex", "model": "gpt-5", "effort": "high"},
+  "challenger": {"cli": "claude", "model": null, "label": "work"},
+  "verifier": {"model": "gpt-5"},
+  "drafter": null
+}

@@ -1,0 +1,11 @@
+{
+  "id": "unit",
+  "command": "make test",
+  "exit": 0,
+  "status": "PASS",
+  "duration_ms": 1200,
+  "output_tail_path": null,
+  "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "tree_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "profile_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+}

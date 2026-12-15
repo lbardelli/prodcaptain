@@ -1,0 +1,19 @@
+{
+  "reviewed": {
+    "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "findings": [
+    {
+      "id": "F-bbbbbbb-1",
+      "path": "src/app.sh",
+      "line": 3,
+      "severity": "high",
+      "evidence": "exit status ignored",
+      "contract_ref": null,
+      "problem": "errors are lost",
+      "remedy": "propagate the status",
+      "extra": 1
+    }
+  ]
+}

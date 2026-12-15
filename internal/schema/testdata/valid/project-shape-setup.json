@@ -1,0 +1,29 @@
+{
+  "repo": {
+    "owner": "example-owner",
+    "name": "example-repo",
+    "visibility": "private",
+    "base_branch": "main"
+  },
+  "labels": [
+    {
+      "name": "feature",
+      "family": "type",
+      "color": "a2eeef",
+      "description": "New capability"
+    },
+    {
+      "name": "docs",
+      "family": "area",
+      "color": "0075ca",
+      "description": "Documentation"
+    }
+  ],
+  "docs_label": "docs",
+  "milestones": [
+    {
+      "title": "Stage 1",
+      "description": "First stage"
+    }
+  ]
+}

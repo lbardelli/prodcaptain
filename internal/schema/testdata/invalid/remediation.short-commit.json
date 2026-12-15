@@ -1,0 +1,9 @@
+{
+  "cycle": 1,
+  "addressed_ids": [
+    "F-bbbbbbb-1"
+  ],
+  "commit": "abc1234",
+  "checks_ref": "checks/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "operator_actions": []
+}

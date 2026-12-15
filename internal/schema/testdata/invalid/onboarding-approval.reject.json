@@ -1,0 +1,25 @@
+{
+  "repo": "owner/repo",
+  "base_branch": "main",
+  "assessed_base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "reviewed_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "decision": "reject",
+  "approver": "operator",
+  "decided_at": "2030-01-01T00:00:00Z",
+  "pr_url": null,
+  "merge_sha": null,
+  "docs": [
+    {
+      "role": "brief",
+      "path": "docs/brief.md",
+      "section": null,
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "role": "adr_dir",
+      "path": "docs/adr/",
+      "section": null,
+      "sha256": null
+    }
+  ]
+}
