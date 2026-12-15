@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -242,6 +243,62 @@ func TestControlServerCreationFailureIsDescriptive(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "create private control directory") {
 		t.Fatalf("NewControlServer error = %v", err)
 	}
+}
+
+// Any user can create a name in /tmp first, so a socket folder that is not the
+// user's own private one is refused and left as it was (E10).
+func TestControlServerRefusesUnsafeSocketFolder(t *testing.T) {
+	for name, tc := range map[string]struct {
+		prepare func(t *testing.T, folder string)
+		want    string
+	}{
+		"link to a private folder": {want: "not a real folder", prepare: func(t *testing.T, folder string) {
+			target := filepath.Join(filepath.Dir(folder), "target")
+			if err := errors.Join(os.Mkdir(target, 0o700), os.Symlink(target, folder)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"file": {want: "not a real folder", prepare: func(t *testing.T, folder string) {
+			if err := os.WriteFile(folder, nil, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"open to others": {want: "has mode 0750, want 0700", prepare: func(t *testing.T, folder string) {
+			if err := errors.Join(os.Mkdir(folder, 0o700), os.Chmod(folder, 0o750)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tempDir, runDir := shortTempDir(t), t.TempDir()
+			folder := filepath.Join(tempDir, fmt.Sprintf("prodcaptain-%d", os.Getuid()))
+			tc.prepare(t, folder)
+			before, err := os.Lstat(folder)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = NewControlServer(&ControlConfig{RunID: "run", RunDir: runDir, TempDir: tempDir, LockProof: heldRunLockProof(t, runDir)})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("NewControlServer error = %v, want %q", err, tc.want)
+			}
+			if after, err := os.Lstat(folder); err != nil || after.Mode() != before.Mode() {
+				t.Fatalf("folder = %v, %v; want it unchanged", after, err)
+			}
+		})
+	}
+	// A test cannot give a folder to another user, so it asks as another user.
+	t.Run("owned by another user", func(t *testing.T) {
+		folder := t.TempDir()
+		if err := os.Chmod(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := ensurePrivateDir(folder, os.Getuid()); err != nil {
+			t.Fatalf("own folder refused: %v", err)
+		}
+		if err := ensurePrivateDir(folder, os.Getuid()+1); err == nil || !strings.Contains(err.Error(), "belongs to another user") {
+			t.Fatalf("error = %v, want another user's folder refused", err)
+		}
+	})
 }
 
 func TestControlServerRequiresHeldRunLockProof(t *testing.T) {

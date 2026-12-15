@@ -17,7 +17,7 @@ import (
 
 func writeAuditLog(t *testing.T, sessionDir string, events []audit.Event) {
 	t.Helper()
-	logger, err := audit.NewLogger(filepath.Join(sessionDir, "audit.log"))
+	logger, err := audit.NewLogger(filepath.Join(sessionDir, "events.jsonl"))
 	if err != nil {
 		t.Fatalf("create audit logger: %v", err)
 	}
@@ -45,6 +45,24 @@ func TestLoadAgentExecutionRebuildsFromAudit(t *testing.T) {
 		}
 		if diff := cmp.Diff(want, record); diff != "" {
 			t.Fatalf("mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	// The log holds only the name of a large response's file (E8).
+	t.Run("rebuilds a large response from its file", func(t *testing.T) {
+		sessionDir, response := t.TempDir(), strings.Repeat("long response\n", 5000)
+		ref := model.ExecutionRef{Prefix: "[plan]", Attempt: 1}
+		writeAuditLog(t, sessionDir, []audit.Event{{Prefix: ref.Prefix, Type: audit.EventStepEnd, Data: map[string]any{
+			"stdout": response, "identity": map[string]any{"attempt": 1},
+		}}})
+		if record, err := LoadAgentExecution(sessionDir, ref); err != nil || record.Response != response {
+			t.Fatalf("LoadAgentExecution = %+v, %v; want the whole response", record, err)
+		}
+		if err := os.RemoveAll(filepath.Join(sessionDir, "steps")); err != nil {
+			t.Fatal(err)
+		}
+		if record, err := LoadAgentExecution(sessionDir, ref); err == nil {
+			t.Fatalf("with the file gone = %+v, want an error", record)
 		}
 	})
 
@@ -304,7 +322,7 @@ func TestExecuteCheckStepBuildsFailureRecordWithGuardedExecution(t *testing.T) {
 
 	t.Run("propagates an error and logs a warning when the persisted guarded reference cannot be rebuilt from audit", func(t *testing.T) {
 		ctx := makeCtx()
-		ctx.SessionDir = t.TempDir() // no audit.log present: reconstruction will fail
+		ctx.SessionDir = t.TempDir() // no events.jsonl present: reconstruction will fail
 		ctx.LastAgentExecution = &model.AgentExecutionRecord{
 			Ref: model.ExecutionRef{Prefix: "[open-draft-pr]", Attempt: 1}, // Response empty: resume placeholder
 		}

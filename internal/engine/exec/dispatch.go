@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -22,8 +23,17 @@ func DispatchStep(
 		// The step ends aborted, so resume starts it.
 		return OutcomeAborted, nil
 	}
+	if ctx.Interrupted() {
+		return OutcomeAborted, nil
+	}
 	outcome, err := runClassified(ctx, func() (StepOutcome, error) {
-		return dispatchStep(step, ctx, runner, glob, log)
+		outcome, err := dispatchStep(step, ctx, runner, glob, log)
+		if errors.Is(err, ErrRunInterrupted) {
+			// The run was told to stop while this step ran. The step stays
+			// incomplete, so resume re-runs it.
+			return OutcomeAborted, nil
+		}
+		return outcome, err
 	})
 	if err == nil && isLeafStep(step) && !isBlockingOutcome(step, outcome) {
 		ctx.Halt.LeafCompleted(StepIDPath(ctx, step))

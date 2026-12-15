@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 
 	"prodcaptain/internal/engine/audit"
-	"prodcaptain/internal/engine/config"
 	"prodcaptain/internal/engine/loader"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/runlock"
@@ -43,7 +42,7 @@ func refuseClosedRun(sessionDir string) error {
 
 // RefuseClosedResume returns ErrRunClosed, naming the run, when the run is
 // closed and a resume would still execute a step. A closed run that already
-// finished stays inspectable, as an open one does: its state or audit log
+// finished stays inspectable, as an open one does: its state or event log
 // says it completed, or its last recorded step completed. A workflow that
 // cannot be resolved counts as steps left, so the closed run is refused.
 func RefuseClosedResume(stateFilePath string) error {
@@ -91,15 +90,12 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		return nil, err
 	}
 
-	profileOverride := resumeProfileOverride(opts.ProfileOverride, state.ProfileSet)
-	profileAgents := resumeProfileAgents(opts.ProfileOverride, state.ProfileAgents)
-
 	workflow, err := loadRecordedWorkflow(state.WorkflowFile)
 	if err != nil {
 		return nil, err
 	}
 
-	warnIfWorkflowHashChanged(&state, opts.Log)
+	warnIfWorkflowHashChanged(filepath.Dir(stateFilePath), &state, opts.Log)
 
 	resumeState := restoreResumeContext(&state)
 	reopenLegacyTerminalRepairFrame(&state, resumeState.repairFrame)
@@ -169,8 +165,10 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		PrepareStepHook:        opts.PrepareStepHook,
 		UIStepHandler:          opts.UIStepHandler,
 		ProfileStore:           opts.ProfileStore,
-		ProfileOverride:        profileOverride,
-		ProfileAgents:          profileAgents,
+		Context:                opts.Context,
+
+		AutonomousBackend:        opts.AutonomousBackend,
+		AutonomousPermissionMode: opts.AutonomousPermissionMode,
 	}
 
 	return PrepareRun(&workflow, state.Params, resumeOpts)
@@ -186,28 +184,11 @@ func nestedStateHasAgentSession(state *model.NestedStepState) bool {
 	return nestedStateHasAgentSession(state.Child)
 }
 
-func warnIfWorkflowHashChanged(state *model.RunState, log interface{ Printf(string, ...any) }) {
-	content, err := loader.ReadWorkflowFile(state.WorkflowFile)
-	if err == nil && stateio.ComputeWorkflowHash(string(content)) != state.WorkflowHash && log != nil {
-		log.Printf("prodcaptain: warning: workflow file has changed since last run\n")
+func warnIfWorkflowHashChanged(runDir string, state *model.RunState, log interface{ Printf(string, ...any) }) {
+	hash, err := workflowHash(runDir, state.WorkflowFile)
+	if err == nil && hash != state.WorkflowHash && log != nil {
+		log.Printf("prodcaptain: warning: the run's workflows have changed since the last run\n")
 	}
-}
-
-func resumeProfileOverride(override config.ProfileOverride, recorded string) config.ProfileOverride {
-	if override.Name == "" && recorded != "" {
-		return config.ProfileOverride{Name: recorded, Origin: config.OriginState}
-	}
-	return override
-}
-
-// resumeProfileAgents returns the recorded provider and model pins to apply on
-// resume. An explicit profile override (anything but the state file's own
-// profile set) re-resolves agents from current configuration instead.
-func resumeProfileAgents(override config.ProfileOverride, recorded map[string]model.AgentProfilePin) map[string]model.AgentProfilePin {
-	if override.Name != "" && override.Origin != config.OriginState {
-		return nil
-	}
-	return recorded
 }
 
 type restoredResumeContext struct {
@@ -274,7 +255,7 @@ func resumeAlreadyCompleted(stateFilePath string, state *model.RunState) bool {
 	if state.Completed {
 		return true
 	}
-	return auditShowsCompleted(filepath.Join(filepath.Dir(stateFilePath), "audit.log"))
+	return auditShowsCompleted(filepath.Join(filepath.Dir(stateFilePath), audit.EventsFile))
 }
 
 // auditShowsCompleted treats an unreadable or malformed audit as inconclusive;

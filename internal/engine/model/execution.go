@@ -33,7 +33,7 @@ func (c *ExecutionContext) LastAgentRef() *ExecutionRef {
 
 // ExecutionRef identifies one execution by its audit prefix and attempt
 // number. It is durable across interruption: the response it names can be
-// rebuilt from the audit log by exact prefix and attempt.
+// rebuilt from the event log by exact prefix and attempt.
 type ExecutionRef struct {
 	Prefix  string `json:"prefix" yaml:"prefix"`
 	Attempt int    `json:"attempt" yaml:"attempt"`

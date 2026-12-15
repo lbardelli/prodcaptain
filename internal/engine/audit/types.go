@@ -43,7 +43,7 @@ const (
 	EventAuditReportingWarning  EventType = "audit_reporting_warning"
 )
 
-// Event is a single audit log entry.
+// Event is a single event; Record is its line in events.jsonl.
 type Event struct {
 	Timestamp string         `json:"timestamp"`
 	Prefix    string         `json:"prefix"`

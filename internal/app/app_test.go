@@ -208,6 +208,10 @@ func TestUsageErrors(t *testing.T) {
 		{args: []string{"version", "extra"}},
 		{args: []string{"version", "--leak-check"}},
 		{args: []string{"doctor"}, next: "prodcaptain doctor --leak-check"},
+		{args: []string{"step"}},
+		{args: []string{"step", "complete", "extra"}},
+		{args: []string{"internal"}},
+		{args: []string{"internal", "no-such-command"}},
 	} {
 		code, stdout, _ := invoke(t, "darwin", "arm64", vars, "", append(c.args, "--json")...)
 		d := decode(t, stdout)

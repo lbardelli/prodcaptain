@@ -1,10 +1,8 @@
 package runner
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
-	"io"
 	"os"
 	osExec "os/exec"
 	"path/filepath"
@@ -89,15 +87,10 @@ printf '%s\n' '{"type":"thread.started","thread_id":"repair"}' '{"type":"item.co
 	if err != nil || result != ResultSuccess {
 		t.Fatalf("run %s: %v\n%s", result, err, strings.Join(runLog.lines, "\n"))
 	}
-	log, err := os.Open(filepath.Join(session, "audit.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = log.Close() }()
 	records := map[string][]audit.WriteRecord{}
 	patches := map[string]audit.WriteRecord{}
 	contributions := map[string]int{}
-	for _, event := range readAuditEvents(t, log) {
+	for _, event := range readAuditEvents(t, filepath.Join(session, "events.jsonl")) {
 		if event.Type != audit.EventStepEnd {
 			continue
 		}
@@ -105,7 +98,7 @@ printf '%s\n' '{"type":"thread.started","thread_id":"repair"}' '{"type":"item.co
 			var record audit.WriteRecord
 			data, _ := json.Marshal(raw)
 			_ = json.Unmarshal(data, &record)
-			records[event.Prefix] = append(records[event.Prefix], record)
+			records[event.Prefix()] = append(records[event.Prefix()], record)
 			for _, f := range record.Files {
 				if f.Path == "_x_.out" {
 					t.Error("runner stream included")
@@ -123,7 +116,7 @@ printf '%s\n' '{"type":"thread.started","thread_id":"repair"}' '{"type":"item.co
 			data, _ := json.Marshal(raw)
 			var r audit.WriteRecord
 			_ = json.Unmarshal(data, &r)
-			patches[event.Prefix] = r
+			patches[event.Prefix()] = r
 		}
 	}
 	for _, text := range []string{"A\n", "B\n", "C\n", "appended section\n", "large append\n", "script contribution\n"} {
@@ -190,39 +183,20 @@ func (r evidenceProcessRunner) RunScriptWithEnv(path string, stdin []byte, _ boo
 	return r.execute(cmd)
 }
 
-// readAuditEvents parses audit.log lines of the form
-// "<timestamp> [<prefix>] <type> <json>".
-func readAuditEvents(t *testing.T, r io.Reader) []audit.Event {
+// readAuditEvents reads every event of an events.jsonl.
+func readAuditEvents(t *testing.T, path string) []audit.Record {
 	t.Helper()
-	var events []audit.Event
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), 32*1024*1024)
-	for scanner.Scan() {
-		line := scanner.Text()
-		timestamp, rest, ok := strings.Cut(line, " ")
-		if !ok {
-			t.Fatalf("malformed audit line %q", line)
-		}
-		event := audit.Event{Timestamp: timestamp, Data: map[string]any{}}
-		if strings.HasPrefix(rest, "[") {
-			end := strings.IndexByte(rest, ']')
-			if end < 0 {
-				t.Fatalf("unclosed prefix in audit line %q", line)
-			}
-			event.Prefix = rest[:end+1]
-			rest = strings.TrimLeft(rest[end+1:], " ")
-		}
-		eventType, data, _ := strings.Cut(rest, " ")
-		event.Type = audit.EventType(eventType)
-		if data != "" {
-			if err := json.Unmarshal([]byte(data), &event.Data); err != nil {
-				t.Fatalf("decode audit line %q: %v", line, err)
-			}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []audit.Record
+	for line := range bytes.Lines(data) {
+		event, err := audit.ParseRecord(line)
+		if err != nil {
+			t.Fatalf("event line %q: %v", line, err)
 		}
 		events = append(events, event)
-	}
-	if err := scanner.Err(); err != nil {
-		t.Fatal(err)
 	}
 	return events
 }

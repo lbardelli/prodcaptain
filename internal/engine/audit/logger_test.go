@@ -1,10 +1,13 @@
 package audit
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func intPtr(n int) *int { return &n }
@@ -62,28 +65,6 @@ func TestBuildPrefix(t *testing.T) {
 	})
 }
 
-func TestNewRepairAuditEventTypesAreRecognized(t *testing.T) {
-	types := []EventType{EventRepairAttemptStart, EventRepairAttemptEnd, EventRepairBlocked}
-	path := filepath.Join(t.TempDir(), "audit.log")
-	logger, err := NewLogger(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, eventType := range types {
-		logger.Emit(Event{Timestamp: "2026-07-17T00:00:00Z", Type: eventType, Data: map[string]any{}})
-	}
-	logger.Close()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, eventType := range types {
-		if !strings.Contains(string(data), " "+string(eventType)+" ") {
-			t.Fatalf("audit log missing event type %q:\n%s", eventType, data)
-		}
-	}
-}
-
 func TestEncodePath(t *testing.T) {
 	t.Run("replaces slashes dots and underscores with dashes", func(t *testing.T) {
 		result := EncodePath("/Users/someone/projects/prodcaptain")
@@ -130,129 +111,158 @@ func TestSanitizeWorkflowName(t *testing.T) {
 	})
 }
 
-func TestLogger(t *testing.T) {
-	t.Run("writes events to log file", func(t *testing.T) {
-		dir := t.TempDir()
-		logPath := filepath.Join(dir, "test.log")
-		logger, err := NewLogger(logPath)
-		if err != nil {
-			t.Fatalf("create logger: %v", err)
-		}
-
-		logger.Emit(Event{
-			Timestamp: "2024-01-01T00:00:00Z",
-			Prefix:    "[step1]",
-			Type:      EventStepStart,
-			Data:      map[string]any{"command": "echo hi"},
-		})
-		logger.Close()
-
-		content, _ := os.ReadFile(logPath)
-		line := string(content)
-		if !strings.Contains(line, "2024-01-01T00:00:00Z") {
-			t.Fatal("expected timestamp")
-		}
-		if !strings.Contains(line, "[step1]") {
-			t.Fatal("expected prefix")
-		}
-		if !strings.Contains(line, "step_start") {
-			t.Fatal("expected event type")
-		}
-		if !strings.Contains(line, `"command":"echo hi"`) {
-			t.Fatal("expected data")
-		}
-	})
-
-	t.Run("writes events without prefix", func(t *testing.T) {
-		dir := t.TempDir()
-		logPath := filepath.Join(dir, "test.log")
-		logger, _ := NewLogger(logPath)
-
-		logger.Emit(Event{
-			Timestamp: "2024-01-01T00:00:00Z",
-			Type:      EventRunStart,
-			Data:      map[string]any{},
-		})
-		logger.Close()
-
-		content, _ := os.ReadFile(logPath)
-		line := string(content)
-		// Should be "timestamp run_start {}" with no extra space for prefix
-		if strings.Contains(line, "  run_start") {
-			t.Fatal("expected no double space before event type")
-		}
-	})
-
-	t.Run("does not write after close", func(t *testing.T) {
-		dir := t.TempDir()
-		logPath := filepath.Join(dir, "test.log")
-		logger, _ := NewLogger(logPath)
-		logger.Close()
-
-		logger.Emit(Event{
-			Timestamp: "2024-01-01T00:00:00Z",
-			Type:      EventStepStart,
-			Data:      map[string]any{},
-		})
-
-		content, _ := os.ReadFile(logPath)
-		if len(content) != 0 {
-			t.Fatal("expected empty file after close")
-		}
-	})
-
-	t.Run("creates nested directories", func(t *testing.T) {
-		dir := t.TempDir()
-		logPath := filepath.Join(dir, "nested", "deep", "test.log")
-		logger, err := NewLogger(logPath)
-		if err != nil {
-			t.Fatalf("create logger: %v", err)
-		}
-		logger.Close()
-
-		if _, err := os.Stat(logPath); os.IsNotExist(err) {
-			t.Fatal("expected log file to exist")
-		}
-	})
-}
-
-func TestControlAndJobControlEventTypesAreRecognized(t *testing.T) {
-	types := []EventType{
-		EventRunStart,
-		EventRunEnd,
-		EventStepStart,
-		EventStepEnd,
-		EventIterationStart,
-		EventIterationEnd,
-		EventSubWorkflowStart,
-		EventSubWorkflowEnd,
-		EventAgentCallStart,
-		EventAgentCallEnd,
-		EventError,
-		EventCompletionRequested,
-		EventCompletionAcknowledged,
-		EventTurnCommitted,
-		EventDurabilityFailure,
-		EventControlRejected,
-		EventChildStopped,
-		EventChildContinued,
-	}
-	path := filepath.Join(t.TempDir(), "audit.log")
-	logger, err := NewLogger(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, eventType := range types {
-		logger.Emit(Event{Timestamp: "2026-07-17T00:00:00Z", Type: eventType, Data: map[string]any{}})
-	}
-	logger.Close()
+// readLog returns the log's lines, each of which must be a JSON event.
+func readLog(t *testing.T, path string) []Record {
+	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, eventType := range types {
-		if !strings.Contains(string(data), " "+string(eventType)+" ") {
-			t.Fatalf("audit log missing event type %q:\n%s", eventType, data)
+	var records []Record
+	for line := range bytes.Lines(data) {
+		record, err := ParseRecord(line)
+		if err != nil {
+			t.Fatalf("line %q: %v", line, err)
+		}
+		records = append(records, record)
+	}
+	return records
+}
+
+func openLog(t *testing.T, path string) *Logger {
+	t.Helper()
+	logger, err := NewLogger(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(logger.Close)
+	return logger
+}
+
+// Each line is one JSON object with exactly the fields of E8, and path and
+// data are never null.
+func TestLoggerWritesOneJSONObjectPerLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "new", "events.jsonl")
+	logger := openLog(t, path)
+	logger.Emit(Event{Timestamp: "2026-01-01T00:00:00Z", Type: EventRunStart})
+	logger.Emit(Event{
+		Timestamp: "2026-01-01T00:00:01Z", Type: EventStepStart,
+		Prefix: BuildPrefix([]NestingInfo{{StepID: "loop", Iteration: intPtr(0)}, {StepID: "verify", SubWorkflowName: "check"}}, "run"),
+		Data:   map[string]any{"command": "echo \"a\nb\""},
+	})
+	logger.Emit(Event{Type: EventRunEnd, Data: map[string]any{"bad": func() {}}})
+	logger.Close()
+	logger.Emit(Event{Type: EventRunStart}) // dropped: the log is closed
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	want := []string{
+		`{"seq":1,"ts":"2026-01-01T00:00:00Z","type":"run_start","path":[],"data":{}}`,
+		`{"seq":2,"ts":"2026-01-01T00:00:01Z","type":"step_start","path":["loop:0","verify","sub:check","run"],"data":{"command":"echo \"a\nb\""}}`,
+	}
+	if len(lines) != 3 || lines[0] != want[0] || lines[1] != want[1] {
+		t.Fatalf("log =\n%s\nwant to start with\n%s", data, strings.Join(want, "\n"))
+	}
+	last := readLog(t, path)[2]
+	if _, err := time.Parse(time.RFC3339Nano, last.Timestamp); err != nil || last.Data["encoding_error"] == nil {
+		t.Fatalf("event without a time and with data JSON cannot hold = %+v", last)
+	}
+}
+
+// A resumed run continues the sequence, and the line a crash cut short does
+// not swallow the event that follows it.
+func TestLoggerContinuesAfterACrash(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	first := openLog(t, path)
+	first.Emit(Event{Type: EventRunStart})
+	first.Emit(Event{Type: EventStepStart, Prefix: "[a]"})
+	first.Close()
+	complete, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(complete, `{"seq":3,"ts":"2026`...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	openLog(t, path).Emit(Event{Type: EventRunStart})
+
+	records := readLog(t, path)
+	if len(records) != 3 || records[2].Seq != 3 || records[2].Type != EventRunStart {
+		t.Fatalf("records = %+v, want the new run_start as event 3", records)
+	}
+}
+
+func TestLoggerKeepsConcurrentEventsWhole(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	logger := openLog(t, path)
+	var group sync.WaitGroup
+	for range 20 {
+		group.Go(func() {
+			logger.Emit(Event{Type: EventStepStart, Data: map[string]any{"text": strings.Repeat("x", 5000)}})
+		})
+	}
+	group.Wait()
+	records := readLog(t, path)
+	if len(records) != 20 {
+		t.Fatalf("events = %d, want 20", len(records))
+	}
+	for i, record := range records {
+		if record.Seq != int64(i+1) {
+			t.Fatalf("event %d has seq %d", i+1, record.Seq)
+		}
+	}
+}
+
+// Large text goes to a file under steps/ that the event names, at any depth of
+// the data, and the same text is stored once.
+func TestLoggerMovesLargeTextToAFile(t *testing.T) {
+	runDir := t.TempDir()
+	path := filepath.Join(runDir, EventsFile)
+	prompt, output := strings.Repeat("é<&\n", 5000), strings.Repeat("o", maxInlineText+1)
+	data := map[string]any{"prompt": prompt, "model": "m", "context": map[string]any{"vars": []any{output, "short"}}}
+	logger := openLog(t, path)
+	logger.Emit(Event{Type: EventStepStart, Prefix: "[a, sub:../b, c]", Data: data})
+	logger.Emit(Event{Type: EventStepEnd, Prefix: "[d]", Data: map[string]any{"stdout": output}})
+
+	if data["prompt"] != prompt {
+		t.Fatal("Emit changed the caller's data")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) > 2000 {
+		t.Fatalf("log holds %d bytes, want the large text elsewhere", len(raw))
+	}
+	records := readLog(t, path)
+	if got, err := records[0].Text(runDir, "prompt"); err != nil || got != prompt {
+		t.Fatalf("prompt = %d bytes, %v; want %d bytes", len(got), err, len(prompt))
+	}
+	if got, err := records[0].Text(runDir, "model"); err != nil || got != "m" {
+		t.Fatalf("model = %q, %v", got, err)
+	}
+	if got, err := records[1].Text(runDir, "stdout"); err != nil || got != output {
+		t.Fatalf("stdout = %d bytes, %v; want %d bytes", len(got), err, len(output))
+	}
+	nested := records[0].Data["context"].(map[string]any)["vars"].([]any)
+	first, again := nested[0].(map[string]any)["file"].(string), records[1].Data["stdout"].(map[string]any)["file"].(string)
+	if first != again || nested[1] != "short" || !strings.HasPrefix(first, "steps/a/") || strings.Contains(first, "..") {
+		t.Fatalf("nested = %v, second file = %q, want one file under steps/a/", nested, again)
+	}
+	if info, err := os.Stat(filepath.Join(runDir, first)); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("payload file = %v, %v, want mode 0600", info, err)
+	}
+}
+
+func TestRecordTextReportsUnusableFile(t *testing.T) {
+	for _, file := range []string{"steps/gone.txt", "../outside.txt", "/etc/hosts", ""} {
+		record := Record{Seq: 7, Data: map[string]any{"stdout": map[string]any{"file": file}}}
+		if text, err := record.Text(t.TempDir(), "stdout"); err == nil {
+			t.Errorf("file %q read as %q, want an error", file, text)
 		}
 	}
 }

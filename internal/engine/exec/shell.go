@@ -1,7 +1,6 @@
 package exec
 
 import (
-	"context"
 	"fmt"
 	"time"
 	"unicode/utf8"
@@ -121,7 +120,7 @@ func runShellProcess(step *model.Step, ctx *model.ExecutionContext, runner Proce
 	if err != nil {
 		return ProcessResult{}, false, fmt.Errorf("resolve watchdog executable: %w", err)
 	}
-	terminalResult, err := interactiveShellRunnerFn(context.Background(), &interactive.TerminalOptions{
+	terminalResult, err := interactiveShellRunnerFn(ctx.Context(), &interactive.TerminalOptions{
 		Args: []string{"sh", "-c", command}, Workdir: step.Workdir,
 		Before: ctx.SuspendHook, After: ctx.ResumeHook, Foreground: true,
 		WatchdogExecutable: executable, Logger: ctx.AuditLogger,

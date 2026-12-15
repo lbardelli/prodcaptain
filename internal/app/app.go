@@ -32,6 +32,7 @@ const (
 	KindLeakFound           = "leak_found"
 	KindLeakCheckNotRun     = "leak_check_not_run"
 	KindLeakCheckError      = "leak_check_error"
+	KindControlError        = "control_error"
 )
 
 // Error is a refusal or failure with a stable kind.
@@ -57,7 +58,8 @@ type envelope struct {
 
 const usage = `usage:
   prodcaptain version [--json]
-  prodcaptain doctor --leak-check [--json]`
+  prodcaptain doctor --leak-check [--json]
+  prodcaptain step complete [--json]   (run by the agent of an interactive step)`
 
 // env is what a command reads from its process. Tests stand in for another
 // platform, home or working directory with their own.
@@ -114,6 +116,16 @@ func (a *app) dispatch(args []string) (any, error) {
 	}
 	if err := platformGuard(a.env.goos, a.env.goarch); err != nil {
 		return nil, err
+	}
+	// An agent CLI's hook adds its own argument to these, so they read theirs
+	// themselves.
+	if len(args) > 0 {
+		switch args[0] {
+		case "step":
+			return a.step(args[1:])
+		case "internal":
+			return a.internal(args[1:])
+		}
 	}
 	var cmd string
 	var rest []string

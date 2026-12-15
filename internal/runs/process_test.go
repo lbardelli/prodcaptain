@@ -1,0 +1,214 @@
+package runs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	engine "prodcaptain/internal/engine/exec"
+	"prodcaptain/internal/engine/loader"
+	"prodcaptain/internal/engine/runner"
+	"prodcaptain/internal/engine/stateio"
+)
+
+// driverEnv makes the test binary act as a run driver in the folder it names.
+const driverEnv = "PRODCAPTAIN_TEST_DRIVER_DIR"
+
+func TestMain(m *testing.M) {
+	if dir := os.Getenv(driverEnv); dir != "" {
+		os.Exit(drive(dir))
+	}
+	os.Exit(m.Run())
+}
+
+// writerFunc is an output that tests what a process prints, as it prints it.
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+func gone(pid int) bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) }
+
+func waitFor(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); !done(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
+func TestProcessRunnerReportsWhatTheProcessDid(t *testing.T) {
+	t.Setenv("DROPPED", "leaked")
+	dir := t.TempDir()
+	script := filepath.Join(dir, "script.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ncat\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var live strings.Builder
+	r := &ProcessRunner{Stdout: &live, Stderr: io.Discard}
+
+	shell, err := r.RunShell(`echo " out "; echo err >&2; exit 3`, true, dir)
+	if want := (engine.ProcessResult{Started: true, ExitCode: 3, Stdout: "out", Stderr: "err"}); err != nil || shell != want {
+		t.Errorf("shell = %+v, %v; want %+v", shell, err, want)
+	}
+	if live.String() != " out \n" {
+		t.Errorf("live output = %q", live.String())
+	}
+	if hidden, err := r.RunShell("echo out", false, dir); err != nil || hidden.Stdout != "" {
+		t.Errorf("shell without capture = %+v, %v", hidden, err)
+	}
+	if got, err := r.RunScript(script, []byte("input"), true, dir); err != nil || got.Stdout != "input" {
+		t.Errorf("script = %+v, %v; want its stdin back", got, err)
+	}
+
+	started := false
+	agent, err := r.RunAgent(&engine.AgentProcessOptions{
+		Args:          []string{"sh", "-c", `pwd -P; echo "$ADDED,$DROPPED,$PRODCAPTAIN_EXECUTABLE"`},
+		CaptureStdout: true, Workdir: dir, Env: []string{"ADDED=yes"}, DropEnv: []string{"DROPPED"},
+		OnStarted: func() { started = true },
+	})
+	self, _ := os.Executable()
+	realDir, _ := filepath.EvalSymlinks(dir)
+	if want := realDir + "\nyes,," + self + "\n"; err != nil || agent.Stdout != want || !started {
+		t.Errorf("agent = %+v, %v, started %v; want stdout %q", agent, err, started, want)
+	}
+	if missing, err := r.RunAgent(&engine.AgentProcessOptions{Args: []string{filepath.Join(dir, "no-such-cli")}}); err == nil || missing.Started {
+		t.Errorf("missing CLI = %+v, %v; want an error before the start", missing, err)
+	}
+}
+
+// A step that runs too long is ended with every process it started.
+func TestProcessRunnerTimeoutEndsTheWholeGroup(t *testing.T) {
+	r := &ProcessRunner{Timeout: time.Second, Stdout: io.Discard, Stderr: io.Discard}
+
+	result, err := r.RunShell(`sleep 600 & echo $!; wait`, true, t.TempDir())
+
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, engine.ErrRunInterrupted) || !strings.Contains(err.Error(), "timed out after 1s") {
+		t.Fatalf("error = %v, want a timeout that is not an interruption", err)
+	}
+	child, parseErr := strconv.Atoi(result.Stdout)
+	if parseErr != nil {
+		t.Fatalf("stdout = %q, want the child's PID", result.Stdout)
+	}
+	waitFor(t, "the step's child to end", func() bool { return gone(child) })
+}
+
+// A canceled run is an interruption even when the process turns SIGTERM into
+// a clean exit: the step did not finish.
+func TestProcessRunnerCancelIsAnInterruption(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := writerFunc(func(p []byte) (int, error) { cancel(); return len(p), nil })
+	r := &ProcessRunner{Context: ctx, Stdout: ready, Stderr: io.Discard}
+
+	result, err := r.RunShell(`trap 'exit 0' TERM; echo ready; while :; do sleep 0.02; done`, true, t.TempDir())
+	if !errors.Is(err, engine.ErrRunInterrupted) || result.ExitCode == 0 {
+		t.Fatalf("result = %+v, %v; want an interruption", result, err)
+	}
+	if result, err := r.RunShell("echo started", true, t.TempDir()); !errors.Is(err, engine.ErrRunInterrupted) || result.Started {
+		t.Fatalf("after the cancel = %+v, %v; want nothing started", result, err)
+	}
+}
+
+const driverWorkflow = `name: driven
+steps:
+  - id: first
+    command: echo first >> log
+  - id: long
+    command: "[ -e resumed ] || { sleep 600 & echo $! > child.tmp; mv child.tmp child.pid; wait; }"
+  - id: last
+    command: echo last >> log
+`
+
+// drive is what a run driver does: it runs the workflow until it ends or the
+// process gets a shutdown signal.
+func drive(dir string) int {
+	ctx, stop := engine.ShutdownSignalContext()
+	defer stop()
+	path := filepath.Join(dir, "driven-v1.0.yaml")
+	workflow, err := loader.LoadWorkflow(path, loader.Options{})
+	if err != nil {
+		fmt.Println(err)
+		return 1
+	}
+	result, err := runner.RunWorkflow(&workflow, nil, &runner.Options{
+		WorkflowFile: path, WorkingDir: dir, SessionDir: filepath.Join(dir, "run"),
+		Context: ctx, ProcessRunner: &ProcessRunner{Context: ctx},
+	})
+	fmt.Println("result:", result, err)
+	return 0
+}
+
+// SIGTERM to the driver stops the run, not only the driver: the step's
+// processes end, and a resume runs the interrupted step again.
+func TestDriverSignalStopsTheRunAndItResumes(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "driven-v1.0.yaml")
+	if err := os.WriteFile(path, []byte(driverWorkflow), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "run"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	driver := exec.Command(self)
+	driver.Dir = dir // the steps run where the driver does
+	driver.Env = append(os.Environ(), driverEnv+"="+dir)
+	driver.Stdout, driver.Stderr = &output, &output
+	if err := driver.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { // a failed test leaves no step behind either
+		_ = driver.Process.Signal(syscall.SIGTERM)
+		_ = driver.Wait()
+	})
+	pidFile := filepath.Join(dir, "child.pid")
+	waitFor(t, "the long step to start", func() bool { _, err := os.Stat(pidFile); return err == nil })
+	text, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := strconv.Atoi(strings.TrimSpace(string(text)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := driver.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Wait(); err != nil || !strings.Contains(output.String(), "result: "+string(runner.ResultStopped)+" <nil>") {
+		t.Fatalf("driver: %v, output:\n%s", err, output.String())
+	}
+	waitFor(t, "the long step's child to end", func() bool { return gone(child) })
+	statePath := filepath.Join(dir, "run", "state.json")
+	if state, err := stateio.ReadState(statePath); err != nil || state.Completed || state.CurrentStep.Nested == nil || state.CurrentStep.Nested.StepID != "long" {
+		t.Fatalf("state = %+v, %v; want the run open at step long", state, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "resumed"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	result, err := runner.ResumeWorkflow(statePath, &runner.Options{
+		WorkingDir: dir, ProcessRunner: &ProcessRunner{Stdout: io.Discard, Stderr: io.Discard}, Log: &runner.DiscardLogger{},
+	})
+	if err != nil || result != runner.ResultSuccess {
+		t.Fatalf("resume = %v, %v", result, err)
+	}
+	if log, _ := os.ReadFile(filepath.Join(dir, "log")); string(log) != "first\nlast\n" {
+		t.Fatalf("steps run = %q, want first once and last once", log)
+	}
+}

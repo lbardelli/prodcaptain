@@ -162,7 +162,6 @@ func ExecuteAgentStep(
 		emitAgentFailure(ctx, prefix, startTime, "", step, profileErr.Error(), log)
 		return OutcomeFailed, nil
 	}
-	EmitAgentDeprecations(ctx, log, profile.Deprecations)
 
 	mode := resolveModeFromProfile(step, profile)
 
@@ -254,6 +253,10 @@ func finishAgentStep(
 	if runErr == nil {
 		publishLastAgentExecution(ctx, prefix, attempt, invocation.Response)
 	}
+	if errors.Is(runErr, context.DeadlineExceeded) && !replayOpen(ctx) {
+		// Names the timeout as the run's failure reason.
+		RecordPreStartFailure(ctx, step, prefix, runErr)
+	}
 	// An interrupted run stops cleanly; returning the error would fail it.
 	if errors.Is(runErr, ErrRunInterrupted) {
 		return invocation.Outcome, nil
@@ -305,7 +308,7 @@ func buildWorkflowAgentInvocation(
 	onStarted func(),
 ) *AgentInvocation {
 	return &AgentInvocation{
-		Context: context.Background(), Adapter: adapter, Args: args,
+		Context: ctx.Context(), Adapter: adapter, Args: args,
 		Env: spawnEnv, DropEnv: agentcli.DropSpawnEnvVars(adapter),
 		Workdir: step.Workdir, Prefix: prefix,
 		InvocationContext: invocationContext, CLI: cliName, Model: resolvedModel,
@@ -732,6 +735,8 @@ func controlServerForContext(ctx *model.ExecutionContext) (*control.ControlServe
 	}
 	server, err := control.NewControlServer(&control.ControlConfig{
 		RunID: filepath.Base(root.SessionDir), RunDir: root.SessionDir,
+		// Not os.TempDir: a long TMPDIR would exceed the socket path limit (E10).
+		TempDir:   "/tmp",
 		LockProof: proof, Logger: root.AuditLogger,
 	})
 	if err != nil {
@@ -799,6 +804,9 @@ func runAgentProcess(runner ProcessRunner, adapter agentcli.Adapter, options *Ag
 
 	if err != nil {
 		canceled := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+		if canceled && options.Context.Err() != nil {
+			return OutcomeAborted, result, directResult.Started, false, errors.Join(ErrRunInterrupted, err)
+		}
 		return OutcomeFailed, result, directResult.Started, !canceled, err
 	}
 
@@ -1101,9 +1109,9 @@ func resolveSessionID(step *model.Step, ctx *model.ExecutionContext) (string, er
 	return "", nil
 }
 
-// emitAgentFailure records a pre-spawn agent step failure in the audit log and
+// emitAgentFailure records a pre-spawn agent step failure in the event log and
 // surfaces the reason on the step logger — without the latter, the console only
-// shows "step failed" while the actual cause is buried in audit.log.
+// shows "step failed" while the actual cause is buried in events.jsonl.
 func emitAgentFailure(ctx *model.ExecutionContext, prefix string, startTime time.Time, mode string, step *model.Step, errMsg string, log Logger) {
 	if log != nil {
 		log.Errorf("prodcaptain: step %q: %s\n", step.ID, errMsg)

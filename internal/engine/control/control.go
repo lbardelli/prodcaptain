@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -199,12 +200,10 @@ func NewControlServer(config *ControlConfig) (*ControlServer, error) {
 	if tempDir == "" {
 		tempDir = os.TempDir()
 	}
-	privateDir := filepath.Join(tempDir, "prodcaptain-"+platformUserID())
-	if err := os.MkdirAll(privateDir, 0o700); err != nil {
+	uid := os.Getuid()
+	privateDir := filepath.Join(tempDir, "prodcaptain-"+strconv.Itoa(uid))
+	if err := ensurePrivateDir(privateDir, uid); err != nil {
 		return nil, fmt.Errorf("create private control directory: %w", err)
-	}
-	if err := os.Chmod(privateDir, 0o700); err != nil { // #nosec G302 -- a private directory needs owner execute permission
-		return nil, fmt.Errorf("secure private control directory: %w", err)
 	}
 	// Run IDs are only unique within one project's run directory tree, so the
 	// socket name must also cover the canonical run directory: two projects

@@ -1,7 +1,7 @@
 package exec
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -45,12 +45,13 @@ func ExecuteBuiltinStep(step *model.Step, ctx *model.ExecutionContext, log Logge
 		with[key] = resolved
 	}
 
-	// The engine has no run context yet; the process runner (E7) brings
-	// cancellation.
-	result, err := fn(context.Background(), steps.Input{
+	result, err := fn(ctx.Context(), steps.Input{
 		StepID: step.ID, With: with, WorkingDir: ctx.WorkingDir, ProjectRoot: ctx.ProjectRoot,
 	})
 	if err != nil {
+		if ctx.Interrupted() {
+			err = errors.Join(ErrRunInterrupted, err)
+		}
 		return fail(fmt.Errorf("builtin %s: %w", step.Builtin, err))
 	}
 

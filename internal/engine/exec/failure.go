@@ -1,57 +1,16 @@
 package exec
 
 import (
-	"encoding/json"
+	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/engine/model"
 )
-
-// rawAuditEvent is a minimal decode of one audit.log line, just enough to
-// rebuild agent execution evidence. internal/runview.ParseLine performs the
-// same parse for the run view, but exec cannot import runview: its tests
-// import exec, and internal/exec importing internal/runview back would form
-// an import cycle when the runview test binary is built.
-type rawAuditEvent struct {
-	Prefix string
-	Type   string
-	Data   map[string]any
-}
-
-func parseAuditLine(line string) (rawAuditEvent, bool) {
-	var ev rawAuditEvent
-	sp := strings.IndexByte(line, ' ')
-	if sp < 0 {
-		return ev, false
-	}
-	rest := line[sp+1:]
-	if strings.HasPrefix(rest, "[") {
-		end := strings.IndexByte(rest, ']')
-		if end < 0 {
-			return ev, false
-		}
-		ev.Prefix = rest[:end+1]
-		rest = strings.TrimLeft(rest[end+1:], " ")
-	}
-	sp = strings.IndexByte(rest, ' ')
-	var rawData string
-	if sp < 0 {
-		ev.Type = rest
-	} else {
-		ev.Type = rest[:sp]
-		rawData = rest[sp+1:]
-	}
-	ev.Data = map[string]any{}
-	if rawData != "" {
-		if err := json.Unmarshal([]byte(rawData), &ev.Data); err != nil {
-			return ev, false
-		}
-	}
-	return ev, true
-}
 
 // RecordPreStartFailure records a step error that occurred before a process
 // started, replacing any earlier failure.
@@ -125,7 +84,7 @@ func addGuardedLinkage(data map[string]any, outcome StepOutcome, ctx *model.Exec
 	data["guarded_attempt"] = ctx.LastAgentExecution.Ref.Attempt
 }
 
-// LoadAgentExecution rebuilds an AgentExecutionRecord from the audit log at
+// LoadAgentExecution rebuilds an AgentExecutionRecord from the event log at
 // sessionDir by exact prefix and attempt: the agent's own step_end (stdout is
 // its final response) plus any agent_call_end events nested under its
 // prefix (their response field, labeled by call_id).
@@ -134,31 +93,36 @@ func LoadAgentExecution(sessionDir string, ref model.ExecutionRef) (*model.Agent
 	if err != nil {
 		return nil, err
 	}
-	return agentExecutionFromEvents(events, ref)
+	return agentExecutionFromEvents(events, sessionDir, ref)
 }
 
 // agentExecutionFromEvents is LoadAgentExecution over an already-parsed
-// audit log, so callers that have just read it do not read it again.
-func agentExecutionFromEvents(events []rawAuditEvent, ref model.ExecutionRef) (*model.AgentExecutionRecord, error) {
+// event log, so callers that have just read it do not read it again.
+func agentExecutionFromEvents(events []audit.Record, sessionDir string, ref model.ExecutionRef) (*model.AgentExecutionRecord, error) {
 	var record *model.AgentExecutionRecord
-	for _, event := range events {
-		if event.Type != "step_end" || event.Prefix != ref.Prefix {
+	for i := range events {
+		event := &events[i]
+		if event.Type != audit.EventStepEnd || event.Prefix() != ref.Prefix {
 			continue
 		}
 		identity, _ := event.Data["identity"].(map[string]any)
 		if intFromAny(identity["attempt"]) != ref.Attempt {
 			continue
 		}
-		response, _ := event.Data["stdout"].(string)
+		response, err := event.Text(sessionDir, "stdout")
+		if err != nil {
+			return nil, err
+		}
 		record = &model.AgentExecutionRecord{Ref: ref, Response: response}
 	}
 	if record == nil {
-		return nil, fmt.Errorf("no step_end found in audit log for prefix %q attempt %d", ref.Prefix, ref.Attempt)
+		return nil, fmt.Errorf("no step_end found in the event log for prefix %q attempt %d", ref.Prefix, ref.Attempt)
 	}
 
 	callPrefix := strings.TrimSuffix(ref.Prefix, "]") + ", call:"
-	for _, event := range events {
-		if event.Type != "agent_call_end" || !strings.HasPrefix(event.Prefix, callPrefix) {
+	for i := range events {
+		event := &events[i]
+		if event.Type != audit.EventAgentCallEnd || !strings.HasPrefix(event.Prefix(), callPrefix) {
 			continue
 		}
 		// parent_execution_attempt attributes this call to one specific
@@ -168,13 +132,16 @@ func agentExecutionFromEvents(events []rawAuditEvent, ref model.ExecutionRef) (*
 			continue
 		}
 		callID, _ := event.Data["call_id"].(string)
-		response, _ := event.Data["response"].(string)
+		response, err := event.Text(sessionDir, "response")
+		if err != nil {
+			return nil, err
+		}
 		record.CallResponses = append(record.CallResponses, model.CallResponse{CallID: callID, Response: response})
 	}
 	return record, nil
 }
 
-// RestoreLastFailureForResume rebuilds ctx.LastFailure from the audit log for
+// RestoreLastFailureForResume rebuilds ctx.LastFailure from the event log for
 // an open repair frame just restored on resume. ctx.LastFailure itself is
 // never persisted to state.json, but the repair evidence block (the check's
 // stdout/stderr and the guarded agent's response) is required again whenever
@@ -200,32 +167,37 @@ func RestoreLastFailureForResume(ctx *model.ExecutionContext) error {
 		return fmt.Errorf("rebuild repair evidence for resumed check %q: %w", frame.CheckID, err)
 	}
 	record := &model.FailureRecord{StepID: frame.CheckID, Prefix: owningPrefix}
-	found := false
-	for _, event := range events {
-		if event.Type != "repair_attempt_start" || event.Prefix != owningPrefix {
+	var evidence *audit.Record
+	for i := range events {
+		event := &events[i]
+		if event.Type != audit.EventRepairAttemptStart || event.Prefix() != owningPrefix {
 			continue
 		}
 		// An attempt re-armed after an absorbed replay failure carries no check result.
 		if _, hasResult := event.Data["exit_code"]; !hasResult {
 			continue
 		}
-		found = true
-		record.ExitCode = intFromAny(event.Data["exit_code"])
-		record.Stdout = stringFromAny(event.Data["stdout"])
-		record.Stderr = stringFromAny(event.Data["stderr"])
+		evidence = event
 	}
-	if !found {
-		for _, event := range events {
-			if event.Type != "step_end" || event.Prefix != owningPrefix || stringFromAny(event.Data["outcome"]) != "failed" {
-				continue
+	if evidence == nil {
+		for i := range events {
+			event := &events[i]
+			if event.Type == audit.EventStepEnd && event.Prefix() == owningPrefix && event.Data["outcome"] == "failed" {
+				evidence = event
 			}
-			record.ExitCode = intFromAny(event.Data["exit_code"])
-			record.Stdout = stringFromAny(event.Data["stdout"])
-			record.Stderr = stringFromAny(event.Data["stderr"])
+		}
+	}
+	if evidence != nil {
+		record.ExitCode = intFromAny(evidence.Data["exit_code"])
+		var stdoutErr, stderrErr error
+		record.Stdout, stdoutErr = evidence.Text(ctx.SessionDir, "stdout")
+		record.Stderr, stderrErr = evidence.Text(ctx.SessionDir, "stderr")
+		if err := errors.Join(stdoutErr, stderrErr); err != nil {
+			return fmt.Errorf("rebuild repair evidence for resumed check %q: %w", frame.CheckID, err)
 		}
 	}
 	if frame.Guarded != nil {
-		guarded, err := agentExecutionFromEvents(events, *frame.Guarded)
+		guarded, err := agentExecutionFromEvents(events, ctx.SessionDir, *frame.Guarded)
 		if err != nil {
 			return fmt.Errorf("rebuild guarded execution for resumed repair: %w", err)
 		}
@@ -233,11 +205,6 @@ func RestoreLastFailureForResume(ctx *model.ExecutionContext) error {
 	}
 	ctx.LastFailure = record
 	return nil
-}
-
-func stringFromAny(v any) string {
-	s, _ := v.(string)
-	return s
 }
 
 func intFromAny(v any) int {
@@ -251,22 +218,18 @@ func intFromAny(v any) int {
 	}
 }
 
-func readAuditEvents(sessionDir string) ([]rawAuditEvent, error) {
-	path := filepath.Join(sessionDir, "audit.log")
-	data, err := os.ReadFile(path) // #nosec G304 -- session dir is Runner-owned
+// readAuditEvents reads the run's event log. A line that does not parse is
+// skipped: the evidence a caller needs is then reported as missing.
+func readAuditEvents(sessionDir string) ([]audit.Record, error) {
+	data, err := os.ReadFile(filepath.Join(sessionDir, audit.EventsFile)) // #nosec G304 -- session dir is Runner-owned
 	if err != nil {
-		return nil, fmt.Errorf("read audit log: %w", err)
+		return nil, fmt.Errorf("read event log: %w", err)
 	}
-	var events []rawAuditEvent
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
+	var events []audit.Record
+	for line := range bytes.Lines(data) {
+		if event, err := audit.ParseRecord(line); err == nil {
+			events = append(events, event)
 		}
-		event, ok := parseAuditLine(line)
-		if !ok {
-			continue
-		}
-		events = append(events, event)
 	}
 	return events, nil
 }

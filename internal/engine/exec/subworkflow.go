@@ -6,9 +6,9 @@ import (
 	"time"
 
 	"prodcaptain/internal/engine/audit"
-	"prodcaptain/internal/engine/config"
 	"prodcaptain/internal/engine/loader"
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/engine/textfmt"
 )
 
@@ -121,6 +121,9 @@ func prepareSubWorkflow(
 	parentCtx *model.ExecutionContext,
 	log Logger,
 ) (model.Workflow, *model.ExecutionContext, error) {
+	if err := stateio.CheckInSnapshot(parentCtx.SessionDir, workflowPath); err != nil {
+		return model.Workflow{}, nil, err
+	}
 	workflow, err := loader.LoadWorkflow(workflowPath, loader.Options{IsSubWorkflow: true})
 	if err != nil {
 		return model.Workflow{}, nil, err
@@ -460,20 +463,7 @@ func MergeSessionDecls(ctx *model.ExecutionContext, sessions []model.SessionDecl
 		return nil
 	}
 	for _, decl := range sessions {
-		canonicalAgent, warning := config.CanonicalAgentName(decl.Agent)
-		if warning != nil {
-			EmitAgentDeprecations(ctx, log, []config.Deprecation{*warning})
-		}
-		decl.Agent = canonicalAgent
 		existing, present := ctx.NamedSessionDecls[decl.Name]
-		if present {
-			canonicalExisting, existingWarning := config.CanonicalAgentName(existing)
-			if existingWarning != nil {
-				EmitAgentDeprecations(ctx, log, []config.Deprecation{*existingWarning})
-				existing = canonicalExisting
-				ctx.NamedSessionDecls[decl.Name] = canonicalExisting
-			}
-		}
 		if !present {
 			ctx.NamedSessionDecls[decl.Name] = decl.Agent
 			continue

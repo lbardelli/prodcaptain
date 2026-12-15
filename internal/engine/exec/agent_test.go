@@ -816,7 +816,7 @@ func TestExecuteAgentStep(t *testing.T) {
 			},
 		}
 		ctx.SessionIDs["proposal"] = "session-abc"
-		ctx.SessionProfiles["proposal"] = "planner"
+		ctx.SessionProfiles["proposal"] = "lead"
 		ctx.LastSessionStepID = "proposal"
 		step := model.Step{ID: "specs", Prompt: "continue", Session: model.SessionResume}
 
