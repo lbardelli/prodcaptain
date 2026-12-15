@@ -27,9 +27,7 @@ func ExecuteBuiltinStep(step *model.Step, ctx *model.ExecutionContext, log Logge
 	emitStepStart(ctx, prefix, startTime, map[string]any{"builtin": step.Builtin})
 
 	fail := func(err error) (StepOutcome, error) {
-		RecordPreStartFailure(ctx, step, prefix, err)
-		emitStepEnd(ctx, prefix, startTime, string(OutcomeFailed), map[string]any{"builtin": step.Builtin, "error": err.Error()}, step)
-		return OutcomeFailed, err
+		return endStepOnError(ctx, step, prefix, startTime, err, map[string]any{"builtin": step.Builtin})
 	}
 
 	fn, ok := steps.Lookup(step.Builtin)

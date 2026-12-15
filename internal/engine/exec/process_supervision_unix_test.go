@@ -46,7 +46,7 @@ func TestConfigureAgentCommandCancellationKillsTermIgnoringDescendant(t *testing
 	if err := command.Wait(); err == nil {
 		t.Fatal("canceled command returned no error")
 	}
-	if err := supervisor.ReapCanceled(ctx); err != nil {
+	if err := supervisor.Reap(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -85,16 +85,14 @@ func waitForChildPID(t *testing.T, path string) int {
 	}
 }
 
-func TestReapCanceledAgentGroupReportsSurvivingGroup(t *testing.T) {
+func TestReapAgentGroupReportsSurvivingGroup(t *testing.T) {
 	original := signalProcess
 	defer func() { signalProcess = original }()
 	signalProcess = func(int, syscall.Signal) error { return nil }
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
 	command := &stdexec.Cmd{Process: &os.Process{Pid: 4242}}
 	supervisor := ConfigureAgentCommand(command, AgentProcessSupervision{ProcessGroup: true, TerminationGrace: 20 * time.Millisecond})
 
-	err := supervisor.ReapCanceled(ctx)
+	err := supervisor.Reap()
 
 	if !errors.Is(err, ErrAgentGroupSurvived) || !strings.Contains(err.Error(), "4242") {
 		t.Fatalf("error = %v, want surviving process group 4242", err)
@@ -161,11 +159,9 @@ func countSignals(sent []recordedSignal, signal syscall.Signal) int {
 	return n
 }
 
-func TestReapCanceledDoesNotResendTermAfterCancellation(t *testing.T) {
+func TestReapDoesNotResendTermAfterCancellation(t *testing.T) {
 	var terms atomic.Int32
 	sent := recordSignals(t, func() bool { return terms.Load() > 0 })
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
 	command := &stdexec.Cmd{Process: &os.Process{Pid: 4242}}
 	supervisor := ConfigureAgentCommand(command, AgentProcessSupervision{ProcessGroup: true, TerminationGrace: time.Hour})
 
@@ -173,7 +169,7 @@ func TestReapCanceledDoesNotResendTermAfterCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	terms.Add(1)
-	if err := supervisor.ReapCanceled(ctx); err != nil {
+	if err := supervisor.Reap(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -182,10 +178,8 @@ func TestReapCanceledDoesNotResendTermAfterCancellation(t *testing.T) {
 	}
 }
 
-func TestReapCanceledKeepsCancellationGraceDeadline(t *testing.T) {
+func TestReapKeepsCancellationGraceDeadline(t *testing.T) {
 	sent := recordSignals(t, func() bool { return false })
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
 	command := &stdexec.Cmd{Process: &os.Process{Pid: 4242}}
 	grace := 400 * time.Millisecond
 	supervisor := ConfigureAgentCommand(command, AgentProcessSupervision{ProcessGroup: true, TerminationGrace: grace})
@@ -195,7 +189,7 @@ func TestReapCanceledKeepsCancellationGraceDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(grace / 2)
-	err := supervisor.ReapCanceled(ctx)
+	err := supervisor.Reap()
 	reapedAt := time.Now()
 
 	if !errors.Is(err, ErrAgentGroupSurvived) {
@@ -219,7 +213,7 @@ func TestReapCanceledKeepsCancellationGraceDeadline(t *testing.T) {
 
 // RunAgent calls Cancel after ErrWaitDelay while the context is still live:
 // the agent exited, but a descendant kept an output pipe open.
-func TestReapCanceledForcesGroupCanceledWithLiveContext(t *testing.T) {
+func TestReapForcesGroupCanceledWithLiveContext(t *testing.T) {
 	sent := recordSignals(t, func() bool { return false })
 	command := &stdexec.Cmd{Process: &os.Process{Pid: 4242}}
 	supervisor := ConfigureAgentCommand(command, AgentProcessSupervision{ProcessGroup: true, TerminationGrace: 20 * time.Millisecond})
@@ -227,7 +221,7 @@ func TestReapCanceledForcesGroupCanceledWithLiveContext(t *testing.T) {
 	if err := command.Cancel(); err != nil {
 		t.Fatal(err)
 	}
-	err := supervisor.ReapCanceled(context.Background())
+	err := supervisor.Reap()
 
 	if !errors.Is(err, ErrAgentGroupSurvived) {
 		t.Fatalf("error = %v, want surviving group", err)
@@ -237,16 +231,18 @@ func TestReapCanceledForcesGroupCanceledWithLiveContext(t *testing.T) {
 	}
 }
 
-func TestReapCanceledLeavesCompletedGroupWithoutTermination(t *testing.T) {
-	sent := recordSignals(t, func() bool { return false })
+// Most steps leave nothing behind: their group is already gone, and reaping
+// neither waits nor escalates.
+func TestReapReturnsWhenTheGroupIsAlreadyGone(t *testing.T) {
+	sent := recordSignals(t, func() bool { return true })
 	command := &stdexec.Cmd{Process: &os.Process{Pid: 4242}}
-	supervisor := ConfigureAgentCommand(command, AgentProcessSupervision{ProcessGroup: true})
+	supervisor := ConfigureAgentCommand(command, AgentProcessSupervision{ProcessGroup: true, TerminationGrace: time.Hour})
 
-	if err := supervisor.ReapCanceled(context.Background()); err != nil {
+	if err := supervisor.Reap(); err != nil {
 		t.Fatal(err)
 	}
-	if got := sent(); len(got) != 0 {
-		t.Fatalf("signals sent = %v, want none", got)
+	if got := countSignals(sent(), syscall.SIGKILL); got != 0 {
+		t.Fatalf("SIGKILL sent %d times, want 0", got)
 	}
 }
 
@@ -268,7 +264,7 @@ func TestCancelLeavesSIGKILLToReaping(t *testing.T) {
 	}
 }
 
-func TestReapCanceledHonorsTerminationGrace(t *testing.T) {
+func TestReapHonorsTerminationGrace(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	workdir := t.TempDir()
@@ -287,7 +283,7 @@ func TestReapCanceledHonorsTerminationGrace(t *testing.T) {
 	cancel()
 	_ = command.Wait()
 
-	if err := supervisor.ReapCanceled(ctx); err != nil {
+	if err := supervisor.Reap(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(workdir, "child.done")); err != nil {

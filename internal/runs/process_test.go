@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"prodcaptain/internal/engine/audit"
 	engine "prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/engine/loader"
 	"prodcaptain/internal/engine/runner"
@@ -100,6 +101,38 @@ func TestProcessRunnerTimeoutEndsTheWholeGroup(t *testing.T) {
 		t.Fatalf("stdout = %q, want the child's PID", result.Stdout)
 	}
 	waitFor(t, "the step's child to end", func() bool { return gone(child) })
+}
+
+// A step that ended by itself leaves nothing running either, however it ended.
+func TestProcessRunnerEndsWhatACompletedStepLeftRunning(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		exitCode      int
+	}{
+		{"exit 0", `sleep 600 >/dev/null 2>&1 & echo $!`, 0},
+		{"exit 3", `sleep 600 >/dev/null 2>&1 & echo $!; exit 3`, 3},
+		// The child keeps the step's output open.
+		{"output held", `sleep 600 & echo $!`, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &ProcessRunner{Stdout: io.Discard, Stderr: io.Discard}
+			result, err := r.RunAgent(&engine.AgentProcessOptions{
+				Args: []string{"sh", "-c", tc.command}, CaptureStdout: true,
+				Supervision: engine.AgentProcessSupervision{TerminationGrace: 200 * time.Millisecond},
+			})
+			child, parseErr := strconv.Atoi(strings.TrimSpace(result.Stdout))
+			if parseErr != nil {
+				t.Fatalf("stdout = %q, %v; want the child's PID", result.Stdout, err)
+			}
+			if !gone(child) {
+				_ = syscall.Kill(child, syscall.SIGKILL)
+				t.Errorf("child %d still runs after its step returned", child)
+			}
+			if result.ExitCode != tc.exitCode || (err != nil) != (tc.exitCode < 0) {
+				t.Errorf("result = %+v, %v; want exit code %d", result, err, tc.exitCode)
+			}
+		})
+	}
 }
 
 // A canceled run is an interruption even when the process turns SIGTERM into
@@ -196,6 +229,22 @@ func TestDriverSignalStopsTheRunAndItResumes(t *testing.T) {
 	statePath := filepath.Join(dir, "run", "state.json")
 	if state, err := stateio.ReadState(statePath); err != nil || state.Completed || state.CurrentStep.Nested == nil || state.CurrentStep.Nested.StepID != "long" {
 		t.Fatalf("state = %+v, %v; want the run open at step long", state, err)
+	}
+
+	events, err := os.ReadFile(filepath.Join(dir, "run", audit.EventsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ends := map[string]any{}
+	for line := range strings.Lines(string(events)) {
+		if record, err := audit.ParseRecord([]byte(line)); err != nil {
+			t.Fatal(err)
+		} else if record.Type == audit.EventStepEnd {
+			ends[strings.Join(record.Path, "/")] = record.Data["outcome"]
+		}
+	}
+	if ends["first"] != "success" || ends["long"] != "aborted" {
+		t.Fatalf("step ends = %v, want first success and long aborted", ends)
 	}
 
 	if err := os.WriteFile(filepath.Join(dir, "resumed"), nil, 0o600); err != nil {

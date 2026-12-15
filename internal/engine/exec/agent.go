@@ -84,7 +84,8 @@ func stepProfileName(step *model.Step, ctx *model.ExecutionContext) string {
 // resolveStepProfile resolves the agent profile for the given step.
 // For session:new steps, it resolves from step.Agent. For resume/inherit, it
 // looks up the profile name from the session-originating step.
-// Step-level overrides (Mode, Model, CLI) are applied on top of the profile.
+// The step's Mode is applied on top of the profile. Its CLI and Model are not:
+// the run's pins record which provider and model each role runs on.
 func resolveStepProfile(step *model.Step, ctx *model.ExecutionContext) (*config.ResolvedAgent, error) {
 	cfg, _ := ctx.ProfileStore.(*config.Config)
 	var resolved *config.ResolvedAgent
@@ -111,15 +112,8 @@ func resolveStepProfile(step *model.Step, ctx *model.ExecutionContext) (*config.
 		}
 	}
 
-	// Apply step-level overrides.
 	if step.Mode != "" {
 		resolved.DefaultMode = string(step.Mode)
-	}
-	if step.Model != "" {
-		resolved.Model = step.Model
-	}
-	if step.CLI != "" {
-		resolved.CLI = step.CLI
 	}
 	if override := ctx.AgentOverride; override != nil {
 		if override.Model != "" {
@@ -398,7 +392,7 @@ func ResolveAgentInvocationContext(step *model.Step, ctx *model.ExecutionContext
 		return agentcli.ContextInteractive
 	}
 	mode := resolveModeFromProfile(step, profile)
-	cliName := resolveCLIName(step, profile)
+	cliName := resolveCLIName(profile)
 	invocationContext, err := resolveInvocationContext(step, mode, ctx, cliName, nil)
 	if err != nil {
 		return agentcli.ContextAutonomousHeadless
@@ -406,10 +400,7 @@ func ResolveAgentInvocationContext(step *model.Step, ctx *model.ExecutionContext
 	return invocationContext
 }
 
-func resolveCLIName(step *model.Step, profile *config.ResolvedAgent) string {
-	if step.CLI != "" {
-		return step.CLI
-	}
+func resolveCLIName(profile *config.ResolvedAgent) string {
 	if profile != nil && profile.CLI != "" {
 		return profile.CLI
 	}
@@ -432,7 +423,7 @@ func resolveModeFromProfile(step *model.Step, profile *config.ResolvedAgent) mod
 func resolveAdapterAndSession(
 	step *model.Step, ctx *model.ExecutionContext, profile *config.ResolvedAgent,
 ) (adapter agentcli.Adapter, cliName, sessionID string, isResume bool, err error) {
-	cliName = resolveCLIName(step, profile)
+	cliName = resolveCLIName(profile)
 	adapter, err = agentcli.Get(cliName)
 	if err != nil {
 		return nil, cliName, "", false, err
@@ -789,10 +780,15 @@ func runAgentProcess(runner ProcessRunner, adapter agentcli.Adapter, options *Ag
 		}
 	}
 	result := ProcessResult{ExitCode: directResult.ExitCode}
+	if directResult.DurabilityFailed && err == nil {
+		err = directResult.DurabilityError
+	}
+	// The cancellation can also end the wait for a finished turn to be durable.
+	canceled := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	if canceled && !directResult.Completed && options.Context.Err() != nil {
+		return OutcomeAborted, result, directResult.Started, false, errors.Join(ErrRunInterrupted, err)
+	}
 	if directResult.DurabilityFailed {
-		if err == nil {
-			err = directResult.DurabilityError
-		}
 		return OutcomeFailed, result, directResult.Started, true, err
 	}
 	if directResult.Completed {
@@ -803,10 +799,6 @@ func runAgentProcess(runner ProcessRunner, adapter agentcli.Adapter, options *Ag
 	}
 
 	if err != nil {
-		canceled := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
-		if canceled && options.Context.Err() != nil {
-			return OutcomeAborted, result, directResult.Started, false, errors.Join(ErrRunInterrupted, err)
-		}
 		return OutcomeFailed, result, directResult.Started, !canceled, err
 	}
 

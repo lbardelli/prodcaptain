@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/engine/loader"
+	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
 )
 
@@ -83,6 +85,58 @@ func TestRunRefusesWorkflowsOutsideItsSnapshot(t *testing.T) {
 			t.Fatalf("result = %v, %v, calls = %v, log = %v; want only the gate to run", result, err, process.calls, log.lines)
 		}
 	})
+}
+
+// The run executes the workflow its hash covers, not the parsed one a caller
+// hands in, and a run that names no file of its snapshot does not start (E9).
+func TestRunExecutesTheSnapshotsWorkflow(t *testing.T) {
+	other := model.Workflow{Name: "other", Steps: []model.Step{{ID: "other", Command: "other"}}}
+
+	runDir := t.TempDir()
+	root := snapshotWorkflow(t, runDir, "child-v1.0.yaml")
+	process := &mockRunner{}
+	opts := &Options{WorkflowFile: root, SessionDir: runDir, ProcessRunner: process, GlobExpander: &mockGlob{}, Log: &mockLog{}}
+	if result, err := RunWorkflow(&other, nil, opts); err != nil || result != ResultSuccess {
+		t.Fatalf("run = %v, %v", result, err)
+	}
+	if got := fmt.Sprint(process.calls); !strings.Contains(got, "gate") || !strings.Contains(got, "child") || strings.Contains(got, "other") {
+		t.Errorf("ran %s, want the snapshot's gate and child", got)
+	}
+
+	runDir = t.TempDir()
+	snapshotWorkflow(t, runDir, "child-v1.0.yaml")
+	process = &mockRunner{}
+	opts = &Options{SessionDir: runDir, ProcessRunner: process, GlobExpander: &mockGlob{}, Log: &mockLog{}}
+	if _, err := RunWorkflow(&other, nil, opts); err == nil || !strings.Contains(err.Error(), "names no workflow file") || len(process.calls) != 0 {
+		t.Errorf("without a workflow file: error = %v, calls = %v; want the run refused", err, process.calls)
+	}
+}
+
+// --until is checked against the snapshot's sub-workflows only, before any
+// step starts.
+func TestUntilRefusesASubWorkflowOutsideTheSnapshot(t *testing.T) {
+	outside := writeWorkflowFile(t, t.TempDir(), "outside-v1.0.yaml", "name: outside\nsteps:\n  - id: work\n    command: outside\n")
+	runDir := t.TempDir()
+	ref, err := filepath.Rel(filepath.Join(runDir, stateio.SnapshotDir), outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := snapshotWorkflow(t, runDir, ref)
+	workflow, err := loader.LoadWorkflow(root, loader.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	process := &mockRunner{}
+	_, err = RunWorkflow(&workflow, nil, &Options{
+		WorkflowFile: root, SessionDir: runDir, Until: "call/work", ProcessRunner: process, GlobExpander: &mockGlob{}, Log: &mockLog{},
+	})
+	if err == nil || !strings.Contains(err.Error(), "outside the run snapshot") || len(process.calls) != 0 {
+		t.Fatalf("error = %v, calls = %v; want the run refused before its first step", err, process.calls)
+	}
+	saved := &model.NestedStepState{StepID: "call", Child: &model.NestedStepState{StepID: "work"}}
+	if _, err := nestedUntilCheck(workflow.Steps, runDir, root, []string{"call", "work"}, saved); err == nil || !strings.Contains(err.Error(), "outside the run snapshot") {
+		t.Fatalf("resume check error = %v, want the sub-workflow refused", err)
+	}
 }
 
 // cancelingRunner cancels the run while its first process runs.

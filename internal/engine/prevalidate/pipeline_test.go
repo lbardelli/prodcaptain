@@ -364,6 +364,7 @@ steps:
   - id: changed
     prompt: continue
     session: resume
+    cli: codex
     model: sonnet
   - id: call
     workflow: child-v1.0.yaml
@@ -382,7 +383,8 @@ steps:
 	if got := lookups["claude"]; got != 1 {
 		t.Fatalf("LookPath(claude) calls = %d, want 1", got)
 	}
-	want := []string{"claude|opus|high", "claude|sonnet|high"}
+	// The resumed step runs on the role's pin, whatever its cli and model say.
+	want := []string{"claude|opus|high"}
 	if diff := cmp.Diff(want, probes.calls); diff != "" {
 		t.Fatalf("probe calls mismatch (-want +got):\n%s", diff)
 	}
@@ -428,10 +430,9 @@ steps:
 
 	// probeTriples sorts triples alphabetically by "cli|model|effort" before invoking ProbeModel.
 	want := []string{
-		"claude|haiku|high",    // origin-a
-		"claude|opus|high",     // child inherited from origin-a (model override)
-		"claude|opus|medium",   // child inherited from origin-b — must not be memoized away
-		"claude|sonnet|medium", // origin-b
+		// The child runs on its origin's pin; its own model is ignored.
+		"claude|haiku|high",    // origin-a and its child
+		"claude|sonnet|medium", // origin-b and its child
 	}
 	if diff := cmp.Diff(want, probes.calls); diff != "" {
 		t.Fatalf("probe calls mismatch (-want +got):\n%s", diff)

@@ -587,6 +587,8 @@ func (s *walkState) collectAgent(path string, step *model.Step, currentOrigin, p
 	return nil, nil
 }
 
+// resolveTriple returns what the step will launch. A pinned role keeps its
+// provider and model whatever the step says, as at run time.
 func (s *walkState) resolveTriple(path string, step *model.Step, profileName string) (probeKey, error) {
 	if s.cfg == nil {
 		return probeKey{cli: step.CLI, model: step.Model}, nil
@@ -599,12 +601,6 @@ func (s *walkState) resolveTriple(path string, step *model.Step, profileName str
 			Agent:   profileName,
 			Message: fmt.Sprintf("resolving profile %q: %v", profileName, err),
 		}
-	}
-	if step.CLI != "" {
-		resolved.CLI = step.CLI
-	}
-	if step.Model != "" {
-		resolved.Model = step.Model
 	}
 	return probeKey{cli: resolved.CLI, model: resolved.Model, effort: resolved.Effort}, nil
 }

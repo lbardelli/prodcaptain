@@ -259,7 +259,7 @@ steps:
 		{"dynamic/inner", "no static workflow path"},
 		{"missing", "not found in top-level"},
 	} {
-		err := validateUntilStep(&w, parent, tc.until)
+		err := validateUntilStep(&w, "", parent, tc.until)
 		if tc.wantErr == "" && err != nil {
 			t.Errorf("--until %q: unexpected error %v", tc.until, err)
 		}
@@ -269,7 +269,7 @@ steps:
 	}
 	// A nested --until must name a leaf, not a container.
 	w.Steps = append(w.Steps, model.Step{ID: "outer", Loop: &model.Loop{Max: intPtr(1)}, Steps: []model.Step{{ID: "inner_group", Steps: []model.Step{{ID: "x", Command: "echo"}}}}})
-	if err := validateUntilStep(&w, parent, "outer/inner_group"); err == nil || !strings.Contains(err.Error(), "must name a leaf") {
+	if err := validateUntilStep(&w, "", parent, "outer/inner_group"); err == nil || !strings.Contains(err.Error(), "must name a leaf") {
 		t.Errorf("--until outer/inner_group: error = %v, want a leaf error", err)
 	}
 }

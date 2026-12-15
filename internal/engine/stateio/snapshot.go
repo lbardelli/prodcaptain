@@ -38,11 +38,14 @@ func WorkflowHash(runDir, workflowFile string) (string, error) {
 
 // CheckInSnapshot refuses a workflow file outside the run's snapshot, so a run
 // never executes a workflow its hash does not cover. Links are resolved first.
-// A run folder without a snapshot accepts any file.
+// A run folder without a snapshot accepts any file, and none at all.
 func CheckInSnapshot(runDir, workflowFile string) error {
 	snapshot, err := openSnapshot(runDir)
-	if err != nil || snapshot == "" || workflowFile == "" {
+	if err != nil || snapshot == "" {
 		return err
+	}
+	if workflowFile == "" {
+		return fmt.Errorf("the run names no workflow file in its snapshot %s", snapshot)
 	}
 	resolved, err := filepath.Abs(workflowFile)
 	if err == nil {
@@ -56,6 +59,12 @@ func CheckInSnapshot(runDir, workflowFile string) error {
 		return fmt.Errorf("workflow %s is outside the run snapshot %s", workflowFile, snapshot)
 	}
 	return nil
+}
+
+// HasSnapshot reports whether the run folder has a snapshot.
+func HasSnapshot(runDir string) (bool, error) {
+	snapshot, err := openSnapshot(runDir)
+	return snapshot != "", err
 }
 
 // openSnapshot returns the resolved path of the run's snapshot, or "" when the

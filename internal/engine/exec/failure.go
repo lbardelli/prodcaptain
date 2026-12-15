@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/engine/model"
@@ -16,6 +17,31 @@ import (
 // started, replacing any earlier failure.
 func RecordPreStartFailure(ctx *model.ExecutionContext, step *model.Step, prefix string, err error) {
 	ctx.LastFailure = &model.FailureRecord{StepID: step.ID, Prefix: prefix, Stderr: err.Error()}
+}
+
+// errorOutcome is how a step whose work returned err ends: aborted when the
+// run was canceled, so it can resume, and failed otherwise.
+func errorOutcome(err error) StepOutcome {
+	if errors.Is(err, ErrRunInterrupted) {
+		return OutcomeAborted
+	}
+	return OutcomeFailed
+}
+
+// endStepOnError emits the step_end of a step whose work returned err, with
+// the error added to data. Only a failed step leaves a failure record: a
+// canceled run has nothing to repair or report.
+func endStepOnError(ctx *model.ExecutionContext, step *model.Step, prefix string, startTime time.Time, err error, data map[string]any) (StepOutcome, error) {
+	outcome := errorOutcome(err)
+	if outcome == OutcomeFailed {
+		RecordPreStartFailure(ctx, step, prefix, err)
+	}
+	if data == nil {
+		data = map[string]any{}
+	}
+	data["error"] = err.Error()
+	emitStepEnd(ctx, prefix, startTime, string(outcome), data, step)
+	return outcome, err
 }
 
 // recordCheckFailure updates ctx.LastFailure from a shell or script check's

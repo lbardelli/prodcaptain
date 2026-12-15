@@ -2,6 +2,7 @@ package audit
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -259,9 +260,16 @@ func TestLoggerMovesLargeTextToAFile(t *testing.T) {
 }
 
 func TestRecordTextReportsUnusableFile(t *testing.T) {
-	for _, file := range []string{"steps/gone.txt", "../outside.txt", "/etc/hosts", ""} {
+	base := t.TempDir()
+	runDir, outside := filepath.Join(base, "run"), filepath.Join(base, "outside.txt")
+	if err := errors.Join(os.Mkdir(runDir, 0o700), os.WriteFile(outside, []byte("secret"), 0o600),
+		os.Symlink(outside, filepath.Join(runDir, "link.txt")), os.Symlink(base, filepath.Join(runDir, "steps"))); err != nil {
+		t.Fatal(err)
+	}
+	// The last two are links that leave the run folder: a file and a folder.
+	for _, file := range []string{"gone.txt", "../outside.txt", outside, "", "link.txt", "steps/outside.txt"} {
 		record := Record{Seq: 7, Data: map[string]any{"stdout": map[string]any{"file": file}}}
-		if text, err := record.Text(t.TempDir(), "stdout"); err == nil {
+		if text, err := record.Text(runDir, "stdout"); err == nil {
 			t.Errorf("file %q read as %q, want an error", file, text)
 		}
 	}

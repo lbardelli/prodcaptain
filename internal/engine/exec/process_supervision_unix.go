@@ -3,7 +3,6 @@
 package exec
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -60,16 +59,15 @@ func (s *AgentGroupSupervisor) cancel() error {
 // signalProcess is a test seam: a group that survives SIGKILL cannot be staged.
 var signalProcess = syscall.Kill
 
-// ReapCanceled blocks until a canceled invocation's process group is gone. The
-// direct child can exit while descendants are still running, so it terminates
-// the group unless cancellation already did, waits out the grace period that
-// SIGTERM started, and then forces it. A group that outlives the bounded wait
-// after SIGKILL is reported. Cancellation only sends SIGTERM: escalation lives
-// here alone, because only reaping knows whether the group is gone, and a
-// process-group ID may be reused once it is. Call it after the command has been
-// waited on; it does nothing unless the context was canceled or Cancel sent the
-// group SIGTERM, which can happen with a live context after ErrWaitDelay.
-func (s *AgentGroupSupervisor) ReapCanceled(ctx context.Context) error {
+// Reap blocks until the invocation's process group is gone, however the direct
+// child ended: it can exit, successfully too, while descendants are still
+// running. Reap terminates the group unless cancellation already did, waits out
+// the grace period that SIGTERM started, and then forces it. A group that
+// outlives the bounded wait after SIGKILL is reported. Cancellation only sends
+// SIGTERM: escalation lives here alone, because only reaping knows whether the
+// group is gone. Call it right after the command has been waited on, because a
+// process-group ID may be reused once the group is gone.
+func (s *AgentGroupSupervisor) Reap() error {
 	if s == nil || s.command.Process == nil {
 		return nil
 	}
@@ -78,9 +76,6 @@ func (s *AgentGroupSupervisor) ReapCanceled(ctx context.Context) error {
 	termDeadline := s.termDeadline
 	s.mu.Unlock()
 	if termDeadline.IsZero() {
-		if ctx.Err() == nil {
-			return nil
-		}
 		if errors.Is(signalProcess(-processGroupID, syscall.SIGTERM), syscall.ESRCH) {
 			return nil
 		}

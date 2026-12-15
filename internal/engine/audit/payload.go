@@ -133,12 +133,20 @@ func (r *Record) Text(runDir, field string) (string, error) {
 		return text, nil
 	}
 	file, _ := ref["file"].(string)
-	if !filepath.IsLocal(file) {
-		return "", fmt.Errorf("event %d: %s names no file of the run folder", r.Seq, field)
-	}
-	text, err := os.ReadFile(filepath.Join(runDir, file)) // #nosec G304 -- the path is checked to stay in the run folder
+	text, err := readInFolder(runDir, file)
 	if err != nil {
 		return "", fmt.Errorf("event %d: read %s: %w", r.Seq, field, err)
 	}
 	return string(text), nil
+}
+
+// readInFolder reads a file of folder. It refuses a path or a link that leaves
+// the folder.
+func readInFolder(folder, file string) ([]byte, error) {
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.ReadFile(file)
 }

@@ -19,6 +19,7 @@ import (
 	"prodcaptain/internal/engine/control"
 	"prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/engine/interactive"
+	"prodcaptain/internal/engine/loader"
 	"prodcaptain/internal/engine/metrics"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/runlock"
@@ -261,6 +262,15 @@ func canonicalDirectory(dirPath string) (string, error) {
 		return "", fmt.Errorf("%s is not a directory", dirPath)
 	}
 	return canonical, nil
+}
+
+// loadCheckedWorkflow loads a workflow file the run may execute: with a
+// snapshot in the run folder, only one inside it.
+func loadCheckedWorkflow(runDir, workflowFile string, opts loader.Options) (model.Workflow, error) {
+	if err := stateio.CheckInSnapshot(runDir, workflowFile); err != nil {
+		return model.Workflow{}, err
+	}
+	return loader.LoadWorkflow(workflowFile, opts)
 }
 
 // workflowHash checks that the run's workflow may be executed and hashes it.
@@ -999,8 +1009,23 @@ func markStateCompleted(sessionDir string, warningCount int) error {
 // PrepareRun initializes the session directory, writes the lock file, opens
 // the audit logger, and emits run_start. Returns a RunHandle with SessionDir
 // exposed so callers can construct the TUI before execution starts.
+//
+// When the run folder has a snapshot, the workflow is loaded from
+// opts.WorkflowFile in it and the one given is ignored, so the run executes
+// what its hash covers.
 func PrepareRun(workflow *model.Workflow, params map[string]string, opts *Options) (*RunHandle, error) {
-	if err := validateUntilStep(workflow, opts.WorkflowFile, opts.Until); err != nil {
+	hasSnapshot, err := stateio.HasSnapshot(opts.SessionDir)
+	if err != nil {
+		return nil, err
+	}
+	if hasSnapshot {
+		loaded, err := loadCheckedWorkflow(opts.SessionDir, opts.WorkflowFile, loader.Options{})
+		if err != nil {
+			return nil, err
+		}
+		workflow = &loaded
+	}
+	if err := validateUntilStep(workflow, opts.SessionDir, opts.WorkflowFile, opts.Until); err != nil {
 		return nil, err
 	}
 

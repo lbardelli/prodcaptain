@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"errors"
 	"fmt"
 	"time"
 	"unicode/utf8"
@@ -133,6 +134,9 @@ func runShellProcess(step *model.Step, ctx *model.ExecutionContext, runner Proce
 		},
 	})
 	if err != nil {
+		if ctx.Interrupted() {
+			err = errors.Join(ErrRunInterrupted, err)
+		}
 		return ProcessResult{}, false, err
 	}
 	return ProcessResult{ExitCode: terminalResult.ExitCode}, false, nil
@@ -227,9 +231,7 @@ func ExecuteShellStep(
 
 	run := runPreparedShellCheck(step, ctx, runner, prep)
 	if run.RunErr != nil {
-		RecordPreStartFailure(ctx, step, prefix, run.RunErr)
-		emitStepEnd(ctx, prefix, startTime, "failed", map[string]any{"error": run.RunErr.Error()}, step)
-		return OutcomeFailed, run.RunErr
+		return endStepOnError(ctx, step, prefix, startTime, run.RunErr, nil)
 	}
 
 	if run.UseCapture {

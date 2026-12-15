@@ -22,9 +22,10 @@ import (
 const DefaultStepTimeout = 30 * time.Minute
 
 // ProcessRunner starts the engine's step processes (change E7). Each process
-// gets its own process group and its own timeout. When the run's context is
-// canceled or the timeout expires, the whole group gets SIGTERM, then SIGKILL
-// after the grace period, so no descendant outlives its step.
+// gets its own process group and its own timeout. When the process ends, the
+// run's context is canceled or the timeout expires, the whole group gets
+// SIGTERM, then SIGKILL after the grace period, so no process of the group
+// outlives its step.
 //
 // The driver cancels the context on a shutdown signal
 // (engine.ShutdownSignalContext), and passes the same context to the engine
@@ -131,7 +132,7 @@ func (r *ProcessRunner) run(p *process) (result engine.ProcessResult, err error)
 		p.started()
 	}
 	waitErr := c.Wait()
-	reapErr := supervisor.ReapCanceled(ctx)
+	reapErr := supervisor.Reap()
 	result = engine.ProcessResult{Started: true, ExitCode: -1, Stdout: stdout.String(), Stderr: stderr.String()}
 
 	// Wait returns nil only when the process succeeded on its own: one that
