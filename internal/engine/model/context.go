@@ -228,6 +228,10 @@ type ExecutionContext struct {
 	// WorkflowResumed is true when the workflow was started via --resume.
 	// It is consumed (cleared) after the first agent step uses it.
 	WorkflowResumed bool
+	// NewSessionOnResume makes the session: new step that consumes
+	// WorkflowResumed start a new session, instead of attaching to the one
+	// its interrupted attempt started.
+	NewSessionOnResume bool
 
 	// SuspendHook is called just before an interactive step takes over the
 	// terminal. Nil in non-TUI callers (tests, library use).
@@ -520,6 +524,7 @@ func NewLoopIterationContext(parent *ExecutionContext, opts LoopIterationOptions
 		Control:                  parent.Control,
 		InteractiveAttempt:       parent.InteractiveAttempt,
 		WorkflowResumed:          parent.WorkflowResumed,
+		NewSessionOnResume:       parent.NewSessionOnResume,
 		FlushState:               parent.FlushState,
 		SuspendHook:              parent.SuspendHook,
 		ResumeHook:               parent.ResumeHook,
@@ -578,6 +583,7 @@ func NewRepairAttemptContext(owner *ExecutionContext, checkID string, attempt in
 		Control:                  owner.Control,
 		InteractiveAttempt:       owner.InteractiveAttempt,
 		WorkflowResumed:          owner.WorkflowResumed,
+		NewSessionOnResume:       owner.NewSessionOnResume,
 		FlushState:               owner.FlushState,
 		SuspendHook:              owner.SuspendHook,
 		ResumeHook:               owner.ResumeHook,
@@ -658,6 +664,7 @@ func NewSubWorkflowContext(parent *ExecutionContext, opts *SubWorkflowContextOpt
 		Control:                  parent.Control,
 		InteractiveAttempt:       parent.InteractiveAttempt,
 		WorkflowResumed:          parent.WorkflowResumed,
+		NewSessionOnResume:       parent.NewSessionOnResume,
 		FlushState:               parent.FlushState,
 		SuspendHook:              parent.SuspendHook,
 		ResumeHook:               parent.ResumeHook,

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 
 	"prodcaptain/internal/engine/interactive"
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/engine/runlock"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/profile"
@@ -132,11 +134,11 @@ func lifecycle(t *testing.T, dir string) model.Lifecycle {
 	return state.Lifecycle
 }
 
-// startGroup starts a process in its own group, as a step's is, and reaps it
-// when it ends, so an ended group is gone at once.
-func startGroup(t *testing.T) (model.ProcessGroup, <-chan struct{}) {
+// startGroup starts a shell script in its own group, as a step's process is,
+// and reaps its leader when it ends, so an ended group is gone at once.
+func startGroup(t *testing.T, script string) (model.ProcessGroup, <-chan struct{}) {
 	t.Helper()
-	cmd := exec.Command("sleep", "60")
+	cmd := exec.Command("sh", "-c", script)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -155,20 +157,22 @@ func groupGone(pgid int) bool { return errors.Is(syscall.Kill(-pgid, 0), syscall
 
 // P13: the driver is detached. Killing the process group of the command that
 // started it, as closing its terminal does, leaves the run going to the end.
+// The run waits for its gate file, created only once the parent is dead.
 func TestDriverSurvivesParentDeath(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	dir := f.create(t, `name: flow
 params:
+  - name: gate
   - name: out
 steps:
   - id: first
     command: "echo first >> {{out}}"
   - id: wait
-    command: sleep 2
+    command: "while [ ! -f {{gate}} ]; do sleep 0.05; done"
   - id: last
     command: "echo last >> {{out}}"
-`, map[string]string{"out": f.out})
+`, nil)
 
 	self, err := os.Executable()
 	if err != nil {
@@ -199,6 +203,11 @@ steps:
 		t.Fatal(err)
 	}
 	_ = parent.Wait()
+	info, err = Status(dir)
+	wantStatus(t, info, err, Running)
+	if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	waitFor(t, "the run to end", func() bool { info, err = Status(dir); return err != nil || info.Status != Running })
 	wantStatus(t, info, err, Completed)
 	wantOut(t, f, "first\nlast\n")
@@ -272,6 +281,9 @@ func TestParkAndResume(t *testing.T) {
 	}
 	if want := []string{ActionResume, ActionStop, ActionAbandon}; !slices.Equal(info.Actions, want) || info.Step != "gate" {
 		t.Errorf("parked run: actions %v at %q, want %v at gate", info.Actions, info.Step, want)
+	}
+	if _, err := Rerun(dir, f.spec(gateFlow("after"), nil), LaunchOptions{Wait: true}); !errors.Is(err, ErrActive) {
+		t.Errorf("rerun of a parked run = %v, want ErrActive", err)
 	}
 
 	info, err = Stop(dir)
@@ -362,6 +374,9 @@ steps:
 `, nil)
 	info, err := Status(dir)
 	wantStatus(t, info, err, Interrupted) // created; no driver has started it
+	if _, err := Rerun(dir, f.spec("", nil), LaunchOptions{Wait: true}); !errors.Is(err, ErrActive) {
+		t.Errorf("rerun of an interrupted run = %v, want ErrActive", err)
+	}
 
 	info, err = Launch(dir, LaunchOptions{})
 	wantStatus(t, info, err, Running)
@@ -401,8 +416,8 @@ func TestOrphanGroupStartTimeMatch(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	dir := f.create(t, gateFlow("x"), nil)
-	orphan, orphanEnded := startGroup(t)
-	reused, _ := startGroup(t)
+	orphan, orphanEnded := startGroup(t, "exec sleep 60")
+	reused, _ := startGroup(t, "exec sleep 60")
 	reused.StartTime = "1.000000" // the PID was recorded for an older process
 	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Groups = []model.ProcessGroup{orphan, reused} }); err != nil {
 		t.Fatal(err)
@@ -422,6 +437,218 @@ func TestOrphanGroupStartTimeMatch(t *testing.T) {
 	}
 	if l := lifecycle(t, dir); len(l.Groups) != 0 {
 		t.Errorf("the stopped run still records groups %+v", l.Groups)
+	}
+}
+
+// J5.3: an orphaned group whose leader exits on SIGTERM while a member
+// ignores it is ended whole, with SIGKILL, before stop reports the run
+// stopped.
+func TestOrphanGroupMemberOutlivesLeader(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	dir := f.create(t, gateFlow("x"), nil)
+	ready := filepath.Join(t.TempDir(), "ready")
+	group, leaderEnded := startGroup(t, "trap 'exit 0' TERM; (trap '' TERM; touch '"+ready+"'; exec sleep 60) & wait")
+	waitFor(t, "the member that ignores SIGTERM", func() bool { _, err := os.Stat(ready); return err == nil })
+	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Groups = []model.ProcessGroup{group} }); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := Stop(dir)
+	wantStatus(t, info, err, Stopped)
+	select {
+	case <-leaderEnded:
+	default:
+		t.Fatal("the group's leader is still running")
+	}
+	if !groupGone(group.PGID) {
+		t.Fatalf("stop reported the run stopped while a member of the orphaned group %d still runs", group.PGID)
+	}
+}
+
+// J5.3: when an orphaned group can't be ended, abandon records nothing: the
+// run stays open with its groups recorded, and the retry ends them.
+// Not parallel: it replaces endOrphan.
+func TestOrphanCleanupFailureKeepsGroups(t *testing.T) {
+	f := newFixture(t)
+	dir := f.create(t, gateFlow("x"), nil)
+	group, ended := startGroup(t, "exec sleep 60")
+	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Groups = []model.ProcessGroup{group} }); err != nil {
+		t.Fatal(err)
+	}
+	actual := endOrphan
+	t.Cleanup(func() { endOrphan = actual })
+	failure := errors.New("injected cleanup failure")
+	endOrphan = func(model.ProcessGroup) error { return failure }
+
+	if _, err := Abandon(dir); !errors.Is(err, failure) {
+		t.Fatalf("abandon with a failed cleanup = %v, want the failure", err)
+	}
+	info, err := Status(dir)
+	wantStatus(t, info, err, Interrupted)
+	if closed, err := runlock.IsClosed(dir); closed || err != nil {
+		t.Errorf("the failed abandon closed the run (%v, %v)", closed, err)
+	}
+	if l := lifecycle(t, dir); len(l.Groups) != 1 || l.Groups[0] != group {
+		t.Fatalf("after the failed cleanup the run records groups %+v, want %+v", l.Groups, group)
+	}
+
+	endOrphan = actual
+	result, err := Abandon(dir)
+	wantStatus(t, result.Info, err, Abandoned)
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the retry did not end the surviving group")
+	}
+	if l := lifecycle(t, dir); len(l.Groups) != 0 {
+		t.Errorf("the abandoned run still records groups %+v", l.Groups)
+	}
+}
+
+// A control command that read the run before its driver ended re-checks the
+// status under the run lock, and changes nothing once the run has completed.
+func TestSettleRechecksUnderLock(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := f.create(t, gateFlow("x"), nil)
+	info, err := Launch(dir, LaunchOptions{Wait: true})
+	wantStatus(t, info, err, Completed)
+	for _, action := range []string{ActionStop, ActionResume, ActionAbandon} {
+		err := settle(dir, action, func(l *model.Lifecycle) { l.Status = model.StatusStopped })
+		if !errors.Is(err, ErrCompleted) {
+			t.Errorf("%s settled on a completed run: %v, want ErrCompleted", action, err)
+		}
+	}
+	info, err = Status(dir)
+	wantStatus(t, info, err, Completed)
+}
+
+// F1: a driver that paused between reading a fresh run and taking its lock
+// re-checks the run under the lock. It runs nothing once another command has
+// abandoned the run, or another driver has completed it.
+func TestDelayedFreshDriver(t *testing.T) {
+	t.Parallel()
+	race := func(t *testing.T, dir string, meanwhile func()) error {
+		t.Helper()
+		paused, resume, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+		go func() {
+			done <- driveRun(context.Background(), dir, io.Discard, func() { close(paused); <-resume })
+		}()
+		<-paused
+		meanwhile()
+		close(resume)
+		return <-done
+	}
+	gated := func(t *testing.T) (fixture, string) {
+		f := newFixture(t)
+		if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return f, f.create(t, gateFlow("ran"), nil)
+	}
+
+	t.Run("abandoned meanwhile", func(t *testing.T) {
+		t.Parallel()
+		f, dir := gated(t)
+		err := race(t, dir, func() {
+			result, err := Abandon(dir)
+			wantStatus(t, result.Info, err, Abandoned)
+		})
+		if !errors.Is(err, ErrClosed) {
+			t.Errorf("the delayed driver = %v, want ErrClosed", err)
+		}
+		wantOut(t, f, "")
+		info, err := Status(dir)
+		wantStatus(t, info, err, Abandoned)
+	})
+	t.Run("completed meanwhile", func(t *testing.T) {
+		t.Parallel()
+		f, dir := gated(t)
+		err := race(t, dir, func() {
+			info, err := Launch(dir, LaunchOptions{Wait: true})
+			wantStatus(t, info, err, Completed)
+		})
+		if err != nil {
+			t.Errorf("the delayed driver = %v, want it to find the run completed", err)
+		}
+		wantOut(t, f, "ran\n")
+		info, err := Status(dir)
+		wantStatus(t, info, err, Completed)
+	})
+}
+
+// F5, F6: the detached driver opens the run folder the launch named, even by
+// a relative path, as a relative PRODCAPTAIN_HOME names it; and a driver that
+// fails before it takes the run makes the launch fail, pointing to its log.
+func TestLaunchDriver(t *testing.T) {
+	t.Parallel()
+	t.Run("relative run folder", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dir := f.create(t, gateFlow("ran"), nil)
+		cwd, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rel, err := filepath.Rel(cwd, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := Launch(rel, LaunchOptions{Wait: true})
+		wantStatus(t, info, err, Completed)
+		wantOut(t, f, "ran\n")
+	})
+	t.Run("driver fails", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		dir := f.create(t, gateFlow("x"), nil)
+		if err := os.Remove(filepath.Join(dir, profile.PinsFile)); err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range []LaunchOptions{{}, {Wait: true}} {
+			if _, err := Launch(dir, o); err == nil || !strings.Contains(err.Error(), filepath.Join(dir, DriverLog)) {
+				t.Errorf("launch (wait %v) of a run its driver can't start = %v, want an error naming driver.log", o.Wait, err)
+			}
+		}
+	})
+}
+
+// F10: a run at an interactive step can't be resumed until attach comes, and
+// its actions say so, whether it is parked there or was stopped there.
+func TestTerminalParkActions(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	dir := f.create(t, gateFlow("x"), nil)
+	park := &model.Park{Kind: model.ParkTerminal, Step: "gate"}
+	for _, c := range []struct {
+		status  model.RunStatus
+		want    string
+		actions []string
+	}{
+		{model.StatusParked, string(model.ParkTerminal), []string{ActionStop, ActionAbandon}},
+		{model.StatusStopped, Stopped, []string{ActionRerun, ActionAbandon}},
+	} {
+		if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status, l.Park = c.status, park }); err != nil {
+			t.Fatal(err)
+		}
+		info, err := Status(dir)
+		wantStatus(t, info, err, c.want)
+		if !slices.Equal(info.Actions, c.actions) {
+			t.Errorf("%s run at a terminal park allows %v, want %v", c.want, info.Actions, c.actions)
+		}
+		if _, err := Resume(dir, LaunchOptions{Wait: true}); !errors.Is(err, ErrAttach) {
+			t.Errorf("resume of a %s run at a terminal park = %v, want ErrAttach", c.want, err)
+		}
+	}
+	if _, err := Rerun(dir, f.spec(gateFlow("x"), nil), LaunchOptions{Wait: true}); err != nil {
+		t.Errorf("rerun of a run stopped at a terminal park = %v, want it allowed", err)
 	}
 }
 
@@ -476,12 +703,32 @@ func TestAbandonReleasesClaim(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	writeClaim(info.ID)
-
+	// A claim that can't be read fails the release, after the run shows
+	// abandoned. Abandoning again, once the claim is fixed, releases it, and
+	// writes the closed marker a crash may have lost.
+	owner := filepath.Join(claim.Dir(gitDir), "owner.json")
+	if err := os.MkdirAll(owner, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	result, err := Abandon(dir)
+	if err == nil || result.Status != Abandoned || result.ClaimReleased {
+		t.Fatalf("abandon with an unreadable claim = %q (released %v), %v; want abandoned and the release error", result.Status, result.ClaimReleased, err)
+	}
+	if err := os.Remove(owner); err != nil {
+		t.Fatal(err)
+	}
+	writeClaim(info.ID)
+	if err := os.Remove(filepath.Join(dir, runlock.ClosedMarkerName)); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err = Abandon(dir)
 	wantStatus(t, result.Info, err, Abandoned)
 	if !result.ClaimReleased {
 		t.Error("abandon did not report the claim released")
+	}
+	if closed, err := runlock.IsClosed(dir); !closed || err != nil {
+		t.Errorf("the repeated abandon left the run without its closed marker (%v, %v)", closed, err)
 	}
 	if _, err := os.Stat(claim.Dir(gitDir)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the claim folder is still there (%v)", err)

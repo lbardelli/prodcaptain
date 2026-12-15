@@ -119,7 +119,7 @@ This build ships no workflow yet, so `run` names the ones it has and refuses. Th
   - `state.json` (where the run is), `events.jsonl` (what happened), `metrics.json` (time and usage per step), `steps/` (each step's larger inputs and outputs) and `driver.log` (the driver's output).
 
   Run folders are kept until you delete them.
-- **The driver.** `run` starts a driver process for the run and returns once the driver has it. The driver is detached: closing the terminal or VS Code doesn't stop the run. When the run needs you, it parks and the driver exits, so a waiting run costs nothing.
+- **The driver.** `run` starts a driver process for the run and returns once the driver has it. The driver is detached: closing the terminal or VS Code doesn't stop the run. When the run needs you, it parks and the driver exits, so a waiting run costs nothing. A driver that fails before it takes the run, or doesn't take it within 10 seconds, makes the command fail, and the error names its `driver.log`.
   - `--wait` returns only when the run has parked or ended.
   - `--foreground` runs the driver in your terminal, for debugging. Its output goes to stderr and `driver.log`; Ctrl-C stops the run.
 
@@ -139,7 +139,7 @@ A run shows one status, and the actions it allows:
 | `interrupted` | its driver died, for example in a crash or a reboot, or never started | `resume`, `stop`, `abandon` |
 | `approval`, `form`, `blocked`, `quota` | it is parked, waiting for you; `status` gives the reason and the next action | `resume`, `stop`, `abandon` |
 | `terminal` | it is parked at an interactive step, which needs a terminal | `stop`, `abandon` |
-| `stopped` | you stopped it | `resume`, `rerun`, `abandon` |
+| `stopped` | you stopped it | `resume`, `rerun`, `abandon`; at an interactive step, `rerun`, `abandon` |
 | `failed` | a step failed; `status` gives the reason | `resume`, `rerun`, `abandon` |
 | `completed` | it finished | `rerun` |
 | `abandoned` | you abandoned it | `rerun` |
@@ -156,9 +156,9 @@ prodcaptain abandon <run>
 ```
 
 - **`stop`** stops a running run: the step's processes get SIGTERM, then SIGKILL 3 seconds later. The run shows `stopped`, and its files, commits and pull request stay. Stopping an interrupted or parked run records it as stopped; stopping a run that isn't active only shows its status.
-- **`resume`** continues the run from its incomplete step, which runs again from the start, from the run's own snapshot and pins. A parked step checks again whether its cause is fixed, and parks again if not. Resuming an interrupted run first ends the processes its dead driver left, but only those whose recorded start time still matches, so an unrelated process that reuses a process ID is never touched.
+- **`resume`** continues the run from its incomplete step, which runs again from the start, from the run's own snapshot and pins. An agent step starts a new session; the steps that completed keep theirs. A parked step checks again whether its cause is fixed, and parks again if not. Resuming an interrupted run first ends the processes its dead driver left, but only those whose recorded start time still matches, so an unrelated process that reuses a process ID is never touched. Every process of such a group is ended before the run continues; when one can't be, the command fails and the run keeps the group recorded, so running it again retries.
 - **`rerun`** starts a new run of the same workflow, with the same parameters, on the same project. It takes the current workflows, settings and profile, and its `run.json` names the old run. The old run stays as it was.
-- **`abandon`** closes the run for good: it shows `abandoned`, can no longer be resumed, and releases the worktree claim it holds. Nothing is rolled back.
+- **`abandon`** closes the run for good: it shows `abandoned`, can no longer be resumed, and releases the worktree claim it holds. Nothing is rolled back. If releasing the claim fails, the run still shows `abandoned`; fix the cause and run `abandon` again, which finishes the release.
 
 A command that a run's status doesn't allow is refused with the kind `run_active`, `run_completed` or `run_closed`, and names the command to use instead. With `--json`, the document names the run in `run_id`.
 

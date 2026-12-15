@@ -444,7 +444,9 @@ func resolveAdapterAndSession(
 	// a preset so the CLI creates the session with that ID on this attempt.
 	// Adapters without agentcli.SessionStore retain the original fresh-session
 	// behavior to avoid resuming sessions whose existence can't be verified.
-	if !isResume && step.Session == model.SessionNew {
+	// A run that starts a new session on resume (J5.3) skips this for the
+	// step the resume re-enters.
+	if !isResume && step.Session == model.SessionNew && (!ctx.WorkflowResumed || !ctx.NewSessionOnResume) {
 		if persisted := ctx.SessionIDs[step.ID]; persisted != "" {
 			if store, ok := adapter.(agentcli.SessionStore); ok {
 				sessionID = persisted

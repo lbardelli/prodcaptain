@@ -301,7 +301,7 @@ func runError(err error, id string) error {
 	switch {
 	case errors.Is(err, runs.ErrNotFound):
 		return &Error{Kind: KindRunNotFound, Message: err.Error(), Next: "prodcaptain runs"}
-	case errors.Is(err, runs.ErrRunning):
+	case errors.Is(err, runs.ErrRunning), errors.Is(err, runs.ErrActive):
 		return &Error{Kind: KindRunActive, Message: err.Error(), Next: "prodcaptain stop " + id}
 	case errors.Is(err, runs.ErrClosed):
 		return &Error{Kind: KindRunClosed, Message: err.Error(), Next: "prodcaptain rerun " + id}

@@ -145,6 +145,8 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		Resume:                 true,
 		BeforeResumeLock:       opts.BeforeResumeLock,
 		ResumeSnapshot:         snapshot,
+		CheckLocked:            opts.CheckLocked,
+		NewSessionOnResume:     opts.NewSessionOnResume,
 		preparedHash:           hash,
 		IntakeHandoffContents:  state.IntakeHandoffContents,
 		IntakeHandoffDelivered: intakeHandoffDelivered,

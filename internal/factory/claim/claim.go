@@ -31,13 +31,27 @@ func Dir(gitDir string) string { return filepath.Join(gitDir, "factory-claim") }
 // lockPath is the flock every claim change is made under.
 func lockPath(gitDir string) string { return filepath.Join(gitDir, "factory-claim.lock") }
 
-// GitDir is the git folder of the worktree at dir.
+// ErrNoCheckout is a worktree folder that no longer exists, or that git says
+// is not a repository: it holds no claim.
+var ErrNoCheckout = errors.New("no git checkout")
+
+// GitDir is the git folder of the worktree at dir. Any failure other than
+// ErrNoCheckout leaves open whether the worktree holds a claim.
 func GitDir(dir string) (string, error) {
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("%w: %s is gone", ErrNoCheckout, dir)
+	}
 	cmd := exec.Command("git", "rev-parse", "--absolute-git-dir")
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "LC_ALL=C") // git's message, read below, in English
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("find the git folder of %s: %w", dir, err)
+		if strings.Contains(stderr.String(), "not a git repository") {
+			return "", fmt.Errorf("%w: %s", ErrNoCheckout, dir)
+		}
+		return "", fmt.Errorf("find the git folder of %s: %w: %s", dir, err, strings.TrimSpace(stderr.String()))
 	}
 	return strings.TrimSuffix(string(out), "\n"), nil
 }

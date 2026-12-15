@@ -53,9 +53,10 @@ steps:
 	}
 
 	handle, err := PrepareResume(filepath.Join(dir, "state.json"), &Options{
-		ProcessRunner: &mockRunner{},
-		GlobExpander:  &mockGlob{},
-		Log:           &mockLog{},
+		ProcessRunner:      &mockRunner{},
+		GlobExpander:       &mockGlob{},
+		Log:                &mockLog{},
+		NewSessionOnResume: true,
 	})
 	if err != nil {
 		t.Fatalf("PrepareResume: %v", err)
@@ -63,6 +64,9 @@ steps:
 	defer finalizeRun(handle.rs, ResultStopped)
 	if got := handle.rs.workflow.Steps[0].Command; got != "echo v1" {
 		t.Fatalf("resumed command = %q, want exact recorded v1 command", got)
+	}
+	if !handle.rs.ctx.WorkflowResumed || !handle.rs.ctx.NewSessionOnResume {
+		t.Fatal("the resume dropped the caller's new-session policy")
 	}
 }
 
@@ -149,6 +153,23 @@ func TestResumeRetentionExclusion(t *testing.T) {
 		if !errors.Is(err, ErrResumeStateChanged) {
 			t.Fatalf("got %v", err)
 		}
+	})
+	t.Run("refused by the caller under the lock", func(t *testing.T) {
+		session := newRun()
+		refused := errors.New("refused under the lock")
+		_, err := PrepareResume(filepath.Join(session, "state.json"), &Options{CheckLocked: func() error {
+			if pid, err := runlock.Acquire(session); err != nil || pid != os.Getpid() {
+				t.Errorf("CheckLocked ran without this process holding the run lock: pid=%d err=%v", pid, err)
+			}
+			return refused
+		}})
+		if !errors.Is(err, refused) {
+			t.Fatalf("got %v", err)
+		}
+		if pid, err := runlock.Acquire(session); err != nil || pid != 0 {
+			t.Fatalf("the refused resume kept the run lock: pid=%d err=%v", pid, err)
+		}
+		runlock.Delete(session)
 	})
 }
 

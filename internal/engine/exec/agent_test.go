@@ -641,6 +641,35 @@ func TestExecuteAgentStep(t *testing.T) {
 		}
 	})
 
+	t.Run("session:new step starts a new session on resume when the run asks for one", func(t *testing.T) {
+		// J5.3: ProdCaptain's resume re-runs the incomplete agent step in a new
+		// session, even when its interrupted attempt established one, and
+		// keeps the sessions of the steps that completed.
+		const persistedID = "persisted-session-xyz"
+		withFakeClaudeSession(t, persistedID)
+
+		runner := &mockRunner{results: []ProcessResult{{ExitCode: 0}}}
+		ctx := makeCtx()
+		ctx.WorkflowResumed, ctx.NewSessionOnResume = true, true
+		ctx.SessionIDs["earlier"] = "earlier-session"
+		ctx.SessionIDs["plan"] = persistedID
+		ctx.LastSessionStepID = "plan"
+		step := model.Step{ID: "plan", Mode: model.ModeAutonomous, Prompt: "keep planning", Session: model.SessionNew}
+		ExecuteAgentStep(&step, ctx, runner, &mockLogger{})
+
+		args := runner.calls[0]
+		if containsArg(args, "--resume") || containsArg(args, persistedID) {
+			t.Fatalf("the resumed step attached to its interrupted session %s: %v", persistedID, args)
+		}
+		fresh, ok := argValue(args, "--session-id")
+		if !ok || fresh == persistedID {
+			t.Fatalf("expected --session-id with a new session ID, got %v", args)
+		}
+		if ctx.SessionIDs["plan"] != fresh || ctx.SessionIDs["earlier"] != "earlier-session" {
+			t.Fatalf("sessions = %v, want plan on the new session %s and earlier kept", ctx.SessionIDs, fresh)
+		}
+	})
+
 	t.Run("session:new step re-establishes persisted ID when transcript missing", func(t *testing.T) {
 		// Edge case: if the prior run crashed after persisting the session ID
 		// but before Claude wrote its transcript, --resume would fail because

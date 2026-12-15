@@ -3,6 +3,7 @@ package runs
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"syscall"
 	"time"
 
@@ -18,12 +19,39 @@ var (
 	ErrRunning   = errors.New("the run is running")
 	ErrCompleted = errors.New("the run has completed")
 	ErrAttach    = errors.New("the run waits at an interactive step")
+	// ErrActive refuses to re-run a run that has not ended: it is
+	// interrupted or parked.
+	ErrActive = errors.New("the run has not ended; stop or abandon it first")
 )
 
 // stopWait is how long stop waits for a signaled driver to record the stop:
 // the agent's group gets SIGTERM, then SIGKILL 3 s later, then the run's
 // state is written.
 var stopWait = 30 * time.Second
+
+// allow refuses action when the run's status doesn't list it, with the error
+// that says why.
+func allow(info Info, action string) error {
+	if slices.Contains(info.Actions, action) {
+		return nil
+	}
+	var kind error
+	switch {
+	case info.Status == Running:
+		kind = ErrRunning
+	case info.Status == Abandoned:
+		kind = ErrClosed
+	case info.Status == Completed:
+		kind = ErrCompleted
+	case action == ActionResume && info.Park != nil && info.Park.Kind == model.ParkTerminal:
+		kind = ErrAttach
+	case action == ActionRerun:
+		kind = ErrActive
+	default:
+		return fmt.Errorf("the run %s is %s, which does not allow %s", info.ID, info.Status, action)
+	}
+	return fmt.Errorf("%w: %s", kind, info.ID)
+}
 
 // Stop stops the run in dir and returns its status. A running run's driver
 // gets SIGTERM: it cancels the running step, whose process group gets SIGTERM
@@ -53,13 +81,18 @@ func Stop(dir string) (Info, error) {
 				return info, fmt.Errorf("the run's driver (PID %d) has not stopped after %s", pid, stopWait)
 			}
 		}
-	case info.Status == Interrupted || parked(info.Status):
-		if err := settle(dir, func(l *model.Lifecycle) {
+	case slices.Contains(info.Actions, ActionStop): // interrupted or parked
+		err := settle(dir, ActionStop, func(l *model.Lifecycle) {
 			l.Status, l.StatusReason = model.StatusStopped, "stopped by prodcaptain stop"
-		}); err != nil {
+		})
+		now, statusErr := Status(dir)
+		if err != nil && statusErr == nil && !slices.Contains(now.Actions, ActionStop) {
+			return now, nil // the run ended meanwhile: there is nothing to stop
+		}
+		if err != nil {
 			return info, err
 		}
-		return Status(dir)
+		return now, statusErr
 	default:
 		return info, nil
 	}
@@ -94,17 +127,11 @@ func Resume(dir string, o LaunchOptions) (Info, error) {
 	if err != nil {
 		return info, err
 	}
-	switch {
-	case info.Status == Running:
-		return info, fmt.Errorf("%w: %s", ErrRunning, info.ID)
-	case info.Status == Abandoned:
-		return info, fmt.Errorf("%w: %s", ErrClosed, info.ID)
-	case info.Status == Completed:
-		return info, fmt.Errorf("%w: %s", ErrCompleted, info.ID)
-	case info.Park != nil && info.Park.Kind == model.ParkTerminal:
-		return info, fmt.Errorf("%w: %s", ErrAttach, info.ID)
-	case info.Status == Interrupted:
-		if err := settle(dir, func(*model.Lifecycle) {}); err != nil {
+	if err := allow(info, ActionResume); err != nil {
+		return info, err
+	}
+	if info.Status == Interrupted {
+		if err := settle(dir, ActionResume, func(*model.Lifecycle) {}); err != nil {
 			return info, err
 		}
 	}
@@ -120,8 +147,8 @@ func Rerun(dir string, spec Spec, o LaunchOptions) (Info, error) {
 	if err != nil {
 		return info, err
 	}
-	if info.Status == Running {
-		return info, fmt.Errorf("%w: %s", ErrRunning, info.ID)
+	if err := allow(info, ActionRerun); err != nil {
+		return info, err
 	}
 	spec.Workflow, spec.Params, spec.Project, spec.Worktree, spec.Parent = info.Workflow, info.Params, info.Project, info.Worktree, info.ID
 	newDir, _, err := Create(spec)
@@ -142,40 +169,46 @@ type AbandonResult struct {
 // Abandon closes the run in dir for good: it ends the process groups an
 // interrupted run left, records the run abandoned, writes the closed marker
 // and releases the worktree claim the run holds. Nothing is rolled back.
-// Abandoning an abandoned run changes nothing.
+// Abandoning an abandoned run writes the marker and releases the claim again,
+// both of which change nothing when done, so it finishes an abandon that
+// failed or crashed half-way.
 func Abandon(dir string) (AbandonResult, error) {
 	info, err := Status(dir)
 	if err != nil {
 		return AbandonResult{Info: info}, err
 	}
-	switch info.Status {
-	case Running:
-		return AbandonResult{Info: info}, fmt.Errorf("%w: %s", ErrRunning, info.ID)
-	case Completed:
-		return AbandonResult{Info: info}, fmt.Errorf("%w: %s", ErrCompleted, info.ID)
-	case Abandoned:
-		return AbandonResult{Info: info}, nil
-	}
-	if err := settle(dir, func(l *model.Lifecycle) { l.Status, l.StatusReason = model.StatusAbandoned, "" }); err != nil {
-		return AbandonResult{Info: info}, err
+	if info.Status != Abandoned {
+		if err := allow(info, ActionAbandon); err != nil {
+			return AbandonResult{Info: info}, err
+		}
+		err := settle(dir, ActionAbandon, func(l *model.Lifecycle) { l.Status, l.StatusReason = model.StatusAbandoned, "" })
+		if err != nil && !errors.Is(err, ErrClosed) { // ErrClosed: another abandon got there first
+			return AbandonResult{Info: info}, err
+		}
 	}
 	if err := runlock.Close(dir); err != nil {
 		return AbandonResult{Info: info}, err
 	}
 	result := AbandonResult{}
 	var releaseErr error
-	// A worktree that is no git checkout, or is gone, holds no claim.
-	if gitDir, err := claim.GitDir(info.Worktree); err == nil {
+	switch gitDir, err := claim.GitDir(info.Worktree); {
+	case err == nil:
 		result.ClaimReleased, releaseErr = claim.Release(gitDir, info.ID)
+	case errors.Is(err, claim.ErrNoCheckout): // a worktree that is gone, or no git checkout, holds no claim
+	default:
+		releaseErr = err
 	}
 	result.Info, err = Status(dir)
 	return result, errors.Join(err, releaseErr)
 }
 
 // settle changes the status of a run no driver holds. It takes the run lock,
-// so no driver starts meanwhile, ends the process groups a crashed driver
-// left, each only while its start time matches, and records change.
-func settle(dir string, change func(*model.Lifecycle)) error {
+// so no driver starts meanwhile, and checks under it that the run's status
+// still allows action, unless action is empty. It then ends the process
+// groups a crashed driver left, each only while its start time matches, and
+// records change. When a group's cleanup fails it records nothing, so the
+// groups stay recorded and a retry ends them.
+func settle(dir, action string, change func(*model.Lifecycle)) error {
 	active, err := runlock.Acquire(dir)
 	if err != nil {
 		return fmt.Errorf("lock the run: %w", err)
@@ -184,25 +217,39 @@ func settle(dir string, change func(*model.Lifecycle)) error {
 		return fmt.Errorf("%w (PID %d)", ErrRunning, active)
 	}
 	defer runlock.Delete(dir)
-	state, err := readState(dir)
+	s, err := readSnapshot(dir)
 	if err != nil {
 		return err
 	}
-	var errs []error
-	for _, g := range state.Groups {
-		errs = append(errs, endOrphan(g))
+	if action != "" {
+		run, err := ReadRun(dir)
+		if err != nil {
+			return err
+		}
+		if err := allow(describe(run, dir, s), action); err != nil {
+			return err
+		}
 	}
-	errs = append(errs, stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
+	var errs []error
+	for _, g := range s.state.Groups {
+		if err := endOrphan(g); err != nil {
+			errs = append(errs, fmt.Errorf("end the orphaned process group %d: %w", g.PGID, err))
+		}
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	return stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
 		change(l)
 		l.Groups, l.Driver = nil, nil
-	}))
-	return errors.Join(errs...)
+	})
 }
 
 // endOrphan ends a process group a driver left, with SIGTERM and then SIGKILL
 // 3 s later, only while its leader's start time is the recorded one: a PID
-// that now names another process is left alone.
-func endOrphan(g model.ProcessGroup) error {
+// that now names another process is left alone. It is a variable so a test
+// can make a cleanup fail.
+var endOrphan = func(g model.ProcessGroup) error {
 	return interactive.CleanupProcess(interactive.ProcessMetadata{
 		ChildPID: g.PID, PGID: g.PGID, StartTime: g.StartTime,
 	}, interactive.DefaultTerminationGrace)

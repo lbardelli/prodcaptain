@@ -27,8 +27,15 @@ func RunWatchdog(parent io.Reader, metadata ProcessMetadata, grace time.Duration
 	return CleanupProcess(metadata, grace)
 }
 
+// killedGroupWait is how long CleanupProcess waits for a group it sent SIGKILL
+// to disappear.
+const killedGroupWait = 5 * time.Second
+
 // CleanupProcess terminates metadata's process group only while pid and start
-// identity still match. It is shared by the watchdog and resume cleanup.
+// identity still match. It is shared by the watchdog and resume cleanup. Once
+// the group is signaled, it reports success only when no member of the group
+// is left: a member that outlives its leader, or ignores SIGTERM, gets SIGKILL
+// at the end of the grace period.
 func CleanupProcess(metadata ProcessMetadata, grace time.Duration) error {
 	if !ProcessIdentityMatches(metadata.ChildPID, metadata.StartTime) {
 		return nil
@@ -39,24 +46,26 @@ func CleanupProcess(metadata ProcessMetadata, grace time.Duration) error {
 	if err := unix.Kill(-metadata.PGID, unix.SIGTERM); err != nil && !errors.Is(err, unix.ESRCH) {
 		return fmt.Errorf("terminate stale child process group: %w", err)
 	}
-	deadline := time.NewTimer(grace)
-	defer deadline.Stop()
-	poll := time.NewTicker(25 * time.Millisecond)
-	defer poll.Stop()
-	for {
-		select {
-		case <-poll.C:
-			if !ProcessIdentityMatches(metadata.ChildPID, metadata.StartTime) {
-				return nil
-			}
-		case <-deadline.C:
-			if !ProcessIdentityMatches(metadata.ChildPID, metadata.StartTime) {
-				return nil
-			}
-			if err := unix.Kill(-metadata.PGID, unix.SIGKILL); err != nil && !errors.Is(err, unix.ESRCH) {
-				return fmt.Errorf("kill stale child process group: %w", err)
-			}
-			return nil
+	if groupGoneWithin(metadata.PGID, grace) {
+		return nil
+	}
+	if err := unix.Kill(-metadata.PGID, unix.SIGKILL); err != nil && !errors.Is(err, unix.ESRCH) {
+		return fmt.Errorf("kill stale child process group: %w", err)
+	}
+	if !groupGoneWithin(metadata.PGID, killedGroupWait) {
+		return fmt.Errorf("stale child process group %d is still running after SIGKILL", metadata.PGID)
+	}
+	return nil
+}
+
+// groupGoneWithin waits up to wait for no process of group pgid to be left.
+func groupGoneWithin(pgid int, wait time.Duration) bool {
+	for deadline := time.Now().Add(wait); ; time.Sleep(25 * time.Millisecond) {
+		if errors.Is(unix.Kill(-pgid, 0), unix.ESRCH) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
 		}
 	}
 }
