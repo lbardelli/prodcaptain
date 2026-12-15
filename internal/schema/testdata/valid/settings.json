@@ -1,0 +1,7 @@
+{
+  "roles": {
+    "implementer": {"model": "opus"},
+    "reviewer": {"cli": "codex", "model": "gpt-5", "effort": "high"}
+  },
+  "budgets": {"research": 1}
+}

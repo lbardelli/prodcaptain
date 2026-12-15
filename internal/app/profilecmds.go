@@ -1,0 +1,189 @@
+package app
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+
+	"prodcaptain/internal/profile"
+	"prodcaptain/internal/schema"
+)
+
+const (
+	profileUsage = "usage: prodcaptain profile import <oldfactory-profile.json> [--network <id,...>] [--json], or prodcaptain profile show [<id>] [--json]"
+	configUsage  = "usage: prodcaptain config get [<key>] [--json], or prodcaptain config set <key> <value> [--json]"
+)
+
+// profileError gives an error of the profile package its kind. A fault in a
+// document lists each path in the detail. A file that can't be read or written
+// stays an internal error.
+func profileError(err error) error {
+	var faults schema.Errors
+	var file *fs.PathError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &faults):
+		return &Error{Kind: KindInvalidInput, Message: err.Error(), Detail: faults}
+	case errors.Is(err, fs.ErrExist):
+		return &Error{Kind: KindProfileExists, Message: err.Error()}
+	case errors.Is(err, fs.ErrNotExist):
+		return &Error{Kind: KindProfileNotFound, Message: err.Error(), Next: "prodcaptain profile import <oldfactory-profile.json>"}
+	case errors.As(err, &file):
+		return err
+	default:
+		return errf(KindInvalidInput, "%v", err)
+	}
+}
+
+// profile runs `prodcaptain profile import` and `prodcaptain profile show`.
+func (a *app) profile(args []string) (any, error) {
+	var words, network []string
+	for i := 0; i < len(args); i++ {
+		s := args[i]
+		ids, isNetwork := strings.CutPrefix(s, "--network=")
+		switch {
+		case s == "--json":
+		case s == "--network" && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-"):
+			i++
+			ids, isNetwork = args[i], true
+		case !isNetwork && strings.HasPrefix(s, "-"):
+			return nil, errf(KindInvalidInput, "%s", profileUsage)
+		case !isNetwork:
+			words = append(words, s)
+		}
+		if isNetwork {
+			network = append(network, strings.Split(ids, ",")...)
+		}
+	}
+	home, err := a.home()
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case len(words) == 2 && words[0] == "import":
+		return a.profileImport(home, words[1], network)
+	case len(words) > 0 && len(words) <= 2 && words[0] == "show" && network == nil:
+		return a.profileShow(home, words[1:])
+	}
+	return nil, errf(KindInvalidInput, "%s", profileUsage)
+}
+
+func (a *app) profileImport(home, file string, network []string) (any, error) {
+	data, err := os.ReadFile(a.path(file))
+	if err != nil {
+		return nil, errf(KindInvalidInput, "the profile to import: %v", err)
+	}
+	r, err := profile.Import(home, data, network)
+	if err != nil {
+		return nil, profileError(err)
+	}
+	a.text("imported profile %s to %s", r.ID, r.Path)
+	for _, c := range r.Changes {
+		a.text("  %s %s into %s", c.Action, c.Key, c.To)
+		if c.Note != "" {
+			a.text("    %s", c.Note)
+		}
+	}
+	if len(r.Network) > 0 {
+		a.text("  checks that may use the network: %s", strings.Join(r.Network, ", "))
+	}
+	return r, nil
+}
+
+// profileShow shows the profile with the given id, else the one of the current
+// checkout, with the roles and budgets a run of it would start with.
+func (a *app) profileShow(home string, id []string) (any, error) {
+	var p *profile.Profile
+	var err error
+	if len(id) == 1 {
+		p, err = profile.Load(home, id[0])
+	} else {
+		cmd := exec.Command("git", "rev-parse", "--show-toplevel")
+		cmd.Dir = a.env.dir
+		top, gitErr := cmd.Output()
+		if gitErr != nil {
+			return nil, errf(KindInvalidInput, "the current folder is not in a git checkout: name a profile with prodcaptain profile show <id>")
+		}
+		// Only git's newline ends the path: a folder's name can end in a space.
+		p, err = profile.ForWorktree(home, strings.TrimSuffix(string(top), "\n"))
+	}
+	if err != nil {
+		return nil, profileError(err)
+	}
+	settings, err := profile.LoadSettings(home)
+	if err != nil {
+		return nil, profileError(err)
+	}
+	effective, err := profile.Resolve(profile.Layer{}, p.Layer, settings)
+	if err != nil {
+		return nil, profileError(err)
+	}
+	a.text("%s\n%s\n", p.Path, strings.TrimSpace(string(p.Doc)))
+	a.text("with your settings and the built-in defaults:")
+	a.layer(effective)
+	return struct {
+		Path      string          `json:"path"`
+		Profile   json.RawMessage `json:"profile"`
+		Effective profile.Layer   `json:"effective"`
+	}{p.Path, p.Doc, effective}, nil
+}
+
+// config runs `prodcaptain config get` and `prodcaptain config set`. get shows each
+// setting as it applies to every project: what is set, else the default.
+func (a *app) config(args []string) (any, error) {
+	args = slices.DeleteFunc(slices.Clone(args), func(s string) bool { return s == "--json" })
+	home, err := a.home()
+	if err != nil {
+		return nil, err
+	}
+	set := len(args) == 3 && args[0] == "set"
+	get := len(args) > 0 && len(args) <= 2 && args[0] == "get"
+	if !set && !get {
+		return nil, errf(KindInvalidInput, "%s", configUsage)
+	}
+	if set {
+		if err := profile.Set(home, args[1], args[2]); err != nil {
+			return nil, profileError(err)
+		}
+	}
+	settings, err := profile.LoadSettings(home)
+	if err != nil {
+		return nil, profileError(err)
+	}
+	effective, err := profile.Resolve(profile.Layer{}, profile.Layer{}, settings)
+	if err != nil {
+		return nil, profileError(err)
+	}
+	if len(args) == 1 {
+		a.layer(effective)
+		return effective, nil
+	}
+	value, err := effective.Get(args[1])
+	if err != nil {
+		return nil, profileError(err)
+	}
+	a.setting(args[1], value)
+	return map[string]any{"key": args[1], "value": value}, nil
+}
+
+// layer prints every setting of l.
+func (a *app) layer(l profile.Layer) {
+	for _, key := range profile.Keys() {
+		if value, _ := l.Get(key); value != nil {
+			a.setting(key, value)
+		}
+	}
+}
+
+func (a *app) setting(key string, value any) {
+	if value == nil {
+		a.text("%s is not set", key)
+		return
+	}
+	a.text("%s = %v", key, value)
+}

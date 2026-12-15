@@ -39,6 +39,68 @@ It prints `prodcaptain` and the version, which for a source build is the module 
 
 To update, pull the checkout and run the same `go build` command again.
 
+## Importing a profile
+
+A profile tells ProdCaptain about one project: its folder, contract documents, checks, agents and GitHub settings. It is the file `~/.prodcaptain/projects/<id>.json`, and it is never committed.
+
+If the project has a Old Factory profile, import it:
+
+```sh
+prodcaptain profile import ~/.factory/projects/<id>.json --network deps
+```
+
+- **`--network`** takes the IDs of the checks that need the network, such as one that downloads dependencies, separated by commas. The import sets `network: true` on them. Every other check keeps the default, no network.
+- **What changes.** The import adds `"version": 1` and lists each key it folded into another:
+
+  | Old Factory key | ProdCaptain key |
+  | --- | --- |
+  | `agent_runner_profile` | `roles` |
+  | `remediation_budget` | `budgets.remediation` |
+  | `milestone_runner.quota_retries` | `budgets.quota_retries` |
+
+- **Set the implementer yourself.** `agent_runner_profile` only names a set in Agent Runner's own configuration, which ProdCaptain doesn't read. If that set chose an agent other than the default (Claude Code), set `roles.implementer` and `roles.designer` in the new profile or in your settings.
+- **What is refused.** The import writes nothing if the profile has an unknown key, an invalid value or a budget above its ceiling. The error names the path, such as `$.remediation_budget`.
+- **An existing profile is never replaced.** To import again, delete `~/.prodcaptain/projects/<id>.json` first.
+
+Only the profile is converted. Finish Old Factory runs in Old Factory.
+
+`prodcaptain profile show` prints the profile of the checkout you are in, then the roles and budgets that apply once your settings and the defaults are merged in. `prodcaptain profile show <id>` does the same for any project.
+
+## Settings and budgets
+
+Your settings apply to every project. They are in `~/.prodcaptain/config.json`, and you change them with `prodcaptain config`:
+
+```sh
+prodcaptain config get
+prodcaptain config get budgets.research
+prodcaptain config set roles.reviewer.effort high
+prodcaptain config set budgets.research 4
+prodcaptain config set budgets.research ""
+```
+
+`config get` shows your setting, or the default when there is none. An empty value removes a setting.
+
+- **Roles:** `roles.<role>.<field>`. The roles are `implementer`, `designer`, `reviewer`, `challenger`, `verifier` and `drafter`. The fields are:
+  - `cli`: `claude` or `codex`. The default is `codex` for the reviewer and `claude` for every other role.
+  - `model` and `effort`: when not set, the CLI uses its own default.
+  - `label`: a name for the sign-in, shown to you only.
+- **Budgets:** `budgets.<name>`, how often a loop may run. Each has a fixed ceiling, and a higher value is refused.
+
+  | Budget | Default | Ceiling |
+  | --- | --- | --- |
+  | `check_repair` | 2 | 5 |
+  | `remediation` | 2 | 20 |
+  | `research` | 3 | 5 |
+  | `journey_turns` | 200 | 200 |
+  | `milestone_issues` | 100 | 100 |
+  | `quota_retries` | 3 | 10 |
+
+A profile can set the same `roles` and `budgets`. Each field is decided on its own: the profile first, then your settings, then the default. So a profile that sets only the reviewer's `cli` keeps the `model` from your settings.
+
+This build stores and checks these values. No command starts a run with them yet.
+
+`PRODCAPTAIN_HOME` replaces `~/.prodcaptain` in every path above.
+
 ## Commands you don't run yourself
 
 In an interactive step you work with the agent in its own terminal session. ProdCaptain finds out that the step is done through a command the agent runs, not one you run:
