@@ -91,12 +91,17 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 	}
 
 	runDir := filepath.Dir(stateFilePath)
+	hash, err := workflowHash(runDir, state.WorkflowFile)
+	if err != nil {
+		return nil, err
+	}
 	workflow, err := loadRecordedWorkflow(runDir, state.WorkflowFile)
 	if err != nil {
 		return nil, err
 	}
-
-	warnIfWorkflowHashChanged(runDir, &state, opts.Log)
+	if hash != state.WorkflowHash && opts.Log != nil {
+		opts.Log.Printf("prodcaptain: warning: the run's workflows have changed since the last run\n")
+	}
 
 	resumeState := restoreResumeContext(&state)
 	reopenLegacyTerminalRepairFrame(&state, resumeState.repairFrame)
@@ -140,6 +145,7 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		Resume:                 true,
 		BeforeResumeLock:       opts.BeforeResumeLock,
 		ResumeSnapshot:         snapshot,
+		preparedHash:           hash,
 		IntakeHandoffContents:  state.IntakeHandoffContents,
 		IntakeHandoffDelivered: intakeHandoffDelivered,
 		IntakeParentRunID:      state.IntakeParentRunID,
@@ -183,13 +189,6 @@ func nestedStateHasAgentSession(state *model.NestedStepState) bool {
 		return true
 	}
 	return nestedStateHasAgentSession(state.Child)
-}
-
-func warnIfWorkflowHashChanged(runDir string, state *model.RunState, log interface{ Printf(string, ...any) }) {
-	hash, err := workflowHash(runDir, state.WorkflowFile)
-	if err == nil && hash != state.WorkflowHash && log != nil {
-		log.Printf("prodcaptain: warning: the run's workflows have changed since the last run\n")
-	}
 }
 
 type restoredResumeContext struct {

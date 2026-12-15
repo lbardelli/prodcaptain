@@ -58,6 +58,8 @@ type Options struct {
 	Resume           bool
 	BeforeResumeLock func() // test seam after initial state read, before the lock
 	ResumeSnapshot   []byte
+	// preparedHash is the hash of the workflows a resume was prepared from.
+	preparedHash string
 	// Context is the run's context. Canceling it stops the run: the running
 	// step's processes are terminated, no further step starts, and the run
 	// ends as stopped, so it can be resumed. Nil never cancels.
@@ -273,6 +275,53 @@ func loadCheckedWorkflow(runDir, workflowFile string, opts loader.Options) (mode
 	return loader.LoadWorkflow(workflowFile, opts)
 }
 
+// ErrWorkflowsChanged refuses a run whose workflows changed while it was being
+// prepared. Preparing it again uses the changed ones.
+var ErrWorkflowsChanged = errors.New("the run's workflows changed while it was being prepared; retry")
+
+// lockedWorkflow returns the workflow the run executes and the hash that covers
+// it. The caller holds the run lock. With a snapshot in the run folder, the
+// workflow is loaded from it. The hash is the same before and after the load,
+// and the one a resume was prepared from.
+func lockedWorkflow(workflow *model.Workflow, params map[string]string, runDir string, opts *Options) (*model.Workflow, string, error) {
+	hasSnapshot, err := stateio.HasSnapshot(runDir)
+	if err != nil {
+		return nil, "", err
+	}
+	before := opts.preparedHash
+	if hasSnapshot {
+		if before == "" {
+			if before, err = workflowHash(runDir, opts.WorkflowFile); err != nil {
+				return nil, "", err
+			}
+		}
+		loaded, err := loadCheckedWorkflow(runDir, opts.WorkflowFile, loader.Options{})
+		if err != nil {
+			return nil, "", err
+		}
+		workflow = &loaded
+		if err := validateRun(workflow, params, opts); err != nil {
+			return nil, "", err
+		}
+	}
+	hash, err := workflowHash(runDir, opts.WorkflowFile)
+	if err != nil {
+		return nil, "", err
+	}
+	if before != "" && hash != before {
+		return nil, "", ErrWorkflowsChanged
+	}
+	return workflow, hash, nil
+}
+
+// validateRun checks the run's options against the workflow it executes.
+func validateRun(workflow *model.Workflow, params map[string]string, opts *Options) error {
+	if err := validateUntilStep(workflow, opts.SessionDir, opts.WorkflowFile, opts.Until); err != nil {
+		return err
+	}
+	return validateParams(workflow, params)
+}
+
 // workflowHash checks that the run's workflow may be executed and hashes it.
 // Without a snapshot, a workflow file that cannot be read has no hash: the
 // caller already holds the parsed workflow.
@@ -325,13 +374,6 @@ type runState struct {
 
 //nolint:gocognit,funlen // Setup validates, locks, and initializes one run in order.
 func initRunState(workflow *model.Workflow, params map[string]string, opts *Options) (*runState, error) {
-	if params == nil {
-		params = map[string]string{}
-	}
-	if err := validateParams(workflow, params); err != nil {
-		return nil, err
-	}
-
 	if opts.ProfileStore == nil {
 		opts.ProfileStore = &config.Config{}
 	}
@@ -405,12 +447,12 @@ func initRunState(workflow *model.Workflow, params map[string]string, opts *Opti
 			}
 		}
 	}
-	if err := cleanupCrashedInteractiveAttempt(sessionDir, opts); err != nil {
+	workflow, hash, err := lockedWorkflow(workflow, params, sessionDir, opts)
+	if err != nil {
 		cleanupSession(nil)
 		return nil, err
 	}
-	hash, err := workflowHash(sessionDir, opts.WorkflowFile)
-	if err != nil {
+	if err := cleanupCrashedInteractiveAttempt(sessionDir, opts); err != nil {
 		cleanupSession(nil)
 		return nil, err
 	}
@@ -1014,25 +1056,26 @@ func markStateCompleted(sessionDir string, warningCount int) error {
 // opts.WorkflowFile in it and the one given is ignored, so the run executes
 // what its hash covers.
 func PrepareRun(workflow *model.Workflow, params map[string]string, opts *Options) (*RunHandle, error) {
+	if params == nil {
+		params = map[string]string{}
+	}
 	hasSnapshot, err := stateio.HasSnapshot(opts.SessionDir)
 	if err != nil {
 		return nil, err
 	}
-	if hasSnapshot {
-		loaded, err := loadCheckedWorkflow(opts.SessionDir, opts.WorkflowFile, loader.Options{})
-		if err != nil {
+	if !hasSnapshot {
+		// Refuse before anything is written. A snapshot's workflow is loaded,
+		// and checked, under the run lock.
+		if err := validateRun(workflow, params, opts); err != nil {
 			return nil, err
 		}
-		workflow = &loaded
-	}
-	if err := validateUntilStep(workflow, opts.SessionDir, opts.WorkflowFile, opts.Until); err != nil {
-		return nil, err
 	}
 
 	rs, err := initRunState(workflow, params, opts)
 	if err != nil {
 		return nil, err
 	}
+	workflow = &rs.workflow
 	startIndex, err := resolveStartIndex(workflow, opts.From)
 	if err != nil {
 		// initRunState already created the session dir, lock file, and audit

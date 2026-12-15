@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -136,6 +137,47 @@ func TestUntilRefusesASubWorkflowOutsideTheSnapshot(t *testing.T) {
 	saved := &model.NestedStepState{StepID: "call", Child: &model.NestedStepState{StepID: "work"}}
 	if _, err := nestedUntilCheck(workflow.Steps, runDir, root, []string{"call", "work"}, saved); err == nil || !strings.Contains(err.Error(), "outside the run snapshot") {
 		t.Fatalf("resume check error = %v, want the sub-workflow refused", err)
+	}
+}
+
+// A resume that finds its workflows changed while it was being prepared runs
+// nothing, because its resume point came from the old ones. Trying again runs
+// the changed workflow under its own hash (E9).
+func TestResumeRefusesWorkflowsChangedWhilePreparing(t *testing.T) {
+	for _, withSnapshot := range []bool{true, false} {
+		t.Run(fmt.Sprintf("snapshot %v", withSnapshot), func(t *testing.T) {
+			runDir, folder := t.TempDir(), t.TempDir()
+			if withSnapshot {
+				folder = filepath.Join(runDir, stateio.SnapshotDir)
+				if err := os.Mkdir(folder, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			root := writeWorkflowFile(t, folder, "root-v1.0.yaml", "name: root\nsteps:\n  - id: gate\n    command: old\n")
+			if result, err := runSnapshot(t, runDir, root, &mockRunner{results: []exec.ProcessResult{{ExitCode: 1}}}, &mockLog{}); err != nil || result != ResultFailed {
+				t.Fatalf("first run = %v, %v; want a failure at the gate", result, err)
+			}
+			statePath := filepath.Join(runDir, "state.json")
+			process := &mockRunner{}
+			opts := &Options{ProcessRunner: process, GlobExpander: &mockGlob{}, Log: &mockLog{}, BeforeResumeLock: func() {
+				writeWorkflowFile(t, folder, "root-v1.0.yaml", "name: root\nsteps:\n  - id: gate\n    command: new\n")
+			}}
+			if _, err := ResumeWorkflow(statePath, opts); !errors.Is(err, ErrWorkflowsChanged) || len(process.calls) != 0 {
+				t.Fatalf("resume = %v, calls = %v; want it refused", err, process.calls)
+			}
+
+			result, err := ResumeWorkflow(statePath, opts)
+			if got := fmt.Sprint(process.calls); err != nil || result != ResultSuccess || !strings.Contains(got, "new") || strings.Contains(got, "old") {
+				t.Fatalf("second resume = %v, %v, ran %s; want the changed workflow", result, err, got)
+			}
+			want, err := stateio.WorkflowHash(runDir, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state, err := stateio.ReadState(statePath); err != nil || state.WorkflowHash != want {
+				t.Fatalf("recorded hash = %q, %v; want %q", state.WorkflowHash, err, want)
+			}
+		})
 	}
 }
 

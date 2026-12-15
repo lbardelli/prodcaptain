@@ -112,7 +112,8 @@ func TestProcessRunnerEndsWhatACompletedStepLeftRunning(t *testing.T) {
 		{"exit 0", `sleep 600 >/dev/null 2>&1 & echo $!`, 0},
 		{"exit 3", `sleep 600 >/dev/null 2>&1 & echo $!; exit 3`, 3},
 		// The child keeps the step's output open.
-		{"output held", `sleep 600 & echo $!`, -1},
+		{"exit 0, output held", `sleep 600 & echo $!`, 0},
+		{"exit 3, output held", `sleep 600 & echo $!; exit 3`, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &ProcessRunner{Stdout: io.Discard, Stderr: io.Discard}
@@ -128,10 +129,42 @@ func TestProcessRunnerEndsWhatACompletedStepLeftRunning(t *testing.T) {
 				_ = syscall.Kill(child, syscall.SIGKILL)
 				t.Errorf("child %d still runs after its step returned", child)
 			}
-			if result.ExitCode != tc.exitCode || (err != nil) != (tc.exitCode < 0) {
+			if err != nil || result.ExitCode != tc.exitCode {
 				t.Errorf("result = %+v, %v; want exit code %d", result, err, tc.exitCode)
 			}
 		})
+	}
+}
+
+// The step's own process holds the group's ID until the group has ended, so
+// the signals cannot reach another group that reused the ID.
+func TestProcessRunnerEndsTheGroupBeforeItsIDIsFree(t *testing.T) {
+	dir := t.TempDir()
+	child := `trap 'ps -o stat= -p "$1" > stat; exit 0' TERM; : > ready; while :; do sleep 0.02; done`
+	r := &ProcessRunner{Stdout: io.Discard, Stderr: io.Discard}
+	result, err := r.RunShell(`sh -c '`+strings.ReplaceAll(child, "'", `'\''`)+`' child $$ >/dev/null 2>&1 & while [ ! -e ready ]; do sleep 0.02; done`, true, dir)
+	if err != nil || result.ExitCode != 0 {
+		t.Fatalf("step = %+v, %v", result, err)
+	}
+	if stat, err := os.ReadFile(filepath.Join(dir, "stat")); err != nil || !strings.HasPrefix(string(stat), "Z") {
+		t.Fatalf("at SIGTERM the step's process was %q, %v; want it ended and not reaped (Z)", stat, err)
+	}
+}
+
+// A process that ended in time keeps its result, although ending what it left
+// running goes past the timeout.
+func TestProcessRunnerCleanupDoesNotTurnAnExitIntoATimeout(t *testing.T) {
+	r := &ProcessRunner{Timeout: 2 * time.Second, Stdout: io.Discard, Stderr: io.Discard}
+	start := time.Now()
+	result, err := r.RunAgent(&engine.AgentProcessOptions{
+		Args:    []string{"sh", "-c", `sh -c 'trap "" TERM; : > ready; while :; do sleep 0.02; done' & while [ ! -e ready ]; do sleep 0.02; done; exit 3`},
+		Workdir: t.TempDir(), Supervision: engine.AgentProcessSupervision{TerminationGrace: 2200 * time.Millisecond},
+	})
+	if err != nil || result.ExitCode != 3 {
+		t.Errorf("result = %+v, %v; want exit code 3", result, err)
+	}
+	if took := time.Since(start); took < r.Timeout {
+		t.Errorf("cleanup ended after %s, before the timeout this test needs to pass", took)
 	}
 }
 

@@ -13,13 +13,17 @@ import (
 )
 
 // AgentGroupSupervisor owns the termination of one invocation's process group,
-// so cancellation and reaping share a single SIGTERM and grace deadline.
+// so cancellation and cleanup share a single SIGTERM and grace deadline. Its
+// caller runs AwaitExit, EndGroup and the command's Wait, in that order: the
+// direct child reserves the group's ID until Wait reaps it, so no signal can
+// reach a group that reused the ID.
 type AgentGroupSupervisor struct {
 	command *stdexec.Cmd
 	grace   time.Duration
 
 	mu           sync.Mutex
 	termDeadline time.Time // zero until the group has been sent SIGTERM
+	exited       bool      // the direct child has ended; only EndGroup signals now
 }
 
 // ConfigureAgentCommand gives one invocation its own process group and makes
@@ -43,15 +47,17 @@ func (s *AgentGroupSupervisor) cancel() error {
 	if s.command.Process == nil {
 		return os.ErrProcessDone
 	}
-	processGroupID := s.command.Process.Pid
-	err := signalProcess(-processGroupID, syscall.SIGTERM)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.exited {
+		return os.ErrProcessDone
+	}
+	err := signalProcess(-s.command.Process.Pid, syscall.SIGTERM)
 	if errors.Is(err, syscall.ESRCH) {
 		return os.ErrProcessDone
 	}
 	if err == nil {
-		s.mu.Lock()
 		s.termDeadline = time.Now().Add(s.grace)
-		s.mu.Unlock()
 	}
 	return err
 }
@@ -59,15 +65,30 @@ func (s *AgentGroupSupervisor) cancel() error {
 // signalProcess is a test seam: a group that survives SIGKILL cannot be staged.
 var signalProcess = syscall.Kill
 
-// Reap blocks until the invocation's process group is gone, however the direct
-// child ended: it can exit, successfully too, while descendants are still
-// running. Reap terminates the group unless cancellation already did, waits out
-// the grace period that SIGTERM started, and then forces it. A group that
-// outlives the bounded wait after SIGKILL is reported. Cancellation only sends
-// SIGTERM: escalation lives here alone, because only reaping knows whether the
-// group is gone. Call it right after the command has been waited on, because a
-// process-group ID may be reused once the group is gone.
-func (s *AgentGroupSupervisor) Reap() error {
+// AwaitExit blocks until the direct child has ended, and leaves it unreaped.
+// From then on a cancellation no longer signals the group: the child ended
+// before it.
+func (s *AgentGroupSupervisor) AwaitExit() error {
+	if s == nil || s.command.Process == nil {
+		return nil
+	}
+	if err := waitForExit(s.command.Process.Pid); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.exited = true
+	s.mu.Unlock()
+	return nil
+}
+
+// EndGroup blocks until no process of the invocation's group runs, however the
+// direct child ended: it can exit, successfully too, while descendants are
+// still running. EndGroup terminates the group unless cancellation already did,
+// waits out the grace period that SIGTERM started, and then forces it. A group
+// that outlives the bounded wait after SIGKILL is reported. Cancellation only
+// sends SIGTERM: escalation lives here alone, because only this knows whether
+// the group is gone. Call it after AwaitExit and before the command's Wait.
+func (s *AgentGroupSupervisor) EndGroup() error {
 	if s == nil || s.command.Process == nil {
 		return nil
 	}
@@ -81,21 +102,21 @@ func (s *AgentGroupSupervisor) Reap() error {
 		}
 		termDeadline = time.Now().Add(s.grace)
 	}
-	if processGroupGoneBy(processGroupID, termDeadline) {
+	if groupEndedBy(processGroupID, termDeadline) {
 		return nil
 	}
 	if errors.Is(signalProcess(-processGroupID, syscall.SIGKILL), syscall.ESRCH) {
 		return nil
 	}
-	if processGroupGoneBy(processGroupID, time.Now().Add(time.Second)) {
+	if groupEndedBy(processGroupID, time.Now().Add(time.Second)) {
 		return nil
 	}
 	return fmt.Errorf("%w: process group %d", ErrAgentGroupSurvived, processGroupID)
 }
 
-func processGroupGoneBy(processGroupID int, deadline time.Time) bool {
+func groupEndedBy(processGroupID int, deadline time.Time) bool {
 	for {
-		if errors.Is(signalProcess(-processGroupID, 0), syscall.ESRCH) {
+		if groupEnded(processGroupID) {
 			return true
 		}
 		if !time.Now().Before(deadline) {

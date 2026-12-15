@@ -131,8 +131,14 @@ func (r *ProcessRunner) run(p *process) (result engine.ProcessResult, err error)
 	if p.started != nil {
 		p.started()
 	}
+	groupErr := supervisor.AwaitExit()
+	// Read now what ended the process: ending its group takes time, in which
+	// the run can be canceled or the timeout can expire.
+	parentErr, ctxErr := parent.Err(), ctx.Err()
+	if groupErr == nil {
+		groupErr = supervisor.EndGroup()
+	}
 	waitErr := c.Wait()
-	reapErr := supervisor.Reap()
 	result = engine.ProcessResult{Started: true, ExitCode: -1, Stdout: stdout.String(), Stderr: stderr.String()}
 
 	// Wait returns nil only when the process succeeded on its own: one that
@@ -141,16 +147,16 @@ func (r *ProcessRunner) run(p *process) (result engine.ProcessResult, err error)
 	switch {
 	case waitErr == nil:
 		result.ExitCode = 0
-		return result, reapErr
-	case parent.Err() != nil:
-		return result, errors.Join(engine.ErrRunInterrupted, reapErr)
-	case ctx.Err() != nil:
-		return result, errors.Join(fmt.Errorf("%s timed out after %s: %w", filepath.Base(p.args[0]), timeout, ctx.Err()), reapErr)
+		return result, groupErr
+	case parentErr != nil:
+		return result, errors.Join(engine.ErrRunInterrupted, groupErr)
+	case ctxErr != nil:
+		return result, errors.Join(fmt.Errorf("%s timed out after %s: %w", filepath.Base(p.args[0]), timeout, ctxErr), groupErr)
 	case errors.As(waitErr, &exitErr):
 		result.ExitCode = exitErr.ExitCode()
-		return result, reapErr
+		return result, groupErr
 	default:
-		return result, errors.Join(waitErr, reapErr)
+		return result, errors.Join(waitErr, groupErr)
 	}
 }
 

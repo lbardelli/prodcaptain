@@ -2,6 +2,7 @@ package audit
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -84,7 +85,7 @@ func (s *payloadStore) externalize(value any, path []string, seq int64, name str
 }
 
 // write stores text in the step's folder and returns the file's path in the
-// run folder. The event is written after it, so it never names a missing file.
+// run folder. A link that leaves the run folder is not followed. The event is written after it, so it never names a missing file.
 func (s *payloadStore) write(text string, path []string, seq int64, name string) (string, error) {
 	hash := sha256.Sum256([]byte(text))
 	if file, ok := s.written[hash]; ok {
@@ -94,30 +95,36 @@ func (s *payloadStore) write(text string, path []string, seq int64, name string)
 	for _, token := range path {
 		folder = filepath.Join(folder, SanitizeWorkflowName(token))
 	}
-	if err := os.MkdirAll(filepath.Join(s.root, folder), 0o750); err != nil {
+	root, err := os.OpenRoot(s.root)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.MkdirAll(folder, 0o750); err != nil {
 		return "", err
 	}
 	// The hash keeps apart two fields of one event whose names sanitize alike.
 	file := filepath.Join(folder, fmt.Sprintf("%d-%s-%x.txt", seq, SanitizeWorkflowName(name), hash[:4]))
-	if err := writeFileAtomic(filepath.Join(s.root, file), text); err != nil {
+	if err := writeFileAtomic(root, file, text); err != nil {
 		return "", err
 	}
 	s.written[hash] = file
 	return file, nil
 }
 
-func writeFileAtomic(path, text string) error {
-	temp, err := os.CreateTemp(filepath.Dir(path), ".payload-*") // mode 0600
+func writeFileAtomic(root *os.Root, path, text string) error {
+	tempPath := filepath.Join(filepath.Dir(path), ".payload-"+rand.Text())
+	temp, err := root.OpenFile(tempPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
 	_, writeErr := temp.WriteString(text)
 	if err := errors.Join(writeErr, temp.Close()); err != nil {
-		_ = os.Remove(temp.Name())
+		_ = root.Remove(tempPath)
 		return err
 	}
-	if err := os.Rename(temp.Name(), path); err != nil {
-		_ = os.Remove(temp.Name())
+	if err := root.Rename(tempPath, path); err != nil {
+		_ = root.Remove(tempPath)
 		return err
 	}
 	return nil

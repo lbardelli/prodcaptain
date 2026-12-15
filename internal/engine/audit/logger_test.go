@@ -259,6 +259,27 @@ func TestLoggerMovesLargeTextToAFile(t *testing.T) {
 	}
 }
 
+// A link in the run folder does not lead a payload out of it: the event keeps
+// its text instead.
+func TestLoggerWritesNoPayloadThroughALink(t *testing.T) {
+	output := strings.Repeat("o", maxInlineText+1)
+	for _, link := range []string{"steps", "steps/a"} {
+		runDir, outside := t.TempDir(), t.TempDir()
+		path := filepath.Join(runDir, EventsFile)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(filepath.Join(runDir, link)), 0o700), os.Symlink(outside, filepath.Join(runDir, link))); err != nil {
+			t.Fatal(err)
+		}
+		openLog(t, path).Emit(Event{Type: EventStepEnd, Prefix: "[a, b]", Data: map[string]any{"stdout": output}})
+
+		if left, err := os.ReadDir(outside); err != nil || len(left) != 0 {
+			t.Errorf("%s links outside: wrote %v there, %v", link, left, err)
+		}
+		if got, err := readLog(t, path)[0].Text(runDir, "stdout"); err != nil || got != output {
+			t.Errorf("%s links outside: event holds %d bytes, %v; want %d", link, len(got), err, len(output))
+		}
+	}
+}
+
 func TestRecordTextReportsUnusableFile(t *testing.T) {
 	base := t.TempDir()
 	runDir, outside := filepath.Join(base, "run"), filepath.Join(base, "outside.txt")
