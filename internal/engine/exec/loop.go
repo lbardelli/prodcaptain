@@ -32,23 +32,31 @@ func ExecuteLoopStep(
 
 	loop := step.Loop
 
+	// Every loop declares a literal max, its fixed ceiling (P17).
+	if loop.Max == nil {
+		err := fmt.Errorf("loop %q has no \"max\"", step.ID)
+		RecordPreStartFailure(ctx, step, audit.BuildPrefix(nestingToAudit(ctx), step.ID), err)
+		return LoopResult{Outcome: OutcomeFailed, LastIteration: -1}, err
+	}
+	ceiling := *loop.Max
+
 	if loop.Over != "" && loop.As != "" {
-		return executeForEachLoop(step, loop.Over, loop.As, loop.AsIndex, step.Steps, ctx, runner, glob, log, opts, loop.RequireMatches)
+		return executeForEachLoop(step, loop.Over, loop.As, loop.AsIndex, ceiling, step.Steps, ctx, runner, glob, log, opts, loop.RequireMatches)
 	}
 
-	if loop.Max != nil {
-		return executeCountedLoop(step, *loop.Max, loop.AsIndex, step.Steps, ctx, runner, glob, log, opts)
-	}
-
+	maxIter := ceiling
 	if loop.MaxParam != "" {
-		maxIter, err := resolveMaxParam(loop.MaxParam, ctx)
+		budget, err := resolveMaxParam(loop.MaxParam, ctx)
+		if err == nil && budget > ceiling {
+			err = fmt.Errorf("loop max_param %q value %d is above the loop's max %d", loop.MaxParam, budget, ceiling)
+		}
 		if err != nil {
+			RecordPreStartFailure(ctx, step, audit.BuildPrefix(nestingToAudit(ctx), step.ID), err)
 			return LoopResult{Outcome: OutcomeFailed, LastIteration: -1}, err
 		}
-		return executeCountedLoop(step, maxIter, loop.AsIndex, step.Steps, ctx, runner, glob, log, opts)
+		maxIter = budget
 	}
-
-	return LoopResult{Outcome: OutcomeFailed, LastIteration: -1}, nil
+	return executeCountedLoop(step, maxIter, loop.AsIndex, step.Steps, ctx, runner, glob, log, opts)
 }
 
 // resolveMaxParam resolves a loop's "max_param" against the workflow's
@@ -104,7 +112,7 @@ func executeCountedLoop(
 	completed := 0
 	if startIter >= maxIter {
 		if resumed {
-			flushAndKeepLoopIterationProgress(ctx, stepID, startIter, false)
+			flushAndKeepLoopIterationProgress(ctx, stepID, startIter, maxIter, false)
 		}
 		emitLoopEnd(ctx, prefix, startTime, step, completed, false, "exhausted")
 		return LoopResult{Outcome: OutcomeExhausted, LastIteration: maxIter - 1}, nil
@@ -116,11 +124,12 @@ func executeCountedLoop(
 		if asIndex != "" {
 			loopVar = map[string]string{asIndex: strconv.Itoa(i)}
 		}
-		recordLoopIterationProgress(ctx, stepID, i, loopVar, false)
+		recordLoopIterationProgress(ctx, stepID, i, maxIter, loopVar, false)
 		iterCtx := model.NewLoopIterationContext(ctx, model.LoopIterationOptions{
 			StepID:    stepID,
 			Iteration: i,
 			LoopVar:   loopVar,
+			Budget:    maxIter,
 		})
 		if i == resumeIter && resumeBody != nil {
 			iterCtx.ResumeChildState = resumeBody
@@ -145,7 +154,7 @@ func executeCountedLoop(
 			return LoopResult{Outcome: OutcomeFailed, LastIteration: i}, nil
 		}
 		mergeIterationCaptures(ctx, iterCtx)
-		flushAndKeepLoopIterationProgress(ctx, stepID, i+1, false)
+		flushAndKeepLoopIterationProgress(ctx, stepID, i+1, maxIter, false)
 		if result.breakTriggered {
 			emitLoopEnd(ctx, prefix, startTime, step, completed, true, "success")
 			return LoopResult{Outcome: OutcomeSuccess, LastIteration: i}, nil
@@ -159,6 +168,7 @@ func executeCountedLoop(
 func executeForEachLoop(
 	step *model.Step,
 	overPattern, asVar, asIndex string,
+	ceiling int,
 	steps []model.Step,
 	ctx *model.ExecutionContext,
 	runner ProcessRunner,
@@ -179,10 +189,23 @@ func executeForEachLoop(
 		return LoopResult{Outcome: OutcomeFailed, LastIteration: -1}, err
 	}
 
+	if len(matches) > ceiling {
+		err := fmt.Errorf("for-each loop %q matched %d files, above its max %d", step.ID, len(matches), ceiling)
+		RecordPreStartFailure(ctx, step, audit.BuildPrefix(nestingToAudit(ctx), step.ID), err)
+		return LoopResult{Outcome: OutcomeFailed, LastIteration: -1}, err
+	}
+
 	prefix := audit.BuildPrefix(nestingToAudit(ctx), step.ID)
 	startTime := time.Now()
 
+	savedPosition := ctx.ResumeChildState
 	resumeIter, resumeBody, recordedLoopVar, resumed := consumeLoopResume(ctx, step.ID)
+	if resumed && ctx.Halt.ResolveResumedLoop(StepIDPath(ctx, step), forEachResumeReach(matches, resumeIter, resumeBody, recordedLoopVar, asVar, asIndex)) {
+		// The nested --until leaf is passed under the current matches: start
+		// nothing and keep the saved position, so a later resume continues it.
+		ctx.LastSubWorkflowChild = savedPosition
+		return LoopResult{Outcome: OutcomeAborted, LastIteration: -1}, nil
+	}
 	if resumeIter > opts.ResumeFromIteration {
 		opts.ResumeFromIteration = resumeIter
 	}
@@ -207,22 +230,20 @@ func executeForEachLoop(
 	completed := 0
 	if startIter >= len(matches) {
 		if resumed {
-			flushAndKeepLoopIterationProgress(ctx, step.ID, startIter, false)
+			flushAndKeepLoopIterationProgress(ctx, step.ID, startIter, len(matches), false)
 		}
 		emitLoopEnd(ctx, prefix, startTime, step, completed, false, "success")
 		return LoopResult{Outcome: OutcomeSuccess, LastIteration: len(matches) - 1}, nil
 	}
 
 	for i := startIter; i < len(matches); i++ {
-		loopVar := map[string]string{asVar: matches[i]}
-		if asIndex != "" {
-			loopVar[asIndex] = strconv.Itoa(i)
-		}
-		recordLoopIterationProgress(ctx, step.ID, i, loopVar, false)
+		loopVar := forEachLoopVar(matches, i, asVar, asIndex)
+		recordLoopIterationProgress(ctx, step.ID, i, len(matches), loopVar, false)
 		iterCtx := model.NewLoopIterationContext(ctx, model.LoopIterationOptions{
 			StepID:    step.ID,
 			Iteration: i,
 			LoopVar:   loopVar,
+			Budget:    len(matches),
 		})
 		if i == resumeIter && resumeBody != nil {
 			attachForEachResume(iterCtx, resumeBody, recordedLoopVar, loopVar, step.ID, i, log)
@@ -247,7 +268,7 @@ func executeForEachLoop(
 			return LoopResult{Outcome: OutcomeFailed, LastIteration: i}, nil
 		}
 		mergeIterationCaptures(ctx, iterCtx)
-		flushAndKeepLoopIterationProgress(ctx, step.ID, i+1, false)
+		flushAndKeepLoopIterationProgress(ctx, step.ID, i+1, len(matches), false)
 		if result.breakTriggered {
 			emitLoopEnd(ctx, prefix, startTime, step, completed, true, "success")
 			return LoopResult{Outcome: OutcomeSuccess, LastIteration: i}, nil
@@ -256,6 +277,31 @@ func executeForEachLoop(
 
 	emitLoopEnd(ctx, prefix, startTime, step, completed, false, "success")
 	return LoopResult{Outcome: OutcomeSuccess, LastIteration: len(matches) - 1}, nil
+}
+
+func forEachLoopVar(matches []string, i int, asVar, asIndex string) map[string]string {
+	loopVar := map[string]string{asVar: matches[i]}
+	if asIndex != "" {
+		loopVar[asIndex] = strconv.Itoa(i)
+	}
+	return loopVar
+}
+
+// forEachResumeReach says what the current matches leave of the iteration a
+// resumed for-each loop saved: it is gone, it restarts because its file
+// changed (as attachForEachResume decides), a later iteration follows it, or
+// it simply continues as the loop's last.
+func forEachResumeReach(matches []string, resumeIter int, resumeBody *model.NestedStepState, recordedLoopVar map[string]string, asVar, asIndex string) model.LoopReach {
+	switch {
+	case resumeIter >= len(matches):
+		return model.LoopReachGone
+	case resumeIter+1 < len(matches):
+		return model.LoopReachMore
+	case resumeBody != nil && len(recordedLoopVar) > 0 && !maps.Equal(recordedLoopVar, forEachLoopVar(matches, resumeIter, asVar, asIndex)):
+		return model.LoopReachMore
+	default:
+		return model.LoopReachSame
+	}
 }
 
 func attachForEachResume(iterCtx *model.ExecutionContext, resumeBody *model.NestedStepState, recordedLoopVar, loopVar map[string]string, stepID string, iteration int, log Logger) {
@@ -271,22 +317,23 @@ func attachForEachResume(iterCtx *model.ExecutionContext, resumeBody *model.Nest
 // in recordChildProgress (triggered when the stored StepID matches childStepID)
 // and the top-level branch in writeStepState both recognise this and promote
 // Iteration onto the correct entry in the state chain.
-func recordLoopIterationProgress(ctx *model.ExecutionContext, loopStepID string, iteration int, loopVar map[string]string, loopCompleted bool) {
-	entry := newLoopStepMarker(ctx, loopStepID, iteration, loopVar, nil)
+func recordLoopIterationProgress(ctx *model.ExecutionContext, loopStepID string, iteration, budget int, loopVar map[string]string, loopCompleted bool) {
+	entry := newLoopStepMarker(ctx, loopStepID, iteration, &budget, loopVar, nil)
 	entry.Completed = loopCompleted
 	ctx.LastSubWorkflowChild = entry
 }
 
-func flushAndKeepLoopIterationProgress(ctx *model.ExecutionContext, loopStepID string, iteration int, loopCompleted bool) {
-	recordLoopIterationProgress(ctx, loopStepID, iteration, nil, loopCompleted)
+func flushAndKeepLoopIterationProgress(ctx *model.ExecutionContext, loopStepID string, iteration, budget int, loopCompleted bool) {
+	recordLoopIterationProgress(ctx, loopStepID, iteration, budget, nil, loopCompleted)
 	flushLoopState(ctx)
-	recordLoopIterationProgress(ctx, loopStepID, iteration, nil, loopCompleted)
+	recordLoopIterationProgress(ctx, loopStepID, iteration, budget, nil, loopCompleted)
 }
 
-// newLoopStepMarker builds a NestedStepState whose StepID is the loop step
-// and whose Iteration points to iteration. Session-scope fields are copied
+// newLoopStepMarker builds a NestedStepState whose StepID is the loop step,
+// whose Iteration points to iteration and whose Budget is the loop's
+// iteration count. Session-scope fields are copied
 // from src (the loop-driving context). Child is attached as provided.
-func newLoopStepMarker(src *model.ExecutionContext, loopStepID string, iteration int, loopVar map[string]string, child *model.NestedStepState) *model.NestedStepState {
+func newLoopStepMarker(src *model.ExecutionContext, loopStepID string, iteration int, budget *int, loopVar map[string]string, child *model.NestedStepState) *model.NestedStepState {
 	iter := iteration
 	return &model.NestedStepState{
 		StepID:            loopStepID,
@@ -296,6 +343,7 @@ func newLoopStepMarker(src *model.ExecutionContext, loopStepID string, iteration
 		LastSessionStepID: src.LastSessionStepID,
 		Iteration:         &iter,
 		LoopVar:           maps.Clone(loopVar),
+		Budget:            copyIntPtr(budget),
 		Child:             child,
 	}
 }
@@ -319,10 +367,12 @@ func mergeContinuingFailureCaptures(step *model.Step, parent, iterCtx *model.Exe
 }
 
 // newIterationBodyEntry builds a NestedStepState for the body step currently
-// executing inside a loop iteration. If deeperChild describes the same body
-// step (a sub-workflow or inner loop dispatched from this body step wrote
-// into iterCtx.LastSubWorkflowChild) its Iteration/Child are promoted;
-// otherwise deeperChild is attached as Child.
+// executing inside a loop iteration, or for a group's current member. If
+// deeperChild is the body step's own loop entry (same ID, with an iteration),
+// its Iteration/Child are promoted; otherwise deeperChild is attached as Child.
+// An ID match alone is not enough: a sub-workflow's child step may reuse the
+// sub-workflow step's ID, and merging them would drop a level of the saved
+// position, so resume would run completed steps again.
 func newIterationBodyEntry(iterCtx *model.ExecutionContext, bodyStepID string, bodyCompleted bool, deeperChild *model.NestedStepState) *model.NestedStepState {
 	if bodyStepID == "" {
 		return deeperChild
@@ -338,9 +388,10 @@ func newIterationBodyEntry(iterCtx *model.ExecutionContext, bodyStepID string, b
 		PreviousStep:      iterCtx.PreviousStep,
 		Repair:            iterCtx.RepairFrame,
 	}
-	if deeperChild != nil && deeperChild.StepID == bodyStepID {
+	if deeperChild != nil && deeperChild.StepID == bodyStepID && deeperChild.Iteration != nil {
 		entry.Iteration = deeperChild.Iteration
 		entry.LoopVar = deeperChild.LoopVar
+		entry.Budget = deeperChild.Budget
 		entry.Child = deeperChild.Child
 	} else {
 		entry.Child = deeperChild
@@ -484,7 +535,10 @@ func executeIterationBody(
 		return iterationResult{failed: true}, err
 	}
 	if resumeBody != nil && resolvedStartID == "" {
-		// All body steps completed on the previous run; nothing to do.
+		// All body steps completed on the previous run; nothing to run. Keep
+		// the iteration's captures and sessions, so the loop publishes them.
+		restorePersistedSessions(iterCtx, resumeBody)
+		iterCtx.RestorePreviousStep(resumeBody.PreviousStep)
 		return iterationResult{}, nil
 	}
 	reached := resolvedStartID == ""
@@ -510,6 +564,13 @@ func executeIterationBody(
 		}
 
 		bodyStepID := steps[i].ID
+		if iterCtx.Halt.StopReached() {
+			// The --until leaf has completed (change E3): this step does not
+			// start, and its skip_if is not evaluated. Resume starts it.
+			setBody(bodyStepID, false)
+			persistIterationFailState(iterCtx, loopStepID, iteration, bodyStepID, false)
+			return iterationResult{aborted: true}, nil
+		}
 		skip, skipErr := ShouldSkipStep(steps[i].SkipIf, iterCtx, bodyStepID)
 		if skipErr != nil {
 			iterCtx.StepFailure = model.StepFailure{Kind: model.FailureStep}
@@ -522,6 +583,7 @@ func executeIterationBody(
 			setBody(bodyStepID, true)
 			emitSkippedChildStep(iterCtx, &steps[i])
 			recordPreviousStep(iterCtx, &steps[i], OutcomeSkipped)
+			markSkippedLeaf(iterCtx, &steps[i])
 			if iterCtx.FlushState != nil {
 				iterCtx.FlushState()
 			}
@@ -558,6 +620,13 @@ func executeIterationBody(
 			return result, nil
 		}
 	}
+	if len(steps) > 0 && iterCtx.Halt.StopReached() {
+		// The --until leaf completed in this iteration (change E3): the loop
+		// stops here, before it counts the iteration toward its max, so it
+		// never reports exhaustion. Resume finds every body step done.
+		persistIterationFailState(iterCtx, loopStepID, iteration, steps[len(steps)-1].ID, true)
+		return iterationResult{aborted: true}, nil
+	}
 	return iterationResult{}, nil
 }
 
@@ -590,7 +659,15 @@ func finishIterationBodyStep(
 		return iterationResult{aborted: true}, true
 	}
 
-	if flowctl.EvaluateBreakIf(step.BreakIf, string(outcome)) {
+	brk, err := flowctl.EvaluateBreakIf(step.BreakIf, string(outcome), conditionResolver(iterCtx, step.ID))
+	if err != nil {
+		RecordPreStartFailure(iterCtx, step, audit.BuildPrefix(nestingToAudit(iterCtx), step.ID), fmt.Errorf("break_if: %w", err))
+		iterCtx.StepFailure = model.StepFailure{Kind: model.FailureStep}
+		iterCtx.PropagateFailure()
+		persistIterationFailState(iterCtx, loopStepID, iteration, bodyStepID, bodyCompleted)
+		return iterationResult{failed: true}, true
+	}
+	if brk {
 		return iterationResult{breakTriggered: true}, true
 	}
 
@@ -704,7 +781,7 @@ func persistIterationFailState(iterCtx *model.ExecutionContext, loopStepID strin
 	deep := iterCtx.LastSubWorkflowChild
 	iterCtx.LastSubWorkflowChild = nil
 	bodyEntry := newIterationBodyEntry(iterCtx, bodyStepID, bodyCompleted, deep)
-	parent.LastSubWorkflowChild = newLoopStepMarker(parent, loopStepID, *iteration, iterationLoopVar(iterCtx), bodyEntry)
+	parent.LastSubWorkflowChild = newLoopStepMarker(parent, loopStepID, *iteration, iterationBudget(iterCtx), iterationLoopVar(iterCtx), bodyEntry)
 }
 
 // loopSegmentOf returns the loop step ID and iteration index from the
@@ -729,6 +806,21 @@ func iterationLoopVar(iterCtx *model.ExecutionContext) map[string]string {
 	return iterCtx.NestingPath[len(iterCtx.NestingPath)-1].LoopVar
 }
 
+func iterationBudget(iterCtx *model.ExecutionContext) *int {
+	if len(iterCtx.NestingPath) == 0 {
+		return nil
+	}
+	return iterCtx.NestingPath[len(iterCtx.NestingPath)-1].Budget
+}
+
+func copyIntPtr(v *int) *int {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
+}
+
 // buildIterationFlushChain constructs, non-destructively, the full nested
 // state chain for a mid-iteration flush. It snapshots iterCtx and its
 // ancestors' NestingPath segments to produce a fresh *NestedStepState tree
@@ -751,7 +843,7 @@ func buildIterationFlushChain(
 	bodyEntry := newIterationBodyEntry(iterCtx, bodyStepID, bodyCompleted, iterCtx.LastSubWorkflowChild)
 
 	if loopStepID != "" && iteration != nil && iterCtx.ParentContext != nil {
-		chain = newLoopStepMarker(iterCtx.ParentContext, loopStepID, *iteration, iterationLoopVar(iterCtx), bodyEntry)
+		chain = newLoopStepMarker(iterCtx.ParentContext, loopStepID, *iteration, iterationBudget(iterCtx), iterationLoopVar(iterCtx), bodyEntry)
 	} else {
 		chain = bodyEntry
 	}
@@ -786,6 +878,7 @@ func buildIterationFlushChain(
 			iter := *seg.Iteration
 			entry.Iteration = &iter
 			entry.LoopVar = maps.Clone(seg.LoopVar)
+			entry.Budget = copyIntPtr(seg.Budget)
 		}
 		chain = entry
 		cur = parent
@@ -800,7 +893,11 @@ func buildIterationFlushChain(
 func applyIterationBodyResume(iterCtx *model.ExecutionContext, resumeBody *model.NestedStepState) {
 	restorePersistedSessions(iterCtx, resumeBody)
 	iterCtx.RestorePreviousStep(resumeBody.PreviousStep)
-	if resumeBody.Child != nil {
+	if resumeBody.Iteration != nil {
+		// The body step is a loop: it reads its iteration from its own entry,
+		// as in a sub-workflow or a group.
+		iterCtx.ResumeChildState = resumeBody
+	} else if resumeBody.Child != nil {
 		iterCtx.ResumeChildState = resumeBody.Child
 	}
 }

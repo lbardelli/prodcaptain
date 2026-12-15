@@ -124,7 +124,9 @@ func TestWorkflowConstraints(t *testing.T) {
 		}
 	})
 
-	t.Run("accepts break_if inside nested group within loop", func(t *testing.T) {
+	// A group never evaluates break_if, so the loader refuses it there rather
+	// than ignore it.
+	t.Run("rejects break_if inside nested group within loop", func(t *testing.T) {
 		w := model.Workflow{
 			Name: "test",
 			Steps: []model.Step{{
@@ -138,8 +140,9 @@ func TestWorkflowConstraints(t *testing.T) {
 				}},
 			}},
 		}
-		if err := WorkflowConstraints(&w, Options{}); err != nil {
-			t.Fatalf("unexpected error: %v", err)
+		err := WorkflowConstraints(&w, Options{})
+		if err == nil || !strings.Contains(err.Error(), `step "s1": break_if is only allowed inside a loop body`) {
+			t.Fatalf("WorkflowConstraints() error = %v, want the break_if placement error for s1", err)
 		}
 	})
 }

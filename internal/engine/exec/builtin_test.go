@@ -1,0 +1,174 @@
+package exec
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/steps"
+)
+
+// The test built-ins return what their with: map asks for, so each test owns
+// its inputs and the shared registry holds no per-test state.
+func init() {
+	steps.Register("test_exec.echo", func(_ context.Context, in steps.Input) (steps.Result, error) {
+		captures := map[string]string{"class": in.With["class"], "step": in.StepID}
+		switch in.With["status"] {
+		case "failed":
+			return steps.Result{Outcome: steps.Failed("checks failed", "fix the checks"), Captures: captures}, nil
+		case "blocked":
+			o := steps.Blocked("contract changed", "approve the contract")
+			o.ParkKind = in.With["park_kind"]
+			return steps.Result{Outcome: o, Output: map[string]string{"doc": "brief.md"}, Captures: captures}, nil
+		case "error":
+			return steps.Result{}, errors.New("cannot read the issue")
+		case "bogus":
+			return steps.Result{Outcome: steps.Outcome{Status: "maybe"}}, nil
+		}
+		return steps.Result{Outcome: steps.OK(), Captures: captures}, nil
+	})
+}
+
+func builtinStep(with map[string]string) model.Step {
+	return model.Step{ID: "b", Builtin: "test_exec.echo", With: with, Capture: "out"}
+}
+
+func TestBuiltinStepOK(t *testing.T) {
+	ctx := makeCtx()
+	ctx.Params["kind"] = "bug"
+	step := builtinStep(map[string]string{"class": "{{kind}}"})
+
+	outcome, err := DispatchStep(&step, ctx, &mockRunner{}, &mockGlob{}, &mockLogger{})
+	if err != nil || outcome != OutcomeSuccess {
+		t.Fatalf("DispatchStep() = (%q, %v), want success", outcome, err)
+	}
+	got := ctx.CapturedVariables["out"]
+	if got.Kind != model.CaptureMap || got.Map["class"] != "bug" || got.Map["step"] != "b" {
+		t.Fatalf("capture out = %+v, want the interpolated flat map {class: bug, step: b}", got)
+	}
+	if ctx.Halt.Park() != nil {
+		t.Fatalf("an ok built-in recorded a park: %+v", ctx.Halt.Park())
+	}
+}
+
+func TestBuiltinStepFailed(t *testing.T) {
+	ctx := makeCtx()
+	step := builtinStep(map[string]string{"status": "failed", "class": "x"})
+
+	outcome, err := DispatchStep(&step, ctx, &mockRunner{}, &mockGlob{}, &mockLogger{})
+	if err != nil || outcome != OutcomeFailed {
+		t.Fatalf("DispatchStep() = (%q, %v), want failed", outcome, err)
+	}
+	if ctx.LastFailure == nil || !strings.Contains(ctx.LastFailure.Stderr, "checks failed") || !strings.Contains(ctx.LastFailure.Stderr, "next: fix the checks") {
+		t.Fatalf("LastFailure = %+v, want the reason and next action", ctx.LastFailure)
+	}
+	if ctx.CapturedVariables["out"].Map["class"] != "x" {
+		t.Fatal("a failed built-in should still capture its fields")
+	}
+}
+
+// E2: a blocked built-in parks the run. Its step ends aborted, so it stays
+// incomplete and resume re-runs it, and it captures nothing, so no condition
+// can read a blocker.
+func TestBuiltinStepBlockedParks(t *testing.T) {
+	for _, tc := range []struct {
+		parkKind string
+		want     model.ParkKind
+	}{
+		{"", model.ParkBlocked},
+		{steps.ParkApproval, model.ParkApproval},
+		{steps.ParkForm, model.ParkForm},
+	} {
+		t.Run(string(tc.want), func(t *testing.T) {
+			ctx := makeCtx()
+			group := model.Step{ID: "g", Steps: []model.Step{
+				builtinStep(map[string]string{"status": "blocked", "park_kind": tc.parkKind}),
+				{ID: "after", Command: "echo after"},
+			}}
+			runner := &mockRunner{}
+
+			outcome, err := DispatchStep(&group, ctx, runner, &mockGlob{}, &mockLogger{})
+			if err != nil || outcome != OutcomeAborted {
+				t.Fatalf("DispatchStep() = (%q, %v), want aborted", outcome, err)
+			}
+			if len(runner.calls) != 0 {
+				t.Fatalf("a step after the park ran: %v", runner.calls)
+			}
+			park := ctx.Halt.Park()
+			if park == nil || park.Kind != tc.want || park.Step != "g/b" || park.Reason != "contract changed" || park.Next != "approve the contract" {
+				t.Fatalf("park = %+v, want kind %s at g/b with reason and next", park, tc.want)
+			}
+			if data, ok := park.Data.(map[string]string); !ok || data["doc"] != "brief.md" {
+				t.Fatalf("park data = %#v, want the built-in's output", park.Data)
+			}
+			if _, captured := ctx.CapturedVariables["out"]; captured {
+				t.Fatal("a blocked built-in stored a capture a condition could read")
+			}
+		})
+	}
+}
+
+func TestBuiltinStepErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		step model.Step
+		want string
+	}{
+		{"unknown builtin", model.Step{ID: "b", Builtin: "test_exec.absent"}, `unknown builtin "test_exec.absent"`},
+		{"undefined with reference", builtinStep(map[string]string{"class": "{{missing}}"}), "with.class: undefined variable"},
+		{"built-in error", builtinStep(map[string]string{"status": "error"}), "cannot read the issue"},
+		{"unknown status", builtinStep(map[string]string{"status": "bogus"}), `unknown status "maybe"`},
+		{"unknown park kind", builtinStep(map[string]string{"status": "blocked", "park_kind": "quota"}), `unknown park kind "quota"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := makeCtx()
+			outcome, err := DispatchStep(&tc.step, ctx, &mockRunner{}, &mockGlob{}, &mockLogger{})
+			if outcome != OutcomeFailed || err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("DispatchStep() = (%q, %v), want failed with %q", outcome, err, tc.want)
+			}
+			if ctx.Halt.Park() != nil {
+				t.Fatalf("a failing built-in recorded a park: %+v", ctx.Halt.Park())
+			}
+		})
+	}
+}
+
+// E2: a ProdCaptain UI handler cancels to park the run, with a typed park.
+func TestUIStepCanceledWithParkParksRun(t *testing.T) {
+	ctx := makeCtx()
+	ctx.UIStepHandler = func(*model.UIStepRequest) (model.UIStepResult, error) {
+		return model.UIStepResult{Canceled: true, Park: &model.Park{Kind: model.ParkForm, Reason: "question waiting"}}, nil
+	}
+	step := model.Step{ID: "ask", Mode: model.ModeUI, Title: "Q", Actions: []model.UIAction{{Label: "Done", Outcome: "done"}}}
+
+	outcome, err := DispatchStep(&step, ctx, &mockRunner{}, &mockGlob{}, &mockLogger{})
+	if err != nil || outcome != OutcomeAborted {
+		t.Fatalf("DispatchStep() = (%q, %v), want aborted", outcome, err)
+	}
+	if park := ctx.Halt.Park(); park == nil || park.Kind != model.ParkForm || park.Step != "ask" {
+		t.Fatalf("park = %+v, want a form park at step ask", park)
+	}
+}
+
+// E3: once the stop-after leaf completes, no further step starts, at any depth.
+func TestStopAfterNestedLeaf(t *testing.T) {
+	ctx := model.NewRootContext(&model.RootContextOptions{Params: map[string]string{}, StopAfter: []string{"l", "a"}})
+	loop := model.Step{ID: "l", Loop: &model.Loop{Max: intPtr(3)}, Steps: []model.Step{
+		{ID: "a", Command: "echo a"},
+		{ID: "b", Command: "echo b"},
+	}}
+	runner := &mockRunner{}
+
+	outcome, err := DispatchStep(&loop, ctx, runner, &mockGlob{}, &mockLogger{})
+	if err != nil || outcome != OutcomeAborted {
+		t.Fatalf("DispatchStep() = (%q, %v), want aborted after the leaf", outcome, err)
+	}
+	if len(runner.calls) != 1 || !strings.Contains(runner.calls[0][2], "echo a") {
+		t.Fatalf("calls = %v, want only the leaf l/a", runner.calls)
+	}
+	if !ctx.Halt.StopReached() || ctx.Halt.Park() != nil {
+		t.Fatal("the stop should be reached, with no park")
+	}
+}

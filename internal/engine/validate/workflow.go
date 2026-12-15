@@ -69,8 +69,10 @@ func validateStepList(steps []model.Step, ctx stepContext, declared map[string]b
 		}
 
 		if len(step.Steps) > 0 {
+			// Only a loop's direct members may break it: a group never
+			// evaluates break_if, so a group member is not inside a loop body.
 			childCtx := stepContext{
-				insideLoop: ctx.insideLoop || step.Loop != nil,
+				insideLoop: step.Loop != nil,
 				isTopLevel: false,
 			}
 			if err := validateStepList(step.Steps, childCtx, declared); err != nil {
@@ -82,8 +84,10 @@ func validateStepList(steps []model.Step, ctx stepContext, declared map[string]b
 }
 
 func validateSingleStep(step *model.Step, index int, ctx stepContext, declared map[string]bool) error {
+	// previous_success has no previous step to read on the first step in
+	// scope; a capture expression may read a value from an outer scope.
 	if step.SkipIf != "" && index == 0 {
-		if _, isShell := flowctl.ShellSkipCommand(step.SkipIf); !isShell {
+		if cond, err := flowctl.ParseSkipIf(step.SkipIf); err == nil && cond.Keyword != "" {
 			return fmt.Errorf(`step %q: skip_if cannot be used on the first step in scope`, step.ID)
 		}
 	}

@@ -12,9 +12,11 @@ import (
 
 	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/engine/config"
+	"prodcaptain/internal/engine/flowctl"
 	"prodcaptain/internal/engine/loader"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/textfmt"
+	"prodcaptain/internal/steps"
 )
 
 type Mode int
@@ -311,6 +313,12 @@ func (s *walkState) walkStep(path string, step *model.Step, params map[string]st
 	if err := checkStepReferences(path, step, params, paramNames, captured); err != nil {
 		return nil, err
 	}
+	if err := validateBuiltinStep(path, step); err != nil {
+		return nil, err
+	}
+	if err := checkConditionReferences(path, step, params, paramNames, captured); err != nil {
+		return nil, err
+	}
 	if err := validateLoopReferences(path, step, params, paramNames, captured); err != nil {
 		return nil, err
 	}
@@ -386,7 +394,15 @@ func (s *walkState) walkNestedSteps(path string, step *model.Step, params map[st
 		return nil
 	}
 	childParams, childParamNames := childScopeForStep(step, params, paramNames)
-	_, err := s.walkSteps(path, step.Steps, childParams, childParamNames, copyBoolMap(captured), currentOrigin, parentOrigin)
+	childCaptured := copyBoolMap(captured)
+	_, err := s.walkSteps(path, step.Steps, childParams, childParamNames, childCaptured, currentOrigin, parentOrigin)
+	if err == nil && step.Loop == nil {
+		// A group shares its parent's runtime capture map, so what its
+		// members capture is in scope after the group.
+		for name := range childCaptured {
+			captured[name] = true
+		}
+	}
 	return err
 }
 
@@ -422,18 +438,92 @@ func checkStepReferences(path string, step *model.Step, params map[string]string
 			return err
 		}
 	}
+	for key, value := range step.With {
+		if err := checkReferences(path, step.ID, "with."+key, value, params, paramNames, captured, false); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// validateBuiltinStep checks that a builtin: step names a registered built-in
+// (change E1).
+func validateBuiltinStep(path string, step *model.Step) error {
+	if step.Builtin == "" {
+		return nil
+	}
+	if _, ok := steps.Lookup(step.Builtin); !ok {
+		return ValidationError{File: path, StepID: step.ID, Field: "builtin", Value: step.Builtin, Message: "unknown builtin"}
+	}
+	return nil
+}
+
+// checkConditionReferences checks the capture a skip_if or break_if
+// expression reads (change E12). Only the parsed reference is checked, so a
+// quoted literal is never read as a reference. break_if runs after its step,
+// so it may read that step's own capture.
+func checkConditionReferences(path string, step *model.Step, params map[string]string, paramNames, captured map[string]bool) error {
+	if step.SkipIf != "" {
+		cond, err := flowctl.ParseSkipIf(step.SkipIf)
+		if err != nil {
+			return ValidationError{File: path, StepID: step.ID, Field: "skip_if", Value: step.SkipIf, Message: err.Error()}
+		}
+		if err := checkConditionRef(path, step.ID, "skip_if", cond, params, paramNames, captured); err != nil {
+			return err
+		}
+	}
+	if step.BreakIf != "" {
+		cond, err := flowctl.ParseBreakIf(step.BreakIf)
+		if err != nil {
+			return ValidationError{File: path, StepID: step.ID, Field: "break_if", Value: step.BreakIf, Message: err.Error()}
+		}
+		afterStep := captured
+		if step.Capture != "" || step.OutcomeCapture != "" {
+			afterStep = copyBoolMap(captured)
+			afterStep[step.Capture] = step.Capture != ""
+			afterStep[step.OutcomeCapture] = step.OutcomeCapture != ""
+		}
+		if err := checkConditionRef(path, step.ID, "break_if", cond, params, paramNames, afterStep); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkConditionRef(path, stepID, field string, cond flowctl.Condition, params map[string]string, paramNames, captured map[string]bool) error {
+	if cond.Ref == "" {
+		return nil
+	}
+	return checkReferences(path, stepID, field, "{{"+cond.Ref+"}}", params, paramNames, captured, false)
 }
 
 func checkReferences(path, stepID, field, value string, params map[string]string, paramNames, captured map[string]bool, allowUnboundParams bool) error {
 	for _, ref := range placeholders(value) {
-		if _, ok := params[ref]; ok {
+		// {{capture.field}} resolves only through a map capture, so check the
+		// name before the dot, and only against captures: the runtime never
+		// reads a field of a param or a built-in.
+		name, _, dotted := strings.Cut(ref, ".")
+		if dotted {
+			if captured[name] {
+				continue
+			}
+			if _, ok := params[name]; ok || paramNames[name] || isBuiltin(name) {
+				return ValidationError{
+					File:    path,
+					StepID:  stepID,
+					Field:   field,
+					Value:   ref,
+					Message: fmt.Sprintf("field reference {{%s}} needs a map capture, and %q is not a capture", ref, name),
+				}
+			}
+		}
+		if _, ok := params[name]; ok {
 			continue
 		}
-		if paramNames[ref] {
+		if paramNames[name] {
 			continue
 		}
-		if captured[ref] || isBuiltin(ref) {
+		if captured[name] || isBuiltin(name) {
 			continue
 		}
 		if allowUnboundParams {
@@ -658,7 +748,9 @@ func (s *walkState) resolveWorkflowField(parentFile string, step *model.Step, pa
 	return resolved, true, nil
 }
 
-var placeholderRe = regexp.MustCompile(`\{\{(\w+)\}\}`)
+// placeholderRe is the runtime interpolation grammar (textfmt), so a dotted
+// {{capture.field}} reference is checked too.
+var placeholderRe = regexp.MustCompile(`\{\{(\w+(?:\.\w+)?)\}\}`)
 
 func placeholders(s string) []string {
 	matches := placeholderRe.FindAllStringSubmatch(s, -1)

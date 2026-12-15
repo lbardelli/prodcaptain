@@ -2,9 +2,7 @@ package exec
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os/exec"
 	"time"
 	"unicode/utf8"
 
@@ -15,53 +13,36 @@ import (
 	"prodcaptain/internal/engine/textfmt"
 )
 
-// runSkipShell runs a skip_if shell expression and returns its exit code.
-// Overridden in tests to avoid spawning subprocesses.
-var runSkipShell = func(cmd string) (int, error) {
-	c := exec.Command("sh", "-c", cmd) // #nosec G204 -- skip_if command comes from workflow YAML
-	err := c.Run()
-	if err == nil {
-		return 0, nil
-	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return exitErr.ExitCode(), nil
-	}
-	return -1, err
-}
-
 // interactiveShellRunnerFn runs an interactive shell step with direct terminal
 // inheritance. It is replaced in focused executor tests.
 var interactiveShellRunnerFn = interactive.RunTerminal
 
-// ShouldSkipStep evaluates a step's skip_if condition. For "previous_success",
-// it returns true when the previous step in scope succeeded. For "sh:<cmd>",
-// it interpolates the command, runs it through the shell, and returns true
-// when the exit code is 0. An empty skip_if returns (false, nil).
-//
-// The shell form runs directly via os/exec — bypassing ProcessRunner — so
-// evaluation output does not leak into the TUI live-run view or clobber the
-// surrounding step's output files.
+// ShouldSkipStep evaluates a step's skip_if condition through the E12
+// comparator. "previous_success" is true when the previous step in scope
+// succeeded; a capture expression compares the capture's current value. An
+// empty skip_if returns (false, nil).
 func ShouldSkipStep(skipIf string, ctx *model.ExecutionContext, stepID string) (bool, error) {
 	if skipIf == "" {
 		return false, nil
-	}
-	if cmd, ok := flowctl.ShellSkipCommand(skipIf); ok {
-		expanded, err := textfmt.InterpolateShellSafeTyped(cmd, ctx.Params, ctx.CapturedVariables, ctx.BuiltinVarsForStep(stepID))
-		if err != nil {
-			return false, fmt.Errorf("skip_if interpolation: %w", err)
-		}
-		exitCode, runErr := runSkipShell(expanded)
-		if runErr != nil {
-			return false, fmt.Errorf("skip_if shell: %w", runErr)
-		}
-		return exitCode == 0, nil
 	}
 	var lastOutcome *string
 	if ctx.PreviousStep != nil {
 		lastOutcome = &ctx.PreviousStep.Outcome
 	}
-	return flowctl.ShouldSkip(skipIf, lastOutcome), nil
+	skip, err := flowctl.ShouldSkip(skipIf, lastOutcome, conditionResolver(ctx, stepID))
+	if err != nil {
+		return false, fmt.Errorf("skip_if: %w", err)
+	}
+	return skip, nil
+}
+
+// conditionResolver resolves a condition's capture reference. The reference
+// comes from the parsed, static expression; its value is returned as data and
+// never parsed again.
+func conditionResolver(ctx *model.ExecutionContext, stepID string) flowctl.Resolver {
+	return func(ref string) (string, error) {
+		return textfmt.InterpolateTyped("{{"+ref+"}}", ctx.Params, ctx.CapturedVariables, ctx.BuiltinVarsForStep(stepID))
+	}
 }
 
 const maxAuditValueLen = 4096

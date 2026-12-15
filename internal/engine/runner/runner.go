@@ -37,8 +37,11 @@ const (
 
 // Options configures a workflow run.
 type Options struct {
-	From         string
-	Until        string
+	From  string
+	Until string
+	// untilLoops is the part of a resume's nested --until check that the
+	// for-each loops on the leaf's path finish when the run re-enters them.
+	untilLoops   model.UntilLoopCheck
 	WorkflowFile string
 	// IntakeHandoffContents carries the sealed intake handoff into a fresh run or
 	// restores it on resume. It is internal provenance, not a user parameter.
@@ -121,6 +124,8 @@ type PostFinalizationSummary struct {
 	ProfileSet         string
 	Result             WorkflowResult
 	TopLevel           bool
+	// Park is the typed park of a run a step parked, or nil.
+	Park *model.Park
 }
 
 // PostFinalizationHook is invoked after durable terminal evidence is flushed
@@ -168,18 +173,6 @@ func resolveStartIndex(workflow *model.Workflow, from string) (int, error) {
 		}
 	}
 	return 0, fmt.Errorf("step %q not found in workflow", from)
-}
-
-func validateUntilStep(workflow *model.Workflow, until string) error {
-	if until == "" {
-		return nil
-	}
-	for i := range workflow.Steps {
-		if workflow.Steps[i].ID == until {
-			return nil
-		}
-	}
-	return fmt.Errorf("--until step %q not found in top-level workflow steps", until)
 }
 
 func resolveExecutionRoots(opts *Options) (workingDir, projectRoot string, err error) {
@@ -535,6 +528,7 @@ func buildExecutionContext(
 	}
 
 	ctx := model.NewRootContext(&model.RootContextOptions{
+		StopAfter:                nestedUntil(opts.Until),
 		ExecutionSessionID:       executionSessionID,
 		Params:                   params,
 		WorkflowFile:             opts.WorkflowFile,
@@ -561,6 +555,7 @@ func buildExecutionContext(
 	if opts.ChildState != nil {
 		ctx.ResumeChildState = opts.ChildState
 	}
+	ctx.Halt.DeferUntilCheck(opts.untilLoops)
 	ctx.RestorePreviousStep(opts.PreviousStep)
 	ctx.Crashes.Restore(opts.Crashes)
 	if opts.LastSessionStepID != "" {
@@ -695,6 +690,27 @@ func executeTopLevelStep(rs *runState, step *model.Step, index int, steps []mode
 	}
 
 	if outcome == exec.OutcomeAborted {
+		if rs.ctx.Halt.UntilRefused() {
+			// A resumed for-each loop found the nested --until leaf already
+			// passed under its current matches and started nothing. Its saved
+			// position stays, so a resume without --until continues there.
+			rs.log.Printf("\nprodcaptain: %v; no step ran.\n", errUntilPassed(rs.until))
+			return ResultFailed, true, false, 0
+		}
+		if park := rs.ctx.Halt.Park(); park != nil {
+			rs.log.Printf("\nprodcaptain: run parked (%s) at step %q: %s\n", park.Kind, park.Step, park.Reason)
+			if park.Next != "" {
+				rs.log.Printf("next: %s\n", park.Next)
+			}
+			return ResultStopped, true, false, 0
+		}
+		if rs.ctx.Halt.StopReached() {
+			// The nested --until leaf completed inside this step, which stays
+			// incomplete so resume continues after the leaf.
+			rs.untilLeavesRemaining = true
+			rs.log.Printf("prodcaptain: stopped after step %q (--until).\n", rs.until)
+			return ResultSuccess, true, false, 0
+		}
 		rs.log.Println("\nprodcaptain: workflow stopped.")
 		return ResultStopped, true, false, 0
 	}
@@ -763,11 +779,21 @@ func persistPreviousStep(rs *runState) {
 }
 
 func stopAfterUntil(rs *runState, stepID string, stepIndex int) bool {
-	if rs.until == "" || stepID != rs.until {
+	if rs.until == "" {
+		return false
+	}
+	reached := stepID == rs.until || rs.ctx.Halt.StopReached()
+	// A step that holds a nested --until leaf ends the run even when the leaf
+	// never ran (a loop that ended first), so no later step starts.
+	if !reached && stepID != untilTopLevelID(rs.until) {
 		return false
 	}
 	rs.untilLeavesRemaining = stepIndex < len(rs.workflow.Steps)-1
-	rs.log.Printf("prodcaptain: stopped after step %q (--until).\n", stepID)
+	if reached {
+		rs.log.Printf("prodcaptain: stopped after step %q (--until).\n", stepID)
+	} else {
+		rs.log.Printf("prodcaptain: stopped after step %q: it ended without reaching --until step %q.\n", stepID, rs.until)
+	}
 	return true
 }
 
@@ -902,6 +928,7 @@ func finalizeRun(rs *runState, result WorkflowResult) {
 			ProfileSet:         resolvedProfileSet(rs.ctx),
 			Result:             result,
 			TopLevel:           len(rs.ctx.NestingPath) == 0,
+			Park:               rs.ctx.Halt.Park(),
 		}
 		if err := rs.postFinalizationHook(summary); err != nil {
 			rs.log.Printf("prodcaptain: warning: post-finalization hook: %v\n", err)
@@ -975,6 +1002,9 @@ func runEndData(rs *runState, result WorkflowResult, totals *model.RunTotals, fa
 	if result == ResultFailed && failureReason != "" {
 		data["failure_reason"] = failureReason
 	}
+	if park := rs.ctx.Halt.Park(); park != nil {
+		data["park"] = park
+	}
 	return data
 }
 
@@ -994,7 +1024,7 @@ func markStateCompleted(sessionDir string, warningCount int) error {
 // the audit logger, and emits run_start. Returns a RunHandle with SessionDir
 // exposed so callers can construct the TUI before execution starts.
 func PrepareRun(workflow *model.Workflow, params map[string]string, opts *Options) (*RunHandle, error) {
-	if err := validateUntilStep(workflow, opts.Until); err != nil {
+	if err := validateUntilStep(workflow, opts.WorkflowFile, opts.Until); err != nil {
 		return nil, err
 	}
 
@@ -1123,7 +1153,7 @@ func RunWorkflow(
 
 func writeStepState(step *model.Step, ctx *model.ExecutionContext, workflow *model.Workflow, workflowHash, stateDir string, loopResult *exec.LoopResult, completed bool) {
 	var child *model.NestedStepState
-	var iteration *int
+	var iteration, budget *int
 	var loopVar map[string]string
 
 	// When the loop executor wrote iteration metadata onto ctx.LastSubWorkflowChild
@@ -1144,6 +1174,7 @@ func writeStepState(step *model.Step, ctx *model.ExecutionContext, workflow *mod
 		ctx.LastSubWorkflowChild.Iteration != nil:
 		iteration = ctx.LastSubWorkflowChild.Iteration
 		loopVar = ctx.LastSubWorkflowChild.LoopVar
+		budget = ctx.LastSubWorkflowChild.Budget
 		child = ctx.LastSubWorkflowChild.Child
 	case ctx.LastSubWorkflowChild != nil:
 		child = ctx.LastSubWorkflowChild
@@ -1167,6 +1198,7 @@ func writeStepState(step *model.Step, ctx *model.ExecutionContext, workflow *mod
 		Completed:          completed,
 		Iteration:          iteration,
 		LoopVar:            loopVar,
+		Budget:             budget,
 		Child:              child,
 		InteractiveAttempt: ctx.InteractiveAttempt,
 		LastAgent:          ctx.LastAgentRef(),

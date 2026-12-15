@@ -527,13 +527,13 @@ func TestRunWorkflowRecordsPreStartFailureReason(t *testing.T) {
 		{name: "agent", step: model.Step{ID: "broken", Prompt: "{{missing}}", Agent: "test-agent", Mode: model.ModeAutonomous}},
 		{name: "script input", step: model.Step{ID: "broken", Script: "check.sh", ScriptInputs: map[string]string{"value": "{{missing}}"}}, detail: "script_inputs.value: "},
 		{name: "ui", step: model.Step{ID: "broken", Mode: model.ModeUI, Title: "{{missing}}", Actions: []model.UIAction{{Label: "OK", Outcome: "ok"}}}},
-		{name: "loop over", step: model.Step{ID: "broken", Loop: &model.Loop{Over: "{{missing}}", As: "item"}, Steps: []model.Step{shellStep("body", "echo ok")}}},
+		{name: "loop over", step: model.Step{ID: "broken", Loop: &model.Loop{Max: intPtr(10), Over: "{{missing}}", As: "item"}, Steps: []model.Step{shellStep("body", "echo ok")}}},
 		{name: "loop body", step: model.Step{ID: "loop", Loop: &model.Loop{Max: &maxIterations}, Steps: []model.Step{shellStep("broken", "echo {{missing}}")}}},
 		{name: "sub-workflow path", step: model.Step{ID: "broken", Workflow: "{{missing}}"}},
-		{name: "skip if", step: model.Step{ID: "broken", Command: "echo ok", SkipIf: "sh: echo {{missing}}"}, detail: "skip_if interpolation: "},
-		{name: "group member skip if", step: model.Step{ID: "group", Steps: []model.Step{{ID: "broken", Command: "echo ok", SkipIf: "sh: echo {{missing}}"}}}, detail: "skip_if interpolation: "},
-		{name: "glob expansion", step: model.Step{ID: "broken", Loop: &model.Loop{Over: "[", As: "item"}, Steps: []model.Step{shellStep("body", "echo ok")}}, globError: fmt.Errorf("invalid glob pattern"), message: "invalid glob pattern"},
-		{name: "loop body skip if", step: model.Step{ID: "loop", Loop: &model.Loop{Max: &maxIterations}, Steps: []model.Step{{ID: "broken", Command: "echo ok", SkipIf: "sh: echo {{missing}}"}}}, detail: "skip_if interpolation: "},
+		{name: "skip if", step: model.Step{ID: "broken", Command: "echo ok", SkipIf: "{{missing}}"}, detail: "skip_if: "},
+		{name: "group member skip if", step: model.Step{ID: "group", Steps: []model.Step{{ID: "broken", Command: "echo ok", SkipIf: "{{missing}}"}}}, detail: "skip_if: "},
+		{name: "glob expansion", step: model.Step{ID: "broken", Loop: &model.Loop{Max: intPtr(10), Over: "[", As: "item"}, Steps: []model.Step{shellStep("body", "echo ok")}}, globError: fmt.Errorf("invalid glob pattern"), message: "invalid glob pattern"},
+		{name: "loop body skip if", step: model.Step{ID: "loop", Loop: &model.Loop{Max: &maxIterations}, Steps: []model.Step{{ID: "broken", Command: "echo ok", SkipIf: "{{missing}}"}}}, detail: "skip_if: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := model.Workflow{Name: "test", Steps: []model.Step{tc.step}}
@@ -581,9 +581,9 @@ func TestRunWorkflowToleratedPreStartFailureDoesNotBlameEarlierStep(t *testing.T
 				required := true
 				maxIterations := 1
 				steps := []model.Step{
-					{ID: "seed", Command: "echo value", Capture: "missing", SkipIf: "sh: true"},
+					{ID: "seed", Command: "echo value", Capture: "missing", SkipIf: "{{step_id}}"},
 					{ID: "earlier", Prompt: "{{missing}}", Agent: "test-agent", Mode: model.ModeAutonomous, ContinueOnFailure: !warn, WarnOnFailure: warn},
-					{ID: "later", Loop: &model.Loop{Over: "*.absent", As: "item", RequireMatches: &required}, Steps: []model.Step{shellStep("body", "echo ok")}},
+					{ID: "later", Loop: &model.Loop{Max: intPtr(10), Over: "*.absent", As: "item", RequireMatches: &required}, Steps: []model.Step{shellStep("body", "echo ok")}},
 				}
 				switch scope {
 				case "group":
@@ -595,7 +595,7 @@ func TestRunWorkflowToleratedPreStartFailureDoesNotBlameEarlierStep(t *testing.T
 					if warn {
 						flowControl = "warn_on_failure: true"
 					}
-					source := "name: child\nsteps:\n  - id: seed\n    command: echo value\n    capture: missing\n    skip_if: 'sh: true'\n  - id: earlier\n    prompt: '{{missing}}'\n    agent: test-agent\n    mode: autonomous\n    " + flowControl + "\n  - id: later\n    loop:\n      over: '*.absent'\n      as: item\n      require_matches: true\n    steps:\n      - id: body\n        command: echo ok\n"
+					source := "name: child\nsteps:\n  - id: seed\n    command: echo value\n    capture: missing\n    skip_if: '{{step_id}}'\n  - id: earlier\n    prompt: '{{missing}}'\n    agent: test-agent\n    mode: autonomous\n    " + flowControl + "\n  - id: later\n    loop:\n      max: 10\n      over: '*.absent'\n      as: item\n      require_matches: true\n    steps:\n      - id: body\n        command: echo ok\n"
 					child := writeWorkflowFile(t, t.TempDir(), "child-v1.0.yaml", source)
 					steps = []model.Step{{ID: "child", Workflow: child}}
 				}
@@ -754,8 +754,8 @@ func TestRunWorkflowRecordsSubWorkflowPreStartFailure(t *testing.T) {
 			body := "    command: echo {{missing}}\n"
 			detail := ""
 			if skip {
-				body = "    command: echo ok\n    skip_if: 'sh: echo {{missing}}'\n"
-				detail = "skip_if interpolation: "
+				body = "    command: echo ok\n    skip_if: '{{missing}}'\n"
+				detail = "skip_if: "
 			}
 			child := writeWorkflowFile(t, t.TempDir(), "child-v1.0.yaml", "name: child\nsteps:\n  - id: broken\n"+body)
 			w := model.Workflow{Name: "test", Steps: []model.Step{{ID: "child", Workflow: child}}}
@@ -1438,118 +1438,41 @@ func TestRunWorkflow(t *testing.T) {
 		}
 	})
 
-	t.Run("skip_if sh: skips step when command exits 0", func(t *testing.T) {
-		runner := &mockRunner{}
-		w := model.Workflow{
-			Name: "test",
-			Steps: []model.Step{
-				shellStep("s1", "echo ok"),
-				{ID: "s2", Command: "echo skipped-body", Session: model.SessionNew, SkipIf: "sh: true"},
-			},
-		}
-		w.ApplyDefaults()
-		result, _ := RunWorkflow(&w, map[string]string{}, &Options{
-			ProcessRunner: runner,
-			GlobExpander:  &mockGlob{},
-			Log:           &mockLog{},
-			SessionDir:    t.TempDir(),
-		})
-		if result != ResultSuccess {
-			t.Fatalf("expected success, got %q", result)
-		}
-		// The skip_if shell eval bypasses the mock runner, so only s1 is seen.
-		if len(runner.calls) != 1 {
-			t.Fatalf("expected 1 call (s1 only; s2 skipped), got %d: %v", len(runner.calls), runner.calls)
-		}
-	})
-
-	t.Run("skip_if sh: runs step when command exits non-zero", func(t *testing.T) {
-		runner := &mockRunner{}
-		w := model.Workflow{
-			Name: "test",
-			Steps: []model.Step{
-				shellStep("s1", "echo ok"),
-				{ID: "s2", Command: "echo s2-ran", Session: model.SessionNew, SkipIf: "sh: false"},
-			},
-		}
-		w.ApplyDefaults()
-		result, _ := RunWorkflow(&w, map[string]string{}, &Options{
-			ProcessRunner: runner,
-			GlobExpander:  &mockGlob{},
-			Log:           &mockLog{},
-			SessionDir:    t.TempDir(),
-		})
-		if result != ResultSuccess {
-			t.Fatalf("expected success, got %q", result)
-		}
-		if len(runner.calls) != 2 {
-			t.Fatalf("expected 2 calls (s1 + s2), got %d: %v", len(runner.calls), runner.calls)
-		}
-	})
-
-	t.Run("skip_if sh: interpolates params", func(t *testing.T) {
-		// Write a side-effect file iff the interpolated command actually ran,
-		// proving that {{flag}} was expanded before shell execution.
-		runner := &mockRunner{}
-		sentinel := filepath.Join(t.TempDir(), "sentinel")
-		w := model.Workflow{
-			Name:   "test",
-			Params: []model.Param{{Name: "flag"}},
-			Steps: []model.Step{
-				shellStep("s1", "echo ok"),
-				{
-					ID: "s2", Command: "echo body", Session: model.SessionNew,
-					SkipIf: fmt.Sprintf(`sh: touch %q && test {{flag}} = true`, sentinel),
+	// skip_if compares a capture expression (E12): == and != against a
+	// literal, through the whole runner.
+	for _, tc := range []struct {
+		name, skipIf string
+		wantCalls    int
+	}{
+		{"skip_if expression skips step when it holds", "{{flag}} == true", 1},
+		{"skip_if expression runs step when it does not hold", "{{flag}} != true", 2},
+		{"skip_if bare capture skips step when value is not empty", "{{flag}}", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &mockRunner{}
+			w := model.Workflow{
+				Name:   "test",
+				Params: []model.Param{{Name: "flag"}},
+				Steps: []model.Step{
+					shellStep("s1", "echo ok"),
+					{ID: "s2", Command: "echo body", Session: model.SessionNew, SkipIf: tc.skipIf},
 				},
-			},
-		}
-		w.ApplyDefaults()
-		result, _ := RunWorkflow(&w, map[string]string{"flag": "true"}, &Options{
-			ProcessRunner: runner,
-			GlobExpander:  &mockGlob{},
-			Log:           &mockLog{},
-			SessionDir:    t.TempDir(),
+			}
+			w.ApplyDefaults()
+			result, _ := RunWorkflow(&w, map[string]string{"flag": "true"}, &Options{
+				ProcessRunner: runner,
+				GlobExpander:  &mockGlob{},
+				Log:           &mockLog{},
+				SessionDir:    t.TempDir(),
+			})
+			if result != ResultSuccess {
+				t.Fatalf("expected success, got %q", result)
+			}
+			if len(runner.calls) != tc.wantCalls {
+				t.Fatalf("skip_if %q with flag=true: expected %d calls, got %d: %v", tc.skipIf, tc.wantCalls, len(runner.calls), runner.calls)
+			}
 		})
-		if result != ResultSuccess {
-			t.Fatalf("expected success, got %q", result)
-		}
-		if _, err := os.Stat(sentinel); err != nil {
-			t.Fatalf("expected skip_if shell to have run (sentinel missing): %v", err)
-		}
-		// flag="true" → test exits 0 → s2 skipped.
-		if len(runner.calls) != 1 {
-			t.Fatalf("expected 1 call (s2 skipped after param expansion), got %d: %v", len(runner.calls), runner.calls)
-		}
-	})
-
-	t.Run("skip_if sh: does not double-quote when template omits quotes", func(t *testing.T) {
-		runner := &mockRunner{}
-		w := model.Workflow{
-			Name:   "test",
-			Params: []model.Param{{Name: "flag"}},
-			Steps: []model.Step{
-				shellStep("s1", "echo ok"),
-				{
-					ID: "s2", Command: "echo should-run", Session: model.SessionNew,
-					SkipIf: "sh: test {{flag}} != true",
-				},
-			},
-		}
-		w.ApplyDefaults()
-		result, _ := RunWorkflow(&w, map[string]string{"flag": "true"}, &Options{
-			ProcessRunner: runner,
-			GlobExpander:  &mockGlob{},
-			Log:           &mockLog{},
-			SessionDir:    t.TempDir(),
-		})
-		if result != ResultSuccess {
-			t.Fatalf("expected success, got %q", result)
-		}
-		// flag="true" and compare != "true" → test exits 1 → s2 NOT skipped.
-		if len(runner.calls) != 2 {
-			t.Fatalf("expected 2 calls (s2 not skipped), got %d: %v", len(runner.calls), runner.calls)
-		}
-	})
+	}
 
 	t.Run("validates required params", func(t *testing.T) {
 		w := model.Workflow{
@@ -2143,7 +2066,7 @@ func TestNestedForEachMidIterationFlushPersistsLoopVariable(t *testing.T) {
 	}
 	implement := model.NewSubWorkflowContext(root, &model.SubWorkflowContextOptions{StepID: "implement", SubWorkflowName: "implement-change"})
 	step := model.Step{
-		ID: "implement-tasks", Loop: &model.Loop{Over: "tasks/*.md", As: "task_file"},
+		ID: "implement-tasks", Loop: &model.Loop{Max: intPtr(10), Over: "tasks/*.md", As: "task_file"},
 		Steps: []model.Step{
 			{ID: "generate", Command: "echo {{task_file}}"},
 			{ID: "verify", Command: "echo verify"},
@@ -2233,7 +2156,7 @@ func TestRunWorkflowGroupMembersHonourSkipIf(t *testing.T) {
 			{
 				ID: "implement", Session: model.SessionNew,
 				Steps: []model.Step{
-					{ID: "address", Command: "echo address", Session: model.SessionNew, SkipIf: "sh: true"},
+					{ID: "address", Command: "echo address", Session: model.SessionNew, SkipIf: "{{step_id}}"},
 					shellStep("finalize", "echo finalize"),
 					{ID: "mark-failed", Command: "echo mark-failed", Session: model.SessionNew, SkipIf: "previous_success"},
 					shellStep("always", "echo always"),
@@ -2277,3 +2200,5 @@ func TestPrepareRunRefusesSessionHeldByAnotherRunner(t *testing.T) {
 		t.Fatalf("PrepareRun error = %v, want run already in progress", err)
 	}
 }
+
+func intPtr(n int) *int { return &n }

@@ -183,6 +183,12 @@ func executeChildSteps(
 			}
 		}
 
+		if childCtx.Halt.StopReached() {
+			// The --until leaf has completed (change E3): this step does not
+			// start, and its skip_if is not evaluated. Resume starts it.
+			updateChildProgress(childCtx, workflow.Steps[i].ID, false)
+			return OutcomeAborted, nil
+		}
 		skip, skipErr := ShouldSkipStep(workflow.Steps[i].SkipIf, childCtx, workflow.Steps[i].ID)
 		if skipErr != nil {
 			childCtx.StepFailure = model.StepFailure{Kind: model.FailureStep}
@@ -192,6 +198,7 @@ func executeChildSteps(
 		}
 		if skip {
 			skipChildStep(childCtx, &workflow.Steps[i])
+			markSkippedLeaf(childCtx, &workflow.Steps[i])
 			continue
 		}
 
@@ -313,6 +320,7 @@ func recordChildProgress(childCtx *model.ExecutionContext, childStepID string, c
 	if nestedChild != nil && nestedChild.StepID == childStepID && nestedChild.Iteration != nil {
 		entry.Iteration = nestedChild.Iteration
 		entry.LoopVar = nestedChild.LoopVar
+		entry.Budget = nestedChild.Budget
 		entry.Child = nestedChild.Child
 	} else {
 		entry.Child = nestedChild

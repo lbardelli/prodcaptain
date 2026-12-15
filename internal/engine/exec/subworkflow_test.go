@@ -647,7 +647,7 @@ steps:
     agent: implementor
     session: new
     mode: autonomous
-    skip_if: 'sh: true'
+    skip_if: '{{step_id}}'
     prompt: review
   - id: validate
     workflow: leaf-v1.0.yaml
