@@ -264,8 +264,7 @@ func TestExecuteCheckStepMarkerOnPassingCheckHasNoEffect(t *testing.T) {
 
 // TestExecuteCheckStepInlineRepairResolvesProfileWithoutExplicitSession
 // covers the real invocation path (a configured *config.Config profile
-// store, as every actual run has via PrepareRun's config.LoadWithProfile
-// fallback): the inline repair block only names "agent" (repair.validate
+// store, as every actual run has): the inline repair block only names "agent" (repair.validate
 // forbids "session: new" for repair, directing callers to "agent" for a
 // fresh session instead), so the synthesized repair agent step must resolve
 // its profile as session:new, not fall through to the resume/inherit branch

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 
 	"prodcaptain/internal/engine/audit"
-	"prodcaptain/internal/engine/config"
 	"prodcaptain/internal/engine/loader"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/runlock"
@@ -43,7 +42,7 @@ func refuseClosedRun(sessionDir string) error {
 
 // RefuseClosedResume returns ErrRunClosed, naming the run, when the run is
 // closed and a resume would still execute a step. A closed run that already
-// finished stays inspectable, as an open one does: its state or audit log
+// finished stays inspectable, as an open one does: its state or event log
 // says it completed, or its last recorded step completed. A workflow that
 // cannot be resolved counts as steps left, so the closed run is refused.
 func RefuseClosedResume(stateFilePath string) error {
@@ -52,7 +51,7 @@ func RefuseClosedResume(stateFilePath string) error {
 		return closedErr
 	}
 	state, err := stateio.ReadState(stateFilePath)
-	if err == nil && (resumeAlreadyCompleted(stateFilePath, &state) || recordedStepsDone(&state)) {
+	if err == nil && (resumeAlreadyCompleted(stateFilePath, &state) || recordedStepsDone(filepath.Dir(stateFilePath), &state)) {
 		return nil
 	}
 	return closedErr
@@ -60,8 +59,8 @@ func RefuseClosedResume(stateFilePath string) error {
 
 // recordedStepsDone reports whether a resume would find no step left, as
 // PrepareResume resolves it.
-func recordedStepsDone(state *model.RunState) bool {
-	workflow, err := loadRecordedWorkflow(state.WorkflowFile)
+func recordedStepsDone(runDir string, state *model.RunState) bool {
+	workflow, err := loadRecordedWorkflow(runDir, state.WorkflowFile)
 	if err != nil {
 		return false
 	}
@@ -81,7 +80,7 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 	}
 
 	if resumeAlreadyCompleted(stateFilePath, &state) {
-		return nil, completedResumeError(&state, opts.Until)
+		return nil, completedResumeError(filepath.Dir(stateFilePath), &state, opts.Until)
 	}
 	if err := RefuseClosedResume(stateFilePath); err != nil {
 		return nil, err
@@ -91,15 +90,18 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		return nil, err
 	}
 
-	profileOverride := resumeProfileOverride(opts.ProfileOverride, state.ProfileSet)
-	profileAgents := resumeProfileAgents(opts.ProfileOverride, state.ProfileAgents)
-
-	workflow, err := loadRecordedWorkflow(state.WorkflowFile)
+	runDir := filepath.Dir(stateFilePath)
+	hash, err := workflowHash(runDir, state.WorkflowFile)
 	if err != nil {
 		return nil, err
 	}
-
-	warnIfWorkflowHashChanged(&state, opts.Log)
+	workflow, err := loadRecordedWorkflow(runDir, state.WorkflowFile)
+	if err != nil {
+		return nil, err
+	}
+	if hash != state.WorkflowHash && opts.Log != nil {
+		opts.Log.Printf("prodcaptain: warning: the run's workflows have changed since the last run\n")
+	}
 
 	resumeState := restoreResumeContext(&state)
 	reopenLegacyTerminalRepairFrame(&state, resumeState.repairFrame)
@@ -110,7 +112,7 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		return nil, fmt.Errorf("step no longer exists in workflow: %w", err)
 	}
 	if resolved.AllDone {
-		return nil, completedResumeError(&state, opts.Until)
+		return nil, completedResumeError(runDir, &state, opts.Until)
 	}
 	if resolved.StepID != resumeState.fromStep {
 		// The recorded step finished; its sub-workflow or loop position belongs
@@ -123,7 +125,7 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		saved = state.CurrentStep.Nested
 	}
 	resumeState.fromStep = resolved.StepID
-	untilLoops, err := validateResumeUntil(&workflow, state.WorkflowFile, opts.Until, resolved.StepID, saved)
+	untilLoops, err := validateResumeUntil(&workflow, runDir, state.WorkflowFile, opts.Until, resolved.StepID, saved)
 	if err != nil {
 		return nil, err
 	}
@@ -139,10 +141,11 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 	resumeOpts := &Options{
 		From:                   resumeState.fromStep,
 		WorkflowFile:           state.WorkflowFile,
-		SessionDir:             filepath.Dir(stateFilePath),
+		SessionDir:             runDir,
 		Resume:                 true,
 		BeforeResumeLock:       opts.BeforeResumeLock,
 		ResumeSnapshot:         snapshot,
+		preparedHash:           hash,
 		IntakeHandoffContents:  state.IntakeHandoffContents,
 		IntakeHandoffDelivered: intakeHandoffDelivered,
 		IntakeParentRunID:      state.IntakeParentRunID,
@@ -169,8 +172,10 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		PrepareStepHook:        opts.PrepareStepHook,
 		UIStepHandler:          opts.UIStepHandler,
 		ProfileStore:           opts.ProfileStore,
-		ProfileOverride:        profileOverride,
-		ProfileAgents:          profileAgents,
+		Context:                opts.Context,
+
+		AutonomousBackend:        opts.AutonomousBackend,
+		AutonomousPermissionMode: opts.AutonomousPermissionMode,
 	}
 
 	return PrepareRun(&workflow, state.Params, resumeOpts)
@@ -184,30 +189,6 @@ func nestedStateHasAgentSession(state *model.NestedStepState) bool {
 		return true
 	}
 	return nestedStateHasAgentSession(state.Child)
-}
-
-func warnIfWorkflowHashChanged(state *model.RunState, log interface{ Printf(string, ...any) }) {
-	content, err := loader.ReadWorkflowFile(state.WorkflowFile)
-	if err == nil && stateio.ComputeWorkflowHash(string(content)) != state.WorkflowHash && log != nil {
-		log.Printf("prodcaptain: warning: workflow file has changed since last run\n")
-	}
-}
-
-func resumeProfileOverride(override config.ProfileOverride, recorded string) config.ProfileOverride {
-	if override.Name == "" && recorded != "" {
-		return config.ProfileOverride{Name: recorded, Origin: config.OriginState}
-	}
-	return override
-}
-
-// resumeProfileAgents returns the recorded provider and model pins to apply on
-// resume. An explicit profile override (anything but the state file's own
-// profile set) re-resolves agents from current configuration instead.
-func resumeProfileAgents(override config.ProfileOverride, recorded map[string]model.AgentProfilePin) map[string]model.AgentProfilePin {
-	if override.Name != "" && override.Origin != config.OriginState {
-		return nil
-	}
-	return recorded
 }
 
 type restoredResumeContext struct {
@@ -274,7 +255,7 @@ func resumeAlreadyCompleted(stateFilePath string, state *model.RunState) bool {
 	if state.Completed {
 		return true
 	}
-	return auditShowsCompleted(filepath.Join(filepath.Dir(stateFilePath), "audit.log"))
+	return auditShowsCompleted(filepath.Join(filepath.Dir(stateFilePath), audit.EventsFile))
 }
 
 // auditShowsCompleted treats an unreadable or malformed audit as inconclusive;
@@ -289,8 +270,8 @@ func auditShowsCompleted(auditPath string) bool {
 	return err == nil && completed
 }
 
-func loadRecordedWorkflow(workflowFile string) (model.Workflow, error) {
-	workflow, err := loader.LoadWorkflow(workflowFile, loader.Options{})
+func loadRecordedWorkflow(runDir, workflowFile string) (model.Workflow, error) {
+	workflow, err := loadCheckedWorkflow(runDir, workflowFile, loader.Options{})
 	if err == nil {
 		return workflow, nil
 	}
@@ -331,8 +312,8 @@ func ResumeWorkflow(stateFilePath string, opts *Options) (WorkflowResult, error)
 // re-enters it; a nested --until inside that step is checked against it. The
 // check it returns names the for-each loops that finish the decision when the
 // run re-enters them.
-func validateResumeUntil(workflow *model.Workflow, workflowFile, until, from string, saved *model.NestedStepState) (model.UntilLoopCheck, error) {
-	if err := validateUntilStep(workflow, workflowFile, until); err != nil {
+func validateResumeUntil(workflow *model.Workflow, runDir, workflowFile, until, from string, saved *model.NestedStepState) (model.UntilLoopCheck, error) {
+	if err := validateUntilStep(workflow, runDir, workflowFile, until); err != nil {
 		return model.UntilLoopCheck{}, err
 	}
 	if until == "" {
@@ -354,7 +335,7 @@ func validateResumeUntil(workflow *model.Workflow, workflowFile, until, from str
 	if path == nil || untilIndex != fromIndex || saved == nil {
 		return model.UntilLoopCheck{}, nil
 	}
-	check, err := nestedUntilCheck(workflow.Steps, workflowFile, path, saved)
+	check, err := nestedUntilCheck(workflow.Steps, runDir, workflowFile, path, saved)
 	if err != nil {
 		return model.UntilLoopCheck{}, err
 	}
@@ -368,15 +349,15 @@ func errUntilPassed(until string) error {
 	return fmt.Errorf("--until step %q is already past the resume point inside %q", until, untilTopLevelID(until))
 }
 
-func completedResumeError(state *model.RunState, until string) error {
+func completedResumeError(runDir string, state *model.RunState, until string) error {
 	if until == "" {
 		return ErrAlreadyCompleted
 	}
-	workflow, err := loadRecordedWorkflow(state.WorkflowFile)
+	workflow, err := loadRecordedWorkflow(runDir, state.WorkflowFile)
 	if err != nil {
 		return err
 	}
-	if err := validateUntilStep(&workflow, state.WorkflowFile, until); err != nil {
+	if err := validateUntilStep(&workflow, runDir, state.WorkflowFile, until); err != nil {
 		return err
 	}
 	return fmt.Errorf("--until step %q is already past the resume point: workflow completed", until)

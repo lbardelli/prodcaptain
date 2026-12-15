@@ -27,19 +27,16 @@ const (
 )
 
 type Options struct {
-	LoadConfig      func() (*config.Config, []string, error)
-	ProfileOverride config.ProfileOverride
-	LookPath        func(string) (string, error)
-	Adapter         func(string) (agentcli.Adapter, error)
+	// Config holds the agent roles built from the run's pins. Nil checks each
+	// agent step with the provider and model the step itself names.
+	Config   *config.Config
+	LookPath func(string) (string, error)
+	Adapter  func(string) (agentcli.Adapter, error)
 }
 
 type Result struct {
-	DeferredWarnings  []ValidationError
-	ProbeResults      []ProbeResult
-	AgentDeprecations []config.Deprecation
-	// ResolvedProfile names the profile set the workflow was validated
-	// against, whichever selection input produced it.
-	ResolvedProfile string
+	DeferredWarnings []ValidationError
+	ProbeResults     []ProbeResult
 }
 
 type ProbeResult struct {
@@ -51,9 +48,7 @@ type ProbeResult struct {
 
 type ValidationError struct {
 	File          string
-	LayerFiles    []string
 	StepID        string
-	ProfileSet    string
 	Agent         string
 	Field         string
 	Value         string
@@ -86,15 +81,11 @@ func (e ValidationError) Error() string {
 	}
 	appendField("file", e.File)
 	appendField("step", e.StepID)
-	appendField("profile", e.ProfileSet)
 	appendField("agent", e.Agent)
 	appendField("field", e.Field)
 	appendField("value", e.Value)
 	if len(e.Allowed) > 0 {
 		appendField("allowed", strings.Join(e.Allowed, ","))
-	}
-	if len(e.LayerFiles) > 0 {
-		appendField("layers", strings.Join(e.LayerFiles, ","))
 	}
 	if e.IsProbe {
 		appendField("probe_strength", e.ProbeStrength.String())
@@ -104,24 +95,14 @@ func (e ValidationError) Error() string {
 
 func Pipeline(rootPath string, boundParams map[string]string, mode Mode, opts Options) (Result, error) {
 	opts = opts.withDefaults()
-	cfg, layers, err := opts.LoadConfig()
-	if err != nil {
-		return Result{}, ValidationError{LayerFiles: layers, Message: fmt.Sprintf("loading layered config: %v", err)}
-	}
-
 	state := &walkState{
 		mode:         mode,
 		opts:         opts,
-		cfg:          cfg,
-		layerFiles:   layers,
+		cfg:          opts.Config,
 		completed:    map[string]bool{},
 		stack:        map[string]bool{},
 		sessionDecls: map[string]string{},
 		triples:      map[probeKey]probeSource{},
-	}
-	if cfg != nil {
-		state.addAgentDeprecations(cfg.Deprecations...)
-		state.result.ResolvedProfile = activeProfileName(cfg)
 	}
 	if err := state.walkFile(rootPath, boundParams, false, nil); err != nil {
 		return state.result, err
@@ -133,12 +114,6 @@ func Pipeline(rootPath string, boundParams map[string]string, mode Mode, opts Op
 }
 
 func (o Options) withDefaults() Options {
-	if o.LoadConfig == nil {
-		o.LoadConfig = func() (*config.Config, []string, error) {
-			cfg, err := config.LoadWithProfile(filepath.Join(".prodcaptain", "config.yaml"), o.ProfileOverride)
-			return cfg, defaultLayerFiles(), err
-		}
-	}
 	if o.LookPath == nil {
 		o.LookPath = exec.LookPath
 	}
@@ -148,15 +123,10 @@ func (o Options) withDefaults() Options {
 	return o
 }
 
-func defaultLayerFiles() []string {
-	return []string{"builtin defaults", filepath.Join("~", ".prodcaptain", "config.yaml"), filepath.Join(".prodcaptain", "config.yaml")}
-}
-
 type walkState struct {
 	mode         Mode
 	opts         Options
 	cfg          *config.Config
-	layerFiles   []string
 	result       Result
 	completed    map[string]bool
 	stack        map[string]bool
@@ -207,18 +177,14 @@ func (s *walkState) walkFile(path string, params map[string]string, isSub bool, 
 		}
 	}
 	for _, decl := range workflow.Sessions {
-		canonicalAgent, warning := config.CanonicalAgentName(decl.Agent)
-		if warning != nil {
-			s.addAgentDeprecations(*warning)
-		}
-		if existing, ok := s.sessionDecls[decl.Name]; ok && existing != canonicalAgent {
+		if existing, ok := s.sessionDecls[decl.Name]; ok && existing != decl.Agent {
 			return ValidationError{
 				File:    path,
 				Agent:   decl.Agent,
 				Message: fmt.Sprintf("incompatible named session declaration %q: agent %q conflicts with %q", decl.Name, decl.Agent, existing),
 			}
 		}
-		s.sessionDecls[decl.Name] = canonicalAgent
+		s.sessionDecls[decl.Name] = decl.Agent
 	}
 
 	visibleParams := bindParamDefaults(workflow.Params, params)
@@ -621,6 +587,8 @@ func (s *walkState) collectAgent(path string, step *model.Step, currentOrigin, p
 	return nil, nil
 }
 
+// resolveTriple returns what the step will launch. A pinned role keeps its
+// provider and model whatever the step says, as at run time.
 func (s *walkState) resolveTriple(path string, step *model.Step, profileName string) (probeKey, error) {
 	if s.cfg == nil {
 		return probeKey{cli: step.CLI, model: step.Model}, nil
@@ -628,39 +596,13 @@ func (s *walkState) resolveTriple(path string, step *model.Step, profileName str
 	resolved, err := s.cfg.Resolve(profileName)
 	if err != nil {
 		return probeKey{}, ValidationError{
-			File:       path,
-			LayerFiles: s.layerFiles,
-			StepID:     step.ID,
-			ProfileSet: activeProfileName(s.cfg),
-			Agent:      profileName,
-			Message:    fmt.Sprintf("resolving profile %q: %v", profileName, err),
+			File:    path,
+			StepID:  step.ID,
+			Agent:   profileName,
+			Message: fmt.Sprintf("resolving profile %q: %v", profileName, err),
 		}
 	}
-	s.addAgentDeprecations(resolved.Deprecations...)
-	if step.CLI != "" {
-		resolved.CLI = step.CLI
-	}
-	if step.Model != "" {
-		resolved.Model = step.Model
-	}
 	return probeKey{cli: resolved.CLI, model: resolved.Model, effort: resolved.Effort}, nil
-}
-
-func (s *walkState) addAgentDeprecations(warnings ...config.Deprecation) {
-	s.result.AgentDeprecations = config.AppendDeprecations(
-		s.result.AgentDeprecations,
-		warnings...,
-	)
-}
-
-func activeProfileName(cfg *config.Config) string {
-	if cfg.ResolvedProfile != "" {
-		return cfg.ResolvedProfile
-	}
-	if cfg.ActiveProfile != "" {
-		return cfg.ActiveProfile
-	}
-	return "default"
 }
 
 func (s *walkState) resolveSubWorkflow(parentFile string, step *model.Step, params map[string]string, paramNames, captured map[string]bool) (path string, paramsOut map[string]string, err error) {

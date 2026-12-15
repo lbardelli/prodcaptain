@@ -1,7 +1,7 @@
 package exec
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -27,9 +27,7 @@ func ExecuteBuiltinStep(step *model.Step, ctx *model.ExecutionContext, log Logge
 	emitStepStart(ctx, prefix, startTime, map[string]any{"builtin": step.Builtin})
 
 	fail := func(err error) (StepOutcome, error) {
-		RecordPreStartFailure(ctx, step, prefix, err)
-		emitStepEnd(ctx, prefix, startTime, string(OutcomeFailed), map[string]any{"builtin": step.Builtin, "error": err.Error()}, step)
-		return OutcomeFailed, err
+		return endStepOnError(ctx, step, prefix, startTime, err, map[string]any{"builtin": step.Builtin})
 	}
 
 	fn, ok := steps.Lookup(step.Builtin)
@@ -45,12 +43,13 @@ func ExecuteBuiltinStep(step *model.Step, ctx *model.ExecutionContext, log Logge
 		with[key] = resolved
 	}
 
-	// The engine has no run context yet; the process runner (E7) brings
-	// cancellation.
-	result, err := fn(context.Background(), steps.Input{
+	result, err := fn(ctx.Context(), steps.Input{
 		StepID: step.ID, With: with, WorkingDir: ctx.WorkingDir, ProjectRoot: ctx.ProjectRoot,
 	})
 	if err != nil {
+		if ctx.Interrupted() {
+			err = errors.Join(ErrRunInterrupted, err)
+		}
 		return fail(fmt.Errorf("builtin %s: %w", step.Builtin, err))
 	}
 

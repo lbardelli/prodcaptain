@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -330,7 +329,7 @@ func TestResumeAfterFailedForEachIterationScopesCaptures(t *testing.T) {
 				if result := ExecuteFromHandle(handle, nil); result != ResultFailed {
 					t.Fatalf("initial result = %q, want failure at gate", result)
 				}
-				auditPath := filepath.Join(sessionDir, "audit.log")
+				auditPath := filepath.Join(sessionDir, "events.jsonl")
 				firstAudit, err := os.ReadFile(auditPath)
 				if err != nil {
 					t.Fatal(err)
@@ -362,7 +361,7 @@ func TestResumeAfterFailedForEachIterationScopesCaptures(t *testing.T) {
 				}
 				var iterationStarts int
 				for _, line := range strings.Split(string(fullAudit[len(firstAudit):]), "\n") {
-					if !strings.Contains(line, " iteration_start ") {
+					if !strings.Contains(line, `"type":"iteration_start"`) {
 						continue
 					}
 					iterationStarts++
@@ -420,18 +419,11 @@ steps:
 		t.Fatalf("state workflow hash = %q, want source hash", state.WorkflowHash)
 	}
 
-	auditData, err := os.ReadFile(filepath.Join(sessionDir, "audit.log"))
-	if err != nil {
-		t.Fatal(err)
+	events := readAuditEvents(t, filepath.Join(sessionDir, "events.jsonl"))
+	if len(events) != 1 || events[0].Type != audit.EventRunStart {
+		t.Fatalf("events = %+v, want run_start", events)
 	}
-	parts := strings.SplitN(strings.TrimSpace(string(auditData)), " run_start ", 2)
-	if len(parts) != 2 {
-		t.Fatalf("audit log missing run_start: %s", auditData)
-	}
-	var data map[string]any
-	if err := json.Unmarshal([]byte(parts[1]), &data); err != nil {
-		t.Fatalf("decode run_start: %v", err)
-	}
+	data := events[0].Data
 	if data["workflow_file"] != workflowPath || data["workflow_name"] != "deploy" {
 		t.Fatalf("run_start workflow metadata = %#v", data)
 	}
@@ -716,7 +708,7 @@ steps:
 		t.Fatalf("resumed calls = %#v, want prerequisite and first agent", resumedRunner.calls)
 	}
 
-	auditData, err := os.ReadFile(filepath.Join(sessionDir, "audit.log"))
+	auditData, err := os.ReadFile(filepath.Join(sessionDir, "events.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -832,7 +824,7 @@ steps:
 	if got := handle.rs.workflow.Steps[0].Command; got != "echo edited" {
 		t.Fatalf("resumed command = %q, want edited contents", got)
 	}
-	if !strings.Contains(strings.Join(log.lines, "\n"), "workflow file has changed") {
+	if !strings.Contains(strings.Join(log.lines, "\n"), "workflows have changed") {
 		t.Fatalf("log = %v, want changed-file warning", log.lines)
 	}
 }
@@ -993,8 +985,8 @@ func TestPrepareResume_MissingDefinitionUsesSuccessfulAuditCompletion(t *testing
 	if err := stateio.WriteState(&state, dir); err != nil {
 		t.Fatal(err)
 	}
-	auditLog := "2026-07-25T00:00:00Z run_end {\"outcome\":\"success\"}\n"
-	if err := os.WriteFile(filepath.Join(dir, "audit.log"), []byte(auditLog), 0o600); err != nil {
+	auditLog := `{"seq":1,"ts":"2026-07-25T00:00:00Z","type":"run_end","path":[],"data":{"outcome":"success"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "events.jsonl"), []byte(auditLog), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

@@ -42,7 +42,7 @@ func (r *delayedRunner) RunShell(cmd string, capture bool, workdir string) (exec
 func TestRunWorkflowProducesMetricsWhenAuditLogCannotOpen(t *testing.T) {
 	dir := t.TempDir()
 	log := &mockLog{}
-	if err := os.Mkdir(filepath.Join(dir, "audit.log"), 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, "events.jsonl"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	w := model.Workflow{Name: "test", Steps: []model.Step{shellStep("s1", "echo hi")}}
@@ -64,42 +64,6 @@ func TestRunWorkflowProducesMetricsWhenAuditLogCannotOpen(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(log.lines, "\n"), "warning: audit trail unavailable") {
 		t.Fatalf("audit logger warning missing from log: %v", log.lines)
-	}
-}
-
-func TestRunWorkflowEmitsLegacyAgentWarningOnceAndRetainsAuditEvidence(t *testing.T) {
-	dir := t.TempDir()
-	log := &mockLog{}
-	profiles := &config.Config{ActiveAgents: map[string]*config.Agent{
-		"lead": {DefaultMode: "autonomous", CLI: "claude", Model: "sonnet", Effort: "high"},
-	}}
-	workflow := &model.Workflow{
-		Name: "legacy-agent-warning",
-		Steps: []model.Step{
-			{ID: "first", Agent: "planner", Prompt: "first", Session: model.SessionNew},
-			{ID: "second", Agent: "planner", Prompt: "second", Session: model.SessionNew},
-		},
-	}
-	workflow.ApplyDefaults()
-
-	result, err := RunWorkflow(workflow, nil, &Options{
-		SessionDir: dir, ProfileStore: profiles,
-		ProcessRunner: &mockRunner{}, GlobExpander: &mockGlob{}, Log: log,
-	})
-	if err != nil || result != ResultSuccess {
-		t.Fatalf("RunWorkflow() = (%q, %v), want success", result, err)
-	}
-	output := strings.Join(log.lines, "\n")
-	const warning = `agent profile "planner" is deprecated; use "lead"`
-	if count := strings.Count(output, warning); count != 1 {
-		t.Fatalf("warning count = %d, want 1; output:\n%s", count, output)
-	}
-	auditBody, err := os.ReadFile(filepath.Join(dir, "audit.log"))
-	if err != nil {
-		t.Fatalf("ReadFile(audit.log) error = %v", err)
-	}
-	if count := strings.Count(string(auditBody), `"alias":"planner"`); count != 1 {
-		t.Fatalf("audit warning count = %d, want 1; audit:\n%s", count, auditBody)
 	}
 }
 
@@ -182,7 +146,7 @@ steps:
 	if err != nil || result != ResultSuccess {
 		t.Fatalf("RunWorkflow() = (%q, %v), want success; log:\n%s", result, err, strings.Join(log.lines, "\n"))
 	}
-	auditData, err := os.ReadFile(filepath.Join(sessionDir, "audit.log"))
+	auditData, err := os.ReadFile(filepath.Join(sessionDir, "events.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +188,7 @@ func TestDiscoverProjectRootUsesRepositoryWhenLaunchedFromSubdirectory(t *testin
 
 func TestRunWorkflowContinuesWhenAuditLogCannotOpenWithoutCustomLogger(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "audit.log"), 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, "events.jsonl"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	w := model.Workflow{Name: "test", Steps: []model.Step{shellStep("s1", "echo hi")}}
@@ -294,12 +258,12 @@ func TestRunWorkflowRoutesRunLifecycleAndTotalsThroughPipeline(t *testing.T) {
 	if err != nil || result != ResultSuccess {
 		t.Fatalf("RunWorkflow = %q, %v", result, err)
 	}
-	auditData, err := os.ReadFile(filepath.Join(dir, "audit.log"))
+	auditData, err := os.ReadFile(filepath.Join(dir, "events.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	logText := string(auditData)
-	if !strings.Contains(logText, " run_start ") || !strings.Contains(logText, " run_end ") || !strings.Contains(logText, `"totals":{`) || !strings.Contains(logText, `"cost_coverage":"none"`) {
+	if !strings.Contains(logText, `"type":"run_start"`) || !strings.Contains(logText, `"type":"run_end"`) || !strings.Contains(logText, `"totals":{`) || !strings.Contains(logText, `"cost_coverage":"none"`) {
 		t.Fatalf("audit log missing lifecycle totals:\n%s", logText)
 	}
 }
@@ -503,7 +467,7 @@ func TestRunWorkflowRecordsFailureReasonFromFailingCheck(t *testing.T) {
 		t.Fatalf("failure reason must print above the resume hint:\n%s", printed)
 	}
 
-	auditData, err := os.ReadFile(filepath.Join(sessionDir, "audit.log"))
+	auditData, err := os.ReadFile(filepath.Join(sessionDir, "events.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -848,7 +812,7 @@ steps:
 	if err := stateio.WriteState(&state, sessionDir); err != nil {
 		t.Fatal(err)
 	}
-	auditLogger, err := audit.NewLogger(filepath.Join(sessionDir, "audit.log"))
+	auditLogger, err := audit.NewLogger(filepath.Join(sessionDir, "events.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1020,7 +984,7 @@ func TestRunWorkflowUntilRejectsUnknownTopLevelStepBeforeRunning(t *testing.T) {
 	if len(processRunner.calls) != 0 {
 		t.Fatalf("steps ran before --until validation: %v", processRunner.calls)
 	}
-	for _, name := range []string{"state.json", "audit.log", "lock"} {
+	for _, name := range []string{"state.json", "events.jsonl", "lock"} {
 		if _, statErr := os.Stat(filepath.Join(sessionDir, name)); !os.IsNotExist(statErr) {
 			t.Fatalf("%s created before --until validation; stat error = %v", name, statErr)
 		}
@@ -1218,7 +1182,7 @@ func TestRunWorkflow(t *testing.T) {
 		if len(runner.calls) != 2 {
 			t.Fatalf("calls = %d, want warning step and following step", len(runner.calls))
 		}
-		body, err := os.ReadFile(filepath.Join(dir, "audit.log"))
+		body, err := os.ReadFile(filepath.Join(dir, "events.jsonl"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1358,7 +1322,7 @@ func TestRunWorkflow(t *testing.T) {
 		if err != nil || result != ResultSuccess || len(runner.calls) != 2 {
 			t.Fatalf("RunWorkflow = (%q, %v), calls=%d; want success after warning", result, err, len(runner.calls))
 		}
-		body, err := os.ReadFile(filepath.Join(dir, "audit.log"))
+		body, err := os.ReadFile(filepath.Join(dir, "events.jsonl"))
 		if err != nil || !strings.Contains(string(body), `"outcome":"exhausted"`) || !strings.Contains(string(body), `"status":"warning"`) {
 			t.Fatalf("audit = %q, %v; want exhausted warning evidence", body, err)
 		}
@@ -1560,7 +1524,7 @@ func TestRunWorkflow(t *testing.T) {
 		}
 	})
 
-	t.Run("writes state.json and audit.log into session directory", func(t *testing.T) {
+	t.Run("writes state.json and events.jsonl into session directory", func(t *testing.T) {
 		sessionDir := t.TempDir()
 		runner := &mockRunner{results: []exec.ProcessResult{{ExitCode: 1}}}
 		w := model.Workflow{
@@ -1582,9 +1546,9 @@ func TestRunWorkflow(t *testing.T) {
 		}
 
 		// Audit log should exist in the same directory.
-		auditFile := filepath.Join(sessionDir, "audit.log")
+		auditFile := filepath.Join(sessionDir, "events.jsonl")
 		if _, err := os.Stat(auditFile); os.IsNotExist(err) {
-			t.Fatal("expected audit.log in session directory")
+			t.Fatal("expected events.jsonl in session directory")
 		}
 	})
 
@@ -1837,79 +1801,6 @@ func TestPrepareRun_SeedsInitialState(t *testing.T) {
 	}
 	if state.CurrentStep.Nested.StepID != "s1" {
 		t.Fatalf("CurrentStep.StepID = %q, want s1", state.CurrentStep.Nested.StepID)
-	}
-}
-
-func TestPrepareRun_RecordsResolvedProfileInStateAndAudit(t *testing.T) {
-	w := model.Workflow{Name: "profiled", Steps: []model.Step{shellStep("s1", "echo hi")}}
-	w.ApplyDefaults()
-	sessionDir := t.TempDir()
-	h, err := PrepareRun(&w, nil, &Options{
-		SessionDir: sessionDir,
-		ProfileStore: &config.Config{
-			ResolvedProfile:       "copilot",
-			ProfileSource:         config.ProfileSourceOverride,
-			ProfileOverrideOrigin: "--profile flag",
-		},
-		ProcessRunner: &mockRunner{}, GlobExpander: &mockGlob{}, Log: &mockLog{},
-	})
-	if err != nil {
-		t.Fatalf("PrepareRun() error = %v", err)
-	}
-	defer finalizeRun(h.rs, ResultStopped)
-
-	state, err := stateio.ReadState(filepath.Join(sessionDir, "state.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := state.ProfileSet; got != "copilot" {
-		t.Fatalf("ProfileSet = %q, want copilot", got)
-	}
-	auditData, err := os.ReadFile(filepath.Join(sessionDir, "audit.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(auditData), `"profile_set":"copilot"`) || !strings.Contains(string(auditData), `"profile_source":"flag"`) {
-		t.Fatalf("run_start missing profile data: %s", auditData)
-	}
-}
-
-// The audit source is derived from the override's typed origin rather than a
-// prose comparison, so a new origin cannot silently be reported as "flag".
-func TestAuditProfileSourceMapsOverrideOrigins(t *testing.T) {
-	tests := []struct {
-		name string
-		cfg  *config.Config
-		want string
-	}{
-		{
-			name: "flag origin",
-			cfg:  &config.Config{ProfileSource: config.ProfileSourceOverride, ProfileOverrideOrigin: config.OriginFlag},
-			want: "flag",
-		},
-		{
-			name: "state origin",
-			cfg:  &config.Config{ProfileSource: config.ProfileSourceOverride, ProfileOverrideOrigin: config.OriginState},
-			want: "state",
-		},
-		{
-			name: "config selection",
-			cfg:  &config.Config{ProfileSource: config.ProfileSourceConfig},
-			want: "config",
-		},
-		{
-			name: "default fallback",
-			cfg:  &config.Config{ProfileSource: config.ProfileSourceDefault},
-			want: "default",
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := auditProfileSource(tc.cfg); got != tc.want {
-				t.Fatalf("auditProfileSource() = %q, want %q", got, tc.want)
-			}
-		})
 	}
 }
 

@@ -38,3 +38,14 @@ prodcaptain version
 It prints `prodcaptain` and the version, which for a source build is the module version Go stamps from the checkout. Add `--json` to any command for one JSON document on stdout, in the form `{"v":1,"result":…}` or `{"v":1,"error":{"kind":…,"message":…}}`. A command that fails exits with status 1.
 
 To update, pull the checkout and run the same `go build` command again.
+
+## Commands you don't run yourself
+
+In an interactive step you work with the agent in its own terminal session. ProdCaptain finds out that the step is done through a command the agent runs, not one you run:
+
+- `prodcaptain step complete` ends the agent's current step. The agent runs it when you and it agree that the step is done.
+- The `prodcaptain internal` commands are started by ProdCaptain, and by the hooks it gives to the agent CLIs.
+
+Outside an interactive step, `step complete` fails with the kind `control_error` and changes nothing.
+
+The agent reaches its run through a socket in `/tmp/prodcaptain-<your user ID>/`. ProdCaptain creates that folder for you alone. If it finds a link there, a folder of another user, or one that others can open, it refuses to start the step and names the folder. Remove the folder if it is yours, then start the step again.

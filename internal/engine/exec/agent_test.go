@@ -816,7 +816,7 @@ func TestExecuteAgentStep(t *testing.T) {
 			},
 		}
 		ctx.SessionIDs["proposal"] = "session-abc"
-		ctx.SessionProfiles["proposal"] = "planner"
+		ctx.SessionProfiles["proposal"] = "lead"
 		ctx.LastSessionStepID = "proposal"
 		step := model.Step{ID: "specs", Prompt: "continue", Session: model.SessionResume}
 
@@ -831,7 +831,7 @@ func TestExecuteAgentStep(t *testing.T) {
 		}
 	})
 
-	t.Run("step_start audit model uses step override when present", func(t *testing.T) {
+	t.Run("a pinned role ignores the step's cli and model", func(t *testing.T) {
 		runner := &mockRunner{results: []ProcessResult{{ExitCode: 0}}}
 		auditLog := &recordingAuditLogger{}
 		ctx := makeCtx()
@@ -848,7 +848,8 @@ func TestExecuteAgentStep(t *testing.T) {
 		step := model.Step{
 			ID:      "implement",
 			Agent:   "implementor",
-			Model:   "opus",
+			CLI:     "codex",
+			Model:   "gpt-5.2",
 			Prompt:  "do it",
 			Session: model.SessionNew,
 		}
@@ -859,8 +860,11 @@ func TestExecuteAgentStep(t *testing.T) {
 		if event == nil {
 			t.Fatal("expected step_start audit event")
 		}
-		if got := event.Data["model"]; got != "opus" {
-			t.Fatalf("step_start model = %#v, want %q", got, "opus")
+		if got := event.Data["model"]; got != "sonnet" {
+			t.Errorf("step_start model = %#v, want the pinned sonnet", got)
+		}
+		if got, _ := argValue(runner.calls[0], "--model"); runner.calls[0][0] != "claude" || got != "sonnet" {
+			t.Errorf("launched %v, want the pinned claude with sonnet", runner.calls[0])
 		}
 	})
 

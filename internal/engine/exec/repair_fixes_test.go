@@ -402,7 +402,7 @@ func TestRerunReplayExhaustedByIntermediateFailureEmitsOwningCheckTerminalEnd(t 
 		{ID: "verify-draft-pr", Command: "exit 1", Repair: &model.Repair{Rerun: "open-draft-pr", Max: &maxAttempts}},
 	}
 	sessionDir := t.TempDir()
-	fileLog, err := audit.NewLogger(filepath.Join(sessionDir, "audit.log"))
+	fileLog, err := audit.NewLogger(filepath.Join(sessionDir, "events.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}

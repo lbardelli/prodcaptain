@@ -291,9 +291,7 @@ func executeCheckWithRepair(step *model.Step, ctx *model.ExecutionContext, runne
 	setRunnerPrefix(runner, owningPrefix)
 	run := runPreparedCheck(step, ctx, runner, &prep)
 	if run.RunErr != nil {
-		RecordPreStartFailure(ctx, step, owningPrefix, run.RunErr)
-		emitStepEnd(ctx, owningPrefix, startTime, "failed", map[string]any{"error": run.RunErr.Error()}, step)
-		return OutcomeFailed, run.RunErr
+		return endStepOnError(ctx, step, owningPrefix, startTime, run.RunErr, nil)
 	}
 
 	if run.Result.ExitCode == 0 {
@@ -416,8 +414,9 @@ func runInlineRepairIteration(
 
 	result, checkErr := runInternalCheck(step, ctx, runner, step.ID, attempt)
 	if checkErr != nil {
-		emitStepEnd(ctx, owningPrefix, startTime, "failed", map[string]any{"error": checkErr.Error()}, step)
-		return OutcomeFailed, true, result, checkErr
+		outcome = errorOutcome(checkErr)
+		emitStepEnd(ctx, owningPrefix, startTime, string(outcome), map[string]any{"error": checkErr.Error()}, step)
+		return outcome, true, result, checkErr
 	}
 	outcome, done, err = settleInternalCheck(step, ctx, log, owningPrefix, startTime, result)
 	return outcome, done, result, err
@@ -467,8 +466,9 @@ func continueRepairCycle(step *model.Step, ctx *model.ExecutionContext, runner P
 
 	result, checkErr := runInternalCheckAtCurrentNesting(step, ctx, runner)
 	if checkErr != nil {
-		emitStepEnd(ctx, owningPrefix, startTime, "failed", map[string]any{"error": checkErr.Error()}, step)
-		return OutcomeFailed, checkErr
+		outcome := errorOutcome(checkErr)
+		emitStepEnd(ctx, owningPrefix, startTime, string(outcome), map[string]any{"error": checkErr.Error()}, step)
+		return outcome, checkErr
 	}
 	if outcome, done, err := settleInternalCheck(step, ctx, log, owningPrefix, startTime, result); done {
 		return outcome, err
@@ -569,7 +569,7 @@ func runInternalCheckAtCurrentNesting(step *model.Step, ctx *model.ExecutionCont
 	setRunnerPrefix(runner, prefix)
 	run := runPreparedCheck(step, ctx, runner, &prep)
 	if run.RunErr != nil {
-		emitStepEnd(ctx, prefix, startTime, "failed", map[string]any{"error": run.RunErr.Error()}, &internalStep)
+		emitStepEnd(ctx, prefix, startTime, string(errorOutcome(run.RunErr)), map[string]any{"error": run.RunErr.Error()}, &internalStep)
 		return run.Result, run.RunErr
 	}
 	outcome := "success"

@@ -1,7 +1,7 @@
 package exec
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"time"
 	"unicode/utf8"
@@ -121,7 +121,7 @@ func runShellProcess(step *model.Step, ctx *model.ExecutionContext, runner Proce
 	if err != nil {
 		return ProcessResult{}, false, fmt.Errorf("resolve watchdog executable: %w", err)
 	}
-	terminalResult, err := interactiveShellRunnerFn(context.Background(), &interactive.TerminalOptions{
+	terminalResult, err := interactiveShellRunnerFn(ctx.Context(), &interactive.TerminalOptions{
 		Args: []string{"sh", "-c", command}, Workdir: step.Workdir,
 		Before: ctx.SuspendHook, After: ctx.ResumeHook, Foreground: true,
 		WatchdogExecutable: executable, Logger: ctx.AuditLogger,
@@ -134,6 +134,9 @@ func runShellProcess(step *model.Step, ctx *model.ExecutionContext, runner Proce
 		},
 	})
 	if err != nil {
+		if ctx.Interrupted() {
+			err = errors.Join(ErrRunInterrupted, err)
+		}
 		return ProcessResult{}, false, err
 	}
 	return ProcessResult{ExitCode: terminalResult.ExitCode}, false, nil
@@ -228,9 +231,7 @@ func ExecuteShellStep(
 
 	run := runPreparedShellCheck(step, ctx, runner, prep)
 	if run.RunErr != nil {
-		RecordPreStartFailure(ctx, step, prefix, run.RunErr)
-		emitStepEnd(ctx, prefix, startTime, "failed", map[string]any{"error": run.RunErr.Error()}, step)
-		return OutcomeFailed, run.RunErr
+		return endStepOnError(ctx, step, prefix, startTime, run.RunErr, nil)
 	}
 
 	if run.UseCapture {

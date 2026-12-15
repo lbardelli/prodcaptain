@@ -25,7 +25,7 @@ type interruptedCall struct{}
 // abortingRunner wraps mockRunner and panics with interruptedCall on the
 // callNumber'th process invocation (1-indexed, across RunShell/RunAgent/
 // RunScript), simulating an interrupted run so the caller can inspect the
-// real state.json/audit.log the executor wrote up to that point.
+// real state.json/events.jsonl the executor wrote up to that point.
 type abortingRunner struct {
 	mockRunner
 	abortOnCall int
@@ -57,7 +57,7 @@ func (m *abortingRunner) RunScript(path string, stdin []byte, capture bool, work
 // runInterrupted loads workflowPath, runs it with a runner that panics on
 // the abortOnCall'th process invocation, recovers the panic, and releases
 // the run lock the interrupted process would never have released, leaving
-// sessionDir's state.json and audit.log exactly as the real executor wrote
+// sessionDir's state.json and events.jsonl exactly as the real executor wrote
 // them mid-flight.
 func runInterrupted(t *testing.T, workflowPath, sessionDir string, runner *abortingRunner, opts *Options) {
 	t.Helper()
@@ -379,12 +379,12 @@ func TestResumeRepairExhaustedRerunFormReentersAtTarget(t *testing.T) {
 
 	// Audit is append-only: the earlier failed attempt's evidence must
 	// remain inspectable after the resumed run completes.
-	auditData, err := os.ReadFile(filepath.Join(sessionDir, "audit.log"))
+	auditData, err := os.ReadFile(filepath.Join(sessionDir, "events.jsonl"))
 	if err != nil {
-		t.Fatalf("read audit.log: %v", err)
+		t.Fatalf("read events.jsonl: %v", err)
 	}
 	if !strings.Contains(string(auditData), "still not ready") {
-		t.Fatalf("earlier failed attempt's evidence missing from audit.log after resume:\n%s", auditData)
+		t.Fatalf("earlier failed attempt's evidence missing from events.jsonl after resume:\n%s", auditData)
 	}
 }
 
@@ -781,9 +781,9 @@ func TestResumeRepairBlockedCheckReentersWithFreshBudget(t *testing.T) {
 		t.Fatalf("expected phase failed, got %+v", state.CurrentStep.Nested.Repair)
 	}
 
-	auditData, err := os.ReadFile(filepath.Join(sessionDir, "audit.log"))
+	auditData, err := os.ReadFile(filepath.Join(sessionDir, "events.jsonl"))
 	if err != nil {
-		t.Fatalf("read audit.log: %v", err)
+		t.Fatalf("read events.jsonl: %v", err)
 	}
 	if strings.Contains(string(auditData), "repair_attempt_start") {
 		t.Fatalf("audit log unexpectedly contains repair_attempt_start for a blocked-on-first-failure check:\n%s", auditData)
@@ -1015,13 +1015,13 @@ func TestResumeRepairLegacyReplayingFrameBlockedCountsAttempt(t *testing.T) {
 	if result != ResultFailed {
 		t.Fatalf("expected failed, got %q", result)
 	}
-	auditData, err := os.ReadFile(filepath.Join(sessionDir, "audit.log"))
+	auditData, err := os.ReadFile(filepath.Join(sessionDir, "events.jsonl"))
 	if err != nil {
-		t.Fatalf("read audit.log: %v", err)
+		t.Fatalf("read events.jsonl: %v", err)
 	}
 	var verifyEnd string
 	for _, line := range strings.Split(string(auditData), "\n") {
-		if strings.Contains(line, "[verify] step_end") {
+		if strings.Contains(line, `"type":"step_end","path":["verify"]`) {
 			verifyEnd = line
 		}
 	}

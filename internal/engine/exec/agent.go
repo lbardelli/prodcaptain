@@ -84,7 +84,8 @@ func stepProfileName(step *model.Step, ctx *model.ExecutionContext) string {
 // resolveStepProfile resolves the agent profile for the given step.
 // For session:new steps, it resolves from step.Agent. For resume/inherit, it
 // looks up the profile name from the session-originating step.
-// Step-level overrides (Mode, Model, CLI) are applied on top of the profile.
+// The step's Mode is applied on top of the profile. Its CLI and Model are not:
+// the run's pins record which provider and model each role runs on.
 func resolveStepProfile(step *model.Step, ctx *model.ExecutionContext) (*config.ResolvedAgent, error) {
 	cfg, _ := ctx.ProfileStore.(*config.Config)
 	var resolved *config.ResolvedAgent
@@ -111,15 +112,8 @@ func resolveStepProfile(step *model.Step, ctx *model.ExecutionContext) (*config.
 		}
 	}
 
-	// Apply step-level overrides.
 	if step.Mode != "" {
 		resolved.DefaultMode = string(step.Mode)
-	}
-	if step.Model != "" {
-		resolved.Model = step.Model
-	}
-	if step.CLI != "" {
-		resolved.CLI = step.CLI
 	}
 	if override := ctx.AgentOverride; override != nil {
 		if override.Model != "" {
@@ -162,7 +156,6 @@ func ExecuteAgentStep(
 		emitAgentFailure(ctx, prefix, startTime, "", step, profileErr.Error(), log)
 		return OutcomeFailed, nil
 	}
-	EmitAgentDeprecations(ctx, log, profile.Deprecations)
 
 	mode := resolveModeFromProfile(step, profile)
 
@@ -254,6 +247,10 @@ func finishAgentStep(
 	if runErr == nil {
 		publishLastAgentExecution(ctx, prefix, attempt, invocation.Response)
 	}
+	if errors.Is(runErr, context.DeadlineExceeded) && !replayOpen(ctx) {
+		// Names the timeout as the run's failure reason.
+		RecordPreStartFailure(ctx, step, prefix, runErr)
+	}
 	// An interrupted run stops cleanly; returning the error would fail it.
 	if errors.Is(runErr, ErrRunInterrupted) {
 		return invocation.Outcome, nil
@@ -305,7 +302,7 @@ func buildWorkflowAgentInvocation(
 	onStarted func(),
 ) *AgentInvocation {
 	return &AgentInvocation{
-		Context: context.Background(), Adapter: adapter, Args: args,
+		Context: ctx.Context(), Adapter: adapter, Args: args,
 		Env: spawnEnv, DropEnv: agentcli.DropSpawnEnvVars(adapter),
 		Workdir: step.Workdir, Prefix: prefix,
 		InvocationContext: invocationContext, CLI: cliName, Model: resolvedModel,
@@ -395,7 +392,7 @@ func ResolveAgentInvocationContext(step *model.Step, ctx *model.ExecutionContext
 		return agentcli.ContextInteractive
 	}
 	mode := resolveModeFromProfile(step, profile)
-	cliName := resolveCLIName(step, profile)
+	cliName := resolveCLIName(profile)
 	invocationContext, err := resolveInvocationContext(step, mode, ctx, cliName, nil)
 	if err != nil {
 		return agentcli.ContextAutonomousHeadless
@@ -403,10 +400,7 @@ func ResolveAgentInvocationContext(step *model.Step, ctx *model.ExecutionContext
 	return invocationContext
 }
 
-func resolveCLIName(step *model.Step, profile *config.ResolvedAgent) string {
-	if step.CLI != "" {
-		return step.CLI
-	}
+func resolveCLIName(profile *config.ResolvedAgent) string {
 	if profile != nil && profile.CLI != "" {
 		return profile.CLI
 	}
@@ -429,7 +423,7 @@ func resolveModeFromProfile(step *model.Step, profile *config.ResolvedAgent) mod
 func resolveAdapterAndSession(
 	step *model.Step, ctx *model.ExecutionContext, profile *config.ResolvedAgent,
 ) (adapter agentcli.Adapter, cliName, sessionID string, isResume bool, err error) {
-	cliName = resolveCLIName(step, profile)
+	cliName = resolveCLIName(profile)
 	adapter, err = agentcli.Get(cliName)
 	if err != nil {
 		return nil, cliName, "", false, err
@@ -732,6 +726,8 @@ func controlServerForContext(ctx *model.ExecutionContext) (*control.ControlServe
 	}
 	server, err := control.NewControlServer(&control.ControlConfig{
 		RunID: filepath.Base(root.SessionDir), RunDir: root.SessionDir,
+		// Not os.TempDir: a long TMPDIR would exceed the socket path limit (E10).
+		TempDir:   "/tmp",
 		LockProof: proof, Logger: root.AuditLogger,
 	})
 	if err != nil {
@@ -784,10 +780,15 @@ func runAgentProcess(runner ProcessRunner, adapter agentcli.Adapter, options *Ag
 		}
 	}
 	result := ProcessResult{ExitCode: directResult.ExitCode}
+	if directResult.DurabilityFailed && err == nil {
+		err = directResult.DurabilityError
+	}
+	// The cancellation can also end the wait for a finished turn to be durable.
+	canceled := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	if canceled && !directResult.Completed && options.Context.Err() != nil {
+		return OutcomeAborted, result, directResult.Started, false, errors.Join(ErrRunInterrupted, err)
+	}
 	if directResult.DurabilityFailed {
-		if err == nil {
-			err = directResult.DurabilityError
-		}
 		return OutcomeFailed, result, directResult.Started, true, err
 	}
 	if directResult.Completed {
@@ -798,7 +799,6 @@ func runAgentProcess(runner ProcessRunner, adapter agentcli.Adapter, options *Ag
 	}
 
 	if err != nil {
-		canceled := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 		return OutcomeFailed, result, directResult.Started, !canceled, err
 	}
 
@@ -1101,9 +1101,9 @@ func resolveSessionID(step *model.Step, ctx *model.ExecutionContext) (string, er
 	return "", nil
 }
 
-// emitAgentFailure records a pre-spawn agent step failure in the audit log and
+// emitAgentFailure records a pre-spawn agent step failure in the event log and
 // surfaces the reason on the step logger — without the latter, the console only
-// shows "step failed" while the actual cause is buried in audit.log.
+// shows "step failed" while the actual cause is buried in events.jsonl.
 func emitAgentFailure(ctx *model.ExecutionContext, prefix string, startTime time.Time, mode string, step *model.Step, errMsg string, log Logger) {
 	if log != nil {
 		log.Errorf("prodcaptain: step %q: %s\n", step.ID, errMsg)

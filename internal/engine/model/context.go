@@ -2,6 +2,7 @@
 package model
 
 import (
+	"context"
 	"strconv"
 	"sync"
 
@@ -20,13 +21,6 @@ type NestingSegment struct {
 	// Budget is the iteration count of the loop this segment iterates. It is
 	// saved with the loop's position, never in audit records.
 	Budget *int `json:"-"`
-}
-
-// AgentDeprecationState is shared by every execution context in one workflow
-// run so concurrent branches can deduplicate legacy profile warnings safely.
-type AgentDeprecationState struct {
-	mu   sync.Mutex
-	seen map[string]bool
 }
 
 // WarningState records explicit terminal warning origins for one workflow run.
@@ -50,11 +44,6 @@ type IntakeHandoffState struct {
 type AgentOverride struct {
 	CLI   string `json:"cli,omitempty"`
 	Model string `json:"model,omitempty"`
-}
-
-// NewAgentDeprecationState creates an empty run-scoped deprecation set.
-func NewAgentDeprecationState() *AgentDeprecationState {
-	return &AgentDeprecationState{seen: make(map[string]bool)}
 }
 
 // NewWarningState creates an empty run-scoped warning origin registry.
@@ -120,17 +109,6 @@ func (s *IntakeHandoffState) Delivered() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.delivered
-}
-
-// Mark records alias and reports whether this is its first occurrence.
-func (s *AgentDeprecationState) Mark(alias string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.seen[alias] {
-		return false
-	}
-	s.seen[alias] = true
-	return true
 }
 
 // PullRequestCaptureState tracks the most recently observed pull-request URL
@@ -220,15 +198,16 @@ type ExecutionContext struct {
 	// not inherit it.
 	AgentOverride *AgentOverride
 
-	// ProfileStore holds the agent profile configuration (*config.Config).
+	// RunContext is canceled when the whole run must stop, for example on a
+	// shutdown signal to the driver. Nil means never; read it with Context.
+	RunContext context.Context
+
+	// ProfileStore holds the run's pinned agent roles (*config.Config).
 	// Stored as interface{} to avoid circular imports.
 	ProfileStore interface{}
 
 	// AuditLogger writes structured audit events (audit.EventLogger).
 	AuditLogger audit.EventLogger
-	// AgentDeprecations tracks legacy profile warnings already emitted in this
-	// run. Child contexts share the state so aliases warn at most once.
-	AgentDeprecations *AgentDeprecationState
 	// WarningOrigins is shared by child contexts and records explicitly
 	// designated terminal warnings by their complete audit prefix.
 	WarningOrigins *WarningState
@@ -305,6 +284,7 @@ type RootContextOptions struct {
 	IntakeParentRunID        string
 	AgentOverride            *AgentOverride
 	ProfileStore             interface{} // *config.Config
+	RunContext               context.Context
 	SessionIDs               map[string]string
 	SessionProfiles          map[string]string
 	CapturedVariables        map[string]CapturedValue
@@ -368,7 +348,7 @@ func NewRootContext(opts *RootContextOptions) *ExecutionContext {
 		AgentOverride:            opts.AgentOverride,
 		ProfileStore:             opts.ProfileStore,
 		AuditLogger:              opts.AuditLogger,
-		AgentDeprecations:        NewAgentDeprecationState(),
+		RunContext:               opts.RunContext,
 		WarningOrigins:           NewWarningState(),
 		Halt:                     NewHaltState(opts.StopAfter),
 		Crashes:                  NewCrashLedger(),
@@ -378,6 +358,18 @@ func NewRootContext(opts *RootContextOptions) *ExecutionContext {
 		UIStepHandler:            opts.UIStepHandler,
 	}
 }
+
+// Context returns the run's context, which every process and built-in of the
+// run is started with.
+func (c *ExecutionContext) Context() context.Context {
+	if c == nil || c.RunContext == nil {
+		return context.Background()
+	}
+	return c.RunContext
+}
+
+// Interrupted reports whether the run was told to stop. No further step starts.
+func (c *ExecutionContext) Interrupted() bool { return c.Context().Err() != nil }
 
 // ClaimIntakeHandoff reserves the automatic handoff for this invocation.
 func (c *ExecutionContext) ClaimIntakeHandoff() bool {
@@ -520,7 +512,7 @@ func NewLoopIterationContext(parent *ExecutionContext, opts LoopIterationOptions
 		AgentOverride:            parent.AgentOverride,
 		ProfileStore:             parent.ProfileStore,
 		AuditLogger:              parent.AuditLogger,
-		AgentDeprecations:        parent.AgentDeprecations,
+		RunContext:               parent.RunContext,
 		WarningOrigins:           parent.WarningOrigins,
 		Halt:                     parent.Halt,
 		Crashes:                  parent.Crashes,
@@ -578,7 +570,7 @@ func NewRepairAttemptContext(owner *ExecutionContext, checkID string, attempt in
 		AgentOverride:            owner.AgentOverride,
 		ProfileStore:             owner.ProfileStore,
 		AuditLogger:              owner.AuditLogger,
-		AgentDeprecations:        owner.AgentDeprecations,
+		RunContext:               owner.RunContext,
 		WarningOrigins:           owner.WarningOrigins,
 		Halt:                     owner.Halt,
 		Crashes:                  owner.Crashes,
@@ -658,7 +650,7 @@ func NewSubWorkflowContext(parent *ExecutionContext, opts *SubWorkflowContextOpt
 		AgentOverride:            parent.AgentOverride,
 		ProfileStore:             parent.ProfileStore,
 		AuditLogger:              parent.AuditLogger,
-		AgentDeprecations:        parent.AgentDeprecations,
+		RunContext:               parent.RunContext,
 		WarningOrigins:           parent.WarningOrigins,
 		Halt:                     parent.Halt,
 		Crashes:                  parent.Crashes,

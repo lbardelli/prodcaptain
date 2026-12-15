@@ -17,7 +17,7 @@ const untilPathSeparator = "/"
 // step, and a sub-workflow's file must be a static path. Groups are refused
 // for now (#94): a group with a saved repair frame restarts from its first
 // member on resume, so the leaf would run again.
-func validateUntilStep(workflow *model.Workflow, workflowFile, until string) error {
+func validateUntilStep(workflow *model.Workflow, runDir, workflowFile, until string) error {
 	if until == "" {
 		return nil
 	}
@@ -30,10 +30,10 @@ func validateUntilStep(workflow *model.Workflow, workflowFile, until string) err
 		}
 		return fmt.Errorf("--until step %q not found in top-level workflow steps", until)
 	}
-	return validateNestedUntil(workflow.Steps, workflowFile, path, until)
+	return validateNestedUntil(workflow.Steps, runDir, workflowFile, path, until)
 }
 
-func validateNestedUntil(steps []model.Step, workflowFile string, path []string, until string) error {
+func validateNestedUntil(steps []model.Step, runDir, workflowFile string, path []string, until string) error {
 	for depth, id := range path {
 		step := findStep(steps, id)
 		if step == nil {
@@ -56,7 +56,7 @@ func validateNestedUntil(steps []model.Step, workflowFile string, path []string,
 				return fmt.Errorf("--until step %q: sub-workflow step %q has no static workflow path", until, id)
 			}
 			workflowFile = loader.ResolveRelativeWorkflowPath(workflowFile, step.Workflow)
-			child, err := loader.LoadWorkflow(workflowFile, loader.Options{IsSubWorkflow: true})
+			child, err := loadCheckedWorkflow(runDir, workflowFile, loader.Options{IsSubWorkflow: true})
 			if err != nil {
 				return fmt.Errorf("--until step %q: load sub-workflow of %q: %w", until, id, err)
 			}
@@ -102,7 +102,7 @@ func untilTopLevelID(until string) string {
 // only records it: the loop decides with its current matches, before any step
 // starts. A loop that breaks earlier is caught at run time, when the run stops
 // after the step that holds the leaf.
-func nestedUntilCheck(steps []model.Step, workflowFile string, path []string, saved *model.NestedStepState) (model.UntilLoopCheck, error) {
+func nestedUntilCheck(steps []model.Step, runDir, workflowFile string, path []string, saved *model.NestedStepState) (model.UntilLoopCheck, error) {
 	var check model.UntilLoopCheck
 	for depth := 0; depth < len(path)-1; depth++ {
 		step := findStep(steps, path[depth])
@@ -122,7 +122,7 @@ func nestedUntilCheck(steps []model.Step, workflowFile string, path []string, sa
 		inner := step.Steps
 		if step.Workflow != "" {
 			workflowFile = loader.ResolveRelativeWorkflowPath(workflowFile, step.Workflow)
-			child, err := loader.LoadWorkflow(workflowFile, loader.Options{IsSubWorkflow: true})
+			child, err := loadCheckedWorkflow(runDir, workflowFile, loader.Options{IsSubWorkflow: true})
 			if err != nil {
 				return check, fmt.Errorf("--until step %q: load sub-workflow of %q: %w", strings.Join(path, untilPathSeparator), step.ID, err)
 			}

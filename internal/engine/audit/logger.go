@@ -1,49 +1,153 @@
-// Package audit provides structured JSONL audit logging for workflow runs.
+// Package audit writes and reads a run's event log, events.jsonl.
 package audit
 
 import (
+	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 )
 
-// Logger writes audit events to a JSONL log file.
+// EventsFile is the event log's name in the run folder.
+const EventsFile = "events.jsonl"
+
+// Record is one line of events.jsonl (change E8). Path holds the step path's
+// tokens, outermost first, and is empty for an event of the whole run.
+type Record struct {
+	Seq       int64          `json:"seq"`
+	Timestamp string         `json:"ts"`
+	Type      EventType      `json:"type"`
+	Path      []string       `json:"path"`
+	Data      map[string]any `json:"data"`
+}
+
+// ParseRecord decodes one line of events.jsonl.
+func ParseRecord(line []byte) (Record, error) {
+	var record Record
+	if err := json.Unmarshal(line, &record); err != nil {
+		return Record{}, err
+	}
+	if record.Type == "" {
+		return Record{}, errors.New("event has no type")
+	}
+	return record, nil
+}
+
+// Prefix is the record's path in the form BuildPrefix gives it.
+func (r *Record) Prefix() string {
+	if len(r.Path) == 0 {
+		return ""
+	}
+	return "[" + strings.Join(r.Path, prefixSeparator) + "]"
+}
+
+const prefixSeparator = ", "
+
+func prefixPath(prefix string) []string {
+	if prefix == "" {
+		return []string{}
+	}
+	return strings.Split(strings.TrimSuffix(strings.TrimPrefix(prefix, "["), "]"), prefixSeparator)
+}
+
+// Logger appends events to events.jsonl. Text too large for a line goes to a
+// file beside it, which the event names (payload.go).
 type Logger struct {
-	file   *os.File
-	closed bool
+	mu       sync.Mutex
+	file     *os.File
+	size     int64
+	seq      int64
+	payloads payloadStore
+	closed   bool
 }
 
-// NewLogger creates an audit logger that appends to the given file path.
+// NewLogger opens the event log at filePath, creating it when it is missing.
+// The sequence continues from the log's last event. A last line that a crash
+// cut short is removed, because an event appended to it would be lost too.
 func NewLogger(filePath string) (*Logger, error) {
-	if err := os.MkdirAll(filepath.Dir(filePath), 0o750); err != nil {
-		return nil, fmt.Errorf("create audit log dir: %w", err)
+	dir := filepath.Dir(filePath)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return nil, fmt.Errorf("create event log dir: %w", err)
 	}
-	f, err := os.OpenFile(filePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304 -- audit log path is constructed internally
+	f, err := os.OpenFile(filePath, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- the event log path is constructed internally
 	if err != nil {
-		return nil, fmt.Errorf("open audit log: %w", err)
+		return nil, fmt.Errorf("open event log: %w", err)
 	}
-	return &Logger{file: f}, nil
+	size, seq, err := recoverLog(f)
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("recover event log: %w", err)
+	}
+	return &Logger{file: f, size: size, seq: seq, payloads: payloadStore{root: dir, written: map[[32]byte]string{}}}, nil
 }
 
-// Emit writes an event to the log file.
+// recoverLog returns the length of the log's complete lines and its highest
+// sequence number, and cuts off an incomplete last line.
+func recoverLog(f *os.File) (size, seq int64, err error) {
+	reader := bufio.NewReader(f)
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		if errors.Is(readErr, io.EOF) {
+			if len(line) == 0 {
+				return size, seq, nil
+			}
+			return size, seq, f.Truncate(size)
+		}
+		if readErr != nil {
+			return 0, 0, readErr
+		}
+		size += int64(len(line))
+		if record, parseErr := ParseRecord(line); parseErr == nil {
+			seq = max(seq, record.Seq)
+		}
+	}
+}
+
+// Emit appends one event. Logging never fails a run, so an event that cannot
+// be written is dropped, whole.
 func (l *Logger) Emit(event Event) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if l.closed {
 		return
 	}
-	prefixPart := ""
-	if event.Prefix != "" {
-		prefixPart = " " + event.Prefix
+	path := prefixPath(event.Prefix)
+	timestamp := event.Timestamp
+	if timestamp == "" {
+		timestamp = time.Now().UTC().Format(time.RFC3339Nano)
 	}
-	dataJSON, _ := json.Marshal(event.Data)
-	line := fmt.Sprintf("%s%s %s %s\n", event.Timestamp, prefixPart, event.Type, string(dataJSON))
-	_, _ = l.file.WriteString(line)
+	line, err := json.Marshal(struct {
+		Seq       int64           `json:"seq"`
+		Timestamp string          `json:"ts"`
+		Type      EventType       `json:"type"`
+		Path      []string        `json:"path"`
+		Data      json.RawMessage `json:"data"`
+	}{l.seq + 1, timestamp, event.Type, path, l.payloads.encode(event.Data, path, l.seq+1)})
+	if err != nil {
+		return
+	}
+	n, err := l.file.Write(append(line, '\n'))
+	if err != nil {
+		if n > 0 {
+			_ = l.file.Truncate(l.size)
+		}
+		return
+	}
+	l.size += int64(n)
+	l.seq++
 }
 
-// Close flushes and closes the log file.
+// Close closes the event log.
 func (l *Logger) Close() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if l.closed {
 		return
 	}
@@ -84,7 +188,7 @@ func BuildPrefix(nestingPath []NestingInfo, stepID string) string {
 	}
 
 	tokens = append(tokens, stepID)
-	return "[" + strings.Join(tokens, ", ") + "]"
+	return "[" + strings.Join(tokens, prefixSeparator) + "]"
 }
 
 var pathUnsafeRe = regexp.MustCompile(`[/._]`)

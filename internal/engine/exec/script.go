@@ -2,6 +2,7 @@ package exec
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -83,6 +84,9 @@ func ExecuteScriptStep(step *model.Step, ctx *model.ExecutionContext, runner Pro
 	}
 
 	run := runScriptCheck(step, ctx, runner)
+	if errors.Is(run.RunErr, ErrRunInterrupted) {
+		return endStepOnError(ctx, step, prefix, startTime, run.RunErr, nil)
+	}
 	if run.RunErr != nil {
 		if rcErr := emitScriptEnd(ctx, prefix, startTime, step, "failed", nil, run.RunErr, log); rcErr != nil {
 			return OutcomeFailed, rcErr

@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,19 +58,24 @@ type Options struct {
 	Resume           bool
 	BeforeResumeLock func() // test seam after initial state read, before the lock
 	ResumeSnapshot   []byte
-	ProfileStore     *config.Config
-	ProfileOverride  config.ProfileOverride
+	// preparedHash is the hash of the workflows a resume was prepared from.
+	preparedHash string
+	// Context is the run's context. Canceling it stops the run: the running
+	// step's processes are terminated, no further step starts, and the run
+	// ends as stopped, so it can be resumed. Nil never cancels.
+	Context context.Context
+	// ProfileStore holds the agent roles built from the run's pins
+	// (config.FromPins). It is the only source of role settings, on resume
+	// too. Nil pins no role, so a step that names an agent fails.
+	ProfileStore *config.Config
 	// AutonomousBackend and AutonomousPermissionMode come from the run's pins.
 	// They replace AR's user settings file.
 	AutonomousBackend        model.AutonomousBackend
 	AutonomousPermissionMode model.AutonomousPermissionMode
-	// ProfileAgents pins each listed role's provider and model on resume.
-	// Nil keeps the profile store's own values.
-	ProfileAgents     map[string]model.AgentProfilePin
-	SessionIDs        map[string]string
-	SessionProfiles   map[string]string
-	CapturedVariables map[string]model.CapturedValue
-	LastSessionStepID string
+	SessionIDs               map[string]string
+	SessionProfiles          map[string]string
+	CapturedVariables        map[string]model.CapturedValue
+	LastSessionStepID        string
 	// LastAgent restores the top-level scope's guarded execution reference on
 	// --resume; the full response is rebuilt from audit on demand.
 	LastAgent *model.ExecutionRef
@@ -121,7 +127,6 @@ type PostFinalizationSummary struct {
 	WorkingDir         string
 	WorkflowName       string
 	WorkflowFile       string
-	ProfileSet         string
 	Result             WorkflowResult
 	TopLevel           bool
 	// Park is the typed park of a run a step parked, or nil.
@@ -261,15 +266,74 @@ func canonicalDirectory(dirPath string) (string, error) {
 	return canonical, nil
 }
 
-func computeHash(workflowFile string) string {
-	if workflowFile == "" {
-		return ""
+// loadCheckedWorkflow loads a workflow file the run may execute: with a
+// snapshot in the run folder, only one inside it.
+func loadCheckedWorkflow(runDir, workflowFile string, opts loader.Options) (model.Workflow, error) {
+	if err := stateio.CheckInSnapshot(runDir, workflowFile); err != nil {
+		return model.Workflow{}, err
 	}
-	data, err := loader.ReadWorkflowFile(workflowFile)
+	return loader.LoadWorkflow(workflowFile, opts)
+}
+
+// ErrWorkflowsChanged refuses a run whose workflows changed while it was being
+// prepared. Preparing it again uses the changed ones.
+var ErrWorkflowsChanged = errors.New("the run's workflows changed while it was being prepared; retry")
+
+// lockedWorkflow returns the workflow the run executes and the hash that covers
+// it. The caller holds the run lock. With a snapshot in the run folder, the
+// workflow is loaded from it. The hash is the same before and after the load,
+// and the one a resume was prepared from.
+func lockedWorkflow(workflow *model.Workflow, params map[string]string, runDir string, opts *Options) (*model.Workflow, string, error) {
+	hasSnapshot, err := stateio.HasSnapshot(runDir)
 	if err != nil {
-		return ""
+		return nil, "", err
 	}
-	return stateio.ComputeWorkflowHash(string(data))
+	before := opts.preparedHash
+	if hasSnapshot {
+		if before == "" {
+			if before, err = workflowHash(runDir, opts.WorkflowFile); err != nil {
+				return nil, "", err
+			}
+		}
+		loaded, err := loadCheckedWorkflow(runDir, opts.WorkflowFile, loader.Options{})
+		if err != nil {
+			return nil, "", err
+		}
+		workflow = &loaded
+		if err := validateRun(workflow, params, opts); err != nil {
+			return nil, "", err
+		}
+	}
+	hash, err := workflowHash(runDir, opts.WorkflowFile)
+	if err != nil {
+		return nil, "", err
+	}
+	if before != "" && hash != before {
+		return nil, "", ErrWorkflowsChanged
+	}
+	return workflow, hash, nil
+}
+
+// validateRun checks the run's options against the workflow it executes.
+func validateRun(workflow *model.Workflow, params map[string]string, opts *Options) error {
+	if err := validateUntilStep(workflow, opts.SessionDir, opts.WorkflowFile, opts.Until); err != nil {
+		return err
+	}
+	return validateParams(workflow, params)
+}
+
+// workflowHash checks that the run's workflow may be executed and hashes it.
+// Without a snapshot, a workflow file that cannot be read has no hash: the
+// caller already holds the parsed workflow.
+func workflowHash(sessionDir, workflowFile string) (string, error) {
+	if err := stateio.CheckInSnapshot(sessionDir, workflowFile); err != nil {
+		return "", err
+	}
+	hash, err := stateio.WorkflowHash(sessionDir, workflowFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	return hash, err
 }
 
 func nestingToAuditInfo(ctx *model.ExecutionContext) []audit.NestingInfo {
@@ -310,24 +374,8 @@ type runState struct {
 
 //nolint:gocognit,funlen // Setup validates, locks, and initializes one run in order.
 func initRunState(workflow *model.Workflow, params map[string]string, opts *Options) (*runState, error) {
-	if params == nil {
-		params = map[string]string{}
-	}
-	if err := validateParams(workflow, params); err != nil {
-		return nil, err
-	}
-
-	// Every run resolves a profile set so it can be validated, persisted, and
-	// reported even when the workflow has no agent steps.
 	if opts.ProfileStore == nil {
-		cfg, err := config.LoadWithProfile(".prodcaptain/config.yaml", opts.ProfileOverride)
-		if err != nil {
-			return nil, fmt.Errorf("loading agent profiles: %w", err)
-		}
-		opts.ProfileStore = cfg
-	}
-	if len(opts.ProfileAgents) > 0 {
-		opts.ProfileStore = opts.ProfileStore.WithPinnedAgents(configPins(opts.ProfileAgents))
+		opts.ProfileStore = &config.Config{}
 	}
 
 	workingDir, projectRoot, rootErr := resolveExecutionRoots(opts)
@@ -399,6 +447,11 @@ func initRunState(workflow *model.Workflow, params map[string]string, opts *Opti
 			}
 		}
 	}
+	workflow, hash, err := lockedWorkflow(workflow, params, sessionDir, opts)
+	if err != nil {
+		cleanupSession(nil)
+		return nil, err
+	}
 	if err := cleanupCrashedInteractiveAttempt(sessionDir, opts); err != nil {
 		cleanupSession(nil)
 		return nil, err
@@ -439,7 +492,7 @@ func initRunState(workflow *model.Workflow, params map[string]string, opts *Opti
 		until:                opts.Until,
 		sessionDir:           sessionDir,
 		sessionID:            sessionID,
-		workflowHash:         computeHash(opts.WorkflowFile),
+		workflowHash:         hash,
 		auditLogger:          auditLogger,
 		metricsCollector:     metricsCollector,
 		runStartTime:         now,
@@ -507,7 +560,7 @@ func buildExecutionContext(
 	sessionDir, sessionID string,
 	runStart time.Time,
 ) (*audit.Logger, *metrics.Collector, *model.ExecutionContext, error) {
-	auditLogger, auditErr := audit.NewLogger(filepath.Join(sessionDir, "audit.log"))
+	auditLogger, auditErr := audit.NewLogger(filepath.Join(sessionDir, audit.EventsFile))
 	var auditSink audit.EventLogger
 	if auditErr == nil {
 		auditSink = auditLogger
@@ -521,11 +574,6 @@ func buildExecutionContext(
 	metricsCollector := metrics.NewCollector(sessionDir, sessionID, workflow.Name, runStart)
 	executionSessionID := uuid.NewString()
 	auditEventLogger := metrics.NewExecutionPipeline(metricsCollector, auditSink, opts.ProjectRoot, executionSessionID, sessionDir)
-
-	var profileStore any
-	if opts.ProfileStore != nil {
-		profileStore = opts.ProfileStore
-	}
 
 	ctx := model.NewRootContext(&model.RootContextOptions{
 		StopAfter:                nestedUntil(opts.Until),
@@ -543,7 +591,8 @@ func buildExecutionContext(
 		IntakeHandoffDelivered:   opts.IntakeHandoffDelivered,
 		IntakeParentRunID:        opts.IntakeParentRunID,
 		AgentOverride:            opts.AgentOverride,
-		ProfileStore:             profileStore,
+		ProfileStore:             opts.ProfileStore,
+		RunContext:               opts.Context,
 		SessionIDs:               opts.SessionIDs,
 		SessionProfiles:          opts.SessionProfiles,
 		CapturedVariables:        opts.CapturedVariables,
@@ -585,10 +634,6 @@ func emitRunStart(rs *runState, opts *Options) {
 			"sessionIds":        rs.ctx.SessionIDs,
 		},
 	}
-	if cfg, ok := rs.ctx.ProfileStore.(*config.Config); ok {
-		auditData["profile_set"] = cfg.ResolvedProfile
-		auditData["profile_source"] = auditProfileSource(cfg)
-	}
 	if opts.From != "" {
 		auditData["resumed"] = true
 		auditData["resume_from"] = opts.From
@@ -600,26 +645,6 @@ func emitRunStart(rs *runState, opts *Options) {
 	})
 }
 
-func auditProfileSource(cfg *config.Config) string {
-	switch cfg.ProfileSource {
-	case config.ProfileSourceConfig:
-		return "config"
-	case config.ProfileSourceDefault:
-		return "default"
-	case config.ProfileSourceOverride:
-		switch cfg.ProfileOverrideOrigin {
-		case config.OriginState:
-			return "state"
-		case config.OriginFlag:
-			return "flag"
-		default:
-			return "flag"
-		}
-	default:
-		return ""
-	}
-}
-
 func executeSteps(rs *runState, startIndex int) WorkflowResult {
 	steps := rs.workflow.Steps
 	basePath := rs.ctx.NestingPath
@@ -629,6 +654,10 @@ func executeSteps(rs *runState, startIndex int) WorkflowResult {
 		return ResultFailed
 	}
 	for i := startIndex; i < len(steps); i++ {
+		if rs.ctx.Interrupted() {
+			rs.log.Println("\nprodcaptain: workflow stopped.")
+			return ResultStopped
+		}
 		step := &steps[i]
 		result, terminal, rewound, nextIndex := executeTopLevelStep(rs, step, i, steps, basePath)
 		if rewound {
@@ -925,7 +954,6 @@ func finalizeRun(rs *runState, result WorkflowResult) {
 			WorkingDir:         rs.ctx.WorkingDir,
 			WorkflowName:       rs.workflow.Name,
 			WorkflowFile:       rs.ctx.WorkflowFile,
-			ProfileSet:         resolvedProfileSet(rs.ctx),
 			Result:             result,
 			TopLevel:           len(rs.ctx.NestingPath) == 0,
 			Park:               rs.ctx.Halt.Park(),
@@ -1023,15 +1051,31 @@ func markStateCompleted(sessionDir string, warningCount int) error {
 // PrepareRun initializes the session directory, writes the lock file, opens
 // the audit logger, and emits run_start. Returns a RunHandle with SessionDir
 // exposed so callers can construct the TUI before execution starts.
+//
+// When the run folder has a snapshot, the workflow is loaded from
+// opts.WorkflowFile in it and the one given is ignored, so the run executes
+// what its hash covers.
 func PrepareRun(workflow *model.Workflow, params map[string]string, opts *Options) (*RunHandle, error) {
-	if err := validateUntilStep(workflow, opts.WorkflowFile, opts.Until); err != nil {
+	if params == nil {
+		params = map[string]string{}
+	}
+	hasSnapshot, err := stateio.HasSnapshot(opts.SessionDir)
+	if err != nil {
 		return nil, err
+	}
+	if !hasSnapshot {
+		// Refuse before anything is written. A snapshot's workflow is loaded,
+		// and checked, under the run lock.
+		if err := validateRun(workflow, params, opts); err != nil {
+			return nil, err
+		}
 	}
 
 	rs, err := initRunState(workflow, params, opts)
 	if err != nil {
 		return nil, err
 	}
+	workflow = &rs.workflow
 	startIndex, err := resolveStartIndex(workflow, opts.From)
 	if err != nil {
 		// initRunState already created the session dir, lock file, and audit
@@ -1050,9 +1094,6 @@ func PrepareRun(workflow *model.Workflow, params map[string]string, opts *Option
 	}
 
 	emitRunStart(rs, opts)
-	if cfg, ok := rs.ctx.ProfileStore.(*config.Config); ok {
-		exec.EmitAgentDeprecations(rs.ctx, rs.log, cfg.Deprecations)
-	}
 	rs.log.Printf("\nprodcaptain: running workflow %q\n\n", workflow.Name)
 
 	projectDir := filepath.Dir(filepath.Dir(rs.sessionDir)) // parent of runs/
@@ -1080,8 +1121,6 @@ func initialRunState(workflow *model.Workflow, rs *runState, opts *Options) *mod
 		IntakeHandoffDelivered: rs.ctx.IntakeHandoffDelivered(),
 		IntakeParentRunID:      rs.ctx.IntakeParentRunID,
 		AgentOverride:          rs.ctx.AgentOverride,
-		ProfileSet:             resolvedProfileSet(rs.ctx),
-		ProfileAgents:          resolvedProfileAgents(rs.ctx),
 	}
 	if stepID == "" {
 		return state
@@ -1217,45 +1256,10 @@ func writeStepState(step *model.Step, ctx *model.ExecutionContext, workflow *mod
 		IntakeHandoffDelivered: ctx.IntakeHandoffDelivered(),
 		IntakeParentRunID:      ctx.IntakeParentRunID,
 		AgentOverride:          ctx.AgentOverride,
-		ProfileSet:             resolvedProfileSet(ctx),
-		ProfileAgents:          resolvedProfileAgents(ctx),
 		Crashes:                ctx.Crashes.Records(),
 		CrashObserved:          ctx.Crashes.ObservedUnder(nil),
 	}
 	_ = stateio.WriteState(&state, stateDir)
-}
-
-func resolvedProfileSet(ctx *model.ExecutionContext) string {
-	if cfg, ok := ctx.ProfileStore.(*config.Config); ok {
-		return cfg.ResolvedProfile
-	}
-	return ""
-}
-
-// resolvedProfileAgents records the effective provider and model of every
-// agent role in the run's profile set.
-func resolvedProfileAgents(ctx *model.ExecutionContext) map[string]model.AgentProfilePin {
-	cfg, ok := ctx.ProfileStore.(*config.Config)
-	if !ok {
-		return nil
-	}
-	effective := cfg.EffectiveAgents()
-	if len(effective) == 0 {
-		return nil
-	}
-	pins := make(map[string]model.AgentProfilePin, len(effective))
-	for name, agent := range effective {
-		pins[name] = model.AgentProfilePin{CLI: agent.CLI, Model: agent.Model}
-	}
-	return pins
-}
-
-func configPins(pins map[string]model.AgentProfilePin) map[string]config.PinnedAgent {
-	out := make(map[string]config.PinnedAgent, len(pins))
-	for name, pin := range pins {
-		out[name] = config.PinnedAgent{CLI: pin.CLI, Model: pin.Model}
-	}
-	return out
 }
 
 func contextSnapshot(ctx *model.ExecutionContext) map[string]any {

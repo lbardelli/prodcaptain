@@ -83,9 +83,8 @@ steps:
     command: echo ok
 `)
 	opts := Options{
-		LoadConfig: func() (*config.Config, []string, error) { return nil, nil, nil },
-		LookPath:   func(string) (string, error) { return "", nil },
-		Adapter:    func(string) (agentcli.Adapter, error) { return nil, fmt.Errorf("unused") },
+		LookPath: func(string) (string, error) { return "", nil },
+		Adapter:  func(string) (agentcli.Adapter, error) { return nil, fmt.Errorf("unused") },
 	}
 	if _, err := Pipeline(root, nil, Strict, opts); err != nil {
 		t.Fatalf("Pipeline() error = %v", err)
@@ -117,38 +116,6 @@ func TestPipelineRecognizesAndReservesIntakeHandoff(t *testing.T) {
 		if _, err := Pipeline(path, nil, Strict, opts); err == nil || !strings.Contains(err.Error(), "reserved") {
 			t.Fatalf("Pipeline() %s error = %v, want reserved-name error", name, err)
 		}
-	}
-}
-
-func TestPipelineReturnsDeduplicatedLegacyAgentDeprecations(t *testing.T) {
-	dir := t.TempDir()
-	root := writeWorkflow(t, dir, "legacy-v1.0.yaml", `
-name: legacy
-steps:
-  - id: first
-    agent: planner
-    session: new
-    prompt: first
-  - id: second
-    agent: planner
-    session: new
-    prompt: second
-`)
-	cfg := &config.Config{ActiveAgents: map[string]*config.Agent{
-		"lead": {DefaultMode: "autonomous", CLI: "claude", Model: "sonnet", Effort: "high"},
-	}}
-	opts, _, _ := fakeOptions(t, cfg)
-
-	result, err := Pipeline(root, nil, Strict, opts)
-	if err != nil {
-		t.Fatalf("Pipeline() error = %v", err)
-	}
-	if len(result.AgentDeprecations) != 1 {
-		t.Fatalf("AgentDeprecations length = %d, want 1", len(result.AgentDeprecations))
-	}
-	item := result.AgentDeprecations[0]
-	if item.Alias != "planner" || item.Canonical != "lead" {
-		t.Fatalf("AgentDeprecations[0] = %v, want planner->lead", item)
 	}
 }
 
@@ -397,17 +364,12 @@ steps:
   - id: changed
     prompt: continue
     session: resume
+    cli: codex
     model: sonnet
   - id: call
     workflow: child-v1.0.yaml
 `)
 	cfg := &config.Config{
-		ActiveProfile: "default",
-		Profiles: map[string]*config.ProfileSet{
-			"default": {Agents: map[string]*config.Agent{
-				"implementor": {DefaultMode: "autonomous", CLI: "claude", Model: "opus", Effort: "high"},
-			}},
-		},
 		ActiveAgents: map[string]*config.Agent{
 			"implementor": {DefaultMode: "autonomous", CLI: "claude", Model: "opus", Effort: "high"},
 		},
@@ -421,7 +383,8 @@ steps:
 	if got := lookups["claude"]; got != 1 {
 		t.Fatalf("LookPath(claude) calls = %d, want 1", got)
 	}
-	want := []string{"claude|opus|high", "claude|sonnet|high"}
+	// The resumed step runs on the role's pin, whatever its cli and model say.
+	want := []string{"claude|opus|high"}
 	if diff := cmp.Diff(want, probes.calls); diff != "" {
 		t.Fatalf("probe calls mismatch (-want +got):\n%s", diff)
 	}
@@ -454,13 +417,6 @@ steps:
     workflow: child-v1.0.yaml
 `)
 	cfg := &config.Config{
-		ActiveProfile: "default",
-		Profiles: map[string]*config.ProfileSet{
-			"default": {Agents: map[string]*config.Agent{
-				"implementor-a": {DefaultMode: "autonomous", CLI: "claude", Model: "haiku", Effort: "high"},
-				"implementor-b": {DefaultMode: "autonomous", CLI: "claude", Model: "sonnet", Effort: "medium"},
-			}},
-		},
 		ActiveAgents: map[string]*config.Agent{
 			"implementor-a": {DefaultMode: "autonomous", CLI: "claude", Model: "haiku", Effort: "high"},
 			"implementor-b": {DefaultMode: "autonomous", CLI: "claude", Model: "sonnet", Effort: "medium"},
@@ -474,10 +430,9 @@ steps:
 
 	// probeTriples sorts triples alphabetically by "cli|model|effort" before invoking ProbeModel.
 	want := []string{
-		"claude|haiku|high",    // origin-a
-		"claude|opus|high",     // child inherited from origin-a (model override)
-		"claude|opus|medium",   // child inherited from origin-b — must not be memoized away
-		"claude|sonnet|medium", // origin-b
+		// The child runs on its origin's pin; its own model is ignored.
+		"claude|haiku|high",    // origin-a and its child
+		"claude|sonnet|medium", // origin-b and its child
 	}
 	if diff := cmp.Diff(want, probes.calls); diff != "" {
 		t.Fatalf("probe calls mismatch (-want +got):\n%s", diff)
@@ -519,9 +474,9 @@ steps:
 `)
 	cfg := &config.Config{}
 	opts := Options{
-		LoadConfig: func() (*config.Config, []string, error) { return cfg, nil, nil },
-		LookPath:   func(string) (string, error) { return "", nil },
-		Adapter:    func(string) (agentcli.Adapter, error) { return nil, fmt.Errorf("unused") },
+		Config:   cfg,
+		LookPath: func(string) (string, error) { return "", nil },
+		Adapter:  func(string) (agentcli.Adapter, error) { return nil, fmt.Errorf("unused") },
 	}
 	_, err := Pipeline(root, nil, Strict, opts)
 	if err == nil {
@@ -537,9 +492,7 @@ func fakeOptions(t *testing.T, cfg *config.Config) (Options, map[string]int, *re
 	probes := &recordingProbeRegistry{}
 	lookups := map[string]int{}
 	return Options{
-		LoadConfig: func() (*config.Config, []string, error) {
-			return cfg, nil, nil
-		},
+		Config: cfg,
 		LookPath: func(name string) (string, error) {
 			lookups[name]++
 			return "/bin/" + name, nil

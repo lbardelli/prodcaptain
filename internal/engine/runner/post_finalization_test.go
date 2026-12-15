@@ -30,7 +30,7 @@ func TestExecuteFromHandleCallsPostFinalizationHookAfterDurableTerminalEvidence(
 		if !state.Completed {
 			t.Fatal("state was not completed before post-finalization hook")
 		}
-		auditLog, err := os.ReadFile(filepath.Join(summary.SessionDir, "audit.log"))
+		auditLog, err := os.ReadFile(filepath.Join(summary.SessionDir, "events.jsonl"))
 		if err != nil {
 			t.Fatalf("read final audit log: %v", err)
 		}

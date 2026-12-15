@@ -129,13 +129,6 @@ type RunState struct {
 	CurrentStep  CurrentStep       `json:"currentStep"`
 	Params       map[string]string `json:"params"`
 	WorkflowHash string            `json:"workflowHash"`
-	ProfileSet   string            `json:"profileSet,omitempty"`
-	// ProfileAgents records the effective provider (CLI) and model of each
-	// agent role in the run's profile set, so an ordinary resume keeps using
-	// them even if the profile is edited while the run is interrupted. State
-	// written before this field existed omits it; resume then re-resolves the
-	// recorded ProfileSet from current configuration.
-	ProfileAgents map[string]AgentProfilePin `json:"profileAgents,omitempty"`
 	// IntakeHandoffContents and IntakeParentRunID are immutable provenance seeded
 	// from a frozen intake route and restored unchanged on resume.
 	IntakeHandoffContents  string         `json:"intakeHandoffContents,omitempty"`
@@ -160,13 +153,6 @@ type RunState struct {
 	// Audit records reciprocal audit linkage. It is intentionally data-only so
 	// untagged binaries can safely list and inspect development audit history.
 	Audit *AuditMetadata `json:"audit,omitempty"`
-}
-
-// AgentProfilePin is the effective provider and model recorded for one agent
-// role when a run starts.
-type AgentProfilePin struct {
-	CLI   string `json:"cli"`
-	Model string `json:"model,omitempty"`
 }
 
 // AuditMetadata is the persisted, append-only linkage between a source run

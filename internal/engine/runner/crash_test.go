@@ -28,7 +28,7 @@ func TestRunWorkflowAgentCrashEvidence(t *testing.T) {
 	if state.FailureKind != model.FailureInfrastructure || !state.CrashObserved || len(state.Crashes) != 1 || state.FailureReason != "generate-code failed (infrastructure): Selected model is at capacity" {
 		t.Fatalf("state = %+v", state)
 	}
-	audit, err := os.ReadFile(filepath.Join(dir, "audit.log"))
+	audit, err := os.ReadFile(filepath.Join(dir, "events.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestTopLevelSkipErrorDoesNotInheritCrashKind(t *testing.T) {
 	if state.FailureKind != model.FailureStep || !state.CrashObserved || strings.Contains(state.FailureReason, "infrastructure") {
 		t.Fatalf("state=%+v", state)
 	}
-	audit, err := os.ReadFile(filepath.Join(dir, "audit.log"))
+	audit, err := os.ReadFile(filepath.Join(dir, "events.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +375,7 @@ steps:
 
 func removeRunEndForInterruptedBoundary(t *testing.T, dir string) {
 	t.Helper()
-	path := filepath.Join(dir, "audit.log")
+	path := filepath.Join(dir, "events.jsonl")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -383,7 +383,7 @@ func removeRunEndForInterruptedBoundary(t *testing.T, dir string) {
 	lines := strings.Split(string(data), "\n")
 	kept := make([]string, 0, len(lines))
 	for _, line := range lines {
-		if !strings.Contains(line, " run_end ") {
+		if !strings.Contains(line, `"type":"run_end"`) {
 			kept = append(kept, line)
 		}
 	}
