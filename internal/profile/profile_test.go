@@ -337,6 +337,43 @@ func TestImportOneProfilePerCheckout(t *testing.T) {
 	}
 }
 
+// On a volume that ignores case, a checkout is one folder however its path is
+// capitalized: it can be imported and found, and it still has one profile.
+func TestWorktreeInOtherCapitals(t *testing.T) {
+	t.Parallel()
+	worktree := checkout(t)
+	other := strings.ToLower(worktree)
+	if _, err := os.Stat(other); err != nil {
+		t.Skipf("this volume tells capitals apart: %v", err)
+	}
+	for _, tc := range []struct{ name, stored, asked string }{
+		{"profile in other capitals", other, worktree},
+		{"lookup in other capitals", worktree, other},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			if _, err := Import(home, bfProfile(tc.stored, ""), nil); err != nil {
+				t.Fatalf("import of %s: %v", tc.stored, err)
+			}
+			p, err := ForWorktree(home, tc.asked)
+			if err != nil {
+				t.Fatalf("lookup of %s: %v; want the profile that names %s", tc.asked, err, tc.stored)
+			}
+			second := bfProfile(tc.asked, `, "id": "second"`)
+			if _, err := Import(home, second, nil); !errors.Is(err, fs.ErrExist) || !strings.Contains(err.Error(), p.Path) {
+				t.Errorf("second import for the checkout: %v; want fs.ErrExist, naming %s", err, p.Path)
+			}
+			if err := os.Remove(p.Path); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Import(home, second, nil); err != nil {
+				t.Errorf("after deleting the file the refusal named: %v", err)
+			}
+		})
+	}
+}
+
 // Set keeps the other settings, also when several processes write at once, and
 // an empty value removes a setting.
 func TestSetSettings(t *testing.T) {

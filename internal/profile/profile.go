@@ -107,7 +107,7 @@ func naming(home, worktree string) (ids, skipped []string, err error) {
 			skipped = append(skipped, fmt.Sprintf("%s (%v)", path, err))
 			continue
 		}
-		if w, ok := p.Worktree.(string); ok && realPath(w) == realPath(worktree) {
+		if w, ok := p.Worktree.(string); ok && sameFolder(w, worktree) {
 			ids = append(ids, id)
 		}
 	}
@@ -123,12 +123,16 @@ func Toplevel(dir string) (string, error) {
 	return strings.TrimSuffix(string(out), "\n"), err
 }
 
-// realPath resolves symbolic links, so that two names of one folder are equal.
-func realPath(path string) string {
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		return real
+// sameFolder tells whether a and b name one folder. It asks the file system,
+// because a symbolic link or, on most Macs, other capitals give a folder a
+// second name. A folder that can't be read is known by its path only.
+func sameFolder(a, b string) bool {
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
+	if errA != nil || errB != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
 	}
-	return filepath.Clean(path)
+	return os.SameFile(infoA, infoB)
 }
 
 // decode validates data as a document of the given kind and reads it into v.

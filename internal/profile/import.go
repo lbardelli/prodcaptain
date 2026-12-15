@@ -135,7 +135,7 @@ func checkRoot(worktree string) error {
 	if err != nil {
 		return schema.Errors{{Path: "$.worktree", Message: fmt.Sprintf("must be the root of a git checkout, and %s is not in one (%v)", worktree, err)}}
 	}
-	if realPath(worktree) != realPath(top) {
+	if !sameFolder(worktree, top) {
 		return schema.Errors{{Path: "$.worktree", Message: fmt.Sprintf("must be the root of the git checkout, %s, not %s", top, worktree)}}
 	}
 	return nil
