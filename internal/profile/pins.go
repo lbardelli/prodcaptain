@@ -1,0 +1,195 @@
+package profile
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"prodcaptain/internal/engine/config"
+	"prodcaptain/internal/schema"
+)
+
+// PinsFile is a run's pins, in its run folder.
+const PinsFile = "pins.json"
+
+// Pins are the selections a run starts with (ADR-003, P4): each role's agent
+// and every loop budget, resolved once from the merged settings and profile,
+// and the sha256 of the profile they came from. The first version is written
+// before the first step. A later change is appended to Changes, and the rest
+// is never rewritten.
+type Pins struct {
+	Roles         map[string]config.RolePin `json:"roles"`
+	Budgets       map[string]int            `json:"budgets"`
+	ProfileSHA256 string                    `json:"profile_sha256"`
+	Changes       []PinChange               `json:"changes"`
+}
+
+// PinChange is one later change of a pin: the key, as Get names it, and the
+// value it takes from then on. Values are strings, as a command gives them.
+type PinChange struct {
+	At     time.Time `json:"at"`
+	Key    string    `json:"key"`
+	From   string    `json:"from"`
+	To     string    `json:"to"`
+	Reason string    `json:"reason,omitempty"`
+}
+
+// NewPins pins the resolved layer of a run's profile. profileDoc is the
+// profile file as it was read.
+func NewPins(resolved Layer, profileDoc []byte) Pins {
+	p := Pins{Roles: map[string]config.RolePin{}, Budgets: maps.Clone(resolved.Budgets), Changes: []PinChange{}}
+	if p.Budgets == nil {
+		p.Budgets = map[string]int{}
+	}
+	for name, role := range resolved.Roles {
+		p.Roles[name] = config.RolePin{Provider: role.CLI, Model: role.Model, Effort: role.Effort}
+	}
+	sum := sha256.Sum256(profileDoc)
+	p.ProfileSHA256 = hex.EncodeToString(sum[:])
+	return p
+}
+
+// WritePins writes a run's first pins into its folder. It refuses when the
+// folder already has pins: they are written once.
+func WritePins(runDir string, p Pins) error {
+	if p.Changes == nil {
+		p.Changes = []PinChange{}
+	}
+	data, err := encode(p)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(runDir, PinsFile), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- the run's own folder
+	if err != nil {
+		return fmt.Errorf("pin the run: %w", err)
+	}
+	_, err = f.Write(data)
+	if syncErr := f.Sync(); err == nil {
+		err = syncErr
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return err
+}
+
+// ReadPins reads a run's pins.
+func ReadPins(runDir string) (Pins, error) {
+	var p Pins
+	data, err := os.ReadFile(filepath.Join(runDir, PinsFile)) // #nosec G304 -- the run's own folder
+	if err != nil {
+		return p, err
+	}
+	if err := json.Unmarshal(data, &p); err != nil {
+		return p, fmt.Errorf("%s: %w", filepath.Join(runDir, PinsFile), err)
+	}
+	return p, nil
+}
+
+// AppendPinChange records a change of one pin, roles.<role>.<provider|model|
+// effort> or budgets.<name>, in the run's pins. Only Changes grows: the pins
+// the run started with stay as they were written. The change's From is the
+// value the pins had until now.
+func AppendPinChange(runDir string, c PinChange) error {
+	path := filepath.Join(runDir, PinsFile)
+	return update(path, path+".lock", func(old []byte) ([]byte, error) {
+		if old == nil {
+			return nil, fmt.Errorf("the run has no pins: %w", fs.ErrNotExist)
+		}
+		var p Pins
+		if err := json.Unmarshal(old, &p); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		current := p.Effective()
+		from, err := current.get(c.Key)
+		if err != nil {
+			return nil, err
+		}
+		if err := current.set(c.Key, c.To); err != nil {
+			return nil, err
+		}
+		if _, err := config.FromPins(current.Roles); err != nil {
+			return nil, err
+		}
+		if c.At.IsZero() {
+			c.At = time.Now().UTC()
+		}
+		c.From = from
+		p.Changes = append(p.Changes, c)
+		return encode(p)
+	})
+}
+
+// Effective are the pins with every change applied, in order.
+func (p Pins) Effective() Pins {
+	out := Pins{Roles: maps.Clone(p.Roles), Budgets: maps.Clone(p.Budgets), ProfileSHA256: p.ProfileSHA256, Changes: slices.Clone(p.Changes)}
+	if out.Roles == nil {
+		out.Roles = map[string]config.RolePin{}
+	}
+	if out.Budgets == nil {
+		out.Budgets = map[string]int{}
+	}
+	for _, c := range p.Changes {
+		_ = out.set(c.Key, c.To) // AppendPinChange checked each one
+	}
+	return out
+}
+
+// pinField is the field of a role pin a key names.
+func pinField(pin *config.RolePin, name string) *string {
+	switch name {
+	case "provider":
+		return &pin.Provider
+	case "model":
+		return &pin.Model
+	case "effort":
+		return &pin.Effort
+	}
+	return nil
+}
+
+func (p Pins) get(key string) (string, error) {
+	parts := strings.Split(key, ".")
+	switch {
+	case len(parts) == 2 && parts[0] == "budgets":
+		if n, ok := p.Budgets[parts[1]]; ok {
+			return strconv.Itoa(n), nil
+		}
+	case len(parts) == 3 && parts[0] == "roles":
+		if pin, ok := p.Roles[parts[1]]; ok && pinField(&pin, parts[2]) != nil {
+			return *pinField(&pin, parts[2]), nil
+		}
+	}
+	return "", fmt.Errorf("unknown pin %q: use roles.<role>.<provider|model|effort> or budgets.<name>, for a role or budget the run pinned", key)
+}
+
+func (p *Pins) set(key, value string) error {
+	if _, err := p.get(key); err != nil {
+		return err
+	}
+	parts := strings.Split(key, ".")
+	if parts[0] == "budgets" {
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 0 {
+			return fmt.Errorf("%s takes a whole number, not %q", key, value)
+		}
+		if b, known := schema.Budgets[parts[1]]; known && n > b.Ceiling {
+			return fmt.Errorf("%s may be at most %d, not %d", key, b.Ceiling, n)
+		}
+		p.Budgets[parts[1]] = n
+		return nil
+	}
+	pin := p.Roles[parts[1]]
+	*pinField(&pin, parts[2]) = value
+	p.Roles[parts[1]] = pin
+	return nil
+}

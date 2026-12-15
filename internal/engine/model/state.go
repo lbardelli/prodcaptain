@@ -153,6 +153,56 @@ type RunState struct {
 	// Audit records reciprocal audit linkage. It is intentionally data-only so
 	// untagged binaries can safely list and inspect development audit history.
 	Audit *AuditMetadata `json:"audit,omitempty"`
+	// Lifecycle is ProdCaptain's part of the file. The engine never writes it:
+	// stateio.WriteState keeps it as the file holds it, and only
+	// stateio.UpdateLifecycle changes it.
+	Lifecycle
+}
+
+// RunStatus is the status a run's driver records in state.json. A reader
+// tells a running run from an interrupted one by the run lock: running with
+// no lock held means the driver died.
+type RunStatus string
+
+// The recorded statuses.
+const (
+	StatusRunning   RunStatus = "running"
+	StatusParked    RunStatus = "parked" // waiting for a person; Park says why
+	StatusStopped   RunStatus = "stopped"
+	StatusFailed    RunStatus = "failed"
+	StatusCompleted RunStatus = "completed"
+	StatusAbandoned RunStatus = "abandoned"
+)
+
+// Lifecycle is what the run driver and the run commands record about a run
+// around the engine (ADR-002): its status, the park record of a parked run,
+// the driver that holds it and the step process groups the driver started.
+type Lifecycle struct {
+	Status RunStatus `json:"status,omitempty"`
+	// StatusReason says why the run failed or stopped, when the engine has no
+	// failure reason of its own, such as a driver that could not start.
+	StatusReason string `json:"status_reason,omitempty"`
+	Park         *Park  `json:"park,omitempty"`
+	// Driver is the process that holds the run lock while the run is running.
+	Driver *ProcessIdentity `json:"driver,omitempty"`
+	// Groups are the step process groups the driver started and has not seen
+	// end. After a crash they are the orphans that stop and resume end, each
+	// only while its leader's start time still matches.
+	Groups []ProcessGroup `json:"groups,omitempty"`
+}
+
+// ProcessIdentity names one process across PID reuse: its PID and its start
+// time, as interactive.ReadProcessIdentity reads it.
+type ProcessIdentity struct {
+	PID       int    `json:"pid"`
+	StartTime string `json:"start_time"`
+}
+
+// ProcessGroup is one step process group: its leader's identity and the
+// group's ID.
+type ProcessGroup struct {
+	ProcessIdentity
+	PGID int `json:"pgid"`
 }
 
 // AuditMetadata is the persisted, append-only linkage between a source run

@@ -1,0 +1,509 @@
+package runs
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"prodcaptain/internal/engine/interactive"
+	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/profile"
+	"prodcaptain/internal/steps"
+)
+
+// test_runs.gate is blocked until the file at with.path exists: a person
+// fixes the cause by creating it, then resumes.
+func init() {
+	steps.Register("test_runs.gate", func(_ context.Context, in steps.Input) (steps.Result, error) {
+		if _, err := os.Stat(in.With["path"]); err != nil {
+			return steps.Result{Outcome: steps.Blocked("the gate file is missing", "create "+in.With["path"])}, nil
+		}
+		return steps.Result{Outcome: steps.OK()}, nil
+	})
+}
+
+// gateFlow parks at its gate until the gate file exists, then appends the
+// word to the out file.
+func gateFlow(word string) string {
+	return `name: flow
+params:
+  - name: gate
+  - name: out
+steps:
+  - id: gate
+    builtin: test_runs.gate
+    with:
+      path: "{{gate}}"
+  - id: write
+    command: "echo ` + word + ` >> {{out}}"
+`
+}
+
+// content is shipped content holding the one workflow given.
+func content(workflow string) fstest.MapFS {
+	return fstest.MapFS{
+		"workflows/README.md":      {Data: []byte("# Workflows\n")},
+		"workflows/flow-v1.0.yaml": {Data: []byte(workflow)},
+		"skills/sample/SKILL.md":   {Data: []byte("a skill\n")},
+		"schemas/sample.json":      {Data: []byte("{}\n")},
+	}
+}
+
+// fixture is a run's home and worktree, and the files its steps use.
+type fixture struct {
+	home, worktree, gate, out string
+}
+
+func newFixture(t *testing.T) fixture {
+	t.Helper()
+	files := t.TempDir()
+	return fixture{
+		home: t.TempDir(), worktree: t.TempDir(),
+		gate: filepath.Join(files, "gate"), out: filepath.Join(files, "out"),
+	}
+}
+
+func (f fixture) spec(workflow string, params map[string]string) Spec {
+	if params == nil {
+		params = map[string]string{"gate": f.gate, "out": f.out}
+	}
+	return Spec{
+		Home: f.home, Content: content(workflow), Workflow: "flow", Params: params,
+		Project: "sample", Worktree: f.worktree, Version: "test",
+		Pins: profile.NewPins(profile.Defaults(), []byte(`{"id": "sample"}`)),
+	}
+}
+
+// create makes a run of the workflow and returns its folder.
+func (f fixture) create(t *testing.T, workflow string, params map[string]string) string {
+	t.Helper()
+	dir, _, err := Create(f.spec(workflow, params))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopOnCleanup(t, dir)
+	return dir
+}
+
+// stopOnCleanup stops the run's driver if a failed test leaves it running.
+func stopOnCleanup(t *testing.T, dir string) {
+	t.Cleanup(func() {
+		if info, err := Status(dir); err == nil && info.Status == Running {
+			_, _ = Stop(dir)
+		}
+	})
+}
+
+func wantStatus(t *testing.T, info Info, err error, status string) {
+	t.Helper()
+	if err != nil || info.Status != status {
+		log, _ := os.ReadFile(filepath.Join(info.Dir, DriverLog))
+		t.Fatalf("status = %q, %v; want %q\ndriver.log:\n%s", info.Status, err, status, log)
+	}
+}
+
+func wantOut(t *testing.T, f fixture, want string) {
+	t.Helper()
+	if got, _ := os.ReadFile(f.out); string(got) != want {
+		t.Fatalf("the steps wrote %q, want %q", got, want)
+	}
+}
+
+func lifecycle(t *testing.T, dir string) model.Lifecycle {
+	t.Helper()
+	state, err := readState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state.Lifecycle
+}
+
+// startGroup starts a process in its own group, as a step's is, and reaps it
+// when it ends, so an ended group is gone at once.
+func startGroup(t *testing.T) (model.ProcessGroup, <-chan struct{}) {
+	t.Helper()
+	cmd := exec.Command("sleep", "60")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(ended) }()
+	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); <-ended })
+	started, err := interactive.ReadProcessIdentity(cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return model.ProcessGroup{ProcessIdentity: model.ProcessIdentity{PID: cmd.Process.Pid, StartTime: started}, PGID: cmd.Process.Pid}, ended
+}
+
+func groupGone(pgid int) bool { return errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) }
+
+// P13: the driver is detached. Killing the process group of the command that
+// started it, as closing its terminal does, leaves the run going to the end.
+func TestDriverSurvivesParentDeath(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	dir := f.create(t, `name: flow
+params:
+  - name: out
+steps:
+  - id: first
+    command: "echo first >> {{out}}"
+  - id: wait
+    command: sleep 2
+  - id: last
+    command: "echo last >> {{out}}"
+`, map[string]string{"out": f.out})
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := exec.Command(self)
+	parent.Env = append(os.Environ(), parentEnv+"="+dir)
+	parent.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdout, err := parent.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := parent.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-parent.Process.Pid, syscall.SIGKILL); _ = parent.Wait() })
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, "launched "+Running+" <nil>") {
+		t.Fatalf("the parent said %q, %v; want the run launched and running", line, err)
+	}
+	info, err := Status(dir)
+	wantStatus(t, info, err, Running)
+	if info.PID == parent.Process.Pid {
+		t.Fatalf("the driver is the parent itself (PID %d)", info.PID)
+	}
+
+	if err := syscall.Kill(-parent.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	_ = parent.Wait()
+	waitFor(t, "the run to end", func() bool { info, err = Status(dir); return err != nil || info.Status != Running })
+	wantStatus(t, info, err, Completed)
+	wantOut(t, f, "first\nlast\n")
+	if l := lifecycle(t, dir); l.Driver != nil || len(l.Groups) != 0 {
+		t.Errorf("the ended run still records a driver or groups: %+v", l)
+	}
+}
+
+// P14: a run executes from its own snapshot. After the shipped content
+// changes, as an upgrade changes it, resuming a run still runs the workflow
+// it started with, and its manifest lists each snapshot file's sha256.
+func TestResumeUsesSnapshot(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	dir := f.create(t, gateFlow("v1"), nil)
+	info, err := Launch(dir, LaunchOptions{Wait: true})
+	wantStatus(t, info, err, string(model.ParkBlocked))
+
+	// The upgrade: new runs get the new workflow.
+	upgraded, _, err := Create(f.spec(gateFlow("v2"), nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(upgraded, "snapshot", "workflows", "flow-v1.0.yaml")); !strings.Contains(string(data), "echo v2") {
+		t.Fatalf("the new run's snapshot = %q, want the upgraded workflow", data)
+	}
+
+	if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err = Resume(dir, LaunchOptions{Wait: true})
+	wantStatus(t, info, err, Completed)
+	wantOut(t, f, "v1\n")
+
+	state, err := readState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel, err := filepath.Rel(filepath.Join(dir, "snapshot"), state.WorkflowFile); err != nil || !filepath.IsLocal(rel) {
+		t.Errorf("the engine ran %s, outside the run's snapshot", state.WorkflowFile)
+	}
+	manifest, err := ReadManifest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for name, sum := range manifest.Files {
+		names = append(names, name)
+		data, err := os.ReadFile(filepath.Join(dir, "snapshot", filepath.FromSlash(name)))
+		if got := sha256.Sum256(data); err != nil || hex.EncodeToString(got[:]) != sum {
+			t.Errorf("manifest %s = %s, but the file's sha256 is %x (%v)", name, sum, got, err)
+		}
+	}
+	slices.Sort(names)
+	if want := []string{"schemas/sample.json", "skills/sample/SKILL.md", "workflows/README.md", "workflows/flow-v1.0.yaml"}; !slices.Equal(names, want) {
+		t.Errorf("manifest files = %v, want %v", names, want)
+	}
+}
+
+// P20: a parked run shows its park and what it allows; stop keeps it open;
+// resume re-runs the parked step, which parks again until its cause is fixed,
+// and then the run completes. A completed run can't be resumed or abandoned.
+func TestParkAndResume(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	dir := f.create(t, gateFlow("after"), nil)
+	info, err := Launch(dir, LaunchOptions{Wait: true})
+	wantStatus(t, info, err, string(model.ParkBlocked))
+	if p := info.Park; p == nil || p.Step != "gate" || p.Reason != "the gate file is missing" || p.Next != "create "+f.gate {
+		t.Fatalf("park = %+v, want the gate's reason and next action", p)
+	}
+	if want := []string{ActionResume, ActionStop, ActionAbandon}; !slices.Equal(info.Actions, want) || info.Step != "gate" {
+		t.Errorf("parked run: actions %v at %q, want %v at gate", info.Actions, info.Step, want)
+	}
+
+	info, err = Stop(dir)
+	wantStatus(t, info, err, Stopped)
+	if info.Park == nil || !slices.Equal(info.Actions, []string{ActionResume, ActionRerun, ActionAbandon}) {
+		t.Errorf("stopped parked run: park %+v, actions %v; want the park kept and resume allowed", info.Park, info.Actions)
+	}
+	info, err = Stop(dir)
+	wantStatus(t, info, err, Stopped) // stopping a stopped run changes nothing
+
+	info, err = Resume(dir, LaunchOptions{Wait: true})
+	wantStatus(t, info, err, string(model.ParkBlocked))
+	wantOut(t, f, "")
+
+	if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err = Resume(dir, LaunchOptions{Wait: true})
+	wantStatus(t, info, err, Completed)
+	wantOut(t, f, "after\n")
+	if info.Park != nil || !slices.Equal(info.Actions, []string{ActionRerun}) {
+		t.Errorf("completed run: park %+v, actions %v", info.Park, info.Actions)
+	}
+	if _, err := Resume(dir, LaunchOptions{Wait: true}); !errors.Is(err, ErrCompleted) {
+		t.Errorf("resume of a completed run = %v, want ErrCompleted", err)
+	}
+	if _, err := Abandon(dir); !errors.Is(err, ErrCompleted) {
+		t.Errorf("abandon of a completed run = %v, want ErrCompleted", err)
+	}
+}
+
+// J5.2: stop sends the driver SIGTERM. The running step's process group gets
+// SIGTERM, then SIGKILL 3 s later: this one ignores SIGTERM. The run shows
+// stopped, at the step it was stopped in.
+func TestStopKillsAgentGroup(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	dir := f.create(t, `name: flow
+params:
+  - name: pidfile
+steps:
+  - id: long
+    command: "trap '' TERM; echo $$ > {{pidfile}}; sleep 60"
+`, map[string]string{"pidfile": pidFile})
+	info, err := Launch(dir, LaunchOptions{})
+	wantStatus(t, info, err, Running)
+	var pgid int
+	waitFor(t, "the step's group to be recorded", func() bool {
+		text, _ := os.ReadFile(pidFile)
+		pgid, _ = strconv.Atoi(strings.TrimSpace(string(text)))
+		groups := lifecycle(t, dir).Groups
+		return pgid > 0 && len(groups) == 1 && groups[0].PGID == pgid
+	})
+
+	start := time.Now()
+	info, err = Stop(dir)
+	wantStatus(t, info, err, Stopped)
+	if elapsed := time.Since(start); elapsed < 3*time.Second {
+		t.Errorf("stop took %s; a group that ignores SIGTERM gets SIGKILL only after 3 s", elapsed)
+	}
+	if !groupGone(pgid) {
+		t.Fatalf("the step's process group %d outlived the stop", pgid)
+	}
+	if info.Step != "long" || !slices.Contains(info.Actions, ActionResume) {
+		t.Errorf("stopped run at %q with actions %v, want at long with resume", info.Step, info.Actions)
+	}
+	if l := lifecycle(t, dir); len(l.Groups) != 0 || l.Driver != nil {
+		t.Errorf("the stopped run still records %+v", l)
+	}
+}
+
+// J5.1, J5.3: a run whose driver died shows interrupted, with resume allowed.
+// Resume ends the step's orphaned group, whose start time matches, and re-runs
+// the step. A run whose driver never started is interrupted too.
+func TestInterruptedStatus(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	dir := f.create(t, `name: flow
+params:
+  - name: gate
+  - name: out
+steps:
+  - id: long
+    command: "[ -f {{gate}} ] || sleep 60"
+  - id: done
+    command: "echo done >> {{out}}"
+`, nil)
+	info, err := Status(dir)
+	wantStatus(t, info, err, Interrupted) // created; no driver has started it
+
+	info, err = Launch(dir, LaunchOptions{})
+	wantStatus(t, info, err, Running)
+	var group model.ProcessGroup
+	waitFor(t, "the step's group to be recorded", func() bool {
+		groups := lifecycle(t, dir).Groups
+		if len(groups) == 1 {
+			group = groups[0]
+		}
+		return len(groups) == 1
+	})
+	if err := syscall.Kill(info.PID, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the run to show the driver's death", func() bool { info, err = Status(dir); return err != nil || info.Status != Running })
+	wantStatus(t, info, err, Interrupted)
+	if want := []string{ActionResume, ActionStop, ActionAbandon}; !slices.Equal(info.Actions, want) || info.Step != "long" {
+		t.Errorf("interrupted run: actions %v at %q, want %v at long", info.Actions, info.Step, want)
+	}
+	if groupGone(group.PGID) {
+		t.Fatal("the step's group ended with its driver; the test needs an orphan")
+	}
+
+	if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err = Resume(dir, LaunchOptions{Wait: true})
+	wantStatus(t, info, err, Completed)
+	wantOut(t, f, "done\n")
+	waitFor(t, "the orphaned group to end", func() bool { return groupGone(group.PGID) })
+}
+
+// J5.3: stop and resume end an orphaned group only while its leader's start
+// time is the recorded one, so a PID that now names another process is left
+// alone.
+func TestOrphanGroupStartTimeMatch(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	dir := f.create(t, gateFlow("x"), nil)
+	orphan, orphanEnded := startGroup(t)
+	reused, _ := startGroup(t)
+	reused.StartTime = "1.000000" // the PID was recorded for an older process
+	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Groups = []model.ProcessGroup{orphan, reused} }); err != nil {
+		t.Fatal(err)
+	}
+	info, err := Status(dir)
+	wantStatus(t, info, err, Interrupted)
+
+	info, err = Stop(dir)
+	wantStatus(t, info, err, Stopped)
+	select {
+	case <-orphanEnded:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the orphaned group whose start time matches is still running")
+	}
+	if groupGone(reused.PGID) {
+		t.Fatal("stop ended a group whose start time does not match")
+	}
+	if l := lifecycle(t, dir); len(l.Groups) != 0 {
+		t.Errorf("the stopped run still records groups %+v", l.Groups)
+	}
+}
+
+// J5.5: rerun starts a new run of the same workflow, parameters, project and
+// worktree, which names the old run as its parent.
+func TestRerun(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := f.create(t, gateFlow("ran"), nil)
+	first, err := Launch(dir, LaunchOptions{Wait: true})
+	wantStatus(t, first, err, Completed)
+
+	again, err := Rerun(dir, f.spec(gateFlow("ran"), map[string]string{"ignored": "yes"}), LaunchOptions{Wait: true})
+	wantStatus(t, again, err, Completed)
+	if again.ID == first.ID || again.Dir == dir || again.Parent != first.ID {
+		t.Errorf("rerun = %s (parent %q), want a new run whose parent is %s", again.ID, again.Parent, first.ID)
+	}
+	if again.Workflow != first.Workflow || again.Project != first.Project || again.Worktree != first.Worktree || again.Params["out"] != f.out || len(again.Params) != 2 {
+		t.Errorf("rerun = %+v, want the old run's workflow, project, worktree and params", again.Run)
+	}
+	wantOut(t, f, "ran\nran\n")
+	if old, err := Status(dir); err != nil || old.Status != Completed {
+		t.Errorf("the old run is %q, %v; want it left completed", old.Status, err)
+	}
+}
+
+// J5.6: abandon shows the run abandoned and releases the worktree claim it
+// holds; a claim another run holds stays. An abandoned run can't be resumed,
+// and abandoning it again changes nothing.
+func TestAbandonReleasesClaim(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	if out, err := exec.Command("git", "init", "-q", f.worktree).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	gitDir, err := claim.GitDir(f.worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := f.create(t, gateFlow("x"), nil)
+	info, err := Launch(dir, LaunchOptions{Wait: true})
+	wantStatus(t, info, err, string(model.ParkBlocked))
+	writeClaim := func(owner string) {
+		t.Helper()
+		if err := os.MkdirAll(claim.Dir(gitDir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(claim.Dir(gitDir), "owner.json"), []byte(`{"run_id": "`+owner+`"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeClaim(info.ID)
+
+	result, err := Abandon(dir)
+	wantStatus(t, result.Info, err, Abandoned)
+	if !result.ClaimReleased {
+		t.Error("abandon did not report the claim released")
+	}
+	if _, err := os.Stat(claim.Dir(gitDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the claim folder is still there (%v)", err)
+	}
+	if !slices.Equal(result.Actions, []string{ActionRerun}) {
+		t.Errorf("abandoned run allows %v, want only rerun", result.Actions)
+	}
+	if _, err := Resume(dir, LaunchOptions{Wait: true}); !errors.Is(err, ErrClosed) {
+		t.Errorf("resume of an abandoned run = %v, want ErrClosed", err)
+	}
+	if err := Drive(context.Background(), dir, os.Stderr); !errors.Is(err, ErrClosed) {
+		t.Errorf("a driver started on the abandoned run = %v, want ErrClosed", err)
+	}
+	result, err = Abandon(dir)
+	wantStatus(t, result.Info, err, Abandoned)
+
+	// Another run's claim stays when this one is abandoned.
+	other := f.create(t, gateFlow("x"), nil)
+	writeClaim("someone-else")
+	result, err = Abandon(other)
+	wantStatus(t, result.Info, err, Abandoned)
+	if _, statErr := os.Stat(filepath.Join(claim.Dir(gitDir), "owner.json")); result.ClaimReleased || statErr != nil {
+		t.Errorf("abandon released another run's claim (released %v, %v)", result.ClaimReleased, statErr)
+	}
+}

@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strings"
 
+	"prodcaptain"
 	"prodcaptain/internal/doctor"
 )
 
@@ -35,6 +37,10 @@ const (
 	KindControlError        = "control_error"
 	KindProfileNotFound     = "profile_not_found"
 	KindProfileExists       = "profile_exists"
+	KindRunNotFound         = "run_not_found"
+	KindRunActive           = "run_active"    // the run is running
+	KindRunClosed           = "run_closed"    // the run was abandoned
+	KindRunCompleted        = "run_completed" // the run has completed
 )
 
 // Error is a refusal or failure with a stable kind.
@@ -51,9 +57,11 @@ func errf(kind, format string, a ...any) *Error {
 	return &Error{Kind: kind, Message: fmt.Sprintf(format, a...)}
 }
 
-// envelope is the one JSON document a command prints under --json.
+// envelope is the one JSON document a command prints under --json. RunID
+// names the run a run command acted on or started.
 type envelope struct {
 	V      int    `json:"v"`
+	RunID  string `json:"run_id,omitempty"`
 	Result any    `json:"result,omitempty"`
 	Error  *Error `json:"error,omitempty"`
 }
@@ -65,20 +73,27 @@ const usage = `usage:
   prodcaptain profile show [<id>] [--json]
   prodcaptain config get [<key>] [--json]
   prodcaptain config set <key> <value> [--json]   (an empty value removes the setting)
+  prodcaptain run <workflow> [<param>=<value>...] [--wait] [--foreground] [--json]
+  prodcaptain runs [--json]
+  prodcaptain status <run> [--follow] [--json]
+  prodcaptain stop|resume|rerun|abandon <run> [--json]   (resume and rerun also take --wait and --foreground)
   prodcaptain step complete [--json]   (run by the agent of an interactive step)`
 
 // env is what a command reads from its process. Tests stand in for another
-// platform, home or working directory with their own.
+// platform, home, working directory or shipped content with their own.
 type env struct {
 	goos, goarch string
 	getenv       func(string) string
 	dir          string // the working directory; empty means the process's own
+	content      fs.FS  // the shipped workflows, skills and schemas; nil means the binary's
 }
 
 type app struct {
-	out  io.Writer
-	env  env
-	json bool
+	out    io.Writer
+	errOut io.Writer // a foreground driver's output, so stdout keeps one document
+	env    env
+	json   bool
+	runID  string
 }
 
 // Main runs one command and returns the process exit code.
@@ -87,14 +102,17 @@ func Main(args []string, stdout, stderr io.Writer) int {
 }
 
 func run(args []string, stdout, stderr io.Writer, e env) int {
-	a := &app{out: stdout, env: e}
+	if e.content == nil {
+		e.content = prodcaptain.Content
+	}
+	a := &app{out: stdout, errOut: stderr, env: e}
 	result, err := a.dispatch(args)
 	var fe *Error
 	if err != nil && !errors.As(err, &fe) {
 		fe = &Error{Kind: KindInternal, Message: err.Error()}
 	}
 	if a.json {
-		doc := envelope{V: Version, Error: fe}
+		doc := envelope{V: Version, RunID: a.runID, Error: fe}
 		if fe == nil {
 			doc.Result = result
 		}
@@ -135,6 +153,8 @@ func (a *app) dispatch(args []string) (any, error) {
 			return a.profile(args[1:])
 		case "config":
 			return a.config(args[1:])
+		case "run", "runs", "status", "stop", "resume", "rerun", "abandon":
+			return a.runCommand(args[0], args[1:])
 		}
 	}
 	var cmd string

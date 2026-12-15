@@ -1,0 +1,275 @@
+package runs
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/engine/workflowcatalog"
+	"prodcaptain/internal/profile"
+)
+
+// The files of a run folder (architecture, Storage and file layout). The
+// engine writes events.jsonl, metrics.json and steps/ beside them.
+const (
+	RunFile      = "run.json"
+	StateFile    = "state.json"
+	DriverLog    = "driver.log"
+	ManifestFile = "manifest.json" // in snapshot/
+)
+
+// contentRoots are the folders of the shipped content a run snapshots.
+var contentRoots = []string{"workflows", "skills", "schemas"}
+
+// Run is a run's run.json, written once when the run is created.
+type Run struct {
+	ID       string `json:"run_id"`
+	Workflow string `json:"workflow"`
+	// WorkflowFile is the workflow's path in the snapshot, with slashes.
+	WorkflowFile string            `json:"workflow_file"`
+	Params       map[string]string `json:"params"`
+	Version      string            `json:"version"`
+	Commit       string            `json:"commit,omitempty"`
+	Project      string            `json:"project"`
+	Worktree     string            `json:"worktree"`
+	Parent       string            `json:"parent,omitempty"`
+	CreatedAt    time.Time         `json:"created_at"`
+}
+
+// Manifest is the snapshot's manifest.json: the sha256 of each file the run
+// copied, by its path in the snapshot.
+type Manifest struct {
+	Files map[string]string `json:"files"`
+}
+
+// Spec is what a new run starts from.
+type Spec struct {
+	// Home is ProdCaptain's folder; the run goes under Home/runs/<Project>/.
+	Home string
+	// Content holds the workflows/, skills/ and schemas/ the run snapshots.
+	Content  fs.FS
+	Workflow string
+	Params   map[string]string
+	Project  string
+	Worktree string
+	// Pins are the run's first pins, resolved from the settings and profile.
+	Pins            profile.Pins
+	Version, Commit string
+	Parent          string
+}
+
+// RunsDir is the folder of every project's runs.
+func RunsDir(home string) string { return filepath.Join(home, "runs") }
+
+// Create makes a new run's folder before anything runs (ADR-003): the
+// snapshot of the content with its manifest, run.json and the first pins. Its
+// state says running, so a driver that never starts leaves it interrupted,
+// and resume starts it.
+func Create(s Spec) (dir string, run Run, err error) {
+	if !validName(s.Project) {
+		return "", Run{}, fmt.Errorf("invalid project id %q", s.Project)
+	}
+	if info, err := os.Stat(s.Worktree); err != nil || !info.IsDir() {
+		return "", Run{}, fmt.Errorf("the worktree %s is not a folder", s.Worktree)
+	}
+	file, err := findWorkflow(s.Content, s.Workflow)
+	if err != nil {
+		return "", Run{}, err
+	}
+	run = Run{
+		ID: newID(), Workflow: s.Workflow, WorkflowFile: file,
+		Params: maps.Clone(s.Params), Version: s.Version, Commit: s.Commit,
+		Project: s.Project, Worktree: s.Worktree, Parent: s.Parent, CreatedAt: time.Now().UTC(),
+	}
+	if run.Params == nil {
+		run.Params = map[string]string{}
+	}
+	parent := filepath.Join(RunsDir(s.Home), s.Project)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return "", Run{}, err
+	}
+	folder := filepath.Join(parent, run.ID)
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		return "", Run{}, err
+	}
+	err = errors.Join(
+		snapshot(s.Content, filepath.Join(folder, stateio.SnapshotDir)),
+		writeOnce(filepath.Join(folder, RunFile), run),
+		profile.WritePins(folder, s.Pins),
+		stateio.UpdateLifecycle(folder, func(l *model.Lifecycle) { l.Status = model.StatusRunning }),
+	)
+	if err != nil {
+		_ = os.RemoveAll(folder) // a run is created whole, or not at all
+		return "", Run{}, err
+	}
+	return folder, run, nil
+}
+
+// ReadRun reads the run.json of the run folder dir.
+func ReadRun(dir string) (Run, error) {
+	var r Run
+	data, err := os.ReadFile(filepath.Join(dir, RunFile)) // #nosec G304 -- a run folder
+	if err != nil {
+		return r, err
+	}
+	if err := json.Unmarshal(data, &r); err != nil {
+		return r, fmt.Errorf("%s: %w", filepath.Join(dir, RunFile), err)
+	}
+	return r, nil
+}
+
+// ErrNotFound is a run ID no run folder has.
+var ErrNotFound = errors.New("no such run")
+
+// Find returns the folder of the run with the given ID, in any project.
+func Find(home, id string) (string, error) {
+	if !validName(id) {
+		return "", fmt.Errorf("%w: %q is not a run ID", ErrNotFound, id)
+	}
+	matches, err := filepath.Glob(filepath.Join(RunsDir(home), "*", id, RunFile))
+	if err != nil {
+		return "", err
+	}
+	switch len(matches) {
+	case 0:
+		return "", fmt.Errorf("%w: %s", ErrNotFound, id)
+	case 1:
+		return filepath.Dir(matches[0]), nil
+	default:
+		return "", fmt.Errorf("the run ID %s is in more than one project: %s", id, strings.Join(matches, ", "))
+	}
+}
+
+// validName accepts one plain path element, with no pattern characters, as
+// Find globs it.
+func validName(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, `/\*?[`) && filepath.IsLocal(name)
+}
+
+// newID is a run ID: the UTC time it was created, which sorts, and a random
+// suffix, which keeps two runs of one second apart.
+func newID() string {
+	var b [3]byte
+	_, _ = rand.Read(b[:])
+	return time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(b[:])
+}
+
+// findWorkflow returns the path in content of the workflow's latest version.
+func findWorkflow(content fs.FS, name string) (string, error) {
+	entries, err := fs.ReadDir(content, "workflows")
+	if err != nil {
+		return "", fmt.Errorf("read the shipped workflows: %w", err)
+	}
+	var files []string
+	for _, e := range entries {
+		if !e.IsDir() && (strings.HasSuffix(e.Name(), ".yaml") || strings.HasSuffix(e.Name(), ".yml")) {
+			files = append(files, e.Name())
+		}
+	}
+	catalog := workflowcatalog.Build(files)
+	group, ok := catalog.Lookup(name)
+	if !ok {
+		var names []string
+		for _, g := range catalog.Groups {
+			names = append(names, g.CanonicalName)
+		}
+		available := "none yet"
+		if len(names) > 0 {
+			available = strings.Join(names, ", ")
+		}
+		return "", fmt.Errorf("there is no workflow %q (this build has: %s)", name, available)
+	}
+	if group.Err != nil || group.Selected == nil {
+		return "", fmt.Errorf("workflow %q: %v", name, group.Err)
+	}
+	return path.Join("workflows", group.Selected.Path), nil
+}
+
+// snapshot copies the content's roots into dir and writes the manifest.
+func snapshot(content fs.FS, dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	m := Manifest{Files: map[string]string{}}
+	for _, root := range contentRoots {
+		err := fs.WalkDir(content, root, func(name string, e fs.DirEntry, err error) error {
+			if err != nil || e.IsDir() {
+				return err
+			}
+			if !e.Type().IsRegular() {
+				return fmt.Errorf("snapshot: %s is not a regular file", name)
+			}
+			sum, err := copyFile(content, name, filepath.Join(dir, filepath.FromSlash(name)))
+			m.Files[name] = sum
+			return err
+		})
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("snapshot the run's content: %w", err)
+		}
+	}
+	return writeOnce(filepath.Join(dir, ManifestFile), m)
+}
+
+func copyFile(content fs.FS, name, to string) (string, error) {
+	in, err := content.Open(name)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = in.Close() }()
+	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+		return "", err
+	}
+	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- a new file in the run's snapshot
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.New()
+	_, err = io.Copy(io.MultiWriter(out, sum), in)
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	return hex.EncodeToString(sum.Sum(nil)), err
+}
+
+// writeOnce writes v as indented JSON to a file that must not exist yet.
+func writeOnce(path string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- a new file in a run folder
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(data, '\n'))
+	if syncErr := f.Sync(); err == nil {
+		err = syncErr
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return err
+}
+
+// ReadManifest reads the run's snapshot manifest.
+func ReadManifest(dir string) (Manifest, error) {
+	var m Manifest
+	data, err := os.ReadFile(filepath.Join(dir, stateio.SnapshotDir, ManifestFile)) // #nosec G304 -- a run folder
+	if err != nil {
+		return m, err
+	}
+	return m, json.Unmarshal(data, &m)
+}

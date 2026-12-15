@@ -173,6 +173,9 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		UIStepHandler:          opts.UIStepHandler,
 		ProfileStore:           opts.ProfileStore,
 		Context:                opts.Context,
+		WorkingDir:             opts.WorkingDir,
+		ProjectRoot:            opts.ProjectRoot,
+		PostFinalizationHook:   opts.PostFinalizationHook,
 
 		AutonomousBackend:        opts.AutonomousBackend,
 		AutonomousPermissionMode: opts.AutonomousPermissionMode,

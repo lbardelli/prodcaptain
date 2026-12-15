@@ -1,5 +1,7 @@
-// Package runs holds what a run needs around the engine. So far it is the
-// process runner the run driver hands to the engine.
+// Package runs holds the run model around the engine (ADR-002, ADR-003): the
+// run folder with its snapshot and pins, the detached driver that executes a
+// run under its lock, the status worked out from the lock and state.json, and
+// the run commands stop, resume, rerun and abandon.
 package runs
 
 import (
@@ -15,6 +17,8 @@ import (
 	"time"
 
 	engine "prodcaptain/internal/engine/exec"
+	"prodcaptain/internal/engine/interactive"
+	"prodcaptain/internal/engine/model"
 )
 
 // DefaultStepTimeout is how long one step's process may run when the run sets
@@ -39,6 +43,11 @@ type ProcessRunner struct {
 	// Stdout and Stderr receive the processes' live output. Nil means the
 	// driver's own.
 	Stdout, Stderr io.Writer
+	// Groups, when set, is told of each process group when its leader has
+	// started, and again once the whole group has ended. The driver records
+	// them in the run's state, so a later stop or resume can end the groups a
+	// crashed driver left behind.
+	Groups func(group model.ProcessGroup, running bool)
 }
 
 var _ engine.ProcessRunner = (*ProcessRunner)(nil)
@@ -127,6 +136,13 @@ func (r *ProcessRunner) run(p *process) (result engine.ProcessResult, err error)
 			return engine.ProcessResult{}, engine.ErrRunInterrupted
 		}
 		return engine.ProcessResult{}, err
+	}
+	if r.Groups != nil {
+		pid := c.Process.Pid
+		started, _ := interactive.ReadProcessIdentity(pid)
+		group := model.ProcessGroup{ProcessIdentity: model.ProcessIdentity{PID: pid, StartTime: started}, PGID: pid}
+		r.Groups(group, true)
+		defer r.Groups(group, false) // after Wait: the group has ended
 	}
 	if p.started != nil {
 		p.started()

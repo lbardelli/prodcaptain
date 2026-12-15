@@ -24,9 +24,30 @@ import (
 // driverEnv makes the test binary act as a run driver in the folder it names.
 const driverEnv = "PRODCAPTAIN_TEST_DRIVER_DIR"
 
+// parentEnv makes the test binary start the driver of the run in the folder
+// it names, as `prodcaptain run` does, then wait to be killed.
+const parentEnv = "PRODCAPTAIN_TEST_PARENT_OF"
+
 func TestMain(m *testing.M) {
 	if dir := os.Getenv(driverEnv); dir != "" {
 		os.Exit(drive(dir))
+	}
+	// Start runs this binary as `<binary> internal drive <dir>`.
+	if len(os.Args) == 4 && os.Args[1] == "internal" && os.Args[2] == "drive" {
+		ctx, stop := engine.ShutdownSignalContext()
+		err := Drive(ctx, os.Args[3], os.Stdout)
+		stop()
+		if err != nil {
+			fmt.Println("prodcaptain:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	if dir := os.Getenv(parentEnv); dir != "" {
+		info, err := Launch(dir, LaunchOptions{})
+		fmt.Println("launched", info.Status, err)
+		time.Sleep(time.Hour)
+		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }
