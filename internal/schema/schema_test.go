@@ -303,6 +303,27 @@ func TestValidateFailsClosed(t *testing.T) {
 	}
 }
 
+// A snapshot's schema may be laxer than the bundled one. The test-audit rule
+// slices by the review limit, so it checks both bounds itself.
+func TestReviewLimitUnderLaxSchema(t *testing.T) {
+	t.Parallel()
+	bundled, err := fs.ReadFile(prodcaptain.Content, "schemas/test-audit.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lax := fstest.MapFS{"schemas/test-audit.json": {
+		Data: []byte(strings.ReplaceAll(string(bundled), `"minimum": 0`, `"minimum": -1`)),
+	}}
+	valid := string(readFixture(t, "valid", "test-audit"))
+	if err := Validate(lax, "test-audit", []byte(valid)); err != nil {
+		t.Fatalf("the lax schema refuses the valid fixture: %v", err)
+	}
+	for _, limit := range []string{"-1", "1000"} {
+		doc := strings.Replace(valid, `"limit": 2`, `"limit": `+limit, 1)
+		wantPath(t, Validate(lax, "test-audit", []byte(doc)), "$.review.limit")
+	}
+}
+
 // A schema is refused as a whole, at the path of the keyword at fault.
 func TestParseRefuses(t *testing.T) {
 	t.Parallel()

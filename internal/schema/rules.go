@@ -304,11 +304,12 @@ func testAudit(c *checker, n node) {
 
 	review := n.at("review")
 	limit, inspected := review.at("limit"), review.at("inspected")
-	if limit.number() > float64(len(candidates)) {
-		c.fail(limit, "must not exceed the number of candidates")
+	if limit.number() < 0 || limit.number() > float64(len(candidates)) {
+		c.fail(limit, "must be from 0 to the number of candidates")
 	}
+	within := int(max(0, min(limit.number(), float64(len(candidates)))))
 	var open, seen []string // the candidates a review may inspect, and did
-	for _, candidate := range candidates[:int(min(limit.number(), float64(len(candidates))))] {
+	for _, candidate := range candidates[:within] {
 		open = append(open, candidate.at("key").text())
 	}
 	for _, key := range inspected.items() {
