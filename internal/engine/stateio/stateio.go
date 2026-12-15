@@ -37,6 +37,19 @@ func WriteJSONDurable(path string, v any) error {
 }
 
 func writeJSON(path string, v any, durable bool) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal JSON: %w", err)
+	}
+	return writeFileAtomic(path, append(data, '\n'), durable)
+}
+
+// WriteFileDurable is WriteJSONDurable for a document already encoded.
+func WriteFileDurable(path string, data []byte) error {
+	return writeFileAtomic(path, data, true)
+}
+
+func writeFileAtomic(path string, data []byte, durable bool) error {
 	dir := filepath.Dir(path)
 	directories := []string{dir}
 	if durable {
@@ -56,12 +69,6 @@ func writeJSON(path string, v any, durable bool) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create JSON dir: %w", err)
 	}
-	data, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal JSON: %w", err)
-	}
-	data = append(data, '\n')
-
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*.tmp")
 	if err != nil {
 		return fmt.Errorf("create temp JSON file: %w", err)

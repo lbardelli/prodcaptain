@@ -33,6 +33,8 @@ const (
 	KindLeakCheckNotRun     = "leak_check_not_run"
 	KindLeakCheckError      = "leak_check_error"
 	KindControlError        = "control_error"
+	KindProfileNotFound     = "profile_not_found"
+	KindProfileExists       = "profile_exists"
 )
 
 // Error is a refusal or failure with a stable kind.
@@ -59,6 +61,10 @@ type envelope struct {
 const usage = `usage:
   prodcaptain version [--json]
   prodcaptain doctor --leak-check [--json]
+  prodcaptain profile import <oldfactory-profile.json> [--network <id,...>] [--json]
+  prodcaptain profile show [<id>] [--json]
+  prodcaptain config get [<key>] [--json]
+  prodcaptain config set <key> <value> [--json]   (an empty value removes the setting)
   prodcaptain step complete [--json]   (run by the agent of an interactive step)`
 
 // env is what a command reads from its process. Tests stand in for another
@@ -117,14 +123,18 @@ func (a *app) dispatch(args []string) (any, error) {
 	if err := platformGuard(a.env.goos, a.env.goarch); err != nil {
 		return nil, err
 	}
-	// An agent CLI's hook adds its own argument to these, so they read theirs
-	// themselves.
+	// These read their own arguments: an agent CLI's hook adds one to step and
+	// internal, and profile and config have subcommands.
 	if len(args) > 0 {
 		switch args[0] {
 		case "step":
 			return a.step(args[1:])
 		case "internal":
 			return a.internal(args[1:])
+		case "profile":
+			return a.profile(args[1:])
+		case "config":
+			return a.config(args[1:])
 		}
 	}
 	var cmd string
@@ -199,6 +209,14 @@ func (a *app) home() (string, error) {
 		return filepath.Join(h, ".prodcaptain"), nil
 	}
 	return "", errf(KindInvalidInput, "neither PRODCAPTAIN_HOME nor HOME is set")
+}
+
+// path is a file argument, read from the command's working directory.
+func (a *app) path(file string) string {
+	if filepath.IsAbs(file) {
+		return file
+	}
+	return filepath.Join(a.env.dir, file)
 }
 
 // leakFix resolves a leak check's matches. A staged match is removed by

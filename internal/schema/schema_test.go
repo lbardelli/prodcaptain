@@ -14,8 +14,9 @@ import (
 	"prodcaptain"
 )
 
-// The fixtures of Old Factory at a903784 (docs/imports.md). The part of a
-// name before the first dot is the document kind.
+// The fixtures: Old Factory's at a903784 (docs/imports.md), and ProdCaptain's
+// own for profile-1 and settings. The part of a name before the first dot is
+// the document kind.
 var (
 	validFixtures = []string{
 		"approval",
@@ -37,10 +38,12 @@ var (
 		"onboarding-approval.merged",
 		"onboarding-approval.pre-merge",
 		"profile",
+		"profile-1",
 		"profile.inception",
 		"project-shape-setup",
 		"remediation",
 		"roles",
+		"settings",
 		"summary",
 		"test-audit",
 		"test-audit.no-evidence",
@@ -83,6 +86,7 @@ var (
 		"onboarding-approval":                             "$.docs[0].sha256",
 		"onboarding-approval.duplicate":                   "$.docs[2]",
 		"onboarding-approval.reject":                      "$.decision",
+		"profile-1.no-version":                            "$.version",
 		"profile.absolute-path":                           "$.context.docs[0].path",
 		"profile.active-no-repo":                          "$.github.repo",
 		"profile.dotdot-path":                             "$.context.docs[0].path",
@@ -109,6 +113,7 @@ var (
 		"roles.model-type":                                "$.reviewer.model",
 		"roles.unknown-cli":                               "$.reviewer.cli",
 		"roles.unknown-role":                              "$.reviewr",
+		"settings.unknown-key":                            "$.rolls",
 		"summary.missing-outcome":                         "$.outcome",
 		"summary.usage":                                   "$.usage",
 		"test-audit.actionable-blank-preserve":            "$.findings[0].preserve",
@@ -227,6 +232,22 @@ func TestRulesWithoutFixture(t *testing.T) {
 		{"null deny_paths", "profile", `"github"`, profileWith(`"deny_paths": null`), "$.deny_paths"},
 		{"negative quota retries", "profile", `"github"`, profileWith(`"milestone_runner": {"quota_retries": -1}`), "$.milestone_runner.quota_retries"},
 		{"unknown profile key", "profile", `"github"`, profileWith(`"deny-paths": []`), `$["deny-paths"]`},
+		{"format 1 key in an earlier profile", "profile", `"github"`, profileWith(`"budgets": {}`), "$.budgets"},
+		{"network in an earlier profile", "profile", `"github"`, profileWith(`"checks": [{"id": "a", "command": "true", "required": true, "timeout_s": 1, "network": true}]`), "$.checks[0].network"},
+		{"implementer in an earlier profile", "profile", `"github"`, profileWith(`"roles": {"implementer": {"cli": "claude"}}`), "$.roles.implementer"},
+		{"later profile format", "profile-1", `"version": 1`, `"version": 2`, "$.version"},
+		{"earlier key in format 1", "profile-1", `"version": 1`, `"version": 1, "agent_runner_profile": "default"`, "$.agent_runner_profile"},
+		{"earlier quota retries in format 1", "profile-1", `"merge_method": "squash"`, `"quota_retries": 3`, "$.milestone_runner.quota_retries"},
+		{"network as a string", "profile-1", `"network": true`, `"network": "yes"`, "$.checks[0].network"},
+		{"no doc triage items", "profile-1", `"doc_triage_max_items": 20`, `"doc_triage_max_items": 0`, "$.doc_triage_max_items"},
+		{"misspelled GitHub key", "profile-1", `"docs_label"`, `"doc_label"`, "$.github.doc_label"},
+		{"unknown Project key", "profile-1", `"status"`, `"state"`, "$.github.project.state"},
+		{"label family that is not a list", "profile-1", `["feature", "bug"]`, `"feature"`, "$.github.labels.type"},
+		{"unknown timeout", "profile-1", `"agent_s"`, `"agent"`, "$.timeouts.agent"},
+		{"budget that is not whole", "settings", `"research": 1`, `"research": 1.5`, "$.budgets.research"},
+		{"negative budget", "settings", `"research": 1`, `"research": -1`, "$.budgets.research"},
+		{"unknown budget", "settings", `"research"`, `"reserch"`, "$.budgets.reserch"},
+		{"blank settings cli", "settings", `"cli": "codex"`, `"cli": ""`, "$.roles.reviewer.cli"},
 		{"blank global cli", "roles", `"cli": "codex"`, `"cli": ""`, "$.reviewer.cli"},
 		{"rank out of order", "test-audit", `"rank": 2`, `"rank": 3`, "$.candidates[1].rank"},
 		{"signal of another candidate", "test-audit", `["suite-growth"]`, `["slow"]`, "$.candidates[0].signals[0]"},

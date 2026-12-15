@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -34,9 +35,11 @@ var kinds = map[string]kind{
 	"test-audit":          {rules: testAudit},
 	"verification":        {rules: verification},
 
-	"profile":             {noSchema: true, rules: profile},
+	"profile":             {noSchema: true, rules: bfProfile},
+	"profile-1":           {noSchema: true, rules: profile1},
 	"project-shape-setup": {noSchema: true, rules: projectShapeSetup},
 	"roles":               {noSchema: true, rules: globalRoles},
+	"settings":            {noSchema: true, rules: settings},
 }
 
 // Validate checks that doc is exactly one JSON document of the named kind. It
@@ -391,20 +394,125 @@ var docRoles = []string{
 	"architecture", "adr_dir", "roadmap",
 }
 
-// profile checks a Old Factory project profile. A wrongly typed value
-// here would weaken a safety control, so it fails.
-func profile(c *checker, n node) {
-	if !c.only(n, "id", "worktree", "lifecycle", "allowed_paths", "deny_paths", "context",
-		"checks", "roles", "agent_runner_profile", "remediation_budget",
-		"require_contract_approval", "billing", "github", "db",
-		"identity_terms", "timeouts", "milestone_runner") {
+// opt checks a field that may be absent, but not null.
+func opt(parent node, key string, check func(node)) {
+	if parent.has(key) {
+		check(parent.at(key))
+	}
+}
+
+// bfProfile checks a Old Factory project profile, as its jq predicate does.
+func bfProfile(c *checker, n node) {
+	c.profile(n, profileFormat{
+		keys:          []string{"agent_runner_profile", "remediation_budget"},
+		milestoneKeys: []string{"quota_retries"},
+		roles:         bfRoles,
+	})
+}
+
+// profile1 checks a ProdCaptain profile, format 1: Old Factory's format with
+// every loop budget in budgets and every role in roles. The objects that
+// format left open are closed here.
+func profile1(c *checker, n node) {
+	c.profile(n, profileFormat{
+		keys:      []string{"version", "budgets", "doc_triage_max_items"},
+		checkKeys: []string{"network"},
+		roles:     allRoles,
+	})
+	if n.at("version").value != 1.0 {
+		c.fail(n.at("version"), "must be 1, the profile format this build reads")
+	}
+	nonblank := func(v node) { c.nonblank(v) }
+	count := func(v node) { c.integer(v, 1) }
+	opt(n, "budgets", c.budgets)
+	opt(n, "doc_triage_max_items", count)
+	opt(n, "require_contract_approval", c.isBool)
+	opt(n, "identity_terms", c.nonblankList)
+	opt(n, "db", func(v node) {
+		c.only(v, "migration_globs")
+		opt(v, "migration_globs", c.nonblankList)
+	})
+	opt(n, "timeouts", func(v node) {
+		c.only(v, "agent_s")
+		opt(v, "agent_s", count)
+	})
+	if github := n.at("github"); github.isType("object") {
+		c.only(github, "repo", "base_branch", "repos", "labels", "milestones", "project", "docs_label", "lanes")
+		opt(github, "repos", func(v node) {
+			c.array(v)
+			for _, repo := range v.items() {
+				c.only(repo, "repo", "purpose")
+				c.match(repoName, repo.at("repo"))
+				opt(repo, "purpose", c.isString)
+			}
+		})
+		opt(github, "labels", func(v node) {
+			c.object(v)
+			for _, family := range v.keys() {
+				c.nonblankList(v.at(family))
+			}
+		})
+		opt(github, "milestones", c.nonblankList)
+		opt(github, "project", func(v node) {
+			c.only(v, "owner", "number", "status")
+			c.nonblank(v.at("owner"))
+			count(v.at("number"))
+			opt(v, "status", nonblank)
+		})
+		opt(github, "docs_label", nonblank)
+		opt(github, "lanes", c.nonblankList)
+	}
+}
+
+// settings checks the user settings, which apply to every project: a profile's
+// roles and budgets, with no layer below them but the built-in defaults.
+func settings(c *checker, n node) {
+	c.only(n, "roles", "budgets")
+	opt(n, "roles", func(v node) { c.roleLayer(v, allRoles, "claude", "codex") })
+	opt(n, "budgets", c.budgets)
+}
+
+// Budget is how often a loop may run: by default, and at most.
+type Budget struct{ Default, Ceiling int }
+
+// Budgets are the loop budgets a profile, the settings or a run may set (P17).
+var Budgets = map[string]Budget{
+	"check_repair":     {Default: 2, Ceiling: 5},
+	"remediation":      {Default: 2, Ceiling: 20},
+	"research":         {Default: 3, Ceiling: 5},
+	"journey_turns":    {Default: 200, Ceiling: 200},
+	"milestone_issues": {Default: 100, Ceiling: 100},
+	"quota_retries":    {Default: 3, Ceiling: 10},
+}
+
+func (c *checker) budgets(n node) {
+	if !c.only(n, slices.Collect(maps.Keys(Budgets))...) {
 		return
 	}
-	// opt checks a field that may be absent, but not null.
-	opt := func(parent node, key string, check func(node)) {
-		if parent.has(key) {
-			check(parent.at(key))
+	for _, name := range n.keys() {
+		budget, known := Budgets[name]
+		if !known {
+			continue
 		}
+		v := n.at(name)
+		c.integer(v, 0)
+		if v.number() > float64(budget.Ceiling) {
+			c.fail(v, "must be at most %d, its ceiling", budget.Ceiling)
+		}
+	}
+}
+
+// profileFormat is what sets one profile format apart: the keys only it has,
+// and its roles.
+type profileFormat struct{ keys, checkKeys, milestoneKeys, roles []string }
+
+// profile checks the rules both profile formats share. A wrongly typed value
+// here would weaken a safety control, so it fails.
+func (c *checker) profile(n node, format profileFormat) {
+	if !c.only(n, append([]string{"id", "worktree", "lifecycle", "allowed_paths", "deny_paths", "context",
+		"checks", "roles", "require_contract_approval", "billing", "github", "db",
+		"identity_terms", "timeouts", "milestone_runner"}, format.keys...)...) {
+		return
 	}
 	nonblank := func(v node) { c.nonblank(v) }
 
@@ -421,20 +529,21 @@ func profile(c *checker, n node) {
 	opt(n, "checks", func(v node) {
 		c.array(v)
 		for _, check := range v.items() {
-			c.only(check, "id", "command", "required", "timeout_s", "not_applicable_reason")
+			c.only(check, append([]string{"id", "command", "required", "timeout_s", "not_applicable_reason"}, format.checkKeys...)...)
 			c.nonblank(check.at("id"), check.at("command"))
 			c.isBool(check.at("required"))
 			c.integer(check.at("timeout_s"), 1)
 			if reason := check.at("not_applicable_reason"); reason.value != nil {
 				c.isString(reason)
 			}
+			opt(check, "network", c.isBool)
 		}
 		c.distinct(v.items(), "id")
 	})
 	// A blank cli falls through to the next layer.
-	opt(n, "roles", func(v node) { c.roleLayer(v, "claude", "codex", "") })
+	opt(n, "roles", func(v node) { c.roleLayer(v, format.roles, "claude", "codex", "") })
 	opt(n, "milestone_runner", func(v node) {
-		c.only(v, "ready_statuses", "exclude_labels", "merge_method", "quota_retries")
+		c.only(v, append([]string{"ready_statuses", "exclude_labels", "merge_method"}, format.milestoneKeys...)...)
 		opt(v, "ready_statuses", c.nonblankList)
 		opt(v, "exclude_labels", c.nonblankList)
 		opt(v, "merge_method", func(m node) { c.oneOf(m, "merge", "squash", "rebase") })
@@ -497,11 +606,18 @@ func (c *checker) relPath(n node) {
 
 // globalRoles checks the global role defaults, which have no layer below them
 // for a blank cli to fall through to.
-func globalRoles(c *checker, n node) { c.roleLayer(n, "claude", "codex") }
+func globalRoles(c *checker, n node) { c.roleLayer(n, bfRoles, "claude", "codex") }
+
+// The roles Old Factory's profiles may set, and those ProdCaptain's may: it
+// has no Agent Runner profile set to pick the implementer and the designer.
+var (
+	bfRoles  = []string{"reviewer", "challenger", "verifier", "drafter"}
+	allRoles = append([]string{"implementer", "designer"}, bfRoles...)
+)
 
 // roleLayer checks a roles object, a profile's or the global one.
-func (c *checker) roleLayer(n node, clis ...string) {
-	if !c.only(n, "reviewer", "challenger", "verifier", "drafter") {
+func (c *checker) roleLayer(n node, roles []string, clis ...string) {
+	if !c.only(n, roles...) {
 		return
 	}
 	for _, key := range n.keys() {

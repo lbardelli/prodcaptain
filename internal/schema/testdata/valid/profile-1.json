@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "id": "sample",
+  "worktree": "/path/to/worktree",
+  "lifecycle": "active",
+  "allowed_paths": ["**"],
+  "deny_paths": ["*.pem"],
+  "context": {
+    "docs": [{"role": "architecture", "path": "docs/architecture.md"}],
+    "rules": ["CLAUDE.md"],
+    "plans_dir": "docs/plans/",
+    "skill_notes": {"plan-to-issues": "One issue per package."}
+  },
+  "checks": [
+    {"id": "deps", "command": "make deps && make tools", "required": true, "timeout_s": 600, "network": true},
+    {"id": "test", "command": "make test", "required": true, "timeout_s": 600, "not_applicable_reason": null}
+  ],
+  "roles": {
+    "implementer": {"cli": "claude", "model": "opus"},
+    "designer": {"effort": "high"},
+    "reviewer": {"cli": "", "model": null, "label": "work"},
+    "drafter": null
+  },
+  "budgets": {
+    "check_repair": 0,
+    "remediation": 20,
+    "research": 5,
+    "journey_turns": 200,
+    "milestone_issues": 100,
+    "quota_retries": 10
+  },
+  "doc_triage_max_items": 20,
+  "require_contract_approval": false,
+  "billing": {"allow_api_billing": false},
+  "github": {
+    "repo": "owner/repo",
+    "base_branch": "main",
+    "repos": [{"repo": "owner/other-repo", "purpose": "the website"}],
+    "labels": {"type": ["feature", "bug"]},
+    "milestones": ["Milestone 1"],
+    "project": {"owner": "owner", "number": 1, "status": "Backlog"},
+    "docs_label": "docs",
+    "lanes": ["lane-a"]
+  },
+  "milestone_runner": {"merge_method": "squash"},
+  "db": {"migration_globs": ["**/*.sql"]},
+  "identity_terms": ["example-term"],
+  "timeouts": {"agent_s": 1800}
+}

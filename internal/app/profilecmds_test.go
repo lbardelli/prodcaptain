@@ -1,0 +1,72 @@
+package app
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The profile and config commands share PRODCAPTAIN_HOME: an imported profile is
+// found again from its checkout, with the settings merged under it.
+func TestProfileAndConfigCommands(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	repo := gitRepo(t, map[string]string{"sub/a.txt": "a\n"})
+	writeFiles(t, home, map[string]string{"oldfactory.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
+		"context": {"docs": []}, "agent_runner_profile": "default", "roles": {"reviewer": {"effort": "high"}},
+		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60}]}`})
+	vars := map[string]string{"PRODCAPTAIN_HOME": filepath.Join(home, "prodcaptain")}
+	sub := filepath.Join(repo, "sub")
+
+	for _, step := range []struct {
+		args string // split at spaces; '' is an empty argument
+		dir  string
+		kind string   // the error's kind; empty for success
+		want []string // what the JSON document holds
+	}{
+		{"profile show", sub, KindProfileNotFound, []string{`"next":"prodcaptain profile import`}},
+		{"profile import oldfactory.json --network lint", home, KindInvalidInput, []string{"lint"}},
+		{"profile import oldfactory.json --network=deps", home, "", []string{`"key":"agent_runner_profile","action":"dropped"`, `"network":["deps"]`}},
+		{"profile import oldfactory.json", home, KindProfileExists, []string{"sample.json"}},
+		{"config set roles.reviewer.model a-model", home, "", []string{`"key":"roles.reviewer.model","value":"a-model"`}},
+		{"config set budgets.research 6", home, KindInvalidInput, []string{`"path":"$.budgets.research"`}},
+		{"config get budgets.research", home, "", []string{`"value":3`}},
+		{"config get", home, "", []string{`"reviewer":{"cli":"codex","model":"a-model"}`, `"remediation":2`}},
+		{"profile show", sub, "", []string{`"id":"sample"`, `"reviewer":{"cli":"codex","model":"a-model","effort":"high"}`}},
+		{"profile show sample", home, "", []string{`"id":"sample"`}},
+		{"config set roles.reviewer.model ''", home, "", []string{`"value":null`}},
+		{"profile show", home, KindInvalidInput, []string{"prodcaptain profile show <id>"}},
+		{"profile show sample --network deps", home, KindInvalidInput, []string{"usage:"}},
+		{"profile import", home, KindInvalidInput, []string{"usage:"}},
+		{"profile import oldfactory.json --network", home, KindInvalidInput, []string{"usage:"}},
+		{"config set budgets.research", home, KindInvalidInput, []string{"usage:"}},
+		{"config", home, KindInvalidInput, []string{"usage:"}},
+	} {
+		args := strings.Fields(step.args)
+		for i := range args {
+			args[i] = strings.Trim(args[i], "'")
+		}
+		code, stdout, _ := invoke(t, "darwin", "arm64", vars, step.dir, append(args, "--json")...)
+		d := decode(t, stdout)
+		kind := ""
+		if d.Error != nil {
+			kind = d.Error.Kind
+		}
+		if kind != step.kind || (code == 0) != (step.kind == "") {
+			t.Fatalf("%s: exit %d, %s; want the error kind %q", step.args, code, stdout, step.kind)
+		}
+		for _, want := range step.want {
+			if !strings.Contains(stdout, want) {
+				t.Errorf("%s: got %s; want it to hold %s", step.args, stdout, want)
+			}
+		}
+	}
+
+	// People get the same facts as text.
+	_, stdout, _ := invoke(t, "darwin", "arm64", vars, sub, "profile", "show")
+	for _, want := range []string{"sample.json\n", `"version": 1`, "\nroles.reviewer.effort = high\n", "\nbudgets.remediation = 2\n"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("profile show printed %q; want it to hold %q", stdout, want)
+		}
+	}
+}
