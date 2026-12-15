@@ -1,0 +1,37 @@
+{
+  "slug": "Export Report",
+  "goal": "Let people export a report",
+  "source": {
+    "kind": "goal",
+    "ref": null
+  },
+  "personas": [
+    "analyst"
+  ],
+  "journey_changes": [
+    {
+      "role": "user_journey",
+      "path": "docs/journeys.md",
+      "section": null,
+      "step": "Review report",
+      "change": "changed",
+      "description": "adds export"
+    }
+  ],
+  "architecture_areas": [
+    {
+      "path": "docs/architecture.md",
+      "section": null,
+      "description": "reporting",
+      "new_boundary": false
+    }
+  ],
+  "acceptance": [],
+  "non_goals": [],
+  "open_questions": [],
+  "missing_roles": [],
+  "recommendation": {
+    "path": "standard_design",
+    "rationale": "journey change inside the architecture"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "decisions": [
+    {
+      "finding_id": "F-bbbbbbb-1",
+      "decision": "accepted",
+      "rationale": "reproducible",
+      "narrowed_remedy": null
+    }
+  ]
+}

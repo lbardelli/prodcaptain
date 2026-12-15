@@ -1,0 +1,18 @@
+{
+  "decisions": [
+    {
+      "finding_id": "F-bbbbbbb-1",
+      "decision": "accepted",
+      "rationale": "reproducible",
+      "invariant": "a fix holds on every path",
+      "narrowed_remedy": null
+    },
+    {
+      "finding_id": "F-bbbbbbb-1",
+      "decision": "accepted",
+      "rationale": "reproducible",
+      "invariant": "a fix holds on every path",
+      "narrowed_remedy": null
+    }
+  ]
+}

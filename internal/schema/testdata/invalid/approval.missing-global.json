@@ -1,0 +1,11 @@
+{
+  "gate": "contract",
+  "artifact": "docs/plan.md",
+  "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "git_blob": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "git_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "decision": "approve",
+  "decided_at": "2030-01-01T00:00:00Z",
+  "run_id": null,
+  "choice": null
+}

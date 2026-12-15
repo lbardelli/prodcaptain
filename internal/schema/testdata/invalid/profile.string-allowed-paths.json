@@ -1,0 +1,26 @@
+{
+  "id": "sample",
+  "worktree": "/path/to/worktree",
+  "context": {
+    "docs": [
+      {
+        "role": "user_journey",
+        "path": "docs/journeys.md"
+      },
+      {
+        "role": "user_journey",
+        "path": "docs/brief.md",
+        "section": "journeys"
+      },
+      {
+        "role": "adr_dir",
+        "path": "docs/adr/"
+      }
+    ]
+  },
+  "github": {
+    "repo": "owner/repo",
+    "base_branch": "main"
+  },
+  "allowed_paths": "**"
+}

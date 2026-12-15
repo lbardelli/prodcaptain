@@ -1,0 +1,384 @@
+package schema
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"prodcaptain"
+)
+
+// The fixtures of Old Factory at a903784 (docs/imports.md). The part of a
+// name before the first dot is the document kind.
+var (
+	validFixtures = []string{
+		"approval",
+		"approval.choice",
+		"backlog",
+		"backlog.contract-refs",
+		"challenge",
+		"check-result",
+		"check-result.not-run",
+		"contract-manifest",
+		"feature-brief",
+		"feature-brief.direct",
+		"findings",
+		"findings.unbound",
+		"handoff",
+		"handoff.blocked",
+		"ledger",
+		"onboarding-approval",
+		"onboarding-approval.merged",
+		"onboarding-approval.pre-merge",
+		"profile",
+		"profile.inception",
+		"project-shape-setup",
+		"remediation",
+		"roles",
+		"summary",
+		"test-audit",
+		"test-audit.no-evidence",
+		"verification",
+	}
+
+	// Each invalid fixture, with the path its first error names.
+	invalidFixtures = map[string]string{
+		"approval.choice-path":                            "$.choice.chosen",
+		"approval.decision":                               "$.decision",
+		"approval.missing-global":                         "$.global",
+		"backlog.docs-without-evidence":                   "$.items[0].evidence",
+		"backlog.missing-contract-refs":                   "$.items[0].contract_refs",
+		"backlog.source-kind":                             "$.source.kind",
+		"challenge.decision":                              "$.decisions[0].decision",
+		"challenge.duplicate-id":                          "$.decisions[1]",
+		"challenge.empty-invariant":                       "$.decisions[0].invariant",
+		"challenge.empty-rationale":                       "$.decisions[0].rationale",
+		"challenge.missing-invariant":                     "$.decisions[0].invariant",
+		"check-result.pass-nonzero":                       "$.exit",
+		"check-result.status":                             "$.status",
+		"contract-manifest.role":                          "$.docs[0].role",
+		"contract-manifest.sha256":                        "$.brief.sha256",
+		"feature-brief.blank-acceptance":                  "$.acceptance[0]",
+		"feature-brief.direct-with-journeys":              "$.journey_changes",
+		"feature-brief.direct-with-new-boundary":          "$.architecture_areas[0].new_boundary",
+		"feature-brief.direct-without-acceptance":         "$.acceptance",
+		"feature-brief.empty-rationale":                   "$.recommendation.rationale",
+		"feature-brief.journey-role":                      "$.journey_changes[0].role",
+		"feature-brief.slug":                              "$.slug",
+		"feature-brief.standard-design-with-new-boundary": "$.architecture_areas[0].new_boundary",
+		"findings.extra-key":                              "$.findings[0].extra",
+		"findings.half-bound":                             "$.findings[0].id",
+		"findings.line-zero":                              "$.findings[0].line",
+		"findings.severity":                               "$.findings[0].severity",
+		"handoff.blocked-without-reason":                  "$.reason",
+		"handoff.done-with-reason":                        "$.reason",
+		"ledger.created-without-url":                      "$.items[0].url",
+		"ledger.status":                                   "$.items[0].status",
+		"onboarding-approval":                             "$.docs[0].sha256",
+		"onboarding-approval.duplicate":                   "$.docs[2]",
+		"onboarding-approval.reject":                      "$.decision",
+		"profile.absolute-path":                           "$.context.docs[0].path",
+		"profile.active-no-repo":                          "$.github.repo",
+		"profile.dotdot-path":                             "$.context.docs[0].path",
+		"profile.duplicate-doc":                           "$.context.docs[3]",
+		"profile.false-lifecycle":                         "$.lifecycle",
+		"profile.legacy-context":                          "$.context.architecture",
+		"profile.no-docs":                                 "$.context.docs",
+		"profile.no-lifecycle-no-repo":                    "$.github.repo",
+		"profile.null-lifecycle":                          "$.lifecycle",
+		"profile.object-checks":                           "$.checks",
+		"profile.string-allowed-paths":                    "$.allowed_paths",
+		"profile.string-billing":                          "$.billing.allow_api_billing",
+		"profile.unknown-lifecycle":                       "$.lifecycle",
+		"profile.unknown-role":                            "$.context.docs[0].role",
+		"project-shape-setup.bad-color":                   "$.labels[0].color",
+		"project-shape-setup.duplicate-label":             "$.labels[2].name",
+		"project-shape-setup.missing-family":              "$.labels[0].family",
+		"project-shape-setup.newline-title":               "$.milestones[0].title",
+		"project-shape-setup.semicolon-repo-name":         "$.repo.name",
+		"project-shape-setup.trailing-newline-owner":      "$.repo.owner",
+		"project-shape-setup.unknown-docs-label":          "$.docs_label",
+		"remediation.cycle-zero":                          "$.cycle",
+		"remediation.short-commit":                        "$.commit",
+		"roles.model-type":                                "$.reviewer.model",
+		"roles.unknown-cli":                               "$.reviewer.cli",
+		"roles.unknown-role":                              "$.reviewr",
+		"summary.missing-outcome":                         "$.outcome",
+		"summary.usage":                                   "$.usage",
+		"test-audit.actionable-blank-preserve":            "$.findings[0].preserve",
+		"test-audit.actionable-no-effort":                 "$.findings[0].effort",
+		"test-audit.beyond-limit":                         "$.review.inspected[2]",
+		"test-audit.finding-not-inspected":                "$.findings[0].key",
+		"test-audit.findings-without-review":              "$.findings",
+		"verification.missing-needs-human":                "$.needs_human",
+		"verification.verdict":                            "$.results[0].verdict",
+	}
+)
+
+func readFixture(t *testing.T, folder, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", folder, name+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func kindOf(fixture string) string {
+	name, _, _ := strings.Cut(fixture, ".")
+	return name
+}
+
+// wantPath checks that err blames the document, first at path.
+func wantPath(t *testing.T, err error, path string) {
+	t.Helper()
+	var errs Errors
+	if !errors.As(err, &errs) {
+		t.Fatalf("got error %v; want one at %s", err, path)
+	}
+	if errs[0].Path != path {
+		t.Errorf("got %v; want the first error at %s", errs, path)
+	}
+}
+
+func TestValidFixtures(t *testing.T) {
+	t.Parallel()
+	for _, name := range validFixtures {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if err := Validate(prodcaptain.Content, kindOf(name), readFixture(t, "valid", name)); err != nil {
+				t.Errorf("refused: %v", err)
+			}
+		})
+	}
+}
+
+func TestInvalidFixtures(t *testing.T) {
+	t.Parallel()
+	for name, path := range invalidFixtures {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			wantPath(t, Validate(prodcaptain.Content, kindOf(name), readFixture(t, "invalid", name)), path)
+		})
+	}
+}
+
+// A fixture outside the tables would never run, and a kind without fixtures or
+// a schema without rules would go unchecked.
+func TestNothingIsLeftOut(t *testing.T) {
+	t.Parallel()
+	names := func(fsys fs.FS, pattern string) []string {
+		files, err := fs.Glob(fsys, pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, file := range files {
+			files[i] = strings.TrimSuffix(filepath.Base(file), ".json")
+		}
+		slices.Sort(files)
+		return files
+	}
+	var invalid []string
+	for name := range invalidFixtures {
+		invalid = append(invalid, name)
+	}
+	slices.Sort(invalid)
+	for folder, listed := range map[string][]string{"valid": validFixtures, "invalid": invalid} {
+		if got := names(os.DirFS("testdata"), folder+"/*.json"); !slices.Equal(got, slices.Sorted(slices.Values(listed))) {
+			t.Errorf("testdata/%s holds %v; the table lists %v", folder, got, listed)
+		}
+		for name := range kinds {
+			if !slices.ContainsFunc(listed, func(f string) bool { return kindOf(f) == name }) {
+				t.Errorf("%s has no %s fixture", name, folder)
+			}
+		}
+	}
+
+	var withSchema []string
+	for name, k := range kinds {
+		if !k.noSchema {
+			withSchema = append(withSchema, name)
+		}
+	}
+	slices.Sort(withSchema)
+	if got := names(prodcaptain.Content, "schemas/*.json"); !slices.Equal(got, withSchema) {
+		t.Errorf("schemas/ holds %v; the kinds with a schema are %v", got, withSchema)
+	}
+}
+
+// The rules OldFactory's fixtures don't reach. Each case edits one valid fixture.
+func TestRulesWithoutFixture(t *testing.T) {
+	t.Parallel()
+	const repo = `"repo": "owner/repo"`
+	profileWith := func(field string) string { return field + `, "github"` }
+	for _, tc := range []struct{ name, fixture, old, new, path string }{
+		{"trailing newline", "handoff.blocked", `"status": "blocked"`, `"status": "blocked\n"`, "$.status"},
+		{"PR of another repo", "onboarding-approval.merged", repo, `"repo": "owner/other"`, "$.pr_url"},
+		{"merge without a PR", "onboarding-approval", `"merge_sha": null`, `"merge_sha": "` + strings.Repeat("a", 40) + `"`, "$.merge_sha"},
+		{"check with no limit", "profile", `"github"`, profileWith(`"checks": [{"id": "a", "command": "true", "required": true}]`), "$.checks[0].timeout_s"},
+		{"check required as a string", "profile", `"github"`, profileWith(`"checks": [{"id": "a", "command": "true", "required": "yes", "timeout_s": 1}]`), "$.checks[0].required"},
+		{"same check twice", "profile", `"github"`, profileWith(`"checks": [{"id": "a", "command": "true", "required": true, "timeout_s": 1}, {"id": "a", "command": "false", "required": true, "timeout_s": 1}]`), "$.checks[1]"},
+		{"null deny_paths", "profile", `"github"`, profileWith(`"deny_paths": null`), "$.deny_paths"},
+		{"negative quota retries", "profile", `"github"`, profileWith(`"milestone_runner": {"quota_retries": -1}`), "$.milestone_runner.quota_retries"},
+		{"unknown profile key", "profile", `"github"`, profileWith(`"deny-paths": []`), `$["deny-paths"]`},
+		{"blank global cli", "roles", `"cli": "codex"`, `"cli": ""`, "$.reviewer.cli"},
+		{"rank out of order", "test-audit", `"rank": 2`, `"rank": 3`, "$.candidates[1].rank"},
+		{"signal of another candidate", "test-audit", `["suite-growth"]`, `["slow"]`, "$.candidates[0].signals[0]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			valid := string(readFixture(t, "valid", tc.fixture))
+			if !strings.Contains(valid, tc.old) {
+				t.Fatalf("valid/%s.json does not hold %s", tc.fixture, tc.old)
+			}
+			doc := strings.Replace(valid, tc.old, tc.new, 1)
+			wantPath(t, Validate(prodcaptain.Content, kindOf(tc.fixture), []byte(doc)), tc.path)
+		})
+	}
+
+	// Repositories compare without case, but only for ASCII letters: the Kelvin
+	// sign, which Unicode lowers to k, names another repository.
+	for name, path := range map[string]string{"KIT": "", "\u212Ait": "$.pr_url"} {
+		doc := strings.NewReplacer(`"owner/repo"`, `"owner/kit"`, "github.com/owner/repo", "github.com/owner/"+name).
+			Replace(string(readFixture(t, "valid", "onboarding-approval.merged")))
+		err := Validate(prodcaptain.Content, "onboarding-approval", []byte(doc))
+		if path != "" {
+			wantPath(t, err, path)
+		} else if err != nil {
+			t.Errorf("a PR of owner/%s is refused for owner/kit: %v", name, err)
+		}
+	}
+
+	// A profile's blank cli falls through to the next layer.
+	doc := strings.Replace(string(readFixture(t, "valid", "profile")), `"github"`, profileWith(`"roles": {"drafter": {"cli": ""}}`), 1)
+	if err := Validate(prodcaptain.Content, "profile", []byte(doc)); err != nil {
+		t.Errorf("a profile with a blank cli is refused: %v", err)
+	}
+}
+
+// Every fault is reported in one pass, in a fixed order.
+func TestValidateReportsEveryFault(t *testing.T) {
+	t.Parallel()
+	err := Validate(prodcaptain.Content, "roles", []byte(`{"verifier": {"model": 1}, "drafter": {"cli": "other", "x": 1}}`))
+	want := `$.drafter.x: is not allowed; $.drafter.cli: must be one of ["claude","codex"]; $.verifier.model: must be a string`
+	if err == nil || err.Error() != want {
+		t.Errorf("got %v\nwant %s", err, want)
+	}
+}
+
+// What can't be checked is never a pass, and never blamed on the document.
+func TestValidateFailsClosed(t *testing.T) {
+	t.Parallel()
+	handoff := string(readFixture(t, "valid", "handoff"))
+	badSchema := fstest.MapFS{"schemas/handoff.json": {Data: []byte(`{"type": "object", "pattern": "x"}`)}}
+	for _, tc := range []struct {
+		name    string
+		content fs.FS
+		kind    string
+		doc     string
+		want    string
+	}{
+		{"empty input", prodcaptain.Content, "handoff", "", "not one JSON document"},
+		{"two documents", prodcaptain.Content, "handoff", handoff + handoff, "not one JSON document"},
+		{"unknown kind", prodcaptain.Content, "nothing", handoff, `unknown document kind "nothing"`},
+		{"missing schema", fstest.MapFS{}, "handoff", handoff, "read the handoff schema"},
+		{"invalid schema", badSchema, "handoff", handoff, "schemas/handoff.json: $.pattern: unsupported schema keyword"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := Validate(tc.content, tc.kind, []byte(tc.doc))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got error %v; want one with %q", err, tc.want)
+			}
+			if errs := (Errors)(nil); errors.As(err, &errs) {
+				t.Errorf("%v blames the document", err)
+			}
+		})
+	}
+}
+
+// A snapshot's schema may be laxer than the bundled one. The test-audit rule
+// slices by the review limit, so it checks both bounds itself.
+func TestReviewLimitUnderLaxSchema(t *testing.T) {
+	t.Parallel()
+	bundled, err := fs.ReadFile(prodcaptain.Content, "schemas/test-audit.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lax := fstest.MapFS{"schemas/test-audit.json": {
+		Data: []byte(strings.ReplaceAll(string(bundled), `"minimum": 0`, `"minimum": -1`)),
+	}}
+	valid := string(readFixture(t, "valid", "test-audit"))
+	if err := Validate(lax, "test-audit", []byte(valid)); err != nil {
+		t.Fatalf("the lax schema refuses the valid fixture: %v", err)
+	}
+	for _, limit := range []string{"-1", "1000"} {
+		doc := strings.Replace(valid, `"limit": 2`, `"limit": `+limit, 1)
+		wantPath(t, Validate(lax, "test-audit", []byte(doc)), "$.review.limit")
+	}
+}
+
+// A schema is refused as a whole, at the path of the keyword at fault.
+func TestParseRefuses(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, schema, path string }{
+		{"unsupported keyword at the root", `{"type": "object", "oneOf": []}`, "$.oneOf"},
+		{"unsupported keyword in a property", `{"type": "object", "properties": {"id": {"type": "string", "pattern": "x"}}}`, "$.properties.id.pattern"},
+		{"unsupported keyword in items", `{"type": "array", "items": {"type": "object", "properties": {"a-b": {"type": "string", "maxLength": 1}}}}`, `$.items.properties["a-b"].maxLength`},
+		{"unsupported $ keyword", `{"type": "object", "$ref": "x"}`, `$["$ref"]`},
+		{"no type", `{"enum": ["a"]}`, "$.type"},
+		{"unknown type", `{"type": ["string", "date"]}`, "$.type[1]"},
+		{"enum that is not a list", `{"type": "string", "enum": "a"}`, "$.enum"},
+		{"required that is not a list", `{"type": "object", "required": "a"}`, "$.required"},
+		{"schema for additionalProperties", `{"type": "object", "additionalProperties": {"type": "string"}}`, "$.additionalProperties"},
+		{"list of schemas for items", `{"type": "array", "items": [{"type": "string"}]}`, "$.items"},
+		{"minimum that is not a number", `{"type": "number", "minimum": "1"}`, "$.minimum"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Parse([]byte(tc.schema))
+			wantPath(t, err, tc.path)
+		})
+	}
+	// A property may have the name of a keyword.
+	if _, err := Parse([]byte(`{"type": "object", "properties": {"pattern": {"type": "string"}}}`)); err != nil {
+		t.Errorf("a property named pattern is refused: %v", err)
+	}
+}
+
+// projectShapeSetup has no required list, so each value's check must refuse a
+// missing field.
+func TestProjectShapeSetupRequiresEveryField(t *testing.T) {
+	t.Parallel()
+	var doc any
+	if err := json.Unmarshal(readFixture(t, "valid", "project-shape-setup"), &doc); err != nil {
+		t.Fatal(err)
+	}
+	removed := 0
+	var walk func(n node)
+	walk = func(n node) {
+		for _, item := range n.items() {
+			walk(item)
+		}
+		for _, key := range n.keys() {
+			field, object := n.at(key), n.value.(map[string]any)
+			delete(object, key)
+			if err := Validate(nil, "project-shape-setup", []byte(compact(doc))); err == nil {
+				t.Errorf("accepted without %s", field.path)
+			}
+			removed++
+			object[key] = field.value
+			walk(field)
+		}
+	}
+	walk(node{"$", doc})
+	if removed == 0 {
+		t.Error("the fixture has no field to remove")
+	}
+}

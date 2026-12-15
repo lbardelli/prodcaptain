@@ -1,0 +1,571 @@
+package schema
+
+import (
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+// kind is a document kind: the rules its schema can't express, and whether it
+// has a schema file at all.
+type kind struct {
+	noSchema bool
+	rules    func(*checker, node)
+}
+
+// kinds are the documents Validate knows, by schema file name.
+var kinds = map[string]kind{
+	"approval":            {rules: approval},
+	"backlog":             {rules: backlog},
+	"challenge":           {rules: challenge},
+	"check-result":        {rules: checkResult},
+	"contract-manifest":   {rules: contractManifest},
+	"feature-brief":       {rules: featureBrief},
+	"findings":            {rules: findings},
+	"handoff":             {rules: handoff},
+	"ledger":              {rules: ledger},
+	"onboarding-approval": {rules: onboardingApproval},
+	"remediation":         {rules: remediation},
+	"summary":             {rules: summary},
+	"test-audit":          {rules: testAudit},
+	"verification":        {rules: verification},
+
+	"profile":             {noSchema: true, rules: profile},
+	"project-shape-setup": {noSchema: true, rules: projectShapeSetup},
+	"roles":               {noSchema: true, rules: globalRoles},
+}
+
+// Validate checks that doc is exactly one JSON document of the named kind. It
+// reads schemas/<name>.json from content, a run's snapshot or the embedded
+// Content.
+//
+// Faults in the document are returned as Errors. Any other error means that the
+// document could not be checked, or is not JSON; it is never a pass.
+func Validate(content fs.FS, name string, doc []byte) error {
+	k, ok := kinds[name]
+	if !ok {
+		return fmt.Errorf("unknown document kind %q", name)
+	}
+	var s *Schema
+	if !k.noSchema {
+		file := "schemas/" + name + ".json"
+		data, err := fs.ReadFile(content, file)
+		if err != nil {
+			return fmt.Errorf("read the %s schema: %w", name, err)
+		}
+		if s, err = Parse(data); err != nil {
+			// %v, not %w: these Errors are the schema's, not the document's.
+			return fmt.Errorf("%s: %v", file, err)
+		}
+	}
+	var v any
+	if err := json.Unmarshal(doc, &v); err != nil {
+		return fmt.Errorf("the %s is not one JSON document: %w", name, err)
+	}
+	var c checker
+	root := node{"$", v}
+	if s != nil {
+		c.conforms(root, s)
+	}
+	// The rules of a kind with a schema rely on the shape the schema ensures.
+	if len(c.errs) == 0 {
+		k.rules(&c, root)
+	}
+	if len(c.errs) > 0 {
+		return c.errs
+	}
+	return nil
+}
+
+var (
+	sha256Hex = full("a SHA-256 in lower-case hex", `[0-9a-f]{64}`)
+	gitSHA    = full("a full git object ID", `[0-9a-f]{40}|[0-9a-f]{64}`)
+	gateName  = full("lower-case letters, digits and hyphens, starting with a letter", `[a-z][a-z0-9-]*`)
+	slug      = full("1 to 63 lower-case letters, digits and hyphens, not starting with a hyphen", `[a-z0-9][a-z0-9-]{0,62}`)
+	repoName  = full("owner/name", `[A-Za-z0-9._-]+/[A-Za-z0-9._-]+`)
+	// The excluded characters are all of Unicode's white space; Go's \s is
+	// ASCII only.
+	issueRef   = full("owner/name#number", `[^/\s\v\x{85}\p{Z}]+/[^/#\s\v\x{85}\p{Z}]+#[0-9]+`)
+	utcTime    = full("a UTC time such as 2030-01-01T00:00:00Z", `[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z`)
+	pullURL    = full("a pull request URL", `https://[^/]+/[^/]+/[^/]+/pull/[1-9][0-9]*`)
+	absPath    = full("an absolute path", `(?s)/.*`)
+	githubSlug = full("1 to 100 letters, digits, dots, underscores and hyphens", `[A-Za-z0-9._-]{1,100}`)
+	labelGroup = full("1 to 30 lower-case letters and underscores", `[a-z_]{1,30}`)
+	labelColor = full("6 lower-case hex digits", `[0-9a-f]{6}`)
+)
+
+func approval(c *checker, n node) {
+	c.match(gateName, n.at("gate"))
+	c.nonblank(n.at("artifact"), n.at("decided_at"))
+	c.match(sha256Hex, n.at("sha256"))
+	c.match(gitSHA, n.at("git_blob"), n.at("git_sha"))
+	if id := n.at("run_id"); id.value != nil {
+		c.nonblank(id)
+	}
+}
+
+func backlog(c *checker, n node) {
+	c.nonblank(n.at("source").at("path"))
+	c.match(sha256Hex, n.at("source").at("sha256"))
+	for _, item := range n.at("items").items() {
+		c.nonblank(item.at("item_id"), item.at("repo"), item.at("title"), item.at("body"))
+		if item.at("kind").text() == "docs" && len(item.at("evidence").items()) == 0 {
+			c.fail(item.at("evidence"), "must not be empty for a docs item")
+		}
+		for _, ref := range item.at("contract_refs").items() {
+			c.nonblank(ref.at("path"))
+			c.match(sha256Hex, ref.at("sha256"))
+		}
+	}
+}
+
+// challenge leaves it to the consuming step to check that the decisions cover
+// the findings, which needs both documents.
+func challenge(c *checker, n node) {
+	decisions := n.at("decisions").items()
+	for _, d := range decisions {
+		c.nonblank(d.at("finding_id"), d.at("rationale"), d.at("invariant"))
+	}
+	c.distinct(decisions, "finding_id")
+}
+
+func checkResult(c *checker, n node) {
+	c.nonblank(n.at("id"), n.at("command"))
+	if exit := n.at("exit"); n.at("status").text() == "PASS" && exit.value != 0.0 {
+		c.fail(exit, "must be 0 when the status is PASS")
+	}
+	c.match(gitSHA, n.at("head_sha"), n.at("tree_sha"))
+	c.match(sha256Hex, n.at("profile_sha256"))
+}
+
+func contractManifest(c *checker, n node) {
+	c.match(slug, n.at("feature_slug"))
+	c.nonblank(n.at("brief").at("path"), n.at("created_at"))
+	c.match(sha256Hex, n.at("brief").at("sha256"))
+	c.match(gitSHA, n.at("base_git_sha"))
+	for _, doc := range n.at("docs").items() {
+		c.nonblank(doc.at("path"))
+		c.match(sha256Hex, doc.at("sha256"))
+		c.match(gitSHA, doc.at("git_sha"))
+	}
+}
+
+func featureBrief(c *checker, n node) {
+	c.match(slug, n.at("slug"))
+	c.nonblank(n.at("goal"), n.at("recommendation").at("rationale"))
+	if source := n.at("source"); source.at("kind").text() == "issue" {
+		c.match(issueRef, source.at("ref"))
+	}
+	journeys, acceptance := n.at("journey_changes"), n.at("acceptance")
+	for _, change := range journeys.items() {
+		c.nonblank(change.at("path"), change.at("step"), change.at("description"))
+	}
+	c.nonblank(acceptance.items()...)
+
+	path := n.at("recommendation").at("path").text()
+	if path == "direct" {
+		if len(journeys.items()) > 0 {
+			c.fail(journeys, "must be empty on the direct path")
+		}
+		if len(acceptance.items()) == 0 {
+			c.fail(acceptance, "must not be empty on the direct path")
+		}
+	}
+	if path == "direct" || path == "standard_design" {
+		for _, area := range n.at("architecture_areas").items() {
+			if boundary := area.at("new_boundary"); boundary.isTrue() {
+				c.fail(boundary, "must be false on the %s path", path)
+			}
+		}
+	}
+}
+
+// findings accepts an unbound document, as a reviewer writes it, or a fully
+// bound one: the factory sets reviewed and every id together.
+func findings(c *checker, n node) {
+	reviewed, list := n.at("reviewed"), n.at("findings").items()
+	for _, f := range list {
+		c.nonblank(f.at("path"), f.at("evidence"), f.at("problem"), f.at("remedy"))
+		if reviewed.value == nil {
+			c.isNull(f.at("id"), "while reviewed is null")
+		} else {
+			c.nonblank(f.at("id"))
+		}
+	}
+	if reviewed.value != nil {
+		c.match(gitSHA, reviewed.at("base_sha"), reviewed.at("head_sha"))
+		c.distinct(list, "id")
+	}
+}
+
+func handoff(c *checker, n node) {
+	c.nonblank(n.at("summary"))
+	if n.at("status").text() == "done" {
+		c.isNull(n.at("reason"), "when the status is done")
+	} else {
+		c.nonblank(n.at("reason"))
+	}
+}
+
+func ledger(c *checker, n node) {
+	for _, item := range n.at("items").items() {
+		c.nonblank(item.at("item_id"), item.at("marker"))
+		if status := item.at("status").text(); status == "created" || status == "reused" {
+			c.nonblank(item.at("url"))
+		}
+	}
+}
+
+func onboardingApproval(c *checker, n node) {
+	repo, reviewed, merge := n.at("repo"), n.at("reviewed_sha"), n.at("merge_sha")
+	c.match(repoName, repo)
+	c.nonblank(n.at("base_branch"), n.at("approver"))
+	c.match(gitSHA, n.at("assessed_base_sha"), reviewed)
+	c.match(utcTime, n.at("decided_at"))
+
+	// A PR-backed record has no merge SHA until the merge. A reused baseline has
+	// neither field, and approves the assessed revision itself.
+	if pr := n.at("pr_url"); pr.value == nil {
+		c.isNull(merge, "while pr_url is null")
+		if reviewed.value != n.at("assessed_base_sha").value {
+			c.fail(reviewed, "must equal assessed_base_sha while pr_url is null")
+		}
+	} else {
+		c.match(pullURL, pr)
+		if pullURL.re.MatchString(pr.text()) {
+			inURL := strings.Join(strings.Split(pr.text(), "/")[3:5], "/")
+			if asciiLower(inURL) != asciiLower(repo.text()) {
+				c.fail(pr, "must be a pull request of repo")
+			}
+		}
+		if merge.value != nil {
+			c.match(gitSHA, merge)
+		}
+	}
+
+	docs := n.at("docs").items()
+	if len(docs) == 0 {
+		c.fail(n.at("docs"), "must not be empty")
+	}
+	for _, doc := range docs {
+		c.nonblank(doc.at("path"))
+		if doc.at("role").text() == "adr_dir" {
+			// A directory is compared as a git tree.
+			c.isNull(doc.at("sha256"), "for a directory")
+			c.isNull(doc.at("section"), "for a directory")
+			continue
+		}
+		c.match(sha256Hex, doc.at("sha256"))
+		if section := doc.at("section"); section.value != nil {
+			c.nonblank(section)
+		}
+	}
+	c.distinct(docs, "role", "path", "section")
+}
+
+func remediation(c *checker, n node) {
+	c.match(gitSHA, n.at("commit"))
+	c.nonblank(n.at("checks_ref"))
+}
+
+func summary(c *checker, n node) {
+	run := n.at("run")
+	c.nonblank(run.at("run_id"), run.at("project_id"), run.at("workflow"), n.at("outcome"))
+	if head := n.at("head_sha"); head.value != nil {
+		c.match(gitSHA, head)
+	}
+	if usage := n.at("usage"); !usage.isType("object") && usage.value != "unavailable" {
+		c.fail(usage, `must be an object or "unavailable"`)
+	}
+}
+
+func testAudit(c *checker, n node) {
+	c.nonblank(n.at("generated_at"))
+	evidence := n.at("evidence")
+	for _, key := range []string{"bounded_runs", "comparable_runs"} {
+		if runs := evidence.at(key); runs.number() > evidence.at("reports_read").number() {
+			c.fail(runs, "must not exceed reports_read")
+		}
+	}
+
+	candidates := n.at("candidates").items()
+	for i, candidate := range candidates {
+		if rank := candidate.at("rank"); rank.number() != float64(i+1) {
+			c.fail(rank, "must be %d, its place in the list", i+1)
+		}
+		c.nonblank(candidate.at("reason"))
+		c.auditCandidate(candidate)
+	}
+	c.distinct(candidates, "key")
+
+	review := n.at("review")
+	limit, inspected := review.at("limit"), review.at("inspected")
+	if limit.number() < 0 || limit.number() > float64(len(candidates)) {
+		c.fail(limit, "must be from 0 to the number of candidates")
+	}
+	within := int(max(0, min(limit.number(), float64(len(candidates)))))
+	var open, seen []string // the candidates a review may inspect, and did
+	for _, candidate := range candidates[:within] {
+		open = append(open, candidate.at("key").text())
+	}
+	for _, key := range inspected.items() {
+		if !slices.Contains(open, key.text()) {
+			c.fail(key, "must be the key of a candidate within the limit")
+		}
+		seen = append(seen, key.text())
+	}
+	c.distinct(inspected.items())
+
+	list := n.at("findings")
+	if review.at("status").text() == "done" {
+		c.isNull(review.at("reason"), "when the status is done")
+	} else {
+		c.nonblank(review.at("reason"))
+		for _, empty := range []node{inspected, list} {
+			if len(empty.items()) > 0 {
+				c.fail(empty, "must be empty unless the review is done")
+			}
+		}
+	}
+	for _, f := range list.items() {
+		if key := f.at("key"); !slices.Contains(seen, key.text()) {
+			c.fail(key, "must be an inspected candidate")
+		}
+		c.nonblank(f.at("simplification"))
+		if f.at("actionable").isTrue() {
+			c.nonblank(f.at("timing_evidence"), f.at("preserve"), f.at("verify"))
+			if effort := f.at("effort"); effort.value == nil {
+				c.fail(effort, "must be set for an actionable finding")
+			}
+		}
+	}
+	c.distinct(list.items(), "key")
+}
+
+// auditCandidate checks that a candidate's key, id and signals agree.
+func (c *checker) auditCandidate(n node) {
+	id, signals := n.at("id"), n.at("signals")
+	if len(signals.items()) == 0 {
+		c.fail(signals, "must not be empty")
+	}
+	var allowed []string
+	switch key := n.at("key").text(); key {
+	case "suite", "runner":
+		if id.text() != key {
+			c.fail(id, "must be %q", key)
+		}
+		allowed = []string{"idle-jobs", "more-jobs"}
+		if key == "suite" {
+			allowed = []string{"suite-growth"}
+			if len(signals.items()) > 1 {
+				c.fail(signals, "must hold suite-growth alone")
+			}
+		}
+	default:
+		if key != "scenario:"+id.text() {
+			c.fail(n.at("key"), "must be suite, runner or scenario:<id>")
+		}
+		allowed = []string{"slow", "regression"}
+	}
+	for _, signal := range signals.items() {
+		c.oneOf(signal, allowed...)
+	}
+}
+
+func verification(c *checker, n node) {
+	c.match(gitSHA, n.at("baseline_sha"), n.at("head_sha"))
+	results := n.at("results").items()
+	for _, r := range results {
+		c.nonblank(r.at("finding_id"), r.at("evidence"))
+	}
+	c.distinct(results, "finding_id")
+}
+
+// docRoles are the roles a profile may give a contract document.
+var docRoles = []string{
+	"brief", "user_journey", "customer_journey", "system_design",
+	"architecture", "adr_dir", "roadmap",
+}
+
+// profile checks a Old Factory project profile. A wrongly typed value
+// here would weaken a safety control, so it fails.
+func profile(c *checker, n node) {
+	if !c.only(n, "id", "worktree", "lifecycle", "allowed_paths", "deny_paths", "context",
+		"checks", "roles", "agent_runner_profile", "remediation_budget",
+		"require_contract_approval", "billing", "github", "db",
+		"identity_terms", "timeouts", "milestone_runner") {
+		return
+	}
+	// opt checks a field that may be absent, but not null.
+	opt := func(parent node, key string, check func(node)) {
+		if parent.has(key) {
+			check(parent.at(key))
+		}
+	}
+	nonblank := func(v node) { c.nonblank(v) }
+
+	c.match(slug, n.at("id"))
+	c.match(absPath, n.at("worktree"))
+	opt(n, "lifecycle", func(v node) { c.oneOf(v, "active", "inception") })
+	opt(n, "allowed_paths", c.nonblankList)
+	opt(n, "deny_paths", c.nonblankList)
+	opt(n, "agent_runner_profile", nonblank)
+	opt(n, "billing", func(v node) {
+		c.only(v, "allow_api_billing")
+		opt(v, "allow_api_billing", c.isBool)
+	})
+	opt(n, "checks", func(v node) {
+		c.array(v)
+		for _, check := range v.items() {
+			c.only(check, "id", "command", "required", "timeout_s", "not_applicable_reason")
+			c.nonblank(check.at("id"), check.at("command"))
+			c.isBool(check.at("required"))
+			c.integer(check.at("timeout_s"), 1)
+			if reason := check.at("not_applicable_reason"); reason.value != nil {
+				c.isString(reason)
+			}
+		}
+		c.distinct(v.items(), "id")
+	})
+	// A blank cli falls through to the next layer.
+	opt(n, "roles", func(v node) { c.roleLayer(v, "claude", "codex", "") })
+	opt(n, "milestone_runner", func(v node) {
+		c.only(v, "ready_statuses", "exclude_labels", "merge_method", "quota_retries")
+		opt(v, "ready_statuses", c.nonblankList)
+		opt(v, "exclude_labels", c.nonblankList)
+		opt(v, "merge_method", func(m node) { c.oneOf(m, "merge", "squash", "rebase") })
+		opt(v, "quota_retries", func(q node) { c.integer(q, 0) })
+	})
+
+	github := n.at("github")
+	if github.value != nil {
+		c.object(github)
+	}
+	// The default applies only when the field is absent.
+	if !n.has("lifecycle") || n.at("lifecycle").text() == "active" {
+		c.match(repoName, github.at("repo"))
+		c.nonblank(github.at("base_branch"))
+	}
+
+	context := n.at("context")
+	if !c.only(context, "docs", "rules", "canonical_docs", "plans_dir", "research_dir",
+		"architecture_dir", "skill_notes") {
+		return
+	}
+	docs := context.at("docs")
+	c.array(docs)
+	for _, doc := range docs.items() {
+		c.only(doc, "role", "path", "section")
+		c.oneOf(doc.at("role"), docRoles...)
+		c.relPath(doc.at("path"))
+		opt(doc, "section", nonblank)
+	}
+	c.distinct(docs.items(), "role", "path", "section")
+	for _, key := range []string{"rules", "canonical_docs"} {
+		if list := context.at(key); list.value != nil {
+			c.array(list)
+			for _, path := range list.items() {
+				c.relPath(path)
+			}
+		}
+	}
+	for _, key := range []string{"plans_dir", "research_dir", "architecture_dir"} {
+		if dir := context.at(key); dir.value != nil {
+			c.relPath(dir)
+		}
+	}
+}
+
+func (c *checker) nonblankList(n node) {
+	c.array(n)
+	c.nonblank(n.items()...)
+}
+
+// parentSegment finds a ".." segment, also before a line break.
+var parentSegment = regexp.MustCompile(`(?m)(^|/)\.\.(/|$)`)
+
+// relPath checks for a path relative to the worktree that stays inside it.
+func (c *checker) relPath(n node) {
+	if n.isBlank() || strings.HasPrefix(n.text(), "/") || parentSegment.MatchString(n.text()) {
+		c.fail(n, `must be a relative path with no ".." segment`)
+	}
+}
+
+// globalRoles checks the global role defaults, which have no layer below them
+// for a blank cli to fall through to.
+func globalRoles(c *checker, n node) { c.roleLayer(n, "claude", "codex") }
+
+// roleLayer checks a roles object, a profile's or the global one.
+func (c *checker) roleLayer(n node, clis ...string) {
+	if !c.only(n, "reviewer", "challenger", "verifier", "drafter") {
+		return
+	}
+	for _, key := range n.keys() {
+		role := n.at(key)
+		if role.value == nil || !c.only(role, "cli", "model", "effort", "label") {
+			continue
+		}
+		if cli := role.at("cli"); cli.value != nil {
+			c.oneOf(cli, clis...)
+		}
+		for _, field := range []string{"model", "effort", "label"} {
+			if v := role.at(field); v.value != nil {
+				c.isString(v)
+			}
+		}
+	}
+}
+
+// projectShapeSetup checks the setup block the project-shape skill writes.
+// Every field is required: each value's check refuses a missing one.
+func projectShapeSetup(c *checker, n node) {
+	c.only(n, "repo", "labels", "docs_label", "milestones")
+
+	repo := n.at("repo")
+	c.only(repo, "owner", "name", "visibility", "base_branch")
+	c.match(githubSlug, repo.at("owner"), repo.at("name"), repo.at("base_branch"))
+	c.oneOf(repo.at("visibility"), "private", "public")
+
+	labels, docsLabel := n.at("labels"), n.at("docs_label")
+	c.array(labels)
+	var names []node
+	for _, label := range labels.items() {
+		name := label.at("name")
+		c.only(label, "name", "family", "color", "description")
+		c.line(name, 1, 50)
+		c.match(labelGroup, label.at("family"))
+		c.match(labelColor, label.at("color"))
+		c.line(label.at("description"), 0, 100)
+		// GitHub compares label names without case.
+		names = append(names, node{name.path, asciiLower(name.text())})
+	}
+	c.distinct(names)
+	if !slices.ContainsFunc(labels.items(), func(l node) bool {
+		name, ok := l.at("name").value.(string)
+		return ok && docsLabel.value == name
+	}) {
+		c.fail(docsLabel, "must be the name of one of the labels")
+	}
+
+	milestones := n.at("milestones")
+	c.array(milestones)
+	for _, m := range milestones.items() {
+		c.only(m, "title", "description")
+		c.line(m.at("title"), 0, 100)
+		c.nonblank(m.at("title"))
+		c.line(m.at("description"), 0, 100)
+	}
+	c.distinct(milestones.items(), "title")
+}
+
+// line checks for one line of least to most characters with no backtick.
+func (c *checker) line(n node, least, most int) {
+	s, ok := n.value.(string)
+	if length := utf8.RuneCountInString(s); !ok || strings.ContainsAny(s, "\r\n`") || length < least || length > most {
+		c.fail(n, "must be one line of %d to %d characters with no backtick", least, most)
+	}
+}

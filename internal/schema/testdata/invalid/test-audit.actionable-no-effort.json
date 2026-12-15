@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "generated_at": "2026-12-01T06:30:00Z",
+  "mode": "scheduled",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "evidence": {
+    "status": "sufficient",
+    "reports_read": 6,
+    "comparable_runs": 6,
+    "bounded_runs": 0,
+    "baseline": {"groups": ["unit", "integration"], "os": "Darwin", "arch": "arm64", "image": "macos15 20261120.1",
+                 "commit": "0123456789abcdef0123456789abcdef01234567"},
+    "current": null,
+    "gaps": []
+  },
+  "suite": {"runs": 6, "median_ms": 20000, "latest_ms": 23000, "baseline_ms": 18000, "recent_ms": 22000,
+            "growth_pct": 22.2, "scenarios_latest": 21, "scenarios_baseline": 20,
+            "concurrency": {"jobs": 4, "cpus": 8, "elapsed_ms": 23000, "busy_ms": 60000, "longest_ms": 9000, "serial_ms": 0, "overlap": 2.6, "floor_ms": 15000, "target_jobs": 8, "target_floor_ms": 9000}},
+  "candidates": [
+    {"key": "suite", "id": "suite", "rank": 1, "signals": ["suite-growth"], "median_ms": 20000, "latest_ms": 23000,
+     "baseline_ms": 18000, "recent_ms": 22000, "growth_pct": 22.2, "share_pct": 100, "runs": 6,
+     "reason": "suite median 18s -> 22s (+22.2%); executed scenarios 20 -> 21"},
+    {"key": "scenario:install", "id": "install", "rank": 2, "signals": ["slow", "regression"], "median_ms": 4000,
+     "latest_ms": 5100, "baseline_ms": 3000, "recent_ms": 5000, "growth_pct": 66.7, "share_pct": 20, "runs": 6,
+     "reason": "median 4s over 6 runs, 20% of the suite; 3s -> 5s (+66.7%)"},
+    {"key": "scenario:render", "id": "render", "rank": 3, "signals": ["slow"], "median_ms": 1500, "latest_ms": 1490,
+     "baseline_ms": 1500, "recent_ms": 1500, "growth_pct": 0, "share_pct": 7.5, "runs": 6,
+     "reason": "median 1.5s over 6 runs, 7.5% of the suite"}
+  ],
+  "review": {"status": "done", "reason": null, "inspected": ["suite", "scenario:install"], "limit": 2},
+  "findings": [
+    {"key": "scenario:install", "actionable": true, "effort": null,
+     "timing_evidence": "median 4s over 6 runs; 3s -> 5s (+66.7%)",
+     "simplification": "Build the release fixture once per scenario instead of once per install call.",
+     "preserve": "Both install runs, the foreign-entry refusal and the pin mismatch stay asserted.",
+     "verify": "Time the scenario over 4 runs before and after on the same runner; every assertion still passes."},
+    {"key": "suite", "actionable": false, "effort": null, "timing_evidence": "", "simplification": "Growth comes from one added scenario whose cost is inherent.",
+     "preserve": "", "verify": ""}
+  ]
+}

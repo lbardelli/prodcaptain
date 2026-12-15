@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "generated_at": "2026-12-01T06:30:00Z",
+  "mode": "interactive",
+  "commit": null,
+  "evidence": {
+    "status": "insufficient",
+    "reports_read": 1,
+    "comparable_runs": 0,
+    "bounded_runs": 0,
+    "baseline": null,
+    "current": null,
+    "gaps": [
+      "no successful complete timing report: run a bounded test run, then audit again"
+    ]
+  },
+  "suite": {
+    "runs": 0,
+    "median_ms": null,
+    "latest_ms": null,
+    "baseline_ms": null,
+    "recent_ms": null,
+    "growth_pct": null,
+    "scenarios_latest": 0,
+    "scenarios_baseline": null,
+    "concurrency": null
+  },
+  "candidates": [],
+  "review": {
+    "status": "not_run",
+    "reason": "no candidates",
+    "inspected": [],
+    "limit": 0
+  },
+  "findings": []
+}

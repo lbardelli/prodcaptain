@@ -1,0 +1,18 @@
+{
+  "run": {
+    "run_id": "run-1",
+    "project_id": "example",
+    "workflow": "develop-issue"
+  },
+  "pr": {
+    "number": 1,
+    "url": "https://example.com/pull/1"
+  },
+  "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "check_refs": [],
+  "finding_refs": [],
+  "approval_refs": [],
+  "usage": "unavailable",
+  "reason": null,
+  "unresolved_ids": []
+}

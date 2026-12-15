@@ -1,0 +1,20 @@
+{
+  "items": [
+    {
+      "item_id": "S1-1",
+      "marker": "<!-- factory-item: ccccccc/S1-1 -->",
+      "status": "created",
+      "url": "https://example.com/issues/1",
+      "missing": []
+    },
+    {
+      "item_id": "S1-2",
+      "marker": "<!-- factory-item: ccccccc/S1-2 -->",
+      "status": "pending",
+      "url": null,
+      "missing": [
+        "label:x"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "baseline_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "results": [
+    {
+      "finding_id": "F-bbbbbbb-1",
+      "verdict": "resolved",
+      "evidence": "status is propagated"
+    }
+  ],
+  "rejected_acted_on": [],
+  "unexpected_changes": [
+    {
+      "path": "tests/app.sh",
+      "explanation": null
+    }
+  ],
+  "new_risks": [
+    {
+      "severity": "low",
+      "description": "slower start",
+      "path": null
+    }
+  ]
+}
