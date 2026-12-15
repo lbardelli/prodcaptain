@@ -13,15 +13,17 @@ import (
 	"prodcaptain/internal/schema"
 )
 
-// ActionFolded says that another key now decides what a key did. Every key
-// format 1 lacks has one, so an import drops none.
-const ActionFolded = "folded"
+// What an import did with a key that format 1 doesn't have.
+const (
+	ActionFolded  = "folded"  // its value moved to the key named in To
+	ActionDropped = "dropped" // its value is in no key; Note says what to set instead
+)
 
 // Change is one key of the earlier factory's profile that format 1 doesn't have.
 type Change struct {
 	Key    string `json:"key"`
 	Action string `json:"action"`
-	To     string `json:"to"`
+	To     string `json:"to,omitempty"`
 	Note   string `json:"note,omitempty"`
 }
 
@@ -35,8 +37,9 @@ type Imported struct {
 
 // Import converts the earlier factory's profile in data to format 1 and writes
 // it to ProdCaptain's home (D7). The checks named in network may use the network.
-// It refuses a key it doesn't know, and never replaces a profile: an existing
-// one is an fs.ErrExist.
+// It refuses a key it doesn't know and a worktree that isn't the root of a git
+// checkout. It never replaces a profile and never adds a second one for a
+// checkout: an existing one is an fs.ErrExist.
 func Import(home string, data []byte, network []string) (*Imported, error) {
 	doc, changes, err := convert(data)
 	if err != nil {
@@ -53,10 +56,22 @@ func Import(home string, data []byte, network []string) (*Imported, error) {
 	if err := decode("profile-1", out, &p); err != nil {
 		return nil, inSource(err, changes)
 	}
+	if err := checkRoot(p.Worktree); err != nil {
+		return nil, err
+	}
 	path := filepath.Join(projectsDir(home), p.ID+".json")
-	err = update(path, func(old []byte) ([]byte, error) {
+	// One lock for the folder, so two imports can't both add the same checkout.
+	err = update(path, filepath.Join(projectsDir(home), ".lock"), func(old []byte) ([]byte, error) {
 		if old != nil {
 			return nil, fmt.Errorf("profile %s: %w; an import never replaces a profile, so delete that file first to import it again", path, fs.ErrExist)
+		}
+		ids, _, err := naming(home, p.Worktree)
+		if err != nil {
+			return nil, err
+		}
+		if len(ids) > 0 {
+			other := filepath.Join(projectsDir(home), ids[0]+".json")
+			return nil, fmt.Errorf("profile %s: %w for the worktree %s; a checkout has one profile, so delete that file first to import this one", other, fs.ErrExist, p.Worktree)
 		}
 		return out, nil
 	})
@@ -67,7 +82,7 @@ func Import(home string, data []byte, network []string) (*Imported, error) {
 }
 
 // convert turns the earlier factory's profile into format 1 and lists the keys
-// it folded. Values that moved are validated with the result.
+// it folded or dropped. Values that moved are validated with the result.
 func convert(data []byte) (map[string]any, []Change, error) {
 	var doc map[string]any
 	if err := json.Unmarshal(data, &doc); err != nil {
@@ -90,7 +105,7 @@ func convert(data []byte) (map[string]any, []Change, error) {
 	if set, ok := doc["agent_runner_profile"]; ok {
 		delete(doc, "agent_runner_profile")
 		changes = append(changes, Change{
-			Key: "agent_runner_profile", Action: ActionFolded, To: "roles",
+			Key: "agent_runner_profile", Action: ActionDropped,
 			Note: fmt.Sprintf("ProdCaptain doesn't read Agent Runner's profile set %q; until you set roles.implementer and roles.designer, your settings or the built-in default choose their agent", set),
 		})
 	}
@@ -111,6 +126,19 @@ func convert(data []byte) (map[string]any, []Change, error) {
 		doc["budgets"] = budgets
 	}
 	return doc, changes, nil
+}
+
+// checkRoot refuses a worktree that ForWorktree could never find, because it
+// looks a checkout up by its root.
+func checkRoot(worktree string) error {
+	top, err := Toplevel(worktree)
+	if err != nil {
+		return schema.Errors{{Path: "$.worktree", Message: fmt.Sprintf("must be the root of a git checkout, and %s is not in one (%v)", worktree, err)}}
+	}
+	if realPath(worktree) != realPath(top) {
+		return schema.Errors{{Path: "$.worktree", Message: fmt.Sprintf("must be the root of the git checkout, %s, not %s", top, worktree)}}
+	}
+	return nil
 }
 
 // allowNetwork sets network on the checks with the given ids. Every other check

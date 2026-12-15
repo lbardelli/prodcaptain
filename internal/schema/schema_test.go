@@ -244,7 +244,6 @@ func TestRulesWithoutFixture(t *testing.T) {
 		{"unknown Project key", "profile-1", `"status"`, `"state"`, "$.github.project.state"},
 		{"label family that is not a list", "profile-1", `["feature", "bug"]`, `"feature"`, "$.github.labels.type"},
 		{"unknown timeout", "profile-1", `"agent_s"`, `"agent"`, "$.timeouts.agent"},
-		{"budget above its ceiling", "profile-1", `"remediation": 20`, `"remediation": 21`, "$.budgets.remediation"},
 		{"budget that is not whole", "settings", `"research": 1`, `"research": 1.5`, "$.budgets.research"},
 		{"negative budget", "settings", `"research": 1`, `"research": -1`, "$.budgets.research"},
 		{"unknown budget", "settings", `"research"`, `"reserch"`, "$.budgets.reserch"},

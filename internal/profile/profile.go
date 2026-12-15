@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -61,41 +62,65 @@ func Load(home, id string) (*Profile, error) {
 // ForWorktree reads the profile whose worktree is the given folder. None is an
 // fs.ErrNotExist.
 func ForWorktree(home, worktree string) (*Profile, error) {
-	entries, err := os.ReadDir(projectsDir(home))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	ids, skipped, err := naming(home, worktree)
+	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	switch len(ids) {
+	case 0:
+		err := fmt.Errorf("no profile names the worktree %s: %w", worktree, fs.ErrNotExist)
+		if len(skipped) > 0 {
+			// One of these may be the profile looked for.
+			err = fmt.Errorf("%w; skipped, because they can't be read: %s", err, strings.Join(skipped, "; "))
+		}
+		return nil, err
+	case 1:
+		return Load(home, ids[0])
+	default:
+		return nil, fmt.Errorf("the profiles %s all name the worktree %s: keep one", strings.Join(ids, ", "), worktree)
+	}
+}
+
+// naming lists the ids of the profiles whose worktree is the given folder. Only
+// the worktree is read, and a file that can't be read or parsed is skipped, so
+// another project's broken profile doesn't hide this one. skipped says which
+// files those are, and why.
+func naming(home, worktree string) (ids, skipped []string, err error) {
+	entries, err := os.ReadDir(projectsDir(home))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, err
+	}
 	for _, e := range entries {
 		id, isProfile := strings.CutSuffix(e.Name(), ".json")
 		if !isProfile || e.IsDir() {
 			continue
 		}
 		path := filepath.Join(projectsDir(home), e.Name())
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		// Only the worktree is read here, so another project's invalid profile
-		// doesn't hide this one.
 		var p struct {
 			Worktree any `json:"worktree"`
 		}
-		if err := json.Unmarshal(data, &p); err != nil {
-			return nil, fmt.Errorf("profile %s: %w", path, err)
+		data, err := os.ReadFile(path)
+		if err == nil {
+			err = json.Unmarshal(data, &p)
+		}
+		if err != nil {
+			skipped = append(skipped, fmt.Sprintf("%s (%v)", path, err))
+			continue
 		}
 		if w, ok := p.Worktree.(string); ok && realPath(w) == realPath(worktree) {
 			ids = append(ids, id)
 		}
 	}
-	switch len(ids) {
-	case 0:
-		return nil, fmt.Errorf("no profile names the worktree %s: %w", worktree, fs.ErrNotExist)
-	case 1:
-		return Load(home, ids[0])
-	default:
-		return nil, fmt.Errorf("the profiles %s all name the worktree %s: keep one", strings.Join(ids, ", "), worktree)
-	}
+	return ids, skipped, nil
+}
+
+// Toplevel is the root of the git checkout that holds dir.
+func Toplevel(dir string) (string, error) {
+	cmd := exec.Command("git", "rev-parse", "--show-toplevel")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	// Only git's newline ends the path: a folder's name can end in a space.
+	return strings.TrimSuffix(string(out), "\n"), err
 }
 
 // realPath resolves symbolic links, so that two names of one folder are equal.
@@ -126,14 +151,14 @@ func encode(v any) ([]byte, error) {
 }
 
 // update replaces the file at path with what change returns for its content,
-// nil when there is no file. The flock beside the file covers the read and the
+// nil when there is no file. The flock on the file lock covers the read and the
 // write, so no concurrent change is lost, and the rename leaves a reader the
 // old document or the new one, never a part.
-func update(path string, change func(old []byte) ([]byte, error)) error {
+func update(path, lock string, change func(old []byte) ([]byte, error)) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	unlock, err := lockedfile.MutexAt(path + ".lock").Lock()
+	unlock, err := lockedfile.MutexAt(lock).Lock()
 	if err != nil {
 		return err
 	}

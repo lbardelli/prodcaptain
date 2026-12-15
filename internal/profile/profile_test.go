@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,12 +17,22 @@ import (
 	"prodcaptain/internal/schema"
 )
 
-// bfProfile is a profile of the earlier factory with every key it folds, plus
+// checkout makes an empty git repository and returns its root.
+func checkout(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	return root
+}
+
+// bfProfile is a profile of the earlier factory for the given worktree, plus
 // the fields given.
-func bfProfile(fields string) []byte {
+func bfProfile(worktree, fields string) []byte {
 	return []byte(`{
   "id": "sample",
-  "worktree": "/path/to/worktree",
+  "worktree": ` + strconv.Quote(worktree) + `,
   "context": {"docs": []},
   "checks": [
     {"id": "deps", "command": "make deps && make tools", "required": true, "timeout_s": 60},
@@ -31,6 +42,17 @@ func bfProfile(fields string) []byte {
   "agent_runner_profile": "default",
   "github": {"repo": "owner/repo", "base_branch": "main"}` + fields + `
 }`)
+}
+
+// writeProfile writes a profile's file as it is, unchecked.
+func writeProfile(t *testing.T, home, id, doc string) {
+	t.Helper()
+	if err := os.MkdirAll(projectsDir(home), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectsDir(home), id+".json"), []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func wantFault(t *testing.T, err error, path string) {
@@ -120,20 +142,21 @@ func TestBudgetCeiling(t *testing.T) {
 				t.Errorf("after the refusal the setting is %d, %v; want %d, unchanged", got.Budgets[name], err, want.Ceiling)
 			}
 
-			doc, err := json.Marshal(map[string]any{
-				"version": 1, "id": "sample", "worktree": "/w", "lifecycle": "inception",
-				"context": map[string]any{"docs": []any{}}, "budgets": above,
-			})
-			if err != nil {
-				t.Fatal(err)
+			load := func(budgets map[string]int) (*Profile, error) {
+				doc, err := json.Marshal(map[string]any{
+					"version": 1, "id": "sample", "worktree": "/w", "lifecycle": "inception",
+					"context": map[string]any{"docs": []any{}}, "budgets": budgets,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeProfile(t, home, "sample", string(doc))
+				return Load(home, "sample")
 			}
-			if err := os.MkdirAll(projectsDir(home), 0o700); err != nil {
-				t.Fatal(err)
+			if p, err := load(at); err != nil || p.Budgets[name] != want.Ceiling {
+				t.Errorf("a profile at the ceiling gives %v, %v; want %d", p, err, want.Ceiling)
 			}
-			if err := os.WriteFile(filepath.Join(projectsDir(home), "sample.json"), doc, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			_, err = Load(home, "sample")
+			_, err = load(above)
 			wantFault(t, err, path)
 		})
 	}
@@ -141,22 +164,22 @@ func TestBudgetCeiling(t *testing.T) {
 
 func TestImportBFProfile(t *testing.T) {
 	t.Parallel()
-	home := t.TempDir()
-	source := bfProfile(`, "remediation_budget": 4, "doc_triage_max_items": 5,
+	home, worktree := t.TempDir(), checkout(t)
+	source := bfProfile(worktree, `, "remediation_budget": 4, "doc_triage_max_items": 5,
 		"milestone_runner": {"merge_method": "squash", "quota_retries": 6}`)
 	r, err := Import(home, source, []string{"deps"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var folded []string
+	var changes []string
 	for _, c := range r.Changes {
-		folded = append(folded, c.Action+" "+c.Key+" > "+c.To)
+		changes = append(changes, c.Action+" "+c.Key+" > "+c.To)
 	}
 	if diff := cmp.Diff([]string{
-		"folded agent_runner_profile > roles",
+		"dropped agent_runner_profile > ",
 		"folded remediation_budget > budgets.remediation",
 		"folded milestone_runner.quota_retries > budgets.quota_retries",
-	}, folded); diff != "" {
+	}, changes); diff != "" {
 		t.Errorf("reported changes (-want +got):\n%s", diff)
 	}
 	if !strings.Contains(r.Changes[0].Note, `"default"`) {
@@ -169,7 +192,7 @@ func TestImportBFProfile(t *testing.T) {
 	}
 	// The whole document: what folded moved, what was added, and all the rest.
 	var want, got map[string]any
-	if err := json.Unmarshal(bfProfile(`, "version": 1, "doc_triage_max_items": 5,
+	if err := json.Unmarshal(bfProfile(worktree, `, "version": 1, "doc_triage_max_items": 5,
 		"milestone_runner": {"merge_method": "squash"},
 		"budgets": {"remediation": 4, "quota_retries": 6}`), &want); err != nil {
 		t.Fatal(err)
@@ -187,7 +210,7 @@ func TestImportBFProfile(t *testing.T) {
 	}
 
 	// A second import never replaces the profile, which may have been edited.
-	if _, err := Import(home, bfProfile(""), nil); !errors.Is(err, fs.ErrExist) {
+	if _, err := Import(home, bfProfile(worktree, ""), nil); !errors.Is(err, fs.ErrExist) {
 		t.Errorf("importing again: %v; want fs.ErrExist", err)
 	}
 	if again, err := Load(home, "sample"); err != nil || string(again.Doc) != string(p.Doc) {
@@ -199,6 +222,11 @@ func TestImportBFProfile(t *testing.T) {
 // no profile.
 func TestImportRefuses(t *testing.T) {
 	t.Parallel()
+	worktree := checkout(t)
+	sub := filepath.Join(worktree, "sub")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ name, fields, path string }{
 		{"unknown key", `, "colour": "red"`, "$.colour"},
 		{"unknown nested key", `, "timeouts": {"agents_s": 1}`, "$.timeouts.agents_s"},
@@ -207,11 +235,14 @@ func TestImportRefuses(t *testing.T) {
 		{"folded retries above their ceiling", `, "milestone_runner": {"quota_retries": 11}`, "$.milestone_runner.quota_retries"},
 		{"wrongly typed doc triage items", `, "doc_triage_max_items": "5"`, "$.doc_triage_max_items"},
 		{"id that leaves the folder", `, "id": "../sample"`, "$.id"},
+		{"worktree that doesn't exist", `, "worktree": ` + strconv.Quote(filepath.Join(worktree, "gone")), "$.worktree"},
+		{"worktree outside git", `, "worktree": ` + strconv.Quote(t.TempDir()), "$.worktree"},
+		{"worktree below the checkout's root", `, "worktree": ` + strconv.Quote(sub), "$.worktree"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			home := t.TempDir()
-			_, err := Import(home, bfProfile(tc.fields), nil)
+			_, err := Import(home, bfProfile(worktree, tc.fields), nil)
 			wantFault(t, err, tc.path)
 			if files, _ := filepath.Glob(filepath.Join(home, "*", "*")); len(files) > 0 {
 				t.Errorf("the refused import wrote %v", files)
@@ -223,14 +254,16 @@ func TestImportRefuses(t *testing.T) {
 			t.Errorf("imported %q", doc)
 		}
 	}
-	if _, err := Import(t.TempDir(), bfProfile(""), []string{"deps", "lint"}); err == nil || !strings.Contains(err.Error(), `"lint"`) {
+	if _, err := Import(t.TempDir(), bfProfile(worktree, ""), []string{"deps", "lint"}); err == nil || !strings.Contains(err.Error(), `"lint"`) {
 		t.Errorf("network for a check the profile lacks: %v; want an error naming it", err)
 	}
 }
 
+// Another project's broken file never hides a checkout's profile. When nothing
+// matches, the error names the broken file, which may be the one looked for.
 func TestForWorktree(t *testing.T) {
 	t.Parallel()
-	home, worktree := t.TempDir(), t.TempDir()
+	home, worktree := t.TempDir(), checkout(t)
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(worktree, link); err != nil {
 		t.Fatal(err)
@@ -238,21 +271,69 @@ func TestForWorktree(t *testing.T) {
 	if _, err := ForWorktree(home, worktree); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("with no profiles: %v; want fs.ErrNotExist", err)
 	}
-	add := func(id, worktree string) {
-		t.Helper()
-		doc := strings.NewReplacer(`"sample"`, strconv.Quote(id), `"/path/to/worktree"`, strconv.Quote(worktree)).Replace(string(bfProfile("")))
+	writeProfile(t, home, "a-syntax", "{bad")
+	writeProfile(t, home, "b-type", "[]")
+	if err := os.Symlink("gone", filepath.Join(projectsDir(home), "c-unreadable.json")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ForWorktree(home, worktree)
+	for _, file := range []string{"a-syntax.json", "b-type.json", "c-unreadable.json"} {
+		if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), file) {
+			t.Errorf("with only broken profiles: %v; want fs.ErrNotExist, naming %s", err, file)
+		}
+	}
+
+	for id, worktree := range map[string]string{"other": checkout(t), "linked": link} {
+		doc := strings.Replace(string(bfProfile(worktree, "")), `"sample"`, strconv.Quote(id), 1)
 		if _, err := Import(home, []byte(doc), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	add("other", "/elsewhere")
-	add("linked", link)
 	if p, err := ForWorktree(home, worktree); err != nil || p.ID != "linked" {
 		t.Errorf("got %v, %v; want the profile that names the folder through a link", p, err)
 	}
-	add("twin", worktree)
+	// An import adds no second profile, but a person can still write one.
+	writeProfile(t, home, "twin", `{"worktree": `+strconv.Quote(worktree)+`}`)
 	if _, err := ForWorktree(home, worktree); err == nil || !strings.Contains(err.Error(), "linked, twin") {
 		t.Errorf("two profiles of one worktree: %v; want an error naming both", err)
+	}
+}
+
+// Of several imports for one checkout, also at once, one is written. The others
+// are refused until the file the refusal names is deleted.
+func TestImportOneProfilePerCheckout(t *testing.T) {
+	t.Parallel()
+	home, worktree := t.TempDir(), checkout(t)
+	add := func(id string) error {
+		doc := strings.Replace(string(bfProfile(worktree, "")), `"sample"`, strconv.Quote(id), 1)
+		_, err := Import(home, []byte(doc), nil)
+		return err
+	}
+	errs := make([]error, 8)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() { errs[i] = add("p" + strconv.Itoa(i)) })
+	}
+	wg.Wait()
+	p, err := ForWorktree(home, worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, err := range errs {
+		if id := "p" + strconv.Itoa(i); id == p.ID {
+			if err != nil {
+				t.Errorf("%s was written, but its import says %v", id, err)
+			}
+		} else if !errors.Is(err, fs.ErrExist) || !strings.Contains(err.Error(), p.Path) {
+			t.Errorf("import of %s: %v; want fs.ErrExist, naming %s", id, err, p.Path)
+		}
+	}
+
+	if err := os.Remove(p.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := add("next"); err != nil {
+		t.Errorf("after deleting the file the refusal named: %v", err)
 	}
 }
 

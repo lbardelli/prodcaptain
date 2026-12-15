@@ -26,7 +26,7 @@ func TestProfileAndConfigCommands(t *testing.T) {
 	}{
 		{"profile show", sub, KindProfileNotFound, []string{`"next":"prodcaptain profile import`}},
 		{"profile import oldfactory.json --network lint", home, KindInvalidInput, []string{"lint"}},
-		{"profile import oldfactory.json --network=deps", home, "", []string{`"key":"agent_runner_profile","action":"folded"`, `"network":["deps"]`}},
+		{"profile import oldfactory.json --network=deps", home, "", []string{`"key":"agent_runner_profile","action":"dropped"`, `"network":["deps"]`}},
 		{"profile import oldfactory.json", home, KindProfileExists, []string{"sample.json"}},
 		{"config set roles.reviewer.model a-model", home, "", []string{`"key":"roles.reviewer.model","value":"a-model"`}},
 		{"config set budgets.research 6", home, KindInvalidInput, []string{`"path":"$.budgets.research"`}},

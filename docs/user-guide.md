@@ -50,16 +50,17 @@ prodcaptain profile import ~/.factory/projects/<id>.json --network deps
 ```
 
 - **`--network`** takes the IDs of the checks that need the network, such as one that downloads dependencies, separated by commas. The import sets `network: true` on them. Every other check keeps the default, no network.
-- **What changes.** The import adds `"version": 1` and lists each key it folded into another:
+- **What changes.** The import adds `"version": 1` and lists each key it folded into another or dropped:
 
   | Old Factory key | ProdCaptain key |
   | --- | --- |
-  | `agent_runner_profile` | `roles` |
+  | `agent_runner_profile` | none: dropped |
   | `remediation_budget` | `budgets.remediation` |
   | `milestone_runner.quota_retries` | `budgets.quota_retries` |
 
 - **Set the implementer yourself.** `agent_runner_profile` only names a set in Agent Runner's own configuration, which ProdCaptain doesn't read. If that set chose an agent other than the default (Claude Code), set `roles.implementer` and `roles.designer` in the new profile or in your settings.
-- **What is refused.** The import writes nothing if the profile has an unknown key, an invalid value or a budget above its ceiling. The error names the path, such as `$.remediation_budget`.
+- **What is refused.** The import writes nothing if the profile has an unknown key, an invalid value or a budget above its ceiling, or if its `worktree` isn't the root of a git checkout. The error names the path, such as `$.remediation_budget`.
+- **One profile per checkout.** If another profile already names the same `worktree`, the import is refused and names that file. Delete it first to use the new one.
 - **An existing profile is never replaced.** To import again, delete `~/.prodcaptain/projects/<id>.json` first.
 
 Only the profile is converted. Finish Old Factory runs in Old Factory.

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 
@@ -84,7 +83,11 @@ func (a *app) profileImport(home, file string, network []string) (any, error) {
 	}
 	a.text("imported profile %s to %s", r.ID, r.Path)
 	for _, c := range r.Changes {
-		a.text("  %s %s into %s", c.Action, c.Key, c.To)
+		if c.To != "" {
+			a.text("  %s %s into %s", c.Action, c.Key, c.To)
+		} else {
+			a.text("  %s %s", c.Action, c.Key)
+		}
 		if c.Note != "" {
 			a.text("    %s", c.Note)
 		}
@@ -103,14 +106,11 @@ func (a *app) profileShow(home string, id []string) (any, error) {
 	if len(id) == 1 {
 		p, err = profile.Load(home, id[0])
 	} else {
-		cmd := exec.Command("git", "rev-parse", "--show-toplevel")
-		cmd.Dir = a.env.dir
-		top, gitErr := cmd.Output()
+		top, gitErr := profile.Toplevel(a.env.dir)
 		if gitErr != nil {
 			return nil, errf(KindInvalidInput, "the current folder is not in a git checkout: name a profile with prodcaptain profile show <id>")
 		}
-		// Only git's newline ends the path: a folder's name can end in a space.
-		p, err = profile.ForWorktree(home, strings.TrimSuffix(string(top), "\n"))
+		p, err = profile.ForWorktree(home, top)
 	}
 	if err != nil {
 		return nil, profileError(err)

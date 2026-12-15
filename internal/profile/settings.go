@@ -37,7 +37,7 @@ func parseSettings(path string, data []byte) (Layer, error) {
 // writes nothing.
 func Set(home, key, value string) error {
 	path := settingsPath(home)
-	return update(path, func(old []byte) ([]byte, error) {
+	return update(path, path+".lock", func(old []byte) ([]byte, error) {
 		var l Layer
 		if old != nil {
 			var err error
