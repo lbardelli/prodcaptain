@@ -23,6 +23,7 @@ import (
 	"prodcaptain/internal/engine/runlock"
 	"prodcaptain/internal/engine/runner"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/selection"
 	"prodcaptain/internal/profile"
 )
@@ -88,14 +89,23 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 	if err != nil {
 		return err
 	}
+	checkLaunch := selection.Launch(allowAPIBilling, baseEnvironment, nil)
 	var finishErr error
 	opts := &runner.Options{
 		SessionDir: dir, WorkingDir: run.Worktree, ProjectRoot: run.Worktree,
 		Context: ctx, ProfileStore: store, GlobExpander: glob{dir: run.Worktree}, Log: logger{out},
 		// Edit roles run with AR's edit arguments, and every agent launch is
-		// checked for billing, with its environment cleaned (P6, P9).
+		// checked for billing, with its environment cleaned (P6, P9). It
+		// starts with no handoff, so a session that writes none is not taken
+		// for the one before it.
 		AutonomousPermissionMode: selection.EditPermissionMode,
-		AgentLaunch:              selection.Launch(allowAPIBilling, baseEnvironment, nil),
+		AgentLaunch: func(ctx context.Context, cli string) ([]string, error) {
+			drop, err := checkLaunch(ctx, cli)
+			if err != nil {
+				return nil, err
+			}
+			return drop, handoff.Discard(run.Worktree, run.ID)
+		},
 		ProcessRunner: &ProcessRunner{Context: ctx, Stdout: out, Stderr: out, Groups: func(g model.ProcessGroup, running bool) error {
 			err := recordGroup(dir, g, running)
 			if err != nil {

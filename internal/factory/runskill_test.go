@@ -17,6 +17,7 @@ import (
 	"prodcaptain/internal/app"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/factory/selection"
 	"prodcaptain/internal/runs"
@@ -50,8 +51,8 @@ const done = `echo '{"status":"done","reason":null,"summary":"Wrote the research
 
 // newProject makes a project whose claude does work, a shell script run in
 // the worktree with $handoff set to the path the prompt names and $stub to
-// the stub's folder. Each launch appends its arguments to $stub/launches and
-// its environment to $stub/env.
+// the stub's folder. Each launch appends its arguments to $stub/launches, and
+// to $stub/gh_token whether it got a GH_TOKEN: yes or no.
 func newProject(t *testing.T, work string) project {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir()) // as git names the worktree
@@ -69,7 +70,7 @@ auth) echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit ;;
 esac
 stub='` + p.stub + `'
 printf '%s\n' "$@" >> "$stub/launches"
-env >> "$stub/env"
+if [ -n "${GH_TOKEN+set}" ]; then echo yes; else echo no; fi >> "$stub/gh_token"
 handoff=$(printf '%s\n' "$@" | sed -n 's/^Output: write .\(.*\). as one JSON document.*/\1/p')
 ` + work + `echo '{"type":"result","subtype":"success","result":"done"}'
 `
@@ -151,6 +152,20 @@ func (p project) run(t *testing.T, args ...string) result {
 	return r
 }
 
+// waitWorking waits until the stub of the run r makes $stub/working.
+func (p project) waitWorking(t *testing.T, r result) {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(p.stub, "working")); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			want(t, p.result(t, "status", r.ID), runs.Running, "", "", "")
+			t.Fatal("the agent did not start in 30 s")
+		}
+	}
+}
+
 // want checks a run's status and step, and that its reason and next action,
 // or its park's, hold the texts given.
 func want(t *testing.T, r result, status, step, reason, next string) {
@@ -222,8 +237,8 @@ func TestRunSkillEdit(t *testing.T) {
 				t.Errorf("the agent's command line lacks %q:\n%s", w, launch)
 			}
 		}
-		if env := p.recorded(t, "env"); strings.Contains(env, "GH_TOKEN=") {
-			t.Error("the agent got GH_TOKEN")
+		if got := p.recorded(t, "gh_token"); got != "no\n" {
+			t.Errorf("the agent got GH_TOKEN: %q, want no", got)
 		}
 		if owner := p.claimedBy(t); owner != "" {
 			t.Errorf("the completed run left the worktree claimed by %s", owner)
@@ -272,15 +287,7 @@ func TestRunSkillEdit(t *testing.T) {
 fi
 `+research)
 		r := p.run(t)
-		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-			if _, err := os.Stat(filepath.Join(p.stub, "working")); err == nil {
-				break
-			}
-			if time.Now().After(deadline) {
-				want(t, p.result(t, "status", r.ID), runs.Running, "", "", "")
-				t.Fatal("the agent did not start in 30 s")
-			}
-		}
+		p.waitWorking(t, r)
 		want(t, p.result(t, "status", r.ID), runs.Running, "edit/implement", "", "")
 		want(t, p.result(t, "stop", r.ID), runs.Stopped, "edit/implement", "", "")
 
@@ -293,6 +300,48 @@ fi
 			t.Errorf("want two launches, each a new session:\n%s", launch)
 		}
 	})
+
+	// A session that ends after it wrote its handoff, but before its step
+	// did, leaves that handoff in the worktree. The next session's step must
+	// not pass on it; the operator's own handoff, written after, must.
+	for _, tc := range []struct{ name, end, status string }{
+		{"stopped", "sleep 600", runs.Stopped},
+		{"failed", "exit 1", runs.Failed},
+	} {
+		t.Run("a resume needs a new handoff after a "+tc.name+" session", func(t *testing.T) {
+			t.Parallel()
+			p := newProject(t, `if [ ! -e "$stub/working" ]; then
+`+research+`touch "$stub/working"
+`+tc.end+`
+fi
+`)
+			r := p.run(t)
+			p.waitWorking(t, r)
+			if tc.status == runs.Stopped {
+				p.prodcaptain(t, "stop", r.ID)
+			}
+			want(t, p.result(t, "status", r.ID, "--follow"), tc.status, "edit/implement", "", "")
+
+			want(t, p.result(t, "resume", r.ID, "--wait"), runs.Failed, "edit/handoff", "wrote no handoff", "write a valid handoff")
+			if owner := p.claimedBy(t); owner != r.ID {
+				t.Errorf("the worktree is claimed by %q, want %s until the run ends", owner, r.ID)
+			}
+
+			write(t, filepath.Join(p.worktree, handoff.Rel(r.ID)),
+				`{"status":"done","reason":null,"summary":"Written by hand.","addressed_ids":[],"db_changes":[],"operator_actions":[]}`, 0o600)
+			want(t, p.result(t, "resume", r.ID, "--wait"), runs.Completed, "", "", "")
+			if s := p.result(t, "status", r.ID).Summary; s == nil || s.Handoff == nil || s.Handoff.Summary != "Written by hand." {
+				t.Errorf("summary = %+v, want the operator's handoff", s)
+			}
+			if n := strings.Count(p.recorded(t, "launches"), "--session-id\n"); n != 2 {
+				t.Errorf("%d agent launches, want 2: resuming validation starts none", n)
+			}
+			// The launch check that cleans the environment runs on a resume too.
+			if got := p.recorded(t, "gh_token"); got != "no\nno\n" {
+				t.Errorf("the sessions got GH_TOKEN: %q, want no for both", got)
+			}
+		})
+	}
 
 	for _, tc := range []struct {
 		name, work, status, step, reason, next string
@@ -322,14 +371,22 @@ fi
 	}
 }
 
-// The read-only class is refused until Stage 2, before the run claims the
-// worktree or starts an agent, and says what to do instead.
-func TestRunSkillRefusesReadOnly(t *testing.T) {
+// Every class but edit is refused, an empty one too, before the run claims
+// the worktree or starts an agent. The read-only class comes in Stage 2.
+func TestRunSkillRefusesOtherClasses(t *testing.T) {
 	t.Parallel()
-	p := newProject(t, research)
-	r := p.run(t, "class=read-only", "--wait")
-	want(t, r, runs.Failed, "refuse-class", "the read-only class is not available yet", "start a new run with class=edit")
-	if launch := p.recorded(t, "launches"); launch != "" || p.claimedBy(t) != "" {
-		t.Errorf("the refused run claimed the worktree (%q) or started the agent:\n%s", p.claimedBy(t), launch)
+	for _, class := range []string{"read-only", ""} {
+		t.Run("class="+class, func(t *testing.T) {
+			t.Parallel()
+			p := newProject(t, research)
+			r := p.run(t, "class="+class, "--wait")
+			want(t, r, runs.Failed, "refuse-class", `class "`+class+`" is not available yet`, "start a new run with class=edit")
+			if launch := p.recorded(t, "launches"); launch != "" || p.claimedBy(t) != "" {
+				t.Errorf("the refused run claimed the worktree (%q) or started the agent:\n%s", p.claimedBy(t), launch)
+			}
+
+			p.prodcaptain(t, "abandon", r.ID)
+			want(t, p.run(t, "class=edit", "--wait"), runs.Completed, "", "", "")
+		})
 	}
 }
