@@ -33,6 +33,17 @@ func Rel(runID string) string { return filepath.Join(WorkDir, "runs", runID, Fil
 // WorkDir is the folder of the worktree that holds the agents' run files.
 const WorkDir = ".prodcaptain"
 
+// Discard removes the handoff at Rel(runID) in the worktree, if there is one.
+// The driver calls it before every agent launch: the handoff validated after
+// an agent step is then never one an earlier session left.
+func Discard(worktree, runID string) error {
+	rel := Rel(runID)
+	if err := os.Remove(filepath.Join(worktree, rel)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("discard the handoff an earlier session left: %w; remove %s from the worktree, then `prodcaptain resume %s`", err, rel, runID)
+	}
+	return nil
+}
+
 // Handoff is an agent's handoff, per schemas/handoff.json.
 type Handoff struct {
 	Status          string   `json:"status"`

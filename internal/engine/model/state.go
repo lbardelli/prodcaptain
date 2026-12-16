@@ -146,7 +146,9 @@ type RunState struct {
 	// callers load them. Empty means an ordinary workflow execution.
 	RunKind string `json:"runKind,omitempty"`
 	// FailureReason is the classified root failure reason for a failed run.
-	FailureReason string        `json:"failureReason,omitempty"`
+	FailureReason string `json:"failureReason,omitempty"`
+	// FailureNext is the action that resolves that failure, when it is known.
+	FailureNext   string        `json:"failureNext,omitempty"`
 	FailureKind   FailureKind   `json:"failureKind,omitempty"`
 	CrashObserved bool          `json:"crashObserved,omitempty"`
 	Crashes       []CrashRecord `json:"crashes,omitempty"`

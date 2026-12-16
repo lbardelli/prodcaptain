@@ -52,7 +52,7 @@ func prepareScriptCheck(step *model.Step, ctx *model.ExecutionContext) scriptChe
 // origin, and writing no capture. Callers own audit emission and
 // ctx.CapturedVariables.
 func runPreparedScriptCheck(step *model.Step, ctx *model.ExecutionContext, runner ProcessRunner, prep *scriptCheckPrep) scriptCheckRun {
-	result, err := runner.RunScript(prep.scriptPath, prep.stdin, step.Capture != "", step.Workdir)
+	result, err := runner.RunScript(prep.scriptPath, prep.stdin, step.Capture != "", workdir(step, ctx))
 	return scriptCheckRun{Result: result, RunErr: err}
 }
 

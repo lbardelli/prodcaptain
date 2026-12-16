@@ -83,7 +83,7 @@ func ExecuteBuiltinStep(step *model.Step, ctx *model.ExecutionContext, log Logge
 		if o.Next != "" {
 			log.Printf("  next: %s\n", o.Next)
 		}
-		ctx.LastFailure = &model.FailureRecord{StepID: step.ID, Prefix: prefix, Stderr: describeOutcome(o)}
+		ctx.LastFailure = &model.FailureRecord{StepID: step.ID, Prefix: prefix, Stderr: describeOutcome(o), Next: o.Next}
 		emitStepEnd(ctx, prefix, startTime, string(OutcomeFailed), data, step)
 		return OutcomeFailed, nil
 	case steps.StatusBlocked:

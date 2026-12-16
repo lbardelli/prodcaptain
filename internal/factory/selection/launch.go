@@ -8,17 +8,19 @@ import (
 	"os/exec"
 	"time"
 
+	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/engine/model"
 )
 
 // statusTimeout bounds a sign-in status command.
 const statusTimeout = 30 * time.Second
 
-// RunStatus is the Status that runs the provider's CLI found on PATH.
+// RunStatus is the Status that runs the provider's CLI: the one the agent will
+// run as (agentcli.Executable).
 func RunStatus(ctx context.Context, env []string, name string, args ...string) (exit int, stdout, stderr string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, agentcli.Executable(name, os.Getenv), args...) // #nosec G204 -- claude or codex
 	cmd.Env = env
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut

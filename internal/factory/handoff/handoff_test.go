@@ -48,6 +48,35 @@ const (
 	blocked = `{"status":"blocked","reason":"unapproved contract change: docs/brief.md","summary":"stopped","addressed_ids":[],"db_changes":[],"operator_actions":[]}`
 )
 
+// Discard leaves no handoff for handoff.validate to find. One it can't remove
+// is an error, whose recovery step clears it.
+func TestHandoffDiscard(t *testing.T) {
+	in := setup(t, done)
+	path := filepath.Join(in.ProjectRoot, Rel("run-1"))
+	for _, state := range []string{"with a handoff", "with none"} {
+		if err := Discard(in.ProjectRoot, "run-1"); err != nil {
+			t.Fatalf("Discard %s: %v", state, err)
+		}
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("Discard %s left %s (%v)", state, path, err)
+		}
+	}
+
+	if err := os.MkdirAll(filepath.Join(path, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err := Discard(in.ProjectRoot, "run-1")
+	if err == nil || !strings.Contains(err.Error(), "remove "+Rel("run-1")+" from the worktree, then `prodcaptain resume run-1`") {
+		t.Fatalf("Discard of a folder = %v, want an error with the recovery step", err)
+	}
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := Discard(in.ProjectRoot, "run-1"); err != nil {
+		t.Fatalf("Discard after the recovery step: %v", err)
+	}
+}
+
 func TestHandoffValidate(t *testing.T) {
 	for _, tc := range []struct {
 		name, doc string

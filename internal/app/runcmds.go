@@ -10,6 +10,7 @@ import (
 	"time"
 
 	engine "prodcaptain/internal/engine/exec"
+	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 )
@@ -231,12 +232,13 @@ func (a *app) runList(home string) (any, error) {
 	return list, nil
 }
 
-// runView is what status shows: the run, its pins and its snapshot's
-// manifest.
+// runView is what status shows: the run, its pins, its snapshot's manifest
+// and, once it has one, its summary with the skill's output.
 type runView struct {
 	runs.Info
 	Pins     profile.Pins      `json:"pins"`
 	Snapshot map[string]string `json:"snapshot"`
+	Summary  *review.Summary   `json:"summary,omitempty"`
 }
 
 func (a *app) showRun(info runs.Info, dir string) (any, error) {
@@ -262,7 +264,25 @@ func (a *app) showRun(info runs.Info, dir string) (any, error) {
 		a.text("  changed %s: %s -> %s (%s)", c.Key, c.From, c.To, c.At.Local().Format(time.DateTime))
 	}
 	a.text("  snapshot: %d files, listed in %s", len(manifest.Files), dir+"/snapshot/"+runs.ManifestFile)
-	return runView{Info: info, Pins: pins, Snapshot: manifest.Files}, nil
+	view := runView{Info: info, Pins: pins, Snapshot: manifest.Files}
+	summary, err := review.Read(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return view, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	view.Summary = &summary
+	if h := summary.Handoff; h != nil {
+		a.text("  output: %s", h.Summary)
+		for _, c := range h.DBChanges {
+			a.text("  database change: %s", c)
+		}
+		for _, o := range h.OperatorActions {
+			a.text("  for you to do: %s", o)
+		}
+	}
+	return view, nil
 }
 
 func orDefault(s string) string {
@@ -283,6 +303,9 @@ func (a *app) report(i runs.Info) {
 	}
 	if i.Reason != "" {
 		a.text("  %s", i.Reason)
+	}
+	if i.Next != "" {
+		a.text("  next: %s", i.Next)
 	}
 	if i.PID > 0 {
 		a.text("  driver PID %d; its output is in %s", i.PID, i.Dir+"/"+runs.DriverLog)

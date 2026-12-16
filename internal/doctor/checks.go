@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/profile"
 )
 
@@ -81,9 +82,18 @@ var tools = []tool{
 	{name: "node", missing: StatusWarning, fix: "install Node 24 with the official macOS installer from https://nodejs.org (needed only to build the VS Code extension)"},
 }
 
+// find is the tool's path: the program a run uses in place of an agent CLI,
+// when its override names one (agentcli.Executable), else the tool on PATH.
+func (t tool) find(e Env) (string, bool) {
+	if path := agentcli.Executable(t.name, e.Getenv); path != t.name {
+		return path, true
+	}
+	return lookPath(t.name, e.Getenv("PATH"))
+}
+
 // check finds the tool on PATH and reports the first line of its --version.
 func (t tool) check(ctx context.Context, e Env) Result {
-	path, found := lookPath(t.name, e.Getenv("PATH"))
+	path, found := t.find(e)
 	if !found {
 		return problem(t.missing, t.name+" not found on PATH", t.fix)
 	}

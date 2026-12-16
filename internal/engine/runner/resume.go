@@ -181,6 +181,7 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 
 		AutonomousBackend:        opts.AutonomousBackend,
 		AutonomousPermissionMode: opts.AutonomousPermissionMode,
+		AgentLaunch:              opts.AgentLaunch,
 	}
 
 	return PrepareRun(&workflow, state.Params, resumeOpts)

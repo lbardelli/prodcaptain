@@ -80,7 +80,7 @@ func TestNoEmbeddedConditionReadsBlocker(t *testing.T) {
 }
 
 // The check above finds a blocker read at any depth, so it does not pass only
-// because no workflow is embedded yet.
+// because no embedded workflow reads one.
 func TestConditionsReadingBlockersDetects(t *testing.T) {
 	steps := []model.Step{
 		{ID: "ok", SkipIf: "{{review.accepted_count}} == 0"},

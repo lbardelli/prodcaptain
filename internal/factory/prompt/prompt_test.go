@@ -95,7 +95,7 @@ func setupIn(t *testing.T, provider, worktree string, extra fstest.MapFS) steps.
 		t.Fatal(err)
 	}
 	return steps.Input{StepID: "compose", ProjectRoot: worktree, WorkingDir: worktree, RunDir: dir,
-		With: map[string]string{"skill": "develop-gh", "inputs": "issue.json", "args": "12", "checks_after": "false"}}
+		With: map[string]string{"skill": "develop-gh", "inputs": "issue.json", "args": "12", "class": "edit", "checks_after": "false"}}
 }
 
 func TestPromptComposeWritesTheFactoryContract(t *testing.T) {
@@ -407,7 +407,7 @@ func TestPromptComposeInlinesTheSkillsReferences(t *testing.T) {
 		t.Fatalf("git init: %v: %s", err, out)
 	}
 	in := setupIn(t, "claude", worktree, shipped)
-	in.With = map[string]string{"skill": "plan-to-issues", "checks_after": "false"}
+	in.With = map[string]string{"skill": "plan-to-issues", "class": "edit", "checks_after": "false"}
 	res, err := compose(context.Background(), in)
 	if err != nil || res.Outcome.Status != steps.StatusOK {
 		t.Fatalf("prompt.compose = %+v, %v", res.Outcome, err)
@@ -443,7 +443,7 @@ func TestPromptComposeSkipsOptionalAndOtherRequires(t *testing.T) {
 		"skills/demo/SKILL.md":           {Data: []byte(skill)},
 		"skills/demo/references/here.md": {Data: []byte("HERE\n")},
 	})
-	in.With = map[string]string{"skill": "demo", "checks_after": "false"}
+	in.With = map[string]string{"skill": "demo", "class": "edit", "checks_after": "false"}
 	res, err := compose(context.Background(), in)
 	if err != nil || res.Outcome.Status != steps.StatusOK {
 		t.Fatalf("prompt.compose = %+v, %v", res.Outcome, err)
@@ -587,7 +587,8 @@ func TestPromptComposeRefuses(t *testing.T) {
 		{"a skill path", map[string]string{"skill": "../x"}, "", ""},
 		{"a read-only role", map[string]string{"skill": "develop-gh", "role": "reviewer"}, "", ""},
 		// A new run would park behind this run's claim: it ends first.
-		{"the read-only class", map[string]string{"skill": "develop-gh", "class": "read-only"}, "not available yet", "end the run with `prodcaptain abandon "},
+		{"the read-only class", map[string]string{"skill": "develop-gh", "class": "read-only"}, `class "read-only" is not available yet`, "end the run with `prodcaptain abandon "},
+		{"an empty class", map[string]string{"skill": "develop-gh", "class": ""}, `class "" is not available yet`, "end the run with `prodcaptain abandon "},
 		{"an unknown skill", map[string]string{"skill": "nope"}, "no skill nope", "end the run with `prodcaptain abandon "},
 		{"a missing input", map[string]string{"skill": "develop-gh", "inputs": "issue.json, gone.json"}, "missing inputs: gone.json", "`prodcaptain resume "},
 		{"an input outside the worktree", map[string]string{"skill": "develop-gh", "inputs": "../x"}, "", ""},
@@ -595,7 +596,7 @@ func TestPromptComposeRefuses(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := setup(t, "claude")
-			in.With = map[string]string{"checks_after": "false"}
+			in.With = map[string]string{"class": "edit", "checks_after": "false"}
 			maps.Copy(in.With, tc.with)
 			res, err := compose(context.Background(), in)
 			if tc.failed == "" {

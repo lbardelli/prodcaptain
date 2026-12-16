@@ -56,7 +56,8 @@ var skillRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 // compose is prompt.compose. Its inputs:
 //
 //   - skill: the skill's name; its SKILL.md is read from the run's snapshot;
-//   - role (implementer by default) and class (edit, the only one so far);
+//   - role (implementer by default);
+//   - class: edit, the only one so far. Any other is refused, and so is none;
 //   - checks_after: true when the workflow runs the profile's checks after
 //     this step, false when it doesn't; the prompt tells the agent which;
 //   - inputs (optional): files in the worktree the agent works from, separated
@@ -74,15 +75,12 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 	if role == "" {
 		role = "implementer"
 	}
-	if class == "" {
-		class = ClassEdit
-	}
 	switch {
 	case !skillRe.MatchString(skill):
 		return steps.Result{}, fmt.Errorf("with.skill %q must be a skill's name", skill)
 	case class != ClassEdit:
-		return steps.Result{Outcome: steps.Failed("the "+class+" class is not available yet: this build runs edit roles only",
-			"end the run with `prodcaptain abandon "+in.RunID()+"`, then run the skill with an edit role (implementer or designer)")}, nil
+		return steps.Result{Outcome: steps.Failed(fmt.Sprintf("class %q is not available yet: this build runs the edit class only", class),
+			"end the run with `prodcaptain abandon "+in.RunID()+"`, then start a new run with class=edit")}, nil
 	case !slices.Contains(selection.EditRoles, role):
 		return steps.Result{}, fmt.Errorf("with.role %q is not an edit role (%s)", role, strings.Join(selection.EditRoles, ", "))
 	case in.RunDir == "":

@@ -1,0 +1,89 @@
+name: run-skill
+description: >-
+  Run one skill with the project's context (J10). The edit class claims the
+  worktree, checks it is clean, and runs the skill as the implementer between
+  the git-move guards; its edits stay uncommitted. Any other class is refused:
+  the read-only class comes in a later stage.
+params:
+  - name: skill
+  # The only class this build runs.
+  - name: class
+    required: false
+    default: edit
+  # The skill's arguments.
+  - name: args
+    required: false
+    default: ""
+  # Files in the worktree the skill works from, separated by commas.
+  - name: inputs
+    required: false
+    default: ""
+
+steps:
+  # prompt.compose refuses every class but edit, with the next action, before
+  # the run claims anything or starts an agent.
+  - id: refuse-class
+    skip_if: "{{class}} == edit"
+    builtin: prompt.compose
+    with:
+      skill: "{{skill}}"
+      class: "{{class}}"
+      checks_after: "false"
+
+  - id: edit
+    skip_if: "{{class}} != edit"
+    steps:
+      # First, so the clean-worktree check runs under the claim.
+      - id: claim
+        builtin: claim.take
+
+      - id: preflight
+        builtin: preflight.run
+        with:
+          checks: "platform, tool.git, profiles"
+          roles: implementer
+          class: edit
+
+      - id: pins
+        builtin: pin.verify
+
+      - id: prompt
+        builtin: prompt.compose
+        with:
+          skill: "{{skill}}"
+          role: implementer
+          class: edit
+          args: "{{args}}"
+          inputs: "{{inputs}}"
+          checks_after: "false"
+        capture: composed
+
+      - id: guard-before
+        builtin: guard.no_git_moves
+        with:
+          phase: before
+          key: implement
+
+      - id: implement
+        agent: implementer
+        mode: autonomous
+        autonomous_backend: headless
+        session: new
+        prompt: "{{composed.prompt}}"
+
+      - id: guard-after
+        builtin: guard.no_git_moves
+        with:
+          phase: after
+          key: implement
+
+      - id: handoff
+        builtin: handoff.validate
+        with:
+          path: "{{composed.handoff}}"
+
+      - id: summary
+        builtin: review.summary
+
+      - id: release
+        builtin: claim.release
