@@ -67,7 +67,7 @@ var skillRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 // and handoff (where the agent writes its handoff, in the worktree). It also
 // makes that folder, and has git ignore .prodcaptain/ through the repository's
 // info/exclude, so the agent's run files never show as changes. It fails when
-// another of the repository's rules keeps the handoff visible to git.
+// another of the repository's rules keeps that folder visible to git.
 func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 	skill, role, class := in.With["skill"], in.With["role"], in.With["class"]
 	if role == "" {
@@ -133,16 +133,21 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 		return steps.Result{Outcome: steps.Failed("missing inputs: "+strings.Join(missing, ", "), "write each input into the worktree, then `prodcaptain resume "+run.ID+"`")}, nil
 	}
 	handoffRel := handoff.Rel(run.ID)
-	if err := prepareWorkDir(ctx, in.ProjectRoot, filepath.Dir(handoffRel)); err != nil {
+	workDir := filepath.Dir(handoffRel)
+	if err := prepareWorkDir(ctx, in.ProjectRoot, workDir); err != nil {
 		return steps.Result{}, err
 	}
-	ignored, err := gitIgnores(ctx, in.ProjectRoot, handoffRel)
+	// The folder, not only the handoff: git then ignores every file in it.
+	ignored, err := gitIgnores(ctx, in.ProjectRoot, workDir)
 	if err != nil {
 		return steps.Result{}, err
 	}
 	if !ignored {
-		return steps.Result{Outcome: steps.Failed("git does not ignore "+handoffRel+", where the agent writes its handoff, so it would show as a change: a .gitignore rule overrides the "+handoff.WorkDir+"/ line of the repository's info/exclude",
-			"run `git check-ignore -v "+handoff.WorkDir+"` in the worktree to see the rule, remove it or add a "+handoff.WorkDir+"/ line after it, then `prodcaptain resume "+run.ID+"`")}, nil
+		// The rule can be on the folder or on a parent, which git names only
+		// when asked about that one; and without --no-index it names none for
+		// a folder that holds a tracked file.
+		return steps.Result{Outcome: steps.Failed("git does not ignore "+workDir+", where the agent writes its run files, so they would show as changes: another ignore rule overrides the "+handoff.WorkDir+"/ line of the repository's info/exclude",
+			"run `git check-ignore -v --no-index "+strings.Join([]string{handoff.WorkDir, filepath.Dir(workDir), workDir}, " ")+"` in the worktree to see the rules, remove each that starts with ! or add a "+handoff.WorkDir+"/ line at the end of the worktree's .gitignore, then `prodcaptain resume "+run.ID+"`")}, nil
 	}
 
 	b := block{

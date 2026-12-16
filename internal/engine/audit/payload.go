@@ -141,10 +141,16 @@ func writeStepFile(runDir string, path []string, name, text string) (string, err
 	return file, nil
 }
 
+// maxFolderName is the longest file name, in bytes, that macOS and Linux
+// file systems take.
+const maxFolderName = 255
+
 // stepFolder is the folder name of one token of a step's path. Different
 // tokens have different names, also on a file system that ignores case: a ":"
 // becomes ".", and any other byte that is not a-z, 0-9, "-" or "_" is
 // percent-encoded. So iteration 0 of the loop l is l.0, never a step's l-0.
+// A name that would be too long is its start, "%-" and the token's sha256: no
+// encoding has a "%-", so it is never another token's name.
 func stepFolder(token string) string {
 	if token == "" {
 		return "%" // not an encoding of any token
@@ -159,6 +165,9 @@ func stepFolder(token string) string {
 		default:
 			fmt.Fprintf(&name, "%%%02x", b)
 		}
+	}
+	if name.Len() > maxFolderName {
+		return fmt.Sprintf("%s%%-%x", name.String()[:128], sha256.Sum256([]byte(token)))
 	}
 	return name.String()
 }

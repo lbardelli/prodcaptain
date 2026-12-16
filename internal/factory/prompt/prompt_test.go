@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -164,38 +165,93 @@ func TestPromptComposeWritesTheFactoryContract(t *testing.T) {
 	}
 }
 
-// A .gitignore rule that re-includes .prodcaptain/ takes precedence over
+// An ignore rule that re-includes .prodcaptain/ takes precedence over
 // info/exclude: the step fails before an agent starts, also when the exclude
-// line is already there, and each recovery it names clears the refusal.
-func TestPromptComposeNeedsTheHandoffIgnored(t *testing.T) {
-	for _, rule := range []string{"!.prodcaptain/", "!.*"} {
-		for name, fixed := range map[string]string{"rule removed": "", "line added after it": rule + "\n.prodcaptain/\n"} {
-			t.Run(rule+" "+name, func(t *testing.T) {
+// line is already there or git still ignores the handoff itself. The command
+// the refusal names shows the rules, also when a file of .prodcaptain/ is
+// tracked, and each recovery it names clears the refusal.
+func TestPromptComposeNeedsTheRunFolderIgnored(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		ignore        string // .gitignore
+		nested        string // .prodcaptain/.gitignore
+		shown         []string
+		handoffHidden bool
+	}{
+		{name: "the folder", ignore: "!.prodcaptain/\n", shown: []string{".gitignore:1:!.prodcaptain/"}},
+		{name: "every dot file", ignore: "!.*\n", shown: []string{".gitignore:1:!.*"}},
+		{name: "all but the handoff", ignore: "!.prodcaptain/\nhandoff.json\n", shown: []string{".gitignore:1:!.prodcaptain/"}, handoffHidden: true},
+		{name: "a nested rule", ignore: "!.prodcaptain/\n", nested: "*\n!runs/\n!runs/**\n", shown: []string{".gitignore:1:!.prodcaptain/", ".prodcaptain/.gitignore:2:!runs/", ".prodcaptain/.gitignore:3:!runs/**"}},
+	} {
+		for _, recovery := range []string{"rules removed", "line added"} {
+			t.Run(tc.name+", "+recovery, func(t *testing.T) {
 				in := setup(t, "claude")
-				ignore := filepath.Join(in.ProjectRoot, ".gitignore")
-				if err := os.WriteFile(ignore, []byte(rule+"\n"), 0o600); err != nil {
-					t.Fatal(err)
+				write := func(name, text string) {
+					t.Helper()
+					path := filepath.Join(in.ProjectRoot, name)
+					if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+						t.Fatal(err)
+					}
 				}
+				git := func(args ...string) string {
+					t.Helper()
+					cmd := exec.Command("git", args...)
+					cmd.Dir = in.ProjectRoot
+					out, err := cmd.CombinedOutput()
+					if err != nil {
+						t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, out)
+					}
+					return string(out)
+				}
+				write(".prodcaptain/workflows/a.yaml", "")
+				git("add", "-f", ".prodcaptain/workflows/a.yaml")
+				write(".gitignore", tc.ignore)
+				if tc.nested != "" {
+					write(".prodcaptain/.gitignore", tc.nested)
+				}
+
 				rel := handoff.Rel(filepath.Base(in.RunDir))
+				dir := filepath.Dir(rel)
+				command := "check-ignore -v --no-index .prodcaptain .prodcaptain/runs " + dir
 				for _, attempt := range []string{"first", "resumed"} {
 					res, err := compose(context.Background(), in)
-					if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "git does not ignore "+rel) {
-						t.Fatalf("%s prompt.compose = %+v, %v; want failed: the handoff is not ignored", attempt, res.Outcome, err)
+					if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "git does not ignore "+dir+",") {
+						t.Fatalf("%s prompt.compose = %+v, %v; want failed: the run folder is not ignored", attempt, res.Outcome, err)
 					}
-					if want := "`git check-ignore -v .prodcaptain`"; !strings.Contains(res.Outcome.Next, want) {
+					if want := "`git " + command + "`"; !strings.Contains(res.Outcome.Next, want) {
 						t.Fatalf("next = %q, want %s", res.Outcome.Next, want)
 					}
 				}
-				cmd := exec.Command("git", "check-ignore", "-v", ".prodcaptain")
-				cmd.Dir = in.ProjectRoot
-				if out, err := cmd.Output(); err != nil || !strings.Contains(string(out), ".gitignore:1:"+rule) {
-					t.Fatalf("the command the refusal names gives %q, %v; want the rule", out, err)
+				shown := git(strings.Fields(command)...)
+				for _, want := range tc.shown {
+					if !strings.Contains("\n"+shown, "\n"+want+"\t") {
+						t.Errorf("the command the refusal names gives %q, want the rule %s", shown, want)
+					}
 				}
-				if err := os.WriteFile(ignore, []byte(fixed), 0o600); err != nil {
-					t.Fatal(err)
+				write(rel, "{}")
+				write(filepath.Join(dir, "input.md"), "")
+				status := git("status", "--porcelain", "--untracked-files=all")
+				if !strings.Contains(status, dir+"/input.md") || strings.Contains(status, rel) == tc.handoffHidden {
+					t.Fatalf("git status = %q, want input.md shown, and the handoff hidden: %t", status, tc.handoffHidden)
+				}
+
+				if recovery == "line added" {
+					write(".gitignore", tc.ignore+".prodcaptain/\n")
+				} else {
+					for name, text := range map[string]string{".gitignore": tc.ignore, ".prodcaptain/.gitignore": tc.nested} {
+						if text != "" {
+							write(name, regexp.MustCompile(`(?m)^!.*\n`).ReplaceAllString(text, ""))
+						}
+					}
 				}
 				if res, err := compose(context.Background(), in); err != nil || res.Outcome.Status != steps.StatusOK {
 					t.Fatalf("prompt.compose after the recovery = %+v, %v", res.Outcome, err)
+				}
+				if status := git("status", "--porcelain", "--untracked-files=all"); strings.Contains(status, dir) {
+					t.Errorf("git status shows the agent's run files after the recovery:\n%s", status)
 				}
 			})
 		}
@@ -332,9 +388,67 @@ func TestPromptComposeSkipsOptionalAndOtherRequires(t *testing.T) {
 	}
 }
 
+// Adding the .prodcaptain/ line never drops an entry another writer adds after
+// prepareWorkDir read info/exclude. The file is a named pipe here, so what the
+// update writes after that read is all this test gets: its own line, appended
+// in place. Writing back what it read, or replacing the file, would drop the
+// other writer's entry.
+func TestPrepareWorkDirOnlyAppendsToExclude(t *testing.T) {
+	in := setup(t, "claude")
+	exclude := filepath.Join(in.ProjectRoot, ".git", "info", "exclude")
+	if err := os.MkdirAll(filepath.Dir(exclude), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(exclude); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(exclude, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	updated := make(chan error, 1)
+	go func() {
+		updated <- prepareWorkDir(context.Background(), in.ProjectRoot, filepath.Dir(handoff.Rel("r")))
+	}()
+	type result struct {
+		text string
+		err  error
+	}
+	written := make(chan result, 1)
+	go func() {
+		// Each open waits for the update to open the other end: first to read
+		// the file, then to write it.
+		if err := os.WriteFile(exclude, []byte("# an entry\n"), 0o600); err != nil {
+			written <- result{err: err}
+			return
+		}
+		data, err := os.ReadFile(exclude)
+		written <- result{string(data), err}
+	}()
+	deadline := time.After(30 * time.Second)
+	select {
+	case err := <-updated:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-deadline:
+		t.Fatal("prepareWorkDir did not read info/exclude, then write it")
+	}
+	if info, err := os.Lstat(exclude); err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+		t.Fatalf("info/exclude was replaced (%v), want it appended to in place", err)
+	}
+	select {
+	case got := <-written:
+		if want := "\n.prodcaptain/\n"; got.err != nil || got.text != want {
+			t.Fatalf("prepareWorkDir wrote %q (%v), want only its own line %q", got.text, got.err, want)
+		}
+	case <-deadline:
+		t.Fatal("prepareWorkDir wrote nothing to info/exclude")
+	}
+}
+
 // Linked worktrees of one repository share its info/exclude: their runs can
-// compose at once, while another tool adds its own lines, and each succeeds
-// with .prodcaptain/ excluded and no other line lost.
+// compose at once, and each succeeds with .prodcaptain/ excluded and the file's
+// own lines kept.
 func TestPromptComposeConcurrentlyInLinkedWorktrees(t *testing.T) {
 	primary := t.TempDir()
 	linked := filepath.Join(t.TempDir(), "linked")
@@ -352,10 +466,10 @@ func TestPromptComposeConcurrentlyInLinkedWorktrees(t *testing.T) {
 	ins := []steps.Input{setupIn(t, "claude", primary, nil), setupIn(t, "claude", linked, nil)}
 	info := filepath.Join(primary, ".git", "info")
 	exclude := filepath.Join(info, "exclude")
-	const otherLines = 50
+	const ownLine = "# git ls-files --others --exclude-from=.git/info/exclude"
 	for round := range 20 {
 		// Each round starts with no .prodcaptain/ line, so both runs update it.
-		if err := os.WriteFile(exclude, []byte("# git ls-files --others --exclude-from=.git/info/exclude\n"), 0o644); err != nil { // #nosec G306 -- git's own file mode
+		if err := os.WriteFile(exclude, []byte(ownLine+"\n"), 0o644); err != nil { // #nosec G306 -- git's own file mode
 			t.Fatal(err)
 		}
 		start := make(chan struct{})
@@ -373,23 +487,6 @@ func TestPromptComposeConcurrentlyInLinkedWorktrees(t *testing.T) {
 				errs[i] = err
 			}()
 		}
-		wg.Add(1)
-		go func() { // another tool, adding entries of its own as `>>` does
-			defer wg.Done()
-			<-start
-			for i := range otherLines {
-				f, err := os.OpenFile(exclude, os.O_APPEND|os.O_WRONLY, 0)
-				if err != nil {
-					t.Errorf("round %d: open info/exclude: %v", round, err)
-					return
-				}
-				if _, err := fmt.Fprintf(f, "other-%d/\n", i); err != nil {
-					t.Errorf("round %d: add to info/exclude: %v", round, err)
-				}
-				_ = f.Close()
-				time.Sleep(200 * time.Microsecond) // spreads the lines over the runs' updates
-			}
-		}()
 		close(start)
 		wg.Wait()
 		for i, err := range errs {
@@ -400,13 +497,8 @@ func TestPromptComposeConcurrentlyInLinkedWorktrees(t *testing.T) {
 		data, err := os.ReadFile(exclude)
 		lines := strings.Split(string(data), "\n")
 		// Both runs may have added the line, each before it saw the other's.
-		if err != nil || !slices.Contains(lines, ".prodcaptain/") {
-			t.Fatalf("round %d: info/exclude = %q (%v), want a .prodcaptain/ line", round, data, err)
-		}
-		for i := range otherLines {
-			if want := fmt.Sprintf("other-%d/", i); !slices.Contains(lines, want) {
-				t.Fatalf("round %d: info/exclude lost the line %s: %q", round, want, data)
-			}
+		if err != nil || !slices.Contains(lines, ".prodcaptain/") || !slices.Contains(lines, ownLine) {
+			t.Fatalf("round %d: info/exclude = %q (%v), want its own line and a .prodcaptain/ line", round, data, err)
 		}
 	}
 	entries, err := os.ReadDir(info)

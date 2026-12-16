@@ -168,7 +168,8 @@ func TestBuiltinStepWritesItsOutput(t *testing.T) {
 		check(t, runDir, "l.1/b", "class", "bug")
 	})
 	// Steps whose paths read alike, or differ only in case, which macOS
-	// ignores in a file name, each keep their own result.
+	// ignores in a file name, each keep their own result. So do steps whose
+	// names are too long for a file name, as they are or once encoded.
 	t.Run("steps named alike", func(t *testing.T) {
 		runDir := t.TempDir()
 		child := func(class, id string) model.Step {
@@ -180,7 +181,12 @@ func TestBuiltinStepWritesItsOutput(t *testing.T) {
 			{ID: "l", Loop: &model.Loop{Max: intPtr(1)}, Steps: []model.Step{child("iteration 0 of l", "b")}},
 			{ID: "x", Steps: []model.Step{{ID: "y", Steps: []model.Step{child("y in x", "b")}}}},
 		}
-		for _, id := range []string{"l-0", "l:0", "l.0", "l%3a0", "L-0", "l 0", "l/0", "l", "x, y", "x-y", ""} {
+		long := strings.Repeat("a", 255)
+		ids := []string{
+			"l-0", "l:0", "l.0", "l%3a0", "L-0", "l 0", "l/0", "l", "x, y", "x-y", "",
+			long, long + "b", long + "c", long + "B", strings.Repeat("A", 85), strings.Repeat("A", 86), strings.Repeat("A", 87),
+		}
+		for _, id := range ids {
 			all = append(all, model.Step{ID: id, Steps: []model.Step{child("group "+id, "b")}})
 		}
 		all = append(all, model.Step{ID: "g", Steps: []model.Step{child("lower", "c"), child("upper", "C"), {ID: "output.json", Steps: []model.Step{child("in output.json", "b")}}}}, child("g itself", "g"))
@@ -203,7 +209,7 @@ func TestBuiltinStepWritesItsOutput(t *testing.T) {
 			got[result["class"]] = path
 			return nil
 		})
-		if want := 2 + 11 + 4; err != nil || len(got) != want {
+		if want := 2 + len(ids) + 4; err != nil || len(got) != want {
 			t.Fatalf("%d steps kept their result (%v), want %d: %v", len(got), err, want, got)
 		}
 	})
