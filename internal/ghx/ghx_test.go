@@ -168,8 +168,36 @@ func TestSecondaryRateLimitWaits(t *testing.T) {
 		wantCalls(t, stub, 2, "api", "--include", "--paginate", "repos/o/r/issues")
 	})
 
+	t.Run("a paginated --slurp call reads each page's headers and returns one array", func(t *testing.T) {
+		t.Parallel()
+		stub, clock := ghtest.New(t), ghtest.NewClock()
+		stub.Once(t, "api", ghtest.Reply{Header: ghtest.Head("200 OK"),
+			Stdout: "[1]\n" + ghtest.Head("403 Forbidden", "Retry-After: 20") + `{"message":"Forbidden"}`,
+			Stderr: "gh: Forbidden (HTTP 403)\n", Code: 1})
+		stub.On(t, "api", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: "[1]\n" + ghtest.Head("200 OK") + `[2]`})
+
+		out, err := client(stub, clock).Read(context.Background(), "api", "--paginate", "--slurp", "repos/o/r/issues")
+		if err != nil || string(out) != "[[1],[2]]" {
+			t.Fatalf("Read = %q, %v; want both pages as one array after the limit", out, err)
+		}
+		wantSlept(t, clock, 20*time.Second)
+		wantCalls(t, stub, 2, "api", "--include", "--paginate", "repos/o/r/issues")
+	})
+
+	t.Run("--slurp without --paginate goes to gh, which refuses it", func(t *testing.T) {
+		t.Parallel()
+		stub, clock := ghtest.New(t), ghtest.NewClock()
+		stub.On(t, "api", ghtest.Reply{Stderr: "`--paginate` required when passing `--slurp`\n", Code: 1})
+
+		_, err := client(stub, clock).Read(context.Background(), "api", "--slurp", "repos/o/r/issues")
+		if ce := (*ghx.CommandError)(nil); !errors.As(err, &ce) || !strings.Contains(err.Error(), "--paginate") {
+			t.Fatalf("err = %v, want gh's refusal", err)
+		}
+		wantCalls(t, stub, 1, "api", "--include", "--slurp", "repos/o/r/issues")
+	})
+
 	// Its later pages' headers could not be told from the filter's output.
-	for _, filter := range [][]string{{"--jq", ".[].title"}, {"-q.[].title"}, {"--template", "{{.title}}"}, {"--slurp"}} {
+	for _, filter := range [][]string{{"--jq", ".[].title"}, {"-q.[].title"}, {"--template", "{{.title}}"}} {
 		t.Run("a paginated call through "+filter[0]+" is refused without running gh", func(t *testing.T) {
 			t.Parallel()
 			stub, clock := ghtest.New(t), ghtest.NewClock()
@@ -330,6 +358,21 @@ func TestPayloadTextNeverClassifies(t *testing.T) {
 			ghtest.Reply{Header: ghtest.Head("200 OK"),
 				Stdout: "[1]\n" + ghtest.Head("403 Forbidden") + `{"message":"Forbidden"}` + "\n" + ghtest.Head("429 Too Many Requests", "Retry-After: 5") + "{}",
 				Stderr: "gh: Forbidden (HTTP 403)\n", Code: 1}, true},
+		{"header-shaped 429 text after the JSON of a page that succeeded, before a later page's failure", []string{"api", "--paginate", "repos/o/r/issues"},
+			[]string{"api", "--include", "--paginate", "repos/o/r/issues"},
+			ghtest.Reply{Header: ghtest.Head("200 OK"),
+				Stdout: "[1]\n" + ghtest.Head("429 Too Many Requests", "Retry-After: 5") + "{}\n" + ghtest.Head("403 Forbidden") + `{"message":"Resource not accessible by integration"}`,
+				Stderr: "gh: Resource not accessible by integration (HTTP 403)\n", Code: 1}, true},
+		{"header-shaped 403 retry-after text after the JSON of a page that succeeded, before a later page's failure", []string{"api", "--paginate", "repos/o/r/issues"},
+			[]string{"api", "--include", "--paginate", "repos/o/r/issues"},
+			ghtest.Reply{Header: ghtest.Head("200 OK"),
+				Stdout: "[1]\n" + ghtest.Head("403 Forbidden", "Retry-After: 5") + "{}\n" + ghtest.Head("403 Forbidden") + `{"message":"Resource not accessible by integration"}`,
+				Stderr: "gh: Resource not accessible by integration (HTTP 403)\n", Code: 1}, true},
+		{"header-shaped text ending a page that succeeded, when gh failed with no HTTP error", []string{"api", "--paginate", "repos/o/r/issues"},
+			[]string{"api", "--include", "--paginate", "repos/o/r/issues"},
+			ghtest.Reply{Header: ghtest.Head("200 OK"),
+				Stdout: "[1]\n" + ghtest.Head("429 Too Many Requests", "Retry-After: 5") + "{}",
+				Stderr: "write /dev/stdout: broken pipe\n", Code: 1}, false},
 		{"header-shaped text after the JSON of a first page that failed", []string{"api", "--paginate", "repos/o/r/issues"},
 			[]string{"api", "--include", "--paginate", "repos/o/r/issues"},
 			ghtest.Reply{Header: ghtest.Head("422 Unprocessable Entity"),

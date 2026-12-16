@@ -335,10 +335,13 @@ func (c *Client) run(ctx context.Context, r Request) ([]byte, error) {
 	runErr := cmd.Run()
 	out, header := stdout.Bytes(), ""
 	if call.include { // only gh api --include prints headers; any other stdout is payload
-		var body []byte
-		header, body = splitHeaders(out, call.paginate)
-		if call.strip {
-			out = body
+		resps := splitResponses(out, call.paginate)
+		header = failedHeader(resps, stderr.String())
+		switch {
+		case call.slurp:
+			out = slurped(resps, call.strip)
+		case call.strip:
+			out = bodies(resps)
 		}
 	}
 	if runErr != nil {
@@ -353,12 +356,12 @@ func (c *Client) run(ctx context.Context, r Request) ([]byte, error) {
 	return out, nil
 }
 
-// ErrFilteredPages is a gh api call with --paginate and --jq, --template or
-// --slurp. gh prints each page's headers among the filter's output, which can
-// hold any text, so neither a failed page's status and headers nor the
-// caller's stdout could be told apart; Do runs no such call. Page through the
-// JSON and filter it in Go instead (architecture, Constraints: no jq).
-var ErrFilteredPages = errors.New("gh api --paginate with --jq, --template or --slurp is not supported: page through the JSON and filter it in Go")
+// ErrFilteredPages is a gh api call with --paginate and --jq or --template.
+// gh prints each page's headers among the filter's output, which can hold any
+// text, so neither a failed page's status and headers nor the caller's stdout
+// could be told apart; Do runs no such call. Page through the JSON and filter
+// it in Go instead (architecture, Constraints: no jq).
+var ErrFilteredPages = errors.New("gh api --paginate with --jq or --template is not supported: page through the JSON and filter it in Go")
 
 // apiCall is how run passes gh a caller's arguments.
 type apiCall struct {
@@ -367,7 +370,8 @@ type apiCall struct {
 	strip         bool // the caller did not ask for them: run takes them out again
 	silent        bool // the caller asked for no stdout
 	paginate      bool
-	filteredPages bool // paginated through --jq, --template or --slurp: Do refuses it
+	slurp         bool // --paginate --slurp: gh pages without --slurp, and run makes the pages one array
+	filteredPages bool // paginated through --jq or --template: Do refuses it
 }
 
 // apiValueFlags are gh api's flags that take a value: the argument after one
@@ -383,10 +387,12 @@ var apiValueFlags = map[string]bool{
 // is classified from its status and headers whatever the caller asked; strip
 // tells run to take them out of stdout again when the caller's last such flag
 // did not turn them on. --silent comes out, as gh then prints no headers
-// either; silent tells run to return no stdout. filteredPages marks a
-// paginated call whose pages go through --jq, --template or --slurp: its
-// output is not JSON pages, so its headers could not be told from its payload
-// (ErrFilteredPages).
+// either; silent tells run to return no stdout. --slurp comes out of a
+// paginated call too, as gh would print the pages' headers inside its array;
+// slurp tells run to make the pages one array itself. Any other --slurp stays,
+// for gh to refuse. filteredPages marks a paginated call whose pages go
+// through --jq or --template: its output is not JSON pages, so its headers
+// could not be told from its payload (ErrFilteredPages).
 func apiArgs(args []string) apiCall {
 	if len(args) == 0 || args[0] != "api" {
 		return apiCall{args: args}
@@ -429,6 +435,7 @@ func apiArgs(args []string) apiCall {
 				c.paginate = on
 			case "--slurp":
 				slurp = on
+				continue
 			default:
 				include = on
 				continue
@@ -448,8 +455,13 @@ func apiArgs(args []string) apiCall {
 		}
 	}
 	c.include, c.strip = true, !include
-	c.filteredPages = c.paginate && (filter || slurp)
-	c.args = append([]string{"api", "--include"}, rest...)
+	c.filteredPages = c.paginate && filter
+	c.slurp = slurp && c.paginate && !filter
+	c.args = []string{"api", "--include"}
+	if slurp && !c.slurp { // gh refuses --slurp without --paginate or with a filter, and says why
+		c.args = append(c.args, "--slurp")
+	}
+	c.args = append(c.args, rest...)
 	return c
 }
 
@@ -458,34 +470,102 @@ func apiArgs(args []string) apiCall {
 // header ending in CRLF, then an empty CRLF line.
 var headerRE = regexp.MustCompile(`\AHTTP/[0-9.]+ [0-9]{3}[^\r\n]*\n(?:[^\s:]+:[^\r\n]*\r\n)*\r\n`)
 
-// splitHeaders takes the response headers gh printed out of stdout. It
-// returns the last response's (the one that failed, when one did) and stdout
-// without any. A single response's are at the start of stdout and nowhere
-// else. With --paginate each later page's come after the JSON body of a page
-// that succeeded and a newline gh prints between them. gh stops at a page
-// that failed, so that page's body, whatever it holds, runs to the end of
-// stdout; so does a body that is not one JSON value, as no header-shaped text
-// in it can be told from a later page's headers.
-func splitHeaders(stdout []byte, paginate bool) (header string, body []byte) {
+// response is one response gh api --include printed: its status line and
+// headers ("" when gh printed none) and its body.
+type response struct {
+	header string
+	body   []byte
+}
+
+// splitResponses splits what gh api --include printed into its responses. A
+// single response's headers are at the start of stdout and nowhere else.
+// With --paginate each later page's come after the JSON body of a page that
+// succeeded and a newline gh prints between them. gh stops at a page that
+// failed, so that page's body, whatever it holds, runs to the end of stdout;
+// so does a body that is not one JSON value, as no header-shaped text in it
+// can be told from a later page's headers.
+func splitResponses(stdout []byte, paginate bool) []response {
 	m := headerRE.FindIndex(stdout)
 	if m == nil {
-		return "", stdout
+		return []response{{body: stdout}}
 	}
-	header, rest := string(stdout[:m[1]]), stdout[m[1]:]
-	if !paginate {
-		return header, rest
-	}
-	body = make([]byte, 0, len(rest))
-	for {
-		end, next := nextPage(header, rest)
+	r := response{header: string(stdout[:m[1]]), body: stdout[m[1]:]}
+	var resps []response
+	for paginate {
+		end, next := nextPage(r.header, r.body)
 		if next < 0 {
-			return header, append(body, rest...)
+			break
 		}
-		body = append(body, rest[:end]...)
-		rest = rest[next:]
+		resps = append(resps, response{header: r.header, body: r.body[:end]})
+		rest := r.body[next:]
 		m = headerRE.FindIndex(rest)
-		header, rest = string(rest[:m[1]]), rest[m[1]:]
+		r = response{header: string(rest[:m[1]]), body: rest[m[1]:]}
 	}
+	return append(resps, r)
+}
+
+// failedHeader is the status line and headers a failure is classified from:
+// the last response's. The first response's headers are at the start of
+// stdout, where nothing else can be. A later page's are told from the body
+// before them only by that body's JSON, which a body that is not one JSON
+// value alone could fake: they count only when the page after them could not
+// be such a fake, as nothing but one JSON value (a GitHub error) or nothing
+// follows them, and when gh's own error line names their status, as gh names
+// the status of every response that fails. Otherwise none count, and classify
+// reads gh's error lines alone.
+func failedHeader(resps []response, stderr string) string {
+	last := resps[len(resps)-1]
+	if len(resps) == 1 {
+		return last.header
+	}
+	if len(bytes.TrimSpace(last.body)) > 0 && !json.Valid(last.body) {
+		return ""
+	}
+	hs := headerStatusRE.FindStringSubmatch(last.header)
+	if status, _ := diagnostics(stderr); hs == nil || hs[1] != status {
+		return ""
+	}
+	return last.header
+}
+
+// bodies is stdout without the headers gh printed.
+func bodies(resps []response) []byte {
+	if len(resps) == 1 {
+		return resps[0].body
+	}
+	var out []byte
+	for _, r := range resps {
+		out = append(out, r.body...)
+	}
+	return out
+}
+
+// slurped is what gh api --paginate --slurp prints: the pages' bodies as one
+// JSON array, after the first page's headers when the caller asked for them.
+// A page with an empty body adds nothing. With no headers gh printed no
+// response, and stdout is as gh printed it.
+func slurped(resps []response, strip bool) []byte {
+	if resps[0].header == "" {
+		return resps[0].body
+	}
+	var b bytes.Buffer
+	if !strip {
+		b.WriteString(resps[0].header)
+	}
+	b.WriteByte('[')
+	n := 0
+	for _, r := range resps {
+		if len(bytes.TrimSpace(r.body)) == 0 {
+			continue
+		}
+		if n > 0 {
+			b.WriteByte(',')
+		}
+		b.Write(r.body)
+		n++
+	}
+	b.WriteByte(']')
+	return b.Bytes()
 }
 
 // nextPage is where the body of the page whose headers are header ends, and
@@ -536,7 +616,7 @@ type CommandError struct {
 	Err            error
 	Stdout, Stderr string // Stdout as the caller would have had it
 
-	header string // the failed response's status line and headers, when gh printed them
+	header string // the failed response's status line and headers, when gh printed them and they can be told from payload (failedHeader)
 }
 
 func (e *CommandError) Error() string {
