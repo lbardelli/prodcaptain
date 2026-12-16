@@ -461,56 +461,58 @@ var headerRE = regexp.MustCompile(`\AHTTP/[0-9.]+ [0-9]{3}[^\r\n]*\n(?:[^\s:]+:[
 // splitHeaders takes the response headers gh printed out of stdout. It
 // returns the last response's (the one that failed, when one did) and stdout
 // without any. A single response's are at the start of stdout and nowhere
-// else. With --paginate each later page's come after the JSON body of the
-// page before and a newline gh prints between them; a body that is not JSON
-// runs to the end of stdout, as no header-shaped text in it can be told from
-// a later page's headers.
+// else. With --paginate each later page's come after the JSON body of a page
+// that succeeded and a newline gh prints between them. gh stops at a page
+// that failed, so that page's body, whatever it holds, runs to the end of
+// stdout; so does a body that is not one JSON value, as no header-shaped text
+// in it can be told from a later page's headers.
 func splitHeaders(stdout []byte, paginate bool) (header string, body []byte) {
 	m := headerRE.FindIndex(stdout)
 	if m == nil {
 		return "", stdout
 	}
+	header, rest := string(stdout[:m[1]]), stdout[m[1]:]
 	if !paginate {
-		return string(stdout[:m[1]]), stdout[m[1]:]
+		return header, rest
 	}
-	body = make([]byte, 0, len(stdout))
-	at := 0
+	body = make([]byte, 0, len(rest))
 	for {
-		header, at = string(stdout[at:at+m[1]]), at+m[1]
-		end, next := nextPage(stdout, at)
+		end, next := nextPage(header, rest)
 		if next < 0 {
-			return header, append(body, stdout[at:]...)
+			return header, append(body, rest...)
 		}
-		body = append(body, stdout[at:end]...)
-		at, m = next, headerRE.FindIndex(stdout[next:])
+		body = append(body, rest[:end]...)
+		rest = rest[next:]
+		m = headerRE.FindIndex(rest)
+		header, rest = string(rest[:m[1]]), rest[m[1]:]
 	}
 }
 
-// nextPage is where a page's body that starts at at ends, and where the next
-// page's headers start: past the body's JSON values and whitespace, and
-// before gh's newline between pages. next is -1 when no page follows, or
-// when the body holds anything but JSON.
-func nextPage(stdout []byte, at int) (end, next int) {
-	start := at
-	for {
-		at = len(stdout) - len(bytes.TrimLeft(stdout[at:], " \t\r\n"))
-		if at == len(stdout) {
-			return 0, -1
-		}
-		if headerRE.Match(stdout[at:]) {
-			end = at
-			if end > start && stdout[end-1] == '\n' {
-				end--
-			}
-			return end, at
-		}
-		dec := json.NewDecoder(bytes.NewReader(stdout[at:]))
-		var v json.RawMessage
-		if dec.Decode(&v) != nil {
-			return 0, -1
-		}
-		at += int(dec.InputOffset())
+// nextPage is where the body of the page whose headers are header ends, and
+// where the next page's headers start: past the body's one JSON value and
+// whitespace, and before gh's newline between pages. next is -1 when no page
+// follows: when this page did not succeed, as gh prints no page after a
+// failed one, or when its body is anything but one JSON value followed by
+// the next page's headers.
+func nextPage(header string, body []byte) (end, next int) {
+	if hs := headerStatusRE.FindStringSubmatch(header); hs == nil || hs[1][0] != '2' {
+		return 0, -1
 	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	var v json.RawMessage
+	if dec.Decode(&v) != nil {
+		return 0, -1
+	}
+	at := int(dec.InputOffset())
+	at = len(body) - len(bytes.TrimLeft(body[at:], " \t\r\n"))
+	if at == len(body) || !headerRE.Match(body[at:]) {
+		return 0, -1
+	}
+	end = at
+	if body[end-1] == '\n' {
+		end--
+	}
+	return end, at
 }
 
 // getenv reads the environment gh runs with.

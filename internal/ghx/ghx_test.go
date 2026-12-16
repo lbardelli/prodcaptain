@@ -325,6 +325,16 @@ func TestPayloadTextNeverClassifies(t *testing.T) {
 			ghtest.Reply{Header: ghtest.Head("200 OK"),
 				Stdout: "[1]\n" + ghtest.Head("403 Forbidden") + "<html>\r\n" + ghtest.Head("429 Too Many Requests", "Retry-After: 5") + "</html>",
 				Stderr: "gh: HTTP 403\n", Code: 1}, true},
+		{"header-shaped text after the JSON of a later page that failed", []string{"api", "--paginate", "repos/o/r/issues"},
+			[]string{"api", "--include", "--paginate", "repos/o/r/issues"},
+			ghtest.Reply{Header: ghtest.Head("200 OK"),
+				Stdout: "[1]\n" + ghtest.Head("403 Forbidden") + `{"message":"Forbidden"}` + "\n" + ghtest.Head("429 Too Many Requests", "Retry-After: 5") + "{}",
+				Stderr: "gh: Forbidden (HTTP 403)\n", Code: 1}, true},
+		{"header-shaped text after the JSON of a first page that failed", []string{"api", "--paginate", "repos/o/r/issues"},
+			[]string{"api", "--include", "--paginate", "repos/o/r/issues"},
+			ghtest.Reply{Header: ghtest.Head("422 Unprocessable Entity"),
+				Stdout: `{"message":"Validation Failed"}` + "\n" + ghtest.Head("429 Too Many Requests", "Retry-After: 5") + "{}",
+				Stderr: "gh: Validation Failed (HTTP 422)\n", Code: 1}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
