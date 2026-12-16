@@ -68,9 +68,9 @@ Where the Release 1 plan and the solution architecture disagree, the solution ar
 
 ## Roadmap
 
-Release 1 is built in seven stages, one [milestone](https://github.com/lbardelli/ProdCaptain/milestones) each, tracked in the [ProdCaptain project](https://github.com/users/lbardelli/projects/10). Each stage ends with a verification issue that the next stage waits for, then its three closeout issues: a documentation reconciliation, a test audit and a phase overview. A stage is done when its closeouts are closed. The plan's Phases 3–5 share Stage 3, and get one set of closeouts, after Phase 5.
+Release 1 is built in seven stages, one [milestone](https://github.com/lbardelli/ProdCaptain/milestones) each, tracked in the [ProdCaptain project](https://github.com/users/lbardelli/projects/10). Each stage ends with a verification issue that the next stage waits for, then its three closeout issues: a documentation reconciliation, a test audit and a phase overview. A stage is done only when its verification is merged and its three closeouts are closed; the table lists what each stage builds, not when it is done. The plan's Phases 3–5 share Stage 3, and get one set of closeouts, after Phase 5.
 
-| Stage | Done when |
+| Stage | What it builds |
 | --- | --- |
 | 1 — Engine | The upstream engine is absorbed and trimmed, runs have snapshots and detached drivers, and one skill runs end to end |
 | 2 — Core and delivery | Delivery, review and recovery (J3, J4, J5) work from the CLI, with sandboxed checks |
