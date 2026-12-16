@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"prodcaptain/internal/agentcli"
+	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/profile"
 )
 
@@ -82,10 +83,15 @@ var tools = []tool{
 	{name: "node", missing: StatusWarning, fix: "install Node 24 with the official macOS installer from https://nodejs.org (needed only to build the VS Code extension)"},
 }
 
-// find is the tool's path: the program a run uses in place of an agent CLI,
-// when its override names one (agentcli.Executable), else the tool on PATH.
+// find is the tool's path: the program a run uses in place of an agent CLI
+// or gh, when its override names one (agentcli.Executable, ghx.Executable),
+// else the tool on PATH.
 func (t tool) find(e Env) (string, bool) {
-	if path := agentcli.Executable(t.name, e.Getenv); path != t.name {
+	path := agentcli.Executable(t.name, e.Getenv)
+	if t.name == "gh" {
+		path = ghx.Executable(e.Getenv)
+	}
+	if path != t.name {
 		return path, true
 	}
 	return lookPath(t.name, e.Getenv("PATH"))
