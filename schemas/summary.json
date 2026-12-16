@@ -111,6 +111,32 @@
         "string",
         "null"
       ]
+    },
+    "handoff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "summary",
+        "db_changes",
+        "operator_actions"
+      ],
+      "properties": {
+        "summary": {
+          "type": "string"
+        },
+        "db_changes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "operator_actions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
     }
   }
 }

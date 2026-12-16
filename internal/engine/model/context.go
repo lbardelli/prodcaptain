@@ -185,6 +185,12 @@ type ExecutionContext struct {
 	// agents at per-run output files.
 	SessionDir string
 
+	// AgentLaunch, when set, is called before every agent process starts,
+	// with the step's CLI. An error refuses the launch: the step fails without
+	// starting the CLI. The names it returns are removed from the agent's
+	// environment (the billing check and environment cleanup).
+	AgentLaunch AgentLaunchFunc
+
 	// IntakeHandoffContents is the handoff text interpolated into prompts as
 	// {{intake_handoff}} and automatically delivered to the first agent prompt.
 	// It is sealed in the route request and persisted across resume.
@@ -283,6 +289,7 @@ type RootContextOptions struct {
 	AutonomousBackend        string
 	AutonomousPermissionMode string
 	SessionDir               string
+	AgentLaunch              AgentLaunchFunc
 	IntakeHandoffContents    string
 	IntakeHandoffDelivered   bool
 	IntakeParentRunID        string
@@ -346,6 +353,7 @@ func NewRootContext(opts *RootContextOptions) *ExecutionContext {
 		AutonomousBackend:        opts.AutonomousBackend,
 		AutonomousPermissionMode: opts.AutonomousPermissionMode,
 		SessionDir:               opts.SessionDir,
+		AgentLaunch:              opts.AgentLaunch,
 		IntakeHandoffContents:    opts.IntakeHandoffContents,
 		intakeHandoffState:       NewIntakeHandoffState(opts.IntakeHandoffDelivered),
 		IntakeParentRunID:        opts.IntakeParentRunID,
@@ -510,6 +518,7 @@ func NewLoopIterationContext(parent *ExecutionContext, opts LoopIterationOptions
 		AutonomousBackend:        parent.AutonomousBackend,
 		AutonomousPermissionMode: parent.AutonomousPermissionMode,
 		SessionDir:               parent.SessionDir,
+		AgentLaunch:              parent.AgentLaunch,
 		IntakeHandoffContents:    parent.IntakeHandoffContents,
 		intakeHandoffState:       parent.intakeHandoffState,
 		IntakeParentRunID:        parent.IntakeParentRunID,
@@ -569,6 +578,7 @@ func NewRepairAttemptContext(owner *ExecutionContext, checkID string, attempt in
 		AutonomousBackend:        owner.AutonomousBackend,
 		AutonomousPermissionMode: owner.AutonomousPermissionMode,
 		SessionDir:               owner.SessionDir,
+		AgentLaunch:              owner.AgentLaunch,
 		IntakeHandoffContents:    owner.IntakeHandoffContents,
 		intakeHandoffState:       owner.intakeHandoffState,
 		IntakeParentRunID:        owner.IntakeParentRunID,
@@ -650,6 +660,7 @@ func NewSubWorkflowContext(parent *ExecutionContext, opts *SubWorkflowContextOpt
 		AutonomousBackend:        parent.AutonomousBackend,
 		AutonomousPermissionMode: parent.AutonomousPermissionMode,
 		SessionDir:               parent.SessionDir,
+		AgentLaunch:              parent.AgentLaunch,
 		IntakeHandoffContents:    parent.IntakeHandoffContents,
 		intakeHandoffState:       parent.intakeHandoffState,
 		IntakeParentRunID:        parent.IntakeParentRunID,

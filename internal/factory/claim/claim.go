@@ -3,8 +3,9 @@
 // folder is shared with the earlier factory on purpose (architecture, Storage
 // and file layout).
 //
-// So far it releases a claim, which abandoning a run needs. Taking one comes
-// with the claim.take built-in.
+// Every change is made under the flock <git-dir>/factory-claim.lock, and the
+// folder appears and disappears whole, by rename, so a claim never exists
+// without its owner.json.
 package claim
 
 import (
@@ -16,13 +17,89 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/rogpeppe/go-internal/lockedfile"
 )
 
-// Owner is a claim's owner.json: the run that holds the worktree.
+// Owner is a claim's owner.json: the run that holds the worktree. Fields
+// another factory wrote and this one doesn't know are ignored.
 type Owner struct {
-	RunID string `json:"run_id"`
+	RunID   string    `json:"run_id"`
+	TakenAt time.Time `json:"taken_at,omitzero"`
+}
+
+// HeldError is a claim another run holds.
+type HeldError struct {
+	Owner Owner
+	Dir   string
+}
+
+func (e *HeldError) Error() string {
+	return fmt.Sprintf("the worktree is claimed by run %s (%s)", e.Owner.RunID, e.Dir)
+}
+
+// Take claims the worktree whose git folder is gitDir for runID. A claim the
+// same run holds already is kept, so taking again is not an error; one another
+// run holds is a *HeldError naming that run.
+func Take(gitDir, runID string) error {
+	if runID == "" {
+		return errors.New("take the worktree claim: no run ID")
+	}
+	unlock, err := lockedfile.MutexAt(lockPath(gitDir)).Lock()
+	if err != nil {
+		return fmt.Errorf("lock the worktree claim: %w", err)
+	}
+	defer unlock()
+	owner, err := readOwner(gitDir)
+	switch {
+	case err == nil && owner.RunID == runID:
+		return nil
+	case err == nil:
+		return &HeldError{Owner: owner, Dir: Dir(gitDir)}
+	case !errors.Is(err, fs.ErrNotExist):
+		return err
+	}
+	// Built beside the claim and renamed into place, so the claim appears
+	// with its owner.json.
+	building := Dir(gitDir) + ".taking-" + runID
+	if err := os.RemoveAll(building); err != nil {
+		return fmt.Errorf("take the worktree claim: %w", err)
+	}
+	if err := os.Mkdir(building, 0o700); err != nil {
+		return fmt.Errorf("take the worktree claim: %w", err)
+	}
+	data, err := json.Marshal(Owner{RunID: runID, TakenAt: time.Now().UTC()})
+	if err == nil {
+		err = os.WriteFile(filepath.Join(building, "owner.json"), append(data, '\n'), 0o600)
+	}
+	if err == nil {
+		err = os.Rename(building, Dir(gitDir))
+	}
+	if err != nil {
+		_ = os.RemoveAll(building)
+		return fmt.Errorf("take the worktree claim: %w", err)
+	}
+	return nil
+}
+
+// readOwner reads the claim's owner.json; no claim is an fs.ErrNotExist.
+func readOwner(gitDir string) (Owner, error) {
+	var owner Owner
+	data, err := os.ReadFile(filepath.Join(Dir(gitDir), "owner.json"))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return owner, err
+		}
+		return owner, fmt.Errorf("read the worktree claim: %w", err)
+	}
+	if err := json.Unmarshal(data, &owner); err != nil {
+		return owner, fmt.Errorf("read the worktree claim %s: %w", Dir(gitDir), err)
+	}
+	if owner.RunID == "" {
+		return owner, fmt.Errorf("read the worktree claim %s: owner.json names no run", Dir(gitDir))
+	}
+	return owner, nil
 }
 
 // Dir is the claim folder of the worktree whose git folder is gitDir.
@@ -65,16 +142,12 @@ func Release(gitDir, runID string) (released bool, err error) {
 		return false, fmt.Errorf("lock the worktree claim: %w", err)
 	}
 	defer unlock()
-	data, err := os.ReadFile(filepath.Join(Dir(gitDir), "owner.json"))
+	owner, err := readOwner(gitDir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read the worktree claim: %w", err)
-	}
-	var owner Owner
-	if err := json.Unmarshal(data, &owner); err != nil {
-		return false, fmt.Errorf("read the worktree claim %s: %w", Dir(gitDir), err)
+		return false, err
 	}
 	if owner.RunID != runID {
 		return false, nil

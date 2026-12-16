@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // maxInlineText is the longest text an event carries itself. A longer one,
@@ -91,11 +92,41 @@ func (s *payloadStore) write(text string, path []string, seq int64, name string)
 	if file, ok := s.written[hash]; ok {
 		return file, nil
 	}
+	// The hash keeps apart two fields of one event whose names sanitize alike.
+	file, err := writeStepFile(s.root, path, fmt.Sprintf("%d-%s-%x.txt", seq, SanitizeWorkflowName(name), hash[:4]), text)
+	if err != nil {
+		return "", err
+	}
+	s.written[hash] = file
+	return file, nil
+}
+
+// stepOutput is the name of a built-in's JSON result in its step's folder.
+const stepOutput = "output.json"
+
+// WriteStepOutput writes a built-in's JSON result to output.json in the folder
+// of the step that prefix names, under steps/ in the run folder runDir: the
+// folder of the step's other files. prefix is from BuildPrefix, so no other
+// step or loop iteration has the same folder. A later attempt of the step
+// replaces the file.
+func WriteStepOutput(runDir, prefix string, output any) error {
+	data, err := json.MarshalIndent(output, "", "  ")
+	if err != nil {
+		return err
+	}
+	_, err = writeStepFile(runDir, prefixPath(prefix), stepOutput, string(data)+"\n")
+	return err
+}
+
+// writeStepFile writes text to the file name in the folder of the step at
+// path, and returns the file's path in the run folder runDir. A link that
+// leaves the run folder is not followed.
+func writeStepFile(runDir string, path []string, name, text string) (string, error) {
 	folder := "steps"
 	for _, token := range path {
-		folder = filepath.Join(folder, SanitizeWorkflowName(token))
+		folder = filepath.Join(folder, stepFolder(token))
 	}
-	root, err := os.OpenRoot(s.root)
+	root, err := os.OpenRoot(runDir)
 	if err != nil {
 		return "", err
 	}
@@ -103,13 +134,42 @@ func (s *payloadStore) write(text string, path []string, seq int64, name string)
 	if err := root.MkdirAll(folder, 0o750); err != nil {
 		return "", err
 	}
-	// The hash keeps apart two fields of one event whose names sanitize alike.
-	file := filepath.Join(folder, fmt.Sprintf("%d-%s-%x.txt", seq, SanitizeWorkflowName(name), hash[:4]))
+	file := filepath.Join(folder, name)
 	if err := writeFileAtomic(root, file, text); err != nil {
 		return "", err
 	}
-	s.written[hash] = file
 	return file, nil
+}
+
+// maxFolderName is the longest file name, in bytes, that macOS and Linux
+// file systems take.
+const maxFolderName = 255
+
+// stepFolder is the folder name of one token of a step's path. Different
+// tokens have different names, also on a file system that ignores case: a ":"
+// becomes ".", and any other byte that is not a-z, 0-9, "-" or "_" is
+// percent-encoded. So iteration 0 of the loop l is l.0, never a step's l-0.
+// A name that would be too long is its start, "%-" and the token's sha256: no
+// encoding has a "%-", so it is never another token's name.
+func stepFolder(token string) string {
+	if token == "" {
+		return "%" // not an encoding of any token
+	}
+	var name strings.Builder
+	for _, b := range []byte(token) {
+		switch {
+		case b == ':':
+			name.WriteByte('.')
+		case 'a' <= b && b <= 'z', '0' <= b && b <= '9', b == '-', b == '_':
+			name.WriteByte(b)
+		default:
+			fmt.Fprintf(&name, "%%%02x", b)
+		}
+	}
+	if name.Len() > maxFolderName {
+		return fmt.Sprintf("%s%%-%x", name.String()[:128], sha256.Sum256([]byte(token)))
+	}
+	return name.String()
 }
 
 func writeFileAtomic(root *os.Root, path, text string) error {

@@ -10,6 +10,7 @@ package steps
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"sync"
@@ -68,12 +69,29 @@ type Result struct {
 }
 
 // Input is what the engine passes a built-in: its interpolated with: values
-// and where the step runs.
+// and where the step runs. RunDir is the run folder, whose name is the run
+// ID; it is empty outside a run.
 type Input struct {
 	StepID      string
 	With        map[string]string
 	WorkingDir  string
 	ProjectRoot string
+	RunDir      string
+}
+
+// RunID is the ID of the run whose folder is RunDir, or "" outside a run.
+func (in Input) RunID() string {
+	if in.RunDir == "" {
+		return ""
+	}
+	return filepath.Base(in.RunDir)
+}
+
+// AbandonThenRerun is the next action that starts the run's workflow again.
+// The run may hold its worktree's claim, which would park a rerun behind it,
+// so the run ends first, which releases the claim.
+func (in Input) AbandonThenRerun() string {
+	return "end the run with `prodcaptain abandon " + in.RunID() + "`, then run it again with `prodcaptain rerun " + in.RunID() + "`"
 }
 
 // Func is a built-in step. An error means the built-in could not decide an

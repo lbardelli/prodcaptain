@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -22,8 +23,24 @@ import (
 	"prodcaptain/internal/engine/runlock"
 	"prodcaptain/internal/engine/runner"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/selection"
 	"prodcaptain/internal/profile"
 )
+
+// allowsAPIBilling is the billing.allow_api_billing of the profile of the run
+// in dir, <home>/runs/<project>/<id>. A project with no profile does not
+// allow API billing.
+func allowsAPIBilling(dir, project string) (bool, error) {
+	home := filepath.Dir(filepath.Dir(filepath.Dir(dir)))
+	p, err := profile.Load(home, project)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return selection.AllowsAPIBilling(p)
+}
 
 // ErrClosed refuses to drive or resume an abandoned run.
 var ErrClosed = errors.New("the run was abandoned")
@@ -67,10 +84,18 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 	if err != nil {
 		return err
 	}
+	allowAPIBilling, err := allowsAPIBilling(dir, run.Project)
+	if err != nil {
+		return err
+	}
 	var finishErr error
 	opts := &runner.Options{
 		SessionDir: dir, WorkingDir: run.Worktree, ProjectRoot: run.Worktree,
 		Context: ctx, ProfileStore: store, GlobExpander: glob{dir: run.Worktree}, Log: logger{out},
+		// Edit roles run with AR's edit arguments, and every agent launch is
+		// checked for billing, with its environment cleaned (P6, P9).
+		AutonomousPermissionMode: selection.EditPermissionMode,
+		AgentLaunch:              selection.Launch(allowAPIBilling, baseEnvironment, nil),
 		ProcessRunner: &ProcessRunner{Context: ctx, Stdout: out, Stderr: out, Groups: func(g model.ProcessGroup, running bool) error {
 			err := recordGroup(dir, g, running)
 			if err != nil {

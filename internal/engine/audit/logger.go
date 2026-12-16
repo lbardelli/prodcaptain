@@ -166,7 +166,12 @@ type NestingInfo struct {
 	RepairAttempt *int
 }
 
-// BuildPrefix constructs the nesting prefix string.
+// tokenEscaper escapes what a prefix gives a meaning of its own, so a step
+// named "loop:0" or "a, b" does not read as an iteration or as two steps.
+var tokenEscaper = strings.NewReplacer("%", "%25", ":", "%3a", ",", "%2c")
+
+// BuildPrefix constructs the nesting prefix string. Two different step paths
+// have different prefixes: a ":", "," or "%" in a name is percent-encoded.
 // Examples:
 //   - [], "validate" → "[validate]"
 //   - [{stepId: "loop", iteration: 0}], "impl" → "[loop:0, impl]"
@@ -174,20 +179,21 @@ func BuildPrefix(nestingPath []NestingInfo, stepID string) string {
 	tokens := make([]string, 0, len(nestingPath)*3+1)
 
 	for _, seg := range nestingPath {
+		id := tokenEscaper.Replace(seg.StepID)
 		if seg.Iteration != nil {
-			tokens = append(tokens, fmt.Sprintf("%s:%d", seg.StepID, *seg.Iteration))
+			tokens = append(tokens, fmt.Sprintf("%s:%d", id, *seg.Iteration))
 		} else {
-			tokens = append(tokens, seg.StepID)
+			tokens = append(tokens, id)
 		}
 		if seg.SubWorkflowName != "" {
-			tokens = append(tokens, "sub:"+seg.SubWorkflowName)
+			tokens = append(tokens, "sub:"+tokenEscaper.Replace(seg.SubWorkflowName))
 		}
 		if seg.RepairAttempt != nil {
 			tokens = append(tokens, fmt.Sprintf("attempt:%d", *seg.RepairAttempt))
 		}
 	}
 
-	tokens = append(tokens, stepID)
+	tokens = append(tokens, tokenEscaper.Replace(stepID))
 	return "[" + strings.Join(tokens, prefixSeparator) + "]"
 }
 
