@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -79,14 +78,15 @@ func TestPinsImmutable(t *testing.T) {
 	if diff := cmp.Diff(first.Budgets, after.Budgets); diff != "" || after.ProfileSHA256 != first.ProfileSHA256 {
 		t.Errorf("the pinned budgets or profile changed (-first +after):\n%s", diff)
 	}
+	// Each change keeps its own reason, beside its key and values.
 	var steps []string
 	for _, c := range after.Changes {
-		steps = append(steps, c.Key+":"+c.From+"->"+c.To)
+		steps = append(steps, c.Key+":"+c.From+"->"+c.To+" ("+c.Reason+")")
 		if c.At.IsZero() {
 			t.Errorf("change %s has no time", c.Key)
 		}
 	}
-	if want := []string{"roles.implementer.model:m1->m2", "roles.implementer.model:m2->m3", "budgets.research:3->4"}; !cmp.Equal(steps, want) {
+	if want := []string{"roles.implementer.model:m1->m2 (resume --model)", "roles.implementer.model:m2->m3 ()", "budgets.research:3->4 ()"}; !cmp.Equal(steps, want) {
 		t.Errorf("changes = %v, want %v", steps, want)
 	}
 
@@ -109,8 +109,5 @@ func TestPinsImmutable(t *testing.T) {
 	var compact bytes.Buffer
 	if err := json.Compact(&compact, raw["roles"]); err != nil || compact.String() != string(roles) {
 		t.Errorf("pins.json roles = %s, want %s", compact.String(), roles)
-	}
-	if !strings.Contains(string(data), `"reason": "resume --model"`) {
-		t.Errorf("pins.json lost a change's reason:\n%s", data)
 	}
 }

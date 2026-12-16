@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -156,6 +157,16 @@ type RunHandle struct {
 	SessionDir string
 	// ProjectDir is the parent of the runs/ directory.
 	ProjectDir string
+}
+
+// ValidateParams checks params against the workflow's parameters, as a run of
+// it does, without changing params.
+func ValidateParams(workflow *model.Workflow, params map[string]string) error {
+	checked := maps.Clone(params)
+	if checked == nil {
+		checked = map[string]string{}
+	}
+	return validateParams(workflow, checked)
 }
 
 func validateParams(workflow *model.Workflow, params map[string]string) error {

@@ -163,7 +163,8 @@ func (a *app) runStart(home string, f runFlags) (any, error) {
 }
 
 // rerun starts a new run of the run in dir, pinned from its project's profile
-// and the settings as they are now. The envelope names the new run.
+// and the settings as they are now. Once the new run exists, the envelope
+// names it, whether or not its launch succeeds.
 func (a *app) rerun(home, dir string, launch runs.LaunchOptions) (runs.Info, error) {
 	old, err := runs.ReadRun(dir)
 	if err != nil {
@@ -174,7 +175,7 @@ func (a *app) rerun(home, dir string, launch runs.LaunchOptions) (runs.Info, err
 		return runs.Info{}, err
 	}
 	info, err := runs.Rerun(dir, spec, launch)
-	if err == nil {
+	if info.ID != "" {
 		a.runID = info.ID
 	}
 	return info, err
@@ -316,15 +317,16 @@ func runError(err error, id string) error {
 	}
 }
 
-// internalDrive runs `prodcaptain internal drive <run-dir>`, the detached driver
-// that run, resume and rerun start. A shutdown signal stops the run.
+// internalDrive runs `prodcaptain internal drive <run-dir> <status>`, the
+// detached driver that run, resume and rerun start, with the status the
+// command saw. A shutdown signal stops the run.
 func (a *app) internalDrive(args []string) (any, error) {
-	if len(args) != 1 {
-		return nil, errf(KindInvalidInput, "usage: prodcaptain internal drive <run-dir>")
+	if len(args) != 2 {
+		return nil, errf(KindInvalidInput, "usage: prodcaptain internal drive <run-dir> <status>")
 	}
 	ctx, stop := engine.ShutdownSignalContext()
 	defer stop()
-	if err := runs.Drive(ctx, a.path(args[0]), a.out); err != nil {
+	if err := runs.Drive(ctx, a.path(args[0]), args[1], a.out); err != nil {
 		return nil, runError(err, "")
 	}
 	return map[string]string{}, nil

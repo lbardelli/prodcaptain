@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -17,6 +18,7 @@ import (
 	"prodcaptain/internal/engine/audit"
 	engine "prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/engine/loader"
+	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/runner"
 	"prodcaptain/internal/engine/stateio"
 )
@@ -28,14 +30,34 @@ const driverEnv = "PRODCAPTAIN_TEST_DRIVER_DIR"
 // it names, as `prodcaptain run` does, then wait to be killed.
 const parentEnv = "PRODCAPTAIN_TEST_PARENT_OF"
 
+// groupSurvivesEnv makes the test binary, as a run's driver, end each step's
+// group but report that it survived: an end its cleanup can't confirm.
+const groupSurvivesEnv = "PRODCAPTAIN_TEST_GROUP_SURVIVES"
+
+// driverDiesEnv makes the test binary, as a run's driver, die on SIGTERM
+// without recording anything, as a driver that crashes while it stops does.
+const driverDiesEnv = "PRODCAPTAIN_TEST_DRIVER_DIES"
+
+// groupSurvives is endGroup for a group whose end cleanup can't confirm.
+func groupSurvives(s *engine.AgentGroupSupervisor) error {
+	_ = s.EndGroup()
+	return fmt.Errorf("%w: injected", engine.ErrAgentGroupSurvived)
+}
+
 func TestMain(m *testing.M) {
 	if dir := os.Getenv(driverEnv); dir != "" {
 		os.Exit(drive(dir))
 	}
-	// Start runs this binary as `<binary> internal drive <dir>`.
-	if len(os.Args) == 4 && os.Args[1] == "internal" && os.Args[2] == "drive" {
-		ctx, stop := engine.ShutdownSignalContext()
-		err := Drive(ctx, os.Args[3], os.Stdout)
+	// Start runs this binary as `<binary> internal drive <dir> <status>`.
+	if len(os.Args) == 5 && os.Args[1] == "internal" && os.Args[2] == "drive" {
+		if os.Getenv(groupSurvivesEnv) != "" {
+			endGroup = groupSurvives
+		}
+		ctx, stop := context.Background(), func() {}
+		if os.Getenv(driverDiesEnv) == "" { // else SIGTERM ends the process at once
+			ctx, stop = engine.ShutdownSignalContext()
+		}
+		err := Drive(ctx, os.Args[3], os.Args[4], os.Stdout)
 		stop()
 		if err != nil {
 			fmt.Println("prodcaptain:", err)
@@ -203,6 +225,66 @@ func TestProcessRunnerCancelIsAnInterruption(t *testing.T) {
 	}
 	if result, err := r.RunShell("echo started", true, t.TempDir()); !errors.Is(err, engine.ErrRunInterrupted) || result.Started {
 		t.Fatalf("after the cancel = %+v, %v; want nothing started", result, err)
+	}
+}
+
+// A step's group stays recorded until cleanup confirms that it has ended: a
+// group whose end is unconfirmed is never removed from the run's state.
+// Not parallel: it replaces endGroup.
+func TestProcessRunnerRemovesOnlyAnEndedGroup(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		end     func(*engine.AgentGroupSupervisor) error
+		want    []bool
+		wantErr error
+	}{
+		{"end confirmed", endGroup, []bool{true, false}, nil},
+		{"end unconfirmed", groupSurvives, []bool{true}, engine.ErrAgentGroupSurvived},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			actual := endGroup
+			t.Cleanup(func() { endGroup = actual })
+			endGroup = tc.end
+			var told []bool
+			r := &ProcessRunner{Stdout: io.Discard, Stderr: io.Discard, Groups: func(g model.ProcessGroup, running bool) error {
+				if g.PGID <= 0 || g.StartTime == "" {
+					t.Errorf("group %+v has no usable identity", g)
+				}
+				told = append(told, running)
+				return nil
+			}}
+			if _, err := r.RunShell("true", false, t.TempDir()); !errors.Is(err, tc.wantErr) {
+				t.Errorf("step = %v, want %v", err, tc.wantErr)
+			}
+			if !slices.Equal(told, tc.want) {
+				t.Errorf("Groups was told running = %v, want %v", told, tc.want)
+			}
+		})
+	}
+}
+
+// A step's process runs only while its group is recorded: when recording it
+// fails, the group is ended and the step fails, before the step goes on.
+func TestProcessRunnerEndsAGroupItCannotRecord(t *testing.T) {
+	failure := errors.New("injected record failure")
+	var group model.ProcessGroup
+	r := &ProcessRunner{Stdout: io.Discard, Stderr: io.Discard, Groups: func(g model.ProcessGroup, running bool) error {
+		if !running {
+			t.Errorf("Groups was told that group %d ended, which it never recorded", g.PGID)
+		}
+		group = g
+		return failure
+	}}
+	start := time.Now()
+	_, err := r.RunShell("sleep 600 & wait", false, t.TempDir())
+	if !errors.Is(err, failure) {
+		t.Fatalf("step = %v, want the record failure", err)
+	}
+	if took := time.Since(start); took > time.Minute {
+		t.Errorf("the step ran %s after its group could not be recorded", took)
+	}
+	if group.PGID <= 0 || !errors.Is(syscall.Kill(-group.PGID, 0), syscall.ESRCH) {
+		t.Errorf("the unrecorded group %d is still running", group.PGID)
 	}
 }
 

@@ -16,7 +16,9 @@ import (
 	"strings"
 	"time"
 
+	"prodcaptain/internal/engine/loader"
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/engine/runner"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/engine/workflowcatalog"
 	"prodcaptain/internal/profile"
@@ -77,7 +79,9 @@ func RunsDir(home string) string { return filepath.Join(home, "runs") }
 // Create makes a new run's folder before anything runs (ADR-003): the
 // snapshot of the content with its manifest, run.json and the first pins. Its
 // state says running, so a driver that never starts leaves it interrupted,
-// and resume starts it.
+// and resume starts it. The workflow's parameters are checked before anything
+// is written. The folder is built under the project's staging folder, which
+// Find and List don't search, and moved into place whole.
 func Create(s Spec) (dir string, run Run, err error) {
 	if !validName(s.Project) {
 		return "", Run{}, fmt.Errorf("invalid project id %q", s.Project)
@@ -89,6 +93,9 @@ func Create(s Spec) (dir string, run Run, err error) {
 	if err != nil {
 		return "", Run{}, err
 	}
+	if err := checkParams(s.Content, file, s.Params); err != nil {
+		return "", Run{}, err
+	}
 	run = Run{
 		ID: newID(), Workflow: s.Workflow, WorkflowFile: file,
 		Params: maps.Clone(s.Params), Version: s.Version, Commit: s.Commit,
@@ -98,24 +105,54 @@ func Create(s Spec) (dir string, run Run, err error) {
 		run.Params = map[string]string{}
 	}
 	parent := filepath.Join(RunsDir(s.Home), s.Project)
-	if err := os.MkdirAll(parent, 0o700); err != nil {
+	staging := filepath.Join(parent, stagingDir)
+	if err := os.MkdirAll(staging, 0o700); err != nil {
+		return "", Run{}, err
+	}
+	building := filepath.Join(staging, run.ID)
+	if err := os.Mkdir(building, 0o700); err != nil {
+		return "", Run{}, err
+	}
+	defer func() { _ = os.RemoveAll(building) }() // a run is created whole, or not at all
+	err = errors.Join(
+		snapshot(s.Content, filepath.Join(building, stateio.SnapshotDir)),
+		writeOnce(filepath.Join(building, RunFile), run),
+		profile.WritePins(building, s.Pins),
+		stateio.UpdateLifecycle(building, func(l *model.Lifecycle) { l.Status = model.StatusRunning }),
+	)
+	if err != nil {
+		return "", Run{}, err
+	}
+	if err := stateio.SyncDirectory(building); err != nil {
 		return "", Run{}, err
 	}
 	folder := filepath.Join(parent, run.ID)
-	if err := os.Mkdir(folder, 0o700); err != nil {
-		return "", Run{}, err
+	if err := os.Rename(building, folder); err != nil {
+		return "", Run{}, fmt.Errorf("publish the run: %w", err)
 	}
-	err = errors.Join(
-		snapshot(s.Content, filepath.Join(folder, stateio.SnapshotDir)),
-		writeOnce(filepath.Join(folder, RunFile), run),
-		profile.WritePins(folder, s.Pins),
-		stateio.UpdateLifecycle(folder, func(l *model.Lifecycle) { l.Status = model.StatusRunning }),
-	)
-	if err != nil {
-		_ = os.RemoveAll(folder) // a run is created whole, or not at all
+	if err := stateio.SyncDirectory(parent); err != nil {
 		return "", Run{}, err
 	}
 	return folder, run, nil
+}
+
+// stagingDir is the folder, in a project's runs folder, where Create builds a
+// run. Find and List look for run.json one level higher, so they never see a
+// run there.
+const stagingDir = ".staging"
+
+// checkParams checks params against the parameters of the workflow at file in
+// content, as the run of it will.
+func checkParams(content fs.FS, file string, params map[string]string) error {
+	data, err := fs.ReadFile(content, file)
+	if err != nil {
+		return fmt.Errorf("read the workflow: %w", err)
+	}
+	workflow, err := loader.ParseWorkflowSource(data, file, loader.Options{})
+	if err != nil {
+		return fmt.Errorf("workflow %s: %w", file, err)
+	}
+	return runner.ValidateParams(&workflow, params)
 }
 
 // ReadRun reads the run.json of the run folder dir.

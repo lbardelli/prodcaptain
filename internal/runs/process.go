@@ -44,11 +44,19 @@ type ProcessRunner struct {
 	// driver's own.
 	Stdout, Stderr io.Writer
 	// Groups, when set, is told of each process group when its leader has
-	// started, and again once the whole group has ended. The driver records
-	// them in the run's state, so a later stop or resume can end the groups a
-	// crashed driver left behind.
-	Groups func(group model.ProcessGroup, running bool)
+	// started, and again once cleanup has confirmed that the whole group has
+	// ended. The driver records them in the run's state, so a later stop or
+	// resume can end the groups a crashed driver left behind. A group whose end
+	// cleanup can't confirm stays recorded. When the started group's identity
+	// can't be read, or Groups fails to record it, the group is ended and the
+	// step fails: a step's process runs only while its group is recorded.
+	Groups func(group model.ProcessGroup, running bool) error
 }
+
+// endGroup ends a step's process group once its leader has exited, as
+// AgentGroupSupervisor.EndGroup does. It is a variable so a test can make the
+// group's end unconfirmed.
+var endGroup = (*engine.AgentGroupSupervisor).EndGroup
 
 var _ engine.ProcessRunner = (*ProcessRunner)(nil)
 
@@ -137,12 +145,22 @@ func (r *ProcessRunner) run(p *process) (result engine.ProcessResult, err error)
 		}
 		return engine.ProcessResult{}, err
 	}
+	pid := c.Process.Pid
+	group := model.ProcessGroup{ProcessIdentity: model.ProcessIdentity{PID: pid}, PGID: pid}
 	if r.Groups != nil {
-		pid := c.Process.Pid
-		started, _ := interactive.ReadProcessIdentity(pid)
-		group := model.ProcessGroup{ProcessIdentity: model.ProcessIdentity{PID: pid, StartTime: started}, PGID: pid}
-		r.Groups(group, true)
-		defer r.Groups(group, false) // after Wait: the group has ended
+		var recordErr error
+		if group.StartTime, recordErr = interactive.ReadProcessIdentity(pid); recordErr == nil && group.StartTime == "" {
+			recordErr = errors.New("its start time is unknown")
+		}
+		if recordErr == nil {
+			recordErr = r.Groups(group, true)
+		}
+		if recordErr != nil {
+			endErr := endGroup(supervisor)
+			_ = c.Wait()
+			return engine.ProcessResult{Started: true, ExitCode: -1}, errors.Join(
+				fmt.Errorf("record the step's process group %d, so it was ended: %w", pid, recordErr), endErr)
+		}
 	}
 	if p.started != nil {
 		p.started()
@@ -152,9 +170,14 @@ func (r *ProcessRunner) run(p *process) (result engine.ProcessResult, err error)
 	// the run can be canceled or the timeout can expire.
 	parentErr, ctxErr := parent.Err(), ctx.Err()
 	if groupErr == nil {
-		groupErr = supervisor.EndGroup()
+		groupErr = endGroup(supervisor)
 	}
 	waitErr := c.Wait()
+	if r.Groups != nil && groupErr == nil {
+		// The group's end is confirmed. A failure to remove it leaves a record
+		// of an ended group, which cleanup recognizes by its start time.
+		_ = r.Groups(group, false)
+	}
 	result = engine.ProcessResult{Started: true, ExitCode: -1, Stdout: stdout.String(), Stderr: stderr.String()}
 
 	// Wait returns nil only when the process succeeded on its own: one that

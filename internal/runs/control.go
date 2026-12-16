@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -55,47 +57,90 @@ func allow(info Info, action string) error {
 
 // Stop stops the run in dir and returns its status. A running run's driver
 // gets SIGTERM: it cancels the running step, whose process group gets SIGTERM
-// and then SIGKILL 3 s later, and records the run stopped. A run with no
-// driver, interrupted or parked, is recorded stopped, after its orphaned
-// process groups are ended. Stopping a run that is not active reports its
-// status and changes nothing.
+// and then SIGKILL 3 s later, and records the run stopped. A driver that died
+// before it recorded the stop leaves the run interrupted, which is then
+// stopped as one with no driver is. A run with no driver, interrupted or
+// parked, is recorded stopped, after its orphaned process groups are ended.
+// Stopping a run that is not active reports its status and changes nothing,
+// except that it ends the process groups the run still records. Stop reports
+// success only once the run records no process group.
 func Stop(dir string) (Info, error) {
 	info, err := Status(dir)
+	if err != nil || info.Status != Running {
+		return stopIdle(dir, info, err)
+	}
+	pid, err := driverPID(dir)
 	if err != nil {
 		return info, err
 	}
-	switch {
-	case info.Status == Running:
-		pid, err := driverPID(dir)
-		if err != nil {
-			return info, err
-		}
-		if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
-			return info, fmt.Errorf("signal the run's driver (PID %d): %w", pid, err)
-		}
-		for deadline := time.Now().Add(stopWait); ; time.Sleep(20 * time.Millisecond) {
-			if info, err = Status(dir); err != nil || info.Status != Running {
-				return info, err
-			}
-			if time.Now().After(deadline) {
-				return info, fmt.Errorf("the run's driver (PID %d) has not stopped after %s", pid, stopWait)
-			}
-		}
-	case slices.Contains(info.Actions, ActionStop): // interrupted or parked
-		err := settle(dir, ActionStop, func(l *model.Lifecycle) {
-			l.Status, l.StatusReason = model.StatusStopped, "stopped by prodcaptain stop"
-		})
-		now, statusErr := Status(dir)
-		if err != nil && statusErr == nil && !slices.Contains(now.Actions, ActionStop) {
-			return now, nil // the run ended meanwhile: there is nothing to stop
-		}
-		if err != nil {
-			return info, err
-		}
-		return now, statusErr
-	default:
-		return info, nil
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return info, fmt.Errorf("signal the run's driver (PID %d): %w", pid, err)
 	}
+	for deadline := time.Now().Add(stopWait); ; time.Sleep(20 * time.Millisecond) {
+		if info, err = Status(dir); err != nil || info.Status != Running {
+			break
+		}
+		if time.Now().After(deadline) {
+			return info, fmt.Errorf("the run's driver (PID %d) has not stopped after %s", pid, stopWait)
+		}
+	}
+	if err != nil || info.Status == Interrupted {
+		return stopIdle(dir, info, err)
+	}
+	// The driver recorded how the run ended. A group it still records is one
+	// whose end its cleanup could not confirm.
+	if groups, err := recordedGroups(dir); err != nil || len(groups) > 0 {
+		return info, errors.Join(err, leftGroupsError(info.ID, groups))
+	}
+	return info, nil
+}
+
+// stopIdle stops the run in dir, which no driver held when its status, info,
+// was read.
+func stopIdle(dir string, info Info, err error) (Info, error) {
+	if err != nil {
+		return info, err
+	}
+	if !slices.Contains(info.Actions, ActionStop) {
+		// Not active: nothing to stop, but the groups a driver could not end.
+		if groups, err := recordedGroups(dir); err != nil || len(groups) == 0 {
+			return info, err
+		}
+		if err := settle(dir, "", func(*model.Lifecycle) {}); err != nil {
+			return info, err
+		}
+		return Status(dir)
+	}
+	err = settle(dir, ActionStop, func(l *model.Lifecycle) {
+		l.Status, l.StatusReason = model.StatusStopped, "stopped by prodcaptain stop"
+	})
+	now, statusErr := Status(dir)
+	if err != nil && statusErr == nil && !slices.Contains(now.Actions, ActionStop) {
+		return stopIdle(dir, now, nil) // the run ended meanwhile: there is nothing to stop
+	}
+	if err != nil {
+		return info, err
+	}
+	return now, statusErr
+}
+
+// recordedGroups are the process groups the run's state records.
+func recordedGroups(dir string) ([]model.ProcessGroup, error) {
+	state, err := readState(dir)
+	return state.Groups, err
+}
+
+// leftGroupsError says that the run's driver left the groups running, maybe,
+// and what ends them.
+func leftGroupsError(id string, groups []model.ProcessGroup) error {
+	if len(groups) == 0 {
+		return nil
+	}
+	pgids := make([]string, len(groups))
+	for i, g := range groups {
+		pgids[i] = strconv.Itoa(g.PGID)
+	}
+	return fmt.Errorf("the run's driver has left the run, but could not confirm that its process group %s ended; run prodcaptain stop %s again to end it", strings.Join(pgids, ", "), id)
 }
 
 // driverPID is the PID of the driver that holds the run, once it has recorded
@@ -119,9 +164,10 @@ func driverPID(dir string) (int, error) {
 	}
 }
 
-// Resume checks that the run in dir may continue, ends the process groups an
-// interrupted run left, and starts its driver, which re-runs the incomplete
-// step from the run's snapshot.
+// Resume checks that the run in dir may continue and starts its driver. The
+// driver checks again, under the run lock, that the run still has the status
+// seen here, ends the process groups an earlier driver left, and re-runs the
+// incomplete step from the run's snapshot.
 func Resume(dir string, o LaunchOptions) (Info, error) {
 	info, err := Status(dir)
 	if err != nil {
@@ -130,32 +176,32 @@ func Resume(dir string, o LaunchOptions) (Info, error) {
 	if err := allow(info, ActionResume); err != nil {
 		return info, err
 	}
-	if info.Status == Interrupted {
-		if err := settle(dir, ActionResume, func(*model.Lifecycle) {}); err != nil {
-			return info, err
-		}
-	}
-	return Launch(dir, o)
+	return launch(dir, info.Status, o)
 }
 
 // Rerun starts a new run of the run in dir's workflow, with its parameters,
 // project and worktree, from the content and pins in spec. The new run names
 // the old one as its parent. The built-in steps find what the old run left in
-// git and on GitHub, and reuse it.
+// git and on GitHub, and reuse it. Once the new run exists, the Info returned
+// is the new run's, even when its launch fails; before, it is empty.
 func Rerun(dir string, spec Spec, o LaunchOptions) (Info, error) {
 	info, err := Status(dir)
 	if err != nil {
-		return info, err
+		return Info{}, err
 	}
 	if err := allow(info, ActionRerun); err != nil {
-		return info, err
+		return Info{}, err
 	}
 	spec.Workflow, spec.Params, spec.Project, spec.Worktree, spec.Parent = info.Workflow, info.Params, info.Project, info.Worktree, info.ID
-	newDir, _, err := Create(spec)
+	newDir, run, err := Create(spec)
 	if err != nil {
 		return Info{}, err
 	}
-	return Launch(newDir, o)
+	launched, err := Launch(newDir, o)
+	if launched.ID == "" {
+		launched.Run, launched.Dir = run, newDir
+	}
+	return launched, err
 }
 
 // AbandonResult is what abandon did.
@@ -230,19 +276,25 @@ func settle(dir, action string, change func(*model.Lifecycle)) error {
 			return err
 		}
 	}
-	var errs []error
-	for _, g := range s.state.Groups {
-		if err := endOrphan(g); err != nil {
-			errs = append(errs, fmt.Errorf("end the orphaned process group %d: %w", g.PGID, err))
-		}
-	}
-	if len(errs) > 0 {
-		return errors.Join(errs...)
+	if err := endGroups(s.state.Groups); err != nil {
+		return err
 	}
 	return stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
 		change(l)
 		l.Groups, l.Driver = nil, nil
 	})
+}
+
+// endGroups ends each of the process groups a driver left with endOrphan, and
+// reports every one whose cleanup failed.
+func endGroups(groups []model.ProcessGroup) error {
+	var errs []error
+	for _, g := range groups {
+		if err := endOrphan(g); err != nil {
+			errs = append(errs, fmt.Errorf("end the orphaned process group %d: %w", g.PGID, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // endOrphan ends a process group a driver left, with SIGTERM and then SIGKILL

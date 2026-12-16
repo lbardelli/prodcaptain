@@ -70,6 +70,12 @@ func TestRunCommands(t *testing.T) {
 	if d.Error == nil || d.Error.Kind != KindInvalidInput || !strings.Contains(d.Error.Message, "this build has: flow") {
 		t.Errorf("run of an unknown workflow: %+v", d.Error)
 	}
+	// A missing input is refused before any run is created (the list below
+	// has only the two runs that started).
+	_, d = call(repo, "run", "flow")
+	if d.Error == nil || d.Error.Kind != KindInvalidInput || !strings.Contains(d.Error.Message, "missing required parameter: out") || d.RunID != "" {
+		t.Errorf("run without its required parameter: %+v (run %q), want an input error and no run", d.Error, d.RunID)
+	}
 
 	code, d := call(repo, "run", "flow", "out="+out, "--foreground")
 	if code != 0 || d.RunID == "" || d.Result.RunID != d.RunID || d.Result.Status != "completed" {

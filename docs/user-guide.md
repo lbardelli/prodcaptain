@@ -167,7 +167,7 @@ A command that a run's status doesn't allow is refused with the kind `run_active
 In an interactive step you work with the agent in its own terminal session. ProdCaptain finds out that the step is done through a command the agent runs, not one you run:
 
 - `prodcaptain step complete` ends the agent's current step. The agent runs it when you and it agree that the step is done.
-- The `prodcaptain internal` commands are started by ProdCaptain, and by the hooks it gives to the agent CLIs. `prodcaptain internal drive <run folder>` is a run's driver.
+- The `prodcaptain internal` commands are started by ProdCaptain, and by the hooks it gives to the agent CLIs. `prodcaptain internal drive <run folder> <status>` is a run's driver; it runs the run only while the run still has the status the command that started it saw.
 
 Outside an interactive step, `step complete` fails with the kind `control_error` and changes nothing.
 
