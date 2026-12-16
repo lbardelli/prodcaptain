@@ -4,6 +4,7 @@ package factory_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -15,10 +16,12 @@ import (
 	"time"
 
 	"prodcaptain/internal/app"
+	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/review"
+	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/factory/selection"
 	"prodcaptain/internal/runs"
 )
@@ -29,6 +32,14 @@ const cliEnv = "PRODCAPTAIN_TEST_CLI"
 
 func TestMain(m *testing.M) {
 	if os.Getenv(cliEnv) != "" {
+		// An edit run's preflight probes the check sandbox. Where the seatbelt
+		// can't nest, as inside a check's own sandbox, it is taken to hold, so
+		// these runs still go end to end; elsewhere the real self-test runs.
+		if sandbox.Probe(context.Background(), sandbox.Exec) != nil {
+			doctor.UseSandboxSelfTest(func(context.Context) ([]sandbox.Boundary, error) {
+				return []sandbox.Boundary{{Name: "network", Held: true}}, nil
+			})
+		}
 		os.Exit(app.Main(os.Args[1:], os.Stdout, os.Stderr))
 	}
 	os.Exit(m.Run())

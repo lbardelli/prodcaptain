@@ -17,11 +17,13 @@ import (
 
 	"prodcaptain"
 	"prodcaptain/internal/doctor"
+	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/guard"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/factory/review"
+	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/runs"
 )
 
@@ -49,6 +51,8 @@ const (
 	KindRunActive           = "run_active"    // the run is running
 	KindRunClosed           = "run_closed"    // the run was abandoned
 	KindRunCompleted        = "run_completed" // the run has completed
+	KindCheckRefused        = "check_refused" // prodcaptain check could not run the check
+	KindCheckFailed         = "check_failed"  // the check ran and failed
 )
 
 // Error is a refusal or failure with a stable kind.
@@ -85,7 +89,8 @@ const usage = `usage:
   prodcaptain runs [--json]
   prodcaptain status <run> [--follow] [--json]
   prodcaptain stop|resume|rerun|abandon <run> [--json]   (resume and rerun also take --wait and --foreground)
-  prodcaptain step complete [--json]   (run by the agent of an interactive step)`
+  prodcaptain step complete [--json]   (run by the agent of an interactive step)
+  prodcaptain check <id> [--json]   (run by an implementing agent: one check, in the sandbox; not delivery evidence)`
 
 // env is what a command reads from its process. Tests stand in for another
 // platform, home, working directory or shipped content with their own.
@@ -94,6 +99,8 @@ type env struct {
 	getenv       func(string) string
 	dir          string // the working directory; empty means the process's own
 	content      fs.FS  // the shipped workflows, skills and schemas; nil means the binary's
+	// sandboxSelfTest is doctor's sandbox self-test; nil means the real one.
+	sandboxSelfTest func(context.Context) ([]sandbox.Boundary, error)
 }
 
 type app struct {
@@ -112,6 +119,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 func run(args []string, stdout, stderr io.Writer, e env) int {
 	// Each package that owns built-in steps registers them at start.
 	doctor.Register()
+	checks.Register()
 	claim.Register()
 	guard.Register()
 	handoff.Register()
@@ -163,6 +171,8 @@ func (a *app) dispatch(args []string) (any, error) {
 		switch args[0] {
 		case "step":
 			return a.step(args[1:])
+		case "check":
+			return a.check(args[1:])
 		case "internal":
 			return a.internal(args[1:])
 		case "profile":
@@ -217,6 +227,7 @@ func (a *app) doctor() (any, error) {
 	}
 	rep := doctor.Default.Doctor(context.Background(), doctor.Env{
 		GOOS: a.env.goos, GOARCH: a.env.goarch, Getenv: a.env.getenv, Home: home, Dir: a.env.dir,
+		SandboxSelfTest: a.env.sandboxSelfTest,
 	})
 	for _, c := range rep.Checks {
 		a.text("%-8s %s: %s", c.Status, c.ID, c.Summary)

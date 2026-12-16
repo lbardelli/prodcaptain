@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"prodcaptain/internal/agentcli"
+	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/profile"
 )
@@ -282,6 +283,42 @@ func declaresModule(path, module string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// SandboxCheck is the sandbox self-test's ID. doctor runs it, and so does
+// every editing run at its start (ADR-014).
+const SandboxCheck = "sandbox"
+
+// checkSandbox is the sandbox self-test: it probes the check sandbox's six
+// boundaries. A seatbelt that can't apply, or a boundary that didn't hold, is
+// a problem, so checks never run unsandboxed: it fails closed.
+func checkSandbox(ctx context.Context, e Env) Result {
+	if e.GOOS != "darwin" {
+		return Result{Status: StatusSkipped, Summary: "the check sandbox is macOS's seatbelt"}
+	}
+	selfTest := e.SandboxSelfTest
+	if selfTest == nil {
+		selfTest = func(ctx context.Context) ([]sandbox.Boundary, error) { return sandbox.SelfTest(ctx, sandbox.Exec) }
+	}
+	bounds, err := selfTest(ctx)
+	if err != nil {
+		return problem(StatusProblem, "the check sandbox can't run: "+err.Error(), sandbox.UnavailableFix)
+	}
+	var broken []string
+	for _, b := range bounds {
+		if !b.Held {
+			broken = append(broken, b.Name)
+		}
+	}
+	var res Result
+	if len(broken) > 0 {
+		res = problem(StatusProblem, "the check sandbox let through "+strings.Join(broken, ", "),
+			"checks can't run until every boundary holds: report this macOS version and the self-test's detail (prodcaptain doctor --json) as a ProdCaptain issue (ADR-014)")
+	} else {
+		res = ok(fmt.Sprintf("the seatbelt holds its %d boundaries", len(bounds)))
+	}
+	res.Detail = bounds
+	return res
 }
 
 // checkCleanWorktree: an edit run starts in a worktree with no changes, so

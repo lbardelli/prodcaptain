@@ -7,7 +7,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"prodcaptain/internal/ghx"
@@ -53,6 +56,31 @@ func (r Repo) run(ctx context.Context, args []string) (string, error) {
 		return "", &Error{Args: args, Err: err, Stderr: strings.TrimSpace(stderr.String())}
 	}
 	return stdout.String(), nil
+}
+
+// WorktreeTree is the SHA of the tree the worktree holds: HEAD with every
+// change in the worktree, tracked or not, that git doesn't ignore. It is built
+// in a temporary index, so the repository's own index, its refs and HEAD stay
+// as they were; only the objects of the changed files are added.
+func (r Repo) WorktreeTree(ctx context.Context) (string, error) {
+	tmp, err := os.MkdirTemp("", "prodcaptain-index-")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	base := r.Env
+	if base == nil {
+		base = os.Environ()
+	}
+	scratch := r
+	scratch.Env = append(slices.Clone(base), "GIT_INDEX_FILE="+filepath.Join(tmp, "index"))
+	for _, args := range [][]string{{"read-tree", "HEAD"}, {"add", "-A"}} {
+		if _, err := scratch.run(ctx, args); err != nil {
+			return "", err
+		}
+	}
+	out, err := scratch.run(ctx, []string{"write-tree"})
+	return strings.TrimSpace(out), err
 }
 
 // Error is a git command that failed.

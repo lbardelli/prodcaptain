@@ -2,14 +2,18 @@ package doctor
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"prodcaptain/internal/factory/sandbox"
+	"prodcaptain/internal/factory/sandbox/sandboxtest"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/steps"
 )
@@ -29,12 +33,17 @@ func stubTools(t *testing.T, versions map[string]string) string {
 	return dir
 }
 
-// testEnv is a machine with the given PATH and a fresh home.
+// testEnv is a machine with the given PATH and a fresh home, whose check
+// sandbox holds: whether the real seatbelt applies depends on where the test
+// runs, as it can't nest (TestSandboxSelfTest probes it).
 func testEnv(t *testing.T, path string) Env {
 	t.Helper()
 	userHome := t.TempDir()
 	vars := map[string]string{"PATH": path, "HOME": userHome}
-	return Env{GOOS: "darwin", GOARCH: "arm64", Getenv: func(k string) string { return vars[k] }, Home: filepath.Join(userHome, ".prodcaptain")}
+	return Env{GOOS: "darwin", GOARCH: "arm64", Getenv: func(k string) string { return vars[k] }, Home: filepath.Join(userHome, ".prodcaptain"),
+		SandboxSelfTest: func(context.Context) ([]sandbox.Boundary, error) {
+			return []sandbox.Boundary{{Name: "network", Held: true}}, nil
+		}}
 }
 
 func byID(results []Result) map[string]Result {
@@ -429,5 +438,66 @@ func TestPreflightCleanWorktree(t *testing.T) {
 	in.With["class"] = "other"
 	if _, err := pre(context.Background(), in); err == nil {
 		t.Error("an unknown class must be an error")
+	}
+}
+
+// The sandbox self-test is one entry of the shared registry: doctor runs it,
+// and an edit run's preflight.run is refused, with the fix, when the seatbelt
+// can't apply or a boundary doesn't hold. A read-only run doesn't need it.
+func TestSandboxSelfTest(t *testing.T) {
+	t.Parallel()
+	if !slices.Contains(Default.IDs(false), SandboxCheck) {
+		t.Fatalf("doctor's checks %v; want %s among them", Default.IDs(false), SandboxCheck)
+	}
+	root := gitTree(t, map[string]string{"a.txt": "a\n"}, nil)
+	git(t, root, "add", "-A")
+	git(t, root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "c")
+	for _, c := range []struct {
+		name    string
+		bounds  []sandbox.Boundary
+		err     error
+		problem string
+		fix     string
+	}{
+		{name: "nested", err: errors.New("/usr/bin/sandbox-exec can't apply a sandbox here: exit status 71: sandbox_apply: Operation not permitted"), problem: "can't run", fix: "can't nest"},
+		{name: "a boundary let through", bounds: []sandbox.Boundary{{Name: "network", Held: true}, {Name: "writes to .git"}}, problem: "let through writes to .git", fix: "prodcaptain doctor --json"},
+		{name: "held", bounds: []sandbox.Boundary{{Name: "network", Held: true}}},
+	} {
+		e := testEnv(t, "")
+		e.SandboxSelfTest = func(context.Context) ([]sandbox.Boundary, error) { return c.bounds, c.err }
+		got := byID(Default.Doctor(context.Background(), e).Checks)[SandboxCheck]
+		res, err := Default.Preflight(func() (Env, error) { return e, nil })(context.Background(),
+			steps.Input{With: map[string]string{"class": ClassEdit}, WorkingDir: root, ProjectRoot: root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.problem == "" {
+			if got.Status != StatusOK || res.Outcome.Status != steps.StatusOK {
+				t.Errorf("%s: doctor %+v, preflight %+v; want both ok", c.name, got, res.Outcome)
+			}
+			continue
+		}
+		if got.Status != StatusProblem || !strings.Contains(got.Summary, c.problem) || len(got.Problems) != 1 || !strings.Contains(got.Problems[0].Fix, c.fix) {
+			t.Errorf("%s: doctor %+v; want a problem saying %q, with a fix naming %q", c.name, got, c.problem, c.fix)
+		}
+		if res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, SandboxCheck+": ") || !strings.Contains(res.Outcome.Next, c.fix) {
+			t.Errorf("%s: edit preflight %+v; want it refused by the self-test, with its fix", c.name, res.Outcome)
+		}
+		res, err = Default.Preflight(func() (Env, error) { return e, nil })(context.Background(),
+			steps.Input{With: map[string]string{"class": ClassReadOnly}, WorkingDir: root, ProjectRoot: root})
+		if err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Errorf("%s: read-only preflight %+v, %v; want ok", c.name, res.Outcome, err)
+		}
+	}
+}
+
+// On this machine, the real self-test passes wherever the seatbelt applies.
+func TestSandboxSelfTestReal(t *testing.T) {
+	t.Parallel()
+	sandboxtest.Require(t)
+	e := testEnv(t, "")
+	e.SandboxSelfTest = nil
+	if got := checkSandbox(context.Background(), e); got.Status != StatusOK {
+		t.Errorf("the real self-test: %+v; want ok", got)
 	}
 }

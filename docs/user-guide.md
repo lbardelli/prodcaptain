@@ -58,8 +58,9 @@ prodcaptain doctor --json
 | `tool.node` | `node` on your `PATH`. It builds the VS Code extension only, so a missing Node is a warning. | Node 24 from the official macOS installer at nodejs.org |
 | `profiles` | each profile in `~/.prodcaptain/projects/` is valid, and its worktree exists. No profile at all is a warning. | the file and field to correct, or `prodcaptain profile import` |
 | `leak_check` | the leak check below, on the checkout you run `doctor` in, when that checkout is ProdCaptain's source (its `go.mod` declares `module prodcaptain`). Anywhere else it is skipped. A match is listed by path, line and source (staged or working copy); a checkout git can't inspect is a problem. | as `doctor --leak-check` gives it |
+| `sandbox` | the check sandbox's self-test: macOS's seatbelt (`/usr/bin/sandbox-exec`) applies, and its six boundaries hold (see [Checks and the sandbox](#checks-and-the-sandbox)). A seatbelt that can't apply, or a boundary that doesn't hold, is a problem. | run ProdCaptain outside any other sandbox, as the seatbelt can't nest; a boundary that doesn't hold is reported as a ProdCaptain issue |
 
-This build doesn't check sign-ins, billing, `gh`'s scopes or the sandbox yet.
+This build doesn't check sign-ins, billing or `gh`'s scopes yet.
 
 `prodcaptain doctor --leak-check` runs only the leak check. It searches ProdCaptain's shipped folders for the names of your projects, taken from your profiles and from a `leak-terms.txt` beside them, in `~/.prodcaptain` and in Old Factory's `~/.factory`. Without any term it reports `NOT RUN`, which is never a pass.
 
@@ -237,6 +238,23 @@ These rules hold for every agent a run starts.
 - **More in the run folder:** `prompt.md` (the prompt the agent got: the skill and the reference files it requires, then the FACTORY CONTRACT block), `handoff.json` (the agent's validated handoff), `summary.json` (the run's summary, with the handoff's summary, database changes and operator actions under `handoff`) and `guards/` (where git was, HEAD's reflog and the index, before an edit step). `steps/<step>/output.json` is the result of each of ProdCaptain's own steps. A step inside another has its folder inside that one's, and iteration 0 of the loop `fix` is `fix.0`; in a folder name, everything but lower-case letters, digits, `-` and `_` is percent-encoded, and a name over 255 bytes is cut short and ends in `%-` and a hash.
 - **A failed or blocked handoff.** ProdCaptain removes the handoff an earlier session left before each agent launch, so a resumed skill must write its own. With no handoff or an invalid one, write a valid handoff where the step names, then `prodcaptain resume <run>`. To run the skill again instead, or once you have resolved what blocked the agent, end the run first with `prodcaptain abandon <run>`, which releases the worktree claim, then `prodcaptain rerun <run>`. A rerun alone would park behind the old run's claim.
 
+## Checks and the sandbox
+
+Your profile's checks run code an agent has just written, so ProdCaptain runs them in macOS's seatbelt, never with your full rights. This holds for the factory's own checks, the only ones that certify a change, and for the checks an implementing agent runs while it works.
+
+- **What a check can do.** It runs as `/bin/sh -c <command>` in the worktree, and can read and write there, except in `.git`, which it can't write. It can also write in its check home and in the temporary folders (`TMPDIR` and `/tmp`).
+- **What it can't.** It can't read anything else in your home folder, except the folders on your `PATH` and the toolchain around each `bin` folder there, such as `~/sdk/go1.27.5`. Your credential paths are always denied: `~/.ssh`, `~/.config/gh`, `~/.gitconfig`, `~/.git-credentials`, `~/.netrc`, the Claude and Codex sign-in folders, your keychains and ProdCaptain's `accounts/`, among others. Keychain lookups are denied too.
+- **Network.** A check has no network, except to your own machine (`localhost`), unless the profile sets `"network": true` on it. `prodcaptain profile import --network <id,...>` sets it. When a check without it fails with a network error, its next action says "this check may need `network: true`".
+- **The check home.** In the sandbox, `HOME` is `~/.prodcaptain/checkhome/<project>/`, so build and module caches stay there between runs. It is safe to delete. A check's environment keeps only `PATH`, `LANG`, `TERM`, `TMPDIR`, `USER`, `LOGNAME`, `SHELL` and the `LC_*` variables, and adds `PRODCAPTAIN_IN_SANDBOX=1`.
+- **The self-test.** `doctor`, and the start of every run that edits files, probe six boundaries: writes outside the worktree, writes to `.git`, reads of `~/.config/gh`, reads of other files in your home folder, the network and the Keychain. If the seatbelt can't apply, or a boundary doesn't hold, the run is refused with the fix. The seatbelt can't nest: inside another sandbox, such as Codex's, it can't apply at all.
+- **First setup.** Some checks fail in the sandbox at first. A check that downloads dependencies needs `network: true`. Caches and toolchains your commands expect under your home folder aren't readable, so point them into the worktree or the check home, or onto `PATH`.
+
+### The records
+
+- **Certification.** The factory's checks run on the candidate tree: the worktree's HEAD with every change git doesn't ignore. Each check's result is in the run folder's `checks/<tree-sha>/<id>.json`, with its output in `<id>.out` beside it. A check with a `not_applicable_reason` isn't run, and is recorded `NOT_APPLICABLE`.
+- **What a delivery needs.** Before a delivery, every required check must have passed, or be `NOT_APPLICABLE`, on the tree being delivered. A missing check is never a pass. Nor is a stale one, which ran on an earlier tree.
+- **An agent's checks.** During an edit step, the agent may run `prodcaptain check <id>`, for the run that holds the worktree. Its checks always run without network. Their records go in `agent-checks/<id>.json` with `"delivery_evidence": false`: they help the agent, and never certify anything.
+
 ## What this build doesn't do yet
 
 - Run a skill read-only, or one that talks with you.
@@ -251,6 +269,7 @@ These rules hold for every agent a run starts.
 In an interactive step you work with the agent in its own terminal session. ProdCaptain finds out that the step is done through a command the agent runs, not one you run:
 
 - `prodcaptain step complete` ends the agent's current step. The agent runs it when you and it agree that the step is done.
+- `prodcaptain check <id>` runs one of the profile's checks in the sandbox, for an implementing agent (see [Checks and the sandbox](#checks-and-the-sandbox)). It fails with the kind `check_failed` when the check fails, and with `check_refused` when it can't run the check: no run holds the worktree, the check is unknown, or the sandbox can't apply.
 - The `prodcaptain internal` commands are started by ProdCaptain, and by the hooks it gives to the agent CLIs. `prodcaptain internal drive <run folder> <state>` is a run's driver; it runs the run only if nothing has changed the run since the command that started it read it. `<state>` names the `state.json` that command read.
 
 Outside an interactive step, `step complete` fails with the kind `control_error` and changes nothing.

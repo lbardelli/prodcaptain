@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"prodcaptain/internal/factory/sandbox"
 )
 
 // The status of one check's result. Only a problem fails doctor or refuses a
@@ -28,6 +30,9 @@ type Env struct {
 	// Worktree is the run's checkout. When set, the profiles check reads
 	// only the profile that names it; doctor leaves it empty and checks all.
 	Worktree string
+	// SandboxSelfTest probes the check sandbox's boundaries; nil is
+	// sandbox.SelfTest with /usr/bin/sandbox-exec.
+	SandboxSelfTest func(context.Context) ([]sandbox.Boundary, error)
 }
 
 // Problem is one thing wrong, with the one action that fixes it.
@@ -154,6 +159,7 @@ func newDefault() *Registry {
 	}
 	r.Add(Check{ID: "profiles", Run: checkProfiles})
 	r.Add(Check{ID: "leak_check", Run: checkLeak})
+	r.Add(Check{ID: SandboxCheck, Run: checkSandbox})
 	r.Add(Check{ID: "worktree.clean", RunOnly: true, Run: checkCleanWorktree})
 	return r
 }
