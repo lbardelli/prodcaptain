@@ -62,7 +62,7 @@ Once released, ProdCaptain will need:
 | [docs/factory-workflow.md](docs/factory-workflow.md) | How ProdCaptain is built with the factory skills |
 | [docs/imports.md](docs/imports.md) | Where each file imported from Old Factory and the absorbed engine came from |
 | [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md) | The original project overview |
-| [docs/research/](docs/research/) | Research on reusing Old Factory and its engine |
+| [docs/research/](docs/research/) | Research on reusing Old Factory and its engine, and each stage's test audit |
 
 Where the Release 1 plan and the solution architecture disagree, the solution architecture wins, and the GitHub issues follow it. The user guide, [docs/user-guide.md](docs/user-guide.md), gains a section with each stage.
 
