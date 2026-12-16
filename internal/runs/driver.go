@@ -69,6 +69,7 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 	if err != nil {
 		return err
 	}
+	var finishErr error
 	opts := &runner.Options{
 		SessionDir: dir, WorkingDir: run.Worktree, ProjectRoot: run.Worktree,
 		Context: ctx, ProfileStore: store, GlobExpander: glob{dir: run.Worktree}, Log: logger{out},
@@ -79,7 +80,10 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 			}
 			return err
 		}},
-		PostFinalizationHook: func(s runner.PostFinalizationSummary) error { return finish(dir, s) },
+		PostFinalizationHook: func(s runner.PostFinalizationSummary) error {
+			finishErr = finish(dir, s)
+			return finishErr
+		},
 		CheckLocked: func() error {
 			if err := checkDrivable(run, dir, seen, fresh); err != nil {
 				return err
@@ -116,8 +120,15 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 	}
 	result := runner.ExecuteFromHandle(h, opts)
 	fmt.Fprintf(out, "prodcaptain: run %s ended: %s\n", run.ID, result)
+	if finishErr != nil {
+		return fmt.Errorf("the run ended (%s), but its end was not fully recorded; run prodcaptain stop %s to finish recording it: %w", result, run.ID, finishErr)
+	}
 	return nil
 }
+
+// writeClosedMarker closes a run whose lock the caller holds. It is a variable
+// so a test can make it fail.
+var writeClosedMarker = runlock.WriteClosedMarker
 
 // finish records how the run ended, and closes a completed run with the
 // closed marker. The engine calls it while it still holds the run lock.
@@ -136,7 +147,7 @@ func finish(dir string, s runner.PostFinalizationSummary) error {
 		}
 	})
 	if err == nil && s.Park == nil && s.Result == runner.ResultSuccess {
-		err = runlock.WriteClosedMarker(dir)
+		err = writeClosedMarker(dir)
 	}
 	return err
 }

@@ -62,8 +62,9 @@ func allow(info Info, action string) error {
 // stopped as one with no driver is. A run with no driver, interrupted or
 // parked, is recorded stopped, after its orphaned process groups are ended.
 // Stopping a run that is not active reports its status and changes nothing,
-// except that it ends the process groups the run still records. Stop reports
-// success only once the run records no process group.
+// except that it ends the process groups the run still records and writes the
+// closed marker a completed run lacks. Stop reports success only once the run
+// records no process group.
 func Stop(dir string) (Info, error) {
 	info, err := Status(dir)
 	if err != nil || info.Status != Running {
@@ -102,7 +103,16 @@ func stopIdle(dir string, info Info, err error) (Info, error) {
 		return info, err
 	}
 	if !slices.Contains(info.Actions, ActionStop) {
-		// Not active: nothing to stop, but the groups a driver could not end.
+		// Not active: nothing to stop, but what its driver could not finish.
+		if info.Status == Completed {
+			if closed, err := runlock.IsClosed(dir); err != nil {
+				return info, err
+			} else if !closed {
+				if err := runlock.Close(dir); err != nil {
+					return info, err
+				}
+			}
+		}
 		if groups, err := recordedGroups(dir); err != nil || len(groups) == 0 {
 			return info, err
 		}
@@ -195,7 +205,7 @@ func Rerun(dir string, spec Spec, o LaunchOptions) (Info, error) {
 	spec.Workflow, spec.Params, spec.Project, spec.Worktree, spec.Parent = info.Workflow, info.Params, info.Project, info.Worktree, info.ID
 	newDir, run, err := Create(spec)
 	if err != nil {
-		return Info{}, err
+		return Info{Run: run, Dir: newDir}, err
 	}
 	launched, err := Launch(newDir, o)
 	if launched.ID == "" {
@@ -299,8 +309,8 @@ func endGroups(groups []model.ProcessGroup) error {
 
 // endOrphan ends a process group a driver left, with SIGTERM and then SIGKILL
 // 3 s later, only while its leader's start time is the recorded one: a PID
-// that now names another process is left alone. It is a variable so a test
-// can make a cleanup fail.
+// that now names another process is left alone, and a group that outlived its
+// leader is an error. It is a variable so a test can make a cleanup fail.
 var endOrphan = func(g model.ProcessGroup) error {
 	return interactive.CleanupProcess(interactive.ProcessMetadata{
 		ChildPID: g.PID, PGID: g.PGID, StartTime: g.StartTime,

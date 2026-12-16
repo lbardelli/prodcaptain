@@ -689,6 +689,105 @@ func TestOrphanGroupMemberOutlivesLeader(t *testing.T) {
 	}
 }
 
+// J5.2, J5.3: a group whose leader is gone while a member still runs can't be
+// identified by its start time. Stop and the driver leave it alone, report an
+// error that names it and keep it recorded; once it has ended, stop succeeds.
+func TestOrphanGroupWithoutLeader(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	dir := f.create(t, gateFlow("x"), nil)
+	group, leaderEnded := startGroup(t, "sleep 60 & sleep 0.5")
+	<-leaderEnded
+	if groupGone(group.PGID) {
+		t.Fatal("the group has no member left, so the test proves nothing")
+	}
+	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Groups = []model.ProcessGroup{group} }); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Stop(dir); !errors.Is(err, interactive.ErrLeaderGone) || !strings.Contains(err.Error(), strconv.Itoa(group.PGID)) {
+		t.Fatalf("stop with a leaderless group = %v, want ErrLeaderGone naming group %d", err, group.PGID)
+	}
+	if err := Drive(context.Background(), dir, Interrupted, io.Discard); !errors.Is(err, interactive.ErrLeaderGone) {
+		t.Fatalf("a driver with a leaderless group = %v, want ErrLeaderGone", err)
+	}
+	wantOut(t, f, "")
+	if groupGone(group.PGID) {
+		t.Error("a group that could not be identified was ended")
+	}
+	info, err := Status(dir)
+	wantStatus(t, info, err, Interrupted)
+	if l := lifecycle(t, dir); len(l.Groups) != 1 {
+		t.Errorf("the run records groups %+v, want the group kept", l.Groups)
+	}
+
+	if err := syscall.Kill(-group.PGID, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	info, err = Stop(dir)
+	wantStatus(t, info, err, Stopped)
+	if l := lifecycle(t, dir); len(l.Groups) != 0 {
+		t.Errorf("the stopped run still records groups %+v", l.Groups)
+	}
+}
+
+// A completed run whose closed marker could not be written reports it, and
+// stop writes the marker.
+// Not parallel: it replaces writeClosedMarker.
+func TestStopWritesAMissingClosedMarker(t *testing.T) {
+	f := newFixture(t)
+	if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := f.create(t, gateFlow("ran"), nil)
+	actual := writeClosedMarker
+	t.Cleanup(func() { writeClosedMarker = actual })
+	failure := errors.New("injected marker failure")
+	writeClosedMarker = func(string) error { return failure }
+	if err := Drive(context.Background(), dir, Interrupted, io.Discard); !errors.Is(err, failure) || !strings.Contains(err.Error(), "prodcaptain stop") {
+		t.Fatalf("a driver that can't write the marker = %v, want the failure and the command that repairs it", err)
+	}
+	wantOut(t, f, "ran\n")
+	info, err := Status(dir)
+	wantStatus(t, info, err, Completed)
+	if closed, err := runlock.IsClosed(dir); closed || err != nil {
+		t.Fatalf("the run is closed (%v, %v), so the test proves nothing", closed, err)
+	}
+
+	info, err = Stop(dir)
+	wantStatus(t, info, err, Completed)
+	if closed, err := runlock.IsClosed(dir); !closed || err != nil {
+		t.Errorf("stop left the completed run without its marker (%v, %v)", closed, err)
+	}
+}
+
+// A rerun whose folder exists but could not be made durable names the new run,
+// which can be resumed.
+// Not parallel: it replaces syncRunsDir.
+func TestRerunNamesARunItCouldNotSync(t *testing.T) {
+	f := newFixture(t)
+	if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := f.create(t, gateFlow("ran"), nil)
+	first, err := Launch(dir, LaunchOptions{Wait: true})
+	wantStatus(t, first, err, Completed)
+
+	actual := syncRunsDir
+	t.Cleanup(func() { syncRunsDir = actual })
+	failure := errors.New("injected sync failure")
+	syncRunsDir = func(string) error { return failure }
+	again, err := Rerun(dir, f.spec(gateFlow("ran"), nil), LaunchOptions{Wait: true})
+	if !errors.Is(err, failure) || again.ID == "" || again.ID == first.ID || again.Parent != first.ID {
+		t.Fatalf("rerun with a failed sync = %s (parent %q), %v; want the failure naming a new run", again.ID, again.Parent, err)
+	}
+	if found, err := Find(f.home, again.ID); err != nil || found != again.Dir {
+		t.Errorf("the new run %s is at %q, %v; want %s", again.ID, found, err, again.Dir)
+	}
+	info, err := Resume(again.Dir, LaunchOptions{Wait: true})
+	wantStatus(t, info, err, Completed)
+}
+
 // J5.3: when an orphaned group can't be ended, abandon records nothing: the
 // run stays open with its groups recorded, and the retry ends them. A driver
 // runs nothing and records nothing either.

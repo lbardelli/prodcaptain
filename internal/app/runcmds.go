@@ -150,10 +150,13 @@ func (a *app) runStart(home string, f runFlags) (any, error) {
 	}
 	spec.Workflow, spec.Params = f.words[0], params
 	dir, run, err := runs.Create(spec)
+	a.runID = run.ID // set even on an error, once the run's folder exists
+	if err != nil && run.ID != "" {
+		return nil, runError(err, run.ID)
+	}
 	if err != nil {
 		return nil, errf(KindInvalidInput, "%v", err)
 	}
-	a.runID = run.ID
 	info, err := runs.Launch(dir, runs.LaunchOptions{Wait: f.wait, Foreground: f.foreground, Out: a.errOut})
 	if err != nil {
 		return nil, runError(err, run.ID)

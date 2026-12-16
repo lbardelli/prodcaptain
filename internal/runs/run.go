@@ -130,11 +130,15 @@ func Create(s Spec) (dir string, run Run, err error) {
 	if err := os.Rename(building, folder); err != nil {
 		return "", Run{}, fmt.Errorf("publish the run: %w", err)
 	}
-	if err := stateio.SyncDirectory(parent); err != nil {
-		return "", Run{}, err
+	if err := syncRunsDir(parent); err != nil {
+		return folder, run, fmt.Errorf("the run %s was created but not started: %w", run.ID, err)
 	}
 	return folder, run, nil
 }
+
+// syncRunsDir makes a published run durable. It is a variable so a test can
+// make it fail.
+var syncRunsDir = stateio.SyncDirectory
 
 // stagingDir is the folder, in a project's runs folder, where Create builds a
 // run. Find and List look for run.json one level higher, so they never see a
