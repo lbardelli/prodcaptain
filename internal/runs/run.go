@@ -77,29 +77,38 @@ type Spec struct {
 // RunsDir is the folder of every project's runs.
 func RunsDir(home string) string { return filepath.Join(home, "runs") }
 
+// check refuses a spec no run can start from: a run keeps its workflow,
+// parameters and pins, so one its driver refuses could never start. It writes
+// nothing, and returns the workflow's path in the content.
+func (s Spec) check() (file string, err error) {
+	if !validName(s.Project) {
+		return "", fmt.Errorf("invalid project id %q", s.Project)
+	}
+	if info, err := os.Stat(s.Worktree); err != nil || !info.IsDir() {
+		return "", fmt.Errorf("the worktree %s is not a folder", s.Worktree)
+	}
+	if file, err = findWorkflow(s.Content, s.Workflow); err != nil {
+		return "", err
+	}
+	if err := checkParams(s.Content, file, s.Params); err != nil {
+		return "", err
+	}
+	if _, err := config.FromPins(s.Pins.Effective().Roles); err != nil {
+		return "", fmt.Errorf("the run's pins, from the settings and profile: %w", err)
+	}
+	return file, nil
+}
+
 // Create makes a new run's folder before anything runs (ADR-003): the
 // snapshot of the content with its manifest, run.json and the first pins. Its
 // state says running, so a driver that never starts leaves it interrupted,
-// and resume starts it. The workflow's parameters and the pins are checked
-// before anything is written: a run keeps both, so one its driver refuses
-// could never start. The folder is built under the project's staging folder,
-// which Find and List don't search, and moved into place whole.
+// and resume starts it. The spec is checked before anything is written. The
+// folder is built under the project's staging folder, which Find and List
+// don't search, and moved into place whole.
 func Create(s Spec) (dir string, run Run, err error) {
-	if !validName(s.Project) {
-		return "", Run{}, fmt.Errorf("invalid project id %q", s.Project)
-	}
-	if info, err := os.Stat(s.Worktree); err != nil || !info.IsDir() {
-		return "", Run{}, fmt.Errorf("the worktree %s is not a folder", s.Worktree)
-	}
-	file, err := findWorkflow(s.Content, s.Workflow)
+	file, err := s.check()
 	if err != nil {
 		return "", Run{}, err
-	}
-	if err := checkParams(s.Content, file, s.Params); err != nil {
-		return "", Run{}, err
-	}
-	if _, err := config.FromPins(s.Pins.Effective().Roles); err != nil {
-		return "", Run{}, fmt.Errorf("the run's pins, from the settings and profile: %w", err)
 	}
 	run = Run{
 		ID: newID(), Workflow: s.Workflow, WorkflowFile: file,
@@ -111,6 +120,7 @@ func Create(s Spec) (dir string, run Run, err error) {
 	}
 	parent := filepath.Join(RunsDir(s.Home), s.Project)
 	staging := filepath.Join(parent, stagingDir)
+	holders := runHolders(s.Home, parent)
 	if err := os.MkdirAll(staging, 0o700); err != nil {
 		return "", Run{}, err
 	}
@@ -135,14 +145,32 @@ func Create(s Spec) (dir string, run Run, err error) {
 	if err := os.Rename(building, folder); err != nil {
 		return "", Run{}, fmt.Errorf("publish the run: %w", err)
 	}
-	if err := syncRunsDir(parent); err != nil {
-		return folder, run, fmt.Errorf("the run %s was created but not started: %w", run.ID, err)
+	for _, holder := range holders {
+		if err := syncRunsDir(holder); err != nil {
+			return folder, run, fmt.Errorf("the run %s was created but not started: %w", run.ID, err)
+		}
 	}
 	return folder, run, nil
 }
 
-// syncRunsDir makes a published run durable. It is a variable so a test can
-// make it fail.
+// runHolders are the folders Create syncs, so that a published run is still
+// found after a reboot: the project's runs folder, each folder above it up to
+// home, and, when home doesn't exist yet, those above it up to the first that
+// does. Those up to home are listed even when they exist: a Create that failed
+// or still runs may have made them and not synced them.
+func runHolders(home, project string) []string {
+	holders := []string{project, RunsDir(home), home}
+	for dir := home; filepath.Dir(dir) != dir; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		holders = append(holders, filepath.Dir(dir))
+	}
+	return holders
+}
+
+// syncRunsDir makes the entries of a folder that holds runs durable. It is a
+// variable so a test can see what is synced, and make it fail.
 var syncRunsDir = stateio.SyncDirectory
 
 // syncSnapshotPath makes one file or folder of a snapshot durable. It is a

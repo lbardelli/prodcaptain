@@ -291,7 +291,11 @@ func TestAcquire(t *testing.T) {
 	})
 
 	t.Run("sweeps stale lock-*.tmp files on acquire", func(t *testing.T) {
-		dir := t.TempDir()
+		// The folder's name has pattern characters, which are taken as they are.
+		dir := filepath.Join(t.TempDir(), `r[u]n*?\`)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 		staleTmp := filepath.Join(dir, "lock-abandoned.tmp")
 		if err := os.WriteFile(staleTmp, []byte("leftover\n"), 0o600); err != nil {
 			t.Fatalf("seed tmp: %v", err)

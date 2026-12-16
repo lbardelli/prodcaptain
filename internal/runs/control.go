@@ -175,7 +175,7 @@ func driverPID(dir string) (int, error) {
 }
 
 // Resume checks that the run in dir may continue and starts its driver. The
-// driver checks again, under the run lock, that the run still has the status
+// driver checks again, under the run lock, that the run still has the state
 // seen here, ends the process groups an earlier driver left, and re-runs the
 // incomplete step from the run's snapshot.
 func Resume(dir string, o LaunchOptions) (Info, error) {
@@ -186,22 +186,27 @@ func Resume(dir string, o LaunchOptions) (Info, error) {
 	if err := allow(info, ActionResume); err != nil {
 		return info, err
 	}
-	return launch(dir, info.Status, o)
+	return launch(dir, info.stamp, o)
 }
 
 // Rerun starts a new run of the run in dir's workflow, with its parameters,
-// project and worktree, from the content and pins in spec. It first ends the
-// process groups the old run still records, and creates no run when one can't
-// be ended: it would share the worktree with the new run's steps. The new run
-// names the old one as its parent. The built-in steps find what the old run
-// left in git and on GitHub, and reuse it. Once the new run exists, the Info
-// returned is the new run's, even when its launch fails; before, it is empty.
+// project and worktree, from the content and pins in spec. Once it has checked
+// what the new run starts from, it ends the process groups the old run still
+// records, and creates no run when one can't be ended: it would share the
+// worktree with the new run's steps. The new run names the old one as its
+// parent. The built-in steps find what the old run left in git and on GitHub,
+// and reuse it. Once the new run exists, the Info returned is the new run's,
+// even when its launch fails; before, it is empty.
 func Rerun(dir string, spec Spec, o LaunchOptions) (Info, error) {
 	info, err := Status(dir)
 	if err != nil {
 		return Info{}, err
 	}
 	if err := allow(info, ActionRerun); err != nil {
+		return Info{}, err
+	}
+	spec.Workflow, spec.Params, spec.Project, spec.Worktree, spec.Parent = info.Workflow, info.Params, info.Project, info.Worktree, info.ID
+	if _, err := spec.check(); err != nil {
 		return Info{}, err
 	}
 	if groups, err := recordedGroups(dir); err != nil {
@@ -211,7 +216,6 @@ func Rerun(dir string, spec Spec, o LaunchOptions) (Info, error) {
 			return Info{}, err
 		}
 	}
-	spec.Workflow, spec.Params, spec.Project, spec.Worktree, spec.Parent = info.Workflow, info.Params, info.Project, info.Worktree, info.ID
 	newDir, run, err := Create(spec)
 	if err != nil {
 		return Info{Run: run, Dir: newDir}, err

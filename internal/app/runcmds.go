@@ -320,12 +320,12 @@ func runError(err error, id string) error {
 	}
 }
 
-// internalDrive runs `prodcaptain internal drive <run-dir> <status>`, the
-// detached driver that run, resume and rerun start, with the status the
-// command saw. A shutdown signal stops the run.
+// internalDrive runs `prodcaptain internal drive <run-dir> <state>`, the detached
+// driver that run, resume and rerun start, with the stamp of the run's state
+// the command saw. A shutdown signal stops the run.
 func (a *app) internalDrive(args []string) (any, error) {
 	if len(args) != 2 {
-		return nil, errf(KindInvalidInput, "usage: prodcaptain internal drive <run-dir> <status>")
+		return nil, errf(KindInvalidInput, "usage: prodcaptain internal drive <run-dir> <state>")
 	}
 	ctx, stop := engine.ShutdownSignalContext()
 	defer stop()

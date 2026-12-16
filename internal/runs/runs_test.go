@@ -140,6 +140,17 @@ func lifecycle(t *testing.T, dir string) model.Lifecycle {
 	return state.Lifecycle
 }
 
+// stampOf is the stamp of the run's state, as a command reads it before it
+// launches a driver.
+func stampOf(t *testing.T, dir string) string {
+	t.Helper()
+	info, err := Status(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.stamp
+}
+
 // startGroup starts a shell script in its own group, as a step's process is,
 // and reaps its leader when it ends, so an ended group is gone at once.
 func startGroup(t *testing.T, script string) (model.ProcessGroup, <-chan struct{}) {
@@ -358,7 +369,7 @@ func TestCompletedRunIsClosedByTheNextDriver(t *testing.T) {
 	if err := stateio.WriteState(&state, dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := Drive(context.Background(), dir, Completed, io.Discard); err != nil {
+	if err := Drive(context.Background(), dir, stampOf(t, dir), io.Discard); err != nil {
 		t.Fatalf("a driver on a completed run = %v, want it to record the run completed", err)
 	}
 	info, err := Status(dir)
@@ -736,7 +747,7 @@ func TestOrphanGroupWithoutLeader(t *testing.T) {
 	if _, err := Stop(dir); !errors.Is(err, interactive.ErrLeaderGone) || !strings.Contains(err.Error(), strconv.Itoa(group.PGID)) {
 		t.Fatalf("stop with a leaderless group = %v, want ErrLeaderGone naming group %d", err, group.PGID)
 	}
-	if err := Drive(context.Background(), dir, Interrupted, io.Discard); !errors.Is(err, interactive.ErrLeaderGone) {
+	if err := Drive(context.Background(), dir, stampOf(t, dir), io.Discard); !errors.Is(err, interactive.ErrLeaderGone) {
 		t.Fatalf("a driver with a leaderless group = %v, want ErrLeaderGone", err)
 	}
 	wantOut(t, f, "")
@@ -772,7 +783,7 @@ func TestStopWritesAMissingClosedMarker(t *testing.T) {
 	t.Cleanup(func() { writeClosedMarker = actual })
 	failure := errors.New("injected marker failure")
 	writeClosedMarker = func(string) error { return failure }
-	if err := Drive(context.Background(), dir, Interrupted, io.Discard); !errors.Is(err, failure) || !strings.Contains(err.Error(), "prodcaptain stop") {
+	if err := Drive(context.Background(), dir, stampOf(t, dir), io.Discard); !errors.Is(err, failure) || !strings.Contains(err.Error(), "prodcaptain stop") {
 		t.Fatalf("a driver that can't write the marker = %v, want the failure and the command that repairs it", err)
 	}
 	wantOut(t, f, "ran\n")
@@ -816,7 +827,7 @@ func TestRerunNamesARunItCouldNotSync(t *testing.T) {
 	wantStatus(t, info, err, Completed)
 
 	// So does one whose driver fails: the worktree goes once the run exists.
-	syncRunsDir = func(string) error { return os.Remove(f.worktree) }
+	syncRunsDir = func(string) error { return os.RemoveAll(f.worktree) }
 	failed, err := Rerun(dir, f.spec(gateFlow("ran"), nil), LaunchOptions{Foreground: true, Out: io.Discard})
 	if err == nil || failed.ID == "" || failed.ID == first.ID || failed.Parent != first.ID {
 		t.Fatalf("rerun with a failing driver = %s (parent %q), %v; want an error naming a new run whose parent is %s", failed.ID, failed.Parent, err, first.ID)
@@ -869,6 +880,34 @@ func TestCreateSyncsTheSnapshot(t *testing.T) {
 	}
 }
 
+// ADR-003: a published run is found again after a reboot, so every folder that
+// holds it is synced: up to home always, as an earlier Create may have left
+// them unsynced, and above home up to the first folder that existed.
+// Not parallel: it replaces syncRunsDir.
+func TestCreateSyncsTheFoldersAboveTheRun(t *testing.T) {
+	f := newFixture(t)
+	existing := filepath.Dir(f.home)
+	f.home = filepath.Join(existing, "new", "home")
+	actual := syncRunsDir
+	t.Cleanup(func() { syncRunsDir = actual })
+	var synced []string
+	syncRunsDir = func(path string) error {
+		if list, err := List(f.home); err != nil || len(list) == 0 {
+			t.Errorf("%s was synced before the run was published (%v)", path, err)
+		}
+		synced = append(synced, path)
+		return actual(path)
+	}
+	toHome := []string{filepath.Join(f.home, "runs", "sample"), filepath.Join(f.home, "runs"), f.home}
+	for _, want := range [][]string{append(slices.Clone(toHome), filepath.Dir(f.home), existing), toHome} {
+		synced = nil
+		f.create(t, gateFlow("x"), nil)
+		if !slices.Equal(synced, want) {
+			t.Errorf("Create synced %q, want %q", synced, want)
+		}
+	}
+}
+
 // J5.3: when an orphaned group can't be ended, abandon records nothing: the
 // run stays open with its groups recorded, and the retry ends them. A driver
 // runs nothing and records nothing either.
@@ -891,7 +930,7 @@ func TestOrphanCleanupFailureKeepsGroups(t *testing.T) {
 	if _, err := Abandon(dir); !errors.Is(err, failure) {
 		t.Fatalf("abandon with a failed cleanup = %v, want the failure", err)
 	}
-	if err := Drive(context.Background(), dir, Interrupted, io.Discard); !errors.Is(err, failure) {
+	if err := Drive(context.Background(), dir, stampOf(t, dir), io.Discard); !errors.Is(err, failure) {
 		t.Fatalf("a driver with a failed cleanup = %v, want the failure", err)
 	}
 	wantOut(t, f, "")
@@ -938,13 +977,14 @@ func TestSettleRechecksUnderLock(t *testing.T) {
 	wantStatus(t, info, err, Completed)
 }
 
-// F1: a driver that paused between reading a fresh run and taking its lock
-// re-checks the run under the lock. It runs nothing once another command has
-// abandoned or stopped the run, or another driver has completed it.
-func TestDelayedFreshDriver(t *testing.T) {
+// F1: a driver that paused between reading a run and taking its lock re-checks
+// the run under the lock. It runs nothing once another command has abandoned
+// or stopped the run, or another driver has completed it.
+func TestDelayedDriver(t *testing.T) {
 	t.Parallel()
-	raceFrom := func(t *testing.T, dir, seen string, meanwhile func()) error {
+	race := func(t *testing.T, dir string, meanwhile func()) error {
 		t.Helper()
+		seen := stampOf(t, dir)
 		paused, resume, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 		go func() {
 			done <- driveRun(context.Background(), dir, seen, io.Discard, func() { close(paused); <-resume })
@@ -953,10 +993,6 @@ func TestDelayedFreshDriver(t *testing.T) {
 		meanwhile()
 		close(resume)
 		return <-done
-	}
-	race := func(t *testing.T, dir string, meanwhile func()) error {
-		t.Helper()
-		return raceFrom(t, dir, Interrupted, meanwhile)
 	}
 	gated := func(t *testing.T) (fixture, string) {
 		f := newFixture(t)
@@ -1009,48 +1045,87 @@ func TestDelayedFreshDriver(t *testing.T) {
 		wantStatus(t, info, err, Completed)
 	})
 
-	// J5.2: a driver whose setup fails, here because the worktree is gone,
-	// records that only on a run that is still as it found it.
 	stop := func(t *testing.T, dir string) {
 		t.Helper()
 		info, err := Stop(dir)
 		wantStatus(t, info, err, Stopped)
 	}
+	// parkAndStop leaves the run stopped at its gate, whose file is gone.
+	parkAndStop := func(t *testing.T, f fixture, dir string) {
+		t.Helper()
+		if err := os.Remove(f.gate); err != nil {
+			t.Fatal(err)
+		}
+		info, err := Launch(dir, LaunchOptions{Wait: true})
+		wantStatus(t, info, err, string(model.ParkBlocked))
+		stop(t, dir)
+	}
+	resumeAndStop := func(t *testing.T, dir string) {
+		t.Helper()
+		info, err := Resume(dir, LaunchOptions{Wait: true})
+		wantStatus(t, info, err, string(model.ParkBlocked))
+		stop(t, dir)
+	}
+
+	// J5.2: a newer stop stands, though the run shows stopped as it did to the
+	// command that launched the driver. The run could go on: its gate is open.
+	newerStop := func(t *testing.T, drive func(t *testing.T, dir string, meanwhile func()) error) {
+		t.Parallel()
+		f, dir := gated(t)
+		parkAndStop(t, f, dir)
+		var left model.Lifecycle
+		err := drive(t, dir, func() {
+			resumeAndStop(t, dir)
+			left = lifecycle(t, dir)
+			if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if !errors.Is(err, errChanged) {
+			t.Errorf("the delayed driver = %v, want errChanged", err)
+		}
+		wantOut(t, f, "")
+		if now := lifecycle(t, dir); !reflect.DeepEqual(now, left) {
+			t.Errorf("the delayed driver changed the run's record from %+v to %+v", left, now)
+		}
+		info, err := Resume(dir, LaunchOptions{Wait: true}) // a new resume continues it
+		wantStatus(t, info, err, Completed)
+		wantOut(t, f, "ran\n")
+	}
+	t.Run("resumed and stopped again before the lock", func(t *testing.T) { newerStop(t, race) })
+	t.Run("resumed and stopped again before the driver's first look", func(t *testing.T) {
+		newerStop(t, func(t *testing.T, dir string, meanwhile func()) error {
+			seen := stampOf(t, dir)
+			meanwhile()
+			return Drive(context.Background(), dir, seen, io.Discard)
+		})
+	})
+
+	// J5.2: a driver whose setup fails, here because the worktree is gone,
+	// records that only on a run that is still as its command saw it.
 	for _, c := range []struct {
 		name      string
 		before    func(t *testing.T, f fixture, dir string)
-		seen      string
 		meanwhile func(t *testing.T, f fixture, dir string)
 		want      string
-		refusal   error // nil when the run is as the driver found it
+		refusal   error // nil when the run is as its command saw it
 	}{
-		{name: "nothing meanwhile", seen: Interrupted, want: Failed},
-		{name: "stopped meanwhile", seen: Interrupted, want: Stopped, refusal: errChanged,
+		{name: "nothing meanwhile", want: Failed},
+		{name: "stopped meanwhile", want: Stopped, refusal: errChanged,
 			meanwhile: func(t *testing.T, _ fixture, dir string) { stop(t, dir) }},
-		{name: "abandoned meanwhile", seen: Interrupted, want: Abandoned, refusal: ErrClosed,
+		{name: "abandoned meanwhile", want: Abandoned, refusal: ErrClosed,
 			meanwhile: func(t *testing.T, _ fixture, dir string) {
 				result, err := Abandon(dir)
 				wantStatus(t, result.Info, err, Abandoned)
 			}},
-		{name: "completed meanwhile", seen: Interrupted, want: Completed, refusal: runner.ErrAlreadyCompleted,
+		{name: "completed meanwhile", want: Completed, refusal: runner.ErrAlreadyCompleted,
 			meanwhile: func(t *testing.T, _ fixture, dir string) {
 				info, err := Launch(dir, LaunchOptions{Wait: true})
 				wantStatus(t, info, err, Completed)
 			}},
-		{name: "resumed and stopped again meanwhile", seen: Stopped, want: Stopped, refusal: errChanged,
-			before: func(t *testing.T, f fixture, dir string) {
-				if err := os.Remove(f.gate); err != nil {
-					t.Fatal(err)
-				}
-				info, err := Launch(dir, LaunchOptions{Wait: true})
-				wantStatus(t, info, err, string(model.ParkBlocked))
-				stop(t, dir)
-			},
-			meanwhile: func(t *testing.T, _ fixture, dir string) {
-				info, err := Resume(dir, LaunchOptions{Wait: true})
-				wantStatus(t, info, err, string(model.ParkBlocked))
-				stop(t, dir)
-			}},
+		{name: "resumed and stopped again meanwhile", want: Stopped, refusal: errChanged,
+			before:    parkAndStop,
+			meanwhile: func(t *testing.T, _ fixture, dir string) { resumeAndStop(t, dir) }},
 	} {
 		t.Run("setup fails, "+c.name, func(t *testing.T) {
 			t.Parallel()
@@ -1059,7 +1134,7 @@ func TestDelayedFreshDriver(t *testing.T) {
 				c.before(t, f, dir)
 			}
 			var left model.Lifecycle
-			err := raceFrom(t, dir, c.seen, func() {
+			err := race(t, dir, func() {
 				if c.meanwhile != nil {
 					c.meanwhile(t, f, dir)
 				}
@@ -1149,7 +1224,7 @@ func TestTerminalParkActions(t *testing.T) {
 			t.Errorf("resume of a %s run at a terminal park = %v, want ErrAttach", c.want, err)
 		}
 		// A driver started on it anyway runs nothing and records nothing.
-		if err := Drive(context.Background(), dir, c.want, io.Discard); !errors.Is(err, ErrAttach) {
+		if err := Drive(context.Background(), dir, stampOf(t, dir), io.Discard); !errors.Is(err, ErrAttach) {
 			t.Errorf("a driver on a %s run at a terminal park = %v, want ErrAttach", c.want, err)
 		}
 		info, err = Status(dir)
@@ -1188,7 +1263,8 @@ func TestRerun(t *testing.T) {
 
 // A rerun ends the process groups the old run still records before it creates
 // the new run, whatever the status the old run ended with. When one can't be
-// ended it creates none, and works once the group is gone.
+// ended it creates none, and works once the group is gone. A rerun refused for
+// what the new run would start from leaves the old run as it was.
 func TestRerunEndsRecordedGroups(t *testing.T) {
 	t.Parallel()
 	for _, status := range []model.RunStatus{model.StatusStopped, model.StatusFailed, model.StatusCompleted, model.StatusAbandoned} {
@@ -1232,6 +1308,21 @@ func TestRerunEndsRecordedGroups(t *testing.T) {
 			wantOut(t, f, "ran\n")
 
 			record(group)
+			before := lifecycle(t, dir)
+			badPin := f.spec(gateFlow("ran"), nil)
+			badPin.Pins.Roles = map[string]config.RolePin{"developer": {Provider: "nobody"}}
+			for name, spec := range map[string]Spec{
+				"an invalid pin":         badPin,
+				"a missing workflow":     {Home: f.home, Content: fstest.MapFS{"workflows/README.md": {}}, Pins: f.spec(gateFlow("ran"), nil).Pins},
+				"a new, unset parameter": f.spec(strings.Replace(gateFlow("ran"), "steps:", "  - name: added\nsteps:", 1), nil),
+			} {
+				if again, err := Rerun(dir, spec, LaunchOptions{Wait: true}); err == nil || again.ID != "" {
+					t.Errorf("rerun with %s = run %q, %v; want a refusal and no run", name, again.ID, err)
+				}
+				if now := lifecycle(t, dir); !reflect.DeepEqual(now, before) || groupGone(group.PGID) {
+					t.Fatalf("rerun refused for %s changed the old run from %+v to %+v (group gone: %v)", name, before, now, groupGone(group.PGID))
+				}
+			}
 			again, err = rerun()
 			wantStatus(t, again, err, Completed)
 			if !groupGone(group.PGID) {
@@ -1305,7 +1396,7 @@ func TestAbandonReleasesClaim(t *testing.T) {
 	if _, err := Resume(dir, LaunchOptions{Wait: true}); !errors.Is(err, ErrClosed) {
 		t.Errorf("resume of an abandoned run = %v, want ErrClosed", err)
 	}
-	if err := Drive(context.Background(), dir, Abandoned, os.Stderr); !errors.Is(err, ErrClosed) {
+	if err := Drive(context.Background(), dir, stampOf(t, dir), os.Stderr); !errors.Is(err, ErrClosed) {
 		t.Errorf("a driver started on the abandoned run = %v, want ErrClosed", err)
 	}
 	result, err = Abandon(dir)

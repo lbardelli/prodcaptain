@@ -28,20 +28,19 @@ import (
 // ErrClosed refuses to drive or resume an abandoned run.
 var ErrClosed = errors.New("the run was abandoned")
 
-// errChanged refuses a driver whose run another process changed between the
-// driver's first look and the run lock: what that process recorded stands.
+// errChanged refuses a driver whose run another process changed after the
+// command that launched the driver read it: what that process recorded stands.
 var errChanged = errors.New("the run changed while its driver started; nothing was run")
 
 // Drive executes the run in dir until it completes, fails, parks or ctx is
 // canceled, which stops it. It is the driver, `prodcaptain internal drive`: the
 // engine takes the run lock, and every write to the run is made under it.
-// seen is the status the command that launched the driver saw.
+// seen is the stamp of the state the command that launched the driver saw.
 // A run that has not started runs from its snapshot's workflow; one that has
 // resumes from its state, which re-runs its incomplete step in a new agent
 // session. Under the lock, before anything runs, the driver checks again that
-// the run is not closed or completed, not at a terminal park, still has the
-// status seen and is started, or not, as the driver first found it; and it
-// ends the process groups an earlier driver left.
+// the run is not closed or completed, not at a terminal park, and still has
+// the state seen; and it ends the process groups an earlier driver left.
 func Drive(ctx context.Context, dir, seen string, out io.Writer) error {
 	return driveRun(ctx, dir, seen, out, nil)
 }
@@ -53,14 +52,12 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 	if err != nil {
 		return err
 	}
-	asRead, _ := os.Stat(filepath.Join(dir, StateFile)) // nil with no state, which is no file's
 	state, err := readState(dir)
 	if err != nil {
 		return err
 	}
-	fresh := state.WorkflowFile == ""
-	if err := checkDrivable(run, dir, seen, fresh); err != nil {
-		return refuse(run, dir, seen, fresh, asRead, err)
+	if err := checkDrivable(run, dir, seen); err != nil {
+		return refuse(run, dir, seen, err)
 	}
 	pins, err := profile.ReadPins(dir)
 	if err != nil {
@@ -86,7 +83,7 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 			return finishErr
 		},
 		CheckLocked: func() error {
-			if err := checkDrivable(run, dir, seen, fresh); err != nil {
+			if err := checkDrivable(run, dir, seen); err != nil {
 				return err
 			}
 			return endOrphans(dir)
@@ -98,7 +95,7 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 	}
 
 	var h *runner.RunHandle
-	if fresh {
+	if state.WorkflowFile == "" { // the run has not started
 		file := filepath.Join(dir, stateio.SnapshotDir, filepath.FromSlash(run.WorkflowFile))
 		var workflow model.Workflow
 		if workflow, err = loader.LoadWorkflow(file, loader.Options{}); err == nil {
@@ -109,7 +106,7 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 		h, err = runner.PrepareResume(filepath.Join(dir, StateFile), opts)
 	}
 	if err != nil {
-		return refuse(run, dir, seen, fresh, asRead, err)
+		return refuse(run, dir, seen, err)
 	}
 	// The engine holds the run lock now, and the groups an earlier driver
 	// left have ended.
@@ -154,9 +151,10 @@ func finish(dir string, s runner.PostFinalizationSummary) error {
 }
 
 // checkDrivable refuses to drive a run that is completed or closed, that is
-// at a terminal park, whose status is no longer the one the launching command
-// saw, or that was started, or not, unlike the driver found it (fresh).
-func checkDrivable(run Run, dir, seen string, fresh bool) error {
+// at a terminal park, or whose state was written since the launching command
+// saw it. The status alone doesn't say so: a run resumed and stopped again
+// meanwhile has the same one.
+func checkDrivable(run Run, dir, seen string) error {
 	s, err := readSnapshot(dir)
 	if err != nil {
 		return err
@@ -168,7 +166,7 @@ func checkDrivable(run Run, dir, seen string, fresh bool) error {
 		return fmt.Errorf("%w: %s", ErrClosed, run.ID)
 	case l.Park != nil && l.Park.Kind == model.ParkTerminal:
 		return fmt.Errorf("%w: %s", ErrAttach, run.ID)
-	case describe(run, dir, s).Status != seen, fresh != (s.state.WorkflowFile == ""):
+	case s.stamp != seen:
 		return fmt.Errorf("%w: %s", errChanged, run.ID)
 	}
 	return nil
@@ -199,11 +197,8 @@ func endOrphans(dir string) error {
 // a run another process closed or changed meanwhile, one at a terminal park,
 // and one whose orphaned groups could not be ended. The cause may come from
 // before the driver's own check under the lock, so refuse checks there itself
-// that the run is still as the driver first found it. The status alone doesn't
-// say so: a run resumed and stopped again meanwhile has the same one. Every
-// write of the state replaces its file, so asRead, the file the driver read,
-// is still there only when nothing was written since.
-func refuse(run Run, dir, seen string, fresh bool, asRead os.FileInfo, cause error) error {
+// that the run still has the state seen.
+func refuse(run Run, dir, seen string, cause error) error {
 	if errors.Is(cause, runner.ErrAlreadyCompleted) {
 		if err := settle(dir, "", func(l *model.Lifecycle) { l.Status = model.StatusCompleted }); err != nil {
 			return err
@@ -220,11 +215,8 @@ func refuse(run Run, dir, seen string, fresh bool, asRead os.FileInfo, cause err
 		return cause
 	}
 	defer runlock.Delete(dir)
-	if err := checkDrivable(run, dir, seen, fresh); err != nil {
+	if err := checkDrivable(run, dir, seen); err != nil {
 		return errors.Join(err, cause)
-	}
-	if now, err := os.Stat(filepath.Join(dir, StateFile)); err != nil || !os.SameFile(now, asRead) {
-		return errors.Join(fmt.Errorf("%w: %s", errChanged, run.ID), err, cause)
 	}
 	return errors.Join(cause, stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
 		l.Status, l.StatusReason, l.Driver = model.StatusFailed, "the driver could not start the run: "+cause.Error(), nil
@@ -267,11 +259,18 @@ const launchWait = 10 * time.Second
 // without recording how the run ended, or doesn't take the run in time, is an
 // error that points to its log.
 func Launch(dir string, o LaunchOptions) (Info, error) {
-	return launch(dir, Interrupted, o) // a new run shows interrupted until its driver holds it
+	info, err := Status(dir)
+	if err != nil {
+		return Info{}, err
+	}
+	if info.Status != Interrupted { // as a new run shows until a driver holds it
+		return Info{}, fmt.Errorf("%w: %s is %s", errChanged, info.ID, info.Status)
+	}
+	return launch(dir, info.stamp, o)
 }
 
-// launch is Launch for a run whose status the command saw as seen: the
-// driver runs it only while it still has that status.
+// launch is Launch for a run whose state the command saw with the stamp seen:
+// the driver runs it only while it still has that state.
 func launch(dir, seen string, o LaunchOptions) (Info, error) {
 	if o.Foreground {
 		return driveInline(dir, seen, o.Out)
@@ -319,7 +318,7 @@ func launch(dir, seen string, o LaunchOptions) (Info, error) {
 // detached (ADR-002): in its own session, so closing the terminal or VS Code
 // that started it doesn't end it, with stdin /dev/null and its output appended
 // to driver.log. The driver runs in the run folder, so it gets the folder's
-// absolute path. seen is the run's status as the launching command saw it.
+// absolute path. seen is the stamp of the state the launching command saw.
 func Start(dir, seen string) (*exec.Cmd, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -339,7 +338,7 @@ func Start(dir, seen string) (*exec.Cmd, error) {
 		return nil, err
 	}
 	defer func() { _ = null.Close() }()
-	cmd := exec.Command(self, "internal", "drive", dir, seen) // #nosec G204 -- this binary, with the run's folder and status
+	cmd := exec.Command(self, "internal", "drive", dir, seen) // #nosec G204 -- this binary, with the run's folder and state stamp
 	cmd.Dir = dir
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = null, log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

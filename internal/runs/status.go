@@ -52,6 +52,7 @@ type Info struct {
 	Actions []string `json:"actions"`
 
 	driver *model.ProcessIdentity
+	stamp  string // the observation's
 }
 
 // Status works out the status of the run in dir (ADR-002): running while a
@@ -75,6 +76,7 @@ func Status(dir string) (Info, error) {
 // marker, and whether a process holds its lock.
 type observation struct {
 	state  model.RunState
+	stamp  string // names the state file read, as stateStamp does
 	closed bool
 	held   bool
 	pid    int // the lock holder's, as the lock file says
@@ -83,7 +85,7 @@ type observation struct {
 // describe is the run's Info from what its folder says.
 func describe(run Run, dir string, s observation) Info {
 	l := s.state.Lifecycle
-	info := Info{Run: run, Dir: dir, Step: currentStep(&s.state), Reason: l.StatusReason, driver: l.Driver}
+	info := Info{Run: run, Dir: dir, Step: currentStep(&s.state), Reason: l.StatusReason, driver: l.Driver, stamp: s.stamp}
 	if info.Reason == "" {
 		info.Reason = s.state.FailureReason
 	}
@@ -192,14 +194,39 @@ func currentStep(state *model.RunState) string {
 	return strings.Join(ids, "/")
 }
 
-// readSnapshot reads the run's state and closed marker, as they are now.
+// stateStamp names the run's state file as it is now. Every write of the state
+// replaces its file, so two equal stamps mean nothing was written between them,
+// which equal contents don't: a run stopped, resumed and stopped again may
+// record the same state twice.
+func stateStamp(dir string) (string, error) {
+	info, err := os.Stat(filepath.Join(dir, StateFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "none", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "", fmt.Errorf("no inode for %s", filepath.Join(dir, StateFile))
+	}
+	return fmt.Sprintf("%d-%d", stat.Ino, info.ModTime().UnixNano()), nil
+}
+
+// readSnapshot reads the run's state and closed marker, as they are now. The
+// stamp comes first: a write during the read leaves it older than the state,
+// so a driver given it refuses the run.
 func readSnapshot(dir string) (observation, error) {
+	stamp, err := stateStamp(dir)
+	if err != nil {
+		return observation{}, err
+	}
 	state, err := readState(dir)
 	if err != nil {
 		return observation{}, err
 	}
 	closed, err := runlock.IsClosed(dir)
-	return observation{state: state, closed: closed}, err
+	return observation{state: state, stamp: stamp, closed: closed}, err
 }
 
 // observe reads the run's folder coherently with the run lock. It asks for
