@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/workflowcatalog"
 )
 
@@ -171,6 +172,20 @@ steps:
 			}
 		})
 	}
+
+	t.Run("check enables prodcaptain check", func(t *testing.T) {
+		w, err := ParseWorkflow([]byte(`
+name: tool-test
+steps:
+  - id: implement
+    agent: implementer
+    tools: [check]
+    prompt: Implement the change.
+`), Options{})
+		if err != nil || !w.Steps[0].HasTool(model.RunnerToolCheck) {
+			t.Fatalf("ParseWorkflow() = %+v, %v; want the check tool enabled", w, err)
+		}
+	})
 
 	for _, tt := range []struct {
 		name        string

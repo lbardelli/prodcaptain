@@ -57,7 +57,12 @@ type RunOutput struct {
 // workflow can repair and run the checks again, and checks.require decides
 // what is delivered. The captures are tree_sha, failed (the required checks
 // that failed), failed_ids (every check that failed) and next. A seatbelt
-// that can't be applied parks the run as blocked.
+// that can't apply a check's own profile parks the run as blocked, before any
+// check runs.
+//
+// A check that changes the worktree's candidate tree is recorded FAIL on the
+// tree it started on, and no further check runs in that pass: a result on a
+// tree comes only from a check that started and ended on it.
 func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 	if in.RunDir == "" || in.ProjectRoot == "" {
 		return steps.Result{}, errors.New("checks.run needs a run and its worktree")
@@ -70,8 +75,19 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	if err := sandbox.Probe(ctx, r.exe()); err != nil {
-		return steps.Result{Outcome: steps.Blocked("the check sandbox can't run: "+err.Error(), sandbox.UnavailableFix+"; then `prodcaptain resume "+in.RunID()+"`")}, nil
+	specs := map[string]sandbox.Spec{}
+	for _, c := range list {
+		if c.NotApplicableReason != nil {
+			continue
+		}
+		spec, err := r.specFor(ctx, home, p.ID, in.ProjectRoot, c, false)
+		if errors.Is(err, ErrSandboxUnavailable) {
+			return steps.Result{Outcome: steps.Blocked(err.Error(), sandbox.UnavailableFix+"; then `prodcaptain resume "+in.RunID()+"`")}, nil
+		}
+		if err != nil {
+			return steps.Result{}, err
+		}
+		specs[c.ID] = spec
 	}
 	head, tree, err := candidate(ctx, in.ProjectRoot)
 	if err != nil {
@@ -87,14 +103,24 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 	for _, c := range list {
 		res := Result{ID: c.ID, Command: c.Command, Status: StatusNotApplicable, HeadSHA: head, TreeSHA: tree, ProfileSHA256: p.SHA256()}
 		line := Outcome{ID: c.ID, Required: c.Required}
+		changed := false
 		if c.NotApplicableReason == nil {
 			outPath := filepath.Join(dir, c.ID+".out")
-			got, err := r.runOne(ctx, home, p.ID, in.ProjectRoot, c, outPath)
+			got, err := r.runOne(ctx, specs[c.ID], c, outPath)
 			if err != nil {
 				return steps.Result{}, err
 			}
 			res.Status, res.Exit, res.DurationMS, res.OutputTailPath = got.status, got.exit, got.duration, &outPath
 			line.Output, line.Next = outPath, got.next
+			_, after, err := candidate(ctx, in.ProjectRoot)
+			if err != nil {
+				return steps.Result{}, err
+			}
+			if changed = after != tree; changed {
+				res.Status = StatusFail
+				line.Next = fmt.Sprintf("the check changed the worktree, whose tree went from %s to %s, so its result can't certify either tree, and no later check ran: "+
+					"make it write only in ignored files, its check home or TMPDIR, then run the checks again", tree, after)
+			}
 		}
 		if err := writeResult(in.RunDir, dir, res); err != nil {
 			return steps.Result{}, err
@@ -107,6 +133,9 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 			if c.Required {
 				failedRequired++
 			}
+		}
+		if changed {
+			break
 		}
 	}
 	return steps.Result{
@@ -144,8 +173,9 @@ type RequireOutput struct {
 
 // Require is checks.require: each required check of the run's profile, and
 // each ID in with.checks (separated by commas), must have passed, or be
-// NOT_APPLICABLE, on the worktree's candidate tree. A check with no record
-// for that tree is missing, or stale when it ran only on another tree; a
+// NOT_APPLICABLE, on the worktree's candidate tree, under the profile as it
+// is now. A check with no record for that tree is missing, or stale when it
+// ran only on another tree or under another profile; a
 // missing, stale or failed check is never a pass, and fails the step, naming
 // each (P8). With no required check at all, it fails too.
 func (r Runner) Require(ctx context.Context, in steps.Input) (steps.Result, error) {
@@ -185,7 +215,7 @@ func (r Runner) Require(ctx context.Context, in steps.Input) (steps.Result, erro
 	out := RequireOutput{TreeSHA: tree, Checks: []Finding{}}
 	var problems []string
 	for _, id := range ids {
-		f := find(in.RunDir, tree, id)
+		f := find(in.RunDir, tree, id, p.SHA256())
 		out.Checks = append(out.Checks, f)
 		if f.State != statePass {
 			problems = append(problems, fmt.Sprintf("%s %s (%s)", id, f.State, f.Detail))
@@ -199,8 +229,10 @@ func (r Runner) Require(ctx context.Context, in steps.Input) (steps.Result, erro
 	return res, nil
 }
 
-// find is the state of check id on tree.
-func find(runDir, tree, id string) Finding {
+// find is the state of check id on tree, under the profile whose sha256 is
+// profileSHA. A record made under another profile is stale: the check's
+// definition, its command or whether it applies, may have changed since.
+func find(runDir, tree, id, profileSHA string) Finding {
 	f := Finding{ID: id}
 	res, err := readResult(runDir, filepath.Join(runDir, CertDir, tree, id+".json"))
 	switch {
@@ -218,6 +250,8 @@ func find(runDir, tree, id string) Finding {
 		f.State, f.Detail = stateFailed, "its record can't be read: "+err.Error()
 	case res.TreeSHA != tree || res.ID != id:
 		f.State, f.Detail = stateStale, fmt.Sprintf("its record is of check %s on the tree %s", res.ID, res.TreeSHA)
+	case res.ProfileSHA256 != profileSHA:
+		f.State, f.Detail = stateStale, fmt.Sprintf("it ran under the profile with sha256 %s, and the profile is now %s, so the check may not be the one that ran", res.ProfileSHA256, profileSHA)
 	case res.Status == StatusPass || res.Status == StatusNotApplicable:
 		f.State = statePass
 	default:

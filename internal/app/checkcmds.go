@@ -2,12 +2,14 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
 	"strings"
 
 	"prodcaptain/internal/factory/checks"
+	"prodcaptain/internal/factory/sandbox"
 )
 
 // check runs `prodcaptain check <id>`, which an implementing agent may call
@@ -28,6 +30,9 @@ func (a *app) check(args []string) (any, error) {
 	}
 	r := checks.Runner{Getenv: a.env.getenv}
 	rec, path, err := r.Agent(context.Background(), dir, args[0])
+	if errors.Is(err, checks.ErrSandboxUnavailable) {
+		return nil, &Error{Kind: KindCheckRefused, Message: err.Error(), Next: sandbox.UnavailableFix}
+	}
 	if err != nil {
 		return nil, &Error{Kind: KindCheckRefused, Message: err.Error()}
 	}

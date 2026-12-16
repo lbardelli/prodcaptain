@@ -113,18 +113,37 @@ type ran struct {
 	next     string
 }
 
-// runOne runs check c of project in worktree, in the sandbox, with its output
-// in outPath.
-func (r Runner) runOne(ctx context.Context, home, project, worktree string, c profile.Check, outPath string) (ran, error) {
-	spec, err := sandbox.ForCheck(home, project, worktree, c.Network, r.getenv)
+// ErrSandboxUnavailable is a check sandbox that can't apply a check's
+// profile: the check didn't run, which is never its failure.
+var ErrSandboxUnavailable = errors.New("the check sandbox can't run")
+
+// specFor is the sandbox spec of check c of project in worktree, probed: an
+// error wrapping ErrSandboxUnavailable means its own profile can't be applied
+// here. agent is an agent's check, which can't read git metadata.
+func (r Runner) specFor(ctx context.Context, home, project, worktree string, c profile.Check, agent bool) (sandbox.Spec, error) {
+	spec, err := sandbox.ForCheck(home, project, worktree, c.Network, agent, r.getenv)
 	if err != nil {
-		return ran{}, err
+		return sandbox.Spec{}, err
 	}
+	if err := spec.Probe(ctx, r.exe(), r.getenv); err != nil {
+		if ctx.Err() != nil {
+			return sandbox.Spec{}, ctx.Err()
+		}
+		return sandbox.Spec{}, fmt.Errorf("%w for check %s: %w", ErrSandboxUnavailable, c.ID, err)
+	}
+	return spec, nil
+}
+
+// runOne runs check c in the sandbox of spec, with its output in outPath.
+func (r Runner) runOne(ctx context.Context, spec sandbox.Spec, c profile.Check, outPath string) (ran, error) {
 	f, err := os.OpenFile(outPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) // #nosec G304 -- the run's own folder
 	if err != nil {
 		return ran{}, err
 	}
-	o, err := spec.Run(ctx, r.exe(), r.getenv, time.Duration(c.TimeoutS)*time.Second, f, c.Command)
+	// Through a pipe, never the file itself: the file is in ProdCaptain's run
+	// state, which the check may neither read nor write, so a command that
+	// examines its stdout, as cat does with fstat, would be refused.
+	o, err := spec.Run(ctx, r.exe(), r.getenv, time.Duration(c.TimeoutS)*time.Second, struct{ io.Writer }{f}, c.Command)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}

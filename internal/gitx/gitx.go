@@ -6,7 +6,9 @@ package gitx
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,8 +47,14 @@ func (r Repo) Write(ctx context.Context, args ...string) (string, error) {
 }
 
 func (r Repo) run(ctx context.Context, args []string) (string, error) {
+	return r.runWith(ctx, "", args)
+}
+
+// runWith is run with stdin as the command's input.
+func (r Repo) runWith(ctx context.Context, stdin string, args []string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- git with the caller's arguments and no shell.
 	cmd.Dir, cmd.Env = r.Dir, r.Env
+	cmd.Stdin = strings.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -61,8 +69,18 @@ func (r Repo) run(ctx context.Context, args []string) (string, error) {
 // WorktreeTree is the SHA of the tree the worktree holds: HEAD with every
 // change in the worktree, tracked or not, that git doesn't ignore. It is built
 // in a temporary index, so the repository's own index, its refs and HEAD stay
-// as they were; only the objects of the changed files are added.
+// as they were; only the objects of the files are added.
+//
+// Files are stored as they are in the worktree, and no filter driver or
+// end-of-line conversion of .gitattributes runs: the worktree is an agent's,
+// and a filter would run its command with ProdCaptain's rights, outside the
+// check sandbox. A submodule keeps HEAD's commit, and a repository nested in
+// the worktree but not a submodule is left out.
 func (r Repo) WorktreeTree(ctx context.Context) (string, error) {
+	top, err := r.run(ctx, []string{"rev-parse", "--show-toplevel"})
+	if err != nil {
+		return "", err
+	}
 	tmp, err := os.MkdirTemp("", "prodcaptain-index-")
 	if err != nil {
 		return "", err
@@ -73,14 +91,131 @@ func (r Repo) WorktreeTree(ctx context.Context) (string, error) {
 		base = os.Environ()
 	}
 	scratch := r
+	scratch.Dir = strings.TrimSuffix(top, "\n")
 	scratch.Env = append(slices.Clone(base), "GIT_INDEX_FILE="+filepath.Join(tmp, "index"))
-	for _, args := range [][]string{{"read-tree", "HEAD"}, {"add", "-A"}} {
-		if _, err := scratch.run(ctx, args); err != nil {
+	if _, err := scratch.run(ctx, []string{"read-tree", "HEAD"}); err != nil {
+		return "", err
+	}
+	staged, err := scratch.run(ctx, []string{"ls-files", "-z", "--stage"})
+	if err != nil {
+		return "", err
+	}
+	others, err := scratch.run(ctx, []string{"ls-files", "-z", "--others", "--exclude-standard"})
+	if err != nil {
+		return "", err
+	}
+	var entries strings.Builder // update-index --index-info's input
+	var files []string          // the regular files, hashed together
+	var modes []string
+	// null is the object ID --index-info takes with mode 0 to remove a path,
+	// as long as the repository's object IDs.
+	null := ""
+	add := func(path string) error {
+		info, err := os.Lstat(filepath.Join(scratch.Dir, filepath.FromSlash(path)))
+		switch {
+		case err != nil && !errors.Is(err, fs.ErrNotExist):
+			return err
+		case err != nil || info.IsDir() || !(info.Mode().IsRegular() || info.Mode()&fs.ModeSymlink != 0):
+			// Gone, or no longer a file: a tracked path is removed, and an
+			// untracked one was never in the index.
+			if null != "" {
+				fmt.Fprintf(&entries, "0 %s\t%s\x00", null, path)
+			}
+		case info.Mode()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(filepath.Join(scratch.Dir, filepath.FromSlash(path)))
+			if err != nil {
+				return err
+			}
+			oid, err := scratch.runWith(ctx, target, []string{"hash-object", "-w", "--no-filters", "--stdin"})
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(&entries, "120000 %s\t%s\x00", strings.TrimSpace(oid), path)
+		default:
+			mode := "100644"
+			if info.Mode()&0o100 != 0 {
+				mode = "100755"
+			}
+			files, modes = append(files, path), append(modes, mode)
+		}
+		return nil
+	}
+	for _, line := range strings.Split(staged, "\x00") {
+		// <mode> <oid> <stage>\t<path>
+		meta, path, ok := strings.Cut(line, "\t")
+		fields := strings.Fields(meta)
+		if !ok || len(fields) < 2 {
+			continue
+		}
+		if fields[0] == "160000" {
+			continue // a submodule keeps HEAD's commit
+		}
+		null = strings.Repeat("0", len(fields[1]))
+		if err := add(path); err != nil {
+			return "", err
+		}
+	}
+	null = "" // an untracked path is never removed
+	for _, path := range strings.Split(others, "\x00") {
+		if path == "" || strings.HasSuffix(path, "/") {
+			continue // a nested repository
+		}
+		if err := add(path); err != nil {
+			return "", err
+		}
+	}
+	oids, err := scratch.hashFiles(ctx, files)
+	if err != nil {
+		return "", err
+	}
+	for i, path := range files {
+		fmt.Fprintf(&entries, "%s %s\t%s\x00", modes[i], oids[i], path)
+	}
+	if entries.Len() > 0 {
+		if _, err := scratch.runWith(ctx, entries.String(), []string{"update-index", "-z", "--index-info"}); err != nil {
 			return "", err
 		}
 	}
 	out, err := scratch.run(ctx, []string{"write-tree"})
 	return strings.TrimSpace(out), err
+}
+
+// hashFiles stores the files at paths, relative to r.Dir, as blobs, as they
+// are, with no filter, and returns their object IDs in the same order.
+func (r Repo) hashFiles(ctx context.Context, paths []string) ([]string, error) {
+	oids := make([]string, len(paths))
+	var batch []int
+	for i, p := range paths {
+		if strings.ContainsAny(p, "\n\r") {
+			// --stdin-paths reads one path a line: such a name goes alone.
+			out, err := r.run(ctx, []string{"hash-object", "-w", "--no-filters", "--", p})
+			if err != nil {
+				return nil, err
+			}
+			oids[i] = strings.TrimSpace(out)
+			continue
+		}
+		batch = append(batch, i)
+	}
+	if len(batch) == 0 {
+		return oids, nil
+	}
+	var in strings.Builder
+	for _, i := range batch {
+		in.WriteString(paths[i] + "\n")
+	}
+	out, err := r.runWith(ctx, in.String(), []string{"hash-object", "-w", "--no-filters", "--stdin-paths"})
+	if err != nil {
+		return nil, err
+	}
+	got := strings.Fields(out)
+	if len(got) != len(batch) {
+		return nil, fmt.Errorf("git hash-object gave %d object IDs for %d files", len(got), len(batch))
+	}
+	for k, i := range batch {
+		oids[i] = got[k]
+	}
+	return oids, nil
 }
 
 // Error is a git command that failed.

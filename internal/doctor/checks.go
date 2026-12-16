@@ -312,8 +312,9 @@ func checkSandbox(ctx context.Context, e Env) Result {
 	}
 	var res Result
 	if len(broken) > 0 {
-		res = problem(StatusProblem, "the check sandbox let through "+strings.Join(broken, ", "),
-			"checks can't run until every boundary holds: report this macOS version and the self-test's detail (prodcaptain doctor --json) as a ProdCaptain issue (ADR-014)")
+		res = problem(StatusProblem, "the check sandbox let through, or could not show it denies: "+strings.Join(broken, ", "),
+			"checks can't run until every boundary holds: read the self-test's detail (prodcaptain doctor --json); a probe it calls inconclusive, such as the network probe with no network, needs running again where it can complete; "+
+				"a boundary the sandbox let through is a ProdCaptain issue to report, with this macOS version and that detail (ADR-014)")
 	} else {
 		res = ok(fmt.Sprintf("the seatbelt holds its %d boundaries", len(bounds)))
 	}

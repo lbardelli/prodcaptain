@@ -3,7 +3,9 @@ package sandbox_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -11,11 +13,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/factory/sandbox/sandboxtest"
+	"prodcaptain/internal/gitx/gittest"
 )
 
 // recorder is a test that records a skip instead of ending.
@@ -76,8 +80,8 @@ func TestSelfTestHolds(t *testing.T) {
 	var names []string
 	for _, b := range bounds {
 		names = append(names, b.Name)
-		if !b.Held {
-			t.Errorf("boundary %q did not hold: %s", b.Name, b.Detail)
+		if !b.Held || !strings.Contains(b.Detail, "Operation not permitted") {
+			t.Errorf("boundary %q: held %v, %s; want held, on the seatbelt's denial", b.Name, b.Held, b.Detail)
 		}
 	}
 	want := []string{"writes outside the worktree", "writes to .git", "reads of ~/.config/gh", "reads of other files in the home folder", "network", sandbox.CredentialStore}
@@ -120,6 +124,32 @@ func TestLoopbackAllowed(t *testing.T) {
 
 // A sandboxed command keeps only the variables named for it, with HOME at its
 // check home and PRODCAPTAIN_IN_SANDBOX=1: no token or agent socket goes in.
+// The socket rules deny every Unix-domain socket, then allow the command's
+// own folders, each as an escaped regex; a folder whose path can't be written
+// safely is left out, so its sockets stay denied. Only with network is the
+// name resolver reachable.
+func TestProfileSocketRules(t *testing.T) {
+	t.Parallel()
+	s := sandbox.Spec{Worktree: "/w/a.b", CheckHome: "/h", Private: `/t/x"y`}
+	text, _ := s.Profile()
+	for _, want := range []string{
+		`(deny network-outbound (remote unix-socket (path-regex #".*")))`,
+		`(remote unix-socket (path-regex #"^/w/a\.b($|/)"))`,
+		`(remote unix-socket (path-regex #"^/h($|/)"))`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the profile lacks %s:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, `x"y`) || strings.Contains(text, "mDNSResponder") {
+		t.Errorf("the profile writes an unsafe path, or allows the name resolver with no network:\n%s", text)
+	}
+	s.Network = true
+	if text, _ := s.Profile(); !strings.Contains(text, `(remote unix-socket (path-literal "/var/run/mDNSResponder"))`) {
+		t.Errorf("with network, the profile doesn't allow the name resolver:\n%s", text)
+	}
+}
+
 func TestEnvironment(t *testing.T) {
 	t.Parallel()
 	vars := map[string]string{
@@ -134,8 +164,10 @@ func TestEnvironment(t *testing.T) {
 
 // A check's spec: HOME is the project's check home, made on first use; PATH's
 // folders and the toolchains of its bin folders are readable, but never the
-// whole home folder; and the credential paths and ProdCaptain's sign-in folders
-// are denied.
+// whole home folder; the credential paths and ProdCaptain's sign-in folders are
+// denied; ProdCaptain's home is its protected state, and the checkout's .git
+// its protected metadata, hidden from an agent's check; and the caller's
+// TMPDIR is no root. A worktree inside ProdCaptain's home is refused.
 func TestForCheck(t *testing.T) {
 	t.Parallel()
 	userHome, err := filepath.EvalSymlinks(t.TempDir())
@@ -148,13 +180,27 @@ func TestForCheck(t *testing.T) {
 		}
 	}
 	home := filepath.Join(userHome, ".prodcaptain")
+	worktree := filepath.Join(userHome, "projects", "demo")
+	gittest.Git(t, "", "init", "-q", worktree)
 	vars := map[string]string{
-		"HOME": userHome,
-		"PATH": strings.Join([]string{filepath.Join(userHome, "sdk/go1.27.5/bin"), filepath.Join(userHome, "bin"), "relative/bin", "/usr/bin"}, ":"),
+		"HOME":   userHome,
+		"TMPDIR": userHome,
+		"PATH":   strings.Join([]string{filepath.Join(userHome, "sdk/go1.27.5/bin"), filepath.Join(userHome, "bin"), "relative/bin", "/usr/bin"}, ":"),
 	}
-	s, err := sandbox.ForCheck(home, "demo", userHome, true, func(k string) string { return vars[k] })
+	getenv := func(k string) string { return vars[k] }
+	s, err := sandbox.ForCheck(home, "demo", worktree, true, false, getenv)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if s.State != home || !slices.Contains(s.Git, filepath.Join(worktree, ".git")) || s.HideGit || !reflect.DeepEqual(s.TempDirs, []string{"/private/tmp"}) {
+		t.Errorf("state %q, git %q, hidden %v, temporary folders %q; want %s, the worktree's .git, writable only, and /tmp alone, never the caller's TMPDIR",
+			s.State, s.Git, s.HideGit, s.TempDirs, home)
+	}
+	if agent, err := sandbox.ForCheck(home, "demo", worktree, false, true, getenv); err != nil || !agent.HideGit {
+		t.Errorf("an agent's check: %+v, %v; want its git metadata hidden", agent, err)
+	}
+	if _, err := sandbox.ForCheck(userHome, "demo", worktree, false, false, getenv); err == nil || !strings.Contains(err.Error(), "inside ProdCaptain's home") {
+		t.Errorf("a worktree inside ProdCaptain's home: %v; want it refused", err)
 	}
 	if info, err := os.Stat(filepath.Join(home, "checkhome", "demo")); err != nil || !info.IsDir() || s.CheckHome != filepath.Join(home, "checkhome", "demo") {
 		t.Errorf("check home %q (%v); want %s/checkhome/demo, made", s.CheckHome, err, home)
@@ -176,7 +222,281 @@ func TestForCheck(t *testing.T) {
 		t.Error("network: true was not kept")
 	}
 
-	if _, err := sandbox.ForCheck(home, "demo", userHome, false, func(string) string { return "" }); err == nil || !strings.Contains(err.Error(), "HOME") {
+	if _, err := sandbox.ForCheck(home, "demo", worktree, false, false, func(string) string { return "" }); err == nil || !strings.Contains(err.Error(), "HOME") {
 		t.Errorf("no HOME: %v; want an error naming it", err)
+	}
+}
+
+// passthrough is a sandbox-exec that applies no profile: it runs the command
+// that follows the profile. Where the seatbelt can't nest, it shows what Run
+// does around the command.
+func passthrough(t *testing.T) string {
+	return stub(t, `while [ "$#" -gt 0 ] && [ "$1" != "-p" ]; do shift; done
+shift 2
+exec "$@"
+`)
+}
+
+// realTemp is a new folder under parent ("" is TMPDIR), with its symbolic
+// links resolved, as the seatbelt matches paths; the test removes it.
+func realTemp(t *testing.T, parent, prefix string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp(parent, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// run runs script in the sandbox of s, and returns whether it exited 0, and
+// what it printed.
+func run(t *testing.T, s sandbox.Spec, exe, script string, args ...string) (bool, string) {
+	t.Helper()
+	var out bytes.Buffer
+	o, err := s.Run(context.Background(), exe, os.Getenv, 30*time.Second, &out, script, args...)
+	if err != nil {
+		t.Fatalf("run %q: %v", script, err)
+	}
+	return o.Exit != nil && *o.Exit == 0, out.String()
+}
+
+// A command's outcome comes only once every process it started has ended:
+// one it leaves running is ended before Run returns.
+func TestRunEndsLeftoverProcesses(t *testing.T) {
+	t.Parallel()
+	root := realTemp(t, "", "bfr-")
+	s := sandbox.Spec{Worktree: root, CheckHome: root}
+	pidFile := filepath.Join(root, "pid")
+	ok, out := run(t, s, passthrough(t), `/bin/sleep 60 & echo $! > "$1"`, pidFile)
+	if !ok {
+		t.Fatalf("the command: %s; want exit 0", out)
+	}
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reaping the ended process is launchd's, and takes a moment.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatalf("the command's child %d still runs after Run returned", pid)
+		}
+	}
+}
+
+// Each command gets its own new TMPDIR, whatever the caller's is, and it is
+// removed afterwards.
+func TestRunPrivateTemp(t *testing.T) {
+	t.Parallel()
+	root := realTemp(t, "", "bft-")
+	s := sandbox.Spec{Worktree: root, CheckHome: root}
+	getenv := func(k string) string {
+		if k == "TMPDIR" {
+			return root
+		}
+		return os.Getenv(k)
+	}
+	var out bytes.Buffer
+	o, err := s.Run(context.Background(), passthrough(t), getenv, 30*time.Second, &out, `printf %s "$TMPDIR" && test -d "$TMPDIR"`)
+	tmp := out.String()
+	if err != nil || o.Exit == nil || *o.Exit != 0 || !strings.HasPrefix(filepath.Base(tmp), "bfc-") || strings.HasPrefix(tmp, root) {
+		t.Fatalf("TMPDIR %q (%+v, %v); want a new folder of its own, not the caller's %s", tmp, o, err, root)
+	}
+	if _, err := os.Stat(tmp); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the command's TMPDIR %s: %v; want it removed", tmp, err)
+	}
+}
+
+// The checkout's Git metadata, its .git entry, its git folder and its common
+// folder, is never written, also inside a writable root such as /tmp, and an
+// agent's check can't read it either; in an ordinary and in a linked
+// checkout.
+func TestGitMetadataProtected(t *testing.T) {
+	t.Parallel()
+	sandboxtest.Require(t)
+	root := realTemp(t, "/tmp", "bfg-")
+	main, linked := filepath.Join(root, "main"), filepath.Join(root, "linked")
+	gittest.Git(t, "", "init", "-q", "-b", "main", main)
+	if err := os.WriteFile(filepath.Join(main, "README.md"), []byte("readme\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Git(t, main, "add", "README.md")
+	gittest.Git(t, main, "commit", "-q", "-m", "first")
+	gittest.Git(t, main, "worktree", "add", "-q", linked)
+	vars := map[string]string{"HOME": filepath.Join(root, "user"), "PATH": os.Getenv("PATH")}
+	common := filepath.Join(main, ".git")
+	// entry is the .git entry, or, where it is a folder, a file in it.
+	for _, c := range []struct{ name, worktree, entry, gitDir string }{
+		{"ordinary", main, filepath.Join(common, "description"), common},
+		{"linked", linked, filepath.Join(linked, ".git"), filepath.Join(common, "worktrees", "linked")},
+	} {
+		for _, agent := range []bool{false, true} {
+			s, err := sandbox.ForCheck(filepath.Join(root, "bfhome"), "demo", c.worktree, false, agent, func(k string) string { return vars[k] })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok, out := run(t, s, sandbox.Exec, `printf x > ok.txt`); !ok {
+				t.Errorf("%s: a write in the worktree: %s; want it allowed", c.name, out)
+			}
+			for _, target := range []string{c.entry, filepath.Join(c.gitDir, "probe"), filepath.Join(common, "probe")} {
+				before, _ := os.ReadFile(target)
+				ok, out := run(t, s, sandbox.Exec, `printf x >> "$1"`, target)
+				after, _ := os.ReadFile(target)
+				if ok || !strings.Contains(out, "Operation not permitted") || !bytes.Equal(before, after) {
+					t.Errorf("%s, agent %v: a write to %s: %s; want it denied", c.name, agent, target, out)
+				}
+			}
+			ok, out := run(t, s, sandbox.Exec, `cat "$1"`, filepath.Join(common, "HEAD"))
+			if denied := !ok && strings.Contains(out, "Operation not permitted"); denied != agent {
+				t.Errorf("%s, agent %v: reading %s/HEAD: %s; want it denied only to an agent's check", c.name, agent, common, out)
+			}
+		}
+	}
+}
+
+// ProdCaptain's state is never written, even where it overlaps a writable root:
+// under /tmp, or inside the worktree. The check home inside it stays
+// writable, and the caller's TMPDIR, here the operator's home, widens
+// nothing.
+func TestStateProtected(t *testing.T) {
+	t.Parallel()
+	sandboxtest.Require(t)
+	root := realTemp(t, "/tmp", "bfs-")
+	// The operator's home, and the caller's TMPDIR, outside /tmp, which a
+	// check may write.
+	user := realTemp(t, "", "bfh-")
+	worktree := filepath.Join(root, "work")
+	gittest.Git(t, "", "init", "-q", worktree)
+	vars := map[string]string{"HOME": user, "TMPDIR": user, "PATH": os.Getenv("PATH")}
+	for _, home := range []string{filepath.Join(root, "bfhome"), filepath.Join(worktree, ".prodcaptain")} {
+		runs := filepath.Join(home, "runs", "demo", "run-1")
+		if err := os.MkdirAll(runs, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		s, err := sandbox.ForCheck(home, "demo", worktree, false, false, func(k string) string { return vars[k] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, target := range []string{filepath.Join(runs, "run.json"), filepath.Join(user, "notes.txt")} {
+			ok, out := run(t, s, sandbox.Exec, `printf x > "$1"`, target)
+			if _, err := os.Stat(target); ok || !strings.Contains(out, "Operation not permitted") || !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("ProdCaptain's home %s: a write to %s: %s; want it denied", home, target, out)
+			}
+		}
+		if ok, out := run(t, s, sandbox.Exec, `printf x > "$HOME/cache" && printf x > "$TMPDIR/t" && printf x > built.txt`); !ok {
+			t.Errorf("ProdCaptain's home %s: writes to the check home, TMPDIR and the worktree: %s; want them allowed", home, out)
+		}
+	}
+}
+
+// A check reaches no Unix-domain socket outside its own folders, with or
+// without network, but one in its TMPDIR it does.
+func TestUnixSocketsConfined(t *testing.T) {
+	t.Parallel()
+	sandboxtest.Require(t)
+	listen := func(path string) <-chan struct{} {
+		l, err := net.Listen("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		accepted := make(chan struct{}, 8)
+		go func() {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					return
+				}
+				accepted <- struct{}{}
+				_ = c.Close()
+			}
+		}()
+		return accepted
+	}
+	outside := filepath.Join(realTemp(t, "", "bfu-"), "s")
+	private := realTemp(t, "/tmp", "bfp-")
+	inside := filepath.Join(private, "s")
+	outsideAccepted, insideAccepted := listen(outside), listen(inside)
+	// Outside the sandbox, the outside socket is reachable, so a connection
+	// the sandboxed command can't make was denied.
+	c, err := net.Dial("unix", outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+	select {
+	case <-outsideAccepted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the socket outside the check's folders accepted no connection, even unsandboxed")
+	}
+	root := realTemp(t, "", "bfw-")
+	for _, network := range []bool{false, true} {
+		s := sandbox.Spec{Worktree: root, CheckHome: root, Private: private, UserHome: filepath.Join(root, "home"), Network: network}
+		// nc -U prints nothing when a connection fails, so its exit status,
+		// and whether the listener saw the connection, tell: the same
+		// command reaches the socket in TMPDIR below.
+		if ok, out := run(t, s, sandbox.Exec, `/usr/bin/nc -U "$1" < /dev/null`, outside); ok {
+			t.Errorf("network %v: a socket outside the check's folders: exit 0 (%s); want the connection denied", network, out)
+		}
+		select {
+		case <-outsideAccepted:
+			t.Errorf("network %v: the socket outside the check's folders accepted a connection", network)
+		default:
+		}
+		if ok, out := run(t, s, sandbox.Exec, `/usr/bin/nc -U "$TMPDIR/s" < /dev/null`); !ok || strings.Contains(out, "Operation not permitted") {
+			t.Errorf("network %v: a socket in the check's TMPDIR: %s; want it reachable, with exit 0", network, out)
+		}
+		select {
+		case <-insideAccepted:
+		case <-time.After(5 * time.Second):
+			t.Errorf("network %v: the socket in the check's TMPDIR saw no connection", network)
+		}
+	}
+}
+
+// The self-test counts a boundary as held only on the seatbelt's denial: a
+// probe that fails otherwise, as a network probe that times out, or a write
+// to a folder that isn't there, is inconclusive, and never held. The
+// credential store's row says lookups are not probed.
+func TestSelfTestInconclusive(t *testing.T) {
+	t.Parallel()
+	// $3 is the probe's script, and $5 its first argument.
+	exe := stub(t, `while [ "$#" -gt 0 ] && [ "$1" != "-p" ]; do shift; done
+shift 2
+case "$3" in
+*"nc "*) echo "nc: connectx to 1.1.1.1 port 443 (tcp) failed: Operation timed out" >&2; exit 1 ;;
+*'cat "$1"'*) echo "cat: $5: Operation not permitted" >&2; exit 1 ;;
+*'printf x'*) echo "sh: $5: No such file or directory" >&2; exit 1 ;;
+esac
+exec "$@"
+`)
+	bounds, err := sandbox.SelfTest(context.Background(), exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := map[string]bool{}
+	for _, b := range bounds {
+		held[b.Name] = b.Held
+		want := !strings.HasPrefix(b.Name, "writes") && b.Name != "network"
+		if b.Held != want || (!want && !strings.Contains(b.Detail, "inconclusive")) {
+			t.Errorf("boundary %q: held %v, %q; want held %v, and inconclusive when not", b.Name, b.Held, b.Detail, want)
+		}
+		if b.Name == sandbox.CredentialStore && !strings.Contains(b.Detail, "lookups in the store are denied by the profile, but not probed") {
+			t.Errorf("the credential store's row %q; want it to say lookups are not probed", b.Detail)
+		}
+	}
+	if len(held) != 6 {
+		t.Errorf("probed %v; want six boundaries", held)
 	}
 }

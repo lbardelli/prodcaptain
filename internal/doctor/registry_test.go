@@ -460,7 +460,7 @@ func TestSandboxSelfTest(t *testing.T) {
 		fix     string
 	}{
 		{name: "nested", err: errors.New("/usr/bin/sandbox-exec can't apply a sandbox here: exit status 71: sandbox_apply: Operation not permitted"), problem: "can't run", fix: "can't nest"},
-		{name: "a boundary let through", bounds: []sandbox.Boundary{{Name: "network", Held: true}, {Name: "writes to .git"}}, problem: "let through writes to .git", fix: "prodcaptain doctor --json"},
+		{name: "a boundary let through", bounds: []sandbox.Boundary{{Name: "network", Held: true}, {Name: "writes to .git"}}, problem: "could not show it denies: writes to .git", fix: "prodcaptain doctor --json"},
 		{name: "held", bounds: []sandbox.Boundary{{Name: "network", Held: true}}},
 	} {
 		e := testEnv(t, "")

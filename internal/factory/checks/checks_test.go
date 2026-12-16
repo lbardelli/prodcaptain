@@ -16,6 +16,7 @@ import (
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/factory/sandbox/sandboxtest"
 	"prodcaptain/internal/gitx/gittest"
+	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
 )
@@ -50,9 +51,7 @@ func setup(t *testing.T, checks ...string) fixture {
 	gittest.Git(t, worktree, "add", "README.md")
 	gittest.Git(t, worktree, "commit", "-q", "-m", "first")
 
-	w, _ := json.Marshal(worktree)
-	writeFile(t, filepath.Join(home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "inception",
-  "context": {"docs": []}, "checks": [`+strings.Join(checks, ", ")+`]}`)
+	writeProfile(t, home, worktree, checks...)
 
 	// The run's snapshot holds the check-result schema this build ships, as
 	// runs.Create snapshots it.
@@ -73,6 +72,44 @@ func setup(t *testing.T, checks ...string) fixture {
 		home:     home,
 	}
 }
+
+// writeProfile writes the profile of the project demo, with checks.
+func writeProfile(t *testing.T, home, worktree string, checks ...string) {
+	t.Helper()
+	w, _ := json.Marshal(worktree)
+	writeFile(t, filepath.Join(home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "inception",
+  "context": {"docs": []}, "checks": [`+strings.Join(checks, ", ")+`]}`)
+}
+
+// profileSHA is the sha256 of the project's profile as it is now.
+func (f fixture) profileSHA(t *testing.T) string {
+	t.Helper()
+	p, err := profile.Load(f.home, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p.SHA256()
+}
+
+// stub writes an executable sandbox-exec stand-in into a new temporary
+// folder.
+func stub(t *testing.T, script string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "sandbox-exec")
+	writeFile(t, path, "#!/bin/sh\n"+script)
+	if err := os.Chmod(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// passthrough runs the command that follows the profile, applying none, so a
+// test sees what checks.run does around its checks where the seatbelt can't
+// nest.
+const passthrough = `while [ "$#" -gt 0 ] && [ "$1" != "-p" ]; do shift; done
+shift 2
+exec "$@"
+`
 
 func writeFile(t *testing.T, path, text string) {
 	t.Helper()
@@ -100,7 +137,7 @@ func (f fixture) record(t *testing.T, id, status string) string {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	res := Result{ID: id, Command: "true", Exit: &exit, Status: status, HeadSHA: head, TreeSHA: tree, ProfileSHA256: strings.Repeat("a", 64)}
+	res := Result{ID: id, Command: "true", Exit: &exit, Status: status, HeadSHA: head, TreeSHA: tree, ProfileSHA256: f.profileSHA(t)}
 	if err := writeResult(f.in.RunDir, dir, res); err != nil {
 		t.Fatal(err)
 	}
@@ -173,6 +210,96 @@ func TestStaleTreeRefused(t *testing.T) {
 	}
 }
 
+// A record made under another profile is stale on the same tree: the check's
+// command may have changed, or a check skipped as not applicable may now
+// apply.
+func TestRequireStaleAfterProfileChange(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, before, after, status string }{
+		{"a changed command", check("go-test", "true", true, ""), check("go-test", "go test ./...", true, ""), StatusPass},
+		{"a check made applicable", check("go-test", "true", true, `, "not_applicable_reason": "nothing to test yet"`), check("go-test", "true", true, ""), StatusNotApplicable},
+	} {
+		f := setup(t, c.before)
+		f.record(t, "go-test", c.status)
+		if res, err := f.r.Require(context.Background(), f.in); err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("%s, before: %+v, %v; want ok", c.name, res, err)
+		}
+		old := f.profileSHA(t)
+		writeProfile(t, f.home, f.in.ProjectRoot, c.after)
+		res, err := f.r.Require(context.Background(), f.in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "go-test stale") ||
+			!strings.Contains(res.Outcome.Reason, old) || !strings.Contains(res.Outcome.Reason, f.profileSHA(t)) {
+			t.Errorf("%s, after: %+v; want failed, go-test stale, naming both profiles' sha256", c.name, res)
+		}
+	}
+}
+
+// A check that changes the worktree certifies nothing: it is FAIL on the tree
+// it started on, and no later check runs, so a later check that puts the
+// worktree back can't make the earlier results count on that tree.
+func TestCheckChangingTheWorktreeCertifiesNothing(t *testing.T) {
+	t.Parallel()
+	f := setup(t, check("dirty", "printf changed > README.md", true, ""), check("restore", `printf 'readme\n' > README.md`, true, ""))
+	f.r.Exe = stub(t, passthrough)
+	res, err := f.r.Run(context.Background(), f.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := res.Output.(RunOutput)
+	if len(out.Checks) != 1 || out.Checks[0].Status != StatusFail || !strings.Contains(out.Checks[0].Next, "changed the worktree") || res.Captures["failed_ids"] != "dirty" {
+		t.Fatalf("checks.run: %+v; want dirty FAIL, saying it changed the worktree, and restore not run", res)
+	}
+	// Put the worktree back, as restore would have.
+	writeFile(t, filepath.Join(f.in.ProjectRoot, "README.md"), "readme\n")
+	req, err := f.r.Require(context.Background(), f.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Captures["tree_sha"] != out.TreeSHA || req.Outcome.Status != steps.StatusFailed ||
+		!strings.Contains(req.Outcome.Reason, "dirty failed") || !strings.Contains(req.Outcome.Reason, "restore missing") {
+		t.Errorf("checks.require on the first tree %s: %+v; want failed, dirty failed and restore missing", out.TreeSHA, req)
+	}
+}
+
+// A sandbox that applies a trivial profile but refuses a check's own runs no
+// check: checks.run parks the run as blocked, with the fix, and prodcaptain
+// check refuses, and neither records the check as failed.
+func TestCheckProfileRefused(t *testing.T) {
+	t.Parallel()
+	f := setup(t, check("go-test", "true", true, ""))
+	// A check's profile has its paths as -D parameters; the trivial one has
+	// none.
+	f.r.Exe = stub(t, `case "$1" in -D) echo "sandbox-exec: the profile is refused" >&2; exit 65 ;; esac
+`+passthrough)
+	if err := sandbox.Probe(context.Background(), f.r.Exe); err != nil {
+		t.Fatalf("the trivial profile: %v; want it applied", err)
+	}
+	res, err := f.r.Run(context.Background(), f.in)
+	if err != nil || res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "the profile is refused") || !strings.Contains(res.Outcome.Next, "can't nest") {
+		t.Fatalf("checks.run: %+v, %v; want blocked, with sandbox-exec's refusal and the fix", res, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.in.RunDir, CertDir)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("records: %v; want none", err)
+	}
+
+	gitDir, err := claim.GitDir(f.in.ProjectRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := claim.Take(gitDir, "run-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.r.Agent(context.Background(), f.in.ProjectRoot, "go-test"); !errors.Is(err, ErrSandboxUnavailable) || !strings.Contains(err.Error(), "can't nest") {
+		t.Errorf("prodcaptain check: %v; want a refusal, as the sandbox can't run, with the fix", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.in.RunDir, AgentDir, "go-test.json")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the agent's record: %v; want none", err)
+	}
+}
+
 // A certification check runs in the sandbox: it reads and writes its
 // worktree and its check home, which is HOME, but a planted gh sign-in in the
 // operator's home can't be read.
@@ -186,6 +313,9 @@ func TestCheckReadsGhConfigDenied(t *testing.T) {
 		check("worktree", `cat README.md && printf x > built.txt && test "$PRODCAPTAIN_IN_SANDBOX" = 1 && printf x > "$HOME/cache"`, true, ""),
 		check("skipped", "false", true, `, "not_applicable_reason": "no docs here"`))
 	writeFile(t, filepath.Join(f.userHome, ".config", "gh", "hosts.yml"), "github.com:\n  oauth_token: planted-token\n")
+	// built.txt is a build output git ignores, so writing it leaves the
+	// candidate tree as it was.
+	writeFile(t, filepath.Join(f.in.ProjectRoot, ".git", "info", "exclude"), "built.txt\n")
 	checkHome := sandbox.CheckHome(f.home, "demo")
 
 	res, err := f.r.Run(context.Background(), f.in)
@@ -194,12 +324,17 @@ func TestCheckReadsGhConfigDenied(t *testing.T) {
 	}
 	out := res.Output.(RunOutput)
 	got := map[string]string{}
+	printed := map[string]string{}
 	for _, c := range out.Checks {
 		got[c.ID] = c.Status
+		if c.Output != "" {
+			data, _ := os.ReadFile(c.Output)
+			printed[c.ID] = string(data)
+		}
 	}
 	if res.Outcome.Status != steps.StatusOK || got["gh"] != StatusFail || got["worktree"] != StatusPass || got["skipped"] != StatusNotApplicable ||
 		res.Captures["failed"] != "1" || res.Captures["failed_ids"] != "gh" {
-		t.Fatalf("checks.run: %+v, statuses %v; want gh FAIL, worktree PASS, skipped NOT_APPLICABLE", res, got)
+		t.Fatalf("checks.run: %+v, statuses %v, outputs %q; want gh FAIL, worktree PASS, skipped NOT_APPLICABLE", res, got, printed)
 	}
 	ghOut, err := os.ReadFile(filepath.Join(f.in.RunDir, CertDir, out.TreeSHA, "gh.out"))
 	if err != nil {
@@ -230,9 +365,10 @@ func TestNetworkDeniedByDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := res.Output.(RunOutput)
-	if len(out.Checks) != 1 || out.Checks[0].Status != StatusFail || out.Checks[0].Next != NetworkHint || !strings.Contains(res.Captures["next"], "network: true") {
-		printed, _ := os.ReadFile(filepath.Join(f.in.RunDir, CertDir, out.TreeSHA, "deps.out"))
-		t.Errorf("checks.run: %+v, the check printed %q; want deps FAIL, with the next action naming network: true", res, printed)
+	printed, _ := os.ReadFile(filepath.Join(f.in.RunDir, CertDir, out.TreeSHA, "deps.out"))
+	if len(out.Checks) != 1 || out.Checks[0].Status != StatusFail || out.Checks[0].Next != NetworkHint || !strings.Contains(res.Captures["next"], "network: true") ||
+		!strings.Contains(string(printed), "Operation not permitted") {
+		t.Errorf("checks.run: %+v, the check printed %q; want deps FAIL on the sandbox's denial, with the next action naming network: true", res, printed)
 	}
 }
 

@@ -23,8 +23,11 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"prodcaptain/internal/agentcli"
+	engexec "prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/handoff"
+	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/factory/selection"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -168,6 +171,9 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 	if b.profileJSON, b.docs, b.checks, err = profileParts(prof, in.ProjectRoot); err != nil {
 		return steps.Result{}, err
 	}
+	if len(b.checks) > 0 {
+		b.checkCommand = checkCommand(ctx, pin.Provider)
+	}
 	var body strings.Builder
 	body.WriteString(strings.TrimRight(string(skillText), "\n"))
 	for _, r := range refs {
@@ -188,6 +194,28 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 		Output:   map[string]any{"file": path, "handoff": handoffRel, "skill": skill, "skill_sha256": b.skillSHA, "role": role, "class": class, "provider": pin.Provider},
 		Captures: map[string]string{"prompt": text, "file": path, "handoff": handoffRel},
 	}, nil
+}
+
+// sandboxUsable reports whether the check sandbox can be applied where the
+// agent runs, as this process runs it: not inside another sandbox, which the
+// seatbelt can't nest in. Tests replace it.
+var sandboxUsable = func(ctx context.Context) bool {
+	return os.Getenv(sandbox.EnvInSandbox) == "" && sandbox.Probe(ctx, sandbox.Exec) == nil
+}
+
+// checkCommand is the command an edit role on provider runs a check with,
+// `prodcaptain check` as the step's check tool grants it, or "" when the role
+// runs none: Codex's sandbox can't hold the seatbelt (architecture, Agents,
+// roles and accounts), and nor can an environment where it doesn't apply.
+func checkCommand(ctx context.Context, provider string) string {
+	if provider != selection.Claude || !sandboxUsable(ctx) {
+		return ""
+	}
+	exe, err := engexec.ProdCaptainExecutable()
+	if err != nil {
+		return ""
+	}
+	return agentcli.RunnerCommand{Kind: agentcli.RunnerCommandCheck, Executable: exe}.ShellCommand()
 }
 
 // reference is one file of a skill's references/ folder, inlined in its
@@ -422,6 +450,10 @@ type block struct {
 	checksAfter bool
 	inputs      []input
 	handoff     string
+
+	// checkCommand is the command the agent runs a check with, before its
+	// ID; "" when it runs none.
+	checkCommand string
 }
 
 func (b block) String() string {
@@ -466,13 +498,28 @@ func (b block) String() string {
 	p("- Use the available file-reading tools first. If your adapter exposes a shell")
 	p("  tool instead, use it only for read-only inspection of the named inputs and")
 	p("  files in the current worktree relevant to the task.")
-	// Every role runs no checks: this build has no command an agent could run
-	// them with. Once it has one, Claude roles get it; Codex roles still
-	// won't, as the check sandbox can't nest inside Codex's (OldFactory #240, #243).
-	if len(b.checks) == 0 {
+	// A Claude edit role runs checks with `prodcaptain check`, which its step's
+	// check tool grants, where the check sandbox applies; every other role
+	// runs none, as the sandbox can't nest inside Codex's (OldFactory #240, #243).
+	switch {
+	case len(b.checks) == 0:
 		p("- Do not use the shell to write files, execute project code, or access the")
 		p("  network. The profile registers no checks.")
-	} else {
+	case b.checkCommand != "":
+		p("- Do not use the shell to write files, execute project code, or access the")
+		p("  network, except for the registered checks: run each with exactly")
+		p("  `%s <id>` from the worktree, one ID per command. It runs the", b.checkCommand)
+		p("  check in the check sandbox, with no network, no git metadata and no")
+		p("  credentials, and its result is your feedback only, never delivery")
+		p("  evidence. Run no check any other way.")
+		if b.checksAfter {
+			p("  ProdCaptain runs every registered check after this step, and only those")
+			p("  results count. The registered check IDs: %s.", strings.Join(b.checks, " "))
+		} else {
+			p("  This workflow runs no checks after this step, so say in your output which")
+			p("  checks you ran and their results. The registered check IDs: %s.", strings.Join(b.checks, " "))
+		}
+	default:
 		p("- Do not use the shell to write files, execute project code, or access the")
 		if b.checksAfter {
 			p("  network. Run no checks: ProdCaptain runs every registered check after this")

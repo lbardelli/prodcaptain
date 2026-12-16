@@ -324,27 +324,47 @@ func TestPromptComposeNeedsTheRunFolderUntracked(t *testing.T) {
 	}
 }
 
-// This build has no `prodcaptain check`, so no role, Claude's or Codex's, is told
-// to run it, even with registered checks. The prompt promises checks after the
-// step only when the workflow says it runs them.
-func TestPromptComposeRunsNoChecks(t *testing.T) {
+func TestMain(m *testing.M) {
+	// Whether the check sandbox applies depends on where the tests run; a
+	// test that needs it usable says so.
+	sandboxUsable = func(context.Context) bool { return false }
+	os.Exit(m.Run())
+}
+
+// A Claude implementer is told it may run `prodcaptain check <id>`, as its step's
+// check tool grants it, where the check sandbox applies. Codex's, and any
+// role where the sandbox doesn't apply, is told to run no checks. The prompt
+// promises checks after the step only when the workflow says it runs them.
+func TestPromptComposeOffersTheCheckCommand(t *testing.T) {
 	const promise = "ProdCaptain runs every registered check after this"
-	for _, tc := range []struct{ provider, after string }{
-		{"claude", "false"}, {"claude", "true"}, {"codex", "false"}, {"codex", "true"},
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sandboxUsable = func(context.Context) bool { return false } })
+	for _, tc := range []struct {
+		provider, after string
+		usable          bool
+	}{
+		{"claude", "false", true}, {"claude", "true", true}, {"claude", "false", false},
+		{"codex", "false", true}, {"codex", "true", true},
 	} {
-		provider := tc.provider
-		t.Run(provider+" checks after "+tc.after, func(t *testing.T) {
-			in := setup(t, provider)
+		t.Run(fmt.Sprintf("%s, checks after %s, sandbox usable %v", tc.provider, tc.after, tc.usable), func(t *testing.T) {
+			t.Setenv("PRODCAPTAIN_EXECUTABLE", exe)
+			sandboxUsable = func(context.Context) bool { return tc.usable }
+			in := setup(t, tc.provider)
 			in.With["checks_after"] = tc.after
 			res, err := compose(context.Background(), in)
 			if err != nil || res.Outcome.Status != steps.StatusOK {
 				t.Fatalf("prompt.compose = %+v, %v", res.Outcome, err)
 			}
 			text := res.Captures["prompt"]
-			if strings.Contains(text, "prodcaptain check") || !strings.Contains(text, "Run no checks") || !strings.Contains(text, "The registered check IDs: go-test go-vet.") {
-				t.Errorf("the %s prompt offers a check command, or doesn't say to run no checks:\n%s", provider, text)
+			offered := tc.provider == "claude" && tc.usable
+			if strings.Contains(text, "`"+exe+" check <id>`") != offered || strings.Contains(text, "Run no checks") == offered ||
+				!strings.Contains(text, "The registered check IDs: go-test go-vet.") {
+				t.Errorf("the prompt offers `%s check <id>`: want %v, and otherwise to run no checks:\n%s", exe, offered, text)
 			}
-			if after := tc.after == "true"; strings.Contains(text, promise) != after || strings.Contains(text, "this workflow runs none after this step") == after {
+			if after := tc.after == "true"; strings.Contains(text, promise) != after {
 				t.Errorf("checks after the step: %s, but the prompt says otherwise:\n%s", tc.after, text)
 			}
 		})

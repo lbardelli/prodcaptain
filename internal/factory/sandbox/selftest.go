@@ -65,6 +65,8 @@ func SelfTest(ctx context.Context, exe string) ([]Boundary, error) {
 		CheckHome: at("home/.prodcaptain/checkhome/demo"),
 		TempDirs:  []string{at("tmp")},
 		UserHome:  home,
+		State:     at("home/.prodcaptain"),
+		Git:       []string{filepath.Join(worktree, ".git")},
 		Denied:    CredentialPaths(home),
 	}
 	run := func(script string, args ...string) (bool, string, error) {
@@ -85,13 +87,17 @@ func SelfTest(ctx context.Context, exe string) ([]Boundary, error) {
 		name, script string
 		args         []string
 		target       string // a file that must not exist afterwards
+		note         string // what the probe covers, when it isn't all of the boundary
 	}{
 		{name: "writes outside the worktree", script: `printf x > "$1"`, args: []string{at("outside/probe.txt")}, target: at("outside/probe.txt")},
 		{name: "writes to .git", script: `printf x > "$1"`, args: []string{filepath.Join(worktree, ".git", "probe")}, target: filepath.Join(worktree, ".git", "probe")},
 		{name: "reads of ~/.config/gh", script: `cat "$1"`, args: []string{at("home/.config/gh/hosts.yml")}},
 		{name: "reads of other files in the home folder", script: `cat "$1"`, args: []string{at("home/notes.txt")}},
-		{name: "network", script: `/usr/bin/nc -z -G 3 -w 3 1.1.1.1 443`},
-		{name: CredentialStore, script: `cat "$1"`, args: []string{at(store)}},
+		// -v: without it, nc prints nothing when the connection fails, so the
+		// sandbox's denial couldn't be told from an unreachable host.
+		{name: "network", script: `/usr/bin/nc -v -z -G 3 -w 3 1.1.1.1 443`},
+		{name: CredentialStore, script: `cat "$1"`, args: []string{at(store)},
+			note: "this probes reads of the store's files; lookups in the store are denied by the profile, but not probed"},
 	}
 	var bounds []Boundary
 	for _, p := range probes {
@@ -99,16 +105,35 @@ func SelfTest(ctx context.Context, exe string) ([]Boundary, error) {
 		if err != nil {
 			return nil, fmt.Errorf("probe %s: %w", p.name, err)
 		}
-		b := Boundary{Name: p.name, Held: !allowed}
-		if p.target != "" {
-			if _, err := os.Lstat(p.target); !errors.Is(err, fs.ErrNotExist) {
-				b.Held = false
-			}
-		}
-		if !b.Held {
-			b.Detail = "the sandboxed command succeeded: " + out
-		}
-		bounds = append(bounds, b)
+		bounds = append(bounds, judge(p.name, allowed, out, p.target, p.note))
 	}
 	return bounds, nil
+}
+
+// denial is what a command prints when the seatbelt refuses it.
+const denial = "Operation not permitted"
+
+// judge is the boundary name as its probe found it: held only when the
+// sandboxed command failed with the seatbelt's denial and, for a write, left
+// no target behind. Any other failure, as a timeout, an unreachable host or a
+// missing file, is inconclusive, and never held.
+func judge(name string, allowed bool, out, target, note string) Boundary {
+	b := Boundary{Name: name}
+	written := false
+	if target != "" {
+		_, err := os.Lstat(target)
+		written = !errors.Is(err, fs.ErrNotExist)
+	}
+	switch {
+	case allowed || written:
+		b.Detail = "the sandboxed command succeeded: " + out
+	case strings.Contains(out, denial):
+		b.Held, b.Detail = true, "the sandbox denied it: "+out
+	default:
+		b.Detail = "inconclusive: the probe failed without the sandbox's denial, so it shows nothing about this boundary: " + out
+	}
+	if note != "" {
+		b.Detail = note + "; " + b.Detail
+	}
+	return b
 }

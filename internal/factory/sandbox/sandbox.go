@@ -6,15 +6,20 @@
 // The profile allows everything the seatbelt doesn't name, then denies:
 //
 //   - writes outside the worktree, the check home and the temporary folders;
-//   - writes to the worktree's .git;
+//   - writes to ProdCaptain's own state, wherever it is, except the check home;
+//   - writes to the checkout's Git metadata, and, for an agent's check, reads
+//     of it too;
 //   - reads in the operator's home folder, except the worktree, the check home,
 //     and the folders on PATH with their toolchains;
 //   - reads and writes of credential paths, always;
 //   - lookups in macOS's credential store;
+//   - connections to Unix-domain sockets outside the worktree, the check home
+//     and the command's private temporary folder;
 //   - network, except loopback, unless the check sets network: true.
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -23,10 +28,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
+
+	engexec "prodcaptain/internal/engine/exec"
 )
 
 // Exec is the seatbelt's command line tool.
@@ -45,13 +53,27 @@ type Spec struct {
 	Worktree string
 	// CheckHome is HOME inside: read and written, for caches.
 	CheckHome string
-	// TempDirs are read and written: TMPDIR and /tmp.
+	// TempDirs are read and written: the shared /tmp. The caller's TMPDIR is
+	// never one: TMPDIR inside is Private.
 	TempDirs []string
+	// Private is the command's own temporary folder, TMPDIR inside: read and
+	// written, and its Unix-domain sockets reachable. Run makes a new one for
+	// each command when it is empty, and removes it afterwards.
+	Private string
 	// UserHome is the operator's home folder: nothing in it is read, except
 	// the folders above and ReadDirs.
 	UserHome string
 	// ReadDirs are read, also inside UserHome: PATH and toolchain folders.
 	ReadDirs []string
+	// State is ProdCaptain's home, its run state and certification records: never
+	// written, wherever it is, except CheckHome and Private inside it.
+	State string
+	// Git is the checkout's Git metadata: its .git entry, its git folder and
+	// its common folder. They are never written; with HideGit, never read
+	// either. The worktree's .git is always among them.
+	Git []string
+	// HideGit denies reads of Git too: an agent's check has no git metadata.
+	HideGit bool
 	// Denied are never read or written: credential paths.
 	Denied []string
 	// Network lets the command reach the network. Loopback is always allowed.
@@ -88,32 +110,76 @@ func CredentialPaths(userHome string) []string {
 
 // ForCheck is the spec of a check of project, run in worktree: HOME is the
 // project's check home, which it makes; PATH's folders and their toolchains
-// are readable; and the credential paths of the operator's home and
+// are readable; ProdCaptain's home is never written, except the check home; the
+// checkout's Git metadata is never written, and, for an agent's check
+// (agent), never read; and the credential paths of the operator's home and
 // ProdCaptain's sign-in folders are denied. getenv is the caller's environment.
-func ForCheck(home, project, worktree string, network bool, getenv func(string) string) (Spec, error) {
+// The caller's TMPDIR plays no part: Run gives each command its own.
+//
+// It refuses a worktree inside ProdCaptain's home, as a check couldn't then
+// write its worktree without writing ProdCaptain's state. ProdCaptain's home inside
+// the worktree stays denied, as every other place it can be.
+func ForCheck(home, project, worktree string, network, agent bool, getenv func(string) string) (Spec, error) {
 	userHome := getenv("HOME")
 	if !filepath.IsAbs(userHome) {
 		return Spec{}, fmt.Errorf("the check sandbox needs the operator's home folder, but HOME is %q", userHome)
+	}
+	if !filepath.IsAbs(home) {
+		return Spec{}, fmt.Errorf("the check sandbox needs ProdCaptain's home as an absolute path, not %q", home)
+	}
+	s := Spec{
+		Worktree: realPath(worktree),
+		TempDirs: []string{realPath("/tmp")},
+		UserHome: realPath(userHome),
+		State:    realPath(home),
+		HideGit:  agent,
+		Network:  network,
+	}
+	if within(s.Worktree, s.State) {
+		return Spec{}, fmt.Errorf("the worktree %s is inside ProdCaptain's home %s, so a check could not write it without writing ProdCaptain's run state: move the worktree, or PRODCAPTAIN_HOME, so neither holds the other", s.Worktree, s.State)
 	}
 	checkHome := CheckHome(home, project)
 	if err := os.MkdirAll(checkHome, 0o700); err != nil {
 		return Spec{}, fmt.Errorf("make the check home: %w", err)
 	}
-	s := Spec{
-		Worktree:  realPath(worktree),
-		CheckHome: realPath(checkHome),
-		TempDirs:  []string{realPath("/tmp")},
-		UserHome:  realPath(userHome),
-		Network:   network,
+	s.CheckHome = realPath(checkHome)
+	git, err := gitPaths(s.Worktree)
+	if err != nil {
+		return Spec{}, err
 	}
-	if tmp := getenv("TMPDIR"); filepath.IsAbs(tmp) {
-		s.TempDirs = append(s.TempDirs, realPath(tmp))
-	}
+	s.Git = git
 	for _, p := range append(CredentialPaths(userHome), filepath.Join(home, "accounts")) {
 		s.Denied = append(s.Denied, realPath(p))
 	}
 	s.ReadDirs = toolDirs(getenv("PATH"), s.UserHome)
 	return s, nil
+}
+
+// within reports whether path is dir or inside it.
+func within(path, dir string) bool {
+	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
+}
+
+// gitPaths are the Git metadata of the checkout at worktree: its .git entry,
+// a folder in an ordinary checkout and a file in a linked one, its git folder
+// and its common folder, which a linked checkout keeps elsewhere.
+func gitPaths(worktree string) ([]string, error) {
+	cmd := exec.Command("git", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir") // #nosec G204 -- fixed arguments
+	cmd.Dir = worktree
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("the check sandbox protects the checkout's Git metadata, but git can't find it in %s: %w: %s", worktree, err, strings.TrimSpace(stderr.String()))
+	}
+	paths := []string{filepath.Join(worktree, ".git")}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if p := realPath(strings.TrimSpace(line)); filepath.IsAbs(p) && !slices.Contains(paths, p) {
+			paths = append(paths, p)
+		}
+	}
+	return paths, nil
 }
 
 // toolDirs are the folders on PATH, and, for each named bin, the toolchain
@@ -161,14 +227,30 @@ func realPath(p string) string {
 	}
 }
 
+// resolverSockets are the Unix-domain socket of macOS's name resolver, as
+// its clients name it and as it is.
+var resolverSockets = []string{"/var/run/mDNSResponder", "/private/var/run/mDNSResponder"}
+
+// pathRegex is the seatbelt regex of dir and every path inside it. A socket
+// filter takes no parameter, so the path is written into the profile,
+// escaped; a path that can't be written safely, holding a quote or a control
+// character, gives none, and its sockets stay denied.
+func pathRegex(dir string) (string, bool) {
+	if dir == "" || strings.ContainsFunc(dir, func(r rune) bool { return r == '"' || r < ' ' || r == 0x7f }) {
+		return "", false
+	}
+	return "^" + regexp.QuoteMeta(dir) + "($|/)", true
+}
+
 // credentialStoreServices are the Mach services a lookup in the credential
 // store goes through.
 var credentialStoreServices = []string{"com.apple.SecurityServer", "com.apple.securityd", "com.apple.securityd.xpc", "com.apple.security.agent"}
 
 // Profile is the seatbelt profile of the spec, and the -D arguments that give
-// its parameters. Paths are passed as parameters, never written into the
-// profile, so no path can change its meaning. In a profile, a later rule wins
-// over an earlier one.
+// its parameters. Paths are passed as parameters, so no path can change its
+// meaning; the only exception is the socket rules, whose filter takes no
+// parameter, and which pathRegex writes escaped, or leaves out. In a profile,
+// a later rule wins over an earlier one.
 func (s Spec) Profile() (text string, params []string) {
 	var b strings.Builder
 	n := 0
@@ -192,12 +274,15 @@ func (s Spec) Profile() (text string, params []string) {
 	}
 
 	b.WriteString("(version 1)\n(allow default)\n")
-	writable := append([]string{s.Worktree, s.CheckHome}, s.TempDirs...)
+	own := []string{s.CheckHome}
+	if s.Private != "" {
+		own = append(own, s.Private)
+	}
+	writable := append(append([]string{s.Worktree}, own...), s.TempDirs...)
 	b.WriteString("(deny file-write*)\n")
 	rule("allow file-write*", append(subpaths(writable...),
 		`(literal "/dev/null")`, `(literal "/dev/zero")`, `(literal "/dev/dtracehelper")`,
 		`(regex #"^/dev/tty")`, `(regex #"^/dev/fd/")`))
-	rule("deny file-write*", subpaths(filepath.Join(s.Worktree, ".git")))
 	if s.UserHome != "" {
 		readable := append(slices.Clone(writable), s.ReadDirs...)
 		rule("deny file-read*", subpaths(s.UserHome))
@@ -208,12 +293,44 @@ func (s Spec) Profile() (text string, params []string) {
 		}
 		rule("allow file-read-metadata", above)
 	}
+	// ProdCaptain's state, wherever it is, even inside a temporary folder or the
+	// worktree; the check home and the private folder may be inside it.
+	if s.State != "" {
+		rule("deny file-write*", subpaths(s.State))
+		rule("allow file-write*", subpaths(own...))
+	}
+	git := s.Git
+	if gitEntry := filepath.Join(s.Worktree, ".git"); !slices.Contains(git, gitEntry) {
+		git = append([]string{gitEntry}, git...)
+	}
+	rule("deny file-write*", subpaths(git...))
+	if s.HideGit {
+		rule("deny file-read*", subpaths(git...))
+	}
 	rule("deny file-read* file-write*", subpaths(s.Denied...))
 	var services []string
 	for _, name := range credentialStoreServices {
 		services = append(services, fmt.Sprintf("(global-name %q)", name))
 	}
 	rule("deny mach-lookup", services)
+	// Unix-domain sockets: a connection to one is matched by its remote
+	// unix-socket address, never by a plain path filter, which the seatbelt
+	// accepts but doesn't apply to it. Every socket is denied, then only the
+	// command's own folders are reachable; with network, the system's name
+	// resolver too, as name lookups go through it.
+	b.WriteString(`(deny network-outbound (remote unix-socket (path-regex #".*")))` + "\n")
+	var sockets []string
+	for _, root := range append([]string{s.Worktree}, own...) {
+		if re, ok := pathRegex(root); ok {
+			sockets = append(sockets, `(remote unix-socket (path-regex #"`+re+`"))`)
+		}
+	}
+	if s.Network {
+		for _, p := range resolverSockets {
+			sockets = append(sockets, fmt.Sprintf("(remote unix-socket (path-literal %q))", p))
+		}
+	}
+	rule("allow network-outbound", sockets)
 	if !s.Network {
 		b.WriteString(`(deny network-outbound (remote ip "*:*"))
 (deny network-inbound (local ip "*:*"))
@@ -264,17 +381,19 @@ func Environment(getenv func(string) string, home string) []string {
 }
 
 // Command is `/bin/sh -c script sh args...` in the sandbox of the spec, run by
-// exe, in the worktree, with the reduced environment of getenv, in its own
-// process group. Canceling ctx kills the group.
+// exe, in the worktree, with the reduced environment of getenv, TMPDIR set to
+// the spec's private folder, in its own process group. Run supervises the
+// group.
 func (s Spec) Command(ctx context.Context, exe string, getenv func(string) string, script string, args ...string) *exec.Cmd {
 	text, params := s.Profile()
 	argv := append(append(params, "-p", text, "/bin/sh", "-c", script, "sh"), args...)
 	cmd := exec.CommandContext(ctx, exe, argv...) // #nosec G204 -- the seatbelt with the check's own command
 	cmd.Dir = s.Worktree
-	cmd.Env = Environment(getenv, s.CheckHome)
+	cmd.Env = slices.DeleteFunc(Environment(getenv, s.CheckHome), func(v string) bool { return strings.HasPrefix(v, "TMPDIR=") })
+	if s.Private != "" {
+		cmd.Env = append(cmd.Env, "TMPDIR="+s.Private)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = time.Second
 	return cmd
 }
 
@@ -286,27 +405,62 @@ type Outcome struct {
 	Duration time.Duration
 }
 
+// killGrace is how long a command's group has, after SIGTERM, before it is
+// killed.
+const killGrace = time.Second
+
 // Run runs script as Command does, within timeout, with its output, stdout
-// and stderr together, written to out. At the timeout its whole process group
-// is killed, before the command is reaped, so the group's ID is still its own.
-// An error means it didn't start, or ctx itself ended.
+// and stderr together, written to out, and TMPDIR a new private folder, under
+// /tmp where it can be written, removed afterwards, unless the spec names one.
+//
+// It returns only once no process of the command's group runs, however the
+// command ended: on success and failure, every process it left behind is
+// ended too; at the timeout or when ctx ends, the group is sent SIGTERM, then
+// SIGKILL. Signals go to the group before the command is reaped, so the
+// group's ID is still its own. A group that can't be ended is an error, never
+// an outcome. An error also means it didn't start, or ctx itself ended.
 func (s Spec) Run(ctx context.Context, exe string, getenv func(string) string, timeout time.Duration, out io.Writer, script string, args ...string) (Outcome, error) {
+	if s.Private == "" {
+		// Under /tmp, so the path is short enough for a socket; where /tmp
+		// can't be written, as inside another sandbox, under this process's
+		// temporary folder. Only the new folder is a root, so the caller's
+		// TMPDIR widens nothing.
+		dir, err := os.MkdirTemp("/tmp", "bfc-")
+		if err != nil {
+			dir, err = os.MkdirTemp("", "bfc-")
+		}
+		if err != nil {
+			return Outcome{}, fmt.Errorf("make the command's temporary folder: %w", err)
+		}
+		defer func() { _ = os.RemoveAll(dir) }()
+		s.Private = realPath(dir)
+	}
 	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := s.Command(ctx, exe, getenv, script, args...)
 	cmd.Stdout, cmd.Stderr = out, out
+	group := engexec.ConfigureAgentCommand(cmd, engexec.AgentProcessSupervision{ProcessGroup: true, TerminationGrace: killGrace})
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
 		return Outcome{}, fmt.Errorf("start %s: %w", exe, err)
 	}
+	groupErr := awaitExit(ctx, cmd.Process.Pid, group)
+	// What ended the command is read now: ending its group takes time.
+	parentErr, ctxErr := parent.Err(), ctx.Err()
+	if groupErr == nil {
+		groupErr = group.EndGroup()
+	}
 	err := cmd.Wait()
 	o := Outcome{Duration: time.Since(start)}
+	if groupErr != nil {
+		return o, fmt.Errorf("the command's processes could not all be ended, so its outcome is not recorded: %w", groupErr)
+	}
 	var exit *exec.ExitError
 	switch {
-	case parent.Err() != nil:
-		return o, parent.Err()
-	case ctx.Err() != nil:
+	case parentErr != nil:
+		return o, parentErr
+	case ctxErr != nil:
 		o.TimedOut = true
 	case err == nil:
 		code := 0
@@ -323,9 +477,61 @@ func (s Spec) Run(ctx context.Context, exe string, getenv func(string) string, t
 	return o, nil
 }
 
+// awaitExit blocks until the command pid, the leader of group, has ended,
+// and leaves it unreaped. When ctx ends first, exec has sent the group
+// SIGTERM; a command still running killGrace later gets SIGKILL, which the
+// supervisor's cancellation never sends.
+func awaitExit(ctx context.Context, pid int, group *engexec.AgentGroupSupervisor) error {
+	done := make(chan error, 1)
+	go func() { done <- group.AwaitExit() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+	}
+	timer := time.NewTimer(killGrace)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+	}
+	// The command is unreaped, so the group's ID is still its own.
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	return <-done
+}
+
 // probeTimeout bounds each probe, so a hung sandbox-exec is a failure rather
 // than a hung caller.
 const probeTimeout = 15 * time.Second
+
+// Probe applies the spec's own profile with exe, running /usr/bin/true under
+// it, with the environment of getenv. It fails where that profile can't be
+// applied: inside another sandbox, where sandbox-exec is missing or broken,
+// or where this profile is refused when a trivial one isn't. A check whose
+// spec fails it can't run, which is never the check's failure.
+func (s Spec) Probe(ctx context.Context, exe string, getenv func(string) string) error {
+	var out bytes.Buffer
+	o, err := s.Run(ctx, exe, getenv, probeTimeout, &out, "exec /usr/bin/true")
+	switch {
+	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound):
+		return fmt.Errorf("%s is missing", exe)
+	case err != nil:
+		return fmt.Errorf("%s can't apply the check's profile here: %w", exe, err)
+	case o.TimedOut:
+		return fmt.Errorf("%s did not apply the check's profile within %s", exe, probeTimeout)
+	case o.Exit == nil || *o.Exit != 0:
+		return fmt.Errorf("%s can't apply the check's profile here (exit %d): %s", exe, exitCode(o.Exit), strings.TrimSpace(out.String()))
+	}
+	return nil
+}
+
+func exitCode(exit *int) int {
+	if exit == nil {
+		return -1
+	}
+	return *exit
+}
 
 // Probe applies a trivial profile with exe. It fails where the seatbelt
 // can't be applied: inside another sandbox, as it can't nest, or where

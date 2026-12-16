@@ -22,8 +22,10 @@ import (
 // <run>/agent-checks/<id>.json, says delivery_evidence: false, as only
 // checks.run certifies. It returns the record and its path.
 //
-// It refuses inside the check sandbox, which can't nest, and where no run
-// holds the worktree.
+// It refuses inside the check sandbox, which can't nest, where no run holds
+// the worktree, and where the check's own profile can't be applied, with an
+// error wrapping ErrSandboxUnavailable: that is never the check's failure.
+// The check can't read the checkout's git metadata.
 func (r Runner) Agent(ctx context.Context, dir, id string) (AgentRecord, string, error) {
 	if r.getenv(sandbox.EnvInSandbox) != "" {
 		return AgentRecord{}, "", errors.New("prodcaptain check can't run inside the check sandbox, as the sandbox can't nest")
@@ -65,12 +67,16 @@ func (r Runner) Agent(ctx context.Context, dir, id string) (AgentRecord, string,
 	}
 	rec := AgentRecord{ID: c.ID, Command: c.Command, Status: StatusNotApplicable, RanAt: time.Now().UTC()}
 	if c.NotApplicableReason == nil {
-		if err := sandbox.Probe(ctx, r.exe()); err != nil {
-			return AgentRecord{}, "", fmt.Errorf("the check sandbox can't run: %w", err)
-		}
 		c.Network = false
+		spec, err := r.specFor(ctx, home, p.ID, top, c, true)
+		if errors.Is(err, ErrSandboxUnavailable) {
+			return AgentRecord{}, "", fmt.Errorf("%w; %s", err, sandbox.UnavailableFix)
+		}
+		if err != nil {
+			return AgentRecord{}, "", err
+		}
 		outPath := filepath.Join(folder, c.ID+".out")
-		got, err := r.runOne(ctx, home, p.ID, top, c, outPath)
+		got, err := r.runOne(ctx, spec, c, outPath)
 		if err != nil {
 			return AgentRecord{}, "", err
 		}
