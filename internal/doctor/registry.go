@@ -1,0 +1,159 @@
+package doctor
+
+import (
+	"context"
+	"fmt"
+	"strings"
+)
+
+// The status of one check's result. Only a problem fails doctor or refuses a
+// run. A warning is shown with its fix but refuses nothing, and a skipped check
+// says why it did not apply.
+const (
+	StatusOK      = "ok"
+	StatusWarning = "warning"
+	StatusProblem = "problem"
+	StatusSkipped = "skipped"
+)
+
+// Env is what a check reads from the machine. doctor and preflight.run build
+// it from their process; tests give their own.
+type Env struct {
+	GOOS, GOARCH string
+	Getenv       func(string) string
+	// Home is ProdCaptain's folder: PRODCAPTAIN_HOME, else ~/.prodcaptain.
+	Home string
+	// Dir is the folder the command runs in; empty means the process's own.
+	Dir string
+	// Worktree is the run's checkout. When set, the profiles check reads
+	// only the profile that names it; doctor leaves it empty and checks all.
+	Worktree string
+}
+
+// Problem is one thing wrong, with the one action that fixes it.
+type Problem struct {
+	Message string `json:"message"`
+	Fix     string `json:"fix"`
+}
+
+// Result is one check's result.
+type Result struct {
+	ID       string    `json:"id"`
+	Status   string    `json:"status"`
+	Summary  string    `json:"summary"`
+	Problems []Problem `json:"problems"`
+	Detail   any       `json:"detail,omitempty"`
+}
+
+// Check is one registry entry. It is written once, and every caller runs this
+// entry: doctor, preflight.run and, in a later stage, run start.
+type Check struct {
+	ID string
+	// RunOnly marks a check that only a run needs, such as a clean worktree:
+	// preflight.run runs it when asked, and doctor never does.
+	RunOnly bool
+	Run     func(ctx context.Context, e Env) Result
+}
+
+// Registry is an ordered set of checks with unique IDs.
+type Registry struct {
+	checks []Check
+}
+
+// Add appends a check. It panics on an empty or repeated ID or a nil
+// function: each is a programming error found at start.
+func (r *Registry) Add(c Check) {
+	if c.ID == "" || c.Run == nil {
+		panic(fmt.Sprintf("doctor: check %q needs an ID and a function", c.ID))
+	}
+	if _, ok := r.Lookup(c.ID); ok {
+		panic(fmt.Sprintf("doctor: check %q registered twice", c.ID))
+	}
+	r.checks = append(r.checks, c)
+}
+
+// Lookup returns the check with the given ID.
+func (r *Registry) Lookup(id string) (Check, bool) {
+	for _, c := range r.checks {
+		if c.ID == id {
+			return c, true
+		}
+	}
+	return Check{}, false
+}
+
+// IDs lists the registered check IDs, in order. Run-only checks are listed
+// only when withRunOnly is set.
+func (r *Registry) IDs(withRunOnly bool) []string {
+	var ids []string
+	for _, c := range r.checks {
+		if withRunOnly || !c.RunOnly {
+			ids = append(ids, c.ID)
+		}
+	}
+	return ids
+}
+
+// Run runs the checks with the given IDs, in the order given. An unknown ID
+// is an error, and nothing runs.
+func (r *Registry) Run(ctx context.Context, e Env, ids []string) ([]Result, error) {
+	checks := make([]Check, 0, len(ids))
+	for _, id := range ids {
+		c, ok := r.Lookup(id)
+		if !ok {
+			return nil, fmt.Errorf("there is no check %q; the checks are %s", id, strings.Join(r.IDs(true), ", "))
+		}
+		checks = append(checks, c)
+	}
+	results := make([]Result, 0, len(checks))
+	for _, c := range checks {
+		res := c.Run(ctx, e)
+		res.ID = c.ID
+		if res.Problems == nil {
+			res.Problems = []Problem{}
+		}
+		results = append(results, res)
+	}
+	return results, nil
+}
+
+// Report is what doctor found.
+type Report struct {
+	Checks   []Result `json:"checks"`
+	Problems int      `json:"problems"`
+	Warnings int      `json:"warnings"`
+}
+
+// Doctor runs every check that is not run-only.
+func (r *Registry) Doctor(ctx context.Context, e Env) Report {
+	results, _ := r.Run(ctx, e, r.IDs(false)) // every ID is registered
+	return newReport(results)
+}
+
+func newReport(results []Result) Report {
+	rep := Report{Checks: results}
+	for _, res := range results {
+		switch res.Status {
+		case StatusProblem:
+			rep.Problems += len(res.Problems)
+		case StatusWarning:
+			rep.Warnings += len(res.Problems)
+		}
+	}
+	return rep
+}
+
+// Default is the registry doctor and preflight.run share.
+var Default = newDefault()
+
+func newDefault() *Registry {
+	r := &Registry{}
+	r.Add(Check{ID: "platform", Run: checkPlatform})
+	for _, t := range tools {
+		r.Add(Check{ID: "tool." + t.name, Run: t.check})
+	}
+	r.Add(Check{ID: "profiles", Run: checkProfiles})
+	r.Add(Check{ID: "leak_check", Run: checkLeak})
+	r.Add(Check{ID: "worktree.clean", RunOnly: true, Run: checkCleanWorktree})
+	return r
+}

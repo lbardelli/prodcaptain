@@ -39,6 +39,30 @@ It prints `prodcaptain` and the version, which for a source build is the module 
 
 To update, pull the checkout and run the same `go build` command again.
 
+## Checking your setup
+
+```sh
+prodcaptain doctor
+prodcaptain doctor --json
+```
+
+`doctor` runs every setup check and prints one line per check, `ok`, `warning`, `problem` or `skipped`, then the count of problems and warnings. Under each warning and problem is the one action that fixes it. A problem makes the command fail; a warning doesn't. With `--json`, a failed `doctor` puts the whole report in the error's `detail`.
+
+| Check | What it looks for | Fix it gives |
+| --- | --- | --- |
+| `platform` | macOS on Apple silicon | — |
+| `tool.git` | `git` on your `PATH`, and its version | `xcode-select --install` |
+| `tool.gh` | `gh` on your `PATH`, and its version | `gh`'s official install instructions |
+| `tool.claude` | `claude` on your `PATH`, and its version | Claude Code's official install instructions |
+| `tool.codex` | `codex` on your `PATH`, and its version. A copy inside the VS Code OpenAI extension doesn't count. | Codex's official install instructions |
+| `tool.node` | `node` on your `PATH`. It builds the VS Code extension only, so a missing Node is a warning. | Node 24 from the official macOS installer at nodejs.org |
+| `profiles` | each profile in `~/.prodcaptain/projects/` is valid, and its worktree exists. No profile at all is a warning. | the file and field to correct, or `prodcaptain profile import` |
+| `leak_check` | the leak check below, on the checkout you run `doctor` in. Outside a checkout it is skipped. | as `doctor --leak-check` gives it |
+
+This build doesn't check sign-ins, billing, `gh`'s scopes or the sandbox yet.
+
+`prodcaptain doctor --leak-check` runs only the leak check. It searches ProdCaptain's shipped folders for the names of your projects, taken from your profiles and from a `leak-terms.txt` beside them, in `~/.prodcaptain` and in Old Factory's `~/.factory`. Without any term it reports `NOT RUN`, which is never a pass.
+
 ## Importing a profile
 
 A profile tells ProdCaptain about one project: its folder, contract documents, checks, agents and GitHub settings. It is the file `~/.prodcaptain/projects/<id>.json`, and it is never committed.

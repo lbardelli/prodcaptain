@@ -3,6 +3,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +35,7 @@ const (
 	KindLeakFound           = "leak_found"
 	KindLeakCheckNotRun     = "leak_check_not_run"
 	KindLeakCheckError      = "leak_check_error"
+	KindSetupProblem        = "setup_problem" // doctor found a problem
 	KindControlError        = "control_error"
 	KindProfileNotFound     = "profile_not_found"
 	KindProfileExists       = "profile_exists"
@@ -68,7 +70,7 @@ type envelope struct {
 
 const usage = `usage:
   prodcaptain version [--json]
-  prodcaptain doctor --leak-check [--json]
+  prodcaptain doctor [--leak-check] [--json]
   prodcaptain profile import <oldfactory-profile.json> [--network <id,...>] [--json]
   prodcaptain profile show [<id>] [--json]
   prodcaptain config get [<key>] [--json]
@@ -102,6 +104,8 @@ func Main(args []string, stdout, stderr io.Writer) int {
 }
 
 func run(args []string, stdout, stderr io.Writer, e env) int {
+	// Each package that owns built-in steps registers them at start.
+	doctor.Register()
 	if e.content == nil {
 		e.content = prodcaptain.Content
 	}
@@ -185,10 +189,37 @@ func (a *app) dispatch(args []string) (any, error) {
 		a.text("prodcaptain %s", v)
 		return map[string]string{"version": v}, nil
 	case !leakCheck:
-		return nil, &Error{Kind: KindInvalidInput, Message: "this build's doctor runs only the leak check", Next: "prodcaptain doctor --leak-check"}
+		return a.doctor()
 	default:
 		return a.leakCheck()
 	}
+}
+
+// doctor runs `prodcaptain doctor`: every check of the shared registry, each
+// problem with its fix. A problem fails the command, with the report as the
+// error's detail; a warning does not.
+func (a *app) doctor() (any, error) {
+	home, err := a.home()
+	if err != nil {
+		return nil, err
+	}
+	rep := doctor.Default.Doctor(context.Background(), doctor.Env{
+		GOOS: a.env.goos, GOARCH: a.env.goarch, Getenv: a.env.getenv, Home: home, Dir: a.env.dir,
+	})
+	for _, c := range rep.Checks {
+		a.text("%-8s %s: %s", c.Status, c.ID, c.Summary)
+		for _, p := range c.Problems {
+			if len(c.Problems) > 1 || p.Message != c.Summary {
+				a.text("           %s", p.Message)
+			}
+			a.text("           fix: %s", p.Fix)
+		}
+	}
+	a.text("%d problems, %d warnings", rep.Problems, rep.Warnings)
+	if rep.Problems > 0 {
+		return nil, &Error{Kind: KindSetupProblem, Message: fmt.Sprintf("doctor found %d problems: follow the fix under each", rep.Problems), Detail: rep}
+	}
+	return rep, nil
 }
 
 // platformGuard refuses every command anywhere but macOS on Apple silicon,
@@ -239,12 +270,8 @@ func (a *app) path(file string) string {
 	return filepath.Join(a.env.dir, file)
 }
 
-// leakFix resolves a leak check's matches. A staged match is removed by
-// staging only its own change, so the file's other unstaged edits stay out of
-// the commit. The paths are the repository root's, and the ':/' pathspec
-// reads them from there in any folder of the checkout.
-const leakFix = "remove or reword each term in the working copy; each path is relative to the repository root, and a match's line counts in its source (staged or working copy). " +
-	"Then, for each staged match, stage only the change that removes it with git add -p ':/<path>', and leave the file's other changes unstaged"
+// leakFix resolves a leak check's matches.
+const leakFix = doctor.LeakFix
 
 // leakCheck runs `doctor --leak-check` on the repository of the working
 // directory, with the terms of ProdCaptain's profiles and of the earlier
@@ -254,11 +281,7 @@ func (a *app) leakCheck() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	homes := []string{home}
-	if h := a.env.getenv("HOME"); h != "" {
-		homes = append(homes, filepath.Join(h, ".factory"))
-	}
-	r := doctor.LeakCheck(doctor.LeakSources{Dir: a.env.dir, Homes: homes})
+	r := doctor.LeakCheck(doctor.LeakSources{Dir: a.env.dir, Homes: doctor.LeakHomes(home, a.env.getenv("HOME"))})
 	summary := fmt.Sprintf("leak check: %s (%d terms", r.Status, r.Terms)
 	if len(r.Dropped) > 0 {
 		summary += "; left out as the product's own name: " + strings.Join(r.Dropped, ", ")
@@ -276,7 +299,7 @@ func (a *app) leakCheck() (any, error) {
 	case doctor.LeakFail:
 		return nil, &Error{Kind: KindLeakFound, Message: fmt.Sprintf("the leak check found project terms (%d matches): %s", len(r.Matches), leakFix), Detail: r}
 	case doctor.LeakNotRun:
-		return nil, &Error{Kind: KindLeakCheckNotRun, Message: fmt.Sprintf("the leak check has no terms: add a profile to %s or a leak-terms.txt beside it", filepath.Join(home, "projects")), Detail: r}
+		return nil, &Error{Kind: KindLeakCheckNotRun, Message: "the leak check has no terms: " + doctor.LeakNotRunFix(home), Detail: r}
 	default:
 		return nil, &Error{Kind: KindLeakCheckError, Message: fmt.Sprintf("the leak check could not scan (%s): %s", r.Error, r.Fix), Detail: r}
 	}
