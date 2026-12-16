@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -48,33 +49,48 @@ func wantCalls(t *testing.T, stub *ghtest.Stub, n int, args ...string) []ghtest.
 }
 
 // A 429, or a 403 with a retry-after, x-ratelimit-remaining: 0 or the
-// secondary rate limit message, waits and tries again: retry-after when given,
-// else 60 s doubling, up to 15 minutes in all; then the step fails.
+// secondary rate limit message, waits and tries again: retry-after when given
+// (at least 1 s), else 60 s doubling, up to 15 minutes in all; then the step
+// fails. A gh api call is classified from its response headers though the
+// caller did not ask gh for them, and its stdout comes back without them.
 func TestSecondaryRateLimitWaits(t *testing.T) {
 	t.Parallel()
 	create := []string{"issue", "create", "--title", "T"}
-	api := []string{"api", "-i", "repos/o/r/issues", "-f", "title=T"}
+	api := []string{"api", "repos/o/r/issues", "-f", "title=T"}
+	apiSent := []string{"api", "--include", "repos/o/r/issues", "-f", "title=T"}
+	limit403 := func(header string) ghtest.Reply {
+		return ghtest.Reply{Header: ghtest.Head("403 Forbidden", header), Stdout: `{"message":"Forbidden"}`, Stderr: "gh: Forbidden (HTTP 403)\n", Code: 1}
+	}
+	limit429 := func(retryAfter string) ghtest.Reply {
+		return ghtest.Reply{Header: ghtest.Head("429 Too Many Requests", "Retry-After: "+retryAfter), Stdout: "{}", Stderr: "gh: Too Many Requests (HTTP 429)\n", Code: 1}
+	}
 
 	for _, tc := range []struct {
-		name    string
-		args    []string
-		limited []ghtest.Reply // the replies before the success
-		waits   []time.Duration
+		name       string
+		args, sent []string
+		limited    []ghtest.Reply // the replies before the success
+		waits      []time.Duration
 	}{
-		{"secondary limit message, backing off from 60 s", create,
+		{"secondary limit message, backing off from 60 s", create, create,
 			[]ghtest.Reply{{Stderr: secondary, Code: 1}, {Stderr: secondary, Code: 1}},
 			[]time.Duration{time.Minute, 2 * time.Minute}},
-		{"retry-after in seconds", api,
-			[]ghtest.Reply{{Stdout: "HTTP/2.0 403 Forbidden\nRetry-After: 30\n\n{}", Stderr: "gh: Forbidden (HTTP 403)\n", Code: 1}},
+		{"a 403's retry-after in seconds", api, apiSent,
+			[]ghtest.Reply{limit403("Retry-After: 30")},
 			[]time.Duration{30 * time.Second}},
-		{"retry-after as an HTTP date", api,
-			[]ghtest.Reply{{Stdout: "HTTP/2.0 429 Too Many Requests\nRetry-After: Wed, 16 Dec 2026 12:00:45 GMT\n\n{}", Code: 1}},
+		{"a 429's retry-after in seconds", api, apiSent,
+			[]ghtest.Reply{limit429("30")},
+			[]time.Duration{30 * time.Second}},
+		{"retry-after as an HTTP date", api, apiSent,
+			[]ghtest.Reply{limit429("Wed, 16 Dec 2026 12:00:45 GMT")},
 			[]time.Duration{45 * time.Second}},
-		{"429 with no retry-after", create,
+		{"a retry-after of 0 waits 1 s", api, apiSent,
+			[]ghtest.Reply{limit429("0")},
+			[]time.Duration{time.Second}},
+		{"429 with no retry-after", create, create,
 			[]ghtest.Reply{{Stderr: "HTTP 429: Too Many Requests (https://api.github.com/graphql)\n", Code: 1}},
 			[]time.Duration{time.Minute}},
-		{"x-ratelimit-remaining: 0", api,
-			[]ghtest.Reply{{Stdout: "HTTP/2.0 403 Forbidden\nX-Ratelimit-Remaining: 0\n\n{}", Stderr: "gh: API rate limit exceeded for user. (HTTP 403)\n", Code: 1}},
+		{"x-ratelimit-remaining: 0", api, apiSent,
+			[]ghtest.Reply{limit403("X-Ratelimit-Remaining: 0")},
 			[]time.Duration{time.Minute}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -83,16 +99,60 @@ func TestSecondaryRateLimitWaits(t *testing.T) {
 			for _, r := range tc.limited {
 				stub.Once(t, tc.args[0], r)
 			}
-			stub.On(t, tc.args[0], ghtest.Reply{Stdout: issueURL})
+			stub.On(t, tc.args[0], ghtest.Reply{Header: ghtest.Head("201 Created", "Location: x"), Stdout: issueURL})
 
 			out, err := client(stub, clock).Write(context.Background(), tc.args...)
 			if err != nil || string(out) != issueURL {
 				t.Fatalf("Write = %q, %v; want %q after the limit", out, err, issueURL)
 			}
 			wantSlept(t, clock, tc.waits...)
-			wantCalls(t, stub, len(tc.limited)+1, tc.args...)
+			wantCalls(t, stub, len(tc.limited)+1, tc.sent...)
 		})
 	}
+
+	t.Run("a caller's own --include keeps the headers in stdout", func(t *testing.T) {
+		t.Parallel()
+		stub, clock := ghtest.New(t), ghtest.NewClock()
+		head := ghtest.Head("200 OK", "Etag: x")
+		stub.On(t, "api", ghtest.Reply{Header: head, Stdout: "{}"})
+		args := []string{"api", "--include", "repos/o/r"}
+
+		out, err := client(stub, clock).Read(context.Background(), args...)
+		if err != nil || string(out) != head+"{}" {
+			t.Fatalf("Read = %q, %v; want the headers and the body", out, err)
+		}
+		wantCalls(t, stub, 1, args...)
+	})
+
+	t.Run("a --silent call still reads the headers and prints nothing", func(t *testing.T) {
+		t.Parallel()
+		stub, clock := ghtest.New(t), ghtest.NewClock()
+		stub.Once(t, "api", limit403("X-Ratelimit-Remaining: 0"))
+		stub.On(t, "api", ghtest.Reply{Header: ghtest.Head("204 No Content")})
+
+		out, err := client(stub, clock).Write(context.Background(), "api", "--silent", "-X", "DELETE", "repos/o/r/labels/x")
+		if err != nil || len(out) != 0 {
+			t.Fatalf("Write = %q, %v; want no output after the limit", out, err)
+		}
+		wantSlept(t, clock, time.Minute)
+		wantCalls(t, stub, 2, "api", "--include", "-X", "DELETE", "repos/o/r/labels/x")
+	})
+
+	t.Run("a later page's limit is read from that page's headers", func(t *testing.T) {
+		t.Parallel()
+		stub, clock := ghtest.New(t), ghtest.NewClock()
+		stub.Once(t, "api", ghtest.Reply{Header: ghtest.Head("200 OK"),
+			Stdout: `[1]` + ghtest.Head("403 Forbidden", "X-Ratelimit-Remaining: 0") + `{"message":"API rate limit exceeded"}`,
+			Stderr: "gh: API rate limit exceeded for user. (HTTP 403)\n", Code: 1})
+		stub.On(t, "api", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: `[1]` + ghtest.Head("200 OK") + `[2]`})
+
+		out, err := client(stub, clock).Read(context.Background(), "api", "--paginate", "repos/o/r/issues")
+		if err != nil || string(out) != "[1][2]" {
+			t.Fatalf("Read = %q, %v; want both pages without headers after the limit", out, err)
+		}
+		wantSlept(t, clock, time.Minute)
+		wantCalls(t, stub, 2, "api", "--include", "--paginate", "repos/o/r/issues")
+	})
 
 	t.Run("fails after 15 minutes of waiting", func(t *testing.T) {
 		t.Parallel()
@@ -111,15 +171,31 @@ func TestSecondaryRateLimitWaits(t *testing.T) {
 	t.Run("a retry-after past the ceiling fails without waiting", func(t *testing.T) {
 		t.Parallel()
 		stub, clock := ghtest.New(t), ghtest.NewClock()
-		stub.On(t, "api", ghtest.Reply{Stdout: "HTTP/2.0 429 Too Many Requests\nRetry-After: 3600\n", Code: 1})
+		stub.On(t, "api", limit429("3600"))
 
 		_, err := client(stub, clock).Write(context.Background(), api...)
 		if rl := (*ghx.RateLimitError)(nil); !errors.As(err, &rl) || rl.Waited != 0 {
 			t.Fatalf("err = %v, want a rate limit error with no wait", err)
 		}
 		wantSlept(t, clock)
-		wantCalls(t, stub, 1, api...)
+		wantCalls(t, stub, 1, apiSent...)
 	})
+
+	for _, retryAfter := range []string{"99999999999999999999999", "Fri, 31 Dec 9999 23:59:59 GMT"} {
+		t.Run("retry-after "+retryAfter+" after an earlier wait fails without waiting more", func(t *testing.T) {
+			t.Parallel()
+			stub, clock := ghtest.New(t), ghtest.NewClock()
+			stub.Once(t, "api", limit403("X-Ratelimit-Remaining: 0"))
+			stub.On(t, "api", limit429(retryAfter))
+
+			_, err := client(stub, clock).Write(context.Background(), api...)
+			if rl := (*ghx.RateLimitError)(nil); !errors.As(err, &rl) || rl.Waited != time.Minute {
+				t.Fatalf("err = %v, want a rate limit error after the first minute's wait", err)
+			}
+			wantSlept(t, clock, time.Minute)
+			wantCalls(t, stub, 2, apiSent...)
+		})
+	}
 
 	t.Run("each try reads the same stdin", func(t *testing.T) {
 		t.Parallel()
@@ -143,25 +219,26 @@ func TestSecondaryRateLimitWaits(t *testing.T) {
 func TestPermission403FailsFast(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		args   []string
-		stderr string
-		next   string
+		name       string
+		args, sent []string
+		stderr     string
+		next       string
 	}{
-		{"no scope named", []string{"pr", "create", "--fill"},
+		{"no scope named", []string{"pr", "create", "--fill"}, nil,
 			"pull request create failed: GraphQL: Resource not accessible by personal access token (HTTP 403)\n",
 			"gh auth status"},
-		{"a project command", []string{"project", "item-add", "1", "--owner", "o", "--url", "u"},
+		{"a project command", []string{"project", "item-add", "1", "--owner", "o", "--url", "u"}, nil,
 			"HTTP 403: Forbidden (https://api.github.com/graphql)\n",
 			"gh auth refresh -s project"},
 		{"gh names the missing scopes", []string{"api", "-X", "POST", "orgs/o/projects"},
+			[]string{"api", "--include", "-X", "POST", "orgs/o/projects"},
 			"gh: Your token is missing required scopes [read:project project] (HTTP 403)\n",
 			"gh auth refresh -s read:project,project"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			stub, clock := ghtest.New(t), ghtest.NewClock()
-			stub.On(t, tc.args[0], ghtest.Reply{Stderr: tc.stderr, Code: 1})
+			stub.On(t, tc.args[0], ghtest.Reply{Header: ghtest.Head("403 Forbidden"), Stderr: tc.stderr, Code: 1})
 
 			_, err := client(stub, clock).Write(context.Background(), tc.args...)
 			var pe *ghx.PermissionError
@@ -169,7 +246,54 @@ func TestPermission403FailsFast(t *testing.T) {
 				t.Fatalf("err = %v, want a permission error with gh's message and a next action with %q", err, tc.next)
 			}
 			wantSlept(t, clock)
-			wantCalls(t, stub, 1, tc.args...)
+			wantCalls(t, stub, 1, sentOr(tc.sent, tc.args)...)
+		})
+	}
+}
+
+// sentOr is sent when the wrapper passes gh other arguments than the
+// caller's, else args.
+func sentOr(sent, args []string) []string {
+	if sent != nil {
+		return sent
+	}
+	return args
+}
+
+// A failure is classified only from the response's status line and headers
+// or gh's own error line, never from text in a response body or elsewhere in
+// gh's output: such a failure runs once.
+func TestPayloadTextNeverClassifies(t *testing.T) {
+	t.Parallel()
+	payload := `{"message":"see HTTP 429 and secondary rate limit"}` + "\nHTTP/2.0 429 Too Many Requests\nRetry-After: 5\nX-Ratelimit-Remaining: 0\n(HTTP 429)\n"
+	for _, tc := range []struct {
+		name       string
+		args, sent []string
+		reply      ghtest.Reply
+		permission bool
+	}{
+		{"a 422 whose body names a rate limit", []string{"api", "-X", "POST", "repos/o/r/issues"},
+			[]string{"api", "--include", "-X", "POST", "repos/o/r/issues"},
+			ghtest.Reply{Header: ghtest.Head("422 Unprocessable Entity"), Stdout: payload, Stderr: "gh: Validation Failed (HTTP 422)\n", Code: 1}, false},
+		{"a 403 whose body names a rate limit", []string{"api", "-X", "POST", "repos/o/r/issues"},
+			[]string{"api", "--include", "-X", "POST", "repos/o/r/issues"},
+			ghtest.Reply{Header: ghtest.Head("403 Forbidden"), Stdout: payload, Stderr: "gh: Resource not accessible by integration (HTTP 403)\n", Code: 1}, true},
+		{"a command whose output holds headers and an unrelated HTTP 429", []string{"issue", "create", "--title", "T"}, nil,
+			ghtest.Reply{Stdout: ghtest.Head("429 Too Many Requests", "Retry-After: 5"), Stderr: "warning: HTTP 429 seen earlier (HTTP 429) today\nGraphQL: Validation failed (HTTP 422)\n", Code: 1}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stub, clock := ghtest.New(t), ghtest.NewClock()
+			stub.On(t, tc.args[0], tc.reply)
+
+			_, err := client(stub, clock).Write(context.Background(), tc.args...)
+			var pe *ghx.PermissionError
+			var ce *ghx.CommandError
+			if tc.permission && !errors.As(err, &pe) || !tc.permission && !errors.As(err, &ce) {
+				t.Fatalf("err = %v (%T), want a permission error: %v", err, err, tc.permission)
+			}
+			wantSlept(t, clock)
+			wantCalls(t, stub, 1, sentOr(tc.sent, tc.args)...)
 		})
 	}
 }
@@ -246,6 +370,122 @@ func TestPacerRunsOneWriteAtATime(t *testing.T) {
 	}
 	if got := len(clock.Slept()); got != 7 {
 		t.Errorf("waited %d times, want 7: once before each write after the first", got)
+	}
+}
+
+// Two pacers on one lock file, standing in for two drivers, never run writes
+// at once, and each write starts at least 1 s after the last one ended.
+func TestPacersSharingALockFilePaceTogether(t *testing.T) {
+	t.Parallel()
+	clock := ghtest.NewClock()
+	lock := filepath.Join(t.TempDir(), "locks", "writes.lock")
+	pacers := []*ghx.Pacer{{Gap: ghx.WriteGap, Clock: clock, Lock: lock}, {Gap: ghx.WriteGap, Clock: clock, Lock: lock}}
+	var running, most atomic.Int32
+	var mu sync.Mutex
+	var spans [][2]time.Time // each write's start and end
+	var wg sync.WaitGroup
+	for _, p := range pacers {
+		for range 4 {
+			wg.Go(func() {
+				err := p.Do(context.Background(), func() error {
+					n := running.Add(1)
+					for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+					}
+					start := clock.Now()
+					time.Sleep(time.Millisecond) // let any overlap show
+					clock.Advance(100 * time.Millisecond)
+					mu.Lock()
+					spans = append(spans, [2]time.Time{start, clock.Now()})
+					mu.Unlock()
+					running.Add(-1)
+					return nil
+				})
+				if err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	}
+	wg.Wait()
+	if most.Load() != 1 {
+		t.Errorf("%d writes ran at once, want 1", most.Load())
+	}
+	if len(spans) != 8 {
+		t.Fatalf("%d writes ran, want 8", len(spans))
+	}
+	slices.SortFunc(spans, func(a, b [2]time.Time) int { return a[0].Compare(b[0]) })
+	for i := 1; i < len(spans); i++ {
+		if gap := spans[i][0].Sub(spans[i-1][1]); gap < ghx.WriteGap {
+			t.Errorf("write %d started %s after the last one ended, want at least %s", i+1, gap, ghx.WriteGap)
+		}
+	}
+}
+
+// A write that waits for another write, in this process or another, returns
+// ctx's error, without running, as soon as ctx ends, while the other write
+// still runs.
+func TestCanceledWriteStopsWaiting(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		pacers func(lock string) (active, queued *ghx.Pacer)
+	}{
+		{"behind a write of this process", func(string) (*ghx.Pacer, *ghx.Pacer) {
+			p := &ghx.Pacer{Gap: ghx.WriteGap, Clock: ghtest.NewClock()}
+			return p, p
+		}},
+		{"behind another process's write", func(lock string) (*ghx.Pacer, *ghx.Pacer) {
+			return &ghx.Pacer{Gap: ghx.WriteGap, Clock: ghtest.NewClock(), Lock: lock},
+				&ghx.Pacer{Gap: ghx.WriteGap, Clock: ghtest.NewClock(), Lock: lock}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			active, queued := tc.pacers(filepath.Join(t.TempDir(), "writes.lock"))
+			started, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			go func() {
+				done <- active.Do(context.Background(), func() error { close(started); <-release; return nil })
+			}()
+			defer func() {
+				close(release)
+				if err := <-done; err != nil {
+					t.Error(err)
+				}
+			}()
+			<-started
+
+			ctx, cancel := context.WithCancel(context.Background())
+			var ran atomic.Bool
+			canceled := make(chan error, 1)
+			go func() { canceled <- queued.Do(ctx, func() error { ran.Store(true); return nil }) }()
+			cancel()
+			select {
+			case err := <-canceled:
+				if !errors.Is(err, context.Canceled) || ran.Load() {
+					t.Errorf("Do = %v, ran %v; want context.Canceled without running", err, ran.Load())
+				}
+			case <-time.After(10 * time.Second):
+				t.Error("a canceled write still waits while another write runs")
+			}
+		})
+	}
+}
+
+// The write lock is under PRODCAPTAIN_HOME, else ~/.prodcaptain; with neither set,
+// writes are paced in this process only.
+func TestWritesLockIsUnderProdCaptainsFolder(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		env  map[string]string
+		want string
+	}{
+		{map[string]string{"PRODCAPTAIN_HOME": "/b", "HOME": "/u"}, "/b/locks/writes.lock"},
+		{map[string]string{"HOME": "/u"}, "/u/.prodcaptain/locks/writes.lock"},
+		{map[string]string{}, ""},
+	} {
+		if got := ghx.WritesLock(func(k string) string { return tc.env[k] }); got != tc.want {
+			t.Errorf("WritesLock with %v = %q, want %q", tc.env, got, tc.want)
+		}
 	}
 }
 

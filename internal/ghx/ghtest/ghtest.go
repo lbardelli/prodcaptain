@@ -18,10 +18,25 @@ import (
 	"prodcaptain/internal/ghx"
 )
 
-// Reply is what the stub prints and the status it exits with.
+// Reply is what the stub prints and the status it exits with. As gh api does,
+// the stub prints Header before Stdout only when its arguments include -i or
+// --include, and prints neither under --silent.
 type Reply struct {
+	Header         string // a response's status line and headers: see Head
 	Stdout, Stderr string
 	Code           int
+}
+
+// Head is a response's status line and headers as gh api --include prints
+// them, as in Head("403 Forbidden", "Retry-After: 30").
+func Head(status string, headers ...string) string {
+	var b strings.Builder
+	b.WriteString("HTTP/2.0 " + status + "\n")
+	for _, h := range headers {
+		b.WriteString(h + "\r\n")
+	}
+	b.WriteString("\r\n")
+	return b.String()
 }
 
 // Call is one recorded run of the stub: its arguments and what it read on
@@ -63,7 +78,17 @@ for rule in "$dir"/rules/*; do
 done
 rmdir "$dir/lock"
 [ -n "$reply" ] || exit 0
-cat "$reply/stdout"
+include= silent=
+for a in "$@"; do
+  case "$a" in
+  -i|--include) include=1 ;;
+  --silent) silent=1 ;;
+  esac
+done
+if [ -z "$silent" ]; then
+  [ -z "$include" ] || cat "$reply/header"
+  cat "$reply/stdout"
+fi
 cat "$reply/stderr" >&2
 exit "$(cat "$reply/code")"
 `
@@ -98,6 +123,7 @@ func (s *Stub) add(t testing.TB, prefix string, r Reply, once bool) {
 	s.rules++
 	rule := filepath.Join(s.dir, "rules", fmt.Sprintf("%06d", s.rules))
 	mustMkdir(t, rule)
+	mustWrite(t, filepath.Join(rule, "header"), r.Header, 0o600)
 	mustWrite(t, filepath.Join(rule, "stdout"), r.Stdout, 0o600)
 	mustWrite(t, filepath.Join(rule, "stderr"), r.Stderr, 0o600)
 	mustWrite(t, filepath.Join(rule, "code"), strconv.Itoa(r.Code), 0o600)

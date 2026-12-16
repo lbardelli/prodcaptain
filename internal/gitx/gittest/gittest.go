@@ -11,9 +11,11 @@ import (
 )
 
 // Env is base with git kept away from the user's and the system's
-// configuration, and with a fixed author and committer.
+// configuration, with a fixed author and committer, and in the C locale, so
+// git's messages are the same on every machine.
 func Env(base []string) []string {
 	return append(append([]string(nil), base...),
+		"LC_ALL=C",
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid",
 		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")

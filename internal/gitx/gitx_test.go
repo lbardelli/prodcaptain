@@ -30,9 +30,8 @@ func TestWritesReachTheRemoteAndArePaced(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(worktree, "a.txt"), []byte("a\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.Run(ctx, "add", "a.txt"); err != nil {
-		t.Fatal(err)
-	}
+	gittest.Git(t, worktree, "add", "a.txt")
+	fixture := gittest.Git(t, worktree, "rev-parse", "HEAD")
 	for _, args := range [][]string{{"commit", "-q", "-m", "a"}, {"push", "-q", "origin", "HEAD:main"}} {
 		if _, err := repo.Write(ctx, args...); err != nil {
 			t.Fatal(err)
@@ -46,8 +45,14 @@ func TestWritesReachTheRemoteAndArePaced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if head == fixture {
+		t.Errorf("HEAD is still the fixture's commit %s, want a new commit", strings.TrimSpace(head))
+	}
 	if got := gittest.Git(t, remote, "rev-parse", "main"); got != head {
 		t.Errorf("the remote's main is %s, want the pushed commit %s", strings.TrimSpace(got), strings.TrimSpace(head))
+	}
+	if got := gittest.Git(t, remote, "show", "main:a.txt"); got != "a\n" {
+		t.Errorf("the remote's main has a.txt %q, want %q", got, "a\n")
 	}
 	if got, want := clock.Slept(), []time.Duration{time.Second, time.Second}; !slices.Equal(got, want) {
 		t.Errorf("waited %v before the writes after the first, want %v", got, want)
