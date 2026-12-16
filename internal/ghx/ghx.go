@@ -336,7 +336,7 @@ func (c *Client) run(ctx context.Context, r Request) ([]byte, error) {
 	out, header := stdout.Bytes(), ""
 	if call.include { // only gh api --include prints headers; any other stdout is payload
 		resps := splitResponses(out, call.paginate)
-		header = failedHeader(resps, stderr.String())
+		header = failedHeader(resps, call.paginate, stderr.String())
 		switch {
 		case call.slurp:
 			out = slurped(resps, call.strip)
@@ -465,10 +465,16 @@ func apiArgs(args []string) apiCall {
 	return c
 }
 
-// headerRE is one response's status line and headers exactly as gh api
-// --include prints them, at the start of its input: the status line, each
-// header ending in CRLF, then an empty CRLF line.
-var headerRE = regexp.MustCompile(`\AHTTP/[0-9.]+ [0-9]{3}[^\r\n]*\n(?:[^\s:]+:[^\r\n]*\r\n)*\r\n`)
+// headerPattern is one response's status line and headers exactly as gh api
+// --include prints them: the status line, each header ending in CRLF, then an
+// empty CRLF line. headerRE finds them at the start of its input,
+// lineHeaderRE at the start of any line.
+const headerPattern = `HTTP/[0-9.]+ [0-9]{3}[^\r\n]*\n(?:[^\s:]+:[^\r\n]*\r\n)*\r\n`
+
+var (
+	headerRE     = regexp.MustCompile(`\A` + headerPattern)
+	lineHeaderRE = regexp.MustCompile(`(?m)^` + headerPattern)
+)
 
 // response is one response gh api --include printed: its status line and
 // headers ("" when gh printed none) and its body.
@@ -505,24 +511,39 @@ func splitResponses(stdout []byte, paginate bool) []response {
 }
 
 // failedHeader is the status line and headers a failure is classified from:
-// the last response's. The first response's headers are at the start of
-// stdout, where nothing else can be. A later page's are told from the body
-// before them only by that body's JSON, which a body that is not one JSON
-// value alone could fake: they count only when the page after them could not
-// be such a fake, as nothing but one JSON value (a GitHub error) or nothing
-// follows them, and when gh's own error line names their status, as gh names
-// the status of every response that fails. Otherwise none count, and classify
-// reads gh's error lines alone.
-func failedHeader(resps []response, stderr string) string {
+// those of the last response gh printed, or "" when the last ones found can't
+// be told to be that response's. Otherwise classify reads gh's error line
+// alone.
+//
+// A response that did not succeed is the last one, as gh prints no page after
+// it. The first response's headers are at the start of stdout, where nothing
+// else can be. A later page's are told from the page before them only by that
+// page's JSON, after which payload could fake them. They count only when gh's
+// error line names their status, as gh names the status of every response
+// that fails, and when no header-shaped text starts a line after them. gh
+// prints the next page's headers at the start of a line, so a fake would be
+// followed by the real ones. Their body may be anything else, JSON or not.
+//
+// A response that succeeded is the last one when no page can hide after it:
+// the call did not page, or its body is nothing or one JSON value.
+func failedHeader(resps []response, paginate bool, stderr string) string {
 	last := resps[len(resps)-1]
-	if len(resps) == 1 {
+	hs := headerStatusRE.FindStringSubmatch(last.header)
+	switch {
+	case hs == nil:
+		return ""
+	case hs[1][0] == '2':
+		if !paginate || len(bytes.TrimSpace(last.body)) == 0 || json.Valid(last.body) {
+			return last.header
+		}
+		return ""
+	case len(resps) == 1:
 		return last.header
 	}
-	if len(bytes.TrimSpace(last.body)) > 0 && !json.Valid(last.body) {
+	if lineHeaderRE.Match(last.body) {
 		return ""
 	}
-	hs := headerStatusRE.FindStringSubmatch(last.header)
-	if status, _ := diagnostics(stderr); hs == nil || hs[1] != status {
+	if status, _ := diagnostic(stderr); status != hs[1] {
 		return ""
 	}
 	return last.header
@@ -674,32 +695,37 @@ const (
 
 // diagnosticRE matches only gh's own error lines: gh api's "gh: <message>
 // (HTTP 403)" and "gh: HTTP 403", and any other command's "HTTP 403:
-// <message> (<url>)" and "HTTP 403 (<url>)".
+// <message> (<url>)" and "HTTP 403 (<url>)". hintRE matches the hints gh
+// prints after an error line: the scope to add, the SSO link, and gh auth
+// login after a 401.
 var (
 	headerStatusRE = regexp.MustCompile(`^HTTP/[0-9.]+ ([0-9]{3})`)
 	diagnosticRE   = regexp.MustCompile(`^gh: (?:.* \(HTTP ([0-9]{3})\)|HTTP ([0-9]{3}))\r?$|^HTTP ([0-9]{3})(?:: .*)? \(https?://[^\s()]*\)\r?$`)
+	hintRE         = regexp.MustCompile(`^(?:gh: )?This API operation needs the .+ scopes?\. To request it, run: +gh auth refresh .+\r?$|^Authorize in your web browser: +\S+\r?$|^Try authenticating with: +gh auth login\r?$`)
 	limitTextRE    = regexp.MustCompile(`(?i)secondary rate limit|api rate limit exceeded`)
 	retryAfterRE   = regexp.MustCompile(`(?im)^retry-after:[ \t]*(.+?)[ \t\r]*$`)
 	remainingRE    = regexp.MustCompile(`(?im)^x-ratelimit-remaining:[ \t]*0[ \t\r]*$`)
 	scopesRE       = regexp.MustCompile(`(?i)missing required scopes? \[([^\]]+)\]|requires one of the following scopes: \[([^\]]+)\]`)
 )
 
-// classify reads a failed command's response headers, when gh printed them
-// for a response that did not succeed, and gh's error lines on stderr; never
-// a response body or any other line. The status is the headers', else the
-// one gh's error lines name (diagnosticRE), when they all name the same one.
+// classify reads a failed command's last response headers, when gh printed
+// them (failedHeader), and gh's error line on stderr (diagnostic); never a
+// response body or any other line. A last response that succeeded is no rate
+// limit or permission error, whatever stderr says: gh failed some other way.
+// Otherwise the status is the headers', else the one gh's error line names.
 // A 429, or a 403 with a retry-after, x-ratelimit-remaining: 0, or an error
 // line of that 403 that says "secondary rate limit" or "API rate limit
 // exceeded", is a rate limit, waiting retryAfter when given says one was. Any
 // other 403 is a permission error.
 func classify(header, stderr string, now time.Time) (l limit, retryAfter time.Duration, given bool) {
-	hs := headerStatusRE.FindStringSubmatch(header)
-	if hs != nil && hs[1][0] == '2' { // a page that succeeded before gh failed some other way
-		header, hs = "", nil
-	}
-	status, lines := diagnostics(stderr)
-	if hs != nil && hs[1] != status {
-		status, lines = hs[1], nil
+	status, line := diagnostic(stderr)
+	if hs := headerStatusRE.FindStringSubmatch(header); hs != nil {
+		if hs[1][0] == '2' {
+			return other, 0, false
+		}
+		if hs[1] != status {
+			status, line = hs[1], ""
+		}
 	}
 	m := retryAfterRE.FindStringSubmatch(header)
 	if m != nil {
@@ -710,30 +736,34 @@ func classify(header, stderr string, now time.Time) (l limit, retryAfter time.Du
 		return rateLimited, retryAfter, given
 	case status != "403":
 		return other, 0, false
-	case m != nil, remainingRE.MatchString(header), slices.ContainsFunc(lines, limitTextRE.MatchString):
+	case m != nil, remainingRE.MatchString(header), limitTextRE.MatchString(line):
 		return rateLimited, retryAfter, given
 	default:
 		return permission, 0, false
 	}
 }
 
-// diagnostics are gh's error lines on stderr and the status they name; none
-// when lines name different statuses, as then no one of them can be told to
-// be the failure's.
-func diagnostics(stderr string) (status string, lines []string) {
-	for line := range strings.SplitSeq(stderr, "\n") {
-		m := diagnosticRE.FindStringSubmatch(line)
-		if m == nil {
+// diagnostic is gh's own error line on stderr and the status it names. It is
+// the one line stderr holds besides blank lines and gh's hints (hintRE), when
+// that line is one of gh's error lines (diagnosticRE). gh prints a message of
+// several lines, as a GraphQL error's or one listing a response's errors, with
+// its status on a line that payload text comes before or after. So when
+// stderr holds any other line, no line can be told to be gh's own, and none
+// counts.
+func diagnostic(stderr string) (status, line string) {
+	n := 0
+	for l := range strings.SplitSeq(stderr, "\n") {
+		if strings.TrimSpace(l) == "" || hintRE.MatchString(l) {
 			continue
 		}
-		if s := m[1] + m[2] + m[3]; status == "" {
-			status = s
-		} else if s != status {
-			return "", nil
-		}
-		lines = append(lines, line)
+		n++
+		line = l
 	}
-	return status, lines
+	m := diagnosticRE.FindStringSubmatch(line)
+	if n != 1 || m == nil {
+		return "", ""
+	}
+	return m[1] + m[2] + m[3], line
 }
 
 // parseRetryAfter reads seconds or an HTTP date, 0 when the date has passed,

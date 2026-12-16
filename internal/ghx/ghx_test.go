@@ -151,22 +151,34 @@ func TestSecondaryRateLimitWaits(t *testing.T) {
 		wantCalls(t, stub, 2, "api", "--include", "-X", "DELETE", "repos/o/r/labels/x")
 	})
 
-	t.Run("a later page's limit is read from that page's headers", func(t *testing.T) {
-		t.Parallel()
-		stub, clock := ghtest.New(t), ghtest.NewClock()
-		// gh prints a newline between a page's body and the next page's headers.
-		stub.Once(t, "api", ghtest.Reply{Header: ghtest.Head("200 OK"),
-			Stdout: "[1]\n" + ghtest.Head("403 Forbidden", "Retry-After: 20") + `{"message":"Forbidden"}`,
-			Stderr: "gh: Forbidden (HTTP 403)\n", Code: 1})
-		stub.On(t, "api", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: "[1]\n" + ghtest.Head("200 OK") + `[2]`})
+	// gh prints a newline between a page's body and the next page's headers;
+	// a page's body that is not JSON prints "gh: HTTP <status>".
+	for _, tc := range []struct {
+		name, status, body, stderr string
+	}{
+		{"a later page's 403 limit is read from that page's headers", "403 Forbidden",
+			`{"message":"Forbidden"}`, "gh: Forbidden (HTTP 403)\n"},
+		{"a later page's 403 limit with a body that is not JSON", "403 Forbidden",
+			"<html>\r\n<body>Forbidden</body>\r\n</html>\n", "gh: HTTP 403\n"},
+		{"a later page's 429 with a body that is not JSON waits its retry-after", "429 Too Many Requests",
+			"Too Many Requests\n", "gh: HTTP 429\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stub, clock := ghtest.New(t), ghtest.NewClock()
+			stub.Once(t, "api", ghtest.Reply{Header: ghtest.Head("200 OK"),
+				Stdout: "[1]\n" + ghtest.Head(tc.status, "Retry-After: 20") + tc.body,
+				Stderr: tc.stderr, Code: 1})
+			stub.On(t, "api", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: "[1]\n" + ghtest.Head("200 OK") + `[2]`})
 
-		out, err := client(stub, clock).Read(context.Background(), "api", "--paginate", "repos/o/r/issues")
-		if err != nil || string(out) != "[1][2]" {
-			t.Fatalf("Read = %q, %v; want both pages without headers after the limit", out, err)
-		}
-		wantSlept(t, clock, 20*time.Second)
-		wantCalls(t, stub, 2, "api", "--include", "--paginate", "repos/o/r/issues")
-	})
+			out, err := client(stub, clock).Read(context.Background(), "api", "--paginate", "repos/o/r/issues")
+			if err != nil || string(out) != "[1][2]" {
+				t.Fatalf("Read = %q, %v; want both pages without headers after the limit", out, err)
+			}
+			wantSlept(t, clock, 20*time.Second)
+			wantCalls(t, stub, 2, "api", "--include", "--paginate", "repos/o/r/issues")
+		})
+	}
 
 	t.Run("a paginated --slurp call reads each page's headers and returns one array", func(t *testing.T) {
 		t.Parallel()
@@ -289,6 +301,10 @@ func TestPermission403FailsFast(t *testing.T) {
 		{"a project command", []string{"project", "item-add", "1", "--owner", "o", "--url", "u"}, nil,
 			"HTTP 403: Forbidden (https://api.github.com/graphql)\n",
 			"gh auth refresh -s project"},
+		{"gh's scope hint after its error line", []string{"project", "item-add", "1", "--owner", "o", "--url", "u"}, nil,
+			"HTTP 403: Forbidden (https://api.github.com/graphql)\n" +
+				`This API operation needs the "project" scope. To request it, run:  gh auth refresh -h github.com -s project` + "\n",
+			"gh auth refresh -s project"},
 		{"gh names the missing scopes", []string{"api", "-X", "POST", "orgs/o/projects"},
 			[]string{"api", "--include", "-X", "POST", "orgs/o/projects"},
 			"gh: Your token is missing required scopes [read:project project] (HTTP 403)\n",
@@ -345,6 +361,16 @@ func TestPayloadTextNeverClassifies(t *testing.T) {
 			ghtest.Reply{Stderr: "warning: an earlier try was limited (HTTP 429)\n", Code: 1}, false},
 		{"an unrelated line starting HTTP 429:, and no other", []string{"issue", "create", "--title", "T"}, nil,
 			ghtest.Reply{Stderr: "HTTP 429: seen in an earlier run\n", Code: 1}, false},
+		{"a GraphQL error whose message holds a 429 error line", []string{"issue", "create", "--title", "T"}, nil,
+			ghtest.Reply{Stderr: "GraphQL: Validation failed\nHTTP 429: Too Many Requests (https://api.github.com/graphql)\n", Code: 1}, false},
+		{"a multi-line error whose message holds gh api's 429 error line", []string{"issue", "create", "--title", "T"}, nil,
+			ghtest.Reply{Stderr: "Validation Failed\ngh: Too Many Requests (HTTP 429)\n", Code: 1}, false},
+		{"a 403 whose message's later line is a secondary rate limit 403", []string{"issue", "create", "--title", "T"}, nil,
+			ghtest.Reply{Stderr: "HTTP 403: Must have admin rights (https://api.github.com/repos/o/r/issues)\n" +
+				"HTTP 403: You have exceeded a secondary rate limit (https://api.github.com/graphql)\n", Code: 1}, false},
+		{"a GraphQL call that succeeded, whose error names a 429", []string{"api", "graphql", "-f", "query=mutation{x}"},
+			[]string{"api", "--include", "graphql", "-f", "query=mutation{x}"},
+			ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: `{"errors":[{"message":"x (HTTP 429)"}]}`, Stderr: "gh: x (HTTP 429)\n", Code: 1}, false},
 		{"a 403 with secondary rate limit text outside gh's error line", []string{"api", "-X", "POST", "repos/o/r/issues"},
 			[]string{"api", "--include", "-X", "POST", "repos/o/r/issues"},
 			ghtest.Reply{Header: ghtest.Head("403 Forbidden"), Stderr: "gh: Resource not accessible by integration (HTTP 403)\nnote: a secondary rate limit may apply\n", Code: 1}, true},
