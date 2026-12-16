@@ -19,8 +19,9 @@ import (
 )
 
 // Reply is what the stub prints and the status it exits with. As gh api does,
-// the stub prints Header before Stdout only when its arguments include -i or
-// --include, and prints neither under --silent.
+// the stub prints Header before Stdout only when the last of its -i, --include
+// and --include=<bool> arguments before any "--" turns headers on, and prints
+// neither when the last of its --silent and --silent=<bool> turns silence on.
 type Reply struct {
 	Header         string // a response's status line and headers: see Head
 	Stdout, Stderr string
@@ -81,8 +82,11 @@ rmdir "$dir/lock"
 include= silent=
 for a in "$@"; do
   case "$a" in
+  --) break ;;
   -i|--include) include=1 ;;
+  -i=*|--include=*) case "${a#*=}" in 1|t|T|true|TRUE|True) include=1 ;; *) include= ;; esac ;;
   --silent) silent=1 ;;
+  --silent=*) case "${a#*=}" in 1|t|T|true|TRUE|True) silent=1 ;; *) silent= ;; esac ;;
   esac
 done
 if [ -z "$silent" ]; then

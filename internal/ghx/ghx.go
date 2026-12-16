@@ -7,6 +7,7 @@ package ghx
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -306,8 +307,8 @@ func (c *Client) run(ctx context.Context, r Request) ([]byte, error) {
 	if path == "" {
 		path = Executable(c.getenv)
 	}
-	args, strip, silent := apiArgs(r.Args)
-	cmd := exec.CommandContext(ctx, path, args...) // #nosec G204 -- gh, or the stub a test names, with the caller's arguments and no shell.
+	call := apiArgs(r.Args)
+	cmd := exec.CommandContext(ctx, path, call.args...) // #nosec G204 -- gh, or the stub a test names, with the caller's arguments and no shell.
 	cmd.Dir, cmd.Env = c.Dir, c.Env
 	if r.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(r.Stdin)
@@ -316,10 +317,10 @@ func (c *Client) run(ctx context.Context, r Request) ([]byte, error) {
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	runErr := cmd.Run()
 	out, header := stdout.Bytes(), ""
-	if len(args) > 0 && args[0] == "api" { // only gh api prints headers; any other stdout is payload
+	if call.include { // only gh api --include prints headers; any other stdout is payload
 		var body []byte
-		header, body = splitHeaders(out, slices.Contains(args, "--paginate"))
-		if strip {
+		header, body = splitHeaders(out, call.paginate)
+		if call.strip {
 			out = body
 		}
 	}
@@ -329,71 +330,164 @@ func (c *Client) run(ctx context.Context, r Request) ([]byte, error) {
 		}
 		return nil, &CommandError{Args: r.Args, Err: runErr, Stdout: string(out), Stderr: stderr.String(), header: header}
 	}
-	if silent {
+	if call.silent {
 		return nil, nil
 	}
 	return out, nil
 }
 
-// apiArgs is what run passes gh for args. A gh api call gets --include when
-// it lacks it, so that a failure is classified from its status and headers;
-// strip tells run to take them out of stdout again. --silent comes out, as gh
-// then prints no headers either; silent tells run to return no stdout.
-func apiArgs(args []string) (sent []string, strip, silent bool) {
+// apiCall is how run passes gh a caller's arguments.
+type apiCall struct {
+	args     []string
+	include  bool // gh prints the response headers on stdout
+	strip    bool // the caller did not ask for them: run takes them out again
+	silent   bool // the caller asked for no stdout
+	paginate bool
+}
+
+// apiValueFlags are gh api's flags that take a value: the argument after one
+// given without "=" is its value, never a flag.
+var apiValueFlags = map[string]bool{
+	"-F": true, "--field": true, "-f": true, "--raw-field": true, "-H": true, "--header": true,
+	"-X": true, "--method": true, "-p": true, "--preview": true, "-q": true, "--jq": true,
+	"-t": true, "--template": true, "--input": true, "--hostname": true, "--cache": true,
+}
+
+// apiArgs is what run passes gh for args. A gh api call gets one --include in
+// place of the caller's -i, --include or --include=<bool>, so that a failure
+// is classified from its status and headers whatever the caller asked; strip
+// tells run to take them out of stdout again when the caller's last such flag
+// did not turn them on. --silent comes out, as gh then prints no headers
+// either; silent tells run to return no stdout. A paginated call whose pages
+// go through --jq, --template or --slurp gets no --include of its own: its
+// pages are not JSON, so its headers could not be told from its payload.
+func apiArgs(args []string) apiCall {
 	if len(args) == 0 || args[0] != "api" {
-		return args, false, false
+		return apiCall{args: args}
 	}
-	include := false
-	rest := make([]string, 0, len(args))
-	for i, a := range args[1:] {
+	var c apiCall
+	var include, filter, slurp bool
+	in := slices.Clone(args[1:])
+	rest := make([]string, 0, len(args)+1)
+	for i := 0; i < len(in); i++ {
+		a := in[i]
 		if a == "--" {
-			rest = append(rest, args[1+i:]...)
+			rest = append(rest, in[i:]...)
 			break
 		}
-		switch a {
-		case "-i", "--include", "--include=true":
-			include = true
-		case "--silent", "--silent=true":
-			silent = true
+		if len(a) > 2 && a[0] == '-' && a[1] == 'i' && a[2] != '=' { // -i then more shorthands, as in -iX POST
+			include, in[i] = true, "-"+a[2:]
+			i--
 			continue
 		}
+		name, value, hasValue := strings.Cut(a, "=")
+		if len(a) > 2 && a[1] != '-' && apiValueFlags[a[:2]] { // a shorthand and its value, as in -XPOST
+			name, value, hasValue = a[:2], strings.TrimPrefix(a[2:], "="), true
+		}
+		switch name {
+		case "-i", "--include", "--silent", "--paginate", "--slurp":
+			on := true
+			if hasValue {
+				b, err := strconv.ParseBool(value)
+				if err != nil { // gh refuses it, and says why
+					rest = append(rest, a)
+					continue
+				}
+				on = b
+			}
+			switch name {
+			case "--silent":
+				c.silent = on
+				continue
+			case "--paginate":
+				c.paginate = on
+			case "--slurp":
+				slurp = on
+			default:
+				include = on
+				continue
+			}
+		}
 		rest = append(rest, a)
+		if !apiValueFlags[name] {
+			continue
+		}
+		if !hasValue && i+1 < len(in) {
+			i++
+			value = in[i]
+			rest = append(rest, value)
+		}
+		if name == "-q" || name == "--jq" || name == "-t" || name == "--template" {
+			filter = value != ""
+		}
 	}
-	if !include {
+	c.strip = !include
+	c.include = include || !(c.paginate && (filter || slurp))
+	if c.include {
 		rest = append([]string{"--include"}, rest...)
 	}
-	return append([]string{"api"}, rest...), !include, silent
+	c.args = append([]string{"api"}, rest...)
+	return c
 }
 
 // headerRE is one response's status line and headers exactly as gh api
-// --include prints them: the status line, each header ending in CRLF, then
-// an empty CRLF line. A JSON body can hold no raw CR, so none matches inside
-// one.
-var headerRE = regexp.MustCompile(`HTTP/[0-9.]+ [0-9]{3}[^\r\n]*\n(?:[^\s:]+:[^\r\n]*\r\n)*\r\n`)
+// --include prints them, at the start of its input: the status line, each
+// header ending in CRLF, then an empty CRLF line.
+var headerRE = regexp.MustCompile(`\AHTTP/[0-9.]+ [0-9]{3}[^\r\n]*\n(?:[^\s:]+:[^\r\n]*\r\n)*\r\n`)
 
 // splitHeaders takes the response headers gh printed out of stdout. It
 // returns the last response's (the one that failed, when one did) and stdout
-// without any. A single response's are at the start of stdout; with
-// --paginate each page's come before its body.
+// without any. A single response's are at the start of stdout and nowhere
+// else. With --paginate each later page's come after the JSON body of the
+// page before and a newline gh prints between them; a body that is not JSON
+// runs to the end of stdout, as no header-shaped text in it can be told from
+// a later page's headers.
 func splitHeaders(stdout []byte, paginate bool) (header string, body []byte) {
-	if !paginate {
-		if m := headerRE.FindIndex(stdout); m != nil && m[0] == 0 {
-			return string(stdout[:m[1]]), stdout[m[1]:]
-		}
+	m := headerRE.FindIndex(stdout)
+	if m == nil {
 		return "", stdout
 	}
-	ms := headerRE.FindAllIndex(stdout, -1)
-	if ms == nil {
-		return "", stdout
+	if !paginate {
+		return string(stdout[:m[1]]), stdout[m[1]:]
 	}
 	body = make([]byte, 0, len(stdout))
 	at := 0
-	for _, m := range ms {
-		body = append(body, stdout[at:m[0]]...)
-		at = m[1]
+	for {
+		header, at = string(stdout[at:at+m[1]]), at+m[1]
+		end, next := nextPage(stdout, at)
+		if next < 0 {
+			return header, append(body, stdout[at:]...)
+		}
+		body = append(body, stdout[at:end]...)
+		at, m = next, headerRE.FindIndex(stdout[next:])
 	}
-	last := ms[len(ms)-1]
-	return string(stdout[last[0]:last[1]]), append(body, stdout[at:]...)
+}
+
+// nextPage is where a page's body that starts at at ends, and where the next
+// page's headers start: past the body's JSON values and whitespace, and
+// before gh's newline between pages. next is -1 when no page follows, or
+// when the body holds anything but JSON.
+func nextPage(stdout []byte, at int) (end, next int) {
+	start := at
+	for {
+		at = len(stdout) - len(bytes.TrimLeft(stdout[at:], " \t\r\n"))
+		if at == len(stdout) {
+			return 0, -1
+		}
+		if headerRE.Match(stdout[at:]) {
+			end = at
+			if end > start && stdout[end-1] == '\n' {
+				end--
+			}
+			return end, at
+		}
+		dec := json.NewDecoder(bytes.NewReader(stdout[at:]))
+		var v json.RawMessage
+		if dec.Decode(&v) != nil {
+			return 0, -1
+		}
+		at += int(dec.InputOffset())
+	}
 }
 
 // getenv reads the environment gh runs with.
@@ -475,26 +569,30 @@ const (
 
 var (
 	headerStatusRE = regexp.MustCompile(`^HTTP/[0-9.]+ ([0-9]{3})`)
-	diagnosticRE   = regexp.MustCompile(`(?m)^HTTP ([0-9]{3}): |\(HTTP ([0-9]{3})\)\r?$`)
+	diagnosticRE   = regexp.MustCompile(`^HTTP ([0-9]{3}): |\(HTTP ([0-9]{3})\)\r?$`)
+	limitTextRE    = regexp.MustCompile(`(?i)secondary rate limit|api rate limit exceeded`)
 	retryAfterRE   = regexp.MustCompile(`(?im)^retry-after:[ \t]*(.+?)[ \t\r]*$`)
 	remainingRE    = regexp.MustCompile(`(?im)^x-ratelimit-remaining:[ \t]*0[ \t\r]*$`)
 	scopesRE       = regexp.MustCompile(`(?i)missing required scopes? \[([^\]]+)\]|requires one of the following scopes: \[([^\]]+)\]`)
 )
 
-// classify reads a failed command's response headers, when gh printed them,
-// and gh's error on stderr; never a response body. The status is the
-// headers', else the last one gh's error line names ("HTTP 403: …" at a
-// line's start, or "… (HTTP 403)" at its end). A 429, or a 403 with a
-// retry-after, x-ratelimit-remaining: 0 or gh's "secondary rate limit"
-// error, is a rate limit, waiting retryAfter when given says one was. Any
-// other 403 is a permission error.
+// classify reads a failed command's response headers, when gh printed them
+// for a response that did not succeed, and gh's error lines on stderr; never
+// a response body or any other line. The status is the headers', else the
+// one gh's error lines name ("HTTP 403: …" at a line's start, or "… (HTTP
+// 403)" at its end), when they all name the same one. A 429, or a 403 with
+// a retry-after, x-ratelimit-remaining: 0, or an error line of that 403 that
+// says "secondary rate limit" or "API rate limit exceeded", is a rate limit,
+// waiting retryAfter when given says one was. Any other 403 is a permission
+// error.
 func classify(header, stderr string, now time.Time) (l limit, retryAfter time.Duration, given bool) {
-	status := ""
-	if m := headerStatusRE.FindStringSubmatch(header); m != nil {
-		status = m[1]
-	} else if ms := diagnosticRE.FindAllStringSubmatch(stderr, -1); ms != nil {
-		last := ms[len(ms)-1]
-		status = last[1] + last[2]
+	hs := headerStatusRE.FindStringSubmatch(header)
+	if hs != nil && hs[1][0] == '2' { // a page that succeeded before gh failed some other way
+		header, hs = "", nil
+	}
+	status, lines := diagnostics(stderr)
+	if hs != nil && hs[1] != status {
+		status, lines = hs[1], nil
 	}
 	m := retryAfterRE.FindStringSubmatch(header)
 	if m != nil {
@@ -505,11 +603,30 @@ func classify(header, stderr string, now time.Time) (l limit, retryAfter time.Du
 		return rateLimited, retryAfter, given
 	case status != "403":
 		return other, 0, false
-	case m != nil, remainingRE.MatchString(header), strings.Contains(strings.ToLower(stderr), "secondary rate limit"):
+	case m != nil, remainingRE.MatchString(header), slices.ContainsFunc(lines, limitTextRE.MatchString):
 		return rateLimited, retryAfter, given
 	default:
 		return permission, 0, false
 	}
+}
+
+// diagnostics are gh's error lines on stderr and the status they name; none
+// when lines name different statuses, as then no one of them can be told to
+// be the failure's.
+func diagnostics(stderr string) (status string, lines []string) {
+	for line := range strings.SplitSeq(stderr, "\n") {
+		m := diagnosticRE.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		if s := m[1] + m[2]; status == "" {
+			status = s
+		} else if s != status {
+			return "", nil
+		}
+		lines = append(lines, line)
+	}
+	return status, lines
 }
 
 // parseRetryAfter reads seconds or an HTTP date, 0 when the date has passed,

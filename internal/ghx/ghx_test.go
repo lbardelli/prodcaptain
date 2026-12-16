@@ -92,6 +92,14 @@ func TestSecondaryRateLimitWaits(t *testing.T) {
 		{"x-ratelimit-remaining: 0", api, apiSent,
 			[]ghtest.Reply{limit403("X-Ratelimit-Remaining: 0")},
 			[]time.Duration{time.Minute}},
+		{"a 403's retry-after though the caller passed --include=false",
+			[]string{"api", "repos/o/r/issues", "--include=false", "-f", "title=T"}, apiSent,
+			[]ghtest.Reply{limit403("Retry-After: 30")},
+			[]time.Duration{30 * time.Second}},
+		{"a 429's retry-after though the caller's last -i turned headers off",
+			[]string{"api", "-i", "repos/o/r/issues", "-i=0", "-f", "title=T"}, apiSent,
+			[]ghtest.Reply{limit429("30")},
+			[]time.Duration{30 * time.Second}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -141,17 +149,33 @@ func TestSecondaryRateLimitWaits(t *testing.T) {
 	t.Run("a later page's limit is read from that page's headers", func(t *testing.T) {
 		t.Parallel()
 		stub, clock := ghtest.New(t), ghtest.NewClock()
+		// gh prints a newline between a page's body and the next page's headers.
 		stub.Once(t, "api", ghtest.Reply{Header: ghtest.Head("200 OK"),
-			Stdout: `[1]` + ghtest.Head("403 Forbidden", "X-Ratelimit-Remaining: 0") + `{"message":"API rate limit exceeded"}`,
-			Stderr: "gh: API rate limit exceeded for user. (HTTP 403)\n", Code: 1})
-		stub.On(t, "api", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: `[1]` + ghtest.Head("200 OK") + `[2]`})
+			Stdout: "[1]\n" + ghtest.Head("403 Forbidden", "Retry-After: 20") + `{"message":"Forbidden"}`,
+			Stderr: "gh: Forbidden (HTTP 403)\n", Code: 1})
+		stub.On(t, "api", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: "[1]\n" + ghtest.Head("200 OK") + `[2]`})
 
 		out, err := client(stub, clock).Read(context.Background(), "api", "--paginate", "repos/o/r/issues")
 		if err != nil || string(out) != "[1][2]" {
 			t.Fatalf("Read = %q, %v; want both pages without headers after the limit", out, err)
 		}
-		wantSlept(t, clock, time.Minute)
+		wantSlept(t, clock, 20*time.Second)
 		wantCalls(t, stub, 2, "api", "--include", "--paginate", "repos/o/r/issues")
+	})
+
+	t.Run("a paginated call through --jq is classified from gh's error line", func(t *testing.T) {
+		t.Parallel()
+		stub, clock := ghtest.New(t), ghtest.NewClock()
+		stub.Once(t, "api", ghtest.Reply{Stderr: "gh: API rate limit exceeded for user ID 1. (HTTP 403)\n", Code: 1})
+		stub.On(t, "api", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: "a\nb\n"})
+		args := []string{"api", "--paginate", "--jq", ".[].title", "repos/o/r/issues"}
+
+		out, err := client(stub, clock).Read(context.Background(), args...)
+		if err != nil || string(out) != "a\nb\n" {
+			t.Fatalf("Read = %q, %v; want the filtered pages after the limit", out, err)
+		}
+		wantSlept(t, clock, time.Minute)
+		wantCalls(t, stub, 2, args...)
 	})
 
 	t.Run("fails after 15 minutes of waiting", func(t *testing.T) {
@@ -280,6 +304,16 @@ func TestPayloadTextNeverClassifies(t *testing.T) {
 			ghtest.Reply{Header: ghtest.Head("403 Forbidden"), Stdout: payload, Stderr: "gh: Resource not accessible by integration (HTTP 403)\n", Code: 1}, true},
 		{"a command whose output holds headers and an unrelated HTTP 429", []string{"issue", "create", "--title", "T"}, nil,
 			ghtest.Reply{Stdout: ghtest.Head("429 Too Many Requests", "Retry-After: 5"), Stderr: "warning: HTTP 429 seen earlier (HTTP 429) today\nGraphQL: Validation failed (HTTP 422)\n", Code: 1}, false},
+		{"an unrelated line ending in (HTTP 429) after gh's error line", []string{"issue", "create", "--title", "T"}, nil,
+			ghtest.Reply{Stderr: "GraphQL: Validation failed (HTTP 422)\nwarning: an earlier try was limited (HTTP 429)\n", Code: 1}, false},
+		{"a 403 with secondary rate limit text outside gh's error line", []string{"api", "-X", "POST", "repos/o/r/issues"},
+			[]string{"api", "--include", "-X", "POST", "repos/o/r/issues"},
+			ghtest.Reply{Header: ghtest.Head("403 Forbidden"), Stderr: "gh: Resource not accessible by integration (HTTP 403)\nnote: a secondary rate limit may apply\n", Code: 1}, true},
+		{"header-shaped text in a later page's body that is not JSON", []string{"api", "--paginate", "repos/o/r/issues"},
+			[]string{"api", "--include", "--paginate", "repos/o/r/issues"},
+			ghtest.Reply{Header: ghtest.Head("200 OK"),
+				Stdout: "[1]\n" + ghtest.Head("403 Forbidden") + "<html>\r\n" + ghtest.Head("429 Too Many Requests", "Retry-After: 5") + "</html>",
+				Stderr: "gh: HTTP 403\n", Code: 1}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
