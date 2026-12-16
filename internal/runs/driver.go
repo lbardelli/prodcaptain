@@ -353,13 +353,20 @@ func Start(dir, seen string) (*exec.Cmd, error) {
 }
 
 // driverEnviron is the detached driver's environment: this process's, with
-// PRODCAPTAIN_HOME, when set, made absolute against this process's working
-// directory, so the driver, which runs in the run folder, finds the same home.
+// PRODCAPTAIN_HOME set to the home this process resolves (PRODCAPTAIN_HOME, else
+// $HOME/.prodcaptain) made absolute against its working directory, so the
+// driver, which runs in the run folder, finds the same home even when either
+// variable is relative. With neither variable set there is no home to pass,
+// and the driver's preflight refuses to run.
 func driverEnviron() ([]string, error) {
 	env := os.Environ()
 	home := os.Getenv("PRODCAPTAIN_HOME")
 	if home == "" {
-		return env, nil
+		h := os.Getenv("HOME")
+		if h == "" {
+			return env, nil
+		}
+		home = filepath.Join(h, ".prodcaptain")
 	}
 	abs, err := filepath.Abs(home)
 	if err != nil {

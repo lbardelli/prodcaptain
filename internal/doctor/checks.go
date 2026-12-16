@@ -224,13 +224,18 @@ func checkLeak(_ context.Context, e Env) Result {
 
 // noCheckout reports whether dir is confirmed to be outside any git checkout:
 // git is not told where one is, and neither dir nor any folder above it holds
-// a .git. A .git that cannot be looked at confirms nothing.
+// a .git. A .git that cannot be looked at confirms nothing. The folders above
+// are those of dir's physical path, as git walks them, so a dir reached
+// through a symbolic link is still found inside its checkout.
 func noCheckout(dir string) bool {
 	if os.Getenv("GIT_DIR") != "" || os.Getenv("GIT_WORK_TREE") != "" {
 		return false
 	}
 	dir, err := filepath.Abs(dir)
 	if err != nil {
+		return false
+	}
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
 		return false
 	}
 	for {

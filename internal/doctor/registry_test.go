@@ -204,19 +204,30 @@ func TestLeakCheckRegistry(t *testing.T) {
 		t.Errorf("go.mod readable again: %+v; want skipped", r)
 	}
 
-	// A checkout git cannot inspect is a problem, not a skip.
+	// A checkout git cannot inspect is a problem, not a skip, also from a
+	// subfolder reached through a symbolic link whose own parents hold no
+	// .git.
 	broken := t.TempDir()
-	write(t, broken, map[string]string{".git": "gitdir: " + filepath.Join(broken, "missing") + "\n"})
-	e.Dir = broken
-	if r := checkLeak(ctx, e); r.Status != StatusProblem || len(r.Problems) != 1 || r.Problems[0].Fix == "" || !strings.Contains(r.Problems[0].Message, "could not inspect") {
-		t.Errorf("broken checkout: %+v; want a problem with a fix", r)
+	write(t, broken, map[string]string{".git": "gitdir: " + filepath.Join(broken, "missing") + "\n", "sub/a.go": "x\n"})
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Join(broken, "sub"), link); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{broken, link} {
+		e.Dir = dir
+		if r := checkLeak(ctx, e); r.Status != StatusProblem || len(r.Problems) != 1 || r.Problems[0].Fix == "" || !strings.Contains(r.Problems[0].Message, "could not inspect") {
+			t.Errorf("broken checkout from %s: %+v; want a problem with a fix", dir, r)
+		}
 	}
 	if err := os.Remove(filepath.Join(broken, ".git")); err != nil {
 		t.Fatal(err)
 	}
 	git(t, broken, "init", "-q")
-	if r := checkLeak(ctx, e); r.Status != StatusSkipped {
-		t.Errorf("checkout repaired: %+v; want skipped (not ProdCaptain's source)", r)
+	for _, dir := range []string{broken, link} {
+		e.Dir = dir
+		if r := checkLeak(ctx, e); r.Status != StatusSkipped {
+			t.Errorf("checkout repaired, from %s: %+v; want skipped (not ProdCaptain's source)", dir, r)
+		}
 	}
 }
 
