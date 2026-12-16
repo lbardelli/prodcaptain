@@ -706,7 +706,7 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | `~/.prodcaptain/approvals/<project>/<manifest-sha>.contracts.json` | Contract approvals reused across runs | `approve` | Bound to the sha256s and `git_sha` |
 | `~/.prodcaptain/state/quota.json` | Per account: exhausted until | drivers | `flock`, shared across runs |
 | `~/.prodcaptain/state/cli-releases.json` | The newest published version of each pinned CLI, and when it was checked (SEC-2) | `doctor`, Home and run start | `flock`; at most one check a day |
-| `~/.prodcaptain/locks/` | Publish lock per project | `publish.issues` | `flock` |
+| `~/.prodcaptain/locks/` | Publish lock per project; `writes.lock`: when the last GitHub write ended | `publish.issues`; the gh and git write wrappers | `flock`. `writes.lock` is held across the 1 s gap and the write, so every process's GitHub writes run one at a time |
 | `~/.prodcaptain/skills/<version>/`, `current` | Extracted skills | `skills link` | |
 | `~/.prodcaptain/cli/<provider>/<version>/` | ProdCaptain's verified copy of each pinned agent CLI, with `install.json` | `install-cli` | Never on `PATH`; never updated in place |
 | `~/.prodcaptain/tmp/` | Downloads and extraction in progress | `install-cli` | Safe to delete |

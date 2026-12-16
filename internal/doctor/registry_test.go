@@ -310,6 +310,28 @@ func TestToolChecks(t *testing.T) {
 	}
 }
 
+// PRODCAPTAIN_GH names the gh doctor checks, the one ghx runs, in place of gh
+// on PATH.
+func TestToolGHOverride(t *testing.T) {
+	t.Parallel()
+	stub := filepath.Join(stubTools(t, map[string]string{"gh": "gh version 2.107.0 (stub)"}), "gh")
+	e := testEnv(t, t.TempDir())
+	getenv := e.Getenv
+	e.Getenv = func(k string) string {
+		if k == "PRODCAPTAIN_GH" {
+			return stub
+		}
+		return getenv(k)
+	}
+	results, err := Default.Run(context.Background(), e, []string{"tool.gh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := results[0]; r.Status != StatusOK || r.Summary != "gh version 2.107.0 (stub) at "+stub {
+		t.Errorf("tool.gh: %+v; want ok at the PRODCAPTAIN_GH stub", r)
+	}
+}
+
 // A tool whose --version prints nothing is not ok: it gets the tool's
 // status for a failed probe, with its fix.
 func TestToolCheckNoVersion(t *testing.T) {
