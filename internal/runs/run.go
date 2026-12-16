@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"prodcaptain/internal/engine/config"
 	"prodcaptain/internal/engine/loader"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/runner"
@@ -79,9 +80,10 @@ func RunsDir(home string) string { return filepath.Join(home, "runs") }
 // Create makes a new run's folder before anything runs (ADR-003): the
 // snapshot of the content with its manifest, run.json and the first pins. Its
 // state says running, so a driver that never starts leaves it interrupted,
-// and resume starts it. The workflow's parameters are checked before anything
-// is written. The folder is built under the project's staging folder, which
-// Find and List don't search, and moved into place whole.
+// and resume starts it. The workflow's parameters and the pins are checked
+// before anything is written: a run keeps both, so one its driver refuses
+// could never start. The folder is built under the project's staging folder,
+// which Find and List don't search, and moved into place whole.
 func Create(s Spec) (dir string, run Run, err error) {
 	if !validName(s.Project) {
 		return "", Run{}, fmt.Errorf("invalid project id %q", s.Project)
@@ -95,6 +97,9 @@ func Create(s Spec) (dir string, run Run, err error) {
 	}
 	if err := checkParams(s.Content, file, s.Params); err != nil {
 		return "", Run{}, err
+	}
+	if _, err := config.FromPins(s.Pins.Effective().Roles); err != nil {
+		return "", Run{}, fmt.Errorf("the run's pins, from the settings and profile: %w", err)
 	}
 	run = Run{
 		ID: newID(), Workflow: s.Workflow, WorkflowFile: file,
@@ -140,6 +145,10 @@ func Create(s Spec) (dir string, run Run, err error) {
 // make it fail.
 var syncRunsDir = stateio.SyncDirectory
 
+// syncSnapshotPath makes one file or folder of a snapshot durable. It is a
+// variable so a test can see what is synced, and make it fail.
+var syncSnapshotPath = stateio.SyncDirectory
+
 // stagingDir is the folder, in a project's runs folder, where Create builds a
 // run. Find and List look for run.json one level higher, so they never see a
 // run there.
@@ -180,7 +189,7 @@ func Find(home, id string) (string, error) {
 	if !validName(id) {
 		return "", fmt.Errorf("%w: %q is not a run ID", ErrNotFound, id)
 	}
-	matches, err := filepath.Glob(filepath.Join(RunsDir(home), "*", id, RunFile))
+	matches, err := filepath.Glob(filepath.Join(escapeGlob(RunsDir(home)), "*", id, RunFile))
 	if err != nil {
 		return "", err
 	}
@@ -239,7 +248,8 @@ func findWorkflow(content fs.FS, name string) (string, error) {
 	return path.Join("workflows", group.Selected.Path), nil
 }
 
-// snapshot copies the content's roots into dir and writes the manifest.
+// snapshot copies the content's roots into dir, writes the manifest, and
+// makes every file and folder of dir durable: resume loads nothing else.
 func snapshot(content fs.FS, dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -261,7 +271,15 @@ func snapshot(content fs.FS, dir string) error {
 			return fmt.Errorf("snapshot the run's content: %w", err)
 		}
 	}
-	return writeOnce(filepath.Join(dir, ManifestFile), m)
+	if err := writeOnce(filepath.Join(dir, ManifestFile), m); err != nil {
+		return err
+	}
+	return filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		return syncSnapshotPath(path)
+	})
 }
 
 func copyFile(content fs.FS, name, to string) (string, error) {

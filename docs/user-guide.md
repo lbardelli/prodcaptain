@@ -83,7 +83,7 @@ prodcaptain config set budgets.research ""
 
 - **Roles:** `roles.<role>.<field>`. The roles are `implementer`, `designer`, `reviewer`, `challenger`, `verifier` and `drafter`. The fields are:
   - `cli`: `claude` or `codex`. The default is `codex` for the reviewer and `claude` for every other role.
-  - `model` and `effort`: when not set, the CLI uses its own default.
+  - `model` and `effort`: when not set, the CLI uses its own default. An effort is `low`, `medium`, `high` or `xhigh`; `run` and `rerun` refuse any other, and create no run.
   - `label`: a name for the sign-in, shown to you only.
 - **Budgets:** `budgets.<name>`, how often a loop may run. Each has a fixed ceiling, and a higher value is refused.
 
@@ -157,7 +157,7 @@ prodcaptain abandon <run>
 
 - **`stop`** stops a running run: the step's processes get SIGTERM, then SIGKILL 3 seconds later. The run shows `stopped`, and its files, commits and pull request stay. Stopping an interrupted or parked run records it as stopped; stopping a run that isn't active shows its status, and finishes recording the end of one whose driver could not.
 - **`resume`** continues the run from its incomplete step, which runs again from the start, from the run's own snapshot and pins. An agent step starts a new session; the steps that completed keep theirs. A parked step checks again whether its cause is fixed, and parks again if not. Resuming an interrupted run first ends the processes its dead driver left, but only those whose recorded start time still matches, so an unrelated process that reuses a process ID is never touched. Every process of such a group is ended before the run continues; when one can't be, the command fails and the run keeps the group recorded, so running it again retries. If the group's first process has already exited while others still run, its start time can't be checked: `stop`, `resume` and `abandon` then end nothing, and the error gives the commands that check and end the group yourself. Run the command again afterwards.
-- **`rerun`** starts a new run of the same workflow, with the same parameters, on the same project. It takes the current workflows, settings and profile, and its `run.json` names the old run. The old run stays as it was.
+- **`rerun`** starts a new run of the same workflow, with the same parameters, on the same project. It takes the current workflows, settings and profile, and its `run.json` names the old run. The old run stays as it was, except that `rerun` first ends the processes it left running, as `resume` does. When one can't be ended, `rerun` fails and starts nothing; once you have ended it as the error says, run `rerun` again.
 - **`abandon`** closes the run for good: it shows `abandoned`, can no longer be resumed, and releases the worktree claim it holds. Nothing is rolled back. If releasing the claim fails, the run still shows `abandoned`; fix the cause and run `abandon` again, which finishes the release.
 
 A command that a run's status doesn't allow is refused with the kind `run_active`, `run_completed` or `run_closed`, and names the command to use instead. With `--json`, the document names the run in `run_id`.

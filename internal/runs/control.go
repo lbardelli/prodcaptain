@@ -190,10 +190,12 @@ func Resume(dir string, o LaunchOptions) (Info, error) {
 }
 
 // Rerun starts a new run of the run in dir's workflow, with its parameters,
-// project and worktree, from the content and pins in spec. The new run names
-// the old one as its parent. The built-in steps find what the old run left in
-// git and on GitHub, and reuse it. Once the new run exists, the Info returned
-// is the new run's, even when its launch fails; before, it is empty.
+// project and worktree, from the content and pins in spec. It first ends the
+// process groups the old run still records, and creates no run when one can't
+// be ended: it would share the worktree with the new run's steps. The new run
+// names the old one as its parent. The built-in steps find what the old run
+// left in git and on GitHub, and reuse it. Once the new run exists, the Info
+// returned is the new run's, even when its launch fails; before, it is empty.
 func Rerun(dir string, spec Spec, o LaunchOptions) (Info, error) {
 	info, err := Status(dir)
 	if err != nil {
@@ -201,6 +203,13 @@ func Rerun(dir string, spec Spec, o LaunchOptions) (Info, error) {
 	}
 	if err := allow(info, ActionRerun); err != nil {
 		return Info{}, err
+	}
+	if groups, err := recordedGroups(dir); err != nil {
+		return Info{}, err
+	} else if len(groups) > 0 {
+		if err := settle(dir, ActionRerun, func(*model.Lifecycle) {}); err != nil {
+			return Info{}, err
+		}
 	}
 	spec.Workflow, spec.Params, spec.Project, spec.Worktree, spec.Parent = info.Workflow, info.Params, info.Project, info.Worktree, info.ID
 	newDir, run, err := Create(spec)

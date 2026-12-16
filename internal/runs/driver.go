@@ -53,13 +53,14 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 	if err != nil {
 		return err
 	}
+	asRead, _ := os.Stat(filepath.Join(dir, StateFile)) // nil with no state, which is no file's
 	state, err := readState(dir)
 	if err != nil {
 		return err
 	}
 	fresh := state.WorkflowFile == ""
 	if err := checkDrivable(run, dir, seen, fresh); err != nil {
-		return refuse(dir, err)
+		return refuse(run, dir, seen, fresh, asRead, err)
 	}
 	pins, err := profile.ReadPins(dir)
 	if err != nil {
@@ -108,7 +109,7 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 		h, err = runner.PrepareResume(filepath.Join(dir, StateFile), opts)
 	}
 	if err != nil {
-		return refuse(dir, err)
+		return refuse(run, dir, seen, fresh, asRead, err)
 	}
 	// The engine holds the run lock now, and the groups an earlier driver
 	// left have ended.
@@ -196,8 +197,13 @@ func endOrphans(dir string) error {
 // refuse records why the driver could not start the run, when no other
 // process holds it: a run another driver holds is left to that one, and so is
 // a run another process closed or changed meanwhile, one at a terminal park,
-// and one whose orphaned groups could not be ended.
-func refuse(dir string, cause error) error {
+// and one whose orphaned groups could not be ended. The cause may come from
+// before the driver's own check under the lock, so refuse checks there itself
+// that the run is still as the driver first found it. The status alone doesn't
+// say so: a run resumed and stopped again meanwhile has the same one. Every
+// write of the state replaces its file, so asRead, the file the driver read,
+// is still there only when nothing was written since.
+func refuse(run Run, dir, seen string, fresh bool, asRead os.FileInfo, cause error) error {
 	if errors.Is(cause, runner.ErrAlreadyCompleted) {
 		if err := settle(dir, "", func(l *model.Lifecycle) { l.Status = model.StatusCompleted }); err != nil {
 			return err
@@ -214,6 +220,12 @@ func refuse(dir string, cause error) error {
 		return cause
 	}
 	defer runlock.Delete(dir)
+	if err := checkDrivable(run, dir, seen, fresh); err != nil {
+		return errors.Join(err, cause)
+	}
+	if now, err := os.Stat(filepath.Join(dir, StateFile)); err != nil || !os.SameFile(now, asRead) {
+		return errors.Join(fmt.Errorf("%w: %s", errChanged, run.ID), err, cause)
+	}
 	return errors.Join(cause, stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
 		l.Status, l.StatusReason, l.Driver = model.StatusFailed, "the driver could not start the run: "+cause.Error(), nil
 	}))

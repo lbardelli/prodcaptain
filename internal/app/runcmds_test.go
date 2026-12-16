@@ -76,6 +76,17 @@ func TestRunCommands(t *testing.T) {
 	if d.Error == nil || d.Error.Kind != KindInvalidInput || !strings.Contains(d.Error.Message, "missing required parameter: out") || d.RunID != "" {
 		t.Errorf("run without its required parameter: %+v (run %q), want an input error and no run", d.Error, d.RunID)
 	}
+	// So is a setting no driver accepts, until it is corrected.
+	if code, d := call(home, "config", "set", "roles.implementer.effort", "extreme"); code != 0 {
+		t.Fatalf("config set: %+v", d.Error)
+	}
+	_, d = call(repo, "run", "flow", "out="+out)
+	if d.Error == nil || d.Error.Kind != KindInvalidInput || !strings.Contains(d.Error.Message, `role "implementer": invalid effort "extreme"`) || d.RunID != "" {
+		t.Errorf("run with an invalid effort: %+v (run %q), want an input error and no run", d.Error, d.RunID)
+	}
+	if code, d := call(home, "config", "set", "roles.implementer.effort", "high"); code != 0 {
+		t.Fatalf("config set: %+v", d.Error)
+	}
 
 	code, d := call(repo, "run", "flow", "out="+out, "--foreground")
 	if code != 0 || d.RunID == "" || d.Result.RunID != d.RunID || d.Result.Status != "completed" {

@@ -133,7 +133,7 @@ func actions(status string, park *model.Park) []string {
 
 // List returns every run under home, the newest first.
 func List(home string) ([]Info, error) {
-	matches, err := filepath.Glob(filepath.Join(RunsDir(home), "*", "*", RunFile))
+	matches, err := filepath.Glob(filepath.Join(escapeGlob(RunsDir(home)), "*", "*", RunFile))
 	if err != nil {
 		return nil, err
 	}

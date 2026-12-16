@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"prodcaptain/internal/engine/interactive"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/runlock"
+	"prodcaptain/internal/engine/runner"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/profile"
@@ -72,11 +74,13 @@ type fixture struct {
 	home, worktree, gate, out string
 }
 
+// The home's name has pattern characters, which every use of it takes as they
+// are.
 func newFixture(t *testing.T) fixture {
 	t.Helper()
 	files := t.TempDir()
 	return fixture{
-		home: t.TempDir(), worktree: t.TempDir(),
+		home: filepath.Join(t.TempDir(), `h[o]m*e?\`), worktree: t.TempDir(),
 		gate: filepath.Join(files, "gate"), out: filepath.Join(files, "out"),
 	}
 }
@@ -153,6 +157,23 @@ func startGroup(t *testing.T, script string) (model.ProcessGroup, <-chan struct{
 		t.Fatal(err)
 	}
 	return model.ProcessGroup{ProcessIdentity: model.ProcessIdentity{PID: cmd.Process.Pid, StartTime: started}, PGID: cmd.Process.Pid}, ended
+}
+
+// startLeaderlessGroup returns a group whose leader has ended while a member
+// still runs. The leader waits for a file, made only once startGroup has read
+// its identity.
+func startLeaderlessGroup(t *testing.T) model.ProcessGroup {
+	t.Helper()
+	captured := filepath.Join(t.TempDir(), "captured")
+	group, leaderEnded := startGroup(t, "sleep 60 & while [ ! -e '"+captured+"' ]; do sleep 0.02; done")
+	if err := os.WriteFile(captured, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	<-leaderEnded
+	if groupGone(group.PGID) {
+		t.Fatal("the group has no member left, so the test proves nothing")
+	}
+	return group
 }
 
 func groupGone(pgid int) bool { return errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) }
@@ -620,12 +641,23 @@ func TestCreatePublishesWholeRuns(t *testing.T) {
 }
 
 // A run's inputs are checked before anything is written: a missing required
-// parameter is refused, and no run folder is left.
-func TestCreateChecksParams(t *testing.T) {
+// parameter, or a pin its driver would refuse, is refused, and no run folder
+// is left.
+func TestCreateChecksInputs(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	if _, _, err := Create(f.spec(gateFlow("x"), map[string]string{"gate": f.gate})); err == nil || !strings.Contains(err.Error(), "missing required parameter: out") {
 		t.Fatalf("Create without a required parameter = %v, want it refused", err)
+	}
+	for want, pin := range map[string]config.RolePin{
+		"invalid effort":   {Provider: "codex", Effort: "extreme"},
+		"invalid provider": {Provider: "no-such-cli"},
+	} {
+		spec := f.spec(gateFlow("x"), nil)
+		spec.Pins.Roles["reviewer"] = pin
+		if _, run, err := Create(spec); err == nil || !strings.Contains(err.Error(), want) || run.ID != "" {
+			t.Errorf("Create with the pin %+v = run %q, %v; want it refused with %q", pin, run.ID, err, want)
+		}
 	}
 	if _, err := os.Stat(RunsDir(f.home)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the refused run wrote %s (%v)", RunsDir(f.home), err)
@@ -696,11 +728,7 @@ func TestOrphanGroupWithoutLeader(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	dir := f.create(t, gateFlow("x"), nil)
-	group, leaderEnded := startGroup(t, "sleep 60 & sleep 0.5")
-	<-leaderEnded
-	if groupGone(group.PGID) {
-		t.Fatal("the group has no member left, so the test proves nothing")
-	}
+	group := startLeaderlessGroup(t)
 	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Groups = []model.ProcessGroup{group} }); err != nil {
 		t.Fatal(err)
 	}
@@ -786,6 +814,59 @@ func TestRerunNamesARunItCouldNotSync(t *testing.T) {
 	}
 	info, err := Resume(again.Dir, LaunchOptions{Wait: true})
 	wantStatus(t, info, err, Completed)
+
+	// So does one whose driver fails: the worktree goes once the run exists.
+	syncRunsDir = func(string) error { return os.Remove(f.worktree) }
+	failed, err := Rerun(dir, f.spec(gateFlow("ran"), nil), LaunchOptions{Foreground: true, Out: io.Discard})
+	if err == nil || failed.ID == "" || failed.ID == first.ID || failed.Parent != first.ID {
+		t.Fatalf("rerun with a failing driver = %s (parent %q), %v; want an error naming a new run whose parent is %s", failed.ID, failed.Parent, err, first.ID)
+	}
+	if found, err := Find(f.home, failed.ID); err != nil || found != failed.Dir {
+		t.Errorf("the failed rerun's run %s is at %q, %v; want %s", failed.ID, found, err, failed.Dir)
+	}
+}
+
+// ADR-003: every file and folder of a run's snapshot is synced before the run
+// is published, so a published run can always be resumed. A run whose snapshot
+// can't be synced is not published.
+// Not parallel: it replaces syncSnapshotPath.
+func TestCreateSyncsTheSnapshot(t *testing.T) {
+	f := newFixture(t)
+	actual := syncSnapshotPath
+	t.Cleanup(func() { syncSnapshotPath = actual })
+	staging := filepath.Join(RunsDir(f.home), "sample", stagingDir)
+	var synced []string
+	syncSnapshotPath = func(path string) error {
+		rel, err := filepath.Rel(staging, path)
+		if err != nil || !filepath.IsLocal(rel) {
+			t.Errorf("%s was synced outside the staging folder, so after the run was published", path)
+		}
+		_, inRun, _ := strings.Cut(rel, "/")
+		synced = append(synced, inRun)
+		return actual(path)
+	}
+	dir := f.create(t, gateFlow("x"), nil)
+	err := filepath.WalkDir(filepath.Join(dir, stateio.SnapshotDir), func(path string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if rel, _ := filepath.Rel(dir, path); !slices.Contains(synced, rel) {
+			t.Errorf("%s was published without being synced", rel)
+		}
+		return nil
+	})
+	if err != nil || !slices.Contains(synced, "snapshot/skills/sample/SKILL.md") {
+		t.Fatalf("synced %v, %v; want the whole snapshot", synced, err)
+	}
+
+	failure := errors.New("injected sync failure")
+	syncSnapshotPath = func(string) error { return failure }
+	if _, run, err := Create(f.spec(gateFlow("x"), nil)); !errors.Is(err, failure) || run.ID != "" {
+		t.Errorf("Create with a failed sync = run %q, %v; want the failure and no run", run.ID, err)
+	}
+	if list, err := List(f.home); err != nil || len(list) != 1 {
+		t.Errorf("after the failed create, runs = %+v, %v; want only the first", list, err)
+	}
 }
 
 // J5.3: when an orphaned group can't be ended, abandon records nothing: the
@@ -862,16 +943,20 @@ func TestSettleRechecksUnderLock(t *testing.T) {
 // abandoned or stopped the run, or another driver has completed it.
 func TestDelayedFreshDriver(t *testing.T) {
 	t.Parallel()
-	race := func(t *testing.T, dir string, meanwhile func()) error {
+	raceFrom := func(t *testing.T, dir, seen string, meanwhile func()) error {
 		t.Helper()
 		paused, resume, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 		go func() {
-			done <- driveRun(context.Background(), dir, Interrupted, io.Discard, func() { close(paused); <-resume })
+			done <- driveRun(context.Background(), dir, seen, io.Discard, func() { close(paused); <-resume })
 		}()
 		<-paused
 		meanwhile()
 		close(resume)
 		return <-done
+	}
+	race := func(t *testing.T, dir string, meanwhile func()) error {
+		t.Helper()
+		return raceFrom(t, dir, Interrupted, meanwhile)
 	}
 	gated := func(t *testing.T) (fixture, string) {
 		f := newFixture(t)
@@ -923,6 +1008,79 @@ func TestDelayedFreshDriver(t *testing.T) {
 		info, err := Status(dir)
 		wantStatus(t, info, err, Completed)
 	})
+
+	// J5.2: a driver whose setup fails, here because the worktree is gone,
+	// records that only on a run that is still as it found it.
+	stop := func(t *testing.T, dir string) {
+		t.Helper()
+		info, err := Stop(dir)
+		wantStatus(t, info, err, Stopped)
+	}
+	for _, c := range []struct {
+		name      string
+		before    func(t *testing.T, f fixture, dir string)
+		seen      string
+		meanwhile func(t *testing.T, f fixture, dir string)
+		want      string
+		refusal   error // nil when the run is as the driver found it
+	}{
+		{name: "nothing meanwhile", seen: Interrupted, want: Failed},
+		{name: "stopped meanwhile", seen: Interrupted, want: Stopped, refusal: errChanged,
+			meanwhile: func(t *testing.T, _ fixture, dir string) { stop(t, dir) }},
+		{name: "abandoned meanwhile", seen: Interrupted, want: Abandoned, refusal: ErrClosed,
+			meanwhile: func(t *testing.T, _ fixture, dir string) {
+				result, err := Abandon(dir)
+				wantStatus(t, result.Info, err, Abandoned)
+			}},
+		{name: "completed meanwhile", seen: Interrupted, want: Completed, refusal: runner.ErrAlreadyCompleted,
+			meanwhile: func(t *testing.T, _ fixture, dir string) {
+				info, err := Launch(dir, LaunchOptions{Wait: true})
+				wantStatus(t, info, err, Completed)
+			}},
+		{name: "resumed and stopped again meanwhile", seen: Stopped, want: Stopped, refusal: errChanged,
+			before: func(t *testing.T, f fixture, dir string) {
+				if err := os.Remove(f.gate); err != nil {
+					t.Fatal(err)
+				}
+				info, err := Launch(dir, LaunchOptions{Wait: true})
+				wantStatus(t, info, err, string(model.ParkBlocked))
+				stop(t, dir)
+			},
+			meanwhile: func(t *testing.T, _ fixture, dir string) {
+				info, err := Resume(dir, LaunchOptions{Wait: true})
+				wantStatus(t, info, err, string(model.ParkBlocked))
+				stop(t, dir)
+			}},
+	} {
+		t.Run("setup fails, "+c.name, func(t *testing.T) {
+			t.Parallel()
+			f, dir := gated(t)
+			if c.before != nil {
+				c.before(t, f, dir)
+			}
+			var left model.Lifecycle
+			err := raceFrom(t, dir, c.seen, func() {
+				if c.meanwhile != nil {
+					c.meanwhile(t, f, dir)
+				}
+				left = lifecycle(t, dir)
+				if err := os.Remove(f.worktree); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the driver with no worktree = %v, want the setup failure", err)
+			}
+			if c.refusal != nil && !errors.Is(err, c.refusal) {
+				t.Errorf("the driver of a run changed meanwhile = %v, want %v", err, c.refusal)
+			}
+			info, err := Status(dir)
+			wantStatus(t, info, err, c.want)
+			if now := lifecycle(t, dir); c.refusal != nil && !reflect.DeepEqual(now, left) {
+				t.Errorf("the failed driver changed the run's record from %+v to %+v", left, now)
+			}
+		})
+	}
 }
 
 // F5, F6: the detached driver opens the run folder the launch named, even by
@@ -1026,17 +1184,63 @@ func TestRerun(t *testing.T) {
 	if old, err := Status(dir); err != nil || old.Status != Completed {
 		t.Errorf("the old run is %q, %v; want it left completed", old.Status, err)
 	}
+}
 
-	// A rerun whose driver fails names the new run, which exists, not its
-	// parent.
-	broken := f.spec(gateFlow("ran"), nil)
-	broken.Pins.Roles["reviewer"] = config.RolePin{Provider: "no-such-cli"}
-	failed, err := Rerun(dir, broken, LaunchOptions{Foreground: true, Out: io.Discard})
-	if err == nil || failed.ID == "" || failed.ID == first.ID || failed.Parent != first.ID {
-		t.Fatalf("rerun with a failing driver = %s (parent %q), %v; want an error naming a new run whose parent is %s", failed.ID, failed.Parent, err, first.ID)
-	}
-	if found, err := Find(f.home, failed.ID); err != nil || found != failed.Dir {
-		t.Errorf("the failed rerun's run %s is at %q, %v; want %s", failed.ID, found, err, failed.Dir)
+// A rerun ends the process groups the old run still records before it creates
+// the new run, whatever the status the old run ended with. When one can't be
+// ended it creates none, and works once the group is gone.
+func TestRerunEndsRecordedGroups(t *testing.T) {
+	t.Parallel()
+	for _, status := range []model.RunStatus{model.StatusStopped, model.StatusFailed, model.StatusCompleted, model.StatusAbandoned} {
+		t.Run(string(status), func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			dir := f.create(t, gateFlow("ran"), nil)
+			leaderless := startLeaderlessGroup(t)
+			group, _ := startGroup(t, "exec sleep 60")
+			record := func(g model.ProcessGroup) {
+				t.Helper()
+				if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status, l.Groups = status, []model.ProcessGroup{g} }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rerun := func() (Info, error) {
+				return Rerun(dir, f.spec(gateFlow("ran"), nil), LaunchOptions{Wait: true})
+			}
+
+			record(leaderless)
+			if again, err := rerun(); !errors.Is(err, interactive.ErrLeaderGone) || again.ID != "" {
+				t.Fatalf("rerun beside a group it can't end = run %q, %v; want ErrLeaderGone and no run", again.ID, err)
+			}
+			if list, err := List(f.home); err != nil || len(list) != 1 {
+				t.Fatalf("after the refused rerun, runs = %+v, %v; want only the old one", list, err)
+			}
+			if l := lifecycle(t, dir); len(l.Groups) != 1 || groupGone(leaderless.PGID) {
+				t.Errorf("the refused rerun left groups %+v recorded (gone: %v), want the group kept and running", l.Groups, groupGone(leaderless.PGID))
+			}
+			wantOut(t, f, "")
+
+			// The error says to end the group by hand.
+			if err := syscall.Kill(-leaderless.PGID, syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+			again, err := rerun()
+			wantStatus(t, again, err, Completed)
+			wantOut(t, f, "ran\n")
+
+			record(group)
+			again, err = rerun()
+			wantStatus(t, again, err, Completed)
+			if !groupGone(group.PGID) {
+				t.Errorf("the new run ran beside the old run's group %d", group.PGID)
+			}
+			if l := lifecycle(t, dir); len(l.Groups) != 0 || l.Status != status {
+				t.Errorf("after the rerun the old run records %+v, want its status %s and no group", l, status)
+			}
+		})
 	}
 }
 
