@@ -1197,6 +1197,42 @@ func TestLaunchDriver(t *testing.T) {
 	})
 }
 
+// The detached driver runs in the run folder, so the home the launching
+// command resolved (PRODCAPTAIN_HOME, else $HOME/.prodcaptain) reaches it as an
+// absolute PRODCAPTAIN_HOME, made absolute against the launching command's
+// folder, even when HOME is relative. With neither set, none is passed.
+// (Sequential: it sets the process's environment.)
+func TestDriverEnvironAbsoluteHome(t *testing.T) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ set, home, want string }{
+		{filepath.Join("rel", "home"), "/u", filepath.Join(cwd, "rel", "home")},
+		{filepath.Join(cwd, "abs"), "/u", filepath.Join(cwd, "abs")},
+		{"", filepath.Join("rel", "u"), filepath.Join(cwd, "rel", "u", ".prodcaptain")},
+		{"", filepath.Join(cwd, "u"), filepath.Join(cwd, "u", ".prodcaptain")},
+		{"", "", ""},
+	} {
+		t.Setenv("PRODCAPTAIN_HOME", c.set)
+		t.Setenv("HOME", c.home)
+		env, err := driverEnviron()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// exec takes the last value of a repeated variable.
+		got := ""
+		for _, kv := range env {
+			if v, ok := strings.CutPrefix(kv, "PRODCAPTAIN_HOME="); ok {
+				got = v
+			}
+		}
+		if got != c.want {
+			t.Errorf("PRODCAPTAIN_HOME %q, HOME %q reach the driver as PRODCAPTAIN_HOME %q, want %q", c.set, c.home, got, c.want)
+		}
+	}
+}
+
 // F10: a run at an interactive step can't be resumed until attach comes, and
 // its actions say so, whether it is parked there or was stopped there.
 func TestTerminalParkActions(t *testing.T) {

@@ -1,4 +1,5 @@
-// Package doctor checks the setup. This build holds the leak check only.
+// Package doctor checks the setup: one registry of checks, which doctor and
+// the preflight.run built-in share, and the leak check.
 package doctor
 
 import (

@@ -194,6 +194,69 @@ func TestDoctorLeakCheck(t *testing.T) {
 	}
 }
 
+// doctor runs the shared registry's checks and lists each problem with its
+// fix. A problem fails it, with the report as the error's detail; once fixed,
+// only warnings are left and it passes.
+func TestDoctor(t *testing.T) {
+	t.Parallel()
+	bin := t.TempDir()
+	stub := func(name, version string) {
+		writeFiles(t, bin, map[string]string{name: "#!/bin/sh\necho '" + version + "'\n"})
+		if err := os.Chmod(filepath.Join(bin, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, version := range map[string]string{"git": "git version 2.50.1", "gh": "gh version 2.107.0", "claude": "2.1.332 (Claude Code)"} {
+		stub(name, version)
+	}
+	vars := map[string]string{"HOME": t.TempDir(), "PATH": bin}
+	// A checkout of ProdCaptain's source, which the leak check scans.
+	dir := gitRepo(t, map[string]string{"go.mod": "module prodcaptain\n", "cmd/a.go": "package a\n"})
+
+	code, stdout, _ := invoke(t, "darwin", "arm64", vars, dir, "doctor", "--json")
+	d := decode(t, stdout)
+	if code != 1 || d.Error == nil || d.Error.Kind != KindSetupProblem {
+		t.Fatalf("codex missing --json: exit %d, %s; want exit 1 and %s", code, stdout, KindSetupProblem)
+	}
+	var rep struct {
+		Checks []struct {
+			ID       string `json:"id"`
+			Status   string `json:"status"`
+			Problems []struct {
+				Fix string `json:"fix"`
+			} `json:"problems"`
+		} `json:"checks"`
+		Problems int `json:"problems"`
+	}
+	if err := json.Unmarshal(d.Error.Detail, &rep); err != nil {
+		t.Fatal(err)
+	}
+	statuses := map[string]string{}
+	for _, c := range rep.Checks {
+		statuses[c.ID] = c.Status
+		for _, p := range c.Problems {
+			if p.Fix == "" {
+				t.Errorf("%s has a problem without a fix", c.ID)
+			}
+		}
+	}
+	want := map[string]string{"platform": "ok", "tool.git": "ok", "tool.gh": "ok", "tool.claude": "ok", "tool.codex": "problem", "tool.node": "warning", "profiles": "warning", "leak_check": "warning"}
+	if rep.Problems != 1 || !reflect.DeepEqual(statuses, want) {
+		t.Errorf("checks %v with %d problems; want %v with 1", statuses, rep.Problems, want)
+	}
+
+	code, stdout, stderr := invoke(t, "darwin", "arm64", vars, dir, "doctor")
+	if code != 1 || !strings.Contains(stdout, "problem  tool.codex: codex not found on PATH\n           fix: install Codex") || !strings.Contains(stderr, "("+KindSetupProblem+")") {
+		t.Errorf("codex missing: exit %d, stdout %q, stderr %q; want the problem and its fix", code, stdout, stderr)
+	}
+
+	stub("codex", "codex-cli 0.130.0")
+	code, stdout, stderr = invoke(t, "darwin", "arm64", vars, dir, "doctor")
+	if code != 0 || !strings.Contains(stdout, "ok       tool.codex: codex-cli 0.130.0 at ") || !strings.HasSuffix(stdout, "0 problems, 3 warnings\n") || stderr != "" {
+		t.Errorf("codex installed: exit %d, stdout %q, stderr %q; want exit 0 with warnings only", code, stdout, stderr)
+	}
+}
+
 // Malformed commands are refused as invalid input, in the envelope.
 func TestUsageErrors(t *testing.T) {
 	t.Parallel()
@@ -207,7 +270,7 @@ func TestUsageErrors(t *testing.T) {
 		{args: []string{"version", "--verbose"}},
 		{args: []string{"version", "extra"}},
 		{args: []string{"version", "--leak-check"}},
-		{args: []string{"doctor"}, next: "prodcaptain doctor --leak-check"},
+		{args: []string{"doctor", "extra"}},
 		{args: []string{"step"}},
 		{args: []string{"step", "complete", "extra"}},
 		{args: []string{"internal"}},
