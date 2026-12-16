@@ -88,9 +88,10 @@ type Pacer struct {
 	Clock Clock  // nil is RealClock
 	Lock  string // the lock file every process shares; "" paces this process only
 
-	once sync.Once
-	sem  chan struct{} // held by this process's running write
-	last time.Time     // when this process's last write ended; zero before the first
+	once    sync.Once
+	sem     chan struct{}                   // held by this process's running write
+	last    time.Time                       // when this process's last write ended; zero before the first
+	persist func(*os.File, time.Time) error // keeps the end in Lock; nil is writeLast
 }
 
 // Writes is the pacer every GitHub write goes through, paced across every
@@ -147,15 +148,27 @@ func (p *Pacer) Do(ctx context.Context, write func() error) error {
 		if err := clock.Sleep(ctx, last.Add(p.Gap).Sub(clock.Now())); err != nil {
 			return err
 		}
-	} else if err := ctx.Err(); err != nil {
+	}
+	// A wait can end as ctx does and report the wait's end: the wall clock's
+	// does when its timer and ctx end together.
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	err := write()
 	p.last = clock.Now()
 	if lock != nil {
-		// A write that ran is never reported as failed because its end could
-		// not be kept: the caller could run it again.
-		_ = writeLast(lock, p.last)
+		persist := p.persist
+		if persist == nil {
+			persist = writeLast
+		}
+		if persist(lock, p.last) != nil {
+			// No other process can tell when this write ended: it keeps the
+			// lock until the gap has passed, whatever ctx does, so the next
+			// write still starts Gap after it. A write that ran is never
+			// reported as failed because its end could not be kept: the
+			// caller could run it again.
+			_ = clock.Sleep(context.WithoutCancel(ctx), p.last.Add(p.Gap).Sub(clock.Now()))
+		}
 	}
 	return err
 }
@@ -209,11 +222,11 @@ func readLast(f *os.File) time.Time {
 	return time.Unix(0, n)
 }
 
+// writeLast keeps end in f as 20 digits and a newline, over what f kept
+// before and never emptying it first: every record is as long as the longest
+// one this or an earlier version wrote.
 func writeLast(f *os.File, end time.Time) error {
-	if err := f.Truncate(0); err != nil {
-		return err
-	}
-	_, err := f.WriteAt([]byte(strconv.FormatInt(end.UnixNano(), 10)+"\n"), 0)
+	_, err := fmt.Fprintf(io.NewOffsetWriter(f, 0), "%020d\n", end.UnixNano())
 	return err
 }
 
@@ -248,8 +261,12 @@ func (c *Client) Write(ctx context.Context, args ...string) ([]byte, error) {
 // Do runs r and returns its stdout. A rate limit waits for its retry-after
 // (at least MinWait), else FirstWait doubling on each limit, and tries again;
 // past MaxWait in all it returns a *RateLimitError. Any other 403 returns a
-// *PermissionError at once. Any other failure returns a *CommandError.
+// *PermissionError at once. Any other failure returns a *CommandError. A gh
+// api call that pages through a filter does not run: see ErrFilteredPages.
 func (c *Client) Do(ctx context.Context, r Request) ([]byte, error) {
+	if apiArgs(r.Args).filteredPages {
+		return nil, fmt.Errorf("gh %s: %w", strings.Join(r.Args, " "), ErrFilteredPages)
+	}
 	clock := c.Clock
 	if clock == nil {
 		clock = RealClock
@@ -336,13 +353,21 @@ func (c *Client) run(ctx context.Context, r Request) ([]byte, error) {
 	return out, nil
 }
 
+// ErrFilteredPages is a gh api call with --paginate and --jq, --template or
+// --slurp. gh prints each page's headers among the filter's output, which can
+// hold any text, so neither a failed page's status and headers nor the
+// caller's stdout could be told apart; Do runs no such call. Page through the
+// JSON and filter it in Go instead (architecture, Constraints: no jq).
+var ErrFilteredPages = errors.New("gh api --paginate with --jq, --template or --slurp is not supported: page through the JSON and filter it in Go")
+
 // apiCall is how run passes gh a caller's arguments.
 type apiCall struct {
-	args     []string
-	include  bool // gh prints the response headers on stdout
-	strip    bool // the caller did not ask for them: run takes them out again
-	silent   bool // the caller asked for no stdout
-	paginate bool
+	args          []string
+	include       bool // gh prints the response headers on stdout
+	strip         bool // the caller did not ask for them: run takes them out again
+	silent        bool // the caller asked for no stdout
+	paginate      bool
+	filteredPages bool // paginated through --jq, --template or --slurp: Do refuses it
 }
 
 // apiValueFlags are gh api's flags that take a value: the argument after one
@@ -358,9 +383,10 @@ var apiValueFlags = map[string]bool{
 // is classified from its status and headers whatever the caller asked; strip
 // tells run to take them out of stdout again when the caller's last such flag
 // did not turn them on. --silent comes out, as gh then prints no headers
-// either; silent tells run to return no stdout. A paginated call whose pages
-// go through --jq, --template or --slurp gets no --include of its own: its
-// pages are not JSON, so its headers could not be told from its payload.
+// either; silent tells run to return no stdout. filteredPages marks a
+// paginated call whose pages go through --jq, --template or --slurp: its
+// output is not JSON pages, so its headers could not be told from its payload
+// (ErrFilteredPages).
 func apiArgs(args []string) apiCall {
 	if len(args) == 0 || args[0] != "api" {
 		return apiCall{args: args}
@@ -421,12 +447,9 @@ func apiArgs(args []string) apiCall {
 			filter = value != ""
 		}
 	}
-	c.strip = !include
-	c.include = include || !(c.paginate && (filter || slurp))
-	if c.include {
-		rest = append([]string{"--include"}, rest...)
-	}
-	c.args = append([]string{"api"}, rest...)
+	c.include, c.strip = true, !include
+	c.filteredPages = c.paginate && (filter || slurp)
+	c.args = append([]string{"api", "--include"}, rest...)
 	return c
 }
 
@@ -567,9 +590,12 @@ const (
 	permission
 )
 
+// diagnosticRE matches only gh's own error lines: gh api's "gh: <message>
+// (HTTP 403)" and "gh: HTTP 403", and any other command's "HTTP 403:
+// <message> (<url>)" and "HTTP 403 (<url>)".
 var (
 	headerStatusRE = regexp.MustCompile(`^HTTP/[0-9.]+ ([0-9]{3})`)
-	diagnosticRE   = regexp.MustCompile(`^HTTP ([0-9]{3}): |\(HTTP ([0-9]{3})\)\r?$`)
+	diagnosticRE   = regexp.MustCompile(`^gh: (?:.* \(HTTP ([0-9]{3})\)|HTTP ([0-9]{3}))\r?$|^HTTP ([0-9]{3})(?:: .*)? \(https?://[^\s()]*\)\r?$`)
 	limitTextRE    = regexp.MustCompile(`(?i)secondary rate limit|api rate limit exceeded`)
 	retryAfterRE   = regexp.MustCompile(`(?im)^retry-after:[ \t]*(.+?)[ \t\r]*$`)
 	remainingRE    = regexp.MustCompile(`(?im)^x-ratelimit-remaining:[ \t]*0[ \t\r]*$`)
@@ -579,12 +605,11 @@ var (
 // classify reads a failed command's response headers, when gh printed them
 // for a response that did not succeed, and gh's error lines on stderr; never
 // a response body or any other line. The status is the headers', else the
-// one gh's error lines name ("HTTP 403: …" at a line's start, or "… (HTTP
-// 403)" at its end), when they all name the same one. A 429, or a 403 with
-// a retry-after, x-ratelimit-remaining: 0, or an error line of that 403 that
-// says "secondary rate limit" or "API rate limit exceeded", is a rate limit,
-// waiting retryAfter when given says one was. Any other 403 is a permission
-// error.
+// one gh's error lines name (diagnosticRE), when they all name the same one.
+// A 429, or a 403 with a retry-after, x-ratelimit-remaining: 0, or an error
+// line of that 403 that says "secondary rate limit" or "API rate limit
+// exceeded", is a rate limit, waiting retryAfter when given says one was. Any
+// other 403 is a permission error.
 func classify(header, stderr string, now time.Time) (l limit, retryAfter time.Duration, given bool) {
 	hs := headerStatusRE.FindStringSubmatch(header)
 	if hs != nil && hs[1][0] == '2' { // a page that succeeded before gh failed some other way
@@ -619,7 +644,7 @@ func diagnostics(stderr string) (status string, lines []string) {
 		if m == nil {
 			continue
 		}
-		if s := m[1] + m[2]; status == "" {
+		if s := m[1] + m[2] + m[3]; status == "" {
 			status = s
 		} else if s != status {
 			return "", nil

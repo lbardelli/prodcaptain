@@ -100,6 +100,11 @@ func TestSecondaryRateLimitWaits(t *testing.T) {
 			[]string{"api", "-i", "repos/o/r/issues", "-i=0", "-f", "title=T"}, apiSent,
 			[]ghtest.Reply{limit429("30")},
 			[]time.Duration{30 * time.Second}},
+		{"a 403's x-ratelimit-remaining: 0 on a call through --jq",
+			[]string{"api", "repos/o/r/issues", "-f", "title=T", "--jq", ".html_url"},
+			[]string{"api", "--include", "repos/o/r/issues", "-f", "title=T", "--jq", ".html_url"},
+			[]ghtest.Reply{limit403("X-Ratelimit-Remaining: 0")},
+			[]time.Duration{time.Minute}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -163,20 +168,22 @@ func TestSecondaryRateLimitWaits(t *testing.T) {
 		wantCalls(t, stub, 2, "api", "--include", "--paginate", "repos/o/r/issues")
 	})
 
-	t.Run("a paginated call through --jq is classified from gh's error line", func(t *testing.T) {
-		t.Parallel()
-		stub, clock := ghtest.New(t), ghtest.NewClock()
-		stub.Once(t, "api", ghtest.Reply{Stderr: "gh: API rate limit exceeded for user ID 1. (HTTP 403)\n", Code: 1})
-		stub.On(t, "api", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: "a\nb\n"})
-		args := []string{"api", "--paginate", "--jq", ".[].title", "repos/o/r/issues"}
+	// Its later pages' headers could not be told from the filter's output.
+	for _, filter := range [][]string{{"--jq", ".[].title"}, {"-q.[].title"}, {"--template", "{{.title}}"}, {"--slurp"}} {
+		t.Run("a paginated call through "+filter[0]+" is refused without running gh", func(t *testing.T) {
+			t.Parallel()
+			stub, clock := ghtest.New(t), ghtest.NewClock()
+			args := append([]string{"api", "--paginate", "repos/o/r/issues"}, filter...)
 
-		out, err := client(stub, clock).Read(context.Background(), args...)
-		if err != nil || string(out) != "a\nb\n" {
-			t.Fatalf("Read = %q, %v; want the filtered pages after the limit", out, err)
-		}
-		wantSlept(t, clock, time.Minute)
-		wantCalls(t, stub, 2, args...)
-	})
+			for _, do := range []func(context.Context, ...string) ([]byte, error){client(stub, clock).Read, client(stub, clock).Write} {
+				if _, err := do(context.Background(), args...); !errors.Is(err, ghx.ErrFilteredPages) {
+					t.Errorf("err = %v, want ErrFilteredPages", err)
+				}
+			}
+			wantSlept(t, clock)
+			wantCalls(t, stub, 0)
+		})
+	}
 
 	t.Run("fails after 15 minutes of waiting", func(t *testing.T) {
 		t.Parallel()
@@ -249,7 +256,7 @@ func TestPermission403FailsFast(t *testing.T) {
 		next       string
 	}{
 		{"no scope named", []string{"pr", "create", "--fill"}, nil,
-			"pull request create failed: GraphQL: Resource not accessible by personal access token (HTTP 403)\n",
+			"HTTP 403: Resource not accessible by personal access token (https://api.github.com/graphql)\n",
 			"gh auth status"},
 		{"a project command", []string{"project", "item-add", "1", "--owner", "o", "--url", "u"}, nil,
 			"HTTP 403: Forbidden (https://api.github.com/graphql)\n",
@@ -306,6 +313,10 @@ func TestPayloadTextNeverClassifies(t *testing.T) {
 			ghtest.Reply{Stdout: ghtest.Head("429 Too Many Requests", "Retry-After: 5"), Stderr: "warning: HTTP 429 seen earlier (HTTP 429) today\nGraphQL: Validation failed (HTTP 422)\n", Code: 1}, false},
 		{"an unrelated line ending in (HTTP 429) after gh's error line", []string{"issue", "create", "--title", "T"}, nil,
 			ghtest.Reply{Stderr: "GraphQL: Validation failed (HTTP 422)\nwarning: an earlier try was limited (HTTP 429)\n", Code: 1}, false},
+		{"an unrelated line ending in (HTTP 429), and no other", []string{"issue", "create", "--title", "T"}, nil,
+			ghtest.Reply{Stderr: "warning: an earlier try was limited (HTTP 429)\n", Code: 1}, false},
+		{"an unrelated line starting HTTP 429:, and no other", []string{"issue", "create", "--title", "T"}, nil,
+			ghtest.Reply{Stderr: "HTTP 429: seen in an earlier run\n", Code: 1}, false},
 		{"a 403 with secondary rate limit text outside gh's error line", []string{"api", "-X", "POST", "repos/o/r/issues"},
 			[]string{"api", "--include", "-X", "POST", "repos/o/r/issues"},
 			ghtest.Reply{Header: ghtest.Head("403 Forbidden"), Stderr: "gh: Resource not accessible by integration (HTTP 403)\nnote: a secondary rate limit may apply\n", Code: 1}, true},
@@ -452,6 +463,57 @@ func TestPacersSharingALockFilePaceTogether(t *testing.T) {
 		if gap := spans[i][0].Sub(spans[i-1][1]); gap < ghx.WriteGap {
 			t.Errorf("write %d started %s after the last one ended, want at least %s", i+1, gap, ghx.WriteGap)
 		}
+	}
+}
+
+// A write whose end can't be kept in the lock file keeps the lock until the
+// gap has passed, so another process's next write, which cannot tell when it
+// ended, still starts at least 1 s after it; and the write is not reported as
+// failed.
+func TestPacerThatCannotKeepTheEndHoldsTheGap(t *testing.T) {
+	t.Parallel()
+	clock := ghtest.NewClock()
+	lock := filepath.Join(t.TempDir(), "writes.lock")
+	failing := &ghx.Pacer{Gap: ghx.WriteGap, Clock: clock, Lock: lock}
+	ghx.FailPersist(failing)
+	next := &ghx.Pacer{Gap: ghx.WriteGap, Clock: clock, Lock: lock}
+
+	var ended, started time.Time
+	if err := failing.Do(context.Background(), func() error { clock.Advance(100 * time.Millisecond); ended = clock.Now(); return nil }); err != nil {
+		t.Fatalf("Do = %v, want the write that ran reported as done", err)
+	}
+	if err := next.Do(context.Background(), func() error { started = clock.Now(); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if gap := started.Sub(ended); gap < ghx.WriteGap {
+		t.Errorf("the next write started %s after the last one ended, want at least %s", gap, ghx.WriteGap)
+	}
+}
+
+// timerFirstClock's Sleep ends ctx and reports the wait's end, as the wall
+// clock's does when its timer and ctx end together.
+type timerFirstClock struct {
+	*ghtest.Clock
+	cancel context.CancelFunc
+}
+
+func (c timerFirstClock) Sleep(context.Context, time.Duration) error { c.cancel(); return nil }
+
+// A write whose ctx ends during the gap returns ctx's error without running,
+// though the wait reported its end.
+func TestWriteCanceledDuringTheGapDoesNotRun(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := &ghx.Pacer{Gap: ghx.WriteGap, Clock: timerFirstClock{ghtest.NewClock(), cancel}}
+	if err := p.Do(context.Background(), func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	var ran bool
+	err := p.Do(ctx, func() error { ran = true; return nil })
+	if !errors.Is(err, context.Canceled) || ran {
+		t.Errorf("Do = %v, ran %v; want context.Canceled without running", err, ran)
 	}
 }
 
