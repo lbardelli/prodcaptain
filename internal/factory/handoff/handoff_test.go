@@ -2,21 +2,33 @@ package handoff
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"prodcaptain"
+	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/steps"
 )
 
 // setup is a worktree and a run folder, each in its own temporary folder, and
-// the handoff the agent wrote, unless doc is empty.
+// the handoff the agent wrote, unless doc is empty. The run's snapshot holds
+// the handoff schema this build ships, as runs.Create snapshots it.
 func setup(t *testing.T, doc string) steps.Input {
 	t.Helper()
 	worktree := t.TempDir()
 	runDir := filepath.Join(t.TempDir(), "run-1")
-	if err := os.Mkdir(runDir, 0o700); err != nil {
+	schemas := filepath.Join(runDir, stateio.SnapshotDir, "schemas")
+	if err := os.MkdirAll(schemas, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	shipped, err := fs.ReadFile(prodcaptain.Content, "schemas/handoff.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(schemas, "handoff.json"), shipped, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if doc != "" {
@@ -65,8 +77,19 @@ func TestHandoffValidate(t *testing.T) {
 			if res.Outcome.Status != tc.status || !strings.Contains(res.Outcome.Reason, tc.reason) {
 				t.Fatalf("outcome = %+v, want %s with %q", res.Outcome, tc.status, tc.reason)
 			}
-			if res.Outcome.Status != steps.StatusOK && res.Outcome.Next == "" {
-				t.Errorf("outcome %+v has no next action", res.Outcome)
+			if res.Outcome.Status != steps.StatusOK {
+				// The run holds the worktree's claim: a rerun alone would be
+				// parked behind it, so the run is abandoned first.
+				next := res.Outcome.Next
+				if !strings.Contains(next, "`prodcaptain abandon run-1`, then run it again with `prodcaptain rerun run-1`") {
+					t.Errorf("next = %q, want abandon, then rerun", next)
+				}
+				// A missing or invalid handoff can also be fixed in place; a
+				// blocked one would be read again as blocked on resume.
+				resume := "write a valid handoff at " + Rel("run-1") + ", then `prodcaptain resume run-1`"
+				if fixable := res.Outcome.Status == steps.StatusFailed; strings.Contains(next, resume) != fixable {
+					t.Errorf("next = %q, offers %q: %v, want %v", next, resume, !fixable, fixable)
+				}
 			}
 			copied, err := os.ReadFile(filepath.Join(in.RunDir, File))
 			if tc.copied != (err == nil) {
@@ -77,6 +100,20 @@ func TestHandoffValidate(t *testing.T) {
 			}
 			if tc.copied && res.Captures["status"] == "" {
 				t.Errorf("captures = %v, want the status", res.Captures)
+			}
+			if res.Outcome.Status == steps.StatusFailed {
+				// Following the next action: a valid handoff, then the step
+				// again, as a resume runs it.
+				path := filepath.Join(in.ProjectRoot, Rel("run-1"))
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(done), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if again, err := validate(context.Background(), in); err != nil || again.Outcome.Status != steps.StatusOK {
+					t.Fatalf("handoff.validate after the fix = %+v, %v; want ok", again.Outcome, err)
+				}
 			}
 		})
 	}
@@ -100,10 +137,7 @@ func TestHandoffValidateTakesAPathInsideTheWorktree(t *testing.T) {
 // The run's own schema is the one its snapshot holds.
 func TestHandoffValidateUsesTheSnapshotSchema(t *testing.T) {
 	in := setup(t, done)
-	schemas := filepath.Join(in.RunDir, "snapshot", "schemas")
-	if err := os.MkdirAll(schemas, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	schemas := filepath.Join(in.RunDir, stateio.SnapshotDir, "schemas")
 	// A snapshot schema that requires a field the handoff lacks.
 	strict := `{"$schema":"http://json-schema.org/draft-07/schema#","type":"object","required":["status","extra"]}`
 	if err := os.WriteFile(filepath.Join(schemas, "handoff.json"), []byte(strict), 0o600); err != nil {
@@ -112,5 +146,41 @@ func TestHandoffValidateUsesTheSnapshotSchema(t *testing.T) {
 	res, err := validate(context.Background(), in)
 	if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "extra") {
 		t.Fatalf("handoff.validate = %+v, %v; want failed on the snapshot's required field", res.Outcome, err)
+	}
+}
+
+// A run whose snapshot lacks the schema, or whose schemas can't be read, is an
+// error: never a fall back to the schema this binary ships.
+func TestHandoffValidateNeedsTheSnapshotSchema(t *testing.T) {
+	for name, change := range map[string]func(t *testing.T, schemas string){
+		"no schemas folder": func(t *testing.T, schemas string) { remove(t, schemas) },
+		"no handoff schema": func(t *testing.T, schemas string) { remove(t, filepath.Join(schemas, "handoff.json")) },
+		"schemas not a folder": func(t *testing.T, schemas string) {
+			remove(t, schemas)
+			if err := os.WriteFile(schemas, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := setup(t, done)
+			schemas := filepath.Join(in.RunDir, stateio.SnapshotDir, "schemas")
+			change(t, schemas)
+			if res, err := validate(context.Background(), in); err == nil {
+				t.Fatalf("handoff.validate decided %+v without the run's schema", res.Outcome)
+			} else if !strings.Contains(err.Error(), "schema") {
+				t.Fatalf("handoff.validate: %v, want an error naming the schema", err)
+			}
+			if _, err := os.Stat(filepath.Join(in.RunDir, File)); err == nil {
+				t.Error("the handoff was copied into the run folder")
+			}
+		})
+	}
+}
+
+func remove(t *testing.T, path string) {
+	t.Helper()
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
 	}
 }

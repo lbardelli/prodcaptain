@@ -14,11 +14,14 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+
+	"gopkg.in/yaml.v3"
 
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/handoff"
@@ -75,7 +78,7 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 		return steps.Result{}, fmt.Errorf("with.skill %q must be a skill's name", skill)
 	case class != ClassEdit:
 		return steps.Result{Outcome: steps.Failed("the "+class+" class is not available yet: this build runs edit roles only",
-			"run the skill with an edit role (implementer or designer)")}, nil
+			"end the run with `prodcaptain abandon "+in.RunID()+"`, then run the skill with an edit role (implementer or designer)")}, nil
 	case !slices.Contains(selection.EditRoles, role):
 		return steps.Result{}, fmt.Errorf("with.role %q is not an edit role (%s)", role, strings.Join(selection.EditRoles, ", "))
 	case in.RunDir == "":
@@ -98,12 +101,24 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	skillText, err := os.ReadFile(filepath.Join(in.RunDir, stateio.SnapshotDir, "skills", skill, "SKILL.md")) // #nosec G304 -- the run's snapshot
+	// The run may hold the worktree's claim, which would park a new run: it
+	// ends first.
+	abandon := "end the run with `prodcaptain abandon " + run.ID + "`, then "
+	skillDir := filepath.Join(in.RunDir, stateio.SnapshotDir, "skills", skill)
+	skillText, err := os.ReadFile(filepath.Join(skillDir, "SKILL.md")) // #nosec G304 -- the run's snapshot
 	if errors.Is(err, fs.ErrNotExist) {
-		return steps.Result{Outcome: steps.Failed("the run's snapshot has no skill "+skill, "name a skill this build ships, and start a new run")}, nil
+		return steps.Result{Outcome: steps.Failed("the run's snapshot has no skill "+skill, abandon+"start a new run that names a skill this build ships")}, nil
 	}
 	if err != nil {
 		return steps.Result{}, err
+	}
+	refs, absent, err := references(skillDir, skillText)
+	if err != nil {
+		return steps.Result{}, fmt.Errorf("skill %s: %w", skill, err)
+	}
+	if len(absent) > 0 {
+		return steps.Result{Outcome: steps.Failed("the run's snapshot lacks "+strings.Join(absent, ", ")+", which skill "+skill+" requires",
+			"install a ProdCaptain build that ships them, then "+abandon+"run it again with `prodcaptain rerun "+run.ID+"`")}, nil
 	}
 	inputs, missing, err := manifest(in.ProjectRoot, in.With["inputs"])
 	if err != nil {
@@ -118,13 +133,18 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 	}
 
 	b := block{
-		runID: run.ID, role: role, class: class, provider: pin.Provider, skill: skill,
+		runID: run.ID, role: role, class: class, skill: skill,
 		skillSHA: sha(skillText), args: in.With["args"], inputs: inputs, handoff: handoffRel,
 	}
 	if b.profileJSON, b.docs, b.checks, err = profileParts(prof, in.ProjectRoot); err != nil {
 		return steps.Result{}, err
 	}
-	text := strings.TrimRight(string(skillText), "\n") + "\n\n---\n\n" + b.String()
+	var body strings.Builder
+	body.WriteString(strings.TrimRight(string(skillText), "\n"))
+	for _, r := range refs {
+		fmt.Fprintf(&body, "\n\n---\n\nReference file `%s` of skill %s (from the run's snapshot):\n\n%s", r.path, skill, strings.TrimRight(r.text, "\n"))
+	}
+	text := body.String() + "\n\n---\n\n" + b.String()
 
 	path := filepath.Join(in.RunDir, File)
 	tmp := path + ".tmp"
@@ -139,6 +159,79 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 		Output:   map[string]any{"file": path, "handoff": handoffRel, "skill": skill, "skill_sha256": b.skillSHA, "role": role, "class": class, "provider": pin.Provider},
 		Captures: map[string]string{"prompt": text, "file": path, "handoff": handoffRel},
 	}, nil
+}
+
+// reference is one file of a skill's references/ folder, inlined in its
+// prompt.
+type reference struct{ path, text string }
+
+// requirement is one entry of a skill's requires front matter.
+type requirement struct {
+	Path     string `yaml:"path"`
+	Optional bool   `yaml:"optional"`
+}
+
+// references reads the references/ files the skill's front matter requires,
+// from the skill's folder dir in the run's snapshot, in the order it lists
+// them. absent names each required one the snapshot lacks; a missing optional
+// one is left out. Other requires entries (scripts, files of other skills or
+// of the project) are not the skill's references, and are not inlined.
+func references(dir string, skillText []byte) (refs []reference, absent []string, err error) {
+	reqs, err := requires(skillText)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, r := range reqs {
+		p := path.Clean(r.Path)
+		if !strings.HasPrefix(p, "references/") {
+			continue
+		}
+		if !filepath.IsLocal(filepath.FromSlash(p)) {
+			return nil, nil, fmt.Errorf("requires path %q must be inside the skill's folder", r.Path)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(p))) // #nosec G304 -- the run's snapshot
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			if !r.Optional {
+				absent = append(absent, path.Join("skills", filepath.Base(dir), p))
+			}
+		case err != nil:
+			return nil, nil, err
+		default:
+			refs = append(refs, reference{p, string(data)})
+		}
+	}
+	return refs, absent, nil
+}
+
+// requires reads the requires list of a SKILL.md's front matter. Only that
+// key is parsed: the other keys are free text, which need not be valid YAML.
+func requires(skillText []byte) ([]requirement, error) {
+	rest, ok := strings.CutPrefix(strings.ReplaceAll(string(skillText), "\r\n", "\n"), "---\n")
+	if !ok {
+		return nil, nil
+	}
+	front, _, ok := strings.Cut(rest, "\n---")
+	if !ok {
+		return nil, nil
+	}
+	var block []string
+	inRequires := false
+	for _, line := range strings.Split(front, "\n") {
+		if line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") && !strings.HasPrefix(line, "-") {
+			inRequires = strings.HasPrefix(line, "requires:")
+		}
+		if inRequires {
+			block = append(block, line)
+		}
+	}
+	var doc struct {
+		Requires []requirement `yaml:"requires"`
+	}
+	if err := yaml.Unmarshal([]byte(strings.Join(block, "\n")), &doc); err != nil {
+		return nil, fmt.Errorf("the front matter's requires: %w", err)
+	}
+	return doc.Requires, nil
 }
 
 // homeOf is ProdCaptain's home of the run folder dir, <home>/runs/<project>/<id>.
@@ -246,11 +339,33 @@ func prepareWorkDir(ctx context.Context, worktree, rel string) error {
 		data = append(data, '\n')
 	}
 	data = append(data, line+"\n"...)
-	tmp := exclude + ".prodcaptain-tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil { // #nosec G306 -- git's own file mode
+	// A temporary file of its own: linked worktrees share info/, and their
+	// runs may compose at once.
+	tmp, err := os.CreateTemp(filepath.Dir(exclude), "exclude.prodcaptain-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, exclude)
+	done := false
+	defer func() {
+		if !done {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil { // #nosec G302 -- git's own file mode
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), exclude); err != nil {
+		return err
+	}
+	done = true
+	return nil
 }
 
 // block is the FACTORY CONTRACT block.
@@ -258,7 +373,6 @@ type block struct {
 	runID       string
 	role        string
 	class       string
-	provider    string
 	skill       string
 	skillSHA    string
 	args        string
@@ -311,27 +425,16 @@ func (b block) String() string {
 	p("- Use the available file-reading tools first. If your adapter exposes a shell")
 	p("  tool instead, use it only for read-only inspection of the named inputs and")
 	p("  files in the current worktree relevant to the task.")
-	switch {
-	case len(b.checks) == 0:
+	// Every role runs no checks: this build has no command an agent could run
+	// them with. Once it has one, Claude roles get it; Codex roles still
+	// won't, as the check sandbox can't nest inside Codex's (OldFactory #240, #243).
+	if len(b.checks) == 0 {
 		p("- Do not use the shell to write files, execute project code, or access the")
 		p("  network. The profile registers no checks.")
-	case b.provider == selection.Codex:
-		// The check sandbox can't nest inside Codex's (OldFactory #240, #243).
+	} else {
 		p("- Do not use the shell to write files, execute project code, or access the")
-		p("  network. Run no checks: `prodcaptain check` can't run inside this sandbox.")
-		p("  ProdCaptain runs every registered check after this step, and only those")
-		p("  results count. The registered check IDs: %s.", strings.Join(b.checks, " "))
-	default:
-		p("- Do not use the shell to write files, execute project code, or access the")
-		p("  network, except for the registered checks: run each with exactly")
-		p("  `prodcaptain check <id>` from the worktree, one ID per command, with a shell")
-		p("  timeout no shorter than the check's timeout_s, or your shell's longest when")
-		p("  that is shorter. If your shell stops a check before it ends, the check has no")
-		p("  result: do not run it again, report that in your output and go on.")
-		p("  The registered check IDs: %s. ProdCaptain runs the profile's", strings.Join(b.checks, " "))
-		p("  command in its sandbox (no network, no git metadata, no credentials) and")
-		p("  refuses any other ID. Its result is your feedback only: ProdCaptain runs every")
-		p("  check again after this step, and only those results count for delivery.")
+		p("  network. Run no checks: ProdCaptain runs every registered check after this")
+		p("  step, and only those results count. The registered check IDs: %s.", strings.Join(b.checks, " "))
 	}
 	p("- No `git add`, commit, push, branch change or any `gh` write. ProdCaptain runs those afterwards.")
 	p("- Do not truncate findings, criteria or paths.")

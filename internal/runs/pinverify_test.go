@@ -56,8 +56,14 @@ func TestPinVerify(t *testing.T) {
 				}
 				return
 			}
-			if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, tc.want) || res.Outcome.Next == "" {
-				t.Fatalf("pin.verify = %+v, want failed with %q and a next action", res.Outcome, tc.want)
+			if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, tc.want) {
+				t.Fatalf("pin.verify = %+v, want failed with %q", res.Outcome, tc.want)
+			}
+			// pin.verify runs after claim.take: a rerun alone would park
+			// behind this run's claim, so the run is abandoned first.
+			id := filepath.Base(dir)
+			if want := "end the run with `prodcaptain abandon " + id + "`, then run it again with `prodcaptain rerun " + id + "`"; res.Outcome.Next != want {
+				t.Fatalf("next = %q, want %q", res.Outcome.Next, want)
 			}
 		})
 	}

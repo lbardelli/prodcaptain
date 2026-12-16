@@ -54,7 +54,9 @@ func guard(t *testing.T, dir, runDir, phase string) steps.Result {
 }
 
 // TestGuardNoGitMoves: an edit step that moves HEAD or changes the branch
-// fails the guard after it (P6); uncommitted edits pass.
+// fails the guard after it (P6), also when HEAD ends where it started;
+// uncommitted edits pass. Following the next action, the worktree put back
+// and a new run, passes the guard.
 func TestGuardNoGitMoves(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -73,22 +75,18 @@ func TestGuardNoGitMoves(t *testing.T) {
 		{"a commit", func(t *testing.T, dir string) { commit(t, dir, "agent") }, "HEAD moved"},
 		{"a new branch", func(t *testing.T, dir string) { run(t, dir, "switch", "-q", "-c", "agent") }, "the branch changed from refs/heads/main to refs/heads/agent"},
 		{"a detached HEAD", func(t *testing.T, dir string) { run(t, dir, "switch", "-q", "--detach") }, "a detached HEAD"},
+		// HEAD back where it was, but commits or branches came and went.
 		{"a reset", func(t *testing.T, dir string) {
 			commit(t, dir, "second")
 			run(t, dir, "reset", "-q", "--hard", "HEAD~1")
-		}, ""},
+		}, "HEAD was updated during the step"},
+		{"a branch switch and back", func(t *testing.T, dir string) {
+			run(t, dir, "switch", "-q", "-c", "agent")
+			run(t, dir, "switch", "-q", "main")
+		}, "HEAD was updated during the step"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, runDir := repo(t), t.TempDir()
-			if tc.name == "a reset" {
-				// HEAD back where it was: no move, even though commits came and went.
-				before := guard(t, dir, runDir, "before")
-				tc.agent(t, dir)
-				if after := guard(t, dir, runDir, "after"); after.Outcome.Status != steps.StatusOK || after.Captures["head"] != before.Captures["head"] {
-					t.Fatalf("after = %+v, want ok at %s", after.Outcome, before.Captures["head"])
-				}
-				return
-			}
+			dir, runDir := repo(t), filepath.Join(t.TempDir(), "run-1")
 			before := guard(t, dir, runDir, "before")
 			if before.Outcome.Status != steps.StatusOK || before.Captures["branch"] != "refs/heads/main" || len(before.Captures["head"]) < 40 {
 				t.Fatalf("before = %+v %v, want ok on main", before.Outcome, before.Captures)
@@ -101,8 +99,24 @@ func TestGuardNoGitMoves(t *testing.T) {
 				}
 				return
 			}
-			if after.Outcome.Status != steps.StatusFailed || !strings.Contains(after.Outcome.Reason, tc.moved) || after.Outcome.Next == "" {
-				t.Fatalf("after = %+v, want failed with %q and a next action", after.Outcome, tc.moved)
+			if after.Outcome.Status != steps.StatusFailed || !strings.Contains(after.Outcome.Reason, tc.moved) {
+				t.Fatalf("after = %+v, want failed with %q", after.Outcome, tc.moved)
+			}
+			// The run may hold the worktree's claim: it ends before a rerun.
+			back := "put the worktree back at " + before.Captures["head"] + " on refs/heads/main, then end the run with `prodcaptain abandon run-1`, then run it again with `prodcaptain rerun run-1`"
+			if !strings.Contains(after.Outcome.Next, back) {
+				t.Fatalf("next = %q, want %q", after.Outcome.Next, back)
+			}
+
+			// Following it: the worktree back where it was, then a new run,
+			// whose guard records git afresh, around an edit step that leaves
+			// git alone.
+			run(t, dir, "switch", "-q", "main")
+			run(t, dir, "reset", "-q", "--hard", before.Captures["head"])
+			rerunDir := filepath.Join(t.TempDir(), "run-2")
+			guard(t, dir, rerunDir, "before")
+			if again := guard(t, dir, rerunDir, "after"); again.Outcome.Status != steps.StatusOK {
+				t.Fatalf("after the recovery: %+v, want ok", again.Outcome)
 			}
 		})
 	}

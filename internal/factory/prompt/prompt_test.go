@@ -2,14 +2,22 @@ package prompt
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 
+	"prodcaptain"
 	"prodcaptain/internal/engine/config"
+	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -22,19 +30,39 @@ steps:
     command: "true"
 `
 
+const (
+	skillText = "# Develop GH\n\nImplement the issue.\n"
+	issueText = `{"number": 12}`
+)
+
+// sum256 is the sha256 of data, computed here, apart from the helper the
+// prompt uses.
+func sum256(data string) string {
+	sum := sha256.Sum256([]byte(data))
+	return hex.EncodeToString(sum[:])
+}
+
 // setup makes a git worktree, a ProdCaptain home with the project's profile,
 // and a run of the project whose implementer runs on provider. Each is in
 // its own temporary folder.
 func setup(t *testing.T, provider string) steps.Input {
 	t.Helper()
-	worktree, home := t.TempDir(), t.TempDir()
+	worktree := t.TempDir()
 	if out, err := exec.Command("git", "init", "-q", worktree).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v: %s", err, out)
 	}
+	return setupIn(t, provider, worktree, nil)
+}
+
+// setupIn is setup on an existing worktree, with extra content in the run's
+// snapshot.
+func setupIn(t *testing.T, provider, worktree string, extra fstest.MapFS) steps.Input {
+	t.Helper()
+	home := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(worktree, "docs"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for name, text := range map[string]string{"docs/brief.md": "# Brief\n", "issue.json": `{"number": 12}`} {
+	for name, text := range map[string]string{"docs/brief.md": "# Brief\n", "issue.json": issueText} {
 		if err := os.WriteFile(filepath.Join(worktree, name), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -50,13 +78,14 @@ func setup(t *testing.T, provider string) steps.Input {
 	}
 	pins := profile.NewPins(profile.Defaults(), []byte(doc))
 	pins.Roles["implementer"] = config.RolePin{Provider: provider}
+	content := fstest.MapFS{
+		"workflows/flow-v1.0.yaml":   {Data: []byte(workflow)},
+		"skills/develop-gh/SKILL.md": {Data: []byte(skillText)},
+		"schemas/handoff.json":       {Data: []byte("{}\n")},
+	}
+	maps.Copy(content, extra)
 	dir, _, err := runs.Create(runs.Spec{
-		Home: home, Workflow: "flow", Project: "demo", Worktree: worktree, Version: "test", Pins: pins,
-		Content: fstest.MapFS{
-			"workflows/flow-v1.0.yaml":   {Data: []byte(workflow)},
-			"skills/develop-gh/SKILL.md": {Data: []byte("# Develop GH\n\nImplement the issue.\n")},
-			"schemas/handoff.json":       {Data: []byte("{}\n")},
-		},
+		Home: home, Workflow: "flow", Project: "demo", Worktree: worktree, Version: "test", Pins: pins, Content: content,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -77,18 +106,21 @@ func TestPromptComposeWritesTheFactoryContract(t *testing.T) {
 	if err != nil || string(written) != text || res.Captures["file"] != filepath.Join(in.RunDir, File) {
 		t.Fatalf("prompt.md = %q (%v), want the captured prompt", written, err)
 	}
+	if got := res.Output.(map[string]any)["skill_sha256"]; got != sum256(skillText) {
+		t.Errorf("skill_sha256 = %v, want %s", got, sum256(skillText))
+	}
 	for _, want := range []string{
 		"# Develop GH\n\nImplement the issue.\n\n---\n\nFACTORY CONTRACT\n",
 		"Run: " + runID + "\n",
 		"Role: implementer\nPermission class: edit\n",
-		"Skill: develop-gh (pinned, sha256 ",
+		"Skill: develop-gh (pinned, sha256 " + sum256(skillText) + ")\n",
 		"Arguments: 12\n",
 		`"id": "demo"`,
 		"- brief `docs/brief.md`: present\n",
 		"- architecture `docs/architecture.md#Security`: missing\n",
-		"- `issue.json` sha256:" + sha([]byte(`{"number": 12}`)) + "\n",
+		"Input manifest (repo-relative path and sha256):\n- `issue.json` sha256:" + sum256(issueText) + "\n\n",
 		"Output: write `" + handoff.Rel(runID) + "` as one JSON document per schema `handoff`.",
-		"`prodcaptain check <id>`",
+		"Run no checks",
 		"The registered check IDs: go-test go-vet.",
 		"No `git add`, commit, push, branch change or any `gh` write.",
 		"Blocked protocol:",
@@ -129,17 +161,148 @@ func TestPromptComposeWritesTheFactoryContract(t *testing.T) {
 	}
 }
 
-// Codex's sandbox can't run the check sandbox, so its agents are told to run
-// no checks.
-func TestPromptComposeOffersNoChecksToCodex(t *testing.T) {
-	in := setup(t, "codex")
+// This build has no `prodcaptain check`, so no role, Claude's or Codex's, is told
+// to run it, even with registered checks.
+func TestPromptComposeRunsNoChecks(t *testing.T) {
+	for _, provider := range []string{"claude", "codex"} {
+		t.Run(provider, func(t *testing.T) {
+			in := setup(t, provider)
+			res, err := compose(context.Background(), in)
+			if err != nil || res.Outcome.Status != steps.StatusOK {
+				t.Fatalf("prompt.compose = %+v, %v", res.Outcome, err)
+			}
+			text := res.Captures["prompt"]
+			if strings.Contains(text, "prodcaptain check") || !strings.Contains(text, "Run no checks") || !strings.Contains(text, "The registered check IDs: go-test go-vet.") {
+				t.Errorf("the %s prompt offers a check command, or doesn't say to run no checks:\n%s", provider, text)
+			}
+		})
+	}
+}
+
+// A skill's prompt holds each references/ file its front matter requires,
+// read from the run's snapshot: here the shipped plan-to-issues skill.
+func TestPromptComposeInlinesTheSkillsReferences(t *testing.T) {
+	shipped := fstest.MapFS{}
+	files := map[string]string{}
+	for _, name := range []string{"SKILL.md", "references/issue-template.md", "references/closeout-issues.md"} {
+		data, err := fs.ReadFile(prodcaptain.Content, "skills/plan-to-issues/"+name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shipped["skills/plan-to-issues/"+name] = &fstest.MapFile{Data: data}
+		files[name] = strings.TrimRight(string(data), "\n")
+	}
+	worktree := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", worktree).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	in := setupIn(t, "claude", worktree, shipped)
+	in.With = map[string]string{"skill": "plan-to-issues"}
 	res, err := compose(context.Background(), in)
 	if err != nil || res.Outcome.Status != steps.StatusOK {
 		t.Fatalf("prompt.compose = %+v, %v", res.Outcome, err)
 	}
 	text := res.Captures["prompt"]
-	if strings.Contains(text, "`prodcaptain check <id>`") || !strings.Contains(text, "Run no checks") {
-		t.Errorf("a Codex prompt offers prodcaptain check:\n%s", text)
+	skill := strings.Index(text, files["SKILL.md"])
+	template := strings.Index(text, "Reference file `references/issue-template.md` of skill plan-to-issues (from the run's snapshot):\n\n"+files["references/issue-template.md"]+"\n\n---\n\n")
+	closeout := strings.Index(text, "Reference file `references/closeout-issues.md` of skill plan-to-issues (from the run's snapshot):\n\n"+files["references/closeout-issues.md"]+"\n\n---\n\n")
+	contract := strings.Index(text, "FACTORY CONTRACT\n")
+	if skill != 0 || template <= skill || closeout <= template || contract <= closeout {
+		t.Fatalf("want the skill, its two references in order, then the contract block; at %d, %d, %d, %d:\n%s", skill, template, closeout, contract, text)
+	}
+
+	// A required reference the snapshot lacks fails the step, naming it.
+	if err := os.Remove(filepath.Join(in.RunDir, stateio.SnapshotDir, "skills", "plan-to-issues", "references", "closeout-issues.md")); err != nil {
+		t.Fatal(err)
+	}
+	res, err = compose(context.Background(), in)
+	if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "skills/plan-to-issues/references/closeout-issues.md") {
+		t.Fatalf("prompt.compose without a reference = %+v, %v; want failed naming it", res.Outcome, err)
+	}
+}
+
+// A missing optional reference is left out; requires entries outside
+// references/ are not inlined.
+func TestPromptComposeSkipsOptionalAndOtherRequires(t *testing.T) {
+	skill := "---\nname: demo\ndescription: a skill: with colons\nrequires:\n  - { path: references/gone.md, optional: true }\n  - { path: scripts/run.sh, optional: false }\n  - { path: references/here.md, optional: false }\n---\n\n# Demo\n"
+	worktree := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", worktree).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	in := setupIn(t, "claude", worktree, fstest.MapFS{
+		"skills/demo/SKILL.md":           {Data: []byte(skill)},
+		"skills/demo/references/here.md": {Data: []byte("HERE\n")},
+	})
+	in.With = map[string]string{"skill": "demo"}
+	res, err := compose(context.Background(), in)
+	if err != nil || res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("prompt.compose = %+v, %v", res.Outcome, err)
+	}
+	text := res.Captures["prompt"]
+	if !strings.Contains(text, "Reference file `references/here.md` of skill demo (from the run's snapshot):\n\nHERE\n") || strings.Contains(text, "gone.md`") || strings.Contains(text, "`scripts/run.sh`") {
+		t.Errorf("want only references/here.md inlined:\n%s", text)
+	}
+}
+
+// Linked worktrees of one repository share its info/exclude: their runs can
+// compose at once, and each succeeds with .prodcaptain/ excluded once.
+func TestPromptComposeConcurrentlyInLinkedWorktrees(t *testing.T) {
+	primary := t.TempDir()
+	linked := filepath.Join(t.TempDir(), "linked")
+	for _, args := range [][]string{
+		{"init", "-q", primary},
+		{"-C", primary, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "first"},
+		{"-C", primary, "worktree", "add", "-q", "--detach", linked},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, out)
+		}
+	}
+	ins := []steps.Input{setupIn(t, "claude", primary, nil), setupIn(t, "claude", linked, nil)}
+	info := filepath.Join(primary, ".git", "info")
+	exclude := filepath.Join(info, "exclude")
+	for round := range 20 {
+		// Each round starts with no .prodcaptain/ line, so both runs update it.
+		if err := os.WriteFile(exclude, []byte("# git ls-files --others --exclude-from=.git/info/exclude\n"), 0o644); err != nil { // #nosec G306 -- git's own file mode
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		errs := make([]error, len(ins))
+		var wg sync.WaitGroup
+		for i, in := range ins {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				res, err := compose(context.Background(), in)
+				if err == nil && res.Outcome.Status != steps.StatusOK {
+					err = fmt.Errorf("outcome %+v", res.Outcome)
+				}
+				errs[i] = err
+			}()
+		}
+		close(start)
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("round %d: prompt.compose in worktree %d: %v", round, i, err)
+			}
+		}
+		data, err := os.ReadFile(exclude)
+		if err != nil || strings.Count(string(data), ".prodcaptain/\n") != 1 {
+			t.Fatalf("round %d: info/exclude = %q (%v), want one .prodcaptain/ line", round, data, err)
+		}
+	}
+	entries, err := os.ReadDir(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != "exclude" {
+			t.Errorf("info/ holds %s, a temporary file left behind", e.Name())
+		}
 	}
 }
 
@@ -148,14 +311,16 @@ func TestPromptComposeRefuses(t *testing.T) {
 		name   string
 		with   map[string]string
 		failed string // the failed reason; "" is an error
+		next   string // in the next action
 	}{
-		{"no skill", map[string]string{}, ""},
-		{"a skill path", map[string]string{"skill": "../x"}, ""},
-		{"a read-only role", map[string]string{"skill": "develop-gh", "role": "reviewer"}, ""},
-		{"the read-only class", map[string]string{"skill": "develop-gh", "class": "read-only"}, "not available yet"},
-		{"an unknown skill", map[string]string{"skill": "nope"}, "no skill nope"},
-		{"a missing input", map[string]string{"skill": "develop-gh", "inputs": "issue.json, gone.json"}, "missing inputs: gone.json"},
-		{"an input outside the worktree", map[string]string{"skill": "develop-gh", "inputs": "../x"}, ""},
+		{"no skill", map[string]string{}, "", ""},
+		{"a skill path", map[string]string{"skill": "../x"}, "", ""},
+		{"a read-only role", map[string]string{"skill": "develop-gh", "role": "reviewer"}, "", ""},
+		// A new run would park behind this run's claim: it ends first.
+		{"the read-only class", map[string]string{"skill": "develop-gh", "class": "read-only"}, "not available yet", "end the run with `prodcaptain abandon "},
+		{"an unknown skill", map[string]string{"skill": "nope"}, "no skill nope", "end the run with `prodcaptain abandon "},
+		{"a missing input", map[string]string{"skill": "develop-gh", "inputs": "issue.json, gone.json"}, "missing inputs: gone.json", "`prodcaptain resume "},
+		{"an input outside the worktree", map[string]string{"skill": "develop-gh", "inputs": "../x"}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := setup(t, "claude")
@@ -167,8 +332,8 @@ func TestPromptComposeRefuses(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, tc.failed) {
-				t.Fatalf("prompt.compose = %+v, %v; want failed with %q", res.Outcome, err, tc.failed)
+			if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, tc.failed) || !strings.Contains(res.Outcome.Next, tc.next) {
+				t.Fatalf("prompt.compose = %+v, %v; want failed with %q, next %q", res.Outcome, err, tc.failed, tc.next)
 			}
 		})
 	}

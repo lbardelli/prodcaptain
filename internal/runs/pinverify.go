@@ -64,7 +64,7 @@ func pinVerify(_ context.Context, in steps.Input) (steps.Result, error) {
 	}
 	if len(problems) > 0 {
 		return steps.Result{Outcome: steps.Failed("the run's pins or snapshot changed: "+strings.Join(problems, "; "),
-			"start a new run with `prodcaptain rerun "+in.RunID()+"`")}, nil
+			in.AbandonThenRerun())}, nil
 	}
 
 	effective := pins.Effective()

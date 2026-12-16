@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"sync"
 
-	"prodcaptain"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/schema"
 	"prodcaptain/internal/steps"
@@ -54,14 +53,24 @@ func Register() {
 	})
 }
 
-// Content is where a run's schemas are read: its snapshot, else the content
-// this binary ships.
-func Content(runDir string) fs.FS {
-	snap := filepath.Join(runDir, stateio.SnapshotDir)
-	if info, err := os.Stat(filepath.Join(snap, "schemas")); runDir != "" && err == nil && info.IsDir() {
-		return os.DirFS(snap)
+// Content is where a run's schemas are read: its snapshot, and only there, so
+// a run's documents get the same result after an upgrade. A snapshot with no
+// readable schemas folder is an error, never a fall back to the schemas this
+// binary ships.
+func Content(runDir string) (fs.FS, error) {
+	if runDir == "" {
+		return nil, errors.New("no run folder to read the schemas from")
 	}
-	return prodcaptain.Content
+	snap := filepath.Join(runDir, stateio.SnapshotDir)
+	dir := filepath.Join(snap, "schemas")
+	info, err := os.Stat(dir)
+	if err != nil {
+		return nil, fmt.Errorf("the run's snapshot schemas: %w", err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("the run's snapshot schemas: %s is not a folder", dir)
+	}
+	return os.DirFS(snap), nil
 }
 
 // validate is handoff.validate. Its input path (optional) is the handoff,
@@ -84,21 +93,26 @@ func validate(_ context.Context, in steps.Input) (steps.Result, error) {
 		return steps.Result{}, fmt.Errorf("with.path %q must be a path inside the worktree", rel)
 	}
 	path := filepath.Join(in.ProjectRoot, rel)
-	again := "run the skill again with `prodcaptain rerun " + in.RunID() + "`"
+	again := in.AbandonThenRerun()
+	fix := "write a valid handoff at " + rel + ", then `prodcaptain resume " + in.RunID() + "`; or " + again
 
 	data, err := os.ReadFile(path) // #nosec G304 -- a file in the run's worktree
 	if errors.Is(err, fs.ErrNotExist) {
-		return steps.Result{Outcome: steps.Failed("the agent wrote no handoff at "+rel, again)}, nil
+		return steps.Result{Outcome: steps.Failed("the agent wrote no handoff at "+rel, fix)}, nil
 	}
 	if err != nil {
 		return steps.Result{}, fmt.Errorf("read the handoff: %w", err)
 	}
-	if err := schema.Validate(Content(in.RunDir), "handoff", data); err != nil {
+	schemas, err := Content(in.RunDir)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if err := schema.Validate(schemas, "handoff", data); err != nil {
 		var faults schema.Errors
 		if !errors.As(err, &faults) {
 			return steps.Result{}, err
 		}
-		return steps.Result{Outcome: steps.Failed("the handoff at "+rel+" is invalid: "+faults.Error(), again)}, nil
+		return steps.Result{Outcome: steps.Failed("the handoff at "+rel+" is invalid: "+faults.Error(), fix)}, nil
 	}
 	var h Handoff
 	if err := json.Unmarshal(data, &h); err != nil {
@@ -115,9 +129,8 @@ func validate(_ context.Context, in steps.Input) (steps.Result, error) {
 		}
 		captures["reason"] = reason
 		return steps.Result{
-			Outcome: steps.Blocked("the agent is blocked: "+reason,
-				"resolve the blocker, then "+again+", or end the run with `prodcaptain abandon "+in.RunID()+"`"),
-			Output: h, Captures: captures,
+			Outcome: steps.Blocked("the agent is blocked: "+reason, "resolve the blocker, then "+again),
+			Output:  h, Captures: captures,
 		}, nil
 	}
 	return steps.Result{Outcome: steps.OK(), Output: h, Captures: captures}, nil

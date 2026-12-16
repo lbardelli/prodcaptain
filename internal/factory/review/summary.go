@@ -48,6 +48,18 @@ type Summary struct {
 	Outcome       string   `json:"outcome"`
 	Reason        *string  `json:"reason"`
 	UnresolvedIDs []string `json:"unresolved_ids"`
+
+	// Handoff is what the skill produced, from the run's validated handoff;
+	// absent when the run has none.
+	Handoff *HandoffOutput `json:"handoff,omitempty"`
+}
+
+// HandoffOutput is a handoff's output, for the operator: its summary, the
+// database changes to apply and the operator's actions.
+type HandoffOutput struct {
+	Summary         string   `json:"summary"`
+	DBChanges       []string `json:"db_changes"`
+	OperatorActions []string `json:"operator_actions"`
 }
 
 // RunRef names the run a summary is of.
@@ -64,11 +76,12 @@ type PR struct {
 }
 
 // summary is review.summary. It writes <run>/summary.json from the run's
-// run.json, the worktree's HEAD and the run's validated handoff. Its input
+// run.json, the worktree's HEAD and the run's validated handoff, whose
+// summary, database changes and operator actions it carries. Its input
 // outcome (optional) is the run's outcome; by default it is the handoff's
 // status, and "unknown" with no handoff. The summary is checked against the
-// summary schema before it is written, and written again whole on each run of
-// the step.
+// summary schema of the run's snapshot before it is written, and written again
+// whole on each run of the step.
 func summary(ctx context.Context, in steps.Input) (steps.Result, error) {
 	if in.RunDir == "" {
 		return steps.Result{}, errors.New("review.summary needs a run folder")
@@ -95,6 +108,7 @@ func summary(ctx context.Context, in steps.Input) (steps.Result, error) {
 			s.Outcome = h.Status
 		}
 		s.Reason = h.Reason
+		s.Handoff = &HandoffOutput{Summary: h.Summary, DBChanges: nonNil(h.DBChanges), OperatorActions: nonNil(h.OperatorActions)}
 	case errors.Is(err, fs.ErrNotExist):
 	default:
 		return steps.Result{}, err
@@ -107,7 +121,11 @@ func summary(ctx context.Context, in steps.Input) (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	data = append(data, '\n')
-	if err := schema.Validate(handoff.Content(in.RunDir), "summary", data); err != nil {
+	schemas, err := handoff.Content(in.RunDir)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if err := schema.Validate(schemas, "summary", data); err != nil {
 		return steps.Result{}, fmt.Errorf("the run's summary: %w", err)
 	}
 	path := filepath.Join(in.RunDir, SummaryFile)
@@ -123,4 +141,11 @@ func summary(ctx context.Context, in steps.Input) (steps.Result, error) {
 		captures["head_sha"] = *s.HeadSHA
 	}
 	return steps.Result{Outcome: steps.OK(), Output: s, Captures: captures}, nil
+}
+
+func nonNil(list []string) []string {
+	if list == nil {
+		return []string{}
+	}
+	return list
 }

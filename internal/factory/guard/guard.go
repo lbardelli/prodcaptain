@@ -5,7 +5,10 @@
 package guard
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +43,20 @@ type Position struct {
 	Branch string `json:"branch"`
 }
 
+// HeadLog is the evidence of HEAD's updates: its reflog's entry count and the
+// sha256 of the whole reflog. Every update of HEAD, or of the branch it is on,
+// adds an entry, even one that ends where it started.
+type HeadLog struct {
+	Entries int    `json:"entries"`
+	SHA256  string `json:"sha256"`
+}
+
+// record is what phase before writes: where git is, and HEAD's reflog.
+type record struct {
+	Position
+	Log HeadLog `json:"head_log"`
+}
+
 // keyRe is a record's key: a plain name, as it becomes part of a file name.
 var keyRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
@@ -50,9 +67,10 @@ var keyRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 //   - key (optional, "edit" by default): which record, when a workflow
 //     guards more than one edit step.
 //
-// The record is <run>/guards/no_git_moves-<key>.json. Before an edit step it
-// is written again on each run of the step; after it, a moved HEAD or a
-// changed branch fails the step.
+// The record is <run>/guards/no_git_moves-<key>.json: where git is, and HEAD's
+// reflog. Before an edit step it is written again on each run of the step;
+// after it, a moved HEAD, a changed branch or any update of HEAD during the
+// step fails the step, even one that ends where it started (P6).
 func noGitMoves(ctx context.Context, in steps.Input) (steps.Result, error) {
 	key := in.With["key"]
 	if key == "" {
@@ -69,11 +87,15 @@ func noGitMoves(ctx context.Context, in steps.Input) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
+	log, err := ReadHeadLog(ctx, in.ProjectRoot)
+	if err != nil {
+		return steps.Result{}, err
+	}
 	captures := map[string]string{"head": now.Head, "branch": now.Branch}
 
 	switch phase := in.With["phase"]; phase {
 	case "before":
-		if err := writeRecord(record, now); err != nil {
+		if err := writeRecord(record, now, log); err != nil {
 			return steps.Result{}, err
 		}
 		return steps.Result{Outcome: steps.OK(), Output: now, Captures: captures}, nil
@@ -85,11 +107,18 @@ func noGitMoves(ctx context.Context, in steps.Input) (steps.Result, error) {
 		if err != nil {
 			return steps.Result{}, err
 		}
-		out := map[string]Position{"before": was, "after": now}
-		if moves := Moves(was, now); len(moves) > 0 {
+		out := map[string]Position{"before": was.Position, "after": now}
+		moves := Moves(was.Position, now)
+		if len(moves) == 0 && log != was.Log {
+			moves = append(moves, fmt.Sprintf("HEAD was updated during the step (its reflog went from %d to %d entries), though it ended at %s", was.Log.Entries, log.Entries, describe(now)))
+		}
+		if len(moves) > 0 {
+			// The step's record of HEAD's reflog can't be restored, so running
+			// this step again would fail again: the run starts over, once the
+			// worktree is back.
 			return steps.Result{
 				Outcome: steps.Failed("the agent moved git: "+strings.Join(moves, "; "),
-					"agents leave their edits uncommitted: put the worktree back at "+describe(was)+" and run the step again"),
+					"agents leave their edits uncommitted: put the worktree back at "+describe(was.Position)+", then "+in.AbandonThenRerun()),
 				Output: out, Captures: captures,
 			}, nil
 		}
@@ -154,6 +183,24 @@ func Where(ctx context.Context, dir string) (Position, error) {
 	return Position{Head: head, Branch: branch}, nil
 }
 
+// ReadHeadLog reads HEAD's reflog in the worktree at dir. A worktree whose
+// HEAD has no reflog yet has none of its entries.
+func ReadHeadLog(ctx context.Context, dir string) (HeadLog, error) {
+	path, err := git(ctx, dir, "rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD")
+	if err != nil {
+		return HeadLog{}, err
+	}
+	data, err := os.ReadFile(path) // #nosec G304 -- the worktree's own reflog
+	if errors.Is(err, fs.ErrNotExist) {
+		return HeadLog{}, nil
+	}
+	if err != nil {
+		return HeadLog{}, fmt.Errorf("read HEAD's reflog: %w", err)
+	}
+	sum := sha256.Sum256(data)
+	return HeadLog{Entries: bytes.Count(data, []byte("\n")), SHA256: hex.EncodeToString(sum[:])}, nil
+}
+
 func git(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
@@ -171,11 +218,11 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-func writeRecord(path string, p Position) error {
+func writeRecord(path string, p Position, log HeadLog) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(p, "", "  ")
+	data, err := json.MarshalIndent(record{Position: p, Log: log}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -186,14 +233,14 @@ func writeRecord(path string, p Position) error {
 	return os.Rename(tmp, path)
 }
 
-func readRecord(path string) (Position, error) {
-	var p Position
+func readRecord(path string) (record, error) {
+	var r record
 	data, err := os.ReadFile(path) // #nosec G304 -- the run's own folder
 	if err != nil {
-		return p, err
+		return r, err
 	}
-	if err := json.Unmarshal(data, &p); err != nil {
-		return p, fmt.Errorf("%s: %w", path, err)
+	if err := json.Unmarshal(data, &r); err != nil {
+		return r, fmt.Errorf("%s: %w", path, err)
 	}
-	return p, nil
+	return r, nil
 }

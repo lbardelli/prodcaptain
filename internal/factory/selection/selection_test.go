@@ -80,6 +80,7 @@ func TestBillingRefusesAPIKey(t *testing.T) {
 		{"claude subscription", Claude, statusStub{stdout: claudeSubscription}, ""},
 		{"claude API key sign-in", Claude, statusStub{stdout: `{"loggedIn":true,"authMethod":"api_key"}`}, "authMethod api_key"},
 		{"claude signed out", Claude, statusStub{exit: 1, stdout: `{"loggedIn":false,"authMethod":"none"}`}, "not signed in"},
+		{"claude status failed with subscription output", Claude, statusStub{exit: 1, stdout: claudeSubscription}, "exited 1"},
 		{"claude status not JSON", Claude, statusStub{exit: 1, stdout: "error: unknown command\n"}, "without a status document"},
 		{"codex ChatGPT", Codex, statusStub{stdout: codexSubscription}, ""},
 		{"codex API key", Codex, statusStub{stdout: "Logged in using an API key - sk-***\n"}, "not signed in with ChatGPT"},

@@ -154,8 +154,8 @@ func (e *BillingError) Error() string {
 // selection.go:812-859). It refuses while any API-billing variable is set,
 // even to an empty value, unless allowAPIBilling; such a launch then keeps
 // those variables. Otherwise the provider must report a subscription sign-in:
-// `claude auth status` with authMethod claude.ai, or `codex login status`
-// exiting 0 with "Logged in using ChatGPT". The status command runs with the
+// `claude auth status` exiting 0 with authMethod claude.ai, or `codex login
+// status` exiting 0 with "Logged in using ChatGPT". The status command runs with the
 // environment the agent will get. It returns the names to drop from the
 // agent's environment.
 func CheckBilling(ctx context.Context, provider string, env []string, allowAPIBilling bool, status Status) (drop []string, err error) {
@@ -185,12 +185,12 @@ func CheckBilling(ctx context.Context, provider string, env []string, allowAPIBi
 		if json.Unmarshal([]byte(stdout), &st) != nil {
 			return nil, &BillingError{Provider: Claude, Reason: fmt.Sprintf("`claude auth status` exited %d without a status document: %s", exit, firstLine(stdout, stderr)), Next: "sign in with `claude auth login`"}
 		}
-		if (st.LoggedIn != nil && !*st.LoggedIn) || st.AuthMethod != "claude.ai" {
+		if exit != 0 || (st.LoggedIn != nil && !*st.LoggedIn) || st.AuthMethod != "claude.ai" {
 			method := st.AuthMethod
 			if method == "" {
 				method = "none"
 			}
-			return nil, &BillingError{Provider: Claude, Reason: "Claude Code is not signed in with a Claude subscription (authMethod " + method + ")", Next: "sign in with `claude auth login` using your Claude subscription"}
+			return nil, &BillingError{Provider: Claude, Reason: fmt.Sprintf("Claude Code is not signed in with a Claude subscription (`claude auth status` exited %d, authMethod %s)", exit, method), Next: "sign in with `claude auth login` using your Claude subscription"}
 		}
 	case Codex:
 		exit, stdout, stderr, err := status(ctx, child, Codex, "login", "status")

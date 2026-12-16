@@ -3,13 +3,16 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"prodcaptain"
+	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/runs"
 	"prodcaptain/internal/schema"
@@ -33,7 +36,17 @@ func setup(t *testing.T) steps.Input {
 		}
 	}
 	runDir := filepath.Join(t.TempDir(), "run-1")
-	if err := os.Mkdir(runDir, 0o700); err != nil {
+	// The run's snapshot holds the summary schema this build ships, as
+	// runs.Create snapshots it.
+	schemas := filepath.Join(runDir, stateio.SnapshotDir, "schemas")
+	if err := os.MkdirAll(schemas, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	shipped, err := fs.ReadFile(prodcaptain.Content, "schemas/summary.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(schemas, "summary.json"), shipped, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	data, err := json.Marshal(runs.Run{ID: "run-1", Workflow: "run-skill", Project: "demo", Worktree: worktree})
@@ -50,11 +63,14 @@ func TestReviewSummaryWritesSummary(t *testing.T) {
 	for _, tc := range []struct {
 		name, handoff, with, outcome string
 		reason                       bool
+		output                       *HandoffOutput // the handoff's output in the summary
 	}{
-		{"from a done handoff", `{"status":"done","reason":null,"summary":"s","addressed_ids":[],"db_changes":[],"operator_actions":[]}`, "", "done", false},
-		{"from a blocked handoff", `{"status":"blocked","reason":"r","summary":"s","addressed_ids":[],"db_changes":[],"operator_actions":[]}`, "", "blocked", true},
-		{"no handoff", "", "", "unknown", false},
-		{"given outcome", "", "completed", "completed", false},
+		{"from a done handoff", `{"status":"done","reason":null,"summary":"go test: PASS; added the claim","addressed_ids":[],"db_changes":["migrations/001.sql — adds runs — psql -f migrations/001.sql"],"operator_actions":["rotate the token"]}`, "", "done", false,
+			&HandoffOutput{Summary: "go test: PASS; added the claim", DBChanges: []string{"migrations/001.sql — adds runs — psql -f migrations/001.sql"}, OperatorActions: []string{"rotate the token"}}},
+		{"from a blocked handoff", `{"status":"blocked","reason":"r","summary":"s","addressed_ids":[],"db_changes":[],"operator_actions":[]}`, "", "blocked", true,
+			&HandoffOutput{Summary: "s", DBChanges: []string{}, OperatorActions: []string{}}},
+		{"no handoff", "", "", "unknown", false, nil},
+		{"given outcome", "", "completed", "completed", false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := setup(t)
@@ -88,6 +104,28 @@ func TestReviewSummaryWritesSummary(t *testing.T) {
 			}
 			if s.HeadSHA == nil || len(*s.HeadSHA) < 40 {
 				t.Errorf("head_sha = %v, want the worktree's HEAD", s.HeadSHA)
+			}
+			if !reflect.DeepEqual(s.Handoff, tc.output) {
+				t.Errorf("handoff = %+v, want %+v", s.Handoff, tc.output)
+			}
+		})
+	}
+}
+
+// A run whose snapshot lacks the summary schema is an error: never a fall
+// back to the schema this binary ships.
+func TestReviewSummaryNeedsTheSnapshotSchema(t *testing.T) {
+	for name, path := range map[string]string{"no schemas folder": "schemas", "no summary schema": "schemas/summary.json"} {
+		t.Run(name, func(t *testing.T) {
+			in := setup(t)
+			if err := os.RemoveAll(filepath.Join(in.RunDir, stateio.SnapshotDir, path)); err != nil {
+				t.Fatal(err)
+			}
+			if res, err := summary(context.Background(), in); err == nil || !strings.Contains(err.Error(), "schema") {
+				t.Fatalf("review.summary = %+v, %v; want an error naming the schema", res.Outcome, err)
+			}
+			if _, err := os.Stat(filepath.Join(in.RunDir, SummaryFile)); err == nil {
+				t.Error("review.summary wrote a summary it could not validate")
 			}
 		})
 	}

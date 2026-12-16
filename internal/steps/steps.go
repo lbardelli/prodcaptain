@@ -87,6 +87,13 @@ func (in Input) RunID() string {
 	return filepath.Base(in.RunDir)
 }
 
+// AbandonThenRerun is the next action that starts the run's workflow again.
+// The run may hold its worktree's claim, which would park a rerun behind it,
+// so the run ends first, which releases the claim.
+func (in Input) AbandonThenRerun() string {
+	return "end the run with `prodcaptain abandon " + in.RunID() + "`, then run it again with `prodcaptain rerun " + in.RunID() + "`"
+}
+
 // Func is a built-in step. An error means the built-in could not decide an
 // outcome; the step then fails.
 type Func func(ctx context.Context, in Input) (Result, error)
