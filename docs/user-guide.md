@@ -70,10 +70,16 @@ A profile tells ProdCaptain about one project: its folder, contract documents, c
 If the project has a Old Factory profile, import it:
 
 ```sh
+prodcaptain profile import ~/.factory/projects/<id>.json
+```
+
+If one of the profile's checks needs the network, name it with `--network`:
+
+```sh
 prodcaptain profile import ~/.factory/projects/<id>.json --network deps
 ```
 
-- **`--network`** takes the IDs of the checks that need the network, such as one that downloads dependencies, separated by commas. The import sets `network: true` on them. Every other check keeps the default, no network.
+- **`--network`** takes the IDs of the checks that need the network, such as one that downloads dependencies, separated by commas. The IDs are those in the profile's `checks` list; an ID that isn't there is refused, and the error lists the ones that are. The import sets `network: true` on the checks you name. Every other check keeps the default, no network. Leave the option out when no check needs the network, or the profile has no checks.
 - **What changes.** The import adds `"version": 1` and lists each key it folded into another or dropped:
 
   | Old Factory key | ProdCaptain key |
@@ -84,6 +90,7 @@ prodcaptain profile import ~/.factory/projects/<id>.json --network deps
 
 - **Set the implementer yourself.** `agent_runner_profile` only names a set in Agent Runner's own configuration, which ProdCaptain doesn't read. If that set chose an agent other than the default (Claude Code), set `roles.implementer` and `roles.designer` in the new profile or in your settings.
 - **What is refused.** The import writes nothing if the profile has an unknown key, an invalid value or a budget above its ceiling, or if its `worktree` isn't the root of a git checkout. The error names the path, such as `$.remediation_budget`.
+- **A checkout in another folder.** The profile's `worktree` must be the checkout you will run in. If you cloned the project somewhere else, copy the Old Factory profile, set `worktree` to the new folder's full path in the copy, and import the copy.
 - **One profile per checkout.** If another profile already names the same `worktree`, the import is refused and names that file. Delete it first to use the new one.
 - **An existing profile is never replaced.** To import again, delete `~/.prodcaptain/projects/<id>.json` first.
 

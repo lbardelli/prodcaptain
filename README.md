@@ -4,7 +4,7 @@ ProdCaptain runs an engineering methodology across GitHub projects with Claude C
 
 It is one Go binary, `prodcaptain`, plus a thin VS Code extension with no business logic. It replaces Old Factory and its workflow-engine fork with fewer moving parts and one approval gate.
 
-> **Status: Stage 1 in progress.** The contract documents and the Release 1 plan are written, and the code has started: the Go module, the `prodcaptain` command with its platform guard and JSON envelope, the leak check, and Old Factory's skills and schemas embedded in the binary. The first release, v1.0.0, is the production release. Until then, nothing is released, and you can only build from source ([docs/user-guide.md](docs/user-guide.md)).
+> **Status: Stage 1 in progress.** The contract documents and the Release 1 plan are written, and the engine is in place: `prodcaptain` checks your setup, imports a Old Factory profile, and runs one skill on a project in a run you can follow, stop, resume, re-run and abandon. Stage 1 ends with its verification ([#14](https://github.com/lbardelli/ProdCaptain/issues/14)). Nothing is delivered to GitHub by a run yet. The first release, v1.0.0, is the production release. Until then, nothing is released, and you can only build from source ([docs/user-guide.md](docs/user-guide.md)).
 
 ## What it does
 
