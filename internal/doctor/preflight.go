@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"prodcaptain/internal/profile"
 	"prodcaptain/internal/steps"
 )
 
@@ -55,27 +56,58 @@ func envFrom(getenv func(string) string) (Env, error) {
 	return Env{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, Getenv: getenv, Home: home}, nil
 }
 
+// roleTools are the tool checks of the CLIs the run in runDir pinned the
+// listed roles to.
+func roleTools(runDir, roles string) ([]string, error) {
+	var ids []string
+	for _, role := range strings.Split(roles, ",") {
+		if role = strings.TrimSpace(role); role == "" {
+			continue
+		}
+		pins, err := profile.ReadPins(runDir)
+		if err != nil {
+			return nil, fmt.Errorf("read the run's pins: %w", err)
+		}
+		pin, ok := pins.Effective().Roles[role]
+		if !ok {
+			return nil, fmt.Errorf("with.roles: the run pinned no role %q", role)
+		}
+		ids = append(ids, "tool."+pin.Provider)
+	}
+	return ids, nil
+}
+
 // Preflight is the preflight.run built-in on this registry. Its inputs:
 //
 //   - checks: the IDs of the registry's checks the run needs, separated by
 //     commas;
-//   - class: edit or read-only. An edit run adds worktree.clean.
+//   - class: edit or read-only. An edit run adds worktree.clean;
+//   - roles (optional): the roles the run starts agents for, separated by
+//     commas. Each adds the tool check of the CLI the run pinned it to.
 //
 // A problem parks the run as blocked, naming each problem and its fix, so a
 // resume checks again. A warning refuses nothing.
 func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 	return func(ctx context.Context, in steps.Input) (steps.Result, error) {
 		var ids []string
-		for _, id := range strings.Split(in.With["checks"], ",") {
-			if id = strings.TrimSpace(id); id != "" && !slices.Contains(ids, id) {
+		add := func(id string) {
+			if id != "" && !slices.Contains(ids, id) {
 				ids = append(ids, id)
 			}
 		}
+		for _, id := range strings.Split(in.With["checks"], ",") {
+			add(strings.TrimSpace(id))
+		}
+		tools, err := roleTools(in.RunDir, in.With["roles"])
+		if err != nil {
+			return steps.Result{}, err
+		}
+		for _, id := range tools {
+			add(id)
+		}
 		switch in.With["class"] {
 		case ClassEdit:
-			if !slices.Contains(ids, "worktree.clean") {
-				ids = append(ids, "worktree.clean")
-			}
+			add("worktree.clean")
 		case ClassReadOnly:
 		default:
 			return steps.Result{}, fmt.Errorf("with.class must be %s or %s, not %q", ClassEdit, ClassReadOnly, in.With["class"])

@@ -1,0 +1,335 @@
+// Package factory_test runs the shipped workflows end to end, through the
+// prodcaptain command and its detached driver, with real git and stub agent CLIs.
+package factory_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"prodcaptain/internal/app"
+	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/factory/review"
+	"prodcaptain/internal/factory/selection"
+	"prodcaptain/internal/runs"
+)
+
+// cliEnv makes the test binary act as prodcaptain. The driver that prodcaptain
+// starts is the same binary and inherits it, so it acts as prodcaptain too.
+const cliEnv = "PRODCAPTAIN_TEST_CLI"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(cliEnv) != "" {
+		os.Exit(app.Main(os.Args[1:], os.Stdout, os.Stderr))
+	}
+	os.Exit(m.Run())
+}
+
+// project is a git checkout with one commit and its profile in a ProdCaptain
+// home, and a stub claude, all in temporary folders of the test's own.
+type project struct {
+	worktree, stub string // stub is the folder with claude and what it records
+	env            []string
+}
+
+// research is a stub agent's work: it writes a document and a done handoff.
+const research = `mkdir -p docs/research
+echo '# Topic' > docs/research/topic.md
+` + done
+
+const done = `echo '{"status":"done","reason":null,"summary":"Wrote the research.","addressed_ids":[],"db_changes":[],"operator_actions":["read it"]}' > "$handoff"
+`
+
+// newProject makes a project whose claude does work, a shell script run in
+// the worktree with $handoff set to the path the prompt names and $stub to
+// the stub's folder. Each launch appends its arguments to $stub/launches and
+// its environment to $stub/env.
+func newProject(t *testing.T, work string) project {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir()) // as git names the worktree
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := project{worktree: filepath.Join(root, "worktree"), stub: filepath.Join(root, "stub")}
+	home := filepath.Join(root, "home")
+	profile := `{"version": 1, "id": "demo", "worktree": "` + p.worktree + `", "lifecycle": "inception", "context": {"docs": []},
+  "checks": [{"id": "go-test", "command": "go test ./...", "required": true, "timeout_s": 600}]}`
+	script := `#!/bin/sh
+case "$1" in
+--version) echo '2.1.332 (stub)'; exit ;;
+auth) echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit ;;
+esac
+stub='` + p.stub + `'
+printf '%s\n' "$@" >> "$stub/launches"
+env >> "$stub/env"
+handoff=$(printf '%s\n' "$@" | sed -n 's/^Output: write .\(.*\). as one JSON document.*/\1/p')
+` + work + `echo '{"type":"result","subtype":"success","result":"done"}'
+`
+	write(t, filepath.Join(home, "projects", "demo.json"), profile, 0o600)
+	write(t, filepath.Join(p.stub, "claude"), script, 0o755)
+	write(t, filepath.Join(p.worktree, "notes.md"), "notes\n", 0o644)
+	p.env = append(selection.CleanEnv(os.Environ(), false),
+		cliEnv+"=1", "HOME="+root, "PRODCAPTAIN_HOME="+home, "PRODCAPTAIN_CLAUDE="+filepath.Join(p.stub, "claude"),
+		"GH_TOKEN=secret", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
+	p.git(t, "init", "-q")
+	p.git(t, "add", "-A")
+	p.git(t, "commit", "-q", "-m", "first")
+	return p
+}
+
+func write(t *testing.T, path, text string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (p project) git(t *testing.T, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir, cmd.Env = p.worktree, p.env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
+// prodcaptain runs one command in the worktree, in a process of its own.
+func (p project) prodcaptain(t *testing.T, args ...string) string {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, args...)
+	cmd.Dir, cmd.Env = p.worktree, p.env
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("prodcaptain %v: %v\n%s%s", args, err, out, stderr.String())
+	}
+	return string(out)
+}
+
+// result is what a run command answers.
+type result struct {
+	runs.Info
+	Summary       *review.Summary `json:"summary"`
+	ClaimReleased bool            `json:"claim_released"`
+}
+
+func (p project) result(t *testing.T, args ...string) result {
+	t.Helper()
+	out := p.prodcaptain(t, append(args, "--json")...)
+	var doc struct{ Result result }
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("prodcaptain %v: %v\n%s", args, err, out)
+	}
+	return doc.Result
+}
+
+// run starts run-skill on research-codebase. A test that fails while the run
+// goes on stops it.
+func (p project) run(t *testing.T, args ...string) result {
+	t.Helper()
+	r := p.result(t, append([]string{"run", "run-skill", "skill=research-codebase"}, args...)...)
+	t.Cleanup(func() { p.prodcaptain(t, "stop", r.ID) })
+	return r
+}
+
+// want checks a run's status and step, and that its reason and next action,
+// or its park's, hold the texts given.
+func want(t *testing.T, r result, status, step, reason, next string) {
+	t.Helper()
+	gotReason, gotNext := r.Reason, r.Next
+	if r.Park != nil {
+		gotReason, gotNext = r.Park.Reason, r.Park.Next
+	}
+	if r.Status != status || (step != "" && r.Step != step) || !strings.Contains(gotReason, reason) || !strings.Contains(gotNext, next) {
+		log, _ := os.ReadFile(filepath.Join(r.Dir, runs.DriverLog))
+		t.Fatalf("run is %s at %q, reason %q, next %q; want %s at %q, reason with %q, next with %q\ndriver.log:\n%s",
+			r.Status, r.Step, gotReason, gotNext, status, step, reason, next, log)
+	}
+}
+
+// claimedBy is the run that holds the worktree's claim, or "".
+func (p project) claimedBy(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(claim.Dir(filepath.Join(p.worktree, ".git")), "owner.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	var owner claim.Owner
+	if err == nil {
+		err = json.Unmarshal(data, &owner)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return owner.RunID
+}
+
+// recorded is what the stub claude wrote to name; "" when it never ran.
+func (p project) recorded(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(p.stub, name))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+const blocked = string(model.ParkBlocked)
+
+// J10, edit class: one skill runs on an agent with the project's context,
+// under the worktree's claim, and its edits stay uncommitted.
+func TestRunSkillEdit(t *testing.T) {
+	t.Parallel()
+
+	t.Run("completes with its edits uncommitted", func(t *testing.T) {
+		t.Parallel()
+		p := newProject(t, research)
+		head := p.git(t, "rev-parse", "HEAD")
+		r := p.run(t, "args=how it works", "inputs=notes.md", "--wait")
+		want(t, r, runs.Completed, "", "", "")
+
+		if got := p.git(t, "status", "--porcelain", "--untracked-files=all"); got != "?? docs/research/topic.md\n" {
+			t.Errorf("git status = %q, want only the skill's document, uncommitted", got)
+		}
+		if got := p.git(t, "rev-parse", "HEAD"); got != head {
+			t.Errorf("HEAD moved from %s to %s", head, got)
+		}
+		launch := p.recorded(t, "launches")
+		for _, w := range []string{
+			"--permission-mode\nacceptEdits\n", "Role: implementer\nPermission class: edit\nSkill: research-codebase (pinned, ",
+			"Arguments: how it works\n", `"id": "demo"`, "- `notes.md` sha256:",
+		} {
+			if !strings.Contains(launch, w) {
+				t.Errorf("the agent's command line lacks %q:\n%s", w, launch)
+			}
+		}
+		if env := p.recorded(t, "env"); strings.Contains(env, "GH_TOKEN=") {
+			t.Error("the agent got GH_TOKEN")
+		}
+		if owner := p.claimedBy(t); owner != "" {
+			t.Errorf("the completed run left the worktree claimed by %s", owner)
+		}
+
+		// J10.3: the run's summary shows the skill's output.
+		s := p.result(t, "status", r.ID).Summary
+		if s == nil || s.Outcome != "done" || s.Handoff == nil || s.Handoff.Summary != "Wrote the research." {
+			t.Errorf("status --json summary = %+v, want the skill's output", s)
+		}
+		if text := p.prodcaptain(t, "status", r.ID); !strings.Contains(text, "output: Wrote the research.\n") || !strings.Contains(text, "for you to do: read it\n") {
+			t.Errorf("status = %q, want the skill's output", text)
+		}
+	})
+
+	t.Run("claims the worktree, then needs it clean", func(t *testing.T) {
+		t.Parallel()
+		p := newProject(t, research)
+		stray := filepath.Join(p.worktree, "stray.txt")
+		write(t, stray, "x\n", 0o644)
+		first := p.run(t, "--wait")
+		want(t, first, blocked, "edit/preflight", "worktree.clean", "git status")
+		if owner := p.claimedBy(t); owner != first.ID {
+			t.Errorf("the worktree is claimed by %q, want %s: the clean check runs under the claim", owner, first.ID)
+		}
+		second := p.run(t, "--wait")
+		want(t, second, blocked, "edit/claim", first.ID, "prodcaptain abandon "+first.ID)
+		if launch := p.recorded(t, "launches"); launch != "" {
+			t.Fatalf("a blocked run started the agent:\n%s", launch)
+		}
+
+		if err := os.Remove(stray); err != nil {
+			t.Fatal(err)
+		}
+		want(t, p.result(t, "resume", first.ID, "--wait"), runs.Completed, "", "", "")
+	})
+
+	// The command that started the run has ended, as when its terminal is
+	// closed; commands in other processes stop the run and resume it.
+	t.Run("outlives its command, stops and resumes", func(t *testing.T) {
+		t.Parallel()
+		p := newProject(t, `if [ ! -e "$stub/resumed" ]; then
+  echo partial > partial.md
+  touch "$stub/working"
+  sleep 600
+fi
+`+research)
+		r := p.run(t)
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			if _, err := os.Stat(filepath.Join(p.stub, "working")); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				want(t, p.result(t, "status", r.ID), runs.Running, "", "", "")
+				t.Fatal("the agent did not start in 30 s")
+			}
+		}
+		want(t, p.result(t, "status", r.ID), runs.Running, "edit/implement", "", "")
+		want(t, p.result(t, "stop", r.ID), runs.Stopped, "edit/implement", "", "")
+
+		write(t, filepath.Join(p.stub, "resumed"), "", 0o644)
+		want(t, p.result(t, "resume", r.ID, "--wait"), runs.Completed, "", "", "")
+		if got := p.git(t, "status", "--porcelain", "--untracked-files=all"); got != "?? docs/research/topic.md\n?? partial.md\n" {
+			t.Errorf("git status = %q, want the edits of both sessions", got)
+		}
+		if launch := p.recorded(t, "launches"); strings.Count(launch, "--session-id\n") != 2 || strings.Contains(launch, "--resume\n") {
+			t.Errorf("want two launches, each a new session:\n%s", launch)
+		}
+	})
+
+	for _, tc := range []struct {
+		name, work, status, step, reason, next string
+	}{
+		{"fails when the agent commits", research + "git add -A && git commit -q -m moved\n",
+			runs.Failed, "edit/guard-after", "HEAD moved from", "prodcaptain abandon "},
+		{"fails without a handoff", "echo x > x.md\n",
+			runs.Failed, "edit/handoff", "wrote no handoff", "write a valid handoff"},
+		{"parks on a blocked handoff", `echo '{"status":"blocked","reason":"no brief","summary":"Stopped.","addressed_ids":[],"db_changes":[],"operator_actions":[]}' > "$handoff"` + "\n",
+			blocked, "edit/handoff", "the agent is blocked: no brief", "resolve the blocker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := newProject(t, tc.work)
+			r := p.run(t, "--wait")
+			want(t, r, tc.status, tc.step, tc.reason, tc.next)
+			if text := p.prodcaptain(t, "status", r.ID); !strings.Contains(text, "next: ") || !strings.Contains(text, tc.next) {
+				t.Errorf("status = %q, want the next action", text)
+			}
+			if owner := p.claimedBy(t); owner != r.ID {
+				t.Errorf("the worktree is claimed by %q, want %s until the run ends", owner, r.ID)
+			}
+			if a := p.result(t, "abandon", r.ID); !a.ClaimReleased || p.claimedBy(t) != "" {
+				t.Errorf("abandon left the worktree claimed (released %v)", a.ClaimReleased)
+			}
+		})
+	}
+}
+
+// The read-only class is refused until Stage 2, before the run claims the
+// worktree or starts an agent, and says what to do instead.
+func TestRunSkillRefusesReadOnly(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, research)
+	r := p.run(t, "class=read-only", "--wait")
+	want(t, r, runs.Failed, "refuse-class", "the read-only class is not available yet", "start a new run with class=edit")
+	if launch := p.recorded(t, "launches"); launch != "" || p.claimedBy(t) != "" {
+		t.Errorf("the refused run claimed the worktree (%q) or started the agent:\n%s", p.claimedBy(t), launch)
+	}
+}

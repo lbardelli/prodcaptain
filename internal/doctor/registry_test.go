@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"prodcaptain/internal/profile"
 	"prodcaptain/internal/steps"
 )
 
@@ -108,6 +109,44 @@ func TestDoctorAndPreflightShareRegistry(t *testing.T) {
 	// An unknown check is an error, not a pass.
 	if _, err := r.Preflight(env)(context.Background(), steps.Input{With: map[string]string{"checks": "nope", "class": ClassReadOnly}}); err == nil || !strings.Contains(err.Error(), `"nope"`) {
 		t.Errorf("unknown check: %v; want an error naming it", err)
+	}
+}
+
+// A run needs only the CLIs its roles are pinned to: a role's missing CLI
+// parks the run with its fix, and one no role uses is not asked for. A CLI's
+// override variable names the program checked in place of the one on PATH.
+func TestPreflightRoleTools(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	pins := profile.NewPins(profile.Defaults(), []byte(`{"id": "demo"}`)) // implementer on claude, reviewer on codex
+	if err := profile.WritePins(dir, pins); err != nil {
+		t.Fatal(err)
+	}
+	e := testEnv(t, stubTools(t, map[string]string{"claude": "2.1.332 (Claude Code)"}))
+	check := func(roles string) steps.Outcome {
+		t.Helper()
+		res, err := Default.Preflight(func() (Env, error) { return e, nil })(context.Background(),
+			steps.Input{RunDir: dir, With: map[string]string{"roles": roles, "class": ClassReadOnly}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Outcome
+	}
+	if o := check("implementer"); o.Status != steps.StatusOK {
+		t.Errorf("implementer on claude: %+v; want ok, with codex not asked for", o)
+	}
+	if o := check("implementer, reviewer"); o.Status != steps.StatusBlocked || !strings.Contains(o.Reason, "tool.codex: codex not found") || !strings.Contains(o.Next, "install Codex") {
+		t.Errorf("reviewer on a missing codex: %+v; want blocked with the install fix", o)
+	}
+	getenv, stub := e.Getenv, filepath.Join(stubTools(t, map[string]string{"codex": "codex-cli 0.177.4"}), "codex")
+	e.Getenv = func(k string) string {
+		if k == "PRODCAPTAIN_CODEX" {
+			return stub
+		}
+		return getenv(k)
+	}
+	if o := check("reviewer"); o.Status != steps.StatusOK {
+		t.Errorf("reviewer on PRODCAPTAIN_CODEX: %+v; want ok", o)
 	}
 }
 

@@ -43,8 +43,11 @@ type Info struct {
 	Dir    string `json:"dir"`
 	Status string `json:"status"`
 	// Reason says why the run failed or stopped, when it is known.
-	Reason string      `json:"reason,omitempty"`
-	Park   *model.Park `json:"park,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	// Next is the action that resolves a failure, when the failed step gave
+	// one. A park has its own.
+	Next string      `json:"next,omitempty"`
+	Park *model.Park `json:"park,omitempty"`
 	// Step is the step the run is at, or was at when it ended.
 	Step string `json:"step,omitempty"`
 	// PID is the driver's, while the run is running.
@@ -105,6 +108,9 @@ func describe(run Run, dir string, s observation) Info {
 		info.Status, info.Park = Stopped, l.Park
 	case l.Status == model.StatusFailed:
 		info.Status = Failed
+		if l.StatusReason == "" { // else the driver could not start the run
+			info.Next = s.state.FailureNext
+		}
 	default: // running, or no status: the driver died
 		info.Status = Interrupted
 	}

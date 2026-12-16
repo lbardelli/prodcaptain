@@ -929,9 +929,9 @@ func finalizeRun(rs *runState, result WorkflowResult) {
 			rs.log.Printf("prodcaptain: warning: close control endpoint: %v\n", err)
 		}
 	}
-	failureReason := ""
+	failureReason, failureNext := "", ""
 	if result == ResultFailed {
-		failureReason = classifyRunFailure(rs)
+		failureReason, failureNext = classifyRunFailure(rs)
 	}
 	switch result {
 	case ResultSuccess:
@@ -952,7 +952,7 @@ func finalizeRun(rs *runState, result WorkflowResult) {
 			rs.log.Printf("prodcaptain: warning: could not persist failed-run state: %v\n", err)
 		}
 		if failureReason != "" {
-			if err := writeStateFailureReason(rs.sessionDir, failureReason); err != nil {
+			if err := writeStateFailureReason(rs.sessionDir, failureReason, failureNext); err != nil {
 				rs.log.Printf("prodcaptain: warning: could not record failure reason: %v\n", err)
 			}
 			rs.log.Printf("\n%s\n", failureReason)
@@ -997,8 +997,9 @@ func finalizeRun(rs *runState, result WorkflowResult) {
 }
 
 // classifyRunFailure uses the terminating crash origin for infrastructure
-// failures and the failing check's record for ordinary step failures.
-func classifyRunFailure(rs *runState) string {
+// failures and the failing check's record for ordinary step failures, with
+// the next action that record has.
+func classifyRunFailure(rs *runState) (reason, next string) {
 	if rs.ctx.StepFailure.Kind == model.FailureInfrastructure && rs.ctx.StepFailure.Origin != nil {
 		attempts := 0
 		if rs.ctx.RepairFrame != nil && rs.ctx.RepairFrame.LastAttemptCrashed {
@@ -1011,18 +1012,18 @@ func classifyRunFailure(rs *runState) string {
 				}
 			}
 		}
-		return exec.ClassifyCrash(rs.ctx.StepFailure.Origin, attempts)
+		return exec.ClassifyCrash(rs.ctx.StepFailure.Origin, attempts), ""
 	}
 	if rs.ctx.LastFailure == nil {
-		return ""
+		return "", ""
 	}
-	return exec.ClassifyFailure(rs.ctx.LastFailure)
+	return exec.ClassifyFailure(rs.ctx.LastFailure), rs.ctx.LastFailure.Next
 }
 
 // writeStateFailureReason reads the run's state.json and rewrites it with
-// the classified failure reason for a failed run.
-func writeStateFailureReason(sessionDir, reason string) error {
-	return updateState(sessionDir, func(state *model.RunState) { state.FailureReason = reason })
+// the classified failure reason, and its next action, for a failed run.
+func writeStateFailureReason(sessionDir, reason, next string) error {
+	return updateState(sessionDir, func(state *model.RunState) { state.FailureReason, state.FailureNext = reason, next })
 }
 
 // updateState reads the run's state.json, applies mutate, and rewrites it.
@@ -1074,7 +1075,7 @@ func markStateCompleted(sessionDir string, warningCount int) error {
 		state.Completed = true
 		state.WarningCount = warningCount
 		state.FailureKind = ""
-		state.FailureReason = ""
+		state.FailureReason, state.FailureNext = "", ""
 	})
 }
 

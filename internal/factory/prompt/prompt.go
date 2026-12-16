@@ -82,7 +82,7 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 		return steps.Result{}, fmt.Errorf("with.skill %q must be a skill's name", skill)
 	case class != ClassEdit:
 		return steps.Result{Outcome: steps.Failed("the "+class+" class is not available yet: this build runs edit roles only",
-			"end the run with `prodcaptain abandon "+in.RunID()+"`, then run the skill with an edit role (implementer or designer)")}, nil
+			"end the run with `prodcaptain abandon "+in.RunID()+"`, then start a new run with class=edit")}, nil
 	case !slices.Contains(selection.EditRoles, role):
 		return steps.Result{}, fmt.Errorf("with.role %q is not an edit role (%s)", role, strings.Join(selection.EditRoles, ", "))
 	case in.RunDir == "":

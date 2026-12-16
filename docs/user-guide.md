@@ -126,6 +126,34 @@ A run pins these values when it starts (see [Runs](#runs)). A change to your set
 
 `PRODCAPTAIN_HOME` replaces `~/.prodcaptain` in every path above.
 
+## Running one skill
+
+`run-skill` runs one of ProdCaptain's skills on your project. Import the project's [profile](#importing-a-profile) first, then start the run from the project's checkout, with no uncommitted changes:
+
+```sh
+prodcaptain run run-skill skill=research-codebase args="How does the billing import work?"
+```
+
+It prints the run's ID and returns while the skill works in the background, so you can close the terminal. Follow it with `prodcaptain status <run> --follow`, or add `--wait` to the command to wait for the end.
+
+| Parameter | Meaning |
+| --- | --- |
+| `skill` | Required. The skill's name, such as `research-codebase`. |
+| `args` | What you want from the skill: its question or arguments. The agent can't ask you anything during the run, so say all it needs. |
+| `inputs` | Files in the checkout the skill works from, separated by commas. |
+| `class` | `edit`, the default and the only class so far. Any other is refused before the run claims the checkout or starts an agent, and `status` gives the next action. The read-only class comes in Stage 2. |
+
+The run does this:
+
+1. It claims the worktree, then checks that the project's profile is valid, that git and the agent's CLI are installed, and that the worktree is clean. If not, it parks as `blocked` and `status` gives the fix; `prodcaptain resume <run>` checks again.
+2. It runs the skill as your `implementer` role, with the project's profile and contract documents in its prompt.
+3. It checks that the agent made no commit and changed no branch, and that its handoff is valid.
+4. It writes the run's summary and releases the worktree.
+
+The skill's edits stay in the checkout, uncommitted: review them with `git status` and `git diff`, then commit or discard them yourself. Read the skill's output with `prodcaptain status <run>`: it shows what the skill reports, any database changes to apply, and anything left for you to do.
+
+The skills are the folders of [`skills/`](../skills/). A skill that talks with you, such as `project-intake`, needs the interactive class, which comes in Stage 3.
+
 ## Runs
 
 A run is one workflow executed on one project. Start it from the project's checkout:
@@ -134,7 +162,7 @@ A run is one workflow executed on one project. Start it from the project's check
 prodcaptain run <workflow> [<param>=<value>...]
 ```
 
-This build ships no workflow yet, so `run` names the ones it has and refuses. The first, `run-skill`, comes later in Stage 1. What follows is how every run behaves.
+This build ships one workflow, [`run-skill`](#running-one-skill). What follows is how every run behaves.
 
 - **Where it lives.** `run` creates the run's folder, `~/.prodcaptain/runs/<project>/<run-id>/`, before anything runs. It holds:
   - `run.json`: the workflow, its parameters, the ProdCaptain version, the project, the worktree and, for a re-run, the run it re-runs. It is written once.
@@ -164,7 +192,7 @@ A run shows one status, and the actions it allows:
 | `approval`, `form`, `blocked`, `quota` | it is parked, waiting for you; `status` gives the reason and the next action | `resume`, `stop`, `abandon` |
 | `terminal` | it is parked at an interactive step, which needs a terminal | `stop`, `abandon` |
 | `stopped` | you stopped it | `resume`, `rerun`, `abandon`; at an interactive step, `rerun`, `abandon` |
-| `failed` | a step failed; `status` gives the reason | `resume`, `rerun`, `abandon` |
+| `failed` | a step failed; `status` gives the reason and, when ProdCaptain knows it, the next action | `resume`, `rerun`, `abandon` |
 | `completed` | it finished | `rerun` |
 | `abandoned` | you abandoned it | `rerun` |
 
@@ -184,11 +212,13 @@ prodcaptain abandon <run>
 - **`rerun`** starts a new run of the same workflow, with the same parameters, on the same project. It takes the current workflows, settings and profile, and its `run.json` names the old run. The old run stays as it was, except that `rerun`, once it has checked what the new run starts from, ends the processes the old run left running, as `resume` does. When one can't be ended, `rerun` fails and starts nothing; once you have ended it as the error says, run `rerun` again.
 - **`abandon`** closes the run for good: it shows `abandoned`, can no longer be resumed, and releases the worktree claim it holds. Nothing is rolled back. If releasing the claim fails, the run still shows `abandoned`; fix the cause and run `abandon` again, which finishes the release.
 
+To stop a skill while it works and continue it later, from any terminal: `prodcaptain stop <run>`, then `prodcaptain resume <run>`. The skill starts again in a new session, and the edits it had made are still in the checkout.
+
 A command that a run's status doesn't allow is refused with the kind `run_active`, `run_completed` or `run_closed`, and names the command to use instead. With `--json`, the document names the run in `run_id`.
 
 ### Agents, billing and the worktree
 
-These rules hold for every agent a run starts. The steps that use the worktree claim, the prompt and the handoff arrive with `run-skill`, later in Stage 1.
+These rules hold for every agent a run starts.
 
 - **Billing check.** Before every agent launch, the run checks that the agent bills your subscription:
   - It refuses while any API-billing variable is set, even to an empty value: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_USE_*`, `ANTHROPIC_PROFILE`, `OPENAI_API_KEY`, `CODEX_API_KEY` or `CODEX_ACCESS_TOKEN`. The step fails and names them. Unset them, or set `"billing": {"allow_api_billing": true}` in the project's profile to allow API billing; the agent then keeps them.
@@ -199,6 +229,15 @@ These rules hold for every agent a run starts. The steps that use the worktree c
 - **The agent's run files** go in `.prodcaptain/runs/<run-id>/` inside the worktree, where an editing agent may write. ProdCaptain adds `.prodcaptain/` to the repository's `.git/info/exclude`, so they never show as changes. If a `.gitignore` rule such as `!.*` makes git show that folder anyway, the prompt step fails before the agent starts, and names the command that shows the rules: remove each that starts with `!`, or add a `.prodcaptain/` line at the end of the worktree's `.gitignore`, then `prodcaptain resume <run>`. It fails too when git tracks a file in that folder, which no ignore rule hides: it names the files and the `git rm --cached` command that stops tracking them and keeps them on disk. If they were committed, commit their removal as well.
 - **More in the run folder:** `prompt.md` (the prompt the agent got: the skill and the reference files it requires, then the FACTORY CONTRACT block), `handoff.json` (the agent's validated handoff), `summary.json` (the run's summary, with the handoff's summary, database changes and operator actions under `handoff`) and `guards/` (where git was, HEAD's reflog and the index, before an edit step). `steps/<step>/output.json` is the result of each of ProdCaptain's own steps. A step inside another has its folder inside that one's, and iteration 0 of the loop `fix` is `fix.0`; in a folder name, everything but lower-case letters, digits, `-` and `_` is percent-encoded, and a name over 255 bytes is cut short and ends in `%-` and a hash.
 - **A failed or blocked handoff.** With no handoff or an invalid one, write a valid handoff where the step names, then `prodcaptain resume <run>`. To run the skill again instead, or once you have resolved what blocked the agent, end the run first with `prodcaptain abandon <run>`, which releases the worktree claim, then `prodcaptain rerun <run>`. A rerun alone would park behind the old run's claim.
+
+## What this build doesn't do yet
+
+- Run a skill read-only, or one that talks with you.
+- Commit, push, open pull requests or deliver an issue. No run writes to GitHub.
+- Run your profile's checks after a skill.
+- Switch accounts, or resume by itself when a quota resets.
+- Install the agent CLIs, or check sign-ins in `doctor`. The billing check before each agent launch does check the sign-in.
+- Anything in VS Code.
 
 ## Commands you don't run yourself
 

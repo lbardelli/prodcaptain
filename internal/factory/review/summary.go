@@ -143,6 +143,21 @@ func summary(ctx context.Context, in steps.Input) (steps.Result, error) {
 	return steps.Result{Outcome: steps.OK(), Output: s, Captures: captures}, nil
 }
 
+// Read reads the summary in a run folder; a run without one is an
+// fs.ErrNotExist.
+func Read(runDir string) (Summary, error) {
+	var s Summary
+	path := filepath.Join(runDir, SummaryFile)
+	data, err := os.ReadFile(path) // #nosec G304 -- the run's own folder
+	if err != nil {
+		return s, err
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		return s, fmt.Errorf("%s: %w", path, err)
+	}
+	return s, nil
+}
+
 func nonNil(list []string) []string {
 	if list == nil {
 		return []string{}

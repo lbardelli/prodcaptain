@@ -113,7 +113,7 @@ func runShellProcess(step *model.Step, ctx *model.ExecutionContext, runner Proce
 	useCapture := step.Capture != "" && !isInteractive
 
 	if !isInteractive {
-		result, err := runner.RunShell(command, useCapture, step.Workdir)
+		result, err := runner.RunShell(command, useCapture, workdir(step, ctx))
 		return result, useCapture, err
 	}
 
@@ -122,7 +122,7 @@ func runShellProcess(step *model.Step, ctx *model.ExecutionContext, runner Proce
 		return ProcessResult{}, false, fmt.Errorf("resolve watchdog executable: %w", err)
 	}
 	terminalResult, err := interactiveShellRunnerFn(ctx.Context(), &interactive.TerminalOptions{
-		Args: []string{"sh", "-c", command}, Workdir: step.Workdir,
+		Args: []string{"sh", "-c", command}, Workdir: workdir(step, ctx),
 		Before: ctx.SuspendHook, After: ctx.ResumeHook, Foreground: true,
 		WatchdogExecutable: executable, Logger: ctx.AuditLogger,
 		Prefix: audit.BuildPrefix(nestingToAudit(ctx), step.ID),

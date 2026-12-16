@@ -147,6 +147,11 @@ func ExecuteAgentStep(
 	if step.Prompt == "" {
 		return OutcomeFailed, nil
 	}
+	// Resolved once for the launch and for the session lookups, as a CLI files
+	// its sessions under the folder it runs in.
+	resolved := *step
+	resolved.Workdir = workdir(step, ctx)
+	step = &resolved
 	ctx.Crashes.PruneReexecuted(stepPath(ctx, step), ctx.ExecutionSessionID)
 
 	prefix := audit.BuildPrefix(nestingToAudit(ctx), step.ID)
@@ -516,6 +521,9 @@ func buildStepInvocation(
 	args, err = agentcli.BuildInvocationArgs(adapter, &input)
 	if err != nil {
 		return nil, nil, "", err
+	}
+	if len(args) > 0 {
+		args[0] = agentcli.Executable(args[0], os.Getenv)
 	}
 	spawnEnv, err = agentcli.SpawnEnvForInvocation(adapter, &input)
 	if err != nil {

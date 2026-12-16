@@ -64,6 +64,8 @@ type FailureRecord struct {
 	ExitCode int    `json:"exitCode"`
 	Stdout   string `json:"stdout,omitempty"`
 	Stderr   string `json:"stderr,omitempty"`
+	// Next is the action that resolves the failure, when a built-in gave one.
+	Next string `json:"next,omitempty"`
 	// Guarded identifies the most recent agent execution earlier in the same
 	// sequential scope, if one ran.
 	Guarded *AgentExecutionRecord `json:"guarded,omitempty"`
