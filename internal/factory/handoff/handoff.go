@@ -1,0 +1,146 @@
+// Package handoff holds where an agent writes its handoff, and
+// handoff.validate, which checks it. A blocked handoff is the blocked
+// outcome of handoff.validate, which parks the run: no condition reads a
+// blocker, and nothing skips on it (SA, Built-in steps).
+package handoff
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"prodcaptain"
+	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/schema"
+	"prodcaptain/internal/steps"
+)
+
+// ValidateName is the built-in that checks an agent's handoff.
+const ValidateName = "handoff.validate"
+
+// File is the name of a validated handoff in the run folder.
+const File = "handoff.json"
+
+// Rel is where the agent of the run runID writes its handoff, relative to the
+// worktree: inside it, where an edit role may write, under .prodcaptain/, which
+// git is told to ignore (ExcludeWorkDir).
+func Rel(runID string) string { return filepath.Join(WorkDir, "runs", runID, File) }
+
+// WorkDir is the folder of the worktree that holds the agents' run files.
+const WorkDir = ".prodcaptain"
+
+// Handoff is an agent's handoff, per schemas/handoff.json.
+type Handoff struct {
+	Status          string   `json:"status"`
+	Reason          *string  `json:"reason"`
+	Summary         string   `json:"summary"`
+	AddressedIDs    []string `json:"addressed_ids"`
+	DBChanges       []string `json:"db_changes"`
+	OperatorActions []string `json:"operator_actions"`
+}
+
+var registerOnce sync.Once
+
+// Register adds this package's built-ins to the step registry. It is safe to
+// call more than once.
+func Register() {
+	registerOnce.Do(func() {
+		steps.Register(ValidateName, validate)
+	})
+}
+
+// Content is where a run's schemas are read: its snapshot, else the content
+// this binary ships.
+func Content(runDir string) fs.FS {
+	snap := filepath.Join(runDir, stateio.SnapshotDir)
+	if info, err := os.Stat(filepath.Join(snap, "schemas")); runDir != "" && err == nil && info.IsDir() {
+		return os.DirFS(snap)
+	}
+	return prodcaptain.Content
+}
+
+// validate is handoff.validate. Its input path (optional) is the handoff,
+// relative to the worktree; by default the one Rel names. The handoff is
+// checked against the handoff schema from the run's snapshot, and a valid one
+// is copied to <run>/handoff.json:
+//
+//   - done is ok;
+//   - blocked parks the run as blocked, with the agent's reason;
+//   - a missing or invalid handoff fails the step.
+func validate(_ context.Context, in steps.Input) (steps.Result, error) {
+	if in.RunDir == "" {
+		return steps.Result{}, errors.New("handoff.validate needs a run folder")
+	}
+	rel := in.With["path"]
+	if rel == "" {
+		rel = Rel(in.RunID())
+	}
+	if !filepath.IsLocal(rel) {
+		return steps.Result{}, fmt.Errorf("with.path %q must be a path inside the worktree", rel)
+	}
+	path := filepath.Join(in.ProjectRoot, rel)
+	again := "run the skill again with `prodcaptain rerun " + in.RunID() + "`"
+
+	data, err := os.ReadFile(path) // #nosec G304 -- a file in the run's worktree
+	if errors.Is(err, fs.ErrNotExist) {
+		return steps.Result{Outcome: steps.Failed("the agent wrote no handoff at "+rel, again)}, nil
+	}
+	if err != nil {
+		return steps.Result{}, fmt.Errorf("read the handoff: %w", err)
+	}
+	if err := schema.Validate(Content(in.RunDir), "handoff", data); err != nil {
+		var faults schema.Errors
+		if !errors.As(err, &faults) {
+			return steps.Result{}, err
+		}
+		return steps.Result{Outcome: steps.Failed("the handoff at "+rel+" is invalid: "+faults.Error(), again)}, nil
+	}
+	var h Handoff
+	if err := json.Unmarshal(data, &h); err != nil {
+		return steps.Result{}, fmt.Errorf("read the handoff: %w", err)
+	}
+	if err := writeFile(filepath.Join(in.RunDir, File), data); err != nil {
+		return steps.Result{}, err
+	}
+	captures := map[string]string{"status": h.Status}
+	if h.Status == "blocked" {
+		reason := ""
+		if h.Reason != nil {
+			reason = *h.Reason
+		}
+		captures["reason"] = reason
+		return steps.Result{
+			Outcome: steps.Blocked("the agent is blocked: "+reason,
+				"resolve the blocker, then "+again+", or end the run with `prodcaptain abandon "+in.RunID()+"`"),
+			Output: h, Captures: captures,
+		}, nil
+	}
+	return steps.Result{Outcome: steps.OK(), Output: h, Captures: captures}, nil
+}
+
+// Read reads the validated handoff in a run folder.
+func Read(runDir string) (Handoff, error) {
+	var h Handoff
+	data, err := os.ReadFile(filepath.Join(runDir, File)) // #nosec G304 -- the run's own folder
+	if err != nil {
+		return h, err
+	}
+	if err := json.Unmarshal(data, &h); err != nil {
+		return h, fmt.Errorf("%s: %w", filepath.Join(runDir, File), err)
+	}
+	return h, nil
+}
+
+// writeFile writes data to path whole: a temporary file, then a rename.
+func writeFile(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}

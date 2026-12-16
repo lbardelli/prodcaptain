@@ -85,6 +85,9 @@ type Options struct {
 	SessionProfiles          map[string]string
 	CapturedVariables        map[string]model.CapturedValue
 	LastSessionStepID        string
+	// AgentLaunch is called before every agent process starts: the billing
+	// check and environment cleanup. Nil launches every agent as it is.
+	AgentLaunch model.AgentLaunchFunc
 	// LastAgent restores the top-level scope's guarded execution reference on
 	// --resume; the full response is rebuilt from audit on demand.
 	LastAgent *model.ExecutionRef
@@ -612,6 +615,7 @@ func buildExecutionContext(
 		AutonomousBackend:        string(opts.AutonomousBackend),
 		AutonomousPermissionMode: string(model.EffectiveAutonomousPermissionMode(opts.AutonomousPermissionMode)),
 		SessionDir:               sessionDir,
+		AgentLaunch:              opts.AgentLaunch,
 		IntakeHandoffContents:    opts.IntakeHandoffContents,
 		IntakeHandoffDelivered:   opts.IntakeHandoffDelivered,
 		IntakeParentRunID:        opts.IntakeParentRunID,

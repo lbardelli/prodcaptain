@@ -44,7 +44,7 @@ func ExecuteBuiltinStep(step *model.Step, ctx *model.ExecutionContext, log Logge
 	}
 
 	result, err := fn(ctx.Context(), steps.Input{
-		StepID: step.ID, With: with, WorkingDir: ctx.WorkingDir, ProjectRoot: ctx.ProjectRoot,
+		StepID: step.ID, With: with, WorkingDir: ctx.WorkingDir, ProjectRoot: ctx.ProjectRoot, RunDir: ctx.SessionDir,
 	})
 	if err != nil {
 		if ctx.Interrupted() {

@@ -10,6 +10,7 @@ package steps
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"sync"
@@ -68,12 +69,22 @@ type Result struct {
 }
 
 // Input is what the engine passes a built-in: its interpolated with: values
-// and where the step runs.
+// and where the step runs. RunDir is the run folder, whose name is the run
+// ID; it is empty outside a run.
 type Input struct {
 	StepID      string
 	With        map[string]string
 	WorkingDir  string
 	ProjectRoot string
+	RunDir      string
+}
+
+// RunID is the ID of the run whose folder is RunDir, or "" outside a run.
+func (in Input) RunID() string {
+	if in.RunDir == "" {
+		return ""
+	}
+	return filepath.Base(in.RunDir)
 }
 
 // Func is a built-in step. An error means the built-in could not decide an

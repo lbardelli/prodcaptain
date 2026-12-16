@@ -1,0 +1,214 @@
+// Package selection decides who runs a role and whether it may start: role
+// resolution from the run's pins, the edit role class, the agent environment
+// cleanup and the billing check before every launch (SA, Agents, roles and
+// accounts; OldFactory selection.go).
+package selection
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"prodcaptain/internal/engine/config"
+	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/profile"
+)
+
+// The providers a role can run on.
+const (
+	Claude = "claude"
+	Codex  = "codex"
+)
+
+// EditRoles are the roles that edit files. They run with AR's edit argument
+// sets: Claude with --permission-mode acceptEdits, Codex with --sandbox
+// workspace-write. Read-only roles come with Stage 2.
+var EditRoles = []string{"implementer", "designer"}
+
+// EditPermissionMode is the engine's permission mode for an edit role: the
+// conservative one, which gives the argument sets above, never yolo.
+const EditPermissionMode = model.PermissionModeConservative
+
+// Role is the pinned selection of one role: run override, then profile, then
+// user settings, then the built-in default, field by field, as resolved when
+// the run started (profile.Resolve), with every later pin change applied.
+func Role(pins profile.Pins, role string) (config.RolePin, error) {
+	pin, ok := pins.Effective().Roles[role]
+	if !ok {
+		return config.RolePin{}, fmt.Errorf("the run pinned no role %q (it pinned %s)", role, strings.Join(slices.Sorted(maps.Keys(pins.Roles)), ", "))
+	}
+	if pin.Provider != Claude && pin.Provider != Codex {
+		return config.RolePin{}, fmt.Errorf("role %s: unknown provider %q", role, pin.Provider)
+	}
+	return pin, nil
+}
+
+// AllowsAPIBilling reports a profile's billing.allow_api_billing; a profile
+// without it does not allow API billing.
+func AllowsAPIBilling(p *profile.Profile) (bool, error) {
+	if p == nil || len(p.Doc) == 0 {
+		return false, nil
+	}
+	var doc struct {
+		Billing struct {
+			AllowAPIBilling bool `json:"allow_api_billing"`
+		} `json:"billing"`
+	}
+	if err := json.Unmarshal(p.Doc, &doc); err != nil {
+		return false, fmt.Errorf("profile %s: %w", p.Path, err)
+	}
+	return doc.Billing.AllowAPIBilling, nil
+}
+
+// billingVars are the variables that make a CLI bill an API account or a
+// cloud provider instead of the operator's subscription. Each ending in "*"
+// is a prefix.
+var billingVars = []string{
+	"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_*", "ANTHROPIC_PROFILE",
+	"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN",
+}
+
+// alwaysDropped are the variables no agent child gets: GitHub tokens, so an
+// agent can't write to GitHub (P6); the enclosing Claude Code session's
+// markers; Codex's state folder; and the sign-in folder variables, as account
+// 1 is the CLI's default sign-in, which those variables would replace.
+var alwaysDropped = []string{
+	"GH_TOKEN", "GITHUB_TOKEN",
+	"CLAUDECODE", "CLAUDE_CODE_*",
+	"CODEX_SQLITE_HOME",
+	"CLAUDE_CONFIG_DIR", "CODEX_HOME",
+}
+
+func matches(pattern, name string) bool {
+	if prefix, ok := strings.CutSuffix(pattern, "*"); ok {
+		return strings.HasPrefix(name, prefix)
+	}
+	return name == pattern
+}
+
+func matchesAny(patterns []string, name string) bool {
+	return slices.ContainsFunc(patterns, func(p string) bool { return matches(p, name) })
+}
+
+// BillingVars are the names of env's billing variables that are set, also
+// to an empty value, sorted.
+func BillingVars(env []string) []string {
+	var set []string
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		if matchesAny(billingVars, name) && !slices.Contains(set, name) {
+			set = append(set, name)
+		}
+	}
+	slices.Sort(set)
+	return set
+}
+
+// Dropped are the names of env's variables an agent child must not get. The
+// billing variables stay only when keepBilling is set, which only a launch
+// that allows API billing and passes the billing check does.
+func Dropped(env []string, keepBilling bool) []string {
+	var drop []string
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		billing := matchesAny(billingVars, name)
+		if (billing && !keepBilling) || (!billing && matchesAny(alwaysDropped, name)) {
+			if !slices.Contains(drop, name) {
+				drop = append(drop, name)
+			}
+		}
+	}
+	slices.Sort(drop)
+	return drop
+}
+
+// CleanEnv is env without the variables Dropped names.
+func CleanEnv(env []string, keepBilling bool) []string {
+	drop := Dropped(env, keepBilling)
+	return slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return slices.Contains(drop, name)
+	})
+}
+
+// Status runs a provider CLI's sign-in status command with env, and returns
+// its exit code and output. An error means the command could not run.
+type Status func(ctx context.Context, env []string, name string, args ...string) (exit int, stdout, stderr string, err error)
+
+// BillingError refuses a launch that would not bill the operator's
+// subscription.
+type BillingError struct {
+	Provider string
+	Reason   string
+	Next     string
+}
+
+func (e *BillingError) Error() string {
+	return fmt.Sprintf("billing check for %s: %s; %s", e.Provider, e.Reason, e.Next)
+}
+
+// CheckBilling is the billing check before every launch (P9, OldFactory
+// selection.go:812-859). It refuses while any API-billing variable is set,
+// even to an empty value, unless allowAPIBilling; such a launch then keeps
+// those variables. Otherwise the provider must report a subscription sign-in:
+// `claude auth status` with authMethod claude.ai, or `codex login status`
+// exiting 0 with "Logged in using ChatGPT". The status command runs with the
+// environment the agent will get. It returns the names to drop from the
+// agent's environment.
+func CheckBilling(ctx context.Context, provider string, env []string, allowAPIBilling bool, status Status) (drop []string, err error) {
+	if provider != Claude && provider != Codex {
+		return nil, &BillingError{Provider: provider, Reason: "unknown provider", Next: "pin the role to claude or codex"}
+	}
+	if set := BillingVars(env); len(set) > 0 {
+		if allowAPIBilling {
+			return Dropped(env, true), nil
+		}
+		return nil, &BillingError{Provider: provider,
+			Reason: "API billing variables are set: " + strings.Join(set, ", "),
+			Next:   "unset them (`unset " + strings.Join(set, " ") + "`) to run on your subscription, or set billing.allow_api_billing in the project's profile"}
+	}
+	drop = Dropped(env, false)
+	child := CleanEnv(env, false)
+	switch provider {
+	case Claude:
+		exit, stdout, stderr, err := status(ctx, child, Claude, "auth", "status")
+		if err != nil {
+			return nil, fmt.Errorf("billing check for claude: run `claude auth status`: %w", err)
+		}
+		var st struct {
+			LoggedIn   *bool  `json:"loggedIn"`
+			AuthMethod string `json:"authMethod"`
+		}
+		if json.Unmarshal([]byte(stdout), &st) != nil {
+			return nil, &BillingError{Provider: Claude, Reason: fmt.Sprintf("`claude auth status` exited %d without a status document: %s", exit, firstLine(stdout, stderr)), Next: "sign in with `claude auth login`"}
+		}
+		if (st.LoggedIn != nil && !*st.LoggedIn) || st.AuthMethod != "claude.ai" {
+			method := st.AuthMethod
+			if method == "" {
+				method = "none"
+			}
+			return nil, &BillingError{Provider: Claude, Reason: "Claude Code is not signed in with a Claude subscription (authMethod " + method + ")", Next: "sign in with `claude auth login` using your Claude subscription"}
+		}
+	case Codex:
+		exit, stdout, stderr, err := status(ctx, child, Codex, "login", "status")
+		if err != nil {
+			return nil, fmt.Errorf("billing check for codex: run `codex login status`: %w", err)
+		}
+		if exit != 0 || !strings.Contains(stdout+"\n"+stderr, "Logged in using ChatGPT") {
+			return nil, &BillingError{Provider: Codex, Reason: fmt.Sprintf("Codex is not signed in with ChatGPT (`codex login status` exited %d: %s)", exit, firstLine(stdout, stderr)), Next: "sign in with `codex login` using your ChatGPT plan"}
+		}
+	}
+	return drop, nil
+}
+
+func firstLine(outputs ...string) string {
+	for _, out := range outputs {
+		if line, _, _ := strings.Cut(strings.TrimSpace(out), "\n"); line != "" {
+			return line
+		}
+	}
+	return "no output"
+}

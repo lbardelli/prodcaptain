@@ -190,6 +190,16 @@ func ExecuteAgentStep(
 		return OutcomeFailed, nil
 	}
 
+	var launchDrop []string
+	if ctx.AgentLaunch != nil {
+		drop, launchErr := ctx.AgentLaunch(ctx.Context(), cliName)
+		if launchErr != nil {
+			emitAgentPreStartFailure(ctx, prefix, startTime, step, launchErr.Error(), log)
+			return OutcomeFailed, nil
+		}
+		launchDrop = drop
+	}
+
 	emitAgentStart(ctx, prefix, startTime, prompt, mode, step, sessionID, cliName, resolvedModel)
 
 	// Bind the run-scoped endpoint before releasing the terminal lease.
@@ -201,11 +211,14 @@ func ExecuteAgentStep(
 	// the native session. CLI-assigned IDs are stored after discovery instead.
 	recordSessionOnSpawn(step, ctx, sessionID)
 
-	invocation, runErr := InvokeAgent(buildWorkflowAgentInvocation(
+	agentInvocation := buildWorkflowAgentInvocation(
 		step, ctx, adapter, args, spawnEnv, prefix, invocationContext, cliName, resolvedModel, profile.Effort, sessionID, isResume, log,
 		buildWorkflowDirectInvocation(step, ctx, adapter, cliName, sessionID, spawnEnv),
 		intakeDelivery.Started,
-	), runner, log)
+	)
+	// InvokeAgent passes DropEnv to both the headless and the direct spawn.
+	agentInvocation.DropEnv = append(append([]string(nil), agentInvocation.DropEnv...), launchDrop...)
+	invocation, runErr := InvokeAgent(agentInvocation, runner, log)
 	if runErr == nil {
 		if step.Capture != "" {
 			captureAgentResponse(step, ctx, invocation.Response)

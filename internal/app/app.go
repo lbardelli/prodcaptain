@@ -17,6 +17,12 @@ import (
 
 	"prodcaptain"
 	"prodcaptain/internal/doctor"
+	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/factory/guard"
+	"prodcaptain/internal/factory/handoff"
+	"prodcaptain/internal/factory/prompt"
+	"prodcaptain/internal/factory/review"
+	"prodcaptain/internal/runs"
 )
 
 // Version is the JSON envelope's version. It changes only when the shape of
@@ -106,6 +112,12 @@ func Main(args []string, stdout, stderr io.Writer) int {
 func run(args []string, stdout, stderr io.Writer, e env) int {
 	// Each package that owns built-in steps registers them at start.
 	doctor.Register()
+	claim.Register()
+	guard.Register()
+	handoff.Register()
+	prompt.Register()
+	review.Register()
+	runs.Register()
 	if e.content == nil {
 		e.content = prodcaptain.Content
 	}

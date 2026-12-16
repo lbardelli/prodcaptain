@@ -186,6 +186,19 @@ prodcaptain abandon <run>
 
 A command that a run's status doesn't allow is refused with the kind `run_active`, `run_completed` or `run_closed`, and names the command to use instead. With `--json`, the document names the run in `run_id`.
 
+### Agents, billing and the worktree
+
+These rules hold for every agent a run starts. The steps that use the worktree claim, the prompt and the handoff arrive with `run-skill`, later in Stage 1.
+
+- **Billing check.** Before every agent launch, the run checks that the agent bills your subscription:
+  - It refuses while any API-billing variable is set, even to an empty value: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_USE_*`, `ANTHROPIC_PROFILE`, `OPENAI_API_KEY`, `CODEX_API_KEY` or `CODEX_ACCESS_TOKEN`. The step fails and names them. Unset them, or set `"billing": {"allow_api_billing": true}` in the project's profile to allow API billing; the agent then keeps them.
+  - Otherwise `claude auth status` must report `authMethod` `claude.ai`, or `codex login status` must exit 0 with "Logged in using ChatGPT".
+- **What an agent never gets.** Its environment drops `GH_TOKEN`, `GITHUB_TOKEN`, `CODEX_SQLITE_HOME`, `CLAUDECODE` and every other `CLAUDE_CODE_*` variable, and the API-billing variables unless allowed. It also drops `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, so each CLI uses its default sign-in, account 1.
+- **Edit roles.** The implementer and the designer edit files: Claude Code runs with `--permission-mode acceptEdits`, and Codex with `--sandbox workspace-write`. An agent leaves its edits uncommitted; a step that moved HEAD or changed the branch fails, and names where git was.
+- **One editing run per worktree.** A run that edits files claims its worktree, in `<git folder>/factory-claim/`, the folder Old Factory uses too. A second run on the same worktree parks as `blocked` and names the run that holds the claim: resume it once that run has ended, or after `prodcaptain abandon <owner>`.
+- **The agent's run files** go in `.prodcaptain/runs/<run-id>/` inside the worktree, where an editing agent may write. ProdCaptain adds `.prodcaptain/` to the repository's `.git/info/exclude`, so they never show as changes.
+- **More in the run folder:** `prompt.md` (the prompt the agent got: the skill, then the FACTORY CONTRACT block), `handoff.json` (the agent's validated handoff), `summary.json` (the run's summary) and `guards/` (where git was before an edit step).
+
 ## Commands you don't run yourself
 
 In an interactive step you work with the agent in its own terminal session. ProdCaptain finds out that the step is done through a command the agent runs, not one you run:

@@ -1,0 +1,126 @@
+// Package review holds the review built-ins. So far it has review.summary,
+// which writes a run's summary.json; selection, the cycle and readiness come
+// with Stage 2.
+package review
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"prodcaptain/internal/factory/guard"
+	"prodcaptain/internal/factory/handoff"
+	"prodcaptain/internal/runs"
+	"prodcaptain/internal/schema"
+	"prodcaptain/internal/steps"
+)
+
+// SummaryName is the built-in that writes a run's summary.
+const SummaryName = "review.summary"
+
+// SummaryFile is the summary's name in the run folder.
+const SummaryFile = "summary.json"
+
+var registerOnce sync.Once
+
+// Register adds this package's built-ins to the step registry. It is safe to
+// call more than once.
+func Register() {
+	registerOnce.Do(func() {
+		steps.Register(SummaryName, summary)
+	})
+}
+
+// Summary is a run's summary.json, per schemas/summary.json.
+type Summary struct {
+	Run           RunRef   `json:"run"`
+	PR            *PR      `json:"pr"`
+	HeadSHA       *string  `json:"head_sha"`
+	CheckRefs     []string `json:"check_refs"`
+	FindingRefs   []string `json:"finding_refs"`
+	ApprovalRefs  []string `json:"approval_refs"`
+	Usage         any      `json:"usage"`
+	Outcome       string   `json:"outcome"`
+	Reason        *string  `json:"reason"`
+	UnresolvedIDs []string `json:"unresolved_ids"`
+}
+
+// RunRef names the run a summary is of.
+type RunRef struct {
+	RunID     string `json:"run_id"`
+	ProjectID string `json:"project_id"`
+	Workflow  string `json:"workflow"`
+}
+
+// PR is the pull request a run delivered.
+type PR struct {
+	Number int    `json:"number"`
+	URL    string `json:"url"`
+}
+
+// summary is review.summary. It writes <run>/summary.json from the run's
+// run.json, the worktree's HEAD and the run's validated handoff. Its input
+// outcome (optional) is the run's outcome; by default it is the handoff's
+// status, and "unknown" with no handoff. The summary is checked against the
+// summary schema before it is written, and written again whole on each run of
+// the step.
+func summary(ctx context.Context, in steps.Input) (steps.Result, error) {
+	if in.RunDir == "" {
+		return steps.Result{}, errors.New("review.summary needs a run folder")
+	}
+	run, err := runs.ReadRun(in.RunDir)
+	if err != nil {
+		return steps.Result{}, fmt.Errorf("read the run: %w", err)
+	}
+	s := Summary{
+		Run:       RunRef{RunID: run.ID, ProjectID: run.Project, Workflow: run.Workflow},
+		CheckRefs: []string{}, FindingRefs: []string{}, ApprovalRefs: []string{}, UnresolvedIDs: []string{},
+		Usage:   "unavailable",
+		Outcome: in.With["outcome"],
+	}
+	if pos, err := guard.Where(ctx, in.ProjectRoot); err != nil {
+		return steps.Result{}, err
+	} else if pos.Head != "" {
+		s.HeadSHA = &pos.Head
+	}
+	h, err := handoff.Read(in.RunDir)
+	switch {
+	case err == nil:
+		if s.Outcome == "" {
+			s.Outcome = h.Status
+		}
+		s.Reason = h.Reason
+	case errors.Is(err, fs.ErrNotExist):
+	default:
+		return steps.Result{}, err
+	}
+	if s.Outcome == "" {
+		s.Outcome = "unknown"
+	}
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return steps.Result{}, err
+	}
+	data = append(data, '\n')
+	if err := schema.Validate(handoff.Content(in.RunDir), "summary", data); err != nil {
+		return steps.Result{}, fmt.Errorf("the run's summary: %w", err)
+	}
+	path := filepath.Join(in.RunDir, SummaryFile)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return steps.Result{}, err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return steps.Result{}, err
+	}
+	captures := map[string]string{"outcome": s.Outcome, "file": path}
+	if s.HeadSHA != nil {
+		captures["head_sha"] = *s.HeadSHA
+	}
+	return steps.Result{Outcome: steps.OK(), Output: s, Captures: captures}, nil
+}
