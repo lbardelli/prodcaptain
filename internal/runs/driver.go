@@ -338,14 +338,34 @@ func Start(dir, seen string) (*exec.Cmd, error) {
 		return nil, err
 	}
 	defer func() { _ = null.Close() }()
+	env, err := driverEnviron()
+	if err != nil {
+		return nil, err
+	}
 	cmd := exec.Command(self, "internal", "drive", dir, seen) // #nosec G204 -- this binary, with the run's folder and state stamp
-	cmd.Dir = dir
+	cmd.Dir, cmd.Env = dir, env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = null, log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start the run's driver: %w", err)
 	}
 	return cmd, nil
+}
+
+// driverEnviron is the detached driver's environment: this process's, with
+// PRODCAPTAIN_HOME, when set, made absolute against this process's working
+// directory, so the driver, which runs in the run folder, finds the same home.
+func driverEnviron() ([]string, error) {
+	env := os.Environ()
+	home := os.Getenv("PRODCAPTAIN_HOME")
+	if home == "" {
+		return env, nil
+	}
+	abs, err := filepath.Abs(home)
+	if err != nil {
+		return nil, err
+	}
+	return append(env, "PRODCAPTAIN_HOME="+abs), nil
 }
 
 // driveInline is the driver run by the command itself (--foreground). A

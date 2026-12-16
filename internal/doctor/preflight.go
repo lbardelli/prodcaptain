@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,13 +35,24 @@ func Register() {
 	})
 }
 
-// processEnv is the driver's own machine, for preflight.run.
-func processEnv() Env {
-	home := os.Getenv("PRODCAPTAIN_HOME")
-	if home == "" && os.Getenv("HOME") != "" {
-		home = filepath.Join(os.Getenv("HOME"), ".prodcaptain")
+// processEnv is the driver's own machine, for preflight.run. A detached
+// driver gets PRODCAPTAIN_HOME made absolute by the command that started it, as
+// it runs in the run folder.
+func processEnv() (Env, error) { return envFrom(os.Getenv) }
+
+// envFrom is the machine getenv describes. Its home is PRODCAPTAIN_HOME, else
+// ~/.prodcaptain; with neither PRODCAPTAIN_HOME nor HOME set there is none, and
+// no check runs.
+func envFrom(getenv func(string) string) (Env, error) {
+	home := getenv("PRODCAPTAIN_HOME")
+	if home == "" {
+		h := getenv("HOME")
+		if h == "" {
+			return Env{}, errors.New("neither PRODCAPTAIN_HOME nor HOME is set, so preflight.run has no ProdCaptain home: set HOME, or PRODCAPTAIN_HOME to ProdCaptain's folder")
+		}
+		home = filepath.Join(h, ".prodcaptain")
 	}
-	return Env{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, Getenv: os.Getenv, Home: home}
+	return Env{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, Getenv: getenv, Home: home}, nil
 }
 
 // Preflight is the preflight.run built-in on this registry. Its inputs:
@@ -51,7 +63,7 @@ func processEnv() Env {
 //
 // A problem parks the run as blocked, naming each problem and its fix, so a
 // resume checks again. A warning refuses nothing.
-func (r *Registry) Preflight(env func() Env) steps.Func {
+func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 	return func(ctx context.Context, in steps.Input) (steps.Result, error) {
 		var ids []string
 		for _, id := range strings.Split(in.With["checks"], ",") {
@@ -68,7 +80,10 @@ func (r *Registry) Preflight(env func() Env) steps.Func {
 		default:
 			return steps.Result{}, fmt.Errorf("with.class must be %s or %s, not %q", ClassEdit, ClassReadOnly, in.With["class"])
 		}
-		e := env()
+		e, err := env()
+		if err != nil {
+			return steps.Result{}, err
+		}
 		e.Dir, e.Worktree = in.WorkingDir, in.ProjectRoot
 		results, err := r.Run(ctx, e, ids)
 		if err != nil {

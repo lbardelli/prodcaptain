@@ -210,7 +210,8 @@ func TestDoctor(t *testing.T) {
 		stub(name, version)
 	}
 	vars := map[string]string{"HOME": t.TempDir(), "PATH": bin}
-	dir := gitRepo(t, map[string]string{"cmd/a.go": "package a\n"})
+	// A checkout of ProdCaptain's source, which the leak check scans.
+	dir := gitRepo(t, map[string]string{"go.mod": "module prodcaptain\n", "cmd/a.go": "package a\n"})
 
 	code, stdout, _ := invoke(t, "darwin", "arm64", vars, dir, "doctor", "--json")
 	d := decode(t, stdout)

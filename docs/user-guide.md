@@ -57,7 +57,7 @@ prodcaptain doctor --json
 | `tool.codex` | `codex` on your `PATH`, and its version. A copy inside the VS Code OpenAI extension doesn't count. | Codex's official install instructions |
 | `tool.node` | `node` on your `PATH`. It builds the VS Code extension only, so a missing Node is a warning. | Node 24 from the official macOS installer at nodejs.org |
 | `profiles` | each profile in `~/.prodcaptain/projects/` is valid, and its worktree exists. No profile at all is a warning. | the file and field to correct, or `prodcaptain profile import` |
-| `leak_check` | the leak check below, on the checkout you run `doctor` in. Outside a checkout it is skipped. | as `doctor --leak-check` gives it |
+| `leak_check` | the leak check below, on the checkout you run `doctor` in, when that checkout is ProdCaptain's source (its `go.mod` declares `module prodcaptain`). Anywhere else it is skipped. A match is listed by path, line and source (staged or working copy); a checkout git can't inspect is a problem. | as `doctor --leak-check` gives it |
 
 This build doesn't check sign-ins, billing, `gh`'s scopes or the sandbox yet.
 

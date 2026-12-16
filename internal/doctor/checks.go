@@ -18,6 +18,14 @@ import (
 // rather than a hung doctor.
 const versionTimeout = 10 * time.Second
 
+// versionWaitDelay bounds how long a timed-out --version is waited for once
+// it is killed, so a child that keeps its output open can't hold doctor.
+const versionWaitDelay = time.Second
+
+// sourceModule is the module ProdCaptain's own go.mod declares. The leak check
+// scans only a checkout of ProdCaptain's source.
+const sourceModule = "prodcaptain"
+
 // LeakFix resolves a leak check's matches. A staged match is removed by
 // staging only its own change, so the file's other unstaged edits stay out of
 // the commit. The paths are the repository root's, and the ':/' pathspec
@@ -83,6 +91,9 @@ func (t tool) check(ctx context.Context, e Env) Result {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "--version")
 	cmd.Env = append(os.Environ(), "PATH="+e.Getenv("PATH"))
+	// A child the tool leaves running can hold its output open: past the
+	// timeout, Output stops waiting for it after this delay.
+	cmd.WaitDelay = versionWaitDelay
 	out, err := cmd.Output()
 	if err != nil {
 		return problem(t.missing, fmt.Sprintf("%s found at %s, but %s --version failed: %v", t.name, path, t.name, err), t.fix)
@@ -93,6 +104,9 @@ func (t tool) check(ctx context.Context, e Env) Result {
 			version = line
 			break
 		}
+	}
+	if version == "" {
+		return problem(t.missing, fmt.Sprintf("%s found at %s, but %s --version printed no version", t.name, path, t.name), t.fix)
 	}
 	return Result{Status: StatusOK, Summary: fmt.Sprintf("%s at %s", version, path), Detail: map[string]string{"path": path, "version": version}}
 }
@@ -166,11 +180,26 @@ func checkProfiles(_ context.Context, e Env) Result {
 	return res
 }
 
-// checkLeak runs the leak check on the checkout of e.Dir. Outside a checkout
-// it is skipped: it scans ProdCaptain's own source, which only a checkout holds.
+// checkLeak runs the leak check on the checkout of e.Dir when that checkout
+// is ProdCaptain's own source, the only content the check scans. It is skipped
+// only where that is confirmed not to be so; a checkout git or doctor cannot
+// inspect is a problem with its fix.
 func checkLeak(_ context.Context, e Env) Result {
-	if _, err := gitOutput(e.Dir, "", "rev-parse", "--show-toplevel"); err != nil {
-		return Result{Status: StatusSkipped, Summary: "not in a git checkout: the leak check scans the checkout doctor runs in"}
+	skipped := Result{Status: StatusSkipped, Summary: "the leak check scans only ProdCaptain's source checkout, and this folder is not one"}
+	top, err := gitOutput(e.Dir, "", "rev-parse", "--show-toplevel")
+	if err != nil {
+		if noCheckout(e.Dir) {
+			return skipped
+		}
+		return problem(StatusProblem, "the leak check could not inspect the checkout: "+err.Error(), fixFor(err, "make the checkout readable to git: git status in it must succeed"))
+	}
+	gomod := filepath.Join(strings.TrimSuffix(top, "\n"), "go.mod")
+	isSource, err := declaresModule(gomod, sourceModule)
+	if err != nil {
+		return problem(StatusProblem, "the leak check could not read "+gomod+": "+err.Error(), fixFile)
+	}
+	if !isSource {
+		return skipped
 	}
 	r := LeakCheck(LeakSources{Dir: e.Dir, Homes: LeakHomes(e.Home, e.Getenv("HOME"))})
 	summary := fmt.Sprintf("%s (%d terms)", r.Status, r.Terms)
@@ -179,7 +208,11 @@ func checkLeak(_ context.Context, e Env) Result {
 	case LeakPass:
 		res = ok(summary)
 	case LeakFail:
-		res = problem(StatusProblem, fmt.Sprintf("the leak check found project terms (%d matches)", len(r.Matches)), LeakFix)
+		found := make([]string, len(r.Matches))
+		for i, m := range r.Matches {
+			found[i] = fmt.Sprintf("%s:%d (%s)", m.Path, m.Line, m.Source)
+		}
+		res = problem(StatusProblem, fmt.Sprintf("the leak check found project terms (%d matches): %s", len(r.Matches), strings.Join(found, ", ")), LeakFix)
 	case LeakNotRun:
 		res = problem(StatusWarning, "the leak check has no terms", LeakNotRunFix(e.Home))
 	default:
@@ -187,6 +220,47 @@ func checkLeak(_ context.Context, e Env) Result {
 	}
 	res.Summary, res.Detail = summary, r
 	return res
+}
+
+// noCheckout reports whether dir is confirmed to be outside any git checkout:
+// git is not told where one is, and neither dir nor any folder above it holds
+// a .git. A .git that cannot be looked at confirms nothing.
+func noCheckout(dir string) bool {
+	if os.Getenv("GIT_DIR") != "" || os.Getenv("GIT_WORK_TREE") != "" {
+		return false
+	}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return true
+		}
+		dir = parent
+	}
+}
+
+// declaresModule reports whether the go.mod at path declares module. A
+// missing go.mod declares none.
+func declaresModule(path, module string) (bool, error) {
+	data, err := os.ReadFile(path) // #nosec G304 -- the checkout's go.mod
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if f := strings.Fields(line); len(f) >= 2 && f[0] == "module" {
+			return strings.Trim(f[1], "\"`") == module, nil
+		}
+	}
+	return false, nil
 }
 
 // checkCleanWorktree: an edit run starts in a worktree with no changes, so
