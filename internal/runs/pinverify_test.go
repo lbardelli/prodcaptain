@@ -2,6 +2,7 @@ package runs
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,6 +39,21 @@ func TestPinVerify(t *testing.T) {
 		{"unreadable pins", func(t *testing.T, dir string) {
 			write(t, filepath.Join(dir, profile.PinsFile), "{")
 		}, "the pins"},
+		{"empty pins", func(t *testing.T, dir string) {
+			write(t, filepath.Join(dir, profile.PinsFile), "{}")
+		}, "the pins: role challenger is missing; the pins: role designer is missing; the pins: role drafter is missing; the pins: role implementer is missing; the pins: role reviewer is missing; the pins: role verifier is missing"},
+		{"one role's pin gone", func(t *testing.T, dir string) {
+			pins, err := profile.ReadPins(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			delete(pins.Roles, "reviewer")
+			data, err := json.Marshal(pins)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(dir, profile.PinsFile), string(data))
+		}, "changed: the pins: role reviewer is missing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)

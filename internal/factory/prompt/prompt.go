@@ -66,7 +66,8 @@ var skillRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 // It writes <run>/prompt.md and captures it as prompt, with file (its path)
 // and handoff (where the agent writes its handoff, in the worktree). It also
 // makes that folder, and has git ignore .prodcaptain/ through the repository's
-// info/exclude, so the agent's run files never show as changes.
+// info/exclude, so the agent's run files never show as changes. It fails when
+// another of the repository's rules keeps the handoff visible to git.
 func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 	skill, role, class := in.With["skill"], in.With["role"], in.With["class"]
 	if role == "" {
@@ -134,6 +135,14 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 	handoffRel := handoff.Rel(run.ID)
 	if err := prepareWorkDir(ctx, in.ProjectRoot, filepath.Dir(handoffRel)); err != nil {
 		return steps.Result{}, err
+	}
+	ignored, err := gitIgnores(ctx, in.ProjectRoot, handoffRel)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if !ignored {
+		return steps.Result{Outcome: steps.Failed("git does not ignore "+handoffRel+", where the agent writes its handoff, so it would show as a change: a .gitignore rule overrides the "+handoff.WorkDir+"/ line of the repository's info/exclude",
+			"run `git check-ignore -v "+handoff.WorkDir+"` in the worktree to see the rule, remove it or add a "+handoff.WorkDir+"/ line after it, then `prodcaptain resume "+run.ID+"`")}, nil
 	}
 
 	b := block{
@@ -352,6 +361,24 @@ func prepareWorkDir(ctx context.Context, worktree, rel string) error {
 	return errors.Join(err, f.Close())
 }
 
+// gitIgnores reports whether git ignores path, relative to the worktree, by
+// all its rules: a .gitignore takes precedence over info/exclude.
+func gitIgnores(ctx context.Context, worktree, path string) (bool, error) {
+	cmd := exec.CommandContext(ctx, "git", "check-ignore", "-q", "--", path)
+	cmd.Dir = worktree
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 { // 1 is not ignored; more is a failure
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("ask git whether it ignores %s: %w: %s", path, err, strings.TrimSpace(stderr.String()))
+	}
+	return true, nil
+}
+
 // block is the FACTORY CONTRACT block.
 type block struct {
 	runID       string
@@ -426,7 +453,8 @@ func (b block) String() string {
 			p("  say in your output that none ran. The registered check IDs: %s.", strings.Join(b.checks, " "))
 		}
 	}
-	p("- No `git add`, commit, push, branch change or any `gh` write. ProdCaptain runs those afterwards.")
+	p("- No `git add`, commit, push, branch change or any `gh` write. They are not this")
+	p("  step's work: a workflow that delivers the change does them itself.")
 	p("- Do not truncate findings, criteria or paths.")
 	p("- Use editing tools for changes, only inside allowed_paths and outside deny_paths.")
 	p("")

@@ -155,7 +155,8 @@ func (e *BillingError) Error() string {
 // even to an empty value, unless allowAPIBilling; such a launch then keeps
 // those variables. The provider's own status command, run with the environment
 // the agent will get, must then report a sign-in, whatever is allowed:
-// `claude auth status` or `codex login status` exiting 0. Without
+// `claude auth status` exiting 0 with loggedIn true, or `codex login status`
+// exiting 0. Without
 // allowAPIBilling that sign-in must be a subscription: authMethod claude.ai,
 // or "Logged in using ChatGPT". With it, any sign-in the command reports will
 // do. It returns the names to drop from the agent's environment.
@@ -180,14 +181,16 @@ func CheckBilling(ctx context.Context, provider string, env []string, allowAPIBi
 			LoggedIn   *bool  `json:"loggedIn"`
 			AuthMethod string `json:"authMethod"`
 		}
-		if json.Unmarshal([]byte(stdout), &st) != nil {
-			return nil, &BillingError{Provider: Claude, Reason: fmt.Sprintf("`claude auth status` exited %d without a status document: %s", exit, firstLine(stdout, stderr)), Next: "sign in with `claude auth login`"}
+		// A document that doesn't say loggedIn is no sign-in, and signing in
+		// wouldn't add the field.
+		if json.Unmarshal([]byte(stdout), &st) != nil || st.LoggedIn == nil {
+			return nil, &BillingError{Provider: Claude, Reason: fmt.Sprintf("`claude auth status` exited %d without a status document that says loggedIn: %s", exit, firstLine(stdout, stderr)), Next: "update Claude Code, then sign in with `claude auth login`"}
 		}
 		method := st.AuthMethod
 		if method == "" {
 			method = "none"
 		}
-		signedIn := exit == 0 && (st.LoggedIn == nil || *st.LoggedIn) && method != "none"
+		signedIn := exit == 0 && *st.LoggedIn && method != "none"
 		if allowAPIBilling && !signedIn {
 			return nil, &BillingError{Provider: Claude, Reason: fmt.Sprintf("Claude Code is not signed in (`claude auth status` exited %d, authMethod %s)", exit, method), Next: "sign in with `claude auth login`, or set your API key's variable to a value"}
 		}

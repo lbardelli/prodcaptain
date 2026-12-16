@@ -114,8 +114,8 @@ func TestBuiltinStepBlockedParks(t *testing.T) {
 }
 
 // A built-in's typed result is written to output.json in its step's folder,
-// whatever the outcome; each loop iteration has its own, and a later attempt
-// replaces the earlier one's (ADR-004).
+// whatever the outcome; each step and loop iteration has its own, and a later
+// attempt replaces the earlier one's (ADR-004).
 func TestBuiltinStepWritesItsOutput(t *testing.T) {
 	run := func(t *testing.T, runDir string, step *model.Step, want StepOutcome) {
 		t.Helper()
@@ -164,8 +164,48 @@ func TestBuiltinStepWritesItsOutput(t *testing.T) {
 		runDir := t.TempDir()
 		loop := model.Step{ID: "l", Loop: &model.Loop{Max: intPtr(2)}, Steps: []model.Step{builtinStep(map[string]string{"class": "bug"})}}
 		run(t, runDir, &loop, OutcomeSuccess)
-		check(t, runDir, "l-0/b", "class", "bug")
-		check(t, runDir, "l-1/b", "class", "bug")
+		check(t, runDir, "l.0/b", "class", "bug")
+		check(t, runDir, "l.1/b", "class", "bug")
+	})
+	// Steps whose paths read alike, or differ only in case, which macOS
+	// ignores in a file name, each keep their own result.
+	t.Run("steps named alike", func(t *testing.T) {
+		runDir := t.TempDir()
+		child := func(class, id string) model.Step {
+			step := builtinStep(map[string]string{"class": class})
+			step.ID = id
+			return step
+		}
+		all := []model.Step{
+			{ID: "l", Loop: &model.Loop{Max: intPtr(1)}, Steps: []model.Step{child("iteration 0 of l", "b")}},
+			{ID: "x", Steps: []model.Step{{ID: "y", Steps: []model.Step{child("y in x", "b")}}}},
+		}
+		for _, id := range []string{"l-0", "l:0", "l.0", "l%3a0", "L-0", "l 0", "l/0", "l", "x, y", "x-y", ""} {
+			all = append(all, model.Step{ID: id, Steps: []model.Step{child("group "+id, "b")}})
+		}
+		all = append(all, model.Step{ID: "g", Steps: []model.Step{child("lower", "c"), child("upper", "C"), {ID: "output.json", Steps: []model.Step{child("in output.json", "b")}}}}, child("g itself", "g"))
+		for i := range all {
+			run(t, runDir, &all[i], OutcomeSuccess)
+		}
+		got := map[string]string{}
+		err := filepath.WalkDir(filepath.Join(runDir, "steps"), func(path string, e os.DirEntry, err error) error {
+			if err != nil || e.IsDir() {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			var result map[string]string
+			if err := json.Unmarshal(data, &result); err != nil {
+				return err
+			}
+			got[result["class"]] = path
+			return nil
+		})
+		if want := 2 + 11 + 4; err != nil || len(got) != want {
+			t.Fatalf("%d steps kept their result (%v), want %d: %v", len(got), err, want, got)
+		}
 	})
 	t.Run("a result that can't be written", func(t *testing.T) {
 		ctx := model.NewRootContext(&model.RootContextOptions{Params: map[string]string{}, WorkflowFile: "test.yaml", SessionDir: filepath.Join(t.TempDir(), "gone")})

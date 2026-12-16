@@ -37,7 +37,8 @@ func Register() {
 
 // pinVerify is pin.verify. The snapshot and the pins are written when the run
 // is created (ADR-003); this checks that they are still what the run started
-// from: the pins can be read and every pinned role builds an agent, and each
+// from: the pins can be read, they hold every role, as every run starts with
+// all of them pinned, and every pinned role builds an agent; and each
 // snapshot file has the sha256 its manifest records, with none missing and
 // none added. Any difference fails the step: a run can't be trusted to its
 // end on content that changed under it.
@@ -47,10 +48,18 @@ func pinVerify(_ context.Context, in steps.Input) (steps.Result, error) {
 	}
 	var problems []string
 	pins, err := profile.ReadPins(in.RunDir)
+	effective := pins.Effective()
 	if err != nil {
 		problems = append(problems, "the pins: "+err.Error())
-	} else if _, err := config.FromPins(pins.Effective().Roles); err != nil {
-		problems = append(problems, "the pins: "+err.Error())
+	} else {
+		for _, role := range slices.Sorted(maps.Keys(profile.Defaults().Roles)) {
+			if _, ok := effective.Roles[role]; !ok {
+				problems = append(problems, "the pins: role "+role+" is missing")
+			}
+		}
+		if _, err := config.FromPins(effective.Roles); err != nil {
+			problems = append(problems, "the pins: "+err.Error())
+		}
 	}
 	manifest, err := ReadManifest(in.RunDir)
 	if err != nil {
@@ -67,7 +76,6 @@ func pinVerify(_ context.Context, in steps.Input) (steps.Result, error) {
 			in.AbandonThenRerun())}, nil
 	}
 
-	effective := pins.Effective()
 	captures := map[string]string{"files": strconv.Itoa(len(manifest.Files)), "profile_sha256": pins.ProfileSHA256}
 	for _, role := range slices.Sorted(maps.Keys(effective.Roles)) {
 		captures[role+".provider"] = effective.Roles[role].Provider

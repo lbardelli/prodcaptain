@@ -125,7 +125,7 @@ func TestPromptComposeWritesTheFactoryContract(t *testing.T) {
 		"Output: write `" + handoff.Rel(runID) + "` as one JSON document per schema `handoff`.",
 		"Run no checks",
 		"The registered check IDs: go-test go-vet.",
-		"No `git add`, commit, push, branch change or any `gh` write.",
+		"No `git add`, commit, push, branch change or any `gh` write. They are not this\n  step's work: a workflow that delivers the change does them itself.\n",
 		"Blocked protocol:",
 	} {
 		if !strings.Contains(text, want) {
@@ -161,6 +161,44 @@ func TestPromptComposeWritesTheFactoryContract(t *testing.T) {
 	exclude, err := os.ReadFile(filepath.Join(in.ProjectRoot, ".git", "info", "exclude"))
 	if err != nil || !strings.Contains("\n"+string(exclude), "\n.prodcaptain/\n") || strings.Count(string(exclude), ".prodcaptain/") != 1 {
 		t.Errorf("info/exclude = %q (%v), want one .prodcaptain/ line", exclude, err)
+	}
+}
+
+// A .gitignore rule that re-includes .prodcaptain/ takes precedence over
+// info/exclude: the step fails before an agent starts, also when the exclude
+// line is already there, and each recovery it names clears the refusal.
+func TestPromptComposeNeedsTheHandoffIgnored(t *testing.T) {
+	for _, rule := range []string{"!.prodcaptain/", "!.*"} {
+		for name, fixed := range map[string]string{"rule removed": "", "line added after it": rule + "\n.prodcaptain/\n"} {
+			t.Run(rule+" "+name, func(t *testing.T) {
+				in := setup(t, "claude")
+				ignore := filepath.Join(in.ProjectRoot, ".gitignore")
+				if err := os.WriteFile(ignore, []byte(rule+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				rel := handoff.Rel(filepath.Base(in.RunDir))
+				for _, attempt := range []string{"first", "resumed"} {
+					res, err := compose(context.Background(), in)
+					if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "git does not ignore "+rel) {
+						t.Fatalf("%s prompt.compose = %+v, %v; want failed: the handoff is not ignored", attempt, res.Outcome, err)
+					}
+					if want := "`git check-ignore -v .prodcaptain`"; !strings.Contains(res.Outcome.Next, want) {
+						t.Fatalf("next = %q, want %s", res.Outcome.Next, want)
+					}
+				}
+				cmd := exec.Command("git", "check-ignore", "-v", ".prodcaptain")
+				cmd.Dir = in.ProjectRoot
+				if out, err := cmd.Output(); err != nil || !strings.Contains(string(out), ".gitignore:1:"+rule) {
+					t.Fatalf("the command the refusal names gives %q, %v; want the rule", out, err)
+				}
+				if err := os.WriteFile(ignore, []byte(fixed), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if res, err := compose(context.Background(), in); err != nil || res.Outcome.Status != steps.StatusOK {
+					t.Fatalf("prompt.compose after the recovery = %+v, %v", res.Outcome, err)
+				}
+			})
+		}
 	}
 }
 

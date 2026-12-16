@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // maxInlineText is the longest text an event carries itself. A longer one,
@@ -105,8 +106,9 @@ const stepOutput = "output.json"
 
 // WriteStepOutput writes a built-in's JSON result to output.json in the folder
 // of the step that prefix names, under steps/ in the run folder runDir: the
-// folder of the step's other files, one per loop iteration. A later attempt of
-// the step replaces it.
+// folder of the step's other files. prefix is from BuildPrefix, so no other
+// step or loop iteration has the same folder. A later attempt of the step
+// replaces the file.
 func WriteStepOutput(runDir, prefix string, output any) error {
 	data, err := json.MarshalIndent(output, "", "  ")
 	if err != nil {
@@ -122,7 +124,7 @@ func WriteStepOutput(runDir, prefix string, output any) error {
 func writeStepFile(runDir string, path []string, name, text string) (string, error) {
 	folder := "steps"
 	for _, token := range path {
-		folder = filepath.Join(folder, SanitizeWorkflowName(token))
+		folder = filepath.Join(folder, stepFolder(token))
 	}
 	root, err := os.OpenRoot(runDir)
 	if err != nil {
@@ -137,6 +139,28 @@ func writeStepFile(runDir string, path []string, name, text string) (string, err
 		return "", err
 	}
 	return file, nil
+}
+
+// stepFolder is the folder name of one token of a step's path. Different
+// tokens have different names, also on a file system that ignores case: a ":"
+// becomes ".", and any other byte that is not a-z, 0-9, "-" or "_" is
+// percent-encoded. So iteration 0 of the loop l is l.0, never a step's l-0.
+func stepFolder(token string) string {
+	if token == "" {
+		return "%" // not an encoding of any token
+	}
+	var name strings.Builder
+	for _, b := range []byte(token) {
+		switch {
+		case b == ':':
+			name.WriteByte('.')
+		case 'a' <= b && b <= 'z', '0' <= b && b <= '9', b == '-', b == '_':
+			name.WriteByte(b)
+		default:
+			fmt.Fprintf(&name, "%%%02x", b)
+		}
+	}
+	return name.String()
 }
 
 func writeFileAtomic(root *os.Root, path, text string) error {

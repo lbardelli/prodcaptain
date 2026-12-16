@@ -49,6 +49,14 @@ func TestBuildPrefix(t *testing.T) {
 		}
 	})
 
+	t.Run("a name never reads as an iteration, a sub-workflow or two steps", func(t *testing.T) {
+		path := []NestingInfo{{StepID: "l:0"}, {StepID: "a, b", SubWorkflowName: "c, d:1"}}
+		result := BuildPrefix(path, "sub:100%")
+		if expected := "[l%3a0, a%2c b, sub:c%2c d%3a1, sub%3a100%25]"; result != expected {
+			t.Fatalf("expected %q, got %q", expected, result)
+		}
+	})
+
 	t.Run("builds prefix for replayed step with attempt token after its check", func(t *testing.T) {
 		path := []NestingInfo{{StepID: "verify-draft-pr", RepairAttempt: intPtr(1)}}
 		result := BuildPrefix(path, "open-draft-pr")
