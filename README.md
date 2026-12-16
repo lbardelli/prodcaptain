@@ -4,11 +4,13 @@ ProdCaptain runs an engineering methodology across GitHub projects with Claude C
 
 It is one Go binary, `prodcaptain`, plus a thin VS Code extension with no business logic. It replaces Old Factory and its workflow-engine fork with fewer moving parts and one approval gate.
 
-> **Status: Stage 1 in progress.** The contract documents and the Release 1 plan are written, and the engine is in place: `prodcaptain` checks your setup, imports a Old Factory profile, and runs one skill on a project in a run you can follow, stop, resume, re-run and abandon. Its verification ([#14](https://github.com/lbardelli/ProdCaptain/issues/14)) is merged, and the stage ends with its three closeouts: documentation reconciliation, test audit and phase overview. Nothing is delivered to GitHub by a run yet. The first release, v1.0.0, is the production release. Until then, nothing is released, and you can only build from source ([docs/user-guide.md](docs/user-guide.md)).
+> **Status: Stage 1 in progress.** The contract documents and the Release 1 plan are written, and the engine is in place. `prodcaptain doctor` checks the platform, the installed CLIs, your profiles and the leak check; it doesn't check sign-ins, billing, `gh`'s access and scopes or the sandbox yet. `prodcaptain` imports a Old Factory profile, and runs one skill on a project in a run you can follow, stop, resume, re-run and abandon. Its verification ([#14](https://github.com/lbardelli/ProdCaptain/issues/14)) is merged, and the stage ends with its three closeouts: documentation reconciliation, test audit and phase overview. Nothing is delivered to GitHub by a run yet. The first release, v1.0.0, is the production release. Until then, nothing is released, and you can only build from source ([docs/user-guide.md](docs/user-guide.md)).
 
 ## What it does
 
-| Journey | What you get |
+This is Release 1's scope, what v1.0.0 will do. Stage 1 builds only the engine, as the status above says.
+
+| Journey | What you get in Release 1 |
 | --- | --- |
 | J1 — Configure a project | A project profile, checked by `prodcaptain doctor` against the installed CLIs, sign-ins and GitHub access |
 | J8 — Start a project from scratch | Brief, research, architecture, security baseline, journeys, contracts, plan and a first backlog, with one approval |
@@ -66,7 +68,7 @@ Where the Release 1 plan and the solution architecture disagree, the solution ar
 
 ## Roadmap
 
-Release 1 is built in seven stages, one [milestone](https://github.com/lbardelli/ProdCaptain/milestones) each, tracked in the [ProdCaptain project](https://github.com/users/lbardelli/projects/10). Each stage ends with a verification issue that the next stage waits for.
+Release 1 is built in seven stages, one [milestone](https://github.com/lbardelli/ProdCaptain/milestones) each, tracked in the [ProdCaptain project](https://github.com/users/lbardelli/projects/10). Each stage ends with a verification issue that the next stage waits for, then its three closeout issues: a documentation reconciliation, a test audit and a phase overview. A stage is done when its closeouts are closed. The plan's Phases 3–5 share Stage 3, and get one set of closeouts, after Phase 5.
 
 | Stage | Done when |
 | --- | --- |
