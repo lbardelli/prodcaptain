@@ -67,7 +67,8 @@ var skillRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 // and handoff (where the agent writes its handoff, in the worktree). It also
 // makes that folder, and has git ignore .prodcaptain/ through the repository's
 // info/exclude, so the agent's run files never show as changes. It fails when
-// another of the repository's rules keeps that folder visible to git.
+// another of the repository's rules keeps that folder visible to git, or git
+// tracks a file in it.
 func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 	skill, role, class := in.With["skill"], in.With["role"], in.With["class"]
 	if role == "" {
@@ -136,6 +137,17 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 	workDir := filepath.Dir(handoffRel)
 	if err := prepareWorkDir(ctx, in.ProjectRoot, workDir); err != nil {
 		return steps.Result{}, err
+	}
+	// No ignore rule hides a file git tracks, so that cause comes first. In the
+	// recovery, -f is for a file that changed after it was staged; --cached
+	// keeps the files themselves.
+	tracked, err := gitTracked(ctx, in.ProjectRoot, workDir)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if len(tracked) > 0 {
+		return steps.Result{Outcome: steps.Failed("git tracks "+strings.Join(tracked, ", ")+", in the folder where the agent writes its run files, so they would show as changes",
+			"run `git rm -r -f --cached -- "+workDir+"` in the worktree, which stops tracking them and keeps the files, then `prodcaptain resume "+run.ID+"`")}, nil
 	}
 	// The folder, not only the handoff: git then ignores every file in it.
 	ignored, err := gitIgnores(ctx, in.ProjectRoot, workDir)
@@ -364,6 +376,20 @@ func prepareWorkDir(ctx context.Context, worktree, rel string) error {
 	}
 	_, err = f.WriteString("\n" + line + "\n")
 	return errors.Join(err, f.Close())
+}
+
+// gitTracked lists the files under path, relative to the worktree, that are
+// in git's index.
+func gitTracked(ctx context.Context, worktree, path string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "git", "ls-files", "-z", "--", path)
+	cmd.Dir = worktree
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("ask git which files of %s it tracks: %w: %s", path, err, strings.TrimSpace(stderr.String()))
+	}
+	return strings.FieldsFunc(string(out), func(r rune) bool { return r == 0 }), nil
 }
 
 // gitIgnores reports whether git ignores path, relative to the worktree, by
