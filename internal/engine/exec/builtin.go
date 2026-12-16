@@ -21,6 +21,9 @@ import (
 //   - blocked parks the run (change E2): the step ends aborted, stays
 //     incomplete so resume re-runs it, and records a typed park. A blocked
 //     outcome stores no capture, so no condition can read a blocker.
+//
+// Whatever the outcome, the built-in's typed result is written first, to
+// output.json in the step's folder of the run folder (ADR-004).
 func ExecuteBuiltinStep(step *model.Step, ctx *model.ExecutionContext, log Logger) (StepOutcome, error) {
 	prefix := audit.BuildPrefix(nestingToAudit(ctx), step.ID)
 	startTime := time.Now()
@@ -51,6 +54,12 @@ func ExecuteBuiltinStep(step *model.Step, ctx *model.ExecutionContext, log Logge
 			err = errors.Join(ErrRunInterrupted, err)
 		}
 		return fail(fmt.Errorf("builtin %s: %w", step.Builtin, err))
+	}
+
+	if ctx.SessionDir != "" {
+		if err := audit.WriteStepOutput(ctx.SessionDir, prefix, result.Output); err != nil {
+			return fail(fmt.Errorf("builtin %s: write its result: %w", step.Builtin, err))
+		}
 	}
 
 	o := result.Outcome

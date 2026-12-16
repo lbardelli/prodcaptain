@@ -57,6 +57,8 @@ var skillRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 //
 //   - skill: the skill's name; its SKILL.md is read from the run's snapshot;
 //   - role (implementer by default) and class (edit, the only one so far);
+//   - checks_after: true when the workflow runs the profile's checks after
+//     this step, false when it doesn't; the prompt tells the agent which;
 //   - inputs (optional): files in the worktree the agent works from, separated
 //     by commas, listed with their sha256;
 //   - args (optional): the skill's arguments.
@@ -83,6 +85,8 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 		return steps.Result{}, fmt.Errorf("with.role %q is not an edit role (%s)", role, strings.Join(selection.EditRoles, ", "))
 	case in.RunDir == "":
 		return steps.Result{}, errors.New("prompt.compose needs a run folder")
+	case in.With["checks_after"] != "true" && in.With["checks_after"] != "false":
+		return steps.Result{}, fmt.Errorf("with.checks_after must be true or false, not %q: whether the workflow runs the checks after this step", in.With["checks_after"])
 	}
 
 	run, err := runs.ReadRun(in.RunDir)
@@ -135,6 +139,7 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 	b := block{
 		runID: run.ID, role: role, class: class, skill: skill,
 		skillSHA: sha(skillText), args: in.With["args"], inputs: inputs, handoff: handoffRel,
+		checksAfter: in.With["checks_after"] == "true",
 	}
 	if b.profileJSON, b.docs, b.checks, err = profileParts(prof, in.ProjectRoot); err != nil {
 		return steps.Result{}, err
@@ -335,37 +340,16 @@ func prepareWorkDir(ctx context.Context, worktree, rel string) error {
 	if err := os.MkdirAll(filepath.Dir(exclude), 0o755); err != nil {
 		return err
 	}
-	if len(data) > 0 && !bytes.HasSuffix(data, []byte("\n")) {
-		data = append(data, '\n')
-	}
-	data = append(data, line+"\n"...)
-	// A temporary file of its own: linked worktrees share info/, and their
-	// runs may compose at once.
-	tmp, err := os.CreateTemp(filepath.Dir(exclude), "exclude.prodcaptain-*")
+	// Added in place, in one appending write, never by replacing the file:
+	// linked worktrees share it, and their runs, or another tool, may add a
+	// line at once. Two runs can then both add this one, which is harmless. The
+	// newline before it ends a last line that has none.
+	f, err := os.OpenFile(exclude, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644) // #nosec G302 G304 -- git's own file and mode
 	if err != nil {
 		return err
 	}
-	done := false
-	defer func() {
-		if !done {
-			_ = tmp.Close()
-			_ = os.Remove(tmp.Name())
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		return err
-	}
-	if err := tmp.Chmod(0o644); err != nil { // #nosec G302 -- git's own file mode
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), exclude); err != nil {
-		return err
-	}
-	done = true
-	return nil
+	_, err = f.WriteString("\n" + line + "\n")
+	return errors.Join(err, f.Close())
 }
 
 // block is the FACTORY CONTRACT block.
@@ -379,6 +363,7 @@ type block struct {
 	profileJSON string
 	docs        []contractDoc
 	checks      []string
+	checksAfter bool
 	inputs      []input
 	handoff     string
 }
@@ -433,8 +418,13 @@ func (b block) String() string {
 		p("  network. The profile registers no checks.")
 	} else {
 		p("- Do not use the shell to write files, execute project code, or access the")
-		p("  network. Run no checks: ProdCaptain runs every registered check after this")
-		p("  step, and only those results count. The registered check IDs: %s.", strings.Join(b.checks, " "))
+		if b.checksAfter {
+			p("  network. Run no checks: ProdCaptain runs every registered check after this")
+			p("  step, and only those results count. The registered check IDs: %s.", strings.Join(b.checks, " "))
+		} else {
+			p("  network. Run no checks: this workflow runs none after this step either, so")
+			p("  say in your output that none ran. The registered check IDs: %s.", strings.Join(b.checks, " "))
+		}
 	}
 	p("- No `git add`, commit, push, branch change or any `gh` write. ProdCaptain runs those afterwards.")
 	p("- Do not truncate findings, criteria or paths.")

@@ -5,7 +5,6 @@
 package guard
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -44,17 +43,20 @@ type Position struct {
 }
 
 // HeadLog is the evidence of HEAD's updates: its reflog's entry count and the
-// sha256 of the whole reflog. Every update of HEAD, or of the branch it is on,
-// adds an entry, even one that ends where it started.
+// sha256 of its entries. Every update of HEAD, or of the branch it is on, adds
+// an entry, even one that ends where it started. The zero HeadLog is no
+// reflog, and so no evidence.
 type HeadLog struct {
 	Entries int    `json:"entries"`
 	SHA256  string `json:"sha256"`
 }
 
-// record is what phase before writes: where git is, and HEAD's reflog.
+// record is what phase before writes: where git is, HEAD's reflog, and the
+// sha256 of the index's entries.
 type record struct {
 	Position
-	Log HeadLog `json:"head_log"`
+	Log   HeadLog `json:"head_log"`
+	Index string  `json:"index_sha256"`
 }
 
 // keyRe is a record's key: a plain name, as it becomes part of a file name.
@@ -67,10 +69,12 @@ var keyRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 //   - key (optional, "edit" by default): which record, when a workflow
 //     guards more than one edit step.
 //
-// The record is <run>/guards/no_git_moves-<key>.json: where git is, and HEAD's
-// reflog. Before an edit step it is written again on each run of the step;
-// after it, a moved HEAD, a changed branch or any update of HEAD during the
-// step fails the step, even one that ends where it started (P6).
+// The record is <run>/guards/no_git_moves-<key>.json: where git is, HEAD's
+// reflog and the index. Before an edit step it is written again on each run of
+// the step, and a worktree whose HEAD has no commit or no reflog is refused, as
+// its moves could not be told. After it, a moved HEAD, a changed branch, any
+// update of HEAD during the step, even one that ends where it started, or a
+// changed index fails the step (P6).
 func noGitMoves(ctx context.Context, in steps.Input) (steps.Result, error) {
 	key := in.With["key"]
 	if key == "" {
@@ -82,35 +86,49 @@ func noGitMoves(ctx context.Context, in steps.Input) (steps.Result, error) {
 	if in.RunDir == "" {
 		return steps.Result{}, errors.New("guard.no_git_moves needs a run folder for its record")
 	}
-	record := filepath.Join(in.RunDir, "guards", "no_git_moves-"+key+".json")
-	now, err := Where(ctx, in.ProjectRoot)
+	path := filepath.Join(in.RunDir, "guards", "no_git_moves-"+key+".json")
+	position, err := Where(ctx, in.ProjectRoot)
 	if err != nil {
 		return steps.Result{}, err
 	}
-	log, err := ReadHeadLog(ctx, in.ProjectRoot)
-	if err != nil {
+	now := record{Position: position}
+	if now.Head != "" { // git lists no reflog of a HEAD without a commit
+		if now.Log, err = ReadHeadLog(ctx, in.ProjectRoot); err != nil {
+			return steps.Result{}, err
+		}
+	}
+	if now.Index, err = readIndex(ctx, in.ProjectRoot); err != nil {
 		return steps.Result{}, err
 	}
 	captures := map[string]string{"head": now.Head, "branch": now.Branch}
 
 	switch phase := in.With["phase"]; phase {
 	case "before":
-		if err := writeRecord(record, now, log); err != nil {
+		resume := ", then `prodcaptain resume " + in.RunID() + "`"
+		if now.Head == "" {
+			return steps.Result{Outcome: steps.Failed("the worktree has no commit yet, so a move of HEAD could not be told",
+				"make the first commit"+resume), Output: position, Captures: captures}, nil
+		}
+		if now.Log == (HeadLog{}) {
+			return steps.Result{Outcome: steps.Failed("HEAD has no reflog, so a move of HEAD that ends where it started could not be told",
+				"run `git config core.logAllRefUpdates true` and `git reset --soft HEAD` in the worktree, which start one and change no file"+resume), Output: position, Captures: captures}, nil
+		}
+		if err := writeRecord(path, now); err != nil {
 			return steps.Result{}, err
 		}
-		return steps.Result{Outcome: steps.OK(), Output: now, Captures: captures}, nil
+		return steps.Result{Outcome: steps.OK(), Output: position, Captures: captures}, nil
 	case "after":
-		was, err := readRecord(record)
+		was, err := readRecord(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			return steps.Result{}, fmt.Errorf("no record of where git was before the edit step: run guard.no_git_moves with phase before first (key %q)", key)
 		}
 		if err != nil {
 			return steps.Result{}, err
 		}
-		out := map[string]Position{"before": was.Position, "after": now}
-		moves := Moves(was.Position, now)
-		if len(moves) == 0 && log != was.Log {
-			moves = append(moves, fmt.Sprintf("HEAD was updated during the step (its reflog went from %d to %d entries), though it ended at %s", was.Log.Entries, log.Entries, describe(now)))
+		out := map[string]Position{"before": was.Position, "after": position}
+		moves := Moves(was.Position, position)
+		if len(moves) == 0 && now.Log != was.Log {
+			moves = append(moves, fmt.Sprintf("HEAD was updated during the step (its reflog went from %d to %d entries), though it ended at %s", was.Log.Entries, now.Log.Entries, describe(position)))
 		}
 		if len(moves) > 0 {
 			// The step's record of HEAD's reflog can't be restored, so running
@@ -119,6 +137,15 @@ func noGitMoves(ctx context.Context, in steps.Input) (steps.Result, error) {
 			return steps.Result{
 				Outcome: steps.Failed("the agent moved git: "+strings.Join(moves, "; "),
 					"agents leave their edits uncommitted: put the worktree back at "+describe(was.Position)+", then "+in.AbandonThenRerun()),
+				Output: out, Captures: captures,
+			}, nil
+		}
+		if now.Index != was.Index {
+			// Only the index differs, and it can be put back: the step's edits
+			// need not be lost.
+			return steps.Result{
+				Outcome: steps.Failed("the agent changed git's index: agents stage nothing",
+					"put the index back as it was before the step (`git restore --staged .` in the worktree, when nothing was staged then), then `prodcaptain resume "+in.RunID()+"`; or "+in.AbandonThenRerun()),
 				Output: out, Captures: captures,
 			}, nil
 		}
@@ -183,22 +210,40 @@ func Where(ctx context.Context, dir string) (Position, error) {
 	return Position{Head: head, Branch: branch}, nil
 }
 
-// ReadHeadLog reads HEAD's reflog in the worktree at dir. A worktree whose
-// HEAD has no reflog yet has none of its entries.
+// ReadHeadLog reads HEAD's reflog in the worktree at dir, through git, as
+// where it is stored depends on the repository's ref format. HEAD must name a
+// commit. A HEAD with no reflog gives the zero HeadLog.
 func ReadHeadLog(ctx context.Context, dir string) (HeadLog, error) {
-	path, err := git(ctx, dir, "rev-parse", "--path-format=absolute", "--git-path", "logs/HEAD")
+	if _, err := git(ctx, dir, "reflog", "exists", "HEAD"); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 { // 1: no reflog
+			return HeadLog{}, nil
+		}
+		return HeadLog{}, err
+	}
+	out, err := git(ctx, dir, "reflog", "show", "--no-show-signature", "--format=%H %gs", "HEAD", "--")
 	if err != nil {
 		return HeadLog{}, err
 	}
-	data, err := os.ReadFile(path) // #nosec G304 -- the worktree's own reflog
-	if errors.Is(err, fs.ErrNotExist) {
+	if out == "" { // an emptied reflog is no evidence either
 		return HeadLog{}, nil
 	}
+	return HeadLog{Entries: strings.Count(out, "\n") + 1, SHA256: sha(out)}, nil
+}
+
+// readIndex is the sha256 of the index's entries in the worktree at dir: each
+// path's mode, object and stage, and not the file times git refreshes.
+func readIndex(ctx context.Context, dir string) (string, error) {
+	out, err := git(ctx, dir, "ls-files", "--stage", "-z", "--full-name", ":/")
 	if err != nil {
-		return HeadLog{}, fmt.Errorf("read HEAD's reflog: %w", err)
+		return "", err
 	}
-	sum := sha256.Sum256(data)
-	return HeadLog{Entries: bytes.Count(data, []byte("\n")), SHA256: hex.EncodeToString(sum[:])}, nil
+	return sha(out), nil
+}
+
+func sha(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
 }
 
 func git(ctx context.Context, dir string, args ...string) (string, error) {
@@ -218,11 +263,11 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-func writeRecord(path string, p Position, log HeadLog) error {
+func writeRecord(path string, r record) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(record{Position: p, Log: log}, "", "  ")
+	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return err
 	}

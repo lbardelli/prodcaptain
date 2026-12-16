@@ -153,25 +153,23 @@ func (e *BillingError) Error() string {
 // CheckBilling is the billing check before every launch (P9, OldFactory
 // selection.go:812-859). It refuses while any API-billing variable is set,
 // even to an empty value, unless allowAPIBilling; such a launch then keeps
-// those variables. Otherwise the provider must report a subscription sign-in:
-// `claude auth status` exiting 0 with authMethod claude.ai, or `codex login
-// status` exiting 0 with "Logged in using ChatGPT". The status command runs with the
-// environment the agent will get. It returns the names to drop from the
-// agent's environment.
+// those variables. The provider's own status command, run with the environment
+// the agent will get, must then report a sign-in, whatever is allowed:
+// `claude auth status` or `codex login status` exiting 0. Without
+// allowAPIBilling that sign-in must be a subscription: authMethod claude.ai,
+// or "Logged in using ChatGPT". With it, any sign-in the command reports will
+// do. It returns the names to drop from the agent's environment.
 func CheckBilling(ctx context.Context, provider string, env []string, allowAPIBilling bool, status Status) (drop []string, err error) {
 	if provider != Claude && provider != Codex {
 		return nil, &BillingError{Provider: provider, Reason: "unknown provider", Next: "pin the role to claude or codex"}
 	}
-	if set := BillingVars(env); len(set) > 0 {
-		if allowAPIBilling {
-			return Dropped(env, true), nil
-		}
+	if set := BillingVars(env); len(set) > 0 && !allowAPIBilling {
 		return nil, &BillingError{Provider: provider,
 			Reason: "API billing variables are set: " + strings.Join(set, ", "),
 			Next:   "unset them (`unset " + strings.Join(set, " ") + "`) to run on your subscription, or set billing.allow_api_billing in the project's profile"}
 	}
-	drop = Dropped(env, false)
-	child := CleanEnv(env, false)
+	drop = Dropped(env, allowAPIBilling)
+	child := CleanEnv(env, allowAPIBilling)
 	switch provider {
 	case Claude:
 		exit, stdout, stderr, err := status(ctx, child, Claude, "auth", "status")
@@ -185,11 +183,15 @@ func CheckBilling(ctx context.Context, provider string, env []string, allowAPIBi
 		if json.Unmarshal([]byte(stdout), &st) != nil {
 			return nil, &BillingError{Provider: Claude, Reason: fmt.Sprintf("`claude auth status` exited %d without a status document: %s", exit, firstLine(stdout, stderr)), Next: "sign in with `claude auth login`"}
 		}
-		if exit != 0 || (st.LoggedIn != nil && !*st.LoggedIn) || st.AuthMethod != "claude.ai" {
-			method := st.AuthMethod
-			if method == "" {
-				method = "none"
-			}
+		method := st.AuthMethod
+		if method == "" {
+			method = "none"
+		}
+		signedIn := exit == 0 && (st.LoggedIn == nil || *st.LoggedIn) && method != "none"
+		if allowAPIBilling && !signedIn {
+			return nil, &BillingError{Provider: Claude, Reason: fmt.Sprintf("Claude Code is not signed in (`claude auth status` exited %d, authMethod %s)", exit, method), Next: "sign in with `claude auth login`, or set your API key's variable to a value"}
+		}
+		if !allowAPIBilling && (!signedIn || method != "claude.ai") {
 			return nil, &BillingError{Provider: Claude, Reason: fmt.Sprintf("Claude Code is not signed in with a Claude subscription (`claude auth status` exited %d, authMethod %s)", exit, method), Next: "sign in with `claude auth login` using your Claude subscription"}
 		}
 	case Codex:
@@ -197,7 +199,10 @@ func CheckBilling(ctx context.Context, provider string, env []string, allowAPIBi
 		if err != nil {
 			return nil, fmt.Errorf("billing check for codex: run `codex login status`: %w", err)
 		}
-		if exit != 0 || !strings.Contains(stdout+"\n"+stderr, "Logged in using ChatGPT") {
+		if allowAPIBilling && exit != 0 {
+			return nil, &BillingError{Provider: Codex, Reason: fmt.Sprintf("Codex is not signed in (`codex login status` exited %d: %s)", exit, firstLine(stdout, stderr)), Next: "sign in with `codex login`, or store an API key with `codex login --with-api-key`: a key's variable alone is no sign-in"}
+		}
+		if !allowAPIBilling && (exit != 0 || !strings.Contains(stdout+"\n"+stderr, "Logged in using ChatGPT")) {
 			return nil, &BillingError{Provider: Codex, Reason: fmt.Sprintf("Codex is not signed in with ChatGPT (`codex login status` exited %d: %s)", exit, firstLine(stdout, stderr)), Next: "sign in with `codex login` using your ChatGPT plan"}
 		}
 	}

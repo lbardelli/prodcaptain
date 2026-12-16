@@ -91,11 +91,40 @@ func (s *payloadStore) write(text string, path []string, seq int64, name string)
 	if file, ok := s.written[hash]; ok {
 		return file, nil
 	}
+	// The hash keeps apart two fields of one event whose names sanitize alike.
+	file, err := writeStepFile(s.root, path, fmt.Sprintf("%d-%s-%x.txt", seq, SanitizeWorkflowName(name), hash[:4]), text)
+	if err != nil {
+		return "", err
+	}
+	s.written[hash] = file
+	return file, nil
+}
+
+// stepOutput is the name of a built-in's JSON result in its step's folder.
+const stepOutput = "output.json"
+
+// WriteStepOutput writes a built-in's JSON result to output.json in the folder
+// of the step that prefix names, under steps/ in the run folder runDir: the
+// folder of the step's other files, one per loop iteration. A later attempt of
+// the step replaces it.
+func WriteStepOutput(runDir, prefix string, output any) error {
+	data, err := json.MarshalIndent(output, "", "  ")
+	if err != nil {
+		return err
+	}
+	_, err = writeStepFile(runDir, prefixPath(prefix), stepOutput, string(data)+"\n")
+	return err
+}
+
+// writeStepFile writes text to the file name in the folder of the step at
+// path, and returns the file's path in the run folder runDir. A link that
+// leaves the run folder is not followed.
+func writeStepFile(runDir string, path []string, name, text string) (string, error) {
 	folder := "steps"
 	for _, token := range path {
 		folder = filepath.Join(folder, SanitizeWorkflowName(token))
 	}
-	root, err := os.OpenRoot(s.root)
+	root, err := os.OpenRoot(runDir)
 	if err != nil {
 		return "", err
 	}
@@ -103,12 +132,10 @@ func (s *payloadStore) write(text string, path []string, seq int64, name string)
 	if err := root.MkdirAll(folder, 0o750); err != nil {
 		return "", err
 	}
-	// The hash keeps apart two fields of one event whose names sanitize alike.
-	file := filepath.Join(folder, fmt.Sprintf("%d-%s-%x.txt", seq, SanitizeWorkflowName(name), hash[:4]))
+	file := filepath.Join(folder, name)
 	if err := writeFileAtomic(root, file, text); err != nil {
 		return "", err
 	}
-	s.written[hash] = file
 	return file, nil
 }
 

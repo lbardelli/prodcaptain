@@ -103,6 +103,15 @@ func validate(_ context.Context, in steps.Input) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, fmt.Errorf("read the handoff: %w", err)
 	}
+	invalid := func(fault error) (steps.Result, error) {
+		return steps.Result{Outcome: steps.Failed("the handoff at "+rel+" is invalid: "+fault.Error(), fix)}, nil
+	}
+	// Parsed here first: to the validator, a document that is not JSON is an
+	// error like an unreadable schema, which no new handoff fixes.
+	var doc any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return invalid(fmt.Errorf("not a JSON document: %w", err))
+	}
 	schemas, err := Content(in.RunDir)
 	if err != nil {
 		return steps.Result{}, err
@@ -112,11 +121,11 @@ func validate(_ context.Context, in steps.Input) (steps.Result, error) {
 		if !errors.As(err, &faults) {
 			return steps.Result{}, err
 		}
-		return steps.Result{Outcome: steps.Failed("the handoff at "+rel+" is invalid: "+faults.Error(), fix)}, nil
+		return invalid(faults)
 	}
 	var h Handoff
 	if err := json.Unmarshal(data, &h); err != nil {
-		return steps.Result{}, fmt.Errorf("read the handoff: %w", err)
+		return invalid(err) // a repeated key, say, whose first value has the wrong type
 	}
 	if err := writeFile(filepath.Join(in.RunDir, File), data); err != nil {
 		return steps.Result{}, err

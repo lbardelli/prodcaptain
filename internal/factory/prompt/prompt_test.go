@@ -10,10 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"prodcaptain"
 	"prodcaptain/internal/engine/config"
@@ -91,7 +94,7 @@ func setupIn(t *testing.T, provider, worktree string, extra fstest.MapFS) steps.
 		t.Fatal(err)
 	}
 	return steps.Input{StepID: "compose", ProjectRoot: worktree, WorkingDir: worktree, RunDir: dir,
-		With: map[string]string{"skill": "develop-gh", "inputs": "issue.json", "args": "12"}}
+		With: map[string]string{"skill": "develop-gh", "inputs": "issue.json", "args": "12", "checks_after": "false"}}
 }
 
 func TestPromptComposeWritesTheFactoryContract(t *testing.T) {
@@ -162,11 +165,17 @@ func TestPromptComposeWritesTheFactoryContract(t *testing.T) {
 }
 
 // This build has no `prodcaptain check`, so no role, Claude's or Codex's, is told
-// to run it, even with registered checks.
+// to run it, even with registered checks. The prompt promises checks after the
+// step only when the workflow says it runs them.
 func TestPromptComposeRunsNoChecks(t *testing.T) {
-	for _, provider := range []string{"claude", "codex"} {
-		t.Run(provider, func(t *testing.T) {
+	const promise = "ProdCaptain runs every registered check after this"
+	for _, tc := range []struct{ provider, after string }{
+		{"claude", "false"}, {"claude", "true"}, {"codex", "false"}, {"codex", "true"},
+	} {
+		provider := tc.provider
+		t.Run(provider+" checks after "+tc.after, func(t *testing.T) {
 			in := setup(t, provider)
+			in.With["checks_after"] = tc.after
 			res, err := compose(context.Background(), in)
 			if err != nil || res.Outcome.Status != steps.StatusOK {
 				t.Fatalf("prompt.compose = %+v, %v", res.Outcome, err)
@@ -174,6 +183,47 @@ func TestPromptComposeRunsNoChecks(t *testing.T) {
 			text := res.Captures["prompt"]
 			if strings.Contains(text, "prodcaptain check") || !strings.Contains(text, "Run no checks") || !strings.Contains(text, "The registered check IDs: go-test go-vet.") {
 				t.Errorf("the %s prompt offers a check command, or doesn't say to run no checks:\n%s", provider, text)
+			}
+			if after := tc.after == "true"; strings.Contains(text, promise) != after || strings.Contains(text, "this workflow runs none after this step") == after {
+				t.Errorf("checks after the step: %s, but the prompt says otherwise:\n%s", tc.after, text)
+			}
+		})
+	}
+}
+
+// handoffPathRe matches each handoff path a prompt names, but not the schema
+// schemas/handoff.json.
+var handoffPathRe = regexp.MustCompile("[^\\s`]*runs/[^\\s`]*handoff\\.json")
+
+// With the shipped skills that edit code, a prompt names one handoff path, the
+// one handoff.validate reads, and no check command this build lacks or check
+// run the workflow doesn't have.
+func TestPromptComposeAgreesWithTheShippedSkills(t *testing.T) {
+	for _, skill := range []string{"develop-gh", "implement-cr"} {
+		t.Run(skill, func(t *testing.T) {
+			data, err := fs.ReadFile(prodcaptain.Content, "skills/"+skill+"/SKILL.md")
+			if err != nil {
+				t.Fatal(err)
+			}
+			worktree := t.TempDir()
+			if out, err := exec.Command("git", "init", "-q", worktree).CombinedOutput(); err != nil {
+				t.Fatalf("git init: %v: %s", err, out)
+			}
+			in := setupIn(t, "claude", worktree, fstest.MapFS{"skills/" + skill + "/SKILL.md": {Data: data}})
+			in.With["skill"] = skill
+			res, err := compose(context.Background(), in)
+			if err != nil || res.Outcome.Status != steps.StatusOK {
+				t.Fatalf("prompt.compose = %+v, %v", res.Outcome, err)
+			}
+			text := res.Captures["prompt"]
+			want := handoff.Rel(filepath.Base(in.RunDir))
+			if got := handoffPathRe.FindAllString(text, -1); len(got) != 1 || got[0] != want {
+				t.Errorf("the prompt names the handoff paths %q, want only %s", got, want)
+			}
+			for _, stale := range []string{"factory check", "runs every check again", "`secret-scan` check covers"} {
+				if strings.Contains(text, stale) {
+					t.Errorf("the prompt says %q, which this build or workflow doesn't do", stale)
+				}
 			}
 		})
 	}
@@ -197,7 +247,7 @@ func TestPromptComposeInlinesTheSkillsReferences(t *testing.T) {
 		t.Fatalf("git init: %v: %s", err, out)
 	}
 	in := setupIn(t, "claude", worktree, shipped)
-	in.With = map[string]string{"skill": "plan-to-issues"}
+	in.With = map[string]string{"skill": "plan-to-issues", "checks_after": "false"}
 	res, err := compose(context.Background(), in)
 	if err != nil || res.Outcome.Status != steps.StatusOK {
 		t.Fatalf("prompt.compose = %+v, %v", res.Outcome, err)
@@ -233,7 +283,7 @@ func TestPromptComposeSkipsOptionalAndOtherRequires(t *testing.T) {
 		"skills/demo/SKILL.md":           {Data: []byte(skill)},
 		"skills/demo/references/here.md": {Data: []byte("HERE\n")},
 	})
-	in.With = map[string]string{"skill": "demo"}
+	in.With = map[string]string{"skill": "demo", "checks_after": "false"}
 	res, err := compose(context.Background(), in)
 	if err != nil || res.Outcome.Status != steps.StatusOK {
 		t.Fatalf("prompt.compose = %+v, %v", res.Outcome, err)
@@ -245,7 +295,8 @@ func TestPromptComposeSkipsOptionalAndOtherRequires(t *testing.T) {
 }
 
 // Linked worktrees of one repository share its info/exclude: their runs can
-// compose at once, and each succeeds with .prodcaptain/ excluded once.
+// compose at once, while another tool adds its own lines, and each succeeds
+// with .prodcaptain/ excluded and no other line lost.
 func TestPromptComposeConcurrentlyInLinkedWorktrees(t *testing.T) {
 	primary := t.TempDir()
 	linked := filepath.Join(t.TempDir(), "linked")
@@ -263,6 +314,7 @@ func TestPromptComposeConcurrentlyInLinkedWorktrees(t *testing.T) {
 	ins := []steps.Input{setupIn(t, "claude", primary, nil), setupIn(t, "claude", linked, nil)}
 	info := filepath.Join(primary, ".git", "info")
 	exclude := filepath.Join(info, "exclude")
+	const otherLines = 50
 	for round := range 20 {
 		// Each round starts with no .prodcaptain/ line, so both runs update it.
 		if err := os.WriteFile(exclude, []byte("# git ls-files --others --exclude-from=.git/info/exclude\n"), 0o644); err != nil { // #nosec G306 -- git's own file mode
@@ -283,6 +335,23 @@ func TestPromptComposeConcurrentlyInLinkedWorktrees(t *testing.T) {
 				errs[i] = err
 			}()
 		}
+		wg.Add(1)
+		go func() { // another tool, adding entries of its own as `>>` does
+			defer wg.Done()
+			<-start
+			for i := range otherLines {
+				f, err := os.OpenFile(exclude, os.O_APPEND|os.O_WRONLY, 0)
+				if err != nil {
+					t.Errorf("round %d: open info/exclude: %v", round, err)
+					return
+				}
+				if _, err := fmt.Fprintf(f, "other-%d/\n", i); err != nil {
+					t.Errorf("round %d: add to info/exclude: %v", round, err)
+				}
+				_ = f.Close()
+				time.Sleep(200 * time.Microsecond) // spreads the lines over the runs' updates
+			}
+		}()
 		close(start)
 		wg.Wait()
 		for i, err := range errs {
@@ -291,8 +360,15 @@ func TestPromptComposeConcurrentlyInLinkedWorktrees(t *testing.T) {
 			}
 		}
 		data, err := os.ReadFile(exclude)
-		if err != nil || strings.Count(string(data), ".prodcaptain/\n") != 1 {
-			t.Fatalf("round %d: info/exclude = %q (%v), want one .prodcaptain/ line", round, data, err)
+		lines := strings.Split(string(data), "\n")
+		// Both runs may have added the line, each before it saw the other's.
+		if err != nil || !slices.Contains(lines, ".prodcaptain/") {
+			t.Fatalf("round %d: info/exclude = %q (%v), want a .prodcaptain/ line", round, data, err)
+		}
+		for i := range otherLines {
+			if want := fmt.Sprintf("other-%d/", i); !slices.Contains(lines, want) {
+				t.Fatalf("round %d: info/exclude lost the line %s: %q", round, want, data)
+			}
 		}
 	}
 	entries, err := os.ReadDir(info)
@@ -321,10 +397,12 @@ func TestPromptComposeRefuses(t *testing.T) {
 		{"an unknown skill", map[string]string{"skill": "nope"}, "no skill nope", "end the run with `prodcaptain abandon "},
 		{"a missing input", map[string]string{"skill": "develop-gh", "inputs": "issue.json, gone.json"}, "missing inputs: gone.json", "`prodcaptain resume "},
 		{"an input outside the worktree", map[string]string{"skill": "develop-gh", "inputs": "../x"}, "", ""},
+		{"no word on later checks", map[string]string{"skill": "develop-gh", "checks_after": ""}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := setup(t, "claude")
-			in.With = tc.with
+			in.With = map[string]string{"checks_after": "false"}
+			maps.Copy(in.With, tc.with)
 			res, err := compose(context.Background(), in)
 			if tc.failed == "" {
 				if err == nil {

@@ -32,12 +32,14 @@ func (s *statusStub) run(_ context.Context, env []string, name string, args ...s
 
 const (
 	claudeSubscription = `{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty"}`
+	claudeAPIKey       = `{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty","apiKeySource":"ANTHROPIC_API_KEY"}`
 	codexSubscription  = "Logged in using ChatGPT\n"
 )
 
 // TestBillingRefusesAPIKey: a launch is refused while any API-billing
 // variable is set, even to an empty value, unless billing.allow_api_billing
-// is set; otherwise the provider must report a subscription sign-in (P9).
+// is set. The provider must then report a sign-in: a subscription, or with
+// billing.allow_api_billing any sign-in (P9).
 func TestBillingRefusesAPIKey(t *testing.T) {
 	base := []string{"PATH=/usr/bin:/bin", "HOME=/home/op"}
 	for _, name := range []string{
@@ -59,10 +61,15 @@ func TestBillingRefusesAPIKey(t *testing.T) {
 					}
 				})
 				t.Run(fmt.Sprintf("%s %s=%q allowed", provider, name, value), func(t *testing.T) {
-					stub := &statusStub{}
+					stub := &statusStub{stdout: claudeAPIKey}
 					drop, err := CheckBilling(context.Background(), provider, env, true, stub.run)
 					if err != nil {
 						t.Fatalf("CheckBilling with allow_api_billing = %v", err)
+					}
+					// Its own provider's status decided it, in the environment the
+					// agent gets.
+					if len(stub.calls) != 1 || !strings.HasPrefix(stub.calls[0], provider+" ") || !slices.Contains(stub.envs[0], name+"="+value) {
+						t.Errorf("status calls = %v with %v, want one of %s with %s", stub.calls, stub.envs, provider, name)
 					}
 					if slices.Contains(drop, name) {
 						t.Errorf("allowed API billing still drops %s: %v", name, drop)
@@ -76,41 +83,46 @@ func TestBillingRefusesAPIKey(t *testing.T) {
 		name, provider string
 		stub           statusStub
 		refused        string // in the reason; "" passes
+		refusedAPI     string // the same, with billing.allow_api_billing
 	}{
-		{"claude subscription", Claude, statusStub{stdout: claudeSubscription}, ""},
-		{"claude API key sign-in", Claude, statusStub{stdout: `{"loggedIn":true,"authMethod":"api_key"}`}, "authMethod api_key"},
-		{"claude signed out", Claude, statusStub{exit: 1, stdout: `{"loggedIn":false,"authMethod":"none"}`}, "not signed in"},
-		{"claude status failed with subscription output", Claude, statusStub{exit: 1, stdout: claudeSubscription}, "exited 1"},
-		{"claude status not JSON", Claude, statusStub{exit: 1, stdout: "error: unknown command\n"}, "without a status document"},
-		{"codex ChatGPT", Codex, statusStub{stdout: codexSubscription}, ""},
-		{"codex API key", Codex, statusStub{stdout: "Logged in using an API key - sk-***\n"}, "not signed in with ChatGPT"},
-		{"codex signed out", Codex, statusStub{exit: 1, stdout: "Not logged in\n"}, "exited 1"},
+		{"claude subscription", Claude, statusStub{stdout: claudeSubscription}, "", ""},
+		{"claude API key sign-in", Claude, statusStub{stdout: claudeAPIKey}, "authMethod api_key", ""},
+		{"claude cloud provider", Claude, statusStub{stdout: `{"loggedIn":true,"authMethod":"third_party","apiProvider":"bedrock"}`}, "authMethod third_party", ""},
+		{"claude signed out", Claude, statusStub{exit: 1, stdout: `{"loggedIn":false,"authMethod":"none"}`}, "not signed in", "not signed in"},
+		{"claude signed out, exit 0", Claude, statusStub{stdout: `{"loggedIn":false,"authMethod":"none"}`}, "not signed in", "not signed in"},
+		{"claude status failed with subscription output", Claude, statusStub{exit: 1, stdout: claudeSubscription}, "exited 1", "exited 1"},
+		{"claude status not JSON", Claude, statusStub{exit: 1, stdout: "error: unknown command\n"}, "without a status document", "without a status document"},
+		{"codex ChatGPT", Codex, statusStub{stdout: codexSubscription}, "", ""},
+		{"codex API key", Codex, statusStub{stdout: "Logged in using an API key - sk-***\n"}, "not signed in with ChatGPT", ""},
+		{"codex signed out", Codex, statusStub{exit: 1, stdout: "Not logged in\n"}, "exited 1", "exited 1"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			stub := tc.stub
-			env := append(slices.Clone(base), "GH_TOKEN=gho_x")
-			drop, err := CheckBilling(context.Background(), tc.provider, env, false, stub.run)
-			if tc.refused == "" {
-				if err != nil {
-					t.Fatalf("CheckBilling = %v, want a pass", err)
+		for allow, refused := range map[bool]string{false: tc.refused, true: tc.refusedAPI} {
+			t.Run(fmt.Sprintf("%s, API billing allowed %v", tc.name, allow), func(t *testing.T) {
+				stub := tc.stub
+				env := append(slices.Clone(base), "GH_TOKEN=gho_x")
+				drop, err := CheckBilling(context.Background(), tc.provider, env, allow, stub.run)
+				if refused == "" {
+					if err != nil {
+						t.Fatalf("CheckBilling = %v, want a pass", err)
+					}
+					if !slices.Contains(drop, "GH_TOKEN") {
+						t.Errorf("drop = %v, want GH_TOKEN", drop)
+					}
+				} else {
+					var be *BillingError
+					if !errors.As(err, &be) || !strings.Contains(be.Reason, refused) {
+						t.Fatalf("CheckBilling = %v, want a BillingError with %q", err, refused)
+					}
 				}
-				if !slices.Contains(drop, "GH_TOKEN") {
-					t.Errorf("drop = %v, want GH_TOKEN", drop)
+				want := map[string]string{Claude: "claude auth status", Codex: "codex login status"}[tc.provider]
+				if len(stub.calls) != 1 || stub.calls[0] != want {
+					t.Fatalf("status calls = %v, want [%s]", stub.calls, want)
 				}
-			} else {
-				var be *BillingError
-				if !errors.As(err, &be) || !strings.Contains(be.Reason, tc.refused) {
-					t.Fatalf("CheckBilling = %v, want a BillingError with %q", err, tc.refused)
+				if slices.ContainsFunc(stub.envs[0], func(e string) bool { return strings.HasPrefix(e, "GH_TOKEN=") }) {
+					t.Errorf("the status command got GH_TOKEN: %v", stub.envs[0])
 				}
-			}
-			want := map[string]string{Claude: "claude auth status", Codex: "codex login status"}[tc.provider]
-			if len(stub.calls) != 1 || stub.calls[0] != want {
-				t.Fatalf("status calls = %v, want [%s]", stub.calls, want)
-			}
-			if slices.ContainsFunc(stub.envs[0], func(e string) bool { return strings.HasPrefix(e, "GH_TOKEN=") }) {
-				t.Errorf("the status command got GH_TOKEN: %v", stub.envs[0])
-			}
-		})
+			})
+		}
 	}
 
 	t.Run("status command that can't run", func(t *testing.T) {

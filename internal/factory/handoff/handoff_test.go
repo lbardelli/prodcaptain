@@ -58,19 +58,16 @@ func TestHandoffValidate(t *testing.T) {
 		{"done", done, steps.StatusOK, "", true},
 		{"blocked parks the run", blocked, steps.StatusBlocked, "unapproved contract change: docs/brief.md", true},
 		{"missing", "", steps.StatusFailed, "wrote no handoff", false},
-		{"not JSON", "{", steps.StatusFailed, "", false},
+		{"not JSON", "{", steps.StatusFailed, "is invalid: not a JSON document", false},
+		{"text after the JSON", done + " done", steps.StatusFailed, "is invalid: not a JSON document", false},
+		{"blank", "\n", steps.StatusFailed, "is invalid: not a JSON document", false},
+		{"a repeated key of the wrong type", `{"status":1,` + done[1:], steps.StatusFailed, "is invalid", false},
 		{"schema fault", `{"status":"finished","reason":null,"summary":"s","addressed_ids":[],"db_changes":[],"operator_actions":[]}`, steps.StatusFailed, "$.status", false},
 		{"done with a reason", `{"status":"done","reason":"r","summary":"s","addressed_ids":[],"db_changes":[],"operator_actions":[]}`, steps.StatusFailed, "$.reason", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := setup(t, tc.doc)
 			res, err := validate(context.Background(), in)
-			if tc.name == "not JSON" {
-				if err == nil {
-					t.Fatalf("handoff.validate decided %+v on a file that is not JSON", res.Outcome)
-				}
-				return
-			}
 			if err != nil {
 				t.Fatal(err)
 			}
