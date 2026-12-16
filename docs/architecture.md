@@ -63,7 +63,7 @@ There are four kinds of process. None is long-lived unless a run is active ([ADR
 | --- | --- | --- | --- |
 | `prodcaptain <command> [--json]` (CLI) | the operator, scripts or the extension | one command | nothing: it validates, writes files and starts a driver. It is also the extension's only API. |
 | `prodcaptain watch --json` | the extension, one per VS Code window; the operator, for a live view | until its stdin closes or its parent dies | nothing: it only reads run folders, and accepts no requests |
-| Run driver, `prodcaptain internal drive <run-dir>` | `run`, `resume`, `approve`, `answer`, `rerun` | until the run completes, fails, is stopped, or needs a person | the run lock (`flock`); the worktree claim when the workflow edits files |
+| Run driver, `prodcaptain internal drive <run-dir> <state>` | `run`, `resume`, `approve`, `answer`, `rerun` | until the run completes, fails, is stopped, or needs a person | the run lock (`flock`); the worktree claim when the workflow edits files |
 | Attach, `prodcaptain resume <run-id> --attach` | a VS Code terminal opened by the extension, or the operator in any terminal | one interactive step | the run lock, while the interactive agent runs in the foreground terminal |
 
 Rules:

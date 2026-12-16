@@ -1,0 +1,283 @@
+package runs
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/engine/runlock"
+	"prodcaptain/internal/engine/stateio"
+)
+
+// The statuses a run shows (journey J5.1). A parked run shows its park's
+// kind: approval, form, terminal, blocked or quota.
+const (
+	Running     = "running"
+	Interrupted = "interrupted"
+	Stopped     = "stopped"
+	Failed      = "failed"
+	Completed   = "completed"
+	Abandoned   = "abandoned"
+)
+
+// The actions a run's status allows.
+const (
+	ActionStop    = "stop"
+	ActionResume  = "resume"
+	ActionRerun   = "rerun"
+	ActionAbandon = "abandon"
+)
+
+// Info is what a run shows: its run.json, its status and the actions that
+// status allows.
+type Info struct {
+	Run
+	Dir    string `json:"dir"`
+	Status string `json:"status"`
+	// Reason says why the run failed or stopped, when it is known.
+	Reason string      `json:"reason,omitempty"`
+	Park   *model.Park `json:"park,omitempty"`
+	// Step is the step the run is at, or was at when it ended.
+	Step string `json:"step,omitempty"`
+	// PID is the driver's, while the run is running.
+	PID     int      `json:"pid,omitempty"`
+	Actions []string `json:"actions"`
+
+	driver *model.ProcessIdentity
+	stamp  string // the observation's
+}
+
+// Status works out the status of the run in dir (ADR-002): running while a
+// process holds the run lock, interrupted when the state says running and no
+// process holds it, else what the state records. The state is read while the
+// lock is free and this process holds it, so a driver that ends meanwhile is
+// never seen as one that died.
+func Status(dir string) (Info, error) {
+	run, err := ReadRun(dir)
+	if err != nil {
+		return Info{}, err
+	}
+	s, err := observe(dir)
+	if err != nil {
+		return Info{}, err
+	}
+	return describe(run, dir, s), nil
+}
+
+// observation is what a run's folder says at one moment: its state, its closed
+// marker, and whether a process holds its lock.
+type observation struct {
+	state  model.RunState
+	stamp  string // names the state file read, as stateStamp does
+	closed bool
+	held   bool
+	pid    int // the lock holder's, as the lock file says
+}
+
+// describe is the run's Info from what its folder says.
+func describe(run Run, dir string, s observation) Info {
+	l := s.state.Lifecycle
+	info := Info{Run: run, Dir: dir, Step: currentStep(&s.state), Reason: l.StatusReason, driver: l.Driver, stamp: s.stamp}
+	if info.Reason == "" {
+		info.Reason = s.state.FailureReason
+	}
+	switch {
+	case s.held:
+		info.Status, info.PID, info.Reason = Running, s.pid, ""
+		if l.Driver != nil {
+			info.PID = l.Driver.PID
+		}
+	case s.state.Completed || l.Status == model.StatusCompleted:
+		info.Status, info.Reason = Completed, ""
+	case s.closed || l.Status == model.StatusAbandoned:
+		info.Status = Abandoned
+	case l.Status == model.StatusParked && l.Park != nil:
+		info.Status, info.Park = string(l.Park.Kind), l.Park
+	case l.Status == model.StatusStopped:
+		info.Status, info.Park = Stopped, l.Park
+	case l.Status == model.StatusFailed:
+		info.Status = Failed
+	default: // running, or no status: the driver died
+		info.Status = Interrupted
+	}
+	info.Actions = actions(info.Status, info.Park)
+	return info
+}
+
+// actions are what a status, and the park a parked or stopped run keeps,
+// allow (architecture, Run lifecycle). Approve, answer and attach come in
+// later stages; until then a run at an interactive step can't be resumed.
+func actions(status string, park *model.Park) []string {
+	terminal := park != nil && park.Kind == model.ParkTerminal
+	switch {
+	case status == Running:
+		return []string{ActionStop}
+	case status == Completed || status == Abandoned:
+		return []string{ActionRerun}
+	case (status == Stopped || status == Failed) && terminal:
+		return []string{ActionRerun, ActionAbandon}
+	case status == Stopped || status == Failed:
+		return []string{ActionResume, ActionRerun, ActionAbandon}
+	case terminal:
+		return []string{ActionStop, ActionAbandon}
+	default: // interrupted, or parked
+		return []string{ActionResume, ActionStop, ActionAbandon}
+	}
+}
+
+// List returns every run under home, the newest first.
+func List(home string) ([]Info, error) {
+	matches, err := filepath.Glob(filepath.Join(escapeGlob(RunsDir(home)), "*", "*", RunFile))
+	if err != nil {
+		return nil, err
+	}
+	infos := []Info{}
+	for _, m := range matches {
+		info, err := Status(filepath.Dir(m))
+		if err != nil {
+			return nil, fmt.Errorf("run %s: %w", filepath.Dir(m), err)
+		}
+		infos = append(infos, info)
+	}
+	slices.SortFunc(infos, func(a, b Info) int { return b.CreatedAt.Compare(a.CreatedAt) })
+	return infos, nil
+}
+
+// Follow reports the run's status each time it changes, until the run is no
+// longer running, and returns the status it ended with.
+func Follow(dir string, every time.Duration, report func(Info)) (Info, error) {
+	last := ""
+	for {
+		info, err := Status(dir)
+		if err != nil {
+			return info, err
+		}
+		if key := info.Status + "\x00" + info.Step; key != last {
+			last = key
+			report(info)
+		}
+		if info.Status != Running {
+			return info, nil
+		}
+		time.Sleep(every)
+	}
+}
+
+// readState reads the run's state.json; none yet is an empty state.
+func readState(dir string) (model.RunState, error) {
+	path := filepath.Join(dir, StateFile)
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return model.RunState{}, nil
+	}
+	return stateio.ReadState(path)
+}
+
+// currentStep is the ID of the step the state is at, nested steps included.
+func currentStep(state *model.RunState) string {
+	if state.CurrentStep.Nested == nil {
+		return state.CurrentStep.StepID
+	}
+	var ids []string
+	for n := state.CurrentStep.Nested; n != nil; n = n.Child {
+		if n.StepID != "" {
+			ids = append(ids, n.StepID)
+		}
+	}
+	return strings.Join(ids, "/")
+}
+
+// stateStamp names the run's state file as it is now. Every write of the state
+// replaces its file, so two equal stamps mean nothing was written between them,
+// which equal contents don't: a run stopped, resumed and stopped again may
+// record the same state twice.
+func stateStamp(dir string) (string, error) {
+	info, err := os.Stat(filepath.Join(dir, StateFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "none", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "", fmt.Errorf("no inode for %s", filepath.Join(dir, StateFile))
+	}
+	return fmt.Sprintf("%d-%d", stat.Ino, info.ModTime().UnixNano()), nil
+}
+
+// readSnapshot reads the run's state and closed marker, as they are now. The
+// stamp comes first: a write during the read leaves it older than the state,
+// so a driver given it refuses the run.
+func readSnapshot(dir string) (observation, error) {
+	stamp, err := stateStamp(dir)
+	if err != nil {
+		return observation{}, err
+	}
+	state, err := readState(dir)
+	if err != nil {
+		return observation{}, err
+	}
+	closed, err := runlock.IsClosed(dir)
+	return observation{state: state, stamp: stamp, closed: closed}, err
+}
+
+// observe reads the run's folder coherently with the run lock. It asks for
+// the lock itself, without waiting, rather than trust the PID in the lock
+// file: a driver that died leaves its PID behind, and another process may
+// have that PID now. With the lock free, it reads the state while holding the
+// lock, so no driver starts or ends during the read; with no lock file, it
+// reads the state and checks that no driver created one meanwhile.
+func observe(dir string) (observation, error) {
+	path := filepath.Join(dir, "lock")
+	for range 100 {
+		s, again, err := observeOnce(dir, path)
+		if err != nil || !again {
+			return s, err
+		}
+	}
+	return observation{}, errors.New("the run lock keeps changing; retry")
+}
+
+// observeOnce is one try of observe; again asks for another, when the lock
+// file changed during this one.
+func observeOnce(dir, path string) (s observation, again bool, err error) {
+	f, err := os.Open(path) // #nosec G304 -- the run's lock
+	if errors.Is(err, fs.ErrNotExist) {
+		s, err = readSnapshot(dir)
+		_, statErr := os.Lstat(path)
+		return s, err == nil && !errors.Is(statErr, fs.ErrNotExist), err
+	}
+	if err != nil {
+		return s, false, err
+	}
+	defer func() { _ = f.Close() }()
+	fd := int(f.Fd()) // #nosec G115 -- a live descriptor
+	if lockErr := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); lockErr != nil {
+		if !errors.Is(lockErr, syscall.EWOULDBLOCK) && !errors.Is(lockErr, syscall.EAGAIN) {
+			return s, false, fmt.Errorf("check the run lock: %w", lockErr)
+		}
+		data, _ := os.ReadFile(path) // #nosec G304 -- the run's lock
+		s, err = readSnapshot(dir)
+		s.held = true
+		s.pid, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+		return s, false, err
+	}
+	defer func() { _ = syscall.Flock(fd, syscall.LOCK_UN) }()
+	// A driver that ended removed the file this one locked, and the next may
+	// hold a new one.
+	opened, statErr := f.Stat()
+	current, pathErr := os.Lstat(path)
+	if statErr != nil || pathErr != nil || !os.SameFile(opened, current) {
+		return s, true, nil
+	}
+	s, err = readSnapshot(dir)
+	return s, false, err
+}

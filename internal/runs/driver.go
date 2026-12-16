@@ -1,0 +1,410 @@
+package runs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"prodcaptain/internal/engine/config"
+	engine "prodcaptain/internal/engine/exec"
+	"prodcaptain/internal/engine/interactive"
+	"prodcaptain/internal/engine/loader"
+	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/engine/runlock"
+	"prodcaptain/internal/engine/runner"
+	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/profile"
+)
+
+// ErrClosed refuses to drive or resume an abandoned run.
+var ErrClosed = errors.New("the run was abandoned")
+
+// errChanged refuses a driver whose run another process changed after the
+// command that launched the driver read it: what that process recorded stands.
+var errChanged = errors.New("the run changed while its driver started; nothing was run")
+
+// Drive executes the run in dir until it completes, fails, parks or ctx is
+// canceled, which stops it. It is the driver, `prodcaptain internal drive`: the
+// engine takes the run lock, and every write to the run is made under it.
+// seen is the stamp of the state the command that launched the driver saw.
+// A run that has not started runs from its snapshot's workflow; one that has
+// resumes from its state, which re-runs its incomplete step in a new agent
+// session. Under the lock, before anything runs, the driver checks again that
+// the run is not closed or completed, not at a terminal park, and still has
+// the state seen; and it ends the process groups an earlier driver left.
+func Drive(ctx context.Context, dir, seen string, out io.Writer) error {
+	return driveRun(ctx, dir, seen, out, nil)
+}
+
+// driveRun is Drive. beforeLock, when set, is called once the driver has
+// chosen to start or resume the run, before it takes the run lock.
+func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock func()) error {
+	run, err := ReadRun(dir)
+	if err != nil {
+		return err
+	}
+	state, err := readState(dir)
+	if err != nil {
+		return err
+	}
+	if err := checkDrivable(run, dir, seen); err != nil {
+		return refuse(run, dir, seen, err)
+	}
+	pins, err := profile.ReadPins(dir)
+	if err != nil {
+		return err
+	}
+	store, err := config.FromPins(pins.Effective().Roles)
+	if err != nil {
+		return err
+	}
+	var finishErr error
+	opts := &runner.Options{
+		SessionDir: dir, WorkingDir: run.Worktree, ProjectRoot: run.Worktree,
+		Context: ctx, ProfileStore: store, GlobExpander: glob{dir: run.Worktree}, Log: logger{out},
+		ProcessRunner: &ProcessRunner{Context: ctx, Stdout: out, Stderr: out, Groups: func(g model.ProcessGroup, running bool) error {
+			err := recordGroup(dir, g, running)
+			if err != nil {
+				fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
+			}
+			return err
+		}},
+		PostFinalizationHook: func(s runner.PostFinalizationSummary) error {
+			finishErr = finish(dir, s)
+			return finishErr
+		},
+		CheckLocked: func() error {
+			if err := checkDrivable(run, dir, seen); err != nil {
+				return err
+			}
+			return endOrphans(dir)
+		},
+		NewSessionOnResume: true, // J5.3
+	}
+	if beforeLock != nil {
+		beforeLock()
+	}
+
+	var h *runner.RunHandle
+	if state.WorkflowFile == "" { // the run has not started
+		file := filepath.Join(dir, stateio.SnapshotDir, filepath.FromSlash(run.WorkflowFile))
+		var workflow model.Workflow
+		if workflow, err = loader.LoadWorkflow(file, loader.Options{}); err == nil {
+			opts.WorkflowFile = file
+			h, err = runner.PrepareRun(&workflow, maps.Clone(run.Params), opts)
+		}
+	} else {
+		h, err = runner.PrepareResume(filepath.Join(dir, StateFile), opts)
+	}
+	if err != nil {
+		return refuse(run, dir, seen, err)
+	}
+	// The engine holds the run lock now, and the groups an earlier driver
+	// left have ended.
+	self := identity(os.Getpid())
+	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
+		l.Status, l.StatusReason, l.Park, l.Driver, l.Groups = model.StatusRunning, "", nil, &self, nil
+	}); err != nil {
+		fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
+	}
+	result := runner.ExecuteFromHandle(h, opts)
+	fmt.Fprintf(out, "prodcaptain: run %s ended: %s\n", run.ID, result)
+	if finishErr != nil {
+		return fmt.Errorf("the run ended (%s), but its end was not fully recorded; run prodcaptain stop %s to finish recording it: %w", result, run.ID, finishErr)
+	}
+	return nil
+}
+
+// writeClosedMarker closes a run whose lock the caller holds. It is a variable
+// so a test can make it fail.
+var writeClosedMarker = runlock.WriteClosedMarker
+
+// finish records how the run ended, and closes a completed run with the
+// closed marker. The engine calls it while it still holds the run lock.
+func finish(dir string, s runner.PostFinalizationSummary) error {
+	err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
+		l.Driver, l.Park, l.StatusReason = nil, s.Park, ""
+		switch {
+		case s.Park != nil:
+			l.Status = model.StatusParked
+		case s.Result == runner.ResultSuccess:
+			l.Status = model.StatusCompleted
+		case s.Result == runner.ResultFailed:
+			l.Status = model.StatusFailed
+		default:
+			l.Status, l.StatusReason = model.StatusStopped, "the run was stopped"
+		}
+	})
+	if err == nil && s.Park == nil && s.Result == runner.ResultSuccess {
+		err = writeClosedMarker(dir)
+	}
+	return err
+}
+
+// checkDrivable refuses to drive a run that is completed or closed, that is
+// at a terminal park, or whose state was written since the launching command
+// saw it. The status alone doesn't say so: a run resumed and stopped again
+// meanwhile has the same one.
+func checkDrivable(run Run, dir, seen string) error {
+	s, err := readSnapshot(dir)
+	if err != nil {
+		return err
+	}
+	switch l := s.state.Lifecycle; {
+	case s.state.Completed || l.Status == model.StatusCompleted:
+		return fmt.Errorf("%w: %s", runner.ErrAlreadyCompleted, run.ID)
+	case s.closed || l.Status == model.StatusAbandoned:
+		return fmt.Errorf("%w: %s", ErrClosed, run.ID)
+	case l.Park != nil && l.Park.Kind == model.ParkTerminal:
+		return fmt.Errorf("%w: %s", ErrAttach, run.ID)
+	case s.stamp != seen:
+		return fmt.Errorf("%w: %s", errChanged, run.ID)
+	}
+	return nil
+}
+
+// errOrphan refuses to drive a run while a process group an earlier driver
+// left may still run. Nothing is recorded, so the groups stay recorded and
+// the next stop, resume or abandon ends them.
+var errOrphan = errors.New("a process group an earlier driver left could not be ended; nothing was run")
+
+// endOrphans ends the process groups the run records, which an earlier
+// driver left. The caller holds the run lock, and clears them when it records
+// itself as the run's driver: the engine reads the state after this check and
+// refuses a resume whose state changed since it was prepared.
+func endOrphans(dir string) error {
+	s, err := readSnapshot(dir)
+	if err != nil {
+		return err
+	}
+	if err := endGroups(s.state.Groups); err != nil {
+		return fmt.Errorf("%w: %w", errOrphan, err)
+	}
+	return nil
+}
+
+// refuse records why the driver could not start the run, when no other
+// process holds it: a run another driver holds is left to that one, and so is
+// a run another process closed or changed meanwhile, one at a terminal park,
+// and one whose orphaned groups could not be ended. The cause may come from
+// before the driver's own check under the lock, so refuse checks there itself
+// that the run still has the state seen.
+func refuse(run Run, dir, seen string, cause error) error {
+	if errors.Is(cause, runner.ErrAlreadyCompleted) {
+		if err := settle(dir, "", func(l *model.Lifecycle) { l.Status = model.StatusCompleted }); err != nil {
+			return err
+		}
+		return runlock.Close(dir)
+	}
+	for _, kept := range []error{ErrClosed, ErrAttach, errOrphan, runner.ErrRunClosed, errChanged, runner.ErrResumeStateChanged} {
+		if errors.Is(cause, kept) {
+			return cause
+		}
+	}
+	active, err := runlock.Acquire(dir)
+	if err != nil || active > 0 {
+		return cause
+	}
+	defer runlock.Delete(dir)
+	if err := checkDrivable(run, dir, seen); err != nil {
+		return errors.Join(err, cause)
+	}
+	return errors.Join(cause, stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
+		l.Status, l.StatusReason, l.Driver = model.StatusFailed, "the driver could not start the run: "+cause.Error(), nil
+	}))
+}
+
+// recordGroup adds a step's process group to the run's state while it runs,
+// and removes it once it has ended.
+func recordGroup(dir string, g model.ProcessGroup, running bool) error {
+	return stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
+		l.Groups = slices.DeleteFunc(l.Groups, func(x model.ProcessGroup) bool { return x.PGID == g.PGID })
+		if running {
+			l.Groups = append(l.Groups, g)
+		}
+	})
+}
+
+// identity is the PID and start time of a process.
+func identity(pid int) model.ProcessIdentity {
+	started, _ := interactive.ReadProcessIdentity(pid)
+	return model.ProcessIdentity{PID: pid, StartTime: started}
+}
+
+// LaunchOptions say how a command starts a run's driver.
+type LaunchOptions struct {
+	// Wait blocks until the run parks or ends.
+	Wait bool
+	// Foreground runs the driver inline, for debugging, with its output to
+	// Out as well as to driver.log.
+	Foreground bool
+	Out        io.Writer
+}
+
+// launchWait is how long Launch waits for a detached driver to take the run.
+const launchWait = 10 * time.Second
+
+// Launch starts the driver of the new run in dir, which Create made, and
+// returns the run's status: once the driver holds the run, or, with Wait or
+// Foreground, once the run has parked or ended. A driver that fails, ends
+// without recording how the run ended, or doesn't take the run in time, is an
+// error that points to its log.
+func Launch(dir string, o LaunchOptions) (Info, error) {
+	info, err := Status(dir)
+	if err != nil {
+		return Info{}, err
+	}
+	if info.Status != Interrupted { // as a new run shows until a driver holds it
+		return Info{}, fmt.Errorf("%w: %s is %s", errChanged, info.ID, info.Status)
+	}
+	return launch(dir, info.stamp, o)
+}
+
+// launch is Launch for a run whose state the command saw with the stamp seen:
+// the driver runs it only while it still has that state.
+func launch(dir, seen string, o LaunchOptions) (Info, error) {
+	if o.Foreground {
+		return driveInline(dir, seen, o.Out)
+	}
+	cmd, err := Start(dir, seen)
+	if err != nil {
+		return Info{}, err
+	}
+	log := filepath.Join(dir, DriverLog)
+	var waitErr error
+	exited := make(chan struct{})
+	go func() { waitErr = cmd.Wait(); close(exited) }()
+	ended := func() (Info, error) {
+		info, err := Status(dir)
+		switch {
+		case waitErr != nil:
+			return info, fmt.Errorf("the run's driver failed (%v); its output is in %s", waitErr, log)
+		case err == nil && info.Status == Interrupted:
+			return info, fmt.Errorf("the run's driver ended without recording how the run ended; its output is in %s", log)
+		}
+		return info, err
+	}
+	if o.Wait {
+		<-exited
+		return ended()
+	}
+	for deadline := time.Now().Add(launchWait); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		select {
+		case <-exited:
+			return ended()
+		default:
+		}
+		if info, err := Status(dir); err != nil || (info.Status == Running && info.driver != nil && info.driver.PID == cmd.Process.Pid) {
+			return info, err
+		}
+	}
+	info, err := Status(dir)
+	if err == nil {
+		err = fmt.Errorf("the run's driver (PID %d) has not taken the run after %s; its output is in %s", cmd.Process.Pid, launchWait, log)
+	}
+	return info, err
+}
+
+// Start starts the run's driver, `prodcaptain internal drive <dir> <seen>`,
+// detached (ADR-002): in its own session, so closing the terminal or VS Code
+// that started it doesn't end it, with stdin /dev/null and its output appended
+// to driver.log. The driver runs in the run folder, so it gets the folder's
+// absolute path. seen is the stamp of the state the launching command saw.
+func Start(dir, seen string) (*exec.Cmd, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	log, err := os.OpenFile(filepath.Join(dir, DriverLog), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600) // #nosec G304 -- the run's log
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = log.Close() }()
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = null.Close() }()
+	cmd := exec.Command(self, "internal", "drive", dir, seen) // #nosec G204 -- this binary, with the run's folder and state stamp
+	cmd.Dir = dir
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = null, log, log
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start the run's driver: %w", err)
+	}
+	return cmd, nil
+}
+
+// driveInline is the driver run by the command itself (--foreground). A
+// shutdown signal stops the run as it stops a detached driver.
+func driveInline(dir, seen string, out io.Writer) (Info, error) {
+	log, err := os.OpenFile(filepath.Join(dir, DriverLog), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600) // #nosec G304 -- the run's log
+	if err != nil {
+		return Info{}, err
+	}
+	defer func() { _ = log.Close() }()
+	if out == nil {
+		out = io.Discard
+	}
+	ctx, stop := engine.ShutdownSignalContext()
+	defer stop()
+	if err := Drive(ctx, dir, seen, io.MultiWriter(out, log)); err != nil {
+		return Info{}, err
+	}
+	return Status(dir)
+}
+
+// glob expands a for-each loop's pattern against the run's worktree, dir,
+// wherever the driver runs: a relative pattern matches paths in the worktree,
+// which it returns relative to it, as the steps run there. An absolute
+// pattern is expanded as it is.
+type glob struct{ dir string }
+
+func (g glob) Expand(pattern string) ([]string, error) {
+	if filepath.IsAbs(pattern) {
+		return filepath.Glob(pattern)
+	}
+	matches, err := filepath.Glob(filepath.Join(escapeGlob(g.dir), pattern))
+	if err != nil {
+		return nil, err
+	}
+	for i, m := range matches {
+		if matches[i], err = filepath.Rel(g.dir, m); err != nil {
+			return nil, err
+		}
+	}
+	return matches, nil
+}
+
+// escapeGlob quotes the pattern characters of a path, so filepath.Glob
+// matches it literally.
+func escapeGlob(path string) string {
+	var b strings.Builder
+	for _, r := range path {
+		if strings.ContainsRune(`*?[\`, r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// logger writes the engine's messages to the driver's output.
+type logger struct{ out io.Writer }
+
+func (l logger) Println(args ...any)               { fmt.Fprintln(l.out, args...) }
+func (l logger) Printf(format string, args ...any) { fmt.Fprintf(l.out, format, args...) }
+func (l logger) Errorf(format string, args ...any) { fmt.Fprintf(l.out, format, args...) }

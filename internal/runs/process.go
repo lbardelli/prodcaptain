@@ -1,5 +1,7 @@
-// Package runs holds what a run needs around the engine. So far it is the
-// process runner the run driver hands to the engine.
+// Package runs holds the run model around the engine (ADR-002, ADR-003): the
+// run folder with its snapshot and pins, the detached driver that executes a
+// run under its lock, the status worked out from the lock and state.json, and
+// the run commands stop, resume, rerun and abandon.
 package runs
 
 import (
@@ -15,6 +17,8 @@ import (
 	"time"
 
 	engine "prodcaptain/internal/engine/exec"
+	"prodcaptain/internal/engine/interactive"
+	"prodcaptain/internal/engine/model"
 )
 
 // DefaultStepTimeout is how long one step's process may run when the run sets
@@ -39,7 +43,20 @@ type ProcessRunner struct {
 	// Stdout and Stderr receive the processes' live output. Nil means the
 	// driver's own.
 	Stdout, Stderr io.Writer
+	// Groups, when set, is told of each process group when its leader has
+	// started, and again once cleanup has confirmed that the whole group has
+	// ended. The driver records them in the run's state, so a later stop or
+	// resume can end the groups a crashed driver left behind. A group whose end
+	// cleanup can't confirm stays recorded. When the started group's identity
+	// can't be read, or Groups fails to record it, the group is ended and the
+	// step fails: a step's process runs only while its group is recorded.
+	Groups func(group model.ProcessGroup, running bool) error
 }
+
+// endGroup ends a step's process group once its leader has exited, as
+// AgentGroupSupervisor.EndGroup does. It is a variable so a test can make the
+// group's end unconfirmed.
+var endGroup = (*engine.AgentGroupSupervisor).EndGroup
 
 var _ engine.ProcessRunner = (*ProcessRunner)(nil)
 
@@ -128,6 +145,23 @@ func (r *ProcessRunner) run(p *process) (result engine.ProcessResult, err error)
 		}
 		return engine.ProcessResult{}, err
 	}
+	pid := c.Process.Pid
+	group := model.ProcessGroup{ProcessIdentity: model.ProcessIdentity{PID: pid}, PGID: pid}
+	if r.Groups != nil {
+		var recordErr error
+		if group.StartTime, recordErr = interactive.ReadProcessIdentity(pid); recordErr == nil && group.StartTime == "" {
+			recordErr = errors.New("its start time is unknown")
+		}
+		if recordErr == nil {
+			recordErr = r.Groups(group, true)
+		}
+		if recordErr != nil {
+			endErr := endGroup(supervisor)
+			_ = c.Wait()
+			return engine.ProcessResult{Started: true, ExitCode: -1}, errors.Join(
+				fmt.Errorf("record the step's process group %d, so it was ended: %w", pid, recordErr), endErr)
+		}
+	}
 	if p.started != nil {
 		p.started()
 	}
@@ -136,9 +170,14 @@ func (r *ProcessRunner) run(p *process) (result engine.ProcessResult, err error)
 	// the run can be canceled or the timeout can expire.
 	parentErr, ctxErr := parent.Err(), ctx.Err()
 	if groupErr == nil {
-		groupErr = supervisor.EndGroup()
+		groupErr = endGroup(supervisor)
 	}
 	waitErr := c.Wait()
+	if r.Groups != nil && groupErr == nil {
+		// The group's end is confirmed. A failure to remove it leaves a record
+		// of an ended group, which cleanup recognizes by its start time.
+		_ = r.Groups(group, false)
+	}
 	result = engine.ProcessResult{Started: true, ExitCode: -1, Stdout: stdout.String(), Stderr: stderr.String()}
 
 	// Wait returns nil only when the process succeeded on its own: one that

@@ -79,8 +79,18 @@ func claudeSessionPath(sessionID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	pattern := filepath.Join(home, ".claude", "projects", "*", sessionID+".jsonl")
-	paths, err := filepath.Glob(pattern)
+	root := filepath.Join(home, ".claude", "projects")
+	projects, err := os.ReadDir(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		err = nil
+	}
+	var paths []string
+	for _, project := range projects {
+		path := filepath.Join(root, project.Name(), sessionID+".jsonl")
+		if _, statErr := os.Lstat(path); statErr == nil {
+			paths = append(paths, path)
+		}
+	}
 	return exactlyOneSessionPath("Claude", sessionID, paths, err)
 }
 

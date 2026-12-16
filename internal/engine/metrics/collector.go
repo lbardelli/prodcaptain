@@ -18,7 +18,7 @@ import (
 
 const (
 	SchemaVersion = 4
-	FileName      = "run-metrics.json"
+	FileName      = "metrics.json"
 	// Compact UTC with fixed nanoseconds is sortable, collision-resistant, and
 	// safe on Windows (unlike RFC3339, which contains colons).
 	backupTimestampLayout = "20060102T150405.000000000Z"
@@ -33,7 +33,7 @@ const (
 	SessionInterrupted = "interrupted"
 )
 
-// Artifact is the stable run-metrics.json schema.
+// Artifact is the stable metrics.json schema.
 type Artifact struct {
 	AgentSessionContext AgentSessionContextSummary `json:"agent_session_context"`
 	NativeMeasurements  []NativeMeasurement        `json:"native_measurements"`

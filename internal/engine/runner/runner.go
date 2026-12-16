@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,6 +59,14 @@ type Options struct {
 	Resume           bool
 	BeforeResumeLock func() // test seam after initial state read, before the lock
 	ResumeSnapshot   []byte
+	// CheckLocked, when set, is called once the run lock is held, before the
+	// run's state is read or written. An error refuses the run, which then
+	// writes nothing and releases the lock.
+	CheckLocked func() error
+	// NewSessionOnResume makes the first agent step a resume re-enters start
+	// a new session when it is session: new, instead of attaching to the one
+	// its interrupted attempt started. Completed steps keep their sessions.
+	NewSessionOnResume bool
 	// preparedHash is the hash of the workflows a resume was prepared from.
 	preparedHash string
 	// Context is the run's context. Canceling it stops the run: the running
@@ -148,6 +157,16 @@ type RunHandle struct {
 	SessionDir string
 	// ProjectDir is the parent of the runs/ directory.
 	ProjectDir string
+}
+
+// ValidateParams checks params against the workflow's parameters, as a run of
+// it does, without changing params.
+func ValidateParams(workflow *model.Workflow, params map[string]string) error {
+	checked := maps.Clone(params)
+	if checked == nil {
+		checked = map[string]string{}
+	}
+	return validateParams(workflow, checked)
 }
 
 func validateParams(workflow *model.Workflow, params map[string]string) error {
@@ -415,6 +434,12 @@ func initRunState(workflow *model.Workflow, params map[string]string, opts *Opti
 	case activePID > 0:
 		return nil, fmt.Errorf("run already in progress (PID %d) in %s; wait for it to finish or kill the process before resuming", activePID, sessionDir)
 	}
+	if opts.CheckLocked != nil {
+		if err := opts.CheckLocked(); err != nil {
+			cleanupSession(nil)
+			return nil, err
+		}
+	}
 	if opts.Resume {
 		statePath := filepath.Join(sessionDir, "state.json")
 		if _, err := os.Stat(statePath); errors.Is(err, fs.ErrNotExist) {
@@ -619,6 +644,7 @@ func buildExecutionContext(
 	ctx.InteractiveAttempt = opts.InteractiveAttempt
 	if opts.From != "" {
 		ctx.WorkflowResumed = true
+		ctx.NewSessionOnResume = opts.NewSessionOnResume
 	}
 	return auditLogger, metricsCollector, ctx, nil
 }

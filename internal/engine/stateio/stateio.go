@@ -4,9 +4,12 @@ package stateio
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"prodcaptain/internal/engine/model"
 )
@@ -15,12 +18,61 @@ const stateFileName = "state.json"
 
 var syncJSONDirectory = SyncDirectory
 
-// WriteState writes the run state to a JSON file in the given directory.
+// stateMu serializes this process's writes of state files. The engine and the
+// run driver both write a run's state.json, each its own part, from different
+// goroutines; each write reads the other part back first.
+var stateMu sync.Mutex
+
+// WriteState writes the engine's part of the run state to state.json in the
+// given directory. The lifecycle part is kept as the file holds it, whatever
+// state carries: only UpdateLifecycle changes it. A file that can't be read
+// has no lifecycle to keep, and is replaced.
 func WriteState(state *model.RunState, dir string) error {
-	if err := WriteJSONAtomic(filepath.Join(dir, stateFileName), state); err != nil {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	path := filepath.Join(dir, stateFileName)
+	old, _ := readStateFile(path)
+	out := *state
+	out.Lifecycle = old.Lifecycle
+	if err := WriteJSONAtomic(path, &out); err != nil {
 		return fmt.Errorf("write state: %w", err)
 	}
 	return nil
+}
+
+// UpdateLifecycle changes the lifecycle part of state.json in the given
+// directory and keeps the engine's part. With no file, it writes one that
+// holds only the lifecycle.
+func UpdateLifecycle(dir string, change func(*model.Lifecycle)) error {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	path := filepath.Join(dir, stateFileName)
+	state, err := readStateFile(path)
+	if err != nil {
+		return fmt.Errorf("update run status: %w", err)
+	}
+	change(&state.Lifecycle)
+	if err := WriteJSONAtomic(path, &state); err != nil {
+		return fmt.Errorf("update run status: %w", err)
+	}
+	return nil
+}
+
+// readStateFile reads a state file to rewrite it: none is an empty state, and
+// one that can't be parsed is an error, so no write loses its content.
+func readStateFile(path string) (model.RunState, error) {
+	var state model.RunState
+	data, err := os.ReadFile(path) // #nosec G304 -- the run's own state file
+	if errors.Is(err, fs.ErrNotExist) {
+		return state, nil
+	}
+	if err != nil {
+		return state, err
+	}
+	if err := json.Unmarshal(data, &state); err != nil {
+		return state, fmt.Errorf("invalid state file (malformed JSON): %s", path)
+	}
+	return state, nil
 }
 
 // WriteJSONAtomic marshals v as indented JSON and atomically replaces path.

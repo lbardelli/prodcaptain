@@ -23,8 +23,9 @@ func TestRegisteredAdaptersImplementTurnDurabilityProbe(t *testing.T) {
 	}
 }
 
+// The home's name has pattern characters, which the lookup takes as they are.
 func TestClaudeDurabilityProbeFindsCompletedAssistantAfterCheckpoint(t *testing.T) {
-	home := t.TempDir()
+	home := filepath.Join(t.TempDir(), `h[o]m*e?\`)
 	t.Setenv("HOME", home)
 	path := filepath.Join(home, ".claude", "projects", "-repo", "claude-session.jsonl")
 	copyFixture(t, "testdata/durability/claude/session.jsonl", path)

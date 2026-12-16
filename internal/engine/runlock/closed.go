@@ -53,7 +53,13 @@ func Close(sessionDir string) error {
 		return fmt.Errorf("%w (PID %d)", ErrRunActive, activePID)
 	}
 	defer Delete(sessionDir)
+	return WriteClosedMarker(sessionDir)
+}
 
+// WriteClosedMarker writes the closed marker into sessionDir durably, without
+// taking the run lock: the caller already holds it. Writing it again keeps the
+// run closed.
+func WriteClosedMarker(sessionDir string) error {
 	tmp, err := os.CreateTemp(sessionDir, ClosedMarkerName+"-*.tmp")
 	if err != nil {
 		return fmt.Errorf("write closed marker: %w", err)

@@ -180,12 +180,16 @@ func writePID(f *os.File) error {
 const tempLockMaxAge = 5 * time.Minute
 
 func sweepStaleTempFiles(dir string) {
-	entries, err := filepath.Glob(filepath.Join(dir, "lock-*.tmp"))
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	cutoff := time.Now().Add(-tempLockMaxAge)
-	for _, e := range entries {
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "lock-") || !strings.HasSuffix(entry.Name(), ".tmp") {
+			continue
+		}
+		e := filepath.Join(dir, entry.Name())
 		info, statErr := os.Stat(e)
 		if statErr != nil {
 			continue

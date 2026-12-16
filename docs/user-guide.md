@@ -35,7 +35,7 @@ Check the install:
 prodcaptain version
 ```
 
-It prints `prodcaptain` and the version, which for a source build is the module version Go stamps from the checkout. Add `--json` to any command for one JSON document on stdout, in the form `{"v":1,"result":…}` or `{"v":1,"error":{"kind":…,"message":…}}`. A command that fails exits with status 1.
+It prints `prodcaptain` and the version, which for a source build is the module version Go stamps from the checkout. Add `--json` to any command for one JSON document on stdout, in the form `{"v":1,"result":…}` or `{"v":1,"error":{"kind":…,"message":…}}`; a run command adds `"run_id"`. A command that fails exits with status 1.
 
 To update, pull the checkout and run the same `go build` command again.
 
@@ -83,7 +83,7 @@ prodcaptain config set budgets.research ""
 
 - **Roles:** `roles.<role>.<field>`. The roles are `implementer`, `designer`, `reviewer`, `challenger`, `verifier` and `drafter`. The fields are:
   - `cli`: `claude` or `codex`. The default is `codex` for the reviewer and `claude` for every other role.
-  - `model` and `effort`: when not set, the CLI uses its own default.
+  - `model` and `effort`: when not set, the CLI uses its own default. An effort is `low`, `medium`, `high` or `xhigh`; `run` and `rerun` refuse any other, and create no run.
   - `label`: a name for the sign-in, shown to you only.
 - **Budgets:** `budgets.<name>`, how often a loop may run. Each has a fixed ceiling, and a higher value is refused.
 
@@ -98,16 +98,76 @@ prodcaptain config set budgets.research ""
 
 A profile can set the same `roles` and `budgets`. Each field is decided on its own: the profile first, then your settings, then the default. So a profile that sets only the reviewer's `cli` keeps the `model` from your settings.
 
-This build stores and checks these values. No command starts a run with them yet.
+A run pins these values when it starts (see [Runs](#runs)). A change to your settings or the profile applies to the next run, never to one already started.
 
 `PRODCAPTAIN_HOME` replaces `~/.prodcaptain` in every path above.
+
+## Runs
+
+A run is one workflow executed on one project. Start it from the project's checkout:
+
+```sh
+prodcaptain run <workflow> [<param>=<value>...]
+```
+
+This build ships no workflow yet, so `run` names the ones it has and refuses. The first, `run-skill`, comes later in Stage 1. What follows is how every run behaves.
+
+- **Where it lives.** `run` creates the run's folder, `~/.prodcaptain/runs/<project>/<run-id>/`, before anything runs. It holds:
+  - `run.json`: the workflow, its parameters, the ProdCaptain version, the project, the worktree and, for a re-run, the run it re-runs. It is written once.
+  - `snapshot/`: a copy of the workflows, skills and schemas the run uses, with `manifest.json` giving each file's sha256. The run always executes from this copy, so upgrading ProdCaptain never changes a run already started.
+  - `pins.json`: the agent of each role (CLI, model, effort) and every budget, as your settings and the profile give them at the start, and the profile's sha256. A later change is added to its `changes` list; nothing is overwritten.
+  - `state.json` (where the run is), `events.jsonl` (what happened), `metrics.json` (time and usage per step), `steps/` (each step's larger inputs and outputs) and `driver.log` (the driver's output).
+
+  Run folders are kept until you delete them.
+- **The driver.** `run` starts a driver process for the run and returns once the driver has it. The driver is detached: closing the terminal or VS Code doesn't stop the run. When the run needs you, it parks and the driver exits, so a waiting run costs nothing. A driver that fails before it takes the run, or doesn't take it within 10 seconds, makes the command fail, and the error names its `driver.log`.
+  - `--wait` returns only when the run has parked or ended.
+  - `--foreground` runs the driver in your terminal, for debugging. Its output goes to stderr and `driver.log`; Ctrl-C stops the run.
+
+### Following a run
+
+```sh
+prodcaptain runs                   # every run, the newest first
+prodcaptain status <run>           # one run: its status, park, pins and snapshot
+prodcaptain status <run> --follow  # wait while it runs, printing each change
+```
+
+A run shows one status, and the actions it allows:
+
+| Status | Meaning | Allowed |
+| --- | --- | --- |
+| `running` | its driver is executing it | `stop` |
+| `interrupted` | its driver died, for example in a crash or a reboot, or never started | `resume`, `stop`, `abandon` |
+| `approval`, `form`, `blocked`, `quota` | it is parked, waiting for you; `status` gives the reason and the next action | `resume`, `stop`, `abandon` |
+| `terminal` | it is parked at an interactive step, which needs a terminal | `stop`, `abandon` |
+| `stopped` | you stopped it | `resume`, `rerun`, `abandon`; at an interactive step, `rerun`, `abandon` |
+| `failed` | a step failed; `status` gives the reason | `resume`, `rerun`, `abandon` |
+| `completed` | it finished | `rerun` |
+| `abandoned` | you abandoned it | `rerun` |
+
+The `approve` and `answer` commands, and `resume --attach` for a `terminal` park, come in later stages.
+
+### Stopping, resuming, re-running and abandoning
+
+```sh
+prodcaptain stop <run>
+prodcaptain resume <run> [--wait] [--foreground]
+prodcaptain rerun <run> [--wait] [--foreground]
+prodcaptain abandon <run>
+```
+
+- **`stop`** stops a running run: the step's processes get SIGTERM, then SIGKILL 3 seconds later. The run shows `stopped`, and its files, commits and pull request stay. Stopping an interrupted or parked run records it as stopped; stopping a run that isn't active shows its status, and finishes recording the end of one whose driver could not.
+- **`resume`** continues the run from its incomplete step, which runs again from the start, from the run's own snapshot and pins. An agent step starts a new session; the steps that completed keep theirs. A parked step checks again whether its cause is fixed, and parks again if not. Resuming an interrupted run first ends the processes its dead driver left, but only those whose recorded start time still matches, so an unrelated process that reuses a process ID is never touched. Every process of such a group is ended before the run continues; when one can't be, the command fails and the run keeps the group recorded, so running it again retries. If the group's first process has already exited while others still run, its start time can't be checked: `stop`, `resume` and `abandon` then end nothing, and the error gives the commands that check and end the group yourself. Run the command again afterwards.
+- **`rerun`** starts a new run of the same workflow, with the same parameters, on the same project. It takes the current workflows, settings and profile, and its `run.json` names the old run. The old run stays as it was, except that `rerun`, once it has checked what the new run starts from, ends the processes the old run left running, as `resume` does. When one can't be ended, `rerun` fails and starts nothing; once you have ended it as the error says, run `rerun` again.
+- **`abandon`** closes the run for good: it shows `abandoned`, can no longer be resumed, and releases the worktree claim it holds. Nothing is rolled back. If releasing the claim fails, the run still shows `abandoned`; fix the cause and run `abandon` again, which finishes the release.
+
+A command that a run's status doesn't allow is refused with the kind `run_active`, `run_completed` or `run_closed`, and names the command to use instead. With `--json`, the document names the run in `run_id`.
 
 ## Commands you don't run yourself
 
 In an interactive step you work with the agent in its own terminal session. ProdCaptain finds out that the step is done through a command the agent runs, not one you run:
 
 - `prodcaptain step complete` ends the agent's current step. The agent runs it when you and it agree that the step is done.
-- The `prodcaptain internal` commands are started by ProdCaptain, and by the hooks it gives to the agent CLIs.
+- The `prodcaptain internal` commands are started by ProdCaptain, and by the hooks it gives to the agent CLIs. `prodcaptain internal drive <run folder> <state>` is a run's driver; it runs the run only if nothing has changed the run since the command that started it read it. `<state>` names the `state.json` that command read.
 
 Outside an interactive step, `step complete` fails with the kind `control_error` and changes nothing.
 

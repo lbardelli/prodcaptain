@@ -1,0 +1,351 @@
+package app
+
+import (
+	"errors"
+	"io/fs"
+	"maps"
+	"runtime/debug"
+	"slices"
+	"strings"
+	"time"
+
+	engine "prodcaptain/internal/engine/exec"
+	"prodcaptain/internal/profile"
+	"prodcaptain/internal/runs"
+)
+
+const runUsage = `usage:
+  prodcaptain run <workflow> [<param>=<value>...] [--wait] [--foreground] [--json]
+  prodcaptain runs [--json]
+  prodcaptain status <run> [--follow] [--json]
+  prodcaptain stop <run> [--json]
+  prodcaptain resume <run> [--wait] [--foreground] [--json]
+  prodcaptain rerun <run> [--wait] [--foreground] [--json]
+  prodcaptain abandon <run> [--json]`
+
+// runFlags are the arguments of a run command: its words and its options.
+type runFlags struct {
+	words                    []string
+	wait, foreground, follow bool
+}
+
+// parseRunFlags reads args, refusing an option the command doesn't take.
+func parseRunFlags(cmd string, args []string, allowed ...string) (runFlags, error) {
+	var f runFlags
+	for _, s := range args {
+		switch {
+		case s == "--json":
+		case strings.HasPrefix(s, "-") && !slices.Contains(allowed, s):
+			return f, errf(KindInvalidInput, "%s does not take %s\n%s", cmd, s, runUsage)
+		case s == "--wait":
+			f.wait = true
+		case s == "--foreground":
+			f.foreground = true
+		case s == "--follow":
+			f.follow = true
+		default:
+			f.words = append(f.words, s)
+		}
+	}
+	return f, nil
+}
+
+// runCommand runs one of the run commands (journeys J5 and J10).
+func (a *app) runCommand(cmd string, args []string) (any, error) {
+	home, err := a.home()
+	if err != nil {
+		return nil, err
+	}
+	switch cmd {
+	case "run":
+		f, err := parseRunFlags(cmd, args, "--wait", "--foreground")
+		if err != nil {
+			return nil, err
+		}
+		return a.runStart(home, f)
+	case "runs":
+		f, err := parseRunFlags(cmd, args)
+		if err != nil {
+			return nil, err
+		}
+		if len(f.words) != 0 {
+			return nil, errf(KindInvalidInput, "runs takes no arguments")
+		}
+		return a.runList(home)
+	}
+
+	allowed := map[string][]string{
+		"status": {"--follow"}, "stop": nil, "abandon": nil,
+		"resume": {"--wait", "--foreground"}, "rerun": {"--wait", "--foreground"},
+	}[cmd]
+	f, err := parseRunFlags(cmd, args, allowed...)
+	if err != nil {
+		return nil, err
+	}
+	if len(f.words) != 1 {
+		return nil, errf(KindInvalidInput, "%s needs one run ID\n%s", cmd, runUsage)
+	}
+	a.runID = f.words[0]
+	dir, err := runs.Find(home, a.runID)
+	if err != nil {
+		return nil, runError(err, "")
+	}
+	launch := runs.LaunchOptions{Wait: f.wait, Foreground: f.foreground, Out: a.errOut}
+	var info runs.Info
+	switch cmd {
+	case "status":
+		if f.follow {
+			info, err = runs.Follow(dir, 500*time.Millisecond, func(i runs.Info) {
+				a.text("%s %s%s", time.Now().Format(time.TimeOnly), i.Status, atStep(i))
+			})
+		} else {
+			info, err = runs.Status(dir)
+		}
+		if err != nil {
+			return nil, runError(err, a.runID)
+		}
+		return a.showRun(info, dir)
+	case "stop":
+		info, err = runs.Stop(dir)
+	case "resume":
+		info, err = runs.Resume(dir, launch)
+	case "rerun":
+		info, err = a.rerun(home, dir, launch)
+	case "abandon":
+		var r runs.AbandonResult
+		r, err = runs.Abandon(dir)
+		if err != nil {
+			return nil, runError(err, a.runID)
+		}
+		a.report(r.Info)
+		if r.ClaimReleased {
+			a.text("  the worktree claim is released")
+		}
+		return r, nil
+	}
+	if err != nil {
+		return nil, runError(err, a.runID)
+	}
+	a.report(info)
+	return info, nil
+}
+
+// runStart runs `prodcaptain run`: it creates the run folder for the profile of
+// the current checkout, then starts the driver.
+func (a *app) runStart(home string, f runFlags) (any, error) {
+	if len(f.words) == 0 {
+		return nil, errf(KindInvalidInput, "run needs a workflow\n%s", runUsage)
+	}
+	params := map[string]string{}
+	for _, w := range f.words[1:] {
+		name, value, ok := strings.Cut(w, "=")
+		if !ok || name == "" {
+			return nil, errf(KindInvalidInput, "a workflow parameter is <name>=<value>, not %q", w)
+		}
+		params[name] = value
+	}
+	spec, err := a.runSpec(home, "")
+	if err != nil {
+		return nil, err
+	}
+	spec.Workflow, spec.Params = f.words[0], params
+	dir, run, err := runs.Create(spec)
+	a.runID = run.ID // set even on an error, once the run's folder exists
+	if err != nil && run.ID != "" {
+		return nil, runError(err, run.ID)
+	}
+	if err != nil {
+		return nil, errf(KindInvalidInput, "%v", err)
+	}
+	info, err := runs.Launch(dir, runs.LaunchOptions{Wait: f.wait, Foreground: f.foreground, Out: a.errOut})
+	if err != nil {
+		return nil, runError(err, run.ID)
+	}
+	a.report(info)
+	return info, nil
+}
+
+// rerun starts a new run of the run in dir, pinned from its project's profile
+// and the settings as they are now. Once the new run exists, the envelope
+// names it, whether or not its launch succeeds.
+func (a *app) rerun(home, dir string, launch runs.LaunchOptions) (runs.Info, error) {
+	old, err := runs.ReadRun(dir)
+	if err != nil {
+		return runs.Info{}, err
+	}
+	spec, err := a.runSpec(home, old.Project)
+	if err != nil {
+		return runs.Info{}, err
+	}
+	info, err := runs.Rerun(dir, spec, launch)
+	if info.ID != "" {
+		a.runID = info.ID
+	}
+	return info, err
+}
+
+// runSpec is what a new run of the project starts from: the profile with the
+// given id, else the one of the current checkout, merged with the settings
+// into the run's pins.
+func (a *app) runSpec(home, id string) (runs.Spec, error) {
+	var p *profile.Profile
+	var err error
+	if id != "" {
+		p, err = profile.Load(home, id)
+	} else {
+		top, gitErr := profile.Toplevel(a.env.dir)
+		if gitErr != nil {
+			return runs.Spec{}, errf(KindInvalidInput, "the current folder is not in a git checkout: run prodcaptain run in the project's checkout")
+		}
+		p, err = profile.ForWorktree(home, top)
+	}
+	if err != nil {
+		return runs.Spec{}, profileError(err)
+	}
+	settings, err := profile.LoadSettings(home)
+	if err != nil {
+		return runs.Spec{}, profileError(err)
+	}
+	resolved, err := profile.Resolve(profile.Layer{}, p.Layer, settings)
+	if err != nil {
+		return runs.Spec{}, profileError(err)
+	}
+	return runs.Spec{
+		Home: home, Content: a.env.content, Project: p.ID, Worktree: p.Worktree,
+		Pins: profile.NewPins(resolved, p.Doc), Version: binaryVersion(), Commit: binaryCommit(),
+	}, nil
+}
+
+// runList runs `prodcaptain runs`.
+func (a *app) runList(home string) (any, error) {
+	list, err := runs.List(home)
+	if err != nil {
+		return nil, err
+	}
+	if len(list) == 0 {
+		a.text("no runs yet")
+	}
+	for _, i := range list {
+		a.text("%s  %-11s %s (%s)%s", i.ID, i.Status, i.Workflow, i.Project, atStep(i))
+	}
+	return list, nil
+}
+
+// runView is what status shows: the run, its pins and its snapshot's
+// manifest.
+type runView struct {
+	runs.Info
+	Pins     profile.Pins      `json:"pins"`
+	Snapshot map[string]string `json:"snapshot"`
+}
+
+func (a *app) showRun(info runs.Info, dir string) (any, error) {
+	pins, err := profile.ReadPins(dir)
+	if err != nil {
+		return nil, err
+	}
+	manifest, err := runs.ReadManifest(dir)
+	if err != nil {
+		return nil, err
+	}
+	a.report(info)
+	a.text("  workflow %s, created %s by prodcaptain %s", info.WorkflowFile, info.CreatedAt.Local().Format(time.DateTime), info.Version)
+	if info.Parent != "" {
+		a.text("  re-run of %s", info.Parent)
+	}
+	effective := pins.Effective()
+	for _, role := range slices.Sorted(maps.Keys(effective.Roles)) {
+		pin := effective.Roles[role]
+		a.text("  %s: %s %s %s", role, pin.Provider, orDefault(pin.Model), orDefault(pin.Effort))
+	}
+	for _, c := range pins.Changes {
+		a.text("  changed %s: %s -> %s (%s)", c.Key, c.From, c.To, c.At.Local().Format(time.DateTime))
+	}
+	a.text("  snapshot: %d files, listed in %s", len(manifest.Files), dir+"/snapshot/"+runs.ManifestFile)
+	return runView{Info: info, Pins: pins, Snapshot: manifest.Files}, nil
+}
+
+func orDefault(s string) string {
+	if s == "" {
+		return "(the CLI's default)"
+	}
+	return s
+}
+
+// report prints a run's status and what it allows.
+func (a *app) report(i runs.Info) {
+	a.text("run %s: %s%s", i.ID, i.Status, atStep(i))
+	if i.Park != nil {
+		a.text("  parked: %s", i.Park.Reason)
+		if i.Park.Next != "" {
+			a.text("  next: %s", i.Park.Next)
+		}
+	}
+	if i.Reason != "" {
+		a.text("  %s", i.Reason)
+	}
+	if i.PID > 0 {
+		a.text("  driver PID %d; its output is in %s", i.PID, i.Dir+"/"+runs.DriverLog)
+	}
+	if len(i.Actions) > 0 {
+		a.text("  allowed: %s", strings.Join(i.Actions, ", "))
+	}
+}
+
+func atStep(i runs.Info) string {
+	if i.Step == "" {
+		return ""
+	}
+	return " at " + i.Step
+}
+
+// runError gives a run package error its kind and the command that resolves
+// it.
+func runError(err error, id string) error {
+	switch {
+	case errors.Is(err, runs.ErrNotFound):
+		return &Error{Kind: KindRunNotFound, Message: err.Error(), Next: "prodcaptain runs"}
+	case errors.Is(err, runs.ErrRunning), errors.Is(err, runs.ErrActive):
+		return &Error{Kind: KindRunActive, Message: err.Error(), Next: "prodcaptain stop " + id}
+	case errors.Is(err, runs.ErrClosed):
+		return &Error{Kind: KindRunClosed, Message: err.Error(), Next: "prodcaptain rerun " + id}
+	case errors.Is(err, runs.ErrCompleted):
+		return &Error{Kind: KindRunCompleted, Message: err.Error(), Next: "prodcaptain rerun " + id}
+	case errors.Is(err, runs.ErrAttach):
+		return &Error{Kind: KindInvalidInput, Message: err.Error() + ": resuming it needs a terminal, which resume --attach brings in a later stage", Next: "prodcaptain abandon " + id}
+	case errors.Is(err, fs.ErrNotExist):
+		return &Error{Kind: KindRunNotFound, Message: err.Error(), Next: "prodcaptain runs"}
+	default:
+		return err
+	}
+}
+
+// internalDrive runs `prodcaptain internal drive <run-dir> <state>`, the detached
+// driver that run, resume and rerun start, with the stamp of the run's state
+// the command saw. A shutdown signal stops the run.
+func (a *app) internalDrive(args []string) (any, error) {
+	if len(args) != 2 {
+		return nil, errf(KindInvalidInput, "usage: prodcaptain internal drive <run-dir> <state>")
+	}
+	ctx, stop := engine.ShutdownSignalContext()
+	defer stop()
+	if err := runs.Drive(ctx, a.path(args[0]), args[1], a.out); err != nil {
+		return nil, runError(err, "")
+	}
+	return map[string]string{}, nil
+}
+
+// binaryCommit is the commit the binary was built from, when the go command
+// stamped it.
+func binaryCommit() string {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	for _, s := range bi.Settings {
+		if s.Key == "vcs.revision" {
+			return s.Value
+		}
+	}
+	return ""
+}

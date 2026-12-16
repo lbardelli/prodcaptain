@@ -34,13 +34,16 @@ func (a *app) step(args []string) (any, error) {
 	return map[string]string{"receipt": receipt}, nil
 }
 
-// internal runs the commands ProdCaptain starts itself: an agent CLI's hook calls
-// turn-committed, and an interactive step starts the watchdog.
+// internal runs the commands ProdCaptain starts itself: run, resume and rerun
+// start drive, an agent CLI's hook calls turn-committed, and an interactive
+// step starts the watchdog.
 func (a *app) internal(args []string) (any, error) {
 	if len(args) == 0 {
 		return nil, errf(KindInvalidInput, "internal needs a command")
 	}
 	switch args[0] {
+	case "drive":
+		return a.internalDrive(args[1:])
 	case "turn-committed":
 		// Codex adds its notification as one argument. It is not used: the
 		// environment authenticates the event and says all that is needed.

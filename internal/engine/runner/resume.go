@@ -145,6 +145,8 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		Resume:                 true,
 		BeforeResumeLock:       opts.BeforeResumeLock,
 		ResumeSnapshot:         snapshot,
+		CheckLocked:            opts.CheckLocked,
+		NewSessionOnResume:     opts.NewSessionOnResume,
 		preparedHash:           hash,
 		IntakeHandoffContents:  state.IntakeHandoffContents,
 		IntakeHandoffDelivered: intakeHandoffDelivered,
@@ -173,6 +175,9 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		UIStepHandler:          opts.UIStepHandler,
 		ProfileStore:           opts.ProfileStore,
 		Context:                opts.Context,
+		WorkingDir:             opts.WorkingDir,
+		ProjectRoot:            opts.ProjectRoot,
+		PostFinalizationHook:   opts.PostFinalizationHook,
 
 		AutonomousBackend:        opts.AutonomousBackend,
 		AutonomousPermissionMode: opts.AutonomousPermissionMode,
