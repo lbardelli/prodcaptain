@@ -84,6 +84,27 @@ func Validate(content fs.FS, name string, doc []byte) error {
 	return nil
 }
 
+// Declares reports whether schemas/<name>.json in content declares each of
+// properties at its top level. A run's snapshot can come from an earlier
+// build, whose closed schema refuses a property this build added.
+func Declares(content fs.FS, name string, properties ...string) (bool, error) {
+	file := "schemas/" + name + ".json"
+	data, err := fs.ReadFile(content, file)
+	if err != nil {
+		return false, fmt.Errorf("read the %s schema: %w", name, err)
+	}
+	s, err := Parse(data)
+	if err != nil {
+		return false, fmt.Errorf("%s: %v", file, err)
+	}
+	for _, p := range properties {
+		if _, ok := s.properties[p]; !ok {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 var (
 	sha256Hex = full("a SHA-256 in lower-case hex", `[0-9a-f]{64}`)
 	gitSHA    = full("a full git object ID", `[0-9a-f]{40}|[0-9a-f]{64}`)
@@ -132,6 +153,7 @@ func challenge(c *checker, n node) {
 	decisions := n.at("decisions").items()
 	for _, d := range decisions {
 		c.nonblank(d.at("finding_id"), d.at("rationale"), d.at("invariant"))
+		c.notes(d)
 	}
 	c.distinct(decisions, "finding_id")
 }
@@ -191,6 +213,7 @@ func featureBrief(c *checker, n node) {
 // bound one: the factory sets reviewed and every id together.
 func findings(c *checker, n node) {
 	reviewed, list := n.at("reviewed"), n.at("findings").items()
+	c.notes(n)
 	for _, f := range list {
 		c.nonblank(f.at("path"), f.at("evidence"), f.at("problem"), f.at("remedy"))
 		if reviewed.value == nil {
@@ -207,6 +230,7 @@ func findings(c *checker, n node) {
 
 func handoff(c *checker, n node) {
 	c.nonblank(n.at("summary"))
+	c.notes(n)
 	if n.at("status").text() == "done" {
 		c.isNull(n.at("reason"), "when the status is done")
 	} else {
@@ -278,6 +302,9 @@ func remediation(c *checker, n node) {
 func summary(c *checker, n node) {
 	run := n.at("run")
 	c.nonblank(run.at("run_id"), run.at("project_id"), run.at("workflow"), n.at("outcome"))
+	for _, note := range append(n.at("assumptions").items(), n.at("follow_ups").items()...) {
+		c.nonblank(note.at("origin"), note.at("text"))
+	}
 	if head := n.at("head_sha"); head.value != nil {
 		c.match(gitSHA, head)
 	}
@@ -381,6 +408,7 @@ func (c *checker) auditCandidate(n node) {
 
 func verification(c *checker, n node) {
 	c.match(gitSHA, n.at("baseline_sha"), n.at("head_sha"))
+	c.notes(n)
 	results := n.at("results").items()
 	for _, r := range results {
 		c.nonblank(r.at("finding_id"), r.at("evidence"))
@@ -588,6 +616,18 @@ func (c *checker) profile(n node, format profileFormat) {
 			c.relPath(dir)
 		}
 	}
+}
+
+// notes checks the assumptions and follow-ups of a role's output or a
+// challenge decision. A null source means the project documents are silent.
+func (c *checker) notes(n node) {
+	for _, a := range n.at("assumptions").items() {
+		c.nonblank(a.at("text"))
+		if source := a.at("source"); source.value != nil {
+			c.nonblank(source)
+		}
+	}
+	c.nonblank(n.at("follow_ups").items()...)
 }
 
 func (c *checker) nonblankList(n node) {

@@ -12,7 +12,9 @@
     "usage",
     "outcome",
     "reason",
-    "unresolved_ids"
+    "unresolved_ids",
+    "assumptions",
+    "follow_ups"
   ],
   "properties": {
     "run": {
@@ -100,10 +102,49 @@
         "type": "string"
       }
     },
-    "deferred_ids": {
+    "assumptions": {
       "type": "array",
       "items": {
-        "type": "string"
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "origin",
+          "text",
+          "source"
+        ],
+        "properties": {
+          "origin": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "follow_ups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "origin",
+          "text"
+        ],
+        "properties": {
+          "origin": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
       }
     },
     "independence": {

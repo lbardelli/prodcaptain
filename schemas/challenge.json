@@ -16,7 +16,9 @@
           "decision",
           "rationale",
           "invariant",
-          "narrowed_remedy"
+          "narrowed_remedy",
+          "assumptions",
+          "follow_ups"
         ],
         "properties": {
           "finding_id": {
@@ -26,8 +28,7 @@
             "type": "string",
             "enum": [
               "accepted",
-              "rejected",
-              "needs_human"
+              "rejected"
             ]
           },
           "rationale": {
@@ -41,6 +42,34 @@
               "string",
               "null"
             ]
+          },
+          "assumptions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "text",
+                "source"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "follow_ups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       }

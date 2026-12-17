@@ -9,7 +9,8 @@
     "rejected_acted_on",
     "unexpected_changes",
     "new_risks",
-    "needs_human"
+    "assumptions",
+    "follow_ups"
   ],
   "properties": {
     "baseline_sha": {
@@ -104,8 +105,33 @@
         }
       }
     },
-    "needs_human": {
-      "type": "boolean"
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text",
+          "source"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "follow_ups": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   }
 }

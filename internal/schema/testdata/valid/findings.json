@@ -14,5 +14,14 @@
       "problem": "errors are lost",
       "remedy": "propagate the status"
     }
+  ],
+  "assumptions": [
+    {
+      "text": "the summary covers the CLI only",
+      "source": null
+    }
+  ],
+  "follow_ups": [
+    "document the exit codes"
   ]
 }

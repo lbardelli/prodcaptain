@@ -14,5 +14,7 @@
       "problem": "errors are lost",
       "remedy": "propagate the status"
     }
-  ]
+  ],
+  "assumptions": [],
+  "follow_ups": []
 }

@@ -5,7 +5,9 @@
       "decision": "accepted",
       "rationale": "reproducible",
       "invariant": " ",
-      "narrowed_remedy": null
+      "narrowed_remedy": null,
+      "assumptions": [],
+      "follow_ups": []
     }
   ]
 }

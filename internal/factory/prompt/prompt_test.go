@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -82,10 +83,14 @@ func setupIn(t *testing.T, provider, worktree string, extra fstest.MapFS) steps.
 	}
 	pins := profile.NewPins(profile.Defaults(), []byte(doc))
 	pins.Roles["implementer"] = config.RolePin{Provider: provider}
+	shipped, err := fs.ReadFile(prodcaptain.Content, "schemas/handoff.json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	content := fstest.MapFS{
 		"workflows/flow-v1.0.yaml":   {Data: []byte(workflow)},
 		"skills/develop-gh/SKILL.md": {Data: []byte(skillText)},
-		"schemas/handoff.json":       {Data: []byte("{}\n")},
+		"schemas/handoff.json":       {Data: shipped},
 	}
 	maps.Copy(content, extra)
 	dir, _, err := runs.Create(runs.Spec{
@@ -127,11 +132,19 @@ func TestPromptComposeWritesTheFactoryContract(t *testing.T) {
 		"Run no checks",
 		"The registered check IDs: go-test go-vet.",
 		"No `git add`, commit, push, branch change or any `gh` write. They are not this\n  step's work: a workflow that delivers the change does them itself.\n",
-		"Blocked protocol:",
+		// The implementer is a delivery role: the documents decide, and an
+		// ambiguity is never a reason to block (OldFactory #251).
+		"\nDecision rules (never ask the operator a question or leave a decision to them):\n",
+		"record it as an assumption, and continue.\n",
+		"Record it as a follow-up.\n",
+		"An\nambiguous requirement is never a blocker: the decision rules settle it.",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the prompt lacks %q:\n%s", want, text)
 		}
+	}
+	if strings.Contains(text, "(ambiguous requirements,") {
+		t.Errorf("the implementer's blocked protocol still blocks on an ambiguity:\n%s", text)
 	}
 	if strings.Contains(text, "factory-cli") || strings.Contains(text, "/.factory/") {
 		t.Errorf("the prompt names the earlier factory's commands:\n%s", text)
@@ -163,6 +176,58 @@ func TestPromptComposeWritesTheFactoryContract(t *testing.T) {
 	if err != nil || !strings.Contains("\n"+string(exclude), "\n.prodcaptain/\n") || strings.Count(string(exclude), ".prodcaptain/") != 1 {
 		t.Errorf("info/exclude = %q (%v), want one .prodcaptain/ line", exclude, err)
 	}
+}
+
+// A role outside delivery gets no decision rules, and still blocks on an
+// ambiguity. So does a delivery role resumed on a snapshot from before #103,
+// whose handoff schema refuses the notes the rules ask for.
+func TestPromptComposeWithoutDecisionRules(t *testing.T) {
+	for _, tc := range []struct {
+		name, role string
+		snapshot   fstest.MapFS
+	}{
+		{"designer", "designer", nil},
+		{"implementer on an earlier snapshot", "implementer", fstest.MapFS{"schemas/handoff.json": {Data: withoutNotes(t, "handoff")}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			worktree := t.TempDir()
+			if out, err := exec.Command("git", "init", "-q", worktree).CombinedOutput(); err != nil {
+				t.Fatalf("git init: %v: %s", err, out)
+			}
+			in := setupIn(t, "claude", worktree, tc.snapshot)
+			in.With["role"] = tc.role
+			res, err := compose(context.Background(), in)
+			if err != nil || res.Outcome.Status != steps.StatusOK {
+				t.Fatalf("prompt.compose = %+v, %v", res.Outcome, err)
+			}
+			text := res.Captures["prompt"]
+			if strings.Contains(text, "Decision rules") || strings.Contains(text, "follow_ups") ||
+				!strings.Contains(text, "Blocked protocol: when the work cannot be completed (ambiguous requirements,") {
+				t.Errorf("want no decision rules, no notes, and a blocked protocol that names ambiguity:\n%s", text)
+			}
+		})
+	}
+}
+
+// withoutNotes is the shipped schema name as it was before #103 added the
+// assumptions and follow-ups.
+func withoutNotes(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := fs.ReadFile(prodcaptain.Content, "schemas/"+name+".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s map[string]any
+	if err := json.Unmarshal(data, &s); err != nil {
+		t.Fatal(err)
+	}
+	delete(s["properties"].(map[string]any), "assumptions")
+	delete(s["properties"].(map[string]any), "follow_ups")
+	s["required"] = slices.DeleteFunc(s["required"].([]any), func(r any) bool { return r == "assumptions" || r == "follow_ups" })
+	if data, err = json.Marshal(s); err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
 // gitIn runs git in dir and returns its output.

@@ -1,7 +1,7 @@
 ---
 name: implement-cr
 description: Implement accepted code review suggestions on the current PR or issue branch, update tests as needed, and post a compact PR update with the reason for the changes and a short overview. Use this when review feedback has already been triaged and the accepted items should now be applied without rewriting history.
-version: 1.6.0
+version: 1.8.0
 capabilities: [read-repo, edit-repo, git-write, github-read, github-write]
 requires:
   - { path: .claude/templates.md, optional: true }
@@ -25,12 +25,12 @@ If a profile in `~/.factory/projects/*.json` has `worktree` equal to `git rev-pa
 When a `FACTORY CONTRACT` block is present, it overrides the rest of this skill:
 
 - Apply only the accepted finding IDs listed in the contract block, using the narrowed remedy where one is given. Each accepted finding carries its `invariant` (step 2). The same-pattern search of step 5 still applies; record the invariant, the sites checked and the sites fixed in the handoff `summary`. The fails-without-the-fix check of step 5 does not: never set a fix aside in the worktree, where an interrupted run would lose it. Say in the test notes that the test was not run without the fix.
-- From cycle 2, an accepted finding also carries `previous_verdict` and `previous_evidence`: the verifier's verdict on the last cycle and what it found still broken. Fix what that evidence names; don't redo what it already accepts. If you judge the objection to be outside the accepted finding (its problem and invariant), don't guess: write `status: "blocked"` with a `reason` naming the objection.
-- Step 5's "stop and ask" becomes `status: "blocked"` with the `reason`. The re-read of earlier review findings doesn't apply: the contract block carries no earlier rounds.
+- From cycle 2, an accepted finding also carries `previous_verdict` and `previous_evidence`: the verifier's verdict on the last cycle and what it found still broken. Fix what that evidence names; don't redo what it already accepts. If you judge the objection to be outside the accepted finding (its problem, at any site, and its remedy), don't act on it: record it in `follow_ups` and fix the rest. Only when that leaves nothing to change, write `status: "blocked"` with a `reason` naming the objection.
+- Nothing is asked. Where a step says "stop and ask" because an accepted finding is unclear, or because its remedy leaves the problem in place at a site, the contract block's decision rules settle it: apply the remedy and the smallest further change that removes the problem from every site, and record the choice in `assumptions`. The re-read of earlier review findings doesn't apply: the contract block carries no earlier rounds.
 - Checks: instead of step 6's commands, follow the contract block's tool rules. When they give a check command, run each registered check with it before writing the handoff, exactly as given, and fix what fails. A `NOT_APPLICABLE` check is skipped; report an optional check that fails. If a required check still fails and you can't fix it, hand off `done` with the failure in the `summary`, never `blocked`. When they say to run no checks, run none, and say so in the `summary`. The tool rules also say whether checks run after this step. Run no other test command.
 - Skip the rest of steps 6–10 (secret scan, commit, push, DB detection commands, PR comment), and run no `git` or `gh` writes. They are not this step's work: a workflow that delivers the change does them itself, the scan included.
-- Write the handoff to the path on the contract block's `Output:` line (never a path of your own) per `schemas/handoff.json`, with every field present: `status` (`done` or `blocked`), `reason` (`null` when done), `summary` (each check you ran and its result, and the test notes from step 5 when tests changed), `addressed_ids[]` (only accepted IDs actually applied), `db_changes[]` and `operator_actions[]`.
-- If an accepted finding can't be applied as given, write `status: "blocked"` with a `reason` and stop.
+- Write the handoff to the path on the contract block's `Output:` line (never a path of your own) per `schemas/handoff.json`, with every field present: `status` (`done` or `blocked`), `reason` (`null` when done), `summary` (each check you ran and its result, and the test notes from step 5 when tests changed), `addressed_ids[]` (only accepted IDs actually applied), `db_changes[]`, `operator_actions[]`, `assumptions[]` and `follow_ups[]` (as the contract block's decision rules say; `[]` when there are none).
+- If an accepted finding can't be applied (a needed edit outside `allowed_paths` or inside `deny_paths`, a missing input, an unapproved contract change), write `status: "blocked"` with a `reason` and stop. An ambiguity is never such a reason.
 - The `Small Output Format` does not apply.
 
 ## Core Rules
@@ -86,7 +86,7 @@ If the working tree already has changes, stop and ask.
 - Compare them against the current branch state.
 - Review the diff first.
 - Keep scope tight to the accepted items only.
-- Write down the invariant each accepted item restores: the rule that must hold on every path, not the reported symptom. State it without naming the fix's mechanism: "a revision never files a second issue for an item", not "the issue carries this revision's marker". Take it from the challenge decision when it has one (in factory mode, the `invariant` of each accepted finding).
+- Write down the invariant each accepted item restores: the rule that must hold on every path, not the reported symptom. State it without naming the fix's mechanism: "a revision never files a second issue for an item", not "the issue carries this revision's marker". Take it from the challenge decision when it has one (in factory mode, the `invariant` of each accepted finding). The invariant tells you which other sites to check for the item's problem; it adds no work of its own.
 
 ### 3. Inspect the Diff
 
@@ -101,20 +101,20 @@ git diff "origin/$BASE...HEAD" -- <path> [<path>...]
 
 Create a short implementation plan mentally or in a local note:
 
-- accepted suggestion and its invariant
-- every site that can break the same invariant (step 5)
+- accepted suggestion: its problem, its remedy and its invariant
+- every site where the same problem occurs (step 5)
 - every state that can reach those sites (step 5)
 - target files
-- smallest viable fix that holds the invariant on every site
+- smallest viable fix that removes the problem from every site and applies the remedy
 - the test that fails without the fix
 
 Keep total touched paths as small as practical.
 
 ### 5. Implement
 
-- Apply only the accepted suggestions, and fix each one at its invariant, not only at the cited line. Before editing, search the code for every other site that can break the same invariant (the same function, the same pattern, the same call to the same tool or API) and fix each one that does. That is part of the accepted fix, not a refactor. For a site you leave unchanged, say why. List the sites checked and fixed in the PR update.
-- When the fix depends on state (a status, a flag, a marker, a record), list every way an entity can reach each state the fix reads, not only the one the finding reproduced: how it was created (new or reused), its status, and whether that status changed before, during or after the run. The fix holds the invariant for each, and the tests cover each. A rule that reads data some of those entities never get (a marker only new items carry) doesn't hold for them: record the missing data in the same fix instead.
-- If the remedy given fixes only the reported input while other paths still break the invariant, stop and ask; don't ship a partial fix.
+- Apply only the accepted suggestions. The work for each one is the problem it reports, at every site where it occurs, not only at the cited line, and its accepted remedy. Before editing, use the invariant to search the code for every other site with the same defect (the same function, the same pattern, the same call to the same tool or API) and fix each one that has it. That is part of the accepted fix, not a refactor. A different case, outside that problem and remedy, is not, even when the invariant covers it: don't fix or test it, and report it in the PR update (the handoff `summary` in factory mode). For a site you leave unchanged, say why. List the sites checked and fixed in the PR update.
+- When the fix depends on state (a status, a flag, a marker, a record), list every way an entity can reach each state the fix reads, not only the one the finding reproduced: how it was created (new or reused), its status, and whether that status changed before, during or after the run. The fix removes the problem for each, and the tests cover each. A rule that reads data some of those entities never get (a marker only new items carry) doesn't hold for them: record the missing data in the same fix instead.
+- If the remedy given leaves the reported problem in place at any site, stop and ask; don't ship a partial fix.
 - Avoid opportunistic refactors beyond those sites.
 - Keep production complexity flat or lower whenever possible.
 - Keep test changes focused. Before adding a test, read the tests nearest the changed code and extend a suitable existing case first. Choose the smallest scope that exercises the behavior; use integration coverage when the interaction between components is itself the contract, rather than mocking one side of it.
@@ -220,10 +220,11 @@ Overview:
 $(echo "$CHANGED_PATHS" | sed 's/^/- /')
 
 Invariant:
-- <ID>: <the rule now held on every path>
+- <ID>: <the rule the problem broke>
 
 Same-pattern sites:
 - checked: <sites>; fixed: <sites>; left: <site — reason, or none>
+- other cases found, not fixed: <case — site, or none>
 
 DB changes:
 $DB_CHANGES

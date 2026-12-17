@@ -1,7 +1,7 @@
 ---
 name: develop-gh
 description: Implement a GitHub issue on a new feature branch, push changes, and open a pull request with gh CLI. Use this when asked to take a GitHub issue through implementation end-to-end with safe git hygiene, compact prompts and diffs, and a strict final status format.
-version: 1.2.0
+version: 1.3.0
 capabilities: [read-repo, edit-repo, git-write, github-read, github-write]
 requires:
   - { path: .claude/templates.md, optional: true }
@@ -33,8 +33,9 @@ When a `FACTORY CONTRACT` block is present, it overrides the rest of this skill:
 - Checks: instead of step 7, follow the contract block's tool rules. When they give a check command, run each registered check with it before writing the handoff, exactly as given, and fix what fails. A `NOT_APPLICABLE` check is skipped; report an optional check that fails. If a required check still fails and you can't fix it, hand off `done` with the failure in the `summary`, never `blocked`. When they say to run no checks, run none, and say so in the `summary`. The tool rules also say whether checks run after this step. Run no other test command.
 - Run no secret scan, commit, push or PR step, and no `git` or `gh` writes. They are not this step's work: a workflow that delivers the change does them itself, the scan included.
 - An unapproved contract change (see Contract rules) is `status: "blocked"` with `reason: "unapproved contract change: <path>"`.
-- Write the handoff to the path on the contract block's `Output:` line (never a path of your own) per `schemas/handoff.json`, with every field present: `status` (`done` or `blocked`), `reason` (`null` when done), `summary` (each check you ran and its result, and the test notes from step 6 when tests changed), `addressed_ids[]` (empty for an issue implementation), `db_changes[]` and `operator_actions[]`.
-- If the work can't be completed (ambiguous requirements, a needed edit outside `allowed_paths` or inside `deny_paths`, a missing input), write `status: "blocked"` with a `reason` and stop.
+- Write the handoff to the path on the contract block's `Output:` line (never a path of your own) per `schemas/handoff.json`, with every field present: `status` (`done` or `blocked`), `reason` (`null` when done), `summary` (each check you ran and its result, and the test notes from step 6 when tests changed), `addressed_ids[]` (empty for an issue implementation), `db_changes[]`, `operator_actions[]`, `assumptions[]` and `follow_ups[]` (as the contract block's decision rules say; `[]` when there are none).
+- If the work can't be completed (a needed edit outside `allowed_paths` or inside `deny_paths`, a missing input), write `status: "blocked"` with a `reason` and stop.
+- Ambiguous requirements are never a reason for `blocked`, and step 6's "stop and ask" doesn't apply: settle them with the contract block's decision rules and go on.
 - The `Small Output Format` does not apply.
 
 ## Contract rules
@@ -170,7 +171,7 @@ jq -r '
 - Add a new mock, fixture, helper or service setup only when no existing one fits, and justify each material one in the test notes below.
 - Write tests that pass when run in parallel and in any order. Before adding one, read how the project runs its tests (job count, which groups run concurrently, the setup helpers). Keep each test's state in its own temporary directory or under a unique name, and take home, config, port and database setup from the project's helpers; never write global config or a fixed shared path. Wait on a condition, never a fixed sleep, and fix time and randomness where a result depends on them.
 - Assert observable behavior, not implementation details, and make a failure show what was expected and what was found. For a bug fix, check that the new test fails without the fix when that is practical, and say so in the test notes.
-- If the issue requirements are ambiguous, stop and ask before proceeding.
+- If the issue requirements are ambiguous, stop and ask before proceeding (in factory mode, see Factory Mode).
 - Meet every cited journey step and every `SEC-<n>` the change touches. Stop on an unapproved contract change (see Contract rules).
 
 Test notes: when tests change, name the behavior each added test group protects, and the reason for each material new mock, fixture, helper or service setup. They go in the PR body's `Test updates` line, or the handoff `summary` in factory mode.

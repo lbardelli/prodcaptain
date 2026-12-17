@@ -5,7 +5,9 @@
       "decision": "deferred",
       "rationale": "reproducible",
       "invariant": "a fix holds on every path",
-      "narrowed_remedy": null
+      "narrowed_remedy": null,
+      "assumptions": [],
+      "follow_ups": []
     }
   ]
 }

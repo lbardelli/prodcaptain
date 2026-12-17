@@ -76,7 +76,7 @@ func setup(t *testing.T) fixture {
 	run, _ := json.Marshal(runs.Run{ID: "run-1", Workflow: "develop-issue", Project: "demo", Worktree: worktree})
 	writeFile(t, filepath.Join(f.runDir, runs.RunFile), string(run))
 	writeFile(t, filepath.Join(f.runDir, handoff.File),
-		`{"status": "done", "reason": null, "summary": "Added a thing.", "addressed_ids": [], "db_changes": ["0001.sql"], "operator_actions": []}`)
+		`{"status": "done", "reason": null, "summary": "Added a thing.", "addressed_ids": [], "db_changes": ["0001.sql"], "operator_actions": [], "assumptions": [], "follow_ups": []}`)
 
 	// The remote stands for github.repo, so it is what GitHub gives as its URL.
 	view, _ := json.Marshal(map[string]string{"url": remote, "sshUrl": "git@example.invalid:o/r.git"})

@@ -52,6 +52,17 @@ type Handoff struct {
 	AddressedIDs    []string `json:"addressed_ids"`
 	DBChanges       []string `json:"db_changes"`
 	OperatorActions []string `json:"operator_actions"`
+	// Assumptions are the choices the agent made where the project documents
+	// are silent or ambiguous; FollowUps, the work it left out of scope.
+	Assumptions []Assumption `json:"assumptions"`
+	FollowUps   []string     `json:"follow_ups"`
+}
+
+// Assumption is a choice an agent made under the decision rules: its text,
+// and the document section it rests on, or nil when the documents are silent.
+type Assumption struct {
+	Text   string  `json:"text"`
+	Source *string `json:"source"`
 }
 
 var registerOnce sync.Once

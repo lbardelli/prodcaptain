@@ -22,5 +22,13 @@
       "path": null
     }
   ],
-  "needs_human": false
+  "assumptions": [
+    {
+      "text": "the summary covers the CLI only",
+      "source": null
+    }
+  ],
+  "follow_ups": [
+    "document the exit codes"
+  ]
 }
