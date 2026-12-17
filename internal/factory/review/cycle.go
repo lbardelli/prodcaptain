@@ -451,13 +451,21 @@ func (r *reviewRun) selectFindings() (steps.Result, error) {
 			c.Rejected = append(c.Rejected, x.FindingID)
 		}
 	}
-	// A resume of the same review keeps the budget and the cycles it counted.
+	// A resume of the same review keeps the budget, the cycles it counted and
+	// their evidence. A new selection starts with none: an earlier
+	// selection's evidence is removed before review-cycle.json names the new
+	// one, so an interrupted select removes it again on resume.
 	var old Cycle
 	if data, err := os.ReadFile(r.path(CycleFile)); err == nil && json.Unmarshal(data, &old) == nil && // #nosec G304 -- the run's own folder
 		old.Reviewed == c.Reviewed && old.FindingsSHA256 == c.FindingsSHA256 && old.DecisionsSHA256 == c.DecisionsSHA256 {
 		c.Budget, c.Cycles, c.Outcome = old.Budget, old.Cycles, old.Outcome
-	} else if c.Budget, err = r.budget(); err != nil {
-		return steps.Result{}, err
+	} else {
+		if c.Budget, err = r.budget(); err != nil {
+			return steps.Result{}, err
+		}
+		if err := r.removeEvidence(); err != nil {
+			return steps.Result{}, err
+		}
 	}
 	if err := r.writeState(&c); err != nil {
 		return steps.Result{}, err
@@ -482,6 +490,19 @@ func (r *reviewRun) selectFindings() (steps.Result, error) {
 		"independence":   ind.Status,
 	}
 	return steps.Result{Outcome: steps.OK(), Output: c, Captures: captures}, nil
+}
+
+// removeEvidence removes every cycle's verification, remediation and
+// remediation handoff: they count only for the selection that produced them.
+func (r *reviewRun) removeEvidence() error {
+	for n := 1; n <= schema.Budgets["remediation"].Ceiling; n++ {
+		for _, name := range []string{VerificationFile(n), RemediationFile(n), RemediationHandoffFile(n)} {
+			if err := os.Remove(r.path(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // cycleStart is the head cycle n starts from: the head review.next recorded

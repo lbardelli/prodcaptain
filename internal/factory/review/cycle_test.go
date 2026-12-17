@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -275,6 +276,58 @@ func TestReviewSelectBindsDecisionsToHead(t *testing.T) {
 	// HEAD moved past the reviewed head: the findings are stale.
 	r.commit(t, "a.txt")
 	r.failed(t, SelectName, nil, "stale findings: HEAD moved")
+}
+
+// A new selection never counts an earlier selection's cycle evidence, even
+// at the same commit with the same finding IDs. A resume of the same
+// selection keeps it.
+func TestReviewSelectDropsEarlierEvidence(t *testing.T) {
+	r := newCycleRun(t, 2)
+	r.ok(t, SelectName, nil)
+	r.ok(t, PromptName, cycleN("1"))
+	r.record(t, RemediationFile(1), map[string]any{"cycle": 1, "addressed_ids": []string{f1}, "commit": r.reviewed, "checks_ref": "checks/x", "operator_actions": []string{}})
+	writeFile(t, filepath.Join(r.in.RunDir, RemediationHandoffFile(1)),
+		`{"status":"done","reason":null,"summary":"fixed","addressed_ids":["F-1"],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":["cover line 2"]}`)
+	r.verify(t, 1, "resolved", nil)
+	evidence := []string{VerificationFile(1), RemediationFile(1), RemediationHandoffFile(1)}
+	exists := func(name string) bool {
+		_, err := os.Stat(filepath.Join(r.in.RunDir, name))
+		return err == nil
+	}
+
+	r.ok(t, SelectName, nil)
+	for _, name := range evidence {
+		if !exists(name) {
+			t.Errorf("a resume of the same selection removed %s", name)
+		}
+	}
+
+	// F-1 is replaced by another problem: a new selection.
+	var f map[string]any
+	data, err := os.ReadFile(filepath.Join(r.in.RunDir, FindingsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &f); err != nil {
+		t.Fatal(err)
+	}
+	f["findings"].([]any)[0].(map[string]any)["problem"] = "another problem"
+	r.record(t, FindingsFile, f)
+	r.ok(t, SelectName, nil)
+	for _, name := range evidence {
+		if exists(name) {
+			t.Errorf("the new selection kept %s", name)
+		}
+	}
+	res := r.ok(t, NextName, cycleN("1"))
+	if res.Captures["done"] != "false" || res.Captures["unresolved"] != f1 {
+		t.Errorf("cycle 1 of the new selection = %v, want %s unresolved", res.Captures, f1)
+	}
+	for _, x := range r.ok(t, SummaryName, nil).Output.(Summary).FollowUps {
+		if x.Origin == fmt.Sprintf(RemediationOrigin, 1) {
+			t.Errorf("the summary carries the earlier selection's note %+v", x)
+		}
+	}
 }
 
 func TestReviewSelectRefusesOtherDecisions(t *testing.T) {
