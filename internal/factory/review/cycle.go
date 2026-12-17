@@ -171,6 +171,7 @@ type CycleRecord struct {
 type Cycle struct {
 	V               int           `json:"v"`
 	Reviewed        Reviewed      `json:"reviewed"`
+	FindingsSHA256  string        `json:"findings_sha256"`
 	DecisionsSHA256 string        `json:"decisions_sha256"`
 	Accepted        []string      `json:"accepted"`
 	Rejected        []string      `json:"rejected"`
@@ -368,8 +369,8 @@ func fileSHA256(path string) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// state reads review-cycle.json and checks that the decisions it was selected
-// from have not changed since.
+// state reads review-cycle.json and checks that the findings and decisions it
+// was selected from have not changed since.
 func (r *reviewRun) state() (*Cycle, error) {
 	var c Cycle
 	data, err := os.ReadFile(r.path(CycleFile)) // #nosec G304 -- the run's own folder
@@ -382,13 +383,15 @@ func (r *reviewRun) state() (*Cycle, error) {
 	if err := json.Unmarshal(data, &c); err != nil {
 		return nil, fmt.Errorf("%s: %w", r.path(CycleFile), err)
 	}
-	sum, err := fileSHA256(r.path(DecisionsFile))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
-	if sum != c.DecisionsSHA256 {
-		return nil, r.refuse("run the review cycle again from the select step: "+r.in.AbandonThenRerun(),
-			"%s changed after the accepted findings were selected", DecisionsFile)
+	for name, want := range map[string]string{FindingsFile: c.FindingsSHA256, DecisionsFile: c.DecisionsSHA256} {
+		sum, err := fileSHA256(r.path(name))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		if sum != want {
+			return nil, r.refuse("run the review cycle again from the select step: "+r.in.AbandonThenRerun(),
+				"%s changed after the accepted findings were selected", name)
+		}
 	}
 	return &c, nil
 }
@@ -432,11 +435,15 @@ func (r *reviewRun) selectFindings() (steps.Result, error) {
 		return steps.Result{}, r.refuse(r.resumeAfter("restore HEAD to "+f.Reviewed.HeadSHA)+"; or "+r.in.AbandonThenRerun(),
 			"stale findings: HEAD moved (reviewed %s, now %s)", f.Reviewed.HeadSHA, head)
 	}
+	fsum, err := fileSHA256(r.path(FindingsFile))
+	if err != nil {
+		return steps.Result{}, err
+	}
 	sum, err := fileSHA256(r.path(DecisionsFile))
 	if err != nil {
 		return steps.Result{}, err
 	}
-	c := Cycle{V: 1, Reviewed: *f.Reviewed, DecisionsSHA256: sum, Accepted: []string{}, Rejected: []string{}, Cycles: []CycleRecord{}}
+	c := Cycle{V: 1, Reviewed: *f.Reviewed, FindingsSHA256: fsum, DecisionsSHA256: sum, Accepted: []string{}, Rejected: []string{}, Cycles: []CycleRecord{}}
 	for _, x := range d.Decisions {
 		if x.Decision == Accepted {
 			c.Accepted = append(c.Accepted, x.FindingID)
@@ -447,7 +454,7 @@ func (r *reviewRun) selectFindings() (steps.Result, error) {
 	// A resume of the same review keeps the budget and the cycles it counted.
 	var old Cycle
 	if data, err := os.ReadFile(r.path(CycleFile)); err == nil && json.Unmarshal(data, &old) == nil && // #nosec G304 -- the run's own folder
-		old.Reviewed == c.Reviewed && old.DecisionsSHA256 == c.DecisionsSHA256 {
+		old.Reviewed == c.Reviewed && old.FindingsSHA256 == c.FindingsSHA256 && old.DecisionsSHA256 == c.DecisionsSHA256 {
 		c.Budget, c.Cycles, c.Outcome = old.Budget, old.Cycles, old.Outcome
 	} else if c.Budget, err = r.budget(); err != nil {
 		return steps.Result{}, err
@@ -655,7 +662,9 @@ func (r *reviewRun) unexplained(f *Findings, c *Cycle, head string, v *Verificat
 // head, a rejected finding acted on, an unexplained change, a new
 // high-severity risk), and when cycle n was the last the budget allows.
 // Otherwise the next cycle starts, whatever the findings left unresolved.
-// A cycle beyond the budget is refused, and nothing is recorded for it.
+// With no finding accepted, the cycle is done whatever the budget, and no
+// remediation cycle is recorded. A cycle beyond the budget is refused, and
+// nothing is recorded for it.
 func (r *reviewRun) next() (steps.Result, error) {
 	n, err := cycle(r.in)
 	if err != nil {
@@ -664,6 +673,10 @@ func (r *reviewRun) next() (steps.Result, error) {
 	c, err := r.state()
 	if err != nil {
 		return steps.Result{}, err
+	}
+	if len(c.Accepted) == 0 {
+		captures := map[string]string{"cycle": strconv.Itoa(n), "done": "true", "unresolved": "", "unresolved_count": "0"}
+		return steps.Result{Outcome: steps.OK(), Output: map[string]any{"cycle": n, "done": true}, Captures: captures}, nil
 	}
 	if n > c.Budget {
 		return steps.Result{}, r.refuse(r.resumeAfter(fmt.Sprintf("run review.next for a cycle from 1 to %d", c.Budget)),
@@ -678,18 +691,16 @@ func (r *reviewRun) next() (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	unresolved, problems := slices.Clone(c.Accepted), []string(nil)
-	if len(c.Accepted) > 0 {
-		var v Verification
-		name := VerificationFile(n)
-		err := r.read(name, "verification", &v, r.resumeAfter(fmt.Sprintf("run the verify step for cycle %d again", n)))
-		switch {
-		case err == nil:
-			if unresolved, problems, err = r.check(f, c, head, name, &v); err != nil {
-				return steps.Result{}, err
-			}
-		case !errors.Is(err, fs.ErrNotExist):
+	var v Verification
+	name := VerificationFile(n)
+	err = r.read(name, "verification", &v, r.resumeAfter(fmt.Sprintf("run the verify step for cycle %d again", n)))
+	switch {
+	case err == nil:
+		if unresolved, problems, err = r.check(f, c, head, name, &v); err != nil {
 			return steps.Result{}, err
 		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return steps.Result{}, err
 	}
 	rec := CycleRecord{Cycle: n, Head: head, Unresolved: unresolved}
 	c.Cycles = append(slices.DeleteFunc(c.Cycles, func(x CycleRecord) bool { return x.Cycle >= n }), rec)

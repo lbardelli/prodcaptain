@@ -261,6 +261,17 @@ func TestReviewSelectBindsDecisionsToHead(t *testing.T) {
 		t.Errorf("budget of a new selection = %s, want 5", got)
 	}
 
+	// Findings replaced after select, here bound to another commit with the
+	// same IDs, are refused by every later step until a new selection.
+	reviewed := r.reviewed
+	r.review(t, strings.Repeat("1", 40))
+	r.failed(t, PromptName, cycleN("1"), FindingsFile+" changed after the accepted findings were selected")
+	r.failed(t, NextName, cycleN("1"), FindingsFile+" changed after the accepted findings were selected")
+	r.failed(t, ReadinessName, nil, FindingsFile+" changed after the accepted findings were selected")
+	r.review(t, reviewed)
+	r.ok(t, SelectName, nil)
+	r.ok(t, PromptName, cycleN("1"))
+
 	// HEAD moved past the reviewed head: the findings are stale.
 	r.commit(t, "a.txt")
 	r.failed(t, SelectName, nil, "stale findings: HEAD moved")
@@ -420,14 +431,20 @@ func TestReviewNextStartsTheNextCycleWhileBudgetRemains(t *testing.T) {
 		t.Errorf("counted cycles = %v, want 1 2 3", counted)
 	}
 
-	// With nothing accepted, the cycle is done with no verification.
-	none := newCycleRun(t, 2)
-	none.decide(t, "rejected", "rejected")
-	if got := none.ok(t, SelectName, nil).Captures["accepted_count"]; got != "0" {
-		t.Errorf("accepted_count = %s, want 0", got)
-	}
-	if got := none.ok(t, NextName, cycleN("1")).Captures["done"]; got != "true" {
-		t.Errorf("done with nothing accepted = %s, want true", got)
+	// With nothing accepted, the cycle is done with no verification, and
+	// no remediation cycle is recorded, whatever the budget, 0 included.
+	for _, budget := range []int{2, 0} {
+		none := newCycleRun(t, budget)
+		none.decide(t, "rejected", "rejected")
+		if got := none.ok(t, SelectName, nil).Captures["accepted_count"]; got != "0" {
+			t.Errorf("budget %d: accepted_count = %s, want 0", budget, got)
+		}
+		if got := none.ok(t, NextName, cycleN("1")).Captures["done"]; got != "true" {
+			t.Errorf("budget %d: done with nothing accepted = %s, want true", budget, got)
+		}
+		if c := none.state(t); len(c.Cycles) != 0 {
+			t.Errorf("budget %d: recorded cycles %+v, want none", budget, c.Cycles)
+		}
 	}
 }
 
@@ -538,6 +555,9 @@ func TestReviewReadiness(t *testing.T) {
 		t.Errorf("recorded cycles = %v, want 1 2", counted)
 	}
 	r.ok(t, NextName, cycleN("2"))
+	// Readiness reads cycle 2's verification, never the stray cycle 3 one,
+	// which now disagrees.
+	r.verify(t, 3, "unresolved", nil)
 
 	// A PR must be recorded, at HEAD: none recorded is no pass, and neither
 	// is a branch pushed before the PR is opened.
