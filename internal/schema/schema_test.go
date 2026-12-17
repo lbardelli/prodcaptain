@@ -279,12 +279,10 @@ func TestRulesWithoutFixture(t *testing.T) {
 		}
 	}
 
-	// A check's reason may be null, or say something.
-	for _, reason := range []string{`null`, `"no docs here"`} {
-		doc := strings.Replace(string(readFixture(t, "valid", "profile-1")), `"not_applicable_reason": null`, `"not_applicable_reason": `+reason, 1)
-		if err := Validate(prodcaptain.Content, "profile-1", []byte(doc)); err != nil {
-			t.Errorf("a check with the reason %s is refused: %v", reason, err)
-		}
+	// A check may say why it doesn't apply.
+	reasoned := strings.Replace(string(readFixture(t, "valid", "profile-1")), `"not_applicable_reason": null`, `"not_applicable_reason": "no docs here"`, 1)
+	if err := Validate(prodcaptain.Content, "profile-1", []byte(reasoned)); err != nil {
+		t.Errorf("a check with a reason is refused: %v", err)
 	}
 
 	// A profile's blank cli falls through to the next layer.
