@@ -214,6 +214,23 @@ func (f fixture) certify(t *testing.T) {
 	}
 }
 
+// rerun is f as a new run of the same workflow, with nothing of f's that the
+// new run has to make itself: no ledger and no check results.
+func (f fixture) rerun(t *testing.T, id string) fixture {
+	t.Helper()
+	from := f.runDir
+	f.runDir = filepath.Join(filepath.Dir(from), id)
+	if err := os.CopyFS(f.runDir, os.DirFS(from)); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{LedgerFile, checks.CertDir} {
+		if err := os.RemoveAll(filepath.Join(f.runDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f
+}
+
 // The branch has Old Factory's name for the issue, so its branches are
 // found again.
 func TestIssueBranch(t *testing.T) {
@@ -314,6 +331,60 @@ func TestCrashAfterCommit(t *testing.T) {
 		t.Errorf("second message %q; want %q", msg, want)
 	}
 	f.refused(t, CommitName, f.input("other", "issue", "7", "title", "t"), "nothing to commit")
+}
+
+// A rerun with nothing to add takes the commit the earlier run left on the
+// branch, whichever of its steps made it, once this run's checks passed on it,
+// and goes on to push it. It takes it once, and takes none that is merged: a
+// step with no change then still has nothing to commit.
+func TestRerunTakesTheEarlierCommit(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.changed(t)
+	first := f.ok(t, CommitName, f.commitInput(), "committed")["sha"]
+
+	second := f.rerun(t, "run-2") // stopped before the push
+	second.ok(t, BranchName, second.branchInput(), "current")
+	second.refused(t, CommitName, second.commitInput(), "go-test missing", "secret-scan missing")
+	second.certify(t)
+	got := second.ok(t, CommitName, second.commitInput(), "skipped")
+	if want := (Commit{Step: "run-2/commit/1", SHA: first, Tree: got["tree_sha"]}); got["sha"] != first || len(second.ledger(t).Commits) != 1 || second.ledger(t).Commits[0] != want {
+		t.Errorf("took %v, ledger %+v; want %+v", got, second.ledger(t), want)
+	}
+	second.ok(t, CommitName, second.commitInput(), "skipped")
+	fix := second.input("fix", "issue", "7", "subject", "fix: the thing")
+	second.refused(t, CommitName, fix, "nothing to commit")
+	if got := second.ok(t, PushName, second.input("push"), "pushed"); got["head"] != first {
+		t.Errorf("pushed %s; want the earlier run's commit %s", got["head"], first)
+	}
+	writeFile(t, filepath.Join(f.worktree, "thing.txt"), "fixed\n")
+	second.certify(t)
+	fixed := second.ok(t, CommitName, fix, "committed")["sha"]
+	second.ok(t, PushName, second.input("push"), "pushed")
+
+	// The checkout's branch is lost too, and HEAD is another step's commit.
+	git(t, f.worktree, "switch", "-q", "main")
+	git(t, f.worktree, "branch", "-q", "-D", issueBranch)
+	third := f.rerun(t, "run-3")
+	third.ok(t, BranchName, third.branchInput(), "reused")
+	third.certify(t)
+	if got := third.ok(t, CommitName, third.commitInput(), "skipped"); got["sha"] != fixed {
+		t.Errorf("took %s; want %s", got["sha"], fixed)
+	}
+	third.ok(t, PushName, third.input("push"), "skipped")
+	if n := git(t, f.worktree, "rev-list", "--count", "origin/main..HEAD"); n != "2" {
+		t.Errorf("%s commits; want the earlier runs' two", n)
+	}
+
+	git(t, f.remote, "update-ref", "refs/heads/main", fixed)
+	next := f.rerun(t, "run-4")
+	next.ok(t, BranchName, next.input("branch", "issue", "8", "title", "Next"), "created")
+	next.certify(t)
+	commit := next.input("commit", "issue", "8", "title", "Next")
+	next.refused(t, CommitName, commit, "nothing to commit")
+	writeFile(t, filepath.Join(f.worktree, "next.txt"), "next\n")
+	next.certify(t)
+	next.ok(t, CommitName, commit, "committed")
 }
 
 // The commit holds exactly the tree the checks passed on. No hook runs, not
@@ -430,6 +501,70 @@ func TestLineEndingsGitConverts(t *testing.T) {
 	f.ok(t, CommitName, second, "committed")
 }
 
+// The attributes that count are the candidate's: not those of a .gitattributes
+// file it deleted, whether the deletion is staged or not, nor the text of one
+// that is a link, which git doesn't follow. Whatever they say, no filter runs.
+func TestAttributesAreTheCandidates(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	file := func(name string) string { return filepath.Join(f.worktree, name) }
+	remove := func(name string) {
+		t.Helper()
+		if err := os.Remove(file(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, file("text/.gitattributes"), "* text\n")
+	writeFile(t, file("binary/.gitattributes"), "* -text\n")
+	writeFile(t, file("filter/.gitattributes"), "* filter=evil\n")
+	git(t, f.worktree, "add", "-A")
+	git(t, f.worktree, "commit", "-q", "-m", "attributes")
+	git(t, f.worktree, "push", "-q", "origin", "main")
+	f.ok(t, BranchName, f.branchInput(), "created")
+	ran := filepath.Join(t.TempDir(), "ran")
+	for _, name := range []string{"evil", "unset", "unspecified"} {
+		git(t, f.worktree, "config", "filter."+name+".clean", "echo "+name+" >> '"+ran+"'; cat")
+	}
+	noFilter := func() {
+		t.Helper()
+		if data, err := os.ReadFile(ran); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("filters ran: %s (%v); want none", data, err)
+		}
+	}
+
+	remove("text/.gitattributes")
+	writeFile(t, file("text/thing.txt"), "thing\r\n")
+	remove("filter/.gitattributes")
+	writeFile(t, file("filter/thing.txt"), "thing\n")
+	for _, name := range []string{"unset", "unspecified"} {
+		writeFile(t, file(name+"/.gitattributes"), "* filter="+name+"\n")
+		writeFile(t, file(name+"/thing.txt"), "thing\n")
+	}
+	writeFile(t, file("link/thing.txt"), "thing\n")
+	if err := os.Symlink("* filter=evil", file("link/.gitattributes")); err != nil {
+		t.Fatal(err)
+	}
+	f.certify(t)
+	git(t, f.worktree, "rm", "-q", "--cached", "filter/.gitattributes", "text/.gitattributes")
+	f.refused(t, CommitName, f.commitInput(), "staged changes")
+	noFilter()
+	git(t, f.worktree, "restore", "--staged", ".")
+	f.ok(t, CommitName, f.commitInput(), "committed")
+	noFilter()
+
+	// Without its file, core.autocrlf decides.
+	git(t, f.worktree, "config", "core.autocrlf", "input")
+	remove("binary/.gitattributes")
+	writeFile(t, file("binary/thing.txt"), "thing\r\n")
+	f.certify(t)
+	second := f.input("commit", "issue", "7", "title", "t", "attempt", "2")
+	f.refused(t, CommitName, second, "git converts binary/thing.txt (from CRLF to LF")
+	writeFile(t, file("binary/thing.txt"), "thing\n")
+	f.certify(t)
+	f.ok(t, CommitName, second, "committed")
+	noFilter()
+}
+
 // A planted secret refuses the commit (P10), both before the checks ran and
 // after the scan found it, and names it only by its check.
 func TestPlantedSecretRefusesCommit(t *testing.T) {
@@ -540,14 +675,7 @@ func TestPushNeverForces(t *testing.T) {
 	}
 	// To drop origin's commits, its branch is deleted; to keep them, a new run
 	// delivers on top of them.
-	kept := f
-	kept.runDir = filepath.Join(filepath.Dir(f.runDir), "run-2")
-	if err := os.CopyFS(kept.runDir, os.DirFS(f.runDir)); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(kept.runDir, LedgerFile)); err != nil {
-		t.Fatal(err)
-	}
+	kept := f.rerun(t, "run-2")
 	git(t, f.remote, "update-ref", "-d", "refs/heads/"+issueBranch)
 	f.ok(t, PushName, f.input("push"), "pushed")
 	git(t, f.remote, "update-ref", "refs/heads/"+issueBranch, theirs)
@@ -606,8 +734,8 @@ func TestOriginMustBeTheProfilesRepository(t *testing.T) {
 	f.ok(t, PRName, pr, "reused")
 }
 
-// Origin is github.repo by either of its URLs, whatever the case of its name;
-// without an answer from gh, it is refused.
+// Origin is github.repo by either of its URLs, whatever the case of its name,
+// for a fetch and for a push; without an answer from gh, it is refused.
 func TestOriginIdentity(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
@@ -629,6 +757,13 @@ func TestOriginIdentity(t *testing.T) {
 	} {
 		if err := d.isRepo(context.Background(), id); (err == nil) != want {
 			t.Errorf("isRepo(%s) = %v; want it accepted: %t", id, err, want)
+		}
+	}
+	git(t, f.worktree, "remote", "set-url", "origin", "https://github.com/O/r.git")
+	for push, want := range map[string]bool{"git@github.com:o/R.git": true, "git@github.com:o/r2.git": false} {
+		git(t, f.worktree, "remote", "set-url", "--push", "origin", push)
+		if err := d.originIsRepo(context.Background()); (err == nil) != want {
+			t.Errorf("origin that pushes to %s: %v; want it accepted: %t", push, err, want)
 		}
 	}
 }

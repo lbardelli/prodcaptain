@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -241,9 +242,11 @@ func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
 //
 // When HEAD carries this step's Factory-Step trailer the commit was already
 // made, and is skipped, once its tree is shown to be certified too: an amended
-// commit keeps its trailers. The commit's tree is the certified one, object for
-// object: it is made from that tree, not from the files again, and no hook or
-// filter runs. Captures: sha, tree_sha and result (committed or skipped).
+// commit keeps its trailers. So is the commit an earlier run left, as before a
+// rerun, when the worktree has nothing to add to it. The commit's tree is the
+// certified one, object for object: it is made from that tree, not from the
+// files again, and no hook or filter runs. Captures: sha, tree_sha and result
+// (committed or skipped).
 func (d *delivery) commit(ctx context.Context) (steps.Result, error) {
 	message, step, err := d.message()
 	if err != nil {
@@ -268,21 +271,24 @@ func (d *delivery) commit(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	for _, t := range strings.Split(carried, "\n") {
-		if strings.TrimSpace(t) != step {
-			continue
+	made := slices.ContainsFunc(strings.Split(carried, "\n"), func(t string) bool { return strings.TrimSpace(t) == step })
+	if made && tree != headTree {
+		return steps.Result{}, d.refuse("commit or discard them",
+			"HEAD already carries Factory-Step %s, but the worktree has changes since", step)
+	}
+	if !made && tree == headTree {
+		if made, err = d.earlierRuns(ctx, head, carried, step); err != nil {
+			return steps.Result{}, err
 		}
-		if tree != headTree {
-			return steps.Result{}, d.refuse("commit or discard them",
-				"HEAD already carries Factory-Step %s, but the worktree has changes since", step)
+		if !made {
+			return steps.Result{}, d.refuse("make the change the step should deliver", "nothing to commit: the worktree has no change")
 		}
+	}
+	if made {
 		if required, err := d.certified(ctx, tree); err != nil || required.Outcome.Status != steps.StatusOK {
 			return required, err
 		}
 		return d.committed(Commit{Step: step, SHA: head, Tree: tree}, "skipped")
-	}
-	if tree == headTree {
-		return steps.Result{}, d.refuse("make the change the step should deliver", "nothing to commit: the worktree has no change")
 	}
 
 	if required, err := d.certified(ctx, tree); err != nil || required.Outcome.Status != steps.StatusOK {
@@ -328,6 +334,28 @@ func (d *delivery) commit(ctx context.Context) (steps.Result, error) {
 	}
 	d.written()
 	return d.committed(Commit{Step: step, SHA: sha, Tree: tree}, "committed")
+}
+
+// earlierRuns reports whether head, which carries these Factory-Step trailers,
+// is a commit that an earlier run left on the delivery branch. Any step of that
+// run counts, as a fix from its review cycle may be the last one it made. One
+// that is in origin/<base> doesn't: it was merged, and delivers nothing here.
+// Nor does one this run has already taken for another step.
+func (d *delivery) earlierRuns(ctx context.Context, head, carried, step string) (bool, error) {
+	for _, c := range d.ledger.Commits {
+		if c.SHA == head && c.Step != step {
+			return false, nil
+		}
+	}
+	earlier := slices.ContainsFunc(strings.Split(carried, "\n"), func(t string) bool {
+		run, _, ok := strings.Cut(strings.TrimSpace(t), "/")
+		return ok && run != d.in.RunID()
+	})
+	if !earlier {
+		return false, nil
+	}
+	merged, err := d.holds(ctx, "merge-base", "--is-ancestor", head, "refs/remotes/origin/"+d.base)
+	return !merged, err
 }
 
 // certified is checks.require's result on the worktree, whose tree must be
@@ -411,11 +439,18 @@ func (d *delivery) plainFiles(ctx context.Context, head, tree string) error {
 	if strings.EqualFold(crlf, "true") {
 		return d.refuse(fix, why, "every text file here (core.autocrlf is true)")
 	}
-	paths, err := d.git.Run(ctx, "diff-tree", "-r", "-z", "--no-renames", "--name-only", head, tree)
+	tmp, err := os.MkdirTemp("", "prodcaptain-index-")
 	if err != nil {
 		return err
 	}
-	out, err := d.git.RunInput(ctx, paths, "check-attr", "-z", "--stdin", "filter", "ident", "working-tree-encoding", "eol")
+	defer func() { _ = os.RemoveAll(tmp) }()
+	scratch := d.git
+	scratch.Env = append(slices.Clone(d.git.Env), "GIT_INDEX_FILE="+filepath.Join(tmp, "index"))
+	changed, present, err := d.attributeIndex(ctx, scratch, head, tree)
+	if err != nil {
+		return err
+	}
+	out, err := scratch.RunInput(ctx, changed, "check-attr", "-z", "--stdin", "filter", "ident", "working-tree-encoding", "eol")
 	if err != nil {
 		return err
 	}
@@ -428,7 +463,7 @@ func (d *delivery) plainFiles(ctx context.Context, head, tree string) error {
 		return d.refuse(fix, why, fmt.Sprintf("%s (its %s attribute is %s)", path, attr, value))
 	}
 
-	converted, err := d.converted(ctx, head, tree)
+	converted, err := converted(ctx, scratch, present, tree)
 	if err != nil {
 		return err
 	}
@@ -438,30 +473,60 @@ func (d *delivery) plainFiles(ctx context.Context, head, tree string) error {
 	return nil
 }
 
-// converted is the files tree changes from head that git itself would store
+// attributeIndex fills scratch's temporary index with head's tree, and gives
+// the files tree changes from head, and those of them it still has, each ended
+// by a NUL. Git reads a folder's attributes from its .gitattributes file, and
+// when there is none, from the index. So the index keeps no .gitattributes that
+// the candidate deleted or made a link, which git doesn't follow, and such a
+// link is in neither list: every command on this index sees the attributes of
+// the candidate.
+func (d *delivery) attributeIndex(ctx context.Context, scratch gitx.Repo, head, tree string) (changed, present string, err error) {
+	if _, err := scratch.Run(ctx, "read-tree", head); err != nil {
+		return "", "", err
+	}
+	out, err := d.git.Run(ctx, "diff-tree", "-r", "-z", "--no-renames", "--raw", head, tree)
+	if err != nil {
+		return "", "", err
+	}
+	var all, kept, gone strings.Builder
+	fields := strings.Split(out, "\x00") // :<mode> <new mode> <oid> <new oid> <status>, <path>, again and again
+	for i := 0; i+1 < len(fields); i += 2 {
+		meta, name := strings.Fields(fields[i]), fields[i+1]
+		if len(meta) != 5 {
+			return "", "", fmt.Errorf("git diff-tree printed %q", fields[i])
+		}
+		mode, oid := meta[1], meta[3]
+		if path.Base(name) == ".gitattributes" && !strings.HasPrefix(mode, "100") {
+			fmt.Fprintf(&gone, "0 %s\t%s\x00", oid, name)
+			continue
+		}
+		all.WriteString(name + "\x00")
+		if mode != "000000" {
+			kept.WriteString(name + "\x00")
+		}
+	}
+	if gone.Len() > 0 {
+		if _, err := scratch.RunInput(ctx, gone.String(), "update-index", "-z", "--index-info"); err != nil {
+			return "", "", err
+		}
+	}
+	return all.String(), kept.String(), nil
+}
+
+// converted is the files of tree, among paths, that git itself would store
 // otherwise, by the text and eol attributes and core.autocrlf. Git says so, as
 // the answer also depends on a file's content and on what head holds: it adds
-// them to a temporary index. No changed file may have a filter attribute, whose
-// command would run.
-func (d *delivery) converted(ctx context.Context, head, tree string) ([]string, error) {
-	paths, err := d.git.Run(ctx, "diff-tree", "-r", "-z", "--no-renames", "--name-only", "--diff-filter=d", head, tree)
-	if err != nil {
-		return nil, err
-	}
-	tmp, err := os.MkdirTemp("", "prodcaptain-index-")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = os.RemoveAll(tmp) }()
-	scratch := d.git
-	scratch.Env = append(slices.Clone(d.git.Env), "GIT_INDEX_FILE="+filepath.Join(tmp, "index"))
-	if _, err := scratch.Run(ctx, "read-tree", head); err != nil {
-		return nil, err
-	}
+// them to scratch, the index of attributeIndex. No file may have a filter
+// attribute, whose command would run.
+func converted(ctx context.Context, scratch gitx.Repo, paths, tree string) ([]string, error) {
 	// The candidate tree has each file's own mode and symlinks, so git keeps
 	// them too; safecrlf would refuse a conversion before it is seen.
-	if _, err := scratch.RunInput(ctx, paths, "-c", "core.fileMode=true", "-c", "core.symlinks=true", "-c", "core.safecrlf=false",
-		"update-index", "--add", "--replace", "-z", "--stdin"); err != nil {
+	args := []string{"-c", "core.fileMode=true", "-c", "core.symlinks=true", "-c", "core.safecrlf=false"}
+	// check-attr shows a filter of one of these names as no filter at all.
+	for _, name := range []string{"unset", "unspecified"} {
+		args = append(args, "-c", "filter."+name+".clean=", "-c", "filter."+name+".process=", "-c", "filter."+name+".required=false")
+	}
+	if _, err := scratch.RunInput(ctx, paths, append(args, "update-index", "--add", "--replace", "-z", "--stdin")...); err != nil {
 		return nil, err
 	}
 	out, err := scratch.Run(ctx, "diff-index", "--cached", "-z", "--name-only", "--diff-filter=M", tree, "--")
@@ -552,7 +617,8 @@ func (d *delivery) originIsRepo(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if got != want {
+		// Case is ignored as in isRepo, which has found want to be GitHub's.
+		if !strings.EqualFold(got, want) {
 			return d.refuse("make origin's push URL name the repository it fetches from", "origin pushes to %s but fetches from %s", got, want)
 		}
 	}
