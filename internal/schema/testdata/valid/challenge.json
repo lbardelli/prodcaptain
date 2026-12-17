@@ -5,7 +5,29 @@
       "decision": "accepted",
       "rationale": "reproducible",
       "invariant": "a fix holds on every path",
-      "narrowed_remedy": null
+      "narrowed_remedy": null,
+      "assumptions": [],
+      "follow_ups": []
+    },
+    {
+      "finding_id": "F-bbbbbbb-2",
+      "decision": "rejected",
+      "rationale": "outside the issue",
+      "invariant": "a rule holds",
+      "narrowed_remedy": null,
+      "assumptions": [
+        {
+          "text": "the scope is the widget",
+          "source": "docs/journeys.md#j1"
+        },
+        {
+          "text": "no limit applies",
+          "source": null
+        }
+      ],
+      "follow_ups": [
+        "cover the gadget too"
+      ]
     }
   ]
 }

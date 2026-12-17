@@ -64,13 +64,17 @@ func TestReviewSummaryWritesSummary(t *testing.T) {
 		name, handoff, with, outcome string
 		reason                       bool
 		output                       *HandoffOutput // the handoff's output in the summary
+		assumptions                  []Assumption
+		followUps                    []FollowUp
 	}{
-		{"from a done handoff", `{"status":"done","reason":null,"summary":"go test: PASS; added the claim","addressed_ids":[],"db_changes":["migrations/001.sql — adds runs — psql -f migrations/001.sql"],"operator_actions":["rotate the token"]}`, "", "done", false,
-			&HandoffOutput{Summary: "go test: PASS; added the claim", DBChanges: []string{"migrations/001.sql — adds runs — psql -f migrations/001.sql"}, OperatorActions: []string{"rotate the token"}}},
-		{"from a blocked handoff", `{"status":"blocked","reason":"r","summary":"s","addressed_ids":[],"db_changes":[],"operator_actions":[]}`, "", "blocked", true,
-			&HandoffOutput{Summary: "s", DBChanges: []string{}, OperatorActions: []string{}}},
-		{"no handoff", "", "", "unknown", false, nil},
-		{"given outcome", "", "completed", "completed", false, nil},
+		{"from a done handoff", `{"status":"done","reason":null,"summary":"go test: PASS; added the claim","addressed_ids":[],"db_changes":["migrations/001.sql — adds runs — psql -f migrations/001.sql"],"operator_actions":["rotate the token"],"assumptions":[{"text":"a claim lasts a day","source":"docs/journeys.md#claims"},{"text":"no retry","source":null}],"follow_ups":["expire old claims"]}`, "", "done", false,
+			&HandoffOutput{Summary: "go test: PASS; added the claim", DBChanges: []string{"migrations/001.sql — adds runs — psql -f migrations/001.sql"}, OperatorActions: []string{"rotate the token"}},
+			[]Assumption{{Origin: "handoff", Text: "a claim lasts a day", Source: new("docs/journeys.md#claims")}, {Origin: "handoff", Text: "no retry"}},
+			[]FollowUp{{Origin: "handoff", Text: "expire old claims"}}},
+		{"from a blocked handoff", `{"status":"blocked","reason":"r","summary":"s","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[]}`, "", "blocked", true,
+			&HandoffOutput{Summary: "s", DBChanges: []string{}, OperatorActions: []string{}}, []Assumption{}, []FollowUp{}},
+		{"no handoff", "", "", "unknown", false, nil, []Assumption{}, []FollowUp{}},
+		{"given outcome", "", "completed", "completed", false, nil, []Assumption{}, []FollowUp{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := setup(t)
@@ -107,6 +111,9 @@ func TestReviewSummaryWritesSummary(t *testing.T) {
 			}
 			if !reflect.DeepEqual(s.Handoff, tc.output) {
 				t.Errorf("handoff = %+v, want %+v", s.Handoff, tc.output)
+			}
+			if !reflect.DeepEqual(s.Assumptions, tc.assumptions) || !reflect.DeepEqual(s.FollowUps, tc.followUps) {
+				t.Errorf("assumptions = %+v, follow_ups = %+v; want %+v, %+v", s.Assumptions, s.FollowUps, tc.assumptions, tc.followUps)
 			}
 		})
 	}

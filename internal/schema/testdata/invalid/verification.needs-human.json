@@ -21,5 +21,8 @@
       "description": "slower start",
       "path": null
     }
-  ]
+  ],
+  "needs_human": false,
+  "assumptions": [],
+  "follow_ups": []
 }

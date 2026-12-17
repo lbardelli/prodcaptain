@@ -48,6 +48,9 @@ type Summary struct {
 	Outcome       string   `json:"outcome"`
 	Reason        *string  `json:"reason"`
 	UnresolvedIDs []string `json:"unresolved_ids"`
+	// Assumptions and FollowUps are the run's, each with its origin.
+	Assumptions []Assumption `json:"assumptions"`
+	FollowUps   []FollowUp   `json:"follow_ups"`
 
 	// Handoff is what the skill produced, from the run's validated handoff;
 	// absent when the run has none.
@@ -61,6 +64,26 @@ type HandoffOutput struct {
 	DBChanges       []string `json:"db_changes"`
 	OperatorActions []string `json:"operator_actions"`
 }
+
+// Assumption is a choice an agent made where the project documents are silent
+// or ambiguous, with where it was recorded and the section it rests on (nil
+// when the documents are silent).
+type Assumption struct {
+	Origin string  `json:"origin"`
+	Text   string  `json:"text"`
+	Source *string `json:"source"`
+}
+
+// FollowUp is work an agent left out of the change, with where it was
+// recorded.
+type FollowUp struct {
+	Origin string `json:"origin"`
+	Text   string `json:"text"`
+}
+
+// HandoffOrigin is the origin of the assumptions and follow-ups that come from
+// the run's handoff.
+const HandoffOrigin = "handoff"
 
 // RunRef names the run a summary is of.
 type RunRef struct {
@@ -77,7 +100,8 @@ type PR struct {
 
 // summary is review.summary. It writes <run>/summary.json from the run's
 // run.json, the worktree's HEAD and the run's validated handoff, whose
-// summary, database changes and operator actions it carries. Its input
+// summary, database changes, operator actions, assumptions and follow-ups it
+// carries. Its input
 // outcome (optional) is the run's outcome; by default it is the handoff's
 // status, and "unknown" with no handoff. The summary is checked against the
 // summary schema of the run's snapshot before it is written, and written again
@@ -93,6 +117,7 @@ func summary(ctx context.Context, in steps.Input) (steps.Result, error) {
 	s := Summary{
 		Run:       RunRef{RunID: run.ID, ProjectID: run.Project, Workflow: run.Workflow},
 		CheckRefs: []string{}, FindingRefs: []string{}, ApprovalRefs: []string{}, UnresolvedIDs: []string{},
+		Assumptions: []Assumption{}, FollowUps: []FollowUp{},
 		Usage:   "unavailable",
 		Outcome: in.With["outcome"],
 	}
@@ -109,6 +134,12 @@ func summary(ctx context.Context, in steps.Input) (steps.Result, error) {
 		}
 		s.Reason = h.Reason
 		s.Handoff = &HandoffOutput{Summary: h.Summary, DBChanges: nonNil(h.DBChanges), OperatorActions: nonNil(h.OperatorActions)}
+		for _, a := range h.Assumptions {
+			s.Assumptions = append(s.Assumptions, Assumption{Origin: HandoffOrigin, Text: a.Text, Source: a.Source})
+		}
+		for _, f := range h.FollowUps {
+			s.FollowUps = append(s.FollowUps, FollowUp{Origin: HandoffOrigin, Text: f})
+		}
 	case errors.Is(err, fs.ErrNotExist):
 	default:
 		return steps.Result{}, err

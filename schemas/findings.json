@@ -4,7 +4,9 @@
   "additionalProperties": false,
   "required": [
     "reviewed",
-    "findings"
+    "findings",
+    "assumptions",
+    "follow_ups"
   ],
   "properties": {
     "reviewed": {
@@ -79,6 +81,34 @@
             "type": "string"
           }
         }
+      }
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text",
+          "source"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "follow_ups": {
+      "type": "array",
+      "items": {
+        "type": "string"
       }
     }
   }

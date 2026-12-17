@@ -57,7 +57,7 @@ const research = `mkdir -p docs/research
 echo '# Topic' > docs/research/topic.md
 ` + done
 
-const done = `echo '{"status":"done","reason":null,"summary":"Wrote the research.","addressed_ids":[],"db_changes":[],"operator_actions":["read it"]}' > "$handoff"
+const done = `echo '{"status":"done","reason":null,"summary":"Wrote the research.","addressed_ids":[],"db_changes":[],"operator_actions":["read it"],"assumptions":[],"follow_ups":[]}' > "$handoff"
 `
 
 // newProject makes a project whose claude does work, a shell script run in
@@ -339,7 +339,7 @@ fi
 			}
 
 			write(t, filepath.Join(p.worktree, handoff.Rel(r.ID)),
-				`{"status":"done","reason":null,"summary":"Written by hand.","addressed_ids":[],"db_changes":[],"operator_actions":[]}`, 0o600)
+				`{"status":"done","reason":null,"summary":"Written by hand.","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[]}`, 0o600)
 			want(t, p.result(t, "resume", r.ID, "--wait"), runs.Completed, "", "", "")
 			if s := p.result(t, "status", r.ID).Summary; s == nil || s.Handoff == nil || s.Handoff.Summary != "Written by hand." {
 				t.Errorf("summary = %+v, want the operator's handoff", s)
@@ -361,7 +361,7 @@ fi
 			runs.Failed, "edit/guard-after", "HEAD moved from", "prodcaptain abandon "},
 		{"fails without a handoff", "echo x > x.md\n",
 			runs.Failed, "edit/handoff", "wrote no handoff", "write a valid handoff"},
-		{"parks on a blocked handoff", `echo '{"status":"blocked","reason":"no brief","summary":"Stopped.","addressed_ids":[],"db_changes":[],"operator_actions":[]}' > "$handoff"` + "\n",
+		{"parks on a blocked handoff", `echo '{"status":"blocked","reason":"no brief","summary":"Stopped.","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[]}' > "$handoff"` + "\n",
 			blocked, "edit/handoff", "the agent is blocked: no brief", "resolve the blocker"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -127,11 +127,19 @@ func TestPromptComposeWritesTheFactoryContract(t *testing.T) {
 		"Run no checks",
 		"The registered check IDs: go-test go-vet.",
 		"No `git add`, commit, push, branch change or any `gh` write. They are not this\n  step's work: a workflow that delivers the change does them itself.\n",
-		"Blocked protocol:",
+		// The implementer is a delivery role: the documents decide, and an
+		// ambiguity is never a reason to block (OldFactory #251).
+		"\nDecision rules (never ask the operator a question or leave a decision to them):\n",
+		"record it as an assumption, and continue.\n",
+		"Record it as a follow-up.\n",
+		"An\nambiguous requirement is never a blocker: the decision rules settle it.",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the prompt lacks %q:\n%s", want, text)
 		}
+	}
+	if strings.Contains(text, "(ambiguous requirements,") {
+		t.Errorf("the implementer's blocked protocol still blocks on an ambiguity:\n%s", text)
 	}
 	if strings.Contains(text, "factory-cli") || strings.Contains(text, "/.factory/") {
 		t.Errorf("the prompt names the earlier factory's commands:\n%s", text)
@@ -162,6 +170,21 @@ func TestPromptComposeWritesTheFactoryContract(t *testing.T) {
 	exclude, err := os.ReadFile(filepath.Join(in.ProjectRoot, ".git", "info", "exclude"))
 	if err != nil || !strings.Contains("\n"+string(exclude), "\n.prodcaptain/\n") || strings.Count(string(exclude), ".prodcaptain/") != 1 {
 		t.Errorf("info/exclude = %q (%v), want one .prodcaptain/ line", exclude, err)
+	}
+}
+
+// A role outside delivery gets no decision rules, and still blocks on an
+// ambiguity.
+func TestPromptComposeDesignerHasNoDecisionRules(t *testing.T) {
+	in := setup(t, "claude")
+	in.With["role"] = "designer"
+	res, err := compose(context.Background(), in)
+	if err != nil || res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("prompt.compose = %+v, %v", res.Outcome, err)
+	}
+	text := res.Captures["prompt"]
+	if strings.Contains(text, "Decision rules") || !strings.Contains(text, "Blocked protocol: when the work cannot be completed (ambiguous requirements,") {
+		t.Errorf("the designer's prompt: want no decision rules and a blocked protocol that names ambiguity:\n%s", text)
 	}
 }
 

@@ -8,7 +8,9 @@
     "summary",
     "addressed_ids",
     "db_changes",
-    "operator_actions"
+    "operator_actions",
+    "assumptions",
+    "follow_ups"
   ],
   "properties": {
     "status": {
@@ -40,6 +42,34 @@
       }
     },
     "operator_actions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text",
+          "source"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "follow_ups": {
       "type": "array",
       "items": {
         "type": "string"

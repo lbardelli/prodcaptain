@@ -4,5 +4,7 @@
   "summary": "Implemented the change",
   "addressed_ids": [],
   "db_changes": [],
-  "operator_actions": []
+  "operator_actions": [],
+  "assumptions": [],
+  "follow_ups": []
 }

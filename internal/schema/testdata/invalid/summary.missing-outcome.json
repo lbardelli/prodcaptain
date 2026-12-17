@@ -14,5 +14,7 @@
   "approval_refs": [],
   "usage": "unavailable",
   "reason": null,
-  "unresolved_ids": []
+  "unresolved_ids": [],
+  "assumptions": [],
+  "follow_ups": []
 }

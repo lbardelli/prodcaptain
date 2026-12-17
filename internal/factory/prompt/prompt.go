@@ -533,10 +533,47 @@ func (b block) String() string {
 	p("  step's work: a workflow that delivers the change does them itself.")
 	p("- Do not truncate findings, criteria or paths.")
 	p("- Use editing tools for changes, only inside allowed_paths and outside deny_paths.")
+	if !slices.Contains(DecisionRoles, b.role) {
+		p("")
+		p("Blocked protocol: when the work cannot be completed (ambiguous requirements, a")
+		p("needed edit outside the allowed paths, a missing input or document), write the")
+		p("output with status \"blocked\" and a one-line reason, and stop. Never invent a")
+		p("missing document or value.")
+		return s.String()
+	}
+	s.WriteString(decisionRules)
 	p("")
-	p("Blocked protocol: when the work cannot be completed (ambiguous requirements, a")
-	p("needed edit outside the allowed paths, a missing input or document), write the")
-	p("output with status \"blocked\" and a one-line reason, and stop. Never invent a")
-	p("missing document or value.")
+	p("Blocked protocol: when the work cannot be completed (a needed edit outside the")
+	p("allowed paths, a missing input or document, an unapproved contract change),")
+	p("write the output with status \"blocked\" and a one-line reason, and stop. An")
+	p("ambiguous requirement is never a blocker: the decision rules settle it. Never")
+	p("invent a missing document or value.")
 	return s.String()
 }
+
+// DecisionRoles are the delivery roles, whose contract block carries the
+// decision rules: they never ask the operator a question or leave a decision
+// to them (OldFactory #251).
+var DecisionRoles = []string{"implementer", "reviewer", "challenger", "verifier"}
+
+// decisionRules is the one statement of the decision rules, as OldFactory's
+// compose-prompt.sh gives it at 85a79bb.
+const decisionRules = `
+Decision rules (never ask the operator a question or leave a decision to them):
+1. The documents decide. Read the documents that bear on the question before
+   you decide (the contract documents and rules files above, and the inputs),
+   and cite the section you used.
+2. Order: the one the project's rules files give. Without one: journeys for
+   behaviour; ADRs, then the architecture, for design; the issue's scope (the
+   PR description's, without an issue) for what this PR delivers.
+3. Documents silent or ambiguous: take the smallest option that contradicts no
+   document, record it as an assumption, and continue.
+4. Outside that scope: don't do it in this PR. Record it as a follow-up.
+5. A finding backed by a journey step, a ` + "`SEC-<n>`" + ` or a secret-scan hit is
+   always accepted. Rules 3 and 4 never reject one.
+Record them in the output's ` + "`assumptions` (`text`, and `source`" + `: the document
+section as ` + "`<path>#<section>`" + `, or null when the documents are silent) and
+` + "`follow_ups`" + ` (one line each), both [] when there are none. One stated
+elsewhere, as in the evidence, is not recorded. A defect or a risk in this
+change is a finding or a new risk, never a follow-up.
+`

@@ -15,5 +15,7 @@
   "usage": "unavailable",
   "outcome": "ready",
   "reason": null,
-  "unresolved_ids": []
+  "unresolved_ids": [],
+  "assumptions": [],
+  "follow_ups": []
 }
