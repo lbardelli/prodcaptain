@@ -1,0 +1,167 @@
+package secretscan
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"prodcaptain/internal/gitx"
+	"prodcaptain/internal/gitx/gittest"
+)
+
+// The planted values are put together here, so that this file is no hit.
+var (
+	value   = "hunter2" + "hunter2"
+	aws     = "AK" + "IA" + strings.Repeat("Z", 16)
+	github  = "gh" + "p_" + strings.Repeat("a1", 18)
+	slack   = "xo" + "xb-" + strings.Repeat("9", 12)
+	pemHead = "-----BEGIN RSA " + "PRIVATE KEY-----"
+)
+
+func write(t *testing.T, root, path, text string) {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(path))
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// lines are hits as they are printed, sorted.
+func lines(hits []Hit) []string {
+	out := []string{}
+	for _, h := range hits {
+		out = append(out, h.String())
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Each pattern of secret-scan.sh hits, and what it leaves out doesn't, in a
+// scan of the files on disk and in one of their tree. A hit is a path and a
+// line, whatever the path holds, and never the value.
+func TestSecretScanPatterns(t *testing.T) {
+	t.Parallel()
+	root, _ := gittest.Clone(t)
+	for path, text := range map[string]string{
+		"quoted.go":       "package x\n\nvar apiKey = \"" + value + "\"\n",
+		"conf.yaml":       "a: 1\ndb_password: " + value + "\n",
+		"run.sh":          "export AUTH_TOKEN=" + value + "\n",
+		"aws.txt":         aws + "\n",
+		"github.txt":      "x " + github + " y\n",
+		"slack.txt":       slack + "\n",
+		"key.txt":         pemHead + "\n",
+		"with:colon 1.md": "\nsecret = '" + value + "'\n",
+		"new\nline.md":    "secret = '" + value + "'\n",
+		"latin1.txt":      "password = '\xe9" + value + "'\n",
+
+		"reference.sh":  "password=$DB_PASSWORD\nexport TOKEN=\n",
+		"template.yaml": "password: \"{{ .Password }}\"\nsecret: <your-secret>\n",
+		"short.txt":     "password = 'abc'\n",
+		"call.go":       "secret := load(name)\n",
+		"yarn.lock":     "secret = '" + value + "'\n",
+		"image.bin":     "\x00secret = '" + value + "'\n",
+	} {
+		write(t, root, path, text)
+	}
+	want := []string{
+		`"new\nline.md":1`, "aws.txt:1", "conf.yaml:2", "github.txt:1", "key.txt:1", "latin1.txt:1",
+		"quoted.go:3", "run.sh:1", "slack.txt:1", "with:colon 1.md:2",
+	}
+
+	// From a subfolder too, the whole worktree is scanned.
+	write(t, root, "sub/ok.txt", "ok\n")
+	onDisk, err := Worktree(context.Background(), filepath.Join(root, "sub"))
+	if err != nil || !slices.Equal(lines(onDisk), want) {
+		t.Errorf("Worktree: %q, %v; want %q", lines(onDisk), err, want)
+	}
+	tree, err := gitx.Repo{Dir: root}.WorktreeTree(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	inTree, err := Tree(context.Background(), root, tree)
+	if err != nil || !slices.Equal(lines(inTree), want) {
+		t.Errorf("Tree: %q, %v; want %q", lines(inTree), err, want)
+	}
+	for _, v := range []string{value, aws, github, slack} {
+		if strings.Contains(fmt.Sprintf("%+v %+v", onDisk, inTree), v) {
+			t.Errorf("a hit holds the planted value %q", v)
+		}
+	}
+}
+
+// An env file in the repository is a hit by its bare path; its examples are
+// not. On disk only a tracked one is, as an untracked one may be the
+// operator's own; a tree holds what a commit would take.
+func TestSecretScanEnvFiles(t *testing.T) {
+	t.Parallel()
+	root, _ := gittest.Clone(t)
+	for _, path := range []string{".env", "app/.env.local", ".env.example", ".env.sample", ".env.template", "my.env"} {
+		write(t, root, path, "A=1\n")
+	}
+	gittest.Git(t, root, "add", ".")
+	gittest.Git(t, root, "commit", "-q", "-m", "env")
+	write(t, root, "new/.env", "A=1\n")
+
+	hits, err := Worktree(context.Background(), root)
+	if want := []string{".env", "app/.env.local"}; err != nil || !slices.Equal(lines(hits), want) {
+		t.Errorf("Worktree: %q, %v; want %q", lines(hits), err, want)
+	}
+	tree, err := gitx.Repo{Dir: root}.WorktreeTree(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits, err = Tree(context.Background(), root, tree)
+	if want := []string{".env", "app/.env.local", "new/.env"}; err != nil || !slices.Equal(lines(hits), want) {
+		t.Errorf("Tree: %q, %v; want %q", lines(hits), err, want)
+	}
+}
+
+// A scan that can't cover everything is an error, never a clean result: one
+// with staged changes, one outside a checkout, and one that can't read a file.
+func TestSecretScanFailsClosed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	if hits, err := Worktree(ctx, t.TempDir()); err == nil || errors.Is(err, ErrStaged) {
+		t.Errorf("outside a checkout: %v, %v; want a failure", hits, err)
+	}
+
+	root, _ := gittest.Clone(t)
+	write(t, root, "staged.txt", "ok\n")
+	gittest.Git(t, root, "add", "staged.txt")
+	if hits, err := Worktree(ctx, root); !errors.Is(err, ErrStaged) {
+		t.Errorf("staged changes: %v, %v; want ErrStaged", hits, err)
+	}
+	gittest.Git(t, root, "reset", "-q")
+
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	if err := os.Chmod(filepath.Join(root, "staged.txt"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if hits, err := Worktree(ctx, root); err == nil || !strings.Contains(err.Error(), "staged.txt") || strings.Contains(err.Error(), "xox") {
+		t.Errorf("an unreadable file: %v, %v; want a failure naming it, without the patterns", hits, err)
+	}
+}
+
+// The user's git settings change neither what is scanned nor how it is read.
+func TestSecretScanIgnoresGitSettings(t *testing.T) {
+	t.Parallel()
+	root, _ := gittest.Clone(t)
+	for _, kv := range [][2]string{{"grep.column", "true"}, {"color.ui", "always"}, {"grep.patternType", "fixed"}, {"submodule.recurse", "true"}} {
+		gittest.Git(t, root, "config", kv[0], kv[1])
+	}
+	write(t, root, "a.txt", "ok\npassword = '"+value+"'\n")
+	hits, err := Worktree(context.Background(), root)
+	if want := []string{"a.txt:2"}; err != nil || !slices.Equal(lines(hits), want) {
+		t.Errorf("Worktree: %q, %v; want %q", lines(hits), err, want)
+	}
+}

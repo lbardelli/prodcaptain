@@ -15,6 +15,7 @@ import (
 	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/factory/sandbox/sandboxtest"
+	"prodcaptain/internal/factory/secretscan"
 	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -249,8 +250,8 @@ func TestCheckChangingTheWorktreeCertifiesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := res.Output.(RunOutput)
-	if len(out.Checks) != 1 || out.Checks[0].Status != StatusFail || !strings.Contains(out.Checks[0].Next, "changed the worktree") || res.Captures["failed_ids"] != "dirty" {
-		t.Fatalf("checks.run: %+v; want dirty FAIL, saying it changed the worktree, and restore not run", res)
+	if len(out.Checks) != 2 || out.Checks[0].Status != StatusPass || out.Checks[1].Status != StatusFail || !strings.Contains(out.Checks[1].Next, "changed the worktree") || res.Captures["failed_ids"] != "dirty" {
+		t.Fatalf("checks.run: %+v; want secret-scan PASS, dirty FAIL, saying it changed the worktree, and restore not run", res)
 	}
 	// Put the worktree back, as restore would have.
 	writeFile(t, filepath.Join(f.in.ProjectRoot, "README.md"), "readme\n")
@@ -261,6 +262,62 @@ func TestCheckChangingTheWorktreeCertifiesNothing(t *testing.T) {
 	if req.Captures["tree_sha"] != out.TreeSHA || req.Outcome.Status != steps.StatusFailed ||
 		!strings.Contains(req.Outcome.Reason, "dirty failed") || !strings.Contains(req.Outcome.Reason, "restore missing") {
 		t.Errorf("checks.require on the first tree %s: %+v; want failed, dirty failed and restore missing", out.TreeSHA, req)
+	}
+}
+
+// The secret scan always runs, with no entry in the profile: a planted secret,
+// even in a file git doesn't track yet, fails it and then checks.require, and
+// its record and output name the place, never the value.
+func TestSecretScanAlwaysRuns(t *testing.T) {
+	t.Parallel()
+	// Put together so that this file is no hit.
+	planted := "hunter2" + "hunter2"
+	text := "a: 1\npassword: " + planted + "\n"
+	f := setup(t, check("go-test", "true", true, ""))
+	f.r.Exe = stub(t, passthrough)
+	f.in.With = map[string]string{"checks": secretscan.CheckID}
+	ctx := context.Background()
+
+	file := filepath.Join(f.in.ProjectRoot, "conf.yaml")
+	writeFile(t, file, text)
+	res, err := f.r.Run(ctx, f.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(f.in.RunDir, CertDir, res.Captures["tree_sha"])
+	printed, err := os.ReadFile(filepath.Join(dir, "secret-scan.out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := os.ReadFile(filepath.Join(dir, "secret-scan.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Captures["failed"] != "1" || res.Captures["failed_ids"] != "secret-scan" || string(printed) != "conf.yaml:2\n" {
+		t.Errorf("checks.run: %+v, output %q; want only secret-scan failed, at conf.yaml:2", res, printed)
+	}
+	if all, _ := json.Marshal(res); strings.Contains(string(all)+string(rec), planted) {
+		t.Errorf("the result %s or the record %s holds the planted value", all, rec)
+	}
+	if res, err := f.r.Require(ctx, f.in); err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "secret-scan failed") {
+		t.Errorf("checks.require: %+v, %v; want failed, naming secret-scan", res, err)
+	}
+
+	writeFile(t, file, "a: 1\n")
+	if res, err := f.r.Run(ctx, f.in); err != nil || res.Captures["failed"] != "0" {
+		t.Fatalf("removed: %+v, %v; want every check passed", res, err)
+	}
+	if res, err := f.r.Require(ctx, f.in); err != nil || res.Outcome.Status != steps.StatusOK {
+		t.Errorf("removed: %+v, %v; want ok", res, err)
+	}
+}
+
+// A profile can't replace the secret scan with a check of its own.
+func TestSecretScanIDReserved(t *testing.T) {
+	t.Parallel()
+	f := setup(t, check("Secret-Scan", "true", true, ""))
+	if res, err := f.r.Run(context.Background(), f.in); err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Errorf("checks.run: %+v, %v; want the ID refused as reserved", res, err)
 	}
 }
 
@@ -366,7 +423,7 @@ func TestNetworkDeniedByDefault(t *testing.T) {
 	}
 	out := res.Output.(RunOutput)
 	printed, _ := os.ReadFile(filepath.Join(f.in.RunDir, CertDir, out.TreeSHA, "deps.out"))
-	if len(out.Checks) != 1 || out.Checks[0].Status != StatusFail || out.Checks[0].Next != NetworkHint || !strings.Contains(res.Captures["next"], "network: true") ||
+	if len(out.Checks) != 2 || out.Checks[1].Status != StatusFail || out.Checks[1].Next != NetworkHint || !strings.Contains(res.Captures["next"], "network: true") ||
 		!strings.Contains(string(printed), "Operation not permitted") {
 		t.Errorf("checks.run: %+v, the check printed %q; want deps FAIL on the sandbox's denial, with the next action naming network: true", res, printed)
 	}
