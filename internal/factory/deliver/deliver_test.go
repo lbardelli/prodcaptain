@@ -78,6 +78,10 @@ func setup(t *testing.T) fixture {
 	writeFile(t, filepath.Join(f.runDir, handoff.File),
 		`{"status": "done", "reason": null, "summary": "Added a thing.", "addressed_ids": [], "db_changes": ["0001.sql"], "operator_actions": []}`)
 
+	// The remote stands for github.repo, so it is what GitHub gives as its URL.
+	view, _ := json.Marshal(map[string]string{"url": remote, "sshUrl": "git@example.invalid:o/r.git"})
+	f.gh.On(t, "repo view o/r --json url,sshUrl", ghtest.Reply{Stdout: string(view)})
+
 	f.d = Deliverer{
 		Env:   append(gittest.Env(os.Environ()), "PRODCAPTAIN_HOME="+home, f.gh.Env()),
 		Pacer: &ghx.Pacer{Clock: ghtest.NewClock()},
@@ -371,6 +375,61 @@ func TestCommitIsTheCertifiedTree(t *testing.T) {
 	}
 }
 
+// A changed file that git itself would store with other line endings is
+// refused, whichever setting says so, and committed once it has LF ones or the
+// conversion is off. One that git leaves as it is, is no reason to refuse:
+// text=auto converts no file that HEAD already holds with CRLF.
+func TestLineEndingsGitConverts(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	old, thing := filepath.Join(f.worktree, "old.txt"), filepath.Join(f.worktree, "thing.txt")
+	writeFile(t, old, "a\r\n")
+	git(t, f.worktree, "add", "old.txt")
+	git(t, f.worktree, "commit", "-q", "-m", "old")
+	git(t, f.worktree, "push", "-q", "origin", "main")
+	f.ok(t, BranchName, f.branchInput(), "created")
+	// The operator's setting, with which git add fails on such a file.
+	git(t, f.worktree, "config", "core.safecrlf", "true")
+
+	attributes := filepath.Join(f.worktree, ".git", "info", "attributes")
+	writeFile(t, old, "a\r\nb\r\n")
+	writeFile(t, thing, "thing\r\n")
+	f.certify(t)
+	for _, attrs := range []string{"text eol=lf", "eol=lf", "text", "text=auto"} {
+		writeFile(t, attributes, "thing.txt "+attrs+"\n")
+		f.refused(t, CommitName, f.commitInput(), "git converts thing.txt (from CRLF to LF")
+	}
+	writeFile(t, attributes, "old.txt -text\n")
+	git(t, f.worktree, "config", "core.autocrlf", "input")
+	f.refused(t, CommitName, f.commitInput(), "git converts thing.txt (from CRLF to LF")
+
+	writeFile(t, attributes, "* text=auto\n")
+	git(t, f.worktree, "config", "core.autocrlf", "false")
+	f.refused(t, CommitName, f.commitInput(), "git converts thing.txt (from CRLF to LF")
+	writeFile(t, thing, "thing\n")
+	f.certify(t)
+	f.ok(t, CommitName, f.commitInput(), "committed")
+	if s := git(t, f.worktree, "status", "--porcelain"); s != "" {
+		t.Errorf("status %q; want a clean worktree", s)
+	}
+
+	writeFile(t, thing, "thing\r\n")
+	f.certify(t)
+	second := f.input("commit", "issue", "7", "title", "t", "attempt", "2")
+	f.refused(t, CommitName, second, "git converts thing.txt")
+	writeFile(t, attributes, "* -text\n")
+	// Replaced by a folder, and a file deleted: neither is converted.
+	if err := os.Remove(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(f.worktree, "README.md")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(old, "new.txt"), "new\n")
+	f.certify(t)
+	f.ok(t, CommitName, second, "committed")
+}
+
 // A planted secret refuses the commit (P10), both before the checks ran and
 // after the scan found it, and names it only by its check.
 func TestPlantedSecretRefusesCommit(t *testing.T) {
@@ -420,6 +479,44 @@ func TestCrashAfterPush(t *testing.T) {
 	}
 }
 
+// Only the commit the checks certified is pushed: not a later one, not one
+// already on origin, and not that commit amended, which keeps its trailers.
+// Each refusal clears once its next action is followed.
+func TestPushOnlyTheCertifiedCommit(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.changed(t)
+	if res, err := f.d.builtins()[PushName](context.Background(), f.input("push")); err == nil || !strings.Contains(err.Error(), "run deliver.commit first") {
+		t.Errorf("push before any commit: %+v, %v; want an error that says to commit", res, err)
+	}
+	certified := f.ok(t, CommitName, f.commitInput(), "committed")["sha"]
+
+	git(t, f.worktree, "commit", "-q", "--allow-empty", "-m", "later")
+	later := git(t, f.worktree, "rev-parse", "HEAD")
+	f.refused(t, PushName, f.input("push"), "HEAD is at "+later, "not at "+certified)
+	if refs := git(t, f.remote, "for-each-ref", "--format=%(refname)"); refs != "refs/heads/main" {
+		t.Errorf("origin has %s; want only main", refs)
+	}
+	git(t, f.worktree, "push", "-q", "origin", "HEAD:refs/heads/"+issueBranch)
+	f.refused(t, PushName, f.input("push"), "HEAD is at "+later)
+	git(t, f.remote, "update-ref", "-d", "refs/heads/"+issueBranch)
+	git(t, f.worktree, "reset", "-q", "--keep", certified)
+
+	// The run was stopped before it recorded the commit, which was then amended.
+	if err := os.Remove(filepath.Join(f.runDir, LedgerFile)); err != nil {
+		t.Fatal(err)
+	}
+	f.ok(t, BranchName, f.branchInput(), "current")
+	writeFile(t, filepath.Join(f.worktree, "thing.txt"), "amended\n")
+	git(t, f.worktree, "commit", "-q", "-a", "--amend", "--no-edit")
+	f.refused(t, CommitName, f.commitInput(), "go-test stale", "secret-scan stale")
+	f.certify(t)
+	amended := f.ok(t, CommitName, f.commitInput(), "skipped")["sha"]
+	if got := f.ok(t, PushName, f.input("push"), "pushed"); got["head"] != amended || amended == certified {
+		t.Errorf("pushed %s; want the amended commit %s, now certified", got["head"], amended)
+	}
+}
+
 // A push that would lose commits on origin is refused and changes nothing
 // there. The base branch, origin's default branch and tags are never pushed,
 // nor is anything to another repository than the one origin fetches from.
@@ -441,6 +538,29 @@ func TestPushNeverForces(t *testing.T) {
 	if at := git(t, f.remote, "rev-parse", "refs/heads/"+issueBranch); at != theirs {
 		t.Errorf("origin's branch is at %s; want it left at %s", at, theirs)
 	}
+	// To drop origin's commits, its branch is deleted; to keep them, a new run
+	// delivers on top of them.
+	kept := f
+	kept.runDir = filepath.Join(filepath.Dir(f.runDir), "run-2")
+	if err := os.CopyFS(kept.runDir, os.DirFS(f.runDir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(kept.runDir, LedgerFile)); err != nil {
+		t.Fatal(err)
+	}
+	git(t, f.remote, "update-ref", "-d", "refs/heads/"+issueBranch)
+	f.ok(t, PushName, f.input("push"), "pushed")
+	git(t, f.remote, "update-ref", "refs/heads/"+issueBranch, theirs)
+	git(t, f.worktree, "fetch", "-q", "origin", issueBranch)
+	git(t, f.worktree, "merge", "-q", "-m", "merge", "FETCH_HEAD")
+	kept.ok(t, BranchName, kept.branchInput(), "current")
+	writeFile(t, filepath.Join(f.worktree, "thing.txt"), "more\n")
+	kept.certify(t)
+	ours := git(t, f.worktree, "rev-parse", "HEAD^1")
+	kept.ok(t, CommitName, kept.commitInput(), "committed")
+	kept.ok(t, PushName, kept.input("push"), "pushed")
+	git(t, f.worktree, "status") // refreshes the index, which the commit wrote without the files' times
+	git(t, f.worktree, "reset", "-q", "--keep", ours)
 
 	f.refused(t, PushName, f.input("push", "branch", "main"), "base branch main")
 	git(t, f.remote, "update-ref", "refs/heads/trunk", "main")
@@ -454,6 +574,62 @@ func TestPushNeverForces(t *testing.T) {
 	res := f.run(t, PushName, f.input("push"))
 	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "pushes to example.invalid/o/other") || strings.Contains(res.Outcome.Reason, "token") {
 		t.Errorf("another push URL: %+v; want it refused, without its credential", res)
+	}
+}
+
+// Nothing is pushed to, and no pull request is looked for or opened from, an
+// origin that isn't github.repo, as when it fetches from and pushes to a fork.
+// Pointing origin back at github.repo clears the refusal.
+func TestOriginMustBeTheProfilesRepository(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.changed(t)
+	f.ok(t, CommitName, f.commitInput(), "committed")
+	fork := gittest.Bare(t)
+	git(t, f.worktree, "push", "-q", fork, "main")
+	git(t, f.worktree, "remote", "set-url", "origin", fork)
+	// The pull request of a branch of the same name in github.repo.
+	f.gh.On(t, "pr list", ghtest.Reply{Stdout: listed(3, "OPEN", "main", false)})
+	pr := f.input("pr", "issue", "7", "title", "Add a thing!")
+
+	f.refused(t, PushName, f.input("push"), "not the profile's repository o/r")
+	f.refused(t, PRName, pr, "not the profile's repository o/r")
+	if refs := git(t, fork, "for-each-ref", "--format=%(refname)"); refs != "refs/heads/main" {
+		t.Errorf("the fork has %s; want only main", refs)
+	}
+	if n := f.count(t, "pr "); n != 0 {
+		t.Errorf("gh pr ran %d times; want never", n)
+	}
+
+	git(t, f.worktree, "remote", "set-url", "origin", f.remote)
+	f.ok(t, PushName, f.input("push"), "pushed")
+	f.ok(t, PRName, pr, "reused")
+}
+
+// Origin is github.repo by either of its URLs, whatever the case of its name;
+// without an answer from gh, it is refused.
+func TestOriginIdentity(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	d, err := f.d.open(f.input("push"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const view = "repo view o/r"
+	f.gh = ghtest.New(t)
+	d.gh.Env = append(d.gh.Env, f.gh.Env())
+	f.gh.Once(t, view, ghtest.Reply{Stdout: "{}"})
+	if err := d.isRepo(context.Background(), "github.com/o/r"); err == nil || !strings.Contains(err.Error(), "no URL") {
+		t.Errorf("no URL: %v; want a refusal", err)
+	}
+	f.gh.On(t, view, ghtest.Reply{Stdout: `{"url": "https://github.com/o/r", "sshUrl": "git@ssh.example.invalid:o/r.git"}`})
+	for id, want := range map[string]bool{
+		"github.com/o/r": true, "github.com/O/R": true, "ssh.example.invalid/o/r": true,
+		"github.com/o/r2": false, "gitlab.example.invalid/o/r": false,
+	} {
+		if err := d.isRepo(context.Background(), id); (err == nil) != want {
+			t.Errorf("isRepo(%s) = %v; want it accepted: %t", id, err, want)
+		}
 	}
 }
 
@@ -592,6 +768,42 @@ func TestCommentCrashAfterPost(t *testing.T) {
 	if n := f.count(t, postPrefix); n != 1 {
 		t.Errorf("the comment was posted %d times; want once", n)
 	}
+}
+
+// A rerun has another run ID, and nothing of the lost run's folder. It edits
+// the comment the first run posted for the same step and attempt, so the pull
+// request has one, with the new run's content; killed right after, it finds it
+// on resume. Another step's comment, or another attempt's, is left alone.
+func TestRerunKeepsOneComment(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	const others = `{"id": 1, "html_url": "u1", "body": "<!-- factory:run-0:readiness:2 -->\nx"},
+  {"id": 2, "html_url": "u2", "body": "<!-- factory:run-0:not-readiness:1 -->\nx"},
+  {"id": 3, "html_url": "u3", "body": "see <!-- factory:run-0:readiness:1 -->"}`
+	const patchPrefix = "api --include --method PATCH repos/o/r/issues/comments/99"
+	f.gh.Once(t, listPrefix, answer("["+others+`, {"id": 99, "html_url": "u99", "body": "<!-- factory:run-0:readiness:1 -->\nOld."}]`))
+	f.gh.On(t, listPrefix, answer("["+others+`, {"id": 99, "html_url": "u99", "body": "`+marker+`\nReady."}]`))
+	f.gh.On(t, patchPrefix, answer(`{"id": 99, "html_url": "u99"}`))
+	in := f.input("readiness", "pr", "12", "body", "Ready.")
+	f.crash(t, CommentName, in)
+	calls := f.gh.Calls(t)
+	var sent map[string]string
+	if err := json.Unmarshal([]byte(calls[len(calls)-1].Stdin), &sent); err != nil || sent["body"] != marker+"\nReady." {
+		t.Errorf("edited to %v (%v); want this run's marker, then the body", sent, err)
+	}
+	if got := f.ok(t, CommentName, in, "found"); got["id"] != "99" {
+		t.Errorf("found %v; want 99", got)
+	}
+	if posts, edits := f.count(t, postPrefix), f.count(t, patchPrefix); posts != 0 || edits != 1 {
+		t.Errorf("%d comments posted and %d edits; want none and one", posts, edits)
+	}
+
+	f.gh.Once(t, "api --include --paginate repos/o/r/issues/13/comments", answer("["+others+"]"))
+	f.gh.On(t, "api --include --method POST repos/o/r/issues/13/comments", answer(`{"id": 5, "html_url": "u5"}`))
+	if err := os.Remove(filepath.Join(f.runDir, LedgerFile)); err != nil {
+		t.Fatal(err)
+	}
+	f.ok(t, CommentName, f.input("readiness", "pr", "13", "body", "Ready."), "posted")
 }
 
 // Without a list of the comments it can read, the step posts nothing.

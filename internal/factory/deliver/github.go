@@ -30,7 +30,9 @@ func (p pullRequest) open() bool { return strings.EqualFold(p.State, "open") }
 var createdRE = regexp.MustCompile(`(https?://\S+/pull/([0-9]+))\s*$`)
 
 // pr is deliver.pr: the branch's open pull request on the base is reused, one
-// on another base or a closed one is refused, and otherwise one is created.
+// on another base or a closed one is refused, and otherwise one is created. An
+// origin that isn't github.repo is refused first: a branch of that name there
+// would be another one.
 // Its inputs: title; issue (optional), which the pull request closes; and
 // branch (optional), the run's by default. Its body is the run's handoff.
 // Captures: number, url and result (created or reused).
@@ -45,6 +47,9 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 	}
 	branch, err := d.onBranch(ctx)
 	if err != nil {
+		return steps.Result{}, err
+	}
+	if err := d.originIsRepo(ctx); err != nil {
 		return steps.Result{}, err
 	}
 	out, err := d.gh.Read(ctx, "pr", "list", "--repo", d.repo, "--head", branch, "--state", "all", "--limit", "1000",
@@ -129,15 +134,18 @@ func body(issue int, h handoff.Handoff) string {
 // comment is comment.post: it posts with.body on a pull request, with.pr or
 // else the run's, once for each attempt of the step (see key). The comment
 // starts with the marker <!-- factory:<run>:<step>:<attempt> -->, by which a
-// comment posted before the run was stopped is found again. Without a readable
-// list of the comments nothing is posted. Captures: id, url and result (posted
-// or found).
+// comment posted before the run was stopped is found again. One that another
+// run posted for the same step and attempt, as before a rerun, is edited to be
+// this run's, so the pull request never gets a second one and never keeps an
+// old one's content. Without a readable list of the comments nothing is posted.
+// Captures: id, url and result (posted, found or updated).
 func (d *delivery) comment(ctx context.Context) (steps.Result, error) {
 	key, err := d.key(":")
 	if err != nil {
 		return steps.Result{}, err
 	}
 	marker := "<!-- factory:" + key + " -->"
+	ofAnyRun := regexp.MustCompile(`^<!-- factory:[^:\s]+` + regexp.QuoteMeta(strings.TrimPrefix(key, d.in.RunID())+" -->"))
 	text := d.in.With["body"]
 	if strings.TrimSpace(text) == "" {
 		return steps.Result{}, errors.New("comment.post needs with.body")
@@ -171,6 +179,7 @@ func (d *delivery) comment(ctx context.Context) (steps.Result, error) {
 	// Even with no comment there is one page, an empty list. Anything less is
 	// no answer.
 	var pages [][]comment
+	var earlier int64 // the newest comment of another run
 	unreadable := json.Unmarshal(out, &pages) != nil || len(pages) == 0
 	for _, page := range pages {
 		unreadable = unreadable || page == nil
@@ -179,6 +188,8 @@ func (d *delivery) comment(ctx context.Context) (steps.Result, error) {
 				unreadable = true
 			} else if strings.HasPrefix(c.Body, marker) {
 				return d.commented(Comment{Marker: marker, ID: c.ID, URL: c.URL}, "found")
+			} else if ofAnyRun.MatchString(c.Body) {
+				earlier = c.ID
 			}
 		}
 	}
@@ -190,7 +201,11 @@ func (d *delivery) comment(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	out, err = d.gh.Do(ctx, ghx.Request{Args: []string{"api", "--method", "POST", path, "--input", "-"}, Stdin: request, Write: true})
+	method, result := "POST", "posted"
+	if earlier != 0 {
+		method, path, result = "PATCH", fmt.Sprintf("repos/%s/issues/comments/%d", d.repo, earlier), "updated"
+	}
+	out, err = d.gh.Do(ctx, ghx.Request{Args: []string{"api", "--method", method, path, "--input", "-"}, Stdin: request, Write: true})
 	if err != nil {
 		return steps.Result{}, err
 	}
@@ -199,7 +214,7 @@ func (d *delivery) comment(ctx context.Context) (steps.Result, error) {
 	if err := json.Unmarshal(out, &posted); err != nil || posted.ID == 0 {
 		return steps.Result{}, d.refuse("check the comments of pull request #"+strconv.Itoa(number), "GitHub took the comment but gave no ID for it")
 	}
-	return d.commented(Comment{Marker: marker, ID: posted.ID, URL: posted.URL}, "posted")
+	return d.commented(Comment{Marker: marker, ID: posted.ID, URL: posted.URL}, result)
 }
 
 func (d *delivery) commented(c Comment, result string) (steps.Result, error) {
