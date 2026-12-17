@@ -257,21 +257,56 @@ func (r Runner) Require(ctx context.Context, in steps.Input) (steps.Result, erro
 	if err != nil {
 		return steps.Result{}, err
 	}
-	out := RequireOutput{TreeSHA: tree, Checks: []Finding{}}
-	var problems []string
-	for _, id := range ids {
-		f := find(in.RunDir, tree, id, p.SHA256())
-		out.Checks = append(out.Checks, f)
-		if f.State != statePass {
-			problems = append(problems, fmt.Sprintf("%s %s (%s)", id, f.State, f.Detail))
-		}
-	}
+	found, problems := certify(in.RunDir, tree, ids, p.SHA256())
+	out := RequireOutput{TreeSHA: tree, Checks: found}
 	res := steps.Result{Outcome: steps.OK(), Output: out, Captures: map[string]string{"tree_sha": tree, "problems": strconv.Itoa(len(problems))}}
 	if len(problems) > 0 {
 		res.Outcome = steps.Failed("the required checks did not all pass on the candidate tree "+tree+": "+strings.Join(problems, "; "),
 			"run every check on this tree with checks.run, and fix each failed one, before this step; to start again, "+in.AbandonThenRerun())
 	}
 	return res, nil
+}
+
+// Certify is checks.require's rule for the run's profile on tree, for a step
+// that certifies a tree it did not build: each required check must have
+// passed, or be NOT_APPLICABLE, on tree under the profile as it is now. It
+// returns a problem for each check that didn't, and one when no check is
+// required, since a missing check is never a pass (P8).
+func (r Runner) Certify(runDir, tree string) ([]string, error) {
+	home, err := r.home()
+	if err != nil {
+		return nil, err
+	}
+	p, list, err := project(home, runDir)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, c := range list {
+		if c.Required {
+			ids = append(ids, c.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return []string{"no check is required in " + p.Path + ", and a missing check is never a pass"}, nil
+	}
+	_, problems := certify(runDir, tree, ids, p.SHA256())
+	return problems, nil
+}
+
+// certify finds each check of ids on tree, under the profile whose sha256 is
+// profileSHA, and names each one that did not pass.
+func certify(runDir, tree string, ids []string, profileSHA string) ([]Finding, []string) {
+	found := []Finding{}
+	var problems []string
+	for _, id := range ids {
+		f := find(runDir, tree, id, profileSHA)
+		found = append(found, f)
+		if f.State != statePass {
+			problems = append(problems, fmt.Sprintf("%s %s (%s)", id, f.State, f.Detail))
+		}
+	}
+	return found, problems
 }
 
 // find is the state of check id on tree, under the profile whose sha256 is

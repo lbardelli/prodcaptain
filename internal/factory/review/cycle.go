@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/selection"
@@ -39,7 +40,9 @@ import (
 //     what another cycle can't fix or when the budget is spent, and otherwise
 //     lets the next cycle start.
 //   - review.readiness: writes readiness.json, the head the operator approves
-//     by merging the PR.
+//     by merging the PR: the PR's recorded head, its tree certified by the
+//     required checks, after a cycle within the budget resolved every
+//     accepted finding there.
 //
 // The review never asks the operator a question (OldFactory #251):
 // a decision is accepted or rejected, and an unresolved finding goes to the
@@ -474,21 +477,20 @@ func (r *reviewRun) selectFindings() (steps.Result, error) {
 	return steps.Result{Outcome: steps.OK(), Output: c, Captures: captures}, nil
 }
 
-// cycleStart is the head cycle n starts from: the head of the latest
-// verification before it, else the reviewed head.
+// cycleStart is the head cycle n starts from: the head review.next recorded
+// when cycle n-1 ended, whether or not that cycle was verified; for cycle 1,
+// the reviewed head.
 func (r *reviewRun) cycleStart(c *Cycle, n int) (string, error) {
-	for k := n - 1; k >= 1; k-- {
-		var v Verification
-		err := r.read(VerificationFile(k), "verification", &v, r.resumeAfter(fmt.Sprintf("run the verify step for cycle %d", k)))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		return v.HeadSHA, nil
+	if n == 1 {
+		return c.Reviewed.HeadSHA, nil
 	}
-	return c.Reviewed.HeadSHA, nil
+	for _, x := range c.Cycles {
+		if x.Cycle == n-1 {
+			return x.Head, nil
+		}
+	}
+	return "", r.refuse(r.resumeAfter(fmt.Sprintf("run the review.next step for cycle %d", n-1)),
+		"cycle %d can't start: %s records no end of cycle %d", n, CycleFile, n-1)
 }
 
 // unresolvedSoFar is what the latest cycle left unresolved, or every accepted
@@ -739,22 +741,56 @@ func (r *reviewRun) fail(c *Cycle, reason string, unresolved []string, next stri
 	return &stop{reason: reason, next: next, output: Failure{Outcome: outcome, Reason: reason, Unresolved: unresolved, Next: next}}
 }
 
-// latestVerification is the number of the latest cycle with a verification,
-// or 0.
-func (r *reviewRun) latestVerification() int {
-	for n := schema.Budgets["remediation"].Ceiling; n >= 1; n-- {
-		if _, err := os.Stat(r.path(VerificationFile(n))); err == nil {
-			return n
-		}
+// lastCycleProblems is what keeps the last cycle review.next recorded from
+// counting for readiness: a cycle beyond the pinned budget, one that left
+// findings unresolved or ended at another head, or a verification that no
+// longer passes as review.next found it. A verification of a cycle
+// review.next never recorded counts for nothing.
+func (r *reviewRun) lastCycleProblems(f *Findings, c *Cycle, head string) ([]string, error) {
+	if len(c.Cycles) == 0 {
+		return []string{"no verification of the accepted findings"}, nil
 	}
-	return 0
+	last := c.Cycles[len(c.Cycles)-1]
+	switch {
+	case last.Cycle > c.Budget:
+		return []string{fmt.Sprintf("cycle %d is beyond the remediation budget of %d cycles", last.Cycle, c.Budget)}, nil
+	case len(last.Unresolved) > 0:
+		return []string{"unresolved: " + strings.Join(last.Unresolved, " ")}, nil
+	case last.Head != head:
+		return []string{fmt.Sprintf("cycle %d ended at %s, not HEAD %s", last.Cycle, last.Head, head)}, nil
+	}
+	name := VerificationFile(last.Cycle)
+	var v Verification
+	err := r.read(name, "verification", &v, r.resumeAfter(fmt.Sprintf("run the verify step for cycle %d again", last.Cycle)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return []string{"no verification of the accepted findings in cycle " + strconv.Itoa(last.Cycle)}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	unresolved, problems, err := r.check(f, c, head, name, &v)
+	if err != nil {
+		return nil, err
+	}
+	if len(problems) == 0 && len(unresolved) > 0 {
+		problems = append(problems, "unresolved: "+strings.Join(unresolved, " "))
+	}
+	return problems, nil
 }
 
 // readiness is review.readiness. It writes readiness.json, in the summary's
-// format with the outcome ready, only when the review cycle ended with every
-// accepted finding resolved at HEAD by a verification that found nothing
-// else, and HEAD is what was last pushed to the PR. Assumptions, follow-ups
-// and a reduced independence don't block readiness: the record shows them.
+// format with the outcome ready, only when:
+//
+//   - the last cycle review.next recorded, within the pinned budget, ended at
+//     HEAD with every accepted finding resolved, by a verification that
+//     found nothing else (with no finding accepted, no cycle is needed);
+//   - HEAD is the head recorded on the PR (delivery.json's pushed: a missing
+//     record is never a pass);
+//   - the profile's required checks passed on HEAD's tree (checks.require's
+//     rule).
+//
+// Assumptions, follow-ups and a reduced independence don't block readiness:
+// the record shows them.
 func (r *reviewRun) readiness() (steps.Result, error) {
 	c, err := r.state()
 	if err != nil {
@@ -774,30 +810,34 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 	}
 	var problems []string
 	if len(c.Accepted) > 0 {
-		n := r.latestVerification()
-		if n == 0 {
-			problems = append(problems, "no verification of the accepted findings")
-		} else {
-			var v Verification
-			if err := r.read(VerificationFile(n), "verification", &v, r.resumeAfter(fmt.Sprintf("run the verify step for cycle %d again", n))); err != nil {
-				return steps.Result{}, err
-			}
-			unresolved, found, err := r.check(f, c, head, VerificationFile(n), &v)
-			if err != nil {
-				return steps.Result{}, err
-			}
-			problems = append(problems, found...)
-			if len(found) == 0 && len(unresolved) > 0 {
-				problems = append(problems, "unresolved: "+strings.Join(unresolved, " "))
-			}
+		found, err := r.lastCycleProblems(f, c, head)
+		if err != nil {
+			return steps.Result{}, err
 		}
+		problems = append(problems, found...)
 	}
 	ledger, err := deliver.ReadLedger(r.in.RunDir)
 	if err != nil {
 		return steps.Result{}, err
 	}
-	if ledger.Pushed != "" && ledger.Pushed != head {
+	switch ledger.Pushed {
+	case "":
+		problems = append(problems, fmt.Sprintf("no head is recorded on the PR (%s has none): push HEAD to the PR", deliver.LedgerFile))
+	case head:
+	default:
 		problems = append(problems, fmt.Sprintf("the head pushed to the PR, %s, is not HEAD %s", ledger.Pushed, head))
+	}
+	tree, err := r.git.Run(r.ctx, "rev-parse", "--verify", head+"^{tree}")
+	if err != nil {
+		return steps.Result{}, err
+	}
+	tree = strings.TrimSpace(tree)
+	failed, err := checks.Runner{}.Certify(r.in.RunDir, tree)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if len(failed) > 0 {
+		problems = append(problems, "the required checks did not all pass on HEAD's tree "+tree+" (run them with checks.run): "+strings.Join(failed, "; "))
 	}
 	if len(problems) > 0 {
 		return steps.Result{}, r.refuse(r.resumeAfter("resolve them"), "not ready: %s", strings.Join(problems, "; "))

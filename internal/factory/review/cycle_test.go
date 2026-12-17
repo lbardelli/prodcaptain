@@ -14,6 +14,7 @@ import (
 	"prodcaptain"
 	"prodcaptain/internal/engine/config"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/selection"
@@ -328,6 +329,8 @@ func TestReviewPromptWritesOnlyAcceptedFindings(t *testing.T) {
 	// verdict and evidence.
 	r.commit(t, "a.txt")
 	r.verify(t, 1, "unresolved", nil)
+	// Cycle 2 starts only once review.next ended cycle 1.
+	r.failed(t, PromptName, cycleN("2"), "records no end of cycle 1")
 	r.ok(t, NextName, cycleN("1"))
 	r.ok(t, PromptName, cycleN("2"))
 	want.PreviousVerdict, want.PreviousEvidence = "unresolved", "line 1 still breaks"
@@ -338,8 +341,8 @@ func TestReviewPromptWritesOnlyAcceptedFindings(t *testing.T) {
 	r.failed(t, PromptName, cycleN("2"), "stale findings: HEAD moved")
 }
 
-// P17: exhaustion fails the run with the unresolved findings and a next
-// action, in the step's result and in summary.json.
+// P17: exhaustion fails the run with a next action in the failed outcome.
+// The step result and summary.json both record the unresolved finding IDs.
 func TestRemediationBudgetExhausted(t *testing.T) {
 	r := newCycleRun(t, 1)
 	r.ok(t, SelectName, nil)
@@ -383,11 +386,16 @@ func TestReviewNextStartsTheNextCycleWhileBudgetRemains(t *testing.T) {
 		t.Errorf("cycle 1 captures = %v, want %v", res.Captures, want)
 	}
 
-	// Cycle 2 has no verification: every accepted finding stays unresolved,
-	// and cycle 3 starts.
+	// Cycle 2 commits a remediation but has no verification: every accepted
+	// finding stays unresolved, and cycle 3 starts at the head cycle 2 ended
+	// at, not at cycle 1's verification.
 	r.ok(t, PromptName, cycleN("2"))
+	ended := r.commit(t, "a.txt")
 	if got := r.ok(t, NextName, cycleN("2")).Captures["next_cycle"]; got != "3" {
 		t.Errorf("next cycle after an unverified cycle 2 = %q, want 3", got)
+	}
+	if c := r.state(t); c.Cycles[len(c.Cycles)-1].Head != ended {
+		t.Errorf("cycle 2 recorded %+v, want it to end at %s", c.Cycles, ended)
 	}
 
 	// Cycle 3 resolves F1: the cycle is done, though the budget is spent.
@@ -424,6 +432,8 @@ func TestReviewNextFailsWhatACycleCantFix(t *testing.T) {
 		change       []string // files the remediation changes
 		edit         func(map[string]any)
 	}{
+		// F1's verdict is resolved in each: only a verification of HEAD,
+		// from the reviewed head, counts it.
 		{"a rejected finding acted on", "rejected findings acted on: " + f2, []string{"a.txt"},
 			func(v map[string]any) { v["rejected_acted_on"] = []string{f2} }},
 		{"a new high-severity risk", "new high-severity risk: leaks the token", []string{"a.txt"},
@@ -453,20 +463,18 @@ func TestReviewNextFailsWhatACycleCantFix(t *testing.T) {
 			if s.Outcome != "failed" || s.Reason == nil || !strings.Contains(*s.Reason, tc.reason) {
 				t.Errorf("summary = %s, %v; want failed for %q", s.Outcome, s.Reason, tc.reason)
 			}
+			want := []string{}
+			if strings.HasPrefix(tc.name, "a verification of another") {
+				want = []string{f1}
+			}
+			if f := res.Output.(Failure); !slices.Equal(f.Unresolved, want) {
+				t.Errorf("unresolved = %v, want %v", f.Unresolved, want)
+			}
 		})
 	}
 
-	// The verdicts of a verification of another head never count.
-	r := newCycleRun(t, 5)
-	r.ok(t, SelectName, nil)
-	r.commit(t, "a.txt")
-	r.verify(t, 1, "resolved", func(v map[string]any) { v["head_sha"] = r.reviewed })
-	if f := r.failed(t, NextName, cycleN("1"), CycleFailed).Output.(Failure); !slices.Equal(f.Unresolved, []string{f1}) {
-		t.Errorf("unresolved after a stale verification = %v, want [%s]", f.Unresolved, f1)
-	}
-
 	// An explained change is no problem.
-	r = newCycleRun(t, 5)
+	r := newCycleRun(t, 5)
 	r.ok(t, SelectName, nil)
 	r.commit(t, "a.txt", "c.txt")
 	r.verify(t, 1, "resolved", func(v map[string]any) {
@@ -485,6 +493,12 @@ func TestReviewReadiness(t *testing.T) {
 	name, value, _ := strings.Cut(gh.Env(), "=")
 	t.Setenv(name, value)
 	r := newCycleRun(t, 2)
+	// The project's profile, with one required check.
+	home := t.TempDir()
+	t.Setenv("PRODCAPTAIN_HOME", home)
+	w, _ := json.Marshal(r.worktree)
+	writeFile(t, filepath.Join(home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "inception",
+  "context": {"docs": []}, "checks": [{"id": "go-test", "command": "go test ./...", "required": true, "timeout_s": 60}]}`)
 	writeFile(t, filepath.Join(r.in.RunDir, handoff.File),
 		`{"status":"done","reason":null,"summary":"s","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[{"text":"a claim lasts a day","source":null}],"follow_ups":["expire claims"]}`)
 	r.ok(t, SelectName, nil)
@@ -505,12 +519,33 @@ func TestReviewReadiness(t *testing.T) {
 	r.verify(t, 2, "resolved", nil)
 	r.ok(t, NextName, cycleN("2"))
 
-	// HEAD must be what was last pushed to the PR.
+	// A cycle beyond the pinned budget never counts, even one that resolved
+	// every finding. Ending cycle 2 again makes it the last cycle, and the
+	// stray verification counts for nothing.
+	r.verify(t, 3, "resolved", nil)
+	r.ok(t, NextName, cycleN("3"))
+	r.failed(t, ReadinessName, nil, "cycle 3 is beyond the remediation budget of 2 cycles")
+	r.ok(t, NextName, cycleN("2"))
+
+	// HEAD must be the head recorded on the PR: none recorded is no pass.
+	r.failed(t, ReadinessName, nil, "no head is recorded on the PR")
 	ledger := deliver.Ledger{Commits: []deliver.Commit{}, Comments: []deliver.Comment{}, Pushed: fixed, PR: &deliver.PR{Number: 12, URL: "https://github.com/o/r/pull/12"}}
 	r.record(t, deliver.LedgerFile, ledger)
 	r.failed(t, ReadinessName, nil, "the head pushed to the PR, "+fixed+", is not HEAD")
 	ledger.Pushed = head(t, r.worktree)
 	r.record(t, deliver.LedgerFile, ledger)
+
+	// HEAD's tree must be certified by the required checks, as checks.run
+	// records them.
+	r.failed(t, ReadinessName, nil, "go-test missing")
+	tree := strings.TrimSpace(gittest.Git(t, r.worktree, "rev-parse", "HEAD^{tree}"))
+	p, err := profile.Load(home, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exit := 0
+	r.record(t, filepath.Join(checks.CertDir, tree, "go-test.json"), checks.Result{ID: "go-test", Command: "go test ./...", Exit: &exit,
+		Status: checks.StatusPass, HeadSHA: ledger.Pushed, TreeSHA: tree, ProfileSHA256: p.SHA256()})
 
 	res := r.ok(t, ReadinessName, nil)
 	if res.Captures["outcome"] != "ready" || res.Captures["head_sha"] != ledger.Pushed || res.Captures["independence"] != selection.Independent {
@@ -520,7 +555,7 @@ func TestReviewReadiness(t *testing.T) {
 	if s.Outcome != "ready" || s.PR == nil || s.PR.Number != 12 || s.Independence == nil || *s.Independence != selection.Independent {
 		t.Errorf("readiness = outcome %s, pr %+v, independence %v", s.Outcome, s.PR, s.Independence)
 	}
-	wantRefs := []string{FindingsFile, DecisionsFile, selection.IndependenceFile, CycleFile, VerificationFile(1), VerificationFile(2)}
+	wantRefs := []string{FindingsFile, DecisionsFile, selection.IndependenceFile, CycleFile, VerificationFile(1), VerificationFile(2), VerificationFile(3)}
 	if !slices.Equal(s.FindingRefs, wantRefs) {
 		t.Errorf("finding_refs = %v, want %v", s.FindingRefs, wantRefs)
 	}
