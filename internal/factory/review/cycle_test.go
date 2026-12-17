@@ -1,0 +1,550 @@
+package review
+
+import (
+	"context"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"prodcaptain"
+	"prodcaptain/internal/engine/config"
+	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/deliver"
+	"prodcaptain/internal/factory/handoff"
+	"prodcaptain/internal/factory/selection"
+	"prodcaptain/internal/ghx/ghtest"
+	"prodcaptain/internal/gitx/gittest"
+	"prodcaptain/internal/profile"
+	"prodcaptain/internal/runs"
+	"prodcaptain/internal/schema"
+	"prodcaptain/internal/steps"
+)
+
+// The review scenarios of OldFactory's t4-review-cli, with real git: a worktree whose
+// HEAD the review was bound to, findings F1 (accepted, with a narrowed
+// remedy) and F2 (rejected), and a run folder with this build's schemas
+// snapshotted and the remediation budget pinned.
+
+const (
+	f1 = "F-1"
+	f2 = "F-2"
+)
+
+type cycleRun struct {
+	in       steps.Input
+	worktree string
+	reviewed string // the reviewed head
+}
+
+func newCycleRun(t *testing.T, budget int) *cycleRun {
+	t.Helper()
+	worktree, _ := gittest.Clone(t)
+	runDir := filepath.Join(t.TempDir(), "run-1")
+	snapshot := filepath.Join(runDir, stateio.SnapshotDir, "schemas")
+	if err := os.MkdirAll(snapshot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	shipped, err := fs.Glob(prodcaptain.Content, "schemas/*.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range shipped {
+		data, err := fs.ReadFile(prodcaptain.Content, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(snapshot, filepath.Base(name)), string(data))
+	}
+	data, err := json.Marshal(runs.Run{ID: "run-1", Workflow: "review-pr", Project: "demo", Worktree: worktree})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(runDir, runs.RunFile), string(data))
+	pins := profile.Pins{
+		Roles: map[string]config.RolePin{
+			"reviewer":   {Provider: "codex", Model: "gpt-5.5"},
+			"challenger": {Provider: "claude", Model: "claude-opus-5-5"},
+		},
+		Budgets: map[string]int{"remediation": budget},
+		Changes: []profile.PinChange{},
+	}
+	if err := profile.WritePins(runDir, pins); err != nil {
+		t.Fatal(err)
+	}
+	r := &cycleRun{worktree: worktree, reviewed: head(t, worktree),
+		in: steps.Input{StepID: "review", ProjectRoot: worktree, WorkingDir: worktree, RunDir: runDir}}
+	r.record(t, FindingsFile, map[string]any{
+		"reviewed": map[string]string{"base_sha": r.reviewed, "head_sha": r.reviewed},
+		"findings": []map[string]any{
+			{"id": f1, "path": "a.txt", "line": 1, "severity": "high", "evidence": "e1", "contract_ref": nil, "problem": "p1", "remedy": "fix everything"},
+			{"id": f2, "path": "b.txt", "line": 2, "severity": "low", "evidence": "e2", "contract_ref": nil, "problem": "p2", "remedy": "r2"},
+		},
+		"assumptions": []map[string]any{{"text": "the review covers the CLI", "source": nil}},
+		"follow_ups":  []string{"review the docs"},
+	})
+	r.decide(t, "accepted", "rejected")
+	return r
+}
+
+func writeFile(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func head(t *testing.T, worktree string) string {
+	t.Helper()
+	return strings.TrimSpace(gittest.Git(t, worktree, "rev-parse", "HEAD"))
+}
+
+// commit commits a change of each file, and returns the new head.
+func (r *cycleRun) commit(t *testing.T, files ...string) string {
+	t.Helper()
+	for _, f := range files {
+		writeFile(t, filepath.Join(r.worktree, f), f+" changed at "+head(t, r.worktree)+"\n")
+		gittest.Git(t, r.worktree, "add", f)
+	}
+	gittest.Git(t, r.worktree, "commit", "-q", "-m", "change "+strings.Join(files, " "))
+	return head(t, r.worktree)
+}
+
+// record writes a record into the run folder.
+func (r *cycleRun) record(t *testing.T, name string, v any) {
+	t.Helper()
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(r.in.RunDir, name), string(data))
+}
+
+// decide writes the decisions on F1 and F2.
+func (r *cycleRun) decide(t *testing.T, d1, d2 string) {
+	t.Helper()
+	r.record(t, DecisionsFile, map[string]any{"decisions": []map[string]any{
+		{"finding_id": f1, "decision": d1, "rationale": "real", "invariant": "a.txt holds", "narrowed_remedy": "fix only line 1",
+			"assumptions": []map[string]any{{"text": "line 1 is the only site", "source": "docs/journeys.md#j3"}}, "follow_ups": []string{}},
+		{"finding_id": f2, "decision": d2, "rationale": "outside the issue", "invariant": "b.txt holds", "narrowed_remedy": nil,
+			"assumptions": []map[string]any{}, "follow_ups": []string{"look at b.txt"}},
+	}})
+}
+
+// verify writes cycle n's verification at the worktree's HEAD, with F1's
+// verdict, changed by edit.
+func (r *cycleRun) verify(t *testing.T, n int, verdict string, edit func(map[string]any)) {
+	t.Helper()
+	v := map[string]any{
+		"baseline_sha": r.reviewed, "head_sha": head(t, r.worktree),
+		"results":           []map[string]any{{"finding_id": f1, "verdict": verdict, "evidence": "line 1 still breaks"}},
+		"rejected_acted_on": []string{}, "unexpected_changes": []map[string]any{}, "new_risks": []map[string]any{},
+		"assumptions": []map[string]any{{"text": "cycle " + string(rune('0'+n)) + " checked line 1", "source": nil}},
+		"follow_ups":  []string{},
+	}
+	if edit != nil {
+		edit(v)
+	}
+	r.record(t, VerificationFile(n), v)
+}
+
+// run runs a registered review built-in.
+func (r *cycleRun) run(t *testing.T, name string, with map[string]string) steps.Result {
+	t.Helper()
+	Register()
+	fn, ok := steps.Lookup(name)
+	if !ok {
+		t.Fatalf("%s is not registered", name)
+	}
+	in := r.in
+	in.With = with
+	res, err := fn(context.Background(), in)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return res
+}
+
+func (r *cycleRun) ok(t *testing.T, name string, with map[string]string) steps.Result {
+	t.Helper()
+	res := r.run(t, name, with)
+	if res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("%s %v = %+v, want ok", name, with, res.Outcome)
+	}
+	return res
+}
+
+func (r *cycleRun) failed(t *testing.T, name string, with map[string]string, reason string) steps.Result {
+	t.Helper()
+	res := r.run(t, name, with)
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, reason) || res.Outcome.Next == "" {
+		t.Fatalf("%s %v = %+v, want failed with %q and a next action", name, with, res.Outcome, reason)
+	}
+	return res
+}
+
+func (r *cycleRun) state(t *testing.T) Cycle {
+	t.Helper()
+	var c Cycle
+	data, err := os.ReadFile(filepath.Join(r.in.RunDir, CycleFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &c); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// summaryAt reads a summary record of the run folder, checked against the
+// summary schema.
+func (r *cycleRun) summaryAt(t *testing.T, name string) Summary {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(r.in.RunDir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Validate(prodcaptain.Content, "summary", data); err != nil {
+		t.Fatalf("%s is invalid: %v\n%s", name, err, data)
+	}
+	var s Summary
+	if err := json.Unmarshal(data, &s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func cycleN(n string) map[string]string { return map[string]string{"cycle": n} }
+
+func TestReviewSelectBindsDecisionsToHead(t *testing.T) {
+	r := newCycleRun(t, 2)
+	res := r.ok(t, SelectName, nil)
+	want := map[string]string{"accepted_count": "1", "rejected_count": "1", "accepted": f1, "budget": "2", "reviewed_head": r.reviewed, "independence": selection.Independent}
+	if !reflect.DeepEqual(res.Captures, want) {
+		t.Errorf("captures = %v, want %v", res.Captures, want)
+	}
+	c := r.state(t)
+	if !slices.Equal(c.Accepted, []string{f1}) || !slices.Equal(c.Rejected, []string{f2}) || c.Budget != 2 || c.Reviewed.HeadSHA != r.reviewed {
+		t.Errorf("review-cycle.json = %+v", c)
+	}
+
+	// A resume of the same review keeps the budget it started with.
+	if err := profile.AppendPinChange(r.in.RunDir, profile.PinChange{Key: "budgets.remediation", To: "5"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.ok(t, SelectName, nil).Captures["budget"]; got != "2" {
+		t.Errorf("budget after a resume = %s, want the 2 the review started with", got)
+	}
+
+	// Decisions changed after select are refused by every later step.
+	r.decide(t, "accepted", "accepted")
+	r.failed(t, PromptName, cycleN("1"), "changed after the accepted findings were selected")
+	r.failed(t, NextName, cycleN("1"), "changed after the accepted findings were selected")
+	r.failed(t, ReadinessName, nil, "changed after the accepted findings were selected")
+
+	// A new review starts from the budget pinned now.
+	if got := r.ok(t, SelectName, nil).Captures["budget"]; got != "5" {
+		t.Errorf("budget of a new selection = %s, want 5", got)
+	}
+
+	// HEAD moved past the reviewed head: the findings are stale.
+	r.commit(t, "a.txt")
+	r.failed(t, SelectName, nil, "stale findings: HEAD moved")
+}
+
+func TestReviewSelectRefusesOtherDecisions(t *testing.T) {
+	for name, edit := range map[string]func(*cycleRun, *testing.T){
+		// The decision OldFactory's challenger could leave to the operator.
+		"needs_human": func(r *cycleRun, t *testing.T) { r.decide(t, "accepted", "needs_human") },
+		"deferred":    func(r *cycleRun, t *testing.T) { r.decide(t, "deferred", "rejected") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newCycleRun(t, 2)
+			edit(r, t)
+			res := r.failed(t, SelectName, nil, "neither accepted nor rejected")
+			if !strings.Contains(res.Outcome.Reason, name) {
+				t.Errorf("reason %q doesn't name the decision %q", res.Outcome.Reason, name)
+			}
+			if _, err := os.Stat(filepath.Join(r.in.RunDir, CycleFile)); err == nil {
+				t.Error("select recorded a selection it refused")
+			}
+		})
+	}
+
+	t.Run("not every finding decided", func(t *testing.T) {
+		r := newCycleRun(t, 2)
+		r.record(t, DecisionsFile, map[string]any{"decisions": []map[string]any{
+			{"finding_id": f1, "decision": "accepted", "rationale": "real", "invariant": "i", "narrowed_remedy": nil, "assumptions": []any{}, "follow_ups": []any{}},
+		}})
+		r.failed(t, SelectName, nil, "do not cover exactly the findings")
+	})
+	t.Run("no decisions", func(t *testing.T) {
+		r := newCycleRun(t, 2)
+		if err := os.Remove(filepath.Join(r.in.RunDir, DecisionsFile)); err != nil {
+			t.Fatal(err)
+		}
+		r.failed(t, SelectName, nil, "no "+DecisionsFile)
+	})
+	t.Run("an unbound review", func(t *testing.T) {
+		r := newCycleRun(t, 2)
+		r.record(t, FindingsFile, map[string]any{"reviewed": nil, "findings": []any{}, "assumptions": []any{}, "follow_ups": []any{}})
+		r.failed(t, SelectName, nil, "no bound review")
+	})
+}
+
+func TestReviewPromptWritesOnlyAcceptedFindings(t *testing.T) {
+	r := newCycleRun(t, 2)
+	r.ok(t, SelectName, nil)
+	res := r.ok(t, PromptName, map[string]string{"index": "0"}) // a loop's first index is cycle 1
+	if res.Captures["cycle"] != "1" || res.Captures["accepted_count"] != "1" {
+		t.Errorf("captures = %v, want cycle 1 with one accepted finding", res.Captures)
+	}
+	input := func(n int) []RemediationInput {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(r.worktree, InputRel("run-1", n)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var in []RemediationInput
+		if err := json.Unmarshal(data, &in); err != nil {
+			t.Fatal(err)
+		}
+		return in
+	}
+	one := 1
+	want := RemediationInput{ID: f1, Path: "a.txt", Line: &one, Severity: "high", Problem: "p1", Remedy: "fix only line 1", Invariant: "a.txt holds"}
+	if got := input(1); !reflect.DeepEqual(got, []RemediationInput{want}) {
+		t.Errorf("cycle 1 input = %+v, want only F1 with its narrowed remedy: %+v", got, want)
+	}
+
+	// Cycle 2 starts where cycle 1's verification left HEAD, and carries its
+	// verdict and evidence.
+	r.commit(t, "a.txt")
+	r.verify(t, 1, "unresolved", nil)
+	r.ok(t, NextName, cycleN("1"))
+	r.ok(t, PromptName, cycleN("2"))
+	want.PreviousVerdict, want.PreviousEvidence = "unresolved", "line 1 still breaks"
+	if got := input(2); !reflect.DeepEqual(got, []RemediationInput{want}) {
+		t.Errorf("cycle 2 input = %+v, want %+v", got, want)
+	}
+	r.commit(t, "a.txt")
+	r.failed(t, PromptName, cycleN("2"), "stale findings: HEAD moved")
+}
+
+// P17: exhaustion fails the run with the unresolved findings and a next
+// action, in the step's result and in summary.json.
+func TestRemediationBudgetExhausted(t *testing.T) {
+	r := newCycleRun(t, 1)
+	r.ok(t, SelectName, nil)
+	r.ok(t, PromptName, cycleN("1"))
+	r.commit(t, "a.txt")
+	r.verify(t, 1, "unresolved", nil)
+	res := r.failed(t, NextName, cycleN("1"), BudgetExhausted)
+	failure, ok := res.Output.(Failure)
+	if !ok || failure.Outcome != "failed" || !slices.Equal(failure.Unresolved, []string{f1}) || failure.Next != res.Outcome.Next {
+		t.Errorf("output = %#v, want the failure with unresolved [%s] and the next action", res.Output, f1)
+	}
+	s := r.summaryAt(t, SummaryFile)
+	if s.Outcome != "failed" || s.Reason == nil || !strings.HasPrefix(*s.Reason, BudgetExhausted) || !slices.Equal(s.UnresolvedIDs, []string{f1}) {
+		t.Errorf("summary = outcome %s, reason %v, unresolved %v; want failed, %s, [%s]", s.Outcome, s.Reason, s.UnresolvedIDs, BudgetExhausted, f1)
+	}
+	if c := r.state(t); c.Outcome == nil || *c.Outcome != "failed" {
+		t.Errorf("review-cycle.json outcome = %v, want failed", c.Outcome)
+	}
+	// No cycle beyond the budget starts, and the run isn't ready.
+	r.failed(t, PromptName, cycleN("2"), BudgetExhausted)
+	r.failed(t, ReadinessName, nil, "the review cycle failed")
+
+	// A budget of 0 with a finding accepted fails at once.
+	zero := newCycleRun(t, 0)
+	res = zero.failed(t, SelectName, nil, BudgetExhausted)
+	if f := res.Output.(Failure); !slices.Equal(f.Unresolved, []string{f1}) {
+		t.Errorf("budget 0: unresolved = %v, want [%s]", f.Unresolved, f1)
+	}
+}
+
+func TestReviewNextStartsTheNextCycleWhileBudgetRemains(t *testing.T) {
+	r := newCycleRun(t, 3)
+	r.ok(t, SelectName, nil)
+
+	// Cycle 1 leaves F1 unresolved: cycle 2 starts.
+	r.ok(t, PromptName, cycleN("1"))
+	r.commit(t, "a.txt")
+	r.verify(t, 1, "unresolved", nil)
+	res := r.ok(t, NextName, cycleN("1"))
+	if want := map[string]string{"cycle": "1", "done": "false", "unresolved": f1, "unresolved_count": "1", "next_cycle": "2"}; !reflect.DeepEqual(res.Captures, want) {
+		t.Errorf("cycle 1 captures = %v, want %v", res.Captures, want)
+	}
+
+	// Cycle 2 has no verification: every accepted finding stays unresolved,
+	// and cycle 3 starts.
+	r.ok(t, PromptName, cycleN("2"))
+	if got := r.ok(t, NextName, cycleN("2")).Captures["next_cycle"]; got != "3" {
+		t.Errorf("next cycle after an unverified cycle 2 = %q, want 3", got)
+	}
+
+	// Cycle 3 resolves F1: the cycle is done, though the budget is spent.
+	r.ok(t, PromptName, cycleN("3"))
+	r.commit(t, "a.txt")
+	r.verify(t, 3, "resolved", nil)
+	res = r.ok(t, NextName, cycleN("3"))
+	if res.Captures["done"] != "true" || res.Captures["unresolved_count"] != "0" {
+		t.Errorf("cycle 3 captures = %v, want done", res.Captures)
+	}
+	var counted []int
+	for _, x := range r.state(t).Cycles {
+		counted = append(counted, x.Cycle)
+	}
+	if !slices.Equal(counted, []int{1, 2, 3}) {
+		t.Errorf("counted cycles = %v, want 1 2 3", counted)
+	}
+
+	// With nothing accepted, the cycle is done with no verification.
+	none := newCycleRun(t, 2)
+	none.decide(t, "rejected", "rejected")
+	if got := none.ok(t, SelectName, nil).Captures["accepted_count"]; got != "0" {
+		t.Errorf("accepted_count = %s, want 0", got)
+	}
+	if got := none.ok(t, NextName, cycleN("1")).Captures["done"]; got != "true" {
+		t.Errorf("done with nothing accepted = %s, want true", got)
+	}
+}
+
+// What another cycle can't fix fails the run at once, whatever the budget.
+func TestReviewNextFailsWhatACycleCantFix(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		change       []string // files the remediation changes
+		edit         func(map[string]any)
+	}{
+		{"a rejected finding acted on", "rejected findings acted on: " + f2, []string{"a.txt"},
+			func(v map[string]any) { v["rejected_acted_on"] = []string{f2} }},
+		{"a new high-severity risk", "new high-severity risk: leaks the token", []string{"a.txt"},
+			func(v map[string]any) {
+				v["new_risks"] = []map[string]any{{"severity": "high", "description": "leaks the token", "path": nil}}
+			}},
+		{"an unexplained change", "unexplained change c.txt", []string{"a.txt", "c.txt"},
+			func(v map[string]any) {
+				v["unexpected_changes"] = []map[string]any{{"path": "c.txt", "explanation": " "}}
+			}},
+		{"a verification of another head", "is for 0000000000000000000000000000000000000000, not HEAD", []string{"a.txt"},
+			func(v map[string]any) { v["head_sha"] = strings.Repeat("0", 40) }},
+		{"a verification of another baseline", "is not the reviewed head", []string{"a.txt"},
+			func(v map[string]any) { v["baseline_sha"] = strings.Repeat("0", 40) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newCycleRun(t, 5)
+			r.ok(t, SelectName, nil)
+			r.ok(t, PromptName, cycleN("1"))
+			r.commit(t, tc.change...)
+			r.verify(t, 1, "resolved", tc.edit)
+			res := r.failed(t, NextName, cycleN("1"), CycleFailed+": ")
+			if !strings.Contains(res.Outcome.Reason, tc.reason) {
+				t.Errorf("reason %q, want it to name %q", res.Outcome.Reason, tc.reason)
+			}
+			s := r.summaryAt(t, SummaryFile)
+			if s.Outcome != "failed" || s.Reason == nil || !strings.Contains(*s.Reason, tc.reason) {
+				t.Errorf("summary = %s, %v; want failed for %q", s.Outcome, s.Reason, tc.reason)
+			}
+		})
+	}
+
+	// The verdicts of a verification of another head never count.
+	r := newCycleRun(t, 5)
+	r.ok(t, SelectName, nil)
+	r.commit(t, "a.txt")
+	r.verify(t, 1, "resolved", func(v map[string]any) { v["head_sha"] = r.reviewed })
+	if f := r.failed(t, NextName, cycleN("1"), CycleFailed).Output.(Failure); !slices.Equal(f.Unresolved, []string{f1}) {
+		t.Errorf("unresolved after a stale verification = %v, want [%s]", f.Unresolved, f1)
+	}
+
+	// An explained change is no problem.
+	r = newCycleRun(t, 5)
+	r.ok(t, SelectName, nil)
+	r.commit(t, "a.txt", "c.txt")
+	r.verify(t, 1, "resolved", func(v map[string]any) {
+		v["unexpected_changes"] = []map[string]any{{"path": "c.txt", "explanation": "the fix needs a helper"}}
+	})
+	if got := r.ok(t, NextName, cycleN("1")).Captures["done"]; got != "true" {
+		t.Errorf("done = %s, want true", got)
+	}
+}
+
+// The readiness record: the head the operator approves, with the run's
+// assumptions and follow-ups, each with its origin. The review writes
+// nothing to GitHub.
+func TestReviewReadiness(t *testing.T) {
+	gh := ghtest.New(t)
+	name, value, _ := strings.Cut(gh.Env(), "=")
+	t.Setenv(name, value)
+	r := newCycleRun(t, 2)
+	writeFile(t, filepath.Join(r.in.RunDir, handoff.File),
+		`{"status":"done","reason":null,"summary":"s","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[{"text":"a claim lasts a day","source":null}],"follow_ups":["expire claims"]}`)
+	r.ok(t, SelectName, nil)
+
+	r.failed(t, ReadinessName, nil, "no verification of the accepted findings")
+
+	r.ok(t, PromptName, cycleN("1"))
+	fixed := r.commit(t, "a.txt")
+	r.record(t, RemediationFile(1), map[string]any{"cycle": 1, "addressed_ids": []string{f1}, "commit": fixed, "checks_ref": "checks/x", "operator_actions": []string{}})
+	writeFile(t, filepath.Join(r.in.RunDir, RemediationHandoffFile(1)),
+		`{"status":"done","reason":null,"summary":"fixed","addressed_ids":["F-1"],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":["cover line 2"]}`)
+	r.verify(t, 1, "unresolved", nil)
+	r.ok(t, NextName, cycleN("1"))
+	r.failed(t, ReadinessName, nil, "unresolved: "+f1)
+
+	r.ok(t, PromptName, cycleN("2"))
+	r.commit(t, "a.txt")
+	r.verify(t, 2, "resolved", nil)
+	r.ok(t, NextName, cycleN("2"))
+
+	// HEAD must be what was last pushed to the PR.
+	ledger := deliver.Ledger{Commits: []deliver.Commit{}, Comments: []deliver.Comment{}, Pushed: fixed, PR: &deliver.PR{Number: 12, URL: "https://github.com/o/r/pull/12"}}
+	r.record(t, deliver.LedgerFile, ledger)
+	r.failed(t, ReadinessName, nil, "the head pushed to the PR, "+fixed+", is not HEAD")
+	ledger.Pushed = head(t, r.worktree)
+	r.record(t, deliver.LedgerFile, ledger)
+
+	res := r.ok(t, ReadinessName, nil)
+	if res.Captures["outcome"] != "ready" || res.Captures["head_sha"] != ledger.Pushed || res.Captures["independence"] != selection.Independent {
+		t.Errorf("captures = %v", res.Captures)
+	}
+	s := r.summaryAt(t, ReadinessFile)
+	if s.Outcome != "ready" || s.PR == nil || s.PR.Number != 12 || s.Independence == nil || *s.Independence != selection.Independent {
+		t.Errorf("readiness = outcome %s, pr %+v, independence %v", s.Outcome, s.PR, s.Independence)
+	}
+	wantRefs := []string{FindingsFile, DecisionsFile, selection.IndependenceFile, CycleFile, VerificationFile(1), VerificationFile(2)}
+	if !slices.Equal(s.FindingRefs, wantRefs) {
+		t.Errorf("finding_refs = %v, want %v", s.FindingRefs, wantRefs)
+	}
+	// Cycle 2 delivered no remediation record, so its verification's notes
+	// count for nothing.
+	wantAssumptions := []Assumption{
+		{Origin: HandoffOrigin, Text: "a claim lasts a day"},
+		{Origin: ReviewOrigin, Text: "the review covers the CLI"},
+		{Origin: f1, Text: "line 1 is the only site", Source: new("docs/journeys.md#j3")},
+		{Origin: "verification cycle 1", Text: "cycle 1 checked line 1"},
+	}
+	wantFollowUps := []FollowUp{
+		{Origin: HandoffOrigin, Text: "expire claims"},
+		{Origin: ReviewOrigin, Text: "review the docs"},
+		{Origin: f2, Text: "look at b.txt"},
+		{Origin: "remediation cycle 1", Text: "cover line 2"},
+	}
+	if !reflect.DeepEqual(s.Assumptions, wantAssumptions) {
+		t.Errorf("assumptions = %+v, want %+v", s.Assumptions, wantAssumptions)
+	}
+	if !reflect.DeepEqual(s.FollowUps, wantFollowUps) {
+		t.Errorf("follow_ups = %+v, want %+v", s.FollowUps, wantFollowUps)
+	}
+	if calls := gh.Calls(t); len(calls) != 0 {
+		t.Errorf("the review ran gh: %+v", calls)
+	}
+}
