@@ -1,0 +1,214 @@
+package deliver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"prodcaptain/internal/factory/handoff"
+	"prodcaptain/internal/ghx"
+	"prodcaptain/internal/steps"
+)
+
+// pullRequest is one of gh pr list's.
+type pullRequest struct {
+	Number      int    `json:"number"`
+	URL         string `json:"url"`
+	State       string `json:"state"`
+	BaseRefName string `json:"baseRefName"`
+	// gh matches --head by the branch's name in any repository, forks
+	// included.
+	IsCrossRepository bool `json:"isCrossRepository"`
+}
+
+func (p pullRequest) open() bool { return strings.EqualFold(p.State, "open") }
+
+var createdRE = regexp.MustCompile(`(https?://\S+/pull/([0-9]+))\s*$`)
+
+// pr is deliver.pr: the branch's open pull request on the base is reused, one
+// on another base or a closed one is refused, and otherwise one is created.
+// Its inputs: title; issue (optional), which the pull request closes; and
+// branch (optional), the run's by default. Its body is the run's handoff.
+// Captures: number, url and result (created or reused).
+func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
+	title := oneLine(d.in.With["title"])
+	if title == "" {
+		return steps.Result{}, errors.New("deliver.pr needs with.title")
+	}
+	issue, err := d.number("issue")
+	if err != nil {
+		return steps.Result{}, err
+	}
+	branch, err := d.onBranch(ctx)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	out, err := d.gh.Read(ctx, "pr", "list", "--repo", d.repo, "--head", branch, "--state", "all", "--limit", "1000",
+		"--json", "number,url,state,baseRefName,isCrossRepository")
+	if err != nil {
+		return steps.Result{}, err
+	}
+	var prs []pullRequest
+	if err := json.Unmarshal(out, &prs); err != nil || prs == nil {
+		return steps.Result{}, d.refuse("check `gh pr list --repo "+d.repo+"`", "gh printed no list of pull requests, so none is created")
+	}
+	var elsewhere, closed *pullRequest
+	for i, p := range prs {
+		switch {
+		case p.IsCrossRepository:
+		case p.open() && p.BaseRefName == d.base:
+			return d.delivered(PR{Number: p.Number, URL: p.URL}, "reused")
+		case p.open():
+			elsewhere = &prs[i]
+		case closed == nil:
+			closed = &prs[i]
+		}
+	}
+	if elsewhere != nil {
+		return steps.Result{}, d.refuse("retarget or close it", "pull request #%d of %s targets %s, not %s", elsewhere.Number, branch, elsewhere.BaseRefName, d.base)
+	}
+	if closed != nil {
+		return steps.Result{}, d.refuse("reopen it, or delete the branch to deliver again from a new one",
+			"pull request #%d of %s is %s", closed.Number, branch, strings.ToLower(closed.State))
+	}
+
+	h, err := handoff.Read(d.in.RunDir)
+	if err != nil {
+		return steps.Result{}, fmt.Errorf("the pull request's body needs the run's validated handoff: %w", err)
+	}
+	out, err = d.gh.Do(ctx, ghx.Request{
+		Args:  []string{"pr", "create", "--repo", d.repo, "--base", d.base, "--head", branch, "--title", title, "--body-file", "-"},
+		Stdin: []byte(body(issue, h)), Write: true,
+	})
+	if err != nil {
+		return steps.Result{}, err
+	}
+	d.written()
+	m := createdRE.FindStringSubmatch(string(out))
+	if m == nil {
+		return steps.Result{}, d.refuse("check `gh pr list --repo "+d.repo+"`", "gh created a pull request but printed no URL")
+	}
+	number, err := strconv.Atoi(m[2])
+	if err != nil {
+		return steps.Result{}, err
+	}
+	return d.delivered(PR{Number: number, URL: m[1]}, "created")
+}
+
+func (d *delivery) delivered(p PR, result string) (steps.Result, error) {
+	d.ledger.PR = &p
+	return d.done(map[string]string{"number": strconv.Itoa(p.Number), "url": p.URL, "result": result})
+}
+
+// body is a pull request's body, from the agent's handoff.
+func body(issue int, h handoff.Handoff) string {
+	var b strings.Builder
+	if issue != 0 {
+		fmt.Fprintf(&b, "Closes #%d\n\n", issue)
+	}
+	fmt.Fprintf(&b, "## Summary\n%s\n", h.Summary)
+	for _, section := range []struct {
+		title string
+		items []string
+	}{{"DB changes", h.DBChanges}, {"Operator actions", h.OperatorActions}} {
+		fmt.Fprintf(&b, "\n## %s\n", section.title)
+		for _, item := range section.items {
+			fmt.Fprintf(&b, "- %s\n", item)
+		}
+		if len(section.items) == 0 {
+			b.WriteString("None.\n")
+		}
+	}
+	return b.String()
+}
+
+// comment is comment.post: it posts with.body on a pull request, with.pr or
+// else the run's, once for each attempt of the step (see key). The comment
+// starts with the marker <!-- factory:<run>:<step>:<attempt> -->, by which a
+// comment posted before the run was stopped is found again. Without a readable
+// list of the comments nothing is posted. Captures: id, url and result (posted
+// or found).
+func (d *delivery) comment(ctx context.Context) (steps.Result, error) {
+	key, err := d.key(":")
+	if err != nil {
+		return steps.Result{}, err
+	}
+	marker := "<!-- factory:" + key + " -->"
+	text := d.in.With["body"]
+	if strings.TrimSpace(text) == "" {
+		return steps.Result{}, errors.New("comment.post needs with.body")
+	}
+	for _, c := range d.ledger.Comments {
+		if c.Marker == marker {
+			return d.commented(c, "found")
+		}
+	}
+	number, err := d.number("pr")
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if number == 0 {
+		if d.ledger.PR == nil {
+			return steps.Result{}, errors.New("no pull request to comment on: run deliver.pr first, or give with.pr")
+		}
+		number = d.ledger.PR.Number
+	}
+
+	type comment struct {
+		ID   int64  `json:"id"`
+		URL  string `json:"html_url"`
+		Body string `json:"body"`
+	}
+	path := fmt.Sprintf("repos/%s/issues/%d/comments", d.repo, number)
+	out, err := d.gh.Read(ctx, "api", "--paginate", "--slurp", path+"?per_page=100")
+	if err != nil {
+		return steps.Result{}, err
+	}
+	// Even with no comment there is one page, an empty list. Anything less is
+	// no answer.
+	var pages [][]comment
+	unreadable := json.Unmarshal(out, &pages) != nil || len(pages) == 0
+	for _, page := range pages {
+		unreadable = unreadable || page == nil
+		for _, c := range page {
+			if c.ID == 0 {
+				unreadable = true
+			} else if strings.HasPrefix(c.Body, marker) {
+				return d.commented(Comment{Marker: marker, ID: c.ID, URL: c.URL}, "found")
+			}
+		}
+	}
+	if unreadable {
+		return steps.Result{}, d.refuse("check `gh api "+path+"`", "gh printed no list of the comments of pull request #%d, so none is posted", number)
+	}
+
+	request, err := json.Marshal(map[string]string{"body": marker + "\n" + text})
+	if err != nil {
+		return steps.Result{}, err
+	}
+	out, err = d.gh.Do(ctx, ghx.Request{Args: []string{"api", "--method", "POST", path, "--input", "-"}, Stdin: request, Write: true})
+	if err != nil {
+		return steps.Result{}, err
+	}
+	d.written()
+	var posted comment
+	if err := json.Unmarshal(out, &posted); err != nil || posted.ID == 0 {
+		return steps.Result{}, d.refuse("check the comments of pull request #"+strconv.Itoa(number), "GitHub took the comment but gave no ID for it")
+	}
+	return d.commented(Comment{Marker: marker, ID: posted.ID, URL: posted.URL}, "posted")
+}
+
+func (d *delivery) commented(c Comment, result string) (steps.Result, error) {
+	known := false
+	for _, have := range d.ledger.Comments {
+		known = known || have.Marker == c.Marker
+	}
+	if !known {
+		d.ledger.Comments = append(d.ledger.Comments, c)
+	}
+	return d.done(map[string]string{"id": strconv.FormatInt(c.ID, 10), "url": c.URL, "result": result})
+}

@@ -36,6 +36,22 @@ type Profile struct {
 	Doc  json.RawMessage `json:"-"` // the whole document, as the file holds it
 }
 
+// GitHub is the repository a project delivers to, as owner/name, and the branch
+// its pull requests target. Either is "" while the profile doesn't set it, as
+// before a new project has a repository.
+func (p *Profile) GitHub() (repo, baseBranch string, err error) {
+	var shape struct {
+		GitHub struct {
+			Repo       string `json:"repo"`
+			BaseBranch string `json:"base_branch"`
+		} `json:"github"`
+	}
+	if err := json.Unmarshal(p.Doc, &shape); err != nil {
+		return "", "", fmt.Errorf("profile %s: %w", p.Path, err)
+	}
+	return shape.GitHub.Repo, shape.GitHub.BaseBranch, nil
+}
+
 func projectsDir(home string) string { return filepath.Join(home, "projects") }
 
 // Load reads the profile with the given id. One that doesn't exist is an
