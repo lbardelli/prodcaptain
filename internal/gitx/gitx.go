@@ -24,6 +24,10 @@ type Repo struct {
 	Dir   string
 	Env   []string
 	Pacer *ghx.Pacer // nil is ghx.Writes
+	// NoHooks runs no git hook. core.hooksPath can name a folder of the
+	// worktree, whose files an agent may have written: such a hook would run
+	// with ProdCaptain's rights, outside the check sandbox.
+	NoHooks bool
 }
 
 // Run runs a git command that changes nothing, and returns its stdout.
@@ -35,6 +39,11 @@ func (r Repo) Run(ctx context.Context, args ...string) (string, error) {
 // still say there that it skipped something.
 func (r Repo) RunStderr(ctx context.Context, args ...string) (stdout, stderr string, err error) {
 	return r.runBoth(ctx, "", args)
+}
+
+// RunInput is Run with stdin as the command's input.
+func (r Repo) RunInput(ctx context.Context, stdin string, args ...string) (string, error) {
+	return r.runWith(ctx, stdin, args)
 }
 
 // Write runs a git command that changes the repository or its remote, paced
@@ -65,7 +74,11 @@ func (r Repo) runWith(ctx context.Context, stdin string, args []string) (string,
 
 // runBoth is runWith, and returns the command's stderr too.
 func (r Repo) runBoth(ctx context.Context, stdin string, args []string) (string, string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- git with the caller's arguments and no shell.
+	argv := args
+	if r.NoHooks {
+		argv = append([]string{"-c", "core.hooksPath=/dev/null"}, args...)
+	}
+	cmd := exec.CommandContext(ctx, "git", argv...) // #nosec G204 -- git with the caller's arguments and no shell.
 	cmd.Dir, cmd.Env = r.Dir, r.Env
 	cmd.Stdin = strings.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
@@ -85,7 +98,7 @@ func (r Repo) runBoth(ctx context.Context, stdin string, args []string) (string,
 // in a temporary index, so the repository's own index, its refs and HEAD stay
 // as they were; only the objects of the files are added.
 //
-// Files are stored as they are in the worktree, and no filter driver or
+// Files are stored as they are in the worktree, and no hook, filter driver or
 // end-of-line conversion of .gitattributes runs: the worktree is an agent's,
 // and a filter would run its command with ProdCaptain's rights, outside the
 // check sandbox.
@@ -95,6 +108,7 @@ func (r Repo) runBoth(ctx context.Context, stdin string, args []string) (string,
 // the files in it, which a command run in the worktree still reads. A
 // submodule whose folder is gone is removed from the tree, as any other path.
 func (r Repo) WorktreeTree(ctx context.Context) (string, error) {
+	r.NoHooks = true
 	top, err := r.run(ctx, []string{"rev-parse", "--show-toplevel"})
 	if err != nil {
 		return "", err

@@ -1,0 +1,692 @@
+package deliver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"prodcaptain/internal/factory/checks"
+	"prodcaptain/internal/factory/secretscan"
+	"prodcaptain/internal/gitx"
+	"prodcaptain/internal/steps"
+)
+
+// run runs a git command and returns its stdout without the last newline.
+func (d *delivery) run(ctx context.Context, args ...string) (string, error) {
+	out, err := d.git.Run(ctx, args...)
+	return strings.TrimSuffix(out, "\n"), err
+}
+
+// write is run, paced as an external write.
+func (d *delivery) write(ctx context.Context, args ...string) error {
+	_, err := d.git.Write(ctx, args...)
+	return err
+}
+
+// holds runs a git command that answers no with exit status 1.
+func (d *delivery) holds(ctx context.Context, args ...string) (bool, error) {
+	_, err := d.run(ctx, args...)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// refs are the refs of origin a delivery reads.
+type refs struct {
+	defaultBranch string
+	head          string // the commit the branch is at, "" when origin has no such branch
+}
+
+func (d *delivery) origin(ctx context.Context, branch string) (refs, error) {
+	var r refs
+	out, err := d.run(ctx, "ls-remote", "--symref", "origin", "HEAD", "refs/heads/"+branch)
+	if err != nil {
+		return r, err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		value, ref, _ := strings.Cut(line, "\t")
+		if name, ok := strings.CutPrefix(value, "ref: refs/heads/"); ok && ref == "HEAD" {
+			r.defaultBranch = name
+		} else if ref == "refs/heads/"+branch {
+			r.head = value
+		}
+	}
+	return r, nil
+}
+
+// deliverable refuses a branch name that git doesn't take, and the base branch.
+func (d *delivery) deliverable(ctx context.Context, branch string) error {
+	ok, err := d.holds(ctx, "check-ref-format", "refs/heads/"+branch)
+	if err != nil {
+		return err
+	}
+	if !ok || strings.HasPrefix(branch, "-") {
+		return fmt.Errorf("invalid branch name %q", branch)
+	}
+	if strings.EqualFold(branch, d.base) {
+		return d.refuse("use a feature branch", "a run never delivers on the base branch %s", d.base)
+	}
+	return nil
+}
+
+// onBranch is the branch to deliver, with.branch or else the one the run's
+// deliver.branch recorded, once the worktree is shown to be on it.
+func (d *delivery) onBranch(ctx context.Context) (string, error) {
+	branch := d.in.With["branch"]
+	if branch == "" {
+		branch = d.ledger.Branch
+	}
+	if branch == "" {
+		return "", errors.New("no branch to deliver: run deliver.branch first, or give with.branch")
+	}
+	if err := d.deliverable(ctx, branch); err != nil {
+		return "", err
+	}
+	ok, err := d.isCurrent(ctx, branch)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", d.refuse("run `git switch "+branch+"` in the worktree", "the worktree is not on the branch %s", branch)
+	}
+	return branch, nil
+}
+
+func (d *delivery) isCurrent(ctx context.Context, branch string) (bool, error) {
+	ref, err := d.run(ctx, "symbolic-ref", "--quiet", "HEAD")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 { // a detached HEAD
+		return false, nil
+	}
+	return ref == "refs/heads/"+branch, err
+}
+
+var notSlug = regexp.MustCompile(`[^a-z0-9]+`)
+
+// IssueBranch is the delivery branch of an issue, feat/issue-<n>-<slug>, as
+// Old Factory names it.
+func IssueBranch(issue int, title string) string {
+	lower := strings.Map(func(r rune) rune { // ASCII only, as there
+		if 'A' <= r && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, title)
+	slug := strings.Trim(notSlug.ReplaceAllString(lower, "-"), "-")
+	slug = strings.TrimRight(slug[:min(len(slug), 50)], "-")
+	branch := "feat/issue-" + strconv.Itoa(issue)
+	if slug != "" {
+		branch += "-" + slug
+	}
+	return branch
+}
+
+// branch is deliver.branch: the worktree goes on the delivery branch, which is
+// with.branch, or the one IssueBranch names for with.issue and with.title. An
+// existing one, here or on origin, is reused when it descends from
+// origin/<base>; otherwise it is created from there. The base is fetched
+// first, and never checked out. Captures: branch, head, and result (created,
+// reused or current).
+func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
+	branch := d.in.With["branch"]
+	if branch == "" {
+		issue, err := d.number("issue")
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if issue == 0 || d.in.With["title"] == "" {
+			return steps.Result{}, errors.New("deliver.branch needs with.branch, or with.issue and with.title")
+		}
+		branch = IssueBranch(issue, d.in.With["title"])
+	}
+	if err := d.deliverable(ctx, branch); err != nil {
+		return steps.Result{}, err
+	}
+	dirty, err := d.run(ctx, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all")
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if dirty != "" {
+		return steps.Result{}, d.refuse("commit, stash or discard them", "the worktree has uncommitted changes")
+	}
+
+	origin, err := d.origin(ctx, branch)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	local, tracking, base := "refs/heads/"+branch, "refs/remotes/origin/"+branch, "refs/remotes/origin/"+d.base
+	fetch := []string{"fetch", "--quiet", "--no-tags", "origin", "+refs/heads/" + d.base + ":" + base}
+	if origin.head != "" {
+		fetch = append(fetch, "+"+local+":"+tracking)
+	}
+	if _, err := d.run(ctx, fetch...); err != nil {
+		return steps.Result{}, err
+	}
+	hasLocal, err := d.holds(ctx, "show-ref", "--verify", "--quiet", local)
+	if err != nil {
+		return steps.Result{}, err
+	}
+
+	result, switchTo := "reused", []string{"switch", "--quiet", branch}
+	switch {
+	case hasLocal:
+		if origin.head == "" {
+			break
+		}
+		// Found now, not when the push of the finished work is refused.
+		ok, err := d.holds(ctx, "merge-base", "--is-ancestor", tracking, local)
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if !ok {
+			return steps.Result{}, d.refuse("bring the local branch up to origin/"+branch+", or delete it",
+				"origin/%s has commits the local branch %s doesn't", branch, branch)
+		}
+	case origin.head != "":
+		switchTo = []string{"switch", "--quiet", "--no-track", "-c", branch, tracking}
+	default:
+		result, switchTo = "created", []string{"switch", "--quiet", "--no-track", "-c", branch, base}
+	}
+	if result == "reused" {
+		source := local
+		if !hasLocal {
+			source = tracking
+		}
+		ok, err := d.holds(ctx, "merge-base", "--is-ancestor", base, source)
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if !ok {
+			return steps.Result{}, d.refuse("rebase it onto origin/"+d.base+", or delete it",
+				"the branch %s exists but doesn't descend from origin/%s", branch, d.base)
+		}
+	}
+	current, err := d.isCurrent(ctx, branch)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if current {
+		result = "current"
+	} else if err := d.write(ctx, switchTo...); err != nil {
+		return steps.Result{}, err
+	}
+	head, err := d.run(ctx, "rev-parse", "HEAD")
+	if err != nil {
+		return steps.Result{}, err
+	}
+	d.ledger.Branch, d.ledger.Base = branch, d.base
+	return d.done(map[string]string{"branch": branch, "head": head, "result": result})
+}
+
+// commit is deliver.commit: it commits the worktree's candidate tree, once
+// checks.require finds every required check, and always the secret scan,
+// passed on it (D13). Its inputs:
+//
+//   - issue or pr: what the commit is for, its Factory-Issue or Factory-PR
+//     trailer;
+//   - title, the issue's, for the subject "feat: implement #<issue> - <title>",
+//     or subject, which replaces it;
+//   - branch and attempt (optional): see onBranch and key.
+//
+// When HEAD carries this step's Factory-Step trailer the commit was already
+// made, and is skipped, once its tree is shown to be certified too: an amended
+// commit keeps its trailers. So is the commit an earlier run left, as before a
+// rerun, when the worktree has nothing to add to it. The commit's tree is the
+// certified one, object for object: it is made from that tree, not from the
+// files again, and no hook or filter runs. Captures: sha, tree_sha and result
+// (committed or skipped).
+func (d *delivery) commit(ctx context.Context) (steps.Result, error) {
+	message, step, err := d.message()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if _, err := d.onBranch(ctx); err != nil {
+		return steps.Result{}, err
+	}
+	head, err := d.run(ctx, "rev-parse", "HEAD")
+	if err != nil {
+		return steps.Result{}, err
+	}
+	headTree, err := d.run(ctx, "rev-parse", head+"^{tree}")
+	if err != nil {
+		return steps.Result{}, err
+	}
+	tree, err := d.git.WorktreeTree(ctx)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	carried, err := d.run(ctx, "log", "-1", "--no-show-signature", "--format=%(trailers:key=Factory-Step,valueonly)", head, "--")
+	if err != nil {
+		return steps.Result{}, err
+	}
+	made := slices.ContainsFunc(strings.Split(carried, "\n"), func(t string) bool { return strings.TrimSpace(t) == step })
+	if made && tree != headTree {
+		return steps.Result{}, d.refuse("commit or discard them",
+			"HEAD already carries Factory-Step %s, but the worktree has changes since", step)
+	}
+	if !made && tree == headTree {
+		if made, err = d.earlierRuns(ctx, head, carried, step); err != nil {
+			return steps.Result{}, err
+		}
+		if !made {
+			return steps.Result{}, d.refuse("make the change the step should deliver", "nothing to commit: the worktree has no change")
+		}
+	}
+	if made {
+		if required, err := d.certified(ctx, tree); err != nil || required.Outcome.Status != steps.StatusOK {
+			return required, err
+		}
+		return d.committed(Commit{Step: step, SHA: head, Tree: tree}, "skipped")
+	}
+
+	if required, err := d.certified(ctx, tree); err != nil || required.Outcome.Status != steps.StatusOK {
+		return required, err
+	}
+	if err := d.plainFiles(ctx, head, tree); err != nil {
+		return steps.Result{}, err
+	}
+	// The index will hold the commit's tree. It may hold it already, from this
+	// step before it was stopped; anything else staged would be lost.
+	staged := true
+	for _, t := range []string{head, tree} {
+		same, err := d.holds(ctx, "diff-index", "--cached", "--quiet", t, "--")
+		if err != nil {
+			return steps.Result{}, err
+		}
+		staged = staged && !same
+	}
+	if staged {
+		return steps.Result{}, d.refuse("unstage them with `git restore --staged .`", "the worktree has staged changes")
+	}
+
+	args := []string{"commit-tree", tree, "-p", head, "-m", message[0], "-m", message[1]}
+	sign, err := d.config(ctx, "--type=bool", "commit.gpgSign") // commit-tree doesn't read it
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if sign == "true" {
+		args = append(args, "-S")
+	}
+	sha, err := d.run(ctx, args...)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	// The index goes first: stopped between the two, the step finds no commit,
+	// and the index it left is the one it wants.
+	if _, err := d.run(ctx, "read-tree", tree); err != nil {
+		return steps.Result{}, err
+	}
+	// Refused when HEAD is no longer at the commit's parent.
+	if err := d.write(ctx, "update-ref", "-m", "commit: "+message[0], "HEAD", sha, head); err != nil {
+		return steps.Result{}, err
+	}
+	d.written()
+	return d.committed(Commit{Step: step, SHA: sha, Tree: tree}, "committed")
+}
+
+// earlierRuns reports whether head, which carries these Factory-Step trailers,
+// is a commit that an earlier run left on the delivery branch. Any step of that
+// run counts, as a fix from its review cycle may be the last one it made. One
+// that is in origin/<base> doesn't: it was merged, and delivers nothing here.
+// Nor does one this run has already taken for another step.
+func (d *delivery) earlierRuns(ctx context.Context, head, carried, step string) (bool, error) {
+	for _, c := range d.ledger.Commits {
+		if c.SHA == head && c.Step != step {
+			return false, nil
+		}
+	}
+	earlier := slices.ContainsFunc(strings.Split(carried, "\n"), func(t string) bool {
+		run, _, ok := strings.Cut(strings.TrimSpace(t), "/")
+		return ok && run != d.in.RunID()
+	})
+	if !earlier {
+		return false, nil
+	}
+	merged, err := d.holds(ctx, "merge-base", "--is-ancestor", head, "refs/remotes/origin/"+d.base)
+	return !merged, err
+}
+
+// certified is checks.require's result on the worktree, whose tree must be
+// tree, with the secret scan always required.
+func (d *delivery) certified(ctx context.Context, tree string) (steps.Result, error) {
+	in := d.in
+	in.With = map[string]string{"checks": secretscan.CheckID}
+	required, err := checks.Runner{Getenv: d.getenv}.Require(ctx, in)
+	if err != nil || required.Outcome.Status != steps.StatusOK {
+		return required, err
+	}
+	if got := required.Captures["tree_sha"]; got != tree {
+		return steps.Result{}, d.refuse("let nothing else write in the worktree", "the worktree changed during the commit, from the tree %s to %s", tree, got)
+	}
+	return required, nil
+}
+
+// message is the commit's subject and its trailers, and the step they name.
+func (d *delivery) message() (message [2]string, step string, err error) {
+	if step, err = d.key("/"); err != nil {
+		return message, "", err
+	}
+	issue, err := d.number("issue")
+	if err != nil {
+		return message, "", err
+	}
+	pr, err := d.number("pr")
+	if err != nil {
+		return message, "", err
+	}
+	if (issue == 0) == (pr == 0) {
+		return message, "", errors.New("deliver.commit needs with.issue or with.pr, and not both")
+	}
+	target := fmt.Sprintf("Factory-Issue: #%d", issue)
+	if pr != 0 {
+		target = fmt.Sprintf("Factory-PR: #%d", pr)
+	}
+	// One line each: text with a newline could add a trailer.
+	subject, title := oneLine(d.in.With["subject"]), oneLine(d.in.With["title"])
+	if subject == "" {
+		if issue == 0 || title == "" {
+			return message, "", errors.New("deliver.commit needs with.subject, or with.issue and with.title")
+		}
+		subject = fmt.Sprintf("feat: implement #%d - %s", issue, title)
+	}
+	return [2]string{subject, "Factory-Run: " + d.in.RunID() + "\nFactory-Step: " + step + "\n" + target}, step, nil
+}
+
+func oneLine(text string) string { return strings.Join(strings.Fields(text), " ") }
+
+// committed records c as the step's commit and the run's last, the one
+// deliver.push publishes.
+func (d *delivery) committed(c Commit, result string) (steps.Result, error) {
+	others := slices.DeleteFunc(d.ledger.Commits, func(have Commit) bool { return have.Step == c.Step })
+	d.ledger.Commits = append(others, c)
+	return d.done(map[string]string{"sha": c.SHA, "tree_sha": c.Tree, "result": result})
+}
+
+// config is a git setting, or "" when it isn't set.
+func (d *delivery) config(ctx context.Context, args ...string) (string, error) {
+	out, err := d.run(ctx, append([]string{"config", "--get"}, args...)...)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return "", nil
+	}
+	return out, err
+}
+
+// plainFiles refuses a commit of files that git converts between the worktree
+// and its objects, as Git LFS does, or as it does with line endings. The
+// candidate tree holds files as they are on disk, so committing it would
+// replace a file nobody changed with its converted content, or store one that
+// git would have converted.
+func (d *delivery) plainFiles(ctx context.Context, head, tree string) error {
+	const why = "deliveries commit files as they are on disk, and git converts %s"
+	const fix = "turn the conversion off, or deliver this change yourself"
+	crlf, err := d.config(ctx, "core.autocrlf")
+	if err != nil {
+		return err
+	}
+	if strings.EqualFold(crlf, "true") {
+		return d.refuse(fix, why, "every text file here (core.autocrlf is true)")
+	}
+	tmp, err := os.MkdirTemp("", "prodcaptain-index-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	scratch := d.git
+	scratch.Env = append(slices.Clone(d.git.Env), "GIT_INDEX_FILE="+filepath.Join(tmp, "index"))
+	changed, present, err := d.attributeIndex(ctx, scratch, head, tree)
+	if err != nil {
+		return err
+	}
+	out, err := scratch.RunInput(ctx, changed, "check-attr", "-z", "--stdin", "filter", "ident", "working-tree-encoding", "eol")
+	if err != nil {
+		return err
+	}
+	fields := strings.Split(out, "\x00") // <path> <attribute> <value>, again and again
+	for i := 0; i+2 < len(fields); i += 3 {
+		path, attr, value := fields[i], fields[i+1], fields[i+2]
+		if value == "unspecified" || value == "unset" || attr == "eol" && value != "crlf" {
+			continue
+		}
+		return d.refuse(fix, why, fmt.Sprintf("%s (its %s attribute is %s)", path, attr, value))
+	}
+
+	converted, err := converted(ctx, scratch, present, tree)
+	if err != nil {
+		return err
+	}
+	if len(converted) > 0 {
+		return d.refuse("give them LF line endings and run the checks again, or "+fix, why, strings.Join(converted, ", ")+" (from CRLF to LF line endings)")
+	}
+	return nil
+}
+
+// attributeIndex fills scratch's temporary index with head's tree, and gives
+// the files tree changes from head, and those of them it still has, each ended
+// by a NUL. Git reads a folder's attributes from its .gitattributes file, and
+// when there is none, from the index. So the index keeps no .gitattributes that
+// the candidate deleted or made a link, which git doesn't follow, and such a
+// link is in neither list: every command on this index sees the attributes of
+// the candidate.
+func (d *delivery) attributeIndex(ctx context.Context, scratch gitx.Repo, head, tree string) (changed, present string, err error) {
+	if _, err := scratch.Run(ctx, "read-tree", head); err != nil {
+		return "", "", err
+	}
+	out, err := d.git.Run(ctx, "diff-tree", "-r", "-z", "--no-renames", "--raw", head, tree)
+	if err != nil {
+		return "", "", err
+	}
+	var all, kept, gone strings.Builder
+	fields := strings.Split(out, "\x00") // :<mode> <new mode> <oid> <new oid> <status>, <path>, again and again
+	for i := 0; i+1 < len(fields); i += 2 {
+		meta, name := strings.Fields(fields[i]), fields[i+1]
+		if len(meta) != 5 {
+			return "", "", fmt.Errorf("git diff-tree printed %q", fields[i])
+		}
+		mode, oid := meta[1], meta[3]
+		if path.Base(name) == ".gitattributes" && !strings.HasPrefix(mode, "100") {
+			fmt.Fprintf(&gone, "0 %s\t%s\x00", oid, name)
+			continue
+		}
+		all.WriteString(name + "\x00")
+		if mode != "000000" {
+			kept.WriteString(name + "\x00")
+		}
+	}
+	if gone.Len() > 0 {
+		if _, err := scratch.RunInput(ctx, gone.String(), "update-index", "-z", "--index-info"); err != nil {
+			return "", "", err
+		}
+	}
+	return all.String(), kept.String(), nil
+}
+
+// converted is the files of tree, among paths, that git itself would store
+// otherwise, by the text and eol attributes and core.autocrlf. Git says so, as
+// the answer also depends on a file's content and on what head holds: it adds
+// them to scratch, the index of attributeIndex. No file may have a filter
+// attribute, whose command would run.
+func converted(ctx context.Context, scratch gitx.Repo, paths, tree string) ([]string, error) {
+	// The candidate tree has each file's own mode and symlinks, so git keeps
+	// them too; safecrlf would refuse a conversion before it is seen.
+	args := []string{"-c", "core.fileMode=true", "-c", "core.symlinks=true", "-c", "core.safecrlf=false"}
+	// check-attr shows a filter of one of these names as no filter at all.
+	for _, name := range []string{"unset", "unspecified"} {
+		args = append(args, "-c", "filter."+name+".clean=", "-c", "filter."+name+".process=", "-c", "filter."+name+".required=false")
+	}
+	if _, err := scratch.RunInput(ctx, paths, append(args, "update-index", "--add", "--replace", "-z", "--stdin")...); err != nil {
+		return nil, err
+	}
+	out, err := scratch.Run(ctx, "diff-index", "--cached", "-z", "--name-only", "--diff-filter=M", tree, "--")
+	if err != nil || out == "" {
+		return nil, err
+	}
+	return strings.Split(strings.TrimSuffix(out, "\x00"), "\x00"), nil
+}
+
+// push is deliver.push: origin's branch gets the last commit deliver.commit
+// made or found in this run, unless it is there already. A HEAD anywhere else
+// is refused: no check certified what it holds. The branch is with.branch or
+// the run's. The commit is pushed by its SHA, never with force, and never to the base branch, to
+// origin's default branch or to a tag. Captures: head and result (pushed or
+// skipped).
+func (d *delivery) push(ctx context.Context) (steps.Result, error) {
+	branch, err := d.onBranch(ctx)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if len(d.ledger.Commits) == 0 {
+		return steps.Result{}, errors.New("no commit to push: run deliver.commit first")
+	}
+	certified := d.ledger.Commits[len(d.ledger.Commits)-1].SHA
+	if err := d.originIsRepo(ctx); err != nil {
+		return steps.Result{}, err
+	}
+	origin, err := d.origin(ctx, branch)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if branch == origin.defaultBranch {
+		return steps.Result{}, d.refuse("use a feature branch", "a run never pushes origin's default branch %s", branch)
+	}
+	head, err := d.run(ctx, "rev-parse", "HEAD")
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if head != certified {
+		return steps.Result{}, d.refuse("keep any later work on another branch and run `git reset --keep "+certified+"`",
+			"HEAD is at %s, not at %s, the commit the checks certified", head, certified)
+	}
+	result := "skipped"
+	if origin.head != head {
+		err := d.write(ctx, "push", "--quiet", "--no-follow-tags", "origin", head+":refs/heads/"+branch)
+		var gitErr *gitx.Error
+		if errors.As(err, &gitErr) && strings.Contains(gitErr.Stderr, "[rejected]") {
+			// Merging them here moves HEAD off the certified commit, so only a
+			// new run can deliver them.
+			return steps.Result{}, &refusal{
+				reason: fmt.Sprintf("origin/%s has commits HEAD doesn't, and a run never forces a push", branch),
+				next: "to drop them, delete origin's branch, then `prodcaptain resume " + d.in.RunID() + "`; " +
+					"to keep them, bring them into the local branch, " + d.in.AbandonThenRerun(),
+			}
+		}
+		if err != nil {
+			return steps.Result{}, err
+		}
+		d.written()
+		result = "pushed"
+	}
+	d.ledger.Pushed = head
+	return d.done(map[string]string{"head": head, "result": result})
+}
+
+// originIsRepo refuses an origin that isn't the profile's github.repo, where
+// the pull request is looked for and opened, or that pushes to another
+// repository than the one it fetches from: what the run read there would say
+// nothing of what it writes.
+func (d *delivery) originIsRepo(ctx context.Context) error {
+	fetch, err := d.run(ctx, "remote", "get-url", "origin")
+	if err != nil {
+		return err
+	}
+	want, err := d.remoteID(fetch)
+	if err != nil {
+		return err
+	}
+	if err := d.isRepo(ctx, want); err != nil {
+		return err
+	}
+	pushes, err := d.run(ctx, "remote", "get-url", "--push", "--all", "origin")
+	if err != nil {
+		return err
+	}
+	for _, push := range strings.Split(pushes, "\n") {
+		got, err := d.remoteID(push)
+		if err != nil {
+			return err
+		}
+		// Case is ignored as in isRepo, which has found want to be GitHub's.
+		if !strings.EqualFold(got, want) {
+			return d.refuse("make origin's push URL name the repository it fetches from", "origin pushes to %s but fetches from %s", got, want)
+		}
+	}
+	return nil
+}
+
+// isRepo refuses id, origin's identity, unless it is that of github.repo, by
+// either URL GitHub gives for it. GitHub's names ignore case.
+func (d *delivery) isRepo(ctx context.Context, id string) error {
+	out, err := d.gh.Read(ctx, "repo", "view", d.repo, "--json", "url,sshUrl")
+	if err != nil {
+		return err
+	}
+	var repo struct {
+		URL    string `json:"url"`
+		SSHURL string `json:"sshUrl"`
+	}
+	if err := json.Unmarshal(out, &repo); err != nil || repo.URL == "" {
+		return d.refuse("check `gh repo view "+d.repo+" --json url`", "gh printed no URL for %s, so origin can't be compared with it", d.repo)
+	}
+	for _, u := range []string{repo.URL, repo.SSHURL} {
+		if u == "" {
+			continue
+		}
+		if got, err := d.remoteID(u); err == nil && strings.EqualFold(got, id) {
+			return nil
+		}
+	}
+	return d.refuse("point origin at "+repo.URL+" with `git remote set-url`, or correct github.repo in the profile",
+		"origin is %s, not the profile's repository %s", id, d.repo)
+}
+
+var defaultPorts = map[string]string{"ssh": "22", "git+ssh": "22", "https": "443", "http": "80", "git": "9418"}
+
+// remoteID is the identity of a remote's URL, whatever its form: <host>/<path>
+// with the host in lower case, its port when it isn't the scheme's own, and no
+// user, trailing slash or .git; or the real path of a local one. It never holds
+// a credential, and neither does its error.
+func (d *delivery) remoteID(remote string) (string, error) {
+	var host, path string
+	colon := strings.Index(remote, ":")
+	switch {
+	case strings.Contains(remote, "://"):
+		u, err := url.Parse(remote)
+		if err != nil || u.Host == "" && u.Scheme != "file" {
+			return "", d.refuse("fix it with `git remote set-url`", "origin has a malformed URL (not shown, as it can hold a credential)")
+		}
+		if u.Scheme == "file" {
+			return d.localID(u.Path), nil
+		}
+		host, path = strings.ToLower(u.Hostname()), u.Path
+		if p := u.Port(); p != "" && p != defaultPorts[u.Scheme] {
+			host += ":" + p
+		}
+	case colon > 0 && !strings.Contains(remote[:colon], "/"): // [user@]host:path
+		host, path = strings.ToLower(remote[strings.LastIndex(remote[:colon], "@")+1:colon]), remote[colon+1:]
+	default:
+		return d.localID(remote), nil
+	}
+	return host + "/" + strings.TrimSuffix(strings.Trim(path, "/"), ".git"), nil
+}
+
+func (d *delivery) localID(path string) string {
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(d.in.ProjectRoot, path)
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	return filepath.Clean(path)
+}
