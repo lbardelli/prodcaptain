@@ -104,10 +104,24 @@ func Tree(ctx context.Context, dir, tree string) ([]Hit, error) {
 	return scan(ctx, repo, tree, []string{"ls-tree", "-r", "-z", "--name-only", tree})
 }
 
-// root is the repository that holds dir, at its top. Git runs in the C locale:
-// in another, a line that isn't valid text in it matches nothing.
+// environ is base for the scan's git commands. It has the C locale: in another,
+// a line that isn't valid text in it matches nothing. It has no tracing, which
+// writes on stderr, where anything fails the scan: GIT_TRACE and its kin are
+// left out, and the GIT_TRACE2 variables are 0, which also turns off the user's
+// trace2 settings.
+func environ(base []string) []string {
+	env := []string{}
+	for _, kv := range base {
+		if !strings.HasPrefix(kv, "GIT_TRACE") {
+			env = append(env, kv)
+		}
+	}
+	return append(env, "LC_ALL=C", "GIT_TRACE2=0", "GIT_TRACE2_EVENT=0", "GIT_TRACE2_PERF=0")
+}
+
+// root is the repository that holds dir, at its top.
 func root(ctx context.Context, dir string) (gitx.Repo, error) {
-	repo := gitx.Repo{Dir: dir, Env: append(os.Environ(), "LC_ALL=C")}
+	repo := gitx.Repo{Dir: dir, Env: environ(os.Environ())}
 	top, _, err := git(ctx, repo, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return repo, err

@@ -204,3 +204,48 @@ func TestSecretScanIgnoresGitSettings(t *testing.T) {
 		t.Errorf("Worktree: %q, %v; want %q", lines(hits), err, want)
 	}
 }
+
+// The user's git tracing, from the environment or from the global settings,
+// changes no result: a clean checkout is clean, on disk and in a tree, and a
+// file git can't read still fails the scan. It sets the environment, so it
+// isn't parallel.
+func TestSecretScanIgnoresGitTracing(t *testing.T) {
+	ctx := context.Background()
+	root, _ := gittest.Clone(t)
+	write(t, root, "new.txt", "ok\n")
+	tree, err := gitx.Repo{Dir: root}.WorktreeTree(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := t.TempDir()
+	write(t, settings, "gitconfig", "[trace2]\n\tnormalTarget = 1\n\teventTarget = 1\n\tperfTarget = 1\n")
+	for _, kv := range [][2]string{
+		{"GIT_TRACE", "1"}, {"GIT_TRACE_SETUP", "1"}, {"GIT_TRACE_PERFORMANCE", "1"}, {"GIT_TRACE_REFS", "1"},
+		{"GIT_TRACE2", "1"}, {"GIT_TRACE2_EVENT", "1"}, {"GIT_TRACE2_PERF", "1"},
+		{"GIT_CONFIG_GLOBAL", filepath.Join(settings, "gitconfig")},
+	} {
+		t.Run(kv[0], func(t *testing.T) {
+			t.Setenv(kv[0], kv[1])
+			if hits, err := Worktree(ctx, root); err != nil || len(hits) > 0 {
+				t.Errorf("Worktree: %v, %v; want clean", hits, err)
+			}
+			if hits, err := Tree(ctx, root, tree); err != nil || len(hits) > 0 {
+				t.Errorf("Tree: %v, %v; want clean", hits, err)
+			}
+			if os.Geteuid() == 0 {
+				t.Skip("root reads every file")
+			}
+			locked := filepath.Join(root, "new.txt")
+			if err := os.Chmod(locked, 0); err != nil {
+				t.Fatal(err)
+			}
+			hits, scanErr := Worktree(ctx, root)
+			if err := os.Chmod(locked, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if scanErr == nil || !strings.Contains(scanErr.Error(), "can't read new.txt") {
+				t.Errorf("an unreadable file: %v, %v; want a failure naming it", hits, scanErr)
+			}
+		})
+	}
+}
