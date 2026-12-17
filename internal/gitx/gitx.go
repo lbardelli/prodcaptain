@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -110,8 +111,9 @@ func (r Repo) WorktreeTree(ctx context.Context) (string, error) {
 	// null is the object ID --index-info takes with mode 0 to remove a path,
 	// as long as the repository's object IDs.
 	null := ""
+	lstat := lstatIn(scratch.Dir)
 	add := func(path string) error {
-		info, err := os.Lstat(filepath.Join(scratch.Dir, filepath.FromSlash(path)))
+		info, err := lstat(path)
 		switch {
 		case err != nil && !errors.Is(err, fs.ErrNotExist):
 			return err
@@ -148,7 +150,7 @@ func (r Repo) WorktreeTree(ctx context.Context) (string, error) {
 			continue
 		}
 		if fields[0] == "160000" {
-			info, err := os.Lstat(filepath.Join(scratch.Dir, filepath.FromSlash(path)))
+			info, err := lstat(path)
 			if err == nil && info.IsDir() {
 				return "", fmt.Errorf("the worktree holds the submodule %q, whose files its tree can't name, so no result on that tree would cover them: "+
 					"projects with submodules aren't supported; remove it with `git rm`", path)
@@ -202,6 +204,31 @@ func (r Repo) WorktreeTree(ctx context.Context) (string, error) {
 	}
 	out, err := scratch.run(ctx, []string{"write-tree"})
 	return strings.TrimSpace(out), err
+}
+
+// lstatIn returns an lstat of git paths in the folder root. A path below
+// anything but a real folder doesn't exist: where a file or a link has replaced
+// a tracked folder, the files that were in it are gone, and those a link leads
+// to have other paths, or are outside the worktree.
+func lstatIn(root string) func(name string) (fs.FileInfo, error) {
+	dirs := map[string]error{".": nil} // each folder seen: nil when it is a real one
+	var lstat func(string) (fs.FileInfo, error)
+	lstat = func(name string) (fs.FileInfo, error) {
+		parent := path.Dir(name)
+		err, seen := dirs[parent]
+		if !seen {
+			var info fs.FileInfo
+			if info, err = lstat(parent); err == nil && !info.IsDir() {
+				err = &fs.PathError{Op: "lstat", Path: parent, Err: fs.ErrNotExist}
+			}
+			dirs[parent] = err
+		}
+		if err != nil {
+			return nil, err
+		}
+		return os.Lstat(filepath.Join(root, filepath.FromSlash(name)))
+	}
+	return lstat
 }
 
 // hashFiles stores the files at paths, relative to r.Dir, as blobs, as they

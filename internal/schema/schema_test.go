@@ -228,6 +228,8 @@ func TestRulesWithoutFixture(t *testing.T) {
 		{"merge without a PR", "onboarding-approval", `"merge_sha": null`, `"merge_sha": "` + strings.Repeat("a", 40) + `"`, "$.merge_sha"},
 		{"check with no limit", "profile", `"github"`, profileWith(`"checks": [{"id": "a", "command": "true", "required": true}]`), "$.checks[0].timeout_s"},
 		{"check required as a string", "profile", `"github"`, profileWith(`"checks": [{"id": "a", "command": "true", "required": "yes", "timeout_s": 1}]`), "$.checks[0].required"},
+		{"check with an empty reason", "profile", `"github"`, profileWith(`"checks": [{"id": "a", "command": "false", "required": true, "timeout_s": 1, "not_applicable_reason": ""}]`), "$.checks[0].not_applicable_reason"},
+		{"check with a reason that is not text", "profile", `"github"`, profileWith(`"checks": [{"id": "a", "command": "false", "required": true, "timeout_s": 1, "not_applicable_reason": false}]`), "$.checks[0].not_applicable_reason"},
 		{"same check twice", "profile", `"github"`, profileWith(`"checks": [{"id": "a", "command": "true", "required": true, "timeout_s": 1}, {"id": "a", "command": "false", "required": true, "timeout_s": 1}]`), "$.checks[1]"},
 		{"null deny_paths", "profile", `"github"`, profileWith(`"deny_paths": null`), "$.deny_paths"},
 		{"negative quota retries", "profile", `"github"`, profileWith(`"milestone_runner": {"quota_retries": -1}`), "$.milestone_runner.quota_retries"},
@@ -238,6 +240,7 @@ func TestRulesWithoutFixture(t *testing.T) {
 		{"later profile format", "profile-1", `"version": 1`, `"version": 2`, "$.version"},
 		{"earlier key in format 1", "profile-1", `"version": 1`, `"version": 1, "agent_runner_profile": "default"`, "$.agent_runner_profile"},
 		{"earlier quota retries in format 1", "profile-1", `"merge_method": "squash"`, `"quota_retries": 3`, "$.milestone_runner.quota_retries"},
+		{"check with a blank reason in format 1", "profile-1", `"not_applicable_reason": null`, `"not_applicable_reason": " \t"`, "$.checks[1].not_applicable_reason"},
 		{"network as a string", "profile-1", `"network": true`, `"network": "yes"`, "$.checks[0].network"},
 		{"no doc triage items", "profile-1", `"doc_triage_max_items": 20`, `"doc_triage_max_items": 0`, "$.doc_triage_max_items"},
 		{"misspelled GitHub key", "profile-1", `"docs_label"`, `"doc_label"`, "$.github.doc_label"},
@@ -273,6 +276,14 @@ func TestRulesWithoutFixture(t *testing.T) {
 			wantPath(t, err, path)
 		} else if err != nil {
 			t.Errorf("a PR of owner/%s is refused for owner/kit: %v", name, err)
+		}
+	}
+
+	// A check's reason may be null, or say something.
+	for _, reason := range []string{`null`, `"no docs here"`} {
+		doc := strings.Replace(string(readFixture(t, "valid", "profile-1")), `"not_applicable_reason": null`, `"not_applicable_reason": `+reason, 1)
+		if err := Validate(prodcaptain.Content, "profile-1", []byte(doc)); err != nil {
+			t.Errorf("a check with the reason %s is refused: %v", reason, err)
 		}
 	}
 

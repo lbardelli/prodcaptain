@@ -123,6 +123,60 @@ func TestWorktreeTreeHoldsEveryChange(t *testing.T) {
 	}
 }
 
+// A tracked folder that a file or a link replaced leaves the tree with
+// everything below it, and the replacement is in the tree as itself, also when
+// the link leads to files with the same names, in the worktree or outside it.
+// A folder that replaced a tracked file is there with its files.
+func TestWorktreeTreeHoldsReplacedFolders(t *testing.T) {
+	t.Parallel()
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "f.txt"), "outside\n", 0o600)
+	writeFile(t, filepath.Join(outside, "deep", "f.txt"), "outside\n", 0o600)
+	link := func(target string) func(*testing.T, string) {
+		return func(t *testing.T, path string) {
+			if err := os.Symlink(target, path); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name, replaced string
+		replace        func(t *testing.T, path string)
+	}{
+		{"file", "dir", func(t *testing.T, path string) { writeFile(t, path, "file\n", 0o600) }},
+		{"file in a subfolder", "dir/deep", func(t *testing.T, path string) { writeFile(t, path, "file\n", 0o600) }},
+		{"link in the worktree", "dir", link("other")},
+		{"link outside the worktree", "dir", link(outside)},
+		{"link in a subfolder", "dir/deep", link("../other/deep")},
+		{"link to nothing", "dir", link("nowhere")},
+		{"folder for a file", "README.md", func(t *testing.T, path string) { writeFile(t, filepath.Join(path, "f.txt"), "f\n", 0o600) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			worktree, _ := gittest.Clone(t)
+			for _, name := range []string{"dir/f.txt", "dir/deep/f.txt", "other/f.txt", "other/deep/f.txt"} {
+				writeFile(t, filepath.Join(worktree, name), name+"\n", 0o600)
+			}
+			gittest.Git(t, worktree, "add", "-A")
+			gittest.Git(t, worktree, "commit", "-q", "-m", "folders")
+			path := filepath.Join(worktree, tc.replaced)
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+			tc.replace(t, path)
+
+			got, err := gitx.Repo{Dir: worktree, Env: gittest.Env(os.Environ())}.WorktreeTree(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			gittest.Git(t, worktree, "add", "-A")
+			if want := strings.TrimSpace(gittest.Git(t, worktree, "write-tree")); got != want {
+				t.Errorf("WorktreeTree = %s; want %s, the tree of git add -A:\n%s", got, want, gittest.Git(t, worktree, "diff-tree", "-r", want, got))
+			}
+		})
+	}
+}
+
 // Computing the tree runs no filter driver that the worktree's .gitattributes
 // assigns: its command would run outside the check sandbox. Each file is
 // stored as it is.
