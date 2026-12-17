@@ -30,6 +30,9 @@ type Env struct {
 	// Worktree is the run's checkout. When set, the profiles check reads
 	// only the profile that names it; doctor leaves it empty and checks all.
 	Worktree string
+	// RunDir is the run's folder, and Issue the issue it delivers, for
+	// preflight.run's run-only checks; doctor leaves both empty.
+	RunDir, Issue string
 	// SandboxSelfTest probes the check sandbox's boundaries; nil is
 	// sandbox.SelfTest with /usr/bin/sandbox-exec.
 	SandboxSelfTest func(context.Context) ([]sandbox.Boundary, error)
@@ -157,9 +160,13 @@ func newDefault() *Registry {
 	for _, t := range tools {
 		r.Add(Check{ID: "tool." + t.name, Run: t.check})
 	}
+	r.Add(Check{ID: GHAuthCheck, Run: ghScope("repo", "every GitHub read and write")})
+	r.Add(Check{ID: GHProjectCheck, Run: ghScope("project", "placing issues on a GitHub Project")})
 	r.Add(Check{ID: "profiles", Run: checkProfiles})
 	r.Add(Check{ID: "leak_check", Run: checkLeak})
 	r.Add(Check{ID: SandboxCheck, Run: checkSandbox})
 	r.Add(Check{ID: "worktree.clean", RunOnly: true, Run: checkCleanWorktree})
+	r.Add(Check{ID: RequiredChecksCheck, RunOnly: true, Run: checkRequiredChecks})
+	r.Add(Check{ID: ContractsCheck, RunOnly: true, Run: checkContracts})
 	return r
 }

@@ -137,7 +137,7 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 	}
 	handoffRel := handoff.Rel(run.ID)
 	workDir := filepath.Dir(handoffRel)
-	if err := prepareWorkDir(ctx, in.ProjectRoot, workDir); err != nil {
+	if err := PrepareWorkDir(ctx, in.ProjectRoot, workDir); err != nil {
 		return steps.Result{}, err
 	}
 	// No ignore rule hides a file git tracks, so that cause comes first. In the
@@ -378,9 +378,9 @@ func profileParts(p *profile.Profile, worktree string) (indented string, docs []
 	return buf.String(), docs, checks, nil
 }
 
-// prepareWorkDir makes the agent's run folder in the worktree, and has git
+// PrepareWorkDir makes the agents' run folder rel in the worktree, and has git
 // ignore .prodcaptain/ through info/exclude, as OldFactory did for .factory/.
-func prepareWorkDir(ctx context.Context, worktree, rel string) error {
+func PrepareWorkDir(ctx context.Context, worktree, rel string) error {
 	if err := os.MkdirAll(filepath.Join(worktree, rel), 0o700); err != nil {
 		return err
 	}

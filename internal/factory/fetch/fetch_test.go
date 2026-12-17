@@ -1,0 +1,170 @@
+package fetch
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"prodcaptain/internal/ghx/ghtest"
+	"prodcaptain/internal/gitx/gittest"
+	"prodcaptain/internal/runs"
+	"prodcaptain/internal/steps"
+)
+
+type fixture struct {
+	worktree, remote, runDir string
+	gh                       *ghtest.Stub
+	f                        Fetcher
+}
+
+func setup(t *testing.T) fixture {
+	t.Helper()
+	worktree, remote := gittest.Clone(t)
+	home := filepath.Join(t.TempDir(), ".prodcaptain")
+	x := fixture{worktree: worktree, remote: remote, runDir: filepath.Join(home, "runs", "demo", "run-1"), gh: ghtest.New(t)}
+	w, _ := json.Marshal(worktree)
+	writeFile(t, filepath.Join(home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`,
+  "context": {"docs": []}, "github": {"repo": "o/r", "base_branch": "main"}}`)
+	run, _ := json.Marshal(runs.Run{ID: "run-1", Workflow: "develop-issue", Project: "demo", Worktree: worktree})
+	writeFile(t, filepath.Join(x.runDir, runs.RunFile), string(run))
+	x.f = Fetcher{Env: append(gittest.Env(os.Environ()), "PRODCAPTAIN_HOME="+home, x.gh.Env())}
+	return x
+}
+
+func writeFile(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (x fixture) run(t *testing.T, name string, with ...string) steps.Result {
+	t.Helper()
+	in := steps.Input{StepID: "fetch", RunDir: x.runDir, ProjectRoot: x.worktree, WorkingDir: x.worktree, With: map[string]string{}}
+	for i := 0; i < len(with); i += 2 {
+		in.With[with[i]] = with[i+1]
+	}
+	res, err := x.f.builtins()[name](context.Background(), in)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return res
+}
+
+func read(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// fetch.issue keeps the issue as gh gave it, in the run folder and in the
+// agents' run folder of the worktree, which git ignores; its meta has the
+// sha256, the factory-item marker and the Source: lines.
+func TestFetchIssue(t *testing.T) {
+	t.Parallel()
+	x := setup(t)
+	body := "<!-- factory-item: eb2f2e4/stage2 -->\r\nSource: docs/plans/p.md\n\n## Scope\n- Source: docs/plans/q.md"
+	issue, _ := json.Marshal(map[string]any{"number": 23, "title": "Port the contract", "body": body, "url": "https://github.com/o/r/issues/23", "labels": []any{}})
+	x.gh.On(t, "issue view 23 --repo o/r --json number,title,body,url,labels", ghtest.Reply{Stdout: string(issue)})
+
+	res := x.run(t, IssueName, "issue", "#23")
+	if res.Outcome.Status != steps.StatusOK || res.Captures["number"] != "23" || res.Captures["title"] != "Port the contract" {
+		t.Fatalf("fetch.issue: %+v; want ok, issue 23", res)
+	}
+	if got := read(t, filepath.Join(x.runDir, IssueFile)); got != string(issue) {
+		t.Errorf("issue.json %q; want gh's answer %q", got, issue)
+	}
+	if got := read(t, filepath.Join(x.worktree, ".prodcaptain", "runs", "run-1", IssueFile)); got != string(issue) {
+		t.Errorf("the worktree copy %q; want gh's answer", got)
+	}
+	if st := gittest.Git(t, x.worktree, "status", "--porcelain", "--untracked-files=all"); st != "" {
+		t.Errorf("git status %q; want the copy ignored", st)
+	}
+	var meta IssueMeta
+	if err := json.Unmarshal([]byte(read(t, filepath.Join(x.runDir, IssueMetaFile))), &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.FactoryItem == nil || *meta.FactoryItem != "eb2f2e4/stage2" || !reflect.DeepEqual(meta.Sources, []string{"docs/plans/p.md", "docs/plans/q.md"}) ||
+		meta.SHA256 != res.Captures["sha256"] || len(meta.SHA256) != 64 {
+		t.Errorf("meta %+v; want the marker, both sources and the sha256", meta)
+	}
+
+	// An answer without a body is not an issue: the step fails with a check.
+	x.gh.On(t, "issue view 24", ghtest.Reply{Stdout: `{"number": 24}`})
+	if res := x.run(t, IssueName, "issue", "24"); res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Next, "gh issue view 24 --repo o/r") {
+		t.Errorf("no body: %+v; want failed, with the gh command to check", res)
+	}
+}
+
+// fetch.pr records the open pull request's head, its merge base with
+// origin/<base> and origin/<base> itself, its body for the reviewer, and the
+// issues it closes, each from its own repository.
+func TestFetchPR(t *testing.T) {
+	t.Parallel()
+	x := setup(t)
+	gittest.Git(t, x.worktree, "switch", "-q", "-c", "feat")
+	writeFile(t, filepath.Join(x.worktree, "a.txt"), "a\n")
+	gittest.Git(t, x.worktree, "add", "a.txt")
+	gittest.Git(t, x.worktree, "commit", "-q", "-m", "a")
+	gittest.Git(t, x.worktree, "push", "-q", "origin", "feat")
+	head := strings.TrimSpace(gittest.Git(t, x.worktree, "rev-parse", "HEAD"))
+	fork := strings.TrimSpace(gittest.Git(t, x.worktree, "rev-parse", "HEAD~1"))
+	// main moves on after the branch: the merge base is the fork point.
+	gittest.Git(t, x.worktree, "switch", "-q", "main")
+	writeFile(t, filepath.Join(x.worktree, "b.txt"), "b\n")
+	gittest.Git(t, x.worktree, "add", "b.txt")
+	gittest.Git(t, x.worktree, "commit", "-q", "-m", "b")
+	gittest.Git(t, x.worktree, "push", "-q", "origin", "main")
+	target := strings.TrimSpace(gittest.Git(t, x.worktree, "rev-parse", "HEAD"))
+	gittest.Git(t, x.worktree, "update-ref", "-d", "refs/remotes/origin/main") // so only the fetch brings it
+
+	view := func(state string, cross bool, oid string) string {
+		v, _ := json.Marshal(map[string]any{"number": 5, "url": "https://github.com/o/r/pull/5", "baseRefName": "main", "headRefName": "feat",
+			"headRefOid": oid, "state": state, "isCrossRepository": cross, "body": "Closes #7 and o/other#8",
+			"closingIssuesReferences": []any{map[string]any{"number": 7}, map[string]any{"number": 8, "repository": map[string]any{"name": "other", "owner": map[string]any{"login": "o"}}}}})
+		return string(v)
+	}
+	x.gh.Once(t, "pr view 5 --repo o/r", ghtest.Reply{Stdout: view("OPEN", false, head)})
+	x.gh.On(t, "issue view 7 --repo o/r", ghtest.Reply{Stdout: `{"number": 7, "title": "t", "body": "b7", "url": "u", "labels": []}`})
+	x.gh.On(t, "issue view 8 --repo o/other", ghtest.Reply{Stdout: `{"number": 8, "title": "t", "body": "b8", "url": "u", "labels": []}`})
+
+	res := x.run(t, PRName, "pr", "5")
+	want := map[string]string{"number": "5", "url": "https://github.com/o/r/pull/5", "base": "main", "head_branch": "feat", "base_sha": fork, "target_sha": target, "head_sha": head}
+	if res.Outcome.Status != steps.StatusOK || !reflect.DeepEqual(res.Captures, want) {
+		t.Fatalf("fetch.pr: %+v; want ok with %v", res, want)
+	}
+	if got := read(t, filepath.Join(x.runDir, PRBodyFile)); got != "Closes #7 and o/other#8" {
+		t.Errorf("pr-body.md %q", got)
+	}
+	var closing []Issue
+	if err := json.Unmarshal([]byte(read(t, filepath.Join(x.runDir, ClosingIssuesFile))), &closing); err != nil || len(closing) != 2 || closing[0].Body != "b7" || closing[1].Body != "b8" {
+		t.Errorf("closing-issues.json %+v, %v; want issues 7 and 8", closing, err)
+	}
+	var pr PR
+	if err := json.Unmarshal([]byte(read(t, filepath.Join(x.runDir, PRFile))), &pr); err != nil || pr.HeadSHA != head || pr.BaseSHA != fork || pr.TargetSHA != target {
+		t.Errorf("pr.json %+v, %v", pr, err)
+	}
+
+	// Refused: a closed pull request, one from a fork, and a head origin
+	// lacks.
+	for _, c := range []struct{ view, says string }{
+		{view("MERGED", false, head), "is merged, not open"},
+		{view("OPEN", true, head), "another repository"},
+		{view("OPEN", false, strings.Repeat("1", 40)), "is not in origin"},
+	} {
+		x.gh.Once(t, "pr view 5 --repo o/r", ghtest.Reply{Stdout: c.view})
+		if res := x.run(t, PRName, "pr", "5"); res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, c.says) || !strings.Contains(res.Outcome.Next, "prodcaptain resume run-1") {
+			t.Errorf("%s: %+v; want failed, saying so, with a resume", c.says, res)
+		}
+	}
+}

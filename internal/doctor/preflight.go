@@ -99,7 +99,9 @@ func roleTools(runDir, roles string) ([]string, error) {
 //   - class: edit or read-only. An edit run adds worktree.clean and the
 //     sandbox self-test;
 //   - roles (optional): the roles the run starts agents for, separated by
-//     commas. Each adds the tool check of the CLI the run pinned it to.
+//     commas. Each adds the tool check of the CLI the run pinned it to;
+//   - issue (optional): the issue the run delivers, which the
+//     contracts.approved check reads.
 //
 // A problem parks the run as blocked, naming each problem and its fix, so a
 // resume checks again. A warning refuses nothing.
@@ -133,7 +135,7 @@ func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 		if err != nil {
 			return steps.Result{}, err
 		}
-		e.Dir, e.Worktree = in.WorkingDir, in.ProjectRoot
+		e.Dir, e.Worktree, e.RunDir, e.Issue = in.WorkingDir, in.ProjectRoot, in.RunDir, in.With["issue"]
 		results, err := r.Run(ctx, e, ids)
 		if err != nil {
 			return steps.Result{}, err

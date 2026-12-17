@@ -52,7 +52,9 @@ prodcaptain doctor --json
 | --- | --- | --- |
 | `platform` | macOS on Apple silicon | — |
 | `tool.git` | `git` on your `PATH`, and its version | `xcode-select --install` |
-| `tool.gh` | `gh` on your `PATH`, and its version | `gh`'s official install instructions |
+| `tool.gh` | `gh` on your `PATH`, at version 2.72.0 or later | `gh`'s official install instructions, or the upgrade |
+| `gh.auth` | `gh auth status`: `gh` is signed in, with the `repo` scope | `gh auth login`, or `gh auth refresh -s repo` |
+| `gh.project` | `gh`'s token has the `project` scope, which placing issues on a GitHub Project needs | `gh auth refresh -s project` |
 | `tool.claude` | `claude` on your `PATH`, and its version | Claude Code's official install instructions |
 | `tool.codex` | `codex` on your `PATH`, and its version. A copy inside the VS Code OpenAI extension doesn't count. | Codex's official install instructions |
 | `tool.node` | `node` on your `PATH`. It builds the VS Code extension only, so a missing Node is a warning. | Node 24 from the official macOS installer at nodejs.org |
@@ -60,7 +62,7 @@ prodcaptain doctor --json
 | `leak_check` | the leak check below, on the checkout you run `doctor` in, when that checkout is ProdCaptain's source (its `go.mod` declares `module prodcaptain`). Anywhere else it is skipped. A match is listed by path, line and source (staged or working copy); a checkout git can't inspect is a problem. | as `doctor --leak-check` gives it |
 | `sandbox` | the check sandbox's self-test: macOS's seatbelt (`/usr/bin/sandbox-exec`) applies, and its six boundaries hold (see [Checks and the sandbox](#checks-and-the-sandbox)). A seatbelt that can't apply, or a boundary that doesn't hold, is a problem. | run ProdCaptain outside any other sandbox, as the seatbelt can't nest; a boundary that doesn't hold is reported as a ProdCaptain issue |
 
-This build doesn't check sign-ins, billing or `gh`'s scopes yet.
+This build doesn't check the agent CLIs' sign-ins or billing yet.
 
 `prodcaptain doctor --leak-check` runs only the leak check. It searches ProdCaptain's shipped folders for the names of your projects, taken from your profiles and from a `leak-terms.txt` beside them, in `~/.prodcaptain` and in Old Factory's `~/.factory`. Without any term it reports `NOT RUN`, which is never a pass.
 

@@ -111,7 +111,13 @@ func TestDoctorAndPreflightShareRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := pre.Output.(Report).Checks[0], byID(Default.Doctor(context.Background(), machine).Checks)["tool.git"]; !reflect.DeepEqual(got, want) {
+	// Only that entry runs on the real machine: doctor's others would reach
+	// GitHub (gh.auth) or run every CLI.
+	mine, err := Default.Run(context.Background(), machine, []string{"tool.git"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := pre.Output.(Report).Checks[0], mine[0]; !reflect.DeepEqual(got, want) {
 		t.Errorf("%s tool.git %+v; doctor's %+v", PreflightName, got, want)
 	}
 

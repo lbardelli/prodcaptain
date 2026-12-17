@@ -1,0 +1,195 @@
+package doctor
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/handoff"
+	"prodcaptain/internal/ghx"
+	"prodcaptain/internal/gitx"
+	"prodcaptain/internal/profile"
+)
+
+// The IDs of the gh and run checks.
+const (
+	GHAuthCheck         = "gh.auth"
+	GHProjectCheck      = "gh.project"
+	RequiredChecksCheck = "checks.required"
+	ContractsCheck      = "contracts.approved"
+)
+
+// MinGHVersion is the oldest gh ProdCaptain runs: deliver.pr and fetch.pr read
+// closingIssuesReferences, which gh 2.72.0 added.
+const MinGHVersion = "2.72.0"
+
+var versionRe = regexp.MustCompile(`(\d+)\.(\d+)\.(\d+)`)
+
+// atLeast reports whether the first X.Y.Z in version is min or later.
+func atLeast(version, min string) bool {
+	have, want := versionRe.FindStringSubmatch(version), versionRe.FindStringSubmatch(min)
+	if have == nil || want == nil {
+		return false
+	}
+	for i := 1; i <= 3; i++ {
+		h, _ := strconv.Atoi(have[i])
+		w, _ := strconv.Atoi(want[i])
+		if h != w {
+			return h > w
+		}
+	}
+	return true
+}
+
+// childEnv is the environment of a program a check runs: the process's, with
+// the machine's PATH and the gh override, so a test's stub stands in.
+func childEnv(e Env) []string {
+	env := append(os.Environ(), "PATH="+e.Getenv("PATH"))
+	if gh := e.Getenv(ghx.EnvGH); gh != "" {
+		env = append(env, ghx.EnvGH+"="+gh)
+	}
+	return env
+}
+
+// ghScope is a check that gh is signed in with a token that has scope. Its
+// fix names the gh command that adds it.
+func ghScope(scope, why string) func(context.Context, Env) Result {
+	return func(ctx context.Context, e Env) Result {
+		path, found := tool{name: "gh"}.find(e)
+		if !found {
+			return problem(StatusProblem, "gh not found on PATH", ghInstallFix)
+		}
+		ctx, cancel := context.WithTimeout(ctx, versionTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, path, "auth", "status") // #nosec G204 -- gh, or the program its override names
+		cmd.Env = childEnv(e)
+		cmd.WaitDelay = versionWaitDelay
+		// gh prints the status to stdout or stderr, as its version decides.
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return problem(StatusProblem, "gh is not signed in to GitHub: gh auth status failed: "+firstLine(string(out), err), "sign in with gh auth login")
+		}
+		if !strings.Contains(string(out), "'"+scope+"'") {
+			return problem(StatusProblem, fmt.Sprintf("gh's token lacks the %s scope, which %s needs", scope, why), "add it with gh auth refresh -s "+scope)
+		}
+		return ok(fmt.Sprintf("gh is signed in with the %s scope", scope))
+	}
+}
+
+func firstLine(out string, err error) string {
+	for _, line := range strings.Split(out, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			return line
+		}
+	}
+	return err.Error()
+}
+
+// runProfile is the profile of the run's worktree.
+func runProfile(e Env) (*profile.Profile, error) {
+	worktree := e.Worktree
+	if worktree == "" {
+		top, err := profile.Toplevel(e.Dir)
+		if err != nil {
+			return nil, err
+		}
+		worktree = top
+	}
+	return profile.ForWorktree(e.Home, worktree)
+}
+
+// checkRequiredChecks: a delivery is certified by its profile's required
+// checks, and a missing check is never a pass, so at least one must be
+// required (checks.require has the same rule).
+func checkRequiredChecks(_ context.Context, e Env) Result {
+	p, err := runProfile(e)
+	if err != nil {
+		return problem(StatusProblem, err.Error(), "import a profile for this checkout with prodcaptain profile import <oldfactory-profile.json>")
+	}
+	list, err := p.Checks()
+	if err != nil {
+		return problem(StatusProblem, err.Error(), "correct the profile the error names")
+	}
+	var ids []string
+	for _, c := range list {
+		if c.Required {
+			ids = append(ids, c.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return problem(StatusProblem, "no check is required in "+p.Path+", and a missing check is never a pass", "mark at least one check required in "+p.Path)
+	}
+	return ok(fmt.Sprintf("%d required: %s", len(ids), strings.Join(ids, ", ")))
+}
+
+// checkContracts: every contract the run's issue (Env.Issue) cites is
+// approved at its current revision, by contract.check's rule (contract.
+// Evaluate), against the project's approved manifests. The issue is read from
+// GitHub, as the run has not fetched it yet.
+func checkContracts(ctx context.Context, e Env) Result {
+	if e.Issue == "" || e.RunDir == "" {
+		return problem(StatusProblem, "the contracts check needs the run's issue and its run folder", "pass with.issue to preflight.run in the workflow")
+	}
+	p, err := runProfile(e)
+	if err != nil {
+		return problem(StatusProblem, err.Error(), "import a profile for this checkout with prodcaptain profile import <oldfactory-profile.json>")
+	}
+	repo, _, err := p.GitHub()
+	if err == nil && repo == "" {
+		err = fmt.Errorf("the profile %s has no github.repo", p.Path)
+	}
+	if err != nil {
+		return problem(StatusProblem, err.Error(), "set github.repo in "+p.Path)
+	}
+	pr, err := p.Project()
+	if err != nil {
+		return problem(StatusProblem, err.Error(), "correct the profile the error names")
+	}
+	issue := strings.TrimPrefix(e.Issue, "#")
+	gh := ghx.Client{Dir: p.Worktree, Env: childEnv(e)}
+	data, err := gh.Read(ctx, "issue", "view", issue, "--repo", repo, "--json", "body")
+	var shape struct {
+		Body *string `json:"body"`
+	}
+	if err == nil && (json.Unmarshal(data, &shape) != nil || shape.Body == nil) {
+		err = fmt.Errorf("gh gave no body for it")
+	}
+	if err != nil {
+		return problem(StatusProblem, fmt.Sprintf("cannot read issue #%s of %s: %v", issue, repo, err), fmt.Sprintf("check it with gh issue view %s --repo %s", issue, repo))
+	}
+	schemas, err := handoff.Content(e.RunDir)
+	if err != nil {
+		return problem(StatusProblem, err.Error(), "start the run again: its snapshot is incomplete")
+	}
+	git := gitx.Repo{Dir: p.Worktree, Env: append(childEnv(e), "LC_ALL=C"), NoHooks: true}
+	approved, err := contract.ReadApproved(ctx, git, schemas, contract.ApprovalsDir(e.Home, p.ID))
+	if err != nil {
+		return problem(StatusProblem, "cannot read the contract approvals: "+err.Error(), "make "+contract.ApprovalsDir(e.Home, p.ID)+" readable")
+	}
+	refs := contract.Refs(*shape.Body)
+	_, blockers, err := contract.Evaluate(p.Worktree, refs, approved, pr.RequireContractApproval)
+	if err != nil {
+		return problem(StatusProblem, "cannot read a cited contract: "+err.Error(), "make the cited contract documents readable")
+	}
+	res := Result{Status: StatusOK, Problems: []Problem{}}
+	for _, b := range blockers {
+		res.Problems = append(res.Problems, Problem{Message: b.Reason, Fix: b.Next})
+	}
+	if pr.RequireContractApproval && len(refs) == 0 {
+		res.Problems = append(res.Problems, Problem{Message: "missing contract: issue #" + issue + " cites none, and " + p.Path + " requires an approved one",
+			Fix: "plan the issue from approved contracts and cite them in its Contract refs section"})
+	}
+	if len(res.Problems) > 0 {
+		res.Status = StatusProblem
+		res.Summary = fmt.Sprintf("issue #%s: %d contract problems", issue, len(res.Problems))
+	} else {
+		res.Summary = fmt.Sprintf("issue #%s cites %d contracts, each approved at its current revision", issue, len(refs))
+	}
+	return res
+}

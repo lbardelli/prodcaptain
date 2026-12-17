@@ -73,11 +73,17 @@ type tool struct {
 	name    string
 	missing string // the status of a missing tool
 	fix     string
+	// min, when set, is the lowest version that works, as X.Y.Z; an older
+	// tool, or one whose version can't be read, gets status missing.
+	min string
 }
+
+// ghInstallFix installs gh.
+const ghInstallFix = "install gh as its official instructions say: https://github.com/cli/cli#installation"
 
 var tools = []tool{
 	{name: "git", missing: StatusProblem, fix: "install git with xcode-select --install"},
-	{name: "gh", missing: StatusProblem, fix: "install gh as its official instructions say: https://github.com/cli/cli#installation"},
+	{name: "gh", missing: StatusProblem, fix: ghInstallFix, min: MinGHVersion},
 	{name: "claude", missing: StatusProblem, fix: "install Claude Code as its official instructions say: https://docs.claude.com/en/docs/claude-code/setup"},
 	{name: "codex", missing: StatusProblem, fix: "install Codex as its official instructions say: https://github.com/openai/codex#installation"},
 	// Node builds the VS Code extension only, so a missing Node refuses nothing.
@@ -124,6 +130,10 @@ func (t tool) check(ctx context.Context, e Env) Result {
 	}
 	if version == "" {
 		return problem(t.missing, fmt.Sprintf("%s found at %s, but %s --version printed no version", t.name, path, t.name), t.fix)
+	}
+	if t.min != "" && !atLeast(version, t.min) {
+		return problem(t.missing, fmt.Sprintf("%s at %s is %q, and ProdCaptain needs %s %s or later", t.name, path, version, t.name, t.min),
+			"upgrade "+t.name+" to "+t.min+" or later, "+strings.TrimPrefix(t.fix, "install "+t.name+" "))
 	}
 	return Result{Status: StatusOK, Summary: fmt.Sprintf("%s at %s", version, path), Detail: map[string]string{"path": path, "version": version}}
 }

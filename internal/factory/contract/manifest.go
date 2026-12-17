@@ -1,0 +1,352 @@
+package contract
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/profile"
+	"prodcaptain/internal/steps"
+)
+
+var slugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+// list is a with: value of paths separated by commas.
+func list(text string) []string {
+	var out []string
+	for _, p := range strings.Split(text, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// abs is the worktree file at the worktree-relative path p.
+func (r *run) abs(p string) string { return filepath.Join(r.in.ProjectRoot, filepath.FromSlash(p)) }
+
+// changedSince are the worktree's paths changed since base, committed or not,
+// and its untracked files, outside the agents' run folders.
+func (r *run) changedSince(ctx context.Context, base string) ([]string, error) {
+	diff, err := r.git.Run(ctx, "diff", "--name-only", "--no-renames", "-z", base, "--")
+	if err != nil {
+		return nil, err
+	}
+	untracked, err := r.git.Run(ctx, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, p := range strings.Split(diff+untracked, "\x00") {
+		if p != "" && !strings.HasPrefix(p, ".prodcaptain/") && !strings.HasPrefix(p, ".factory/") && !slices.Contains(paths, p) {
+			paths = append(paths, p)
+		}
+	}
+	slices.Sort(paths)
+	return paths, nil
+}
+
+// manifest is contract.manifest, after the contract-doc update. Its inputs:
+// base_git_sha, the commit the design run started from; brief, the feature
+// brief's worktree path (<plans_dir>/<slug>.brief.json or .md); slug
+// (optional, by default the brief's name); and prior_outputs (optional), the
+// worktree paths the run's earlier steps wrote, separated by commas.
+//
+// Every path changed since base_git_sha must be a contract document, a file
+// under the adr_dir folder, one of the feature's own plan files
+// (<plans_dir>/<slug>.{brief.json,brief.md,contracts.md,contracts.json}) or a
+// prior output; any other fails the step. The manifest lists every contract
+// document (changed or not) and each changed file under adr_dir, and goes to
+// <plans_dir>/<slug>.contracts.json, with a copy at
+// <run>/contract-manifest.json. In inception, the slug is the profile's ID,
+// the brief is the brief role's document, and every document must exist.
+//
+// Captures: manifest (its path), sha256, changed and unchanged.
+func (r *run) manifest(ctx context.Context) (steps.Result, error) {
+	base := r.in.With["base_git_sha"]
+	if base == "" {
+		return steps.Result{}, fmt.Errorf("with.base_git_sha is required")
+	}
+	baseSHA, err := r.git.Run(ctx, "rev-parse", "--verify", "--quiet", base+"^{commit}")
+	if err != nil {
+		return steps.Result{}, r.refuse("record base_git_sha before the contract-doc update", "base_git_sha %s is not a commit", base)
+	}
+	adr := ""
+	if d, ok := r.project.Doc("adr_dir"); ok {
+		adr = strings.TrimRight(d.Path, "/") + "/"
+	}
+	var brief, slug string
+	if r.project.Lifecycle == profile.LifecycleInception {
+		slug = r.profile.ID
+		d, ok := r.project.Doc("brief")
+		if !ok {
+			return steps.Result{}, r.refuse("add the brief role to context.docs in "+r.profile.Path, "the profile has no brief role")
+		}
+		brief = d.Path
+		for _, d := range r.project.Docs {
+			if _, err := os.Stat(r.abs(d.Path)); err != nil {
+				return steps.Result{}, r.refuse("run contract-doc-update to create it", "inception doc not created: %s", d.Path)
+			}
+		}
+	} else {
+		brief, slug = r.in.With["brief"], r.in.With["slug"]
+		if brief == "" {
+			return steps.Result{}, fmt.Errorf("with.brief is required")
+		}
+		if slug == "" {
+			slug = path.Base(brief)
+			for _, ext := range []string{".json", ".md", ".brief"} {
+				slug = strings.TrimSuffix(slug, ext)
+			}
+		}
+	}
+	if !slugRe.MatchString(slug) {
+		return steps.Result{}, r.refuse("name the brief <plans_dir>/<slug>.brief.json", "invalid feature slug %s", slug)
+	}
+	if b, ok := localPath(brief); !ok {
+		return steps.Result{}, fmt.Errorf("the brief %q must be a path inside the worktree", brief)
+	} else {
+		brief = b
+	}
+	briefSHA, err := fileSHA256(r.abs(brief))
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if briefSHA == "" {
+		return steps.Result{}, r.refuse("pass the feature brief's path", "there is no brief %s", brief)
+	}
+	own := r.project.PlansDir + slug
+	out := own + ".contracts.json"
+	allowed := list(r.in.With["prior_outputs"])
+	for _, ext := range []string{".brief.json", ".brief.md", ".contracts.md", ".contracts.json"} {
+		allowed = append(allowed, own+ext)
+	}
+	for _, d := range r.project.Docs {
+		if d.Role != "adr_dir" {
+			allowed = append(allowed, d.Path)
+		}
+	}
+
+	changed, err := r.changedSince(ctx, strings.TrimSpace(baseSHA))
+	if err != nil {
+		return steps.Result{}, err
+	}
+	for _, p := range changed {
+		if !slices.Contains(allowed, p) && (adr == "" || !strings.HasPrefix(p, adr)) {
+			return steps.Result{}, r.refuse("revert "+p+", or move the change to its own issue", "contract-doc-update edited %s outside context.docs", p)
+		}
+	}
+
+	m := Manifest{FeatureSlug: slug, Brief: ManifestBrief{Path: brief, SHA256: briefSHA}, Docs: []ManifestDoc{},
+		BaseGitSHA: strings.TrimSpace(baseSHA), CreatedAt: time.Now().UTC().Format(time.RFC3339)}
+	entry := func(role, p string, section *string, isChanged bool) error {
+		sum, err := fileSHA256(r.abs(p))
+		if err != nil || sum == "" {
+			return err
+		}
+		blob, err := r.git.Run(ctx, "hash-object", "--", p)
+		if err != nil {
+			return err
+		}
+		m.Docs = append(m.Docs, ManifestDoc{Role: role, Path: p, Section: section, SHA256: sum, GitSHA: strings.TrimSpace(blob), Changed: isChanged})
+		return nil
+	}
+	for _, d := range r.project.Docs {
+		if d.Role == "adr_dir" {
+			continue
+		}
+		var section *string
+		if d.Section != "" {
+			section = &d.Section
+		}
+		if err := entry(d.Role, d.Path, section, slices.Contains(changed, d.Path)); err != nil {
+			return steps.Result{}, err
+		}
+	}
+	for _, p := range changed {
+		if adr != "" && strings.HasPrefix(p, adr) {
+			if err := entry("adr_dir", p, nil, true); err != nil {
+				return steps.Result{}, err
+			}
+		}
+	}
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return steps.Result{}, err
+	}
+	data = append(data, '\n')
+	if _, err := decodeManifest(r.schemas, data); err != nil {
+		return steps.Result{}, r.refuse("check the profile's context.docs", "the manifest does not satisfy schemas/contract-manifest.json: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(r.abs(out)), 0o755); err != nil { // #nosec G301 -- a folder of the project
+		return steps.Result{}, err
+	}
+	if err := stateio.WriteFileDurable(r.abs(out), data); err != nil {
+		return steps.Result{}, err
+	}
+	if err := stateio.WriteFileDurable(filepath.Join(r.in.RunDir, ManifestFile), data); err != nil {
+		return steps.Result{}, err
+	}
+	n := 0
+	for _, d := range m.Docs {
+		if d.Changed {
+			n++
+		}
+	}
+	captures := map[string]string{"manifest": out, "sha256": SHA256(data), "changed": strconv.Itoa(n), "unchanged": strconv.Itoa(len(m.Docs) - n)}
+	return steps.Result{Outcome: steps.OK(), Output: captures, Captures: captures}, nil
+}
+
+// runApproval is the run's own contracts approval of the manifest at its
+// current sha256. It parks the run when there is none, or it approved
+// another revision.
+func (r *run) runApproval(manifest string) (Approval, []byte, *steps.Outcome, error) {
+	data, err := os.ReadFile(r.abs(manifest)) // #nosec G304 -- a worktree file
+	if err != nil {
+		return Approval{}, nil, nil, r.refuse("write the manifest with contract.manifest first", "cannot read the manifest %s: %v", manifest, err)
+	}
+	sum := SHA256(data)
+	a, err := readApproval(r.schemas, filepath.Join(r.in.RunDir, RunApproval))
+	if err != nil || a.Gate != Gate || a.Decision != "approve" || a.Artifact != manifest {
+		o := r.blocked([]string{"no approval of " + manifest + " at the contracts gate"}, []string{"approve it at the contracts gate"})
+		return a, data, &o, nil
+	}
+	if a.SHA256 != sum {
+		o := r.blocked([]string{"approval stale: " + manifest + " changed after its approval"}, []string{"approve " + manifest + " again at the contracts gate"})
+		return a, data, &o, nil
+	}
+	return a, data, nil, nil
+}
+
+// requireManifest is contract.require_manifest: before a step relies on the
+// approved manifest with.manifest, the run's contracts approval must be of
+// its current sha256, and every document it lists, and its brief, must still
+// be at the sha256 it gives. A changed document parks the run as blocked.
+// With.plan (optional), the plan's frontmatter line
+// `contract_manifest: <manifest>@<sha256>` must name this manifest at its
+// current sha256.
+func (r *run) requireManifest(_ context.Context) (steps.Result, error) {
+	manifest, ok := localPath(r.in.With["manifest"])
+	if !ok {
+		return steps.Result{}, fmt.Errorf("with.manifest %q must be a path inside the worktree", r.in.With["manifest"])
+	}
+	_, data, parked, err := r.runApproval(manifest)
+	if err != nil || parked != nil {
+		return outcome(parked), err
+	}
+	m, err := decodeManifest(r.schemas, data)
+	if err != nil {
+		return steps.Result{}, r.refuse("rebuild the manifest and approve it again", "%s does not satisfy schemas/contract-manifest.json: %v", manifest, err)
+	}
+	for _, d := range append(slices.Clone(m.Docs), ManifestDoc{Path: m.Brief.Path, SHA256: m.Brief.SHA256}) {
+		sum, err := fileSHA256(r.abs(d.Path))
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if sum != d.SHA256 {
+			return outcome(new(r.blocked([]string{"contract doc changed after approval: " + d.Path},
+				[]string{"restore the approved " + d.Path + ", or rebuild the manifest and approve it again"}))), nil
+		}
+	}
+	sum := SHA256(data)
+	if plan := r.in.With["plan"]; plan != "" {
+		text, err := os.ReadFile(r.abs(plan)) // #nosec G304 -- a worktree file
+		if err != nil {
+			return steps.Result{}, r.refuse("write the plan first", "cannot read the plan %s: %v", plan, err)
+		}
+		if want := manifest + "@" + sum; frontmatter(string(text), "contract_manifest") != want {
+			return steps.Result{}, r.refuse("set contract_manifest: "+want+" in the plan's frontmatter", "the plan %s cites a different manifest revision", plan)
+		}
+	}
+	captures := map[string]string{"manifest": manifest, "sha256": sum}
+	return steps.Result{Outcome: steps.OK(), Output: captures, Captures: captures}, nil
+}
+
+// frontmatter is the value of key in the YAML frontmatter that opens text.
+func frontmatter(text, key string) string {
+	lines := strings.Split(text, "\n")
+	if len(lines) == 0 || strings.TrimRight(lines[0], "\r") != "---" {
+		return ""
+	}
+	for _, line := range lines[1:] {
+		line = strings.TrimRight(line, "\r")
+		if line == "---" {
+			break
+		}
+		if v, ok := strings.CutPrefix(line, key+":"); ok {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func outcome(o *steps.Outcome) steps.Result {
+	if o == nil {
+		return steps.Result{}
+	}
+	return steps.Result{Outcome: *o}
+}
+
+// requireOnBase is contract.require_on_base, before publication: with.plan,
+// the approved manifest with.manifest and every document it lists must be on
+// origin/<base> at their approved sha256, after a fetch of the base. The
+// manifest's comes from the run's contracts approval, the documents' from the
+// manifest, and the plan's from with.plan_sha256, the revision the plan
+// review passed (by default, the plan as the worktree holds it). Otherwise the
+// run parks as blocked until the contract-doc pull request is merged.
+func (r *run) requireOnBase(ctx context.Context) (steps.Result, error) {
+	manifest, ok := localPath(r.in.With["manifest"])
+	if !ok {
+		return steps.Result{}, fmt.Errorf("with.manifest %q must be a path inside the worktree", r.in.With["manifest"])
+	}
+	plan, ok := localPath(r.in.With["plan"])
+	if !ok {
+		return steps.Result{}, fmt.Errorf("with.plan %q must be a path inside the worktree", r.in.With["plan"])
+	}
+	_, base, err := r.profile.GitHub()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if base == "" {
+		return steps.Result{}, r.refuse("set github.base_branch in "+r.profile.Path, "the profile has no github.base_branch")
+	}
+	if _, err := r.git.Run(ctx, "fetch", "--quiet", "--no-tags", "origin", "+refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
+		return steps.Result{}, err
+	}
+	a, data, parked, err := r.runApproval(manifest)
+	if err != nil || parked != nil {
+		return outcome(parked), err
+	}
+	m, err := decodeManifest(r.schemas, data)
+	if err != nil {
+		return steps.Result{}, r.refuse("rebuild the manifest and approve it again", "%s does not satisfy schemas/contract-manifest.json: %v", manifest, err)
+	}
+	planSHA := r.in.With["plan_sha256"]
+	if planSHA == "" {
+		if planSHA, err = fileSHA256(r.abs(plan)); err != nil {
+			return steps.Result{}, err
+		}
+		if planSHA == "" {
+			return steps.Result{}, r.refuse("write the plan first", "there is no plan %s", plan)
+		}
+	}
+	want := []ManifestDoc{{Path: plan, SHA256: planSHA}, {Path: manifest, SHA256: a.SHA256}}
+	want = append(want, m.Docs...)
+	for _, d := range want {
+		text, err := r.git.Run(ctx, "cat-file", "blob", "origin/"+base+":"+d.Path)
+		if err != nil || SHA256([]byte(text)) != d.SHA256 {
+			return outcome(new(r.blocked([]string{"not merged to " + base + ": " + d.Path}, []string{"merge the contract-doc pull request to " + base}))), nil
+		}
+	}
+	captures := map[string]string{"base": base, "docs": strconv.Itoa(len(m.Docs))}
+	return steps.Result{Outcome: steps.OK(), Output: captures, Captures: captures}, nil
+}
