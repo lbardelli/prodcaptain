@@ -77,8 +77,16 @@ func newCycleRun(t *testing.T, budget int) *cycleRun {
 	if err := profile.WritePins(runDir, pins); err != nil {
 		t.Fatal(err)
 	}
-	r := &cycleRun{worktree: worktree, reviewed: head(t, worktree),
-		in: steps.Input{StepID: "review", ProjectRoot: worktree, WorkingDir: worktree, RunDir: runDir}}
+	r := &cycleRun{worktree: worktree, in: steps.Input{StepID: "review", ProjectRoot: worktree, WorkingDir: worktree, RunDir: runDir}}
+	r.review(t, head(t, worktree))
+	r.decide(t, "accepted", "rejected")
+	return r
+}
+
+// review writes findings F1 and F2 of a review made at head.
+func (r *cycleRun) review(t *testing.T, head string) {
+	t.Helper()
+	r.reviewed = head
 	r.record(t, FindingsFile, map[string]any{
 		"reviewed": map[string]string{"base_sha": r.reviewed, "head_sha": r.reviewed},
 		"findings": []map[string]any{
@@ -88,8 +96,6 @@ func newCycleRun(t *testing.T, budget int) *cycleRun {
 		"assumptions": []map[string]any{{"text": "the review covers the CLI", "source": nil}},
 		"follow_ups":  []string{"review the docs"},
 	})
-	r.decide(t, "accepted", "rejected")
-	return r
 }
 
 func writeFile(t *testing.T, path, text string) {
@@ -519,17 +525,28 @@ func TestReviewReadiness(t *testing.T) {
 	r.verify(t, 2, "resolved", nil)
 	r.ok(t, NextName, cycleN("2"))
 
-	// A cycle beyond the pinned budget never counts, even one that resolved
-	// every finding. Ending cycle 2 again makes it the last cycle, and the
-	// stray verification counts for nothing.
+	// A cycle beyond the pinned budget is refused, even one that resolved
+	// every finding, and nothing is recorded for it: cycle 2 stays the last
+	// cycle, and the stray verification counts for nothing.
 	r.verify(t, 3, "resolved", nil)
-	r.ok(t, NextName, cycleN("3"))
-	r.failed(t, ReadinessName, nil, "cycle 3 is beyond the remediation budget of 2 cycles")
+	r.failed(t, NextName, cycleN("3"), "cycle 3 is beyond the remediation budget of 2 cycles")
+	var counted []int
+	for _, x := range r.state(t).Cycles {
+		counted = append(counted, x.Cycle)
+	}
+	if !slices.Equal(counted, []int{1, 2}) {
+		t.Errorf("recorded cycles = %v, want 1 2", counted)
+	}
 	r.ok(t, NextName, cycleN("2"))
 
-	// HEAD must be the head recorded on the PR: none recorded is no pass.
+	// A PR must be recorded, at HEAD: none recorded is no pass, and neither
+	// is a branch pushed before the PR is opened.
+	r.failed(t, ReadinessName, nil, "no PR is recorded")
 	r.failed(t, ReadinessName, nil, "no head is recorded on the PR")
-	ledger := deliver.Ledger{Commits: []deliver.Commit{}, Comments: []deliver.Comment{}, Pushed: fixed, PR: &deliver.PR{Number: 12, URL: "https://github.com/o/r/pull/12"}}
+	ledger := deliver.Ledger{Commits: []deliver.Commit{}, Comments: []deliver.Comment{}, Pushed: head(t, r.worktree)}
+	r.record(t, deliver.LedgerFile, ledger)
+	r.failed(t, ReadinessName, nil, "no PR is recorded")
+	ledger.Pushed, ledger.PR = fixed, &deliver.PR{Number: 12, URL: "https://github.com/o/r/pull/12"}
 	r.record(t, deliver.LedgerFile, ledger)
 	r.failed(t, ReadinessName, nil, "the head pushed to the PR, "+fixed+", is not HEAD")
 	ledger.Pushed = head(t, r.worktree)
@@ -538,14 +555,18 @@ func TestReviewReadiness(t *testing.T) {
 	// HEAD's tree must be certified by the required checks, as checks.run
 	// records them.
 	r.failed(t, ReadinessName, nil, "go-test missing")
-	tree := strings.TrimSpace(gittest.Git(t, r.worktree, "rev-parse", "HEAD^{tree}"))
 	p, err := profile.Load(home, "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	exit := 0
-	r.record(t, filepath.Join(checks.CertDir, tree, "go-test.json"), checks.Result{ID: "go-test", Command: "go test ./...", Exit: &exit,
-		Status: checks.StatusPass, HeadSHA: ledger.Pushed, TreeSHA: tree, ProfileSHA256: p.SHA256()})
+	certify := func() {
+		t.Helper()
+		tree := strings.TrimSpace(gittest.Git(t, r.worktree, "rev-parse", "HEAD^{tree}"))
+		exit := 0
+		r.record(t, filepath.Join(checks.CertDir, tree, "go-test.json"), checks.Result{ID: "go-test", Command: "go test ./...", Exit: &exit,
+			Status: checks.StatusPass, HeadSHA: head(t, r.worktree), TreeSHA: tree, ProfileSHA256: p.SHA256()})
+	}
+	certify()
 
 	res := r.ok(t, ReadinessName, nil)
 	if res.Captures["outcome"] != "ready" || res.Captures["head_sha"] != ledger.Pushed || res.Captures["independence"] != selection.Independent {
@@ -579,6 +600,24 @@ func TestReviewReadiness(t *testing.T) {
 	if !reflect.DeepEqual(s.FollowUps, wantFollowUps) {
 		t.Errorf("follow_ups = %+v, want %+v", s.FollowUps, wantFollowUps)
 	}
+
+	// With no finding accepted, HEAD must be the reviewed head: no
+	// verification covers a later commit, even one pushed to the PR and
+	// checked. A review of the new head clears it.
+	r.review(t, head(t, r.worktree))
+	r.decide(t, "rejected", "rejected")
+	r.ok(t, SelectName, nil)
+	moved := r.commit(t, "c.txt")
+	ledger.Pushed = moved
+	r.record(t, deliver.LedgerFile, ledger)
+	certify()
+	r.failed(t, ReadinessName, nil, "HEAD "+moved+" is not the reviewed head")
+	r.review(t, moved)
+	r.ok(t, SelectName, nil)
+	if got := r.ok(t, ReadinessName, nil).Captures["head_sha"]; got != moved {
+		t.Errorf("ready at %s, want %s", got, moved)
+	}
+
 	if calls := gh.Calls(t); len(calls) != 0 {
 		t.Errorf("the review ran gh: %+v", calls)
 	}

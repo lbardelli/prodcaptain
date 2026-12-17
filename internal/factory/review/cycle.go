@@ -655,6 +655,7 @@ func (r *reviewRun) unexplained(f *Findings, c *Cycle, head string, v *Verificat
 // head, a rejected finding acted on, an unexplained change, a new
 // high-severity risk), and when cycle n was the last the budget allows.
 // Otherwise the next cycle starts, whatever the findings left unresolved.
+// A cycle beyond the budget is refused, and nothing is recorded for it.
 func (r *reviewRun) next() (steps.Result, error) {
 	n, err := cycle(r.in)
 	if err != nil {
@@ -663,6 +664,10 @@ func (r *reviewRun) next() (steps.Result, error) {
 	c, err := r.state()
 	if err != nil {
 		return steps.Result{}, err
+	}
+	if n > c.Budget {
+		return steps.Result{}, r.refuse(r.resumeAfter(fmt.Sprintf("run review.next for a cycle from 1 to %d", c.Budget)),
+			"cycle %d is beyond the remediation budget of %d cycles", n, c.Budget)
 	}
 	f, _, err := r.load()
 	if err != nil {
@@ -783,9 +788,10 @@ func (r *reviewRun) lastCycleProblems(f *Findings, c *Cycle, head string) ([]str
 //
 //   - the last cycle review.next recorded, within the pinned budget, ended at
 //     HEAD with every accepted finding resolved, by a verification that
-//     found nothing else (with no finding accepted, no cycle is needed);
-//   - HEAD is the head recorded on the PR (delivery.json's pushed: a missing
-//     record is never a pass);
+//     found nothing else. With no finding accepted, no cycle is needed, and
+//     HEAD must be the reviewed head: no verification covers a later commit;
+//   - a PR is recorded, and HEAD is the head recorded on it (delivery.json's
+//     pr and pushed: a missing record is never a pass);
 //   - the profile's required checks passed on HEAD's tree (checks.require's
 //     rule).
 //
@@ -815,10 +821,15 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 			return steps.Result{}, err
 		}
 		problems = append(problems, found...)
+	} else if head != c.Reviewed.HeadSHA {
+		problems = append(problems, fmt.Sprintf("HEAD %s is not the reviewed head %s, and with no finding accepted no verification covers it", head, c.Reviewed.HeadSHA))
 	}
 	ledger, err := deliver.ReadLedger(r.in.RunDir)
 	if err != nil {
 		return steps.Result{}, err
+	}
+	if ledger.PR == nil || ledger.PR.Number == 0 {
+		problems = append(problems, fmt.Sprintf("no PR is recorded (%s has none): open the PR", deliver.LedgerFile))
 	}
 	switch ledger.Pushed {
 	case "":
