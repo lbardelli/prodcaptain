@@ -1,7 +1,8 @@
 // Package checks runs a project's checks in the check sandbox (ADR-014):
 //
-//   - checks.run, the certification: every check of the profile, on the
-//     candidate tree, recorded under <run>/checks/<tree-sha>/;
+//   - checks.run, the certification: the reserved secret scan and every check
+//     of the profile, on the candidate tree, recorded under
+//     <run>/checks/<tree-sha>/;
 //   - checks.require, which reports a missing, failed or stale check, and
 //     never counts one as a pass (P8);
 //   - Agent, behind `prodcaptain check <id>`: one check an implementing agent
@@ -22,6 +23,7 @@ import (
 
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/sandbox"
+	"prodcaptain/internal/factory/secretscan"
 	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -247,6 +249,10 @@ func project(home, runDir string) (*profile.Profile, []profile.Check, error) {
 	for _, c := range list {
 		if err := validID(c.ID); err != nil {
 			return nil, nil, fmt.Errorf("profile %s: %w", p.Path, err)
+		}
+		// In any case: on most Macs its record would replace the scan's.
+		if strings.EqualFold(c.ID, secretscan.CheckID) {
+			return nil, nil, fmt.Errorf("profile %s: the check ID %q is reserved for the secret scan, which always runs: remove the check, or give it another ID", p.Path, c.ID)
 		}
 	}
 	return p, list, nil

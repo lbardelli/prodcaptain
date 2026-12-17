@@ -53,6 +53,9 @@ const (
 	KindRunCompleted        = "run_completed" // the run has completed
 	KindCheckRefused        = "check_refused" // prodcaptain check could not run the check
 	KindCheckFailed         = "check_failed"  // the check ran and failed
+	KindSecretFound         = "secret_found"
+	KindSecretScanError     = "secret_scan_error"  // the scan could not run
+	KindSecretScanStaged    = "secret_scan_staged" // something is staged
 )
 
 // Error is a refusal or failure with a stable kind.
@@ -61,6 +64,7 @@ type Error struct {
 	Message string `json:"message"`
 	Next    string `json:"next,omitempty"`   // the command that resolves a refusal, when known
 	Detail  any    `json:"detail,omitempty"` // the structured result of a command that ran and failed
+	exit    int    // the exit code; 0 means 1, every other command's
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -90,7 +94,8 @@ const usage = `usage:
   prodcaptain status <run> [--follow] [--json]
   prodcaptain stop|resume|rerun|abandon <run> [--json]   (resume and rerun also take --wait and --foreground)
   prodcaptain step complete [--json]   (run by the agent of an interactive step)
-  prodcaptain check <id> [--json]   (run by an implementing agent: one check, in the sandbox; not delivery evidence)`
+  prodcaptain check <id> [--json]   (run by an implementing agent: one check, in the sandbox; not delivery evidence)
+  prodcaptain secret-scan [--json]   (exits 0 clean, 1 with secrets found, 2 when the scan fails, 3 with staged changes)`
 
 // env is what a command reads from its process. Tests stand in for another
 // platform, home, working directory or shipped content with their own.
@@ -149,10 +154,13 @@ func run(args []string, stdout, stderr io.Writer, e env) int {
 	} else if fe != nil {
 		fmt.Fprintf(stderr, "prodcaptain: %s (%s)\n", fe.Message, fe.Kind)
 	}
-	if fe != nil {
-		return 1
+	switch {
+	case fe == nil:
+		return 0
+	case fe.exit != 0:
+		return fe.exit
 	}
-	return 0
+	return 1
 }
 
 func (a *app) dispatch(args []string) (any, error) {
@@ -173,6 +181,8 @@ func (a *app) dispatch(args []string) (any, error) {
 			return a.step(args[1:])
 		case "check":
 			return a.check(args[1:])
+		case "secret-scan":
+			return a.secretScan(args[1:])
 		case "internal":
 			return a.internal(args[1:])
 		case "profile":

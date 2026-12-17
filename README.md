@@ -90,6 +90,7 @@ go vet ./...                                 # go-vet
 go test ./...                                # go-test, formatting and the dependency allowlist included
 go tool govulncheck ./...                    # govulncheck
 go run ./cmd/prodcaptain doctor --leak-check    # leak-check
+go run ./cmd/prodcaptain secret-scan            # the secret scan, with nothing staged
 ```
 
 These are the factory profile's required checks. Each PR must pass them, and the secret scan, on its head. There is no hosted CI ([ADR-010](docs/adr/ADR-010-local-release-and-ssh-signing.md)).

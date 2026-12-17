@@ -31,6 +31,12 @@ func (r Repo) Run(ctx context.Context, args ...string) (string, error) {
 	return r.run(ctx, args)
 }
 
+// RunStderr is Run, and returns the command's stderr too: git can succeed and
+// still say there that it skipped something.
+func (r Repo) RunStderr(ctx context.Context, args ...string) (stdout, stderr string, err error) {
+	return r.runBoth(ctx, "", args)
+}
+
 // Write runs a git command that changes the repository or its remote, paced
 // with every other write, and returns its stdout.
 func (r Repo) Write(ctx context.Context, args ...string) (string, error) {
@@ -53,6 +59,12 @@ func (r Repo) run(ctx context.Context, args []string) (string, error) {
 
 // runWith is run with stdin as the command's input.
 func (r Repo) runWith(ctx context.Context, stdin string, args []string) (string, error) {
+	out, _, err := r.runBoth(ctx, stdin, args)
+	return out, err
+}
+
+// runBoth is runWith, and returns the command's stderr too.
+func (r Repo) runBoth(ctx context.Context, stdin string, args []string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- git with the caller's arguments and no shell.
 	cmd.Dir, cmd.Env = r.Dir, r.Env
 	cmd.Stdin = strings.NewReader(stdin)
@@ -60,11 +72,12 @@ func (r Repo) runWith(ctx context.Context, stdin string, args []string) (string,
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return "", "", ctx.Err()
 		}
-		return "", &Error{Args: args, Err: err, Stderr: strings.TrimSpace(stderr.String())}
+		msg := strings.TrimSpace(stderr.String())
+		return "", msg, &Error{Args: args, Err: err, Stderr: msg}
 	}
-	return stdout.String(), nil
+	return stdout.String(), strings.TrimSpace(stderr.String()), nil
 }
 
 // WorktreeTree is the SHA of the tree the worktree holds: HEAD with every

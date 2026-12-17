@@ -11,8 +11,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"prodcaptain/internal/factory/sandbox"
+	"prodcaptain/internal/factory/secretscan"
 	"prodcaptain/internal/steps"
 )
 
@@ -52,6 +54,10 @@ type RunOutput struct {
 // Run is checks.run: every check of the run's profile, in the sandbox, on the
 // worktree's candidate tree, each recorded under <run>/checks/<tree-sha>/. A
 // check with a not_applicable_reason is recorded NOT_APPLICABLE, unrun.
+//
+// The reserved secret scan always runs, first, whatever the profile says. It
+// is ProdCaptain's own code and reads the tree itself, so it needs no sandbox,
+// and no check can change what it reads.
 //
 // A failed check doesn't fail the step: its captures say what failed, so a
 // workflow can repair and run the checks again, and checks.require decides
@@ -100,6 +106,15 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 	out := RunOutput{HeadSHA: head, TreeSHA: tree, Checks: []Outcome{}}
 	var failedRequired int
 	var failedIDs, nexts []string
+	scan, err := scanSecrets(ctx, in, dir, head, tree, p.SHA256())
+	if err != nil {
+		return steps.Result{}, err
+	}
+	out.Checks = append(out.Checks, scan)
+	if scan.Status == StatusFail {
+		failedRequired++
+		failedIDs, nexts = append(failedIDs, scan.ID), append(nexts, scan.ID+": "+scan.Next)
+	}
 	for _, c := range list {
 		res := Result{ID: c.ID, Command: c.Command, Status: StatusNotApplicable, HeadSHA: head, TreeSHA: tree, ProfileSHA256: p.SHA256()}
 		line := Outcome{ID: c.ID, Required: c.Required}
@@ -148,6 +163,36 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 			"next":       strings.Join(nexts, "; "),
 		},
 	}, nil
+}
+
+// scanSecrets runs the reserved secret scan on tree and records it in dir. Its
+// output has each hit's path and line, never a value. A scan that can't run is
+// an error, and leaves no record.
+func scanSecrets(ctx context.Context, in steps.Input, dir, head, tree, profileSHA string) (Outcome, error) {
+	start := time.Now()
+	hits, err := secretscan.Tree(ctx, in.ProjectRoot, tree)
+	if err != nil {
+		return Outcome{}, fmt.Errorf("the secret scan: %w", err)
+	}
+	ms := time.Since(start).Milliseconds()
+	var text strings.Builder
+	for _, h := range hits {
+		fmt.Fprintln(&text, h)
+	}
+	outPath := filepath.Join(dir, secretscan.CheckID+".out")
+	if err := os.WriteFile(outPath, []byte(text.String()), 0o600); err != nil {
+		return Outcome{}, err
+	}
+	exit := 0
+	line := Outcome{ID: secretscan.CheckID, Required: true, Status: StatusPass, Output: outPath}
+	if len(hits) > 0 {
+		exit, line.Status = secretscan.ExitHits, StatusFail
+		line.Next = "remove the secret at each place listed in " + outPath + ", without printing it, and repeat the scan with `" + secretscan.Command + "`"
+	}
+	return line, writeResult(in.RunDir, dir, Result{
+		ID: line.ID, Command: secretscan.Command, Exit: &exit, Status: line.Status, DurationMS: &ms,
+		OutputTailPath: &outPath, HeadSHA: head, TreeSHA: tree, ProfileSHA256: profileSHA,
+	})
 }
 
 // The states checks.require finds a required check in.

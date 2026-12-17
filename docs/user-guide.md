@@ -35,7 +35,7 @@ Check the install:
 prodcaptain version
 ```
 
-It prints `prodcaptain` and the version, which for a source build is the module version Go stamps from the checkout. Add `--json` to any command for one JSON document on stdout, in the form `{"v":1,"result":…}` or `{"v":1,"error":{"kind":…,"message":…}}`; a run command adds `"run_id"`. A command that fails exits with status 1.
+It prints `prodcaptain` and the version, which for a source build is the module version Go stamps from the checkout. Add `--json` to any command for one JSON document on stdout, in the form `{"v":1,"result":…}` or `{"v":1,"error":{"kind":…,"message":…}}`; a run command adds `"run_id"`. A command that fails exits with status 1, except `prodcaptain secret-scan`, which has [its own codes](#the-secret-scan).
 
 To update, pull the checkout and run the same `go build` command again.
 
@@ -249,6 +249,25 @@ Your profile's checks run code an agent has just written, so ProdCaptain runs th
 - **Its processes.** A check ends when every process it started has ended: one it leaves running is stopped before its result counts.
 - **The self-test.** `doctor`, and the start of every run that edits files, probe six boundaries: writes outside the worktree, writes to `.git`, reads of `~/.config/gh`, reads of other files in your home folder, the network and the Keychain (its files: Keychain lookups are denied, but not probed). A boundary holds only when the sandbox denied its probe. A probe that fails some other way, such as the network probe on a machine with no network, is inconclusive, and doesn't count as holding. If the seatbelt can't apply, or a boundary isn't shown to hold, the run is refused with the fix. The seatbelt can't nest: inside another sandbox, such as Codex's, it can't apply at all.
 - **First setup.** Some checks fail in the sandbox at first. A check that downloads dependencies, or whose tests use `localhost`, needs `network: true`. A command that writes in `/tmp` by name must use `TMPDIR` instead. Caches and toolchains your commands expect under your home folder aren't readable, so point them into the worktree or the check home, or onto `PATH`.
+
+### The secret scan
+
+```sh
+prodcaptain secret-scan
+```
+
+It searches the whole checkout you are in for hard-coded secrets: passwords, tokens and keys written as values, private keys, and AWS, GitHub and Slack tokens. It reads the files git tracks, as they are on disk, and the new ones git doesn't ignore; `*.lock` and binary files are left out. A tracked `.env` file is a match by its name alone, unless it ends in `.example`, `.sample` or `.template`.
+
+Each match is printed as `path:line`, or as the bare path for an `.env` file, and never with the value. Remove the secret, and replace it with a new one at its provider if it was ever committed.
+
+| Exit status | Meaning |
+| --- | --- |
+| 0 | clean; nothing is printed |
+| 1 | matches found |
+| 2 | the scan failed, which is never a pass, even when it also found matches: git couldn't read a file or folder, for example. Git's own message is left out, as it can hold a secret; the error says how to see it |
+| 3 | something is staged: unstage it with `git reset -q`, scan, and stage again after a clean scan |
+
+The factory's checks always include this scan, under the reserved ID `secret-scan`, on the files a commit would take. You don't add it to the profile: a profile with a check of that ID is refused when the checks run.
 
 ### The records
 
