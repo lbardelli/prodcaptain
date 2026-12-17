@@ -493,13 +493,17 @@ func (r *reviewRun) selectFindings() (steps.Result, error) {
 }
 
 // removeEvidence removes every cycle's verification, remediation and
-// remediation handoff: they count only for the selection that produced them.
+// remediation handoff, and the readiness and summary records made from them:
+// they count only for the selection that produced them. The step that ends
+// the new selection writes the records again.
 func (r *reviewRun) removeEvidence() error {
+	names := []string{ReadinessFile, SummaryFile}
 	for n := 1; n <= schema.Budgets["remediation"].Ceiling; n++ {
-		for _, name := range []string{VerificationFile(n), RemediationFile(n), RemediationHandoffFile(n)} {
-			if err := os.Remove(r.path(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
+		names = append(names, VerificationFile(n), RemediationFile(n), RemediationHandoffFile(n))
+	}
+	for _, name := range names {
+		if err := os.Remove(r.path(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
 		}
 	}
 	return nil

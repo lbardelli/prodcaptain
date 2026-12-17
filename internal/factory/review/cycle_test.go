@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -278,9 +279,9 @@ func TestReviewSelectBindsDecisionsToHead(t *testing.T) {
 	r.failed(t, SelectName, nil, "stale findings: HEAD moved")
 }
 
-// A new selection never counts an earlier selection's cycle evidence, even
-// at the same commit with the same finding IDs. A resume of the same
-// selection keeps it.
+// A new selection never counts an earlier selection's cycle evidence, nor
+// the readiness and summary records made from it, even at the same commit
+// with the same finding IDs. A resume of the same selection keeps them.
 func TestReviewSelectDropsEarlierEvidence(t *testing.T) {
 	r := newCycleRun(t, 2)
 	r.ok(t, SelectName, nil)
@@ -289,7 +290,11 @@ func TestReviewSelectDropsEarlierEvidence(t *testing.T) {
 	writeFile(t, filepath.Join(r.in.RunDir, RemediationHandoffFile(1)),
 		`{"status":"done","reason":null,"summary":"fixed","addressed_ids":["F-1"],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":["cover line 2"]}`)
 	r.verify(t, 1, "resolved", nil)
-	evidence := []string{VerificationFile(1), RemediationFile(1), RemediationHandoffFile(1)}
+	r.ok(t, SummaryName, nil)
+	ready := r.summaryAt(t, SummaryFile)
+	ready.Outcome = "ready"
+	r.record(t, ReadinessFile, ready)
+	evidence := []string{VerificationFile(1), RemediationFile(1), RemediationHandoffFile(1), ReadinessFile, SummaryFile}
 	exists := func(name string) bool {
 		_, err := os.Stat(filepath.Join(r.in.RunDir, name))
 		return err == nil
@@ -318,6 +323,9 @@ func TestReviewSelectDropsEarlierEvidence(t *testing.T) {
 		if exists(name) {
 			t.Errorf("the new selection kept %s", name)
 		}
+	}
+	if _, err := Read(r.in.RunDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the run's summary after a new selection: %v, want none", err)
 	}
 	res := r.ok(t, NextName, cycleN("1"))
 	if res.Captures["done"] != "false" || res.Captures["unresolved"] != f1 {
