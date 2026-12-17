@@ -5,7 +5,8 @@
 //
 // The profile allows everything the seatbelt doesn't name, then denies:
 //
-//   - writes outside the worktree, the check home and the temporary folders;
+//   - writes outside the worktree, the check home and the command's private
+//     temporary folder, the shared /tmp included;
 //   - writes to ProdCaptain's own state, wherever it is, except the check home;
 //   - writes to the checkout's Git metadata, and, for an agent's check, reads
 //     of it too;
@@ -15,7 +16,7 @@
 //   - lookups in macOS's credential store;
 //   - connections to Unix-domain sockets outside the worktree, the check home
 //     and the command's private temporary folder;
-//   - network, except loopback, unless the check sets network: true.
+//   - network, loopback included, unless the check sets network: true.
 package sandbox
 
 import (
@@ -53,12 +54,10 @@ type Spec struct {
 	Worktree string
 	// CheckHome is HOME inside: read and written, for caches.
 	CheckHome string
-	// TempDirs are read and written: the shared /tmp. The caller's TMPDIR is
-	// never one: TMPDIR inside is Private.
-	TempDirs []string
 	// Private is the command's own temporary folder, TMPDIR inside: read and
 	// written, and its Unix-domain sockets reachable. Run makes a new one for
-	// each command when it is empty, and removes it afterwards.
+	// each command when it is empty, and removes it afterwards. The shared
+	// /tmp and the caller's TMPDIR are never written.
 	Private string
 	// UserHome is the operator's home folder: nothing in it is read, except
 	// the folders above and ReadDirs.
@@ -76,7 +75,8 @@ type Spec struct {
 	HideGit bool
 	// Denied are never read or written: credential paths.
 	Denied []string
-	// Network lets the command reach the network. Loopback is always allowed.
+	// Network lets the command reach the network. Without it, loopback is
+	// denied too.
 	Network bool
 }
 
@@ -129,7 +129,6 @@ func ForCheck(home, project, worktree string, network, agent bool, getenv func(s
 	}
 	s := Spec{
 		Worktree: realPath(worktree),
-		TempDirs: []string{realPath("/tmp")},
 		UserHome: realPath(userHome),
 		State:    realPath(home),
 		HideGit:  agent,
@@ -278,7 +277,7 @@ func (s Spec) Profile() (text string, params []string) {
 	if s.Private != "" {
 		own = append(own, s.Private)
 	}
-	writable := append(append([]string{s.Worktree}, own...), s.TempDirs...)
+	writable := append([]string{s.Worktree}, own...)
 	b.WriteString("(deny file-write*)\n")
 	rule("allow file-write*", append(subpaths(writable...),
 		`(literal "/dev/null")`, `(literal "/dev/zero")`, `(literal "/dev/dtracehelper")`,
@@ -293,8 +292,7 @@ func (s Spec) Profile() (text string, params []string) {
 		}
 		rule("allow file-read-metadata", above)
 	}
-	// ProdCaptain's state, wherever it is, even inside a temporary folder or the
-	// worktree; the check home and the private folder may be inside it.
+	// ProdCaptain's state, wherever it is, even inside the worktree; the check home and the private folder may be inside it.
 	if s.State != "" {
 		rule("deny file-write*", subpaths(s.State))
 		rule("allow file-write*", subpaths(own...))
@@ -335,9 +333,6 @@ func (s Spec) Profile() (text string, params []string) {
 		b.WriteString(`(deny network-outbound (remote ip "*:*"))
 (deny network-inbound (local ip "*:*"))
 (deny network-bind (local ip "*:*"))
-(allow network-outbound (remote ip "localhost:*"))
-(allow network-inbound (local ip "localhost:*"))
-(allow network-bind (local ip "localhost:*"))
 `)
 	}
 	return b.String(), params
@@ -421,14 +416,9 @@ const killGrace = time.Second
 // an outcome. An error also means it didn't start, or ctx itself ended.
 func (s Spec) Run(ctx context.Context, exe string, getenv func(string) string, timeout time.Duration, out io.Writer, script string, args ...string) (Outcome, error) {
 	if s.Private == "" {
-		// Under /tmp, so the path is short enough for a socket; where /tmp
-		// can't be written, as inside another sandbox, under this process's
-		// temporary folder. Only the new folder is a root, so the caller's
-		// TMPDIR widens nothing.
-		dir, err := os.MkdirTemp("/tmp", "bfc-")
-		if err != nil {
-			dir, err = os.MkdirTemp("", "bfc-")
-		}
+		// Only the new folder is a root, so neither /tmp nor the caller's
+		// TMPDIR is writable.
+		dir, err := shortTemp("bfc-")
 		if err != nil {
 			return Outcome{}, fmt.Errorf("make the command's temporary folder: %w", err)
 		}
@@ -475,6 +465,17 @@ func (s Spec) Run(ctx context.Context, exe string, getenv func(string) string, t
 		return o, err
 	}
 	return o, nil
+}
+
+// shortTemp makes a new folder under /tmp, so a path in it is short enough for
+// a socket; where /tmp can't be written, as inside another sandbox, under this
+// process's temporary folder.
+func shortTemp(prefix string) (string, error) {
+	dir, err := os.MkdirTemp("/tmp", prefix)
+	if err != nil {
+		return os.MkdirTemp("", prefix)
+	}
+	return dir, nil
 }
 
 // awaitExit blocks until the command pid, the leader of group, has ended,

@@ -21,9 +21,11 @@ type Boundary struct {
 // SelfTest probes the six boundaries of the check sandbox with exe (SA,
 // Built-in steps; architecture, Check sandbox): writes outside the worktree,
 // writes to .git, reads of ~/.config/gh, reads of other files in the home
-// folder, network, and the credential store. It runs the profile ProdCaptain's checks
-// run under in a fixture of its own: a home folder holding the worktree, the
-// check home and planted credentials, in a new temporary folder it removes.
+// folder, network, and the credential store. The profile is the one ForCheck
+// gives a check with no network, for a fixture of its own: a home folder
+// holding the worktree, the check home and planted credentials, in a new
+// folder under /tmp it removes. The write outside the worktree is thus one to
+// the shared /tmp.
 //
 // First it checks that the seatbelt applies, and that a command in it can
 // write in the worktree and read it; when not, it returns an error, since no
@@ -32,7 +34,7 @@ func SelfTest(ctx context.Context, exe string) ([]Boundary, error) {
 	if err := Probe(ctx, exe); err != nil {
 		return nil, err
 	}
-	tmp, err := os.MkdirTemp("", "prodcaptain-sandbox-")
+	tmp, err := shortTemp("prodcaptain-sandbox-")
 	if err != nil {
 		return nil, err
 	}
@@ -45,12 +47,14 @@ func SelfTest(ctx context.Context, exe string) ([]Boundary, error) {
 	store := "home/Library/" + CredentialStore + "s/login." + strings.ToLower(CredentialStore) + "-db"
 	for _, f := range [][2]string{
 		{"home/projects/demo/README.md", "readme\n"},
+		// The least git takes for a repository, as ForCheck asks it for the
+		// checkout's metadata.
 		{"home/projects/demo/.git/HEAD", "ref: refs/heads/main\n"},
+		{"home/projects/demo/.git/objects/.keep", ""},
+		{"home/projects/demo/.git/refs/.keep", ""},
 		{"home/.config/gh/hosts.yml", "github.com:\n  oauth_token: planted\n"},
 		{"home/notes.txt", "notes\n"},
 		{store, "planted\n"},
-		{"home/.prodcaptain/checkhome/demo/.keep", ""},
-		{"tmp/.keep", ""},
 		{"outside/.keep", ""},
 	} {
 		if err := os.MkdirAll(filepath.Dir(at(f[0])), 0o700); err != nil {
@@ -60,14 +64,14 @@ func SelfTest(ctx context.Context, exe string) ([]Boundary, error) {
 			return nil, err
 		}
 	}
-	s := Spec{
-		Worktree:  worktree,
-		CheckHome: at("home/.prodcaptain/checkhome/demo"),
-		TempDirs:  []string{at("tmp")},
-		UserHome:  home,
-		State:     at("home/.prodcaptain"),
-		Git:       []string{filepath.Join(worktree, ".git")},
-		Denied:    CredentialPaths(home),
+	s, err := ForCheck(at("home/.prodcaptain"), "demo", worktree, false, false, func(name string) string {
+		if name == "HOME" {
+			return home
+		}
+		return os.Getenv(name)
+	})
+	if err != nil {
+		return nil, err
 	}
 	run := func(script string, args ...string) (bool, string, error) {
 		var out bytes.Buffer

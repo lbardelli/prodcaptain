@@ -387,6 +387,9 @@ func TestNetworkFailureHint(t *testing.T) {
 		{"curl: (7) Failed to connect to 1.1.1.1 port 443 after 0 ms: Couldn't connect to server", true},
 		{"--- FAIL: TestX\n    x_test.go:9: got 1, want 2", false},
 		{"open /x: operation not permitted", false},
+		{"listen tcp 127.0.0.1:0: bind: operation not permitted", true},
+		{"Error: listen EPERM: operation not permitted 127.0.0.1", true},
+		{"listen unix /tmp/s: bind: operation not permitted", false},
 	} {
 		if got := networkFailure(c.output); got != c.want {
 			t.Errorf("networkFailure(%q) = %v; want %v", c.output, got, c.want)

@@ -74,8 +74,12 @@ func (r Repo) runWith(ctx context.Context, stdin string, args []string) (string,
 // Files are stored as they are in the worktree, and no filter driver or
 // end-of-line conversion of .gitattributes runs: the worktree is an agent's,
 // and a filter would run its command with ProdCaptain's rights, outside the
-// check sandbox. A submodule keeps HEAD's commit, and a repository nested in
-// the worktree but not a submodule is left out.
+// check sandbox.
+//
+// It refuses a worktree that holds another repository, a submodule or a nested
+// one that git doesn't ignore: a tree names at most the commit of one, never
+// the files in it, which a command run in the worktree still reads. A
+// submodule whose folder is gone is removed from the tree, as any other path.
 func (r Repo) WorktreeTree(ctx context.Context) (string, error) {
 	top, err := r.run(ctx, []string{"rev-parse", "--show-toplevel"})
 	if err != nil {
@@ -97,10 +101,6 @@ func (r Repo) WorktreeTree(ctx context.Context) (string, error) {
 		return "", err
 	}
 	staged, err := scratch.run(ctx, []string{"ls-files", "-z", "--stage"})
-	if err != nil {
-		return "", err
-	}
-	others, err := scratch.run(ctx, []string{"ls-files", "-z", "--others", "--exclude-standard"})
 	if err != nil {
 		return "", err
 	}
@@ -148,17 +148,43 @@ func (r Repo) WorktreeTree(ctx context.Context) (string, error) {
 			continue
 		}
 		if fields[0] == "160000" {
-			continue // a submodule keeps HEAD's commit
+			info, err := os.Lstat(filepath.Join(scratch.Dir, filepath.FromSlash(path)))
+			if err == nil && info.IsDir() {
+				return "", fmt.Errorf("the worktree holds the submodule %q, whose files its tree can't name, so no result on that tree would cover them: "+
+					"projects with submodules aren't supported; remove it with `git rm`", path)
+			}
 		}
 		null = strings.Repeat("0", len(fields[1]))
 		if err := add(path); err != nil {
 			return "", err
 		}
 	}
+	// flush applies the entries so far to the index.
+	flush := func() error {
+		if entries.Len() == 0 {
+			return nil
+		}
+		_, err := scratch.runWith(ctx, entries.String(), []string{"update-index", "-z", "--index-info"})
+		entries.Reset()
+		return err
+	}
+	// The removed paths leave the index first: git doesn't list a repository
+	// that stands where the index has a file.
+	if err := flush(); err != nil {
+		return "", err
+	}
+	others, err := scratch.run(ctx, []string{"ls-files", "-z", "--others", "--exclude-standard"})
+	if err != nil {
+		return "", err
+	}
 	null = "" // an untracked path is never removed
 	for _, path := range strings.Split(others, "\x00") {
-		if path == "" || strings.HasSuffix(path, "/") {
-			continue // a nested repository
+		if path == "" {
+			continue
+		}
+		if strings.HasSuffix(path, "/") {
+			return "", fmt.Errorf("the worktree holds another git repository in %q, whose files its tree can't name, so no result on that tree would cover them: "+
+				"move it out of the worktree, or have git ignore it (.gitignore, or .git/info/exclude)", path)
 		}
 		if err := add(path); err != nil {
 			return "", err
@@ -171,10 +197,8 @@ func (r Repo) WorktreeTree(ctx context.Context) (string, error) {
 	for i, path := range files {
 		fmt.Fprintf(&entries, "%s %s\t%s\x00", modes[i], oids[i], path)
 	}
-	if entries.Len() > 0 {
-		if _, err := scratch.runWith(ctx, entries.String(), []string{"update-index", "-z", "--index-info"}); err != nil {
-			return "", err
-		}
+	if err := flush(); err != nil {
+		return "", err
 	}
 	out, err := scratch.run(ctx, []string{"write-tree"})
 	return strings.TrimSpace(out), err
@@ -186,8 +210,10 @@ func (r Repo) hashFiles(ctx context.Context, paths []string) ([]string, error) {
 	oids := make([]string, len(paths))
 	var batch []int
 	for i, p := range paths {
-		if strings.ContainsAny(p, "\n\r") {
-			// --stdin-paths reads one path a line: such a name goes alone.
+		if strings.ContainsAny(p, "\n\r") || strings.HasPrefix(p, `"`) {
+			// --stdin-paths reads one path a line, and one that starts with a
+			// double quote as a quoted path, which names another file: such a
+			// name goes alone.
 			out, err := r.run(ctx, []string{"hash-object", "-w", "--no-filters", "--", p})
 			if err != nil {
 				return nil, err

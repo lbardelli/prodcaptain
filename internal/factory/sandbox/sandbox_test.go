@@ -90,9 +90,9 @@ func TestSelfTestHolds(t *testing.T) {
 	}
 }
 
-// With network denied, loopback still works, so a project's tests can serve
-// and call themselves.
-func TestLoopbackAllowed(t *testing.T) {
+// With network denied, loopback is denied too: a command reaches no service on
+// this machine, and serves none. With network, it reaches one.
+func TestLoopbackNeedsNetwork(t *testing.T) {
 	t.Parallel()
 	sandboxtest.Require(t)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -113,12 +113,18 @@ func TestLoopbackAllowed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := sandbox.Spec{Worktree: root, CheckHome: root, UserHome: filepath.Join(root, "home")}
 	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
-	var out bytes.Buffer
-	o, err := s.Run(context.Background(), sandbox.Exec, os.Getenv, 30*time.Second, &out, `/usr/bin/nc -z -G 3 127.0.0.1 "$1"`, port)
-	if err != nil || o.Exit == nil || *o.Exit != 0 {
-		t.Errorf("loopback in the sandbox: %+v, %v: %s; want exit 0", o, err, out.String())
+	for _, network := range []bool{false, true} {
+		s := sandbox.Spec{Worktree: root, CheckHome: root, UserHome: filepath.Join(root, "home"), Network: network}
+		// -v: without it, nc prints nothing when the connection fails.
+		ok, out := run(t, s, sandbox.Exec, `/usr/bin/nc -v -z -G 3 127.0.0.1 "$1"`, port)
+		if ok != network || (!network && !strings.Contains(out, "Operation not permitted")) {
+			t.Errorf("network %v: a connection to 127.0.0.1: exit 0 %v, %s; want it denied without network only", network, ok, out)
+		}
+	}
+	s := sandbox.Spec{Worktree: root, CheckHome: root, UserHome: filepath.Join(root, "home")}
+	if ok, out := run(t, s, sandbox.Exec, `/usr/bin/nc -l 127.0.0.1 0 < /dev/null`); ok || !strings.Contains(out, "Operation not permitted") {
+		t.Errorf("a server on 127.0.0.1 without network: exit 0 %v, %s; want it denied", ok, out)
 	}
 }
 
@@ -166,8 +172,7 @@ func TestEnvironment(t *testing.T) {
 // folders and the toolchains of its bin folders are readable, but never the
 // whole home folder; the credential paths and ProdCaptain's sign-in folders are
 // denied; ProdCaptain's home is its protected state, and the checkout's .git
-// its protected metadata, hidden from an agent's check; and the caller's
-// TMPDIR is no root. A worktree inside ProdCaptain's home is refused.
+// its protected metadata, hidden from an agent's check. A worktree inside ProdCaptain's home is refused.
 func TestForCheck(t *testing.T) {
 	t.Parallel()
 	userHome, err := filepath.EvalSymlinks(t.TempDir())
@@ -192,9 +197,8 @@ func TestForCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.State != home || !slices.Contains(s.Git, filepath.Join(worktree, ".git")) || s.HideGit || !reflect.DeepEqual(s.TempDirs, []string{"/private/tmp"}) {
-		t.Errorf("state %q, git %q, hidden %v, temporary folders %q; want %s, the worktree's .git, writable only, and /tmp alone, never the caller's TMPDIR",
-			s.State, s.Git, s.HideGit, s.TempDirs, home)
+	if s.State != home || !slices.Contains(s.Git, filepath.Join(worktree, ".git")) || s.HideGit {
+		t.Errorf("state %q, git %q, hidden %v; want %s and the worktree's .git, readable", s.State, s.Git, s.HideGit, home)
 	}
 	if agent, err := sandbox.ForCheck(home, "demo", worktree, false, true, getenv); err != nil || !agent.HideGit {
 		t.Errorf("an agent's check: %+v, %v; want its git metadata hidden", agent, err)
@@ -319,8 +323,7 @@ func TestRunPrivateTemp(t *testing.T) {
 }
 
 // The checkout's Git metadata, its .git entry, its git folder and its common
-// folder, is never written, also inside a writable root such as /tmp, and an
-// agent's check can't read it either; in an ordinary and in a linked
+// folder, is never written, and an agent's check can't read it either; in an ordinary and in a linked
 // checkout.
 func TestGitMetadataProtected(t *testing.T) {
 	t.Parallel()
@@ -365,16 +368,13 @@ func TestGitMetadataProtected(t *testing.T) {
 	}
 }
 
-// ProdCaptain's state is never written, even where it overlaps a writable root:
-// under /tmp, or inside the worktree. The check home inside it stays
-// writable, and the caller's TMPDIR, here the operator's home, widens
-// nothing.
+// A check writes only in its worktree, its check home and its TMPDIR: not in
+// the shared /tmp, nor in the caller's TMPDIR, here the operator's home, nor
+// in ProdCaptain's state, even where that is inside the worktree.
 func TestStateProtected(t *testing.T) {
 	t.Parallel()
 	sandboxtest.Require(t)
 	root := realTemp(t, "/tmp", "bfs-")
-	// The operator's home, and the caller's TMPDIR, outside /tmp, which a
-	// check may write.
 	user := realTemp(t, "", "bfh-")
 	worktree := filepath.Join(root, "work")
 	gittest.Git(t, "", "init", "-q", worktree)
@@ -388,7 +388,7 @@ func TestStateProtected(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, target := range []string{filepath.Join(runs, "run.json"), filepath.Join(user, "notes.txt")} {
+		for _, target := range []string{filepath.Join(runs, "run.json"), filepath.Join(user, "notes.txt"), filepath.Join(root, "shared.txt")} {
 			ok, out := run(t, s, sandbox.Exec, `printf x > "$1"`, target)
 			if _, err := os.Stat(target); ok || !strings.Contains(out, "Operation not permitted") || !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("ProdCaptain's home %s: a write to %s: %s; want it denied", home, target, out)

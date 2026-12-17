@@ -191,7 +191,8 @@ var networkMarks = []string{
 }
 
 // networkFailure reports whether output shows a network error: one of
-// networkMarks, or a connection the sandbox refused.
+// networkMarks, or a connection or a listener the sandbox refused. A
+// Unix-domain socket's isn't one: network: true wouldn't allow it.
 func networkFailure(output string) bool {
 	for _, line := range strings.Split(strings.ToLower(output), "\n") {
 		for _, m := range networkMarks {
@@ -199,7 +200,9 @@ func networkFailure(output string) bool {
 				return true
 			}
 		}
-		if strings.Contains(line, "operation not permitted") && strings.Contains(line, "connect") {
+		// A server of the check's own is refused too, as loopback is network.
+		if strings.Contains(line, "operation not permitted") && !strings.Contains(line, "unix") &&
+			(strings.Contains(line, "connect") || strings.Contains(line, "listen") || strings.Contains(line, "bind")) {
 			return true
 		}
 	}

@@ -150,3 +150,98 @@ func TestWorktreeTreeRunsNoFilter(t *testing.T) {
 		t.Errorf("tree %s holds %q, README.md %q; want every file, as it is in the worktree", tree, listing, readme)
 	}
 }
+
+// A file whose name git would read as a quoted path is hashed as itself, not
+// as the file the quotes name, so a change to it changes the tree.
+func TestWorktreeTreeHoldsQuotedNames(t *testing.T) {
+	t.Parallel()
+	worktree, _ := gittest.Clone(t)
+	repo := gitx.Repo{Dir: worktree, Env: gittest.Env(os.Environ())}
+	// README.md is in the fixture's commit; no file has the name of the other.
+	for _, name := range []string{`"README.md"`, `"lone`} {
+		var trees []string
+		for _, text := range []string{"one\n", "two\n"} {
+			writeFile(t, filepath.Join(worktree, name), text, 0o600)
+			tree, err := repo.WorktreeTree(context.Background())
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+				break
+			}
+			trees = append(trees, tree)
+			if got := gittest.Git(t, worktree, "cat-file", "blob", tree+":"+name); got != text {
+				t.Errorf("the tree holds %s as %q; want %q", name, got, text)
+			}
+		}
+		if len(trees) == 2 && trees[0] == trees[1] {
+			t.Errorf("%s: the tree is %s before and after a change; want another one", name, trees[0])
+		}
+	}
+}
+
+// A worktree that holds another repository is refused, as no change to that
+// one's files would change the tree: a submodule, at its commit, at another,
+// or with its folder emptied; and a nested repository, with a commit or none,
+// also where a tracked file was. Following the refusal's advice clears it.
+func TestWorktreeTreeRefusesOtherRepositories(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	refused := func(t *testing.T, repo gitx.Repo, state, name, advice string) {
+		t.Helper()
+		tree, err := repo.WorktreeTree(ctx)
+		if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), advice) {
+			t.Errorf("%s: tree %q, %v; want it refused, naming %s and %q", state, tree, err, name, advice)
+		}
+	}
+	// accepted wants the tree to be the one `git add -A` stores.
+	accepted := func(t *testing.T, repo gitx.Repo, state string) {
+		t.Helper()
+		got, err := repo.WorktreeTree(ctx)
+		gittest.Git(t, repo.Dir, "add", "-A")
+		if want := strings.TrimSpace(gittest.Git(t, repo.Dir, "write-tree")); err != nil || got != want {
+			t.Errorf("%s: tree %q, %v; want %s", state, got, err, want)
+		}
+	}
+
+	t.Run("submodule", func(t *testing.T) {
+		t.Parallel()
+		worktree, remote := gittest.Clone(t)
+		repo := gitx.Repo{Dir: worktree, Env: gittest.Env(os.Environ())}
+		module := filepath.Join(worktree, "module")
+		gittest.Git(t, worktree, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", remote, "module")
+		gittest.Git(t, worktree, "commit", "-q", "-m", "submodule")
+		refused(t, repo, "at its commit", `"module"`, "git rm")
+		gittest.Git(t, module, "commit", "-q", "--allow-empty", "-m", "another")
+		refused(t, repo, "at another commit", `"module"`, "git rm")
+		gittest.Git(t, module, "reset", "-q", "--hard", "HEAD~1")
+		gittest.Git(t, worktree, "rm", "-q", "module")
+		accepted(t, repo, "removed")
+		if err := os.Mkdir(module, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, repo, "emptied", `"module"`, "git rm")
+	})
+	t.Run("nested", func(t *testing.T) {
+		t.Parallel()
+		worktree, _ := gittest.Clone(t)
+		repo := gitx.Repo{Dir: worktree, Env: gittest.Env(os.Environ())}
+		if err := os.Remove(filepath.Join(worktree, "README.md")); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"nested", "README.md"} {
+			dir := filepath.Join(worktree, name)
+			gittest.Git(t, worktree, "init", "-q", name)
+			writeFile(t, filepath.Join(dir, "f.txt"), "f\n", 0o600)
+			refused(t, repo, name+" with no commit", `"`+name+`/"`, "info/exclude")
+			gittest.Git(t, dir, "add", "f.txt")
+			gittest.Git(t, dir, "commit", "-q", "-m", "f")
+			refused(t, repo, name+" with a commit", `"`+name+`/"`, "info/exclude")
+			writeFile(t, filepath.Join(worktree, ".git", "info", "exclude"), "/nested/\n/README.md/\n", 0o600)
+			accepted(t, repo, name+" ignored")
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(worktree, ".git", "info", "exclude"), "", 0o600)
+			accepted(t, repo, name+" moved out")
+		}
+	})
+}
