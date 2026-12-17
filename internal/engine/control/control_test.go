@@ -981,7 +981,13 @@ func assertMode(t *testing.T, path string, want os.FileMode) {
 
 func shortTempDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "prodcaptain-control-")
+	// TMPDIR, as in the check sandbox, which reaches sockets only there; /tmp
+	// when TMPDIR is too long for a socket's path, as macOS's own is.
+	parent := os.TempDir()
+	if len(parent) > 32 {
+		parent = "/tmp"
+	}
+	dir, err := os.MkdirTemp(parent, "bfc-")
 	if err != nil {
 		t.Fatal(err)
 	}

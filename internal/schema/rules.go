@@ -533,8 +533,9 @@ func (c *checker) profile(n node, format profileFormat) {
 			c.nonblank(check.at("id"), check.at("command"))
 			c.isBool(check.at("required"))
 			c.integer(check.at("timeout_s"), 1)
+			// A reason leaves the check out of every run, so it must say something.
 			if reason := check.at("not_applicable_reason"); reason.value != nil {
-				c.isString(reason)
+				c.nonblank(reason)
 			}
 			opt(check, "network", c.isBool)
 		}

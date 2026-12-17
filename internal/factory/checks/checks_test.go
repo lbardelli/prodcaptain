@@ -1,0 +1,468 @@
+package checks
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"prodcaptain"
+	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/factory/sandbox"
+	"prodcaptain/internal/factory/sandbox/sandboxtest"
+	"prodcaptain/internal/gitx/gittest"
+	"prodcaptain/internal/profile"
+	"prodcaptain/internal/runs"
+	"prodcaptain/internal/steps"
+)
+
+// fixture is a run of the project demo, whose worktree, with one commit, is
+// in the operator's home folder, as most are. Each is in the test's own
+// temporary folder.
+type fixture struct {
+	in       steps.Input
+	r        Runner
+	userHome string
+	home     string
+}
+
+// check is one check of a profile, as its JSON.
+func check(id, command string, required bool, extra string) string {
+	q, _ := json.Marshal(command)
+	r, _ := json.Marshal(required)
+	return `{"id": "` + id + `", "command": ` + string(q) + `, "required": ` + string(r) + `, "timeout_s": 60` + extra + `}`
+}
+
+func setup(t *testing.T, checks ...string) fixture {
+	t.Helper()
+	userHome, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(userHome, ".prodcaptain")
+	worktree := filepath.Join(userHome, "projects", "demo")
+	gittest.Git(t, "", "init", "-q", "-b", "main", worktree)
+	writeFile(t, filepath.Join(worktree, "README.md"), "readme\n")
+	gittest.Git(t, worktree, "add", "README.md")
+	gittest.Git(t, worktree, "commit", "-q", "-m", "first")
+
+	writeProfile(t, home, worktree, checks...)
+
+	// The run's snapshot holds the check-result schema this build ships, as
+	// runs.Create snapshots it.
+	runDir := filepath.Join(home, "runs", "demo", "run-1")
+	shipped, err := fs.ReadFile(prodcaptain.Content, "schemas/check-result.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(runDir, stateio.SnapshotDir, "schemas", "check-result.json"), string(shipped))
+	run, _ := json.Marshal(runs.Run{ID: "run-1", Workflow: "develop-issue", Project: "demo", Worktree: worktree})
+	writeFile(t, filepath.Join(runDir, runs.RunFile), string(run))
+
+	vars := map[string]string{"HOME": userHome, "PATH": os.Getenv("PATH"), "TMPDIR": os.Getenv("TMPDIR")}
+	return fixture{
+		in:       steps.Input{StepID: "checks", RunDir: runDir, ProjectRoot: worktree, WorkingDir: worktree},
+		r:        Runner{Getenv: func(k string) string { return vars[k] }},
+		userHome: userHome,
+		home:     home,
+	}
+}
+
+// writeProfile writes the profile of the project demo, with checks.
+func writeProfile(t *testing.T, home, worktree string, checks ...string) {
+	t.Helper()
+	w, _ := json.Marshal(worktree)
+	writeFile(t, filepath.Join(home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "inception",
+  "context": {"docs": []}, "checks": [`+strings.Join(checks, ", ")+`]}`)
+}
+
+// profileSHA is the sha256 of the project's profile as it is now.
+func (f fixture) profileSHA(t *testing.T) string {
+	t.Helper()
+	p, err := profile.Load(f.home, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p.SHA256()
+}
+
+// stub writes an executable sandbox-exec stand-in into a new temporary
+// folder.
+func stub(t *testing.T, script string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "sandbox-exec")
+	writeFile(t, path, "#!/bin/sh\n"+script)
+	if err := os.Chmod(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// passthrough runs the command that follows the profile, applying none, so a
+// test sees what checks.run does around its checks where the seatbelt can't
+// nest.
+const passthrough = `while [ "$#" -gt 0 ] && [ "$1" != "-p" ]; do shift; done
+shift 2
+exec "$@"
+`
+
+func writeFile(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// record writes a certification record of check id with status, on the
+// worktree's candidate tree, and returns that tree.
+func (f fixture) record(t *testing.T, id, status string) string {
+	t.Helper()
+	head, tree, err := candidate(context.Background(), f.in.ProjectRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exit := 0
+	if status == StatusFail {
+		exit = 1
+	}
+	dir := filepath.Join(f.in.RunDir, CertDir, tree)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	res := Result{ID: id, Command: "true", Exit: &exit, Status: status, HeadSHA: head, TreeSHA: tree, ProfileSHA256: f.profileSHA(t)}
+	if err := writeResult(f.in.RunDir, dir, res); err != nil {
+		t.Fatal(err)
+	}
+	return tree
+}
+
+// A required check with no record, or a failed one, is never a pass (P8):
+// checks.require fails, naming each, and passes only once every required
+// check, and each the step adds, passed on the candidate tree.
+func TestRequireMissingIsNotPass(t *testing.T) {
+	t.Parallel()
+	f := setup(t, check("go-test", "true", true, ""), check("lint", "true", false, ""))
+	f.in.With = map[string]string{"checks": "secret-scan"}
+
+	res, err := f.r.Require(context.Background(), f.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "go-test missing") ||
+		!strings.Contains(res.Outcome.Reason, "secret-scan missing") || strings.Contains(res.Outcome.Reason, "lint") || res.Captures["problems"] != "2" {
+		t.Fatalf("no records: %+v; want failed, naming go-test and secret-scan as missing, and not the optional lint", res)
+	}
+
+	f.record(t, "go-test", StatusFail)
+	f.record(t, "secret-scan", StatusPass)
+	if res, err = f.r.Require(context.Background(), f.in); err != nil || res.Outcome.Status != steps.StatusFailed ||
+		!strings.Contains(res.Outcome.Reason, "go-test failed (its status is FAIL)") || res.Captures["problems"] != "1" {
+		t.Fatalf("go-test failed: %+v, %v; want failed, naming it", res, err)
+	}
+
+	f.record(t, "go-test", StatusPass)
+	if res, err = f.r.Require(context.Background(), f.in); err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["problems"] != "0" {
+		t.Errorf("all passed: %+v, %v; want ok", res, err)
+	}
+
+	none := setup(t, check("lint", "true", false, ""))
+	if res, err := none.r.Require(context.Background(), none.in); err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "no check is required") {
+		t.Errorf("no required check: %+v, %v; want failed", res, err)
+	}
+}
+
+// A check that passed on another tree is stale once the worktree changes,
+// untracked files included, and is refused, naming the tree it ran on.
+func TestStaleTreeRefused(t *testing.T) {
+	t.Parallel()
+	f := setup(t, check("go-test", "true", true, ""))
+	ranOn := f.record(t, "go-test", StatusPass)
+	if res, err := f.r.Require(context.Background(), f.in); err != nil || res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("same tree: %+v, %v; want ok", res, err)
+	}
+
+	writeFile(t, filepath.Join(f.in.ProjectRoot, "new.go"), "package demo\n")
+	res, err := f.r.Require(context.Background(), f.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "go-test stale") || !strings.Contains(res.Outcome.Reason, ranOn) || res.Captures["tree_sha"] == ranOn {
+		t.Fatalf("changed tree: %+v; want failed, go-test stale, naming %s", res, ranOn)
+	}
+
+	// A record copied into the new tree's folder still names the old tree.
+	tree := res.Captures["tree_sha"]
+	data, err := os.ReadFile(filepath.Join(f.in.RunDir, CertDir, ranOn, "go-test.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(f.in.RunDir, CertDir, tree, "go-test.json"), string(data))
+	if res, err := f.r.Require(context.Background(), f.in); err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "go-test stale") {
+		t.Errorf("a copied record: %+v, %v; want failed, go-test stale", res, err)
+	}
+}
+
+// A record made under another profile is stale on the same tree: the check's
+// command may have changed, or a check skipped as not applicable may now
+// apply.
+func TestRequireStaleAfterProfileChange(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, before, after, status string }{
+		{"a changed command", check("go-test", "true", true, ""), check("go-test", "go test ./...", true, ""), StatusPass},
+		{"a check made applicable", check("go-test", "true", true, `, "not_applicable_reason": "nothing to test yet"`), check("go-test", "true", true, ""), StatusNotApplicable},
+	} {
+		f := setup(t, c.before)
+		f.record(t, "go-test", c.status)
+		if res, err := f.r.Require(context.Background(), f.in); err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("%s, before: %+v, %v; want ok", c.name, res, err)
+		}
+		old := f.profileSHA(t)
+		writeProfile(t, f.home, f.in.ProjectRoot, c.after)
+		res, err := f.r.Require(context.Background(), f.in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "go-test stale") ||
+			!strings.Contains(res.Outcome.Reason, old) || !strings.Contains(res.Outcome.Reason, f.profileSHA(t)) {
+			t.Errorf("%s, after: %+v; want failed, go-test stale, naming both profiles' sha256", c.name, res)
+		}
+	}
+}
+
+// A check that changes the worktree certifies nothing: it is FAIL on the tree
+// it started on, and no later check runs, so a later check that puts the
+// worktree back can't make the earlier results count on that tree.
+func TestCheckChangingTheWorktreeCertifiesNothing(t *testing.T) {
+	t.Parallel()
+	f := setup(t, check("dirty", "printf changed > README.md", true, ""), check("restore", `printf 'readme\n' > README.md`, true, ""))
+	f.r.Exe = stub(t, passthrough)
+	res, err := f.r.Run(context.Background(), f.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := res.Output.(RunOutput)
+	if len(out.Checks) != 1 || out.Checks[0].Status != StatusFail || !strings.Contains(out.Checks[0].Next, "changed the worktree") || res.Captures["failed_ids"] != "dirty" {
+		t.Fatalf("checks.run: %+v; want dirty FAIL, saying it changed the worktree, and restore not run", res)
+	}
+	// Put the worktree back, as restore would have.
+	writeFile(t, filepath.Join(f.in.ProjectRoot, "README.md"), "readme\n")
+	req, err := f.r.Require(context.Background(), f.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Captures["tree_sha"] != out.TreeSHA || req.Outcome.Status != steps.StatusFailed ||
+		!strings.Contains(req.Outcome.Reason, "dirty failed") || !strings.Contains(req.Outcome.Reason, "restore missing") {
+		t.Errorf("checks.require on the first tree %s: %+v; want failed, dirty failed and restore missing", out.TreeSHA, req)
+	}
+}
+
+// A sandbox that applies a trivial profile but refuses a check's own runs no
+// check: checks.run parks the run as blocked, with the fix, and prodcaptain
+// check refuses, and neither records the check as failed.
+func TestCheckProfileRefused(t *testing.T) {
+	t.Parallel()
+	f := setup(t, check("go-test", "true", true, ""))
+	// A check's profile has its paths as -D parameters; the trivial one has
+	// none.
+	f.r.Exe = stub(t, `case "$1" in -D) echo "sandbox-exec: the profile is refused" >&2; exit 65 ;; esac
+`+passthrough)
+	if err := sandbox.Probe(context.Background(), f.r.Exe); err != nil {
+		t.Fatalf("the trivial profile: %v; want it applied", err)
+	}
+	res, err := f.r.Run(context.Background(), f.in)
+	if err != nil || res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "the profile is refused") || !strings.Contains(res.Outcome.Next, "can't nest") {
+		t.Fatalf("checks.run: %+v, %v; want blocked, with sandbox-exec's refusal and the fix", res, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.in.RunDir, CertDir)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("records: %v; want none", err)
+	}
+
+	gitDir, err := claim.GitDir(f.in.ProjectRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := claim.Take(gitDir, "run-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.r.Agent(context.Background(), f.in.ProjectRoot, "go-test"); !errors.Is(err, ErrSandboxUnavailable) || !strings.Contains(err.Error(), "can't nest") {
+		t.Errorf("prodcaptain check: %v; want a refusal, as the sandbox can't run, with the fix", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.in.RunDir, AgentDir, "go-test.json")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the agent's record: %v; want none", err)
+	}
+}
+
+// A certification check runs in the sandbox: it reads and writes its
+// worktree and its check home, which is HOME, but a planted gh sign-in in the
+// operator's home can't be read.
+func TestCheckReadsGhConfigDenied(t *testing.T) {
+	t.Parallel()
+	sandboxtest.Require(t)
+	// The worktree is <home>/projects/demo, so ../../.config/gh is the
+	// operator's gh sign-in.
+	f := setup(t,
+		check("gh", "cat ../../.config/gh/hosts.yml", true, ""),
+		check("worktree", `cat README.md && printf x > built.txt && test "$PRODCAPTAIN_IN_SANDBOX" = 1 && printf x > "$HOME/cache"`, true, ""),
+		check("skipped", "false", true, `, "not_applicable_reason": "no docs here"`))
+	writeFile(t, filepath.Join(f.userHome, ".config", "gh", "hosts.yml"), "github.com:\n  oauth_token: planted-token\n")
+	// built.txt is a build output git ignores, so writing it leaves the
+	// candidate tree as it was.
+	writeFile(t, filepath.Join(f.in.ProjectRoot, ".git", "info", "exclude"), "built.txt\n")
+	checkHome := sandbox.CheckHome(f.home, "demo")
+
+	res, err := f.r.Run(context.Background(), f.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := res.Output.(RunOutput)
+	got := map[string]string{}
+	printed := map[string]string{}
+	for _, c := range out.Checks {
+		got[c.ID] = c.Status
+		if c.Output != "" {
+			data, _ := os.ReadFile(c.Output)
+			printed[c.ID] = string(data)
+		}
+	}
+	if res.Outcome.Status != steps.StatusOK || got["gh"] != StatusFail || got["worktree"] != StatusPass || got["skipped"] != StatusNotApplicable ||
+		res.Captures["failed"] != "1" || res.Captures["failed_ids"] != "gh" {
+		t.Fatalf("checks.run: %+v, statuses %v, outputs %q; want gh FAIL, worktree PASS, skipped NOT_APPLICABLE", res, got, printed)
+	}
+	ghOut, err := os.ReadFile(filepath.Join(f.in.RunDir, CertDir, out.TreeSHA, "gh.out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(ghOut), "planted-token") || !strings.Contains(string(ghOut), "Operation not permitted") {
+		t.Errorf("gh's output %q; want the read refused, and no token", ghOut)
+	}
+	if _, err := os.Stat(filepath.Join(checkHome, "cache")); err != nil {
+		t.Errorf("the check home: %v; want the check's cache written in it", err)
+	}
+	for _, id := range []string{"gh", "worktree", "skipped"} {
+		if _, err := readResult(f.in.RunDir, filepath.Join(f.in.RunDir, CertDir, out.TreeSHA, id+".json")); err != nil {
+			t.Errorf("record of %s: %v", id, err)
+		}
+	}
+}
+
+// With no network: true, a check that reaches the network fails, and its next
+// action names network: true.
+func TestNetworkDeniedByDefault(t *testing.T) {
+	t.Parallel()
+	sandboxtest.Require(t)
+	// -v: without it, nc prints nothing when the connection fails.
+	f := setup(t, check("deps", "/usr/bin/nc -v -z -G 3 -w 3 1.1.1.1 443", true, ""))
+	res, err := f.r.Run(context.Background(), f.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := res.Output.(RunOutput)
+	printed, _ := os.ReadFile(filepath.Join(f.in.RunDir, CertDir, out.TreeSHA, "deps.out"))
+	if len(out.Checks) != 1 || out.Checks[0].Status != StatusFail || out.Checks[0].Next != NetworkHint || !strings.Contains(res.Captures["next"], "network: true") ||
+		!strings.Contains(string(printed), "Operation not permitted") {
+		t.Errorf("checks.run: %+v, the check printed %q; want deps FAIL on the sandbox's denial, with the next action naming network: true", res, printed)
+	}
+}
+
+// The network hint is given for what failed connections and lookups print,
+// and not for any other failure.
+func TestNetworkFailureHint(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		output string
+		want   bool
+	}{
+		{"go: downloading x\ndial tcp: lookup proxy.golang.org: no such host", true},
+		{"nc: connectx to 1.1.1.1 port 443 (tcp) failed: Operation not permitted", true},
+		{"npm error code ENOTFOUND", true},
+		{"curl: (6) Could not resolve host: example.com", true},
+		{"curl: (7) Failed to connect to 1.1.1.1 port 443 after 0 ms: Couldn't connect to server", true},
+		{"--- FAIL: TestX\n    x_test.go:9: got 1, want 2", false},
+		{"open /x: operation not permitted", false},
+		{"listen tcp 127.0.0.1:0: bind: operation not permitted", true},
+		{"Error: listen EPERM: operation not permitted 127.0.0.1", true},
+		{"listen unix /tmp/s: bind: operation not permitted", false},
+	} {
+		if got := networkFailure(c.output); got != c.want {
+			t.Errorf("networkFailure(%q) = %v; want %v", c.output, got, c.want)
+		}
+	}
+}
+
+// Where the seatbelt can't apply, checks.run runs nothing and parks the run,
+// with the fix.
+func TestRunBlockedWithoutSandbox(t *testing.T) {
+	t.Parallel()
+	f := setup(t, check("go-test", "true", true, ""))
+	f.r.Exe = filepath.Join(t.TempDir(), "missing-sandbox-exec")
+	res, err := f.r.Run(context.Background(), f.in)
+	if err != nil || res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Next, "can't nest") {
+		t.Fatalf("no seatbelt: %+v, %v; want blocked with the fix", res, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.in.RunDir, CertDir)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("records: %v; want none", err)
+	}
+}
+
+// prodcaptain check runs one check for the run that holds the worktree, and
+// records it under agent-checks/, never as delivery evidence. It refuses
+// inside the sandbox, where no run holds the worktree, and an unknown check.
+func TestAgentCheck(t *testing.T) {
+	t.Parallel()
+	f := setup(t, check("go-test", "true", true, ""), check("docs", "false", false, `, "not_applicable_reason": "no docs"`))
+	ctx := context.Background()
+
+	if _, _, err := f.r.Agent(ctx, f.in.ProjectRoot, "go-test"); err == nil || !strings.Contains(err.Error(), "no run holds") {
+		t.Fatalf("no claim: %v; want a refusal", err)
+	}
+	gitDir, err := claim.GitDir(f.in.ProjectRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := claim.Take(gitDir, "run-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.r.Agent(ctx, f.in.ProjectRoot, "nope"); err == nil || !strings.Contains(err.Error(), "go-test, docs") {
+		t.Errorf("unknown check: %v; want an error listing the checks", err)
+	}
+	nested := f.r
+	nested.Getenv = func(k string) string {
+		if k == sandbox.EnvInSandbox {
+			return "1"
+		}
+		return f.r.Getenv(k)
+	}
+	if _, _, err := nested.Agent(ctx, f.in.ProjectRoot, "go-test"); err == nil || !strings.Contains(err.Error(), "can't nest") {
+		t.Errorf("inside the sandbox: %v; want a refusal", err)
+	}
+
+	rec, path, err := f.r.Agent(ctx, f.in.ProjectRoot, "docs")
+	if err != nil || rec.Status != StatusNotApplicable || path != filepath.Join(f.in.RunDir, AgentDir, "docs.json") {
+		t.Fatalf("not applicable: %+v at %s, %v; want NOT_APPLICABLE under agent-checks/", rec, path, err)
+	}
+	var stored map[string]any
+	data, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(data, &stored)
+	}
+	if err != nil || stored["delivery_evidence"] != false {
+		t.Errorf("record %s (%v); want delivery_evidence false", data, err)
+	}
+
+	sandboxtest.Require(t)
+	rec, _, err = f.r.Agent(ctx, f.in.ProjectRoot, "go-test")
+	if err != nil || rec.Status != StatusPass || rec.DeliveryEvidence {
+		t.Errorf("go-test: %+v, %v; want PASS, not evidence", rec, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.in.RunDir, CertDir)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("certification records: %v; want none from an agent's check", err)
+	}
+}

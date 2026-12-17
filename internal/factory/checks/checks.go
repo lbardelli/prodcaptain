@@ -1,0 +1,312 @@
+// Package checks runs a project's checks in the check sandbox (ADR-014):
+//
+//   - checks.run, the certification: every check of the profile, on the
+//     candidate tree, recorded under <run>/checks/<tree-sha>/;
+//   - checks.require, which reports a missing, failed or stale check, and
+//     never counts one as a pass (P8);
+//   - Agent, behind `prodcaptain check <id>`: one check an implementing agent
+//     runs, recorded under <run>/agent-checks/ with delivery_evidence false.
+package checks
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"prodcaptain/internal/factory/handoff"
+	"prodcaptain/internal/factory/sandbox"
+	"prodcaptain/internal/gitx"
+	"prodcaptain/internal/profile"
+	"prodcaptain/internal/runs"
+	"prodcaptain/internal/schema"
+)
+
+// The statuses of a check's record, as schemas/check-result.json names them.
+const (
+	StatusPass          = "PASS"
+	StatusFail          = "FAIL"
+	StatusNotApplicable = "NOT_APPLICABLE"
+)
+
+// The folders of a run that hold check records.
+const (
+	CertDir  = "checks"
+	AgentDir = "agent-checks"
+)
+
+// NetworkHint is the next action of a check that failed with a network error
+// while it had no network.
+const NetworkHint = "this check may need `network: true`: if it must reach the network, set \"network\": true on it in the profile, as `prodcaptain profile import --network <id>` does"
+
+// Result is one certification record: schemas/check-result.json.
+type Result struct {
+	ID             string  `json:"id"`
+	Command        string  `json:"command"`
+	Exit           *int    `json:"exit"`
+	Status         string  `json:"status"`
+	DurationMS     *int64  `json:"duration_ms"`
+	OutputTailPath *string `json:"output_tail_path"`
+	HeadSHA        string  `json:"head_sha"`
+	TreeSHA        string  `json:"tree_sha"`
+	ProfileSHA256  string  `json:"profile_sha256"`
+}
+
+// AgentRecord is the record of a check an agent ran. It is never delivery
+// evidence.
+type AgentRecord struct {
+	ID               string    `json:"id"`
+	Command          string    `json:"command"`
+	Exit             *int      `json:"exit"`
+	Status           string    `json:"status"`
+	DurationMS       *int64    `json:"duration_ms"`
+	OutputPath       *string   `json:"output_path"`
+	Next             string    `json:"next,omitempty"`
+	RanAt            time.Time `json:"ran_at"`
+	DeliveryEvidence bool      `json:"delivery_evidence"`
+}
+
+// Runner runs checks in the sandbox. Its zero value is the process's own.
+type Runner struct {
+	// Exe is sandbox-exec; empty is sandbox.Exec.
+	Exe string
+	// Getenv is the caller's environment; nil is the process's.
+	Getenv func(string) string
+}
+
+func (r Runner) exe() string {
+	if r.Exe == "" {
+		return sandbox.Exec
+	}
+	return r.Exe
+}
+
+func (r Runner) getenv(name string) string {
+	if r.Getenv == nil {
+		return os.Getenv(name)
+	}
+	return r.Getenv(name)
+}
+
+// home is ProdCaptain's folder: PRODCAPTAIN_HOME, else ~/.prodcaptain.
+func (r Runner) home() (string, error) {
+	if h := r.getenv("PRODCAPTAIN_HOME"); h != "" {
+		return h, nil
+	}
+	if h := r.getenv("HOME"); h != "" {
+		return filepath.Join(h, ".prodcaptain"), nil
+	}
+	return "", errors.New("neither PRODCAPTAIN_HOME nor HOME is set, so there is no ProdCaptain home")
+}
+
+// ran is how one check ended.
+type ran struct {
+	status   string
+	exit     *int
+	duration *int64
+	next     string
+}
+
+// ErrSandboxUnavailable is a check sandbox that can't apply a check's
+// profile: the check didn't run, which is never its failure.
+var ErrSandboxUnavailable = errors.New("the check sandbox can't run")
+
+// specFor is the sandbox spec of check c of project in worktree, probed: an
+// error wrapping ErrSandboxUnavailable means its own profile can't be applied
+// here. agent is an agent's check, which can't read git metadata.
+func (r Runner) specFor(ctx context.Context, home, project, worktree string, c profile.Check, agent bool) (sandbox.Spec, error) {
+	spec, err := sandbox.ForCheck(home, project, worktree, c.Network, agent, r.getenv)
+	if err != nil {
+		return sandbox.Spec{}, err
+	}
+	if err := spec.Probe(ctx, r.exe(), r.getenv); err != nil {
+		if ctx.Err() != nil {
+			return sandbox.Spec{}, ctx.Err()
+		}
+		return sandbox.Spec{}, fmt.Errorf("%w for check %s: %w", ErrSandboxUnavailable, c.ID, err)
+	}
+	return spec, nil
+}
+
+// runOne runs check c in the sandbox of spec, with its output in outPath.
+func (r Runner) runOne(ctx context.Context, spec sandbox.Spec, c profile.Check, outPath string) (ran, error) {
+	f, err := os.OpenFile(outPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) // #nosec G304 -- the run's own folder
+	if err != nil {
+		return ran{}, err
+	}
+	// Through a pipe, never the file itself: the file is in ProdCaptain's run
+	// state, which the check may neither read nor write, so a command that
+	// examines its stdout, as cat does with fstat, would be refused.
+	o, err := spec.Run(ctx, r.exe(), r.getenv, time.Duration(c.TimeoutS)*time.Second, struct{ io.Writer }{f}, c.Command)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return ran{}, fmt.Errorf("check %s: %w", c.ID, err)
+	}
+	ms := o.Duration.Milliseconds()
+	res := ran{status: StatusFail, exit: o.Exit, duration: &ms}
+	switch {
+	case o.Exit != nil && *o.Exit == 0:
+		res.status = StatusPass
+	case o.TimedOut:
+		res.next = fmt.Sprintf("the check ran past its timeout_s of %d s: make it faster, or raise timeout_s in the profile", c.TimeoutS)
+	case !c.Network && networkFailure(tail(outPath)):
+		res.next = NetworkHint
+	default:
+		res.next = "read the check's output in " + outPath + " and fix what it reports"
+	}
+	return res, nil
+}
+
+// tailSize is how much of a check's output networkFailure reads.
+const tailSize = 64 << 10
+
+// tail is the end of the file at path.
+func tail(path string) string {
+	f, err := os.Open(path) // #nosec G304 -- the run's own folder
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	if info, err := f.Stat(); err == nil && info.Size() > tailSize {
+		_, _ = f.Seek(-tailSize, io.SeekEnd)
+	}
+	data, _ := io.ReadAll(f)
+	return string(data)
+}
+
+// networkMarks are what a failed connection or name lookup prints, in the
+// tools checks commonly run.
+var networkMarks = []string{
+	"dial tcp", "dial udp", "no such host", "could not resolve host", "network is unreachable",
+	"getaddrinfo", "enotfound", "eai_again", "name resolution", "connect eperm",
+	"failed to connect to", "couldn't connect to server",
+}
+
+// networkFailure reports whether output shows a network error: one of
+// networkMarks, or a connection or a listener the sandbox refused. A
+// Unix-domain socket's isn't one: network: true wouldn't allow it.
+func networkFailure(output string) bool {
+	for _, line := range strings.Split(strings.ToLower(output), "\n") {
+		for _, m := range networkMarks {
+			if strings.Contains(line, m) {
+				return true
+			}
+		}
+		// A server of the check's own is refused too, as loopback is network.
+		if strings.Contains(line, "operation not permitted") && !strings.Contains(line, "unix") &&
+			(strings.Contains(line, "connect") || strings.Contains(line, "listen") || strings.Contains(line, "bind")) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkByID is the profile's check named id.
+func checkByID(list []profile.Check, id string) (profile.Check, error) {
+	var ids []string
+	for _, c := range list {
+		if c.ID == id {
+			return c, nil
+		}
+		ids = append(ids, c.ID)
+	}
+	return profile.Check{}, fmt.Errorf("the profile has no check %q; its checks are: %s", id, strings.Join(ids, ", "))
+}
+
+// validID refuses a check ID that isn't one plain file name, as its records
+// are named after it.
+func validID(id string) error {
+	if !filepath.IsLocal(id) || strings.ContainsAny(id, `/\`) {
+		return fmt.Errorf("the check ID %q can't name a record: use letters, digits and hyphens", id)
+	}
+	return nil
+}
+
+// project is the run's project profile and its checks.
+func project(home, runDir string) (*profile.Profile, []profile.Check, error) {
+	run, err := runs.ReadRun(runDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the run: %w", err)
+	}
+	p, err := profile.Load(home, run.Project)
+	if err != nil {
+		return nil, nil, err
+	}
+	list, err := p.Checks()
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, c := range list {
+		if err := validID(c.ID); err != nil {
+			return nil, nil, fmt.Errorf("profile %s: %w", p.Path, err)
+		}
+	}
+	return p, list, nil
+}
+
+// candidate is the HEAD of the worktree, and the tree it holds.
+func candidate(ctx context.Context, worktree string) (head, tree string, err error) {
+	repo := gitx.Repo{Dir: worktree}
+	out, err := repo.Run(ctx, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return "", "", fmt.Errorf("read the worktree's HEAD: %w", err)
+	}
+	if tree, err = repo.WorktreeTree(ctx); err != nil {
+		return "", "", fmt.Errorf("read the worktree's tree: %w", err)
+	}
+	return strings.TrimSpace(out), tree, nil
+}
+
+// writeJSON writes v, indented, to path through a temporary file, so a reader
+// sees the old record or the new one, never a part.
+func writeJSON(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// writeResult validates res against the run's check-result schema, and
+// writes it to dir/<id>.json.
+func writeResult(runDir, dir string, res Result) error {
+	data, err := json.MarshalIndent(res, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	schemas, err := handoff.Content(runDir)
+	if err != nil {
+		return err
+	}
+	if err := schema.Validate(schemas, "check-result", data); err != nil {
+		return fmt.Errorf("the record of check %s: %w", res.ID, err)
+	}
+	return writeJSON(filepath.Join(dir, res.ID+".json"), data)
+}
+
+// readResult reads and validates the record at path.
+func readResult(runDir, path string) (Result, error) {
+	var res Result
+	data, err := os.ReadFile(path) // #nosec G304 -- the run's own folder
+	if err != nil {
+		return res, err
+	}
+	schemas, err := handoff.Content(runDir)
+	if err != nil {
+		return res, err
+	}
+	if err := schema.Validate(schemas, "check-result", data); err != nil {
+		return res, fmt.Errorf("%s: %w", path, err)
+	}
+	err = json.NewDecoder(bytes.NewReader(data)).Decode(&res)
+	return res, err
+}

@@ -32,7 +32,13 @@ func TestMain(m *testing.M) {
 func TestAgentCommandsReachTheRun(t *testing.T) {
 	t.Parallel()
 	runDir := t.TempDir()
-	tempDir, err := os.MkdirTemp("/tmp", "prodcaptain-app-") // short enough for a socket
+	// TMPDIR, as in the check sandbox, which reaches sockets only there; /tmp
+	// when TMPDIR is too long for a socket's path, as macOS's own is.
+	parent := os.TempDir()
+	if len(parent) > 32 {
+		parent = "/tmp"
+	}
+	tempDir, err := os.MkdirTemp(parent, "bfa-")
 	if err != nil {
 		t.Fatal(err)
 	}

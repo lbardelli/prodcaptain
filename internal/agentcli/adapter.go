@@ -120,6 +120,9 @@ type RunnerCommandKind int
 
 const (
 	RunnerCommandCompleteStep RunnerCommandKind = iota
+	// RunnerCommandCheck is `prodcaptain check <id>`: its grant covers the
+	// command followed by one check ID. Headless sessions get it too.
+	RunnerCommandCheck
 )
 
 // RunnerCommand describes one exact runner executable invocation.
@@ -132,9 +135,20 @@ func (c RunnerCommand) Args() []string {
 	switch c.Kind {
 	case RunnerCommandCompleteStep:
 		return []string{"step", "complete"}
+	case RunnerCommandCheck:
+		return []string{"check"}
 	default:
 		return nil
 	}
+}
+
+// claudeRule is the Claude Code permission rule that grants the command: the
+// exact command, or, for a check, the command followed by its ID.
+func (c RunnerCommand) claudeRule() string {
+	if c.Kind == RunnerCommandCheck {
+		return "Bash(" + c.ShellCommand() + ":*)"
+	}
+	return "Bash(" + c.ShellCommand() + ")"
 }
 
 func (c RunnerCommand) Valid() bool { return filepath.IsAbs(c.Executable) && c.Args() != nil }
@@ -157,18 +171,25 @@ func (c RunnerCommand) hookCommand() string {
 	return strings.Join([]string{shellQuote(c.Executable), "internal", "turn-committed"}, " ")
 }
 
+// runnerCommands are the runner commands the invocation grants. A headless
+// session ends its step without the completion command, so it gets only the
+// others.
 func runnerCommands(input *BuildArgsInput) []RunnerCommand {
-	if input == nil || input.InvocationContext().IsHeadless() {
+	if input == nil {
 		return nil
 	}
+	headless := input.InvocationContext().IsHeadless()
 	if len(input.RunnerCommands) > 0 {
 		commands := make([]RunnerCommand, 0, len(input.RunnerCommands))
 		for _, command := range input.RunnerCommands {
-			if command.Valid() {
+			if command.Valid() && !(headless && command.Kind == RunnerCommandCompleteStep) {
 				commands = append(commands, command)
 			}
 		}
 		return commands
+	}
+	if headless {
+		return nil
 	}
 	if input.CompletionCommand != nil && input.CompletionCommand.Valid() {
 		return []RunnerCommand{{Kind: RunnerCommandCompleteStep, Executable: input.CompletionCommand.Executable}}

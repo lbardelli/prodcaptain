@@ -12,7 +12,13 @@ import (
 
 func newTestControlServer(t *testing.T, runDir string, logger audit.EventLogger) *control.ControlServer {
 	t.Helper()
-	tempDir, err := os.MkdirTemp("/tmp", "ar-interactive-control-")
+	// TMPDIR, as in the check sandbox, which reaches sockets only there; /tmp
+	// when TMPDIR is too long for a socket's path, as macOS's own is.
+	parent := os.TempDir()
+	if len(parent) > 32 {
+		parent = "/tmp"
+	}
+	tempDir, err := os.MkdirTemp(parent, "aic-")
 	if err != nil {
 		t.Fatal(err)
 	}

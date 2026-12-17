@@ -36,6 +36,10 @@ func TestAgentTimeoutIsTheFailureReason(t *testing.T) {
 // PRODCAPTAIN_HOME hold, an interactive step's socket stays short, and an agent's
 // event reaches the run through it (E10).
 func TestControlSocketStaysShortUnderLongFolders(t *testing.T) {
+	// The name is sandbox.EnvInSandbox; that package imports this one.
+	if os.Getenv("PRODCAPTAIN_IN_SANDBOX") != "" {
+		t.Skip("skipped: the control socket is always in /tmp, where the check sandbox denies writes")
+	}
 	long := filepath.Join(t.TempDir(), strings.Repeat("x", 60), strings.Repeat("y", 60))
 	sessionDir := filepath.Join(long, "runs", "project", "20260101-000000-a-run-with-a-long-name")
 	if err := os.MkdirAll(sessionDir, 0o700); err != nil {

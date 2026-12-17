@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/steps"
 )
@@ -20,7 +21,7 @@ import (
 const PreflightName = "preflight.run"
 
 // The run classes preflight.run knows. An edit run also needs a clean
-// worktree.
+// worktree, and a check sandbox whose boundaries hold.
 const (
 	ClassEdit     = "edit"
 	ClassReadOnly = "read-only"
@@ -39,7 +40,21 @@ func Register() {
 // processEnv is the driver's own machine, for preflight.run. A detached
 // driver gets PRODCAPTAIN_HOME made absolute by the command that started it, as
 // it runs in the run folder.
-func processEnv() (Env, error) { return envFrom(os.Getenv) }
+func processEnv() (Env, error) {
+	e, err := envFrom(os.Getenv)
+	e.SandboxSelfTest = processSelfTest
+	return e, err
+}
+
+// processSelfTest is processEnv's sandbox self-test; nil is the real one.
+var processSelfTest func(context.Context) ([]sandbox.Boundary, error)
+
+// UseSandboxSelfTest makes preflight.run probe the check sandbox with fn, in
+// this process. Only a test binary that acts as prodcaptain calls it, before it
+// starts, where the real seatbelt can't nest; no input at run time can.
+func UseSandboxSelfTest(fn func(context.Context) ([]sandbox.Boundary, error)) {
+	processSelfTest = fn
+}
 
 // envFrom is the machine getenv describes. Its home is PRODCAPTAIN_HOME, else
 // ~/.prodcaptain; with neither PRODCAPTAIN_HOME nor HOME set there is none, and
@@ -81,7 +96,8 @@ func roleTools(runDir, roles string) ([]string, error) {
 //
 //   - checks: the IDs of the registry's checks the run needs, separated by
 //     commas;
-//   - class: edit or read-only. An edit run adds worktree.clean;
+//   - class: edit or read-only. An edit run adds worktree.clean and the
+//     sandbox self-test;
 //   - roles (optional): the roles the run starts agents for, separated by
 //     commas. Each adds the tool check of the CLI the run pinned it to.
 //
@@ -108,6 +124,7 @@ func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 		switch in.With["class"] {
 		case ClassEdit:
 			add("worktree.clean")
+			add(SandboxCheck)
 		case ClassReadOnly:
 		default:
 			return steps.Result{}, fmt.Errorf("with.class must be %s or %s, not %q", ClassEdit, ClassReadOnly, in.With["class"])

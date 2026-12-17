@@ -39,9 +39,13 @@ const (
 )
 
 // RunnerTool identifies a Runner-owned tool that may be enabled for an agent
-// step. ProdCaptain enables none: AR's call_agent and submit_route were cut, so
-// validation rejects every tool name.
+// step. AR's call_agent and submit_route were cut; check is the only one.
 type RunnerTool string
+
+// RunnerToolCheck lets the step's agent run `prodcaptain check <id>`, the
+// project's check in the check sandbox (J3.4). The adapter grants exactly
+// that command, where its CLI can be told to.
+const RunnerToolCheck RunnerTool = "check"
 
 // IntakeHandoffVar is the built-in template variable carrying sealed intake
 // handoff text. Unlike other built-ins it is reserved: params and every capture
@@ -570,9 +574,11 @@ func (s *Step) validateTools(isAgent bool) error {
 	if s.Tools != nil && !isAgent {
 		return fmt.Errorf(`"tools" is only allowed on agent steps`)
 	}
-	// ProdCaptain defines no runner tools; agent_call and submit_route were cut.
-	if len(s.Tools) > 0 {
-		return fmt.Errorf(`unknown tool in "tools": %q`, s.Tools[0])
+	// check is the only runner tool; agent_call and submit_route were cut.
+	for _, tool := range s.Tools {
+		if tool != RunnerToolCheck {
+			return fmt.Errorf(`unknown tool in "tools": %q`, tool)
+		}
 	}
 	return nil
 }

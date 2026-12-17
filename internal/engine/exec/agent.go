@@ -518,6 +518,13 @@ func buildStepInvocation(
 	if err := validateCompletionIntegration(&input); err != nil {
 		return nil, nil, "", err
 	}
+	if step.HasTool(model.RunnerToolCheck) {
+		executable, err := ProdCaptainExecutable()
+		if err != nil {
+			return nil, nil, "", fmt.Errorf("resolve the check command's executable: %w", err)
+		}
+		input.RunnerCommands = append(input.RunnerCommands, agentcli.RunnerCommand{Kind: agentcli.RunnerCommandCheck, Executable: executable})
+	}
 	args, err = agentcli.BuildInvocationArgs(adapter, &input)
 	if err != nil {
 		return nil, nil, "", err
@@ -637,6 +644,12 @@ func completionExecutableForContext(invocationContext agentcli.InvocationContext
 		return "", errors.New("resolved executable path is empty")
 	}
 	return executable, nil
+}
+
+// ProdCaptainExecutable is the absolute path of the prodcaptain executable that
+// runner commands name: PRODCAPTAIN_EXECUTABLE, else this process's own.
+func ProdCaptainExecutable() (string, error) {
+	return prodcaptainExecutable()
 }
 
 func prodcaptainExecutable() (string, error) {

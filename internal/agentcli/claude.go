@@ -118,7 +118,7 @@ func (a *ClaudeAdapter) BuildArgsWithError(input *BuildArgsInput) ([]string, err
 	}
 	commands := runnerCommands(input)
 	for _, runnerCommand := range commands {
-		args = append(args, "--allowedTools", "Bash("+runnerCommand.ShellCommand()+")")
+		args = append(args, "--allowedTools", runnerCommand.claudeRule())
 	}
 	if completion := completionRunnerCommand(input); completion != nil {
 		settings, _ := json.Marshal(map[string]any{

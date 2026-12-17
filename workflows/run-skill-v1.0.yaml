@@ -64,11 +64,14 @@ steps:
           phase: before
           key: implement
 
+      # check grants `prodcaptain check <id>` (J3.4), which the prompt offers to
+      # a Claude implementer where the check sandbox applies.
       - id: implement
         agent: implementer
         mode: autonomous
         autonomous_backend: headless
         session: new
+        tools: [check]
         prompt: "{{composed.prompt}}"
 
       - id: guard-after

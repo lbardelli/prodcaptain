@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -2106,6 +2107,36 @@ func TestBuildStepInvocationHeadlessDoesNotRequireCompletionExecutable(t *testin
 	}
 	if strings.Contains(adapter.input.Prompt, "step complete") {
 		t.Fatalf("headless prompt unexpectedly contains completion instruction: %q", adapter.input.Prompt)
+	}
+}
+
+// A headless step with the check tool grants its agent `prodcaptain check <id>`,
+// and nothing else of the runner's; one without it grants nothing.
+func TestBuildStepInvocationGrantsTheCheckCommand(t *testing.T) {
+	executable := filepath.Join(t.TempDir(), "prodcaptain")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PRODCAPTAIN_EXECUTABLE", executable)
+	for _, tools := range []model.RunnerTools{{model.RunnerToolCheck}, nil} {
+		step := &model.Step{ID: "implement", Tools: tools}
+		args, _, _, err := buildStepInvocation(step, &model.ExecutionContext{}, &config.ResolvedAgent{}, &agentcli.ClaudeAdapter{}, "prompt", "", false, agentcli.ContextAutonomousHeadless)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var granted []string
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == "--allowedTools" {
+				granted = append(granted, args[i+1])
+			}
+		}
+		want := []string(nil)
+		if tools != nil {
+			want = []string{"Bash(" + executable + " check:*)"}
+		}
+		if !slices.Equal(granted, want) {
+			t.Errorf("tools %v: granted %q; want %q", tools, granted, want)
+		}
 	}
 }
 

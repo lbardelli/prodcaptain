@@ -1,0 +1,261 @@
+package checks
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+
+	"prodcaptain/internal/factory/sandbox"
+	"prodcaptain/internal/steps"
+)
+
+// The built-ins this package registers.
+const (
+	RunName     = "checks.run"
+	RequireName = "checks.require"
+)
+
+var registerOnce sync.Once
+
+// Register adds checks.run and checks.require to the step registry, on the
+// process's own environment. It is safe to call more than once.
+func Register() {
+	registerOnce.Do(func() {
+		steps.Register(RunName, Runner{}.Run)
+		steps.Register(RequireName, Runner{}.Require)
+	})
+}
+
+// Outcome is one check's line in checks.run's output.
+type Outcome struct {
+	ID       string `json:"id"`
+	Required bool   `json:"required"`
+	Status   string `json:"status"`
+	Output   string `json:"output,omitempty"`
+	Next     string `json:"next,omitempty"`
+}
+
+// RunOutput is checks.run's output.
+type RunOutput struct {
+	HeadSHA string    `json:"head_sha"`
+	TreeSHA string    `json:"tree_sha"`
+	Checks  []Outcome `json:"checks"`
+}
+
+// Run is checks.run: every check of the run's profile, in the sandbox, on the
+// worktree's candidate tree, each recorded under <run>/checks/<tree-sha>/. A
+// check with a not_applicable_reason is recorded NOT_APPLICABLE, unrun.
+//
+// A failed check doesn't fail the step: its captures say what failed, so a
+// workflow can repair and run the checks again, and checks.require decides
+// what is delivered. The captures are tree_sha, failed (the required checks
+// that failed), failed_ids (every check that failed) and next. A seatbelt
+// that can't apply a check's own profile parks the run as blocked, before any
+// check runs.
+//
+// A check that changes the worktree's candidate tree is recorded FAIL on the
+// tree it started on, and no further check runs in that pass: a result on a
+// tree comes only from a check that started and ended on it.
+func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
+	if in.RunDir == "" || in.ProjectRoot == "" {
+		return steps.Result{}, errors.New("checks.run needs a run and its worktree")
+	}
+	home, err := r.home()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	p, list, err := project(home, in.RunDir)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	specs := map[string]sandbox.Spec{}
+	for _, c := range list {
+		if c.NotApplicableReason != nil {
+			continue
+		}
+		spec, err := r.specFor(ctx, home, p.ID, in.ProjectRoot, c, false)
+		if errors.Is(err, ErrSandboxUnavailable) {
+			return steps.Result{Outcome: steps.Blocked(err.Error(), sandbox.UnavailableFix+"; then `prodcaptain resume "+in.RunID()+"`")}, nil
+		}
+		if err != nil {
+			return steps.Result{}, err
+		}
+		specs[c.ID] = spec
+	}
+	head, tree, err := candidate(ctx, in.ProjectRoot)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	dir := filepath.Join(in.RunDir, CertDir, tree)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return steps.Result{}, err
+	}
+	out := RunOutput{HeadSHA: head, TreeSHA: tree, Checks: []Outcome{}}
+	var failedRequired int
+	var failedIDs, nexts []string
+	for _, c := range list {
+		res := Result{ID: c.ID, Command: c.Command, Status: StatusNotApplicable, HeadSHA: head, TreeSHA: tree, ProfileSHA256: p.SHA256()}
+		line := Outcome{ID: c.ID, Required: c.Required}
+		changed := false
+		if c.NotApplicableReason == nil {
+			outPath := filepath.Join(dir, c.ID+".out")
+			got, err := r.runOne(ctx, specs[c.ID], c, outPath)
+			if err != nil {
+				return steps.Result{}, err
+			}
+			res.Status, res.Exit, res.DurationMS, res.OutputTailPath = got.status, got.exit, got.duration, &outPath
+			line.Output, line.Next = outPath, got.next
+			_, after, err := candidate(ctx, in.ProjectRoot)
+			if err != nil {
+				return steps.Result{}, err
+			}
+			if changed = after != tree; changed {
+				res.Status = StatusFail
+				line.Next = fmt.Sprintf("the check changed the worktree, whose tree went from %s to %s, so its result can't certify either tree, and no later check ran: "+
+					"make it write only in ignored files, its check home or TMPDIR, then run the checks again", tree, after)
+			}
+		}
+		if err := writeResult(in.RunDir, dir, res); err != nil {
+			return steps.Result{}, err
+		}
+		line.Status = res.Status
+		out.Checks = append(out.Checks, line)
+		if res.Status == StatusFail {
+			failedIDs = append(failedIDs, c.ID)
+			nexts = append(nexts, c.ID+": "+line.Next)
+			if c.Required {
+				failedRequired++
+			}
+		}
+		if changed {
+			break
+		}
+	}
+	return steps.Result{
+		Outcome: steps.OK(),
+		Output:  out,
+		Captures: map[string]string{
+			"tree_sha":   tree,
+			"failed":     strconv.Itoa(failedRequired),
+			"failed_ids": strings.Join(failedIDs, ","),
+			"next":       strings.Join(nexts, "; "),
+		},
+	}, nil
+}
+
+// The states checks.require finds a required check in.
+const (
+	statePass    = "pass"
+	stateMissing = "missing"
+	stateStale   = "stale"
+	stateFailed  = "failed"
+)
+
+// Finding is one required check as checks.require found it.
+type Finding struct {
+	ID     string `json:"id"`
+	State  string `json:"state"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// RequireOutput is checks.require's output.
+type RequireOutput struct {
+	TreeSHA string    `json:"tree_sha"`
+	Checks  []Finding `json:"checks"`
+}
+
+// Require is checks.require: each required check of the run's profile, and
+// each ID in with.checks (separated by commas), must have passed, or be
+// NOT_APPLICABLE, on the worktree's candidate tree, under the profile as it
+// is now. A check with no record for that tree is missing, or stale when it
+// ran only on another tree or under another profile; a
+// missing, stale or failed check is never a pass, and fails the step, naming
+// each (P8). With no required check at all, it fails too.
+func (r Runner) Require(ctx context.Context, in steps.Input) (steps.Result, error) {
+	if in.RunDir == "" || in.ProjectRoot == "" {
+		return steps.Result{}, errors.New("checks.require needs a run and its worktree")
+	}
+	home, err := r.home()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	p, list, err := project(home, in.RunDir)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	var ids []string
+	for _, c := range list {
+		if c.Required {
+			ids = append(ids, c.ID)
+		}
+	}
+	for _, id := range strings.Split(in.With["checks"], ",") {
+		if id = strings.TrimSpace(id); id != "" && !slices.Contains(ids, id) {
+			if err := validID(id); err != nil {
+				return steps.Result{}, fmt.Errorf("with.checks: %w", err)
+			}
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return steps.Result{Outcome: steps.Failed("no check is required, and a missing check is never a pass",
+			"mark at least one check required in "+p.Path+", then "+in.AbandonThenRerun())}, nil
+	}
+	_, tree, err := candidate(ctx, in.ProjectRoot)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	out := RequireOutput{TreeSHA: tree, Checks: []Finding{}}
+	var problems []string
+	for _, id := range ids {
+		f := find(in.RunDir, tree, id, p.SHA256())
+		out.Checks = append(out.Checks, f)
+		if f.State != statePass {
+			problems = append(problems, fmt.Sprintf("%s %s (%s)", id, f.State, f.Detail))
+		}
+	}
+	res := steps.Result{Outcome: steps.OK(), Output: out, Captures: map[string]string{"tree_sha": tree, "problems": strconv.Itoa(len(problems))}}
+	if len(problems) > 0 {
+		res.Outcome = steps.Failed("the required checks did not all pass on the candidate tree "+tree+": "+strings.Join(problems, "; "),
+			"run every check on this tree with checks.run, and fix each failed one, before this step; to start again, "+in.AbandonThenRerun())
+	}
+	return res, nil
+}
+
+// find is the state of check id on tree, under the profile whose sha256 is
+// profileSHA. A record made under another profile is stale: the check's
+// definition, its command or whether it applies, may have changed since.
+func find(runDir, tree, id, profileSHA string) Finding {
+	f := Finding{ID: id}
+	res, err := readResult(runDir, filepath.Join(runDir, CertDir, tree, id+".json"))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		f.State, f.Detail = stateMissing, "no record for this tree"
+		others, _ := filepath.Glob(filepath.Join(runDir, CertDir, "*", id+".json"))
+		if len(others) > 0 {
+			var trees []string
+			for _, o := range others {
+				trees = append(trees, filepath.Base(filepath.Dir(o)))
+			}
+			f.State, f.Detail = stateStale, "it ran only on the tree "+strings.Join(trees, ", ")+", not on this one"
+		}
+	case err != nil:
+		f.State, f.Detail = stateFailed, "its record can't be read: "+err.Error()
+	case res.TreeSHA != tree || res.ID != id:
+		f.State, f.Detail = stateStale, fmt.Sprintf("its record is of check %s on the tree %s", res.ID, res.TreeSHA)
+	case res.ProfileSHA256 != profileSHA:
+		f.State, f.Detail = stateStale, fmt.Sprintf("it ran under the profile with sha256 %s, and the profile is now %s, so the check may not be the one that ran", res.ProfileSHA256, profileSHA)
+	case res.Status == StatusPass || res.Status == StatusNotApplicable:
+		f.State = statePass
+	default:
+		f.State, f.Detail = stateFailed, "its status is "+res.Status
+	}
+	return f
+}

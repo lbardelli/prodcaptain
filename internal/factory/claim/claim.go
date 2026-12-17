@@ -102,6 +102,10 @@ func readOwner(gitDir string) (Owner, error) {
 	return owner, nil
 }
 
+// Holder is the owner of the claim of the worktree whose git folder is
+// gitDir; no claim is an fs.ErrNotExist.
+func Holder(gitDir string) (Owner, error) { return readOwner(gitDir) }
+
 // Dir is the claim folder of the worktree whose git folder is gitDir.
 func Dir(gitDir string) string { return filepath.Join(gitDir, "factory-claim") }
 
