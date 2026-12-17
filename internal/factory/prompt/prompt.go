@@ -31,6 +31,7 @@ import (
 	"prodcaptain/internal/factory/selection"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
+	"prodcaptain/internal/schema"
 	"prodcaptain/internal/steps"
 )
 
@@ -167,6 +168,17 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 		runID: run.ID, role: role, class: class, skill: skill,
 		skillSHA: sha(skillText), args: in.With["args"], inputs: inputs, handoff: handoffRel,
 		checksAfter: in.With["checks_after"] == "true",
+	}
+	if slices.Contains(DecisionRoles, role) {
+		// The rules ask for notes in the handoff, which the handoff schema of a
+		// snapshot from before #103 refuses.
+		schemas, err := handoff.Content(in.RunDir)
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if b.rules, err = schema.Declares(schemas, "handoff", "assumptions", "follow_ups"); err != nil {
+			return steps.Result{}, err
+		}
 	}
 	if b.profileJSON, b.docs, b.checks, err = profileParts(prof, in.ProjectRoot); err != nil {
 		return steps.Result{}, err
@@ -450,6 +462,9 @@ type block struct {
 	checksAfter bool
 	inputs      []input
 	handoff     string
+	// rules is whether the block carries the decision rules: a delivery
+	// role, whose snapshot's handoff schema takes their notes.
+	rules bool
 
 	// checkCommand is the command the agent runs a check with, before its
 	// ID; "" when it runs none.
@@ -533,7 +548,7 @@ func (b block) String() string {
 	p("  step's work: a workflow that delivers the change does them itself.")
 	p("- Do not truncate findings, criteria or paths.")
 	p("- Use editing tools for changes, only inside allowed_paths and outside deny_paths.")
-	if !slices.Contains(DecisionRoles, b.role) {
+	if !b.rules {
 		p("")
 		p("Blocked protocol: when the work cannot be completed (ambiguous requirements, a")
 		p("needed edit outside the allowed paths, a missing input or document), write the")
@@ -553,7 +568,8 @@ func (b block) String() string {
 
 // DecisionRoles are the delivery roles, whose contract block carries the
 // decision rules: they never ask the operator a question or leave a decision
-// to them (OldFactory #251).
+// to them (OldFactory #251). A run whose snapshot predates the rules (#103) keeps the
+// earlier block.
 var DecisionRoles = []string{"implementer", "reviewer", "challenger", "verifier"}
 
 // decisionRules is the one statement of the decision rules, as OldFactory's

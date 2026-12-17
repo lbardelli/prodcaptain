@@ -84,6 +84,27 @@ func Validate(content fs.FS, name string, doc []byte) error {
 	return nil
 }
 
+// Declares reports whether schemas/<name>.json in content declares each of
+// properties at its top level. A run's snapshot can come from an earlier
+// build, whose closed schema refuses a property this build added.
+func Declares(content fs.FS, name string, properties ...string) (bool, error) {
+	file := "schemas/" + name + ".json"
+	data, err := fs.ReadFile(content, file)
+	if err != nil {
+		return false, fmt.Errorf("read the %s schema: %w", name, err)
+	}
+	s, err := Parse(data)
+	if err != nil {
+		return false, fmt.Errorf("%s: %v", file, err)
+	}
+	for _, p := range properties {
+		if _, ok := s.properties[p]; !ok {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 var (
 	sha256Hex = full("a SHA-256 in lower-case hex", `[0-9a-f]{64}`)
 	gitSHA    = full("a full git object ID", `[0-9a-f]{40}|[0-9a-f]{64}`)

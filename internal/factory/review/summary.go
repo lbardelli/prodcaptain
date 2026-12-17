@@ -48,9 +48,11 @@ type Summary struct {
 	Outcome       string   `json:"outcome"`
 	Reason        *string  `json:"reason"`
 	UnresolvedIDs []string `json:"unresolved_ids"`
-	// Assumptions and FollowUps are the run's, each with its origin.
-	Assumptions []Assumption `json:"assumptions"`
-	FollowUps   []FollowUp   `json:"follow_ups"`
+	// Assumptions and FollowUps are the run's, each with its origin. Both are
+	// nil, and absent, when the run's snapshot schema predates them (#103):
+	// [] is written when there are none.
+	Assumptions []Assumption `json:"assumptions,omitzero"`
+	FollowUps   []FollowUp   `json:"follow_ups,omitzero"`
 
 	// Handoff is what the skill produced, from the run's validated handoff;
 	// absent when the run has none.
@@ -103,9 +105,9 @@ type PR struct {
 // summary, database changes, operator actions, assumptions and follow-ups it
 // carries. Its input
 // outcome (optional) is the run's outcome; by default it is the handoff's
-// status, and "unknown" with no handoff. The summary is checked against the
-// summary schema of the run's snapshot before it is written, and written again
-// whole on each run of the step.
+// status, and "unknown" with no handoff. The summary is written in the format
+// of the summary schema of the run's snapshot, checked against it before it is
+// written, and written again whole on each run of the step.
 func summary(ctx context.Context, in steps.Input) (steps.Result, error) {
 	if in.RunDir == "" {
 		return steps.Result{}, errors.New("review.summary needs a run folder")
@@ -117,9 +119,20 @@ func summary(ctx context.Context, in steps.Input) (steps.Result, error) {
 	s := Summary{
 		Run:       RunRef{RunID: run.ID, ProjectID: run.Project, Workflow: run.Workflow},
 		CheckRefs: []string{}, FindingRefs: []string{}, ApprovalRefs: []string{}, UnresolvedIDs: []string{},
-		Assumptions: []Assumption{}, FollowUps: []FollowUp{},
 		Usage:   "unavailable",
 		Outcome: in.With["outcome"],
+	}
+	schemas, err := handoff.Content(in.RunDir)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	// A snapshot from before #103 has a summary schema that refuses them.
+	notes, err := schema.Declares(schemas, "summary", "assumptions", "follow_ups")
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if notes {
+		s.Assumptions, s.FollowUps = []Assumption{}, []FollowUp{}
 	}
 	if pos, err := guard.Where(ctx, in.ProjectRoot); err != nil {
 		return steps.Result{}, err
@@ -134,11 +147,15 @@ func summary(ctx context.Context, in steps.Input) (steps.Result, error) {
 		}
 		s.Reason = h.Reason
 		s.Handoff = &HandoffOutput{Summary: h.Summary, DBChanges: nonNil(h.DBChanges), OperatorActions: nonNil(h.OperatorActions)}
-		for _, a := range h.Assumptions {
-			s.Assumptions = append(s.Assumptions, Assumption{Origin: HandoffOrigin, Text: a.Text, Source: a.Source})
-		}
-		for _, f := range h.FollowUps {
-			s.FollowUps = append(s.FollowUps, FollowUp{Origin: HandoffOrigin, Text: f})
+		// Without notes, the snapshot's handoff schema refused them too, so
+		// the handoff has none to drop.
+		if notes {
+			for _, a := range h.Assumptions {
+				s.Assumptions = append(s.Assumptions, Assumption{Origin: HandoffOrigin, Text: a.Text, Source: a.Source})
+			}
+			for _, f := range h.FollowUps {
+				s.FollowUps = append(s.FollowUps, FollowUp{Origin: HandoffOrigin, Text: f})
+			}
 		}
 	case errors.Is(err, fs.ErrNotExist):
 	default:
@@ -152,10 +169,6 @@ func summary(ctx context.Context, in steps.Input) (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	data = append(data, '\n')
-	schemas, err := handoff.Content(in.RunDir)
-	if err != nil {
-		return steps.Result{}, err
-	}
 	if err := schema.Validate(schemas, "summary", data); err != nil {
 		return steps.Result{}, fmt.Errorf("the run's summary: %w", err)
 	}

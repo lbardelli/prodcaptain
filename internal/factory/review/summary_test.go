@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -116,6 +117,53 @@ func TestReviewSummaryWritesSummary(t *testing.T) {
 				t.Errorf("assumptions = %+v, follow_ups = %+v; want %+v, %+v", s.Assumptions, s.FollowUps, tc.assumptions, tc.followUps)
 			}
 		})
+	}
+}
+
+// A run started before #103 and resumed on this build: its snapshot's closed
+// summary schema has no assumptions or follow-ups, so the summary has none.
+func TestReviewSummaryKeepsAnEarlierSnapshotsFormat(t *testing.T) {
+	in := setup(t)
+	data, err := fs.ReadFile(prodcaptain.Content, "schemas/summary.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s map[string]any
+	if err := json.Unmarshal(data, &s); err != nil {
+		t.Fatal(err)
+	}
+	delete(s["properties"].(map[string]any), "assumptions")
+	delete(s["properties"].(map[string]any), "follow_ups")
+	s["required"] = slices.DeleteFunc(s["required"].([]any), func(r any) bool { return r == "assumptions" || r == "follow_ups" })
+	if s["additionalProperties"] != false {
+		t.Fatalf("the summary schema is not closed: %s", data)
+	}
+	earlier, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := filepath.Join(in.RunDir, stateio.SnapshotDir)
+	if err := os.WriteFile(filepath.Join(snapshot, "schemas", "summary.json"), earlier, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// That snapshot's handoff schema refused notes, so its handoff has none.
+	h := `{"status":"done","reason":null,"summary":"s","addressed_ids":[],"db_changes":[],"operator_actions":[]}`
+	if err := os.WriteFile(filepath.Join(in.RunDir, handoff.File), []byte(h), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := summary(context.Background(), in)
+	if err != nil || res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("review.summary = %+v, %v", res.Outcome, err)
+	}
+	written, err := os.ReadFile(filepath.Join(in.RunDir, SummaryFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Validate(os.DirFS(snapshot), "summary", written); err != nil {
+		t.Errorf("summary.json is invalid against the run's snapshot: %v\n%s", err, written)
+	}
+	if strings.Contains(string(written), "assumptions") || strings.Contains(string(written), "follow_ups") {
+		t.Errorf("summary.json has notes its snapshot refuses:\n%s", written)
 	}
 }
 
