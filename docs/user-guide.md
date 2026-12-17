@@ -264,7 +264,7 @@ Each match is printed as `path:line`, or as the bare path for an `.env` file, an
 | --- | --- |
 | 0 | clean; nothing is printed |
 | 1 | matches found |
-| 2 | the scan failed, which is never a pass |
+| 2 | the scan failed, which is never a pass, even when it also found matches: git couldn't read a file or folder, for example. Git's own message is left out, as it can hold a secret; the error says how to see it |
 | 3 | something is staged: unstage it with `git reset -q`, scan, and stage again after a clean scan |
 
 The factory's checks always include this scan, under the reserved ID `secret-scan`, on the files a commit would take. You don't add it to the profile: a profile with a check of that ID is refused when the checks run.

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -85,10 +86,10 @@ func Worktree(ctx context.Context, dir string) ([]Hit, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := repo.Run(ctx, "diff", "--cached", "--quiet"); exitCode(err) == 1 {
+	if _, differs, err := git(ctx, repo, "diff", "--cached", "--quiet"); err != nil {
+		return nil, err
+	} else if differs {
 		return nil, ErrStaged
-	} else if err != nil {
-		return nil, failure("diff", err)
 	}
 	return scan(ctx, repo, "", []string{"ls-files", "-z"})
 }
@@ -107,9 +108,9 @@ func Tree(ctx context.Context, dir, tree string) ([]Hit, error) {
 // in another, a line that isn't valid text in it matches nothing.
 func root(ctx context.Context, dir string) (gitx.Repo, error) {
 	repo := gitx.Repo{Dir: dir, Env: append(os.Environ(), "LC_ALL=C")}
-	top, err := repo.Run(ctx, "rev-parse", "--show-toplevel")
+	top, _, err := git(ctx, repo, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return repo, failure("rev-parse", err)
+		return repo, err
 	}
 	repo.Dir = strings.TrimSuffix(top, "\n")
 	return repo, nil
@@ -129,10 +130,9 @@ func scan(ctx context.Context, repo gitx.Repo, tree string, list []string) ([]Hi
 	if tree != "" {
 		args = append(args, tree)
 	}
-	out, err := repo.Run(ctx, append(args, "--", ".", ":(exclude)*.lock")...)
-	// Exit 1 with no message is no match; with one, git skipped a file.
-	if err != nil && (exitCode(err) != 1 || stderr(err) != "") {
-		return nil, failure("grep", err)
+	out, _, err := git(ctx, repo, append(args, "--", ".", ":(exclude)*.lock")...)
+	if err != nil {
+		return nil, err
 	}
 	hits := []Hit{}
 	for out != "" {
@@ -150,9 +150,9 @@ func scan(ctx context.Context, repo gitx.Repo, tree string, list []string) ([]Hi
 		hits = append(hits, Hit{Path: path, Line: line})
 		_, out, _ = strings.Cut(rest, "\n")
 	}
-	names, err := repo.Run(ctx, list...)
+	names, _, err := git(ctx, repo, list...)
 	if err != nil {
-		return nil, failure(list[0], err)
+		return nil, err
 	}
 	for _, path := range strings.Split(names, "\x00") {
 		if envFile.MatchString(path) && !envTemplate.MatchString(path) {
@@ -162,32 +162,47 @@ func scan(ctx context.Context, repo gitx.Repo, tree string, list []string) ([]Hi
 	return hits, nil
 }
 
-// exitCode is the exit code of the git command that failed with err, or -1.
-func exitCode(err error) int {
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		return exit.ExitCode()
+// git runs one git command of the scan. Anything git says on stderr fails it,
+// whatever its exit code, because git can skip a file and still succeed.
+// exit1 is the silent exit 1 of diff, for a difference, and of grep, for no
+// match.
+func git(ctx context.Context, repo gitx.Repo, args ...string) (out string, exit1 bool, err error) {
+	out, stderr, err := repo.RunStderr(ctx, args...)
+	if ctx.Err() != nil {
+		return "", false, ctx.Err()
 	}
-	return -1
+	if err == nil && stderr == "" {
+		return out, false, nil
+	}
+	var exit *exec.ExitError
+	if stderr == "" && errors.As(err, &exit) && exit.ExitCode() == 1 && (args[0] == "diff" || args[0] == "grep") {
+		return "", true, nil
+	}
+	return "", false, failure(repo.Dir, args[0], stderr, err)
 }
 
-// stderr is what the git command that failed with err printed on stderr.
-func stderr(err error) string {
+// denied is the path in git's message about a file or folder it can't read.
+var denied = regexp.MustCompile(`'([^']+)': Permission denied$`)
+
+// failure says that a git command in dir failed, without git's own message,
+// which can hold a value: that of a setting, for one. All it takes from the
+// message is the path of a file or folder in dir that git can't read.
+func failure(dir, command, stderr string, err error) error {
+	for _, line := range strings.Split(stderr, "\n") {
+		m := denied.FindStringSubmatch(line)
+		if m == nil || !filepath.IsLocal(m[1]) {
+			continue
+		}
+		// Only a path that is there: the text could be a setting's value.
+		if _, statErr := os.Lstat(filepath.Join(dir, m[1])); statErr == nil {
+			return fmt.Errorf("git %s can't read %s: make it readable, then scan again", command, Hit{Path: m[1]})
+		}
+	}
+	cause := "it reported a problem"
 	var e *gitx.Error
 	if errors.As(err, &e) {
-		return e.Stderr
+		cause = e.Err.Error() // the exit status, or why git didn't start
 	}
-	return ""
-}
-
-// failure is err without the command's arguments, which hold every pattern.
-func failure(command string, err error) error {
-	var e *gitx.Error
-	if !errors.As(err, &e) {
-		return err
-	}
-	if e.Stderr == "" {
-		return fmt.Errorf("git %s: %w", command, e.Err)
-	}
-	return fmt.Errorf("git %s: %s", command, e.Stderr)
+	return fmt.Errorf("git %s: %s; git's message is left out, as it can hold a secret: "+
+		"run `git status` and `git grep -q x` in the checkout to see it, and fix what it reports", command, cause)
 }

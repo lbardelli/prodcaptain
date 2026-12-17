@@ -141,14 +141,53 @@ func TestSecretScanFailsClosed(t *testing.T) {
 	}
 	gittest.Git(t, root, "reset", "-q")
 
+	// A blob missing from a tree that also holds a hit.
+	write(t, root, "hit.txt", "secret = '"+value+"'\n")
+	tree, err := gitx.Repo{Dir: root}.WorktreeTree(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oid := strings.TrimSpace(gittest.Git(t, root, "hash-object", "staged.txt"))
+	if err := os.Remove(filepath.Join(root, ".git", "objects", oid[:2], oid[2:])); err != nil {
+		t.Fatal(err)
+	}
+	if hits, err := Tree(ctx, root, tree); err == nil {
+		t.Errorf("a missing blob beside a hit: %v; want a failure", hits)
+	}
+
 	if os.Geteuid() == 0 {
 		t.Skip("root reads every file")
 	}
-	if err := os.Chmod(filepath.Join(root, "staged.txt"), 0); err != nil {
-		t.Fatal(err)
-	}
-	if hits, err := Worktree(ctx, root); err == nil || !strings.Contains(err.Error(), "staged.txt") || strings.Contains(err.Error(), "xox") {
-		t.Errorf("an unreadable file: %v, %v; want a failure naming it, without the patterns", hits, err)
+	// A file, then a folder, that git can't read: alone, and beside a hit.
+	write(t, root, "locked/a.txt", "ok\n")
+	for _, path := range []string{"staged.txt", "locked"} {
+		for _, hit := range []bool{true, false} {
+			text := "ok\n"
+			var want []string
+			if hit {
+				text, want = "secret = '"+value+"'\n", []string{"hit.txt:1"}
+			}
+			write(t, root, "hit.txt", text)
+			p := filepath.Join(root, path)
+			info, err := os.Stat(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(p, 0); err != nil {
+				t.Fatal(err)
+			}
+			hits, scanErr := Worktree(ctx, root)
+			if err := os.Chmod(p, info.Mode()); err != nil {
+				t.Fatal(err)
+			}
+			if scanErr == nil || !strings.Contains(scanErr.Error(), path) || strings.Contains(scanErr.Error(), "xox") {
+				t.Errorf("%s unreadable, beside a hit %v: %v, %v; want a failure naming it, without the patterns", path, hit, hits, scanErr)
+			}
+			// Readable again, as the failure asks, the scan completes.
+			if hits, err := Worktree(ctx, root); err != nil || !slices.Equal(lines(hits), append([]string{}, want...)) {
+				t.Errorf("%s readable again: %q, %v; want %q", path, lines(hits), err, want)
+			}
+		}
 	}
 }
 

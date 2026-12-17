@@ -49,3 +49,44 @@ func TestSecretScan(t *testing.T) {
 		t.Errorf("an argument: exit %d, %q; want exit 2 and %s", code, stderr, KindInvalidInput)
 	}
 }
+
+// A git failure is reported without git's message, which quotes the value of
+// a broken setting, in text and in JSON. The commands the report names show
+// that message, and the scan runs once the setting is fixed.
+func TestSecretScanHidesGitMessages(t *testing.T) {
+	t.Parallel()
+	planted := "hunter2" + "hunter2"
+	vars := map[string]string{"HOME": t.TempDir()}
+	for _, c := range []struct{ setting, command string }{
+		{"core.filemode", "rev-parse"}, // refused by every git command
+		{"grep.threads", "grep"},       // refused by git grep only
+	} {
+		root := gitRepo(t, nil)
+		git := func(args ...string) (string, error) {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = root
+			out, err := cmd.CombinedOutput()
+			return string(out), err
+		}
+		if out, err := git("config", c.setting, planted); err != nil {
+			t.Fatalf("git config: %v\n%s", err, out)
+		}
+		for _, args := range [][]string{{"secret-scan"}, {"secret-scan", "--json"}} {
+			code, stdout, stderr := invoke(t, "darwin", "arm64", vars, root, args...)
+			if all := stdout + stderr; code != 2 || strings.Contains(all, planted) || !strings.Contains(all, "git "+c.command+": exit status 128") ||
+				!strings.Contains(all, KindSecretScanError) || !strings.Contains(all, "`git status` and `git grep -q x`") {
+				t.Errorf("%s, %v: exit %d, %q, %q; want exit 2, git %s's failure and no value", c.setting, args, code, stdout, stderr, c.command)
+			}
+		}
+		status, _ := git("status")
+		if grep, _ := git("grep", "-q", "x"); !strings.Contains(status+grep, c.setting) {
+			t.Errorf("%s: the commands named print %q and %q; want the setting named", c.setting, status, grep)
+		}
+		if out, err := git("config", "-f", ".git/config", "--unset", c.setting); err != nil {
+			t.Fatalf("git config --unset: %v\n%s", err, out)
+		}
+		if code, stdout, stderr := invoke(t, "darwin", "arm64", vars, root, "secret-scan"); code != 0 {
+			t.Errorf("%s fixed: exit %d, %q, %q; want exit 0", c.setting, code, stdout, stderr)
+		}
+	}
+}
