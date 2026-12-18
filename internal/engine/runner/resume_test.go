@@ -45,7 +45,7 @@ steps:
 		WorkflowName: "deploy",
 		WorkflowHash: stateio.ComputeWorkflowHash(v1),
 		CurrentStep: model.CurrentStep{
-			Nested: &model.NestedStepState{StepID: "ship"},
+			Nested: &model.NestedStepState{StepID: "ship", StartedSessions: map[string]string{"ship": "attempt-session"}},
 		},
 	}
 	if err := stateio.WriteState(&state, dir); err != nil {
@@ -67,6 +67,10 @@ steps:
 	}
 	if !handle.rs.ctx.WorkflowResumed || !handle.rs.ctx.NewSessionOnResume {
 		t.Fatal("the resume dropped the caller's new-session policy")
+	}
+	// J5.3: the session the interrupted attempt started survives the restart.
+	if got := handle.rs.ctx.StartedSessions["ship"]; got != "attempt-session" {
+		t.Fatalf("restored started sessions = %v, want ship on attempt-session", handle.rs.ctx.StartedSessions)
 	}
 }
 

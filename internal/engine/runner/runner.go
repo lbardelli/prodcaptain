@@ -85,6 +85,9 @@ type Options struct {
 	SessionProfiles          map[string]string
 	CapturedVariables        map[string]model.CapturedValue
 	LastSessionStepID        string
+	// StartedSessions restores the sessions unfinished attempts started, so
+	// a resume does not reattach a step to its own (J5.3).
+	StartedSessions map[string]string
 	// AgentLaunch is called before every agent process starts: the billing
 	// check and environment cleanup. Nil launches every agent as it is.
 	AgentLaunch model.AgentLaunchFunc
@@ -628,6 +631,7 @@ func buildExecutionContext(
 		AuditLogger:              auditEventLogger,
 		NamedSessions:            opts.NamedSessions,
 		NamedSessionDecls:        opts.NamedSessionDecls,
+		StartedSessions:          opts.StartedSessions,
 		UIStepHandler:            opts.UIStepHandler,
 	})
 	if opts.ChildState != nil {
@@ -1166,6 +1170,7 @@ func initialRunState(workflow *model.Workflow, rs *runState, opts *Options) *mod
 			LastSessionStepID:  rs.ctx.LastSessionStepID,
 			NamedSessions:      copyMap(rs.ctx.NamedSessions),
 			NamedSessionDecls:  copyMap(rs.ctx.NamedSessionDecls),
+			StartedSessions:    copyMap(rs.ctx.StartedSessions),
 			Child:              opts.ChildState,
 			InteractiveAttempt: opts.InteractiveAttempt,
 		},
@@ -1265,6 +1270,7 @@ func writeStepState(step *model.Step, ctx *model.ExecutionContext, workflow *mod
 		LastSessionStepID:  ctx.LastSessionStepID,
 		NamedSessions:      copyMap(ctx.NamedSessions),
 		NamedSessionDecls:  copyMap(ctx.NamedSessionDecls),
+		StartedSessions:    copyMap(ctx.StartedSessions),
 		Completed:          completed,
 		Iteration:          iteration,
 		LoopVar:            loopVar,

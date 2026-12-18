@@ -23,8 +23,10 @@ type NestedStepState struct {
 	// produced by sub-workflow and loop progress records leave these nil.
 	NamedSessions     map[string]string `json:"namedSessions,omitempty"`
 	NamedSessionDecls map[string]string `json:"namedSessionDecls,omitempty"`
-	Completed         bool              `json:"completed,omitempty"`
-	Iteration         *int              `json:"iteration,omitempty"`
+	// StartedSessions is root-level too: see ExecutionContext.StartedSessions.
+	StartedSessions map[string]string `json:"startedSessions,omitempty"`
+	Completed       bool              `json:"completed,omitempty"`
+	Iteration       *int              `json:"iteration,omitempty"`
 	// LoopVar is the binding for the iteration named by Iteration.
 	LoopVar            map[string]string           `json:"loopVar,omitempty"`
 	Child              *NestedStepState            `json:"child"`
