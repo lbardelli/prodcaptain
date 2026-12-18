@@ -110,8 +110,9 @@ func (d *delivery) delivered(p PR, result string) (steps.Result, error) {
 }
 
 // body is a pull request's body, from the agent's handoff: its summary, what
-// happened to the user guide, the database changes, the operator's actions and
-// the assumptions the agent made (OldFactory #126).
+// happened to the user guide, the evidence of each production requirement, the
+// database changes, the operator's actions and the assumptions the agent made
+// (OldFactory #126). The reviewer reads the evidence here.
 func body(issue int, h handoff.Handoff) string {
 	var b strings.Builder
 	if issue != 0 {
@@ -119,14 +120,17 @@ func body(issue int, h handoff.Handoff) string {
 	}
 	fmt.Fprintf(&b, "## Summary\n%s\n", h.Summary)
 	fmt.Fprintf(&b, "\n## User guide\n%s\n", h.GuideDisposition.Line())
-	var assumptions []string
+	var evidence, assumptions []string
+	for _, e := range h.ProductionEvidence {
+		evidence = append(evidence, e.Line())
+	}
 	for _, a := range h.Assumptions {
 		assumptions = append(assumptions, a.Line())
 	}
 	for _, section := range []struct {
 		title string
 		items []string
-	}{{"DB changes", h.DBChanges}, {"Operator actions", h.OperatorActions}, {"Assumptions", assumptions}} {
+	}{{"Production evidence", evidence}, {"DB changes", h.DBChanges}, {"Operator actions", h.OperatorActions}, {"Assumptions", assumptions}} {
 		fmt.Fprintf(&b, "\n## %s\n", section.title)
 		for _, item := range section.items {
 			fmt.Fprintf(&b, "- %s\n", item)

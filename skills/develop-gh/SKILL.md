@@ -46,10 +46,10 @@ When a `FACTORY CONTRACT` block is present, it overrides the rest of this skill:
 
 ## Contract rules
 
-The contract is what step 3 reads: the documents cited in the issue's "Contract refs" section, and the `## Security` section of the `architecture` role document.
+The contract is what step 3 reads: the documents cited in the issue's "Contract refs" section, the `## Security` section of the `architecture` role document and the technology set.
 
 - The change must meet every journey step it cites and every `SEC-<n>` it touches.
-- The change uses only the technologies of the `architecture` role document's `## Technology set` section, each only for the components it owns there. A language, framework, library, service or tool outside that set is an **out-of-set technology**: stop, natively naming it and asking; in factory mode, block (see Factory Mode). The set changes only through `feature-intake` and `contract-doc-update`. Without that section, say "no Technology set section".
+- The **technology set** is the `architecture` role document's `## Technology set` section, each member only for the components it owns there; without that section, the technologies the `architecture` document explicitly adopts, each for the components it gives it, as `feature-intake` reads it; without an `architecture` document, the set is empty. The change uses only the technologies of that set. A language, framework, service or tool outside it, or a member serving components it does not own, is an **out-of-set technology**: stop, natively naming it and asking; in factory mode, block (see Factory Mode). Ordinary libraries within an approved language are not members, so never out-of-set technologies: they stay under normal dependency review and the security baseline. The set changes only through `feature-intake` and `contract-doc-update`.
 - It is an **unapproved contract change** when the work needs an edit to any `context.docs[]` document, contradicts a cited step, or changes or drops a `SEC-<n>`. Stop: natively, name the path and section and ask; in factory mode, block (see Factory Mode). Contract documents change only through `contract-doc-update` and its approval, never in this branch.
 - A missing role or a cited path that doesn't exist is reported, never invented. Natively, stop and ask.
 
@@ -141,6 +141,7 @@ Then read the contract, not just the body:
 
   Read each cited document, at its section when one is given. If a cited file's `shasum -a 256` differs from the ref, the document changed after the issue was filed: before implementing, name each changed path and ask whether to continue or stop, then record the answer in the PR body. In factory mode the factory's contract check has already blocked a changed ref whose current revision is not approved. No section means no refs.
 - **Security.** Read the `## Security` section of the `architecture` role document, and note each `SEC-<n>` the change touches. Without that section, the Security rules don't apply; say "no Security section".
+- **Technology set.** Read the technology set (see Contract rules): the `## Technology set` section of the `architecture` role document, or, without that section, the technologies the document explicitly adopts.
 
 Apply the Contract rules from here on.
 
