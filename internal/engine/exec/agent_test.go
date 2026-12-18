@@ -642,34 +642,80 @@ func TestExecuteAgentStep(t *testing.T) {
 		}
 	})
 
-	t.Run("session:new step starts a new session on resume when the run asks for one", func(t *testing.T) {
-		// J5.3: ProdCaptain's resume re-runs the incomplete agent step in a new
-		// session, even when its interrupted attempt established one, and
-		// keeps the sessions of the steps that completed.
-		const persistedID = "persisted-session-xyz"
-		withFakeClaudeSession(t, persistedID)
+	// J5.3: a resume never reattaches the incomplete step to a session its
+	// interrupted attempt started, whatever the strategy. A step that continued
+	// an earlier step's session continues it again, and completed steps keep
+	// their session records.
+	const earlier = "earlier-session"
+	for _, tc := range []struct {
+		name          string
+		session       model.SessionStrategy
+		shared        bool // an earlier, completed step's session is the one the step continues
+		attemptOnDisk bool // the attempt's transcript was written before the interruption
+	}{
+		{name: "new: the attempt's session was written", session: model.SessionNew, attemptOnDisk: true},
+		{name: "new: the attempt's session was never written", session: model.SessionNew},
+		{name: "resume: the attempt started a session", session: model.SessionResume, attemptOnDisk: true},
+		{name: "resume: the attempt continued an earlier step's session", session: model.SessionResume, shared: true},
+		{name: "named: the attempt started the session", session: "reviewer", attemptOnDisk: true},
+		{name: "named: the attempt continued an earlier step's session", session: "reviewer", shared: true},
+	} {
+		t.Run("on resume, "+tc.name, func(t *testing.T) {
+			projects := withFakeClaudeHome(t)
+			plant := func(id string) {
+				if err := os.WriteFile(filepath.Join(projects, id+".jsonl"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			plant(earlier)
+			ctx := makeCtx()
+			ctx.SessionIDs["earlier"] = earlier
+			if tc.shared {
+				ctx.LastSessionStepID = "earlier"
+				if model.IsNamedSession(tc.session) {
+					ctx.NamedSessions[string(tc.session)] = earlier
+				}
+			}
+			step := model.Step{ID: "review", Mode: model.ModeAutonomous, Prompt: "review", Session: tc.session}
 
-		runner := &mockRunner{results: []ProcessResult{{ExitCode: 0}}}
-		ctx := makeCtx()
-		ctx.WorkflowResumed, ctx.NewSessionOnResume = true, true
-		ctx.SessionIDs["earlier"] = "earlier-session"
-		ctx.SessionIDs["plan"] = persistedID
-		ctx.LastSessionStepID = "plan"
-		step := model.Step{ID: "plan", Mode: model.ModeAutonomous, Prompt: "keep planning", Session: model.SessionNew}
-		ExecuteAgentStep(&step, ctx, runner, &mockLogger{})
+			// The interrupted attempt: it never completes.
+			attempt := &mockRunner{results: []ProcessResult{{ExitCode: 1}}}
+			ExecuteAgentStep(&step, ctx, attempt, &mockLogger{})
+			attemptID, ok := argValue(attempt.calls[0], "--session-id")
+			if tc.shared {
+				attemptID, ok = argValue(attempt.calls[0], "--resume")
+			}
+			if !ok {
+				t.Fatalf("attempt args = %v, want a session", attempt.calls[0])
+			}
+			if tc.attemptOnDisk {
+				plant(attemptID)
+			}
 
-		args := runner.calls[0]
-		if containsArg(args, "--resume") || containsArg(args, persistedID) {
-			t.Fatalf("the resumed step attached to its interrupted session %s: %v", persistedID, args)
-		}
-		fresh, ok := argValue(args, "--session-id")
-		if !ok || fresh == persistedID {
-			t.Fatalf("expected --session-id with a new session ID, got %v", args)
-		}
-		if ctx.SessionIDs["plan"] != fresh || ctx.SessionIDs["earlier"] != "earlier-session" {
-			t.Fatalf("sessions = %v, want plan on the new session %s and earlier kept", ctx.SessionIDs, fresh)
-		}
-	})
+			ctx.WorkflowResumed, ctx.NewSessionOnResume = true, true
+			resumed := &mockRunner{results: []ProcessResult{{ExitCode: 0}}}
+			ExecuteAgentStep(&step, ctx, resumed, &mockLogger{})
+
+			args := resumed.calls[0]
+			got, _ := argValue(args, "--session-id")
+			if tc.shared {
+				if got, _ = argValue(args, "--resume"); got != earlier {
+					t.Fatalf("resumed args = %v, want --resume %s, the earlier step's session", args, earlier)
+				}
+			} else if containsArg(args, "--resume") || containsArg(args, attemptID) || got == "" {
+				t.Fatalf("resumed args = %v, want --session-id with a new session, not the attempt's %s", args, attemptID)
+			}
+			if ctx.SessionIDs["earlier"] != earlier || ctx.SessionIDs["review"] != got {
+				t.Fatalf("sessions = %v, want earlier kept and review on %s", ctx.SessionIDs, got)
+			}
+			if model.IsNamedSession(tc.session) && ctx.NamedSessions["reviewer"] != got {
+				t.Fatalf("named sessions = %v, want reviewer on %s", ctx.NamedSessions, got)
+			}
+			if len(ctx.StartedSessions) != 0 {
+				t.Fatalf("started sessions = %v, want none once the step completed", ctx.StartedSessions)
+			}
+		})
+	}
 
 	t.Run("session:new step re-establishes persisted ID when transcript missing", func(t *testing.T) {
 		// Edge case: if the prior run crashed after persisting the session ID

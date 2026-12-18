@@ -214,7 +214,7 @@ func ExecuteAgentStep(
 
 	// Persist knowable session IDs before spawn so interruption cannot orphan
 	// the native session. CLI-assigned IDs are stored after discovery instead.
-	recordSessionOnSpawn(step, ctx, sessionID)
+	recordSessionOnSpawn(step, ctx, sessionID, isResume)
 
 	agentInvocation := buildWorkflowAgentInvocation(
 		step, ctx, adapter, args, spawnEnv, prefix, invocationContext, cliName, resolvedModel, profile.Effort, sessionID, isResume, log,
@@ -250,7 +250,11 @@ func finishAgentStep(
 	runErr error,
 	log Logger,
 ) (StepOutcome, error) {
-	discoveredID := storeDiscoveredSession(step, ctx, invocation.DiscoveredSessionID, log)
+	discoveredID := storeDiscoveredSession(step, ctx, invocation.DiscoveredSessionID, isResume, log)
+	if runErr == nil && invocation.Outcome == OutcomeSuccess {
+		// The step completed: later steps may continue its session.
+		delete(ctx.StartedSessions, stepPathString(ctx, step))
+	}
 	resolvedSessionID := discoveredID
 	if resolvedSessionID == "" {
 		resolvedSessionID = sessionID
@@ -452,6 +456,9 @@ func resolveAdapterAndSession(
 		return nil, cliName, "", false, resolveErr
 	}
 	isResume = sessionID != ""
+	if isResume && ctx.WorkflowResumed && ctx.NewSessionOnResume && dropStartedSession(step, ctx, sessionID) {
+		sessionID, isResume = "", false
+	}
 
 	// Re-entering a session:new step on workflow resume: the session ID was
 	// persisted by recordSessionOnSpawn before the prior run aborted. Reuse
@@ -887,10 +894,11 @@ func isToolDisallowedLine(line string) bool {
 // before the agent process runs, so a kill mid-step does not orphan the
 // session. It is a no-op when sessionID is empty (Codex fresh sessions discover
 // the ID post-hoc).
-func recordSessionOnSpawn(step *model.Step, ctx *model.ExecutionContext, sessionID string) {
+func recordSessionOnSpawn(step *model.Step, ctx *model.ExecutionContext, sessionID string, isResume bool) {
 	if sessionID == "" {
 		return
 	}
+	recordStartedSession(step, ctx, sessionID, isResume)
 	ctx.SessionIDs[step.ID] = sessionID
 	if profile := stepProfileName(step, ctx); profile != "" {
 		ctx.SessionProfiles[step.ID] = profile
@@ -908,9 +916,11 @@ func storeDiscoveredSession(
 	step *model.Step,
 	ctx *model.ExecutionContext,
 	discoveredID string,
+	isResume bool,
 	log Logger,
 ) string {
 	if discoveredID != "" {
+		recordStartedSession(step, ctx, discoveredID, isResume)
 		ctx.SessionIDs[step.ID] = discoveredID
 		// stepProfileName reads from the pre-advance LastSessionStepID, so call
 		// it before advancing below. Propagates the profile so resume after
@@ -925,6 +935,39 @@ func storeDiscoveredSession(
 		log.Printf("  session: %s\n", discoveredID)
 	}
 	return discoveredID
+}
+
+// recordStartedSession notes, before the step's session records change,
+// whether this attempt started the session or continued an earlier one.
+func recordStartedSession(step *model.Step, ctx *model.ExecutionContext, sessionID string, isResume bool) {
+	key := stepPathString(ctx, step)
+	if isResume {
+		delete(ctx.StartedSessions, key)
+		return
+	}
+	if ctx.StartedSessions == nil {
+		ctx.StartedSessions = make(map[string]string)
+	}
+	ctx.StartedSessions[key] = sessionID
+}
+
+// dropStartedSession reports whether sessionID is the session an unfinished
+// attempt of this step started. If it is, it removes the records that point
+// the step at it, so the step starts a new session (J5.3). The session a step
+// continues from completed steps, and their records, stay.
+func dropStartedSession(step *model.Step, ctx *model.ExecutionContext, sessionID string) bool {
+	key := stepPathString(ctx, step)
+	if started, ok := ctx.StartedSessions[key]; !ok || started != sessionID {
+		return false
+	}
+	delete(ctx.StartedSessions, key)
+	if ctx.SessionIDs[step.ID] == sessionID {
+		delete(ctx.SessionIDs, step.ID)
+	}
+	if name := string(step.Session); model.IsNamedSession(step.Session) && ctx.NamedSessions[name] == sessionID {
+		delete(ctx.NamedSessions, name)
+	}
+	return true
 }
 
 func emitAgentStart(

@@ -164,6 +164,10 @@ type ExecutionContext struct {
 	// it is built from declarations; on --resume it is restored from persistence
 	// (preserving the original agent for drift detection).
 	NamedSessionDecls map[string]string
+	// StartedSessions maps a step's path to the session its unfinished attempt
+	// started, rather than continued. A resume never reattaches the step to it
+	// (J5.3). Shared by reference, like NamedSessions.
+	StartedSessions map[string]string
 
 	NestingPath   []NestingSegment
 	ParentContext *ExecutionContext
@@ -302,6 +306,7 @@ type RootContextOptions struct {
 	AuditLogger              audit.EventLogger
 	NamedSessions            map[string]string
 	NamedSessionDecls        map[string]string
+	StartedSessions          map[string]string
 	UIStepHandler            func(*UIStepRequest) (UIStepResult, error)
 }
 
@@ -337,6 +342,11 @@ func NewRootContext(opts *RootContextOptions) *ExecutionContext {
 		namedSessionDecls[k] = v
 	}
 
+	startedSessions := make(map[string]string)
+	for k, v := range opts.StartedSessions {
+		startedSessions[k] = v
+	}
+
 	return &ExecutionContext{
 		ExecutionSessionID:       opts.ExecutionSessionID,
 		Params:                   params,
@@ -367,6 +377,7 @@ func NewRootContext(opts *RootContextOptions) *ExecutionContext {
 		PullRequestCaptureState:  NewPullRequestCaptureState(),
 		NamedSessions:            namedSessions,
 		NamedSessionDecls:        namedSessionDecls,
+		StartedSessions:          startedSessions,
 		UIStepHandler:            opts.UIStepHandler,
 	}
 }
@@ -543,6 +554,7 @@ func NewLoopIterationContext(parent *ExecutionContext, opts LoopIterationOptions
 		// are immediately visible to parents and sibling sub-workflows.
 		NamedSessions:     parent.NamedSessions,
 		NamedSessionDecls: parent.NamedSessionDecls,
+		StartedSessions:   parent.StartedSessions,
 	}
 }
 
@@ -601,6 +613,7 @@ func NewRepairAttemptContext(owner *ExecutionContext, checkID string, attempt in
 		UIStepHandler:            owner.UIStepHandler,
 		NamedSessions:            owner.NamedSessions,
 		NamedSessionDecls:        owner.NamedSessionDecls,
+		StartedSessions:          owner.StartedSessions,
 	}
 }
 
@@ -685,5 +698,6 @@ func NewSubWorkflowContext(parent *ExecutionContext, opts *SubWorkflowContextOpt
 		// sub-workflow are immediately visible to the parent and later siblings.
 		NamedSessions:     parent.NamedSessions,
 		NamedSessionDecls: parent.NamedSessionDecls,
+		StartedSessions:   parent.StartedSessions,
 	}
 }

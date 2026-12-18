@@ -1830,6 +1830,7 @@ func TestPrepareRun_SeedsResumeState(t *testing.T) {
 		LastSessionStepID: "root-step",
 		NamedSessions:     map[string]string{"validator-setup": "session-2"},
 		NamedSessionDecls: map[string]string{"validator-setup": "planner"},
+		StartedSessions:   map[string]string{"validator/agent": "session-3"},
 		ChildState:        child,
 		ProcessRunner:     &mockRunner{},
 		GlobExpander:      &mockGlob{},
@@ -1859,6 +1860,9 @@ func TestPrepareRun_SeedsResumeState(t *testing.T) {
 	}
 	if got := state.CurrentStep.Nested.NamedSessions["validator-setup"]; got != "session-2" {
 		t.Fatalf("CurrentStep.NamedSessions[validator-setup] = %q, want session-2", got)
+	}
+	if got := state.CurrentStep.Nested.StartedSessions["validator/agent"]; got != "session-3" {
+		t.Fatalf("CurrentStep.StartedSessions[validator/agent] = %q, want session-3", got)
 	}
 }
 

@@ -162,6 +162,7 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		RepairFrame:            resumeState.repairFrame,
 		NamedSessions:          resumeState.namedSessions,
 		NamedSessionDecls:      resumeState.namedSessionDecls,
+		StartedSessions:        resumeState.startedSessions,
 		ChildState:             resumeState.childState,
 		Crashes:                state.Crashes,
 		PreviousStep:           previousStep,
@@ -205,6 +206,7 @@ type restoredResumeContext struct {
 	lastSessionStepID string
 	namedSessions     map[string]string
 	namedSessionDecls map[string]string
+	startedSessions   map[string]string
 	childState        *model.NestedStepState
 	completed         bool
 	lastAgent         *model.ExecutionRef
@@ -224,6 +226,7 @@ func restoreResumeContext(state *model.RunState) restoredResumeContext {
 		lastSessionStepID: nested.LastSessionStepID,
 		namedSessions:     nested.NamedSessions,
 		namedSessionDecls: nested.NamedSessionDecls,
+		startedSessions:   nested.StartedSessions,
 		completed:         nested.Completed,
 		lastAgent:         nested.LastAgent,
 		repairFrame:       nested.Repair,
