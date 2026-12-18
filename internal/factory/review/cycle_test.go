@@ -419,6 +419,50 @@ func TestReviewPromptWritesOnlyAcceptedFindings(t *testing.T) {
 	r.failed(t, PromptName, cycleN("2"), "stale findings: HEAD moved")
 }
 
+// review.prompt checks the agents' run folder before it writes a cycle's
+// input, as prompt.compose does: a file git tracks there, or a linked cycle
+// folder, is refused and left untouched, and each refusal clears once its
+// recovery is done.
+func TestReviewPromptChecksTheRunFolder(t *testing.T) {
+	r := newCycleRun(t, 2)
+	r.ok(t, SelectName, nil)
+	rel := InputRel("run-1", 1)
+	path := filepath.Join(r.worktree, rel)
+
+	writeFile(t, path, "tracked\n")
+	gittest.Git(t, r.worktree, "add", "-f", rel)
+	res := r.failed(t, PromptName, cycleN("1"), "git tracks "+rel+",")
+	if !strings.Contains(res.Outcome.Next, "`git rm -r -f --cached -- .prodcaptain/runs/run-1`") {
+		t.Errorf("next %q; want git rm --cached", res.Outcome.Next)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "tracked\n" {
+		t.Errorf("the tracked file is %q; want it untouched", got)
+	}
+	gittest.Git(t, r.worktree, "rm", "-r", "-f", "-q", "--cached", "--", ".prodcaptain/runs/run-1")
+	r.ok(t, PromptName, cycleN("1"))
+
+	// A cycle folder that links elsewhere gets nothing written through it.
+	elsewhere := t.TempDir()
+	cycleDir := filepath.Dir(path)
+	if err := os.RemoveAll(cycleDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, cycleDir); err != nil {
+		t.Fatal(err)
+	}
+	r.failed(t, PromptName, cycleN("1"), filepath.Dir(rel)+" is a symbolic link")
+	if entries, err := os.ReadDir(elsewhere); err != nil || len(entries) != 0 {
+		t.Errorf("the link's target holds %v (%v); want nothing written there", entries, err)
+	}
+	if err := os.Remove(cycleDir); err != nil {
+		t.Fatal(err)
+	}
+	r.ok(t, PromptName, cycleN("1"))
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("the cycle's input: %v; want it written", err)
+	}
+}
+
 // P17: exhaustion fails the run with a next action in the failed outcome.
 // The step result and summary.json both record the unresolved finding IDs.
 func TestRemediationBudgetExhausted(t *testing.T) {

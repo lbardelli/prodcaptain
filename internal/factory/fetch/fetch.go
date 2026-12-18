@@ -270,14 +270,15 @@ func (f *fetch) issue(ctx context.Context) (steps.Result, error) {
 	}
 	// The folder's checks come before the copy, so it never overwrites a file
 	// git tracks.
-	if o, err := prompt.CheckWorkDir(ctx, f.in.ProjectRoot, f.in.RunID()); err != nil || o != nil {
+	if o, err := prompt.CheckWorkDir(ctx, f.in.ProjectRoot, f.in.RunID(), ""); err != nil || o != nil {
 		if err != nil {
 			return steps.Result{}, err
 		}
 		return steps.Result{Outcome: *o}, nil
 	}
 	rel := filepath.Dir(handoff.Rel(f.in.RunID()))
-	if err := os.WriteFile(filepath.Join(f.in.ProjectRoot, rel, IssueFile), data, 0o600); err != nil {
+	// By rename: a link at the copy's path is replaced, never followed.
+	if err := stateio.WriteFileDurable(filepath.Join(f.in.ProjectRoot, rel, IssueFile), data); err != nil {
 		return steps.Result{}, err
 	}
 	captures := map[string]string{"number": strconv.Itoa(issue.Number), "title": issue.Title, "url": issue.URL, "sha256": meta.SHA256}
@@ -369,11 +370,13 @@ func (f *fetch) pr(ctx context.Context) (steps.Result, error) {
 			"pull request #%d comes from another repository (a fork), and remediation pushes to origin", n)
 	}
 	base, head := *v.BaseRefName, *v.HeadRefOid
-	if _, err := f.git.Run(ctx, "fetch", "--quiet", "--no-tags", "origin"); err != nil {
+	// --prune: a branch origin deleted leaves no tracking ref to pass for it.
+	if _, err := f.git.Run(ctx, "fetch", "--quiet", "--no-tags", "--prune", "origin"); err != nil {
 		return steps.Result{}, err
 	}
 	// origin's branch must be at the head GitHub gave: a commit only cached
-	// here, or a branch that moved since, is not the pull request's head.
+	// here, a branch that moved since, or one origin no longer has, is not the
+	// pull request's head.
 	if at, err := f.git.Run(ctx, "rev-parse", "--verify", "--quiet", "origin/"+*v.HeadRefName+"^{commit}"); err != nil || strings.TrimSpace(at) != head {
 		return steps.Result{}, f.refuse("check that origin's branch "+*v.HeadRefName+" is the pull request's head",
 			"origin/%s is not at the head %s of pull request #%d after the fetch", *v.HeadRefName, head, n)

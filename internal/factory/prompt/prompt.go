@@ -136,7 +136,7 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 		return steps.Result{Outcome: steps.Failed("missing inputs: "+strings.Join(missing, ", "), "write each input into the worktree, then `prodcaptain resume "+run.ID+"`")}, nil
 	}
 	handoffRel := handoff.Rel(run.ID)
-	if o, err := CheckWorkDir(ctx, in.ProjectRoot, run.ID); err != nil || o != nil {
+	if o, err := CheckWorkDir(ctx, in.ProjectRoot, run.ID, ""); err != nil || o != nil {
 		if err != nil {
 			return steps.Result{}, err
 		}
@@ -396,14 +396,37 @@ func PrepareWorkDir(ctx context.Context, worktree, rel string) error {
 }
 
 // CheckWorkDir makes the agents' run folder of the run runID in worktree
-// (PrepareWorkDir), and checks that git tracks no file in it and ignores it,
-// so a run file never changes a tracked file or shows as a change. A problem
-// is a failed outcome, with the recovery and the resume of the run; nil
-// means the folder is ready. Every step that writes into the folder calls it
-// first.
-func CheckWorkDir(ctx context.Context, worktree, runID string) (*steps.Outcome, error) {
+// (PrepareWorkDir), and the folder sub inside it when given, and checks that
+// git tracks no file in it and ignores it, so a run file never changes a
+// tracked file or shows as a change. No folder on the way, from .prodcaptain to
+// sub, may be a symbolic link, which would send a write elsewhere; a file in
+// it is written by rename (stateio), which replaces a link rather than follow
+// it. A problem is a failed outcome, with the recovery and the resume of the
+// run; nil means the folder is ready. Every step that writes into the folder
+// calls it first.
+func CheckWorkDir(ctx context.Context, worktree, runID, sub string) (*steps.Outcome, error) {
 	workDir := filepath.Dir(handoff.Rel(runID))
+	dirs := filepath.Join(workDir, sub)
+	rel := ""
+	for _, part := range strings.Split(dirs, string(filepath.Separator)) {
+		rel = filepath.Join(rel, part)
+		info, err := os.Lstat(filepath.Join(worktree, rel))
+		if errors.Is(err, fs.ErrNotExist) {
+			break // made below, as a folder
+		}
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			o := steps.Failed(rel+" is a symbolic link, in the way to the folder where the agent writes its run files, so a write could change a file outside it",
+				"remove the link with `rm "+rel+"` in the worktree, then `prodcaptain resume "+runID+"`")
+			return &o, nil
+		}
+	}
 	if err := PrepareWorkDir(ctx, worktree, workDir); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(worktree, dirs), 0o700); err != nil {
 		return nil, err
 	}
 	// No ignore rule hides a file git tracks, so that cause comes first. In the

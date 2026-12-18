@@ -176,6 +176,20 @@ func TestFetchPR(t *testing.T) {
 	if res := x.run(t, PRName, "pr", "5"); res.Outcome.Status != steps.StatusOK || res.Captures["head_sha"] != head {
 		t.Errorf("resumed: %+v; want ok at %s", res, head)
 	}
+
+	// A branch origin deleted is not the head, though its stale tracking ref
+	// here still is; pushed again, the resume passes.
+	gittest.Git(t, x.worktree, "push", "-q", "origin", "--delete", "feat")
+	gittest.Git(t, x.worktree, "update-ref", "refs/remotes/origin/feat", head)
+	x.gh.Once(t, "pr view 5 --repo o/r", ghtest.Reply{Stdout: view("OPEN", false, head)})
+	if res := x.run(t, PRName, "pr", "5"); res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "origin/feat is not at the head "+head) {
+		t.Errorf("a branch origin deleted: %+v; want failed", res)
+	}
+	gittest.Git(t, x.worktree, "push", "-q", "origin", head+":refs/heads/feat")
+	x.gh.Once(t, "pr view 5 --repo o/r", ghtest.Reply{Stdout: view("OPEN", false, head)})
+	if res := x.run(t, PRName, "pr", "5"); res.Outcome.Status != steps.StatusOK || res.Captures["head_sha"] != head {
+		t.Errorf("pushed again, resumed: %+v; want ok at %s", res, head)
+	}
 }
 
 // fetch.issue checks the agents' run folder before it writes its copy, as
@@ -220,5 +234,49 @@ func TestFetchIssueWorkDir(t *testing.T) {
 	writeFile(t, filepath.Join(x.worktree, ".gitignore"), "!.prodcaptain/\n.prodcaptain/\n")
 	if res := x.run(t, IssueName, "issue", "23"); res.Outcome.Status != steps.StatusOK || read(t, copyPath) != issue {
 		t.Errorf("ignored again, resumed: %+v; want ok, with the copy written", res)
+	}
+
+	// A link at the copy's path, to a tracked file, is replaced by the copy,
+	// never followed.
+	readme := filepath.Join(x.worktree, "README.md")
+	was := read(t, readme)
+	if err := os.Remove(copyPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../../README.md", copyPath); err != nil {
+		t.Fatal(err)
+	}
+	if res := x.run(t, IssueName, "issue", "23"); res.Outcome.Status != steps.StatusOK || read(t, copyPath) != issue || read(t, readme) != was {
+		t.Errorf("a link at the copy's path: %+v; want ok, the copy in its place and README.md untouched", res)
+	}
+	if info, err := os.Lstat(copyPath); err != nil || info.Mode()&os.ModeSymlink != 0 {
+		t.Errorf("the copy (%v, %v); want a file, not a link", info, err)
+	}
+
+	// A run folder that links to a tracked folder is refused, and its tracked
+	// file left untouched; with the link removed, the resume writes the copy.
+	writeFile(t, filepath.Join(x.worktree, "docs", IssueFile), "tracked\n")
+	gittest.Git(t, x.worktree, "add", "docs")
+	gittest.Git(t, x.worktree, "commit", "-q", "-m", "docs")
+	runFolder := filepath.Dir(copyPath)
+	if err := os.RemoveAll(runFolder); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../docs", runFolder); err != nil {
+		t.Fatal(err)
+	}
+	res = x.run(t, IssueName, "issue", "23")
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, ".prodcaptain/runs/run-1 is a symbolic link") ||
+		!strings.Contains(res.Outcome.Next, "`rm .prodcaptain/runs/run-1`") || !strings.Contains(res.Outcome.Next, "prodcaptain resume run-1") {
+		t.Fatalf("a linked run folder: %+v; want failed, with the link's removal and a resume", res)
+	}
+	if got := read(t, filepath.Join(x.worktree, "docs", IssueFile)); got != "tracked\n" {
+		t.Errorf("docs/issue.json is %q; want it untouched", got)
+	}
+	if err := os.Remove(runFolder); err != nil {
+		t.Fatal(err)
+	}
+	if res := x.run(t, IssueName, "issue", "23"); res.Outcome.Status != steps.StatusOK || read(t, copyPath) != issue {
+		t.Errorf("the link removed, resumed: %+v; want ok, with the copy written", res)
 	}
 }

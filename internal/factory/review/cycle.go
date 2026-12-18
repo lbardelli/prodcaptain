@@ -18,6 +18,7 @@ import (
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/handoff"
+	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/factory/selection"
 	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/profile"
@@ -601,11 +602,15 @@ func (r *reviewRun) prompt() (steps.Result, error) {
 		input = append(input, e)
 	}
 	rel := InputRel(r.in.RunID(), n)
-	path := filepath.Join(r.in.ProjectRoot, rel)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return steps.Result{}, err
+	// The run folder's checks come first, so the input never changes a file
+	// git tracks; it is written by rename, which replaces a link.
+	if o, err := prompt.CheckWorkDir(r.ctx, r.in.ProjectRoot, r.in.RunID(), filepath.Base(filepath.Dir(rel))); err != nil || o != nil {
+		if err != nil {
+			return steps.Result{}, err
+		}
+		return steps.Result{Outcome: *o}, nil
 	}
-	if err := stateio.WriteJSONDurable(path, input); err != nil {
+	if err := stateio.WriteJSONDurable(filepath.Join(r.in.ProjectRoot, rel), input); err != nil {
 		return steps.Result{}, err
 	}
 	captures := map[string]string{"cycle": strconv.Itoa(n), "input": rel, "accepted_count": strconv.Itoa(len(input))}
