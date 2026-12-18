@@ -76,7 +76,18 @@ type tool struct {
 	// min, when set, is the lowest version that works, as X.Y.Z; an older
 	// tool, or one whose version can't be read, gets status missing.
 	min string
+	// pin, when set, is the only version a run uses, as X.Y.Z (J3.1, the
+	// pinned CLIs): another version, or one that can't be read, gets status
+	// missing.
+	pin string
 }
+
+// The agent CLI versions this release is tested with. #24 moves the Codex
+// pin to internal/agentcli/pins.go, and #32's install-cli installs both.
+const (
+	PinnedClaudeVersion = "2.1.332"
+	PinnedCodexVersion  = "0.177.4"
+)
 
 // ghInstallFix installs gh.
 const ghInstallFix = "install gh as its official instructions say: https://github.com/cli/cli#installation"
@@ -84,8 +95,10 @@ const ghInstallFix = "install gh as its official instructions say: https://githu
 var tools = []tool{
 	{name: "git", missing: StatusProblem, fix: "install git with xcode-select --install"},
 	{name: "gh", missing: StatusProblem, fix: ghInstallFix, min: MinGHVersion},
-	{name: "claude", missing: StatusProblem, fix: "install Claude Code as its official instructions say: https://docs.claude.com/en/docs/claude-code/setup"},
-	{name: "codex", missing: StatusProblem, fix: "install Codex as its official instructions say: https://github.com/openai/codex#installation"},
+	{name: "claude", missing: StatusProblem, pin: PinnedClaudeVersion,
+		fix: "install Claude Code " + PinnedClaudeVersion + " as its official instructions say: https://docs.claude.com/en/docs/claude-code/setup"},
+	{name: "codex", missing: StatusProblem, pin: PinnedCodexVersion,
+		fix: "install Codex " + PinnedCodexVersion + " as its official instructions say: https://github.com/openai/codex#installation"},
 	// Node builds the VS Code extension only, so a missing Node refuses nothing.
 	{name: "node", missing: StatusWarning, fix: "install Node 24 with the official macOS installer from https://nodejs.org (needed only to build the VS Code extension)"},
 }
@@ -104,7 +117,8 @@ func (t tool) find(e Env) (string, bool) {
 	return lookPath(t.name, e.Getenv("PATH"))
 }
 
-// check finds the tool on PATH and reports the first line of its --version.
+// check finds the tool on PATH and reports the first line of its --version,
+// which must be at least its min and exactly its pin.
 func (t tool) check(ctx context.Context, e Env) Result {
 	path, found := t.find(e)
 	if !found {
@@ -134,6 +148,11 @@ func (t tool) check(ctx context.Context, e Env) Result {
 	if t.min != "" && !atLeast(version, t.min) {
 		return problem(t.missing, fmt.Sprintf("%s at %s is %q, and ProdCaptain needs %s %s or later", t.name, path, version, t.name, t.min),
 			"upgrade "+t.name+" to "+t.min+" or later, "+strings.TrimPrefix(t.fix, "install "+t.name+" "))
+	}
+	if t.pin != "" {
+		if have := versionRe.FindString(version); have != t.pin {
+			return problem(t.missing, fmt.Sprintf("%s at %s is %q, and ProdCaptain runs only the pinned %s %s", t.name, path, version, t.name, t.pin), t.fix)
+		}
 	}
 	return Result{Status: StatusOK, Summary: fmt.Sprintf("%s at %s", version, path), Detail: map[string]string{"path": path, "version": version}}
 }

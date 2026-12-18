@@ -2,6 +2,8 @@ package fetch
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -94,9 +96,10 @@ func TestFetchIssue(t *testing.T) {
 	if err := json.Unmarshal([]byte(read(t, filepath.Join(x.runDir, IssueMetaFile))), &meta); err != nil {
 		t.Fatal(err)
 	}
-	if meta.FactoryItem == nil || *meta.FactoryItem != "eb2f2e4/stage2" || !reflect.DeepEqual(meta.Sources, []string{"docs/plans/p.md", "docs/plans/q.md"}) ||
-		meta.SHA256 != res.Captures["sha256"] || len(meta.SHA256) != 64 {
-		t.Errorf("meta %+v; want the marker, both sources and the sha256", meta)
+	sum := sha256.Sum256(issue)
+	if want := hex.EncodeToString(sum[:]); meta.FactoryItem == nil || *meta.FactoryItem != "eb2f2e4/stage2" ||
+		!reflect.DeepEqual(meta.Sources, []string{"docs/plans/p.md", "docs/plans/q.md"}) || meta.SHA256 != want || res.Captures["sha256"] != want {
+		t.Errorf("meta %+v, captured sha256 %q; want the marker, both sources and the sha256 %s of gh's answer", meta, res.Captures["sha256"], want)
 	}
 
 	// An answer without a body is not an issue: the step fails with a check.

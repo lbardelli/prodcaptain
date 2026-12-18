@@ -217,6 +217,10 @@ func TestCheckRequiresApproval(t *testing.T) {
 	x := setup(t, true)
 	x.issue(t)
 	says(t, "no contract", x.run(t, CheckName), steps.StatusBlocked, "missing contract", "cite them in its Contract refs")
+	// with.contract, even approved, is checked besides the issue's refs and
+	// never stands in for them, as preflight's contracts.approved has it.
+	x.approval(t, true, nil, journeys)
+	says(t, "only with.contract", x.run(t, CheckName, "contract", journeys), steps.StatusBlocked, "missing contract", "cite them in its Contract refs")
 
 	x.issue(t, arch)
 	says(t, "unapproved", x.run(t, CheckName), steps.StatusBlocked, "the cited contract "+arch+" is not approved at its current revision")
@@ -242,6 +246,9 @@ func TestCheckRequiresApproval(t *testing.T) {
 	if res := x.run(t, CheckName); res.Outcome.Status != steps.StatusOK {
 		t.Fatalf("approved through its git blob: %+v; want ok", res)
 	}
+	if res := x.run(t, CheckName, "contract", journeys); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("a cited contract and an approved with.contract: %+v; want ok", res)
+	}
 }
 
 // The check before the commit: every contract must still be at the revision
@@ -259,8 +266,30 @@ func TestCheckImplementedDrift(t *testing.T) {
 	if out := x.checkFile(t); out.Contract == nil || out.Contract.Path != journeys || out.Contract.SHA256 != x.sha(t, journeys) {
 		t.Errorf("contract.json %+v; want the given contract at its revision", out.Contract)
 	}
+	// The check before the commit has the contracts the implementer was given,
+	// or it parks: with.contract left out or changed, a ref cited or dropped.
+	says(t, "with.contract left out", x.run(t, CheckName, "implemented", "true"), steps.StatusBlocked,
+		"the contract "+journeys+" the implementer was given is not checked before the commit", "check the same contracts", "prodcaptain abandon run-1")
+	says(t, "with.contract changed", x.run(t, CheckName, "contract", adr, "implemented", "true"), steps.StatusBlocked,
+		"the contract "+journeys+" the implementer was given is not checked", "the contract "+adr+" was not given to the implementer")
+	x.issue(t, arch, adr)
+	says(t, "a ref cited later", x.run(t, CheckName, "contract", journeys, "implemented", "true"), steps.StatusBlocked,
+		"the cited contract "+adr+" was not given to the implementer")
+	x.issue(t)
+	says(t, "a ref dropped", x.run(t, CheckName, "contract", journeys, "implemented", "true"), steps.StatusBlocked,
+		"the cited contract "+arch+" the implementer was given is not checked before the commit")
+	// Back to the contracts the implementer was given, it passes.
+	x.issue(t, arch)
 	if res := x.run(t, CheckName, "contract", journeys, "implemented", "true"); res.Outcome.Status != steps.StatusOK {
 		t.Fatalf("unchanged before the commit: %+v", res)
+	}
+	if res := x.run(t, CheckName); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("a first check without with.contract: %+v", res)
+	}
+	says(t, "with.contract added", x.run(t, CheckName, "contract", journeys, "implemented", "true"), steps.StatusBlocked,
+		"the contract "+journeys+" was not given to the implementer")
+	if res := x.run(t, CheckName, "contract", journeys); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("the first check again, with with.contract: %+v", res)
 	}
 
 	was := x.sha(t, arch)

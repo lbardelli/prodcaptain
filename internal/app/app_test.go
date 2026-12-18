@@ -269,9 +269,9 @@ func TestDoctor(t *testing.T) {
 		t.Errorf("codex missing: exit %d, stdout %q, stderr %q; want the problem and its fix", code, stdout, stderr)
 	}
 
-	stub("codex", "codex-cli 0.130.0")
+	stub("codex", "codex-cli 0.177.4")
 	code, stdout, stderr = doctorCmd()
-	if code != 0 || !strings.Contains(stdout, "ok       tool.codex: codex-cli 0.130.0 at ") || !strings.HasSuffix(stdout, "0 problems, 3 warnings\n") || stderr != "" {
+	if code != 0 || !strings.Contains(stdout, "ok       tool.codex: codex-cli 0.177.4 at ") || !strings.HasSuffix(stdout, "0 problems, 3 warnings\n") || stderr != "" {
 		t.Errorf("codex installed: exit %d, stdout %q, stderr %q; want exit 0 with warnings only", code, stdout, stderr)
 	}
 }

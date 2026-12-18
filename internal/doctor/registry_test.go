@@ -155,13 +155,30 @@ func TestPreflightRoleTools(t *testing.T) {
 	}
 	getenv, stub := e.Getenv, filepath.Join(stubTools(t, map[string]string{"codex": "codex-cli 0.177.4"}), "codex")
 	e.Getenv = func(k string) string {
-		if k == "PRODCAPTAIN_CODEX" {
+		if k == "PRODCAPTAIN_"+strings.ToUpper(filepath.Base(stub)) {
 			return stub
 		}
 		return getenv(k)
 	}
 	if o := check("reviewer"); o.Status != steps.StatusOK {
 		t.Errorf("reviewer on PRODCAPTAIN_CODEX: %+v; want ok", o)
+	}
+
+	// A CLI found, but not at its pin, parks the run with the pinned install
+	// as its fix; at the pin, it passes again (J3.1, the pinned CLIs).
+	for _, c := range []struct{ name, version, pin string }{
+		{"claude", "2.1.331 (Claude Code)", PinnedClaudeVersion}, {"codex", "codex-cli 0.178.0", PinnedCodexVersion}, {"codex", "codex-cli dev", PinnedCodexVersion},
+	} {
+		role := map[string]string{"claude": "implementer", "codex": "reviewer"}[c.name]
+		stub = filepath.Join(stubTools(t, map[string]string{c.name: c.version}), c.name)
+		if o := check(role); o.Status != steps.StatusBlocked || !strings.Contains(o.Reason, "tool."+c.name+": "+c.name+" at "+stub+" is \""+c.version+"\", and ProdCaptain runs only the pinned "+c.name+" "+c.pin) ||
+			!strings.Contains(o.Next, " "+c.pin+" as its official instructions say") {
+			t.Errorf("%s %q: %+v; want blocked, naming the pin and its install", c.name, c.version, o)
+		}
+		stub = filepath.Join(stubTools(t, map[string]string{c.name: c.name + " " + c.pin}), c.name)
+		if o := check(role); o.Status != steps.StatusOK {
+			t.Errorf("%s at its pin: %+v; want ok", c.name, o)
+		}
 	}
 }
 

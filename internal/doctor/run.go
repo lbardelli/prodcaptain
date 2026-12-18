@@ -57,28 +57,41 @@ func childEnv(e Env) []string {
 	return env
 }
 
-// ghScope is a check that gh is signed in with a token that has scope. Its
-// fix names the gh command that adds it.
+// ghHost is the host gh reaches for a profile's owner/name repository:
+// GH_HOST, else github.com, as gh decides.
+func ghHost(e Env) string {
+	if h := e.Getenv("GH_HOST"); h != "" {
+		return h
+	}
+	return "github.com"
+}
+
+// ghScope is a check that gh's active account on the host the run reaches
+// (ghHost) is signed in with a token that has scope. Another account, or
+// another host, never counts: gh runs as the active account. Its fix names
+// the gh command that adds the scope.
 func ghScope(scope, why string) func(context.Context, Env) Result {
 	return func(ctx context.Context, e Env) Result {
 		path, found := tool{name: "gh"}.find(e)
 		if !found {
 			return problem(StatusProblem, "gh not found on PATH", ghInstallFix)
 		}
+		host := ghHost(e)
 		ctx, cancel := context.WithTimeout(ctx, versionTimeout)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, path, "auth", "status") // #nosec G204 -- gh, or the program its override names
+		cmd := exec.CommandContext(ctx, path, "auth", "status", "--active", "--hostname", host) // #nosec G204 -- gh, or the program its override names
 		cmd.Env = childEnv(e)
 		cmd.WaitDelay = versionWaitDelay
 		// gh prints the status to stdout or stderr, as its version decides.
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return problem(StatusProblem, "gh is not signed in to GitHub: gh auth status failed: "+firstLine(string(out), err), "sign in with gh auth login")
+			return problem(StatusProblem, "gh is not signed in to "+host+": gh auth status failed: "+firstLine(string(out), err), "sign in with gh auth login --hostname "+host)
 		}
 		if !strings.Contains(string(out), "'"+scope+"'") {
-			return problem(StatusProblem, fmt.Sprintf("gh's token lacks the %s scope, which %s needs", scope, why), "add it with gh auth refresh -s "+scope)
+			return problem(StatusProblem, fmt.Sprintf("the token of gh's active account on %s lacks the %s scope, which %s needs", host, scope, why),
+				"add it with gh auth refresh --hostname "+host+" -s "+scope+", or switch to an account that has it with gh auth switch --hostname "+host)
 		}
-		return ok(fmt.Sprintf("gh is signed in with the %s scope", scope))
+		return ok(fmt.Sprintf("gh's active account on %s is signed in with the %s scope", host, scope))
 	}
 }
 
@@ -129,9 +142,11 @@ func checkRequiredChecks(_ context.Context, e Env) Result {
 }
 
 // checkContracts: every contract the run's issue (Env.Issue) cites is
-// approved at its current revision, by contract.check's rule (contract.
-// Evaluate), against the project's approved manifests. The issue is read from
-// GitHub, as the run has not fetched it yet.
+// approved at its current revision (J3.1), against the project's approved
+// manifests: an unchanged cited revision passes only when it is approved, with
+// or without the profile's require_contract_approval, which decides only
+// whether an issue must cite one. The issue is read from GitHub, as the run
+// has not fetched it yet.
 func checkContracts(ctx context.Context, e Env) Result {
 	if e.Issue == "" || e.RunDir == "" {
 		return problem(StatusProblem, "the contracts check needs the run's issue and its run folder", "pass with.issue to preflight.run in the workflow")
@@ -173,7 +188,7 @@ func checkContracts(ctx context.Context, e Env) Result {
 		return problem(StatusProblem, "cannot read the contract approvals: "+err.Error(), "make "+contract.ApprovalsDir(e.Home, p.ID)+" readable")
 	}
 	refs := contract.Refs(*shape.Body)
-	_, blockers, err := contract.Evaluate(p.Worktree, refs, approved, pr.RequireContractApproval)
+	_, blockers, err := contract.Evaluate(p.Worktree, refs, approved, true)
 	if err != nil {
 		return problem(StatusProblem, "cannot read a cited contract: "+err.Error(), "make the cited contract documents readable")
 	}

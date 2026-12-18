@@ -53,10 +53,10 @@ prodcaptain doctor --json
 | `platform` | macOS on Apple silicon | — |
 | `tool.git` | `git` on your `PATH`, and its version | `xcode-select --install` |
 | `tool.gh` | `gh` on your `PATH`, at version 2.72.0 or later | `gh`'s official install instructions, or the upgrade |
-| `gh.auth` | `gh auth status`: `gh` is signed in, with the `repo` scope | `gh auth login`, or `gh auth refresh -s repo` |
-| `gh.project` | `gh`'s token has the `project` scope, which placing issues on a GitHub Project needs | `gh auth refresh -s project` |
-| `tool.claude` | `claude` on your `PATH`, and its version | Claude Code's official install instructions |
-| `tool.codex` | `codex` on your `PATH`, and its version. A copy inside the VS Code OpenAI extension doesn't count. | Codex's official install instructions |
+| `gh.auth` | `gh auth status --active --hostname <host>`: `gh`'s active account on the host your runs reach (`GH_HOST`, else `github.com`) is signed in, with the `repo` scope. Another account, or another host, doesn't count. | `gh auth login --hostname <host>`, `gh auth refresh --hostname <host> -s repo`, or `gh auth switch --hostname <host>` to an account that has it |
+| `gh.project` | the token of `gh`'s active account on that host has the `project` scope, which placing issues on a GitHub Project needs | `gh auth refresh --hostname <host> -s project`, or `gh auth switch --hostname <host>` |
+| `tool.claude` | `claude` on your `PATH`, at the pinned version, 2.1.332. Another version is a problem. | Claude Code's official install instructions, for that version |
+| `tool.codex` | `codex` on your `PATH`, at the pinned version, 0.177.4. Another version is a problem, and a copy inside the VS Code OpenAI extension doesn't count. | Codex's official install instructions, for that version |
 | `tool.node` | `node` on your `PATH`. It builds the VS Code extension only, so a missing Node is a warning. | Node 24 from the official macOS installer at nodejs.org |
 | `profiles` | each profile in `~/.prodcaptain/projects/` is valid, and its worktree exists. No profile at all is a warning. | the file and field to correct, or `prodcaptain profile import` |
 | `leak_check` | the leak check below, on the checkout you run `doctor` in, when that checkout is ProdCaptain's source (its `go.mod` declares `module prodcaptain`). Anywhere else it is skipped. A match is listed by path, line and source (staged or working copy); a checkout git can't inspect is a problem. | as `doctor --leak-check` gives it |

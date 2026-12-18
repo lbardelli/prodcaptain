@@ -103,10 +103,11 @@ type CheckOutput struct {
 // It never asks: the contracts pass, or the run parks as blocked, with one
 // action per blocker. A resume runs the check again.
 //
-// With implemented "true" (the check before the commit), every contract must
-// still be at the revision the first check gave the implementer
-// (<run>/contract-staged.json, written by a passing check without it); a
-// later revision blocks even when it is approved.
+// With implemented "true" (the check before the commit), the contracts must
+// be the ones the first check gave the implementer, each still at that
+// revision (<run>/contract-staged.json, written by a passing check without
+// it); a later revision blocks even when it is approved, and so does a
+// contract only one of the two checks has.
 //
 // It writes <run>/contract.json (CheckOutput). Captures: refs, the number of
 // contracts the issue cites.
@@ -150,7 +151,8 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 			blockers = append(blockers, Blocker{"the contract " + path + " is not approved at its current revision", approveNext(path)})
 		}
 	}
-	if strict && out.Contract == nil && len(refs) == 0 {
+	// with.contract is checked besides the issue's refs, never in their place.
+	if strict && len(refs) == 0 {
 		blockers = append(blockers, Blocker{"missing contract: the issue cites none, and " + r.profile.Path + " requires an approved one",
 			"plan the issue from approved contracts and cite them in its Contract refs section"})
 	}
@@ -185,8 +187,9 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 	return res, nil
 }
 
-// drift names each contract whose revision is not the one the staged check
-// gave the implementer.
+// drift names each contract that is not the one the staged check gave the
+// implementer: a revision that changed, and a contract (with.contract or a
+// cited ref) that only one of the two checks has.
 func (r *run) drift(staged string, now CheckOutput) ([]Blocker, error) {
 	data, err := os.ReadFile(staged) // #nosec G304 -- the run's own folder
 	if errors.Is(err, fs.ErrNotExist) {
@@ -206,19 +209,46 @@ func (r *run) drift(staged string, now CheckOutput) ([]Blocker, error) {
 			Next:   "restore " + path + " to that revision, or " + r.in.AbandonThenRerun(),
 		})
 	}
-	if was.Contract != nil && now.Contract != nil && was.Contract.SHA256 != now.Contract.SHA256 {
+	other := func(what, path, reason string) {
+		blockers = append(blockers, Blocker{
+			Reason: fmt.Sprintf("the %s %s %s", what, path, reason),
+			Next:   "check the same contracts before the implementer and before the commit, or " + r.in.AbandonThenRerun(),
+		})
+	}
+	switch {
+	case was.Contract == nil && now.Contract != nil:
+		other("contract", now.Contract.Path, "was not given to the implementer")
+	case was.Contract != nil && now.Contract == nil:
+		other("contract", was.Contract.Path, "the implementer was given is not checked before the commit")
+	case was.Contract != nil && was.Contract.Path != now.Contract.Path:
+		other("contract", was.Contract.Path, "the implementer was given is not checked before the commit")
+		other("contract", now.Contract.Path, "was not given to the implementer")
+	case was.Contract != nil && was.Contract.SHA256 != now.Contract.SHA256:
 		changed(now.Contract.Path, was.Contract.SHA256)
 	}
+	given := map[string]*string{}
+	for _, ref := range was.Refs {
+		given[ref.Path] = ref.Current
+	}
+	current := map[string]bool{}
 	for _, ref := range now.Refs {
-		for _, old := range was.Refs {
-			if old.Path == ref.Path && !sameSHA(old.Current, ref.Current) {
-				from := "none"
-				if old.Current != nil {
-					from = *old.Current
-				}
-				changed(ref.Path, from)
-				break
+		current[ref.Path] = true
+		old, ok := given[ref.Path]
+		switch {
+		case !ok:
+			other("cited contract", ref.Path, "was not given to the implementer")
+		case !sameSHA(old, ref.Current):
+			from := "none"
+			if old != nil {
+				from = *old
 			}
+			changed(ref.Path, from)
+		}
+	}
+	for _, ref := range was.Refs {
+		if !current[ref.Path] {
+			other("cited contract", ref.Path, "the implementer was given is not checked before the commit")
+			current[ref.Path] = true // named once
 		}
 	}
 	return blockers, nil
