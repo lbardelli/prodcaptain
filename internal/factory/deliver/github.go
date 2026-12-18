@@ -129,7 +129,6 @@ func (d *delivery) delivered(p PR, result string) (steps.Result, error) {
 // (OldFactory #126). The reviewer reads the evidence here.
 func body(issue int, h handoff.Handoff) string {
 	var b strings.Builder
-	b.WriteString(bodyStart + "\n")
 	if issue != 0 {
 		fmt.Fprintf(&b, "Closes #%d\n\n", issue)
 	}
@@ -154,8 +153,9 @@ func body(issue int, h handoff.Handoff) string {
 			b.WriteString("None.\n")
 		}
 	}
-	b.WriteString(bodyEnd + "\n")
-	return b.String()
+	// A marker quoted in the handoff's text would cut the block short, so
+	// it is written escaped: the block is always found whole.
+	return bodyStart + "\n" + quoteMarkers.Replace(b.String()) + bodyEnd + "\n"
 }
 
 // The markers around the part of a pull request's body that deliver.pr writes.
@@ -165,18 +165,35 @@ const (
 	bodyEnd   = "<!-- /prodcaptain:handoff -->"
 )
 
+// quoteMarkers escapes each marker in the handoff's text, as <!-\-, which
+// Markdown shows as <!-- outside code.
+var quoteMarkers = strings.NewReplacer(
+	bodyStart, strings.Replace(bodyStart, "<!--", "<!-\\-", 1),
+	bodyEnd, strings.Replace(bodyEnd, "<!--", "<!-\\-", 1))
+
+// HandoffBlock is where the marked block deliver.pr writes sits in a pull
+// request's body, markers included: the last start marker before the first
+// end marker. ok is false when the body has none.
+func HandoffBlock(text string) (start, end int, ok bool) {
+	j := strings.Index(text, bodyEnd)
+	if j < 0 {
+		return 0, 0, false
+	}
+	i := strings.LastIndex(text[:j], bodyStart)
+	if i < 0 {
+		return 0, 0, false
+	}
+	return i, j + len(bodyEnd), true
+}
+
 // reconciled is current with its marked block replaced by block, or with
-// block appended when it has none, and whether that changes it. The block is
-// the last start marker before the first end marker.
+// block appended when it has none, and whether that changes it.
 func reconciled(current, block string) (string, bool) {
-	if j := strings.Index(current, bodyEnd); j >= 0 {
-		if i := strings.LastIndex(current[:j], bodyStart); i >= 0 {
-			end := j + len(bodyEnd)
-			if normalized(current[i:end]) == normalized(block) {
-				return current, false
-			}
-			return current[:i] + strings.TrimSpace(block) + current[end:], true
+	if i, end, ok := HandoffBlock(current); ok {
+		if normalized(current[i:end]) == normalized(block) {
+			return current, false
 		}
+		return current[:i] + strings.TrimSpace(block) + current[end:], true
 	}
 	if strings.TrimSpace(current) == "" {
 		return block, true

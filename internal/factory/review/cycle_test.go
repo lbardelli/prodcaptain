@@ -561,13 +561,15 @@ func TestReadinessRefusesUnresolved(t *testing.T) {
 		}
 	}
 	// A delivered remediation adds its evidence after the PR body's, which
-	// stays, deliver.pr's markers being no content of it.
+	// stays. With deliver.pr's marked block in the body, only the block is
+	// read: the sections of an earlier description around it are not.
 	r.record(t, RemediationFile(2), map[string]any{"cycle": 2, "addressed_ids": []string{f2}, "commit": head(t, r.worktree), "checks_ref": "checks/x", "operator_actions": []string{}})
 	writeFile(t, filepath.Join(r.in.RunDir, RemediationHandoffFile(2)),
 		`{"status":"done","reason":null,"summary":"redacted","addressed_ids":["F-2"],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],
   "guide_disposition":{"status":"not_needed","detail":"no flag changes"},"production_evidence":[{"requirement":"SEC-3","verification":"go-test TestRedacts","result":"the log holds no key"}],"release_checks_due":[]}`)
 	writeFile(t, filepath.Join(r.in.RunDir, fetch.PRBodyFile),
-		"<!-- prodcaptain:handoff -->\n## User guide\nupdated: Security: redaction\n\n## Production evidence\n- P8 redaction: TestRedacts (go-test)\n<!-- /prodcaptain:handoff -->\n\nOperator notes.\n")
+		"## User guide\nupdated: an earlier guide\n\n## Production evidence\n- P1 stale: TestOld\n\n"+
+			"<!-- prodcaptain:handoff -->\n## User guide\nupdated: Security: redaction\n\n## Production evidence\n- P8 redaction: TestRedacts (go-test)\n<!-- /prodcaptain:handoff -->\n\nOperator notes.\n")
 	comment = r.ok(t, ReadinessName, nil).Captures["comment"]
 	if want := "### User guide\n- PR body: updated: Security: redaction\n- remediation cycle 2: no change needed: no flag changes\n\n" +
 		"### Production evidence\n- PR body: P8 redaction: TestRedacts (go-test)\n- remediation cycle 2: SEC-3: go-test TestRedacts: the log holds no key\n\n"; !strings.Contains(comment, want) {

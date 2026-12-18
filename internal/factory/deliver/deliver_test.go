@@ -905,6 +905,36 @@ func TestPRReuse(t *testing.T) {
 	}
 }
 
+// A handoff that quotes the markers, as one describing deliver.pr would, still
+// gives a block that is found whole: the body it wrote is not edited again, and
+// nothing of it is left outside the block.
+func TestPRBodyQuotesMarkers(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.ok(t, BranchName, f.branchInput(), "created")
+	writeFile(t, filepath.Join(f.runDir, handoff.File),
+		`{"status": "done", "reason": null, "summary": "It writes <!-- prodcaptain:handoff -->, then <!-- /prodcaptain:handoff --> last.", "addressed_ids": [], "db_changes": [], "operator_actions": [],
+  "assumptions": [{"text": "the end is <!-- /prodcaptain:handoff -->", "source": null}], "follow_ups": [],
+  "guide_disposition": {"status": "not_needed", "detail": "none"}, "production_evidence": [], "release_checks_due": []}`)
+	in := f.input("pr", "issue", "7", "title", "Add a thing!")
+
+	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: listedWith(3, "OPEN", "main", false, "Notes.")})
+	f.ok(t, PRName, in, "reused")
+	calls := f.gh.Calls(t)
+	written := calls[len(calls)-1].Stdin
+	if n, m := strings.Count(written, "<!-- prodcaptain:handoff -->"), strings.Count(written, "<!-- /prodcaptain:handoff -->"); n != 1 || m != 1 || !strings.HasSuffix(written, "<!-- /prodcaptain:handoff -->\n") {
+		t.Fatalf("body %q has %d start and %d end markers; want one each, the end last", written, n, m)
+	}
+	if !strings.Contains(written, "It writes <!-\\- prodcaptain:handoff -->, then <!-\\- /prodcaptain:handoff --> last.") {
+		t.Errorf("body %q; want the quoted markers escaped", written)
+	}
+	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: listedWith(3, "OPEN", "main", false, written)})
+	f.ok(t, PRName, in, "reused")
+	if n := f.count(t, "pr edit"); n != 1 {
+		t.Errorf("gh pr edit ran %d times; want once, not again for the body it wrote", n)
+	}
+}
+
 const (
 	marker     = "<!-- factory:run-1:readiness:1 -->"
 	listPrefix = "api --include --paginate repos/o/r/issues/12/comments"

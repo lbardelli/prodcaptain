@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"prodcaptain/internal/factory/checks"
+	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/selection"
@@ -26,7 +27,8 @@ import (
 //     evidence and the release checks still due. A run with no handoff of its
 //     own, as when it reviews a PR it did not deliver (J4.3), also shows the
 //     user guide and production evidence sections of the PR body fetch.pr
-//     recorded, as the author states them, before its remediations';
+//     recorded, as the author states them, before its remediations'. When
+//     the body has deliver.pr's marked block, only the block is read;
 //   - the run's assumptions and follow-ups, each with its origin;
 //   - the review's independence, and why it is reduced.
 //
@@ -90,6 +92,11 @@ func Comment(runDir string, s Summary, f *Findings, c *Cycle, tree string, found
 	ownHandoff := len(sources) > 0 && sources[0].origin == HandoffOrigin
 	if data, err := os.ReadFile(filepath.Join(runDir, fetch.PRBodyFile)); !ownHandoff && err == nil {
 		text := string(data)
+		// The block deliver.pr writes holds the delivered evidence; anything
+		// around it, such as an earlier description, is not read.
+		if i, end, ok := deliver.HandoffBlock(text); ok {
+			text = text[i:end]
+		}
 		stated := "not stated"
 		if lines, _ := prSection(text, "User guide"); len(lines) > 0 {
 			stated = oneLine(strings.Join(lines, " "))
