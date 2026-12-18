@@ -1,7 +1,9 @@
 package app
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"runtime/debug"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"prodcaptain/internal/doctor"
 	engine "prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/profile"
@@ -155,6 +158,10 @@ func (a *app) runStart(home string, f runFlags) (any, error) {
 	if err != nil && run.ID != "" {
 		return nil, runError(err, run.ID)
 	}
+	var refused *Error
+	if errors.As(err, &refused) {
+		return nil, refused
+	}
 	if err != nil {
 		return nil, errf(KindInvalidInput, "%v", err)
 	}
@@ -214,7 +221,31 @@ func (a *app) runSpec(home, id string) (runs.Spec, error) {
 	return runs.Spec{
 		Home: home, Content: a.env.content, Project: p.ID, Worktree: p.Worktree,
 		Pins: profile.NewPins(resolved, p.Doc), Version: binaryVersion(), Commit: binaryCommit(),
+		Prerequisites: a.prerequisites(home, p.Worktree),
 	}, nil
+}
+
+// prerequisites runs a workflow's prerequisites when a run of the project in
+// worktree starts, from the registry doctor runs. Each warning and problem is
+// shown with its fix. A problem refuses the start, with the findings as the
+// error's detail; a warning refuses nothing.
+func (a *app) prerequisites(home, worktree string) func(string, []string) error {
+	return func(workflow string, ids []string) error {
+		rep, err := doctor.Default.Prerequisites(context.Background(), a.doctorEnv(home, worktree), ids)
+		if err != nil {
+			return errf(KindInvalidInput, "workflow %s: %v", workflow, err)
+		}
+		for _, c := range rep.Checks {
+			if c.Status == doctor.StatusWarning || c.Status == doctor.StatusProblem {
+				a.checkResult(c)
+			}
+		}
+		if rep.Problems > 0 {
+			return &Error{Kind: KindSetupProblem, Detail: rep,
+				Message: fmt.Sprintf("%s did not start: its prerequisites have %d problems; follow the fix under each, then start it again", workflow, rep.Problems)}
+		}
+		return nil
+	}
 }
 
 // runList runs `prodcaptain runs`.

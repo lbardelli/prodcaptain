@@ -3,6 +3,8 @@ package doctor
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,9 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"prodcaptain"
+	"prodcaptain/internal/engine/workflowcatalog"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/factory/sandbox/sandboxtest"
 	"prodcaptain/internal/profile"
+	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
 )
 
@@ -124,6 +129,46 @@ func TestDoctorAndPreflightShareRegistry(t *testing.T) {
 	// An unknown check is an error, not a pass.
 	if _, err := r.Preflight(env)(context.Background(), steps.Input{With: map[string]string{"checks": "nope", "class": ClassReadOnly}}); err == nil || !strings.Contains(err.Error(), `"nope"`) {
 		t.Errorf("unknown check: %v; want an error naming it", err)
+	}
+
+	// Run start gives doctor's result for the same entry. A prerequisite
+	// that is unknown, or that only a run can run, is an error naming it, and
+	// nothing runs.
+	start, err := r.Prerequisites(context.Background(), Env{Home: "/h"}, []string{"shared"})
+	if err != nil || len(start.Checks) != 1 || !reflect.DeepEqual(start.Checks[0], rep.Checks[0]) || start.Warnings != 1 {
+		t.Errorf("run start: %+v, %v; want doctor's result %+v", start, err, rep.Checks[0])
+	}
+	before := maps.Clone(calls)
+	for _, id := range []string{"nope", "run.only"} {
+		if _, err := r.Prerequisites(context.Background(), Env{}, []string{"shared", id}); err == nil || !strings.Contains(err.Error(), strconv.Quote(id)) {
+			t.Errorf("prerequisite %s: %v; want an error naming it", id, err)
+		}
+	}
+	if !maps.Equal(calls, before) {
+		t.Errorf("refused prerequisites ran checks: %v, was %v", calls, before)
+	}
+}
+
+// Every shipped workflow's prerequisites are checks run start can run.
+func TestShippedPrerequisites(t *testing.T) {
+	t.Parallel()
+	files, err := fs.Glob(prodcaptain.Content, "workflows/*.yaml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no shipped workflows: %v", err)
+	}
+	for _, file := range files {
+		def, err := workflowcatalog.Parse(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids, err := runs.Prerequisites(prodcaptain.Content, def.LogicalName)
+		if err != nil {
+			t.Errorf("%s: %v", file, err)
+			continue
+		}
+		if err := Default.CheckPrerequisites(ids); err != nil {
+			t.Errorf("%s: %v", file, err)
+		}
 	}
 }
 

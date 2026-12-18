@@ -13,8 +13,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"prodcaptain/internal/engine/config"
 	"prodcaptain/internal/engine/loader"
@@ -72,44 +75,72 @@ type Spec struct {
 	Pins            profile.Pins
 	Version, Commit string
 	Parent          string
+	// Prerequisites runs the checks the workflow's prerequisites field lists,
+	// before anything is written: an error refuses the start, and no run
+	// folder is made. Nil runs none.
+	Prerequisites func(workflow string, ids []string) error
 }
 
 // RunsDir is the folder of every project's runs.
 func RunsDir(home string) string { return filepath.Join(home, "runs") }
 
-// check refuses a spec no run can start from: a run keeps its workflow,
-// parameters and pins, so one its driver refuses could never start. It writes
-// nothing, and returns the workflow's path in the content.
-func (s Spec) check() (file string, err error) {
-	if !validName(s.Project) {
-		return "", fmt.Errorf("invalid project id %q", s.Project)
-	}
-	if info, err := os.Stat(s.Worktree); err != nil || !info.IsDir() {
-		return "", fmt.Errorf("the worktree %s is not a folder", s.Worktree)
-	}
-	if file, err = findWorkflow(s.Content, s.Workflow); err != nil {
+// start refuses a spec no run can start from, then runs the workflow's
+// prerequisites. It writes nothing, and returns the workflow's path in the
+// content.
+func (s Spec) start() (file string, err error) {
+	file, prerequisites, err := s.check()
+	if err != nil {
 		return "", err
 	}
-	if err := checkParams(s.Content, file, s.Params); err != nil {
-		return "", err
-	}
-	if _, err := config.FromPins(s.Pins.Effective().Roles); err != nil {
-		return "", fmt.Errorf("the run's pins, from the settings and profile: %w", err)
+	if s.Prerequisites != nil && len(prerequisites) > 0 {
+		if err := s.Prerequisites(s.Workflow, prerequisites); err != nil {
+			return "", err
+		}
 	}
 	return file, nil
+}
+
+// check refuses a spec no run can start from: a run keeps its workflow,
+// parameters and pins, so one its driver refuses could never start. It writes
+// nothing, and returns the workflow's path in the content and the
+// prerequisites it declares.
+func (s Spec) check() (file string, prerequisites []string, err error) {
+	if !validName(s.Project) {
+		return "", nil, fmt.Errorf("invalid project id %q", s.Project)
+	}
+	if info, err := os.Stat(s.Worktree); err != nil || !info.IsDir() {
+		return "", nil, fmt.Errorf("the worktree %s is not a folder", s.Worktree)
+	}
+	if file, err = findWorkflow(s.Content, s.Workflow); err != nil {
+		return "", nil, err
+	}
+	if prerequisites, err = checkWorkflow(s.Content, file, s.Params); err != nil {
+		return "", nil, err
+	}
+	if _, err := config.FromPins(s.Pins.Effective().Roles); err != nil {
+		return "", nil, fmt.Errorf("the run's pins, from the settings and profile: %w", err)
+	}
+	return file, prerequisites, nil
 }
 
 // Create makes a new run's folder before anything runs (ADR-003): the
 // snapshot of the content with its manifest, run.json and the first pins. Its
 // state says running, so a driver that never starts leaves it interrupted,
-// and resume starts it. The spec is checked before anything is written. The
-// folder is built under the project's staging folder, which Find and List
-// don't search, and moved into place whole.
+// and resume starts it. The spec is checked, and the workflow's prerequisites
+// run, before anything is written. The folder is built under the project's
+// staging folder, which Find and List don't search, and moved into place
+// whole.
 func Create(s Spec) (dir string, run Run, err error) {
-	file, err := s.check()
+	file, err := s.start()
 	if err != nil {
 		return "", Run{}, err
 	}
+	return create(s, file)
+}
+
+// create makes the folder of a run of the workflow at file, from a spec start
+// accepted.
+func create(s Spec, file string) (dir string, run Run, err error) {
 	run = Run{
 		ID: newID(), Workflow: s.Workflow, WorkflowFile: file,
 		Params: maps.Clone(s.Params), Version: s.Version, Commit: s.Commit,
@@ -182,18 +213,59 @@ var syncSnapshotPath = stateio.SyncDirectory
 // run there.
 const stagingDir = ".staging"
 
-// checkParams checks params against the parameters of the workflow at file in
-// content, as the run of it will.
-func checkParams(content fs.FS, file string, params map[string]string) error {
+// checkWorkflow checks the workflow at file in content, and params against
+// its parameters, as the run of it will, and returns the prerequisites it
+// declares.
+func checkWorkflow(content fs.FS, file string, params map[string]string) ([]string, error) {
 	data, err := fs.ReadFile(content, file)
 	if err != nil {
-		return fmt.Errorf("read the workflow: %w", err)
+		return nil, fmt.Errorf("read the workflow: %w", err)
 	}
 	workflow, err := loader.ParseWorkflowSource(data, file, loader.Options{})
 	if err != nil {
-		return fmt.Errorf("workflow %s: %w", file, err)
+		return nil, fmt.Errorf("workflow %s: %w", file, err)
 	}
-	return runner.ValidateParams(&workflow, params)
+	prerequisites, err := parsePrerequisites(data, file)
+	if err != nil {
+		return nil, err
+	}
+	return prerequisites, runner.ValidateParams(&workflow, params)
+}
+
+// Prerequisites returns the prerequisites the latest version of the workflow
+// in content declares: the IDs of the doctor checks a run of it needs before
+// it starts.
+func Prerequisites(content fs.FS, workflow string) ([]string, error) {
+	file, err := findWorkflow(content, workflow)
+	if err != nil {
+		return nil, err
+	}
+	data, err := fs.ReadFile(content, file)
+	if err != nil {
+		return nil, fmt.Errorf("read the workflow: %w", err)
+	}
+	return parsePrerequisites(data, file)
+}
+
+// parsePrerequisites reads a workflow's prerequisites field: a list of check
+// IDs, each named once. The engine ignores the field; whether each ID is a
+// check is for the registry that runs them.
+func parsePrerequisites(data []byte, file string) ([]string, error) {
+	var decl struct {
+		Prerequisites []string `yaml:"prerequisites"`
+	}
+	if err := yaml.Unmarshal(data, &decl); err != nil {
+		return nil, fmt.Errorf("workflow %s: prerequisites must be a list of check IDs: %w", file, err)
+	}
+	for i, id := range decl.Prerequisites {
+		switch {
+		case strings.TrimSpace(id) == "":
+			return nil, fmt.Errorf("workflow %s: prerequisites: entry %d is empty", file, i+1)
+		case slices.Contains(decl.Prerequisites[:i], id):
+			return nil, fmt.Errorf("workflow %s: prerequisites: %q is listed twice", file, id)
+		}
+	}
+	return decl.Prerequisites, nil
 }
 
 // ReadRun reads the run.json of the run folder dir.

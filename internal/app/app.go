@@ -241,24 +241,35 @@ func (a *app) doctor() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	rep := doctor.Default.Doctor(context.Background(), doctor.Env{
-		GOOS: a.env.goos, GOARCH: a.env.goarch, Getenv: a.env.getenv, Home: home, Dir: a.env.dir,
-		SandboxSelfTest: a.env.sandboxSelfTest,
-	})
+	rep := doctor.Default.Doctor(context.Background(), a.doctorEnv(home, ""))
 	for _, c := range rep.Checks {
-		a.text("%-8s %s: %s", c.Status, c.ID, c.Summary)
-		for _, p := range c.Problems {
-			if len(c.Problems) > 1 || p.Message != c.Summary {
-				a.text("           %s", p.Message)
-			}
-			a.text("           fix: %s", p.Fix)
-		}
+		a.checkResult(c)
 	}
 	a.text("%d problems, %d warnings", rep.Problems, rep.Warnings)
 	if rep.Problems > 0 {
 		return nil, &Error{Kind: KindSetupProblem, Message: fmt.Sprintf("doctor found %d problems: follow the fix under each", rep.Problems), Detail: rep}
 	}
 	return rep, nil
+}
+
+// doctorEnv is the machine the shared registry's checks read, for doctor and
+// run start. A worktree limits the profiles check to its project's profile.
+func (a *app) doctorEnv(home, worktree string) doctor.Env {
+	return doctor.Env{
+		GOOS: a.env.goos, GOARCH: a.env.goarch, Getenv: a.env.getenv, Home: home, Dir: a.env.dir,
+		Worktree: worktree, SandboxSelfTest: a.env.sandboxSelfTest,
+	}
+}
+
+// checkResult prints one check's result, and each problem with its fix.
+func (a *app) checkResult(c doctor.Result) {
+	a.text("%-8s %s: %s", c.Status, c.ID, c.Summary)
+	for _, p := range c.Problems {
+		if len(c.Problems) > 1 || p.Message != c.Summary {
+			a.text("           %s", p.Message)
+		}
+		a.text("           fix: %s", p.Fix)
+	}
 }
 
 // platformGuard refuses every command anywhere but macOS on Apple silicon,
