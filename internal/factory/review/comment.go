@@ -23,10 +23,10 @@ import (
 //   - every finding with its decision, a forced one with what it cites;
 //   - the delivery evidence (OldFactory #126) of the run's handoff and of each
 //     delivered remediation: the user guide's disposition, the production
-//     evidence and the release checks still due. A run with no handoff, as
-//     when it reviews a PR it did not deliver (J4.3), shows the user guide and
-//     production evidence sections of the PR body fetch.pr recorded, as the
-//     author states them;
+//     evidence and the release checks still due. A run with no handoff of its
+//     own, as when it reviews a PR it did not deliver (J4.3), also shows the
+//     user guide and production evidence sections of the PR body fetch.pr
+//     recorded, as the author states them, before its remediations';
 //   - the run's assumptions and follow-ups, each with its origin;
 //   - the review's independence, and why it is reduced.
 //
@@ -86,19 +86,22 @@ func Comment(runDir string, s Summary, f *Findings, c *Cycle, tree string, found
 	section("Findings", findings, "None.")
 
 	var guide, evidence, due []string
-	guideNone, evidenceNone := "Not recorded: the run has no handoff.", "None recorded."
 	sources := delivered(runDir)
-	if data, err := os.ReadFile(filepath.Join(runDir, fetch.PRBodyFile)); len(sources) == 0 && err == nil {
-		guideNone, evidenceNone = "Not stated in the PR body.", "Not stated in the PR body."
-		if lines, ok := prSection(string(data), "User guide"); ok && len(lines) > 0 {
-			guide = append(guide, PRBodyOrigin+": "+oneLine(strings.Join(lines, " ")))
+	ownHandoff := len(sources) > 0 && sources[0].origin == HandoffOrigin
+	if data, err := os.ReadFile(filepath.Join(runDir, fetch.PRBodyFile)); !ownHandoff && err == nil {
+		text := string(data)
+		stated := "not stated"
+		if lines, _ := prSection(text, "User guide"); len(lines) > 0 {
+			stated = oneLine(strings.Join(lines, " "))
 		}
-		if lines, ok := prSection(string(data), "Production evidence"); ok {
-			evidenceNone = "None."
-			for _, l := range lines {
-				if item, ok := strings.CutPrefix(l, "- "); ok {
-					evidence = append(evidence, PRBodyOrigin+": "+oneLine(item))
-				}
+		guide = append(guide, PRBodyOrigin+": "+stated)
+		lines, ok := prSection(text, "Production evidence")
+		if !ok {
+			evidence = append(evidence, PRBodyOrigin+": not stated")
+		}
+		for _, l := range lines {
+			if item, ok := strings.CutPrefix(l, "- "); ok {
+				evidence = append(evidence, PRBodyOrigin+": "+oneLine(item))
 			}
 		}
 	}
@@ -111,8 +114,8 @@ func Comment(runDir string, s Summary, f *Findings, c *Cycle, tree string, found
 			due = append(due, src.origin+": "+r.Line())
 		}
 	}
-	section("User guide", guide, guideNone)
-	section("Production evidence", evidence, evidenceNone)
+	section("User guide", guide, "Not recorded: the run has no handoff.")
+	section("Production evidence", evidence, "None recorded.")
 	section("Release checks due", due, "None.")
 
 	var assumptions, followUps []string
@@ -144,7 +147,8 @@ func Comment(runDir string, s Summary, f *Findings, c *Cycle, tree string, found
 const PRBodyOrigin = "PR body"
 
 // prSection is the non-blank lines of text's "## <title>" section, up to the
-// next heading, as deliver.pr writes the body, and whether text has one.
+// next heading, as deliver.pr writes the body, and whether text has one. An
+// HTML comment line, such as deliver.pr's markers, is no content.
 func prSection(text, title string) ([]string, bool) {
 	var lines []string
 	in, found := false, false
@@ -154,7 +158,7 @@ func prSection(text, title string) ([]string, bool) {
 		case strings.HasPrefix(l, "#"):
 			in = strings.EqualFold(l, "## "+title)
 			found = found || in
-		case in && l != "":
+		case in && l != "" && !strings.HasPrefix(l, "<!--"):
 			lines = append(lines, l)
 		}
 	}

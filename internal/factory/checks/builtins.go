@@ -293,9 +293,9 @@ func (r Runner) Require(ctx context.Context, in steps.Input) (steps.Result, erro
 // passed, or be NOT_APPLICABLE, on tree under the profile as it is now. It
 // returns the state of every check of the profile, optional ones included, and
 // of the secret scan, which always runs, as the same rule finds them. It also
-// returns a problem for each required check of the profile that didn't
-// pass, and one when no check is required, since a missing check is never a
-// pass (P8).
+// returns a problem for each required check of the profile and for the secret
+// scan, which is always required, that didn't pass, and one when no check is
+// required, since a missing check is never a pass (P8).
 func (r Runner) Certify(runDir, tree string) ([]Finding, []string, error) {
 	home, err := r.home()
 	if err != nil {
@@ -319,9 +319,13 @@ func (r Runner) Certify(runDir, tree string) ([]Finding, []string, error) {
 			}
 		}
 	}
-	found = append(found, find(runDir, tree, secretscan.CheckID, p.SHA256()))
+	scan := find(runDir, tree, secretscan.CheckID, p.SHA256())
+	found = append(found, scan)
+	if scan.State != statePass {
+		problems = append(problems, fmt.Sprintf("%s %s (%s)", scan.ID, scan.State, scan.Detail))
+	}
 	if required == 0 {
-		return found, []string{"no check is required in " + p.Path + ", and a missing check is never a pass"}, nil
+		problems = append(problems, "no check is required in "+p.Path+", and a missing check is never a pass")
 	}
 	return found, problems, nil
 }

@@ -35,9 +35,10 @@ var createdRE = regexp.MustCompile(`(https?://\S+/pull/([0-9]+))\s*$`)
 // origin that isn't github.repo is refused first: a branch of that name there
 // would be another one.
 // Its inputs: title; issue (optional), which the pull request closes; and
-// branch (optional), the run's by default. Its body is the run's handoff: a
-// reused one whose body differs, as after a rerun with a new handoff, gets the
-// run's body, and one that already has it is not written to.
+// branch (optional), the run's by default. Its body is the run's handoff,
+// between bodyStart and bodyEnd: a reused one whose block differs, as after a
+// rerun with a new handoff, gets the run's block, and everything outside it is
+// kept; one with no block gets it appended; one that has it is not written to.
 // Captures: number, url and result (created or reused).
 func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 	title := oneLine(d.in.With["title"])
@@ -74,10 +75,10 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 		switch {
 		case p.IsCrossRepository:
 		case p.open() && p.BaseRefName == d.base:
-			if normalized(p.Body) != normalized(text) {
+			if next, changed := reconciled(p.Body, text); changed {
 				if _, err := d.gh.Do(ctx, ghx.Request{
 					Args:  []string{"pr", "edit", strconv.Itoa(p.Number), "--repo", d.repo, "--body-file", "-"},
-					Stdin: []byte(text), Write: true,
+					Stdin: []byte(next), Write: true,
 				}); err != nil {
 					return steps.Result{}, err
 				}
@@ -122,12 +123,13 @@ func (d *delivery) delivered(p PR, result string) (steps.Result, error) {
 	return d.done(map[string]string{"number": strconv.Itoa(p.Number), "url": p.URL, "result": result})
 }
 
-// body is a pull request's body, from the agent's handoff: its summary, what
+// body is the marked block of a pull request's body, from the agent's handoff: its summary, what
 // happened to the user guide, the evidence of each production requirement, the
 // database changes, the operator's actions and the assumptions the agent made
 // (OldFactory #126). The reviewer reads the evidence here.
 func body(issue int, h handoff.Handoff) string {
 	var b strings.Builder
+	b.WriteString(bodyStart + "\n")
 	if issue != 0 {
 		fmt.Fprintf(&b, "Closes #%d\n\n", issue)
 	}
@@ -152,7 +154,34 @@ func body(issue int, h handoff.Handoff) string {
 			b.WriteString("None.\n")
 		}
 	}
+	b.WriteString(bodyEnd + "\n")
 	return b.String()
+}
+
+// The markers around the part of a pull request's body that deliver.pr writes.
+// Anything outside them, such as an operator's notes, is never changed.
+const (
+	bodyStart = "<!-- prodcaptain:handoff -->"
+	bodyEnd   = "<!-- /prodcaptain:handoff -->"
+)
+
+// reconciled is current with its marked block replaced by block, or with
+// block appended when it has none, and whether that changes it. The block is
+// the last start marker before the first end marker.
+func reconciled(current, block string) (string, bool) {
+	if j := strings.Index(current, bodyEnd); j >= 0 {
+		if i := strings.LastIndex(current[:j], bodyStart); i >= 0 {
+			end := j + len(bodyEnd)
+			if normalized(current[i:end]) == normalized(block) {
+				return current, false
+			}
+			return current[:i] + strings.TrimSpace(block) + current[end:], true
+		}
+	}
+	if strings.TrimSpace(current) == "" {
+		return block, true
+	}
+	return strings.TrimRight(current, "\r\n") + "\n\n" + block, true
 }
 
 // normalized is a pull request's body as compared: GitHub may store it with

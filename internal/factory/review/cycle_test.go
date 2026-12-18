@@ -20,6 +20,7 @@ import (
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/handoff"
+	"prodcaptain/internal/factory/secretscan"
 	"prodcaptain/internal/factory/selection"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/gitx/gittest"
@@ -552,17 +553,24 @@ func TestReadinessRefusesUnresolved(t *testing.T) {
 	comment := r.ok(t, ReadinessName, nil).Captures["comment"]
 	for _, want := range []string{
 		"- F-2 (low, `b.txt:2`): the key is logged, against SEC-3: accepted although the challenge rejected it, as it cites SEC-3; resolved\n",
-		"### User guide\n- PR body: not_needed: no command changes\n",
-		"### Production evidence\nNot stated in the PR body.\n",
+		"### User guide\n- PR body: not_needed: no command changes\n\n",
+		"### Production evidence\n- PR body: not stated\n\n",
 	} {
 		if !strings.Contains(comment, want) {
 			t.Errorf("the readiness comment lacks %q:\n%s", want, comment)
 		}
 	}
+	// A delivered remediation adds its evidence after the PR body's, which
+	// stays, deliver.pr's markers being no content of it.
+	r.record(t, RemediationFile(2), map[string]any{"cycle": 2, "addressed_ids": []string{f2}, "commit": head(t, r.worktree), "checks_ref": "checks/x", "operator_actions": []string{}})
+	writeFile(t, filepath.Join(r.in.RunDir, RemediationHandoffFile(2)),
+		`{"status":"done","reason":null,"summary":"redacted","addressed_ids":["F-2"],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],
+  "guide_disposition":{"status":"not_needed","detail":"no flag changes"},"production_evidence":[{"requirement":"SEC-3","verification":"go-test TestRedacts","result":"the log holds no key"}],"release_checks_due":[]}`)
 	writeFile(t, filepath.Join(r.in.RunDir, fetch.PRBodyFile),
-		"## User guide\nupdated: Security: redaction\n\n## Production evidence\n- P8 redaction: TestRedacts (go-test)\n\n## Assumptions\n- none\n")
+		"<!-- prodcaptain:handoff -->\n## User guide\nupdated: Security: redaction\n\n## Production evidence\n- P8 redaction: TestRedacts (go-test)\n<!-- /prodcaptain:handoff -->\n\nOperator notes.\n")
 	comment = r.ok(t, ReadinessName, nil).Captures["comment"]
-	if want := "### User guide\n- PR body: updated: Security: redaction\n\n### Production evidence\n- PR body: P8 redaction: TestRedacts (go-test)\n\n"; !strings.Contains(comment, want) {
+	if want := "### User guide\n- PR body: updated: Security: redaction\n- remediation cycle 2: no change needed: no flag changes\n\n" +
+		"### Production evidence\n- PR body: P8 redaction: TestRedacts (go-test)\n- remediation cycle 2: SEC-3: go-test TestRedacts: the log holds no key\n\n"; !strings.Contains(comment, want) {
 		t.Errorf("the readiness comment lacks %q:\n%s", want, comment)
 	}
 
@@ -838,6 +846,18 @@ func (r *cycleRun) delivered(t *testing.T, home string) {
 	exit := 0
 	r.record(t, filepath.Join(checks.CertDir, tree, "go-test.json"), checks.Result{ID: "go-test", Command: "go test ./...", Exit: &exit,
 		Status: checks.StatusPass, HeadSHA: head(t, r.worktree), TreeSHA: tree, ProfileSHA256: p.SHA256()})
+	r.scanned(t, tree, checks.StatusPass, p.SHA256())
+}
+
+// scanned records the secret scan on tree with status.
+func (r *cycleRun) scanned(t *testing.T, tree, status, profileSHA string) {
+	t.Helper()
+	exit := 0
+	if status != checks.StatusPass {
+		exit = secretscan.ExitHits
+	}
+	r.record(t, filepath.Join(checks.CertDir, tree, secretscan.CheckID+".json"), checks.Result{ID: secretscan.CheckID, Command: secretscan.Command, Exit: &exit,
+		Status: status, HeadSHA: head(t, r.worktree), TreeSHA: tree, ProfileSHA256: profileSHA})
 }
 
 // The readiness record: the head the operator approves, with the run's
@@ -914,9 +934,16 @@ func TestReviewReadiness(t *testing.T) {
 			Status: checks.StatusPass, HeadSHA: head(t, r.worktree), TreeSHA: tree, ProfileSHA256: p.SHA256()})
 	}
 	certify()
+	// The secret scan is always required: readiness is refused while it is
+	// missing or found a secret, and the step's next action, running the
+	// checks again, clears it once it passes.
+	tree := strings.TrimSpace(gittest.Git(t, r.worktree, "rev-parse", "HEAD^{tree}"))
+	r.failed(t, ReadinessName, nil, "secret-scan missing")
+	r.scanned(t, tree, checks.StatusFail, p.SHA256())
+	r.failed(t, ReadinessName, nil, "secret-scan failed (its status is FAIL)")
+	r.scanned(t, tree, checks.StatusPass, p.SHA256())
 	// An optional check's record made under an earlier profile is no current
 	// result: the comment shows it as stale, never as its recorded PASS.
-	tree := strings.TrimSpace(gittest.Git(t, r.worktree, "rev-parse", "HEAD^{tree}"))
 	zero := 0
 	r.record(t, filepath.Join(checks.CertDir, tree, "lint.json"), checks.Result{ID: "lint", Command: "go tool staticcheck ./...", Exit: &zero,
 		Status: checks.StatusPass, HeadSHA: head(t, r.worktree), TreeSHA: tree, ProfileSHA256: strings.Repeat("0", 64)})
@@ -961,7 +988,7 @@ func TestReviewReadiness(t *testing.T) {
 	for _, want := range []string{
 		"Pull request #12 is ready at `" + ledger.Pushed + "`",
 		"### Checks on the head tree `" + tree + "`\n- `go-test`: PASS\n- `lint` (optional): stale (it ran under the profile with sha256 " + strings.Repeat("0", 64) + ", and the profile is now ",
-		"\n- `secret-scan`: missing (no record for this tree)\n",
+		"\n- `secret-scan`: PASS\n",
 		"- F-1 (high, `a.txt:1`): p1: accepted; resolved\n- F-2 (low, `b.txt:2`): p2: rejected\n",
 		"### User guide\n- handoff: updated: Runs: claims\n- remediation cycle 1: not recorded\n",
 		"### Production evidence\n- handoff: P16: TestDevelopIssueSecondRunRefused: PASS\n",
@@ -987,6 +1014,7 @@ func TestReviewReadiness(t *testing.T) {
 	ledger.Pushed = moved
 	r.record(t, deliver.LedgerFile, ledger)
 	certify()
+	r.scanned(t, strings.TrimSpace(gittest.Git(t, r.worktree, "rev-parse", "HEAD^{tree}")), checks.StatusPass, p.SHA256())
 	r.failed(t, ReadinessName, nil, "HEAD "+moved+" is not the reviewed head")
 	r.review(t, moved)
 	r.ok(t, SelectName, nil)

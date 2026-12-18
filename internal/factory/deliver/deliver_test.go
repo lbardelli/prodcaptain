@@ -801,10 +801,11 @@ func listedWith(number int, state, base string, fork bool, body string) string {
 // handoff's assumptions and every production evidence entry reach it, each on
 // one line, and so does what happened to the user guide (OldFactory #126): the
 // reviewer reads the evidence there.
-const handoffBody = "Closes #7\n\n## Summary\nAdded a thing.\n\n## User guide\nupdated: Runs: things\n\n" +
+const handoffBody = "<!-- prodcaptain:handoff -->\nCloses #7\n\n## Summary\nAdded a thing.\n\n## User guide\nupdated: Runs: things\n\n" +
 	"## Production evidence\n- PR-1 one owner: TestOwner: passed\n- PR-2 no retry: go vet: clean\n\n" +
 	"## DB changes\n- 0001.sql\n\n## Operator actions\nNone.\n" +
-	"\n## Assumptions\n- a thing has one owner (source: docs/journeys.md#j3)\n- no retry (the documents are silent)\n"
+	"\n## Assumptions\n- a thing has one owner (source: docs/journeys.md#j3)\n- no retry (the documents are silent)\n" +
+	"<!-- /prodcaptain:handoff -->\n"
 
 const created = "https://github.com/o/r/pull/12\n"
 
@@ -838,9 +839,10 @@ func TestCrashAfterPR(t *testing.T) {
 	}
 }
 
-// An open pull request on the base is reused, and its body becomes the run's
-// handoff when it differs, as after a rerun: once, and not again when it is
-// the handoff's. One on another base, or a closed or merged one, is refused, as
+// An open pull request on the base is reused, and the block of its body that
+// deliver.pr writes becomes the run's handoff when it differs, as after a
+// rerun, keeping everything outside it: once, and not again when it is the
+// handoff's. One on another base, or a closed or merged one, is refused, as
 // is a list that can't be read. A fork's counts for nothing. A new one names
 // its base and head, and its body is the handoff.
 func TestPRReuse(t *testing.T) {
@@ -850,18 +852,31 @@ func TestPRReuse(t *testing.T) {
 	in := f.input("pr", "issue", "7", "title", "Add a thing!")
 	once := func(stdout string) { f.gh.Once(t, "pr list", ghtest.Reply{Stdout: stdout}) }
 
-	once(listedWith(3, "OPEN", "main", false, "Closes #7\n\n## Summary\nAn earlier run's handoff.\n"))
+	// The block an earlier run wrote is replaced; the operator's notes around
+	// it stay.
+	edited := func(t *testing.T, want string) {
+		t.Helper()
+		calls := f.gh.Calls(t)
+		if last := calls[len(calls)-1]; strings.Join(last.Args, " ") != "pr edit 3 --repo o/r --body-file -" || last.Stdin != want {
+			t.Errorf("gh %s with body %q; want pr edit 3 --repo o/r --body-file - with %q", strings.Join(last.Args, " "), last.Stdin, want)
+		}
+	}
+	once(listedWith(3, "OPEN", "main", false, "Operator: check the flag.\r\n\r\n<!-- prodcaptain:handoff -->\r\nCloses #7\r\n\r\n## Summary\r\nAn earlier run's handoff.\r\n<!-- /prodcaptain:handoff -->\r\n\r\nMore notes."))
 	if got := f.ok(t, PRName, in, "reused"); got["number"] != "3" {
 		t.Errorf("reused %v; want #3", got)
 	}
-	calls := f.gh.Calls(t)
-	if last := calls[len(calls)-1]; strings.Join(last.Args, " ") != "pr edit 3 --repo o/r --body-file -" || last.Stdin != handoffBody {
-		t.Errorf("gh %s with body %q; want pr edit 3 --repo o/r --body-file - with %q", strings.Join(last.Args, " "), last.Stdin, handoffBody)
-	}
-	once(listedWith(3, "OPEN", "main", false, handoffBody))
+	edited(t, "Operator: check the flag.\r\n\r\n"+strings.TrimSpace(handoffBody)+"\r\n\r\nMore notes.")
+	// A body with no block, as a pull request a person opened, keeps its text
+	// and gets the block appended.
+	once(listedWith(3, "OPEN", "main", false, "A person's description.\n"))
 	f.ok(t, PRName, in, "reused")
-	if n := f.count(t, "pr edit"); n != 1 {
-		t.Errorf("gh pr edit ran %d times; want once, not again for a body that is the handoff's", n)
+	edited(t, "A person's description.\n\n"+handoffBody)
+	// A body whose block is the handoff's is not written to, whatever is
+	// around it, and whatever its line ends.
+	once(listedWith(3, "OPEN", "main", false, "Notes.\r\n\r\n"+strings.ReplaceAll(strings.TrimSpace(handoffBody), "\n", "\r\n")+"\r\n\r\nMore."))
+	f.ok(t, PRName, in, "reused")
+	if n := f.count(t, "pr edit"); n != 2 {
+		t.Errorf("gh pr edit ran %d times; want twice, not again for a block that is the handoff's", n)
 	}
 	once(listed(4, "OPEN", "dev", false))
 	f.refused(t, PRName, in, "#4", "targets dev, not main")
@@ -880,7 +895,7 @@ func TestPRReuse(t *testing.T) {
 	once(listed(8, "OPEN", "main", true))
 	f.gh.On(t, "pr create", ghtest.Reply{Stdout: created})
 	f.ok(t, PRName, in, "created")
-	calls = f.gh.Calls(t)
+	calls := f.gh.Calls(t)
 	last := calls[len(calls)-1]
 	if args := strings.Join(last.Args, " "); args != "pr create --repo o/r --base main --head "+issueBranch+" --title Add a thing! --body-file -" {
 		t.Errorf("gh %s", args)
