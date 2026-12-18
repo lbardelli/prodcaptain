@@ -109,17 +109,24 @@ func (d *delivery) delivered(p PR, result string) (steps.Result, error) {
 	return d.done(map[string]string{"number": strconv.Itoa(p.Number), "url": p.URL, "result": result})
 }
 
-// body is a pull request's body, from the agent's handoff.
+// body is a pull request's body, from the agent's handoff: its summary, what
+// happened to the user guide, the database changes, the operator's actions and
+// the assumptions the agent made (OldFactory #126).
 func body(issue int, h handoff.Handoff) string {
 	var b strings.Builder
 	if issue != 0 {
 		fmt.Fprintf(&b, "Closes #%d\n\n", issue)
 	}
 	fmt.Fprintf(&b, "## Summary\n%s\n", h.Summary)
+	fmt.Fprintf(&b, "\n## User guide\n%s\n", h.GuideDisposition.Line())
+	var assumptions []string
+	for _, a := range h.Assumptions {
+		assumptions = append(assumptions, a.Line())
+	}
 	for _, section := range []struct {
 		title string
 		items []string
-	}{{"DB changes", h.DBChanges}, {"Operator actions", h.OperatorActions}} {
+	}{{"DB changes", h.DBChanges}, {"Operator actions", h.OperatorActions}, {"Assumptions", assumptions}} {
 		fmt.Fprintf(&b, "\n## %s\n", section.title)
 		for _, item := range section.items {
 			fmt.Fprintf(&b, "- %s\n", item)

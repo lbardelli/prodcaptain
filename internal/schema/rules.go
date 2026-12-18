@@ -231,10 +231,35 @@ func findings(c *checker, n node) {
 func handoff(c *checker, n node) {
 	c.nonblank(n.at("summary"))
 	c.notes(n)
-	if n.at("status").text() == "done" {
+	done := n.at("status").text() == "done"
+	if done {
 		c.isNull(n.at("reason"), "when the status is done")
 	} else {
 		c.nonblank(n.at("reason"))
+	}
+	c.evidence(n, done)
+}
+
+// evidence checks a handoff's delivery evidence (OldFactory #126): the user guide's
+// disposition, which only a blocked handoff may leave null, and the
+// production evidence and the release checks due, every field written. A
+// run's snapshot schema from before #25 has no such fields, and its handoff
+// none to check.
+func (c *checker) evidence(n node, done bool) {
+	if n.has("guide_disposition") {
+		guide := n.at("guide_disposition")
+		switch {
+		case guide.value != nil:
+			c.nonblank(guide.at("detail"))
+		case done:
+			c.fail(guide, "must not be null when the status is done: say whether the user guide was updated, or why it needs no change")
+		}
+	}
+	for _, e := range n.at("production_evidence").items() {
+		c.nonblank(e.at("requirement"), e.at("verification"), e.at("result"))
+	}
+	for _, e := range n.at("release_checks_due").items() {
+		c.nonblank(e.at("requirement"), e.at("verification"), e.at("timing"))
 	}
 }
 

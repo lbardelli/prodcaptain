@@ -83,7 +83,9 @@ var (
 		"findings.severity":                               "$.findings[0].severity",
 		"handoff.blocked-without-reason":                  "$.reason",
 		"handoff.done-with-reason":                        "$.reason",
+		"handoff.done-without-guide":                      "$.guide_disposition",
 		"handoff.no-assumptions":                          "$.assumptions",
+		"handoff.no-production-evidence":                  "$.production_evidence",
 		"ledger.created-without-url":                      "$.items[0].url",
 		"ledger.status":                                   "$.items[0].status",
 		"onboarding-approval":                             "$.docs[0].sha256",
@@ -382,6 +384,93 @@ func TestParseRefuses(t *testing.T) {
 	// A property may have the name of a keyword.
 	if _, err := Parse([]byte(`{"type": "object", "properties": {"pattern": {"type": "string"}}}`)); err != nil {
 		t.Errorf("a property named pattern is refused: %v", err)
+	}
+}
+
+// P28 (OldFactory #126): the handoff carries the delivery evidence, the user guide's
+// disposition, the production evidence and the release checks due, in a
+// Codex-strict schema: every object closed, with each of its properties
+// required, and a missing value written as null, never left out. Each field is
+// refused when missing or blank, and a done handoff must say what happened to
+// the guide. A handoff of a run whose snapshot predates the fields is still
+// read by that snapshot's schema.
+func TestHandoffEvidenceFields(t *testing.T) {
+	t.Parallel()
+	data, err := fs.ReadFile(prodcaptain.Content, "schemas/handoff.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"guide_disposition", "production_evidence", "release_checks_due"} {
+		if !slices.Contains(s.required, field) {
+			t.Errorf("the handoff schema doesn't require %s", field)
+		}
+	}
+	var strict func(path string, s *Schema)
+	strict = func(path string, s *Schema) {
+		if s.properties != nil {
+			if !s.closed {
+				t.Errorf("%s: additionalProperties must be false", path)
+			}
+			for name, p := range s.properties {
+				if !slices.Contains(s.required, name) {
+					t.Errorf("%s.%s is not required", path, name)
+				}
+				strict(path+"."+name, p)
+			}
+		}
+		if s.items != nil {
+			strict(path+"[]", s.items)
+		}
+	}
+	strict("$", s)
+
+	valid := string(readFixture(t, "valid", "handoff"))
+	for _, tc := range []struct{ name, old, new, path string }{
+		{"no guide disposition", `"guide_disposition": {`, `"guide_dispositions": {`, "$.guide_disposition"},
+		{"guide disposition of another status", `"status": "updated"`, `"status": "skipped"`, "$.guide_disposition.status"},
+		{"blank guide detail", `"detail": "docs/user-guide.md: Runs, the new --wait flag"`, `"detail": " "`, "$.guide_disposition.detail"},
+		{"guide disposition with another key", `"status": "updated",`, `"status": "updated", "path": "docs/user-guide.md",`, "$.guide_disposition.path"},
+		{"done with no guide disposition", `"guide_disposition": {
+    "status": "updated",
+    "detail": "docs/user-guide.md: Runs, the new --wait flag"
+  }`, `"guide_disposition": null`, "$.guide_disposition"},
+		{"evidence with no result", `"result": "PASS"`, `"outcome": "PASS"`, "$.production_evidence[0].result"},
+		{"blank evidence", `"requirement": "P8 (certification)"`, `"requirement": ""`, "$.production_evidence[0].requirement"},
+		{"release check with no timing", `"timing": "before release"`, `"when": "before release"`, "$.release_checks_due[0].timing"},
+		{"blank release check", `"timing": "before release"`, `"timing": "\n"`, "$.release_checks_due[0].timing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if !strings.Contains(valid, tc.old) {
+				t.Fatalf("valid/handoff.json does not hold %s", tc.old)
+			}
+			wantPath(t, Validate(prodcaptain.Content, "handoff", []byte(strings.Replace(valid, tc.old, tc.new, 1))), tc.path)
+		})
+	}
+
+	// Only a blocked handoff may leave the guide's disposition null.
+	if err := Validate(prodcaptain.Content, "handoff", readFixture(t, "valid", "handoff.blocked")); err != nil {
+		t.Errorf("a blocked handoff with no guide disposition is refused: %v", err)
+	}
+
+	// A run started before the fields validates by its snapshot's schema,
+	// which doesn't know them.
+	var earlier map[string]any
+	if err := json.Unmarshal(data, &earlier); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"guide_disposition", "production_evidence", "release_checks_due"} {
+		delete(earlier["properties"].(map[string]any), field)
+		earlier["required"] = slices.DeleteFunc(earlier["required"].([]any), func(r any) bool { return r == field })
+	}
+	old := fstest.MapFS{"schemas/handoff.json": {Data: []byte(compact(earlier))}}
+	doc := `{"status":"done","reason":null,"summary":"s","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[]}`
+	if err := Validate(old, "handoff", []byte(doc)); err != nil {
+		t.Errorf("a handoff of a run started before the evidence fields is refused by its own schema: %v", err)
 	}
 }
 

@@ -43,9 +43,15 @@ func setup(t *testing.T, doc string) steps.Input {
 	return steps.Input{StepID: "handoff", ProjectRoot: worktree, WorkingDir: worktree, RunDir: runDir}
 }
 
+// evidence is a handoff's delivery evidence fields, after its follow-ups.
+const evidence = `"guide_disposition":{"status":"not_needed","detail":"no user-facing change"},"production_evidence":[],"release_checks_due":[]`
+
 const (
-	done    = `{"status":"done","reason":null,"summary":"go test: PASS","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[]}`
-	blocked = `{"status":"blocked","reason":"unapproved contract change: docs/brief.md","summary":"stopped","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[]}`
+	done    = `{"status":"done","reason":null,"summary":"go test: PASS","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],` + evidence + `}`
+	blocked = `{"status":"blocked","reason":"unapproved contract change: docs/brief.md","summary":"stopped","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":null,"production_evidence":[],"release_checks_due":[]}`
+	// outOfSet is how develop-gh and implement-cr stop on a technology outside
+	// the architecture's technology set (OldFactory #126).
+	outOfSet = `{"status":"blocked","reason":"out-of-set technology: Redis","summary":"the cache needs Redis","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":null,"production_evidence":[],"release_checks_due":[]}`
 )
 
 // Discard leaves no handoff for handoff.validate to find. One it can't remove
@@ -86,13 +92,15 @@ func TestHandoffValidate(t *testing.T) {
 	}{
 		{"done", done, steps.StatusOK, "", true},
 		{"blocked parks the run", blocked, steps.StatusBlocked, "unapproved contract change: docs/brief.md", true},
+		{"an out-of-set technology parks the run", outOfSet, steps.StatusBlocked, "out-of-set technology: Redis", true},
+		{"done without the guide's disposition", strings.Replace(done, `{"status":"not_needed","detail":"no user-facing change"}`, "null", 1), steps.StatusFailed, "$.guide_disposition", false},
 		{"missing", "", steps.StatusFailed, "wrote no handoff", false},
 		{"not JSON", "{", steps.StatusFailed, "is invalid: not a JSON document", false},
 		{"text after the JSON", done + " done", steps.StatusFailed, "is invalid: not a JSON document", false},
 		{"blank", "\n", steps.StatusFailed, "is invalid: not a JSON document", false},
 		{"a repeated key of the wrong type", `{"status":1,` + done[1:], steps.StatusFailed, "is invalid", false},
-		{"schema fault", `{"status":"finished","reason":null,"summary":"s","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[]}`, steps.StatusFailed, "$.status", false},
-		{"done with a reason", `{"status":"done","reason":"r","summary":"s","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[]}`, steps.StatusFailed, "$.reason", false},
+		{"schema fault", `{"status":"finished","reason":null,"summary":"s","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],` + evidence + `}`, steps.StatusFailed, "$.status", false},
+		{"done with a reason", `{"status":"done","reason":"r","summary":"s","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],` + evidence + `}`, steps.StatusFailed, "$.reason", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := setup(t, tc.doc)

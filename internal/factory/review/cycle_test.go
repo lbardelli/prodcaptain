@@ -235,7 +235,7 @@ func cycleN(n string) map[string]string { return map[string]string{"cycle": n} }
 func TestReviewSelectBindsDecisionsToHead(t *testing.T) {
 	r := newCycleRun(t, 2)
 	res := r.ok(t, SelectName, nil)
-	want := map[string]string{"accepted_count": "1", "rejected_count": "1", "accepted": f1, "budget": "2", "reviewed_head": r.reviewed, "independence": selection.Independent}
+	want := map[string]string{"accepted_count": "1", "rejected_count": "1", "accepted": f1, "forced": "", "budget": "2", "reviewed_head": r.reviewed, "independence": selection.Independent}
 	if !reflect.DeepEqual(res.Captures, want) {
 		t.Errorf("captures = %v, want %v", res.Captures, want)
 	}
@@ -376,6 +376,152 @@ func TestReviewSelectRefusesOtherDecisions(t *testing.T) {
 		r.record(t, FindingsFile, map[string]any{"reviewed": nil, "findings": []any{}, "assumptions": []any{}, "follow_ups": []any{}})
 		r.failed(t, SelectName, nil, "no bound review")
 	})
+}
+
+// cite sets a field of F2, the finding the challenge rejects, in the bound
+// review.
+func (r *cycleRun) cite(t *testing.T, field, value string) {
+	t.Helper()
+	var f map[string]any
+	data, err := os.ReadFile(filepath.Join(r.in.RunDir, FindingsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &f); err != nil {
+		t.Fatal(err)
+	}
+	f["findings"].([]any)[1].(map[string]any)[field] = value
+	r.record(t, FindingsFile, f)
+}
+
+// wantForced checks that select accepted F2, which the challenge rejected,
+// as forced, or left it rejected; and that a forced F2 reaches the
+// remediation with its own remedy and invariant, as no rejection narrows it.
+func (r *cycleRun) wantForced(t *testing.T, forced bool) {
+	t.Helper()
+	res := r.ok(t, SelectName, nil)
+	c := r.state(t)
+	if !forced {
+		if !slices.Equal(c.Accepted, []string{f1}) || !slices.Equal(c.Rejected, []string{f2}) || len(c.Forced) != 0 || res.Captures["forced"] != "" {
+			t.Fatalf("review-cycle.json = %+v, captures %v; want %s rejected, nothing forced", c, res.Captures, f2)
+		}
+		return
+	}
+	if !slices.Equal(c.Accepted, []string{f1, f2}) || len(c.Rejected) != 0 || !slices.Equal(c.Forced, []string{f2}) {
+		t.Fatalf("review-cycle.json = %+v; want %s accepted and forced", c, f2)
+	}
+	if want := map[string]string{"accepted": f1 + " " + f2, "forced": f2, "rejected_count": "0"}; res.Captures["accepted"] != want["accepted"] ||
+		res.Captures["forced"] != want["forced"] || res.Captures["rejected_count"] != want["rejected_count"] {
+		t.Errorf("captures = %v, want %v", res.Captures, want)
+	}
+	r.ok(t, PromptName, cycleN("1"))
+	data, err := os.ReadFile(filepath.Join(r.worktree, InputRel("run-1", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var input []RemediationInput
+	if err := json.Unmarshal(data, &input); err != nil {
+		t.Fatal(err)
+	}
+	var f Findings
+	if data, err = os.ReadFile(filepath.Join(r.in.RunDir, FindingsFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &f); err != nil {
+		t.Fatal(err)
+	}
+	remedy := f.Findings[1].Remedy
+	if len(input) != 2 || input[1].ID != f2 || input[1].Remedy != remedy || input[1].Invariant != "b.txt holds" {
+		t.Errorf("cycle 1 input = %+v, want %s with its own remedy %q and its invariant", input, f2, remedy)
+	}
+}
+
+// OldFactory #127: a finding whose contract_ref is the architecture's technology set
+// is accepted, whatever the challenge decided. A finding that cites another
+// section, or none, keeps its decision.
+func TestForcedAcceptTechnologySet(t *testing.T) {
+	for _, tc := range []struct {
+		ref    string
+		forced bool
+	}{
+		{"docs/architecture.md#technology-set", true},
+		{"docs/architecture.md#Technology-Set", true},
+		{"docs/architecture.md#technology-sets", false},
+		{"docs/journeys.md#j3", false},
+		{"docs/architecture.md", false},
+	} {
+		t.Run(tc.ref, func(t *testing.T) {
+			r := newCycleRun(t, 2)
+			r.cite(t, "contract_ref", tc.ref)
+			r.wantForced(t, tc.forced)
+		})
+	}
+}
+
+// OldFactory #127: a finding that cites a Security requirement, by its SEC-<n> in its
+// contract_ref, problem or remedy, or by the architecture's Security section,
+// is accepted, whatever the challenge decided. Text that only resembles one is
+// not.
+func TestForcedAcceptSEC(t *testing.T) {
+	for _, tc := range []struct {
+		name, field, value string
+		forced             bool
+	}{
+		{"the Security section", "contract_ref", "docs/architecture.md#security", true},
+		{"a SEC-<n> in the contract_ref", "contract_ref", "docs/2026-12-14-security.md SEC-7", true},
+		{"a SEC-<n> in the problem", "problem", "the token reaches the log, against SEC-4", true},
+		{"a SEC-<n> in the remedy", "remedy", "redact it, as SEC-12 requires", true},
+		{"another section", "contract_ref", "docs/architecture.md#security-baseline", false},
+		{"a longer word", "problem", "CODESEC-4 flags it", false},
+		{"no number", "problem", "a SEC- prefix", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newCycleRun(t, 2)
+			r.cite(t, tc.field, tc.value)
+			r.wantForced(t, tc.forced)
+		})
+	}
+}
+
+// OldFactory #127: readiness is refused while a blocking finding is unresolved, and
+// the refusal names what it cites. Once resolved, the comment shows that it
+// was accepted against the challenge. A selection that rejected one, as
+// before #25, is refused.
+func TestReadinessRefusesUnresolved(t *testing.T) {
+	r := newCycleRun(t, 2)
+	_, home := r.readyEnv(t)
+	r.cite(t, "problem", "the key is logged, against SEC-3")
+	r.ok(t, SelectName, nil)
+	verdicts := func(f2Verdict string) func(map[string]any) {
+		return func(v map[string]any) {
+			v["results"] = []map[string]any{
+				{"finding_id": f1, "verdict": "resolved", "evidence": "a.txt holds"},
+				{"finding_id": f2, "verdict": f2Verdict, "evidence": "b.txt still logs the key"},
+			}
+		}
+	}
+
+	r.ok(t, PromptName, cycleN("1"))
+	r.commit(t, "a.txt", "b.txt")
+	r.verify(t, 1, "resolved", verdicts("unresolved"))
+	r.ok(t, NextName, cycleN("1"))
+	r.delivered(t, home)
+	r.failed(t, ReadinessName, nil, "unresolved: "+f2+" (cites SEC-3)")
+
+	r.ok(t, PromptName, cycleN("2"))
+	r.commit(t, "b.txt")
+	r.verify(t, 2, "resolved", verdicts("resolved"))
+	r.ok(t, NextName, cycleN("2"))
+	r.delivered(t, home)
+	comment := r.ok(t, ReadinessName, nil).Captures["comment"]
+	if want := "- F-2 (low, `b.txt:2`): the key is logged, against SEC-3: accepted although the challenge rejected it, as it cites SEC-3; resolved\n"; !strings.Contains(comment, want) {
+		t.Errorf("the readiness comment lacks %q:\n%s", want, comment)
+	}
+
+	c := r.state(t)
+	c.Accepted, c.Rejected, c.Forced = []string{f1}, []string{f2}, nil
+	r.record(t, CycleFile, c)
+	r.failed(t, ReadinessName, nil, f2+" cites SEC-3 and was not accepted")
 }
 
 func TestReviewPromptWritesOnlyAcceptedFindings(t *testing.T) {
@@ -613,22 +759,49 @@ func TestReviewNextFailsWhatACycleCantFix(t *testing.T) {
 	}
 }
 
-// The readiness record: the head the operator approves, with the run's
-// assumptions and follow-ups, each with its origin. The review writes
-// nothing to GitHub.
-func TestReviewReadiness(t *testing.T) {
+// readyEnv gives the run what review.readiness reads besides the review: a
+// recording gh, which nothing may call, and the project's profile, with one
+// required check. Its tests can't run in parallel.
+func (r *cycleRun) readyEnv(t *testing.T) (*ghtest.Stub, string) {
+	t.Helper()
 	gh := ghtest.New(t)
 	name, value, _ := strings.Cut(gh.Env(), "=")
 	t.Setenv(name, value)
-	r := newCycleRun(t, 2)
-	// The project's profile, with one required check.
 	home := t.TempDir()
 	t.Setenv("PRODCAPTAIN_HOME", home)
 	w, _ := json.Marshal(r.worktree)
 	writeFile(t, filepath.Join(home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "inception",
   "context": {"docs": []}, "checks": [{"id": "go-test", "command": "go test ./...", "required": true, "timeout_s": 60}]}`)
+	return gh, home
+}
+
+// delivered records HEAD as pushed to PR #12, and go-test as passed on its
+// tree.
+func (r *cycleRun) delivered(t *testing.T, home string) {
+	t.Helper()
+	r.record(t, deliver.LedgerFile, deliver.Ledger{Commits: []deliver.Commit{}, Comments: []deliver.Comment{},
+		Pushed: head(t, r.worktree), PR: &deliver.PR{Number: 12, URL: "https://github.com/o/r/pull/12"}})
+	p, err := profile.Load(home, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := strings.TrimSpace(gittest.Git(t, r.worktree, "rev-parse", "HEAD^{tree}"))
+	exit := 0
+	r.record(t, filepath.Join(checks.CertDir, tree, "go-test.json"), checks.Result{ID: "go-test", Command: "go test ./...", Exit: &exit,
+		Status: checks.StatusPass, HeadSHA: head(t, r.worktree), TreeSHA: tree, ProfileSHA256: p.SHA256()})
+}
+
+// The readiness record: the head the operator approves, with the run's
+// assumptions and follow-ups, each with its origin. The readiness comment
+// shows them, with the check results, the findings, the delivery evidence and
+// the independence. The review writes nothing to GitHub.
+func TestReviewReadiness(t *testing.T) {
+	r := newCycleRun(t, 2)
+	gh, home := r.readyEnv(t)
 	writeFile(t, filepath.Join(r.in.RunDir, handoff.File),
-		`{"status":"done","reason":null,"summary":"s","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[{"text":"a claim lasts a day","source":null}],"follow_ups":["expire claims"]}`)
+		`{"status":"done","reason":null,"summary":"s","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[{"text":"a claim lasts a day","source":null}],"follow_ups":["expire claims"],
+  "guide_disposition":{"status":"updated","detail":"Runs: claims"},"production_evidence":[{"requirement":"P16","verification":"TestDevelopIssueSecondRunRefused","result":"PASS"}],
+  "release_checks_due":[{"requirement":"P19","verification":"the lost-run-folder drill","timing":"end of Phase 2"}]}`)
 	r.ok(t, SelectName, nil)
 
 	r.failed(t, ReadinessName, nil, "no verification of the accepted findings")
@@ -724,6 +897,29 @@ func TestReviewReadiness(t *testing.T) {
 	}
 	if !reflect.DeepEqual(s.FollowUps, wantFollowUps) {
 		t.Errorf("follow_ups = %+v, want %+v", s.FollowUps, wantFollowUps)
+	}
+	// The comment shows the head and the PR, the check results on its tree,
+	// the findings, the handoff's delivery evidence and its assumption and
+	// follow-up, each with its origin, and the independence. The remediation
+	// that predates the evidence fields recorded no disposition.
+	tree := strings.TrimSpace(gittest.Git(t, r.worktree, "rev-parse", "HEAD^{tree}"))
+	comment := res.Captures["comment"]
+	for _, want := range []string{
+		"Pull request #12 is ready at `" + ledger.Pushed + "`",
+		"### Checks on the head tree `" + tree + "`\n- `go-test`: PASS\n",
+		"- F-1 (high, `a.txt:1`): p1: accepted; resolved\n- F-2 (low, `b.txt:2`): p2: rejected\n",
+		"### User guide\n- handoff: updated: Runs: claims\n- remediation cycle 1: not recorded\n",
+		"### Production evidence\n- handoff: P16: TestDevelopIssueSecondRunRefused: PASS\n",
+		"### Release checks due\n- handoff: P19: the lost-run-folder drill (due end of Phase 2)\n",
+		"- handoff: a claim lasts a day (the documents are silent)\n",
+		"- F-1: line 1 is the only site (source: docs/journeys.md#j3)\n",
+		"- handoff: expire claims\n",
+		"- remediation cycle 1: cover line 2\n",
+		"### Independence\nindependent: different model families (reviewer codex gpt-5.5, family ",
+	} {
+		if !strings.Contains(comment, want) {
+			t.Errorf("the readiness comment lacks %q:\n%s", want, comment)
+		}
 	}
 
 	// With no finding accepted, HEAD must be the reviewed head: no

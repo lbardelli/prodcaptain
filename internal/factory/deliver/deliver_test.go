@@ -76,7 +76,9 @@ func setup(t *testing.T) fixture {
 	run, _ := json.Marshal(runs.Run{ID: "run-1", Workflow: "develop-issue", Project: "demo", Worktree: worktree})
 	writeFile(t, filepath.Join(f.runDir, runs.RunFile), string(run))
 	writeFile(t, filepath.Join(f.runDir, handoff.File),
-		`{"status": "done", "reason": null, "summary": "Added a thing.", "addressed_ids": [], "db_changes": ["0001.sql"], "operator_actions": [], "assumptions": [], "follow_ups": []}`)
+		`{"status": "done", "reason": null, "summary": "Added a thing.", "addressed_ids": [], "db_changes": ["0001.sql"], "operator_actions": [],
+  "assumptions": [{"text": "a thing has one\nowner", "source": "docs/journeys.md#j3"}, {"text": "no retry", "source": null}], "follow_ups": ["add a second thing"],
+  "guide_disposition": {"status": "updated", "detail": "Runs: things"}, "production_evidence": [], "release_checks_due": []}`)
 
 	// The remote stands for github.repo, so it is what GitHub gives as its URL.
 	view, _ := json.Marshal(map[string]string{"url": remote, "sshUrl": "git@example.invalid:o/r.git"})
@@ -851,7 +853,10 @@ func TestPRReuse(t *testing.T) {
 	if args := strings.Join(last.Args, " "); args != "pr create --repo o/r --base main --head "+issueBranch+" --title Add a thing! --body-file -" {
 		t.Errorf("gh %s", args)
 	}
-	want := "Closes #7\n\n## Summary\nAdded a thing.\n\n## DB changes\n- 0001.sql\n\n## Operator actions\nNone.\n"
+	// The handoff's assumptions reach the body, each on one line, and so does
+	// what happened to the user guide (OldFactory #126).
+	want := "Closes #7\n\n## Summary\nAdded a thing.\n\n## User guide\nupdated: Runs: things\n\n## DB changes\n- 0001.sql\n\n## Operator actions\nNone.\n" +
+		"\n## Assumptions\n- a thing has one owner (source: docs/journeys.md#j3)\n- no retry (the documents are silent)\n"
 	if last.Stdin != want {
 		t.Errorf("body %q; want %q", last.Stdin, want)
 	}
