@@ -717,6 +717,103 @@ func TestExecuteAgentStep(t *testing.T) {
 		})
 	}
 
+	// J5.3 for Codex: a fresh Codex session's ID is known only after the
+	// process exits, so the started session is recorded at discovery, from
+	// the thread.started event, rather than at spawn.
+	for _, tc := range []struct {
+		name    string
+		session model.SessionStrategy
+		shared  bool // an earlier, completed step's session is the one the step continues
+	}{
+		{name: "resume: the attempt started a session", session: model.SessionResume},
+		{name: "resume: the attempt continued an earlier step's session", session: model.SessionResume, shared: true},
+		{name: "named: the attempt started the session", session: "reviewer"},
+		{name: "named: the attempt continued an earlier step's session", session: "reviewer", shared: true},
+	} {
+		t.Run("on resume with codex, "+tc.name, func(t *testing.T) {
+			const attemptThread, newThread = "codex-attempt-thread", "codex-new-thread"
+			threadStarted := func(id string) string {
+				return `{"type":"thread.started","thread_id":"` + id + `"}` + "\n"
+			}
+			ctx := makeCtx()
+			ctx.SessionIDs["earlier"] = earlier
+			attemptOut := threadStarted(attemptThread)
+			if tc.shared {
+				ctx.LastSessionStepID = "earlier"
+				if model.IsNamedSession(tc.session) {
+					ctx.NamedSessions[string(tc.session)] = earlier
+				}
+				attemptOut = threadStarted(earlier)
+			}
+			step := model.Step{ID: "review", Mode: model.ModeAutonomous, Prompt: "review", Session: tc.session, CLI: "codex"}
+
+			// The interrupted attempt: it never completes.
+			attempt := &mockRunner{results: []ProcessResult{{ExitCode: 1, Stdout: attemptOut}}}
+			ExecuteAgentStep(&step, ctx, attempt, &mockLogger{})
+			if len(attempt.calls) != 1 || tc.shared != containsArg(attempt.calls[0], "resume") {
+				t.Fatalf("attempt calls = %v, want one launch that resumes %s: %v", attempt.calls, earlier, tc.shared)
+			}
+
+			ctx.WorkflowResumed, ctx.NewSessionOnResume = true, true
+			resumedOut := threadStarted(newThread)
+			if tc.shared {
+				resumedOut = threadStarted(earlier)
+			}
+			resumed := &mockRunner{results: []ProcessResult{{ExitCode: 0, Stdout: resumedOut}}}
+			ExecuteAgentStep(&step, ctx, resumed, &mockLogger{})
+
+			args, want := resumed.calls[0], newThread
+			if tc.shared {
+				want = earlier
+				if !containsArg(args, "resume") || !containsArg(args, earlier) {
+					t.Fatalf("resumed args = %v, want resume of %s, the earlier step's session", args, earlier)
+				}
+			} else if containsArg(args, "resume") || containsArg(args, attemptThread) {
+				t.Fatalf("resumed args = %v, want a new session, not the attempt's %s", args, attemptThread)
+			}
+			if ctx.SessionIDs["earlier"] != earlier || ctx.SessionIDs["review"] != want {
+				t.Fatalf("sessions = %v, want earlier kept and review on %s", ctx.SessionIDs, want)
+			}
+			if model.IsNamedSession(tc.session) && ctx.NamedSessions["reviewer"] != want {
+				t.Fatalf("named sessions = %v, want reviewer on %s", ctx.NamedSessions, want)
+			}
+			if len(ctx.StartedSessions) != 0 {
+				t.Fatalf("started sessions = %v, want none once the step completed", ctx.StartedSessions)
+			}
+		})
+	}
+
+	// A tolerated failure counts as completed, as the runner counts it. A loop
+	// iteration's step path is the same in every iteration, so a resume of the
+	// next iteration continues the session the tolerated iteration left.
+	for _, strategy := range []model.SessionStrategy{model.SessionResume, "reviewer"} {
+		t.Run("on resume, the next iteration continues a tolerated failure's session: "+string(strategy), func(t *testing.T) {
+			projects := withFakeClaudeHome(t)
+			ctx := makeCtx()
+			step := model.Step{ID: "review", Mode: model.ModeAutonomous, Prompt: "review", Session: strategy, ContinueOnFailure: true}
+
+			// The earlier iteration: it starts the session and fails, tolerated.
+			first := &mockRunner{results: []ProcessResult{{ExitCode: 1}}}
+			if outcome, err := ExecuteAgentStep(&step, ctx, first, &mockLogger{}); err != nil || outcome != OutcomeFailed {
+				t.Fatalf("first iteration = %q, %v, want a tolerated failure", outcome, err)
+			}
+			started, ok := argValue(first.calls[0], "--session-id")
+			if !ok {
+				t.Fatalf("first iteration args = %v, want a new session", first.calls[0])
+			}
+			if err := os.WriteFile(filepath.Join(projects, started+".jsonl"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			ctx.WorkflowResumed, ctx.NewSessionOnResume = true, true
+			next := &mockRunner{results: []ProcessResult{{ExitCode: 0}}}
+			ExecuteAgentStep(&step, ctx, next, &mockLogger{})
+			if got, _ := argValue(next.calls[0], "--resume"); got != started {
+				t.Fatalf("next iteration args = %v, want --resume %s, the tolerated iteration's session", next.calls[0], started)
+			}
+		})
+	}
+
 	t.Run("session:new step re-establishes persisted ID when transcript missing", func(t *testing.T) {
 		// Edge case: if the prior run crashed after persisting the session ID
 		// but before Claude wrote its transcript, --resume would fail because

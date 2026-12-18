@@ -251,8 +251,9 @@ func finishAgentStep(
 	log Logger,
 ) (StepOutcome, error) {
 	discoveredID := storeDiscoveredSession(step, ctx, invocation.DiscoveredSessionID, isResume, log)
-	if runErr == nil && invocation.Outcome == OutcomeSuccess {
-		// The step completed: later steps may continue its session.
+	if runErr == nil && (invocation.Outcome == OutcomeSuccess || toleratedFailure(step, invocation.Outcome)) {
+		// The step completed, a tolerated failure included, as the runner
+		// counts it: later steps and loop iterations may continue its session.
 		delete(ctx.StartedSessions, stepPathString(ctx, step))
 	}
 	resolvedSessionID := discoveredID
