@@ -87,11 +87,11 @@ type tool struct {
 // or build suffix, so 0.177.4-alpha.1 is not 0.177.4.
 var versionToken = regexp.MustCompile(`\d+\.\d+\.\d+[0-9A-Za-z.+-]*`)
 
-// The agent CLI versions this release is tested with. #24 moves the Codex
-// pin to internal/agentcli/pins.go, and #32's install-cli installs both.
+// The agent CLI versions this release is tested with, from
+// internal/agentcli/pins.go. #32's install-cli installs both.
 const (
-	PinnedClaudeVersion = "2.1.332"
-	PinnedCodexVersion  = "0.177.4"
+	PinnedClaudeVersion = agentcli.PinnedClaudeVersion
+	PinnedCodexVersion  = agentcli.PinnedCodexVersion
 )
 
 // ghInstallFix installs gh.

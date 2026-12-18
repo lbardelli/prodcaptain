@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -41,6 +42,12 @@ func (a *CodexAdapter) BuildArgs(input *BuildArgsInput) []string {
 // argv construction, but implementing ArgsBuilderWithError keeps this adapter
 // on the shared pre-spawn error path.
 func (a *CodexAdapter) BuildArgsWithError(input *BuildArgsInput) ([]string, error) {
+	if input.ReadOnly != nil {
+		return codexReadOnlyArgs(input)
+	}
+	if input.OutputSchema != "" {
+		return nil, errors.New("codex: an output schema is supported for read-only roles only")
+	}
 	args := []string{"codex"}
 	context := input.InvocationContext()
 
@@ -87,6 +94,39 @@ func (a *CodexAdapter) BuildArgsWithError(input *BuildArgsInput) ([]string, erro
 	}
 	args = append(args, input.Prompt)
 	return args, nil
+}
+
+// codexReadOnlyArgs builds a read-only role's arguments (architecture,
+// Agents, roles and accounts): an ephemeral exec turn in the worktree under
+// ProdCaptain's permission profile, which reads everywhere except the
+// credential paths and writes nowhere, with no web search and no approvals.
+// It passes no --sandbox flag: with one, Codex ignores permission profiles.
+// A resumed step starts over, since the ephemeral session was not saved.
+func codexReadOnlyArgs(input *BuildArgsInput) ([]string, error) {
+	if err := validateReadOnly(input); err != nil {
+		return nil, fmt.Errorf("codex: %w", err)
+	}
+	switch {
+	case input.ReadOnly.Output == "":
+		return nil, errors.New("codex: read-only role: no output file")
+	case !filepath.IsAbs(input.Workdir):
+		return nil, fmt.Errorf("codex: read-only role: the worktree %q is not an absolute path", input.Workdir)
+	}
+	if _, err := readSchema(input.OutputSchema); err != nil {
+		return nil, fmt.Errorf("codex: %w", err)
+	}
+	args := []string{"codex", "exec", "--json", "--ephemeral",
+		"--output-schema", input.OutputSchema, "-o", input.ReadOnly.Output, "-C", input.Workdir,
+		"-c", "default_permissions=" + tomlString(CodexReadOnlyProfile),
+		"-c", "permissions." + CodexReadOnlyProfile + "=" + codexReadOnlyProfile(input.ReadOnly.Deny),
+		"-c", `web_search="disabled"`, "-c", `approval_policy="never"`}
+	if input.Model != "" {
+		args = append(args, "-m", input.Model)
+	}
+	if input.Effort != "" {
+		args = append(args, "-c", `model_reasoning_effort="`+input.Effort+`"`)
+	}
+	return append(args, "--", input.Prompt), nil
 }
 
 // SupportsSystemPrompt returns false — Codex CLI has no native system prompt flag.
