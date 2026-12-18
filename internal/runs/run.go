@@ -247,25 +247,38 @@ func Prerequisites(content fs.FS, workflow string) ([]string, error) {
 	return parsePrerequisites(data, file)
 }
 
-// parsePrerequisites reads a workflow's prerequisites field: a list of check
-// IDs, each named once. The engine ignores the field; whether each ID is a
+// parsePrerequisites reads a workflow's prerequisites field: when present, a
+// list of check IDs, each a non-empty string named once. A null field or entry
+// is refused, not dropped. The engine ignores the field; whether each ID is a
 // check is for the registry that runs them.
 func parsePrerequisites(data []byte, file string) ([]string, error) {
 	var decl struct {
-		Prerequisites []string `yaml:"prerequisites"`
+		Prerequisites yaml.Node `yaml:"prerequisites"`
 	}
 	if err := yaml.Unmarshal(data, &decl); err != nil {
 		return nil, fmt.Errorf("workflow %s: prerequisites must be a list of check IDs: %w", file, err)
 	}
-	for i, id := range decl.Prerequisites {
-		switch {
-		case strings.TrimSpace(id) == "":
-			return nil, fmt.Errorf("workflow %s: prerequisites: entry %d is empty", file, i+1)
-		case slices.Contains(decl.Prerequisites[:i], id):
-			return nil, fmt.Errorf("workflow %s: prerequisites: %q is listed twice", file, id)
-		}
+	field := decl.Prerequisites
+	switch field.Kind {
+	case 0: // absent
+		return nil, nil
+	case yaml.SequenceNode:
+	default:
+		return nil, fmt.Errorf("workflow %s: prerequisites must be a list of check IDs (line %d)", file, field.Line)
 	}
-	return decl.Prerequisites, nil
+	ids := make([]string, 0, len(field.Content))
+	for i, n := range field.Content {
+		switch {
+		case n.Kind == yaml.ScalarNode && (n.Tag == "!!null" || n.Tag == "!!str" && strings.TrimSpace(n.Value) == ""):
+			return nil, fmt.Errorf("workflow %s: prerequisites: entry %d is empty", file, i+1)
+		case n.Kind != yaml.ScalarNode || n.Tag != "!!str":
+			return nil, fmt.Errorf("workflow %s: prerequisites: entry %d must be a check ID (line %d)", file, i+1, n.Line)
+		case slices.Contains(ids, n.Value):
+			return nil, fmt.Errorf("workflow %s: prerequisites: %q is listed twice", file, n.Value)
+		}
+		ids = append(ids, n.Value)
+	}
+	return ids, nil
 }
 
 // ReadRun reads the run.json of the run folder dir.

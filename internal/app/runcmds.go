@@ -131,6 +131,9 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 		return nil, runError(err, a.runID)
 	}
 	a.report(info)
+	if cmd == "rerun" {
+		return a.started(info), nil
+	}
 	return info, nil
 }
 
@@ -170,7 +173,18 @@ func (a *app) runStart(home string, f runFlags) (any, error) {
 		return nil, runError(err, run.ID)
 	}
 	a.report(info)
-	return info, nil
+	return a.started(info), nil
+}
+
+// startedRun is the result of run and rerun: the new run, and the warnings
+// its prerequisites gave, which text output showed before it started.
+type startedRun struct {
+	runs.Info
+	PrerequisiteWarnings []doctor.Result `json:"prerequisite_warnings,omitempty"`
+}
+
+func (a *app) started(info runs.Info) startedRun {
+	return startedRun{Info: info, PrerequisiteWarnings: a.warnings}
 }
 
 // rerun starts a new run of the run in dir, pinned from its project's profile
@@ -238,6 +252,9 @@ func (a *app) prerequisites(home, worktree string) func(string, []string) error 
 		for _, c := range rep.Checks {
 			if c.Status == doctor.StatusWarning || c.Status == doctor.StatusProblem {
 				a.checkResult(c)
+			}
+			if c.Status == doctor.StatusWarning {
+				a.warnings = append(a.warnings, c)
 			}
 		}
 		if rep.Problems > 0 {

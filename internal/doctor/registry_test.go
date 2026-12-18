@@ -170,6 +170,17 @@ func TestShippedPrerequisites(t *testing.T) {
 			t.Errorf("%s: %v", file, err)
 		}
 	}
+
+	// run-skill's preflight step left these checks to its prerequisites.
+	ids, err := runs.Prerequisites(prodcaptain.Content, "run-skill")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"platform", "tool.git", "profiles"} {
+		if !slices.Contains(ids, id) {
+			t.Errorf("run-skill prerequisites %q; want %s among them", ids, id)
+		}
+	}
 }
 
 // A run needs only the CLIs its roles are pinned to: a role's missing CLI

@@ -513,7 +513,8 @@ The webview:
 
 - **Declared** in the workflow file, as a top-level `prerequisites:` list of check IDs. Home reads the same list.
 - **Checked** by `run` and `rerun` with `Registry.Prerequisites`, before the run folder is created: a refused start leaves no folder, and no step runs.
-- **A problem** refuses the start, naming each problem with its fix (`setup_problem`). A warning is shown and refuses nothing.
+- **A problem** refuses the start, naming each problem with its fix (`setup_problem`). A warning is shown and refuses nothing; under `--json` the started run's result carries it in `prerequisite_warnings`.
+- **Read in the run's worktree,** wherever `run` or `rerun` is called from.
 - **An unknown ID, or a run-only check,** refuses the workflow, naming the ID. Run-only checks stay in `preflight.run`.
 
 **Doctor checks:**

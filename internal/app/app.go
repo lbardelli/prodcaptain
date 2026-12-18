@@ -117,6 +117,9 @@ type app struct {
 	env    env
 	json   bool
 	runID  string
+	// warnings are the prerequisite warnings of the run this command starts,
+	// which its result carries under --json.
+	warnings []doctor.Result
 }
 
 // Main runs one command and returns the process exit code.
@@ -253,10 +256,15 @@ func (a *app) doctor() (any, error) {
 }
 
 // doctorEnv is the machine the shared registry's checks read, for doctor and
-// run start. A worktree limits the profiles check to its project's profile.
+// run start. A run's worktree is the folder its checks read, wherever the
+// command runs, and limits the profiles check to its project's profile.
 func (a *app) doctorEnv(home, worktree string) doctor.Env {
+	dir := a.env.dir
+	if worktree != "" {
+		dir = worktree
+	}
 	return doctor.Env{
-		GOOS: a.env.goos, GOARCH: a.env.goarch, Getenv: a.env.getenv, Home: home, Dir: a.env.dir,
+		GOOS: a.env.goos, GOARCH: a.env.goarch, Getenv: a.env.getenv, Home: home, Dir: dir,
 		Worktree: worktree, SandboxSelfTest: a.env.sandboxSelfTest,
 	}
 }

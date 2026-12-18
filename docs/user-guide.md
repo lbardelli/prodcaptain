@@ -175,7 +175,7 @@ prodcaptain run <workflow> [<param>=<value>...]
 
 This build ships one workflow, [`run-skill`](#running-one-skill). What follows is how every run behaves.
 
-- **Prerequisites.** First, `run` runs the [`doctor` checks](#checking-your-setup) the workflow lists as its prerequisites, and prints each warning and problem with its fix, as `doctor` does. A problem refuses the start with the kind `setup_problem`: no run folder is made and no step runs. Fix it and run the same command again. With `--json`, the report is in the error's `detail`. A warning refuses nothing. `rerun` checks them again, from the current workflow.
+- **Prerequisites.** First, `run` runs the [`doctor` checks](#checking-your-setup) the workflow lists as its prerequisites, and prints each warning and problem with its fix, as `doctor` does. A problem refuses the start with the kind `setup_problem`: no run folder is made and no step runs. Fix it and run the same command again. With `--json`, the report is in the error's `detail`. A warning refuses nothing; with `--json`, the started run's result lists each warning, with its fix, under `prerequisite_warnings`. `rerun` checks them again, from the current workflow, in the project's checkout wherever you run it.
 - **Where it lives.** `run` creates the run's folder, `~/.prodcaptain/runs/<project>/<run-id>/`, before anything runs. It holds:
   - `run.json`: the workflow, its parameters, the ProdCaptain version, the project, the worktree and, for a re-run, the run it re-runs. It is written once.
   - `snapshot/`: a copy of the workflows, skills and schemas the run uses, with `manifest.json` giving each file's sha256. The run always executes from this copy, so upgrading ProdCaptain never changes a run already started.

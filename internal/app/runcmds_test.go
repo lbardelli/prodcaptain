@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -146,10 +147,11 @@ func TestRunCommands(t *testing.T) {
 func TestRunPrerequisites(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	repo := gitRepo(t, map[string]string{"a.txt": "a\n"})
+	// A checkout of ProdCaptain's source, so the leak check scans it.
+	repo := gitRepo(t, map[string]string{"a.txt": "a\n", "go.mod": "module prodcaptain\n"})
 	out := filepath.Join(t.TempDir(), "out")
 	bin := t.TempDir() // the only PATH the checks see: no codex, no node
-	writeFiles(t, home, map[string]string{"oldfactory.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
+	writeFiles(t, home, map[string]string{"prodcaptain/leak-terms.txt": "leakyterm\n", "oldfactory.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
 		"context": {"docs": []}, "agent_runner_profile": "default",
 		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60}]}`})
 	vars := map[string]string{"PRODCAPTAIN_HOME": filepath.Join(home, "prodcaptain"), "PATH": bin}
@@ -164,6 +166,9 @@ func TestRunPrerequisites(t *testing.T) {
 		"workflows/unknown-v1.0.yaml": flow("unknown", "[tool.node, no.such]"),
 		"workflows/runonly-v1.0.yaml": flow("runonly", "[worktree.clean]"),
 		"workflows/text-v1.0.yaml":    flow("text", `"tool.node"`),
+		"workflows/nulls-v1.0.yaml":   flow("nulls", "null"),
+		"workflows/blank-v1.0.yaml":   flow("blank", "[tool.node, ~]"),
+		"workflows/leaks-v1.0.yaml":   flow("leaks", "[leak_check, tool.node]"),
 	}
 	call := func(dir string, args ...string) (int, string, string) {
 		t.Helper()
@@ -175,6 +180,28 @@ func TestRunPrerequisites(t *testing.T) {
 			},
 		})
 		return code, stdout.String(), stderr.String()
+	}
+	// warnings are the check IDs of a started run's prerequisite warnings.
+	warnings := func(stdout string) []string {
+		t.Helper()
+		var d struct {
+			Result struct {
+				Warnings []struct {
+					ID, Status string
+				} `json:"prerequisite_warnings"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &d); err != nil {
+			t.Fatalf("%v: %s", err, stdout)
+		}
+		var ids []string
+		for _, w := range d.Result.Warnings {
+			if w.Status != "warning" {
+				t.Errorf("prerequisite warning %s has status %s", w.ID, w.Status)
+			}
+			ids = append(ids, w.ID)
+		}
+		return ids
 	}
 	type report struct {
 		Checks   []json.RawMessage `json:"checks"`
@@ -263,6 +290,10 @@ func TestRunPrerequisites(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &started); err != nil || code != 0 || started.Result.Status != "completed" || output() != "warns\nneeds\n" {
 		t.Fatalf("run with codex installed: exit %d, %s, wrote %q; want it completed", code, stdout, output())
 	}
+	// Under --json, the result carries the warning text output shows.
+	if got := warnings(stdout); !slices.Equal(got, []string{"tool.node"}) {
+		t.Errorf("run --json prerequisite warnings %q; want [tool.node]", got)
+	}
 
 	// rerun runs them again: with codex gone, it is refused and runs nothing.
 	if err := os.Remove(filepath.Join(bin, "codex")); err != nil {
@@ -273,15 +304,43 @@ func TestRunPrerequisites(t *testing.T) {
 		t.Errorf("rerun with codex missing: exit %d, %s, %d runs, wrote %q; want it refused with no new run", code, stdout, runCount(), output())
 	}
 
+	// rerun checks the run's worktree, wherever it is run from: a leak there
+	// refuses it, with its fix, and once removed the rerun starts, with its
+	// warning in the result.
+	code, stdout, _ = call(repo, "run", "leaks", "out="+out, "--foreground", "--json")
+	var leaks runDoc
+	if err := json.Unmarshal([]byte(stdout), &leaks); err != nil || code != 0 || leaks.Result.Status != "completed" {
+		t.Fatalf("run leaks with a clean checkout: exit %d, %s; want it completed", code, stdout)
+	}
+	writeFiles(t, repo, map[string]string{"cmd/leak.go": "// leakyterm\npackage cmd\n"})
+	code, stdout, _ = call(home, "rerun", leaks.RunID, "--foreground", "--json")
+	if d := decode(t, stdout); code != 1 || d.Error == nil || d.Error.Kind != KindSetupProblem || !strings.Contains(string(d.Error.Detail), "leak_check") || !strings.Contains(string(d.Error.Detail), "remove or reword each term") {
+		t.Errorf("rerun from outside a leaking checkout: exit %d, %s; want %s naming leak_check and its fix", code, stdout, KindSetupProblem)
+	}
+	if err := os.RemoveAll(filepath.Join(repo, "cmd")); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, _ = call(home, "rerun", leaks.RunID, "--foreground", "--json")
+	if err := json.Unmarshal([]byte(stdout), &started); err != nil || code != 0 || started.Result.Status != "completed" || started.Result.Parent != leaks.RunID {
+		t.Fatalf("rerun once the leak is removed: exit %d, %s; want a completed rerun of %s", code, stdout, leaks.RunID)
+	}
+	if got := warnings(stdout); !slices.Equal(got, []string{"tool.node"}) {
+		t.Errorf("rerun --json prerequisite warnings %q; want [tool.node]", got)
+	}
+	if want := "warns\nneeds\nleaks\nleaks\n"; output() != want || runCount() != 4 {
+		t.Fatalf("after the leaks runs: wrote %q, %d runs; want %q and 4 runs", output(), runCount(), want)
+	}
+
 	// A prerequisite that is no check, or only a run's check, or not a list,
-	// refuses the workflow and names it.
-	for name, want := range map[string]string{"unknown": `"no.such"`, "runonly": `"worktree.clean"`, "text": "prerequisites must be a list"} {
+	// or a null entry, refuses the workflow and names it.
+	for name, want := range map[string]string{"unknown": `"no.such"`, "runonly": `"worktree.clean"`, "text": "prerequisites must be a list",
+		"nulls": "prerequisites must be a list", "blank": "entry 2 is empty"} {
 		_, stdout, _ := call(repo, "run", name, "out="+out, "--json")
 		if d := decode(t, stdout); d.Error == nil || d.Error.Kind != KindInvalidInput || !strings.Contains(d.Error.Message, want) || !strings.Contains(d.Error.Message, name) {
 			t.Errorf("run %s: %s; want %s naming %s and the workflow", name, stdout, KindInvalidInput, want)
 		}
 	}
-	if runCount() != 2 || output() != "warns\nneeds\n" {
+	if runCount() != 4 || output() != "warns\nneeds\nleaks\nleaks\n" {
 		t.Errorf("refused workflows left %d runs and wrote %q", runCount(), output())
 	}
 }
