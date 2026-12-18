@@ -688,6 +688,7 @@ func TestExecuteAgentStep(t *testing.T) {
 			if !ok {
 				t.Fatalf("attempt args = %v, want a session", attempt.calls[0])
 			}
+			assertAttemptRecorded(t, ctx, &step, attemptID, !tc.shared)
 			if tc.attemptOnDisk {
 				plant(attemptID)
 			}
@@ -752,6 +753,11 @@ func TestExecuteAgentStep(t *testing.T) {
 			ExecuteAgentStep(&step, ctx, attempt, &mockLogger{})
 			if len(attempt.calls) != 1 || tc.shared != containsArg(attempt.calls[0], "resume") {
 				t.Fatalf("attempt calls = %v, want one launch that resumes %s: %v", attempt.calls, earlier, tc.shared)
+			}
+			if tc.shared {
+				assertAttemptRecorded(t, ctx, &step, earlier, false)
+			} else {
+				assertAttemptRecorded(t, ctx, &step, attemptThread, true)
 			}
 
 			ctx.WorkflowResumed, ctx.NewSessionOnResume = true, true
@@ -2166,6 +2172,27 @@ func withFakeClaudeSession(t *testing.T, sessionID string) {
 	transcript := filepath.Join(projects, sessionID+".jsonl")
 	if err := os.WriteFile(transcript, nil, 0o600); err != nil {
 		t.Fatalf("write transcript: %v", err)
+	}
+}
+
+// assertAttemptRecorded checks what an interrupted attempt left before a
+// resume reads it: the step's session, and whether the attempt started it.
+// Without it, a J5.3 resume test passes even when the attempt's session was
+// never recorded, since there is then nothing to reattach to.
+func assertAttemptRecorded(t *testing.T, ctx *model.ExecutionContext, step *model.Step, id string, started bool) {
+	t.Helper()
+	if ctx.SessionIDs[step.ID] != id {
+		t.Fatalf("after the attempt, sessions = %v, want %s on %s", ctx.SessionIDs, step.ID, id)
+	}
+	if model.IsNamedSession(step.Session) && ctx.NamedSessions[string(step.Session)] != id {
+		t.Fatalf("after the attempt, named sessions = %v, want %s on %s", ctx.NamedSessions, step.Session, id)
+	}
+	want := ""
+	if started {
+		want = id
+	}
+	if got := ctx.StartedSessions[stepPathString(ctx, step)]; got != want {
+		t.Fatalf("after the attempt, started sessions = %v, want %q for %s", ctx.StartedSessions, want, step.ID)
 	}
 }
 
