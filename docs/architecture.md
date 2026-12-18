@@ -509,6 +509,14 @@ The webview:
 
 **One check registry.** Every check has an ID and is written once. `doctor` runs all of them. `preflight.run`, which `internal/doctor` registers, runs the ones its run needs, and adds its run-specific checks: a clean worktree, at least one required check, and approved contracts. Run start runs the workflow's prerequisites from the same registry.
 
+**Workflow prerequisites.**
+
+- **Declared** in the workflow file, as a top-level `prerequisites:` list of check IDs. Home reads the same list.
+- **Checked** by `run` and `rerun` with `Registry.Prerequisites`, before the run folder is created: a refused start leaves no folder, and no step runs.
+- **A problem** refuses the start, naming each problem with its fix (`setup_problem`). A warning is shown and refuses nothing; under `--json` the started run's result carries it in `prerequisite_warnings`.
+- **Read in the run's worktree,** wherever `run` or `rerun` is called from.
+- **An unknown ID, or a run-only check,** refuses the workflow, naming the ID. Run-only checks stay in `preflight.run`.
+
 **Doctor checks:**
 
 - **Agent CLIs.** ProdCaptain's copy of each pinned CLI is present, and its `--version` matches. A `PATH` install at the pinned version also passes.
@@ -624,7 +632,7 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 ### Generic run
 
 1. **Start.** `prodcaptain run <workflow> [inputs]`:
-   - checks the prerequisites in Go;
+   - checks the workflow's `prerequisites:` from the doctor registry, and refuses the start on a problem, before anything is written;
    - resolves the pins;
    - creates the run folder and snapshot;
    - takes the worktree claim if the workflow edits files;

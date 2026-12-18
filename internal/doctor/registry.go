@@ -54,7 +54,7 @@ type Result struct {
 }
 
 // Check is one registry entry. It is written once, and every caller runs this
-// entry: doctor, preflight.run and, in a later stage, run start.
+// entry: doctor, preflight.run and run start.
 type Check struct {
 	ID string
 	// RunOnly marks a check that only a run needs, such as a clean worktree:
@@ -130,6 +130,34 @@ type Report struct {
 	Checks   []Result `json:"checks"`
 	Problems int      `json:"problems"`
 	Warnings int      `json:"warnings"`
+}
+
+// Prerequisites runs a workflow's prerequisites at run start, before the run
+// has a folder. An ID CheckPrerequisites refuses is an error, and nothing runs.
+func (r *Registry) Prerequisites(ctx context.Context, e Env, ids []string) (Report, error) {
+	if err := r.CheckPrerequisites(ids); err != nil {
+		return Report{}, err
+	}
+	results, err := r.Run(ctx, e, ids)
+	if err != nil {
+		return Report{}, err
+	}
+	return newReport(results), nil
+}
+
+// CheckPrerequisites refuses a workflow prerequisite that is not a check of
+// the registry, or is one only a run can run, naming the ID.
+func (r *Registry) CheckPrerequisites(ids []string) error {
+	for _, id := range ids {
+		c, ok := r.Lookup(id)
+		switch {
+		case !ok:
+			return fmt.Errorf("prerequisites: there is no check %q; a prerequisite is one of %s", id, strings.Join(r.IDs(false), ", "))
+		case c.RunOnly:
+			return fmt.Errorf("prerequisites: only a run can run the check %q: list it in the workflow's %s step instead", id, PreflightName)
+		}
+	}
+	return nil
 }
 
 // Doctor runs every check that is not run-only.

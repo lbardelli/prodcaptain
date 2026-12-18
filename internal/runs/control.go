@@ -191,12 +191,12 @@ func Resume(dir string, o LaunchOptions) (Info, error) {
 
 // Rerun starts a new run of the run in dir's workflow, with its parameters,
 // project and worktree, from the content and pins in spec. Once it has checked
-// what the new run starts from, it ends the process groups the old run still
-// records, and creates no run when one can't be ended: it would share the
-// worktree with the new run's steps. The new run names the old one as its
-// parent. The built-in steps find what the old run left in git and on GitHub,
-// and reuse it. Once the new run exists, the Info returned is the new run's,
-// even when its launch fails; before, it is empty.
+// what the new run starts from and run its prerequisites, it ends the process
+// groups the old run still records, and creates no run when one can't be
+// ended: it would share the worktree with the new run's steps. The new run
+// names the old one as its parent. The built-in steps find what the old run
+// left in git and on GitHub, and reuse it. Once the new run exists, the Info
+// returned is the new run's, even when its launch fails; before, it is empty.
 func Rerun(dir string, spec Spec, o LaunchOptions) (Info, error) {
 	info, err := Status(dir)
 	if err != nil {
@@ -206,7 +206,8 @@ func Rerun(dir string, spec Spec, o LaunchOptions) (Info, error) {
 		return Info{}, err
 	}
 	spec.Workflow, spec.Params, spec.Project, spec.Worktree, spec.Parent = info.Workflow, info.Params, info.Project, info.Worktree, info.ID
-	if _, err := spec.check(); err != nil {
+	file, err := spec.start()
+	if err != nil {
 		return Info{}, err
 	}
 	if groups, err := recordedGroups(dir); err != nil {
@@ -216,7 +217,7 @@ func Rerun(dir string, spec Spec, o LaunchOptions) (Info, error) {
 			return Info{}, err
 		}
 	}
-	newDir, run, err := Create(spec)
+	newDir, run, err := create(spec, file)
 	if err != nil {
 		return Info{Run: run, Dir: newDir}, err
 	}

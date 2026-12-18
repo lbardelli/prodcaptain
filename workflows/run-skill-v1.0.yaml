@@ -4,6 +4,8 @@ description: >-
   worktree, checks it is clean, and runs the skill as the implementer between
   the git-move guards; its edits stay uncommitted. Any other class is refused:
   the read-only class comes in a later stage.
+# Checked by run start from doctor's registry, before the run has a folder.
+prerequisites: [platform, tool.git, profiles]
 params:
   - name: skill
   # The only class this build runs.
@@ -37,10 +39,11 @@ steps:
       - id: claim
         builtin: claim.take
 
+      # The run's own checks: the implementer's CLI, and for an edit run a
+      # clean worktree and the check sandbox. The rest are prerequisites.
       - id: preflight
         builtin: preflight.run
         with:
-          checks: "platform, tool.git, profiles"
           roles: implementer
           class: edit
 

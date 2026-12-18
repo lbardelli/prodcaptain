@@ -155,10 +155,11 @@ It prints the run's ID and returns while the skill works in the background, so y
 
 The run does this:
 
-1. It claims the worktree, then checks that the project's profile is valid, that git and the agent's CLI are installed, and that the worktree is clean. If not, it parks as `blocked` and `status` gives the fix; `prodcaptain resume <run>` checks again.
-2. It runs the skill as your `implementer` role, with the project's profile and contract documents in its prompt.
-3. It checks that the agent made no commit and changed no branch, and that its handoff is valid.
-4. It writes the run's summary and releases the worktree.
+1. Before the run exists, `run` checks the workflow's [prerequisites](#runs): that ProdCaptain runs on your platform, that git is installed and that the project's profile is valid. If not, nothing starts, and the command prints each problem with its fix.
+2. It claims the worktree, then checks that the agent's CLI is installed and that the worktree is clean. If not, it parks as `blocked` and `status` gives the fix; `prodcaptain resume <run>` checks again.
+3. It runs the skill as your `implementer` role, with the project's profile and contract documents in its prompt.
+4. It checks that the agent made no commit and changed no branch, and that its handoff is valid.
+5. It writes the run's summary and releases the worktree.
 
 The skill's edits stay in the checkout, uncommitted: review them with `git status` and `git diff`, then commit or discard them yourself. Read the skill's output with `prodcaptain status <run>`: it shows what the skill reports, any database changes to apply, and anything left for you to do.
 
@@ -174,6 +175,7 @@ prodcaptain run <workflow> [<param>=<value>...]
 
 This build ships one workflow, [`run-skill`](#running-one-skill). What follows is how every run behaves.
 
+- **Prerequisites.** First, `run` runs the [`doctor` checks](#checking-your-setup) the workflow lists as its prerequisites, and prints each warning and problem with its fix, as `doctor` does. A problem refuses the start with the kind `setup_problem`: no run folder is made and no step runs. Fix it and run the same command again. With `--json`, the report is in the error's `detail`. A warning refuses nothing; with `--json`, the started run's result lists each warning, with its fix, under `prerequisite_warnings`. `rerun` checks them again, from the current workflow, in the project's checkout wherever you run it.
 - **Where it lives.** `run` creates the run's folder, `~/.prodcaptain/runs/<project>/<run-id>/`, before anything runs. It holds:
   - `run.json`: the workflow, its parameters, the ProdCaptain version, the project, the worktree and, for a re-run, the run it re-runs. It is written once.
   - `snapshot/`: a copy of the workflows, skills and schemas the run uses, with `manifest.json` giving each file's sha256. The run always executes from this copy, so upgrading ProdCaptain never changes a run already started.
@@ -219,7 +221,7 @@ prodcaptain abandon <run>
 
 - **`stop`** stops a running run: the step's processes get SIGTERM, then SIGKILL 3 seconds later. The run shows `stopped`, and its files, commits and pull request stay. Stopping an interrupted or parked run records it as stopped; stopping a run that isn't active shows its status, and finishes recording the end of one whose driver could not.
 - **`resume`** continues the run from its incomplete step, which runs again from the start, from the run's own snapshot and pins. An agent step starts a new session; the steps that completed keep theirs. A parked step checks again whether its cause is fixed, and parks again if not. Resuming an interrupted run first ends the processes its dead driver left, but only those whose recorded start time still matches, so an unrelated process that reuses a process ID is never touched. Every process of such a group is ended before the run continues; when one can't be, the command fails and the run keeps the group recorded, so running it again retries. If the group's first process has already exited while others still run, its start time can't be checked: `stop`, `resume` and `abandon` then end nothing, and the error gives the commands that check and end the group yourself. Run the command again afterwards.
-- **`rerun`** starts a new run of the same workflow, with the same parameters, on the same project. It takes the current workflows, settings and profile, and its `run.json` names the old run. The old run stays as it was, except that `rerun`, once it has checked what the new run starts from, ends the processes the old run left running, as `resume` does. When one can't be ended, `rerun` fails and starts nothing; once you have ended it as the error says, run `rerun` again.
+- **`rerun`** starts a new run of the same workflow, with the same parameters, on the same project. It takes the current workflows, settings and profile, checks the workflow's prerequisites as `run` does, and its `run.json` names the old run. The old run stays as it was, except that `rerun`, once it has checked what the new run starts from, ends the processes the old run left running, as `resume` does. When one can't be ended, `rerun` fails and starts nothing; once you have ended it as the error says, run `rerun` again.
 - **`abandon`** closes the run for good: it shows `abandoned`, can no longer be resumed, and releases the worktree claim it holds. Nothing is rolled back. If releasing the claim fails, the run still shows `abandoned`; fix the cause and run `abandon` again, which finishes the release.
 
 To stop a skill while it works and continue it later, from any terminal: `prodcaptain stop <run>`, then `prodcaptain resume <run>`. The skill starts again in a new session, and the edits it had made are still in the checkout.
