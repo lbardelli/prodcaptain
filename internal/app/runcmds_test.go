@@ -151,9 +151,12 @@ func TestRunPrerequisites(t *testing.T) {
 	repo := gitRepo(t, map[string]string{"a.txt": "a\n", "go.mod": "module prodcaptain\n"})
 	out := filepath.Join(t.TempDir(), "out")
 	bin := t.TempDir() // the only PATH the checks see: no codex, no node
-	writeFiles(t, home, map[string]string{"prodcaptain/leak-terms.txt": "leakyterm\n", "oldfactory.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
+	profileAt := func(worktree string) string {
+		return `{"id": "sample", "worktree": "` + worktree + `", "lifecycle": "inception",
 		"context": {"docs": []}, "agent_runner_profile": "default",
-		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60}]}`})
+		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60}]}`
+	}
+	writeFiles(t, home, map[string]string{"prodcaptain/leak-terms.txt": "leakyterm\n", "oldfactory.json": profileAt(repo)})
 	vars := map[string]string{"PRODCAPTAIN_HOME": filepath.Join(home, "prodcaptain"), "PATH": bin}
 	flow := func(name, prerequisites string) *fstest.MapFile {
 		return &fstest.MapFile{Data: []byte("name: " + name + "\nprerequisites: " + prerequisites +
@@ -304,14 +307,30 @@ func TestRunPrerequisites(t *testing.T) {
 		t.Errorf("rerun with codex missing: exit %d, %s, %d runs, wrote %q; want it refused with no new run", code, stdout, runCount(), output())
 	}
 
-	// rerun checks the run's worktree, wherever it is run from: a leak there
-	// refuses it, with its fix, and once removed the rerun starts, with its
-	// warning in the result.
+	// reimport points the profile at another worktree, as the operator does:
+	// delete it, then import it again.
+	reimport := func(file string) {
+		t.Helper()
+		if err := os.Remove(filepath.Join(home, "prodcaptain", "projects", "sample.json")); err != nil {
+			t.Fatal(err)
+		}
+		if code, stdout, _ := call(home, "profile", "import", file, "--json"); code != 0 {
+			t.Fatalf("profile import %s: %s", file, stdout)
+		}
+	}
+
+	// rerun checks the worktree it runs in, the old run's, wherever it is run
+	// from and wherever the profile now points: a leak there refuses it, with
+	// its fix, and once removed the rerun starts, with its warning in the
+	// result.
 	code, stdout, _ = call(repo, "run", "leaks", "out="+out, "--foreground", "--json")
 	var leaks runDoc
 	if err := json.Unmarshal([]byte(stdout), &leaks); err != nil || code != 0 || leaks.Result.Status != "completed" {
 		t.Fatalf("run leaks with a clean checkout: exit %d, %s; want it completed", code, stdout)
 	}
+	moved := gitRepo(t, map[string]string{"a.txt": "a\n", "go.mod": "module prodcaptain\n"}) // clean
+	writeFiles(t, home, map[string]string{"moved.json": profileAt(moved)})
+	reimport("moved.json")
 	writeFiles(t, repo, map[string]string{"cmd/leak.go": "// leakyterm\npackage cmd\n"})
 	code, stdout, _ = call(home, "rerun", leaks.RunID, "--foreground", "--json")
 	if d := decode(t, stdout); code != 1 || d.Error == nil || d.Error.Kind != KindSetupProblem || !strings.Contains(string(d.Error.Detail), "leak_check") || !strings.Contains(string(d.Error.Detail), "remove or reword each term") {
@@ -324,9 +343,13 @@ func TestRunPrerequisites(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &started); err != nil || code != 0 || started.Result.Status != "completed" || started.Result.Parent != leaks.RunID {
 		t.Fatalf("rerun once the leak is removed: exit %d, %s; want a completed rerun of %s", code, stdout, leaks.RunID)
 	}
+	if !strings.Contains(stdout, `"worktree":"`+repo+`"`) {
+		t.Errorf("rerun: %s; want it in the old run's worktree %s", stdout, repo)
+	}
 	if got := warnings(stdout); !slices.Equal(got, []string{"tool.node"}) {
 		t.Errorf("rerun --json prerequisite warnings %q; want [tool.node]", got)
 	}
+	reimport("oldfactory.json")
 	if want := "warns\nneeds\nleaks\nleaks\n"; output() != want || runCount() != 4 {
 		t.Fatalf("after the leaks runs: wrote %q, %d runs; want %q and 4 runs", output(), runCount(), want)
 	}

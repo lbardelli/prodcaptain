@@ -75,10 +75,10 @@ type Spec struct {
 	Pins            profile.Pins
 	Version, Commit string
 	Parent          string
-	// Prerequisites runs the checks the workflow's prerequisites field lists,
-	// before anything is written: an error refuses the start, and no run
-	// folder is made. Nil runs none.
-	Prerequisites func(workflow string, ids []string) error
+	// Prerequisites runs the checks the workflow's prerequisites field lists
+	// in the worktree the run starts in, before anything is written: an error
+	// refuses the start, and no run folder is made. Nil runs none.
+	Prerequisites func(workflow, worktree string, ids []string) error
 }
 
 // RunsDir is the folder of every project's runs.
@@ -93,7 +93,7 @@ func (s Spec) start() (file string, err error) {
 		return "", err
 	}
 	if s.Prerequisites != nil && len(prerequisites) > 0 {
-		if err := s.Prerequisites(s.Workflow, prerequisites); err != nil {
+		if err := s.Prerequisites(s.Workflow, s.Worktree, prerequisites); err != nil {
 			return "", err
 		}
 	}

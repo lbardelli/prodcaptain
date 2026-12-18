@@ -235,7 +235,7 @@ func (a *app) runSpec(home, id string) (runs.Spec, error) {
 	return runs.Spec{
 		Home: home, Content: a.env.content, Project: p.ID, Worktree: p.Worktree,
 		Pins: profile.NewPins(resolved, p.Doc), Version: binaryVersion(), Commit: binaryCommit(),
-		Prerequisites: a.prerequisites(home, p.Worktree),
+		Prerequisites: a.prerequisites(home),
 	}, nil
 }
 
@@ -243,8 +243,8 @@ func (a *app) runSpec(home, id string) (runs.Spec, error) {
 // worktree starts, from the registry doctor runs. Each warning and problem is
 // shown with its fix. A problem refuses the start, with the findings as the
 // error's detail; a warning refuses nothing.
-func (a *app) prerequisites(home, worktree string) func(string, []string) error {
-	return func(workflow string, ids []string) error {
+func (a *app) prerequisites(home string) func(string, string, []string) error {
+	return func(workflow, worktree string, ids []string) error {
 		rep, err := doctor.Default.Prerequisites(context.Background(), a.doctorEnv(home, worktree), ids)
 		if err != nil {
 			return errf(KindInvalidInput, "workflow %s: %v", workflow, err)
