@@ -540,7 +540,7 @@ func TestPromptComposeSkipsOptionalAndOtherRequires(t *testing.T) {
 }
 
 // Adding the .prodcaptain/ line never drops an entry another writer adds after
-// prepareWorkDir read info/exclude. The file is a named pipe here, so what the
+// PrepareWorkDir read info/exclude. The file is a named pipe here, so what the
 // update writes after that read is all this test gets: its own line, appended
 // in place. Writing back what it read, or replacing the file, would drop the
 // other writer's entry.
@@ -558,7 +558,7 @@ func TestPrepareWorkDirOnlyAppendsToExclude(t *testing.T) {
 	}
 	updated := make(chan error, 1)
 	go func() {
-		updated <- prepareWorkDir(context.Background(), in.ProjectRoot, filepath.Dir(handoff.Rel("r")))
+		updated <- PrepareWorkDir(context.Background(), in.ProjectRoot, filepath.Dir(handoff.Rel("r")))
 	}()
 	type result struct {
 		text string
@@ -582,7 +582,7 @@ func TestPrepareWorkDirOnlyAppendsToExclude(t *testing.T) {
 			t.Fatal(err)
 		}
 	case <-deadline:
-		t.Fatal("prepareWorkDir did not read info/exclude, then write it")
+		t.Fatal("PrepareWorkDir did not read info/exclude, then write it")
 	}
 	if info, err := os.Lstat(exclude); err != nil || info.Mode()&os.ModeNamedPipe == 0 {
 		t.Fatalf("info/exclude was replaced (%v), want it appended to in place", err)
@@ -590,10 +590,10 @@ func TestPrepareWorkDirOnlyAppendsToExclude(t *testing.T) {
 	select {
 	case got := <-written:
 		if want := "\n.prodcaptain/\n"; got.err != nil || got.text != want {
-			t.Fatalf("prepareWorkDir wrote %q (%v), want only its own line %q", got.text, got.err, want)
+			t.Fatalf("PrepareWorkDir wrote %q (%v), want only its own line %q", got.text, got.err, want)
 		}
 	case <-deadline:
-		t.Fatal("prepareWorkDir wrote nothing to info/exclude")
+		t.Fatal("PrepareWorkDir wrote nothing to info/exclude")
 	}
 }
 

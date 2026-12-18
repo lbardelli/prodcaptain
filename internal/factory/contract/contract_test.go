@@ -1,0 +1,435 @@
+package contract
+
+import (
+	"context"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"prodcaptain"
+	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/fetch"
+	"prodcaptain/internal/gitx/gittest"
+	"prodcaptain/internal/runs"
+	"prodcaptain/internal/steps"
+)
+
+// fixture is a run of the project demo, whose worktree has its contract
+// documents committed on main and pushed to a bare remote.
+type fixture struct {
+	worktree, remote, home, runDir string
+	c                              Checker
+}
+
+const (
+	arch     = "docs/architecture.md"
+	journeys = "docs/journeys.md"
+	adr      = "docs/adr/ADR-001.md"
+)
+
+func setup(t *testing.T, strict bool) fixture {
+	t.Helper()
+	worktree, remote := gittest.Clone(t)
+	home := filepath.Join(t.TempDir(), ".prodcaptain")
+	x := fixture{worktree: worktree, remote: remote, home: home, runDir: filepath.Join(home, "runs", "demo", "run-1")}
+	for _, p := range []string{arch, journeys, adr} {
+		x.write(t, p, p+" v1\n")
+	}
+	gittest.Git(t, worktree, "add", "docs")
+	gittest.Git(t, worktree, "commit", "-q", "-m", "contracts")
+	gittest.Git(t, worktree, "push", "-q", "origin", "main")
+
+	w, _ := json.Marshal(worktree)
+	writeFile(t, filepath.Join(home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`,
+  "require_contract_approval": `+map[bool]string{true: "true", false: "false"}[strict]+`,
+  "context": {"docs": [{"role": "architecture", "path": "`+arch+`"}, {"role": "user_journey", "path": "`+journeys+`"}, {"role": "adr_dir", "path": "docs/adr/"}]},
+  "github": {"repo": "o/r", "base_branch": "main"}}`)
+	run, _ := json.Marshal(runs.Run{ID: "run-1", Workflow: "develop-issue", Project: "demo", Worktree: worktree})
+	writeFile(t, filepath.Join(x.runDir, runs.RunFile), string(run))
+	for _, name := range []string{"approval", "contract-manifest"} {
+		data, err := fs.ReadFile(prodcaptain.Content, "schemas/"+name+".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(x.runDir, stateio.SnapshotDir, "schemas", name+".json"), string(data))
+	}
+	x.c = Checker{Env: append(gittest.Env(os.Environ()), "PRODCAPTAIN_HOME="+home)}
+	return x
+}
+
+func writeFile(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (x fixture) write(t *testing.T, path, text string) {
+	t.Helper()
+	writeFile(t, filepath.Join(x.worktree, filepath.FromSlash(path)), text)
+}
+
+func (x fixture) sha(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(x.worktree, filepath.FromSlash(path)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return SHA256(data)
+}
+
+// issue writes the run's issue, as fetch.issue does, citing each path at
+// the sha256 the planner saw: its current one.
+func (x fixture) issue(t *testing.T, cite ...string) {
+	t.Helper()
+	body := "Context.\n\n## Contract refs\n"
+	for _, p := range cite {
+		body += "- architecture `" + p + "#Security` sha256:" + x.sha(t, p) + "\n"
+	}
+	body += "\n## Scope\n- `- architecture` lines here are not refs.\n"
+	data, _ := json.Marshal(fetch.Issue{Number: 7, Title: "t", Body: body, URL: "u", Labels: []fetch.Label{}})
+	writeFile(t, filepath.Join(x.runDir, fetch.IssueFile), string(data))
+}
+
+// approval writes a record of the contracts gate for a manifest listing each
+// path at its current sha256. byBlob stores the manifest's text in git (the
+// record's git blob), else in the copy beside the record. edit changes the
+// record before it is written.
+func (x fixture) approval(t *testing.T, byBlob bool, edit func(*Approval, *string), paths ...string) string {
+	t.Helper()
+	m := Manifest{FeatureSlug: "f", Brief: ManifestBrief{Path: "docs/plans/f.brief.md", SHA256: strings.Repeat("b", 64)},
+		BaseGitSHA: strings.Repeat("0", 40), CreatedAt: "2026-12-17T00:00:00Z", Docs: []ManifestDoc{}}
+	for _, p := range paths {
+		m.Docs = append(m.Docs, ManifestDoc{Role: "architecture", Path: p, SHA256: x.sha(t, p), GitSHA: strings.Repeat("0", 40), Changed: true})
+	}
+	text, _ := json.Marshal(m)
+	sum := SHA256(text)
+	blob := strings.Repeat("0", 40)
+	tmp := filepath.Join(t.TempDir(), "manifest.json")
+	writeFile(t, tmp, string(text))
+	if byBlob {
+		blob = strings.TrimSpace(gittest.Git(t, x.worktree, "hash-object", "-w", tmp))
+	}
+	a := Approval{Gate: Gate, Artifact: "docs/plans/f.contracts.json", SHA256: sum, GitBlob: blob, GitSHA: strings.Repeat("0", 40),
+		Decision: "approve", DecidedAt: "2026-12-17T00:00:00Z", Choice: json.RawMessage("null"), Global: true}
+	name := sum
+	if edit != nil {
+		edit(&a, &name)
+	}
+	dir := ApprovalsDir(x.home, "demo")
+	rec, _ := json.Marshal(a)
+	writeFile(t, filepath.Join(dir, name+".contracts.json"), string(rec))
+	if !byBlob {
+		writeFile(t, filepath.Join(dir, name+".contracts.artifact"), string(text))
+	}
+	return filepath.Join(dir, name+".contracts.json")
+}
+
+func (x fixture) run(t *testing.T, name string, with ...string) steps.Result {
+	t.Helper()
+	in := steps.Input{StepID: "contract", RunDir: x.runDir, ProjectRoot: x.worktree, WorkingDir: x.worktree, With: map[string]string{}}
+	for i := 0; i < len(with); i += 2 {
+		in.With[with[i]] = with[i+1]
+	}
+	res, err := x.c.builtins()[name](context.Background(), in)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return res
+}
+
+// says checks the outcome's status, and that its reason and next action
+// name each of says.
+func says(t *testing.T, what string, res steps.Result, status steps.Status, says ...string) {
+	t.Helper()
+	if res.Outcome.Status != status {
+		t.Fatalf("%s: %+v; want %s", what, res.Outcome, status)
+	}
+	for _, s := range says {
+		if !strings.Contains(res.Outcome.Reason+" | "+res.Outcome.Next, s) {
+			t.Errorf("%s: %+v does not say %q", what, res.Outcome, s)
+		}
+	}
+}
+
+func (x fixture) checkFile(t *testing.T) CheckOutput {
+	t.Helper()
+	var out CheckOutput
+	data, err := os.ReadFile(filepath.Join(x.runDir, CheckFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// An issue's Contract refs: cited documents approved at their current
+// revision pass; a changed one, or one that is gone, parks the run as blocked
+// with one action each, until the change is approved at the contracts gate
+// and the file restored (OldFactory t3-contract-refs-changed). Unlike OldFactory, an
+// unchanged ref needs its approval too, without require_contract_approval
+// (J3.1): the issue may cite a new one since preflight read it.
+func TestCheckRefs(t *testing.T) {
+	t.Parallel()
+	x := setup(t, false)
+	x.issue(t, arch, journeys, adr)
+	says(t, "unchanged, unapproved refs", x.run(t, CheckName), steps.StatusBlocked,
+		"the cited contract "+arch+" is not approved at its current revision", "approve the current revision of "+adr+" at the contracts gate")
+	first := x.approval(t, false, nil, arch, journeys, adr)
+	if res := x.run(t, CheckName); res.Outcome.Status != steps.StatusOK || res.Captures["refs"] != "3" {
+		t.Fatalf("approved, unchanged refs: %+v; want ok, 3 refs", res)
+	}
+
+	x.write(t, journeys, "v2\n")
+	if err := os.Remove(filepath.Join(x.worktree, adr)); err != nil {
+		t.Fatal(err)
+	}
+	res := x.run(t, CheckName)
+	says(t, "changed and missing refs", res, steps.StatusBlocked,
+		"contract changed since planning: "+journeys, "approve the current revision of "+journeys+" at the contracts gate",
+		"the cited contract "+adr+" no longer exists", "restore "+adr, "then `prodcaptain resume run-1`")
+	if out := x.checkFile(t); out.Blocked == nil || out.Blocked.Reason != res.Outcome.Reason || out.Refs[2].Current != nil {
+		t.Errorf("contract.json %+v; want the blocker, and no current sha256 for the missing file", out)
+	}
+
+	// The changed revision approved at the gate, the file restored: it passes,
+	// naming the approval.
+	rec := x.approval(t, false, nil, journeys)
+	gittest.Git(t, x.worktree, "checkout", "--", adr)
+	if res := x.run(t, CheckName); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("approved and restored: %+v; want ok", res)
+	}
+	if out := x.checkFile(t); out.Blocked != nil || out.Refs[1].Approval != rec || out.Refs[0].Approval != first {
+		t.Errorf("contract.json %+v; want the journeys approval %s, and the first one %s for the unchanged ref", out, rec, first)
+	}
+}
+
+// With require_contract_approval, a cited contract counts only when an
+// approved manifest lists its current revision, and an issue must cite one
+// (OldFactory t3-contract-missing). A record that is not a valid approval of the
+// contracts gate, at the sha256 its name gives, with its manifest's text
+// found, approves nothing.
+func TestCheckRequiresApproval(t *testing.T) {
+	t.Parallel()
+	x := setup(t, true)
+	x.issue(t)
+	says(t, "no contract", x.run(t, CheckName), steps.StatusBlocked, "missing contract", "cite them in its Contract refs")
+	// with.contract, even approved, is checked besides the issue's refs and
+	// never stands in for them, as preflight's contracts.approved has it.
+	x.approval(t, true, nil, journeys)
+	says(t, "only with.contract", x.run(t, CheckName, "contract", journeys), steps.StatusBlocked, "missing contract", "cite them in its Contract refs")
+
+	x.issue(t, arch)
+	says(t, "unapproved", x.run(t, CheckName), steps.StatusBlocked, "the cited contract "+arch+" is not approved at its current revision")
+
+	for name, edit := range map[string]func(*Approval, *string){
+		"rejected":       func(a *Approval, _ *string) { a.Decision = "reject" },
+		"another gate":   func(a *Approval, _ *string) { a.Gate = "plan" },
+		"misnamed":       func(_ *Approval, n *string) { *n = strings.Repeat("c", 64) },
+		"text not found": func(a *Approval, _ *string) { a.GitBlob = strings.Repeat("1", 40) },
+		"invalid":        func(a *Approval, _ *string) { a.DecidedAt = "" },
+	} {
+		rec := x.approval(t, name == "text not found", edit, arch)
+		says(t, name, x.run(t, CheckName), steps.StatusBlocked, "not approved at its current revision")
+		// Gone with its copy, so the next record finds no text of this one.
+		for _, f := range []string{rec, strings.TrimSuffix(rec, ".json") + ".artifact"} {
+			if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	x.approval(t, true, nil, arch)
+	if res := x.run(t, CheckName); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("approved through its git blob: %+v; want ok", res)
+	}
+	if res := x.run(t, CheckName, "contract", journeys); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("a cited contract and an approved with.contract: %+v; want ok", res)
+	}
+}
+
+// The check before the commit: every contract must still be at the revision
+// the implementer was given, even when a later one is approved; and it needs
+// the first check's record (OldFactory t3-resume-mismatched-contract).
+func TestCheckImplementedDrift(t *testing.T) {
+	t.Parallel()
+	x := setup(t, false)
+	x.issue(t, arch)
+	x.approval(t, false, nil, arch)
+	says(t, "no staged check", x.run(t, CheckName, "implemented", "true"), steps.StatusFailed, "no contract check ran before the implementer")
+
+	if res := x.run(t, CheckName, "contract", "./docs//journeys.md"); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("first check: %+v", res)
+	}
+	if out := x.checkFile(t); out.Contract == nil || out.Contract.Path != journeys || out.Contract.SHA256 != x.sha(t, journeys) {
+		t.Errorf("contract.json %+v; want the given contract at its revision", out.Contract)
+	}
+	// The check before the commit has the contracts the implementer was given,
+	// or it parks: with.contract left out or changed, a ref cited or dropped.
+	says(t, "with.contract left out", x.run(t, CheckName, "implemented", "true"), steps.StatusBlocked,
+		"the contract "+journeys+" the implementer was given is not checked before the commit", "check the same contracts", "prodcaptain abandon run-1")
+	says(t, "with.contract changed", x.run(t, CheckName, "contract", adr, "implemented", "true"), steps.StatusBlocked,
+		"the contract "+journeys+" the implementer was given is not checked", "the contract "+adr+" was not given to the implementer")
+	x.issue(t, arch, adr)
+	says(t, "a ref cited later", x.run(t, CheckName, "contract", journeys, "implemented", "true"), steps.StatusBlocked,
+		"the cited contract "+adr+" was not given to the implementer")
+	x.issue(t)
+	says(t, "a ref dropped", x.run(t, CheckName, "contract", journeys, "implemented", "true"), steps.StatusBlocked,
+		"the cited contract "+arch+" the implementer was given is not checked before the commit")
+	// Back to the contracts the implementer was given, it passes.
+	x.issue(t, arch)
+	if res := x.run(t, CheckName, "contract", journeys, "implemented", "true"); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("unchanged before the commit: %+v", res)
+	}
+	if res := x.run(t, CheckName); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("a first check without with.contract: %+v", res)
+	}
+	says(t, "with.contract added", x.run(t, CheckName, "contract", journeys, "implemented", "true"), steps.StatusBlocked,
+		"the contract "+journeys+" was not given to the implementer")
+	if res := x.run(t, CheckName, "contract", journeys); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("the first check again, with with.contract: %+v", res)
+	}
+
+	was := x.sha(t, arch)
+	x.write(t, arch, "v2\n")
+	x.write(t, journeys, "v2\n")
+	x.approval(t, false, nil, arch)
+	says(t, "changed while implementing", x.run(t, CheckName, "contract", journeys, "implemented", "true"), steps.StatusBlocked,
+		"the contract "+arch+" changed while the implementer worked (it worked from sha256 "+was[:7]+")",
+		"the contract "+journeys+" changed", "restore "+arch+" to that revision", "prodcaptain abandon run-1")
+
+	if _, err := x.c.builtins()[CheckName](context.Background(), steps.Input{RunDir: x.runDir, ProjectRoot: x.worktree,
+		With: map[string]string{"contract": "../outside.md"}}); err == nil {
+		t.Error("a contract outside the worktree: want an error")
+	}
+}
+
+// contract.manifest lists every contract document and each changed ADR,
+// marks what changed since the base, and refuses a change outside the
+// contract documents.
+func TestManifest(t *testing.T) {
+	t.Parallel()
+	x := setup(t, false)
+	base := strings.TrimSpace(gittest.Git(t, x.worktree, "rev-parse", "HEAD"))
+	x.write(t, arch, "v2\n")
+	x.write(t, "docs/adr/ADR-002.md", "new\n")
+	x.write(t, "docs/plans/f.brief.md", "brief\n")
+	x.write(t, ".prodcaptain/runs/run-1/scratch", "ignored by the check\n")
+
+	res := x.run(t, ManifestName, "base_git_sha", base, "brief", "docs/plans/f.brief.md")
+	if res.Outcome.Status != steps.StatusOK || res.Captures["manifest"] != "docs/plans/f.contracts.json" || res.Captures["changed"] != "2" || res.Captures["unchanged"] != "1" {
+		t.Fatalf("contract.manifest: %+v; want ok, 2 changed and 1 unchanged", res)
+	}
+	data, err := os.ReadFile(filepath.Join(x.worktree, "docs/plans/f.contracts.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied, _ := os.ReadFile(filepath.Join(x.runDir, ManifestFile))
+	var m Manifest
+	if err := json.Unmarshal(data, &m); err != nil || string(copied) != string(data) || SHA256(data) != res.Captures["sha256"] {
+		t.Fatalf("manifest %s, %v; want it copied to the run, at the captured sha256", data, err)
+	}
+	got := map[string]bool{}
+	for _, d := range m.Docs {
+		got[d.Role+" "+d.Path] = d.Changed
+	}
+	want := map[string]bool{"architecture " + arch: true, "user_journey " + journeys: false, "adr_dir docs/adr/ADR-002.md": true}
+	if len(got) != len(want) || m.Brief.SHA256 != x.sha(t, "docs/plans/f.brief.md") || m.BaseGitSHA != base {
+		t.Errorf("manifest docs %v, brief %+v; want %v", got, m.Brief, want)
+	}
+	for k, v := range want {
+		if c, ok := got[k]; !ok || c != v {
+			t.Errorf("manifest %s: changed %v (listed %v); want %v", k, c, ok, v)
+		}
+	}
+	// Run again, its own manifest is no outside change.
+	if res := x.run(t, ManifestName, "base_git_sha", base, "brief", "docs/plans/f.brief.md"); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("again: %+v", res)
+	}
+
+	x.write(t, "README.md", "edited\n")
+	says(t, "outside change", x.run(t, ManifestName, "base_git_sha", base, "brief", "docs/plans/f.brief.md"), steps.StatusFailed,
+		"contract-doc-update edited README.md outside context.docs", "revert README.md")
+	if res := x.run(t, ManifestName, "base_git_sha", base, "brief", "docs/plans/f.brief.md", "prior_outputs", "docs/x.md, README.md"); res.Outcome.Status != steps.StatusOK {
+		t.Errorf("a prior output: %+v; want ok", res)
+	}
+}
+
+// contract.require_manifest needs the run's approval of the manifest at its
+// current sha256, its documents unchanged, and a plan that cites it; then
+// contract.require_on_base needs them all merged to the base.
+func TestRequireManifestAndOnBase(t *testing.T) {
+	t.Parallel()
+	x := setup(t, false)
+	base := strings.TrimSpace(gittest.Git(t, x.worktree, "rev-parse", "HEAD"))
+	x.write(t, arch, "v2\n")
+	x.write(t, "docs/plans/f.brief.md", "brief\n")
+	res := x.run(t, ManifestName, "base_git_sha", base, "brief", "docs/plans/f.brief.md")
+	manifest, sum := res.Captures["manifest"], res.Captures["sha256"]
+
+	says(t, "no approval", x.run(t, RequireManifestName, "manifest", manifest), steps.StatusBlocked, "no approval of "+manifest, "contracts gate")
+	approve := func(sha string) {
+		rec, _ := json.Marshal(Approval{Gate: Gate, Artifact: manifest, SHA256: sha, GitBlob: strings.Repeat("0", 40), GitSHA: strings.Repeat("0", 40),
+			Decision: "approve", DecidedAt: "2026-12-17T00:00:00Z", RunID: new("run-1"), Choice: json.RawMessage("null")})
+		writeFile(t, filepath.Join(x.runDir, RunApproval), string(rec))
+	}
+	approve(strings.Repeat("d", 64))
+	says(t, "stale approval", x.run(t, RequireManifestName, "manifest", manifest), steps.StatusBlocked, "approval stale")
+	approve(sum)
+	if res := x.run(t, RequireManifestName, "manifest", manifest); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("approved: %+v", res)
+	}
+
+	plan := "docs/plans/f.md"
+	x.write(t, plan, "---\ncontract_manifest: "+manifest+"@"+strings.Repeat("e", 64)+"\n---\n# Plan\n")
+	says(t, "plan cites another", x.run(t, RequireManifestName, "manifest", manifest, "plan", plan), steps.StatusFailed,
+		"cites a different manifest revision", "contract_manifest: "+manifest+"@"+sum)
+	x.write(t, plan, "---\ntitle: f\ncontract_manifest: "+manifest+"@"+sum+"\n---\n# Plan\n")
+	if res := x.run(t, RequireManifestName, "manifest", manifest, "plan", plan); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("plan cites it: %+v", res)
+	}
+
+	says(t, "not merged", x.run(t, RequireOnBaseName, "manifest", manifest, "plan", plan), steps.StatusBlocked,
+		"not merged to main: "+plan, "merge the contract-doc pull request to main")
+	// Committed here only, under a tag named origin/main, which git would
+	// take for origin's branch: still not merged.
+	gittest.Git(t, x.worktree, "add", "docs")
+	gittest.Git(t, x.worktree, "commit", "-q", "-m", "design")
+	gittest.Git(t, x.worktree, "tag", "origin/main")
+	says(t, "a tag named origin/main", x.run(t, RequireOnBaseName, "manifest", manifest, "plan", plan), steps.StatusBlocked,
+		"not merged to main: "+plan)
+	gittest.Git(t, x.worktree, "push", "-q", "origin", "main")
+	if res := x.run(t, RequireOnBaseName, "manifest", manifest, "plan", plan); res.Outcome.Status != steps.StatusOK || res.Captures["docs"] != "2" {
+		t.Fatalf("merged: %+v; want ok, the 2 docs the manifest lists", res)
+	}
+	says(t, "another reviewed plan", x.run(t, RequireOnBaseName, "manifest", manifest, "plan", plan, "plan_sha256", strings.Repeat("f", 64)),
+		steps.StatusBlocked, "not merged to main: "+plan)
+
+	x.write(t, arch, "v3\n")
+	says(t, "changed after approval", x.run(t, RequireManifestName, "manifest", manifest), steps.StatusBlocked,
+		"contract doc changed after approval: "+arch, "restore the approved "+arch)
+}
+
+// Refs reads only well-formed lines of the Contract refs section.
+func TestRefs(t *testing.T) {
+	t.Parallel()
+	sum := strings.Repeat("a", 64)
+	body := "- architecture `x.md` sha256:" + sum + "\r\n## Contract refs \r\n" +
+		"- user_journey `docs/j.md#J3` sha256:" + sum + "\r\n" +
+		"- architecture `docs/a.md` sha256:" + sum + "  \n" +
+		"- architecture `docs/b.md` sha256:" + sum[:63] + "\n" +
+		"## Next\n- architecture `y.md` sha256:" + sum + "\n"
+	refs := Refs(body)
+	if len(refs) != 2 || refs[0].Role != "user_journey" || refs[0].Path != "docs/j.md" || refs[0].Section == nil || *refs[0].Section != "J3" ||
+		refs[1].Path != "docs/a.md" || refs[1].Section != nil || refs[1].Cited != sum {
+		t.Errorf("Refs: %+v; want docs/j.md#J3 and docs/a.md", refs)
+	}
+}

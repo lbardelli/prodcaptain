@@ -1,7 +1,7 @@
 // Package guard holds the guards around an edit step. guard.no_git_moves
 // checks that an agent leaves git where it found it: its edits stay
 // uncommitted, and ProdCaptain makes every commit, branch change and push itself
-// (P6).
+// (P6). guard.scope checks that it changed only paths in the profile's scope.
 package guard
 
 import (
@@ -32,6 +32,7 @@ var registerOnce sync.Once
 func Register() {
 	registerOnce.Do(func() {
 		steps.Register(NoGitMovesName, noGitMoves)
+		steps.Register(ScopeName, scope(os.Getenv))
 	})
 }
 

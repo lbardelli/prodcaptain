@@ -136,32 +136,11 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 		return steps.Result{Outcome: steps.Failed("missing inputs: "+strings.Join(missing, ", "), "write each input into the worktree, then `prodcaptain resume "+run.ID+"`")}, nil
 	}
 	handoffRel := handoff.Rel(run.ID)
-	workDir := filepath.Dir(handoffRel)
-	if err := prepareWorkDir(ctx, in.ProjectRoot, workDir); err != nil {
-		return steps.Result{}, err
-	}
-	// No ignore rule hides a file git tracks, so that cause comes first. In the
-	// recovery, -f is for a file that changed after it was staged; --cached
-	// keeps the files themselves.
-	tracked, err := gitTracked(ctx, in.ProjectRoot, workDir)
-	if err != nil {
-		return steps.Result{}, err
-	}
-	if len(tracked) > 0 {
-		return steps.Result{Outcome: steps.Failed("git tracks "+strings.Join(tracked, ", ")+", in the folder where the agent writes its run files, so they would show as changes",
-			"run `git rm -r -f --cached -- "+workDir+"` in the worktree, which stops tracking them and keeps the files, then `prodcaptain resume "+run.ID+"`")}, nil
-	}
-	// The folder, not only the handoff: git then ignores every file in it.
-	ignored, err := gitIgnores(ctx, in.ProjectRoot, workDir)
-	if err != nil {
-		return steps.Result{}, err
-	}
-	if !ignored {
-		// The rule can be on the folder or on a parent, which git names only
-		// when asked about that one; and without --no-index it names none for
-		// a folder that holds a tracked file.
-		return steps.Result{Outcome: steps.Failed("git does not ignore "+workDir+", where the agent writes its run files, so they would show as changes: another ignore rule overrides the "+handoff.WorkDir+"/ line of the repository's info/exclude",
-			"run `git check-ignore -v --no-index "+strings.Join([]string{handoff.WorkDir, filepath.Dir(workDir), workDir}, " ")+"` in the worktree to see the rules, remove each that starts with ! or add a "+handoff.WorkDir+"/ line at the end of the worktree's .gitignore, then `prodcaptain resume "+run.ID+"`")}, nil
+	if o, err := CheckWorkDir(ctx, in.ProjectRoot, run.ID, ""); err != nil || o != nil {
+		if err != nil {
+			return steps.Result{}, err
+		}
+		return steps.Result{Outcome: *o}, nil
 	}
 
 	b := block{
@@ -378,9 +357,9 @@ func profileParts(p *profile.Profile, worktree string) (indented string, docs []
 	return buf.String(), docs, checks, nil
 }
 
-// prepareWorkDir makes the agent's run folder in the worktree, and has git
+// PrepareWorkDir makes the agents' run folder rel in the worktree, and has git
 // ignore .prodcaptain/ through info/exclude, as OldFactory did for .factory/.
-func prepareWorkDir(ctx context.Context, worktree, rel string) error {
+func PrepareWorkDir(ctx context.Context, worktree, rel string) error {
 	if err := os.MkdirAll(filepath.Join(worktree, rel), 0o700); err != nil {
 		return err
 	}
@@ -414,6 +393,68 @@ func prepareWorkDir(ctx context.Context, worktree, rel string) error {
 	}
 	_, err = f.WriteString("\n" + line + "\n")
 	return errors.Join(err, f.Close())
+}
+
+// CheckWorkDir makes the agents' run folder of the run runID in worktree
+// (PrepareWorkDir), and the folder sub inside it when given, and checks that
+// git tracks no file in it and ignores it, so a run file never changes a
+// tracked file or shows as a change. No folder on the way, from .prodcaptain to
+// sub, may be a symbolic link, which would send a write elsewhere; a file in
+// it is written by rename (stateio), which replaces a link rather than follow
+// it. A problem is a failed outcome, with the recovery and the resume of the
+// run; nil means the folder is ready. Every step that writes into the folder
+// calls it first.
+func CheckWorkDir(ctx context.Context, worktree, runID, sub string) (*steps.Outcome, error) {
+	workDir := filepath.Dir(handoff.Rel(runID))
+	dirs := filepath.Join(workDir, sub)
+	rel := ""
+	for _, part := range strings.Split(dirs, string(filepath.Separator)) {
+		rel = filepath.Join(rel, part)
+		info, err := os.Lstat(filepath.Join(worktree, rel))
+		if errors.Is(err, fs.ErrNotExist) {
+			break // made below, as a folder
+		}
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			o := steps.Failed(rel+" is a symbolic link, in the way to the folder where the agent writes its run files, so a write could change a file outside it",
+				"remove the link with `rm "+rel+"` in the worktree, then `prodcaptain resume "+runID+"`")
+			return &o, nil
+		}
+	}
+	if err := PrepareWorkDir(ctx, worktree, workDir); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(worktree, dirs), 0o700); err != nil {
+		return nil, err
+	}
+	// No ignore rule hides a file git tracks, so that cause comes first. In the
+	// recovery, -f is for a file that changed after it was staged; --cached
+	// keeps the files themselves.
+	tracked, err := gitTracked(ctx, worktree, workDir)
+	if err != nil {
+		return nil, err
+	}
+	if len(tracked) > 0 {
+		o := steps.Failed("git tracks "+strings.Join(tracked, ", ")+", in the folder where the agent writes its run files, so they would show as changes",
+			"run `git rm -r -f --cached -- "+workDir+"` in the worktree, which stops tracking them and keeps the files, then `prodcaptain resume "+runID+"`")
+		return &o, nil
+	}
+	// The folder, not only the handoff: git then ignores every file in it.
+	ignored, err := gitIgnores(ctx, worktree, workDir)
+	if err != nil {
+		return nil, err
+	}
+	if !ignored {
+		// The rule can be on the folder or on a parent, which git names only
+		// when asked about that one; and without --no-index it names none for
+		// a folder that holds a tracked file.
+		o := steps.Failed("git does not ignore "+workDir+", where the agent writes its run files, so they would show as changes: another ignore rule overrides the "+handoff.WorkDir+"/ line of the repository's info/exclude",
+			"run `git check-ignore -v --no-index "+strings.Join([]string{handoff.WorkDir, filepath.Dir(workDir), workDir}, " ")+"` in the worktree to see the rules, remove each that starts with ! or add a "+handoff.WorkDir+"/ line at the end of the worktree's .gitignore, then `prodcaptain resume "+runID+"`")
+		return &o, nil
+	}
+	return nil, nil
 }
 
 // gitTracked lists the files under path, relative to the worktree, that are

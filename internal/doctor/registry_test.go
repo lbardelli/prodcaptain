@@ -111,7 +111,13 @@ func TestDoctorAndPreflightShareRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := pre.Output.(Report).Checks[0], byID(Default.Doctor(context.Background(), machine).Checks)["tool.git"]; !reflect.DeepEqual(got, want) {
+	// Only that entry runs on the real machine: doctor's others would reach
+	// GitHub (gh.auth) or run every CLI.
+	mine, err := Default.Run(context.Background(), machine, []string{"tool.git"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := pre.Output.(Report).Checks[0], mine[0]; !reflect.DeepEqual(got, want) {
 		t.Errorf("%s tool.git %+v; doctor's %+v", PreflightName, got, want)
 	}
 
@@ -132,15 +138,16 @@ func TestPreflightRoleTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := testEnv(t, stubTools(t, map[string]string{"claude": "2.1.332 (Claude Code)"}))
-	check := func(roles string) steps.Outcome {
+	run := func(roles string) steps.Result {
 		t.Helper()
 		res, err := Default.Preflight(func() (Env, error) { return e, nil })(context.Background(),
 			steps.Input{RunDir: dir, With: map[string]string{"roles": roles, "class": ClassReadOnly}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return res.Outcome
+		return res
 	}
+	check := func(roles string) steps.Outcome { t.Helper(); return run(roles).Outcome }
 	if o := check("implementer"); o.Status != steps.StatusOK {
 		t.Errorf("implementer on claude: %+v; want ok, with codex not asked for", o)
 	}
@@ -149,13 +156,35 @@ func TestPreflightRoleTools(t *testing.T) {
 	}
 	getenv, stub := e.Getenv, filepath.Join(stubTools(t, map[string]string{"codex": "codex-cli 0.177.4"}), "codex")
 	e.Getenv = func(k string) string {
-		if k == "PRODCAPTAIN_CODEX" {
+		if k == "PRODCAPTAIN_"+strings.ToUpper(filepath.Base(stub)) {
 			return stub
 		}
 		return getenv(k)
 	}
 	if o := check("reviewer"); o.Status != steps.StatusOK {
 		t.Errorf("reviewer on PRODCAPTAIN_CODEX: %+v; want ok", o)
+	}
+
+	// A CLI found, but not exactly at its pin (a prerelease of it included),
+	// still runs, with a warning naming both versions and the pinned install
+	// (ADR-015); at the pin, the warning goes (J3.1, the pinned CLIs).
+	for _, c := range []struct{ name, version, pin string }{
+		{"claude", "2.1.331 (Claude Code)", PinnedClaudeVersion}, {"codex", "codex-cli 0.178.0", PinnedCodexVersion},
+		{"codex", "codex-cli dev", PinnedCodexVersion}, {"codex", "codex-cli 0.177.4-alpha.1", PinnedCodexVersion}, {"codex", "codex-cli 0.177.4.1", PinnedCodexVersion},
+	} {
+		role := map[string]string{"claude": "implementer", "codex": "reviewer"}[c.name]
+		stub = filepath.Join(stubTools(t, map[string]string{c.name: c.version}), c.name)
+		res := run(role)
+		r := byID(res.Output.(Report).Checks)["tool."+c.name]
+		if res.Outcome.Status != steps.StatusOK || res.Captures["warnings"] != "1" || r.Status != StatusWarning || len(r.Problems) != 1 ||
+			r.Summary != c.name+" at "+stub+" is \""+c.version+"\", not the pinned "+c.name+" "+c.pin+" ProdCaptain is tested with; it still runs" ||
+			!strings.Contains(r.Problems[0].Fix, " "+c.pin+" as its official instructions say") {
+			t.Errorf("%s %q: %+v, %+v; want ok, with a warning naming the pin and its install", c.name, c.version, res.Outcome, r)
+		}
+		stub = filepath.Join(stubTools(t, map[string]string{c.name: c.name + " " + c.pin}), c.name)
+		if res := run(role); res.Outcome.Status != steps.StatusOK || res.Captures["warnings"] != "0" {
+			t.Errorf("%s at its pin: %+v; want ok, with no warning", c.name, res)
+		}
 	}
 }
 

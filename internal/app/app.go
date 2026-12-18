@@ -19,7 +19,9 @@ import (
 	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/deliver"
+	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/guard"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/prompt"
@@ -127,7 +129,9 @@ func run(args []string, stdout, stderr io.Writer, e env) int {
 	doctor.Register()
 	checks.Register()
 	claim.Register()
+	contract.Register()
 	deliver.Register()
+	fetch.Register()
 	guard.Register()
 	handoff.Register()
 	prompt.Register()

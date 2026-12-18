@@ -209,8 +209,13 @@ func TestDoctor(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for name, version := range map[string]string{"git": "git version 2.50.1", "gh": "gh version 2.107.0", "claude": "2.1.332 (Claude Code)"} {
+	for name, version := range map[string]string{"git": "git version 2.50.1", "claude": "2.1.332 (Claude Code)"} {
 		stub(name, version)
+	}
+	// gh answers its version and, signed in with both scopes, gh auth status.
+	writeFiles(t, bin, map[string]string{"gh": "#!/bin/sh\nif [ \"$1\" = auth ]; then echo \"  - Token scopes: 'project', 'repo'\"; else echo 'gh version 2.107.0'; fi\n"})
+	if err := os.Chmod(filepath.Join(bin, "gh"), 0o755); err != nil {
+		t.Fatal(err)
 	}
 	vars := map[string]string{"HOME": t.TempDir(), "PATH": bin}
 	// A checkout of ProdCaptain's source, which the leak check scans.
@@ -253,7 +258,8 @@ func TestDoctor(t *testing.T) {
 			}
 		}
 	}
-	want := map[string]string{"platform": "ok", "tool.git": "ok", "tool.gh": "ok", "tool.claude": "ok", "tool.codex": "problem", "tool.node": "warning", "profiles": "warning", "leak_check": "warning", "sandbox": "ok"}
+	want := map[string]string{"platform": "ok", "tool.git": "ok", "tool.gh": "ok", "tool.claude": "ok", "tool.codex": "problem", "tool.node": "warning",
+		"gh.auth": "ok", "gh.project": "ok", "profiles": "warning", "leak_check": "warning", "sandbox": "ok"}
 	if rep.Problems != 1 || !reflect.DeepEqual(statuses, want) {
 		t.Errorf("checks %v with %d problems; want %v with 1", statuses, rep.Problems, want)
 	}
@@ -263,9 +269,9 @@ func TestDoctor(t *testing.T) {
 		t.Errorf("codex missing: exit %d, stdout %q, stderr %q; want the problem and its fix", code, stdout, stderr)
 	}
 
-	stub("codex", "codex-cli 0.130.0")
+	stub("codex", "codex-cli 0.177.4")
 	code, stdout, stderr = doctorCmd()
-	if code != 0 || !strings.Contains(stdout, "ok       tool.codex: codex-cli 0.130.0 at ") || !strings.HasSuffix(stdout, "0 problems, 3 warnings\n") || stderr != "" {
+	if code != 0 || !strings.Contains(stdout, "ok       tool.codex: codex-cli 0.177.4 at ") || !strings.HasSuffix(stdout, "0 problems, 3 warnings\n") || stderr != "" {
 		t.Errorf("codex installed: exit %d, stdout %q, stderr %q; want exit 0 with warnings only", code, stdout, stderr)
 	}
 }
