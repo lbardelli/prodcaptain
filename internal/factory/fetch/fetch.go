@@ -268,10 +268,15 @@ func (f *fetch) issue(ctx context.Context) (steps.Result, error) {
 	if err := stateio.WriteJSONDurable(filepath.Join(f.in.RunDir, IssueMetaFile), meta); err != nil {
 		return steps.Result{}, err
 	}
-	rel := filepath.Join(handoff.WorkDir, "runs", f.in.RunID())
-	if err := prompt.PrepareWorkDir(ctx, f.in.ProjectRoot, rel); err != nil {
-		return steps.Result{}, err
+	// The folder's checks come before the copy, so it never overwrites a file
+	// git tracks.
+	if o, err := prompt.CheckWorkDir(ctx, f.in.ProjectRoot, f.in.RunID()); err != nil || o != nil {
+		if err != nil {
+			return steps.Result{}, err
+		}
+		return steps.Result{Outcome: *o}, nil
 	}
+	rel := filepath.Dir(handoff.Rel(f.in.RunID()))
 	if err := os.WriteFile(filepath.Join(f.in.ProjectRoot, rel, IssueFile), data, 0o600); err != nil {
 		return steps.Result{}, err
 	}
@@ -338,7 +343,8 @@ func (v prView) complete() bool {
 // <run>/pr-body.md for the reviewer, and each issue it closes, from that
 // issue's own repository, to <run>/closing-issues.json. It refuses a merged
 // or closed pull request, one from another repository (a fork: remediation
-// pushes to origin), and a head that git fetch origin did not bring.
+// pushes to origin), and one whose branch in origin, after git fetch origin,
+// is not at the head GitHub gave.
 // Captures: number, url, base, head_branch, base_sha, target_sha and
 // head_sha.
 func (f *fetch) pr(ctx context.Context) (steps.Result, error) {
@@ -366,8 +372,11 @@ func (f *fetch) pr(ctx context.Context) (steps.Result, error) {
 	if _, err := f.git.Run(ctx, "fetch", "--quiet", "--no-tags", "origin"); err != nil {
 		return steps.Result{}, err
 	}
-	if _, err := f.git.Run(ctx, "cat-file", "-e", head+"^{commit}"); err != nil {
-		return steps.Result{}, f.refuse("fetch the pull request's head (a fork's branch is not in origin)", "the head %s of pull request #%d is not in origin after the fetch", head, n)
+	// origin's branch must be at the head GitHub gave: a commit only cached
+	// here, or a branch that moved since, is not the pull request's head.
+	if at, err := f.git.Run(ctx, "rev-parse", "--verify", "--quiet", "origin/"+*v.HeadRefName+"^{commit}"); err != nil || strings.TrimSpace(at) != head {
+		return steps.Result{}, f.refuse("check that origin's branch "+*v.HeadRefName+" is the pull request's head",
+			"origin/%s is not at the head %s of pull request #%d after the fetch", *v.HeadRefName, head, n)
 	}
 	baseSHA, err := f.git.Run(ctx, "merge-base", "origin/"+base, head)
 	if err != nil {

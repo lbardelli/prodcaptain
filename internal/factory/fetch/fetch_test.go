@@ -158,16 +158,67 @@ func TestFetchPR(t *testing.T) {
 		t.Errorf("pr.json %+v, %v", pr, err)
 	}
 
-	// Refused: a closed pull request, one from a fork, and a head origin
-	// lacks.
+	// Refused: a closed pull request, one from a fork, a head origin lacks,
+	// and a head only cached here, where origin's branch is not.
 	for _, c := range []struct{ view, says string }{
 		{view("MERGED", false, head), "is merged, not open"},
 		{view("OPEN", true, head), "another repository"},
-		{view("OPEN", false, strings.Repeat("1", 40)), "is not in origin"},
+		{view("OPEN", false, strings.Repeat("1", 40)), "origin/feat is not at the head " + strings.Repeat("1", 40)},
+		{view("OPEN", false, fork), "origin/feat is not at the head " + fork},
 	} {
 		x.gh.Once(t, "pr view 5 --repo o/r", ghtest.Reply{Stdout: c.view})
 		if res := x.run(t, PRName, "pr", "5"); res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, c.says) || !strings.Contains(res.Outcome.Next, "prodcaptain resume run-1") {
 			t.Errorf("%s: %+v; want failed, saying so, with a resume", c.says, res)
 		}
+	}
+	// The resume, with GitHub's head where origin's branch is, passes.
+	x.gh.Once(t, "pr view 5 --repo o/r", ghtest.Reply{Stdout: view("OPEN", false, head)})
+	if res := x.run(t, PRName, "pr", "5"); res.Outcome.Status != steps.StatusOK || res.Captures["head_sha"] != head {
+		t.Errorf("resumed: %+v; want ok at %s", res, head)
+	}
+}
+
+// fetch.issue checks the agents' run folder before it writes its copy, as
+// prompt.compose does: a file git tracks there is never overwritten, and a
+// folder git doesn't ignore gets no copy. Each refusal clears once its
+// recovery is done.
+func TestFetchIssueWorkDir(t *testing.T) {
+	t.Parallel()
+	const copyRel = ".prodcaptain/runs/run-1/issue.json"
+	issue := `{"number": 23, "title": "t", "body": "b", "url": "u", "labels": []}`
+	x := setup(t)
+	x.gh.On(t, "issue view 23 --repo o/r", ghtest.Reply{Stdout: issue})
+	copyPath := filepath.Join(x.worktree, filepath.FromSlash(copyRel))
+
+	writeFile(t, copyPath, "tracked\n")
+	gittest.Git(t, x.worktree, "add", "-f", copyRel)
+	gittest.Git(t, x.worktree, "commit", "-q", "-m", "a tracked run file")
+	res := x.run(t, IssueName, "issue", "23")
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "git tracks "+copyRel+",") ||
+		!strings.Contains(res.Outcome.Next, "`git rm -r -f --cached -- .prodcaptain/runs/run-1`") || !strings.Contains(res.Outcome.Next, "prodcaptain resume run-1") {
+		t.Fatalf("a tracked file in the run folder: %+v; want failed, with git rm --cached and a resume", res)
+	}
+	if got := read(t, copyPath); got != "tracked\n" {
+		t.Errorf("the tracked file is %q; want it untouched", got)
+	}
+	gittest.Git(t, x.worktree, "rm", "-r", "-f", "-q", "--cached", "--", ".prodcaptain/runs/run-1")
+	if res := x.run(t, IssueName, "issue", "23"); res.Outcome.Status != steps.StatusOK || read(t, copyPath) != issue {
+		t.Fatalf("untracked, resumed: %+v; want ok, with the copy written", res)
+	}
+
+	if err := os.Remove(copyPath); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(x.worktree, ".gitignore"), "!.prodcaptain/\n")
+	res = x.run(t, IssueName, "issue", "23")
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "git does not ignore .prodcaptain/runs/run-1,") {
+		t.Fatalf("a folder git doesn't ignore: %+v; want failed", res)
+	}
+	if _, err := os.Stat(copyPath); !os.IsNotExist(err) {
+		t.Errorf("the copy exists (%v); want none in a folder git doesn't ignore", err)
+	}
+	writeFile(t, filepath.Join(x.worktree, ".gitignore"), "!.prodcaptain/\n.prodcaptain/\n")
+	if res := x.run(t, IssueName, "issue", "23"); res.Outcome.Status != steps.StatusOK || read(t, copyPath) != issue {
+		t.Errorf("ignored again, resumed: %+v; want ok, with the copy written", res)
 	}
 }

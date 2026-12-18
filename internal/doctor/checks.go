@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -76,11 +77,15 @@ type tool struct {
 	// min, when set, is the lowest version that works, as X.Y.Z; an older
 	// tool, or one whose version can't be read, gets status missing.
 	min string
-	// pin, when set, is the only version a run uses, as X.Y.Z (J3.1, the
-	// pinned CLIs): another version, or one that can't be read, gets status
-	// missing.
+	// pin, when set, is the version ProdCaptain is tested with, as X.Y.Z (J3.1,
+	// the pinned CLIs). Another version, a prerelease of it included, or one
+	// whose X.Y.Z can't be read, still runs, with a warning (ADR-015).
 	pin string
 }
+
+// versionToken is a version as a tool prints it: X.Y.Z with any prerelease
+// or build suffix, so 0.177.4-alpha.1 is not 0.177.4.
+var versionToken = regexp.MustCompile(`\d+\.\d+\.\d+[0-9A-Za-z.+-]*`)
 
 // The agent CLI versions this release is tested with. #24 moves the Codex
 // pin to internal/agentcli/pins.go, and #32's install-cli installs both.
@@ -118,7 +123,7 @@ func (t tool) find(e Env) (string, bool) {
 }
 
 // check finds the tool on PATH and reports the first line of its --version,
-// which must be at least its min and exactly its pin.
+// which must be at least its min; one that is not its pin is a warning.
 func (t tool) check(ctx context.Context, e Env) Result {
 	path, found := t.find(e)
 	if !found {
@@ -149,12 +154,13 @@ func (t tool) check(ctx context.Context, e Env) Result {
 		return problem(t.missing, fmt.Sprintf("%s at %s is %q, and ProdCaptain needs %s %s or later", t.name, path, version, t.name, t.min),
 			"upgrade "+t.name+" to "+t.min+" or later, "+strings.TrimPrefix(t.fix, "install "+t.name+" "))
 	}
-	if t.pin != "" {
-		if have := versionRe.FindString(version); have != t.pin {
-			return problem(t.missing, fmt.Sprintf("%s at %s is %q, and ProdCaptain runs only the pinned %s %s", t.name, path, version, t.name, t.pin), t.fix)
-		}
+	res := Result{Status: StatusOK, Summary: fmt.Sprintf("%s at %s", version, path), Detail: map[string]string{"path": path, "version": version}}
+	if t.pin != "" && versionToken.FindString(version) != t.pin {
+		warn := problem(StatusWarning, fmt.Sprintf("%s at %s is %q, not the pinned %s %s ProdCaptain is tested with; it still runs", t.name, path, version, t.name, t.pin), t.fix)
+		warn.Detail = res.Detail
+		return warn
 	}
-	return Result{Status: StatusOK, Summary: fmt.Sprintf("%s at %s", version, path), Detail: map[string]string{"path": path, "version": version}}
+	return res
 }
 
 // lookPath finds an executable file called name in the folders of pathList.

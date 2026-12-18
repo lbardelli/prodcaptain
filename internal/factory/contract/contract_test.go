@@ -171,16 +171,21 @@ func (x fixture) checkFile(t *testing.T) CheckOutput {
 	return out
 }
 
-// An issue's Contract refs: unchanged cited documents pass; a changed one,
-// or one that is gone, parks the run as blocked with one action each, until
-// the change is approved at the contracts gate and the file restored (OldFactory
-// t3-contract-refs-changed).
+// An issue's Contract refs: cited documents approved at their current
+// revision pass; a changed one, or one that is gone, parks the run as blocked
+// with one action each, until the change is approved at the contracts gate
+// and the file restored (OldFactory t3-contract-refs-changed). Unlike OldFactory, an
+// unchanged ref needs its approval too, without require_contract_approval
+// (J3.1): the issue may cite a new one since preflight read it.
 func TestCheckRefs(t *testing.T) {
 	t.Parallel()
 	x := setup(t, false)
 	x.issue(t, arch, journeys, adr)
+	says(t, "unchanged, unapproved refs", x.run(t, CheckName), steps.StatusBlocked,
+		"the cited contract "+arch+" is not approved at its current revision", "approve the current revision of "+adr+" at the contracts gate")
+	first := x.approval(t, false, nil, arch, journeys, adr)
 	if res := x.run(t, CheckName); res.Outcome.Status != steps.StatusOK || res.Captures["refs"] != "3" {
-		t.Fatalf("unchanged refs: %+v; want ok, 3 refs", res)
+		t.Fatalf("approved, unchanged refs: %+v; want ok, 3 refs", res)
 	}
 
 	x.write(t, journeys, "v2\n")
@@ -202,8 +207,8 @@ func TestCheckRefs(t *testing.T) {
 	if res := x.run(t, CheckName); res.Outcome.Status != steps.StatusOK {
 		t.Fatalf("approved and restored: %+v; want ok", res)
 	}
-	if out := x.checkFile(t); out.Blocked != nil || out.Refs[1].Approval != rec || out.Refs[0].Approval != "" {
-		t.Errorf("contract.json %+v; want the journeys approval %s, and none for the unchanged ref", out, rec)
+	if out := x.checkFile(t); out.Blocked != nil || out.Refs[1].Approval != rec || out.Refs[0].Approval != first {
+		t.Errorf("contract.json %+v; want the journeys approval %s, and the first one %s for the unchanged ref", out, rec, first)
 	}
 }
 
@@ -258,6 +263,7 @@ func TestCheckImplementedDrift(t *testing.T) {
 	t.Parallel()
 	x := setup(t, false)
 	x.issue(t, arch)
+	x.approval(t, false, nil, arch)
 	says(t, "no staged check", x.run(t, CheckName, "implemented", "true"), steps.StatusFailed, "no contract check ran before the implementer")
 
 	if res := x.run(t, CheckName, "contract", "./docs//journeys.md"); res.Outcome.Status != steps.StatusOK {

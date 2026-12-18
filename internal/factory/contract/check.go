@@ -38,12 +38,11 @@ func approveNext(path string) string {
 	return "approve the current revision of " + path + " at the contracts gate of a design run (prodcaptain approve)"
 }
 
-// Evaluate checks each of refs in worktree against approved. A cited file
-// that is gone, or whose current revision is neither the cited one nor
-// approved, is a blocker. With strict (the profile's
-// require_contract_approval), every current revision must be approved, the
-// cited one too.
-func Evaluate(worktree string, refs []Ref, approved Approved, strict bool) ([]RefState, []Blocker, error) {
+// Evaluate checks each of refs in worktree against approved: every cited
+// contract must be approved at its current revision (J3.1), the cited one
+// too. A cited file that is gone, or whose current revision is neither the
+// cited one nor approved, is a blocker with its own action.
+func Evaluate(worktree string, refs []Ref, approved Approved) ([]RefState, []Blocker, error) {
 	states := []RefState{}
 	var blockers []Blocker
 	for _, ref := range refs {
@@ -68,7 +67,7 @@ func Evaluate(worktree string, refs []Ref, approved Approved, strict bool) ([]Re
 		case st.Approval != "":
 		case sum != ref.Cited:
 			blockers = append(blockers, Blocker{"contract changed since planning: " + path, approveNext(path)})
-		case strict:
+		default:
 			blockers = append(blockers, Blocker{"the cited contract " + path + " is not approved at its current revision", approveNext(path)})
 		}
 		states = append(states, st)
@@ -97,8 +96,11 @@ type CheckOutput struct {
 // check is contract.check. It reads the run's issue (fetch.issue) and checks
 // every contract the issue cites in its Contract refs section (Evaluate),
 // and the contract with.contract names, if any, against the project's
-// approved manifests (ReadApproved). With the profile's
-// require_contract_approval, an issue must cite at least one contract.
+// approved manifests (ReadApproved). Every cited contract must be approved
+// at its current revision, as preflight's contracts.approved has it, since
+// the issue may have changed since preflight read it. The profile's
+// require_contract_approval decides only that an issue must cite at least
+// one contract, and that with.contract must be approved too.
 //
 // It never asks: the contracts pass, or the run parks as blocked, with one
 // action per blocker. A resume runs the check again.
@@ -123,7 +125,7 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 	}
 	strict := r.project.RequireContractApproval
 	refs := Refs(issue.Body)
-	states, blockers, err := Evaluate(r.in.ProjectRoot, refs, approved, strict)
+	states, blockers, err := Evaluate(r.in.ProjectRoot, refs, approved)
 	if err != nil {
 		return steps.Result{}, err
 	}

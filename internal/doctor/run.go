@@ -188,7 +188,7 @@ func checkContracts(ctx context.Context, e Env) Result {
 		return problem(StatusProblem, "cannot read the contract approvals: "+err.Error(), "make "+contract.ApprovalsDir(e.Home, p.ID)+" readable")
 	}
 	refs := contract.Refs(*shape.Body)
-	_, blockers, err := contract.Evaluate(p.Worktree, refs, approved, true)
+	_, blockers, err := contract.Evaluate(p.Worktree, refs, approved)
 	if err != nil {
 		return problem(StatusProblem, "cannot read a cited contract: "+err.Error(), "make the cited contract documents readable")
 	}
