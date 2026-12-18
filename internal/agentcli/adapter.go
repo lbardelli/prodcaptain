@@ -113,6 +113,12 @@ type BuildArgsInput struct {
 	// exactly by interactive adapters. CompletionCommand remains temporarily
 	// supported for callers compiled against the previous descriptor.
 	RunnerCommands []RunnerCommand
+	// OutputSchema is the path of a JSON schema the headless answer must
+	// meet: Claude's --json-schema, Codex's --output-schema (read-only
+	// roles only). Empty means free text.
+	OutputSchema string
+	// ReadOnly, when set, runs a read-only role (see ReadOnly).
+	ReadOnly *ReadOnly
 }
 
 // RunnerCommandKind selects a fixed argv; callers never supply argv directly.

@@ -2,6 +2,7 @@ package agentcli
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -82,6 +83,9 @@ func claudePermissionMode(context InvocationContext, mode model.AutonomousPermis
 // BuildArgsWithError constructs Claude args and fails before spawn if its
 // process-local completion command cannot be materialized.
 func (a *ClaudeAdapter) BuildArgsWithError(input *BuildArgsInput) ([]string, error) {
+	if input.ReadOnly != nil {
+		return claudeReadOnlyArgs(input)
+	}
 	args := []string{"claude"}
 	context := input.InvocationContext()
 
@@ -107,6 +111,13 @@ func (a *ClaudeAdapter) BuildArgsWithError(input *BuildArgsInput) ([]string, err
 
 	if context.IsHeadless() {
 		args = append(args, "-p", "--output-format", "stream-json", "--verbose")
+		if input.OutputSchema != "" {
+			schema, err := readSchema(input.OutputSchema)
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, "--json-schema", schema)
+		}
 	}
 
 	for _, tool := range input.DisallowedTools {
@@ -150,6 +161,67 @@ func (a *ClaudeAdapter) BuildArgsWithError(input *BuildArgsInput) ([]string, err
 		args = append(args, "--", input.Prompt)
 	}
 	return args, nil
+}
+
+// claudeReadOnlyArgs builds a read-only role's arguments (architecture,
+// Agents, roles and accounts): only Read, Grep and Glob, no prompt, MCP
+// server, hook or project setting, reads of the credential paths denied, a
+// structured answer, and nothing persisted. A resumed step starts over under
+// the same session ID, since nothing was saved.
+func claudeReadOnlyArgs(input *BuildArgsInput) ([]string, error) {
+	if err := validateReadOnly(input); err != nil {
+		return nil, fmt.Errorf("claude: %w", err)
+	}
+	schema, err := readSchema(input.OutputSchema)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := json.Marshal(map[string]any{
+		"disableAllHooks": true,
+		"permissions":     map[string]any{"deny": claudeDenyRules(input.ReadOnly.Deny)},
+	})
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"claude"}
+	if input.SessionID != "" {
+		args = append(args, "--session-id", input.SessionID)
+	}
+	if input.Model != "" {
+		args = append(args, "--model", input.Model)
+	}
+	if input.Effort != "" {
+		args = append(args, "--effort", input.Effort)
+	}
+	args = append(args, "-p", "--output-format", "stream-json", "--verbose",
+		"--permission-mode", "dontAsk", "--permission-prompts", "none",
+		"--tools", strings.Join(ReadOnlyTools, ","), "--disallowedTools", "mcp__*",
+		"--strict-mcp-config", "--setting-sources", "user", "--settings", string(settings),
+		"--json-schema", schema, "--no-session-persistence")
+	for _, tool := range input.DisallowedTools {
+		args = append(args, "--disallowedTools", tool)
+	}
+	if input.SystemPrompt != "" {
+		args = append(args, "--append-system-prompt", input.SystemPrompt)
+	}
+	if input.Prompt != "" {
+		args = append(args, "--", input.Prompt)
+	}
+	return args, nil
+}
+
+// readSchema returns the JSON schema at path, compacted: Claude takes the
+// schema itself, not its file.
+func readSchema(path string) (string, error) {
+	data, err := os.ReadFile(path) // #nosec G304 -- the step's own output schema
+	if err != nil {
+		return "", fmt.Errorf("read the output schema: %w", err)
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, data); err != nil {
+		return "", fmt.Errorf("output schema %s is not JSON: %w", path, err)
+	}
+	return compact.String(), nil
 }
 
 // SupportsSystemPrompt returns true — Claude CLI supports --append-system-prompt.
@@ -208,18 +280,23 @@ func (a *ClaudeAdapter) DiscoverSessionID(opts *DiscoverOptions) string {
 	return opts.PresetID
 }
 
-// FilterOutput extracts the final result text from Claude stream-json output.
+// FilterOutput extracts the final result from Claude stream-json output: the
+// structured answer to --json-schema when there is one, else the result text.
 func (a *ClaudeAdapter) FilterOutput(stdout string) string {
 	var result string
 	reader := bufio.NewReader(strings.NewReader(stdout))
 	for {
 		line, err := reader.ReadBytes('\n')
 		var event struct {
-			Type   string `json:"type"`
-			Result string `json:"result"`
+			Type             string          `json:"type"`
+			Result           string          `json:"result"`
+			StructuredOutput json.RawMessage `json:"structured_output"`
 		}
 		if json.Unmarshal(line, &event) == nil && event.Type == "result" {
 			result = event.Result
+			if len(event.StructuredOutput) > 0 && string(event.StructuredOutput) != "null" {
+				result = string(event.StructuredOutput)
+			}
 		}
 		if err != nil {
 			break
