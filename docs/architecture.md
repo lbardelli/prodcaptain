@@ -113,7 +113,7 @@ Rules:
   - SIGTERM cancels the context and stops the agent's process group, with SIGKILL after 3 s.
   - A crash leaves `state.json` at the last step boundary or the last flush inside a step.
 - **Recovery:**
-  - `resume` re-runs the incomplete step. Built-ins are idempotent, and agent steps start a new session.
+  - `resume` re-runs the incomplete step. Built-ins are idempotent. An agent step never reattaches to a conversation its interrupted attempt started (J5.3): it starts a new session, or continues the one the completed steps left.
   - `resume --from <node>` re-runs a read-only node only. That step, and every later step that reads its output, goes back to pending, through the engine's rewind (`exec/rewind.go`).
 
 ### Run folder and snapshot
@@ -676,7 +676,7 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 
 | Failure | What remains | Recovery |
 | --- | --- | --- |
-| Driver crash, reboot, or sleep in the middle of a step | `state.json` at the last boundary or flush; the incomplete step; the agent's process group recorded | The run shows `interrupted`. `resume` kills the orphaned group if its start time matches, then re-runs the step. A built-in reconciles first. An agent step starts a new session, and edit steps keep the worktree edits. |
+| Driver crash, reboot, or sleep in the middle of a step | `state.json` at the last boundary or flush; the incomplete step; the agent's process group recorded | The run shows `interrupted`. `resume` kills the orphaned group if its start time matches, then re-runs the step. A built-in reconciles first. An agent step never reattaches to a conversation its interrupted attempt started (J5.3), and edit steps keep the worktree edits. |
 | Operator Stop | `stopped`; the files, commits and PR stay | `resume`, or `abandon` (no rollback) |
 | Agent CLI failure that isn't quota | the step `failed`, with `failure_kind` and the end of stderr | `resume`, optionally with another role, provider, model or account (recorded in the pins), or `rerun` |
 | Quota, with another account available | — | Automatic switch: same provider and model, a new session, recorded |
