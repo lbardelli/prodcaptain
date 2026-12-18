@@ -344,8 +344,8 @@ func (v prView) complete() bool {
 // <run>/pr-body.md for the reviewer, and each issue it closes, from that
 // issue's own repository, to <run>/closing-issues.json. It refuses a merged
 // or closed pull request, one from another repository (a fork: remediation
-// pushes to origin), and one whose branch in origin, after git fetch origin,
-// is not at the head GitHub gave.
+// pushes to origin), and one whose branch in origin, fetched by name with
+// the base, is not at the head GitHub gave.
 // Captures: number, url, base, head_branch, base_sha, target_sha and
 // head_sha.
 func (f *fetch) pr(ctx context.Context) (steps.Result, error) {
@@ -370,22 +370,38 @@ func (f *fetch) pr(ctx context.Context) (steps.Result, error) {
 			"pull request #%d comes from another repository (a fork), and remediation pushes to origin", n)
 	}
 	base, head := *v.BaseRefName, *v.HeadRefOid
-	// --prune: a branch origin deleted leaves no tracking ref to pass for it.
-	if _, err := f.git.Run(ctx, "fetch", "--quiet", "--no-tags", "--prune", "origin"); err != nil {
-		return steps.Result{}, err
+	// Each branch through its own refspec, whatever origin's fetch config
+	// says, and read by its full name, which no tag or local branch called
+	// origin/<branch> can stand in for. A branch origin no longer has fails
+	// its fetch, so no stale tracking ref passes for it.
+	fetchBranch := func(branch string) (string, error) {
+		ref := "refs/remotes/origin/" + branch
+		_, err := f.git.Run(ctx, "fetch", "--quiet", "--no-tags", "origin", "+refs/heads/"+branch+":"+ref)
+		return ref, err
+	}
+	baseRef, err := fetchBranch(base)
+	if err != nil {
+		return steps.Result{}, f.refuse("check the pull request's base branch "+base, "cannot fetch origin's base branch %s: %v", base, err)
 	}
 	// origin's branch must be at the head GitHub gave: a commit only cached
 	// here, a branch that moved since, or one origin no longer has, is not the
 	// pull request's head.
-	if at, err := f.git.Run(ctx, "rev-parse", "--verify", "--quiet", "origin/"+*v.HeadRefName+"^{commit}"); err != nil || strings.TrimSpace(at) != head {
-		return steps.Result{}, f.refuse("check that origin's branch "+*v.HeadRefName+" is the pull request's head",
-			"origin/%s is not at the head %s of pull request #%d after the fetch", *v.HeadRefName, head, n)
+	notHead := func(why string) error {
+		return f.refuse("check that origin's branch "+*v.HeadRefName+" is the pull request's head",
+			"origin/%s is not at the head %s of pull request #%d after the fetch%s", *v.HeadRefName, head, n, why)
 	}
-	baseSHA, err := f.git.Run(ctx, "merge-base", "origin/"+base, head)
+	headRef, err := fetchBranch(*v.HeadRefName)
+	if err != nil {
+		return steps.Result{}, notHead(": " + err.Error())
+	}
+	if at, err := f.git.Run(ctx, "rev-parse", "--verify", "--quiet", headRef+"^{commit}"); err != nil || strings.TrimSpace(at) != head {
+		return steps.Result{}, notHead("")
+	}
+	baseSHA, err := f.git.Run(ctx, "merge-base", baseRef, head)
 	if err != nil {
 		return steps.Result{}, f.refuse("check the pull request's base branch "+base, "no merge base of origin/%s and %s", base, head)
 	}
-	target, err := f.git.Run(ctx, "rev-parse", "--verify", "origin/"+base+"^{commit}")
+	target, err := f.git.Run(ctx, "rev-parse", "--verify", baseRef+"^{commit}")
 	if err != nil {
 		return steps.Result{}, err
 	}

@@ -190,6 +190,31 @@ func TestFetchPR(t *testing.T) {
 	if res := x.run(t, PRName, "pr", "5"); res.Outcome.Status != steps.StatusOK || res.Captures["head_sha"] != head {
 		t.Errorf("pushed again, resumed: %+v; want ok at %s", res, head)
 	}
+
+	// origin's fetch config brings main only, and origin's feat moves on while
+	// its tracking ref here, a tag origin/feat, and a local branch origin/main
+	// at the fork point stay behind: none of them stands in for origin's
+	// branches.
+	gittest.Git(t, x.worktree, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+	gittest.Git(t, x.worktree, "switch", "-q", "-c", "next", head)
+	writeFile(t, filepath.Join(x.worktree, "c.txt"), "c\n")
+	gittest.Git(t, x.worktree, "add", "c.txt")
+	gittest.Git(t, x.worktree, "commit", "-q", "-m", "c")
+	moved := strings.TrimSpace(gittest.Git(t, x.worktree, "rev-parse", "HEAD"))
+	gittest.Git(t, x.worktree, "push", "-q", "origin", "HEAD:refs/heads/feat")
+	gittest.Git(t, x.worktree, "switch", "-q", "main")
+	gittest.Git(t, x.worktree, "update-ref", "refs/remotes/origin/feat", head)
+	gittest.Git(t, x.worktree, "tag", "origin/feat", head)
+	gittest.Git(t, x.worktree, "branch", "origin/main", fork)
+	x.gh.Once(t, "pr view 5 --repo o/r", ghtest.Reply{Stdout: view("OPEN", false, head)})
+	if res := x.run(t, PRName, "pr", "5"); res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "origin/feat is not at the head "+head) {
+		t.Errorf("origin's feat moved on, shadowed here: %+v; want failed", res)
+	}
+	x.gh.Once(t, "pr view 5 --repo o/r", ghtest.Reply{Stdout: view("OPEN", false, moved)})
+	want = map[string]string{"number": "5", "url": "https://github.com/o/r/pull/5", "base": "main", "head_branch": "feat", "base_sha": fork, "target_sha": target, "head_sha": moved}
+	if res := x.run(t, PRName, "pr", "5"); res.Outcome.Status != steps.StatusOK || !reflect.DeepEqual(res.Captures, want) {
+		t.Errorf("at origin's head, shadowed here: %+v; want ok with %v, origin's main as the target", res, want)
+	}
 }
 
 // fetch.issue checks the agents' run folder before it writes its copy, as

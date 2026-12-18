@@ -342,7 +342,8 @@ func (r *run) requireOnBase(ctx context.Context) (steps.Result, error) {
 	want := []ManifestDoc{{Path: plan, SHA256: planSHA}, {Path: manifest, SHA256: a.SHA256}}
 	want = append(want, m.Docs...)
 	for _, d := range want {
-		text, err := r.git.Run(ctx, "cat-file", "blob", "origin/"+base+":"+d.Path)
+		// The full name: a tag or branch called origin/<base> is not origin's.
+		text, err := r.git.Run(ctx, "cat-file", "blob", "refs/remotes/origin/"+base+":"+d.Path)
 		if err != nil || SHA256([]byte(text)) != d.SHA256 {
 			return outcome(new(r.blocked([]string{"not merged to " + base + ": " + d.Path}, []string{"merge the contract-doc pull request to " + base}))), nil
 		}

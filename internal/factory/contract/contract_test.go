@@ -399,8 +399,13 @@ func TestRequireManifestAndOnBase(t *testing.T) {
 
 	says(t, "not merged", x.run(t, RequireOnBaseName, "manifest", manifest, "plan", plan), steps.StatusBlocked,
 		"not merged to main: "+plan, "merge the contract-doc pull request to main")
+	// Committed here only, under a tag named origin/main, which git would
+	// take for origin's branch: still not merged.
 	gittest.Git(t, x.worktree, "add", "docs")
 	gittest.Git(t, x.worktree, "commit", "-q", "-m", "design")
+	gittest.Git(t, x.worktree, "tag", "origin/main")
+	says(t, "a tag named origin/main", x.run(t, RequireOnBaseName, "manifest", manifest, "plan", plan), steps.StatusBlocked,
+		"not merged to main: "+plan)
 	gittest.Git(t, x.worktree, "push", "-q", "origin", "main")
 	if res := x.run(t, RequireOnBaseName, "manifest", manifest, "plan", plan); res.Outcome.Status != steps.StatusOK || res.Captures["docs"] != "2" {
 		t.Fatalf("merged: %+v; want ok, the 2 docs the manifest lists", res)
