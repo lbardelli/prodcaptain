@@ -18,6 +18,7 @@ import (
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/deliver"
+	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/selection"
 	"prodcaptain/internal/ghx/ghtest"
@@ -436,19 +437,17 @@ func (r *cycleRun) wantForced(t *testing.T, forced bool) {
 	}
 }
 
-// OldFactory #127: a finding whose contract_ref is the architecture's technology set
-// is accepted, whatever the challenge decided. A finding that cites another
-// section, or none, keeps its decision.
+// OldFactory #127: a rejected finding that cites the architecture's Technology set is
+// accepted by review.select, recorded as forced, and reaches the remediation
+// with its own remedy. A section that only resembles it keeps the rejection.
+// Blocking's table below covers the other citations.
 func TestForcedAcceptTechnologySet(t *testing.T) {
 	for _, tc := range []struct {
 		ref    string
 		forced bool
 	}{
 		{"docs/architecture.md#technology-set", true},
-		{"docs/architecture.md#Technology-Set", true},
 		{"docs/architecture.md#technology-sets", false},
-		{"docs/journeys.md#j3", false},
-		{"docs/architecture.md", false},
 	} {
 		t.Run(tc.ref, func(t *testing.T) {
 			r := newCycleRun(t, 2)
@@ -458,27 +457,58 @@ func TestForcedAcceptTechnologySet(t *testing.T) {
 	}
 }
 
-// OldFactory #127: a finding that cites a Security requirement, by its SEC-<n> in its
-// contract_ref, problem or remedy, or by the architecture's Security section,
-// is accepted, whatever the challenge decided. Text that only resembles one is
-// not.
+// OldFactory #127: a rejected finding that names a SEC-<n> is accepted the same way.
+// Text that only resembles one keeps the rejection.
 func TestForcedAcceptSEC(t *testing.T) {
 	for _, tc := range []struct {
-		name, field, value string
-		forced             bool
+		name, value string
+		forced      bool
 	}{
-		{"the Security section", "contract_ref", "docs/architecture.md#security", true},
-		{"a SEC-<n> in the contract_ref", "contract_ref", "docs/2026-12-14-security.md SEC-7", true},
-		{"a SEC-<n> in the problem", "problem", "the token reaches the log, against SEC-4", true},
-		{"a SEC-<n> in the remedy", "remedy", "redact it, as SEC-12 requires", true},
-		{"another section", "contract_ref", "docs/architecture.md#security-baseline", false},
-		{"a longer word", "problem", "CODESEC-4 flags it", false},
-		{"no number", "problem", "a SEC- prefix", false},
+		{"a SEC-<n> in the problem", "the token reaches the log, against SEC-4", true},
+		{"a longer word", "CODESEC-4 flags it", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newCycleRun(t, 2)
-			r.cite(t, tc.field, tc.value)
+			r.cite(t, "problem", tc.value)
 			r.wantForced(t, tc.forced)
+		})
+	}
+}
+
+// OldFactory #127: what keeps a finding blocking: a contract_ref to the
+// architecture's #technology-set or #security section, in any case, or a
+// SEC-<n> in its contract_ref, problem or remedy. Text that only resembles
+// one cites nothing.
+func TestBlockingCitations(t *testing.T) {
+	for _, tc := range []struct {
+		name, field, value, want string
+	}{
+		{"the Technology set", "contract_ref", "docs/architecture.md#technology-set", "#technology-set"},
+		{"the Technology set, in another case", "contract_ref", "docs/architecture.md#Technology-Set", "#technology-set"},
+		{"a longer section", "contract_ref", "docs/architecture.md#technology-sets", ""},
+		{"a journey step", "contract_ref", "docs/journeys.md#j3", ""},
+		{"no section", "contract_ref", "docs/architecture.md", ""},
+		{"the Security section", "contract_ref", "docs/architecture.md#security", "#security"},
+		{"a SEC-<n> in the contract_ref", "contract_ref", "docs/2026-12-14-security.md SEC-7", "SEC-7"},
+		{"a SEC-<n> in the problem", "problem", "the token reaches the log, against SEC-4", "SEC-4"},
+		{"a SEC-<n> in the remedy", "remedy", "redact it, as SEC-12 requires", "SEC-12"},
+		{"another section", "contract_ref", "docs/architecture.md#security-baseline", ""},
+		{"a longer word", "problem", "CODESEC-4 flags it", ""},
+		{"no number", "problem", "a SEC- prefix", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := Finding{Problem: "p", Remedy: "r"}
+			switch tc.field {
+			case "contract_ref":
+				f.ContractRef = &tc.value
+			case "problem":
+				f.Problem = tc.value
+			case "remedy":
+				f.Remedy = tc.value
+			}
+			if got := Blocking(f); got != tc.want {
+				t.Errorf("Blocking(%s %q) = %q, want %q", tc.field, tc.value, got, tc.want)
+			}
 		})
 	}
 }
@@ -513,8 +543,26 @@ func TestReadinessRefusesUnresolved(t *testing.T) {
 	r.verify(t, 2, "resolved", verdicts("resolved"))
 	r.ok(t, NextName, cycleN("2"))
 	r.delivered(t, home)
+	// The run has no handoff, as when it reviews a PR it did not deliver
+	// (J4.3): the comment takes the user guide's disposition and the
+	// production evidence from the PR body fetch.pr recorded, and says when
+	// the body states none.
+	writeFile(t, filepath.Join(r.in.RunDir, fetch.PRBodyFile),
+		"Closes #7\r\n\r\n## Summary\r\nRedacts the key.\r\n\r\n## User guide\r\nnot_needed: no\r\ncommand changes\r\n\r\n## DB changes\r\nNone.\r\n")
 	comment := r.ok(t, ReadinessName, nil).Captures["comment"]
-	if want := "- F-2 (low, `b.txt:2`): the key is logged, against SEC-3: accepted although the challenge rejected it, as it cites SEC-3; resolved\n"; !strings.Contains(comment, want) {
+	for _, want := range []string{
+		"- F-2 (low, `b.txt:2`): the key is logged, against SEC-3: accepted although the challenge rejected it, as it cites SEC-3; resolved\n",
+		"### User guide\n- PR body: not_needed: no command changes\n",
+		"### Production evidence\nNot stated in the PR body.\n",
+	} {
+		if !strings.Contains(comment, want) {
+			t.Errorf("the readiness comment lacks %q:\n%s", want, comment)
+		}
+	}
+	writeFile(t, filepath.Join(r.in.RunDir, fetch.PRBodyFile),
+		"## User guide\nupdated: Security: redaction\n\n## Production evidence\n- P8 redaction: TestRedacts (go-test)\n\n## Assumptions\n- none\n")
+	comment = r.ok(t, ReadinessName, nil).Captures["comment"]
+	if want := "### User guide\n- PR body: updated: Security: redaction\n\n### Production evidence\n- PR body: P8 redaction: TestRedacts (go-test)\n\n"; !strings.Contains(comment, want) {
 		t.Errorf("the readiness comment lacks %q:\n%s", want, comment)
 	}
 
@@ -771,7 +819,8 @@ func (r *cycleRun) readyEnv(t *testing.T) (*ghtest.Stub, string) {
 	t.Setenv("PRODCAPTAIN_HOME", home)
 	w, _ := json.Marshal(r.worktree)
 	writeFile(t, filepath.Join(home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "inception",
-  "context": {"docs": []}, "checks": [{"id": "go-test", "command": "go test ./...", "required": true, "timeout_s": 60}]}`)
+  "context": {"docs": []}, "checks": [{"id": "go-test", "command": "go test ./...", "required": true, "timeout_s": 60},
+  {"id": "lint", "command": "go tool staticcheck ./...", "required": false, "timeout_s": 60}]}`)
 	return gh, home
 }
 
@@ -865,6 +914,12 @@ func TestReviewReadiness(t *testing.T) {
 			Status: checks.StatusPass, HeadSHA: head(t, r.worktree), TreeSHA: tree, ProfileSHA256: p.SHA256()})
 	}
 	certify()
+	// An optional check's record made under an earlier profile is no current
+	// result: the comment shows it as stale, never as its recorded PASS.
+	tree := strings.TrimSpace(gittest.Git(t, r.worktree, "rev-parse", "HEAD^{tree}"))
+	zero := 0
+	r.record(t, filepath.Join(checks.CertDir, tree, "lint.json"), checks.Result{ID: "lint", Command: "go tool staticcheck ./...", Exit: &zero,
+		Status: checks.StatusPass, HeadSHA: head(t, r.worktree), TreeSHA: tree, ProfileSHA256: strings.Repeat("0", 64)})
 
 	res := r.ok(t, ReadinessName, nil)
 	if res.Captures["outcome"] != "ready" || res.Captures["head_sha"] != ledger.Pushed || res.Captures["independence"] != selection.Independent {
@@ -902,11 +957,11 @@ func TestReviewReadiness(t *testing.T) {
 	// the findings, the handoff's delivery evidence and its assumption and
 	// follow-up, each with its origin, and the independence. The remediation
 	// that predates the evidence fields recorded no disposition.
-	tree := strings.TrimSpace(gittest.Git(t, r.worktree, "rev-parse", "HEAD^{tree}"))
 	comment := res.Captures["comment"]
 	for _, want := range []string{
 		"Pull request #12 is ready at `" + ledger.Pushed + "`",
-		"### Checks on the head tree `" + tree + "`\n- `go-test`: PASS\n",
+		"### Checks on the head tree `" + tree + "`\n- `go-test`: PASS\n- `lint` (optional): stale (it ran under the profile with sha256 " + strings.Repeat("0", 64) + ", and the profile is now ",
+		"\n- `secret-scan`: missing (no record for this tree)\n",
 		"- F-1 (high, `a.txt:1`): p1: accepted; resolved\n- F-2 (low, `b.txt:2`): p2: rejected\n",
 		"### User guide\n- handoff: updated: Runs: claims\n- remediation cycle 1: not recorded\n",
 		"### Production evidence\n- handoff: P16: TestDevelopIssueSecondRunRefused: PASS\n",

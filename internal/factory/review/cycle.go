@@ -967,7 +967,7 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	tree = strings.TrimSpace(tree)
-	failed, err := checks.Runner{}.Certify(r.in.RunDir, tree)
+	found, failed, err := checks.Runner{}.Certify(r.in.RunDir, tree)
 	if err != nil {
 		return steps.Result{}, err
 	}
@@ -981,7 +981,7 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	comment := Comment(r.in.RunDir, s, f, c, tree)
+	comment := Comment(r.in.RunDir, s, f, c, tree, found)
 	captures := map[string]string{"outcome": s.Outcome, "file": r.path(ReadinessFile), "head_sha": head, "comment": comment}
 	if s.Independence != nil {
 		captures["independence"] = *s.Independence

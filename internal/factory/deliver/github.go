@@ -20,6 +20,7 @@ type pullRequest struct {
 	URL         string `json:"url"`
 	State       string `json:"state"`
 	BaseRefName string `json:"baseRefName"`
+	Body        string `json:"body"`
 	// gh matches --head by the branch's name in any repository, forks
 	// included.
 	IsCrossRepository bool `json:"isCrossRepository"`
@@ -34,7 +35,9 @@ var createdRE = regexp.MustCompile(`(https?://\S+/pull/([0-9]+))\s*$`)
 // origin that isn't github.repo is refused first: a branch of that name there
 // would be another one.
 // Its inputs: title; issue (optional), which the pull request closes; and
-// branch (optional), the run's by default. Its body is the run's handoff.
+// branch (optional), the run's by default. Its body is the run's handoff: a
+// reused one whose body differs, as after a rerun with a new handoff, gets the
+// run's body, and one that already has it is not written to.
 // Captures: number, url and result (created or reused).
 func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 	title := oneLine(d.in.With["title"])
@@ -52,8 +55,13 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 	if err := d.originIsRepo(ctx); err != nil {
 		return steps.Result{}, err
 	}
+	h, err := handoff.Read(d.in.RunDir)
+	if err != nil {
+		return steps.Result{}, fmt.Errorf("the pull request's body needs the run's validated handoff: %w", err)
+	}
+	text := body(issue, h)
 	out, err := d.gh.Read(ctx, "pr", "list", "--repo", d.repo, "--head", branch, "--state", "all", "--limit", "1000",
-		"--json", "number,url,state,baseRefName,isCrossRepository")
+		"--json", "number,url,state,baseRefName,isCrossRepository,body")
 	if err != nil {
 		return steps.Result{}, err
 	}
@@ -66,6 +74,15 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 		switch {
 		case p.IsCrossRepository:
 		case p.open() && p.BaseRefName == d.base:
+			if normalized(p.Body) != normalized(text) {
+				if _, err := d.gh.Do(ctx, ghx.Request{
+					Args:  []string{"pr", "edit", strconv.Itoa(p.Number), "--repo", d.repo, "--body-file", "-"},
+					Stdin: []byte(text), Write: true,
+				}); err != nil {
+					return steps.Result{}, err
+				}
+				d.written()
+			}
 			return d.delivered(PR{Number: p.Number, URL: p.URL}, "reused")
 		case p.open():
 			elsewhere = &prs[i]
@@ -81,13 +98,9 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 			"pull request #%d of %s is %s", closed.Number, branch, strings.ToLower(closed.State))
 	}
 
-	h, err := handoff.Read(d.in.RunDir)
-	if err != nil {
-		return steps.Result{}, fmt.Errorf("the pull request's body needs the run's validated handoff: %w", err)
-	}
 	out, err = d.gh.Do(ctx, ghx.Request{
 		Args:  []string{"pr", "create", "--repo", d.repo, "--base", d.base, "--head", branch, "--title", title, "--body-file", "-"},
-		Stdin: []byte(body(issue, h)), Write: true,
+		Stdin: []byte(text), Write: true,
 	})
 	if err != nil {
 		return steps.Result{}, err
@@ -140,6 +153,12 @@ func body(issue int, h handoff.Handoff) string {
 		}
 	}
 	return b.String()
+}
+
+// normalized is a pull request's body as compared: GitHub may store it with
+// CRLF line ends and without the trailing newline.
+func normalized(text string) string {
+	return strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))
 }
 
 // comment is comment.post: it posts with.body on a pull request, with.pr or

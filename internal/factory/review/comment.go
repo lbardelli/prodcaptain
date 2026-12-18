@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"prodcaptain/internal/factory/checks"
+	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/selection"
 	"prodcaptain/internal/schema"
@@ -16,17 +17,22 @@ import (
 // Comment is the readiness comment, which comment.post posts on the PR (J3.9,
 // OldFactory #127). It names the head the operator approves by merging, and shows:
 //
-//   - the check results recorded for the head's tree;
+//   - the state of each of the profile's checks and of the secret scan on the
+//     head's tree, as certification finds it, so a record made under another
+//     profile shows as stale;
 //   - every finding with its decision, a forced one with what it cites;
 //   - the delivery evidence (OldFactory #126) of the run's handoff and of each
 //     delivered remediation: the user guide's disposition, the production
-//     evidence and the release checks still due;
+//     evidence and the release checks still due. A run with no handoff, as
+//     when it reviews a PR it did not deliver (J4.3), shows the user guide and
+//     production evidence sections of the PR body fetch.pr recorded, as the
+//     author states them;
 //   - the run's assumptions and follow-ups, each with its origin;
 //   - the review's independence, and why it is reduced.
 //
-// It is made from s, the readiness record, the bound findings f and the
-// selection c, and the run folder's records.
-func Comment(runDir string, s Summary, f *Findings, c *Cycle, tree string) string {
+// It is made from s, the readiness record, the bound findings f, the
+// selection c, the checks Certify found on tree, and the run folder's records.
+func Comment(runDir string, s Summary, f *Findings, c *Cycle, tree string, found []checks.Finding) string {
 	var b strings.Builder
 	p := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
 	section := func(title string, items []string, none string) {
@@ -53,13 +59,10 @@ func Comment(runDir string, s Summary, f *Findings, c *Cycle, tree string) strin
 	}
 
 	var results []string
-	for _, ref := range s.CheckRefs {
-		var res checks.Result
-		if readJSON(filepath.Join(runDir, ref), &res) && res.ID != "" {
-			results = append(results, fmt.Sprintf("`%s`: %s", res.ID, res.Status))
-		}
+	for _, x := range found {
+		results = append(results, x.Line())
 	}
-	section("Checks on the head tree `"+tree+"`", results, "None recorded.")
+	section("Checks on the head tree `"+tree+"`", results, "None.")
 
 	why := blocking(f)
 	var findings []string
@@ -83,7 +86,22 @@ func Comment(runDir string, s Summary, f *Findings, c *Cycle, tree string) strin
 	section("Findings", findings, "None.")
 
 	var guide, evidence, due []string
+	guideNone, evidenceNone := "Not recorded: the run has no handoff.", "None recorded."
 	sources := delivered(runDir)
+	if data, err := os.ReadFile(filepath.Join(runDir, fetch.PRBodyFile)); len(sources) == 0 && err == nil {
+		guideNone, evidenceNone = "Not stated in the PR body.", "Not stated in the PR body."
+		if lines, ok := prSection(string(data), "User guide"); ok && len(lines) > 0 {
+			guide = append(guide, PRBodyOrigin+": "+oneLine(strings.Join(lines, " ")))
+		}
+		if lines, ok := prSection(string(data), "Production evidence"); ok {
+			evidenceNone = "None."
+			for _, l := range lines {
+				if item, ok := strings.CutPrefix(l, "- "); ok {
+					evidence = append(evidence, PRBodyOrigin+": "+oneLine(item))
+				}
+			}
+		}
+	}
 	for _, src := range sources {
 		guide = append(guide, src.origin+": "+src.h.GuideDisposition.Line())
 		for _, e := range src.h.ProductionEvidence {
@@ -93,8 +111,8 @@ func Comment(runDir string, s Summary, f *Findings, c *Cycle, tree string) strin
 			due = append(due, src.origin+": "+r.Line())
 		}
 	}
-	section("User guide", guide, "Not recorded: the run has no handoff.")
-	section("Production evidence", evidence, "None recorded.")
+	section("User guide", guide, guideNone)
+	section("Production evidence", evidence, evidenceNone)
 	section("Release checks due", due, "None.")
 
 	var assumptions, followUps []string
@@ -119,6 +137,28 @@ func Comment(runDir string, s Summary, f *Findings, c *Cycle, tree string) strin
 		p("%s: %s (%s; %s).", ind.Status, oneLine(ind.Reason), side(ind.Reviewer), side(ind.Challenger))
 	}
 	return b.String()
+}
+
+// PRBodyOrigin is the origin of the delivery evidence the comment takes from
+// the PR body, when the run has no handoff.
+const PRBodyOrigin = "PR body"
+
+// prSection is the non-blank lines of text's "## <title>" section, up to the
+// next heading, as deliver.pr writes the body, and whether text has one.
+func prSection(text, title string) ([]string, bool) {
+	var lines []string
+	in, found := false, false
+	for _, l := range strings.Split(text, "\n") {
+		l = strings.TrimSpace(l)
+		switch {
+		case strings.HasPrefix(l, "#"):
+			in = strings.EqualFold(l, "## "+title)
+			found = found || in
+		case in && l != "":
+			lines = append(lines, l)
+		}
+	}
+	return lines, found
 }
 
 // source is a handoff whose delivery evidence the comment shows, with its
