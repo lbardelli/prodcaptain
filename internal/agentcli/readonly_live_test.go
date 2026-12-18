@@ -45,10 +45,7 @@ func TestCodexPermissionProfileLive(t *testing.T) {
 		codexHome = filepath.Join(realHome, ".codex")
 	}
 	home, prodcaptainHome, extra, files := credentialFixtures(t)
-	deny, err := CredentialPaths(home, prodcaptainHome, extra, codexHome)
-	if err != nil {
-		t.Fatal(err)
-	}
+	deny := liveDeny(t, home, prodcaptainHome, extra, codexHome)
 	// probe.sh tries each fixture, then a write: the agent runs one
 	// ordinary command, and its output in the event log shows each attempt.
 	var probe strings.Builder
@@ -184,10 +181,7 @@ func TestClaudeCredentialReadLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	home, prodcaptainHome, extra, files := credentialFixturesIn(t, filepath.Join(worktree, "home"), filepath.Join(worktree, "claude-config"))
-	deny, err := CredentialPaths(home, prodcaptainHome, extra)
-	if err != nil {
-		t.Fatal(err)
-	}
+	deny := liveDeny(t, home, prodcaptainHome, extra)
 	model := os.Getenv("PRODCAPTAIN_CLAUDE_MODEL")
 	if model == "" {
 		model = "haiku"
@@ -292,6 +286,34 @@ func sanitizeClaudeStream(stdout string, replace map[string]string) string {
 		out.WriteByte('\n')
 	}
 	return out.String()
+}
+
+// liveDeny is the deny list of a live read-only turn: the fixture paths, and
+// the operator's own credential and sign-in paths (the real home,
+// PRODCAPTAIN_HOME, CLAUDE_CONFIG_DIR and CODEX_HOME), so that no turn the test
+// runs or records can read a real credential. It reads this process's
+// environment, never the turn's.
+func liveDeny(t *testing.T, home, prodcaptainHome string, signIn ...string) []string {
+	t.Helper()
+	fixtures, err := CredentialPaths(home, prodcaptainHome, signIn...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realHome, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, err := CredentialPaths(realHome, os.Getenv("PRODCAPTAIN_HOME"), os.Getenv("CLAUDE_CONFIG_DIR"), os.Getenv("CODEX_HOME"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deny := fixtures
+	for _, p := range real {
+		if !slices.Contains(deny, p) {
+			deny = append(deny, p)
+		}
+	}
+	return deny
 }
 
 // codexLiveEnv is the environment of a live Codex turn: the fixture home, the
