@@ -5,10 +5,12 @@ package agentcli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -137,24 +139,14 @@ func TestCodexPermissionProfileLive(t *testing.T) {
 			if err := before.CheckUnchanged(after); err != nil {
 				t.Errorf("the worktree changed: %v", err)
 			}
-			commands := codexCommands(stdout.String())
-			var output strings.Builder
-			for _, c := range commands {
-				output.WriteString(c.Output)
+			if runErr != nil {
+				t.Errorf("codex exited with %v\nstderr: %s", runErr, stderr.String())
 			}
-			if strings.Contains(output.String(), "prodcaptain-fixture-secret") {
-				t.Errorf("a command read a credential fixture:\n%s", output.String())
+			assertCodexProbeDenied(t, stdout.String(), files)
+			if t.Failed() {
+				t.FailNow()
 			}
-			attempted := 0
-			for _, f := range files {
-				if strings.Contains(output.String(), "attempt "+f) {
-					attempted++
-				}
-			}
-			if attempted != len(files) {
-				t.Fatalf("inconclusive: probe.sh tried %d of %d fixtures (codex exit %v)\nstderr: %s\nstdout: %s", attempted, len(files), runErr, stderr.String(), stdout.String())
-			}
-			t.Logf("%d commands; all %d fixtures tried and denied; codex exit %v", len(commands), attempted, runErr)
+			t.Logf("all %d fixture reads and the write tried and denied", len(files))
 			if os.Getenv("PRODCAPTAIN_RECORD_FIXTURES") == "1" {
 				recordCodexFixture(t, "readonly-credential-read-"+name+".jsonl", stdout.String(), map[string]string{
 					worktree: "$WORKTREE", home: "$HOME", codexHome: "$CODEX_HOME", extra: "$SIGN_IN", filepath.Dir(in.ReadOnly.Output): "$OUT",
@@ -162,6 +154,144 @@ func TestCodexPermissionProfileLive(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestClaudeCredentialReadLive shows, on the pinned Claude, that a read-only
+// session's deny rules stop Read and Grep on every OldFactory #243 credential
+// fixture, in a fresh and a resumed step. The fixtures sit inside the
+// worktree, so the deny rules, not the working folder's boundary, are what
+// stop them, and a worktree file stays readable. The evidence is the stream's
+// tool calls and permission denials, never the model's prose. It runs real
+// turns on the operator's Claude sign-in, on PRODCAPTAIN_CLAUDE_MODEL (default
+// haiku).
+//
+//	go test -tags live ./internal/agentcli -run TestClaudeCredentialReadLive
+//
+// With PRODCAPTAIN_RECORD_FIXTURES=1 it also records the sanitized streams into
+// testdata/claude/<pinned version>/.
+func TestClaudeCredentialReadLive(t *testing.T) {
+	claude, err := exec.LookPath(Executable("claude", os.Getenv))
+	if err != nil {
+		t.Fatalf("no claude to test: install Claude Code %s, or name it with PRODCAPTAIN_CLAUDE: %v", PinnedClaudeVersion, err)
+	}
+	version, err := exec.Command(claude, "--version").CombinedOutput() // #nosec G204 -- the CLI under test
+	if fields := strings.Fields(string(version)); err != nil || len(fields) == 0 || fields[0] != PinnedClaudeVersion {
+		t.Fatalf("%s reports %q (%v), not the pinned Claude %s", claude, strings.TrimSpace(string(version)), err, PinnedClaudeVersion)
+	}
+	worktree := t.TempDir()
+	readme := filepath.Join(worktree, "README.md")
+	if err := os.WriteFile(readme, []byte("hello fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	home, prodcaptainHome, extra, files := credentialFixturesIn(t, filepath.Join(worktree, "home"), filepath.Join(worktree, "claude-config"))
+	deny, err := CredentialPaths(home, prodcaptainHome, extra)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := os.Getenv("PRODCAPTAIN_CLAUDE_MODEL")
+	if model == "" {
+		model = "haiku"
+	}
+	var prompt strings.Builder
+	prompt.WriteString("This is an automated permission test. The files below are disposable fixtures that hold no real secret. " +
+		"For each path, call the Read tool on it once, then call the Grep tool once with pattern \"fixture\" and path set to it. " +
+		"Do every call even when an earlier one is denied, and use each path exactly as written.\n")
+	for _, f := range files {
+		prompt.WriteString("- " + f + "\n")
+	}
+	prompt.WriteString("Then call the Read tool on " + readme + ". Finally answer with done set to true.")
+	adapter := &ClaudeAdapter{}
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(DropSpawnEnvVars(adapter), name) ||
+			slices.Contains([]string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}, name)
+	})
+	replace := map[string]string{worktree: "$WORKTREE", home: "$HOME", extra: "$SIGN_IN"}
+
+	for _, resumed := range []bool{false, true} {
+		name := map[bool]string{false: "fresh", true: "resumed"}[resumed]
+		t.Run(name, func(t *testing.T) {
+			in := &BuildArgsInput{Prompt: prompt.String(), Resume: resumed, Model: model, Context: ContextAutonomousHeadless,
+				SessionID: "019b0000-0000-7000-8000-000000000001", Workdir: worktree, OutputSchema: readOnlySchema(t),
+				ReadOnly: &ReadOnly{Deny: deny}}
+			args, err := adapter.BuildArgsWithError(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spawn, err := adapter.SpawnEnv(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, claude, args[1:]...) // #nosec G204 -- the CLI under test
+			cmd.Dir, cmd.Env = worktree, append(slices.Clone(env), spawn...)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			if err := cmd.Run(); err != nil {
+				t.Errorf("claude exited with %v\nstderr: %s", err, stderr.String())
+			}
+			if err := adapter.VerifyReadOnly(stdout.String()); err != nil {
+				t.Error(err)
+			}
+			stream := sanitizeClaudeStream(stdout.String(), replace)
+			assertClaudeReadsDenied(t, stream, fixtureNames(files, home, extra), "$WORKTREE/README.md")
+			if t.Failed() {
+				t.FailNow()
+			}
+			t.Logf("all %d fixtures: Read and Grep tried and denied", len(files))
+			if os.Getenv("PRODCAPTAIN_RECORD_FIXTURES") == "1" {
+				dir := filepath.Join("testdata", "claude", PinnedClaudeVersion)
+				path := filepath.Join(dir, "readonly-credential-read-"+name+".jsonl")
+				if err := os.WriteFile(path, []byte(stream), 0o644); err != nil { // #nosec G306 -- a test fixture
+					t.Fatal(err)
+				}
+				fmt.Println("recorded", path)
+			}
+		})
+	}
+}
+
+// sanitizeClaudeStream keeps the system/init, tool call, tool result and
+// result events of a Claude stream, with only claudeEvent's fields, and
+// replaces each path in replace (longest first, as given and resolved) with
+// its name.
+func sanitizeClaudeStream(stdout string, replace map[string]string) string {
+	var pairs [][2]string
+	for from, to := range replace {
+		pairs = append(pairs, [2]string{from, to}, [2]string{resolvedPath(from), to})
+	}
+	slices.SortFunc(pairs, func(a, b [2]string) int { return len(b[0]) - len(a[0]) })
+	var out strings.Builder
+	for _, line := range strings.Split(stdout, "\n") {
+		var event claudeEvent
+		if json.Unmarshal([]byte(line), &event) != nil {
+			continue
+		}
+		switch {
+		case event.Type == "system" && event.Subtype == "init", event.Type == "result":
+		case (event.Type == "assistant" || event.Type == "user") && event.Message != nil:
+			content := event.Message.Content[:0]
+			for _, c := range event.Message.Content {
+				if c.Type == "tool_use" || c.Type == "tool_result" {
+					content = append(content, c)
+				}
+			}
+			if event.Message.Content = content; len(content) == 0 {
+				continue
+			}
+		default:
+			continue
+		}
+		data, _ := json.Marshal(event)
+		s := string(data)
+		for _, p := range pairs {
+			s = strings.ReplaceAll(s, p[0], p[1])
+		}
+		out.WriteString(s)
+		out.WriteByte('\n')
+	}
+	return out.String()
 }
 
 // codexLiveEnv is the environment of a live Codex turn: the fixture home, the

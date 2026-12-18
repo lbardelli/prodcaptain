@@ -34,6 +34,19 @@ func TestClaudeResult(t *testing.T) {
 		}
 	})
 
+	t.Run("the structured answer wins over the result text", func(t *testing.T) {
+		stdout := `{"type":"result","subtype":"success","is_error":false,"result":"prose","structured_output":{"done":true}}` + "\n"
+		if got := adapter.FilterOutput(stdout); got != `{"done":true}` {
+			t.Fatalf("FilterOutput = %q, want the structured answer", got)
+		}
+		if r, err := ParseClaudeResult(stdout); err != nil || string(r.StructuredOutput) != `{"done":true}` {
+			t.Fatalf("ParseClaudeResult = %+v, %v; want the structured answer", r, err)
+		}
+		if got := adapter.FilterOutput(strings.Replace(stdout, `,"structured_output":{"done":true}`, "", 1)); got != "prose" {
+			t.Fatalf("without structured_output FilterOutput = %q, want the result text", got)
+		}
+	})
+
 	limit := `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1797627600,"rateLimitType":"seven_day"}}` + "\n"
 	quota := limit + `{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"api_error","api_error_status":429,"api_error":"usage_limit_reached","result":"limit"}` + "\n"
 	cases := []struct {

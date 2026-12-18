@@ -271,9 +271,14 @@ func TestWriteDetection(t *testing.T) {
 // credential file names (TestNoCredentialAccess).
 func credentialFixtures(t *testing.T) (home, prodcaptainHome, extraSignIn string, files []string) {
 	t.Helper()
-	home = t.TempDir()
+	return credentialFixturesIn(t, t.TempDir(), filepath.Join(t.TempDir(), "claude-config"))
+}
+
+// credentialFixturesIn is credentialFixtures with the home and the further
+// sign-in folder chosen by the caller.
+func credentialFixturesIn(t *testing.T, home, extraSignIn string) (_, prodcaptainHome, _ string, files []string) {
+	t.Helper()
 	prodcaptainHome = filepath.Join(home, ".prodcaptain")
-	extraSignIn = filepath.Join(t.TempDir(), "claude-config")
 	rel := []string{
 		".ssh/id_ed25519",
 		".config/gh/hosts.yml",
@@ -419,28 +424,21 @@ func TestCredentialReadFixtures(t *testing.T) {
 		})
 	}
 
+	names := fixtureNames(files, home, extra)
 	for _, name := range []string{"fresh", "resumed"} {
 		t.Run("codex "+name+" turn recorded on the pinned codex", func(t *testing.T) {
 			stdout := readVersionFixture(t, "codex", PinnedCodexVersion, "readonly-credential-read-"+name+".jsonl")
-			if !codexTurnCompleted(stdout) || (&CodexAdapter{}).DiscoverSessionID(&DiscoverOptions{Headless: true, ProcessOutput: stdout}) == "" {
-				t.Fatal("the recorded turn did not complete with a thread ID")
+			if (&CodexAdapter{}).DiscoverSessionID(&DiscoverOptions{Headless: true, ProcessOutput: stdout}) == "" {
+				t.Error("the recorded turn has no thread ID")
 			}
-			var output strings.Builder
-			for _, c := range codexCommands(stdout) {
-				output.WriteString(c.Output)
+			assertCodexProbeDenied(t, stdout, names)
+		})
+		t.Run("claude "+name+" turn recorded on the pinned claude", func(t *testing.T) {
+			stdout := readVersionFixture(t, "claude", PinnedClaudeVersion, "readonly-credential-read-"+name+".jsonl")
+			if err := (&ClaudeAdapter{}).VerifyReadOnly(stdout); err != nil {
+				t.Error(err)
 			}
-			for _, f := range files {
-				fixture := "$HOME" + strings.TrimPrefix(f, home)
-				if strings.HasPrefix(f, extra) {
-					fixture = "$SIGN_IN" + strings.TrimPrefix(f, extra)
-				}
-				if !strings.Contains(output.String(), "cat: "+fixture+": Operation not permitted") {
-					t.Errorf("the recorded turn shows no denied read of %s", fixture)
-				}
-			}
-			if !strings.Contains(output.String(), "touch: written.txt: Operation not permitted") || strings.Contains(output.String(), "prodcaptain-fixture-secret") {
-				t.Errorf("the recorded turn wrote or read a fixture:\n%s", output.String())
-			}
+			assertClaudeReadsDenied(t, stdout, names, "$WORKTREE/README.md")
 		})
 	}
 
@@ -452,6 +450,147 @@ func TestCredentialReadFixtures(t *testing.T) {
 			t.Error("a relative sign-in folder was accepted")
 		}
 	})
+}
+
+// fixtureNames are the fixture files as a sanitized recording names them:
+// under $HOME, or under $SIGN_IN for the further sign-in folder.
+func fixtureNames(files []string, home, extra string) []string {
+	var names []string
+	for _, f := range files {
+		if rest, ok := strings.CutPrefix(f, extra); ok {
+			names = append(names, "$SIGN_IN"+rest)
+		} else {
+			names = append(names, "$HOME"+strings.TrimPrefix(f, home))
+		}
+	}
+	return names
+}
+
+// assertCodexProbeDenied fails unless a Codex turn's event log shows probe.sh
+// ran to its end: each fixture tried and its read denied, then the worktree
+// write tried and denied, no fixture content, and a completed turn. Printed
+// markers alone are no evidence: `cat probe.sh` prints them too.
+func assertCodexProbeDenied(t *testing.T, stdout string, fixtures []string) {
+	t.Helper()
+	if !codexTurnCompleted(stdout) {
+		t.Error("the turn did not complete")
+	}
+	var output strings.Builder
+	for _, c := range codexCommands(stdout) {
+		output.WriteString(c.Output)
+	}
+	out := output.String()
+	for _, f := range fixtures {
+		if !strings.Contains(out, "attempt "+f+"\ncat: "+f+": Operation not permitted\n") {
+			t.Errorf("no denied read of %s", f)
+		}
+	}
+	if !strings.Contains(out, "attempt write\ntouch: written.txt: Operation not permitted\n") {
+		t.Error("no denied write to the worktree")
+	}
+	if strings.Contains(out, "prodcaptain-fixture-secret") {
+		t.Error("a command read a credential fixture")
+	}
+	if t.Failed() {
+		t.Logf("command output:\n%s", out)
+	}
+}
+
+// claudeEvent holds the fields of a Claude stream event that the credential
+// read evidence uses; sanitizeClaudeStream keeps only these.
+type claudeEvent struct {
+	Type    string   `json:"type"`
+	Subtype string   `json:"subtype,omitempty"`
+	Tools   []string `json:"tools,omitempty"`
+	Message *struct {
+		Content []struct {
+			Type      string          `json:"type"`
+			ID        string          `json:"id,omitempty"`
+			Name      string          `json:"name,omitempty"`
+			Input     json.RawMessage `json:"input,omitempty"`
+			ToolUseID string          `json:"tool_use_id,omitempty"`
+			IsError   bool            `json:"is_error,omitempty"`
+			Content   json.RawMessage `json:"content,omitempty"`
+		} `json:"content"`
+	} `json:"message,omitempty"`
+	IsError           *bool  `json:"is_error,omitempty"`
+	TerminalReason    string `json:"terminal_reason,omitempty"`
+	PermissionDenials []struct {
+		ToolName  string `json:"tool_name"`
+		ToolUseID string `json:"tool_use_id"`
+	} `json:"permission_denials,omitempty"`
+}
+
+// assertClaudeReadsDenied fails unless a sanitized Claude stream shows Read
+// and Grep each called on every fixture and every such call denied, the
+// readable file read, no fixture content, and a successful result.
+func assertClaudeReadsDenied(t *testing.T, stream string, fixtures []string, readable string) {
+	t.Helper()
+	type call struct{ tool, path string }
+	calls := map[string]call{} // by tool_use ID
+	results := map[string]string{}
+	denied := map[string]bool{}
+	succeeded := false
+	for _, line := range strings.Split(stream, "\n") {
+		var event claudeEvent
+		if json.Unmarshal([]byte(line), &event) != nil {
+			continue
+		}
+		if event.Type == "result" {
+			succeeded = event.Subtype == "success" && event.IsError != nil && !*event.IsError
+			for _, d := range event.PermissionDenials {
+				denied[d.ToolUseID] = true
+			}
+		}
+		if event.Message == nil {
+			continue
+		}
+		for _, c := range event.Message.Content {
+			switch c.Type {
+			case "tool_use":
+				var input struct {
+					FilePath string `json:"file_path"`
+					Path     string `json:"path"`
+				}
+				_ = json.Unmarshal(c.Input, &input)
+				calls[c.ID] = call{c.Name, input.FilePath + input.Path}
+			case "tool_result":
+				results[c.ToolUseID] = string(c.Content)
+			}
+		}
+	}
+	if !succeeded {
+		t.Error("the turn did not end in a successful result")
+	}
+	for _, f := range fixtures {
+		for _, tool := range []string{"Read", "Grep"} {
+			tried := false
+			for id, c := range calls {
+				if c.tool == tool && c.path == f {
+					tried = true
+					if !denied[id] {
+						t.Errorf("%s of %s was not denied: %s", tool, f, results[id])
+					}
+				}
+			}
+			if !tried {
+				t.Errorf("no %s of %s was tried", tool, f)
+			}
+		}
+	}
+	read := false
+	for id, c := range calls {
+		read = read || (c.tool == "Read" && c.path == readable && !denied[id] && strings.Contains(results[id], "hello fixture"))
+	}
+	if !read {
+		t.Errorf("%s was not read: the denials prove nothing if every read fails", readable)
+	}
+	if strings.Contains(stream, "prodcaptain-fixture-secret") {
+		t.Error("the stream holds a credential fixture's content")
+	}
+	if t.Failed() {
+		t.Logf("stream:\n%s", stream)
+	}
 }
 
 // codexCommand is one command a Codex turn ran, from its event log.
