@@ -208,6 +208,27 @@ type Finding struct {
 	ID     string `json:"id"`
 	State  string `json:"state"`
 	Detail string `json:"detail,omitempty"`
+	// Status is the record's status when the check passed (PASS or
+	// NOT_APPLICABLE), and Optional marks a check the profile doesn't require,
+	// as Certify finds it. Neither is part of checks.require's output.
+	Status   string `json:"-"`
+	Optional bool   `json:"-"`
+}
+
+// Line is the finding on one line: its ID, whether it is optional, and its
+// status when it passed, or else its state and why.
+func (f Finding) Line() string {
+	text := "`" + f.ID + "`"
+	if f.Optional {
+		text += " (optional)"
+	}
+	if f.State == statePass {
+		return text + ": " + f.Status
+	}
+	if f.Detail == "" {
+		return text + ": " + f.State
+	}
+	return text + ": " + f.State + " (" + f.Detail + ")"
 }
 
 // RequireOutput is checks.require's output.
@@ -270,28 +291,43 @@ func (r Runner) Require(ctx context.Context, in steps.Input) (steps.Result, erro
 // Certify is checks.require's rule for the run's profile on tree, for a step
 // that certifies a tree it did not build: each required check must have
 // passed, or be NOT_APPLICABLE, on tree under the profile as it is now. It
-// returns a problem for each check that didn't, and one when no check is
+// returns the state of every check of the profile, optional ones included, and
+// of the secret scan, which always runs, as the same rule finds them. It also
+// returns a problem for each required check of the profile and for the secret
+// scan, which is always required, that didn't pass, and one when no check is
 // required, since a missing check is never a pass (P8).
-func (r Runner) Certify(runDir, tree string) ([]string, error) {
+func (r Runner) Certify(runDir, tree string) ([]Finding, []string, error) {
 	home, err := r.home()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	p, list, err := project(home, runDir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var ids []string
+	found := []Finding{}
+	var problems []string
+	required := 0
 	for _, c := range list {
+		f := find(runDir, tree, c.ID, p.SHA256())
+		f.Optional = !c.Required
+		found = append(found, f)
 		if c.Required {
-			ids = append(ids, c.ID)
+			required++
+			if f.State != statePass {
+				problems = append(problems, fmt.Sprintf("%s %s (%s)", c.ID, f.State, f.Detail))
+			}
 		}
 	}
-	if len(ids) == 0 {
-		return []string{"no check is required in " + p.Path + ", and a missing check is never a pass"}, nil
+	scan := find(runDir, tree, secretscan.CheckID, p.SHA256())
+	found = append(found, scan)
+	if scan.State != statePass {
+		problems = append(problems, fmt.Sprintf("%s %s (%s)", scan.ID, scan.State, scan.Detail))
 	}
-	_, problems := certify(runDir, tree, ids, p.SHA256())
-	return problems, nil
+	if required == 0 {
+		problems = append(problems, "no check is required in "+p.Path+", and a missing check is never a pass")
+	}
+	return found, problems, nil
 }
 
 // certify finds each check of ids on tree, under the profile whose sha256 is
@@ -333,7 +369,7 @@ func find(runDir, tree, id, profileSHA string) Finding {
 	case res.ProfileSHA256 != profileSHA:
 		f.State, f.Detail = stateStale, fmt.Sprintf("it ran under the profile with sha256 %s, and the profile is now %s, so the check may not be the one that ran", res.ProfileSHA256, profileSHA)
 	case res.Status == StatusPass || res.Status == StatusNotApplicable:
-		f.State = statePass
+		f.State, f.Status = statePass, res.Status
 	default:
 		f.State, f.Detail = stateFailed, "its status is "+res.Status
 	}

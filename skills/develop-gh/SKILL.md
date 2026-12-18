@@ -30,19 +30,26 @@ If a profile in `~/.factory/projects/*.json` has `worktree` equal to `git rev-pa
 When a `FACTORY CONTRACT` block is present, it overrides the rest of this skill:
 
 - Do only the contract reading (step 3), the issue brief (step 5), the implementation (step 6) and the registered checks below. Take the issue, base, paths, contract documents and context from the contract block and its input manifest.
-- Checks: instead of step 7, follow the contract block's tool rules. When they give a check command, run each registered check with it before writing the handoff, exactly as given, and fix what fails. A `NOT_APPLICABLE` check is skipped; report an optional check that fails. If a required check still fails and you can't fix it, hand off `done` with the failure in the `summary`, never `blocked`. When they say to run no checks, run none, and say so in the `summary`. The tool rules also say whether checks run after this step. Run no other test command.
-- Run no secret scan, commit, push or PR step, and no `git` or `gh` writes. They are not this step's work: a workflow that delivers the change does them itself, the scan included.
+- Checks: instead of step 7, follow the contract block's tool rules. When they give a check command (`prodcaptain check <id>`, by its full path), run each registered check with it before writing the handoff, exactly as given, and fix what fails. A `NOT_APPLICABLE` check is skipped; report an optional check that fails. If a required check still fails and you can't fix it, hand off `done` with the failure in the `summary`, never `blocked`. When they say to run no checks, run none, and say so in the `summary`. The tool rules also say whether checks run after this step. Run no other test command.
+- Run no secret scan, commit, push or PR step, and no `git` or `gh` writes. They are not this step's work: a workflow that delivers the change does them itself (`prodcaptain`'s `deliver` steps), the scan included.
 - An unapproved contract change (see Contract rules) is `status: "blocked"` with `reason: "unapproved contract change: <path>"`.
-- Write the handoff to the path on the contract block's `Output:` line (never a path of your own) per `schemas/handoff.json`, with every field present: `status` (`done` or `blocked`), `reason` (`null` when done), `summary` (each check you ran and its result, and the test notes from step 6 when tests changed), `addressed_ids[]` (empty for an issue implementation), `db_changes[]`, `operator_actions[]`, `assumptions[]` and `follow_ups[]` (as the contract block's decision rules say; `[]` when there are none).
+- An out-of-set technology (see Contract rules) is `status: "blocked"` with `reason: "out-of-set technology: <name>"`. The run parks as `blocked`; there is no gate to pass it.
+- Write the handoff to the path on the contract block's `Output:` line (never a path of your own) per `schemas/handoff.json`, with every field present: `status` (`done` or `blocked`), `reason` (`null` when done), `summary` (each check you ran and its result, and the test notes from step 6 when tests changed), `addressed_ids[]` (empty for an issue implementation), `db_changes[]`, `operator_actions[]`, `assumptions[]` and `follow_ups[]` (as the contract block's decision rules say; `[]` when there are none), and the delivery evidence:
+  - `guide_disposition`: `{"status": "updated", "detail": "<the user guide's path and the sections changed>"}`, or `{"status": "not_needed", "detail": "<why the change needs no guide change>"}`; `null` only when blocked. ProdCaptain puts it in the PR body.
+  - `production_evidence[]`: for each production criterion of the issue that this change's checks verify, `{"requirement", "verification", "result"}`: the criterion (its ID and name), the registered check ID that verifies it (and the test within it), and what that check asserts when it passes. The evidence is the factory's certified result for that check, which the readiness comment lists; never report the outcome of your own `prodcaptain check` run as the `result`.
+  - `release_checks_due[]`: for each production criterion of the issue whose verification runs later (at the phase's end or before release), `{"requirement", "verification", "timing"}`.
+
+  Each is `[]` when there are none. The readiness comment shows all three.
 - If the work can't be completed (a needed edit outside `allowed_paths` or inside `deny_paths`, a missing input), write `status: "blocked"` with a `reason` and stop.
 - Ambiguous requirements are never a reason for `blocked`, and step 6's "stop and ask" doesn't apply: settle them with the contract block's decision rules and go on.
 - The `Small Output Format` does not apply.
 
 ## Contract rules
 
-The contract is what step 3 reads: the documents cited in the issue's "Contract refs" section, and the `## Security` section of the `architecture` role document.
+The contract is what step 3 reads: the documents cited in the issue's "Contract refs" section, the `## Security` section of the `architecture` role document and the technology set.
 
 - The change must meet every journey step it cites and every `SEC-<n>` it touches.
+- The **technology set** is the `architecture` role document's `## Technology set` section, each member only for the components it owns there; without that section, the technologies the `architecture` document explicitly adopts, each for the components it gives it, as `feature-intake` reads it; without an `architecture` document, the set is empty. The change uses only the technologies of that set. A language, framework, service or tool outside it, or a member serving components it does not own, is an **out-of-set technology**: stop, natively naming it and asking; in factory mode, block (see Factory Mode). Ordinary libraries within an approved language are not members, so never out-of-set technologies: they stay under normal dependency review and the security baseline. The set changes only through `feature-intake` and `contract-doc-update`.
 - It is an **unapproved contract change** when the work needs an edit to any `context.docs[]` document, contradicts a cited step, or changes or drops a `SEC-<n>`. Stop: natively, name the path and section and ask; in factory mode, block (see Factory Mode). Contract documents change only through `contract-doc-update` and its approval, never in this branch.
 - A missing role or a cited path that doesn't exist is reported, never invented. Natively, stop and ask.
 
@@ -134,6 +141,7 @@ Then read the contract, not just the body:
 
   Read each cited document, at its section when one is given. If a cited file's `shasum -a 256` differs from the ref, the document changed after the issue was filed: before implementing, name each changed path and ask whether to continue or stop, then record the answer in the PR body. In factory mode the factory's contract check has already blocked a changed ref whose current revision is not approved. No section means no refs.
 - **Security.** Read the `## Security` section of the `architecture` role document, and note each `SEC-<n>` the change touches. Without that section, the Security rules don't apply; say "no Security section".
+- **Technology set.** Read the technology set (see Contract rules): the `## Technology set` section of the `architecture` role document, or, without that section, the technologies the document explicitly adopts.
 
 Apply the Contract rules from here on.
 

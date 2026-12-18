@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"prodcaptain/internal/engine/stateio"
@@ -56,6 +57,77 @@ type Handoff struct {
 	// are silent or ambiguous; FollowUps, the work it left out of scope.
 	Assumptions []Assumption `json:"assumptions"`
 	FollowUps   []string     `json:"follow_ups"`
+	// The delivery evidence (OldFactory #126): what happened to the user guide, the
+	// evidence of each production requirement the change met, and the checks
+	// still due later, at a phase's end or before release. A handoff of a run
+	// whose snapshot predates them (#25) has none: nil.
+	GuideDisposition   *GuideDisposition `json:"guide_disposition"`
+	ProductionEvidence []Evidence        `json:"production_evidence"`
+	ReleaseChecksDue   []ReleaseCheck    `json:"release_checks_due"`
+}
+
+// GuideDisposition says whether the change updated the user guide (status
+// updated, detail the sections), or why it needs no change (status
+// not_needed, detail the reason).
+type GuideDisposition struct {
+	Status string `json:"status"`
+	Detail string `json:"detail"`
+}
+
+// The guide dispositions.
+const (
+	GuideUpdated   = "updated"
+	GuideNotNeeded = "not_needed"
+)
+
+// Line is the disposition on one line, for the PR body and the readiness
+// comment; nil is a handoff that recorded none.
+func (g *GuideDisposition) Line() string {
+	switch {
+	case g == nil:
+		return "not recorded"
+	case g.Status == GuideUpdated:
+		return "updated: " + flat(g.Detail)
+	default:
+		return "no change needed: " + flat(g.Detail)
+	}
+}
+
+// Line is the assumption on one line, with the section it rests on.
+func (a Assumption) Line() string {
+	if a.Source == nil {
+		return flat(a.Text) + " (the documents are silent)"
+	}
+	return flat(a.Text) + " (source: " + flat(*a.Source) + ")"
+}
+
+// flat is text on one line, so it can't end a Markdown list item early.
+func flat(text string) string { return strings.Join(strings.Fields(text), " ") }
+
+// Evidence is how a production requirement was shown to be met: the
+// requirement, the verification that ran and its result.
+type Evidence struct {
+	Requirement  string `json:"requirement"`
+	Verification string `json:"verification"`
+	Result       string `json:"result"`
+}
+
+// Line is the evidence on one line.
+func (e Evidence) Line() string {
+	return flat(e.Requirement) + ": " + flat(e.Verification) + ": " + flat(e.Result)
+}
+
+// ReleaseCheck is a production requirement's verification that is due later
+// than this change: at the phase's end, or before release.
+type ReleaseCheck struct {
+	Requirement  string `json:"requirement"`
+	Verification string `json:"verification"`
+	Timing       string `json:"timing"`
+}
+
+// Line is the check on one line.
+func (r ReleaseCheck) Line() string {
+	return flat(r.Requirement) + ": " + flat(r.Verification) + " (due " + flat(r.Timing) + ")"
 }
 
 // Assumption is a choice an agent made under the decision rules: its text,
@@ -101,7 +173,8 @@ func Content(runDir string) (fs.FS, error) {
 // is copied to <run>/handoff.json:
 //
 //   - done is ok;
-//   - blocked parks the run as blocked, with the agent's reason;
+//   - blocked parks the run as blocked, with the agent's reason: an
+//     out-of-set technology among others, with no gate to pass it;
 //   - a missing or invalid handoff fails the step.
 func validate(_ context.Context, in steps.Input) (steps.Result, error) {
 	if in.RunDir == "" {

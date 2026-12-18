@@ -20,6 +20,7 @@ type pullRequest struct {
 	URL         string `json:"url"`
 	State       string `json:"state"`
 	BaseRefName string `json:"baseRefName"`
+	Body        string `json:"body"`
 	// gh matches --head by the branch's name in any repository, forks
 	// included.
 	IsCrossRepository bool `json:"isCrossRepository"`
@@ -34,7 +35,10 @@ var createdRE = regexp.MustCompile(`(https?://\S+/pull/([0-9]+))\s*$`)
 // origin that isn't github.repo is refused first: a branch of that name there
 // would be another one.
 // Its inputs: title; issue (optional), which the pull request closes; and
-// branch (optional), the run's by default. Its body is the run's handoff.
+// branch (optional), the run's by default. Its body is the run's handoff,
+// between bodyStart and bodyEnd: a reused one whose block differs, as after a
+// rerun with a new handoff, gets the run's block, and everything outside it is
+// kept; one with no block gets it appended; one that has it is not written to.
 // Captures: number, url and result (created or reused).
 func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 	title := oneLine(d.in.With["title"])
@@ -52,8 +56,13 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 	if err := d.originIsRepo(ctx); err != nil {
 		return steps.Result{}, err
 	}
+	h, err := handoff.Read(d.in.RunDir)
+	if err != nil {
+		return steps.Result{}, fmt.Errorf("the pull request's body needs the run's validated handoff: %w", err)
+	}
+	text := body(issue, h)
 	out, err := d.gh.Read(ctx, "pr", "list", "--repo", d.repo, "--head", branch, "--state", "all", "--limit", "1000",
-		"--json", "number,url,state,baseRefName,isCrossRepository")
+		"--json", "number,url,state,baseRefName,isCrossRepository,body")
 	if err != nil {
 		return steps.Result{}, err
 	}
@@ -66,6 +75,15 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 		switch {
 		case p.IsCrossRepository:
 		case p.open() && p.BaseRefName == d.base:
+			if next, changed := reconciled(p.Body, text); changed {
+				if _, err := d.gh.Do(ctx, ghx.Request{
+					Args:  []string{"pr", "edit", strconv.Itoa(p.Number), "--repo", d.repo, "--body-file", "-"},
+					Stdin: []byte(next), Write: true,
+				}); err != nil {
+					return steps.Result{}, err
+				}
+				d.written()
+			}
 			return d.delivered(PR{Number: p.Number, URL: p.URL}, "reused")
 		case p.open():
 			elsewhere = &prs[i]
@@ -81,13 +99,9 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 			"pull request #%d of %s is %s", closed.Number, branch, strings.ToLower(closed.State))
 	}
 
-	h, err := handoff.Read(d.in.RunDir)
-	if err != nil {
-		return steps.Result{}, fmt.Errorf("the pull request's body needs the run's validated handoff: %w", err)
-	}
 	out, err = d.gh.Do(ctx, ghx.Request{
 		Args:  []string{"pr", "create", "--repo", d.repo, "--base", d.base, "--head", branch, "--title", title, "--body-file", "-"},
-		Stdin: []byte(body(issue, h)), Write: true,
+		Stdin: []byte(text), Write: true,
 	})
 	if err != nil {
 		return steps.Result{}, err
@@ -109,17 +123,28 @@ func (d *delivery) delivered(p PR, result string) (steps.Result, error) {
 	return d.done(map[string]string{"number": strconv.Itoa(p.Number), "url": p.URL, "result": result})
 }
 
-// body is a pull request's body, from the agent's handoff.
+// body is the marked block of a pull request's body, from the agent's handoff: its summary, what
+// happened to the user guide, the evidence of each production requirement, the
+// database changes, the operator's actions and the assumptions the agent made
+// (OldFactory #126). The reviewer reads the evidence here.
 func body(issue int, h handoff.Handoff) string {
 	var b strings.Builder
 	if issue != 0 {
 		fmt.Fprintf(&b, "Closes #%d\n\n", issue)
 	}
 	fmt.Fprintf(&b, "## Summary\n%s\n", h.Summary)
+	fmt.Fprintf(&b, "\n## User guide\n%s\n", h.GuideDisposition.Line())
+	var evidence, assumptions []string
+	for _, e := range h.ProductionEvidence {
+		evidence = append(evidence, e.Line())
+	}
+	for _, a := range h.Assumptions {
+		assumptions = append(assumptions, a.Line())
+	}
 	for _, section := range []struct {
 		title string
 		items []string
-	}{{"DB changes", h.DBChanges}, {"Operator actions", h.OperatorActions}} {
+	}{{"Production evidence", evidence}, {"DB changes", h.DBChanges}, {"Operator actions", h.OperatorActions}, {"Assumptions", assumptions}} {
 		fmt.Fprintf(&b, "\n## %s\n", section.title)
 		for _, item := range section.items {
 			fmt.Fprintf(&b, "- %s\n", item)
@@ -128,7 +153,58 @@ func body(issue int, h handoff.Handoff) string {
 			b.WriteString("None.\n")
 		}
 	}
-	return b.String()
+	// A marker quoted in the handoff's text would cut the block short, so
+	// it is written escaped: the block is always found whole.
+	return bodyStart + "\n" + quoteMarkers.Replace(b.String()) + bodyEnd + "\n"
+}
+
+// The markers around the part of a pull request's body that deliver.pr writes.
+// Anything outside them, such as an operator's notes, is never changed.
+const (
+	bodyStart = "<!-- prodcaptain:handoff -->"
+	bodyEnd   = "<!-- /prodcaptain:handoff -->"
+)
+
+// quoteMarkers escapes each marker in the handoff's text, as <!-\-, which
+// Markdown shows as <!-- outside code.
+var quoteMarkers = strings.NewReplacer(
+	bodyStart, strings.Replace(bodyStart, "<!--", "<!-\\-", 1),
+	bodyEnd, strings.Replace(bodyEnd, "<!--", "<!-\\-", 1))
+
+// HandoffBlock is where the marked block deliver.pr writes sits in a pull
+// request's body, markers included: the last start marker before the first
+// end marker. ok is false when the body has none.
+func HandoffBlock(text string) (start, end int, ok bool) {
+	j := strings.Index(text, bodyEnd)
+	if j < 0 {
+		return 0, 0, false
+	}
+	i := strings.LastIndex(text[:j], bodyStart)
+	if i < 0 {
+		return 0, 0, false
+	}
+	return i, j + len(bodyEnd), true
+}
+
+// reconciled is current with its marked block replaced by block, or with
+// block appended when it has none, and whether that changes it.
+func reconciled(current, block string) (string, bool) {
+	if i, end, ok := HandoffBlock(current); ok {
+		if normalized(current[i:end]) == normalized(block) {
+			return current, false
+		}
+		return current[:i] + strings.TrimSpace(block) + current[end:], true
+	}
+	if strings.TrimSpace(current) == "" {
+		return block, true
+	}
+	return strings.TrimRight(current, "\r\n") + "\n\n" + block, true
+}
+
+// normalized is a pull request's body as compared: GitHub may store it with
+// CRLF line ends and without the trailing newline.
+func normalized(text string) string {
+	return strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))
 }
 
 // comment is comment.post: it posts with.body on a pull request, with.pr or

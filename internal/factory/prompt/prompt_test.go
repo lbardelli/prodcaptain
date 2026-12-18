@@ -440,6 +440,9 @@ func TestPromptComposeOffersTheCheckCommand(t *testing.T) {
 // schemas/handoff.json.
 var handoffPathRe = regexp.MustCompile("[^\\s`]*runs/[^\\s`]*handoff\\.json")
 
+// bfCheck matches OldFactory's check command, factory check, but not prodcaptain check.
+var bfCheck = regexp.MustCompile(`(^|[^b])factory check`)
+
 // With the shipped skills that edit code, a prompt names one handoff path, the
 // one handoff.validate reads, and no check command this build lacks or check
 // run the workflow doesn't have.
@@ -465,7 +468,12 @@ func TestPromptComposeAgreesWithTheShippedSkills(t *testing.T) {
 			if got := handoffPathRe.FindAllString(text, -1); len(got) != 1 || got[0] != want {
 				t.Errorf("the prompt names the handoff paths %q, want only %s", got, want)
 			}
-			for _, stale := range []string{"factory check", "runs every check again", "`secret-scan` check covers"} {
+			// OldFactory's `factory check`, not prodcaptain's own `prodcaptain check`, which
+			// the skill names (#25).
+			if bfCheck.MatchString(text) {
+				t.Errorf("the prompt names OldFactory's command: %q", bfCheck.FindString(text))
+			}
+			for _, stale := range []string{"runs every check again", "`secret-scan` check covers"} {
 				if strings.Contains(text, stale) {
 					t.Errorf("the prompt says %q, which this build or workflow doesn't do", stale)
 				}

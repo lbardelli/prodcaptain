@@ -147,7 +147,7 @@ There is no third decision, and nothing is left to the operator. In factory mode
 
 - A suggestion outside the scope of the issue or PR is `rejected` with a follow-up that says what to do.
 - A suggestion that turns on evidence you can't obtain is `rejected` with a follow-up that names the evidence.
-- A suggestion backed by a journey step, a `SEC-<n>` or a secret-scan hit is never `rejected`, for these or any other reason (see Contract Evidence). In factory mode, the inputs name the findings this covers, those citing the architecture's `## Technology set` section included, and rejecting one is invalid output.
+- A suggestion backed by a journey step, a `SEC-<n>` or a secret-scan hit is never `rejected`, for these or any other reason (see Contract Evidence). In factory mode, the inputs name the findings this covers, those citing the architecture's `## Technology set` section included, and rejecting one is invalid output: `prodcaptain`'s `review.select` accepts any finding whose `contract_ref` is `#technology-set` or `#security`, or that names a `SEC-<n>`, whatever you decide, and with its own remedy, as a rejection narrows nothing.
 
 If a suggestion is directionally correct but too heavy, accept it with a narrower remedy when the simpler version is obvious; otherwise reject it and state that it overreaches.
 

@@ -6,5 +6,8 @@
   "db_changes": [],
   "operator_actions": [],
   "assumptions": [],
-  "follow_ups": []
+  "follow_ups": [],
+  "guide_disposition": null,
+  "production_evidence": [],
+  "release_checks_due": []
 }

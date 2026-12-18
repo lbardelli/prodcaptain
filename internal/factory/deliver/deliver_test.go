@@ -76,7 +76,11 @@ func setup(t *testing.T) fixture {
 	run, _ := json.Marshal(runs.Run{ID: "run-1", Workflow: "develop-issue", Project: "demo", Worktree: worktree})
 	writeFile(t, filepath.Join(f.runDir, runs.RunFile), string(run))
 	writeFile(t, filepath.Join(f.runDir, handoff.File),
-		`{"status": "done", "reason": null, "summary": "Added a thing.", "addressed_ids": [], "db_changes": ["0001.sql"], "operator_actions": [], "assumptions": [], "follow_ups": []}`)
+		`{"status": "done", "reason": null, "summary": "Added a thing.", "addressed_ids": [], "db_changes": ["0001.sql"], "operator_actions": [],
+  "assumptions": [{"text": "a thing has one\nowner", "source": "docs/journeys.md#j3"}, {"text": "no retry", "source": null}], "follow_ups": ["add a second thing"],
+  "guide_disposition": {"status": "updated", "detail": "Runs: things"},
+  "production_evidence": [{"requirement": "PR-1 one owner", "verification": "TestOwner", "result": "passed"}, {"requirement": "PR-2 no\nretry", "verification": "go vet", "result": "clean"}],
+  "release_checks_due": []}`)
 
 	// The remote stands for github.repo, so it is what GitHub gives as its URL.
 	view, _ := json.Marshal(map[string]string{"url": remote, "sshUrl": "git@example.invalid:o/r.git"})
@@ -784,8 +788,24 @@ func TestRemoteID(t *testing.T) {
 
 // listed is gh pr list's answer with one pull request.
 func listed(number int, state, base string, fork bool) string {
-	return fmt.Sprintf(`[{"number": %d, "url": "https://github.com/o/r/pull/%d", "state": %q, "baseRefName": %q, "isCrossRepository": %t}]`, number, number, state, base, fork)
+	return listedWith(number, state, base, fork, "")
 }
+
+// listedWith is listed, with the pull request's body.
+func listedWith(number int, state, base string, fork bool, body string) string {
+	b, _ := json.Marshal(body)
+	return fmt.Sprintf(`[{"number": %d, "url": "https://github.com/o/r/pull/%d", "state": %q, "baseRefName": %q, "isCrossRepository": %t, "body": %s}]`, number, number, state, base, fork, b)
+}
+
+// handoffBody is the pull request body of setup's handoff, for issue #7. The
+// handoff's assumptions and every production evidence entry reach it, each on
+// one line, and so does what happened to the user guide (OldFactory #126): the
+// reviewer reads the evidence there.
+const handoffBody = "<!-- prodcaptain:handoff -->\nCloses #7\n\n## Summary\nAdded a thing.\n\n## User guide\nupdated: Runs: things\n\n" +
+	"## Production evidence\n- PR-1 one owner: TestOwner: passed\n- PR-2 no retry: go vet: clean\n\n" +
+	"## DB changes\n- 0001.sql\n\n## Operator actions\nNone.\n" +
+	"\n## Assumptions\n- a thing has one owner (source: docs/journeys.md#j3)\n- no retry (the documents are silent)\n" +
+	"<!-- /prodcaptain:handoff -->\n"
 
 const created = "https://github.com/o/r/pull/12\n"
 
@@ -796,7 +816,8 @@ func TestCrashAfterPR(t *testing.T) {
 	f := setup(t)
 	f.ok(t, BranchName, f.branchInput(), "created")
 	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: "[]"})
-	f.gh.On(t, "pr list", ghtest.Reply{Stdout: listed(12, "OPEN", "main", false)})
+	// GitHub gives the body back with CRLF line ends.
+	f.gh.On(t, "pr list", ghtest.Reply{Stdout: listedWith(12, "OPEN", "main", false, strings.ReplaceAll(handoffBody, "\n", "\r\n"))})
 	f.gh.On(t, "pr create", ghtest.Reply{Stdout: created})
 	in := f.input("pr", "issue", "7", "title", "Add a thing!")
 	f.crash(t, PRName, in)
@@ -810,14 +831,20 @@ func TestCrashAfterPR(t *testing.T) {
 	if n := f.count(t, "pr create"); n != 1 {
 		t.Errorf("gh pr create ran %d times; want once", n)
 	}
+	if n := f.count(t, "pr edit"); n != 0 {
+		t.Errorf("gh pr edit ran %d times; want never, as the body is the handoff's", n)
+	}
 	if l := f.ledger(t); l.PR == nil || l.PR.Number != 12 {
 		t.Errorf("ledger %+v; want #12", l)
 	}
 }
 
-// An open pull request on the base is reused. One on another base, or a closed
-// or merged one, is refused, as is a list that can't be read. A fork's counts
-// for nothing. A new one names its base and head, and its body is the handoff.
+// An open pull request on the base is reused, and the block of its body that
+// deliver.pr writes becomes the run's handoff when it differs, as after a
+// rerun, keeping everything outside it: once, and not again when it is the
+// handoff's. One on another base, or a closed or merged one, is refused, as
+// is a list that can't be read. A fork's counts for nothing. A new one names
+// its base and head, and its body is the handoff.
 func TestPRReuse(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
@@ -825,9 +852,31 @@ func TestPRReuse(t *testing.T) {
 	in := f.input("pr", "issue", "7", "title", "Add a thing!")
 	once := func(stdout string) { f.gh.Once(t, "pr list", ghtest.Reply{Stdout: stdout}) }
 
-	once(listed(3, "OPEN", "main", false))
+	// The block an earlier run wrote is replaced; the operator's notes around
+	// it stay.
+	edited := func(t *testing.T, want string) {
+		t.Helper()
+		calls := f.gh.Calls(t)
+		if last := calls[len(calls)-1]; strings.Join(last.Args, " ") != "pr edit 3 --repo o/r --body-file -" || last.Stdin != want {
+			t.Errorf("gh %s with body %q; want pr edit 3 --repo o/r --body-file - with %q", strings.Join(last.Args, " "), last.Stdin, want)
+		}
+	}
+	once(listedWith(3, "OPEN", "main", false, "Operator: check the flag.\r\n\r\n<!-- prodcaptain:handoff -->\r\nCloses #7\r\n\r\n## Summary\r\nAn earlier run's handoff.\r\n<!-- /prodcaptain:handoff -->\r\n\r\nMore notes."))
 	if got := f.ok(t, PRName, in, "reused"); got["number"] != "3" {
 		t.Errorf("reused %v; want #3", got)
+	}
+	edited(t, "Operator: check the flag.\r\n\r\n"+strings.TrimSpace(handoffBody)+"\r\n\r\nMore notes.")
+	// A body with no block, as a pull request a person opened, keeps its text
+	// and gets the block appended.
+	once(listedWith(3, "OPEN", "main", false, "A person's description.\n"))
+	f.ok(t, PRName, in, "reused")
+	edited(t, "A person's description.\n\n"+handoffBody)
+	// A body whose block is the handoff's is not written to, whatever is
+	// around it, and whatever its line ends.
+	once(listedWith(3, "OPEN", "main", false, "Notes.\r\n\r\n"+strings.ReplaceAll(strings.TrimSpace(handoffBody), "\n", "\r\n")+"\r\n\r\nMore."))
+	f.ok(t, PRName, in, "reused")
+	if n := f.count(t, "pr edit"); n != 2 {
+		t.Errorf("gh pr edit ran %d times; want twice, not again for a block that is the handoff's", n)
 	}
 	once(listed(4, "OPEN", "dev", false))
 	f.refused(t, PRName, in, "#4", "targets dev, not main")
@@ -851,9 +900,38 @@ func TestPRReuse(t *testing.T) {
 	if args := strings.Join(last.Args, " "); args != "pr create --repo o/r --base main --head "+issueBranch+" --title Add a thing! --body-file -" {
 		t.Errorf("gh %s", args)
 	}
-	want := "Closes #7\n\n## Summary\nAdded a thing.\n\n## DB changes\n- 0001.sql\n\n## Operator actions\nNone.\n"
-	if last.Stdin != want {
-		t.Errorf("body %q; want %q", last.Stdin, want)
+	if last.Stdin != handoffBody {
+		t.Errorf("body %q; want %q", last.Stdin, handoffBody)
+	}
+}
+
+// A handoff that quotes the markers, as one describing deliver.pr would, still
+// gives a block that is found whole: the body it wrote is not edited again, and
+// nothing of it is left outside the block.
+func TestPRBodyQuotesMarkers(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.ok(t, BranchName, f.branchInput(), "created")
+	writeFile(t, filepath.Join(f.runDir, handoff.File),
+		`{"status": "done", "reason": null, "summary": "It writes <!-- prodcaptain:handoff -->, then <!-- /prodcaptain:handoff --> last.", "addressed_ids": [], "db_changes": [], "operator_actions": [],
+  "assumptions": [{"text": "the end is <!-- /prodcaptain:handoff -->", "source": null}], "follow_ups": [],
+  "guide_disposition": {"status": "not_needed", "detail": "none"}, "production_evidence": [], "release_checks_due": []}`)
+	in := f.input("pr", "issue", "7", "title", "Add a thing!")
+
+	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: listedWith(3, "OPEN", "main", false, "Notes.")})
+	f.ok(t, PRName, in, "reused")
+	calls := f.gh.Calls(t)
+	written := calls[len(calls)-1].Stdin
+	if n, m := strings.Count(written, "<!-- prodcaptain:handoff -->"), strings.Count(written, "<!-- /prodcaptain:handoff -->"); n != 1 || m != 1 || !strings.HasSuffix(written, "<!-- /prodcaptain:handoff -->\n") {
+		t.Fatalf("body %q has %d start and %d end markers; want one each, the end last", written, n, m)
+	}
+	if !strings.Contains(written, "It writes <!-\\- prodcaptain:handoff -->, then <!-\\- /prodcaptain:handoff --> last.") {
+		t.Errorf("body %q; want the quoted markers escaped", written)
+	}
+	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: listedWith(3, "OPEN", "main", false, written)})
+	f.ok(t, PRName, in, "reused")
+	if n := f.count(t, "pr edit"); n != 1 {
+		t.Errorf("gh pr edit ran %d times; want once, not again for the body it wrote", n)
 	}
 }
 

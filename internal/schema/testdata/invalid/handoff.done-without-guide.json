@@ -1,0 +1,13 @@
+{
+  "status": "done",
+  "reason": null,
+  "summary": "Implemented the change",
+  "addressed_ids": [],
+  "db_changes": [],
+  "operator_actions": [],
+  "assumptions": [],
+  "follow_ups": [],
+  "guide_disposition": null,
+  "production_evidence": [],
+  "release_checks_due": []
+}

@@ -6,5 +6,23 @@
   "db_changes": [],
   "operator_actions": [],
   "assumptions": [],
-  "follow_ups": []
+  "follow_ups": [],
+  "guide_disposition": {
+    "status": "updated",
+    "detail": "docs/user-guide.md: Runs, the new --wait flag"
+  },
+  "production_evidence": [
+    {
+      "requirement": "P8 (certification)",
+      "verification": "go test ./internal/factory/checks -run TestStaleTreeRefused",
+      "result": "PASS"
+    }
+  ],
+  "release_checks_due": [
+    {
+      "requirement": "P3 (signed release)",
+      "verification": "the release tool verifies the tag's signature",
+      "timing": "before release"
+    }
+  ]
 }

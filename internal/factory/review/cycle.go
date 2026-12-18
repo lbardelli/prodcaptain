@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,6 +49,10 @@ import (
 // The review never asks the operator a question (OldFactory #251):
 // a decision is accepted or rejected, and an unresolved finding goes to the
 // next cycle while budget remains. There are no deferred findings.
+//
+// A finding that cites the architecture's technology set or a Security
+// requirement stays blocking (OldFactory #127): review.select accepts it whatever the
+// challenge decided, and review.readiness refuses while one is unresolved.
 
 // The built-ins this file registers.
 const (
@@ -168,7 +173,9 @@ type CycleRecord struct {
 	Unresolved []string `json:"unresolved_ids"`
 }
 
-// Cycle is review-cycle.json.
+// Cycle is review-cycle.json. Forced are the accepted findings the challenge
+// rejected, accepted because each cites what keeps a finding blocking
+// (Blocking); a selection made before #25 has none.
 type Cycle struct {
 	V               int           `json:"v"`
 	Reviewed        Reviewed      `json:"reviewed"`
@@ -176,9 +183,64 @@ type Cycle struct {
 	DecisionsSHA256 string        `json:"decisions_sha256"`
 	Accepted        []string      `json:"accepted"`
 	Rejected        []string      `json:"rejected"`
+	Forced          []string      `json:"forced"`
 	Budget          int           `json:"budget"`
 	Cycles          []CycleRecord `json:"cycles"`
 	Outcome         *string       `json:"outcome"`
+}
+
+// secRequirement is a Security requirement's ID, as the architecture's
+// ## Security section numbers them.
+var secRequirement = regexp.MustCompile(`\bSEC-[0-9]+\b`)
+
+// Blocking is what a finding cites that keeps it blocking (OldFactory #127), or ""
+// when it cites nothing that does: a contract_ref to the architecture's
+// #technology-set, or to its #security section, where every finding breaks a
+// SEC-<n>; or a SEC-<n> in its contract_ref, problem or remedy. Such a finding
+// is always accepted.
+func Blocking(f Finding) string {
+	ref := ""
+	if f.ContractRef != nil {
+		ref = *f.ContractRef
+	}
+	if _, section, ok := strings.Cut(ref, "#"); ok {
+		switch section = strings.ToLower(strings.TrimSpace(section)); section {
+		case "technology-set", "security":
+			return "#" + section
+		}
+	}
+	for _, text := range []string{ref, f.Problem, f.Remedy} {
+		if id := secRequirement.FindString(text); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+// blocking maps each bound finding that is blocking to what it cites.
+func blocking(f *Findings) map[string]string {
+	out := map[string]string{}
+	for _, x := range f.Findings {
+		if x.ID == nil {
+			continue
+		}
+		if why := Blocking(x); why != "" {
+			out[*x.ID] = why
+		}
+	}
+	return out
+}
+
+// cites lists ids, each blocking one with what it cites.
+func cites(ids []string, why map[string]string) string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if w := why[id]; w != "" {
+			id += " (cites " + w + ")"
+		}
+		out = append(out, id)
+	}
+	return orNone(out)
 }
 
 // RemediationInput is one accepted finding in a cycle's remediation input:
@@ -422,7 +484,8 @@ func cycle(in steps.Input) (int, error) {
 }
 
 // selectFindings is review.select. It runs after the challenge, at the
-// reviewed head.
+// reviewed head. A finding that cites the technology set or a SEC-<n> is
+// accepted whatever the challenge decided, and recorded as forced.
 func (r *reviewRun) selectFindings() (steps.Result, error) {
 	f, d, err := r.load()
 	if err != nil {
@@ -444,11 +507,18 @@ func (r *reviewRun) selectFindings() (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	c := Cycle{V: 1, Reviewed: *f.Reviewed, FindingsSHA256: fsum, DecisionsSHA256: sum, Accepted: []string{}, Rejected: []string{}, Cycles: []CycleRecord{}}
+	c := Cycle{V: 1, Reviewed: *f.Reviewed, FindingsSHA256: fsum, DecisionsSHA256: sum, Accepted: []string{}, Rejected: []string{}, Forced: []string{}, Cycles: []CycleRecord{}}
+	// A blocking finding the challenge rejected is accepted all the same,
+	// with its own remedy: a rejection narrows none.
+	why := blocking(f)
 	for _, x := range d.Decisions {
-		if x.Decision == Accepted {
+		switch {
+		case x.Decision == Accepted:
 			c.Accepted = append(c.Accepted, x.FindingID)
-		} else {
+		case why[x.FindingID] != "":
+			c.Accepted = append(c.Accepted, x.FindingID)
+			c.Forced = append(c.Forced, x.FindingID)
+		default:
 			c.Rejected = append(c.Rejected, x.FindingID)
 		}
 	}
@@ -486,6 +556,7 @@ func (r *reviewRun) selectFindings() (steps.Result, error) {
 		"accepted_count": strconv.Itoa(len(c.Accepted)),
 		"rejected_count": strconv.Itoa(len(c.Rejected)),
 		"accepted":       strings.Join(c.Accepted, " "),
+		"forced":         strings.Join(c.Forced, " "),
 		"budget":         strconv.Itoa(c.Budget),
 		"reviewed_head":  c.Reviewed.HeadSHA,
 		"independence":   ind.Status,
@@ -796,12 +867,13 @@ func (r *reviewRun) lastCycleProblems(f *Findings, c *Cycle, head string) ([]str
 	if len(c.Cycles) == 0 {
 		return []string{"no verification of the accepted findings"}, nil
 	}
+	why := blocking(f)
 	last := c.Cycles[len(c.Cycles)-1]
 	switch {
 	case last.Cycle > c.Budget:
 		return []string{fmt.Sprintf("cycle %d is beyond the remediation budget of %d cycles", last.Cycle, c.Budget)}, nil
 	case len(last.Unresolved) > 0:
-		return []string{"unresolved: " + strings.Join(last.Unresolved, " ")}, nil
+		return []string{"unresolved: " + cites(last.Unresolved, why)}, nil
 	case last.Head != head:
 		return []string{fmt.Sprintf("cycle %d ended at %s, not HEAD %s", last.Cycle, last.Head, head)}, nil
 	}
@@ -819,7 +891,7 @@ func (r *reviewRun) lastCycleProblems(f *Findings, c *Cycle, head string) ([]str
 		return nil, err
 	}
 	if len(problems) == 0 && len(unresolved) > 0 {
-		problems = append(problems, "unresolved: "+strings.Join(unresolved, " "))
+		problems = append(problems, "unresolved: "+cites(unresolved, why))
 	}
 	return problems, nil
 }
@@ -836,8 +908,13 @@ func (r *reviewRun) lastCycleProblems(f *Findings, c *Cycle, head string) ([]str
 //   - the profile's required checks passed on HEAD's tree (checks.require's
 //     rule).
 //
+// A finding that cites the technology set or a SEC-<n> must be among the
+// accepted ones, resolved like any other: a selection made before #25, which
+// could reject one, is refused.
+//
 // Assumptions, follow-ups and a reduced independence don't block readiness:
-// the record shows them.
+// the record shows them. So does the readiness comment, captured as comment
+// for comment.post (Comment).
 func (r *reviewRun) readiness() (steps.Result, error) {
 	c, err := r.state()
 	if err != nil {
@@ -856,6 +933,12 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	var problems []string
+	why := blocking(f)
+	for _, x := range f.Findings {
+		if x.ID != nil && why[*x.ID] != "" && !slices.Contains(c.Accepted, *x.ID) {
+			problems = append(problems, fmt.Sprintf("%s cites %s and was not accepted, which such a finding always is: select the findings again", *x.ID, why[*x.ID]))
+		}
+	}
 	if len(c.Accepted) > 0 {
 		found, err := r.lastCycleProblems(f, c, head)
 		if err != nil {
@@ -884,7 +967,7 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	tree = strings.TrimSpace(tree)
-	failed, err := checks.Runner{}.Certify(r.in.RunDir, tree)
+	found, failed, err := checks.Runner{}.Certify(r.in.RunDir, tree)
 	if err != nil {
 		return steps.Result{}, err
 	}
@@ -898,7 +981,8 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	captures := map[string]string{"outcome": s.Outcome, "file": r.path(ReadinessFile), "head_sha": head}
+	comment := Comment(r.in.RunDir, s, f, c, tree, found)
+	captures := map[string]string{"outcome": s.Outcome, "file": r.path(ReadinessFile), "head_sha": head, "comment": comment}
 	if s.Independence != nil {
 		captures["independence"] = *s.Independence
 	}

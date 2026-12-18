@@ -10,7 +10,10 @@
     "db_changes",
     "operator_actions",
     "assumptions",
-    "follow_ups"
+    "follow_ups",
+    "guide_disposition",
+    "production_evidence",
+    "release_checks_due"
   ],
   "properties": {
     "status": {
@@ -73,6 +76,75 @@
       "type": "array",
       "items": {
         "type": "string"
+      }
+    },
+    "guide_disposition": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "detail"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "updated",
+            "not_needed"
+          ]
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    },
+    "production_evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "requirement",
+          "verification",
+          "result"
+        ],
+        "properties": {
+          "requirement": {
+            "type": "string"
+          },
+          "verification": {
+            "type": "string"
+          },
+          "result": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "release_checks_due": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "requirement",
+          "verification",
+          "timing"
+        ],
+        "properties": {
+          "requirement": {
+            "type": "string"
+          },
+          "verification": {
+            "type": "string"
+          },
+          "timing": {
+            "type": "string"
+          }
+        }
       }
     }
   }

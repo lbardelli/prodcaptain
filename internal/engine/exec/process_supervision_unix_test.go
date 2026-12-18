@@ -68,14 +68,16 @@ func waitForChildPID(t *testing.T, path string) int {
 	deadline := time.Now().Add(time.Second)
 	for {
 		data, err := os.ReadFile(path)
-		if err == nil {
+		// The shell's redirection creates the file before echo writes the PID
+		// and its newline: until the newline is there, the file isn't written.
+		if err == nil && strings.HasSuffix(string(data), "\n") {
 			pid, parseErr := strconv.Atoi(strings.TrimSpace(string(data)))
 			if parseErr != nil {
 				t.Fatalf("parse child PID: %v", parseErr)
 			}
 			return pid
 		}
-		if !errors.Is(err, os.ErrNotExist) {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
 		}
 		if time.Now().After(deadline) {
