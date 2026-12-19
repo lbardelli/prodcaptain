@@ -133,6 +133,65 @@ func TestReadOnlyStep(t *testing.T) {
 	}
 }
 
+// codexAnswerRunner is a read-only Codex: it writes answer to the file its -o
+// names, then completes its turn.
+type codexAnswerRunner struct {
+	mockRunner
+	answer string
+	output string // the -o file
+}
+
+func (r *codexAnswerRunner) RunAgent(o *AgentProcessOptions) (ProcessResult, error) {
+	r.calls = append(r.calls, o.Args)
+	if i := slices.Index(o.Args, "-o"); i >= 0 && i+1 < len(o.Args) {
+		r.output = o.Args[i+1]
+		_ = os.WriteFile(r.output, []byte(r.answer), 0o600)
+	}
+	stdout := `{"type":"thread.started","thread_id":"019dc6a3-68a4-7751-8c3a-43c3c84a24ba"}` + "\n" +
+		`{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"reviewed"}}` + "\n" +
+		`{"type":"turn.completed","usage":{"input_tokens":1}}` + "\n"
+	return ProcessResult{Started: true, Stdout: stdout}, nil
+}
+
+// Codex writes its answer to a file of its own, and the step's answer path
+// holds only an answer that passed every check: one off its schema is never
+// left there, and the staged file never outlives the step.
+func TestReadOnlyStepCodexStagesItsAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name, answer string
+		ok           bool
+	}{
+		{"answers", validFindings, true},
+		{"answered off its schema", `{"findings":"none"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step, ctx, answer := readOnlyStep(t)
+			ctx.ProfileStore = &config.Config{ActiveAgents: map[string]*config.Agent{"reviewer": {DefaultMode: "autonomous", CLI: "codex"}}}
+			runner := codexAnswerRunner{answer: tc.answer}
+			outcome, err := ExecuteAgentStep(step, ctx, &runner, &mockLogger{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if runner.output == "" || runner.output == answer {
+				t.Fatalf("codex -o is %q; want a staged file, not the answer path %s", runner.output, answer)
+			}
+			if _, err := os.Stat(runner.output); !os.IsNotExist(err) {
+				t.Errorf("the staged answer %s outlived the step (%v)", runner.output, err)
+			}
+			got, readErr := os.ReadFile(answer)
+			if tc.ok {
+				if outcome != OutcomeSuccess || string(got) != validFindings {
+					t.Fatalf("outcome %s, answer %q (%v); want success and the answer", outcome, got, readErr)
+				}
+				return
+			}
+			if outcome != OutcomeFailed || !os.IsNotExist(readErr) {
+				t.Fatalf("outcome %s, answer %q (%v); want failed and no answer", outcome, got, readErr)
+			}
+		})
+	}
+}
+
 // A change while another run holds the worktree's claim is that run's, not
 // the read-only session's: the step answers. With no such run, or when the
 // claim is the step's own run's, the change fails it.

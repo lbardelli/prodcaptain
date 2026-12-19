@@ -459,6 +459,23 @@ func TestRunSkillReadOnly(t *testing.T) {
 		}
 	})
 
+	// J10.3: an answer per another schema is the skill's output too.
+	t.Run("shows an answer that is not a handoff", func(t *testing.T) {
+		t.Parallel()
+		p := newProject(t, readOnlyStub(""))
+		findings := `{"reviewed":null,"findings":[],"assumptions":[],"follow_ups":[]}`
+		write(t, filepath.Join(p.stub, "answer"), findings, 0o600)
+		r := p.run(t, "class=read-only", "schema=findings", "answer=findings.json", "--wait")
+		want(t, r, runs.Completed, "", "", "")
+		s := p.result(t, "status", r.ID).Summary
+		if s == nil || s.Handoff != nil || s.Answer == nil || s.Answer.Path != "answers/findings.json" || string(s.Answer.Document) != findings {
+			t.Fatalf("summary = %+v, want the drafter's findings as its answer", s)
+		}
+		if text := p.prodcaptain(t, "status", r.ID); !strings.Contains(text, "output: answers/findings.json in the run folder: "+findings+"\n") {
+			t.Errorf("status = %q, want the drafter's answer", text)
+		}
+	})
+
 	t.Run("fails a drafter that writes", func(t *testing.T) {
 		t.Parallel()
 		p := newProject(t, readOnlyStub("echo x > notes.md\n"))

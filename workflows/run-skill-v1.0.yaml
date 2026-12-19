@@ -151,5 +151,8 @@ steps:
         with:
           path: "{{composed.handoff}}"
 
+      # J10.3: an answer other than a handoff is shown in the summary.
       - id: summary
         builtin: review.summary
+        with:
+          answer: "{{answer}}"

@@ -220,7 +220,9 @@ func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
 	default:
 		result, switchTo = "created", []string{"switch", "--quiet", "--no-track", "-c", branch, base}
 	}
-	if result == "reused" {
+	// A pull request's branch is taken at its head, wherever its base has
+	// moved since: the review starts from their merge base.
+	if result == "reused" && fetched == nil {
 		source := local
 		if !hasLocal {
 			source = tracking

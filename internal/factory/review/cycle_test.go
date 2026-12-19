@@ -72,8 +72,9 @@ func newCycleRun(t *testing.T, budget int) *cycleRun {
 	writeFile(t, filepath.Join(runDir, runs.RunFile), string(data))
 	pins := profile.Pins{
 		Roles: map[string]config.RolePin{
-			"reviewer":   {Provider: "codex", Model: "gpt-5.5"},
-			"challenger": {Provider: "claude", Model: "claude-opus-5-5"},
+			"reviewer":    {Provider: "codex", Model: "gpt-5.5"},
+			"challenger":  {Provider: "claude", Model: "claude-opus-5-5"},
+			"implementer": {Provider: "claude", Model: "claude-opus-5-5"},
 		},
 		Budgets: map[string]int{"remediation": budget},
 		Changes: []profile.PinChange{},

@@ -241,12 +241,16 @@ func ExecuteAgentStep(
 	// InvokeAgent passes DropEnv to both the headless and the direct spawn.
 	agentInvocation.DropEnv = append(append([]string(nil), agentInvocation.DropEnv...), launchDrop...)
 	invocation, runErr := InvokeAgent(agentInvocation, runner, log)
-	if runErr == nil && step.ReadOnly != nil {
-		if err := finishReadOnly(ctx.Context(), step, adapter, before, ctx.ClaimedByOther, &invocation, log); err != nil {
-			invocation.Outcome = OutcomeFailed
-			invocation.Stderr = strings.TrimSpace(invocation.Stderr + "\n" + err.Error())
-			RecordPreStartFailure(ctx, step, prefix, err)
+	if step.ReadOnly != nil {
+		if runErr == nil {
+			if err := finishReadOnly(ctx.Context(), step, adapter, before, ctx.ClaimedByOther, &invocation, log); err != nil {
+				invocation.Outcome = OutcomeFailed
+				invocation.Stderr = strings.TrimSpace(invocation.Stderr + "\n" + err.Error())
+				RecordPreStartFailure(ctx, step, prefix, err)
+			}
 		}
+		// Whatever the outcome: only the checked answer is kept.
+		removeStagedAnswer(step)
 	}
 	if runErr == nil {
 		if step.Capture != "" {
@@ -618,7 +622,7 @@ func buildAdapterInput(
 	}
 	if step.ReadOnly != nil {
 		input.OutputSchema = step.ReadOnly.Schema
-		input.ReadOnly = &agentcli.ReadOnly{Output: step.ReadOnly.Answer, Deny: ctx.ReadOnlyDeny}
+		input.ReadOnly = &agentcli.ReadOnly{Output: stagedAnswer(step.ReadOnly.Answer), Deny: ctx.ReadOnlyDeny}
 	}
 
 	// Block AskUserQuestion in autonomous mode so the agent cannot stall

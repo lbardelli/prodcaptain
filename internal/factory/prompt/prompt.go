@@ -211,7 +211,7 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	if len(b.checks) > 0 && !readOnly {
-		b.checkCommand = checkCommand(ctx, pin.Provider)
+		b.checkCommand = CheckCommand(ctx, pin.Provider)
 	}
 	var body strings.Builder
 	body.WriteString(strings.TrimRight(string(skillText), "\n"))
@@ -244,11 +244,11 @@ var sandboxUsable = func(ctx context.Context) bool {
 	return os.Getenv(sandbox.EnvInSandbox) == "" && sandbox.Probe(ctx, sandbox.Exec) == nil
 }
 
-// checkCommand is the command an edit role on provider runs a check with,
+// CheckCommand is the command an edit role on provider runs a check with,
 // `prodcaptain check` as the step's check tool grants it, or "" when the role
 // runs none: Codex's sandbox can't hold the seatbelt (architecture, Agents,
 // roles and accounts), and nor can an environment where it doesn't apply.
-func checkCommand(ctx context.Context, provider string) string {
+func CheckCommand(ctx context.Context, provider string) string {
 	if provider != selection.Claude || !sandboxUsable(ctx) {
 		return ""
 	}

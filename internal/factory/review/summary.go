@@ -4,6 +4,7 @@
 package review
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -77,6 +78,17 @@ type Summary struct {
 	// Handoff is what the skill produced, from the run's validated handoff;
 	// absent when the run has none.
 	Handoff *HandoffOutput `json:"handoff,omitempty"`
+	// Answer is what a read-only skill produced when its answer is not a
+	// handoff; absent otherwise, and when the run's snapshot schema predates
+	// it.
+	Answer *AnswerOutput `json:"answer,omitempty"`
+}
+
+// AnswerOutput is a read-only skill's answer, for the operator: its file in
+// the run folder and the JSON document it holds.
+type AnswerOutput struct {
+	Path     string          `json:"path"`
+	Document json.RawMessage `json:"document"`
 }
 
 // HandoffOutput is a handoff's output, for the operator: its summary, the
@@ -122,9 +134,11 @@ type PR struct {
 
 // summary is review.summary. It writes <run>/summary.json. Its input outcome
 // (optional) is the run's outcome; by default it is the handoff's status, and
-// "unknown" with no handoff.
+// "unknown" with no handoff. Its input answer (optional) names a read-only
+// skill's answer in the run's answers folder, which the summary shows when
+// the run has no handoff.
 func summary(ctx context.Context, in steps.Input) (steps.Result, error) {
-	s, err := writeSummary(ctx, in, summaryOptions{outcome: in.With["outcome"], file: SummaryFile})
+	s, err := writeSummary(ctx, in, summaryOptions{outcome: in.With["outcome"], answer: in.With["answer"], file: SummaryFile})
 	if err != nil {
 		return steps.Result{}, err
 	}
@@ -137,11 +151,12 @@ func summary(ctx context.Context, in steps.Input) (steps.Result, error) {
 
 // summaryOptions say what writeSummary writes: the outcome ("" for the
 // handoff's status), the reason ("" for the handoff's), the unresolved IDs and
-// the file in the run folder.
+// the file in the run folder, and the read-only answer's file name in the
+// answers folder ("" for none).
 type summaryOptions struct {
-	outcome, reason string
-	unresolved      []string
-	file            string
+	outcome, reason, answer string
+	unresolved              []string
+	file                    string
 }
 
 // writeSummary writes a summary of the run into its folder, as summary.json
@@ -228,6 +243,11 @@ func writeSummary(ctx context.Context, in steps.Input, o summaryOptions) (Summar
 	default:
 		return Summary{}, err
 	}
+	if s.Handoff == nil && o.answer != "" {
+		if s.Answer, err = readAnswer(in.RunDir, schemas, o.answer); err != nil {
+			return Summary{}, err
+		}
+	}
 	if notes {
 		s.addReviewNotes(in.RunDir)
 	}
@@ -251,6 +271,27 @@ func writeSummary(ctx context.Context, in steps.Input, o summaryOptions) (Summar
 		return Summary{}, err
 	}
 	return s, nil
+}
+
+// readAnswer is the read-only answer named in the run's answers folder, or
+// nil when the run's snapshot schema has no place for it. The engine saved it
+// only once it met its schema, so a missing one is an error.
+func readAnswer(runDir string, schemas fs.FS, name string) (*AnswerOutput, error) {
+	if name != filepath.Base(name) || !filepath.IsLocal(name) {
+		return nil, fmt.Errorf("with.answer %q must be a file name in the run's %s folder", name, prompt.AnswersDir)
+	}
+	if ok, err := schema.Declares(schemas, "summary", "answer"); err != nil || !ok {
+		return nil, err
+	}
+	rel := prompt.AnswersDir + "/" + name
+	data, err := os.ReadFile(filepath.Join(runDir, rel)) // #nosec G304 -- a file of the run's own folder
+	if err != nil {
+		return nil, fmt.Errorf("the read-only answer: %w", err)
+	}
+	if !json.Valid(data) {
+		return nil, fmt.Errorf("the read-only answer %s is not one JSON document", rel)
+	}
+	return &AnswerOutput{Path: rel, Document: json.RawMessage(bytes.TrimSpace(data))}, nil
 }
 
 // The origins of the review's assumptions and follow-ups, besides a

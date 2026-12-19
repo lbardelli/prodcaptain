@@ -10,6 +10,8 @@ import (
 
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/handoff"
+	"prodcaptain/internal/factory/prompt"
+	"prodcaptain/internal/factory/selection"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/schema"
 	"prodcaptain/internal/steps"
@@ -95,12 +97,31 @@ func (r *reviewRun) repair() (steps.Result, error) {
 		return steps.Result{}, &stop{reason: reason, next: next, output: Failure{Outcome: "failed", Reason: reason, Unresolved: nonNil(ids), Next: next},
 			captures: map[string]string{"done": "false", "prompt": "", "failed_ids": strings.Join(ids, ",")}}
 	}
-	prompt := r.repairPrompt(tree, failing, attempt+1, budget)
+	command, err := r.implementerCheckCommand()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	prompt := r.repairPrompt(tree, failing, attempt+1, budget, command)
 	return steps.Result{
 		Outcome:  steps.OK(),
 		Output:   map[string]any{"done": false, "tree_sha": tree, "failed_ids": ids, "repair": attempt + 1, "budget": budget},
 		Captures: map[string]string{"done": "false", "prompt": prompt, "failed_ids": strings.Join(ids, ",")},
 	}, nil
+}
+
+// implementerCheckCommand is the command the run's implementer, whose session
+// a repair continues, runs a check with, or "" when it may run none: the one
+// prompt.compose offered it.
+func (r *reviewRun) implementerCheckCommand() (string, error) {
+	pins, err := profile.ReadPins(r.in.RunDir)
+	if err != nil {
+		return "", fmt.Errorf("read the run's pins: %w", err)
+	}
+	pin, err := selection.Role(pins, "implementer")
+	if err != nil {
+		return "", err
+	}
+	return prompt.CheckCommand(r.ctx, pin.Provider), nil
 }
 
 // repairBudget is the run's pinned budgets.check_repair.
@@ -123,8 +144,9 @@ func (r *reviewRun) repairBudget() (int, error) {
 
 // repairPrompt is the prompt of repair n of budget: what failed on tree, with
 // the end of each check's output as evidence. The evidence is the checks'
-// output, not instructions, and is escaped so it can't close its block.
-func (r *reviewRun) repairPrompt(tree string, failing []checks.Finding, n, budget int) string {
+// output, not instructions, and is escaped so it can't close its block. The
+// agent runs checks with command, or runs none when it is "".
+func (r *reviewRun) repairPrompt(tree string, failing []checks.Finding, n, budget int, command string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Check repair %d of %d. These required checks did not pass on the tree %s:\n\n", n, budget, tree)
 	for _, f := range failing {
@@ -139,7 +161,11 @@ func (r *reviewRun) repairPrompt(tree string, failing []checks.Finding, n, budge
 		fmt.Fprintf(&b, "== %s\n%s\n", f.ID, escapeEvidence(out))
 	}
 	b.WriteString("</repair-evidence>\n\n")
-	b.WriteString("Fix what makes them fail, within the issue's scope, and run each with `prodcaptain check <id>` until it passes. Change no check, test or profile to make it pass.\n")
+	if command != "" {
+		fmt.Fprintf(&b, "Fix what makes them fail, within the issue's scope, and run each with exactly `%s <id>` until it passes. Change no check, test or profile to make it pass.\n", command)
+	} else {
+		b.WriteString("Fix what makes them fail, within the issue's scope. Run no checks: ProdCaptain runs every registered check again after this step. Change no check, test or profile to make it pass.\n")
+	}
 	fmt.Fprintf(&b, "Then write your handoff again at %s, as the first prompt asked: ProdCaptain discarded it before this step. Say in its summary what you fixed.\n", handoff.Rel(r.in.RunID()))
 	return b.String()
 }

@@ -45,12 +45,25 @@ type readOnlyStart struct {
 	editor string
 }
 
-// prepareReadOnly readies a read-only step's launch: it removes an answer an
-// earlier attempt left, so only this session's can be taken, and records the
-// worktree's state, which the session must leave unchanged.
+// stagedAnswer is where a CLI that writes its answer to a file (Codex's -o)
+// writes it: beside the answer, which is written only once the answer passed
+// every check, so a failed step never leaves one there.
+func stagedAnswer(answer string) string { return answer + ".staged" }
+
+// removeStagedAnswer removes the staged answer of a read-only step.
+func removeStagedAnswer(step *model.Step) {
+	_ = os.Remove(stagedAnswer(step.ReadOnly.Answer))
+}
+
+// prepareReadOnly readies a read-only step's launch: it removes an answer,
+// staged or saved, an earlier attempt left, so only this session's can be
+// taken, and records the worktree's state, which the session must leave
+// unchanged.
 func prepareReadOnly(ctx context.Context, step *model.Step, claimedByOther func() string) (readOnlyStart, error) {
-	if err := os.Remove(step.ReadOnly.Answer); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return readOnlyStart{}, fmt.Errorf("read-only step: remove the earlier answer: %w", err)
+	for _, path := range []string{step.ReadOnly.Answer, stagedAnswer(step.ReadOnly.Answer)} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return readOnlyStart{}, fmt.Errorf("read-only step: remove the earlier answer: %w", err)
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(step.ReadOnly.Answer), 0o700); err != nil {
 		return readOnlyStart{}, fmt.Errorf("read-only step: %w", err)
@@ -91,7 +104,8 @@ func validateAnswer(schemaPath string, answer []byte) error {
 // or the end, is not attributed to the session: that run edits it, and the
 // session's tools and its CLI's read-only sandbox still bind it; the change
 // is logged. A session that succeeded must also have answered with one JSON
-// document that meets its schema, which is written to the step's answer path.
+// document that meets its schema, which is written to the step's answer path;
+// the staged answer is read from stagedAnswer.
 func finishReadOnly(ctx context.Context, step *model.Step, adapter agentcli.Adapter, start readOnlyStart, claimedByOther func() string,
 	inv *AgentInvocationResult, log Logger) error {
 	after, err := agentcli.CaptureWorktreeState(ctx, step.Workdir)
@@ -120,7 +134,7 @@ func finishReadOnly(ctx context.Context, step *model.Step, adapter agentcli.Adap
 	if !ok {
 		return errors.New("read-only step: this CLI's adapter can't give a read-only answer")
 	}
-	answer, err := a.ReadOnlyAnswer(inv.Stdout, step.ReadOnly.Answer)
+	answer, err := a.ReadOnlyAnswer(inv.Stdout, stagedAnswer(step.ReadOnly.Answer))
 	if err != nil {
 		return fmt.Errorf("read-only step: %w", err)
 	}

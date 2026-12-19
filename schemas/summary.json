@@ -178,6 +178,22 @@
           }
         }
       }
+    },
+    "answer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "document"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "document": {
+          "type": "object"
+        }
+      }
     }
   }
 }

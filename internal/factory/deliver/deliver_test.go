@@ -1092,6 +1092,16 @@ func TestBranchOfAPullRequest(t *testing.T) {
 		t.Errorf("ledger %+v; want PR #12 with %s pushed on feature", l, head)
 	}
 
+	// The base moved on since the branch was made: the pull request is still
+	// taken at its head.
+	git(t, f.worktree, "switch", "-q", "main")
+	git(t, f.worktree, "commit", "-q", "--allow-empty", "-m", "base moved")
+	git(t, f.worktree, "push", "-q", "origin", "main")
+	git(t, f.worktree, "switch", "-q", "feature")
+	if got := f.ok(t, BranchName, in, "current"); got["head"] != head {
+		t.Errorf("with the base moved on: captures %v; want feature at %s", got, head)
+	}
+
 	// A local branch ahead of the pull request isn't what is reviewed.
 	git(t, f.worktree, "commit", "-q", "--allow-empty", "-m", "local")
 	f.refused(t, BranchName, in, "is not pull request #12's head "+head)
