@@ -88,6 +88,19 @@ func RewindState(state *model.RunState, steps []model.Step, path []string, child
 				return nil, nil, fmt.Errorf(`%w: %s runs again from %s, whose skip_if "previous_success" reads the outcome of the step before it, which the run no longer records; rerun the run instead`,
 					ErrRewindRefused, strings.Join(path, "/"), first.ID)
 			}
+			// The steps from the node to the run's position run again. One
+			// that has edited the worktree may have delivered its edits under
+			// its step's keys, as a remediation pass its commit and comment:
+			// run again, as a loop's first pass again, it would deliver other
+			// edits under the same keys (J5).
+			edited, err := editRan(scope[target:at+1], entry, children)
+			if err != nil {
+				return nil, nil, err
+			}
+			if edited != "" {
+				return nil, nil, fmt.Errorf("%w: %s has edited the worktree since %s ran, and running it again could deliver other edits under the keys it used; rerun the run instead",
+					ErrRewindRefused, scopeName(append(slices.Clone(path[:len(path)-1]), edited)), strings.Join(path, "/"))
+			}
 			rewindEntry(entry, first.ID)
 			state.CurrentStep = model.CurrentStep{Nested: top}
 			return path, node, nil
@@ -164,6 +177,64 @@ func isEdit(step *model.Step) bool {
 	agent := step.StepType() == "agent" && step.ReadOnly == nil
 	repair := step.Repair != nil && (step.Repair.Prompt != "" || step.Repair.Agent != "")
 	return agent || repair
+}
+
+// editRan is the ID of the first of steps, which run in order up to the
+// position entry, that has edited the worktree: a completed edit step, or a
+// container holding one with a pass the run has completed or gone past the
+// edit in. The edit step the run is at has delivered nothing yet. "" when
+// none has.
+func editRan(steps []model.Step, entry *model.NestedStepState, children Children) (string, error) {
+	at := indexOfStep(steps, entry.StepID)
+	for i := range at + 1 {
+		step := &steps[i]
+		if i < at || entry.Completed {
+			if edits, err := holdsEdit(step, children); edits || err != nil {
+				return step.ID, err
+			}
+			continue
+		}
+		if !isContainer(step) {
+			return "", nil
+		}
+		if entry.Iteration != nil && *entry.Iteration > 0 { // an earlier pass ran in full
+			if edits, err := holdsEdit(step, children); edits || err != nil {
+				return step.ID, err
+			}
+		}
+		if entry.Child == nil {
+			return "", nil
+		}
+		inner, err := children(step)
+		if err != nil {
+			return "", err
+		}
+		if edited, err := editRan(inner, entry.Child, children); edited != "" || err != nil {
+			return step.ID + "/" + edited, err
+		}
+	}
+	return "", nil
+}
+
+// holdsEdit reports whether step edits the worktree, or is a container with a
+// step that does.
+func holdsEdit(step *model.Step, children Children) (bool, error) {
+	if isEdit(step) {
+		return true, nil
+	}
+	if !isContainer(step) {
+		return false, nil
+	}
+	inner, err := children(step)
+	if err != nil {
+		return false, err
+	}
+	for i := range inner {
+		if edits, err := holdsEdit(&inner[i], children); edits || err != nil {
+			return edits, err
+		}
+	}
+	return false, nil
 }
 
 func isContainer(step *model.Step) bool {

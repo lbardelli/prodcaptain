@@ -617,7 +617,8 @@ func pushedOrNone(sha string) string {
 
 // CheckRewind refuses `prodcaptain resume <runID> --from` of the challenge, node,
 // while the review it reads, bound in the run folder runDir, is of a head
-// other than the worktree's HEAD, as after a remediation: review.inputs could
+// other than the worktree's HEAD, as after a commit made outside the run (a
+// remediation's edits refuse the rewind itself): review.inputs could
 // not make its inputs, and would park the run. Only a re-run of the review
 // reviews HEAD first. Any other node, or a challenge with no bound review,
 // which review.inputs refuses itself, passes.

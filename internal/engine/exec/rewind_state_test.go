@@ -90,7 +90,7 @@ func atFirstRemediate() model.RunState {
 
 // The run's position goes back, in the scope the run is in, to the first of
 // the steps that make the read-only node's inputs, so the node reads them from
-// the current revision, after a remediation's edits too. The scope keeps its
+// the current revision. The scope keeps its
 // captures and nothing of the step it was at; the scopes above stay as they
 // were. A capture made before an edit step, as the remediation pass's cycle,
 // stays: its step is not run again.
@@ -118,11 +118,9 @@ func TestRewindStateMovesThePositionBack(t *testing.T) {
 		}},
 		{"challenge", "review/challenge", atSelect, inReview("challenge-inputs")},
 		{"review/review", "review/review", atSelect, inReview("review-inputs")},
-		// After a remediation's edits: the reviewer's and the challenger's
-		// inputs are made again, on the remediated revision.
-		{"review/review", "review/review", atVerify, inReview("review-inputs")},
-		{"review/challenge", "review/challenge", atVerify, inReview("challenge-inputs")},
+		// The remediation the run is at has delivered nothing yet.
 		{"challenge", "review/challenge", atFirstRemediate, inReview("challenge-inputs")},
+		{"review/review", "review/review", atFirstRemediate, inReview("review-inputs")},
 		{"review/remediation/verify", "review/remediation/verify", atVerify, func(t *testing.T, s *model.RunState) {
 			loop := s.CurrentStep.Nested.Child
 			if loop.StepID != "remediation" || loop.Iteration == nil || *loop.Iteration != 2 || loop.Child.StepID != "verify-inputs" || loop.Child.Completed {
@@ -172,6 +170,52 @@ func TestRewindStateRefuses(t *testing.T) {
 			got.Child != before.Child || got.Iteration != before.Iteration || got.Repair != before.Repair {
 			t.Errorf("a refused rewind to %q moved the run to %+v", from, got)
 		}
+	}
+}
+
+// A rewind whose steps include one that has edited the worktree is refused,
+// and the state is left as it was: those edits may have been delivered under
+// the step's keys, which a re-run, as a remediation loop's first pass again,
+// would use for other edits.
+func TestRewindStateRefusesAfterDeliveredEdits(t *testing.T) {
+	t.Parallel()
+	top, children := rewindWorkflow()
+	zero := 0
+	// Past the first cycle's remediation, at its verifier.
+	firstVerify := func() model.RunState {
+		return model.RunState{CurrentStep: model.CurrentStep{Nested: &model.NestedStepState{
+			StepID: "review",
+			Child: &model.NestedStepState{StepID: "remediation", Iteration: &zero,
+				Child: &model.NestedStepState{StepID: "verify"}},
+		}}}
+	}
+	// The remediation loop is done.
+	loopDone := func() model.RunState {
+		return model.RunState{CurrentStep: model.CurrentStep{Nested: &model.NestedStepState{
+			StepID: "review",
+			Child:  &model.NestedStepState{StepID: "remediation", Completed: true},
+		}}}
+	}
+	for _, tc := range []struct {
+		name, from, edited string
+		state              func() model.RunState
+	}{
+		{"in cycle 2", "review/review", "review/remediation", atVerify},
+		{"in cycle 2", "review/challenge", "review/remediation", atVerify},
+		{"after cycle 1's edit", "review/review", "review/remediation/remediate", firstVerify},
+		{"after the loop", "challenge", "review/remediation", loopDone},
+	} {
+		t.Run(tc.from+" "+tc.name, func(t *testing.T) {
+			s := tc.state()
+			before := *s.CurrentStep.Nested.Child
+			_, _, err := RewindState(&s, top, strings.Split(tc.from, "/"), children)
+			if !errors.Is(err, ErrRewindRefused) || !strings.Contains(err.Error(), tc.edited+" has edited the worktree") {
+				t.Fatalf("RewindState(%s) = %v; want it refused, naming %s", tc.from, err, tc.edited)
+			}
+			if got := *s.CurrentStep.Nested.Child; got.StepID != before.StepID || got.Child != before.Child || got.Iteration != before.Iteration {
+				t.Errorf("a refused rewind moved the run to %+v", got)
+			}
+		})
 	}
 }
 
