@@ -290,8 +290,18 @@ func TestDevelopIssue(t *testing.T) {
 	if owner := d.claimedBy(t); owner != "" {
 		t.Errorf("the completed run left the worktree claimed by %s", owner)
 	}
-	if writes := d.writesOutsideBuiltins(t, r); len(writes) > 0 {
-		t.Errorf("writes outside deliver.* and comment.post:\n%s", strings.Join(writes, "\n"))
+	// P6: every git and gh write is made inside a deliver.* or comment.post
+	// built-in, never by another built-in or an agent. The check is not
+	// vacuous: each kind of write was seen, in its built-in.
+	writes, outside := d.writes(t, r)
+	if len(outside) > 0 {
+		t.Errorf("writes outside deliver.* and comment.post:\n%s", strings.Join(outside, "\n"))
+	}
+	for _, w := range []string{"deliver.branch: git switch", "deliver.commit: git update-ref", "deliver.push: git push",
+		"deliver.pr: gh pr create", "comment.post: gh api --include --method POST"} {
+		if !slices.ContainsFunc(writes, func(s string) bool { return strings.HasPrefix(s, w) }) {
+			t.Errorf("no write %q was recorded; writes:\n%s", w, strings.Join(writes, "\n"))
+		}
 	}
 }
 
@@ -391,31 +401,6 @@ func TestReviewPR(t *testing.T) {
 	}
 	if writes := d.writesOutsideBuiltins(t, r); len(writes) > 0 {
 		t.Errorf("writes outside deliver.* and comment.post:\n%s", strings.Join(writes, "\n"))
-	}
-}
-
-// P6: in both delivery workflows, every git and gh write is made inside a
-// deliver.* or comment.post built-in, never by another built-in or an agent.
-func TestWritesOnlyInBuiltins(t *testing.T) {
-	t.Parallel()
-	d := newDelivery(t)
-	d.phase(t, "implement", implementBroken+handoffDone("Made a.txt say it.", "[]"))
-	d.phase(t, "repair", repairFixed+handoffDone("Repaired the check.", "[]"))
-	d.phase(t, "remediate", remediate)
-	r := d.result(t, "run", "develop-issue", "issue=7", "--wait")
-	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
-	want(t, r, runs.Completed, "", "", "")
-
-	writes, outside := d.writes(t, r)
-	if len(outside) > 0 {
-		t.Errorf("writes outside deliver.* and comment.post:\n%s", strings.Join(outside, "\n"))
-	}
-	// The check is not vacuous: each kind of write was seen, in its built-in.
-	for _, w := range []string{"deliver.branch: git switch", "deliver.commit: git update-ref", "deliver.push: git push",
-		"deliver.pr: gh pr create", "comment.post: gh api --include --method POST"} {
-		if !slices.ContainsFunc(writes, func(s string) bool { return strings.HasPrefix(s, w) }) {
-			t.Errorf("no write %q was recorded; writes:\n%s", w, strings.Join(writes, "\n"))
-		}
 	}
 }
 
