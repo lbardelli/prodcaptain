@@ -58,6 +58,15 @@ func UpdateLifecycle(dir string, change func(*model.Lifecycle)) error {
 	return nil
 }
 
+// ReadLifecycle is the lifecycle part of state.json in dir; with no file, an
+// empty one.
+func ReadLifecycle(dir string) (model.Lifecycle, error) {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	state, err := readStateFile(filepath.Join(dir, stateFileName))
+	return state.Lifecycle, err
+}
+
 // readStateFile reads a state file to rewrite it: none is an empty state, and
 // one that can't be parsed is an error, so no write loses its content.
 func readStateFile(path string) (model.RunState, error) {

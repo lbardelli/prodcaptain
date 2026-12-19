@@ -789,6 +789,69 @@ func TestExecuteAgentStep(t *testing.T) {
 		})
 	}
 
+	// J5.3: a step never gives a session one CLI made to another CLI, whatever
+	// its strategy: its role now on Codex, it starts a new session there. The
+	// records of the steps that made the session stay. A session whose CLI is
+	// not recorded is not continued by a role whose provider the pins changed.
+	// One the same CLI made is continued.
+	for _, tc := range []struct {
+		name    string
+		session model.SessionStrategy
+		made    string // the CLI recorded as the session's maker; "" for none
+		changed bool   // the pins changed the provider of the session's role
+		resumed bool
+	}{
+		{name: "resume", session: model.SessionResume, made: "claude"},
+		{name: "inherit", session: model.SessionInherit, made: "claude"},
+		{name: "named", session: "reviewer", made: "claude"},
+		{name: "resume, maker not recorded, provider changed", session: model.SessionResume, changed: true},
+		{name: "resume, made by codex", session: model.SessionResume, made: "codex", changed: true, resumed: true},
+		{name: "resume, maker not recorded, provider kept", session: model.SessionResume, resumed: true},
+	} {
+		t.Run("a codex step and an earlier session: "+tc.name, func(t *testing.T) {
+			const newThread = "codex-new-thread"
+			parent := makeCtx()
+			parent.SessionIDs["earlier"] = earlier
+			parent.SessionProfiles["earlier"] = "implementer"
+			parent.LastSessionStepID = "earlier"
+			if tc.made != "" {
+				parent.SessionCLIs[earlier] = tc.made
+			}
+			if tc.changed {
+				parent.ProviderChanged = map[string]bool{"implementer": true}
+			}
+			if model.IsNamedSession(tc.session) {
+				parent.NamedSessions[string(tc.session)] = earlier
+			}
+			ctx := parent
+			if tc.session == model.SessionInherit {
+				ctx = model.NewSubWorkflowContext(parent, &model.SubWorkflowContextOptions{StepID: "sub", WorkflowFile: "sub.yaml"})
+			}
+			step := model.Step{ID: "repair", Mode: model.ModeAutonomous, Prompt: "repair", Session: tc.session, CLI: "codex"}
+			out := `{"type":"thread.started","thread_id":"` + newThread + `"}` + "\n"
+			if tc.resumed {
+				out = `{"type":"thread.started","thread_id":"` + earlier + `"}` + "\n"
+			}
+			runner := &mockRunner{results: []ProcessResult{{ExitCode: 0, Stdout: out}}}
+			if outcome, err := ExecuteAgentStep(&step, ctx, runner, &mockLogger{}); err != nil || outcome != OutcomeSuccess {
+				t.Fatalf("ExecuteAgentStep() = (%q, %v), want success", outcome, err)
+			}
+			args := runner.calls[0]
+			if continued := containsArg(args, "resume") || containsArg(args, earlier); continued != tc.resumed {
+				t.Fatalf("codex args = %v; want the session %s continued: %v", args, earlier, tc.resumed)
+			}
+			if parent.SessionIDs["earlier"] != earlier || parent.SessionProfiles["earlier"] != "implementer" {
+				t.Errorf("the earlier step's records = %v, %v; want them kept", parent.SessionIDs, parent.SessionProfiles)
+			}
+			if !tc.resumed && parent.SessionCLIs[newThread] != "codex" {
+				t.Errorf("session CLIs = %v; want the new session recorded as codex's", parent.SessionCLIs)
+			}
+			if tc.made != "" && parent.SessionCLIs[earlier] != tc.made {
+				t.Errorf("session CLIs = %v; want %s still %s's", parent.SessionCLIs, earlier, tc.made)
+			}
+		})
+	}
+
 	// A tolerated failure counts as completed, as the runner counts it. A loop
 	// iteration's step path is the same in every iteration, so a resume of the
 	// next iteration continues the session the tolerated iteration left.
@@ -2761,5 +2824,36 @@ func TestExecuteAgentStepBackendOverride(t *testing.T) {
 	assertControlCompletionInstruction(t, prompt)
 	if ctx.AutonomousBackend != "headless" {
 		t.Fatal("modified user backend")
+	}
+}
+
+// J5.3: the role resume --role recorded is taken by the step at its path
+// only, once, and each agent step reports the role it started as, and the
+// CLI and model it started on, once its agent has started: a step the resume reaches first, at another path, runs
+// as its own, and so does the named step when it runs again.
+func TestResumeRoleOnlyAtItsPath(t *testing.T) {
+	t.Parallel()
+	ctx := makeCtx()
+	ctx.WorkflowResumed = true // as a resume starts
+	var started []string
+	ctx.ResumeRole, ctx.ResumeRolePath = "reviewer", "draft"
+	ctx.AgentStarted = func(path string, run model.AgentRun) {
+		started = append(started, path+" as "+run.Role+" on "+run.CLI+" "+run.Model)
+	}
+	out := `{"type":"result","subtype":"success","result":"done"}` + "\n"
+	for _, id := range []string{"other", "draft", "draft"} {
+		step := model.Step{ID: id, Mode: model.ModeAutonomous, Prompt: "p", Session: model.SessionNew, Agent: "drafter", CLI: "claude", Model: "claude-sonnet-5-5"}
+		runner := &mockRunner{results: []ProcessResult{{ExitCode: 0, Stdout: out}}}
+		if outcome, err := ExecuteAgentStep(&step, ctx, runner, &mockLogger{}); err != nil || outcome != OutcomeSuccess {
+			t.Fatalf("ExecuteAgentStep(%s) = (%q, %v), want success", id, outcome, err)
+		}
+		if id == "other" && ctx.ResumeRole != "reviewer" {
+			t.Fatalf("after %s: role %q; want the role still pending for draft", id, ctx.ResumeRole)
+		}
+	}
+	on := " on claude claude-sonnet-5-5"
+	want := []string{"other as drafter" + on, "draft as reviewer" + on, "draft as drafter" + on}
+	if !slices.Equal(started, want) || ctx.ResumeRole != "" || ctx.StepRole != "" {
+		t.Errorf("started %q, role %q, step role %q; want %q, the role taken once, by the first draft", started, ctx.ResumeRole, ctx.StepRole, want)
 	}
 }

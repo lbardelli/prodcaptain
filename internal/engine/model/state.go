@@ -25,8 +25,10 @@ type NestedStepState struct {
 	NamedSessionDecls map[string]string `json:"namedSessionDecls,omitempty"`
 	// StartedSessions is root-level too: see ExecutionContext.StartedSessions.
 	StartedSessions map[string]string `json:"startedSessions,omitempty"`
-	Completed       bool              `json:"completed,omitempty"`
-	Iteration       *int              `json:"iteration,omitempty"`
+	// SessionCLIs is root-level too: see ExecutionContext.SessionCLIs.
+	SessionCLIs map[string]string `json:"sessionClis,omitempty"`
+	Completed   bool              `json:"completed,omitempty"`
+	Iteration   *int              `json:"iteration,omitempty"`
 	// LoopVar is the binding for the iteration named by Iteration.
 	LoopVar            map[string]string           `json:"loopVar,omitempty"`
 	Child              *NestedStepState            `json:"child"`
@@ -193,6 +195,26 @@ type Lifecycle struct {
 	// end. After a crash they are the orphans that stop and resume end, each
 	// only while its leader's start time still matches.
 	Groups []ProcessGroup `json:"groups,omitempty"`
+	// PinChangesApplied is how many of the run's pin changes were recorded
+	// when the agent of the step that `prodcaptain resume --role` named last
+	// started as its role. A step role recorded after them is pending: the
+	// step it names runs as it when the run resumes (J5.3). pins.json is its
+	// only record, so neither a resume that failed once it had recorded it
+	// nor a launch refused before the agent started loses it.
+	PinChangesApplied int `json:"pin_changes_applied,omitempty"`
+	// AgentRuns is the agent each agent step last started, by its step path:
+	// the role it ran as, and the provider and model it ran on. It is what
+	// produced the step's current output, which a later pin change does not
+	// change until the step runs again (J3.8).
+	AgentRuns map[string]AgentRun `json:"agent_runs,omitempty"`
+}
+
+// AgentRun is the agent an agent step started: the role it ran as, its CLI,
+// and its model, empty when the CLI chose it.
+type AgentRun struct {
+	Role  string `json:"role"`
+	CLI   string `json:"cli"`
+	Model string `json:"model,omitempty"`
 }
 
 // ProcessIdentity names one process across PID reuse: its PID and its start

@@ -16,10 +16,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/rogpeppe/go-internal/lockedfile"
+
+	"prodcaptain/internal/engine/interactive"
 )
 
 // Owner is a claim's owner.json: the run that holds the worktree. Fields
@@ -27,7 +32,52 @@ import (
 type Owner struct {
 	RunID   string    `json:"run_id"`
 	TakenAt time.Time `json:"taken_at,omitzero"`
+	// Processes are the run's processes that may still edit the worktree:
+	// each driver, and each step process group's leader, while it runs. They
+	// are kept here, outside the run folder, so a claim whose run folder is
+	// lost is released only once they have ended.
+	Processes []Process `json:"processes,omitempty"`
 }
+
+// Process names one process across PID reuse: its PID and its start time, as
+// interactive.ReadProcessIdentity reads it.
+type Process struct {
+	PID       int    `json:"pid"`
+	StartTime string `json:"start_time"`
+}
+
+// Self is the calling process.
+func Self() Process {
+	started, _ := interactive.ReadProcessIdentity(os.Getpid())
+	return Process{PID: os.Getpid(), StartTime: started}
+}
+
+// alive reports whether p, or a process of the group it leads, is still
+// running: its PID names a process with its start time, or, once it has
+// exited, its process group still has a member, which may still edit the
+// worktree. It decides as stop and resume do (interactive.CleanupProcess): a
+// PID that names another process now was free to be reused, which it is only
+// once the group has no member left. One whose start time was not read is
+// taken to run while its PID does.
+func (p Process) alive() bool {
+	if p.PID <= 0 {
+		return false
+	}
+	if p.StartTime == "" {
+		return syscall.Kill(p.PID, 0) == nil
+	}
+	if interactive.ProcessIdentityMatches(p.PID, p.StartTime) {
+		return true
+	}
+	if started, err := interactive.ReadProcessIdentity(p.PID); err == nil && started != p.StartTime {
+		return false
+	}
+	return !errors.Is(syscall.Kill(-p.PID, 0), syscall.ESRCH)
+}
+
+// ErrAlive refuses to release a claim while a process its run recorded still
+// runs: it may still edit the worktree.
+var ErrAlive = errors.New("a process of the run that holds the worktree claim is still running")
 
 // HeldError is a claim another run holds.
 type HeldError struct {
@@ -39,10 +89,11 @@ func (e *HeldError) Error() string {
 	return fmt.Sprintf("the worktree is claimed by run %s (%s)", e.Owner.RunID, e.Dir)
 }
 
-// Take claims the worktree whose git folder is gitDir for runID. A claim the
-// same run holds already is kept, so taking again is not an error; one another
-// run holds is a *HeldError naming that run.
-func Take(gitDir, runID string) error {
+// Take claims the worktree whose git folder is gitDir for runID, with holders
+// among its processes (Track). A claim the same run holds already is kept, so
+// taking again is not an error, and holders are added to it; one another run
+// holds is a *HeldError naming that run.
+func Take(gitDir, runID string, holders ...Process) error {
 	if runID == "" {
 		return errors.New("take the worktree claim: no run ID")
 	}
@@ -54,7 +105,13 @@ func Take(gitDir, runID string) error {
 	owner, err := readOwner(gitDir)
 	switch {
 	case err == nil && owner.RunID == runID:
-		return nil
+		for _, p := range holders {
+			owner.Processes = withProcess(owner.Processes, p, true)
+		}
+		if len(holders) == 0 {
+			return nil
+		}
+		return writeOwner(gitDir, owner)
 	case err == nil:
 		return &HeldError{Owner: owner, Dir: Dir(gitDir)}
 	case !errors.Is(err, fs.ErrNotExist):
@@ -69,7 +126,11 @@ func Take(gitDir, runID string) error {
 	if err := os.Mkdir(building, 0o700); err != nil {
 		return fmt.Errorf("take the worktree claim: %w", err)
 	}
-	data, err := json.Marshal(Owner{RunID: runID, TakenAt: time.Now().UTC()})
+	var processes []Process
+	for _, p := range holders {
+		processes = withProcess(processes, p, true)
+	}
+	data, err := json.Marshal(Owner{RunID: runID, TakenAt: time.Now().UTC(), Processes: processes})
 	if err == nil {
 		err = os.WriteFile(filepath.Join(building, "owner.json"), append(data, '\n'), 0o600)
 	}
@@ -79,6 +140,54 @@ func Take(gitDir, runID string) error {
 	if err != nil {
 		_ = os.RemoveAll(building)
 		return fmt.Errorf("take the worktree claim: %w", err)
+	}
+	return nil
+}
+
+// Track records p among the processes of the run runID while running, and
+// removes it once it has ended, when runID holds the claim of the worktree
+// whose git folder is gitDir. Otherwise it changes nothing.
+func Track(gitDir, runID string, p Process, running bool) error {
+	unlock, err := lockedfile.MutexAt(lockPath(gitDir)).Lock()
+	if err != nil {
+		return fmt.Errorf("lock the worktree claim: %w", err)
+	}
+	defer unlock()
+	owner, err := readOwner(gitDir)
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && owner.RunID != runID) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	owner.Processes = withProcess(owner.Processes, p, running)
+	return writeOwner(gitDir, owner)
+}
+
+// withProcess is processes with p, or without it, once each by PID.
+func withProcess(processes []Process, p Process, with bool) []Process {
+	out := slices.DeleteFunc(slices.Clone(processes), func(x Process) bool { return x.PID == p.PID })
+	if with {
+		out = append(out, p)
+	}
+	return out
+}
+
+// writeOwner replaces the claim's owner.json, by rename, so it is never seen
+// half written. The caller holds the claim's lock.
+func writeOwner(gitDir string, owner Owner) error {
+	data, err := json.Marshal(owner)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(Dir(gitDir), "owner.json")
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
+		return fmt.Errorf("update the worktree claim: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("update the worktree claim: %w", err)
 	}
 	return nil
 }
@@ -141,6 +250,18 @@ func GitDir(dir string) (string, error) {
 // claim another run holds stays, and no claim at all is not an error. It
 // reports whether it removed one.
 func Release(gitDir, runID string) (released bool, err error) {
+	return releaseClaim(gitDir, runID, false)
+}
+
+// ReleaseEnded is Release once every process the claim records for runID has
+// ended. While one runs it refuses with ErrAlive, naming them, and keeps the
+// claim. It is for a run whose folder is lost, which no longer records its
+// processes.
+func ReleaseEnded(gitDir, runID string) (released bool, err error) {
+	return releaseClaim(gitDir, runID, true)
+}
+
+func releaseClaim(gitDir, runID string, ended bool) (released bool, err error) {
 	unlock, err := lockedfile.MutexAt(lockPath(gitDir)).Lock()
 	if err != nil {
 		return false, fmt.Errorf("lock the worktree claim: %w", err)
@@ -155,6 +276,17 @@ func Release(gitDir, runID string) (released bool, err error) {
 	}
 	if owner.RunID != runID {
 		return false, nil
+	}
+	if ended {
+		var running []string
+		for _, p := range owner.Processes {
+			if p.alive() {
+				running = append(running, strconv.Itoa(p.PID))
+			}
+		}
+		if len(running) > 0 {
+			return false, fmt.Errorf("%w: PID %s, or its process group (pgrep -lg <PID> lists the group)", ErrAlive, strings.Join(running, ", "))
+		}
 	}
 	// Renamed away first, so the claim disappears at once and never exists
 	// without its owner.

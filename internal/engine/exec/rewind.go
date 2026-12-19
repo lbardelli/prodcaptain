@@ -1,11 +1,278 @@
 package exec
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/engine/model"
 )
+
+// ErrRewindRefused is a rewind of a run's position that can't be made: the
+// node is not one the run has reached and still holds the position of, or it
+// is not a read-only node.
+var ErrRewindRefused = errors.New("the run can't be rewound to that node")
+
+// ErrNotReadOnly is a rewind to a node that is not read-only (J5.4): only a
+// read-only node can run again on its own, as only its re-run changes nothing
+// outside the run folder.
+var ErrNotReadOnly = errors.New("only a read-only node can be re-run")
+
+// Children are the steps a container step runs: a sub-workflow's, a group's
+// or a loop body's. A step that is no container has none.
+type Children func(step *model.Step) ([]model.Step, error)
+
+// RewindState moves a run's recorded position back to the node at path, a
+// read-only agent step, so a resume runs it again, and after it every later
+// step of its scopes, which read its output. It is the operator's form of the
+// rewind a rerun-form repair makes: the target goes back to pending with the
+// captures of the steps before it, and the steps after it run again as the
+// sequencers reach them. The steps before the node that make its inputs run
+// again first (InputsStart), so it reads them from the current revision.
+//
+// path is the node's step IDs from the top of the workflow, as the run's
+// status names its step (review/challenge). A single ID that is not a
+// top-level step is looked for in the scopes the run's position is in. The
+// node's scopes must be the ones the run is in now: a sub-workflow, group or
+// loop iteration the run has left keeps no position or captures to rewind to.
+// The node must be at or before the run's position in its scope. It returns
+// the node's full path and the node.
+func RewindState(state *model.RunState, steps []model.Step, path []string, children Children) ([]string, *model.Step, error) {
+	if len(path) == 0 || slices.Contains(path, "") {
+		return nil, nil, fmt.Errorf("%w: name the node by its step IDs, as review/challenge", ErrRewindRefused)
+	}
+	// The position is changed only once the rewind is made.
+	top := state.CurrentStep.Nested
+	if top == nil {
+		if state.CurrentStep.StepID == "" {
+			return nil, nil, fmt.Errorf("%w: the run has not started", ErrRewindRefused)
+		}
+		top = &model.NestedStepState{StepID: state.CurrentStep.StepID}
+	}
+	if len(path) == 1 && indexOfStep(steps, path[0]) < 0 {
+		found, err := findInChain(top, steps, path[0], children)
+		if err != nil {
+			return nil, nil, err
+		}
+		path = found
+	}
+	entry, scope := top, steps
+	for depth, id := range path {
+		target := indexOfStep(scope, id)
+		if target < 0 {
+			return nil, nil, fmt.Errorf("%w: %s has no step %q", ErrRewindRefused, scopeName(path[:depth]), id)
+		}
+		at := indexOfStep(scope, entry.StepID)
+		if at < 0 {
+			return nil, nil, fmt.Errorf("%w: the run's position %q is not a step of %s", ErrRewindRefused, entry.StepID, scopeName(path[:depth]))
+		}
+		node := &scope[target]
+		if target > at {
+			return nil, nil, fmt.Errorf("%w: the run has not reached %s", ErrRewindRefused, strings.Join(path[:depth+1], "/"))
+		}
+		if depth == len(path)-1 {
+			if node.ReadOnly == nil {
+				return nil, nil, fmt.Errorf("%w: %s is not one", ErrNotReadOnly, strings.Join(path, "/"))
+			}
+			// The state keeps the outcome of the step the run was at, not of
+			// the one before the first re-run step: a skip_if reading it
+			// would decide on the wrong step's outcome, as in a repair replay.
+			first := &scope[InputsStart(scope, target)]
+			if first.SkipIf == "previous_success" {
+				return nil, nil, fmt.Errorf(`%w: %s runs again from %s, whose skip_if "previous_success" reads the outcome of the step before it, which the run no longer records; rerun the run instead`,
+					ErrRewindRefused, strings.Join(path, "/"), first.ID)
+			}
+			// The steps from the node to the run's position run again. One
+			// that has edited the worktree may have delivered its edits under
+			// its step's keys, as a remediation pass its commit and comment:
+			// run again, as a loop's first pass again, it would deliver other
+			// edits under the same keys (J5).
+			edited, err := editRan(scope[target:at+1], entry, children)
+			if err != nil {
+				return nil, nil, err
+			}
+			if edited != "" {
+				return nil, nil, fmt.Errorf("%w: %s has edited the worktree since %s ran, and running it again could deliver other edits under the keys it used; rerun the run instead",
+					ErrRewindRefused, scopeName(append(slices.Clone(path[:len(path)-1]), edited)), strings.Join(path, "/"))
+			}
+			rewindEntry(entry, first.ID)
+			state.CurrentStep = model.CurrentStep{Nested: top}
+			return path, node, nil
+		}
+		// The node is inside this step: the run must still be in it.
+		if target != at || entry.Completed {
+			return nil, nil, fmt.Errorf("%w: the run has left %s, so %s can't run again on its own; rerun the run instead",
+				ErrRewindRefused, strings.Join(path[:depth+1], "/"), strings.Join(path, "/"))
+		}
+		inner, err := children(node)
+		if err != nil {
+			return nil, nil, err
+		}
+		if entry.Child == nil {
+			return nil, nil, fmt.Errorf("%w: the run has not reached %s", ErrRewindRefused, strings.Join(path, "/"))
+		}
+		entry, scope = entry.Child, inner
+	}
+	return nil, nil, fmt.Errorf("%w: no node", ErrRewindRefused) // unreachable: path is not empty
+}
+
+// rewindEntry makes entry, a scope's position, the pending step id, with the
+// captures and sessions the scope has now. What belongs to the step the scope
+// was at goes: its inner position, loop iteration, repair frame and attempt.
+func rewindEntry(entry *model.NestedStepState, id string) {
+	entry.StepID, entry.Completed = id, false
+	entry.Child, entry.Iteration, entry.LoopVar, entry.Budget = nil, nil, nil, nil
+	entry.Repair, entry.InteractiveAttempt, entry.PreviousStep, entry.LastAgent = nil, nil, nil, nil
+}
+
+// InputsStart is the index in scope of the first step a re-run of the node at
+// target runs: the earliest step before it whose capture the node reads,
+// directly or through another such step, as review-inputs and review-prompt
+// for review. Their captures describe the revision they ran on, so they run
+// again with the node, on the current one (J5.4). The search stops at an edit
+// step or a container, which only a rerun runs again: the captures made
+// before them, such as a loop pass's number, stay.
+func InputsStart(scope []model.Step, target int) int {
+	first, reads := target, captureRefs(&scope[target])
+	for i := target - 1; i >= 0; i-- {
+		step := &scope[i]
+		if isContainer(step) || isEdit(step) {
+			break
+		}
+		if (step.Capture != "" && reads[step.Capture]) || (step.OutcomeCapture != "" && reads[step.OutcomeCapture]) {
+			first = i
+			maps.Copy(reads, captureRefs(step))
+		}
+	}
+	return first
+}
+
+// captureRefRe matches a {{name}} or {{name.field}} reference, as the
+// engine interpolates them.
+var captureRefRe = regexp.MustCompile(`\{\{(\w+)(?:\.\w+)?\}\}`)
+
+// captureRefs are the names step reads through {{name}} or {{name.field}},
+// in any of its fields.
+func captureRefs(step *model.Step) map[string]bool {
+	refs := map[string]bool{}
+	data, err := json.Marshal(step)
+	if err != nil {
+		return refs
+	}
+	for _, m := range captureRefRe.FindAllSubmatch(data, -1) {
+		refs[string(m[1])] = true
+	}
+	return refs
+}
+
+// isEdit reports whether step edits the worktree: an agent step without
+// read_only, or a step whose repair runs an agent.
+func isEdit(step *model.Step) bool {
+	agent := step.StepType() == "agent" && step.ReadOnly == nil
+	repair := step.Repair != nil && (step.Repair.Prompt != "" || step.Repair.Agent != "")
+	return agent || repair
+}
+
+// editRan is the ID of the first of steps, which run in order up to the
+// position entry, that has edited the worktree: a completed edit step, or a
+// container holding one with a pass the run has completed or gone past the
+// edit in. The edit step the run is at has delivered nothing yet. "" when
+// none has.
+func editRan(steps []model.Step, entry *model.NestedStepState, children Children) (string, error) {
+	at := indexOfStep(steps, entry.StepID)
+	for i := range at + 1 {
+		step := &steps[i]
+		if i < at || entry.Completed {
+			if edits, err := holdsEdit(step, children); edits || err != nil {
+				return step.ID, err
+			}
+			continue
+		}
+		if !isContainer(step) {
+			return "", nil
+		}
+		if entry.Iteration != nil && *entry.Iteration > 0 { // an earlier pass ran in full
+			if edits, err := holdsEdit(step, children); edits || err != nil {
+				return step.ID, err
+			}
+		}
+		if entry.Child == nil {
+			return "", nil
+		}
+		inner, err := children(step)
+		if err != nil {
+			return "", err
+		}
+		if edited, err := editRan(inner, entry.Child, children); edited != "" || err != nil {
+			return step.ID + "/" + edited, err
+		}
+	}
+	return "", nil
+}
+
+// holdsEdit reports whether step edits the worktree, or is a container with a
+// step that does.
+func holdsEdit(step *model.Step, children Children) (bool, error) {
+	if isEdit(step) {
+		return true, nil
+	}
+	if !isContainer(step) {
+		return false, nil
+	}
+	inner, err := children(step)
+	if err != nil {
+		return false, err
+	}
+	for i := range inner {
+		if edits, err := holdsEdit(&inner[i], children); edits || err != nil {
+			return edits, err
+		}
+	}
+	return false, nil
+}
+
+func isContainer(step *model.Step) bool {
+	switch step.StepType() {
+	case "loop", "group", "sub-workflow":
+		return true
+	}
+	return false
+}
+
+// findInChain is the full path of the step id in the scopes the run's
+// position, entry in steps, is in, from the top down.
+func findInChain(entry *model.NestedStepState, steps []model.Step, id string, children Children) ([]string, error) {
+	var prefix []string
+	for entry != nil {
+		if indexOfStep(steps, id) >= 0 {
+			return append(prefix, id), nil
+		}
+		at := indexOfStep(steps, entry.StepID)
+		if at < 0 || entry.Child == nil {
+			break
+		}
+		inner, err := children(&steps[at])
+		if err != nil {
+			return nil, err
+		}
+		prefix = append(prefix, entry.StepID)
+		entry, steps = entry.Child, inner
+	}
+	return nil, fmt.Errorf("%w: no step %q is in the scopes the run is in", ErrRewindRefused, id)
+}
+
+func scopeName(path []string) string {
+	if len(path) == 0 {
+		return "the workflow"
+	}
+	return strings.Join(path, "/")
+}
 
 // takeRewind pops and clears ctx.PendingRewind, reporting nil when none is set.
 func takeRewind(ctx *model.ExecutionContext) *model.RewindRequest {

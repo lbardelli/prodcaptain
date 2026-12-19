@@ -15,6 +15,8 @@ import (
 
 	"prodcaptain/internal/doctor"
 	engine "prodcaptain/internal/engine/exec"
+	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -25,7 +27,7 @@ const runUsage = `usage:
   prodcaptain runs [--json]
   prodcaptain status <run> [--follow] [--json]
   prodcaptain stop <run> [--json]
-  prodcaptain resume <run> [--wait] [--foreground] [--json]
+  prodcaptain resume <run> [--from <node>] [--role <role> [--provider <claude|codex>] [--model <model>]] [--wait] [--foreground] [--json]
   prodcaptain rerun <run> [--wait] [--foreground] [--json]
   prodcaptain abandon <run> [--json]`
 
@@ -33,14 +35,38 @@ const runUsage = `usage:
 type runFlags struct {
 	words                    []string
 	wait, foreground, follow bool
+	// values are the options that take a value, by name: --from, --role,
+	// --provider and --model.
+	values map[string]string
 }
+
+// valueFlags are the run options that take a value, as --name <value> or
+// --name=<value>.
+var valueFlags = []string{"--from", "--role", "--provider", "--model"}
 
 // parseRunFlags reads args, refusing an option the command doesn't take.
 func parseRunFlags(cmd string, args []string, allowed ...string) (runFlags, error) {
-	var f runFlags
-	for _, s := range args {
+	f := runFlags{values: map[string]string{}}
+	for i := 0; i < len(args); i++ {
+		s := args[i]
+		name, value, hasValue := strings.Cut(s, "=")
 		switch {
 		case s == "--json":
+		case slices.Contains(valueFlags, name) && slices.Contains(allowed, name):
+			if !hasValue {
+				if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+					return f, errf(KindInvalidInput, "%s %s needs a value\n%s", cmd, name, runUsage)
+				}
+				i++
+				value = args[i]
+			}
+			if _, twice := f.values[name]; twice {
+				return f, errf(KindInvalidInput, "%s takes %s once\n%s", cmd, name, runUsage)
+			}
+			if strings.TrimSpace(value) == "" {
+				return f, errf(KindInvalidInput, "%s %s needs a value\n%s", cmd, name, runUsage)
+			}
+			f.values[name] = value
 		case strings.HasPrefix(s, "-") && !slices.Contains(allowed, s):
 			return f, errf(KindInvalidInput, "%s does not take %s\n%s", cmd, s, runUsage)
 		case s == "--wait":
@@ -82,7 +108,7 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 
 	allowed := map[string][]string{
 		"status": {"--follow"}, "stop": nil, "abandon": nil,
-		"resume": {"--wait", "--foreground"}, "rerun": {"--wait", "--foreground"},
+		"resume": {"--wait", "--foreground", "--from", "--role", "--provider", "--model"}, "rerun": {"--wait", "--foreground"},
 	}[cmd]
 	f, err := parseRunFlags(cmd, args, allowed...)
 	if err != nil {
@@ -93,6 +119,15 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 	}
 	a.runID = f.words[0]
 	dir, err := runs.Find(home, a.runID)
+	if cmd == "abandon" && errors.Is(err, runs.ErrNotFound) {
+		if r, released, lostErr := a.abandonLost(a.runID); lostErr != nil || released {
+			if lostErr != nil {
+				return nil, lostErr
+			}
+			a.text("run %s has no run folder; the worktree claim it held is released", a.runID)
+			return r, nil
+		}
+	}
 	if err != nil {
 		return nil, runError(err, "")
 	}
@@ -114,7 +149,12 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 	case "stop":
 		info, err = runs.Stop(dir)
 	case "resume":
-		info, err = runs.Resume(dir, launch)
+		info, err = runs.ResumeWith(dir, runs.Changes{
+			From: f.values["--from"], Role: f.values["--role"], Provider: f.values["--provider"], Model: f.values["--model"],
+			CheckRewind: func(runDir, worktree string, node *model.Step) error {
+				return review.CheckRewind(context.Background(), runDir, worktree, a.runID, node)
+			},
+		}, launch)
 	case "rerun":
 		info, err = a.rerun(home, dir, launch)
 	case "abandon":
@@ -137,6 +177,34 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 		return a.started(info), nil
 	}
 	return info, nil
+}
+
+// abandonLost is abandon for a run whose folder is lost (J5.5): when the
+// checkout the command runs in is claimed by that run, the claim is released,
+// so a new run can take the worktree, once every process the claim records
+// for the run has ended. It reports whether it released one.
+func (a *app) abandonLost(id string) (runs.AbandonResult, bool, error) {
+	gitDir, err := claim.GitDir(a.path("."))
+	if errors.Is(err, claim.ErrNoCheckout) {
+		return runs.AbandonResult{}, false, nil // no checkout here: no claim to release
+	}
+	if err != nil {
+		// git could not say whether this checkout holds the lost run's claim.
+		return runs.AbandonResult{}, false, &Error{Kind: KindControlError,
+			Message: fmt.Sprintf("run %s has no run folder, and whether this checkout holds its claim could not be read: %v", id, err),
+			Next:    "make git work in this checkout, then prodcaptain abandon " + id}
+	}
+	released, err := claim.ReleaseEnded(gitDir, id)
+	if errors.Is(err, claim.ErrAlive) {
+		return runs.AbandonResult{}, false, &Error{Kind: KindRunActive,
+			Message: fmt.Sprintf("run %s has no run folder, but %v; it may still edit the worktree, so its claim stays", id, err),
+			Next:    "wait for those processes to end, or end them, then prodcaptain abandon " + id}
+	}
+	if err != nil || !released {
+		return runs.AbandonResult{}, false, err
+	}
+	info := runs.Info{Run: runs.Run{ID: id}, Status: runs.Abandoned, Actions: []string{}}
+	return runs.AbandonResult{Info: info, ClaimReleased: true}, true, nil
 }
 
 // runStart runs `prodcaptain run`: it creates the run folder for the profile of
@@ -392,6 +460,8 @@ func runError(err error, id string) error {
 		return &Error{Kind: KindRunClosed, Message: err.Error(), Next: "prodcaptain rerun " + id}
 	case errors.Is(err, runs.ErrCompleted):
 		return &Error{Kind: KindRunCompleted, Message: err.Error(), Next: "prodcaptain rerun " + id}
+	case errors.Is(err, runs.ErrInvalidChange):
+		return &Error{Kind: KindInvalidInput, Message: err.Error(), Next: "prodcaptain status " + id}
 	case errors.Is(err, runs.ErrAttach):
 		return &Error{Kind: KindInvalidInput, Message: err.Error() + ": resuming it needs a terminal, which resume --attach brings in a later stage", Next: "prodcaptain abandon " + id}
 	case errors.Is(err, fs.ErrNotExist):

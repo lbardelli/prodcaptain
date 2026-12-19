@@ -92,6 +92,9 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 		return err
 	}
 	checkLaunch := selection.Launch(allowAPIBilling, baseEnvironment, nil)
+	// The role resume --role recorded for a step (J5.3): it stays pending
+	// until the step's agent has started as it.
+	rolePath, stepRole := pendingStepRole(pins, &state)
 	var finishErr error
 	opts := &runner.Options{
 		SessionDir: dir, WorkingDir: run.Worktree, ProjectRoot: run.Worktree,
@@ -115,7 +118,8 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 			return drop, handoff.Discard(run.Worktree, run.ID)
 		},
 		ProcessRunner: &ProcessRunner{Context: ctx, Stdout: out, Stderr: out, Groups: func(g model.ProcessGroup, running bool) error {
-			err := recordGroup(dir, g, running)
+			err := errors.Join(recordGroup(dir, g, running),
+				trackInClaim(run, claim.Process{PID: g.PID, StartTime: g.StartTime}, running))
 			if err != nil {
 				fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
 			}
@@ -129,9 +133,26 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 			if err := checkDrivable(run, dir, seen); err != nil {
 				return err
 			}
+			// A resume that recorded a pin change and failed before writing
+			// independence.json again left it stale: it is written again from
+			// the agents that ran and the pins before any step reads it. The run
+			// still has the state seen, so the pins are the ones read above.
+			if _, err := os.Stat(filepath.Join(dir, selection.IndependenceFile)); err == nil {
+				if _, err := selection.WriteIndependence(dir, pins); err != nil {
+					return err
+				}
+			}
 			return endOrphans(dir)
 		},
 		NewSessionOnResume: true, // J5.3
+		ProviderChanged:    providerChanged(pins),
+		ResumeRole:         stepRole,
+		ResumeRolePath:     rolePath,
+		AgentStarted: func(path string, started model.AgentRun) {
+			if err := stepStarted(dir, pins, path, started, rolePath, stepRole); err != nil {
+				fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
+			}
+		},
 	}
 	if beforeLock != nil {
 		beforeLock()
@@ -159,12 +180,77 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 	}); err != nil {
 		fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
 	}
+	// A claim the run holds already records this driver too, as its run
+	// folder may be lost while it runs (J5.5).
+	driver := claim.Process{PID: self.PID, StartTime: self.StartTime}
+	if err := trackInClaim(run, driver, true); err != nil {
+		fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
+	}
+	defer func() {
+		if err := trackInClaim(run, driver, false); err != nil {
+			fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
+		}
+	}()
 	result := runner.ExecuteFromHandle(h, opts)
 	fmt.Fprintf(out, "prodcaptain: run %s ended: %s\n", run.ID, result)
 	if finishErr != nil {
 		return fmt.Errorf("the run ended (%s), but its end was not fully recorded; run prodcaptain stop %s to finish recording it: %w", result, run.ID, finishErr)
 	}
 	return nil
+}
+
+// stepStarted records that the agent of the step at path started as run: the
+// role resume --role recorded for rolePath is applied once its step starts as
+// it (J5.3). When a step now runs as another role, or on another provider or
+// model, than last time, independence.json, if the run has one, is written
+// again, so it names the models that produced the review and the challenge
+// (J3.8).
+func stepStarted(dir string, pins profile.Pins, path string, run model.AgentRun, rolePath, stepRole string) error {
+	changed := false
+	err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
+		if path == rolePath && run.Role == stepRole {
+			l.PinChangesApplied = len(pins.Changes)
+		}
+		if l.AgentRuns == nil {
+			l.AgentRuns = map[string]model.AgentRun{}
+		}
+		changed = l.AgentRuns[path] != run
+		l.AgentRuns[path] = run
+	})
+	if err != nil || !changed {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(dir, selection.IndependenceFile)); err != nil {
+		return nil // none written yet: review.select writes it
+	}
+	_, err = selection.WriteIndependence(dir, pins)
+	return err
+}
+
+// trackInClaim records p among the processes of the run, or removes it, in
+// the claim of its worktree, when the run holds that claim (claim.Track).
+func trackInClaim(run Run, p claim.Process, running bool) error {
+	gitDir, err := claim.GitDir(run.Worktree)
+	if errors.Is(err, claim.ErrNoCheckout) {
+		return nil // no checkout: no claim to record it in
+	}
+	if err != nil {
+		return err
+	}
+	return claim.Track(gitDir, run.ID, p, running)
+}
+
+// providerChanged names the roles whose provider the pins' changes moved.
+func providerChanged(p profile.Pins) map[string]bool {
+	out := map[string]bool{}
+	for _, c := range p.Changes {
+		if role, ok := strings.CutPrefix(c.Key, "roles."); ok {
+			if role, ok = strings.CutSuffix(role, ".provider"); ok && c.From != c.To {
+				out[role] = true
+			}
+		}
+	}
+	return out
 }
 
 // writeClosedMarker closes a run whose lock the caller holds. It is a variable
@@ -211,6 +297,14 @@ func checkDrivable(run Run, dir, seen string) error {
 		return fmt.Errorf("%w: %s", ErrAttach, run.ID)
 	case s.stamp != seen:
 		return fmt.Errorf("%w: %s", errChanged, run.ID)
+	}
+	// A resume that stopped half-way may have changed the pins and not yet
+	// the state, so the stamp alone does not show it: the next resume or
+	// launch finishes it (finishResume) before a driver runs.
+	if _, err := os.Stat(filepath.Join(dir, ResumeFile)); err == nil {
+		return fmt.Errorf("%w: %s has an unfinished resume; run prodcaptain resume %s to finish it", errChanged, run.ID, run.ID)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	return nil
 }
@@ -315,6 +409,11 @@ func Launch(dir string, o LaunchOptions) (Info, error) {
 // launch is Launch for a run whose state the command saw with the stamp seen:
 // the driver runs it only while it still has that state.
 func launch(dir, seen string, o LaunchOptions) (Info, error) {
+	// A resume that failed half-way is finished first (finishResume).
+	seen, err := finishPending(dir, seen)
+	if err != nil {
+		return Info{}, err
+	}
 	if o.Foreground {
 		return driveInline(dir, seen, o.Out)
 	}

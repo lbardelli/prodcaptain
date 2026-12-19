@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -27,6 +28,7 @@ import (
 	"prodcaptain/internal/engine/runner"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/factory/selection"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/steps"
 )
@@ -1044,6 +1046,28 @@ func TestDelayedDriver(t *testing.T) {
 		info, err := Status(dir)
 		wantStatus(t, info, err, Completed)
 	})
+	// J5.3: a resume that stopped half-way, its pins changed and the state
+	// not yet, leaves the stamp the driver saw; the driver runs nothing, and
+	// the next launch finishes the resume, then runs the run.
+	t.Run("resume left half-way meanwhile", func(t *testing.T) {
+		t.Parallel()
+		f, dir := gated(t)
+		err := race(t, dir, func() {
+			if err := os.WriteFile(filepath.Join(dir, ResumeFile), []byte(`{"changes":[]}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if !errors.Is(err, errChanged) || !strings.Contains(err.Error(), "prodcaptain resume") {
+			t.Errorf("the delayed driver = %v, want errChanged naming prodcaptain resume", err)
+		}
+		wantOut(t, f, "")
+		info, err := Launch(dir, LaunchOptions{Wait: true})
+		wantStatus(t, info, err, Completed)
+		wantOut(t, f, "ran\n")
+		if _, err := os.Stat(filepath.Join(dir, ResumeFile)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s after the launch: %v; want it finished and removed", ResumeFile, err)
+		}
+	})
 
 	stop := func(t *testing.T, dir string) {
 		t.Helper()
@@ -1342,6 +1366,15 @@ func TestRerunEndsRecordedGroups(t *testing.T) {
 			again, err := rerun()
 			wantStatus(t, again, err, Completed)
 			wantOut(t, f, "ran\n")
+			// J5.5: a stopped or failed run is abandoned, then re-run; a
+			// completed one stays completed.
+			wantOld := map[model.RunStatus]string{model.StatusCompleted: Completed}[status]
+			if wantOld == "" {
+				wantOld = Abandoned
+			}
+			if old, err := Status(dir); err != nil || old.Status != wantOld {
+				t.Errorf("after the rerun the old run is %q, %v; want %s", old.Status, err, wantOld)
+			}
 
 			record(group)
 			before := lifecycle(t, dir)
@@ -1445,5 +1478,76 @@ func TestAbandonReleasesClaim(t *testing.T) {
 	wantStatus(t, result.Info, err, Abandoned)
 	if _, statErr := os.Stat(filepath.Join(claim.Dir(gitDir), "owner.json")); result.ClaimReleased || statErr != nil {
 		t.Errorf("abandon released another run's claim (released %v, %v)", result.ClaimReleased, statErr)
+	}
+}
+
+// J3.8: when the step a resume ran as the challenger runs again as the
+// reviewer, or on another model, its start records that, and
+// independence.json is written again from the agent that now produces the
+// review. Another step's start leaves its decision alone.
+func TestStepStartedRewritesIndependence(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	pins := profile.Pins{Roles: map[string]config.RolePin{
+		"reviewer":   {Provider: "codex", Model: "gpt-5.5"},
+		"challenger": {Provider: "claude", Model: "claude-opus-5-5"},
+	}, Budgets: map[string]int{}, Changes: []profile.PinChange{
+		{Key: profile.StepRoleKey("review/review"), From: "reviewer", To: "challenger"},
+	}}
+	if err := profile.WritePins(dir, pins); err != nil {
+		t.Fatal(err)
+	}
+	status := func() string {
+		t.Helper()
+		var ind selection.Independence
+		data, err := os.ReadFile(filepath.Join(dir, selection.IndependenceFile))
+		if err == nil {
+			err = json.Unmarshal(data, &ind)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ind.Status
+	}
+	// The resume's role, applied as its step starts.
+	if err := stepStarted(dir, pins, "review/review", model.AgentRun{Role: "challenger", CLI: "claude", Model: "claude-opus-5-5"}, "review/review", "challenger"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := selection.WriteIndependence(dir, pins); err != nil {
+		t.Fatal(err)
+	}
+	if got := status(); got != selection.Reduced {
+		t.Fatalf("independence with the review run as the challenger = %s; want %s", got, selection.Reduced)
+	}
+	content := func() string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, selection.IndependenceFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	before := content()
+	if err := stepStarted(dir, pins, "review/draft", model.AgentRun{Role: "drafter", CLI: "codex"}, "", ""); err != nil || content() != before {
+		t.Fatalf("the drafter's start changed independence.json (%v)", err)
+	}
+	// resume --from review: the review runs again, as its own role.
+	reviewer := model.AgentRun{Role: "reviewer", CLI: "codex", Model: "gpt-5.5"}
+	if err := stepStarted(dir, pins, "review/review", reviewer, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := status(); got != selection.Independent {
+		t.Fatalf("independence once the review ran again as the reviewer = %s; want %s", got, selection.Independent)
+	}
+	if l, err := stateio.ReadLifecycle(dir); err != nil || l.AgentRuns["review/review"] != reviewer || l.PinChangesApplied != 1 {
+		t.Errorf("lifecycle = %+v, %v; want review/review recorded as the reviewer on codex, and the resume's role applied", l, err)
+	}
+	// resume --role reviewer --provider claude --from review: the same role,
+	// on the challenger's family.
+	if err := stepStarted(dir, pins, "review/review", model.AgentRun{Role: "reviewer", CLI: "claude", Model: "claude-sonnet-5-5"}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := status(); got != selection.Reduced {
+		t.Fatalf("independence once the review ran again on claude = %s; want %s", got, selection.Reduced)
 	}
 }

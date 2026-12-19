@@ -100,6 +100,35 @@ func ReadPins(runDir string) (Pins, error) {
 // the run started with stay as they were written. The change's From is the
 // value the pins had until now.
 func AppendPinChange(runDir string, c PinChange) error {
+	return AppendPinChanges(runDir, []PinChange{c})
+}
+
+// AppendPinChanges records changes as AppendPinChange does, in order, all or
+// none: the pins they leave must still build an agent for every role, so a
+// provider and the model for it change together.
+func AppendPinChanges(runDir string, cs []PinChange) error {
+	return appendPinChanges(runDir, cs, false)
+}
+
+// CompletePinChanges is AppendPinChanges for changes an unfinished resume
+// recorded, each with its time: those the pins hold already, by time, key and
+// value, are not recorded again.
+func CompletePinChanges(runDir string, cs []PinChange) error {
+	return appendPinChanges(runDir, cs, true)
+}
+
+// CheckPinChanges refuses changes AppendPinChanges would refuse, and records
+// nothing.
+func CheckPinChanges(runDir string, cs []PinChange) error {
+	p, err := ReadPins(runDir)
+	if err != nil {
+		return err
+	}
+	_, err = p.withChanges(cs, false)
+	return err
+}
+
+func appendPinChanges(runDir string, cs []PinChange, skipRecorded bool) error {
 	path := filepath.Join(runDir, PinsFile)
 	return update(path, path+".lock", func(old []byte) ([]byte, error) {
 		if old == nil {
@@ -109,24 +138,77 @@ func AppendPinChange(runDir string, c PinChange) error {
 		if err := json.Unmarshal(old, &p); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
-		current := p.Effective()
-		from, err := current.get(c.Key)
+		next, err := p.withChanges(cs, skipRecorded)
 		if err != nil {
 			return nil, err
 		}
-		if err := current.set(c.Key, c.To); err != nil {
-			return nil, err
+		return encode(next)
+	})
+}
+
+// withChanges is p with cs recorded after its changes, each with the value it
+// replaces; with skipRecorded, a change p records already is left out.
+func (p Pins) withChanges(cs []PinChange, skipRecorded bool) (Pins, error) {
+	current := p.Effective()
+	p.Changes = slices.Clone(p.Changes)
+	now := time.Now().UTC()
+	for _, c := range cs {
+		if skipRecorded && slices.ContainsFunc(p.Changes, func(r PinChange) bool {
+			return r.At.Equal(c.At) && r.Key == c.Key && r.To == c.To
+		}) {
+			continue
 		}
-		if _, err := config.FromPins(current.Roles); err != nil {
-			return nil, err
+		if step, ok := StepOfRoleKey(c.Key); ok {
+			// The role a step runs as: From is the role it ran as, which
+			// the caller knows from the run's state.
+			if _, pinned := current.Roles[c.To]; !pinned || step == "" {
+				return p, fmt.Errorf("%s: the run pinned no role %q", c.Key, c.To)
+			}
+		} else {
+			from, err := current.get(c.Key)
+			if err != nil {
+				return p, err
+			}
+			if err := current.set(c.Key, c.To); err != nil {
+				return p, err
+			}
+			c.From = from
 		}
 		if c.At.IsZero() {
-			c.At = time.Now().UTC()
+			c.At = now
 		}
-		c.From = from
 		p.Changes = append(p.Changes, c)
-		return encode(p)
-	})
+	}
+	if _, err := config.FromPins(current.Roles); err != nil {
+		return p, err
+	}
+	return p, nil
+}
+
+// StepRoleKey is the key of a change that runs the step at path, its step IDs
+// from the top of the workflow (checks/repair), as another pinned role on
+// resume (J5.3). It changes no role's pin.
+func StepRoleKey(path string) string { return "steps." + path + ".role" }
+
+// StepOfRoleKey is the step path of a StepRoleKey.
+func StepOfRoleKey(key string) (string, bool) {
+	rest, ok := strings.CutPrefix(key, "steps.")
+	if !ok {
+		return "", false
+	}
+	return strings.CutSuffix(rest, ".role")
+}
+
+// PendingStepRole is the step role resume --role recorded and no agent has
+// started as yet: the last step role among the changes after the first
+// applied, its step's path and the role. "" when there is none.
+func (p Pins) PendingStepRole(applied int) (path, role string) {
+	for _, c := range p.Changes[min(max(applied, 0), len(p.Changes)):] {
+		if s, ok := StepOfRoleKey(c.Key); ok {
+			path, role = s, c.To
+		}
+	}
+	return path, role
 }
 
 // Effective are the pins with every change applied, in order.

@@ -840,6 +840,32 @@ func TestCrashAfterPR(t *testing.T) {
 	}
 }
 
+// Killed right after it rewrote a reused pull request's body, as on a rerun
+// with a new handoff, the step finds the body is the handoff's on resume and
+// writes it no more.
+func TestCrashAfterPREdit(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.ok(t, BranchName, f.branchInput(), "created")
+	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: listedWith(3, "OPEN", "main", false, "<!-- prodcaptain:handoff -->\nAn earlier run's.\n<!-- /prodcaptain:handoff -->\n")})
+	f.gh.On(t, "pr list", ghtest.Reply{Stdout: listedWith(3, "OPEN", "main", false, handoffBody)})
+	in := f.input("pr", "issue", "7", "title", "Add a thing!")
+	f.crash(t, PRName, in)
+	if l := f.ledger(t); l.PR != nil {
+		t.Fatalf("ledger %+v; want the kill before the pull request is recorded", l)
+	}
+
+	if got := f.ok(t, PRName, in, "reused"); got["number"] != "3" {
+		t.Errorf("reused %v; want #3", got)
+	}
+	if edits, creates := f.count(t, "pr edit"), f.count(t, "pr create"); edits != 1 || creates != 0 {
+		t.Errorf("gh pr edit ran %d times and pr create %d; want one edit and no pull request created", edits, creates)
+	}
+	if l := f.ledger(t); l.PR == nil || l.PR.Number != 3 {
+		t.Errorf("ledger %+v; want #3", l)
+	}
+}
+
 // An open pull request on the base is reused, and the block of its body that
 // deliver.pr writes becomes the run's handoff when it differs, as after a
 // rerun, keeping everything outside it: once, and not again when it is the

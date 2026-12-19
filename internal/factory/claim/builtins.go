@@ -36,7 +36,8 @@ func take(_ context.Context, in steps.Input) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	err = Take(gitDir, runID)
+	// The step runs in the run's driver, which holds the claim from now on.
+	err = Take(gitDir, runID, Self())
 	var held *HeldError
 	if errors.As(err, &held) {
 		return steps.Result{

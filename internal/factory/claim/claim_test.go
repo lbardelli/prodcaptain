@@ -3,13 +3,17 @@ package claim
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
+	"prodcaptain/internal/engine/interactive"
 	"prodcaptain/internal/steps"
 )
 
@@ -137,5 +141,46 @@ func TestRegisterAddsTheClaimBuiltins(t *testing.T) {
 		if _, ok := steps.Lookup(name); !ok {
 			t.Errorf("%s is not registered", name)
 		}
+	}
+}
+
+// A lost run's claim is not released while a process of a group it recorded
+// still runs, though the group's leader has exited: the member may still edit
+// the worktree. Once the group has ended, abandon's release goes through.
+func TestReleaseEndedWaitsForTheWholeGroup(t *testing.T) {
+	gitDir := filepath.Join(gitWorktree(t), ".git")
+	leader := exec.Command("sh", "-c", "sleep 60 & read x")
+	leader.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdin, err := leader.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := leader.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pgid := leader.Process.Pid
+	t.Cleanup(func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) })
+	started, err := interactive.ReadProcessIdentity(pgid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Take(gitDir, "run-1", Process{PID: pgid, StartTime: started}); err != nil {
+		t.Fatal(err)
+	}
+	_ = stdin.Close()
+	_ = leader.Wait() // the leader has exited; its sleep still runs
+	if released, err := ReleaseEnded(gitDir, "run-1"); released || !errors.Is(err, ErrAlive) {
+		t.Fatalf("ReleaseEnded with the group's sleep running = %v, %v; want refused with ErrAlive", released, err)
+	}
+	if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); !errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the group did not end")
+		}
+	}
+	if released, err := ReleaseEnded(gitDir, "run-1"); !released || err != nil {
+		t.Fatalf("ReleaseEnded once the group ended = %v, %v; want released", released, err)
 	}
 }

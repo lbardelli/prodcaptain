@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"prodcaptain/internal/engine/config"
+	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/handoff"
@@ -145,6 +146,40 @@ func TestReviewInputsAndBind(t *testing.T) {
 	r.failed(t, BindName, with, "gave no answer")
 	r.record(t, reviewAnswer, map[string]any{"findings": "none"})
 	r.failed(t, BindName, with, "not a valid findings document")
+}
+
+// J5.4: resume --from the challenge is refused, before anything changes,
+// while the review it reads is of another head than HEAD, as after a
+// remediation, and the refusal names --from review. Once the review of HEAD
+// is bound, as that re-run binds it, the challenge passes. Another node, and
+// a challenge with no bound review, pass.
+func TestCheckRewindOfTheChallenge(t *testing.T) {
+	r := newCycleRun(t, 2)
+	challenge := &model.Step{ID: "challenge", Agent: RoleChallenger}
+	check := func(node *model.Step) error {
+		return CheckRewind(context.Background(), r.in.RunDir, r.worktree, "run-1", node)
+	}
+	if err := check(challenge); err != nil {
+		t.Fatalf("CheckRewind(challenge) at the reviewed head = %v; want nil", err)
+	}
+	remediated := r.commit(t, "a.txt")
+	err := check(challenge)
+	if err == nil || !strings.Contains(err.Error(), "prodcaptain resume run-1 --from review") || !strings.Contains(err.Error(), remediated) {
+		t.Fatalf("CheckRewind(challenge) after a remediation = %v; want a refusal naming HEAD and --from review", err)
+	}
+	if err := check(&model.Step{ID: "review", Agent: RoleReviewer}); err != nil {
+		t.Errorf("CheckRewind(review) after a remediation = %v; want nil", err)
+	}
+	r.review(t, remediated) // what --from review binds
+	if err := check(challenge); err != nil {
+		t.Errorf("CheckRewind(challenge) once HEAD's review is bound = %v; want nil", err)
+	}
+	if err := os.Remove(filepath.Join(r.in.RunDir, FindingsFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(challenge); err != nil {
+		t.Errorf("CheckRewind(challenge) with no bound review = %v; want nil, as review.inputs refuses it", err)
+	}
 }
 
 // A delivered remediation is recorded with its commit, and the verifier gets
