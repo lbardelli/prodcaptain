@@ -119,17 +119,25 @@ func AppendPinChanges(runDir string, cs []PinChange) error {
 		current := p.Effective()
 		now := time.Now().UTC()
 		for _, c := range cs {
-			from, err := current.get(c.Key)
-			if err != nil {
-				return nil, err
-			}
-			if err := current.set(c.Key, c.To); err != nil {
-				return nil, err
+			if step, ok := StepOfRoleKey(c.Key); ok {
+				// The role a step runs as: From is the role it ran as, which
+				// the caller knows from the run's state.
+				if _, pinned := current.Roles[c.To]; !pinned || step == "" {
+					return nil, fmt.Errorf("%s: the run pinned no role %q", c.Key, c.To)
+				}
+			} else {
+				from, err := current.get(c.Key)
+				if err != nil {
+					return nil, err
+				}
+				if err := current.set(c.Key, c.To); err != nil {
+					return nil, err
+				}
+				c.From = from
 			}
 			if c.At.IsZero() {
 				c.At = now
 			}
-			c.From = from
 			p.Changes = append(p.Changes, c)
 		}
 		if _, err := config.FromPins(current.Roles); err != nil {
@@ -137,6 +145,20 @@ func AppendPinChanges(runDir string, cs []PinChange) error {
 		}
 		return encode(p)
 	})
+}
+
+// StepRoleKey is the key of a change that runs the step at path, its step IDs
+// from the top of the workflow (checks/repair), as another pinned role on
+// resume (J5.3). It changes no role's pin.
+func StepRoleKey(path string) string { return "steps." + path + ".role" }
+
+// StepOfRoleKey is the step path of a StepRoleKey.
+func StepOfRoleKey(key string) (string, bool) {
+	rest, ok := strings.CutPrefix(key, "steps.")
+	if !ok {
+		return "", false
+	}
+	return strings.CutSuffix(rest, ".role")
 }
 
 // Effective are the pins with every change applied, in order.

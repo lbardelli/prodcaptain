@@ -92,6 +92,20 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 		return err
 	}
 	checkLaunch := selection.Launch(allowAPIBilling, baseEnvironment, nil)
+	// A resume that recorded a pin change and failed before writing
+	// independence.json again left it stale: it is written again from the
+	// pins before any step reads it. Its content follows from the pins alone,
+	// which change only while no driver runs, so it needs no lock.
+	if _, err := os.Stat(filepath.Join(dir, selection.IndependenceFile)); err == nil {
+		if _, err := selection.WriteIndependence(dir, pins); err != nil {
+			return err
+		}
+	}
+	// The role resume --role recorded for the step the run resumes at (J5.3).
+	stepRole, err := resumeRole(dir, &state, pins)
+	if err != nil {
+		return err
+	}
 	var finishErr error
 	opts := &runner.Options{
 		SessionDir: dir, WorkingDir: run.Worktree, ProjectRoot: run.Worktree,
@@ -115,7 +129,8 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 			return drop, handoff.Discard(run.Worktree, run.ID)
 		},
 		ProcessRunner: &ProcessRunner{Context: ctx, Stdout: out, Stderr: out, Groups: func(g model.ProcessGroup, running bool) error {
-			err := recordGroup(dir, g, running)
+			err := errors.Join(recordGroup(dir, g, running),
+				trackInClaim(run, claim.Process{PID: g.PID, StartTime: g.StartTime}, running))
 			if err != nil {
 				fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
 			}
@@ -132,6 +147,8 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 			return endOrphans(dir)
 		},
 		NewSessionOnResume: true, // J5.3
+		ProviderChanged:    providerChanged(pins),
+		ResumeRole:         stepRole,
 	}
 	if beforeLock != nil {
 		beforeLock()
@@ -156,15 +173,53 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 	self := identity(os.Getpid())
 	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
 		l.Status, l.StatusReason, l.Park, l.Driver, l.Groups = model.StatusRunning, "", nil, &self, nil
+		l.PinChangesApplied = len(pins.Changes) // this driver applies them
 	}); err != nil {
 		fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
 	}
+	// A claim the run holds already records this driver too, as its run
+	// folder may be lost while it runs (J5.5).
+	driver := claim.Process{PID: self.PID, StartTime: self.StartTime}
+	if err := trackInClaim(run, driver, true); err != nil {
+		fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
+	}
+	defer func() {
+		if err := trackInClaim(run, driver, false); err != nil {
+			fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
+		}
+	}()
 	result := runner.ExecuteFromHandle(h, opts)
 	fmt.Fprintf(out, "prodcaptain: run %s ended: %s\n", run.ID, result)
 	if finishErr != nil {
 		return fmt.Errorf("the run ended (%s), but its end was not fully recorded; run prodcaptain stop %s to finish recording it: %w", result, run.ID, finishErr)
 	}
 	return nil
+}
+
+// trackInClaim records p among the processes of the run, or removes it, in
+// the claim of its worktree, when the run holds that claim (claim.Track).
+func trackInClaim(run Run, p claim.Process, running bool) error {
+	gitDir, err := claim.GitDir(run.Worktree)
+	if errors.Is(err, claim.ErrNoCheckout) {
+		return nil // no checkout: no claim to record it in
+	}
+	if err != nil {
+		return err
+	}
+	return claim.Track(gitDir, run.ID, p, running)
+}
+
+// providerChanged names the roles whose provider the pins' changes moved.
+func providerChanged(p profile.Pins) map[string]bool {
+	out := map[string]bool{}
+	for _, c := range p.Changes {
+		if role, ok := strings.CutPrefix(c.Key, "roles."); ok {
+			if role, ok = strings.CutSuffix(role, ".provider"); ok && c.From != c.To {
+				out[role] = true
+			}
+		}
+	}
+	return out
 }
 
 // writeClosedMarker closes a run whose lock the caller holds. It is a variable

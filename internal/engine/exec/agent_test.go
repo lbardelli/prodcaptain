@@ -789,6 +789,69 @@ func TestExecuteAgentStep(t *testing.T) {
 		})
 	}
 
+	// J5.3: a step never gives a session one CLI made to another CLI, whatever
+	// its strategy: its role now on Codex, it starts a new session there. The
+	// records of the steps that made the session stay. A session whose CLI is
+	// not recorded is not continued by a role whose provider the pins changed.
+	// One the same CLI made is continued.
+	for _, tc := range []struct {
+		name    string
+		session model.SessionStrategy
+		made    string // the CLI recorded as the session's maker; "" for none
+		changed bool   // the pins changed the provider of the session's role
+		resumed bool
+	}{
+		{name: "resume", session: model.SessionResume, made: "claude"},
+		{name: "inherit", session: model.SessionInherit, made: "claude"},
+		{name: "named", session: "reviewer", made: "claude"},
+		{name: "resume, maker not recorded, provider changed", session: model.SessionResume, changed: true},
+		{name: "resume, made by codex", session: model.SessionResume, made: "codex", changed: true, resumed: true},
+		{name: "resume, maker not recorded, provider kept", session: model.SessionResume, resumed: true},
+	} {
+		t.Run("a codex step and an earlier session: "+tc.name, func(t *testing.T) {
+			const newThread = "codex-new-thread"
+			parent := makeCtx()
+			parent.SessionIDs["earlier"] = earlier
+			parent.SessionProfiles["earlier"] = "implementer"
+			parent.LastSessionStepID = "earlier"
+			if tc.made != "" {
+				parent.SessionCLIs[earlier] = tc.made
+			}
+			if tc.changed {
+				parent.ProviderChanged = map[string]bool{"implementer": true}
+			}
+			if model.IsNamedSession(tc.session) {
+				parent.NamedSessions[string(tc.session)] = earlier
+			}
+			ctx := parent
+			if tc.session == model.SessionInherit {
+				ctx = model.NewSubWorkflowContext(parent, &model.SubWorkflowContextOptions{StepID: "sub", WorkflowFile: "sub.yaml"})
+			}
+			step := model.Step{ID: "repair", Mode: model.ModeAutonomous, Prompt: "repair", Session: tc.session, CLI: "codex"}
+			out := `{"type":"thread.started","thread_id":"` + newThread + `"}` + "\n"
+			if tc.resumed {
+				out = `{"type":"thread.started","thread_id":"` + earlier + `"}` + "\n"
+			}
+			runner := &mockRunner{results: []ProcessResult{{ExitCode: 0, Stdout: out}}}
+			if outcome, err := ExecuteAgentStep(&step, ctx, runner, &mockLogger{}); err != nil || outcome != OutcomeSuccess {
+				t.Fatalf("ExecuteAgentStep() = (%q, %v), want success", outcome, err)
+			}
+			args := runner.calls[0]
+			if continued := containsArg(args, "resume") || containsArg(args, earlier); continued != tc.resumed {
+				t.Fatalf("codex args = %v; want the session %s continued: %v", args, earlier, tc.resumed)
+			}
+			if parent.SessionIDs["earlier"] != earlier || parent.SessionProfiles["earlier"] != "implementer" {
+				t.Errorf("the earlier step's records = %v, %v; want them kept", parent.SessionIDs, parent.SessionProfiles)
+			}
+			if !tc.resumed && parent.SessionCLIs[newThread] != "codex" {
+				t.Errorf("session CLIs = %v; want the new session recorded as codex's", parent.SessionCLIs)
+			}
+			if tc.made != "" && parent.SessionCLIs[earlier] != tc.made {
+				t.Errorf("session CLIs = %v; want %s still %s's", parent.SessionCLIs, earlier, tc.made)
+			}
+		})
+	}
+
 	// A tolerated failure counts as completed, as the runner counts it. A loop
 	// iteration's step path is the same in every iteration, so a resume of the
 	// next iteration continues the session the tolerated iteration left.

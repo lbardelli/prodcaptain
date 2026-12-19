@@ -67,6 +67,9 @@ type Options struct {
 	// a new session when it is session: new, instead of attaching to the one
 	// its interrupted attempt started. Completed steps keep their sessions.
 	NewSessionOnResume bool
+	// ResumeRole, when set, is the pinned role the first agent step a resume
+	// re-enters runs as, in place of its own (J5.3).
+	ResumeRole string
 	// preparedHash is the hash of the workflows a resume was prepared from.
 	preparedHash string
 	// Context is the run's context. Canceling it stops the run: the running
@@ -92,6 +95,12 @@ type Options struct {
 	// StartedSessions restores the sessions unfinished attempts started, so
 	// a resume does not reattach a step to its own (J5.3).
 	StartedSessions map[string]string
+	// SessionCLIs restores the CLI each agent session was created by, so a
+	// role that now runs on another CLI does not continue it (J5.3).
+	SessionCLIs map[string]string
+	// ProviderChanged names the roles whose provider the run's pins changed;
+	// they continue no session whose CLI is not recorded.
+	ProviderChanged map[string]bool
 	// AgentLaunch is called before every agent process starts: the billing
 	// check and environment cleanup. Nil launches every agent as it is.
 	AgentLaunch model.AgentLaunchFunc
@@ -638,6 +647,8 @@ func buildExecutionContext(
 		NamedSessions:            opts.NamedSessions,
 		NamedSessionDecls:        opts.NamedSessionDecls,
 		StartedSessions:          opts.StartedSessions,
+		SessionCLIs:              opts.SessionCLIs,
+		ProviderChanged:          opts.ProviderChanged,
 		UIStepHandler:            opts.UIStepHandler,
 	})
 	if opts.ChildState != nil {
@@ -659,6 +670,7 @@ func buildExecutionContext(
 	if opts.From != "" {
 		ctx.WorkflowResumed = true
 		ctx.NewSessionOnResume = opts.NewSessionOnResume
+		ctx.ResumeRole = opts.ResumeRole
 	}
 	return auditLogger, metricsCollector, ctx, nil
 }
@@ -1177,6 +1189,7 @@ func initialRunState(workflow *model.Workflow, rs *runState, opts *Options) *mod
 			NamedSessions:      copyMap(rs.ctx.NamedSessions),
 			NamedSessionDecls:  copyMap(rs.ctx.NamedSessionDecls),
 			StartedSessions:    copyMap(rs.ctx.StartedSessions),
+			SessionCLIs:        copyMap(rs.ctx.SessionCLIs),
 			Child:              opts.ChildState,
 			InteractiveAttempt: opts.InteractiveAttempt,
 		},
@@ -1277,6 +1290,7 @@ func writeStepState(step *model.Step, ctx *model.ExecutionContext, workflow *mod
 		NamedSessions:      copyMap(ctx.NamedSessions),
 		NamedSessionDecls:  copyMap(ctx.NamedSessionDecls),
 		StartedSessions:    copyMap(ctx.StartedSessions),
+		SessionCLIs:        copyMap(ctx.SessionCLIs),
 		Completed:          completed,
 		Iteration:          iteration,
 		LoopVar:            loopVar,

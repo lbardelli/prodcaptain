@@ -1,8 +1,11 @@
 package exec
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -30,7 +33,8 @@ type Children func(step *model.Step) ([]model.Step, error)
 // step of its scopes, which read its output. It is the operator's form of the
 // rewind a rerun-form repair makes: the target goes back to pending with the
 // captures of the steps before it, and the steps after it run again as the
-// sequencers reach them.
+// sequencers reach them. The steps before the node that make its inputs run
+// again first (InputsStart), so it reads them from the current revision.
 //
 // path is the node's step IDs from the top of the workflow, as the run's
 // status names its step (review/challenge). A single ID that is not a
@@ -43,20 +47,22 @@ func RewindState(state *model.RunState, steps []model.Step, path []string, child
 	if len(path) == 0 || slices.Contains(path, "") {
 		return nil, nil, fmt.Errorf("%w: name the node by its step IDs, as review/challenge", ErrRewindRefused)
 	}
-	if state.CurrentStep.Nested == nil {
+	// The position is changed only once the rewind is made.
+	top := state.CurrentStep.Nested
+	if top == nil {
 		if state.CurrentStep.StepID == "" {
 			return nil, nil, fmt.Errorf("%w: the run has not started", ErrRewindRefused)
 		}
-		state.CurrentStep = model.CurrentStep{Nested: &model.NestedStepState{StepID: state.CurrentStep.StepID}}
+		top = &model.NestedStepState{StepID: state.CurrentStep.StepID}
 	}
 	if len(path) == 1 && indexOfStep(steps, path[0]) < 0 {
-		found, err := findInChain(state.CurrentStep.Nested, steps, path[0], children)
+		found, err := findInChain(top, steps, path[0], children)
 		if err != nil {
 			return nil, nil, err
 		}
 		path = found
 	}
-	entry, scope := state.CurrentStep.Nested, steps
+	entry, scope := top, steps
 	for depth, id := range path {
 		target := indexOfStep(scope, id)
 		if target < 0 {
@@ -74,7 +80,8 @@ func RewindState(state *model.RunState, steps []model.Step, path []string, child
 			if node.ReadOnly == nil {
 				return nil, nil, fmt.Errorf("%w: %s is not one", ErrNotReadOnly, strings.Join(path, "/"))
 			}
-			rewindEntry(entry, node.ID)
+			rewindEntry(entry, scope[InputsStart(scope, target)].ID)
+			state.CurrentStep = model.CurrentStep{Nested: top}
 			return path, node, nil
 		}
 		// The node is inside this step: the run must still be in it.
@@ -101,6 +108,62 @@ func rewindEntry(entry *model.NestedStepState, id string) {
 	entry.StepID, entry.Completed = id, false
 	entry.Child, entry.Iteration, entry.LoopVar, entry.Budget = nil, nil, nil, nil
 	entry.Repair, entry.InteractiveAttempt, entry.PreviousStep, entry.LastAgent = nil, nil, nil, nil
+}
+
+// InputsStart is the index in scope of the first step a re-run of the node at
+// target runs: the earliest step before it whose capture the node reads,
+// directly or through another such step, as review-inputs and review-prompt
+// for review. Their captures describe the revision they ran on, so they run
+// again with the node, on the current one (J5.4). The search stops at an edit
+// step or a container, which only a rerun runs again: the captures made
+// before them, such as a loop pass's number, stay.
+func InputsStart(scope []model.Step, target int) int {
+	first, reads := target, captureRefs(&scope[target])
+	for i := target - 1; i >= 0; i-- {
+		step := &scope[i]
+		if isContainer(step) || isEdit(step) {
+			break
+		}
+		if (step.Capture != "" && reads[step.Capture]) || (step.OutcomeCapture != "" && reads[step.OutcomeCapture]) {
+			first = i
+			maps.Copy(reads, captureRefs(step))
+		}
+	}
+	return first
+}
+
+// captureRefRe matches a {{name}} or {{name.field}} reference, as the
+// engine interpolates them.
+var captureRefRe = regexp.MustCompile(`\{\{(\w+)(?:\.\w+)?\}\}`)
+
+// captureRefs are the names step reads through {{name}} or {{name.field}},
+// in any of its fields.
+func captureRefs(step *model.Step) map[string]bool {
+	refs := map[string]bool{}
+	data, err := json.Marshal(step)
+	if err != nil {
+		return refs
+	}
+	for _, m := range captureRefRe.FindAllSubmatch(data, -1) {
+		refs[string(m[1])] = true
+	}
+	return refs
+}
+
+// isEdit reports whether step edits the worktree: an agent step without
+// read_only, or a step whose repair runs an agent.
+func isEdit(step *model.Step) bool {
+	agent := step.StepType() == "agent" && step.ReadOnly == nil
+	repair := step.Repair != nil && (step.Repair.Prompt != "" || step.Repair.Agent != "")
+	return agent || repair
+}
+
+func isContainer(step *model.Step) bool {
+	switch step.StepType() {
+	case "loop", "group", "sub-workflow":
+		return true
+	}
+	return false
 }
 
 // findInChain is the full path of the step id in the scopes the run's

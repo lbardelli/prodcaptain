@@ -177,13 +177,19 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 
 // abandonLost is abandon for a run whose folder is lost (J5.5): when the
 // checkout the command runs in is claimed by that run, the claim is released,
-// so a new run can take the worktree. It reports whether it released one.
+// so a new run can take the worktree, once every process the claim records
+// for the run has ended. It reports whether it released one.
 func (a *app) abandonLost(id string) (runs.AbandonResult, bool, error) {
 	gitDir, err := claim.GitDir(a.path("."))
 	if err != nil {
 		return runs.AbandonResult{}, false, nil // no checkout here: no claim to release
 	}
-	released, err := claim.Release(gitDir, id)
+	released, err := claim.ReleaseEnded(gitDir, id)
+	if errors.Is(err, claim.ErrAlive) {
+		return runs.AbandonResult{}, false, &Error{Kind: KindRunActive,
+			Message: fmt.Sprintf("run %s has no run folder, but %v; it may still edit the worktree, so its claim stays", id, err),
+			Next:    "wait for those processes to end, or end them, then prodcaptain abandon " + id}
+	}
 	if err != nil || !released {
 		return runs.AbandonResult{}, false, err
 	}

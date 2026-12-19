@@ -9,8 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"prodcaptain/internal/app"
 	"prodcaptain/internal/doctor"
@@ -60,20 +63,21 @@ func init() {
 	}
 }
 
-// launchEnd ends each launch the stub claude records in $stub/launches.
+// launchEnd ends each entry the stubs record in $stub/launches.
 const launchEnd = "--- end of launch ---\n"
 
 // claudeStub answers a read-only role with $stub/answer as its structured
 // output, and otherwise runs $stub/work.sh in the worktree with $handoff set
-// to where the prompt says the handoff goes. Each launch appends its
-// arguments, one a line, to $stub/launches, then launchEnd.
+// to where the prompt says the handoff goes. Each launch appends "launch
+// claude" and its arguments, one a line, to $stub/launches, then launchEnd;
+// each sign-in status check appends "status claude", then launchEnd.
 const claudeStub = `#!/bin/sh
+stub=%s
 case "$1" in
 --version) echo '2.1.332 (stub)'; exit ;;
-auth) echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit ;;
+auth) printf 'status claude\n%%s' %s >> "$stub/launches"; echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit ;;
 esac
-stub=%s
-{ printf '%%s\n' "$@"; printf '%%s' %s; } >> "$stub/launches"
+{ echo 'launch claude'; printf '%%s\n' "$@"; printf '%%s' %s; } >> "$stub/launches"
 args=$(printf '%%s\n' "$@")
 if printf '%%s\n' "$args" | grep -qx -- --json-schema; then
   echo '{"type":"system","subtype":"init","session_id":"ro","tools":["Read","Grep","Glob","StructuredOutput"]}'
@@ -85,18 +89,28 @@ handoff=$(printf '%%s\n' "$args" | sed -n 's/^Output: write .\(.*\). as one JSON
 echo '{"type":"result","subtype":"success","result":"done"}'
 `
 
-// codexStub is a reviewer with no finding.
+// codexStub is a reviewer with no finding. As an edit role it runs
+// $stub/codex-work.sh in the worktree, with $args its arguments, one a line.
+// It records its launches and sign-in status checks in $stub/launches, as
+// claudeStub does.
 const codexStub = `#!/bin/sh
+stub=%s
 case "$1" in
 --version) echo 'codex-cli 0.177.4'; exit ;;
-login) echo 'Logged in using ChatGPT'; exit ;;
+login) printf 'status codex\n%%s' %s >> "$stub/launches"; echo 'Logged in using ChatGPT'; exit ;;
 esac
+{ echo 'launch codex'; printf '%%s\n' "$@"; printf '%%s' %s; } >> "$stub/launches"
+args=$(printf '%%s\n' "$@")
 out=
 while [ $# -gt 0 ]; do
   if [ "$1" = -o ]; then out=$2; fi
   shift
 done
-echo '{"reviewed":null,"findings":[],"assumptions":[],"follow_ups":[]}' > "$out"
+if [ -n "$out" ]; then
+  echo '{"reviewed":null,"findings":[],"assumptions":[],"follow_ups":[]}' > "$out"
+elif [ -e "$stub/codex-work.sh" ]; then
+  . "$stub/codex-work.sh"
+fi
 echo '{"type":"thread.started","thread_id":"t-1"}'
 echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 `
@@ -132,8 +146,8 @@ func newProject(t *testing.T, fields string) *project {
 	p := &project{worktree: worktree, remote: remote, home: filepath.Join(root, "home"), stub: filepath.Join(root, "stub")}
 	w, _ := json.Marshal(worktree)
 	write(t, filepath.Join(p.home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, `+fields+`}`, 0o600)
-	write(t, filepath.Join(p.stub, "claude"), fmt.Sprintf(claudeStub, quote(p.stub), quote(launchEnd)), 0o755)
-	write(t, filepath.Join(p.stub, "codex"), codexStub, 0o755)
+	write(t, filepath.Join(p.stub, "claude"), fmt.Sprintf(claudeStub, quote(p.stub), quote(launchEnd), quote(launchEnd)), 0o755)
+	write(t, filepath.Join(p.stub, "codex"), fmt.Sprintf(codexStub, quote(p.stub), quote(launchEnd), quote(launchEnd)), 0o755)
 	p.env = gittest.Env(append(selection.CleanEnv(os.Environ(), false),
 		runs.CLIEnv+"=1", "HOME="+root, "PRODCAPTAIN_HOME="+p.home,
 		"PRODCAPTAIN_CLAUDE="+filepath.Join(p.stub, "claude"), "PRODCAPTAIN_CODEX="+filepath.Join(p.stub, "codex"), "GH_TOKEN=secret"))
@@ -241,6 +255,40 @@ func (p *project) launches(t *testing.T) []string {
 		t.Fatal(err)
 	}
 	return strings.SplitAfter(strings.TrimSuffix(string(data), launchEnd), launchEnd)
+}
+
+// agentLaunches are the launches of the stub provider's agents, in order.
+func (p *project) agentLaunches(t *testing.T, provider string) []string {
+	t.Helper()
+	var out []string
+	for _, l := range p.launches(t) {
+		if strings.HasPrefix(l, "launch "+provider+"\n") {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// wantBillingChecked fails unless every agent launch so far came right after
+// a sign-in status check on the provider that launched it (P9).
+func (p *project) wantBillingChecked(t *testing.T) {
+	t.Helper()
+	log := p.launches(t)
+	n := 0
+	for i, l := range log {
+		provider, ok := strings.CutPrefix(strings.SplitN(l, "\n", 2)[0], "launch ")
+		if !ok {
+			continue
+		}
+		n++
+		if i == 0 || !strings.HasPrefix(log[i-1], "status "+provider+"\n") {
+			t.Errorf("launch %d, on %s, came after %q; want it right after a sign-in status check on %s\nlog:\n%s",
+				i, provider, strings.SplitN(log[max(i-1, 0)], "\n", 2)[0], provider, strings.Join(log, ""))
+		}
+	}
+	if n == 0 {
+		t.Error("no agent launched")
+	}
 }
 
 // readOnlyLaunches are the launches of a read-only role.
@@ -414,19 +462,204 @@ func TestResumeOnOtherProviderRecorded(t *testing.T) {
 		t.Fatalf("independence = %+v; want it independent once the challenger is on codex", ind)
 	}
 
+	// A retry of a resume whose pin change is recorded already, as after one
+	// that failed once it had recorded it, writes independence.json again,
+	// whether it is missing or stale.
+	if err := os.Remove(filepath.Join(r.Dir, selection.IndependenceFile)); err != nil {
+		t.Fatal(err)
+	}
+	p.ok(t, "resume", r.ID, "--role", "challenger", "--provider", "codex", "--model", "gpt-5.2-codex", "--wait")
+	if ind := independence(); ind.Status != selection.Independent || ind.Challenger.CLI != "codex" || ind.Reviewer.CLI != "claude" {
+		t.Fatalf("independence = %+v after a retry; want it written again from the pins", ind)
+	}
+	write(t, filepath.Join(r.Dir, selection.IndependenceFile), `{"v":1,"status":"reduced","reason":"stale"}`, 0o600)
+	p.ok(t, "resume", r.ID, "--role", "reviewer", "--provider", "claude", "--wait")
+	if ind := independence(); ind.Status != selection.Independent || ind.Reviewer.CLI != "claude" || ind.Challenger.CLI != "codex" {
+		t.Fatalf("independence = %+v after a retry; want the stale one replaced from the pins", ind)
+	}
+	if c := changes(); len(c) != 5 {
+		t.Fatalf("the retries recorded changes: %+v; want the five there were", c)
+	}
+	// So does a plain resume after such a failure: the driver writes it again
+	// from the pins before any step reads it.
+	write(t, filepath.Join(r.Dir, selection.IndependenceFile), `{"v":1,"status":"reduced","reason":"stale"}`, 0o600)
+	p.ok(t, "resume", r.ID, "--wait")
+	if ind := independence(); ind.Status != selection.Independent || ind.Reviewer.CLI != "claude" || ind.Challenger.CLI != "codex" {
+		t.Fatalf("independence = %+v after a plain resume; want the stale one replaced from the pins", ind)
+	}
+
+	// --role alone runs the incomplete agent step as that role, on its pins:
+	// the drafter's node, run again, as the reviewer, now on claude with
+	// sonnet. A role of the other permission class is refused, and nothing
+	// changes; so is a step that is not an agent step (above).
+	before = state(t, r)
+	if e := p.prodcaptain(t, "resume", r.ID, "--from", "read-only/draft", "--role", "implementer"); e.Error == nil ||
+		e.Error.Kind != app.KindInvalidInput || !strings.Contains(e.Error.Message, "read-only") {
+		t.Fatalf("resume --role implementer on a read-only step = %+v; want an input error naming its class", e.Error)
+	}
+	if c := changes(); len(c) != 5 || state(t, r) != before {
+		t.Fatalf("a refused --role recorded %+v, or changed the state", c)
+	}
+	// As a resume that failed once it had recorded the step's role left it:
+	// recorded in the pins, with the state not yet moved back. Its retry
+	// finds the role pending, records nothing again, and runs the step as it.
+	if err := profile.AppendPinChanges(r.Dir, []profile.PinChange{{Key: profile.StepRoleKey("read-only/draft"), From: "drafter", To: "reviewer",
+		Reason: "prodcaptain resume --role reviewer: read-only/draft runs as reviewer"}}); err != nil {
+		t.Fatal(err)
+	}
+	asReviewer := p.ok(t, "resume", r.ID, "--from", "read-only/draft", "--role", "reviewer", "--wait").Result.Info
+	want(t, asReviewer, string(model.ParkBlocked), "read-only/handoff", "the inputs are missing")
+	if ro := p.readOnlyLaunches(t); len(ro) != 2 || !strings.HasPrefix(ro[1], "launch claude\n") || !strings.Contains(ro[1], "--model\nsonnet\n") {
+		t.Fatalf("read-only launches %q; want the second one the reviewer's: claude with --model sonnet", ro)
+	}
+	c = changes()
+	if last := c[len(c)-1]; len(c) != 6 || last.Key != profile.StepRoleKey("read-only/draft") || last.From != "drafter" || last.To != "reviewer" ||
+		last.At.IsZero() || !strings.Contains(last.Reason, "--role reviewer") {
+		t.Fatalf("changes = %+v; want the draft step's role drafter -> reviewer recorded last", c)
+	}
+
 	// The role a step runs as gets its new pin: the drafter, run again.
 	write(t, filepath.Join(p.stub, "answer"), handoffJSON("done", "Read the code."), 0o600)
 	done := p.ok(t, "resume", r.ID, "--from", "read-only/draft", "--role", "drafter", "--model", "haiku", "--wait").Result.Info
 	want(t, done, runs.Completed, "", "")
 	launches := p.readOnlyLaunches(t)
-	if len(launches) != 2 || !strings.Contains(launches[1], "--model\nhaiku\n") || strings.Contains(launches[0], "haiku") {
-		t.Errorf("drafter launches %q; want the second one with --model haiku", launches)
+	if len(launches) != 3 || !strings.Contains(launches[2], "--model\nhaiku\n") || strings.Contains(launches[0]+launches[1], "haiku") {
+		t.Errorf("read-only launches %q; want the third one, the drafter's, with --model haiku", launches)
 	}
 	pins := p.ok(t, "status", r.ID).Result.Pins
 	effective := pins.Effective()
-	if len(pins.Changes) != 6 || pins.Roles["reviewer"].Provider != "codex" || effective.Roles["drafter"].Model != "haiku" ||
+	if len(pins.Changes) != 7 || pins.Roles["reviewer"].Provider != "codex" || effective.Roles["drafter"].Model != "haiku" ||
 		effective.Roles["reviewer"] != (config.RolePin{Provider: "claude", Model: "sonnet"}) {
-		t.Errorf("status pins = %+v; want the first pins kept, and the six changes", pins)
+		t.Errorf("status pins = %+v; want the first pins kept, and the seven changes", pins)
+	}
+
+	// P9: every launch, the reviewer's on claude after its move included,
+	// came right after the billing check on its provider.
+	p.wantBillingChecked(t)
+}
+
+// J5.3, P9: develop-issue fails at the checks' repair, which continues the
+// implementer's Claude session, and resumes with the implementer moved to
+// Codex. The repair starts a new Codex session instead of giving Codex the
+// Claude session, fixes the check, and the run completes. Every launch came
+// right after the billing check on its provider.
+func TestResumeRepairOnOtherProvider(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `"lifecycle": "active", "context": {"docs": []}, "github": {"repo": "o/r", "base_branch": "main"},
+  "checks": [{"id": "says-fixed", "command": "grep -q fixed a.txt", "required": true, "timeout_s": 60}]`)
+	// Claude implements without fixing a.txt, and its repair crashes.
+	write(t, filepath.Join(p.stub, "work.sh"), "if printf '%s\\n' \"$args\" | grep -qx -- --resume; then exit 1; fi\n"+
+		"printf '%s' '"+handoffJSON("done", "Wrote a.txt.")+"' > \"$handoff\"\n", 0o600)
+	// Codex repairs: it fixes a.txt and writes the handoff again where the
+	// repair prompt says.
+	write(t, filepath.Join(p.stub, "codex-work.sh"), "echo fixed > a.txt\n"+
+		"handoff=$(printf '%s\\n' \"$args\" | sed -n 's/^Then write your handoff again at \\(.*\\), as the first prompt asked.*/\\1/p')\n"+
+		"mkdir -p \"$(dirname \"$handoff\")\"\nprintf '%s' '"+handoffJSON("done", "Made a.txt say fixed.")+"' > \"$handoff\"\n", 0o600)
+	write(t, filepath.Join(p.stub, "answer"), `{"decisions":[]}`, 0o600)
+	p.github(t, "[]", "[]")
+
+	failed := p.start(t, "develop-issue", "issue=7", "--wait")
+	want(t, failed, runs.Failed, "checks/repair", "")
+	claude := p.agentLaunches(t, "claude")
+	if len(claude) != 2 || !strings.Contains(claude[1], "--resume\n") {
+		t.Fatalf("claude launches %q; want the implementer, then its repair resuming its session", claude)
+	}
+	_, after, _ := strings.Cut(claude[0], "--session-id\n")
+	session, _, _ := strings.Cut(after, "\n")
+	if session == "" || !strings.Contains(claude[1], "--resume\n"+session+"\n") {
+		t.Fatalf("the repair %q does not resume the implementer's session %s", claude[1], session)
+	}
+
+	done := p.ok(t, "resume", failed.ID, "--role", "implementer", "--provider", "codex", "--wait").Result.Info
+	want(t, done, runs.Completed, "", "")
+	var repair string
+	for _, l := range p.agentLaunches(t, "codex") {
+		if strings.Contains(l, "Then write your handoff again at ") {
+			repair = l
+		}
+	}
+	if repair == "" || strings.Contains(repair, "\nresume\n") || strings.Contains(repair, session) {
+		t.Fatalf("the codex repair launch %q; want one that starts a new session, not Claude's %s", repair, session)
+	}
+	if n := len(p.agentLaunches(t, "claude")); n != 3 {
+		t.Errorf("%d claude launches; want the two before the resume and the challenger's", n)
+	}
+	pins, err := profile.ReadPins(failed.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := pins.Changes; len(c) != 1 || c[0].Key != "roles.implementer.provider" || c[0].From != "claude" || c[0].To != "codex" {
+		t.Errorf("changes = %+v; want the implementer moved from claude to codex", c)
+	}
+	p.wantBillingChecked(t)
+}
+
+// J5.5: the run folder of an edit run is lost while its agent edits. Its
+// claim records its driver and the agent's process group, so abandon by the
+// run's ID refuses to release the claim while they run, naming them. Once
+// they have ended, as the refusal says, abandon releases it.
+func TestAbandonLostRunWaitsForItsProcesses(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `"lifecycle": "inception", "context": {"docs": []},
+  "checks": [{"id": "go-test", "command": "true", "required": true, "timeout_s": 60}]`)
+	// The implementer edits, then works on, for at most a minute.
+	write(t, filepath.Join(p.stub, "work.sh"), "echo notes > notes.md\ntouch \"$stub/editing\"\n"+
+		"i=0\nwhile [ ! -e \"$stub/done\" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n", 0o600)
+	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(p.stub, "done"), nil, 0o600) })
+	r := p.start(t, "run-skill", "skill=research-codebase")
+	gitDir, err := claim.GitDir(p.worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var owner claim.Owner
+	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		_, editing := os.Stat(filepath.Join(p.stub, "editing"))
+		if owner, err = claim.Holder(gitDir); editing == nil && err == nil && len(owner.Processes) >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			log, _ := os.ReadFile(filepath.Join(r.Dir, runs.DriverLog))
+			t.Fatalf("the agent is not editing with its processes in the claim: %+v (%v)\ndriver.log:\n%s", owner, err, log)
+		}
+	}
+	if owner.RunID != r.ID {
+		t.Fatalf("the claim is %+v; want run %s's", owner, r.ID)
+	}
+	if err := os.RemoveAll(r.Dir); err != nil {
+		t.Fatal(err)
+	}
+
+	e := p.prodcaptain(t, "abandon", r.ID)
+	if e.Error == nil || e.Error.Kind != app.KindRunActive || !strings.Contains(e.Error.Next, "prodcaptain abandon "+r.ID) {
+		t.Fatalf("abandon while the run's processes run = %+v; want %s, then abandon again", e.Error, app.KindRunActive)
+	}
+	for _, proc := range owner.Processes {
+		if !strings.Contains(e.Error.Message, strconv.Itoa(proc.PID)) {
+			t.Errorf("the refusal %q does not name PID %d", e.Error.Message, proc.PID)
+		}
+	}
+	if held, err := claim.Holder(gitDir); err != nil || held.RunID != r.ID {
+		t.Fatalf("after the refusal the claim is %+v (%v); want it still the run's", held, err)
+	}
+
+	// As the refusal says: end them, then abandon again.
+	for _, proc := range owner.Processes {
+		_ = syscall.Kill(proc.PID, syscall.SIGKILL)
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		e = p.prodcaptain(t, "abandon", r.ID)
+		if e.Error == nil {
+			break
+		}
+		if e.Error.Kind != app.KindRunActive || time.Now().After(deadline) {
+			t.Fatalf("abandon once the processes were ended = %+v; want the claim released", e.Error)
+		}
+	}
+	if !e.Result.ClaimReleased || e.Result.Status != runs.Abandoned {
+		t.Fatalf("abandon = %+v; want it abandoned with its claim released", e.Result)
+	}
+	if _, err := claim.Holder(gitDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the claim is still there (%v)", err)
 	}
 }
 

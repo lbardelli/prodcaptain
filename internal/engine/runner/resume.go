@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"prodcaptain/internal/engine/audit"
@@ -149,6 +150,7 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		ResumeSnapshot:         snapshot,
 		CheckLocked:            opts.CheckLocked,
 		NewSessionOnResume:     opts.NewSessionOnResume,
+		ResumeRole:             opts.ResumeRole,
 		preparedHash:           hash,
 		IntakeHandoffContents:  state.IntakeHandoffContents,
 		IntakeHandoffDelivered: intakeHandoffDelivered,
@@ -165,6 +167,8 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		NamedSessions:          resumeState.namedSessions,
 		NamedSessionDecls:      resumeState.namedSessionDecls,
 		StartedSessions:        resumeState.startedSessions,
+		SessionCLIs:            resumeState.sessionCLIs,
+		ProviderChanged:        opts.ProviderChanged,
 		ChildState:             resumeState.childState,
 		Crashes:                state.Crashes,
 		PreviousStep:           previousStep,
@@ -211,6 +215,7 @@ type restoredResumeContext struct {
 	namedSessions     map[string]string
 	namedSessionDecls map[string]string
 	startedSessions   map[string]string
+	sessionCLIs       map[string]string
 	childState        *model.NestedStepState
 	completed         bool
 	lastAgent         *model.ExecutionRef
@@ -231,6 +236,7 @@ func restoreResumeContext(state *model.RunState) restoredResumeContext {
 		namedSessions:     nested.NamedSessions,
 		namedSessionDecls: nested.NamedSessionDecls,
 		startedSessions:   nested.StartedSessions,
+		sessionCLIs:       nested.SessionCLIs,
 		completed:         nested.Completed,
 		lastAgent:         nested.LastAgent,
 		repairFrame:       nested.Repair,
@@ -311,10 +317,24 @@ func Rewind(stateFilePath, from string) (model.RunState, string, error) {
 	if resumeAlreadyCompleted(stateFilePath, &state) {
 		return state, "", ErrAlreadyCompleted
 	}
-	runDir := filepath.Dir(stateFilePath)
-	workflow, err := loadRecordedWorkflow(runDir, state.WorkflowFile)
+	steps, children, err := recordedSteps(filepath.Dir(stateFilePath), &state)
 	if err != nil {
 		return state, "", err
+	}
+	path, _, err := exec.RewindState(&state, steps, strings.Split(from, "/"), children)
+	if err != nil {
+		return state, "", err
+	}
+	return state, strings.Join(path, "/"), nil
+}
+
+// recordedSteps are the steps of the workflow the run in runDir records, and
+// the steps of each of its containers, its sub-workflows reloaded from the
+// run's snapshot.
+func recordedSteps(runDir string, state *model.RunState) ([]model.Step, exec.Children, error) {
+	workflow, err := loadRecordedWorkflow(runDir, state.WorkflowFile)
+	if err != nil {
+		return nil, nil, err
 	}
 	// Each step's workflow file, so a sub-workflow is found beside the
 	// workflow that names it.
@@ -342,11 +362,97 @@ func Rewind(stateFilePath, from string) (model.RunState, string, error) {
 		note(sub.Steps, file)
 		return sub.Steps, nil
 	}
-	path, _, err := exec.RewindState(&state, workflow.Steps, strings.Split(from, "/"), children)
+	return workflow.Steps, children, nil
+}
+
+// Position is the step a resume of a run runs first: its path from the top of
+// the workflow (checks/repair), the step, and, for an agent step, the pinned
+// role it runs as.
+type Position struct {
+	Path string
+	Step *model.Step
+	Role string
+}
+
+// IncompleteStep is the step the run in state, whose state file is at
+// stateFilePath, is at: the one a resume runs first. A run between two steps
+// is at the one it completed. A run at the first of the steps that make a
+// read-only node's inputs, where a rewind to the node leaves it
+// (exec.InputsStart), is at the node: the first agent step it runs.
+func IncompleteStep(stateFilePath string, state *model.RunState) (Position, error) {
+	steps, children, err := recordedSteps(filepath.Dir(stateFilePath), state)
 	if err != nil {
-		return state, "", err
+		return Position{}, err
 	}
-	return state, strings.Join(path, "/"), nil
+	entry := state.CurrentStep.Nested
+	if entry == nil {
+		entry = &model.NestedStepState{StepID: state.CurrentStep.StepID}
+	}
+	var path []string
+	var sessions *model.NestedStepState // the deepest scope that records its sessions
+	for {
+		at := slices.IndexFunc(steps, func(s model.Step) bool { return s.ID == entry.StepID })
+		if at < 0 {
+			return Position{}, fmt.Errorf("the run's position %q is not a step of its workflow", entry.StepID)
+		}
+		if entry.LastSessionStepID != "" {
+			sessions = entry
+		}
+		step := &steps[at]
+		if !entry.Completed && step.StepType() != "agent" {
+			if node := inputsOf(steps, at); node >= 0 {
+				step = &steps[node]
+			}
+		}
+		path = append(path, step.ID)
+		if entry.Child == nil || entry.Completed || step.StepType() == "agent" {
+			pos := Position{Path: strings.Join(path, "/"), Step: step}
+			if step.StepType() == "agent" {
+				pos.Role = stepRole(step, state, sessions)
+			}
+			return pos, nil
+		}
+		if steps, err = children(step); err != nil {
+			return Position{}, err
+		}
+		entry = entry.Child
+	}
+}
+
+// inputsOf is the index in steps of the read-only node whose inputs start
+// at the step at index at: the first agent step after it, when it is
+// read-only and its inputs start there; -1 otherwise.
+func inputsOf(steps []model.Step, at int) int {
+	for i := at + 1; i < len(steps); i++ {
+		if steps[i].StepType() != "agent" {
+			continue
+		}
+		if steps[i].ReadOnly != nil && exec.InputsStart(steps, i) == at {
+			return i
+		}
+		return -1
+	}
+	return -1
+}
+
+// stepRole is the role an agent step runs as, as the engine resolves it: its
+// agent for a new session, a named session's declared one, or for one it
+// continues, that of the step that started the session.
+func stepRole(step *model.Step, state *model.RunState, sessions *model.NestedStepState) string {
+	switch {
+	case model.IsNamedSession(step.Session):
+		if top := state.CurrentStep.Nested; top != nil {
+			return top.NamedSessionDecls[string(step.Session)]
+		}
+		return ""
+	case step.Session == model.SessionResume || step.Session == model.SessionInherit:
+		if sessions != nil {
+			return sessions.SessionProfiles[sessions.LastSessionStepID]
+		}
+		return ""
+	default:
+		return step.Agent
+	}
 }
 
 // ResumeWorkflow resumes a workflow from a state file.

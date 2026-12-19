@@ -169,6 +169,14 @@ type ExecutionContext struct {
 	// started, rather than continued. A resume never reattaches the step to it
 	// (J5.3). Shared by reference, like NamedSessions.
 	StartedSessions map[string]string
+	// SessionCLIs maps an agent session ID to the CLI that created it, so a
+	// step whose role now runs on another CLI never continues it (J5.3).
+	// Shared by reference, like NamedSessions.
+	SessionCLIs map[string]string
+	// ProviderChanged names the roles whose provider the run's pins changed.
+	// Such a role continues no session whose CLI is not recorded. Shared by
+	// reference, like NamedSessions.
+	ProviderChanged map[string]bool
 
 	NestingPath   []NestingSegment
 	ParentContext *ExecutionContext
@@ -250,6 +258,12 @@ type ExecutionContext struct {
 	// WorkflowResumed start a new session, instead of attaching to the one
 	// its interrupted attempt started.
 	NewSessionOnResume bool
+	// ResumeRole, when set, is the pinned role the agent step that consumes
+	// WorkflowResumed runs as, in place of its own (J5.3). That step clears it.
+	ResumeRole string
+	// StepRole is the role the agent step running in this context runs as,
+	// in place of its own, while it runs; "" for its own.
+	StepRole string
 
 	// SuspendHook is called just before an interactive step takes over the
 	// terminal. Nil in non-TUI callers (tests, library use).
@@ -317,6 +331,8 @@ type RootContextOptions struct {
 	NamedSessions            map[string]string
 	NamedSessionDecls        map[string]string
 	StartedSessions          map[string]string
+	SessionCLIs              map[string]string
+	ProviderChanged          map[string]bool
 	UIStepHandler            func(*UIStepRequest) (UIStepResult, error)
 }
 
@@ -357,6 +373,11 @@ func NewRootContext(opts *RootContextOptions) *ExecutionContext {
 		startedSessions[k] = v
 	}
 
+	sessionCLIs := make(map[string]string)
+	for k, v := range opts.SessionCLIs {
+		sessionCLIs[k] = v
+	}
+
 	return &ExecutionContext{
 		ExecutionSessionID:       opts.ExecutionSessionID,
 		Params:                   params,
@@ -390,6 +411,8 @@ func NewRootContext(opts *RootContextOptions) *ExecutionContext {
 		NamedSessions:            namedSessions,
 		NamedSessionDecls:        namedSessionDecls,
 		StartedSessions:          startedSessions,
+		SessionCLIs:              sessionCLIs,
+		ProviderChanged:          opts.ProviderChanged,
 		UIStepHandler:            opts.UIStepHandler,
 	}
 }
@@ -563,6 +586,7 @@ func NewLoopIterationContext(parent *ExecutionContext, opts LoopIterationOptions
 		InteractiveAttempt:       parent.InteractiveAttempt,
 		WorkflowResumed:          parent.WorkflowResumed,
 		NewSessionOnResume:       parent.NewSessionOnResume,
+		ResumeRole:               parent.ResumeRole,
 		FlushState:               parent.FlushState,
 		SuspendHook:              parent.SuspendHook,
 		ResumeHook:               parent.ResumeHook,
@@ -573,6 +597,8 @@ func NewLoopIterationContext(parent *ExecutionContext, opts LoopIterationOptions
 		NamedSessions:     parent.NamedSessions,
 		NamedSessionDecls: parent.NamedSessionDecls,
 		StartedSessions:   parent.StartedSessions,
+		SessionCLIs:       parent.SessionCLIs,
+		ProviderChanged:   parent.ProviderChanged,
 	}
 }
 
@@ -626,6 +652,7 @@ func NewRepairAttemptContext(owner *ExecutionContext, checkID string, attempt in
 		InteractiveAttempt:       owner.InteractiveAttempt,
 		WorkflowResumed:          owner.WorkflowResumed,
 		NewSessionOnResume:       owner.NewSessionOnResume,
+		ResumeRole:               owner.ResumeRole,
 		FlushState:               owner.FlushState,
 		SuspendHook:              owner.SuspendHook,
 		ResumeHook:               owner.ResumeHook,
@@ -634,6 +661,8 @@ func NewRepairAttemptContext(owner *ExecutionContext, checkID string, attempt in
 		NamedSessions:            owner.NamedSessions,
 		NamedSessionDecls:        owner.NamedSessionDecls,
 		StartedSessions:          owner.StartedSessions,
+		SessionCLIs:              owner.SessionCLIs,
+		ProviderChanged:          owner.ProviderChanged,
 	}
 }
 
@@ -711,6 +740,7 @@ func NewSubWorkflowContext(parent *ExecutionContext, opts *SubWorkflowContextOpt
 		InteractiveAttempt:       parent.InteractiveAttempt,
 		WorkflowResumed:          parent.WorkflowResumed,
 		NewSessionOnResume:       parent.NewSessionOnResume,
+		ResumeRole:               parent.ResumeRole,
 		FlushState:               parent.FlushState,
 		SuspendHook:              parent.SuspendHook,
 		ResumeHook:               parent.ResumeHook,
@@ -721,5 +751,7 @@ func NewSubWorkflowContext(parent *ExecutionContext, opts *SubWorkflowContextOpt
 		NamedSessions:     parent.NamedSessions,
 		NamedSessionDecls: parent.NamedSessionDecls,
 		StartedSessions:   parent.StartedSessions,
+		SessionCLIs:       parent.SessionCLIs,
+		ProviderChanged:   parent.ProviderChanged,
 	}
 }

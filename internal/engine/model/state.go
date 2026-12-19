@@ -25,8 +25,10 @@ type NestedStepState struct {
 	NamedSessionDecls map[string]string `json:"namedSessionDecls,omitempty"`
 	// StartedSessions is root-level too: see ExecutionContext.StartedSessions.
 	StartedSessions map[string]string `json:"startedSessions,omitempty"`
-	Completed       bool              `json:"completed,omitempty"`
-	Iteration       *int              `json:"iteration,omitempty"`
+	// SessionCLIs is root-level too: see ExecutionContext.SessionCLIs.
+	SessionCLIs map[string]string `json:"sessionClis,omitempty"`
+	Completed   bool              `json:"completed,omitempty"`
+	Iteration   *int              `json:"iteration,omitempty"`
 	// LoopVar is the binding for the iteration named by Iteration.
 	LoopVar            map[string]string           `json:"loopVar,omitempty"`
 	Child              *NestedStepState            `json:"child"`
@@ -193,6 +195,12 @@ type Lifecycle struct {
 	// end. After a crash they are the orphans that stop and resume end, each
 	// only while its leader's start time still matches.
 	Groups []ProcessGroup `json:"groups,omitempty"`
+	// PinChangesApplied is how many of the run's pin changes a driver has
+	// applied. A step role that `prodcaptain resume --role` recorded after them
+	// is the role the incomplete agent step runs as when the run resumes
+	// (J5.3): pins.json is its only record, so a resume that failed once it
+	// had recorded it still runs the step as that role.
+	PinChangesApplied int `json:"pin_changes_applied,omitempty"`
 }
 
 // ProcessIdentity names one process across PID reuse: its PID and its start

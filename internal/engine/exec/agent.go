@@ -68,6 +68,9 @@ const autonomyPreamble = "You are running autonomously with no human in the loop
 // a named session, or the session-originating step's profile for resume/inherit.
 // Returns empty when the profile cannot be determined (e.g. no prior session).
 func stepProfileName(step *model.Step, ctx *model.ExecutionContext) string {
+	if ctx.StepRole != "" {
+		return ctx.StepRole // resume --role (J5.3)
+	}
 	switch {
 	case step.Session == model.SessionNew:
 		return step.Agent
@@ -146,6 +149,14 @@ func ExecuteAgentStep(
 ) (StepOutcome, error) {
 	if step.Prompt == "" {
 		return OutcomeFailed, nil
+	}
+	// The step a resume re-enters runs as the role the resume named, once.
+	if ctx.WorkflowResumed && ctx.ResumeRole != "" {
+		ctx.StepRole = ctx.ResumeRole
+		defer func() { ctx.StepRole = "" }()
+		for c := ctx; c != nil; c = c.ParentContext {
+			c.ResumeRole = ""
+		}
 	}
 	// Resolved once for the launch and for the session lookups, as a CLI files
 	// its sessions under the folder it runs in.
@@ -231,7 +242,7 @@ func ExecuteAgentStep(
 
 	// Persist knowable session IDs before spawn so interruption cannot orphan
 	// the native session. CLI-assigned IDs are stored after discovery instead.
-	recordSessionOnSpawn(step, ctx, sessionID, isResume)
+	recordSessionOnSpawn(step, ctx, sessionID, cliName, isResume)
 
 	agentInvocation := buildWorkflowAgentInvocation(
 		step, ctx, adapter, args, spawnEnv, prefix, invocationContext, cliName, resolvedModel, profile.Effort, sessionID, isResume, log,
@@ -280,7 +291,7 @@ func finishAgentStep(
 	runErr error,
 	log Logger,
 ) (StepOutcome, error) {
-	discoveredID := storeDiscoveredSession(step, ctx, invocation.DiscoveredSessionID, isResume, log)
+	discoveredID := storeDiscoveredSession(step, ctx, invocation.DiscoveredSessionID, cliName, isResume, log)
 	if runErr == nil && (invocation.Outcome == OutcomeSuccess || toleratedFailure(step, invocation.Outcome)) {
 		// The step completed, a tolerated failure included, as the runner
 		// counts it: later steps and loop iterations may continue its session.
@@ -490,6 +501,11 @@ func resolveAdapterAndSession(
 	if isResume && ctx.WorkflowResumed && ctx.NewSessionOnResume && dropStartedSession(step, ctx, sessionID) {
 		sessionID, isResume = "", false
 	}
+	// A session another CLI created is not continued: the step starts a new
+	// one on its own CLI (J5.3). The records of the steps that made it stay.
+	if isResume && !sessionOnCLI(step, ctx, sessionID, cliName) {
+		sessionID, isResume = "", false
+	}
 
 	// Re-entering a session:new step on workflow resume: the session ID was
 	// persisted by recordSessionOnSpawn before the prior run aborted. Reuse
@@ -503,7 +519,7 @@ func resolveAdapterAndSession(
 	// A run that starts a new session on resume (J5.3) skips this for the
 	// step the resume re-enters.
 	if !isResume && step.Session == model.SessionNew && (!ctx.WorkflowResumed || !ctx.NewSessionOnResume) {
-		if persisted := ctx.SessionIDs[step.ID]; persisted != "" {
+		if persisted := ctx.SessionIDs[step.ID]; persisted != "" && sessionOnCLI(step, ctx, persisted, cliName) {
 			if store, ok := adapter.(agentcli.SessionStore); ok {
 				sessionID = persisted
 				isResume = store.SessionExists(persisted, step.Workdir)
@@ -533,6 +549,30 @@ func resolveAdapterAndSession(
 	}
 
 	return adapter, cliName, sessionID, isResume, nil
+}
+
+// sessionOnCLI reports whether cliName may be given the session sessionID:
+// the CLI recorded as its creator is cliName or, when none is recorded, the
+// pins have not changed the provider of the role the step runs as.
+func sessionOnCLI(step *model.Step, ctx *model.ExecutionContext, sessionID, cliName string) bool {
+	if created, ok := ctx.SessionCLIs[sessionID]; ok {
+		return created == cliName
+	}
+	return !ctx.ProviderChanged[stepProfileName(step, ctx)]
+}
+
+// recordSessionCLI records cliName as the CLI of the session sessionID, once:
+// a session continued keeps the CLI that created it.
+func recordSessionCLI(ctx *model.ExecutionContext, sessionID, cliName string) {
+	if sessionID == "" || cliName == "" {
+		return
+	}
+	if ctx.SessionCLIs == nil {
+		ctx.SessionCLIs = make(map[string]string)
+	}
+	if _, ok := ctx.SessionCLIs[sessionID]; !ok {
+		ctx.SessionCLIs[sessionID] = cliName
+	}
 }
 
 // buildStepInvocation constructs the CLI invocation args, the adapter's
@@ -929,11 +969,12 @@ func isToolDisallowedLine(line string) bool {
 // before the agent process runs, so a kill mid-step does not orphan the
 // session. It is a no-op when sessionID is empty (Codex fresh sessions discover
 // the ID post-hoc).
-func recordSessionOnSpawn(step *model.Step, ctx *model.ExecutionContext, sessionID string, isResume bool) {
+func recordSessionOnSpawn(step *model.Step, ctx *model.ExecutionContext, sessionID, cliName string, isResume bool) {
 	if sessionID == "" {
 		return
 	}
 	recordStartedSession(step, ctx, sessionID, isResume)
+	recordSessionCLI(ctx, sessionID, cliName)
 	ctx.SessionIDs[step.ID] = sessionID
 	if profile := stepProfileName(step, ctx); profile != "" {
 		ctx.SessionProfiles[step.ID] = profile
@@ -953,12 +994,13 @@ func recordSessionOnSpawn(step *model.Step, ctx *model.ExecutionContext, session
 func storeDiscoveredSession(
 	step *model.Step,
 	ctx *model.ExecutionContext,
-	discoveredID string,
+	discoveredID, cliName string,
 	isResume bool,
 	log Logger,
 ) string {
 	if discoveredID != "" {
 		recordStartedSession(step, ctx, discoveredID, isResume)
+		recordSessionCLI(ctx, discoveredID, cliName)
 		ctx.SessionIDs[step.ID] = discoveredID
 		// stepProfileName reads from the pre-advance LastSessionStepID, so call
 		// it before advancing below. Propagates the profile so resume after

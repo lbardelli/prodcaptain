@@ -193,8 +193,9 @@ type Changes struct {
 	// workflow, as the run's status names its step (review/challenge), or one
 	// step ID of a scope the run is in.
 	From string
-	// Role is the pinned role whose Provider or Model changes (J5.3). Each
-	// change is recorded in the run's pins.
+	// Role is the pinned role whose Provider or Model changes (J5.3); given
+	// alone, it is the role the incomplete agent step runs as. Each change is
+	// recorded in the run's pins.
 	Role, Provider, Model string
 }
 
@@ -205,7 +206,7 @@ var ErrInvalidChange = errors.New("invalid resume")
 // ResumeWith is Resume after the changes c: under the run lock, and only while
 // the run still has the state Resume read, it records each pin change and
 // moves the run's position back to c.From through the engine's rewind. A
-// provider or model change of the reviewer or the challenger writes the run's
+// change naming the reviewer or the challenger writes the run's
 // independence.json again. A change that is refused changes nothing.
 func ResumeWith(dir string, c Changes, o LaunchOptions) (Info, error) {
 	info, err := Status(dir)
@@ -256,6 +257,24 @@ func change(dir string, info Info, c Changes) (string, error) {
 		}
 		rewound = &state
 	}
+	// --role alone: the incomplete agent step runs as that role.
+	if c.Role != "" && c.Provider == "" && c.Model == "" {
+		state := rewound
+		if state == nil {
+			current, err := stateio.ReadState(filepath.Join(dir, StateFile))
+			if err != nil {
+				return "", err
+			}
+			state = &current
+		}
+		roleChange, err := stepRoleChange(dir, state, c.Role)
+		if err != nil {
+			return "", err
+		}
+		if roleChange != nil {
+			pins = append(pins, *roleChange)
+		}
+	}
 	if len(pins) > 0 {
 		if err := profile.AppendPinChanges(dir, pins); err != nil {
 			return "", fmt.Errorf("%w: %w", ErrInvalidChange, err)
@@ -269,7 +288,10 @@ func change(dir string, info Info, c Changes) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(pins) > 0 && (c.Role == "reviewer" || c.Role == "challenger") {
+	// Written again whenever the reviewer or the challenger is named, so a
+	// retry of a resume that recorded its pin change and then failed leaves
+	// it matching the pins.
+	if c.Role == "reviewer" || c.Role == "challenger" {
 		now, err := profile.ReadPins(dir)
 		if err != nil {
 			return "", err
@@ -292,9 +314,6 @@ func pinChanges(dir string, c Changes) ([]profile.PinChange, error) {
 		}
 		return nil, nil
 	}
-	if c.Provider == "" && c.Model == "" {
-		return nil, fmt.Errorf("%w: --role %s needs --provider or --model", ErrInvalidChange, c.Role)
-	}
 	pins, err := profile.ReadPins(dir)
 	if err != nil {
 		return nil, err
@@ -302,6 +321,9 @@ func pinChanges(dir string, c Changes) ([]profile.PinChange, error) {
 	pin, err := selection.Role(pins, c.Role)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidChange, err)
+	}
+	if c.Provider == "" && c.Model == "" {
+		return nil, nil // the role runs the incomplete step: stepRoleChange
 	}
 	key := "roles." + c.Role + "."
 	reason := "prodcaptain resume --role " + c.Role
@@ -317,6 +339,74 @@ func pinChanges(dir string, c Changes) ([]profile.PinChange, error) {
 		out = append(out, profile.PinChange{Key: key + "model", To: c.Model, Reason: reason + " --model " + c.Model})
 	}
 	return out, nil
+}
+
+// stepRoleChange is the pin change that runs the incomplete step of the run
+// in dir, whose state is state, as role (J5.3); nil when it runs as role
+// already. It refuses a step that is not an agent step, and a role whose
+// permission class, read-only or edit, is not the step's.
+func stepRoleChange(dir string, state *model.RunState, role string) (*profile.PinChange, error) {
+	pos, err := runner.IncompleteStep(filepath.Join(dir, StateFile), state)
+	if err != nil {
+		return nil, fmt.Errorf("%w: --role %s: %w", ErrInvalidChange, role, err)
+	}
+	if pos.Step.StepType() != "agent" {
+		return nil, fmt.Errorf("%w: --role %s: the incomplete step %s is not an agent step; name --provider or --model to change the role's pin",
+			ErrInvalidChange, role, pos.Path)
+	}
+	readOnly, class := pos.Step.ReadOnly != nil, selection.EditRoles
+	if readOnly {
+		class = selection.ReadOnlyRoles
+	}
+	if !slices.Contains(class, role) {
+		return nil, fmt.Errorf("%w: --role %s: the incomplete step %s runs as a role of class %s (%s)",
+			ErrInvalidChange, role, pos.Path, map[bool]string{true: "read-only", false: "edit"}[readOnly], strings.Join(class, ", "))
+	}
+	pins, err := profile.ReadPins(dir)
+	if err != nil {
+		return nil, err
+	}
+	// A retry of a resume that recorded the role and then failed finds it
+	// pending, and records nothing again.
+	current := pos.Role
+	if path, pending := pendingStepRole(pins, state); path == pos.Path {
+		current = pending
+	}
+	if current == role {
+		return nil, nil
+	}
+	return &profile.PinChange{Key: profile.StepRoleKey(pos.Path), From: current, To: role,
+		Reason: "prodcaptain resume --role " + role + ": " + pos.Path + " runs as " + role}, nil
+}
+
+// pendingStepRole is the last step role `resume --role` recorded in pins
+// after the changes a driver of the run in state has applied, and the path of
+// its step; both "" when there is none.
+func pendingStepRole(pins profile.Pins, state *model.RunState) (path, role string) {
+	applied := min(max(state.PinChangesApplied, 0), len(pins.Changes))
+	for _, c := range pins.Changes[applied:] {
+		if p, ok := profile.StepOfRoleKey(c.Key); ok {
+			path, role = p, c.To
+		}
+	}
+	return path, role
+}
+
+// resumeRole is the role the step a driver of the run in dir runs first
+// takes in place of its own: the pending step role, when it names that step.
+func resumeRole(dir string, state *model.RunState, pins profile.Pins) (string, error) {
+	path, role := pendingStepRole(pins, state)
+	if path == "" {
+		return "", nil
+	}
+	pos, err := runner.IncompleteStep(filepath.Join(dir, StateFile), state)
+	if err != nil {
+		return "", fmt.Errorf("the step role %s recorded for %s: %w", role, path, err)
+	}
+	if pos.Path != path {
+		return "", nil
+	}
+	return role, nil
 }
 
 // Rerun starts a new run of the run in dir's workflow, with its parameters,
