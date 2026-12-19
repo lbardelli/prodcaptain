@@ -44,7 +44,19 @@ func groupSurvives(s *engine.AgentGroupSupervisor) error {
 	return fmt.Errorf("%w: injected", engine.ErrAgentGroupSurvived)
 }
 
+// CLIEnv makes the test binary act as prodcaptain, through CLIMain. The driver
+// that prodcaptain starts is the same binary and inherits it, so it acts as
+// prodcaptain too, with every built-in registered.
+const CLIEnv = "PRODCAPTAIN_TEST_CLI"
+
+// CLIMain is prodcaptain's main. The package's external tests set it, as they
+// may import the app, which imports this package.
+var CLIMain func(args []string) int
+
 func TestMain(m *testing.M) {
+	if os.Getenv(CLIEnv) != "" && CLIMain != nil {
+		os.Exit(CLIMain(os.Args[1:]))
+	}
 	if dir := os.Getenv(driverEnv); dir != "" {
 		os.Exit(drive(dir))
 	}

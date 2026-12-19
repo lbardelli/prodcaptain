@@ -3,6 +3,7 @@ package runs
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,8 +13,11 @@ import (
 	"prodcaptain/internal/engine/interactive"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/runlock"
+	"prodcaptain/internal/engine/runner"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/factory/selection"
+	"prodcaptain/internal/profile"
 )
 
 // Refusals of the run commands. Each wraps the run's ID.
@@ -179,6 +183,31 @@ func driverPID(dir string) (int, error) {
 // seen here, ends the process groups an earlier driver left, and re-runs the
 // incomplete step from the run's snapshot.
 func Resume(dir string, o LaunchOptions) (Info, error) {
+	return ResumeWith(dir, Changes{}, o)
+}
+
+// Changes are what a resume changes before the run continues.
+type Changes struct {
+	// From is a read-only node to run again (J5.4), with every later step of
+	// its scopes, which read its output: its step IDs from the top of the
+	// workflow, as the run's status names its step (review/challenge), or one
+	// step ID of a scope the run is in.
+	From string
+	// Role is the pinned role whose Provider or Model changes (J5.3). Each
+	// change is recorded in the run's pins.
+	Role, Provider, Model string
+}
+
+// ErrInvalidChange refuses a resume whose changes can't be made. Nothing is
+// changed and nothing runs.
+var ErrInvalidChange = errors.New("invalid resume")
+
+// ResumeWith is Resume after the changes c: under the run lock, and only while
+// the run still has the state Resume read, it records each pin change and
+// moves the run's position back to c.From through the engine's rewind. A
+// provider or model change of the reviewer or the challenger writes the run's
+// independence.json again. A change that is refused changes nothing.
+func ResumeWith(dir string, c Changes, o LaunchOptions) (Info, error) {
 	info, err := Status(dir)
 	if err != nil {
 		return info, err
@@ -186,17 +215,121 @@ func Resume(dir string, o LaunchOptions) (Info, error) {
 	if err := allow(info, ActionResume); err != nil {
 		return info, err
 	}
-	return launch(dir, info.stamp, o)
+	seen := info.stamp
+	if c != (Changes{}) {
+		if seen, err = change(dir, info, c); err != nil {
+			return info, err
+		}
+	}
+	return launch(dir, seen, o)
+}
+
+// change makes the changes c to the run info describes, which the run lock
+// fences from any driver, and returns the stamp of the state it leaves. The
+// state is written even when only the pins change, so a driver launched from
+// the state seen before is refused, and none runs on the old pins.
+func change(dir string, info Info, c Changes) (string, error) {
+	pins, err := pinChanges(dir, c)
+	if err != nil {
+		return "", err
+	}
+	active, err := runlock.Acquire(dir)
+	if err != nil {
+		return "", fmt.Errorf("lock the run: %w", err)
+	}
+	if active > 0 {
+		return "", fmt.Errorf("%w (PID %d)", ErrRunning, active)
+	}
+	defer runlock.Delete(dir)
+	s, err := readSnapshot(dir)
+	if err != nil {
+		return "", err
+	}
+	if s.stamp != info.stamp {
+		return "", fmt.Errorf("the run %s changed while it was being resumed; nothing was changed: retry", info.ID)
+	}
+	var rewound *model.RunState
+	if c.From != "" {
+		state, _, err := runner.Rewind(filepath.Join(dir, StateFile), c.From)
+		if err != nil {
+			return "", fmt.Errorf("%w: --from %s: %w", ErrInvalidChange, c.From, err)
+		}
+		rewound = &state
+	}
+	if len(pins) > 0 {
+		if err := profile.AppendPinChanges(dir, pins); err != nil {
+			return "", fmt.Errorf("%w: %w", ErrInvalidChange, err)
+		}
+	}
+	if rewound != nil {
+		err = stateio.WriteState(rewound, dir)
+	} else {
+		err = stateio.UpdateLifecycle(dir, func(*model.Lifecycle) {})
+	}
+	if err != nil {
+		return "", err
+	}
+	if len(pins) > 0 && (c.Role == "reviewer" || c.Role == "challenger") {
+		now, err := profile.ReadPins(dir)
+		if err != nil {
+			return "", err
+		}
+		if _, err := selection.WriteIndependence(dir, now); err != nil {
+			return "", err
+		}
+	}
+	return stateStamp(dir)
+}
+
+// pinChanges are the pin changes c makes to the run in dir: its role's
+// provider and model, each only when it differs. A provider change with no
+// model leaves the model to the new provider's default, as a model pinned for
+// one provider names nothing on the other; that is recorded too.
+func pinChanges(dir string, c Changes) ([]profile.PinChange, error) {
+	if c.Role == "" {
+		if c.Provider != "" || c.Model != "" {
+			return nil, fmt.Errorf("%w: --provider and --model need --role <role>, the role whose pin changes", ErrInvalidChange)
+		}
+		return nil, nil
+	}
+	if c.Provider == "" && c.Model == "" {
+		return nil, fmt.Errorf("%w: --role %s needs --provider or --model", ErrInvalidChange, c.Role)
+	}
+	pins, err := profile.ReadPins(dir)
+	if err != nil {
+		return nil, err
+	}
+	pin, err := selection.Role(pins, c.Role)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidChange, err)
+	}
+	key := "roles." + c.Role + "."
+	reason := "prodcaptain resume --role " + c.Role
+	var out []profile.PinChange
+	if c.Provider != "" && c.Provider != pin.Provider {
+		out = append(out, profile.PinChange{Key: key + "provider", To: c.Provider, Reason: reason + " --provider " + c.Provider})
+		if c.Model == "" && pin.Model != "" {
+			out = append(out, profile.PinChange{Key: key + "model", To: "",
+				Reason: reason + " --provider " + c.Provider + ": " + pin.Model + " was pinned for " + pin.Provider + ", so " + c.Provider + " runs its default model"})
+		}
+	}
+	if c.Model != "" && c.Model != pin.Model {
+		out = append(out, profile.PinChange{Key: key + "model", To: c.Model, Reason: reason + " --model " + c.Model})
+	}
+	return out, nil
 }
 
 // Rerun starts a new run of the run in dir's workflow, with its parameters,
 // project and worktree, from the content and pins in spec. Once it has checked
 // what the new run starts from and run its prerequisites, it ends the process
 // groups the old run still records, and creates no run when one can't be
-// ended: it would share the worktree with the new run's steps. The new run
-// names the old one as its parent. The built-in steps find what the old run
-// left in git and on GitHub, and reuse it. Once the new run exists, the Info
-// returned is the new run's, even when its launch fails; before, it is empty.
+// ended: it would share the worktree with the new run's steps. A stopped or
+// failed run is abandoned first (J5.5): it is closed for good and its worktree
+// claim is released, so the new run can take it; an abandoned run's claim is
+// released again, should its abandon have left it. The new run names the old
+// one as its parent. The built-in steps find what the old run left in git and
+// on GitHub, and reuse it. Once the new run exists, the Info returned is the
+// new run's, even when its launch fails; before, it is empty.
 func Rerun(dir string, spec Spec, o LaunchOptions) (Info, error) {
 	info, err := Status(dir)
 	if err != nil {
@@ -210,10 +343,19 @@ func Rerun(dir string, spec Spec, o LaunchOptions) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	if groups, err := recordedGroups(dir); err != nil {
-		return Info{}, err
-	} else if len(groups) > 0 {
-		if err := settle(dir, ActionRerun, func(*model.Lifecycle) {}); err != nil {
+	switch info.Status {
+	case Stopped, Failed, Abandoned:
+		// Abandon ends the groups a stopped or failed run still records.
+		if info.Status == Abandoned {
+			if err := endRecordedGroups(dir); err != nil {
+				return Info{}, err
+			}
+		}
+		if _, err := Abandon(dir); err != nil {
+			return Info{}, err
+		}
+	default:
+		if err := endRecordedGroups(dir); err != nil {
 			return Info{}, err
 		}
 	}
@@ -226,6 +368,16 @@ func Rerun(dir string, spec Spec, o LaunchOptions) (Info, error) {
 		launched.Run, launched.Dir = run, newDir
 	}
 	return launched, err
+}
+
+// endRecordedGroups ends the process groups the run in dir still records,
+// under its lock, while its status still allows a rerun.
+func endRecordedGroups(dir string) error {
+	groups, err := recordedGroups(dir)
+	if err != nil || len(groups) == 0 {
+		return err
+	}
+	return settle(dir, ActionRerun, func(*model.Lifecycle) {})
 }
 
 // AbandonResult is what abandon did.

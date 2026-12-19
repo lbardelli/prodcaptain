@@ -1342,6 +1342,15 @@ func TestRerunEndsRecordedGroups(t *testing.T) {
 			again, err := rerun()
 			wantStatus(t, again, err, Completed)
 			wantOut(t, f, "ran\n")
+			// J5.5: a stopped or failed run is abandoned, then re-run; a
+			// completed one stays completed.
+			wantOld := map[model.RunStatus]string{model.StatusCompleted: Completed}[status]
+			if wantOld == "" {
+				wantOld = Abandoned
+			}
+			if old, err := Status(dir); err != nil || old.Status != wantOld {
+				t.Errorf("after the rerun the old run is %q, %v; want %s", old.Status, err, wantOld)
+			}
 
 			record(group)
 			before := lifecycle(t, dir)

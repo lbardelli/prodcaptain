@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"prodcaptain/internal/engine/audit"
+	"prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/engine/loader"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/runlock"
@@ -294,6 +296,57 @@ func resumeInteractiveAttempt(state *model.RunState) *model.InteractiveAttemptMe
 		return nil
 	}
 	return state.CurrentStep.Nested.InteractiveAttempt
+}
+
+// Rewind is the run's state at stateFilePath with its position moved back to
+// the read-only node from (exec.RewindState), so a resume runs that node again
+// and every later step of its scopes. It writes nothing: the caller, holding
+// the run lock, writes the state it returns with stateio.WriteState. It also
+// returns the node's full path. A completed run has no position to move.
+func Rewind(stateFilePath, from string) (model.RunState, string, error) {
+	state, err := stateio.ReadState(stateFilePath)
+	if err != nil {
+		return state, "", err
+	}
+	if resumeAlreadyCompleted(stateFilePath, &state) {
+		return state, "", ErrAlreadyCompleted
+	}
+	runDir := filepath.Dir(stateFilePath)
+	workflow, err := loadRecordedWorkflow(runDir, state.WorkflowFile)
+	if err != nil {
+		return state, "", err
+	}
+	// Each step's workflow file, so a sub-workflow is found beside the
+	// workflow that names it.
+	files := map[*model.Step]string{}
+	var note func(steps []model.Step, file string)
+	note = func(steps []model.Step, file string) {
+		for i := range steps {
+			files[&steps[i]] = file
+			note(steps[i].Steps, file)
+		}
+	}
+	note(workflow.Steps, state.WorkflowFile)
+	children := func(step *model.Step) ([]model.Step, error) {
+		if step.Workflow == "" {
+			return step.Steps, nil
+		}
+		if strings.Contains(step.Workflow, "{{") {
+			return nil, fmt.Errorf("%w: step %s names its sub-workflow with a template", exec.ErrRewindRefused, step.ID)
+		}
+		file := loader.ResolveRelativeWorkflowPath(files[step], step.Workflow)
+		sub, err := loadCheckedWorkflow(runDir, file, loader.Options{})
+		if err != nil {
+			return nil, fmt.Errorf("cannot reload sub-workflow %s: %w", step.Workflow, err)
+		}
+		note(sub.Steps, file)
+		return sub.Steps, nil
+	}
+	path, _, err := exec.RewindState(&state, workflow.Steps, strings.Split(from, "/"), children)
+	if err != nil {
+		return state, "", err
+	}
+	return state, strings.Join(path, "/"), nil
 }
 
 // ResumeWorkflow resumes a workflow from a state file.

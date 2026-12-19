@@ -100,6 +100,13 @@ func ReadPins(runDir string) (Pins, error) {
 // the run started with stay as they were written. The change's From is the
 // value the pins had until now.
 func AppendPinChange(runDir string, c PinChange) error {
+	return AppendPinChanges(runDir, []PinChange{c})
+}
+
+// AppendPinChanges records changes as AppendPinChange does, in order, all or
+// none: the pins they leave must still build an agent for every role, so a
+// provider and the model for it change together.
+func AppendPinChanges(runDir string, cs []PinChange) error {
 	path := filepath.Join(runDir, PinsFile)
 	return update(path, path+".lock", func(old []byte) ([]byte, error) {
 		if old == nil {
@@ -110,21 +117,24 @@ func AppendPinChange(runDir string, c PinChange) error {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 		current := p.Effective()
-		from, err := current.get(c.Key)
-		if err != nil {
-			return nil, err
-		}
-		if err := current.set(c.Key, c.To); err != nil {
-			return nil, err
+		now := time.Now().UTC()
+		for _, c := range cs {
+			from, err := current.get(c.Key)
+			if err != nil {
+				return nil, err
+			}
+			if err := current.set(c.Key, c.To); err != nil {
+				return nil, err
+			}
+			if c.At.IsZero() {
+				c.At = now
+			}
+			c.From = from
+			p.Changes = append(p.Changes, c)
 		}
 		if _, err := config.FromPins(current.Roles); err != nil {
 			return nil, err
 		}
-		if c.At.IsZero() {
-			c.At = time.Now().UTC()
-		}
-		c.From = from
-		p.Changes = append(p.Changes, c)
 		return encode(p)
 	})
 }

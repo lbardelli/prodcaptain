@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -237,6 +238,101 @@ func TestBillingRefusalStopsTheLaunch(t *testing.T) {
 	}
 	if len(runner.agents) != 0 {
 		t.Fatalf("a refused launch started the agent: %v", runner.agents[0].Args)
+	}
+}
+
+// providerStatus answers each provider's sign-in status command with its own
+// answer, and records each call.
+type providerStatus struct {
+	answers map[string]statusStub
+	calls   []string
+}
+
+func (s *providerStatus) run(_ context.Context, _ []string, name string, args ...string) (int, string, string, error) {
+	s.calls = append(s.calls, name+" "+strings.Join(args, " "))
+	a := s.answers[name]
+	return a.exit, a.stdout, "", a.err
+}
+
+// TestBillingPerRole: P9. Before every agent launch, for every role, the
+// billing check runs on the provider the run's pins give that role, with each
+// later change applied: a role moved to another provider on resume is checked,
+// and launched, on that one. A refused check stops that role's launch only.
+func TestBillingPerRole(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	pins := profile.NewPins(profile.Defaults(), []byte(`{"id": "p"}`))
+	roles := slices.Sorted(maps.Keys(pins.Roles))
+	signedIn := map[string]statusStub{Claude: {stdout: claudeSubscription}, Codex: {stdout: codexSubscription}}
+	statusOf := map[string]string{Claude: "claude auth status", Codex: "codex login status"}
+
+	// launchAll runs one agent step as each role, and returns which roles
+	// launched, and the status commands run, in order.
+	launchAll := func(t *testing.T, pins profile.Pins, answers map[string]statusStub) (launched map[string]bool, calls []string) {
+		t.Helper()
+		cfg, err := config.FromPins(pins.Effective().Roles)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stub := &providerStatus{answers: answers}
+		launched = map[string]bool{}
+		for _, role := range roles {
+			runner := &recordingRunner{}
+			ctx := model.NewRootContext(&model.RootContextOptions{
+				Params: map[string]string{}, WorkflowFile: "test.yaml", ProfileStore: cfg,
+				AutonomousPermissionMode: string(EditPermissionMode),
+				AgentLaunch:              Launch(false, func() []string { return []string{"PATH=/usr/bin:/bin"} }, stub.run),
+			})
+			step := model.Step{ID: role, Agent: role, Mode: model.ModeAutonomous, Session: model.SessionNew, Prompt: "p"}
+			_, _ = engine.ExecuteAgentStep(&step, ctx, runner, quietLog{})
+			if len(runner.agents) > 1 {
+				t.Fatalf("%s launched %d agents", role, len(runner.agents))
+			}
+			if len(runner.agents) == 1 {
+				launched[role] = true
+				// Codex runs as `codex exec`; Claude has no exec.
+				want := pins.Effective().Roles[role].Provider
+				if got := map[bool]string{true: Codex, false: Claude}[slices.Contains(runner.agents[0].Args, "exec")]; got != want {
+					t.Errorf("%s launched %s, want %s: %v", role, got, want, runner.agents[0].Args)
+				}
+			}
+		}
+		return launched, stub.calls
+	}
+	wantChecks := func(t *testing.T, pins profile.Pins, calls []string) {
+		t.Helper()
+		var want []string
+		for _, role := range roles {
+			want = append(want, statusOf[pins.Effective().Roles[role].Provider])
+		}
+		if !slices.Equal(calls, want) {
+			t.Errorf("billing checks %q; want one before each launch, on its role's provider: %q", calls, want)
+		}
+	}
+
+	launched, calls := launchAll(t, pins, signedIn)
+	wantChecks(t, pins, calls)
+	if len(launched) != len(roles) || !slices.Contains(roles, "reviewer") {
+		t.Fatalf("launched %v; want every role of %v", launched, roles)
+	}
+
+	// The reviewer moved to Claude on resume is checked on Claude.
+	moved := pins
+	moved.Changes = []profile.PinChange{{Key: "roles.reviewer.provider", From: Codex, To: Claude}}
+	launched, calls = launchAll(t, moved, signedIn)
+	wantChecks(t, moved, calls)
+	if len(launched) != len(roles) {
+		t.Fatalf("launched %v after the move; want every role", launched)
+	}
+
+	// Codex signed in with an API key: only the Codex role is refused, after
+	// its own check.
+	apiKey := map[string]statusStub{Claude: {stdout: claudeSubscription}, Codex: {stdout: "Logged in using an API key - sk-***\n"}}
+	launched, calls = launchAll(t, pins, apiKey)
+	wantChecks(t, pins, calls)
+	for _, role := range roles {
+		if refused := pins.Roles[role].Provider == Codex; launched[role] == refused {
+			t.Errorf("%s on %s launched = %v; want refused only on Codex", role, pins.Roles[role].Provider, launched[role])
+		}
 	}
 }
 
