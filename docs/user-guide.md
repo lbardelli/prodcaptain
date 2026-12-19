@@ -66,6 +66,10 @@ This build doesn't check the agent CLIs' sign-ins or billing yet.
 
 `prodcaptain doctor --leak-check` runs only the leak check. It searches ProdCaptain's shipped folders for the names of your projects, taken from your profiles and from a `leak-terms.txt` beside them, in `~/.prodcaptain` and in Old Factory's `~/.factory`. Without any term it reports `NOT RUN`, which is never a pass.
 
+### Installing Codex at the pinned version
+
+The reviewer runs on Codex by default, so `develop-issue` and `review-pr` need it unless you move the reviewer to Claude Code (`roles.reviewer.cli`). This build doesn't install Codex for you. Install version 0.177.4, the one ProdCaptain is tested with, by Codex's official install instructions, so that `codex` is on your `PATH`; the copy inside the VS Code OpenAI extension isn't used. Then sign in with your ChatGPT plan with `codex login`. `prodcaptain doctor` shows the version it found under `tool.codex`, and the billing check before each launch checks the sign-in.
+
 ## Importing a profile
 
 A profile tells ProdCaptain about one project: its folder, contract documents, checks, agents and GitHub settings. It is the file `~/.prodcaptain/projects/<id>.json`, and it is never committed.
@@ -219,6 +223,34 @@ Every reviewing role is read-only, and starts a new session:
 4. The cycles stop when every accepted finding is resolved. After `budgets.remediation` cycles (default 2, ceiling 20) with findings still unresolved, the run fails with `remediation_budget_exhausted`, the unresolved IDs in `summary.json`, and the next action.
 
 The run folder keeps each step's record: `findings.json`, `review-cycle.json`, and for each cycle `remediation-<n>.json`. The roles' answers are in `answers/`: the reviewer's `review.json`, the challenger's `decisions.json` and each cycle's `verification-<n>.json`.
+
+### Readiness and independence
+
+After the review cycle, the run decides whether the pull request is ready. It is ready only when all of these hold:
+
+- With findings accepted, the last remediation cycle ended at HEAD with every accepted finding resolved, and its verification found nothing else. With none accepted, HEAD is still the head that was reviewed, as no verification covers a later commit.
+- A finding that cites the technology set or a `SEC-<n>` was accepted, as such a finding always is.
+- The run has recorded the pull request, and the head it pushed to it is HEAD.
+- Every required check, the secret scan included, passed on HEAD's tree under the current profile.
+
+Otherwise the step fails with `not ready:` and each problem, and `status` gives the next action. When the review cycle itself failed, read `summary.json`, then fix the pull request by hand or abandon the run.
+
+When it is ready, the run writes `readiness.json` and posts one readiness comment on the pull request. The comment starts with "Ready to merge", names the pull request and the head you approve by merging it, and lists:
+
+- each check's state on the head's tree, with a result recorded under an earlier profile shown as stale;
+- each finding with its decision, and for one accepted although the challenger rejected it, what it cites;
+- the user guide's disposition, the production evidence and the release checks still due (see [Delivery evidence](#agents-billing-and-the-worktree));
+- the assumptions and follow-ups, each with where it came from;
+- the review's independence.
+
+The comment is posted once: it carries the marker `<!-- factory:<run>:<step>:<attempt> -->`, and a resumed, re-run or lost run finds it by that marker instead of posting another.
+
+**Independence** says whether the reviewer and the challenger ran models of different families, so that one model's blind spot isn't checked by the same model. It is decided by each one's model, never by its CLI: a model whose name starts with `claude`, `opus`, `sonnet`, `haiku` or `fable` is Anthropic's; one starting with `gpt`, `chatgpt` or `o` and a digit, or containing `codex`, is OpenAI's; one starting with `gemini` is Google's. The run writes it to `independence.json`.
+
+- **Independent:** the two models are of different families.
+- **Reduced:** they share a family, or a family can't be determined. A role with no `model` set runs its CLI's default model, whose family ProdCaptain can't know, so it is reduced. To get an independent review, set `roles.reviewer.model` and `roles.challenger.model` (see [Settings and budgets](#settings-and-budgets)) to models of different families.
+
+A reduced independence never stops a run: the readiness comment shows it in bold, with the reason. After `resume --role`, `--provider` or `--model`, the run writes `independence.json` again (see [Stopping, resuming, re-running and abandoning](#stopping-resuming-re-running-and-abandoning)).
 
 ## Runs
 
