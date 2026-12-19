@@ -170,7 +170,9 @@ func Content(runDir string) (fs.FS, error) {
 // validate is handoff.validate. Its input path (optional) is the handoff,
 // relative to the worktree; by default the one Rel names. The handoff is
 // checked against the handoff schema from the run's snapshot, and a valid one
-// is copied to <run>/handoff.json:
+// is copied to the run folder, at record (optional, relative to the run
+// folder; handoff.json by default, the implementation's: a remediation's
+// goes elsewhere, so it never replaces that one):
 //
 //   - done is ok;
 //   - blocked parks the run as blocked, with the agent's reason: an
@@ -186,6 +188,13 @@ func validate(_ context.Context, in steps.Input) (steps.Result, error) {
 	}
 	if !filepath.IsLocal(rel) {
 		return steps.Result{}, fmt.Errorf("with.path %q must be a path inside the worktree", rel)
+	}
+	record := in.With["record"]
+	if record == "" {
+		record = File
+	}
+	if !filepath.IsLocal(record) {
+		return steps.Result{}, fmt.Errorf("with.record %q must be a path inside the run folder", record)
 	}
 	path := filepath.Join(in.ProjectRoot, rel)
 	again := in.AbandonThenRerun()
@@ -222,7 +231,10 @@ func validate(_ context.Context, in steps.Input) (steps.Result, error) {
 	if err := json.Unmarshal(data, &h); err != nil {
 		return invalid(err) // a repeated key, say, whose first value has the wrong type
 	}
-	if err := writeFile(filepath.Join(in.RunDir, File), data); err != nil {
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(in.RunDir, record)), 0o700); err != nil {
+		return steps.Result{}, err
+	}
+	if err := writeFile(filepath.Join(in.RunDir, record), data); err != nil {
 		return steps.Result{}, err
 	}
 	captures := map[string]string{"status": h.Status}
@@ -238,6 +250,38 @@ func validate(_ context.Context, in steps.Input) (steps.Result, error) {
 		}, nil
 	}
 	return steps.Result{Outcome: steps.OK(), Output: h, Captures: captures}, nil
+}
+
+// Blocked reports whether the handoff the run's last agent session left in
+// the worktree is a valid one with status blocked, and its reason. A missing
+// or invalid handoff is not blocked: handoff.validate fails it later.
+func Blocked(in steps.Input) (reason string, blocked bool, err error) {
+	data, err := os.ReadFile(filepath.Join(in.ProjectRoot, Rel(in.RunID()))) // #nosec G304 -- a file in the run's worktree
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read the handoff: %w", err)
+	}
+	var h Handoff
+	if json.Unmarshal(data, &h) != nil || h.Status != "blocked" {
+		return "", false, nil
+	}
+	schemas, err := Content(in.RunDir)
+	if err != nil {
+		return "", false, err
+	}
+	if err := schema.Validate(schemas, "handoff", data); err != nil {
+		var faults schema.Errors
+		if !errors.As(err, &faults) {
+			return "", false, err
+		}
+		return "", false, nil
+	}
+	if h.Reason != nil {
+		reason = *h.Reason
+	}
+	return reason, true, nil
 }
 
 // Read reads the validated handoff in a run folder.

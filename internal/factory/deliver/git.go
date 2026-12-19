@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"strings"
 
 	"prodcaptain/internal/factory/checks"
+	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/secretscan"
 	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/steps"
@@ -139,8 +141,27 @@ func IssueBranch(issue int, title string) string {
 // origin/<base>; otherwise it is created from there. The base is fetched
 // first, and never checked out. Captures: branch, head, and result (created,
 // reused or current).
+//
+// With with.pr, the branch is that pull request's head branch, as fetch.pr
+// recorded it, on the pull request's base: HEAD must then be the head
+// fetch.pr found on origin, and the ledger records the pull request and that
+// head as pushed, so a review of it delivers to it.
 func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
 	branch := d.in.With["branch"]
+	pr, err := d.number("pr")
+	if err != nil {
+		return steps.Result{}, err
+	}
+	var fetched *fetch.PR
+	if pr != 0 {
+		if fetched, err = readPR(d.in.RunDir, pr); err != nil {
+			return steps.Result{}, err
+		}
+		if branch != "" && branch != fetched.HeadBranch {
+			return steps.Result{}, fmt.Errorf("with.branch %q is not pull request #%d's head branch %s", branch, pr, fetched.HeadBranch)
+		}
+		branch, d.base = fetched.HeadBranch, fetched.Base
+	}
 	if branch == "" {
 		issue, err := d.number("issue")
 		if err != nil {
@@ -166,13 +187,35 @@ func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	local, tracking, base := "refs/heads/"+branch, "refs/remotes/origin/"+branch, "refs/remotes/origin/"+d.base
-	fetch := []string{"fetch", "--quiet", "--no-tags", "origin", "+refs/heads/" + d.base + ":" + base}
-	if origin.head != "" {
-		fetch = append(fetch, "+"+local+":"+tracking)
+	// The pull request is reviewed, and recorded as pushed, only at the head
+	// origin holds now: a branch moved, rewound or gone since fetch.pr is
+	// another revision. The head is the one the fetch below brought, as
+	// fetch.pr reads it: origin can move between ls-remote and the fetch.
+	notHead := func(at string) error {
+		return &refusal{
+			reason: fmt.Sprintf("origin/%s is %s, not at pull request #%d's head %s as the run read it", branch, at, fetched.Number, fetched.HeadSHA),
+			next:   "read the pull request again: " + d.in.AbandonThenRerun(),
+		}
 	}
-	if _, err := d.run(ctx, fetch...); err != nil {
+	if fetched != nil && origin.head == "" {
+		return steps.Result{}, notHead("gone")
+	}
+	local, tracking, base := "refs/heads/"+branch, "refs/remotes/origin/"+branch, "refs/remotes/origin/"+d.base
+	fetchArgs := []string{"fetch", "--quiet", "--no-tags", "origin", "+refs/heads/" + d.base + ":" + base}
+	if origin.head != "" {
+		fetchArgs = append(fetchArgs, "+"+local+":"+tracking)
+	}
+	if _, err := d.run(ctx, fetchArgs...); err != nil {
 		return steps.Result{}, err
+	}
+	if fetched != nil {
+		at, err := d.run(ctx, "rev-parse", "--verify", "--quiet", tracking+"^{commit}")
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if at != fetched.HeadSHA {
+			return steps.Result{}, notHead("at " + at)
+		}
 	}
 	hasLocal, err := d.holds(ctx, "show-ref", "--verify", "--quiet", local)
 	if err != nil {
@@ -199,7 +242,9 @@ func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
 	default:
 		result, switchTo = "created", []string{"switch", "--quiet", "--no-track", "-c", branch, base}
 	}
-	if result == "reused" {
+	// A pull request's branch is taken at its head, wherever its base has
+	// moved since: the review starts from their merge base.
+	if result == "reused" && fetched == nil {
 		source := local
 		if !hasLocal {
 			source = tracking
@@ -226,8 +271,34 @@ func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
+	if fetched != nil {
+		if head != fetched.HeadSHA {
+			return steps.Result{}, d.refuse("bring the branch "+branch+" back to "+fetched.HeadSHA+", the pull request's head",
+				"HEAD %s is not pull request #%d's head %s", head, fetched.Number, fetched.HeadSHA)
+		}
+		d.ledger.PR, d.ledger.Pushed = &PR{Number: fetched.Number, URL: fetched.URL}, head
+	}
 	d.ledger.Branch, d.ledger.Base = branch, d.base
 	return d.done(map[string]string{"branch": branch, "head": head, "result": result})
+}
+
+// readPR reads pull request n as fetch.pr recorded it in the run folder.
+func readPR(runDir string, n int) (*fetch.PR, error) {
+	data, err := os.ReadFile(filepath.Join(runDir, fetch.PRFile)) // #nosec G304 -- the run's own folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("no pull request is recorded in %s: run fetch.pr first", fetch.PRFile)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var pr fetch.PR
+	if err := json.Unmarshal(data, &pr); err != nil {
+		return nil, fmt.Errorf("%s: %w", fetch.PRFile, err)
+	}
+	if pr.Number != n || pr.HeadBranch == "" || pr.Base == "" || pr.HeadSHA == "" {
+		return nil, fmt.Errorf("%s records pull request #%d, not #%d with its branches and head", fetch.PRFile, pr.Number, n)
+	}
+	return &pr, nil
 }
 
 // commit is deliver.commit: it commits the worktree's candidate tree, once

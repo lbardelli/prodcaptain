@@ -72,8 +72,9 @@ func newCycleRun(t *testing.T, budget int) *cycleRun {
 	writeFile(t, filepath.Join(runDir, runs.RunFile), string(data))
 	pins := profile.Pins{
 		Roles: map[string]config.RolePin{
-			"reviewer":   {Provider: "codex", Model: "gpt-5.5"},
-			"challenger": {Provider: "claude", Model: "claude-opus-5-5"},
+			"reviewer":    {Provider: "codex", Model: "gpt-5.5"},
+			"challenger":  {Provider: "claude", Model: "claude-opus-5-5"},
+			"implementer": {Provider: "claude", Model: "claude-opus-5-5"},
 		},
 		Budgets: map[string]int{"remediation": budget},
 		Changes: []profile.PinChange{},
@@ -679,6 +680,9 @@ func TestRemediationBudgetExhausted(t *testing.T) {
 	failure, ok := res.Output.(Failure)
 	if !ok || failure.Outcome != "failed" || !slices.Equal(failure.Unresolved, []string{f1}) || failure.Next != res.Outcome.Next {
 		t.Errorf("output = %#v, want the failure with unresolved [%s] and the next action", res.Output, f1)
+	}
+	if res.Captures["done"] != "false" || res.Captures["unresolved"] != f1 {
+		t.Errorf("captures = %v, want not done with %s unresolved, for the loop's break_if", res.Captures, f1)
 	}
 	s := r.summaryAt(t, SummaryFile)
 	if s.Outcome != "failed" || s.Reason == nil || !strings.HasPrefix(*s.Reason, BudgetExhausted) || !slices.Equal(s.UnresolvedIDs, []string{f1}) {

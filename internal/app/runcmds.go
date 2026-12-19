@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -329,6 +331,14 @@ func (a *app) showRun(info runs.Info, dir string) (any, error) {
 		for _, o := range h.OperatorActions {
 			a.text("  for you to do: %s", o)
 		}
+	}
+	if ans := summary.Answer; ans != nil {
+		var doc bytes.Buffer
+		if json.Compact(&doc, ans.Document) != nil {
+			doc.Reset()
+			doc.Write(ans.Document)
+		}
+		a.text("  output: %s in the run folder: %s", ans.Path, doc.String())
 	}
 	return view, nil
 }

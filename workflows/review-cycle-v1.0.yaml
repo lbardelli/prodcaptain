@@ -1,0 +1,240 @@
+name: review-cycle
+hidden: true
+description: >-
+  The review cycle of a pull request's head, a sub-workflow of develop-issue
+  and review-pr. A fresh read-only reviewer reviews the range ProdCaptain gives
+  it, and review.bind binds its findings to that head; a fresh read-only
+  challenger decides each one, and review.select selects the accepted ones.
+  Each remediation cycle then fixes the accepted findings only, runs the
+  checks with repair, commits and pushes, and a fresh read-only verifier
+  checks the fix, until review.next ends the cycle or fails the run with
+  remediation_budget_exhausted.
+params:
+  - name: pr
+  # The issue the pull request delivers, or empty.
+  - name: issue
+    required: false
+    default: ""
+
+# The read-only roles' inputs come from review.inputs, never from a model, and
+# each answer is saved by ProdCaptain: the agents write no file.
+steps:
+  - id: review-inputs
+    builtin: review.inputs
+    with:
+      role: reviewer
+    capture: reviewin
+
+  - id: review-prompt
+    builtin: prompt.compose
+    with:
+      skill: code-review
+      role: reviewer
+      class: read-only
+      schema: findings
+      answer: review.json
+      inputs: "{{reviewin.inputs}}"
+      note: "{{reviewin.note}}"
+    capture: reviewp
+
+  - id: review
+    agent: reviewer
+    mode: autonomous
+    autonomous_backend: headless
+    session: new
+    prompt: "{{reviewp.prompt}}"
+    read_only:
+      schema: "{{reviewp.schema}}"
+      answer: "{{reviewp.answer}}"
+
+  - id: bind
+    builtin: review.bind
+    with:
+      answer: review.json
+      base_sha: "{{reviewin.base_sha}}"
+      head_sha: "{{reviewin.head_sha}}"
+
+  - id: challenge-inputs
+    builtin: review.inputs
+    with:
+      role: challenger
+    capture: challengein
+
+  - id: challenge-prompt
+    builtin: prompt.compose
+    with:
+      skill: challenge-cr
+      role: challenger
+      class: read-only
+      schema: challenge
+      answer: decisions.json
+      inputs: "{{challengein.inputs}}"
+      note: "{{challengein.note}}"
+    capture: challengep
+
+  - id: challenge
+    agent: challenger
+    mode: autonomous
+    autonomous_backend: headless
+    session: new
+    prompt: "{{challengep.prompt}}"
+    read_only:
+      schema: "{{challengep.schema}}"
+      answer: "{{challengep.answer}}"
+
+  - id: select
+    builtin: review.select
+    capture: selected
+
+  # The budget is the pinned budgets.remediation, which review.next holds:
+  # it fails the run once the budget is spent. max is only its ceiling.
+  - id: remediation
+    skip_if: "{{selected.accepted_count}} == 0"
+    loop:
+      max: 20
+      as_index: index
+    steps:
+      # The accepted findings, with their narrowed remedies, go to
+      # remediate-<n>/accepted.json in the agents' run folder.
+      - id: remediation-input
+        builtin: review.prompt
+        with:
+          index: "{{index}}"
+        capture: cycle
+
+      - id: remediate-prompt
+        builtin: prompt.compose
+        with:
+          skill: implement-cr
+          role: implementer
+          class: edit
+          args: "#{{pr}}"
+          inputs: "{{cycle.input}}"
+          checks_after: "true"
+        capture: remediatep
+
+      - id: guard-before
+        builtin: guard.no_git_moves
+        with:
+          phase: before
+          key: remediate
+
+      - id: remediate
+        agent: implementer
+        mode: autonomous
+        autonomous_backend: headless
+        session: new
+        tools: [check]
+        prompt: "{{remediatep.prompt}}"
+
+      # As in develop-issue: the pinned budgets.check_repair, resuming the
+      # remediation's session.
+      - id: checks
+        loop:
+          max: 6
+          as_index: attempt
+        steps:
+          - id: run-checks
+            builtin: checks.run
+            capture: checked
+
+          - id: repair-gate
+            builtin: checks.repair
+            with:
+              attempt: "{{attempt}}"
+              tree: "{{checked.tree_sha}}"
+            capture: gate
+            break_if: "{{gate.done}} == true"
+
+          - id: repair
+            mode: autonomous
+            autonomous_backend: headless
+            session: resume
+            tools: [check]
+            prompt: "{{gate.prompt}}"
+
+      - id: guard-after
+        builtin: guard.no_git_moves
+        with:
+          phase: after
+          key: remediate
+
+      - id: scope
+        builtin: guard.scope
+        with:
+          step: remediate
+
+      # The cycle's own record, never the implementation's: the pull
+      # request's body stays the implementation's handoff.
+      - id: handoff
+        builtin: handoff.validate
+        with:
+          path: "{{remediatep.handoff}}"
+          record: "remediate-{{cycle.cycle}}/handoff.json"
+
+      # The contracts the run staged, unchanged by the remediation, as
+      # before the implementation's commit.
+      - id: contract-implemented
+        builtin: contract.check
+        with:
+          implemented: "true"
+
+      - id: remediation-commit
+        builtin: deliver.commit
+        with:
+          pr: "{{pr}}"
+          subject: "fix: address accepted review feedback"
+          attempt: "{{cycle.cycle}}"
+
+      - id: remediation-push
+        builtin: deliver.push
+
+      - id: remediation-record
+        builtin: review.remediation
+        with:
+          cycle: "{{cycle.cycle}}"
+        capture: remediated
+
+      - id: remediation-comment
+        builtin: comment.post
+        with:
+          pr: "{{pr}}"
+          attempt: "{{cycle.cycle}}"
+          body: "Remediation cycle {{cycle.cycle}}: commit {{remediated.commit}} addresses the accepted review findings. A read-only verifier checks it next."
+
+      - id: verify-inputs
+        builtin: review.inputs
+        with:
+          role: verifier
+          cycle: "{{cycle.cycle}}"
+        capture: verifyin
+
+      - id: verify-prompt
+        builtin: prompt.compose
+        with:
+          skill: code-review
+          role: verifier
+          class: read-only
+          schema: verification
+          answer: "verification-{{cycle.cycle}}.json"
+          inputs: "{{verifyin.inputs}}"
+          note: "{{verifyin.note}}"
+        capture: verifyp
+
+      - id: verify
+        agent: verifier
+        mode: autonomous
+        autonomous_backend: headless
+        session: new
+        prompt: "{{verifyp.prompt}}"
+        read_only:
+          schema: "{{verifyp.schema}}"
+          answer: "{{verifyp.answer}}"
+
+      # Another cycle, done, or the run fails with the unresolved IDs.
+      - id: next
+        builtin: review.next
+        with:
+          cycle: "{{cycle.cycle}}"
+        capture: next
+        break_if: "{{next.done}} == true"

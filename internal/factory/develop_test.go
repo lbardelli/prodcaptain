@@ -1,0 +1,607 @@
+package factory_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"prodcaptain/internal/engine/audit"
+	"prodcaptain/internal/factory/deliver"
+	"prodcaptain/internal/factory/review"
+	"prodcaptain/internal/factory/sandbox"
+	"prodcaptain/internal/factory/selection"
+	"prodcaptain/internal/ghx"
+	"prodcaptain/internal/ghx/ghtest"
+	"prodcaptain/internal/gitx/gittest"
+	"prodcaptain/internal/runs"
+)
+
+// The delivery scenarios of OldFactory's develop-issue and review-pr, end to end
+// through prodcaptain and its driver: real git with a bare origin, the recording
+// gh stub for GitHub, stub claude and codex, and the shipped workflows.
+
+// fakeSandboxEnv names a stand-in for sandbox-exec, for where the seatbelt
+// can't nest, as when these tests run inside a check's own sandbox: it drops
+// the profile's arguments and runs the check unconfined.
+const fakeSandboxEnv = "PRODCAPTAIN_TEST_SANDBOX_EXEC"
+
+const fakeSandbox = `#!/bin/sh
+while [ $# -gt 0 ]; do
+  case "$1" in -D|-p) shift 2 ;; *) break ;; esac
+done
+exec "$@"
+`
+
+// delivery is a project that delivers to the profile's github.repo o/r, whose
+// origin is a bare repository on disk. Its agents' work is in shell files in
+// the stub folder, one per phase: implement.sh, repair.sh and remediate.sh,
+// run in the worktree with $handoff set to where the handoff goes. The git
+// and gh it runs are wrappers that record each call, with how far the run's
+// event log had got, in $stub/calls.
+type delivery struct {
+	project
+	remote string
+	gh     *ghtest.Stub
+}
+
+// claudeStub answers a read-only role with a JSON document, from the inputs
+// ProdCaptain gave it, and runs an edit role's phase script.
+const claudeStub = `#!/bin/sh
+case "$1" in
+--version) echo '2.1.332 (stub)'; exit ;;
+auth) echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit ;;
+esac
+stub=%s
+printf '%%s\n' "$@" >> "$stub/launches"
+args=$(printf '%%s\n' "$@")
+run=$(ls -d .prodcaptain/runs/*/ | head -1)
+if printf '%%s\n' "$args" | grep -qx -- --json-schema; then
+  case "$args" in
+  *"Role: challenger"*)
+    id=$(sed -n 's/.*"id": "\(F-[^"]*\)".*/\1/p' "$run/challenge/findings.json" | head -1)
+    answer='{"decisions":[{"finding_id":"'$id'","decision":"accepted","rationale":"real","invariant":"a.txt says fixed","narrowed_remedy":null,"assumptions":[],"follow_ups":[]}]}' ;;
+  *"Role: verifier"*)
+    n=$(ls -d "$run"verify-* | sed 's/.*verify-//' | sort -n | tail -1)
+    id=$(sed -n 's/.*"id": "\(F-[^"]*\)".*/\1/p' "$run/verify-$n/accepted.json" | head -1)
+    shas=$(printf '%%s\n' "$args" | sed -n 's/.*Return baseline_sha \([0-9a-f]*\), head_sha \([0-9a-f]*\),.*/\1 \2/p' | head -1)
+    answer='{"baseline_sha":"'${shas%% *}'","head_sha":"'${shas#* }'","results":[{"finding_id":"'$id'","verdict":"resolved","evidence":"a.txt holds on every path"}],"rejected_acted_on":[],"unexpected_changes":[],"new_risks":[],"assumptions":[],"follow_ups":[]}' ;;
+  *) answer=$(cat "$stub/drafter.json") ;;
+  esac
+  echo '{"type":"system","subtype":"init","session_id":"ro","tools":["Read","Grep","Glob","StructuredOutput"]}'
+  echo '{"type":"result","subtype":"success","result":"done","structured_output":'"$answer"'}'
+  exit
+fi
+handoff=$(printf '%%s\n' "$args" | sed -n 's/^Output: write .\(.*\). as one JSON document.*/\1/p')
+[ -n "$handoff" ] || handoff=$(printf '%%s\n' "$args" | sed -n 's/.*handoff again at \([^,]*\), as.*/\1/p')
+case "$args" in
+*"Check repair"*) phase=repair ;;
+*"Skill: implement-cr"*) phase=remediate ;;
+*) phase=implement ;;
+esac
+echo "$phase" >> "$stub/phases"
+[ -e "$stub/$phase.sh" ] && . "$stub/$phase.sh"
+echo '{"type":"result","subtype":"success","result":"done"}'
+`
+
+// codexStub is the reviewer: one finding on a.txt.
+const codexStub = `#!/bin/sh
+case "$1" in
+--version) echo 'codex-cli 0.177.4'; exit ;;
+login) echo 'Logged in using ChatGPT'; exit ;;
+esac
+stub=%s
+printf '%%s\n' "$@" >> "$stub/codex-launches"
+out=
+while [ $# -gt 0 ]; do
+  if [ "$1" = -o ]; then out=$2; fi
+  shift
+done
+echo '{"reviewed":null,"findings":[{"id":null,"path":"a.txt","line":1,"severity":"high","evidence":"a.txt says broken","contract_ref":null,"problem":"it is broken","remedy":"say fixed twice"}],"assumptions":[],"follow_ups":[]}' > "$out"
+echo '{"type":"thread.started","thread_id":"t-1"}'
+echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
+`
+
+// recorder runs the real program after it records the call, as a record
+// "<program> <offset> <args, each NUL-terminated>" ended by an ASCII record
+// separator, since an argument may hold newlines: offset is the size of the
+// run's event log then, or - before the run has one.
+const recorder = `#!/bin/sh
+log=$(ls "$PRODCAPTAIN_HOME"/runs/demo/*/events.jsonl 2>/dev/null | head -1)
+offset=-
+[ -n "$log" ] && offset=$(wc -c < "$log" | tr -d ' ')
+{ printf '%%s %%s ' %s "$offset"; printf '%%s\0' "$@"; printf '\036'; } >> %s
+exec %s "$@"
+`
+
+const issueJSON = `{"number":7,"title":"Add a thing","body":"Make a.txt say fixed.","url":"https://github.com/o/r/issues/7","labels":[]}`
+
+// newDelivery makes a delivery project whose required check passes when a.txt
+// says fixed.
+func newDelivery(t *testing.T) delivery {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	worktree, remote := gittest.Clone(t)
+	if worktree, err = filepath.EvalSymlinks(worktree); err != nil {
+		t.Fatal(err)
+	}
+	d := delivery{project: project{worktree: worktree, stub: filepath.Join(root, "stub")}, remote: remote, gh: ghtest.New(t)}
+	home := filepath.Join(root, "home")
+	w, _ := json.Marshal(worktree)
+	write(t, filepath.Join(home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
+  "context": {"docs": []}, "github": {"repo": "o/r", "base_branch": "main"},
+  "checks": [{"id": "says-fixed", "command": "grep -q fixed a.txt", "required": true, "timeout_s": 60}]}`, 0o600)
+	write(t, filepath.Join(d.stub, "claude"), fmt.Sprintf(claudeStub, quote(d.stub)), 0o755)
+	write(t, filepath.Join(d.stub, "codex"), fmt.Sprintf(codexStub, quote(d.stub)), 0o755)
+
+	// git and gh, recorded.
+	bin := filepath.Join(root, "bin")
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := filepath.Join(d.stub, "calls")
+	write(t, filepath.Join(bin, "git"), fmt.Sprintf(recorder, "git", quote(calls), quote(realGit)), 0o755)
+	write(t, filepath.Join(bin, "gh"), fmt.Sprintf(recorder, "gh", quote(calls), quote(d.gh.Path)), 0o755)
+
+	view, _ := json.Marshal(map[string]string{"url": remote, "sshUrl": "git@example.invalid:o/r.git"})
+	for _, rule := range []struct{ prefix, stdout string }{
+		{"--version", "gh version 2.107.0 (2026-12-01)\n"},
+		{"auth status", "  - Token scopes: 'project', 'repo'\n"},
+		{"repo view o/r --json url,sshUrl", string(view)},
+		{"issue view 7 --repo o/r --json", issueJSON},
+		{"pr list --repo o/r", "[]"},
+		{"pr create --repo o/r", "https://github.com/o/r/pull/12\n"},
+	} {
+		d.gh.On(t, rule.prefix, ghtest.Reply{Stdout: rule.stdout})
+	}
+	// gh api, as ghx runs it: with the response's headers.
+	d.gh.On(t, "api --include --paginate repos/o/r/issues/12/comments", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: "[]"})
+	d.gh.On(t, "api --include --method POST repos/o/r/issues/12/comments",
+		ghtest.Reply{Header: ghtest.Head("201 Created"), Stdout: `{"id":101,"html_url":"https://github.com/o/r/pull/12#issuecomment-101"}`})
+
+	d.env = append(selection.CleanEnv(os.Environ(), false),
+		cliEnv+"=1", "HOME="+root, "PRODCAPTAIN_HOME="+home, "PATH="+bin+":"+os.Getenv("PATH"),
+		"PRODCAPTAIN_CLAUDE="+filepath.Join(d.stub, "claude"), "PRODCAPTAIN_CODEX="+filepath.Join(d.stub, "codex"),
+		ghx.EnvGH+"="+filepath.Join(bin, "gh"), "GH_TOKEN=secret")
+	d.env = gittest.Env(d.env)
+	if sandbox.Probe(context.Background(), sandbox.Exec) != nil {
+		fake := filepath.Join(root, "sandbox-exec")
+		write(t, fake, fakeSandbox, 0o755)
+		d.env = append(d.env, fakeSandboxEnv+"="+fake)
+	}
+	write(t, filepath.Join(worktree, "a.txt"), "broken\n", 0o644)
+	d.git(t, "add", "a.txt")
+	d.git(t, "commit", "-q", "-m", "a")
+	d.git(t, "push", "-q", "origin", "main")
+	return d
+}
+
+// quote is s in single quotes, for sh.
+func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// phase makes the agent do script in the phase named.
+func (d delivery) phase(t *testing.T, name, script string) {
+	t.Helper()
+	write(t, filepath.Join(d.stub, name+".sh"), script, 0o644)
+}
+
+// handoffDone writes a done handoff that addresses ids, given as a JSON list.
+func handoffDone(summary, ids string) string {
+	return `printf '%s' '{"status":"done","reason":null,"summary":"` + summary + `","addressed_ids":` + ids + `,"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],` + evidence + `}' > "$handoff"
+`
+}
+
+// The implementation leaves a.txt broken; its one repair fixes it.
+const (
+	implementBroken = "echo broken again > a.txt\n"
+	repairFixed     = "echo fixed > a.txt\n"
+	// The remediation addresses the finding the reviewer bound.
+	remediate = `id=$(sed -n 's/.*"id": "\(F-[^"]*\)".*/\1/p' "$run"remediate-*/accepted.json | head -1)
+echo 'fixed twice' > a.txt
+printf '%s' '{"status":"done","reason":null,"summary":"Fixed the finding.","addressed_ids":["'$id'"],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],` + evidence + `}' > "$handoff"
+`
+)
+
+func readLedger(t *testing.T, r result) deliver.Ledger {
+	t.Helper()
+	l, err := deliver.ReadLedger(r.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// J3: an issue is implemented, its checks repaired, delivered as a pull
+// request, reviewed, remediated, verified and reported ready, and only
+// ProdCaptain's built-ins wrote to git and GitHub.
+func TestDevelopIssue(t *testing.T) {
+	t.Parallel()
+	d := newDelivery(t)
+	d.phase(t, "implement", implementBroken+handoffDone("Made a.txt say it.", "[]"))
+	d.phase(t, "repair", repairFixed+handoffDone("Repaired the check.", "[]"))
+	d.phase(t, "remediate", remediate)
+
+	r := d.result(t, "run", "develop-issue", "issue=7", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, runs.Completed, "", "", "")
+
+	if got := d.recorded(t, "phases"); got != "implement\nrepair\nremediate\n" {
+		t.Errorf("agent phases = %q, want the implementation, one check repair and one remediation", got)
+	}
+	launches := d.recorded(t, "launches")
+	if !strings.Contains(launches, "--resume\n") {
+		t.Errorf("the repair started a new session; want it to resume the implementer's:\n%s", launches)
+	}
+	if n := strings.Count(launches, "--json-schema\n"); n != 2 {
+		t.Errorf("%d read-only Claude launches, want the challenger's and the verifier's", n)
+	}
+	if codex := d.recorded(t, "codex-launches"); !strings.Contains(codex, "--ephemeral\n") || !strings.Contains(codex, "--output-schema\n") {
+		t.Errorf("the reviewer ran without the read-only transport:\n%s", codex)
+	}
+
+	branch := deliver.IssueBranch(7, "Add a thing")
+	l := readLedger(t, r)
+	head := strings.TrimSpace(d.git(t, "rev-parse", "HEAD"))
+	if len(l.Commits) != 2 || l.Pushed != head || l.PR == nil || l.PR.Number != 12 || l.Branch != branch {
+		t.Fatalf("ledger = %+v, want two commits, HEAD %s pushed to PR #12 on %s", l, head, branch)
+	}
+	if got := strings.TrimSpace(gittest.Git(t, d.remote, "rev-parse", "refs/heads/"+branch)); got != head {
+		t.Errorf("origin's %s is at %s, want %s", branch, got, head)
+	}
+	subjects := d.git(t, "log", "--format=%s", "origin/main.."+head)
+	if subjects != "fix: address accepted review feedback\nfeat: implement #7 - Add a thing\n" {
+		t.Errorf("commits = %q, want the implementation, then the remediation", subjects)
+	}
+	if body := d.git(t, "show", "-s", "--format=%B", head); !strings.Contains(body, "Factory-PR: #12") {
+		t.Errorf("the remediation's message lacks its PR trailer:\n%s", body)
+	}
+	// The reviewer got the delivered pull request's body: the last handoff.
+	if body, err := os.ReadFile(filepath.Join(d.worktree, ".prodcaptain", "runs", r.ID, "review", "pr-body.md")); err != nil || !strings.Contains(string(body), "Repaired the check.") {
+		t.Errorf("the reviewer's pr-body.md = %q (%v), want the delivered body", body, err)
+	}
+
+	// The remediation and readiness comments, each once.
+	var posts []string
+	for _, c := range d.gh.Calls(t) {
+		if strings.HasPrefix(strings.Join(c.Args, " "), "api --include --method POST") {
+			posts = append(posts, c.Stdin)
+		}
+	}
+	if len(posts) != 2 || !strings.Contains(posts[0], "Remediation cycle 1") {
+		t.Errorf("comments = %q, want the remediation's, then the readiness", posts)
+	}
+
+	s := d.result(t, "status", r.ID).Summary
+	if s == nil || s.PR == nil || s.PR.Number != 12 || s.HeadSHA == nil || *s.HeadSHA != head || len(s.UnresolvedIDs) != 0 {
+		t.Errorf("summary = %+v, want PR #12 at %s with nothing unresolved", s, head)
+	}
+	if owner := d.claimedBy(t); owner != "" {
+		t.Errorf("the completed run left the worktree claimed by %s", owner)
+	}
+	// P6: every git and gh write is made inside a deliver.* or comment.post
+	// built-in, never by another built-in or an agent. The check is not
+	// vacuous: each kind of write was seen, in its built-in.
+	writes, outside := d.writes(t, r)
+	if len(outside) > 0 {
+		t.Errorf("writes outside deliver.* and comment.post:\n%s", strings.Join(outside, "\n"))
+	}
+	for _, w := range []string{"deliver.branch: git switch", "deliver.commit: git update-ref", "deliver.push: git push",
+		"deliver.pr: gh pr create", "comment.post: gh api --include --method POST"} {
+		if !slices.ContainsFunc(writes, func(s string) bool { return strings.HasPrefix(s, w) }) {
+			t.Errorf("no write %q was recorded; writes:\n%s", w, strings.Join(writes, "\n"))
+		}
+	}
+}
+
+// P16 (J3.2): a second run on a claimed worktree is refused, naming the run
+// that holds it, before it checks or changes anything.
+func TestDevelopIssueSecondRunRefused(t *testing.T) {
+	t.Parallel()
+	d := newDelivery(t)
+	d.phase(t, "implement", `touch "$stub/working"
+sleep 600
+`)
+	first := d.result(t, "run", "develop-issue", "issue=7")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", first.ID) })
+	d.waitWorking(t, first)
+	branch := strings.TrimSpace(d.git(t, "branch", "--show-current"))
+
+	second := d.result(t, "run", "develop-issue", "issue=7", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", second.ID) })
+	want(t, second, blocked, "claim", first.ID, "prodcaptain abandon "+first.ID)
+	if owner := d.claimedBy(t); owner != first.ID {
+		t.Errorf("the worktree is claimed by %q, want %s", owner, first.ID)
+	}
+	if got := d.recorded(t, "phases"); got != "implement\n" {
+		t.Errorf("agent phases = %q, want only the first run's", got)
+	}
+	if got := strings.TrimSpace(d.git(t, "branch", "--show-current")); got != branch {
+		t.Errorf("the refused run moved the worktree from %s to %s", branch, got)
+	}
+}
+
+// P17: a required check that the repairs can't fix fails the run once the
+// pinned budget (2) is spent, with the check unresolved and a next action,
+// and nothing is committed or pushed.
+func TestCheckRepairExhaustedFailsTheRun(t *testing.T) {
+	t.Parallel()
+	d := newDelivery(t)
+	d.phase(t, "implement", implementBroken+handoffDone("Tried.", "[]"))
+	d.phase(t, "repair", "echo still broken > a.txt\n")
+
+	r := d.result(t, "run", "develop-issue", "issue=7", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, runs.Failed, "checks/repair-gate", review.CheckRepairExhausted, "prodcaptain abandon")
+	if got := d.recorded(t, "phases"); got != "implement\nrepair\nrepair\n" {
+		t.Errorf("agent phases = %q, want the implementation and two repairs", got)
+	}
+	s := d.result(t, "status", r.ID).Summary
+	if s == nil || s.Outcome != "failed" || !slices.Equal(s.UnresolvedIDs, []string{"says-fixed"}) || s.Reason == nil || !strings.HasPrefix(*s.Reason, review.CheckRepairExhausted) {
+		t.Errorf("summary = %+v, want failed with says-fixed unresolved", s)
+	}
+	if l := readLedger(t, r); len(l.Commits) != 0 || l.Pushed != "" {
+		t.Errorf("ledger = %+v, want nothing committed or pushed", l)
+	}
+	for _, c := range d.gh.Calls(t) {
+		if strings.HasPrefix(strings.Join(c.Args, " "), "pr create") {
+			t.Errorf("a pull request was opened: %v", c.Args)
+		}
+	}
+}
+
+// J4: an open pull request is checked out at its head, reviewed with the
+// check results, remediated on its branch and reported ready.
+func TestReviewPR(t *testing.T) {
+	t.Parallel()
+	d := newDelivery(t)
+	d.phase(t, "remediate", remediate)
+	d.git(t, "switch", "-q", "-c", "feature")
+	write(t, filepath.Join(d.worktree, "a.txt"), "fixed\n", 0o644)
+	d.git(t, "commit", "-q", "-am", "theirs")
+	prHead := strings.TrimSpace(d.git(t, "rev-parse", "HEAD"))
+	d.git(t, "push", "-q", "origin", "feature")
+	d.git(t, "switch", "-q", "main")
+	view, _ := json.Marshal(map[string]any{"number": 12, "url": "https://github.com/o/r/pull/12", "baseRefName": "main", "headRefName": "feature",
+		"headRefOid": prHead, "state": "OPEN", "isCrossRepository": false, "body": "Their change.", "closingIssuesReferences": []any{}})
+	d.gh.On(t, "pr view 12 --repo o/r --json", ghtest.Reply{Stdout: string(view)})
+
+	r := d.result(t, "run", "review-pr", "pr=12", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, runs.Completed, "", "", "")
+	if got := d.recorded(t, "phases"); got != "remediate\n" {
+		t.Errorf("agent phases = %q, want one remediation", got)
+	}
+	l := readLedger(t, r)
+	head := strings.TrimSpace(d.git(t, "rev-parse", "HEAD"))
+	if l.Branch != "feature" || len(l.Commits) != 1 || l.Pushed != head || l.PR == nil || l.PR.Number != 12 {
+		t.Fatalf("ledger = %+v, want one remediation pushed to PR #12 on feature", l)
+	}
+	if got := strings.TrimSpace(d.git(t, "rev-parse", head+"^")); got != prHead {
+		t.Errorf("the remediation's parent is %s, want the PR's head %s", got, prHead)
+	}
+	// The reviewer got the checks of the PR's head.
+	table, err := os.ReadFile(filepath.Join(d.worktree, ".prodcaptain", "runs", r.ID, "review", "checks.json"))
+	if err != nil || !strings.Contains(string(table), `"says-fixed"`) {
+		t.Errorf("the reviewer's checks.json = %s (%v), want the profile's check", table, err)
+	}
+	if body, err := os.ReadFile(filepath.Join(d.worktree, ".prodcaptain", "runs", r.ID, "review", "pr-body.md")); err != nil || string(body) != "Their change." {
+		t.Errorf("the reviewer's pr-body.md = %q (%v), want the PR's body", body, err)
+	}
+	if writes := d.writesOutsideBuiltins(t, r); len(writes) > 0 {
+		t.Errorf("writes outside deliver.* and comment.post:\n%s", strings.Join(writes, "\n"))
+	}
+}
+
+// gitWrites are the git commands that change a branch, the index, the
+// worktree's checkout or a remote. A fetch changes only remote-tracking refs.
+var gitWrites = []string{"add", "am", "apply", "branch", "checkout", "cherry-pick", "commit", "commit-tree", "merge", "push",
+	"rebase", "reset", "restore", "revert", "rm", "stash", "switch", "tag", "update-ref"}
+
+// isWrite reports whether a recorded call writes, as "<program> <args>".
+func isWrite(program string, args []string) (string, bool) {
+	switch program {
+	case "git":
+		for i := 0; i < len(args); i++ {
+			switch a := args[i]; {
+			case a == "-c" || a == "-C" || a == "--git-dir" || a == "--work-tree":
+				i++
+			case strings.HasPrefix(a, "-"):
+			default:
+				if a == "branch" && (slices.Contains(args[i+1:], "--show-current") || slices.Contains(args[i+1:], "--list")) {
+					return "", false
+				}
+				return "git " + strings.Join(args[i:], " "), slices.Contains(gitWrites, a)
+			}
+		}
+	case "gh":
+		text := "gh " + strings.Join(args, " ")
+		if len(args) > 0 && args[0] == "api" {
+			return text, apiWrites(args[1:])
+		}
+		if len(args) > 1 && (args[0] == "pr" || args[0] == "issue" || args[0] == "repo" || args[0] == "label" || args[0] == "release") {
+			return text, !slices.Contains([]string{"view", "list", "status", "diff", "checks"}, args[1])
+		}
+	}
+	return "", false
+}
+
+// The P6 detector counts every write: an index write such as git add, and
+// a GitHub API request that is not a GET, however its method is given.
+func TestIsWrite(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		call  string
+		write bool
+	}{
+		{"git add -A", true},
+		{"git -C w add a.txt", true},
+		{"git status --porcelain", false},
+		{"git branch --show-current", false},
+		{"gh api --method POST repos/o/r/issues/1/comments", true},
+		{"gh api --method=PATCH repos/o/r/pulls/1", true},
+		{"gh api -X DELETE repos/o/r/git/refs/heads/x", true},
+		{"gh api -XPOST repos/o/r/issues", true},
+		{"gh api repos/o/r/issues/1/comments -f body=x", true},
+		{"gh api repos/o/r/issues/1/comments -fbody=x", true},
+		{"gh api repos/o/r/issues -F title=x", true},
+		{"gh api repos/o/r/issues --raw-field=title=x", true},
+		{"gh api repos/o/r/issues --input -", true},
+		{"gh api --method GET repos/o/r/issues -f state=open", false},
+		{"gh api -X get repos/o/r/issues -F per_page=100", false},
+		{"gh api --paginate --slurp repos/o/r/issues?per_page=100", false},
+		{"gh pr create --title t", true},
+		{"gh pr view 1 --json body", false},
+	} {
+		fields := strings.Fields(tc.call)
+		if _, got := isWrite(fields[0], fields[1:]); got != tc.write {
+			t.Errorf("isWrite(%q) = %v, want %v", tc.call, got, tc.write)
+		}
+	}
+}
+
+// apiWrites reports whether gh api's arguments make a request other than a
+// GET: a method set to another (--method X, --method=X, -X X, -XX), or,
+// with no method set, a field or a body, which gh sends as a POST.
+func apiWrites(args []string) bool {
+	method, body := "", false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		next := func() string {
+			if i+1 < len(args) {
+				i++
+				return args[i]
+			}
+			return ""
+		}
+		switch {
+		case a == "--method" || a == "-X":
+			method = next()
+		case strings.HasPrefix(a, "--method="):
+			method = strings.TrimPrefix(a, "--method=")
+		case strings.HasPrefix(a, "-X"):
+			method = strings.TrimPrefix(a, "-X")
+		case a == "-f" || a == "-F" || a == "--field" || a == "--raw-field" || a == "--input":
+			body = true
+			next()
+		case strings.HasPrefix(a, "--field=") || strings.HasPrefix(a, "--raw-field=") || strings.HasPrefix(a, "--input="),
+			len(a) > 2 && (strings.HasPrefix(a, "-f") || strings.HasPrefix(a, "-F")):
+			body = true
+		}
+	}
+	if method != "" {
+		return !strings.EqualFold(method, "GET")
+	}
+	return body
+}
+
+// writes maps each git and gh write the run r made to the step that was open
+// in its event log then, as "<builtin>: <command>", and lists those made
+// outside deliver.* and comment.post.
+func (d delivery) writes(t *testing.T, r result) (writes, outside []string) {
+	t.Helper()
+	steps := openSteps(t, filepath.Join(r.Dir, audit.EventsFile))
+	data, err := os.ReadFile(filepath.Join(d.stub, "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\x1e"), "\x1e") {
+		program, rest, _ := strings.Cut(line, " ")
+		offsetText, argText, _ := strings.Cut(rest, " ")
+		if offsetText == "-" {
+			continue // before the run: the test's own setup
+		}
+		offset, err := strconv.Atoi(offsetText)
+		if err != nil {
+			t.Fatalf("calls: %q", line)
+		}
+		args := strings.Split(strings.TrimSuffix(argText, "\x00"), "\x00")
+		command, write := isWrite(program, args)
+		if !write {
+			continue
+		}
+		step := steps(offset)
+		writes = append(writes, step+": "+command)
+		if !strings.HasPrefix(step, "deliver.") && step != "comment.post" {
+			outside = append(outside, step+": "+command)
+		}
+	}
+	return writes, outside
+}
+
+func (d delivery) writesOutsideBuiltins(t *testing.T, r result) []string {
+	t.Helper()
+	_, outside := d.writes(t, r)
+	return outside
+}
+
+// openSteps reads an event log, and returns what was running at a byte
+// offset of it: the innermost step started and not ended by then, as its
+// built-in's name, "agent <path>" for another step, or "no step".
+func openSteps(t *testing.T, path string) func(offset int) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type event struct {
+		end   int
+		typ   string
+		path  string
+		label string
+	}
+	var events []event
+	at := 0
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner.Buffer(nil, 1<<24)
+	for scanner.Scan() {
+		at += len(scanner.Bytes()) + 1
+		var e struct {
+			Type string         `json:"type"`
+			Path []string       `json:"path"`
+			Data map[string]any `json:"data"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &e) != nil {
+			continue
+		}
+		label := "agent " + strings.Join(e.Path, "/")
+		if b, ok := e.Data["builtin"].(string); ok {
+			label = b
+		}
+		events = append(events, event{end: at, typ: e.Type, path: strings.Join(e.Path, "/"), label: label})
+	}
+	return func(offset int) string {
+		var open []event
+		for _, e := range events {
+			if e.end > offset {
+				break
+			}
+			switch audit.EventType(e.typ) {
+			case audit.EventStepStart:
+				open = append(open, e)
+			case audit.EventStepEnd:
+				for i := len(open) - 1; i >= 0; i-- {
+					if open[i].path == e.path {
+						open = append(open[:i], open[i+1:]...)
+						break
+					}
+				}
+			}
+		}
+		if len(open) == 0 {
+			return "no step"
+		}
+		return open[len(open)-1].label
+	}
+}

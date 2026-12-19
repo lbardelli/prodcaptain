@@ -255,3 +255,36 @@ func gitOutput(ctx context.Context, dir string, args ...string) ([]byte, error) 
 	}
 	return out, nil
 }
+
+// ReadOnlyAnswerer is implemented by adapters that can give a read-only
+// session's answer, the JSON document its output schema asked for: output
+// is the file ReadOnly.Output named.
+type ReadOnlyAnswerer interface {
+	ReadOnlyAnswer(stdout, output string) ([]byte, error)
+}
+
+// ReadOnlyAnswer is the answer to --json-schema, from the stream's result
+// event. A result without one, or no result at all, is an error.
+func (a *ClaudeAdapter) ReadOnlyAnswer(stdout, _ string) ([]byte, error) {
+	r, err := ParseClaudeResult(stdout)
+	if err != nil {
+		return nil, err
+	}
+	if len(r.StructuredOutput) == 0 {
+		return nil, errors.New("claude: the session gave no answer to --json-schema")
+	}
+	return r.StructuredOutput, nil
+}
+
+// ReadOnlyAnswer is the answer Codex wrote to output (-o). A missing or empty
+// file is an error.
+func (a *CodexAdapter) ReadOnlyAnswer(_, output string) ([]byte, error) {
+	data, err := os.ReadFile(output) // #nosec G304 -- the answer file ProdCaptain named
+	if err != nil {
+		return nil, fmt.Errorf("codex: read the answer: %w", err)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, fmt.Errorf("codex: the answer file %s is empty", output)
+	}
+	return data, nil
+}

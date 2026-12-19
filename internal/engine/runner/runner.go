@@ -81,10 +81,14 @@ type Options struct {
 	// They replace AR's user settings file.
 	AutonomousBackend        model.AutonomousBackend
 	AutonomousPermissionMode model.AutonomousPermissionMode
-	SessionIDs               map[string]string
-	SessionProfiles          map[string]string
-	CapturedVariables        map[string]model.CapturedValue
-	LastSessionStepID        string
+	// ReadOnlyDeny are the paths a read-only agent step may not read.
+	ReadOnlyDeny []string
+	// ClaimedByOther names another run holding the worktree's claim, or "".
+	ClaimedByOther    func() string
+	SessionIDs        map[string]string
+	SessionProfiles   map[string]string
+	CapturedVariables map[string]model.CapturedValue
+	LastSessionStepID string
 	// StartedSessions restores the sessions unfinished attempts started, so
 	// a resume does not reattach a step to its own (J5.3).
 	StartedSessions map[string]string
@@ -617,6 +621,8 @@ func buildExecutionContext(
 		WorkingDir:               opts.WorkingDir,
 		AutonomousBackend:        string(opts.AutonomousBackend),
 		AutonomousPermissionMode: string(model.EffectiveAutonomousPermissionMode(opts.AutonomousPermissionMode)),
+		ReadOnlyDeny:             opts.ReadOnlyDeny,
+		ClaimedByOther:           opts.ClaimedByOther,
 		SessionDir:               sessionDir,
 		AgentLaunch:              opts.AgentLaunch,
 		IntakeHandoffContents:    opts.IntakeHandoffContents,

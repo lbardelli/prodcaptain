@@ -17,6 +17,7 @@ import (
 	"prodcaptain"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/checks"
+	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/ghx/ghtest"
@@ -851,6 +852,14 @@ func TestPRReuse(t *testing.T) {
 	f.ok(t, BranchName, f.branchInput(), "created")
 	in := f.input("pr", "issue", "7", "title", "Add a thing!")
 	once := func(stdout string) { f.gh.Once(t, "pr list", ghtest.Reply{Stdout: stdout}) }
+	// The body the pull request has now is recorded for the review cycle's
+	// roles, whether deliver.pr created it, rewrote it or left it.
+	recorded := func(t *testing.T, want string) {
+		t.Helper()
+		if got, err := os.ReadFile(filepath.Join(f.runDir, fetch.PRBodyFile)); err != nil || string(got) != want {
+			t.Errorf("%s = %q (%v); want %q", fetch.PRBodyFile, got, err, want)
+		}
+	}
 
 	// The block an earlier run wrote is replaced; the operator's notes around
 	// it stay.
@@ -860,6 +869,7 @@ func TestPRReuse(t *testing.T) {
 		if last := calls[len(calls)-1]; strings.Join(last.Args, " ") != "pr edit 3 --repo o/r --body-file -" || last.Stdin != want {
 			t.Errorf("gh %s with body %q; want pr edit 3 --repo o/r --body-file - with %q", strings.Join(last.Args, " "), last.Stdin, want)
 		}
+		recorded(t, want)
 	}
 	once(listedWith(3, "OPEN", "main", false, "Operator: check the flag.\r\n\r\n<!-- prodcaptain:handoff -->\r\nCloses #7\r\n\r\n## Summary\r\nAn earlier run's handoff.\r\n<!-- /prodcaptain:handoff -->\r\n\r\nMore notes."))
 	if got := f.ok(t, PRName, in, "reused"); got["number"] != "3" {
@@ -873,8 +883,10 @@ func TestPRReuse(t *testing.T) {
 	edited(t, "A person's description.\n\n"+handoffBody)
 	// A body whose block is the handoff's is not written to, whatever is
 	// around it, and whatever its line ends.
-	once(listedWith(3, "OPEN", "main", false, "Notes.\r\n\r\n"+strings.ReplaceAll(strings.TrimSpace(handoffBody), "\n", "\r\n")+"\r\n\r\nMore."))
+	kept := "Notes.\r\n\r\n" + strings.ReplaceAll(strings.TrimSpace(handoffBody), "\n", "\r\n") + "\r\n\r\nMore."
+	once(listedWith(3, "OPEN", "main", false, kept))
 	f.ok(t, PRName, in, "reused")
+	recorded(t, kept)
 	if n := f.count(t, "pr edit"); n != 2 {
 		t.Errorf("gh pr edit ran %d times; want twice, not again for a block that is the handoff's", n)
 	}
@@ -900,6 +912,7 @@ func TestPRReuse(t *testing.T) {
 	if args := strings.Join(last.Args, " "); args != "pr create --repo o/r --base main --head "+issueBranch+" --title Add a thing! --body-file -" {
 		t.Errorf("gh %s", args)
 	}
+	recorded(t, handoffBody)
 	if last.Stdin != handoffBody {
 		t.Errorf("body %q; want %q", last.Stdin, handoffBody)
 	}
@@ -1048,4 +1061,97 @@ func TestCommentListFailsClosed(t *testing.T) {
 	f.gh.On(t, listPrefix, answer("[]"))
 	f.gh.On(t, postPrefix, answer(`{"id": 5, "html_url": "u5"}`))
 	f.ok(t, CommentName, in, "posted")
+}
+
+// A review of a pull request goes on its head branch, at the head fetch.pr
+// found on origin, and records the pull request and that head as pushed.
+func TestBranchOfAPullRequest(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	git(t, f.worktree, "switch", "-q", "-c", "feature")
+	git(t, f.worktree, "commit", "-q", "--allow-empty", "-m", "work")
+	head := git(t, f.worktree, "rev-parse", "HEAD")
+	git(t, f.worktree, "push", "-q", "origin", "feature")
+	git(t, f.worktree, "switch", "-q", "main")
+	git(t, f.worktree, "branch", "-q", "-D", "feature")
+
+	in := f.input("branch", "pr", "12")
+	if _, err := f.d.builtins()[BranchName](context.Background(), in); err == nil || !strings.Contains(err.Error(), "run fetch.pr first") {
+		t.Fatalf("with no pr.json: %v; want an error that names fetch.pr", err)
+	}
+	record := func(sha string) {
+		pr, _ := json.Marshal(fetch.PR{V: 1, Number: 12, URL: "https://github.com/o/r/pull/12", State: "OPEN", Base: "main", HeadBranch: "feature", HeadSHA: sha})
+		writeFile(t, filepath.Join(f.runDir, fetch.PRFile), string(pr))
+	}
+	record(head)
+	if got := f.ok(t, BranchName, in, "reused"); got["branch"] != "feature" || got["head"] != head {
+		t.Errorf("captures %v; want feature at %s", got, head)
+	}
+	l := f.ledger(t)
+	if l.PR == nil || l.PR.Number != 12 || l.Pushed != head || l.Branch != "feature" || l.Base != "main" {
+		t.Errorf("ledger %+v; want PR #12 with %s pushed on feature", l, head)
+	}
+
+	// The base moved on since the branch was made: the pull request is still
+	// taken at its head.
+	git(t, f.worktree, "switch", "-q", "main")
+	git(t, f.worktree, "commit", "-q", "--allow-empty", "-m", "base moved")
+	git(t, f.worktree, "push", "-q", "origin", "main")
+	git(t, f.worktree, "switch", "-q", "feature")
+	if got := f.ok(t, BranchName, in, "current"); got["head"] != head {
+		t.Errorf("with the base moved on: captures %v; want feature at %s", got, head)
+	}
+
+	// origin's branch rewound since fetch.pr read it, with the local branch
+	// still at the head read: that head is no longer the pull request's.
+	git(t, f.worktree, "commit", "-q", "--allow-empty", "-m", "later")
+	later := git(t, f.worktree, "rev-parse", "HEAD")
+	git(t, f.worktree, "push", "-q", "origin", "feature")
+	record(later)
+	git(t, f.worktree, "push", "-q", "--force", "origin", head+":refs/heads/feature")
+	f.refused(t, BranchName, in, "origin/feature is at "+head+", not at pull request #12's head "+later)
+	if l := f.ledger(t); l.Pushed != head {
+		t.Errorf("ledger pushed %s; want %s still, the refused head never recorded", l.Pushed, head)
+	}
+	// The next action: a new run reads the pull request again, and the local
+	// branch is brought back to its head.
+	record(head)
+	f.refused(t, BranchName, in, "is not pull request #12's head "+head)
+	git(t, f.worktree, "reset", "-q", "--hard", head)
+	if got := f.ok(t, BranchName, in, "current"); got["head"] != head {
+		t.Errorf("after reading the pull request again: captures %v; want feature at %s", got, head)
+	}
+
+	// origin's branch rewound after ls-remote read the pull request's head and
+	// before the fetch: what the fetch brought is what is checked. origin's
+	// upload-pack serves the first read as it is, and rewinds the branch
+	// before each later one.
+	git(t, f.worktree, "commit", "-q", "--allow-empty", "-m", "raced")
+	raced := git(t, f.worktree, "rev-parse", "HEAD")
+	git(t, f.worktree, "push", "-q", "origin", "feature")
+	record(raced)
+	wrapper := filepath.Join(t.TempDir(), "upload-pack")
+	writeFile(t, wrapper, fmt.Sprintf("#!/bin/sh\nif [ -e \"$0.seen\" ]; then git --git-dir=%q update-ref refs/heads/feature %s; fi\n: > \"$0.seen\"\nexec git upload-pack \"$@\"\n", f.remote, head))
+	if err := os.Chmod(wrapper, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	git(t, f.worktree, "config", "remote.origin.uploadpack", wrapper)
+	f.refused(t, BranchName, in, "origin/feature is at "+head+", not at pull request #12's head "+raced)
+	if l := f.ledger(t); l.Pushed != head {
+		t.Errorf("ledger pushed %s; want %s still, the rewound head never recorded", l.Pushed, head)
+	}
+	git(t, f.worktree, "config", "--unset", "remote.origin.uploadpack")
+	record(head)
+	git(t, f.worktree, "reset", "-q", "--hard", head)
+	if got := f.ok(t, BranchName, in, "current"); got["head"] != head {
+		t.Errorf("after the race, reading the pull request again: captures %v; want feature at %s", got, head)
+	}
+
+	// A local branch ahead of the pull request isn't what is reviewed.
+	git(t, f.worktree, "commit", "-q", "--allow-empty", "-m", "local")
+	f.refused(t, BranchName, in, "is not pull request #12's head "+head)
+	record("0000000000000000000000000000000000000000")
+	if _, err := f.d.builtins()[BranchName](context.Background(), f.input("branch", "pr", "12", "branch", "other")); err == nil || !strings.Contains(err.Error(), "head branch feature") {
+		t.Errorf("another branch than the PR's: %v; want an error", err)
+	}
 }

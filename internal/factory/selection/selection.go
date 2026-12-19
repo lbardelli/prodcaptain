@@ -25,8 +25,13 @@ const (
 
 // EditRoles are the roles that edit files. They run with AR's edit argument
 // sets: Claude with --permission-mode acceptEdits, Codex with --sandbox
-// workspace-write. Read-only roles come with Stage 2.
+// workspace-write.
 var EditRoles = []string{"implementer", "designer"}
+
+// ReadOnlyRoles are the roles that only read: an agent step with read_only,
+// which may neither write nor read a credential, and answers with one JSON
+// document (architecture, Agents, roles and accounts).
+var ReadOnlyRoles = []string{"reviewer", "challenger", "verifier", "drafter"}
 
 // EditPermissionMode is the engine's permission mode for an edit role: the
 // conservative one, which gives the argument sets above, never yolo.

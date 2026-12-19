@@ -3,6 +3,7 @@ package model
 
 import (
 	"context"
+	"maps"
 	"strconv"
 	"sync"
 
@@ -182,6 +183,13 @@ type ExecutionContext struct {
 	WorkingDir               string
 	AutonomousBackend        string
 	AutonomousPermissionMode string
+	// ReadOnlyDeny are the absolute paths a read-only agent step may not
+	// read: credentials and sign-in folders (agentcli.CredentialPaths).
+	ReadOnlyDeny []string
+	// ClaimedByOther returns the ID of another run that holds the worktree's
+	// claim, or "": a read-only step's worktree may change under that run,
+	// which is not the step's write. Nil when no run can hold it.
+	ClaimedByOther func() string
 
 	// SessionDir is the absolute path of the run's session directory
 	// (e.g. ~/.prodcaptain/projects/<encoded-cwd>/runs/<run-id>). Exposed to
@@ -292,6 +300,8 @@ type RootContextOptions struct {
 	WorkingDir               string
 	AutonomousBackend        string
 	AutonomousPermissionMode string
+	ReadOnlyDeny             []string
+	ClaimedByOther           func() string
 	SessionDir               string
 	AgentLaunch              AgentLaunchFunc
 	IntakeHandoffContents    string
@@ -362,6 +372,8 @@ func NewRootContext(opts *RootContextOptions) *ExecutionContext {
 		WorkingDir:               opts.WorkingDir,
 		AutonomousBackend:        opts.AutonomousBackend,
 		AutonomousPermissionMode: opts.AutonomousPermissionMode,
+		ReadOnlyDeny:             opts.ReadOnlyDeny,
+		ClaimedByOther:           opts.ClaimedByOther,
 		SessionDir:               opts.SessionDir,
 		AgentLaunch:              opts.AgentLaunch,
 		IntakeHandoffContents:    opts.IntakeHandoffContents,
@@ -493,9 +505,13 @@ func NewLoopIterationContext(parent *ExecutionContext, opts LoopIterationOptions
 		params[k] = v
 	}
 
-	sessionIDs := make(map[string]string)
-	if seed, ok := parent.SessionIDs["_seed"]; ok {
-		sessionIDs["_seed"] = seed
+	// The sessions started before the loop, which LastSessionStepID may name,
+	// so a session: resume step in the body continues the parent's session
+	// rather than silently starting a new one. An iteration's own sessions
+	// stay in its context: the next iteration starts again from the parent's.
+	sessionIDs := maps.Clone(parent.SessionIDs)
+	if sessionIDs == nil {
+		sessionIDs = make(map[string]string)
 	}
 
 	nestingPath := make([]NestingSegment, len(parent.NestingPath)+1)
@@ -528,6 +544,8 @@ func NewLoopIterationContext(parent *ExecutionContext, opts LoopIterationOptions
 		WorkingDir:               parent.WorkingDir,
 		AutonomousBackend:        parent.AutonomousBackend,
 		AutonomousPermissionMode: parent.AutonomousPermissionMode,
+		ReadOnlyDeny:             parent.ReadOnlyDeny,
+		ClaimedByOther:           parent.ClaimedByOther,
 		SessionDir:               parent.SessionDir,
 		AgentLaunch:              parent.AgentLaunch,
 		IntakeHandoffContents:    parent.IntakeHandoffContents,
@@ -589,6 +607,8 @@ func NewRepairAttemptContext(owner *ExecutionContext, checkID string, attempt in
 		WorkingDir:               owner.WorkingDir,
 		AutonomousBackend:        owner.AutonomousBackend,
 		AutonomousPermissionMode: owner.AutonomousPermissionMode,
+		ReadOnlyDeny:             owner.ReadOnlyDeny,
+		ClaimedByOther:           owner.ClaimedByOther,
 		SessionDir:               owner.SessionDir,
 		AgentLaunch:              owner.AgentLaunch,
 		IntakeHandoffContents:    owner.IntakeHandoffContents,
@@ -672,6 +692,8 @@ func NewSubWorkflowContext(parent *ExecutionContext, opts *SubWorkflowContextOpt
 		WorkingDir:               parent.WorkingDir,
 		AutonomousBackend:        parent.AutonomousBackend,
 		AutonomousPermissionMode: parent.AutonomousPermissionMode,
+		ReadOnlyDeny:             parent.ReadOnlyDeny,
+		ClaimedByOther:           parent.ClaimedByOther,
 		SessionDir:               parent.SessionDir,
 		AgentLaunch:              parent.AgentLaunch,
 		IntakeHandoffContents:    parent.IntakeHandoffContents,
