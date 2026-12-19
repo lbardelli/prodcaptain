@@ -69,9 +69,10 @@ type Options struct {
 	NewSessionOnResume bool
 	// ResumeRole, when set, is the pinned role the agent step at
 	// ResumeRolePath runs as on a resume, in place of its own, once (J5.3).
-	// ResumeRoleStarted is called once its agent has started as that role.
 	ResumeRole, ResumeRolePath string
-	ResumeRoleStarted          func()
+	// AgentStarted is called once each agent step's agent has started, with
+	// the step's path and the role it runs as.
+	AgentStarted func(path, role string)
 	// preparedHash is the hash of the workflows a resume was prepared from.
 	preparedHash string
 	// Context is the run's context. Canceling it stops the run: the running
@@ -672,8 +673,9 @@ func buildExecutionContext(
 	if opts.From != "" {
 		ctx.WorkflowResumed = true
 		ctx.NewSessionOnResume = opts.NewSessionOnResume
-		ctx.ResumeRole, ctx.ResumeRolePath, ctx.ResumeRoleStarted = opts.ResumeRole, opts.ResumeRolePath, opts.ResumeRoleStarted
+		ctx.ResumeRole, ctx.ResumeRolePath = opts.ResumeRole, opts.ResumeRolePath
 	}
+	ctx.AgentStarted = opts.AgentStarted
 	return auditLogger, metricsCollector, ctx, nil
 }
 

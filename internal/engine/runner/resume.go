@@ -152,7 +152,7 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		NewSessionOnResume:     opts.NewSessionOnResume,
 		ResumeRole:             opts.ResumeRole,
 		ResumeRolePath:         opts.ResumeRolePath,
-		ResumeRoleStarted:      opts.ResumeRoleStarted,
+		AgentStarted:           opts.AgentStarted,
 		preparedHash:           hash,
 		IntakeHandoffContents:  state.IntakeHandoffContents,
 		IntakeHandoffDelivered: intakeHandoffDelivered,

@@ -199,6 +199,18 @@ func StepOfRoleKey(key string) (string, bool) {
 	return strings.CutSuffix(rest, ".role")
 }
 
+// PendingStepRole is the step role resume --role recorded and no agent has
+// started as yet: the last step role among the changes after the first
+// applied, its step's path and the role. "" when there is none.
+func (p Pins) PendingStepRole(applied int) (path, role string) {
+	for _, c := range p.Changes[min(max(applied, 0), len(p.Changes)):] {
+		if s, ok := StepOfRoleKey(c.Key); ok {
+			path, role = s, c.To
+		}
+	}
+	return path, role
+}
+
 // Effective are the pins with every change applied, in order.
 func (p Pins) Effective() Pins {
 	out := Pins{Roles: maps.Clone(p.Roles), Budgets: maps.Clone(p.Budgets), ProfileSHA256: p.ProfileSHA256, Changes: slices.Clone(p.Changes)}

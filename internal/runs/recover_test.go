@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -344,6 +345,22 @@ func TestResumeFromReadOnlyNode(t *testing.T) {
 	want(t, again, string(model.ParkBlocked), "read-only/handoff", "the inputs are missing")
 	if n := len(p.readOnlyLaunches(t)); n != 1 {
 		t.Fatalf("a plain resume launched the drafter again (%d launches); want it to resume at the handoff", n)
+	}
+
+	// A node the worktree can't run again (review.CheckRewind) is refused
+	// before anything changes, a pin change with it included.
+	before := state(t, r)
+	var checked string
+	_, err := runs.ResumeWith(r.Dir, runs.Changes{From: "draft", Role: "reviewer", Provider: "claude",
+		CheckRewind: func(runDir, worktree string, node *model.Step) error {
+			checked = runDir + " " + worktree + " " + node.ID
+			return errors.New("stale inputs")
+		}}, runs.LaunchOptions{})
+	if !errors.Is(err, runs.ErrInvalidChange) || checked != r.Dir+" "+r.Worktree+" draft" {
+		t.Fatalf("resume --from draft with a refusing check = %v, checked %q; want an invalid change, checked on the draft node", err, checked)
+	}
+	if pins, err := profile.ReadPins(r.Dir); err != nil || len(pins.Changes) != 0 || state(t, r) != before || len(p.readOnlyLaunches(t)) != 1 {
+		t.Fatalf("a refused --from changed the pins (%+v, %v) or the state, or launched an agent", pins.Changes, err)
 	}
 
 	// The node's ID alone names it in the scope the run is in.
@@ -732,6 +749,16 @@ func TestAbandonLostRunReleasesItsClaim(t *testing.T) {
 	}
 	if e := p.prodcaptain(t, "abandon", "20261219-120000-000000"); e.Error == nil || e.Error.Kind != app.KindRunNotFound {
 		t.Fatalf("abandon of an unknown run = %+v; want %s", e.Error, app.KindRunNotFound)
+	}
+	if owner, err := claim.Holder(gitDir); err != nil || owner.RunID != lost {
+		t.Fatalf("the claim is %+v (%v); want it still the lost run's", owner, err)
+	}
+	// git failing is not a checkout that is not there: the claim stays, and
+	// the refusal says to make git work, then abandon again (below).
+	noGit := *p
+	noGit.env = append(slices.Clone(p.env), "PATH="+t.TempDir()) // the last one wins
+	if e := noGit.prodcaptain(t, "abandon", lost); e.Error == nil || e.Error.Kind != app.KindControlError || !strings.Contains(e.Error.Next, "prodcaptain abandon "+lost) {
+		t.Fatalf("abandon of the lost run without git = %+v; want %s, naming abandon as the next step", e.Error, app.KindControlError)
 	}
 	if owner, err := claim.Holder(gitDir); err != nil || owner.RunID != lost {
 		t.Fatalf("the claim is %+v (%v); want it still the lost run's", owner, err)

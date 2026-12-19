@@ -151,9 +151,8 @@ func ExecuteAgentStep(
 		return OutcomeFailed, nil
 	}
 	// The step resume --role named, and only it, runs as that role, once.
-	var roleStarted func()
 	if ctx.ResumeRole != "" && stepPathString(ctx, step) == ctx.ResumeRolePath {
-		ctx.StepRole, roleStarted = ctx.ResumeRole, ctx.ResumeRoleStarted
+		ctx.StepRole = ctx.ResumeRole
 		defer func() { ctx.StepRole = "" }()
 		for c := ctx; c != nil; c = c.ParentContext {
 			c.ResumeRole = ""
@@ -248,7 +247,7 @@ func ExecuteAgentStep(
 	agentInvocation := buildWorkflowAgentInvocation(
 		step, ctx, adapter, args, spawnEnv, prefix, invocationContext, cliName, resolvedModel, profile.Effort, sessionID, isResume, log,
 		buildWorkflowDirectInvocation(step, ctx, adapter, cliName, sessionID, spawnEnv),
-		thenCall(intakeDelivery.Started, roleStarted),
+		thenCall(intakeDelivery.Started, agentStarted(ctx, step)),
 	)
 	// InvokeAgent passes DropEnv to both the headless and the direct spawn.
 	agentInvocation.DropEnv = append(append([]string(nil), agentInvocation.DropEnv...), launchDrop...)
@@ -553,6 +552,16 @@ func resolveAdapterAndSession(
 }
 
 // thenCall is a function that calls first, then next; either may be nil.
+// agentStarted is the call that reports step's agent started, with the role
+// it runs as (AgentStarted); nil when nothing listens.
+func agentStarted(ctx *model.ExecutionContext, step *model.Step) func() {
+	if ctx.AgentStarted == nil {
+		return nil
+	}
+	path, role, started := stepPathString(ctx, step), stepProfileName(step, ctx), ctx.AgentStarted
+	return func() { started(path, role) }
+}
+
 func thenCall(first, next func()) func() {
 	if next == nil {
 		return first

@@ -175,6 +175,34 @@ func TestRewindStateRefuses(t *testing.T) {
 	}
 }
 
+// A re-run whose first step skips on the previous step's outcome is refused:
+// the run records the outcome of the step it was at, not of the one before
+// that step. Once the step decides on a capture instead, the rewind is made.
+func TestRewindStateRefusesPreviousSuccessSkip(t *testing.T) {
+	t.Parallel()
+	top, children := rewindWorkflow()
+	review, err := children(&top[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := &review[indexOfStep(review, "challenge-inputs")]
+	inputs.SkipIf = "previous_success"
+	s := atSelect()
+	if _, _, err := RewindState(&s, top, []string{"review", "challenge"}, children); !errors.Is(err, ErrRewindRefused) {
+		t.Fatalf("RewindState(review/challenge) = %v; want %v", err, ErrRewindRefused)
+	}
+	if got := s.CurrentStep.Nested.Child.StepID; got != "select" {
+		t.Errorf("a refused rewind moved the run to %s; want it still at select", got)
+	}
+	inputs.SkipIf = "{{selected.accepted_count}} == 0"
+	if _, _, err := RewindState(&s, top, []string{"review", "challenge"}, children); err != nil {
+		t.Fatalf("RewindState(review/challenge) with a capture skip_if = %v; want the rewind made", err)
+	}
+	if got := s.CurrentStep.Nested.Child.StepID; got != "challenge-inputs" {
+		t.Errorf("the rewind moved the run to %s; want challenge-inputs", got)
+	}
+}
+
 // In the shipped review cycle, a re-run of each read-only node starts at the
 // built-in that reads the current revision for it, and never runs an edit
 // step again: the verifier's starts after its pass's commit.

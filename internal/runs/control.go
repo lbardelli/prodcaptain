@@ -200,6 +200,10 @@ type Changes struct {
 	// alone, it is the role the incomplete agent step runs as. Each change is
 	// recorded in the run's pins.
 	Role, Provider, Model string
+	// CheckRewind, when set, refuses a From whose node, the agent step node
+	// of the run in runDir, can't run again on the worktree as it is now. It
+	// is called before anything changes.
+	CheckRewind func(runDir, worktree string, node *model.Step) error
 }
 
 // ErrInvalidChange refuses a resume whose changes can't be made. Nothing is
@@ -220,7 +224,7 @@ func ResumeWith(dir string, c Changes, o LaunchOptions) (Info, error) {
 		return info, err
 	}
 	seen := info.stamp
-	if c != (Changes{}) {
+	if c.From != "" || c.Role != "" || c.Provider != "" || c.Model != "" {
 		if seen, err = change(dir, info, c); err != nil {
 			return info, err
 		}
@@ -266,6 +270,15 @@ func change(dir string, info Info, c Changes) (string, error) {
 		state, _, err := runner.Rewind(filepath.Join(dir, StateFile), c.From)
 		if err != nil {
 			return "", fmt.Errorf("%w: --from %s: %w", ErrInvalidChange, c.From, err)
+		}
+		if c.CheckRewind != nil {
+			pos, err := runner.IncompleteStep(filepath.Join(dir, StateFile), &state)
+			if err != nil {
+				return "", err
+			}
+			if err := c.CheckRewind(dir, info.Worktree, pos.Step); err != nil {
+				return "", fmt.Errorf("%w: --from %s: %w", ErrInvalidChange, c.From, err)
+			}
 		}
 		rewound = &state
 	}
@@ -361,6 +374,11 @@ func finishResume(dir string) error {
 		}
 	} else if err := stateio.UpdateLifecycle(dir, func(*model.Lifecycle) {}); err != nil {
 		return err
+	}
+	// The state reaches the disk before ResumeFile goes: a machine crash
+	// between them leaves ResumeFile, which the next resume finishes again.
+	if err := errors.Join(stateio.SyncDirectory(filepath.Join(dir, StateFile)), stateio.SyncDirectory(dir)); err != nil {
+		return fmt.Errorf("make the resumed state durable: %w", err)
 	}
 	return os.Remove(path)
 }
@@ -473,13 +491,7 @@ func stepRoleChange(dir string, state *model.RunState, role string) (*profile.Pi
 // after the changes a driver of the run in state has applied, and the path of
 // its step; both "" when there is none.
 func pendingStepRole(pins profile.Pins, state *model.RunState) (path, role string) {
-	applied := min(max(state.PinChangesApplied, 0), len(pins.Changes))
-	for _, c := range pins.Changes[applied:] {
-		if p, ok := profile.StepOfRoleKey(c.Key); ok {
-			path, role = p, c.To
-		}
-	}
-	return path, role
+	return pins.PendingStepRole(state.PinChangesApplied)
 }
 
 // Rerun starts a new run of the run in dir's workflow, with its parameters,

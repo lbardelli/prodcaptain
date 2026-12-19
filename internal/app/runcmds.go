@@ -15,6 +15,7 @@ import (
 
 	"prodcaptain/internal/doctor"
 	engine "prodcaptain/internal/engine/exec"
+	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/profile"
@@ -150,6 +151,9 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 	case "resume":
 		info, err = runs.ResumeWith(dir, runs.Changes{
 			From: f.values["--from"], Role: f.values["--role"], Provider: f.values["--provider"], Model: f.values["--model"],
+			CheckRewind: func(runDir, worktree string, node *model.Step) error {
+				return review.CheckRewind(context.Background(), runDir, worktree, a.runID, node)
+			},
 		}, launch)
 	case "rerun":
 		info, err = a.rerun(home, dir, launch)
@@ -181,8 +185,14 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 // for the run has ended. It reports whether it released one.
 func (a *app) abandonLost(id string) (runs.AbandonResult, bool, error) {
 	gitDir, err := claim.GitDir(a.path("."))
-	if err != nil {
+	if errors.Is(err, claim.ErrNoCheckout) {
 		return runs.AbandonResult{}, false, nil // no checkout here: no claim to release
+	}
+	if err != nil {
+		// git could not say whether this checkout holds the lost run's claim.
+		return runs.AbandonResult{}, false, &Error{Kind: KindControlError,
+			Message: fmt.Sprintf("run %s has no run folder, and whether this checkout holds its claim could not be read: %v", id, err),
+			Next:    "make git work in this checkout, then prodcaptain abandon " + id}
 	}
 	released, err := claim.ReleaseEnded(gitDir, id)
 	if errors.Is(err, claim.ErrAlive) {

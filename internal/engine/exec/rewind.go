@@ -80,7 +80,15 @@ func RewindState(state *model.RunState, steps []model.Step, path []string, child
 			if node.ReadOnly == nil {
 				return nil, nil, fmt.Errorf("%w: %s is not one", ErrNotReadOnly, strings.Join(path, "/"))
 			}
-			rewindEntry(entry, scope[InputsStart(scope, target)].ID)
+			// The state keeps the outcome of the step the run was at, not of
+			// the one before the first re-run step: a skip_if reading it
+			// would decide on the wrong step's outcome, as in a repair replay.
+			first := &scope[InputsStart(scope, target)]
+			if first.SkipIf == "previous_success" {
+				return nil, nil, fmt.Errorf(`%w: %s runs again from %s, whose skip_if "previous_success" reads the outcome of the step before it, which the run no longer records; rerun the run instead`,
+					ErrRewindRefused, strings.Join(path, "/"), first.ID)
+			}
+			rewindEntry(entry, first.ID)
 			state.CurrentStep = model.CurrentStep{Nested: top}
 			return path, node, nil
 		}

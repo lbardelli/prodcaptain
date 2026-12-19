@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"prodcaptain/internal/engine/config"
+	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/profile"
 )
 
@@ -144,6 +146,43 @@ func TestWriteIndependenceFollowsTheStepRoles(t *testing.T) {
 		}
 		if d.Status != tc.status || (tc.reason == "" && strings.Contains(d.Reason, "ran as")) || !strings.Contains(d.Reason, tc.reason) {
 			t.Errorf("after %s %s -> %s: independence = %+v; want %s, with %q", tc.change.Key, tc.change.From, tc.change.To, d, tc.status, tc.reason)
+		}
+	}
+}
+
+// J3.8: once a substituted role has been applied, the review is decided by
+// the role its agent last started as: the challenger while the review it
+// produced stands, the reviewer once the review runs again as its own role.
+// A role recorded and not started yet decides it until it starts.
+func TestWriteIndependenceFollowsTheRolesThatRan(t *testing.T) {
+	runDir := t.TempDir()
+	pins := profile.Pins{Roles: map[string]config.RolePin{
+		"reviewer":   {Provider: Codex, Model: "gpt-5.5"},
+		"challenger": {Provider: Claude, Model: "claude-opus-5-5"},
+	}, Budgets: map[string]int{}, Changes: []profile.PinChange{
+		{Key: profile.StepRoleKey("review/review"), From: "reviewer", To: "challenger"},
+	}}
+	for _, tc := range []struct {
+		name    string
+		applied int
+		ran     string // the role review/review last started as; "" for none
+		status  string
+	}{
+		{"recorded, not started", 0, "", Reduced},
+		{"started as the challenger", 1, "challenger", Reduced},
+		{"run again as the reviewer", 1, "reviewer", Independent},
+		{"recorded again, not started", 0, "reviewer", Reduced},
+	} {
+		if err := stateio.UpdateLifecycle(runDir, func(l *model.Lifecycle) {
+			l.PinChangesApplied, l.StepRoles = tc.applied, nil
+			if tc.ran != "" {
+				l.StepRoles = map[string]string{"review/review": tc.ran}
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if d, err := WriteIndependence(runDir, pins); err != nil || d.Status != tc.status {
+			t.Errorf("%s: independence = %+v, %v; want %s", tc.name, d, err, tc.status)
 		}
 	}
 }

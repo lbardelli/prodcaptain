@@ -2828,14 +2828,16 @@ func TestExecuteAgentStepBackendOverride(t *testing.T) {
 }
 
 // J5.3: the role resume --role recorded is taken by the step at its path
-// only, once, and is reported applied only once that step's agent has
-// started: a step the resume reaches first, at another path, runs as its own.
+// only, once, and each agent step reports the role it started as once its
+// agent has started: a step the resume reaches first, at another path, runs
+// as its own, and so does the named step when it runs again.
 func TestResumeRoleOnlyAtItsPath(t *testing.T) {
 	t.Parallel()
 	ctx := makeCtx()
 	ctx.WorkflowResumed = true // as a resume starts
-	started := 0
-	ctx.ResumeRole, ctx.ResumeRolePath, ctx.ResumeRoleStarted = "reviewer", "draft", func() { started++ }
+	var started []string
+	ctx.ResumeRole, ctx.ResumeRolePath = "reviewer", "draft"
+	ctx.AgentStarted = func(path, role string) { started = append(started, path+" as "+role) }
 	out := `{"type":"result","subtype":"success","result":"done"}` + "\n"
 	for _, id := range []string{"other", "draft", "draft"} {
 		step := model.Step{ID: id, Mode: model.ModeAutonomous, Prompt: "p", Session: model.SessionNew, Agent: "drafter", CLI: "claude"}
@@ -2843,11 +2845,12 @@ func TestResumeRoleOnlyAtItsPath(t *testing.T) {
 		if outcome, err := ExecuteAgentStep(&step, ctx, runner, &mockLogger{}); err != nil || outcome != OutcomeSuccess {
 			t.Fatalf("ExecuteAgentStep(%s) = (%q, %v), want success", id, outcome, err)
 		}
-		if id == "other" && (started != 0 || ctx.ResumeRole != "reviewer") {
-			t.Fatalf("after %s: role %q, started %d; want the role still pending for draft", id, ctx.ResumeRole, started)
+		if id == "other" && ctx.ResumeRole != "reviewer" {
+			t.Fatalf("after %s: role %q; want the role still pending for draft", id, ctx.ResumeRole)
 		}
 	}
-	if started != 1 || ctx.ResumeRole != "" || ctx.StepRole != "" {
-		t.Errorf("after draft twice: started %d, role %q, step role %q; want the role taken once, by the first draft", started, ctx.ResumeRole, ctx.StepRole)
+	want := []string{"other as drafter", "draft as reviewer", "draft as drafter"}
+	if !slices.Equal(started, want) || ctx.ResumeRole != "" || ctx.StepRole != "" {
+		t.Errorf("started %q, role %q, step role %q; want %q, the role taken once, by the first draft", started, ctx.ResumeRole, ctx.StepRole, want)
 	}
 }

@@ -202,6 +202,10 @@ type Lifecycle struct {
 	// only record, so neither a resume that failed once it had recorded it
 	// nor a launch refused before the agent started loses it.
 	PinChangesApplied int `json:"pin_changes_applied,omitempty"`
+	// StepRoles is the role each agent step's agent last started as, by its
+	// step path: what produced the step's current output, which a step run
+	// again after resume --role, as its own role, changes back (J3.8).
+	StepRoles map[string]string `json:"step_roles,omitempty"`
 }
 
 // ProcessIdentity names one process across PID reuse: its PID and its start

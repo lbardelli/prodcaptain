@@ -260,10 +260,11 @@ type ExecutionContext struct {
 	NewSessionOnResume bool
 	// ResumeRole, when set, is the pinned role the agent step at
 	// ResumeRolePath, its step IDs from the top (StepIDPath), runs as in place
-	// of its own, once (J5.3). That step clears it, and calls
-	// ResumeRoleStarted once its agent has started as that role.
+	// of its own, once (J5.3). That step clears it.
 	ResumeRole, ResumeRolePath string
-	ResumeRoleStarted          func()
+	// AgentStarted, when set, is called once each agent step's agent has
+	// started, with the step's path (StepIDPath) and the role it runs as.
+	AgentStarted func(path, role string)
 	// StepRole is the role the agent step running in this context runs as,
 	// in place of its own, while it runs; "" for its own.
 	StepRole string
@@ -591,7 +592,7 @@ func NewLoopIterationContext(parent *ExecutionContext, opts LoopIterationOptions
 		NewSessionOnResume:       parent.NewSessionOnResume,
 		ResumeRole:               parent.ResumeRole,
 		ResumeRolePath:           parent.ResumeRolePath,
-		ResumeRoleStarted:        parent.ResumeRoleStarted,
+		AgentStarted:             parent.AgentStarted,
 		FlushState:               parent.FlushState,
 		SuspendHook:              parent.SuspendHook,
 		ResumeHook:               parent.ResumeHook,
@@ -659,7 +660,7 @@ func NewRepairAttemptContext(owner *ExecutionContext, checkID string, attempt in
 		NewSessionOnResume:       owner.NewSessionOnResume,
 		ResumeRole:               owner.ResumeRole,
 		ResumeRolePath:           owner.ResumeRolePath,
-		ResumeRoleStarted:        owner.ResumeRoleStarted,
+		AgentStarted:             owner.AgentStarted,
 		FlushState:               owner.FlushState,
 		SuspendHook:              owner.SuspendHook,
 		ResumeHook:               owner.ResumeHook,
@@ -749,7 +750,7 @@ func NewSubWorkflowContext(parent *ExecutionContext, opts *SubWorkflowContextOpt
 		NewSessionOnResume:       parent.NewSessionOnResume,
 		ResumeRole:               parent.ResumeRole,
 		ResumeRolePath:           parent.ResumeRolePath,
-		ResumeRoleStarted:        parent.ResumeRoleStarted,
+		AgentStarted:             parent.AgentStarted,
 		FlushState:               parent.FlushState,
 		SuspendHook:              parent.SuspendHook,
 		ResumeHook:               parent.ResumeHook,

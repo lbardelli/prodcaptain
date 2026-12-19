@@ -2,6 +2,7 @@ package review
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,12 +14,14 @@ import (
 	"strconv"
 	"strings"
 
+	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/factory/selection"
+	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 	"prodcaptain/internal/schema"
@@ -610,4 +613,36 @@ func pushedOrNone(sha string) string {
 		return "nothing pushed yet"
 	}
 	return sha
+}
+
+// CheckRewind refuses `prodcaptain resume <runID> --from` of the challenge, node,
+// while the review it reads, bound in the run folder runDir, is of a head
+// other than the worktree's HEAD, as after a remediation: review.inputs could
+// not make its inputs, and would park the run. Only a re-run of the review
+// reviews HEAD first. Any other node, or a challenge with no bound review,
+// which review.inputs refuses itself, passes.
+func CheckRewind(ctx context.Context, runDir, worktree, runID string, node *model.Step) error {
+	if node == nil || node.Agent != RoleChallenger {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(runDir, FindingsFile)) // #nosec G304 -- the run's own folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var f Findings
+	if json.Unmarshal(data, &f) != nil || f.Reviewed == nil {
+		return nil
+	}
+	out, err := gitx.Repo{Dir: worktree}.Run(ctx, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return err
+	}
+	if head := strings.TrimSpace(out); head != f.Reviewed.HeadSHA {
+		return fmt.Errorf("the challenge reads the review of %s, and HEAD is %s now, so it can't run again alone; run prodcaptain resume %s --from review, which reviews HEAD, then challenges that review",
+			f.Reviewed.HeadSHA, head, runID)
+	}
+	return nil
 }

@@ -92,15 +92,6 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 		return err
 	}
 	checkLaunch := selection.Launch(allowAPIBilling, baseEnvironment, nil)
-	// A resume that recorded a pin change and failed before writing
-	// independence.json again left it stale: it is written again from the
-	// pins before any step reads it. Its content follows from the pins alone,
-	// which change only while no driver runs, so it needs no lock.
-	if _, err := os.Stat(filepath.Join(dir, selection.IndependenceFile)); err == nil {
-		if _, err := selection.WriteIndependence(dir, pins); err != nil {
-			return err
-		}
-	}
 	// The role resume --role recorded for a step (J5.3): it stays pending
 	// until the step's agent has started as it.
 	rolePath, stepRole := pendingStepRole(pins, &state)
@@ -142,14 +133,23 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 			if err := checkDrivable(run, dir, seen); err != nil {
 				return err
 			}
+			// A resume that recorded a pin change and failed before writing
+			// independence.json again left it stale: it is written again from
+			// the pins and the step roles before any step reads it. The run
+			// still has the state seen, so the pins are the ones read above.
+			if _, err := os.Stat(filepath.Join(dir, selection.IndependenceFile)); err == nil {
+				if _, err := selection.WriteIndependence(dir, pins); err != nil {
+					return err
+				}
+			}
 			return endOrphans(dir)
 		},
 		NewSessionOnResume: true, // J5.3
 		ProviderChanged:    providerChanged(pins),
 		ResumeRole:         stepRole,
 		ResumeRolePath:     rolePath,
-		ResumeRoleStarted: func() {
-			if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.PinChangesApplied = len(pins.Changes) }); err != nil {
+		AgentStarted: func(path, role string) {
+			if err := stepStarted(dir, pins, path, role, rolePath, stepRole); err != nil {
 				fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
 			}
 		},
@@ -197,6 +197,33 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 		return fmt.Errorf("the run ended (%s), but its end was not fully recorded; run prodcaptain stop %s to finish recording it: %w", result, run.ID, finishErr)
 	}
 	return nil
+}
+
+// stepStarted records that the agent of the step at path started as role: the
+// role resume --role recorded for rolePath is applied once its step starts as
+// it (J5.3). When a step whose role a resume changed now runs as another role
+// than last time, independence.json, if the run has one, is written again, so
+// it names the roles that produced the review and the challenge (J3.8).
+func stepStarted(dir string, pins profile.Pins, path, role, rolePath, stepRole string) error {
+	changed := false
+	err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
+		if path == rolePath && role == stepRole {
+			l.PinChangesApplied = len(pins.Changes)
+		}
+		if l.StepRoles == nil {
+			l.StepRoles = map[string]string{}
+		}
+		changed = l.StepRoles[path] != role
+		l.StepRoles[path] = role
+	})
+	if err != nil || !changed || !slices.ContainsFunc(pins.Changes, func(c profile.PinChange) bool { return c.Key == profile.StepRoleKey(path) }) {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(dir, selection.IndependenceFile)); err != nil {
+		return nil // none written yet: review.select writes it
+	}
+	_, err = selection.WriteIndependence(dir, pins)
+	return err
 }
 
 // trackInClaim records p among the processes of the run, or removes it, in
@@ -269,6 +296,14 @@ func checkDrivable(run Run, dir, seen string) error {
 		return fmt.Errorf("%w: %s", ErrAttach, run.ID)
 	case s.stamp != seen:
 		return fmt.Errorf("%w: %s", errChanged, run.ID)
+	}
+	// A resume that stopped half-way may have changed the pins and not yet
+	// the state, so the stamp alone does not show it: the next resume or
+	// launch finishes it (finishResume) before a driver runs.
+	if _, err := os.Stat(filepath.Join(dir, ResumeFile)); err == nil {
+		return fmt.Errorf("%w: %s has an unfinished resume; run prodcaptain resume %s to finish it", errChanged, run.ID, run.ID)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	return nil
 }
