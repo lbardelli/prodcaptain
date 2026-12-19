@@ -47,7 +47,7 @@ const (
 	RoleVerifier   = "verifier"
 )
 
-// AnswerFile is where, in the run folder, the reviewer's answer goes, for
+// AnswerFile is the reviewer's answer, in the run's answers folder, for
 // review.bind to bind.
 const AnswerFile = "review.json"
 
@@ -449,8 +449,8 @@ func findingID(head string, n int) string { return "F-" + head[:7] + "-" + strco
 
 var shaRe = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 
-// bind is review.bind: it binds the reviewer's answer (with.answer, in the run
-// folder; review.json by default) to the reviewed range (with.base_sha and
+// bind is review.bind: it binds the reviewer's answer (with.answer, a file of
+// the run's answers folder; review.json by default) to the reviewed range (with.base_sha and
 // with.head_sha, as review.inputs captured them) and gives each finding its ID,
 // F-<head7>-<n>, then writes it as findings.json, the bound review. HEAD must
 // still be the reviewed head. A new review starts a new selection: the
@@ -463,8 +463,8 @@ func (r *reviewRun) bind() (steps.Result, error) {
 	}
 	base, head := r.in.With["base_sha"], r.in.With["head_sha"]
 	switch {
-	case !filepath.IsLocal(name):
-		return steps.Result{}, fmt.Errorf("with.answer %q must be a path inside the run folder", name)
+	case name != filepath.Base(name) || !filepath.IsLocal(name):
+		return steps.Result{}, fmt.Errorf("with.answer %q must be a file name in the run's %s folder", name, prompt.AnswersDir)
 	case !shaRe.MatchString(base) || !shaRe.MatchString(head):
 		return steps.Result{}, fmt.Errorf("with.base_sha %q and with.head_sha %q must be commit SHAs", base, head)
 	}
@@ -472,6 +472,7 @@ func (r *reviewRun) bind() (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	again := "run the review again: " + r.in.AbandonThenRerun()
+	name = filepath.Join(prompt.AnswersDir, name)
 	data, err := os.ReadFile(r.path(name)) // #nosec G304 -- the run's own folder
 	if errors.Is(err, fs.ErrNotExist) {
 		return steps.Result{}, r.refuse(again, "the reviewer gave no answer: %s is missing", name)

@@ -63,18 +63,18 @@ const (
 )
 
 // The review's records in the run folder: the bound review (schema findings),
-// the effective decisions (schema challenge), the cycle state and the
-// readiness record (in the summary's format).
+// the effective decisions (schema challenge, the challenger's answer), the
+// cycle state and the readiness record (in the summary's format).
 const (
 	FindingsFile  = "findings.json"
-	DecisionsFile = "decisions.json"
+	DecisionsFile = prompt.AnswersDir + "/decisions.json"
 	CycleFile     = "review-cycle.json"
 	ReadinessFile = "readiness.json"
 )
 
-// VerificationFile is the name of cycle n's verification (schema
-// verification) in the run folder.
-func VerificationFile(n int) string { return fmt.Sprintf("verification-%d.json", n) }
+// VerificationFile is cycle n's verification (schema verification), the
+// verifier's answer, in the run folder.
+func VerificationFile(n int) string { return fmt.Sprintf(prompt.AnswersDir+"/verification-%d.json", n) }
 
 // RemediationFile is the name of cycle n's delivered remediation (schema
 // remediation) in the run folder.

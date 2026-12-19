@@ -467,11 +467,19 @@ func TestRunSkillReadOnly(t *testing.T) {
 		want(t, r, runs.Failed, "read-only/draft", "permission_violation", "")
 	})
 
-	// A read-only run doesn't claim: it runs beside an edit run.
+	// A read-only run doesn't claim: it runs beside an edit run, whose edits
+	// while the drafter reads are not the drafter's writes.
 	t.Run("runs while the worktree is claimed", func(t *testing.T) {
 		t.Parallel()
-		p := newProject(t, readOnlyStub("")+`if [ ! -e "$stub/working" ]; then
+		// The drafter waits, at most 30s, for the edit agent to write while
+		// it reads; the edit agent writes once the drafter reads.
+		p := newProject(t, readOnlyStub(`touch "$stub/reading"
+i=0; while [ ! -e "$stub/wrote" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done
+`)+`if [ ! -e "$stub/working" ]; then
   touch "$stub/working"
+  i=0; while [ ! -e "$stub/reading" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done
+  echo edited > edited.md
+  touch "$stub/wrote"
   sleep 600
 fi
 `)
@@ -479,6 +487,9 @@ fi
 		edit := p.run(t)
 		p.waitWorking(t, edit)
 		want(t, p.run(t, "class=read-only", "--wait"), runs.Completed, "", "", "")
+		if got := p.git(t, "status", "--porcelain", "--untracked-files=all"); !strings.Contains(got, "?? edited.md") {
+			t.Errorf("git status = %q, want the edit run's edited.md, written while the drafter read", got)
+		}
 		if owner := p.claimedBy(t); owner != edit.ID {
 			t.Errorf("the worktree is claimed by %q, want %s", owner, edit.ID)
 		}

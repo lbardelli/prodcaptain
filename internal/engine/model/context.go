@@ -186,6 +186,10 @@ type ExecutionContext struct {
 	// ReadOnlyDeny are the absolute paths a read-only agent step may not
 	// read: credentials and sign-in folders (agentcli.CredentialPaths).
 	ReadOnlyDeny []string
+	// ClaimedByOther returns the ID of another run that holds the worktree's
+	// claim, or "": a read-only step's worktree may change under that run,
+	// which is not the step's write. Nil when no run can hold it.
+	ClaimedByOther func() string
 
 	// SessionDir is the absolute path of the run's session directory
 	// (e.g. ~/.prodcaptain/projects/<encoded-cwd>/runs/<run-id>). Exposed to
@@ -297,6 +301,7 @@ type RootContextOptions struct {
 	AutonomousBackend        string
 	AutonomousPermissionMode string
 	ReadOnlyDeny             []string
+	ClaimedByOther           func() string
 	SessionDir               string
 	AgentLaunch              AgentLaunchFunc
 	IntakeHandoffContents    string
@@ -368,6 +373,7 @@ func NewRootContext(opts *RootContextOptions) *ExecutionContext {
 		AutonomousBackend:        opts.AutonomousBackend,
 		AutonomousPermissionMode: opts.AutonomousPermissionMode,
 		ReadOnlyDeny:             opts.ReadOnlyDeny,
+		ClaimedByOther:           opts.ClaimedByOther,
 		SessionDir:               opts.SessionDir,
 		AgentLaunch:              opts.AgentLaunch,
 		IntakeHandoffContents:    opts.IntakeHandoffContents,
@@ -539,6 +545,7 @@ func NewLoopIterationContext(parent *ExecutionContext, opts LoopIterationOptions
 		AutonomousBackend:        parent.AutonomousBackend,
 		AutonomousPermissionMode: parent.AutonomousPermissionMode,
 		ReadOnlyDeny:             parent.ReadOnlyDeny,
+		ClaimedByOther:           parent.ClaimedByOther,
 		SessionDir:               parent.SessionDir,
 		AgentLaunch:              parent.AgentLaunch,
 		IntakeHandoffContents:    parent.IntakeHandoffContents,
@@ -601,6 +608,7 @@ func NewRepairAttemptContext(owner *ExecutionContext, checkID string, attempt in
 		AutonomousBackend:        owner.AutonomousBackend,
 		AutonomousPermissionMode: owner.AutonomousPermissionMode,
 		ReadOnlyDeny:             owner.ReadOnlyDeny,
+		ClaimedByOther:           owner.ClaimedByOther,
 		SessionDir:               owner.SessionDir,
 		AgentLaunch:              owner.AgentLaunch,
 		IntakeHandoffContents:    owner.IntakeHandoffContents,
@@ -685,6 +693,7 @@ func NewSubWorkflowContext(parent *ExecutionContext, opts *SubWorkflowContextOpt
 		AutonomousBackend:        parent.AutonomousBackend,
 		AutonomousPermissionMode: parent.AutonomousPermissionMode,
 		ReadOnlyDeny:             parent.ReadOnlyDeny,
+		ClaimedByOther:           parent.ClaimedByOther,
 		SessionDir:               parent.SessionDir,
 		AgentLaunch:              parent.AgentLaunch,
 		IntakeHandoffContents:    parent.IntakeHandoffContents,

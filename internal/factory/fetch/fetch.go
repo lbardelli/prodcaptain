@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -228,6 +229,23 @@ func ReadIssue(runDir string) (Issue, error) {
 		return issue, fmt.Errorf("%s: %w", filepath.Join(runDir, IssueFile), err)
 	}
 	return issue, nil
+}
+
+// ReadClosingIssues reads the issues the run's pull request closes, as
+// fetch.pr wrote them. ok is false when fetch.pr has not run.
+func ReadClosingIssues(runDir string) (issues []Issue, ok bool, err error) {
+	path := filepath.Join(runDir, ClosingIssuesFile)
+	data, err := os.ReadFile(path) // #nosec G304 -- the run's own folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if err := json.Unmarshal(data, &issues); err != nil {
+		return nil, false, fmt.Errorf("%s: %w", path, err)
+	}
+	return issues, true, nil
 }
 
 // decodeIssue checks that data is an issue gh gave, with a number and a body.

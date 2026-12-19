@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -93,8 +94,9 @@ type CheckOutput struct {
 	Blocked   *Blocker   `json:"blocked"`
 }
 
-// check is contract.check. It reads the run's issue (fetch.issue) and checks
-// every contract the issue cites in its Contract refs section (Evaluate),
+// check is contract.check. It reads the run's issue (fetch.issue), or the
+// issues its pull request closes (fetch.pr), and checks every contract they
+// cite in their Contract refs sections (Evaluate),
 // and the contract with.contract names, if any, against the project's
 // approved manifests (ReadApproved). Every cited contract must be approved
 // at its current revision, as preflight's contracts.approved has it, since
@@ -114,9 +116,9 @@ type CheckOutput struct {
 // It writes <run>/contract.json (CheckOutput). Captures: refs, the number of
 // contracts the issue cites.
 func (r *run) check(ctx context.Context) (steps.Result, error) {
-	issue, err := fetch.ReadIssue(r.in.RunDir)
+	issues, closing, err := r.issues()
 	if err != nil {
-		return steps.Result{}, r.refuse("run fetch.issue first", "%v", err)
+		return steps.Result{}, err
 	}
 	implemented := r.in.With["implemented"] == "true"
 	approved, err := ReadApproved(ctx, r.git, r.schemas, ApprovalsDir(r.home, r.profile.ID))
@@ -124,7 +126,19 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	strict := r.project.RequireContractApproval
-	refs := Refs(issue.Body)
+	var refs []Ref
+	var uncited []string
+	for _, issue := range issues {
+		cited := Refs(issue.Body)
+		if len(cited) == 0 {
+			uncited = append(uncited, "#"+strconv.Itoa(issue.Number))
+		}
+		for _, ref := range cited {
+			if !slices.ContainsFunc(refs, func(x Ref) bool { return x.Path == ref.Path && x.Cited == ref.Cited }) {
+				refs = append(refs, ref)
+			}
+		}
+	}
 	states, blockers, err := Evaluate(r.in.ProjectRoot, refs, approved)
 	if err != nil {
 		return steps.Result{}, err
@@ -154,9 +168,13 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 		}
 	}
 	// with.contract is checked besides the issue's refs, never in their place.
-	if strict && len(refs) == 0 {
+	switch {
+	case strict && !closing && len(uncited) > 0:
 		blockers = append(blockers, Blocker{"missing contract: the issue cites none, and " + r.profile.Path + " requires an approved one",
 			"plan the issue from approved contracts and cite them in its Contract refs section"})
+	case strict && len(uncited) > 0:
+		blockers = append(blockers, Blocker{"missing contract: issue " + strings.Join(uncited, ", ") + ", which the pull request closes, cites none, and " +
+			r.profile.Path + " requires an approved one", "plan each issue from approved contracts and cite them in its Contract refs section"})
 	}
 
 	staged := filepath.Join(r.in.RunDir, StagedFile)
@@ -187,6 +205,27 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 		}
 	}
 	return res, nil
+}
+
+// issues are the issues whose contracts the run checks: its issue
+// (fetch.issue), or else every issue its pull request closes (fetch.pr),
+// none for a pull request that closes none. closing tells which.
+func (r *run) issues() (issues []fetch.Issue, closing bool, err error) {
+	if _, err := os.Stat(filepath.Join(r.in.RunDir, fetch.IssueFile)); !errors.Is(err, fs.ErrNotExist) {
+		issue, err := fetch.ReadIssue(r.in.RunDir)
+		if err != nil {
+			return nil, false, r.refuse("run fetch.issue first", "%v", err)
+		}
+		return []fetch.Issue{issue}, false, nil
+	}
+	issues, ok, err := fetch.ReadClosingIssues(r.in.RunDir)
+	switch {
+	case err != nil:
+		return nil, false, err
+	case !ok:
+		return nil, false, r.refuse("run fetch.issue or fetch.pr first", "the run has no issue: neither %s nor %s exists", fetch.IssueFile, fetch.ClosingIssuesFile)
+	}
+	return issues, true, nil
 }
 
 // drift names each contract that is not the one the staged check gave the

@@ -267,6 +267,10 @@ func TestDevelopIssue(t *testing.T) {
 	if body := d.git(t, "show", "-s", "--format=%B", head); !strings.Contains(body, "Factory-PR: #12") {
 		t.Errorf("the remediation's message lacks its PR trailer:\n%s", body)
 	}
+	// The reviewer got the delivered pull request's body: the last handoff.
+	if body, err := os.ReadFile(filepath.Join(d.worktree, ".prodcaptain", "runs", r.ID, "review", "pr-body.md")); err != nil || !strings.Contains(string(body), "Repaired the check.") {
+		t.Errorf("the reviewer's pr-body.md = %q (%v), want the delivered body", body, err)
+	}
 
 	// The remediation and readiness comments, each once.
 	var posts []string
@@ -417,7 +421,7 @@ func TestWritesOnlyInBuiltins(t *testing.T) {
 
 // gitWrites are the git commands that change a branch, the index, the
 // worktree's checkout or a remote. A fetch changes only remote-tracking refs.
-var gitWrites = []string{"am", "apply", "branch", "checkout", "cherry-pick", "commit", "commit-tree", "merge", "push",
+var gitWrites = []string{"add", "am", "apply", "branch", "checkout", "cherry-pick", "commit", "commit-tree", "merge", "push",
 	"rebase", "reset", "restore", "revert", "rm", "stash", "switch", "tag", "update-ref"}
 
 // isWrite reports whether a recorded call writes, as "<program> <args>".
@@ -439,18 +443,82 @@ func isWrite(program string, args []string) (string, bool) {
 	case "gh":
 		text := "gh " + strings.Join(args, " ")
 		if len(args) > 0 && args[0] == "api" {
-			for i, a := range args {
-				if a == "--method" && i+1 < len(args) && args[i+1] != "GET" {
-					return text, true
-				}
-			}
-			return text, false
+			return text, apiWrites(args[1:])
 		}
 		if len(args) > 1 && (args[0] == "pr" || args[0] == "issue" || args[0] == "repo" || args[0] == "label" || args[0] == "release") {
 			return text, !slices.Contains([]string{"view", "list", "status", "diff", "checks"}, args[1])
 		}
 	}
 	return "", false
+}
+
+// The P6 detector counts every write: an index write such as git add, and
+// a GitHub API request that is not a GET, however its method is given.
+func TestIsWrite(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		call  string
+		write bool
+	}{
+		{"git add -A", true},
+		{"git -C w add a.txt", true},
+		{"git status --porcelain", false},
+		{"git branch --show-current", false},
+		{"gh api --method POST repos/o/r/issues/1/comments", true},
+		{"gh api --method=PATCH repos/o/r/pulls/1", true},
+		{"gh api -X DELETE repos/o/r/git/refs/heads/x", true},
+		{"gh api -XPOST repos/o/r/issues", true},
+		{"gh api repos/o/r/issues/1/comments -f body=x", true},
+		{"gh api repos/o/r/issues/1/comments -fbody=x", true},
+		{"gh api repos/o/r/issues -F title=x", true},
+		{"gh api repos/o/r/issues --raw-field=title=x", true},
+		{"gh api repos/o/r/issues --input -", true},
+		{"gh api --method GET repos/o/r/issues -f state=open", false},
+		{"gh api -X get repos/o/r/issues -F per_page=100", false},
+		{"gh api --paginate --slurp repos/o/r/issues?per_page=100", false},
+		{"gh pr create --title t", true},
+		{"gh pr view 1 --json body", false},
+	} {
+		fields := strings.Fields(tc.call)
+		if _, got := isWrite(fields[0], fields[1:]); got != tc.write {
+			t.Errorf("isWrite(%q) = %v, want %v", tc.call, got, tc.write)
+		}
+	}
+}
+
+// apiWrites reports whether gh api's arguments make a request other than a
+// GET: a method set to another (--method X, --method=X, -X X, -XX), or,
+// with no method set, a field or a body, which gh sends as a POST.
+func apiWrites(args []string) bool {
+	method, body := "", false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		next := func() string {
+			if i+1 < len(args) {
+				i++
+				return args[i]
+			}
+			return ""
+		}
+		switch {
+		case a == "--method" || a == "-X":
+			method = next()
+		case strings.HasPrefix(a, "--method="):
+			method = strings.TrimPrefix(a, "--method=")
+		case strings.HasPrefix(a, "-X"):
+			method = strings.TrimPrefix(a, "-X")
+		case a == "-f" || a == "-F" || a == "--field" || a == "--raw-field" || a == "--input":
+			body = true
+			next()
+		case strings.HasPrefix(a, "--field=") || strings.HasPrefix(a, "--raw-field=") || strings.HasPrefix(a, "--input="),
+			len(a) > 2 && (strings.HasPrefix(a, "-f") || strings.HasPrefix(a, "-F")):
+			body = true
+		}
+	}
+	if method != "" {
+		return !strings.EqualFold(method, "GET")
+	}
+	return body
 }
 
 // writes maps each git and gh write the run r made to the step that was open

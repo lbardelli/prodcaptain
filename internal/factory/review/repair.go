@@ -35,7 +35,8 @@ const evidenceTail = 4 << 10
 // done. While the pinned budgets.check_repair allows another repair, it
 // composes the repair prompt: the checks that failed, the end of each one's
 // output as evidence, and the instruction to fix them and write the handoff
-// again, since the driver discards it before every agent step. Once the
+// again, since the driver discards it before every agent step. A blocked
+// handoff from the last session parks the run instead of a repair. Once the
 // budget is spent, it ends the run as failed with the IDs still failing,
 // recorded in summary.json. Captures: done (true or false), prompt and
 // failed_ids.
@@ -62,6 +63,15 @@ func (r *reviewRun) repair() (steps.Result, error) {
 	if len(problems) == 0 {
 		return steps.Result{Outcome: steps.OK(), Output: map[string]any{"done": true, "tree_sha": tree, "repairs": attempt},
 			Captures: map[string]string{"done": "true", "prompt": "", "failed_ids": ""}}, nil
+	}
+	// A blocked handoff parks the run (J3.6): no repair turn may replace it,
+	// and no spent budget may end the run as failed in its place.
+	if reason, blocked, err := handoff.Blocked(r.in); err != nil || blocked {
+		if err != nil {
+			return steps.Result{}, err
+		}
+		return steps.Result{Outcome: steps.Blocked("the agent is blocked: "+reason, "resolve the blocker, then "+r.in.AbandonThenRerun()),
+			Captures: map[string]string{"done": "false", "prompt": "", "failed_ids": ""}}, nil
 	}
 	ids := make([]string, 0, len(failing))
 	for _, f := range failing {

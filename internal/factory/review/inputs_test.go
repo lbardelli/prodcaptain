@@ -11,8 +11,10 @@ import (
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/handoff"
+	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/profile"
+	"prodcaptain/internal/steps"
 )
 
 // readInput reads one of a role's input files, by its path relative to the
@@ -32,10 +34,13 @@ func (r *cycleRun) readInput(t *testing.T, inputs, name string) string {
 	return ""
 }
 
+// reviewAnswer is where the reviewer's answer is saved, in the run folder.
+var reviewAnswer = filepath.Join(prompt.AnswersDir, AnswerFile)
+
 // answer writes the reviewer's answer: two findings, unbound.
 func (r *cycleRun) answer(t *testing.T) {
 	t.Helper()
-	r.record(t, AnswerFile, map[string]any{
+	r.record(t, reviewAnswer, map[string]any{
 		"reviewed": nil,
 		"findings": []map[string]any{
 			{"id": nil, "path": "a.txt", "line": 1, "severity": "high", "evidence": "e1", "contract_ref": nil, "problem": "p1", "remedy": "r1"},
@@ -131,11 +136,11 @@ func TestReviewInputsAndBind(t *testing.T) {
 	r.failed(t, BindName, with, "is not "+headSHA)
 	r.failed(t, InputsName, map[string]string{"role": RoleChallenger}, "is not "+headSHA)
 	gittest.Git(t, r.worktree, "reset", "-q", "--hard", headSHA)
-	if err := os.Remove(filepath.Join(r.in.RunDir, AnswerFile)); err != nil {
+	if err := os.Remove(filepath.Join(r.in.RunDir, reviewAnswer)); err != nil {
 		t.Fatal(err)
 	}
 	r.failed(t, BindName, with, "gave no answer")
-	r.record(t, AnswerFile, map[string]any{"findings": "none"})
+	r.record(t, reviewAnswer, map[string]any{"findings": "none"})
 	r.failed(t, BindName, with, "not a valid findings document")
 }
 
@@ -236,6 +241,21 @@ func TestCheckRepairExhausted(t *testing.T) {
 		t.Errorf("the evidence closes its block early:\n%s", prompt)
 	}
 	r.ok(t, RepairName, map[string]string{"attempt": "1", "tree": tree})
+
+	// J3.6: a blocked handoff from the last session parks the run, before a
+	// repair could replace it and when the budget is spent alike.
+	blocked := filepath.Join(r.worktree, handoff.Rel("run-1"))
+	writeFile(t, blocked, `{"status":"blocked","reason":"needs a technology outside the set","summary":"Stopped.","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":null,"production_evidence":[],"release_checks_due":[]}`)
+	for _, attempt := range []string{"0", "2"} {
+		res := r.run(t, RepairName, map[string]string{"attempt": attempt, "tree": tree})
+		if res.Outcome.Status != steps.StatusBlocked || res.Outcome.Reason != "the agent is blocked: needs a technology outside the set" ||
+			!strings.Contains(res.Outcome.Next, "resolve the blocker") || res.Captures["done"] != "false" || res.Captures["prompt"] != "" {
+			t.Errorf("attempt %s with a blocked handoff = %+v, captures %v; want blocked with the agent's reason, and no repair", attempt, res.Outcome, res.Captures)
+		}
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
 
 	res = r.failed(t, RepairName, map[string]string{"attempt": "2", "tree": tree}, CheckRepairExhausted)
 	if f, ok := res.Output.(Failure); !ok || !slices.Equal(f.Unresolved, []string{"go-test"}) {

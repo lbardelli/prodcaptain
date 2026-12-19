@@ -97,6 +97,22 @@ func (x fixture) issue(t *testing.T, cite ...string) {
 	writeFile(t, filepath.Join(x.runDir, fetch.IssueFile), string(data))
 }
 
+// closing writes the issues the run's pull request closes, as fetch.pr does:
+// each cites the paths it is given, at their current sha256.
+func (x fixture) closing(t *testing.T, cites ...[]string) {
+	t.Helper()
+	issues := []fetch.Issue{}
+	for i, cite := range cites {
+		body := "## Contract refs\n"
+		for _, p := range cite {
+			body += "- architecture `" + p + "` sha256:" + x.sha(t, p) + "\n"
+		}
+		issues = append(issues, fetch.Issue{Number: 8 + i, Title: "t", Body: body, URL: "u", Labels: []fetch.Label{}})
+	}
+	data, _ := json.Marshal(issues)
+	writeFile(t, filepath.Join(x.runDir, fetch.ClosingIssuesFile), string(data))
+}
+
 // approval writes a record of the contracts gate for a manifest listing each
 // path at its current sha256. byBlob stores the manifest's text in git (the
 // record's git blob), else in the copy beside the record. edit changes the
@@ -254,6 +270,40 @@ func TestCheckRequiresApproval(t *testing.T) {
 	if res := x.run(t, CheckName, "contract", journeys); res.Outcome.Status != steps.StatusOK {
 		t.Fatalf("a cited contract and an approved with.contract: %+v; want ok", res)
 	}
+}
+
+// J4.1 (as J3.1 and J3.2): a review run, which has no issue of its own,
+// checks the contracts of every issue its pull request closes, and holds a
+// remediation to the revisions it staged.
+func TestCheckClosingIssues(t *testing.T) {
+	t.Parallel()
+	x := setup(t, true)
+	says(t, "no issue", x.run(t, CheckName), steps.StatusFailed, "run fetch.issue or fetch.pr first")
+
+	// A pull request that closes no issue cites no contract to check.
+	x.closing(t)
+	if res := x.run(t, CheckName); res.Outcome.Status != steps.StatusOK || res.Captures["refs"] != "0" {
+		t.Fatalf("no closing issue: %+v; want ok, 0 refs", res)
+	}
+
+	x.closing(t, []string{arch}, []string{arch, journeys}, nil)
+	says(t, "unapproved and uncited", x.run(t, CheckName), steps.StatusBlocked,
+		"the cited contract "+arch+" is not approved", "the cited contract "+journeys+" is not approved",
+		"missing contract: issue #10, which the pull request closes, cites none")
+
+	x.approval(t, false, nil, arch, journeys)
+	x.closing(t, []string{arch}, []string{arch, journeys})
+	if res := x.run(t, CheckName); res.Outcome.Status != steps.StatusOK || res.Captures["refs"] != "2" {
+		t.Fatalf("approved: %+v; want ok, each contract once", res)
+	}
+	if res := x.run(t, CheckName, "implemented", "true"); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("unchanged before a remediation's commit: %+v", res)
+	}
+	was := x.sha(t, journeys)
+	x.write(t, journeys, "v2\n")
+	x.approval(t, false, nil, journeys)
+	says(t, "changed by a remediation", x.run(t, CheckName, "implemented", "true"), steps.StatusBlocked,
+		"the contract "+journeys+" changed while the implementer worked (it worked from sha256 "+was[:7]+")")
 }
 
 // The check before the commit: every contract must still be at the revision

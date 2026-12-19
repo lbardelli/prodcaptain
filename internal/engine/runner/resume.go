@@ -183,6 +183,7 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		AutonomousBackend:        opts.AutonomousBackend,
 		AutonomousPermissionMode: opts.AutonomousPermissionMode,
 		ReadOnlyDeny:             opts.ReadOnlyDeny,
+		ClaimedByOther:           opts.ClaimedByOther,
 		AgentLaunch:              opts.AgentLaunch,
 	}
 

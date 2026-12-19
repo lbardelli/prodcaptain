@@ -153,7 +153,7 @@ It prints the run's ID and returns while the skill works in the background, so y
 | `inputs` | Files in the checkout the skill works from, separated by commas. |
 | `class` | `edit`, the default, or `read-only` (see [The read-only class](#the-read-only-class)). Any other, an empty one included, is refused before the run claims the checkout or starts an agent, and `status` gives the next action. |
 | `schema` | Read-only class only: the kind of document the skill answers with, one of the run's [`schemas/`](../schemas/), such as `findings`. The default is `handoff`. |
-| `answer` | Read-only class only: the answer's file in the run folder. Required unless `schema` is `handoff`. |
+| `answer` | Read-only class only: the answer's file name, such as `review.json`, saved in the run folder's `answers/`. A name with a folder in it is refused, so an answer never replaces a record of the run. Required unless `schema` is `handoff`. |
 
 The run does this:
 
@@ -175,10 +175,10 @@ prodcaptain run run-skill skill=code-review class=read-only schema=findings answ
 
 With `class=read-only`, the skill runs as your `drafter` role, which may read the checkout but never change it:
 
-- The run takes no claim, so it can run beside an editing run on the same checkout, and needs no clean worktree or check sandbox.
+- The run takes no claim, so it can run beside an editing run on the same checkout, and needs no clean worktree or check sandbox. A change made while another run holds the checkout's claim is that run's, not the drafter's: the run logs it and goes on.
 - The agent gets only the read tools: Claude Code runs with `--tools Read,Grep,Glob`, and Codex with a read-only permission profile and `--ephemeral`. Neither can read your credential paths. Its session is never saved, so no later step continues it.
-- It answers with one JSON document that meets the schema, and ProdCaptain writes it: to `answer` in the run folder, or, for a `handoff`, where an edit run's handoff goes, and validates it as one. The agent writes no file.
-- A session that changed HEAD or `git status`, or that ran with any tool able to write, fails with `permission_violation`, and its answer is not saved.
+- It answers with one JSON document, and ProdCaptain checks it against the schema before writing it: to `answers/<answer>` in the run folder, or, for a `handoff`, where an edit run's handoff goes, and validates it as one. An answer that doesn't meet the schema fails the step and isn't saved. The agent writes no file.
+- A session that changed HEAD or `git status` while no other run held the checkout's claim, or that ran with any tool able to write, fails with `permission_violation`, and its answer is not saved.
 
 ## Delivering an issue
 
@@ -193,7 +193,7 @@ The run does this:
 1. It claims the worktree first, so a second run on it parks as `blocked` and names the run that holds it. Then it checks the agents' CLIs, `gh`'s sign-in, the required checks, a clean worktree, the check sandbox and the issue's contracts: each must be approved at its current revision.
 2. It reads the issue and puts the worktree on its branch, `feat/issue-<n>-<title>`, created from `origin/<base>` or reused when it descends from it.
 3. The `implementer` runs `develop-gh` with the issue and its contracts. It commits nothing.
-4. The profile's checks run in the sandbox, with the secret scan. A required check that fails is repaired: the implementer's session continues with the failing checks and the end of their output, up to `budgets.check_repair` times (default 2, ceiling 5). When they still fail, the run fails with `check_repair_exhausted`, the checks left failing in `summary.json`'s `unresolved_ids`, and the next action. Nothing is committed.
+4. The profile's checks run in the sandbox, with the secret scan. A required check that fails is repaired: the implementer's session continues with the failing checks and the end of their output, up to `budgets.check_repair` times (default 2, ceiling 5). When they still fail, the run fails with `check_repair_exhausted`, the checks left failing in `summary.json`'s `unresolved_ids`, and the next action. Nothing is committed. A blocked handoff parks the run as `blocked` instead of a repair, whether or not the checks pass.
 5. It checks that the agent moved no git state and changed only allowed paths, validates its handoff, and checks the contracts again, at the revision the implementer was given.
 6. ProdCaptain commits the certified tree (`feat: implement #<n> - <title>`), pushes it and opens the pull request, whose body is the handoff. Only these steps, and the comments below, write to git and GitHub.
 7. The review cycle runs (see [The review cycle](#the-review-cycle)).
@@ -207,7 +207,7 @@ The run does this:
 prodcaptain run review-pr pr=17
 ```
 
-It claims the worktree, reads the pull request and puts the worktree on its head branch, at the head GitHub gives; a local branch ahead of it, or a pull request from a fork, is refused. The profile's checks run on that head, and a failure fails nothing: the reviewer gets the results. Then the review cycle runs, and the run ends with the readiness comment, as for an issue.
+It claims the worktree, reads the pull request and puts the worktree on its head branch, at the head GitHub gives; a local branch ahead of it, or a pull request from a fork, is refused. Every contract that an issue the pull request closes cites must be approved at its current revision on that head, as for an issue; otherwise the run parks as `blocked`. A pull request that closes no issue has no contract to check. The profile's checks run on that head, and a failure fails nothing: the reviewer gets the results. Then the review cycle runs, and the run ends with the readiness comment, as for an issue.
 
 ### The review cycle
 
@@ -215,10 +215,10 @@ Every reviewing role is read-only, and starts a new session:
 
 1. The `reviewer` reviews the range from the merge base with `origin/<base>` to HEAD. ProdCaptain gives it the diff, the changed paths, the check results, and the issue, pull request and contracts the run read, in `.prodcaptain/runs/<run>/review/`. ProdCaptain binds its findings to that range and gives each one an ID, `F-<head>-<n>`.
 2. The `challenger` decides each finding: accepted or rejected. A finding that cites the technology set or a `SEC-<n>` is always accepted.
-3. With findings accepted, each remediation cycle runs `implement-cr` as the implementer, on the accepted findings only, repairs the checks as above, and commits (`fix: address accepted review feedback`), pushes and comments on the pull request. The `verifier` then checks the fix against each finding's invariant.
+3. With findings accepted, each remediation cycle runs `implement-cr` as the implementer, on the accepted findings only, repairs the checks as above, checks that the contracts are still at the revision the run started from, and commits (`fix: address accepted review feedback`), pushes and comments on the pull request. The `verifier` then checks the fix against each finding's invariant.
 4. The cycles stop when every accepted finding is resolved. After `budgets.remediation` cycles (default 2, ceiling 20) with findings still unresolved, the run fails with `remediation_budget_exhausted`, the unresolved IDs in `summary.json`, and the next action.
 
-The run folder keeps each step's record: `findings.json`, `decisions.json`, `review-cycle.json`, and for each cycle `remediation-<n>.json` and `verification-<n>.json`.
+The run folder keeps each step's record: `findings.json`, `review-cycle.json`, and for each cycle `remediation-<n>.json`. The roles' answers are in `answers/`: the reviewer's `review.json`, the challenger's `decisions.json` and each cycle's `verification-<n>.json`.
 
 ## Runs
 

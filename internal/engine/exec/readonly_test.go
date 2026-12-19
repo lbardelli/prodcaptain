@@ -1,12 +1,15 @@
 package exec
 
 import (
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"prodcaptain"
 	"prodcaptain/internal/engine/config"
 	"prodcaptain/internal/engine/model"
 )
@@ -32,6 +35,9 @@ func (r *readOnlyRunner) RunAgent(o *AgentProcessOptions) (ProcessResult, error)
 
 const readOnlyTools = `["Read","Grep","Glob","StructuredOutput"]`
 
+// validFindings is an answer that meets the findings schema.
+const validFindings = `{"reviewed":null,"findings":[],"assumptions":[],"follow_ups":[]}`
+
 // readOnlyStep is a reviewer step of a run in a git worktree, which answers
 // to answer.json, with an earlier attempt's answer still there.
 func readOnlyStep(t *testing.T) (*model.Step, *model.ExecutionContext, string) {
@@ -46,9 +52,13 @@ func readOnlyStep(t *testing.T) (*model.Step, *model.ExecutionContext, string) {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	schema := filepath.Join(dir, "findings.json")
+	findings, err := fs.ReadFile(prodcaptain.Content, "schemas/findings.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := filepath.Join(dir, "run", "snapshot", "schemas", "findings.json")
 	answer := filepath.Join(dir, "run", "answer.json")
-	for path, text := range map[string]string{schema: `{"type":"object"}`, answer: `{"stale":true}`} {
+	for path, text := range map[string]string{schema: string(findings), answer: `{"stale":true}`} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -72,7 +82,7 @@ func readOnlyStep(t *testing.T) (*model.Step, *model.ExecutionContext, string) {
 // one that wrote to the worktree, ran with other tools or gave no answer
 // fails, and leaves no answer, not even an earlier attempt's (P7).
 func TestReadOnlyStep(t *testing.T) {
-	answered := `{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":{"findings":[]}}`
+	answered := `{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":` + validFindings + `}`
 	for _, tc := range []struct {
 		name   string
 		runner readOnlyRunner
@@ -86,6 +96,9 @@ func TestReadOnlyStep(t *testing.T) {
 			_ = exec.Command("git", "-C", w, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "moved").Run()
 		}}, "permission_violation: HEAD moved"},
 		{"ran with Bash", readOnlyRunner{tools: `["Read","Grep","Glob","Bash","StructuredOutput"]`, result: answered}, "permission_violation: the session's tools are"},
+		// The CLI's check of its output schema is not relied on.
+		{"answered off its schema", readOnlyRunner{tools: readOnlyTools, result: `{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":{"findings":"none"}}`},
+			"the answer does not meet schema findings"},
 		{"gave no answer", readOnlyRunner{tools: readOnlyTools, result: `{"type":"result","subtype":"success","is_error":false,"result":"done"}`}, "gave no answer to --json-schema"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -105,7 +118,7 @@ func TestReadOnlyStep(t *testing.T) {
 			}
 			got, readErr := os.ReadFile(answer)
 			if tc.reason == "" {
-				if outcome != OutcomeSuccess || readErr != nil || string(got) != `{"findings":[]}` {
+				if outcome != OutcomeSuccess || readErr != nil || string(got) != validFindings {
 					t.Fatalf("outcome %s, answer %q (%v); want success and the structured answer", outcome, got, readErr)
 				}
 				return
@@ -120,12 +133,55 @@ func TestReadOnlyStep(t *testing.T) {
 	}
 }
 
+// A change while another run holds the worktree's claim is that run's, not
+// the read-only session's: the step answers. With no such run, or when the
+// claim is the step's own run's, the change fails it.
+func TestReadOnlyStepBesideAClaim(t *testing.T) {
+	answered := `{"type":"result","subtype":"success","is_error":false,"result":"","structured_output":` + validFindings + `}`
+	for _, tc := range []struct {
+		name   string
+		holder string // the other run holding the claim, at the end
+		ok     bool
+	}{
+		{"another run's claim", "run-edit", true},
+		{"no other run's claim", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step, ctx, answer := readOnlyStep(t)
+			holder := ""
+			ctx.ClaimedByOther = func() string { return holder }
+			runner := readOnlyRunner{tools: readOnlyTools, result: answered, worktree: ctx.WorkingDir, work: func(w string) {
+				holder = tc.holder // the edit run claims the worktree and writes while the session reads
+				_ = os.WriteFile(filepath.Join(w, "edited.md"), []byte("x\n"), 0o600)
+			}}
+			log := &mockLogger{}
+			outcome, err := ExecuteAgentStep(step, ctx, &runner, log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, readErr := os.ReadFile(answer)
+			if !tc.ok {
+				if outcome != OutcomeFailed || ctx.LastFailure == nil || !strings.Contains(ctx.LastFailure.Stderr, "permission_violation") || readErr == nil {
+					t.Fatalf("outcome %s, failure %+v, answer %q; want permission_violation and no answer", outcome, ctx.LastFailure, got)
+				}
+				return
+			}
+			if outcome != OutcomeSuccess || string(got) != validFindings {
+				t.Fatalf("outcome %s, answer %q (%v); want success and the answer", outcome, got, readErr)
+			}
+			if !slices.ContainsFunc(log.lines, func(l string) bool { return strings.Contains(l, "while run run-edit held its claim") }) {
+				t.Errorf("log %q; want the change named as run-edit's", log.lines)
+			}
+		})
+	}
+}
+
 // A read-only step's session is never persisted, so a later step that
 // resumes a session never takes it.
 func TestReadOnlyStepLeavesNoSessionToResume(t *testing.T) {
 	step, ctx, _ := readOnlyStep(t)
 	ctx.LastSessionStepID = "implement"
-	runner := readOnlyRunner{tools: readOnlyTools, result: `{"type":"result","subtype":"success","structured_output":{}}`, worktree: ctx.WorkingDir}
+	runner := readOnlyRunner{tools: readOnlyTools, result: `{"type":"result","subtype":"success","structured_output":` + validFindings + `}`, worktree: ctx.WorkingDir}
 	if outcome, err := ExecuteAgentStep(step, ctx, &runner, &mockLogger{}); outcome != OutcomeSuccess || err != nil {
 		t.Fatalf("outcome %s, %v", outcome, err)
 	}

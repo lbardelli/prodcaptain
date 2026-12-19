@@ -686,6 +686,9 @@ func TestPromptComposeRefuses(t *testing.T) {
 		{"an edit role's other schema", map[string]string{"skill": "develop-gh", "schema": "findings"}, "", ""},
 		{"a schema the snapshot lacks", map[string]string{"skill": "develop-gh", "class": "read-only", "schema": "findings", "answer": "a.json"}, "", ""},
 		{"an answer outside the run", map[string]string{"skill": "develop-gh", "class": "read-only", "schema": "summary", "answer": "../a.json"}, "", ""},
+		// An answer is a file of the answers folder, so it never replaces a
+		// record of the run, such as its snapshot.
+		{"an answer in a run subfolder", map[string]string{"skill": "develop-gh", "class": "read-only", "schema": "summary", "answer": "snapshot/schemas/summary.json"}, "", ""},
 		{"an unknown skill", map[string]string{"skill": "nope"}, "no skill nope", "end the run with `prodcaptain abandon "},
 		{"a missing input", map[string]string{"skill": "develop-gh", "inputs": "issue.json, gone.json"}, "missing inputs: gone.json", "`prodcaptain resume "},
 		{"an input outside the worktree", map[string]string{"skill": "develop-gh", "inputs": "../x"}, "", ""},
@@ -721,7 +724,8 @@ func TestPromptComposeReadOnly(t *testing.T) {
 		name, role, schema, answer string
 		want, absent               []string
 	}{
-		{"a reviewer's findings", "reviewer", "summary", "review.json",
+		// run.json names the run's own record, which the answer never replaces.
+		{"a reviewer's findings", "reviewer", "summary", "run.json",
 			[]string{"Role: reviewer\nPermission class: read-only\n", "Output: answer with one JSON document per schema `summary`",
 				"This role is read-only: it\n  edits no file", "\nDecision rules", "Role inputs (read them; they are where this step starts):\nReturn `reviewed: null`.\n",
 				"Missing inputs: when an input"},
@@ -755,7 +759,7 @@ func TestPromptComposeReadOnly(t *testing.T) {
 					t.Errorf("the prompt has %q:\n%s", w, text)
 				}
 			}
-			kind, answer := "summary", filepath.Join(in.RunDir, "review.json")
+			kind, answer := "summary", filepath.Join(in.RunDir, AnswersDir, tc.answer)
 			if tc.schema == "" {
 				kind, answer = "handoff", filepath.Join(worktree, handoff.Rel(filepath.Base(in.RunDir)))
 			}

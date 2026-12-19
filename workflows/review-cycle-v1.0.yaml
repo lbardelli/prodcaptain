@@ -172,6 +172,13 @@ steps:
           path: "{{remediatep.handoff}}"
           record: "remediate-{{cycle.cycle}}/handoff.json"
 
+      # The contracts the run staged, unchanged by the remediation, as
+      # before the implementation's commit.
+      - id: contract-implemented
+        builtin: contract.check
+        with:
+          implemented: "true"
+
       - id: remediation-commit
         builtin: deliver.commit
         with:

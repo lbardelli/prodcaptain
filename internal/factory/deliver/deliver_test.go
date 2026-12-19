@@ -852,6 +852,14 @@ func TestPRReuse(t *testing.T) {
 	f.ok(t, BranchName, f.branchInput(), "created")
 	in := f.input("pr", "issue", "7", "title", "Add a thing!")
 	once := func(stdout string) { f.gh.Once(t, "pr list", ghtest.Reply{Stdout: stdout}) }
+	// The body the pull request has now is recorded for the review cycle's
+	// roles, whether deliver.pr created it, rewrote it or left it.
+	recorded := func(t *testing.T, want string) {
+		t.Helper()
+		if got, err := os.ReadFile(filepath.Join(f.runDir, fetch.PRBodyFile)); err != nil || string(got) != want {
+			t.Errorf("%s = %q (%v); want %q", fetch.PRBodyFile, got, err, want)
+		}
+	}
 
 	// The block an earlier run wrote is replaced; the operator's notes around
 	// it stay.
@@ -861,6 +869,7 @@ func TestPRReuse(t *testing.T) {
 		if last := calls[len(calls)-1]; strings.Join(last.Args, " ") != "pr edit 3 --repo o/r --body-file -" || last.Stdin != want {
 			t.Errorf("gh %s with body %q; want pr edit 3 --repo o/r --body-file - with %q", strings.Join(last.Args, " "), last.Stdin, want)
 		}
+		recorded(t, want)
 	}
 	once(listedWith(3, "OPEN", "main", false, "Operator: check the flag.\r\n\r\n<!-- prodcaptain:handoff -->\r\nCloses #7\r\n\r\n## Summary\r\nAn earlier run's handoff.\r\n<!-- /prodcaptain:handoff -->\r\n\r\nMore notes."))
 	if got := f.ok(t, PRName, in, "reused"); got["number"] != "3" {
@@ -874,8 +883,10 @@ func TestPRReuse(t *testing.T) {
 	edited(t, "A person's description.\n\n"+handoffBody)
 	// A body whose block is the handoff's is not written to, whatever is
 	// around it, and whatever its line ends.
-	once(listedWith(3, "OPEN", "main", false, "Notes.\r\n\r\n"+strings.ReplaceAll(strings.TrimSpace(handoffBody), "\n", "\r\n")+"\r\n\r\nMore."))
+	kept := "Notes.\r\n\r\n" + strings.ReplaceAll(strings.TrimSpace(handoffBody), "\n", "\r\n") + "\r\n\r\nMore."
+	once(listedWith(3, "OPEN", "main", false, kept))
 	f.ok(t, PRName, in, "reused")
+	recorded(t, kept)
 	if n := f.count(t, "pr edit"); n != 2 {
 		t.Errorf("gh pr edit ran %d times; want twice, not again for a block that is the handoff's", n)
 	}
@@ -901,6 +912,7 @@ func TestPRReuse(t *testing.T) {
 	if args := strings.Join(last.Args, " "); args != "pr create --repo o/r --base main --head "+issueBranch+" --title Add a thing! --body-file -" {
 		t.Errorf("gh %s", args)
 	}
+	recorded(t, handoffBody)
 	if last.Stdin != handoffBody {
 		t.Errorf("body %q; want %q", last.Stdin, handoffBody)
 	}

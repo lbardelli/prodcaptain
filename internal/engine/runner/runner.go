@@ -82,7 +82,9 @@ type Options struct {
 	AutonomousBackend        model.AutonomousBackend
 	AutonomousPermissionMode model.AutonomousPermissionMode
 	// ReadOnlyDeny are the paths a read-only agent step may not read.
-	ReadOnlyDeny      []string
+	ReadOnlyDeny []string
+	// ClaimedByOther names another run holding the worktree's claim, or "".
+	ClaimedByOther    func() string
 	SessionIDs        map[string]string
 	SessionProfiles   map[string]string
 	CapturedVariables map[string]model.CapturedValue
@@ -620,6 +622,7 @@ func buildExecutionContext(
 		AutonomousBackend:        string(opts.AutonomousBackend),
 		AutonomousPermissionMode: string(model.EffectiveAutonomousPermissionMode(opts.AutonomousPermissionMode)),
 		ReadOnlyDeny:             opts.ReadOnlyDeny,
+		ClaimedByOther:           opts.ClaimedByOther,
 		SessionDir:               sessionDir,
 		AgentLaunch:              opts.AgentLaunch,
 		IntakeHandoffContents:    opts.IntakeHandoffContents,

@@ -214,9 +214,9 @@ func ExecuteAgentStep(
 		launchDrop = drop
 	}
 
-	var before agentcli.WorktreeState
+	var before readOnlyStart
 	if step.ReadOnly != nil {
-		if before, err = prepareReadOnly(ctx.Context(), step); err != nil {
+		if before, err = prepareReadOnly(ctx.Context(), step, ctx.ClaimedByOther); err != nil {
 			emitAgentPreStartFailure(ctx, prefix, startTime, step, err.Error(), log)
 			return OutcomeFailed, nil
 		}
@@ -242,7 +242,7 @@ func ExecuteAgentStep(
 	agentInvocation.DropEnv = append(append([]string(nil), agentInvocation.DropEnv...), launchDrop...)
 	invocation, runErr := InvokeAgent(agentInvocation, runner, log)
 	if runErr == nil && step.ReadOnly != nil {
-		if err := finishReadOnly(ctx.Context(), step, adapter, before, &invocation); err != nil {
+		if err := finishReadOnly(ctx.Context(), step, adapter, before, ctx.ClaimedByOther, &invocation, log); err != nil {
 			invocation.Outcome = OutcomeFailed
 			invocation.Stderr = strings.TrimSpace(invocation.Stderr + "\n" + err.Error())
 			RecordPreStartFailure(ctx, step, prefix, err)

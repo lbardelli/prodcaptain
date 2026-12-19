@@ -21,6 +21,7 @@ import (
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/guard"
 	"prodcaptain/internal/factory/handoff"
+	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/factory/selection"
 	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/runs"
@@ -306,7 +307,7 @@ func readJSON(path string, v any) bool {
 }
 
 // findingRecords are the review's records, as the summary refers to them.
-var findingRecords = []string{FindingsFile, DecisionsFile, selection.IndependenceFile, CycleFile, "verification-*.json"}
+var findingRecords = []string{FindingsFile, DecisionsFile, selection.IndependenceFile, CycleFile, prompt.AnswersDir + "/verification-*.json"}
 
 var numbered = regexp.MustCompile(`-([0-9]+)\.json$`)
 

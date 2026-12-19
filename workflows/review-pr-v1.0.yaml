@@ -2,7 +2,8 @@ name: review-pr
 description: >-
   Review an open pull request of the profile's repository (J4). The run claims
   the worktree, fetches the pull request and puts the worktree on its head
-  branch at its head. The required checks run on that head, and their results
+  branch at its head, where every contract the issues it closes cite must be
+  approved at its current revision. The required checks run on that head, and their results
   go to the reviewer. The review cycle then reviews, challenges, remediates
   and verifies it, pushing each remediation to the pull request. The run ends
   with the readiness comment on the pull request and the summary.
@@ -38,6 +39,12 @@ steps:
     builtin: deliver.branch
     with:
       pr: "{{pr}}"
+
+  # The contracts of every issue the pull request closes, at an approved
+  # revision of the head (J4.1, as J3.1 and J3.2); the check before each
+  # remediation's commit holds them there.
+  - id: contract
+    builtin: contract.check
 
   # A failed check fails nothing here: the reviewer gets the results, and a
   # remediation must pass them before ProdCaptain commits it.

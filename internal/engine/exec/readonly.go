@@ -8,11 +8,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/engine/textfmt"
+	"prodcaptain/internal/schema"
 )
 
 // resolveReadOnly interpolates a read-only step's schema and answer paths,
@@ -36,34 +38,75 @@ func resolveReadOnly(step *model.Step, ctx *model.ExecutionContext) (*model.Read
 	return out, nil
 }
 
+// readOnlyStart is what a read-only step records before its session: the
+// worktree's state, and another run that held the worktree's claim then.
+type readOnlyStart struct {
+	state  agentcli.WorktreeState
+	editor string
+}
+
 // prepareReadOnly readies a read-only step's launch: it removes an answer an
 // earlier attempt left, so only this session's can be taken, and records the
 // worktree's state, which the session must leave unchanged.
-func prepareReadOnly(ctx context.Context, step *model.Step) (agentcli.WorktreeState, error) {
+func prepareReadOnly(ctx context.Context, step *model.Step, claimedByOther func() string) (readOnlyStart, error) {
 	if err := os.Remove(step.ReadOnly.Answer); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return agentcli.WorktreeState{}, fmt.Errorf("read-only step: remove the earlier answer: %w", err)
+		return readOnlyStart{}, fmt.Errorf("read-only step: remove the earlier answer: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(step.ReadOnly.Answer), 0o700); err != nil {
-		return agentcli.WorktreeState{}, fmt.Errorf("read-only step: %w", err)
+		return readOnlyStart{}, fmt.Errorf("read-only step: %w", err)
 	}
 	before, err := agentcli.CaptureWorktreeState(ctx, step.Workdir)
 	if err != nil {
-		return agentcli.WorktreeState{}, fmt.Errorf("read-only step: the worktree's state can't be read, so no write could be detected: %w", err)
+		return readOnlyStart{}, fmt.Errorf("read-only step: the worktree's state can't be read, so no write could be detected: %w", err)
 	}
-	return before, nil
+	return readOnlyStart{state: before, editor: editor(claimedByOther)}, nil
+}
+
+// editor is the run claimedByOther names, or "".
+func editor(claimedByOther func() string) string {
+	if claimedByOther == nil {
+		return ""
+	}
+	return claimedByOther()
+}
+
+// validateAnswer checks answer against the schema the session was given,
+// <snapshot>/schemas/<kind>.json, with the kind's rules: the CLI's own check
+// of its output schema is not relied on.
+func validateAnswer(schemaPath string, answer []byte) error {
+	dir, file := filepath.Split(schemaPath)
+	kind, ok := strings.CutSuffix(file, ".json")
+	if !ok || filepath.Base(dir) != "schemas" {
+		return fmt.Errorf("the schema %s is not a run's schemas/<kind>.json, so the answer can't be checked", schemaPath)
+	}
+	if err := schema.Validate(os.DirFS(filepath.Dir(filepath.Clean(dir))), kind, answer); err != nil {
+		return fmt.Errorf("the answer does not meet schema %s: %w", kind, err)
+	}
+	return nil
 }
 
 // finishReadOnly fails a read-only step that wrote (P7): HEAD or the
 // worktree's git status changed, or its session ran with tools able to
-// write. A session that succeeded must also have answered with one JSON
-// document, which is written to the step's answer path.
-func finishReadOnly(ctx context.Context, step *model.Step, adapter agentcli.Adapter, before agentcli.WorktreeState, inv *AgentInvocationResult) error {
+// write. A change while another run held the worktree's claim, at the start
+// or the end, is not attributed to the session: that run edits it, and the
+// session's tools and its CLI's read-only sandbox still bind it; the change
+// is logged. A session that succeeded must also have answered with one JSON
+// document that meets its schema, which is written to the step's answer path.
+func finishReadOnly(ctx context.Context, step *model.Step, adapter agentcli.Adapter, start readOnlyStart, claimedByOther func() string,
+	inv *AgentInvocationResult, log Logger) error {
 	after, err := agentcli.CaptureWorktreeState(ctx, step.Workdir)
 	if err != nil {
 		return fmt.Errorf("read-only step: the worktree's state can't be read, so no write could be ruled out: %w", err)
 	}
-	if err := before.CheckUnchanged(after); err != nil {
-		return err
+	if err := start.state.CheckUnchanged(after); err != nil {
+		run := start.editor
+		if run == "" {
+			run = editor(claimedByOther)
+		}
+		if run == "" {
+			return err
+		}
+		log.Printf("read-only step %s: the worktree changed while run %s held its claim (%v); the change is that run's, not this session's\n", step.ID, run, err)
 	}
 	if inv.Outcome != OutcomeSuccess {
 		return nil
@@ -83,6 +126,9 @@ func finishReadOnly(ctx context.Context, step *model.Step, adapter agentcli.Adap
 	}
 	if !json.Valid(answer) {
 		return errors.New("read-only step: the answer is not one JSON document")
+	}
+	if err := validateAnswer(step.ReadOnly.Schema, answer); err != nil {
+		return fmt.Errorf("read-only step: %w", err)
 	}
 	if err := stateio.WriteFileDurable(step.ReadOnly.Answer, answer); err != nil {
 		return fmt.Errorf("read-only step: write the answer: %w", err)

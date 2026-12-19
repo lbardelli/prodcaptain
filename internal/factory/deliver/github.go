@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 
+	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/steps"
@@ -75,7 +78,8 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 		switch {
 		case p.IsCrossRepository:
 		case p.open() && p.BaseRefName == d.base:
-			if next, changed := reconciled(p.Body, text); changed {
+			next, changed := reconciled(p.Body, text)
+			if changed {
 				if _, err := d.gh.Do(ctx, ghx.Request{
 					Args:  []string{"pr", "edit", strconv.Itoa(p.Number), "--repo", d.repo, "--body-file", "-"},
 					Stdin: []byte(next), Write: true,
@@ -84,7 +88,7 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 				}
 				d.written()
 			}
-			return d.delivered(PR{Number: p.Number, URL: p.URL}, "reused")
+			return d.delivered(PR{Number: p.Number, URL: p.URL}, "reused", next)
 		case p.open():
 			elsewhere = &prs[i]
 		case closed == nil:
@@ -115,10 +119,15 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	return d.delivered(PR{Number: number, URL: m[1]}, "created")
+	return d.delivered(PR{Number: number, URL: m[1]}, "created", text)
 }
 
-func (d *delivery) delivered(p PR, result string) (steps.Result, error) {
+// delivered records pull request p, and its body, the one it has now, in the
+// run folder (fetch.PRBodyFile), where the review cycle's roles read it.
+func (d *delivery) delivered(p PR, result, body string) (steps.Result, error) {
+	if err := stateio.WriteFileDurable(filepath.Join(d.in.RunDir, fetch.PRBodyFile), []byte(body)); err != nil {
+		return steps.Result{}, err
+	}
 	d.ledger.PR = &p
 	return d.done(map[string]string{"number": strconv.Itoa(p.Number), "url": p.URL, "result": result})
 }

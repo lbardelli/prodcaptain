@@ -41,6 +41,10 @@ const ComposeName = "prompt.compose"
 // File is the composed prompt's name in the run folder.
 const File = "prompt.md"
 
+// AnswersDir is the folder of the run folder that holds the read-only roles'
+// answers: an answer names a file there, never a record the run keeps.
+const AnswersDir = "answers"
+
 // The permission classes: a role that edits files, and one that only reads
 // them and answers with one JSON document, which the engine saves.
 const (
@@ -173,10 +177,10 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 		answer = filepath.Join(in.ProjectRoot, handoffRel)
 		if kind != "handoff" {
 			name := in.With["answer"]
-			if name == "" || !filepath.IsLocal(name) {
-				return steps.Result{}, fmt.Errorf("with.answer %q must be a path inside the run folder, for an answer per schema %s", name, kind)
+			if name == "" || name != filepath.Base(name) || !filepath.IsLocal(name) {
+				return steps.Result{}, fmt.Errorf("with.answer %q must be a file name, for an answer per schema %s in the run's %s folder", name, kind, AnswersDir)
 			}
-			answer = filepath.Join(in.RunDir, name)
+			answer = filepath.Join(in.RunDir, AnswersDir, name)
 		}
 	}
 	if o, err := CheckWorkDir(ctx, in.ProjectRoot, run.ID, ""); err != nil || o != nil {

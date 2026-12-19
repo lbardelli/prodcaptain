@@ -24,6 +24,7 @@ import (
 	"prodcaptain/internal/engine/runlock"
 	"prodcaptain/internal/engine/runner"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/selection"
 	"prodcaptain/internal/profile"
@@ -103,6 +104,9 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 		// A read-only role may read neither a credential nor a sign-in
 		// folder. Without them, a read-only step fails closed.
 		ReadOnlyDeny: readOnlyDeny(dir),
+		// A read-only run takes no claim, so an edit run may change the
+		// worktree beside it; that change is not the read-only step's.
+		ClaimedByOther: func() string { return claimedByOther(run.Worktree, run.ID) },
 		AgentLaunch: func(ctx context.Context, cli string) ([]string, error) {
 			drop, err := checkLaunch(ctx, cli)
 			if err != nil {
@@ -480,6 +484,21 @@ func (l logger) Errorf(format string, args ...any) { fmt.Fprintf(l.out, format, 
 // the home folder, the accounts of the run's ProdCaptain home, and any sign-in
 // folder the environment names. With no home folder there are none, and a
 // read-only step then refuses to start.
+// claimedByOther is the ID of a run other than runID that holds the claim of
+// the worktree, or "". A claim that can't be read names no run, so a change
+// is then taken as the read-only step's own.
+func claimedByOther(worktree, runID string) string {
+	gitDir, err := claim.GitDir(worktree)
+	if err != nil {
+		return ""
+	}
+	owner, err := claim.Holder(gitDir)
+	if err != nil || owner.RunID == runID {
+		return ""
+	}
+	return owner.RunID
+}
+
 func readOnlyDeny(dir string) []string {
 	home, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(home) {
