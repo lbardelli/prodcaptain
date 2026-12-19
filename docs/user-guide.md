@@ -245,12 +245,12 @@ When it is ready, the run writes `readiness.json` and posts one readiness commen
 
 The comment is posted once: it carries the marker `<!-- factory:<run>:<step>:<attempt> -->`, and a resumed, re-run or lost run finds it by that marker instead of posting another.
 
-**Independence** says whether the reviewer and the challenger ran models of different families, so that one model's blind spot isn't checked by the same model. It is decided by each one's model, never by its CLI: a model whose name starts with `claude`, `opus`, `sonnet`, `haiku` or `fable` is Anthropic's; one starting with `gpt`, `chatgpt` or `o` and a digit, or containing `codex`, is OpenAI's; one starting with `gemini` is Google's. The run writes it to `independence.json`.
+**Independence** says whether the reviewer and the challenger ran models of different families, so that one model's blind spot isn't checked by the same model. It is decided by each one's model, never by its CLI, and case doesn't matter: a model whose name contains `claude`, or starts with `opus`, `sonnet`, `haiku` or `fable`, is Anthropic's; one starting with `gpt`, `chatgpt` or `o` and a digit, or containing `codex`, is OpenAI's; one starting with `gemini` is Google's. The run writes it to `independence.json`.
 
 - **Independent:** the two models are of different families.
 - **Reduced:** they share a family, or a family can't be determined. A role with no `model` set runs its CLI's default model, whose family ProdCaptain can't know, so it is reduced. To get an independent review, set `roles.reviewer.model` and `roles.challenger.model` (see [Settings and budgets](#settings-and-budgets)) to models of different families.
 
-A reduced independence never stops a run: the readiness comment shows it in bold, with the reason. After `resume --role`, `--provider` or `--model`, the run writes `independence.json` again (see [Stopping, resuming, re-running and abandoning](#stopping-resuming-re-running-and-abandoning)).
+A reduced independence never stops a run: the readiness comment shows it in bold, with the reason. After a resume that names the reviewer or the challenger with `--role`, or runs one of their steps as another role, the run writes `independence.json` again (see [Stopping, resuming, re-running and abandoning](#stopping-resuming-re-running-and-abandoning)).
 
 ## Runs
 
@@ -380,7 +380,7 @@ The factory's checks always include this scan, under the reserved ID `secret-sca
 - Run a skill that talks with you.
 - Run your profile's checks after `run-skill`.
 - Switch accounts, or resume by itself when a quota resets.
-- Install the agent CLIs, or check sign-ins in `doctor`. The billing check before each agent launch does check the sign-in.
+- Install the agent CLIs, or check their sign-ins in `doctor`. The billing check before each agent launch does check the sign-in.
 - Anything in VS Code.
 
 ## Commands you don't run yourself
