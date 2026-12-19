@@ -2,8 +2,10 @@ package selection
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"prodcaptain/internal/engine/config"
@@ -93,11 +95,13 @@ func Decide(reviewer, challenger Side) Independence {
 }
 
 // WriteIndependence decides the independence of the reviewer and the
-// challenger the run pins, with every later pin change applied, and writes
-// it to the run's independence.json. A resume on another provider or model
-// writes it again. A side whose step runs as another role, as resume --role
-// recorded and its agent started as, or as it will once the run resumes, is
-// decided by that role's pin, and the reason names it (J3.8, J5.3).
+// challenger and writes it to the run's independence.json. A side whose step
+// has run is decided by the role, provider and model its agent last started
+// as and on, which a later pin change doesn't alter until the step runs
+// again. A side whose step hasn't run is decided by the run's pins, with
+// every later change applied: by the role resume --role recorded for it, if
+// any. The reason names a step that ran, or will run, as another role (J3.8,
+// J5.3).
 func WriteIndependence(runDir string, pins profile.Pins) (Independence, error) {
 	life, err := stateio.ReadLifecycle(runDir)
 	if err != nil {
@@ -106,12 +110,17 @@ func WriteIndependence(runDir string, pins profile.Pins) (Independence, error) {
 	var sides [2]Side
 	var ranAs []string
 	for i, role := range []string{"reviewer", "challenger"} {
-		as := stepRoleOf(pins, life, role)
-		pin, err := Role(pins, as)
-		if err != nil {
-			return Independence{}, err
+		as := role
+		if run, ok := agentRunOf(pins, life, role); ok {
+			as, sides[i] = run.Role, SideOf(role, config.RolePin{Provider: run.CLI, Model: run.Model})
+		} else {
+			as = pendingRoleOf(pins, life, role)
+			pin, err := Role(pins, as)
+			if err != nil {
+				return Independence{}, err
+			}
+			sides[i] = SideOf(role, pin)
 		}
-		sides[i] = SideOf(role, pin)
 		if as != role {
 			ranAs = append(ranAs, "the "+role+"'s step ran as the "+as)
 		}
@@ -126,29 +135,37 @@ func WriteIndependence(runDir string, pins profile.Pins) (Independence, error) {
 	return d, nil
 }
 
-// stepRoleOf is the role role's step runs as: for a step whose role resume
-// --role changed, the role still pending for it, else the role its agent last
-// started as, else its own. A step it never changed runs as its own role.
-func stepRoleOf(pins profile.Pins, life model.Lifecycle, role string) string {
-	pendingPath, pendingRole := pins.PendingStepRole(life.PinChangesApplied)
-	as, seen := role, map[string]bool{}
-	for _, c := range pins.Changes {
-		path, ok := profile.StepOfRoleKey(c.Key)
-		if !ok || seen[path] {
-			continue
-		}
-		seen[path] = true
-		if c.From != role { // the role the step ran as first
-			continue
-		}
-		switch ran, started := life.StepRoles[path]; {
-		case path == pendingPath:
-			as = pendingRole
-		case started:
-			as = ran
-		default:
-			as = role
+// agentRunOf is the agent role's step last started: that of a step whose
+// own role is role, which is the role its first resume --role changed it
+// from, or else the role it ran as. ok is false when no such step started.
+func agentRunOf(pins profile.Pins, life model.Lifecycle, role string) (run model.AgentRun, ok bool) {
+	for _, path := range slices.Sorted(maps.Keys(life.AgentRuns)) {
+		r := life.AgentRuns[path]
+		if ownRole(pins, path, r.Role) == role {
+			run, ok = r, true
 		}
 	}
-	return as
+	return run, ok
+}
+
+// ownRole is the role of the step at path: the role its first resume --role
+// changed it from, else the role it ran as.
+func ownRole(pins profile.Pins, path, ran string) string {
+	for _, c := range pins.Changes {
+		if p, ok := profile.StepOfRoleKey(c.Key); ok && p == path {
+			return c.From
+		}
+	}
+	return ran
+}
+
+// pendingRoleOf is the role role's step, not started yet, will run as: the
+// role resume --role recorded for it and its agent hasn't started as, else
+// its own.
+func pendingRoleOf(pins profile.Pins, life model.Lifecycle, role string) string {
+	path, pending := pins.PendingStepRole(life.PinChangesApplied)
+	if path != "" && ownRole(pins, path, "") == role {
+		return pending
+	}
+	return role
 }

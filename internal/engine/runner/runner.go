@@ -71,8 +71,8 @@ type Options struct {
 	// ResumeRolePath runs as on a resume, in place of its own, once (J5.3).
 	ResumeRole, ResumeRolePath string
 	// AgentStarted is called once each agent step's agent has started, with
-	// the step's path and the role it runs as.
-	AgentStarted func(path, role string)
+	// the step's path and the role, CLI and model it runs as and on.
+	AgentStarted func(path string, run model.AgentRun)
 	// preparedHash is the hash of the workflows a resume was prepared from.
 	preparedHash string
 	// Context is the run's context. Canceling it stops the run: the running

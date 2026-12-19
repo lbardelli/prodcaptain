@@ -202,10 +202,19 @@ type Lifecycle struct {
 	// only record, so neither a resume that failed once it had recorded it
 	// nor a launch refused before the agent started loses it.
 	PinChangesApplied int `json:"pin_changes_applied,omitempty"`
-	// StepRoles is the role each agent step's agent last started as, by its
-	// step path: what produced the step's current output, which a step run
-	// again after resume --role, as its own role, changes back (J3.8).
-	StepRoles map[string]string `json:"step_roles,omitempty"`
+	// AgentRuns is the agent each agent step last started, by its step path:
+	// the role it ran as, and the provider and model it ran on. It is what
+	// produced the step's current output, which a later pin change does not
+	// change until the step runs again (J3.8).
+	AgentRuns map[string]AgentRun `json:"agent_runs,omitempty"`
+}
+
+// AgentRun is the agent an agent step started: the role it ran as, its CLI,
+// and its model, empty when the CLI chose it.
+type AgentRun struct {
+	Role  string `json:"role"`
+	CLI   string `json:"cli"`
+	Model string `json:"model,omitempty"`
 }
 
 // ProcessIdentity names one process across PID reuse: its PID and its start

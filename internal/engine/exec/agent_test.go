@@ -2828,8 +2828,8 @@ func TestExecuteAgentStepBackendOverride(t *testing.T) {
 }
 
 // J5.3: the role resume --role recorded is taken by the step at its path
-// only, once, and each agent step reports the role it started as once its
-// agent has started: a step the resume reaches first, at another path, runs
+// only, once, and each agent step reports the role it started as, and the
+// CLI and model it started on, once its agent has started: a step the resume reaches first, at another path, runs
 // as its own, and so does the named step when it runs again.
 func TestResumeRoleOnlyAtItsPath(t *testing.T) {
 	t.Parallel()
@@ -2837,10 +2837,12 @@ func TestResumeRoleOnlyAtItsPath(t *testing.T) {
 	ctx.WorkflowResumed = true // as a resume starts
 	var started []string
 	ctx.ResumeRole, ctx.ResumeRolePath = "reviewer", "draft"
-	ctx.AgentStarted = func(path, role string) { started = append(started, path+" as "+role) }
+	ctx.AgentStarted = func(path string, run model.AgentRun) {
+		started = append(started, path+" as "+run.Role+" on "+run.CLI+" "+run.Model)
+	}
 	out := `{"type":"result","subtype":"success","result":"done"}` + "\n"
 	for _, id := range []string{"other", "draft", "draft"} {
-		step := model.Step{ID: id, Mode: model.ModeAutonomous, Prompt: "p", Session: model.SessionNew, Agent: "drafter", CLI: "claude"}
+		step := model.Step{ID: id, Mode: model.ModeAutonomous, Prompt: "p", Session: model.SessionNew, Agent: "drafter", CLI: "claude", Model: "claude-sonnet-5-5"}
 		runner := &mockRunner{results: []ProcessResult{{ExitCode: 0, Stdout: out}}}
 		if outcome, err := ExecuteAgentStep(&step, ctx, runner, &mockLogger{}); err != nil || outcome != OutcomeSuccess {
 			t.Fatalf("ExecuteAgentStep(%s) = (%q, %v), want success", id, outcome, err)
@@ -2849,7 +2851,8 @@ func TestResumeRoleOnlyAtItsPath(t *testing.T) {
 			t.Fatalf("after %s: role %q; want the role still pending for draft", id, ctx.ResumeRole)
 		}
 	}
-	want := []string{"other as drafter", "draft as reviewer", "draft as drafter"}
+	on := " on claude claude-sonnet-5-5"
+	want := []string{"other as drafter" + on, "draft as reviewer" + on, "draft as drafter" + on}
 	if !slices.Equal(started, want) || ctx.ResumeRole != "" || ctx.StepRole != "" {
 		t.Errorf("started %q, role %q, step role %q; want %q, the role taken once, by the first draft", started, ctx.ResumeRole, ctx.StepRole, want)
 	}

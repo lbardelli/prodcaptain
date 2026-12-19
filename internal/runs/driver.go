@@ -135,7 +135,7 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 			}
 			// A resume that recorded a pin change and failed before writing
 			// independence.json again left it stale: it is written again from
-			// the pins and the step roles before any step reads it. The run
+			// the agents that ran and the pins before any step reads it. The run
 			// still has the state seen, so the pins are the ones read above.
 			if _, err := os.Stat(filepath.Join(dir, selection.IndependenceFile)); err == nil {
 				if _, err := selection.WriteIndependence(dir, pins); err != nil {
@@ -148,8 +148,8 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 		ProviderChanged:    providerChanged(pins),
 		ResumeRole:         stepRole,
 		ResumeRolePath:     rolePath,
-		AgentStarted: func(path, role string) {
-			if err := stepStarted(dir, pins, path, role, rolePath, stepRole); err != nil {
+		AgentStarted: func(path string, started model.AgentRun) {
+			if err := stepStarted(dir, pins, path, started, rolePath, stepRole); err != nil {
 				fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
 			}
 		},
@@ -199,24 +199,25 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 	return nil
 }
 
-// stepStarted records that the agent of the step at path started as role: the
+// stepStarted records that the agent of the step at path started as run: the
 // role resume --role recorded for rolePath is applied once its step starts as
-// it (J5.3). When a step whose role a resume changed now runs as another role
-// than last time, independence.json, if the run has one, is written again, so
-// it names the roles that produced the review and the challenge (J3.8).
-func stepStarted(dir string, pins profile.Pins, path, role, rolePath, stepRole string) error {
+// it (J5.3). When a step now runs as another role, or on another provider or
+// model, than last time, independence.json, if the run has one, is written
+// again, so it names the models that produced the review and the challenge
+// (J3.8).
+func stepStarted(dir string, pins profile.Pins, path string, run model.AgentRun, rolePath, stepRole string) error {
 	changed := false
 	err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
-		if path == rolePath && role == stepRole {
+		if path == rolePath && run.Role == stepRole {
 			l.PinChangesApplied = len(pins.Changes)
 		}
-		if l.StepRoles == nil {
-			l.StepRoles = map[string]string{}
+		if l.AgentRuns == nil {
+			l.AgentRuns = map[string]model.AgentRun{}
 		}
-		changed = l.StepRoles[path] != role
-		l.StepRoles[path] = role
+		changed = l.AgentRuns[path] != run
+		l.AgentRuns[path] = run
 	})
-	if err != nil || !changed || !slices.ContainsFunc(pins.Changes, func(c profile.PinChange) bool { return c.Key == profile.StepRoleKey(path) }) {
+	if err != nil || !changed {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(dir, selection.IndependenceFile)); err != nil {

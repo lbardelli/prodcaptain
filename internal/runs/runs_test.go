@@ -1482,9 +1482,9 @@ func TestAbandonReleasesClaim(t *testing.T) {
 }
 
 // J3.8: when the step a resume ran as the challenger runs again as the
-// reviewer, its start records that, and independence.json is written again
-// from the role that now produces the review. A step no resume changed
-// leaves it alone.
+// reviewer, or on another model, its start records that, and
+// independence.json is written again from the agent that now produces the
+// review. Another step's start leaves its decision alone.
 func TestStepStartedRewritesIndependence(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1510,7 +1510,7 @@ func TestStepStartedRewritesIndependence(t *testing.T) {
 		return ind.Status
 	}
 	// The resume's role, applied as its step starts.
-	if err := stepStarted(dir, pins, "review/review", "challenger", "review/review", "challenger"); err != nil {
+	if err := stepStarted(dir, pins, "review/review", model.AgentRun{Role: "challenger", CLI: "claude", Model: "claude-opus-5-5"}, "review/review", "challenger"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := selection.WriteIndependence(dir, pins); err != nil {
@@ -1528,17 +1528,26 @@ func TestStepStartedRewritesIndependence(t *testing.T) {
 		return string(data)
 	}
 	before := content()
-	if err := stepStarted(dir, pins, "review/draft", "drafter", "", ""); err != nil || content() != before {
-		t.Fatalf("a step no resume changed rewrote independence.json (%v)", err)
+	if err := stepStarted(dir, pins, "review/draft", model.AgentRun{Role: "drafter", CLI: "codex"}, "", ""); err != nil || content() != before {
+		t.Fatalf("the drafter's start changed independence.json (%v)", err)
 	}
 	// resume --from review: the review runs again, as its own role.
-	if err := stepStarted(dir, pins, "review/review", "reviewer", "", ""); err != nil {
+	reviewer := model.AgentRun{Role: "reviewer", CLI: "codex", Model: "gpt-5.5"}
+	if err := stepStarted(dir, pins, "review/review", reviewer, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := status(); got != selection.Independent {
 		t.Fatalf("independence once the review ran again as the reviewer = %s; want %s", got, selection.Independent)
 	}
-	if l, err := stateio.ReadLifecycle(dir); err != nil || l.StepRoles["review/review"] != "reviewer" || l.PinChangesApplied != 1 {
-		t.Errorf("lifecycle = %+v, %v; want review/review recorded as the reviewer, and the resume's role applied", l, err)
+	if l, err := stateio.ReadLifecycle(dir); err != nil || l.AgentRuns["review/review"] != reviewer || l.PinChangesApplied != 1 {
+		t.Errorf("lifecycle = %+v, %v; want review/review recorded as the reviewer on codex, and the resume's role applied", l, err)
+	}
+	// resume --role reviewer --provider claude --from review: the same role,
+	// on the challenger's family.
+	if err := stepStarted(dir, pins, "review/review", model.AgentRun{Role: "reviewer", CLI: "claude", Model: "claude-sonnet-5-5"}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := status(); got != selection.Reduced {
+		t.Fatalf("independence once the review ran again on claude = %s; want %s", got, selection.Reduced)
 	}
 }

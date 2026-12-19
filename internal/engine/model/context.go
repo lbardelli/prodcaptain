@@ -263,8 +263,9 @@ type ExecutionContext struct {
 	// of its own, once (J5.3). That step clears it.
 	ResumeRole, ResumeRolePath string
 	// AgentStarted, when set, is called once each agent step's agent has
-	// started, with the step's path (StepIDPath) and the role it runs as.
-	AgentStarted func(path, role string)
+	// started, with the step's path (StepIDPath) and the role, CLI and model
+	// it runs as and on.
+	AgentStarted func(path string, run AgentRun)
 	// StepRole is the role the agent step running in this context runs as,
 	// in place of its own, while it runs; "" for its own.
 	StepRole string

@@ -61,9 +61,9 @@ func TestIndependenceByModelFamily(t *testing.T) {
 	}
 }
 
-// independence.json follows the run's pins, with every later change: a
-// resume that moves the reviewer to the challenger's family writes it again
-// as reduced.
+// Before the review and the challenge run, independence.json follows the
+// run's pins, with every later change: a resume that moves the reviewer to
+// the challenger's family writes it again as reduced.
 func TestWriteIndependenceFollowsThePins(t *testing.T) {
 	runDir := t.TempDir()
 	pins := profile.Pins{Roles: map[string]config.RolePin{
@@ -150,10 +150,11 @@ func TestWriteIndependenceFollowsTheStepRoles(t *testing.T) {
 	}
 }
 
-// J3.8: once a substituted role has been applied, the review is decided by
-// the role its agent last started as: the challenger while the review it
-// produced stands, the reviewer once the review runs again as its own role.
-// A role recorded and not started yet decides it until it starts.
+// J3.8: once a step has run, the review is decided by the role, provider and
+// model its agent last started as and on: the challenger's while the review
+// it produced stands, the reviewer's once the review runs again as its own
+// role. A role recorded and not started yet decides it only while the step
+// hasn't run.
 func TestWriteIndependenceFollowsTheRolesThatRan(t *testing.T) {
 	runDir := t.TempDir()
 	pins := profile.Pins{Roles: map[string]config.RolePin{
@@ -162,21 +163,23 @@ func TestWriteIndependenceFollowsTheRolesThatRan(t *testing.T) {
 	}, Budgets: map[string]int{}, Changes: []profile.PinChange{
 		{Key: profile.StepRoleKey("review/review"), From: "reviewer", To: "challenger"},
 	}}
+	asChallenger := &model.AgentRun{Role: "challenger", CLI: Claude, Model: "claude-opus-5-5"}
+	asReviewer := &model.AgentRun{Role: "reviewer", CLI: Codex, Model: "gpt-5.5"}
 	for _, tc := range []struct {
 		name    string
 		applied int
-		ran     string // the role review/review last started as; "" for none
+		ran     *model.AgentRun // the agent review/review last started; nil for none
 		status  string
 	}{
-		{"recorded, not started", 0, "", Reduced},
-		{"started as the challenger", 1, "challenger", Reduced},
-		{"run again as the reviewer", 1, "reviewer", Independent},
-		{"recorded again, not started", 0, "reviewer", Reduced},
+		{"recorded, not started", 0, nil, Reduced},
+		{"started as the challenger", 1, asChallenger, Reduced},
+		{"run again as the reviewer", 1, asReviewer, Independent},
+		{"recorded again, not started", 0, asReviewer, Independent},
 	} {
 		if err := stateio.UpdateLifecycle(runDir, func(l *model.Lifecycle) {
-			l.PinChangesApplied, l.StepRoles = tc.applied, nil
-			if tc.ran != "" {
-				l.StepRoles = map[string]string{"review/review": tc.ran}
+			l.PinChangesApplied, l.AgentRuns = tc.applied, nil
+			if tc.ran != nil {
+				l.AgentRuns = map[string]model.AgentRun{"review/review": *tc.ran}
 			}
 		}); err != nil {
 			t.Fatal(err)
@@ -184,5 +187,44 @@ func TestWriteIndependenceFollowsTheRolesThatRan(t *testing.T) {
 		if d, err := WriteIndependence(runDir, pins); err != nil || d.Status != tc.status {
 			t.Errorf("%s: independence = %+v, %v; want %s", tc.name, d, err, tc.status)
 		}
+	}
+}
+
+// J3.8: a resume that moves the reviewer to another family after its review
+// ran leaves the review decided by the model that produced it: two reviews of
+// one family stay reduced until the review runs again on the new pin. The
+// challenger, not run yet, follows its pin.
+func TestWriteIndependenceKeepsTheModelsThatRan(t *testing.T) {
+	runDir := t.TempDir()
+	pins := profile.Pins{Roles: map[string]config.RolePin{
+		"reviewer":   {Provider: Claude, Model: "claude-sonnet-5-5"},
+		"challenger": {Provider: Claude, Model: "claude-opus-5-5"},
+	}, Budgets: map[string]int{}, Changes: []profile.PinChange{
+		{Key: "roles.reviewer.provider", From: Claude, To: Codex},
+		{Key: "roles.reviewer.model", From: "claude-sonnet-5-5", To: "gpt-5.5"},
+	}}
+	ran := func(runs map[string]model.AgentRun) Independence {
+		t.Helper()
+		if err := stateio.UpdateLifecycle(runDir, func(l *model.Lifecycle) { l.AgentRuns = runs }); err != nil {
+			t.Fatal(err)
+		}
+		d, err := WriteIndependence(runDir, pins)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	review := model.AgentRun{Role: "reviewer", CLI: Claude, Model: "claude-sonnet-5-5"}
+	d := ran(map[string]model.AgentRun{"review/review": review})
+	if d.Status != Reduced || d.Reviewer.CLI != Claude || d.Reviewer.Model == nil || *d.Reviewer.Model != "claude-sonnet-5-5" || strings.Contains(d.Reason, "ran as") {
+		t.Errorf("independence after the reviewer moved to codex = %+v; want reduced, decided by the claude review that ran", d)
+	}
+	d = ran(map[string]model.AgentRun{"review/review": review, "review/challenge": {Role: "challenger", CLI: Claude, Model: "claude-opus-5-5"}})
+	if d.Status != Reduced || d.Challenger.Family != "anthropic" {
+		t.Errorf("independence with both run on claude = %+v; want reduced", d)
+	}
+	d = ran(map[string]model.AgentRun{"review/review": {Role: "reviewer", CLI: Codex, Model: "gpt-5.5"}})
+	if d.Status != Independent || d.Reviewer.CLI != Codex || d.Challenger.Model == nil || *d.Challenger.Model != "claude-opus-5-5" {
+		t.Errorf("independence once the review ran again on codex = %+v; want independent", d)
 	}
 }

@@ -320,7 +320,8 @@ func change(dir string, info Info, c Changes) (string, error) {
 	}
 	// Written again whenever the reviewer or the challenger is named, or a
 	// step of theirs runs as another role, so a retry of a resume that
-	// recorded its pin change and then failed leaves it matching the pins.
+	// recorded its pin change and then failed leaves it matching the pins
+	// for a side that hasn't run (selection.WriteIndependence).
 	if c.Role == "reviewer" || c.Role == "challenger" || stepFrom == "reviewer" || stepFrom == "challenger" {
 		now, err := profile.ReadPins(dir)
 		if err != nil {
