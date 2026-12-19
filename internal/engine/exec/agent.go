@@ -150,9 +150,10 @@ func ExecuteAgentStep(
 	if step.Prompt == "" {
 		return OutcomeFailed, nil
 	}
-	// The step a resume re-enters runs as the role the resume named, once.
-	if ctx.WorkflowResumed && ctx.ResumeRole != "" {
-		ctx.StepRole = ctx.ResumeRole
+	// The step resume --role named, and only it, runs as that role, once.
+	var roleStarted func()
+	if ctx.ResumeRole != "" && stepPathString(ctx, step) == ctx.ResumeRolePath {
+		ctx.StepRole, roleStarted = ctx.ResumeRole, ctx.ResumeRoleStarted
 		defer func() { ctx.StepRole = "" }()
 		for c := ctx; c != nil; c = c.ParentContext {
 			c.ResumeRole = ""
@@ -247,7 +248,7 @@ func ExecuteAgentStep(
 	agentInvocation := buildWorkflowAgentInvocation(
 		step, ctx, adapter, args, spawnEnv, prefix, invocationContext, cliName, resolvedModel, profile.Effort, sessionID, isResume, log,
 		buildWorkflowDirectInvocation(step, ctx, adapter, cliName, sessionID, spawnEnv),
-		intakeDelivery.Started,
+		thenCall(intakeDelivery.Started, roleStarted),
 	)
 	// InvokeAgent passes DropEnv to both the headless and the direct spawn.
 	agentInvocation.DropEnv = append(append([]string(nil), agentInvocation.DropEnv...), launchDrop...)
@@ -549,6 +550,19 @@ func resolveAdapterAndSession(
 	}
 
 	return adapter, cliName, sessionID, isResume, nil
+}
+
+// thenCall is a function that calls first, then next; either may be nil.
+func thenCall(first, next func()) func() {
+	if next == nil {
+		return first
+	}
+	return func() {
+		if first != nil {
+			first()
+		}
+		next()
+	}
 }
 
 // sessionOnCLI reports whether cliName may be given the session sessionID:

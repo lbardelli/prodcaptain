@@ -151,6 +151,8 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		CheckLocked:            opts.CheckLocked,
 		NewSessionOnResume:     opts.NewSessionOnResume,
 		ResumeRole:             opts.ResumeRole,
+		ResumeRolePath:         opts.ResumeRolePath,
+		ResumeRoleStarted:      opts.ResumeRoleStarted,
 		preparedHash:           hash,
 		IntakeHandoffContents:  state.IntakeHandoffContents,
 		IntakeHandoffDelivered: intakeHandoffDelivered,
@@ -367,11 +369,13 @@ func recordedSteps(runDir string, state *model.RunState) ([]model.Step, exec.Chi
 
 // Position is the step a resume of a run runs first: its path from the top of
 // the workflow (checks/repair), the step, and, for an agent step, the pinned
-// role it runs as.
+// role it runs as. Completed is a run between two steps, at the one it
+// completed: a resume runs the step after it.
 type Position struct {
-	Path string
-	Step *model.Step
-	Role string
+	Path      string
+	Step      *model.Step
+	Role      string
+	Completed bool
 }
 
 // IncompleteStep is the step the run in state, whose state file is at
@@ -406,7 +410,7 @@ func IncompleteStep(stateFilePath string, state *model.RunState) (Position, erro
 		}
 		path = append(path, step.ID)
 		if entry.Child == nil || entry.Completed || step.StepType() == "agent" {
-			pos := Position{Path: strings.Join(path, "/"), Step: step}
+			pos := Position{Path: strings.Join(path, "/"), Step: step, Completed: entry.Completed}
 			if step.StepType() == "agent" {
 				pos.Role = stepRole(step, state, sessions)
 			}

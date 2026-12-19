@@ -2826,3 +2826,28 @@ func TestExecuteAgentStepBackendOverride(t *testing.T) {
 		t.Fatal("modified user backend")
 	}
 }
+
+// J5.3: the role resume --role recorded is taken by the step at its path
+// only, once, and is reported applied only once that step's agent has
+// started: a step the resume reaches first, at another path, runs as its own.
+func TestResumeRoleOnlyAtItsPath(t *testing.T) {
+	t.Parallel()
+	ctx := makeCtx()
+	ctx.WorkflowResumed = true // as a resume starts
+	started := 0
+	ctx.ResumeRole, ctx.ResumeRolePath, ctx.ResumeRoleStarted = "reviewer", "draft", func() { started++ }
+	out := `{"type":"result","subtype":"success","result":"done"}` + "\n"
+	for _, id := range []string{"other", "draft", "draft"} {
+		step := model.Step{ID: id, Mode: model.ModeAutonomous, Prompt: "p", Session: model.SessionNew, Agent: "drafter", CLI: "claude"}
+		runner := &mockRunner{results: []ProcessResult{{ExitCode: 0, Stdout: out}}}
+		if outcome, err := ExecuteAgentStep(&step, ctx, runner, &mockLogger{}); err != nil || outcome != OutcomeSuccess {
+			t.Fatalf("ExecuteAgentStep(%s) = (%q, %v), want success", id, outcome, err)
+		}
+		if id == "other" && (started != 0 || ctx.ResumeRole != "reviewer") {
+			t.Fatalf("after %s: role %q, started %d; want the role still pending for draft", id, ctx.ResumeRole, started)
+		}
+	}
+	if started != 1 || ctx.ResumeRole != "" || ctx.StepRole != "" {
+		t.Errorf("after draft twice: started %d, role %q, step role %q; want the role taken once, by the first draft", started, ctx.ResumeRole, ctx.StepRole)
+	}
+}

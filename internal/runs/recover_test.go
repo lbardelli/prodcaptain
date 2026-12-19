@@ -19,6 +19,8 @@ import (
 	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/engine/config"
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/engine/runner"
+	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/deliver"
@@ -70,12 +72,14 @@ const launchEnd = "--- end of launch ---\n"
 // output, and otherwise runs $stub/work.sh in the worktree with $handoff set
 // to where the prompt says the handoff goes. Each launch appends "launch
 // claude" and its arguments, one a line, to $stub/launches, then launchEnd;
-// each sign-in status check appends "status claude", then launchEnd.
+// each sign-in status check appends "status claude", then launchEnd, and
+// reports it signed out while $stub/signed-out exists.
 const claudeStub = `#!/bin/sh
 stub=%s
 case "$1" in
 --version) echo '2.1.332 (stub)'; exit ;;
-auth) printf 'status claude\n%%s' %s >> "$stub/launches"; echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit ;;
+auth) printf 'status claude\n%%s' %s >> "$stub/launches"
+  if [ -e "$stub/signed-out" ]; then echo '{"loggedIn":false}'; else echo '{"loggedIn":true,"authMethod":"claude.ai"}'; fi; exit ;;
 esac
 { echo 'launch claude'; printf '%%s\n' "$@"; printf '%%s' %s; } >> "$stub/launches"
 args=$(printf '%%s\n' "$@")
@@ -500,14 +504,61 @@ func TestResumeOnOtherProviderRecorded(t *testing.T) {
 	if c := changes(); len(c) != 5 || state(t, r) != before {
 		t.Fatalf("a refused --role recorded %+v, or changed the state", c)
 	}
-	// As a resume that failed once it had recorded the step's role left it:
-	// recorded in the pins, with the state not yet moved back. Its retry
-	// finds the role pending, records nothing again, and runs the step as it.
-	if err := profile.AppendPinChanges(r.Dir, []profile.PinChange{{Key: profile.StepRoleKey("read-only/draft"), From: "drafter", To: "reviewer",
-		Reason: "prodcaptain resume --role reviewer: read-only/draft runs as reviewer"}}); err != nil {
+	// A run between two steps, at the draft it completed, resumes at the step
+	// after it: --role there is refused, and nothing changes. The run then
+	// resumes as the refusal says.
+	original := state(t, r)
+	between, _, err := runner.Rewind(filepath.Join(r.Dir, runs.StateFile), "read-only/draft")
+	if err != nil {
 		t.Fatal(err)
 	}
-	asReviewer := p.ok(t, "resume", r.ID, "--from", "read-only/draft", "--role", "reviewer", "--wait").Result.Info
+	deepest := between.CurrentStep.Nested
+	for deepest.Child != nil {
+		deepest = deepest.Child
+	}
+	deepest.StepID, deepest.Completed = "draft", true
+	if err := stateio.WriteState(&between, r.Dir); err != nil {
+		t.Fatal(err)
+	}
+	before = state(t, r)
+	if e := p.prodcaptain(t, "resume", r.ID, "--role", "reviewer"); e.Error == nil || e.Error.Kind != app.KindInvalidInput ||
+		!strings.Contains(e.Error.Message, "has completed read-only/draft") {
+		t.Fatalf("resume --role at a completed step = %+v; want an input error naming it", e.Error)
+	}
+	if c := changes(); len(c) != 5 || state(t, r) != before {
+		t.Fatalf("a refused --role recorded %+v, or changed the state", c)
+	}
+	write(t, filepath.Join(r.Dir, runs.StateFile), original, 0o600)
+
+	// A resume of the draft as the reviewer that crashed between its writes:
+	// resume.json records the step's role and the position moved back to the
+	// draft, and only the pin change was made. The next resume finishes it,
+	// records nothing twice, and moves the run back. Its billing check
+	// refuses the reviewer's launch, so the role stays pending, and the
+	// resume after it runs the draft as the reviewer.
+	rewound, _, err := runner.Rewind(filepath.Join(r.Dir, runs.StateFile), "read-only/draft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roleChange := profile.PinChange{At: time.Now().UTC().Truncate(time.Second), Key: profile.StepRoleKey("read-only/draft"), From: "drafter", To: "reviewer",
+		Reason: "prodcaptain resume --role reviewer: read-only/draft runs as reviewer"}
+	if err := profile.AppendPinChanges(r.Dir, []profile.PinChange{roleChange}); err != nil {
+		t.Fatal(err)
+	}
+	pending, _ := json.Marshal(map[string]any{"changes": []profile.PinChange{roleChange}, "position": rewound.CurrentStep})
+	write(t, filepath.Join(r.Dir, runs.ResumeFile), string(pending), 0o600)
+	write(t, filepath.Join(p.stub, "signed-out"), "", 0o600)
+	p.prodcaptain(t, "resume", r.ID, "--wait")
+	if _, err := os.Stat(filepath.Join(r.Dir, runs.ResumeFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%s after a resume: %v; want it finished and removed", runs.ResumeFile, err)
+	}
+	if c := changes(); len(c) != 6 || len(p.readOnlyLaunches(t)) != 1 {
+		t.Fatalf("after a refused launch: changes %+v, read-only launches %d; want the role recorded once, and no launch", c, len(p.readOnlyLaunches(t)))
+	}
+	if err := os.Remove(filepath.Join(p.stub, "signed-out")); err != nil {
+		t.Fatal(err)
+	}
+	asReviewer := p.ok(t, "resume", r.ID, "--wait").Result.Info
 	want(t, asReviewer, string(model.ParkBlocked), "read-only/handoff", "the inputs are missing")
 	if ro := p.readOnlyLaunches(t); len(ro) != 2 || !strings.HasPrefix(ro[1], "launch claude\n") || !strings.Contains(ro[1], "--model\nsonnet\n") {
 		t.Fatalf("read-only launches %q; want the second one the reviewer's: claude with --model sonnet", ro)

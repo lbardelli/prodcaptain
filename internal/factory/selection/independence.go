@@ -94,19 +94,47 @@ func Decide(reviewer, challenger Side) Independence {
 // WriteIndependence decides the independence of the reviewer and the
 // challenger the run pins, with every later pin change applied, and writes
 // it to the run's independence.json. A resume on another provider or model
-// writes it again.
+// writes it again. A side whose step resume --role ran as another role is
+// decided by that role's pin, and the reason names it (J3.8, J5.3).
 func WriteIndependence(runDir string, pins profile.Pins) (Independence, error) {
-	reviewer, err := Role(pins, "reviewer")
-	if err != nil {
-		return Independence{}, err
+	var sides [2]Side
+	var ranAs []string
+	for i, role := range []string{"reviewer", "challenger"} {
+		as := stepRoleOf(pins, role)
+		pin, err := Role(pins, as)
+		if err != nil {
+			return Independence{}, err
+		}
+		sides[i] = SideOf(role, pin)
+		if as != role {
+			ranAs = append(ranAs, "the "+role+"'s step ran as the "+as)
+		}
 	}
-	challenger, err := Role(pins, "challenger")
-	if err != nil {
-		return Independence{}, err
+	d := Decide(sides[0], sides[1])
+	if len(ranAs) > 0 {
+		d.Reason += " (" + strings.Join(ranAs, "; ") + ")"
 	}
-	d := Decide(SideOf("reviewer", reviewer), SideOf("challenger", challenger))
 	if err := stateio.WriteJSONDurable(filepath.Join(runDir, IndependenceFile), d); err != nil {
 		return Independence{}, fmt.Errorf("write %s: %w", IndependenceFile, err)
 	}
 	return d, nil
+}
+
+// stepRoleOf is the role role's step runs as: the role the last resume
+// --role change of a step that ran as role names, or role itself.
+func stepRoleOf(pins profile.Pins, role string) string {
+	as, origin := role, map[string]string{} // the role each step ran as first
+	for _, c := range pins.Changes {
+		path, ok := profile.StepOfRoleKey(c.Key)
+		if !ok {
+			continue
+		}
+		if _, seen := origin[path]; !seen {
+			origin[path] = c.From
+		}
+		if origin[path] == role {
+			as = c.To
+		}
+	}
+	return as
 }

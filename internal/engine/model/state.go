@@ -195,11 +195,12 @@ type Lifecycle struct {
 	// end. After a crash they are the orphans that stop and resume end, each
 	// only while its leader's start time still matches.
 	Groups []ProcessGroup `json:"groups,omitempty"`
-	// PinChangesApplied is how many of the run's pin changes a driver has
-	// applied. A step role that `prodcaptain resume --role` recorded after them
-	// is the role the incomplete agent step runs as when the run resumes
-	// (J5.3): pins.json is its only record, so a resume that failed once it
-	// had recorded it still runs the step as that role.
+	// PinChangesApplied is how many of the run's pin changes were recorded
+	// when the agent of the step that `prodcaptain resume --role` named last
+	// started as its role. A step role recorded after them is pending: the
+	// step it names runs as it when the run resumes (J5.3). pins.json is its
+	// only record, so neither a resume that failed once it had recorded it
+	// nor a launch refused before the agent started loses it.
 	PinChangesApplied int `json:"pin_changes_applied,omitempty"`
 }
 

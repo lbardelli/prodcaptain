@@ -52,13 +52,27 @@ func Self() Process {
 	return Process{PID: os.Getpid(), StartTime: started}
 }
 
-// alive reports whether p is still running: its PID names a process with its
-// start time. One whose start time was not read is taken to run.
+// alive reports whether p, or a process of the group it leads, is still
+// running: its PID names a process with its start time, or, once it has
+// exited, its process group still has a member, which may still edit the
+// worktree. It decides as stop and resume do (interactive.CleanupProcess): a
+// PID that names another process now was free to be reused, which it is only
+// once the group has no member left. One whose start time was not read is
+// taken to run while its PID does.
 func (p Process) alive() bool {
-	if p.StartTime == "" {
-		return p.PID > 0 && syscall.Kill(p.PID, 0) == nil
+	if p.PID <= 0 {
+		return false
 	}
-	return interactive.ProcessIdentityMatches(p.PID, p.StartTime)
+	if p.StartTime == "" {
+		return syscall.Kill(p.PID, 0) == nil
+	}
+	if interactive.ProcessIdentityMatches(p.PID, p.StartTime) {
+		return true
+	}
+	if started, err := interactive.ReadProcessIdentity(p.PID); err == nil && started != p.StartTime {
+		return false
+	}
+	return !errors.Is(syscall.Kill(-p.PID, 0), syscall.ESRCH)
 }
 
 // ErrAlive refuses to release a claim while a process its run recorded still
@@ -271,7 +285,7 @@ func releaseClaim(gitDir, runID string, ended bool) (released bool, err error) {
 			}
 		}
 		if len(running) > 0 {
-			return false, fmt.Errorf("%w: PID %s", ErrAlive, strings.Join(running, ", "))
+			return false, fmt.Errorf("%w: PID %s, or its process group (pgrep -lg <PID> lists the group)", ErrAlive, strings.Join(running, ", "))
 		}
 	}
 	// Renamed away first, so the claim disappears at once and never exists

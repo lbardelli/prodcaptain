@@ -101,11 +101,9 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 			return err
 		}
 	}
-	// The role resume --role recorded for the step the run resumes at (J5.3).
-	stepRole, err := resumeRole(dir, &state, pins)
-	if err != nil {
-		return err
-	}
+	// The role resume --role recorded for a step (J5.3): it stays pending
+	// until the step's agent has started as it.
+	rolePath, stepRole := pendingStepRole(pins, &state)
 	var finishErr error
 	opts := &runner.Options{
 		SessionDir: dir, WorkingDir: run.Worktree, ProjectRoot: run.Worktree,
@@ -149,6 +147,12 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 		NewSessionOnResume: true, // J5.3
 		ProviderChanged:    providerChanged(pins),
 		ResumeRole:         stepRole,
+		ResumeRolePath:     rolePath,
+		ResumeRoleStarted: func() {
+			if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.PinChangesApplied = len(pins.Changes) }); err != nil {
+				fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
+			}
+		},
 	}
 	if beforeLock != nil {
 		beforeLock()
@@ -173,7 +177,6 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 	self := identity(os.Getpid())
 	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
 		l.Status, l.StatusReason, l.Park, l.Driver, l.Groups = model.StatusRunning, "", nil, &self, nil
-		l.PinChangesApplied = len(pins.Changes) // this driver applies them
 	}); err != nil {
 		fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
 	}
@@ -370,6 +373,11 @@ func Launch(dir string, o LaunchOptions) (Info, error) {
 // launch is Launch for a run whose state the command saw with the stamp seen:
 // the driver runs it only while it still has that state.
 func launch(dir, seen string, o LaunchOptions) (Info, error) {
+	// A resume that failed half-way is finished first (finishResume).
+	seen, err := finishPending(dir, seen)
+	if err != nil {
+		return Info{}, err
+	}
 	if o.Foreground {
 		return driveInline(dir, seen, o.Out)
 	}

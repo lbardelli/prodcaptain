@@ -1,8 +1,11 @@
 package runs
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -229,11 +232,12 @@ func ResumeWith(dir string, c Changes, o LaunchOptions) (Info, error) {
 // fences from any driver, and returns the stamp of the state it leaves. The
 // state is written even when only the pins change, so a driver launched from
 // the state seen before is refused, and none runs on the old pins.
+//
+// The pin changes and the position c.From moves the run back to are written
+// to ResumeFile first, then made: a resume that fails or crashes between the
+// writes is finished by the next command that resumes or launches the run
+// (finishResume), so they are made both or neither.
 func change(dir string, info Info, c Changes) (string, error) {
-	pins, err := pinChanges(dir, c)
-	if err != nil {
-		return "", err
-	}
 	active, err := runlock.Acquire(dir)
 	if err != nil {
 		return "", fmt.Errorf("lock the run: %w", err)
@@ -249,6 +253,14 @@ func change(dir string, info Info, c Changes) (string, error) {
 	if s.stamp != info.stamp {
 		return "", fmt.Errorf("the run %s changed while it was being resumed; nothing was changed: retry", info.ID)
 	}
+	// An unfinished resume first, so this one starts from what it changed.
+	if err := finishResume(dir); err != nil {
+		return "", err
+	}
+	pins, err := pinChanges(dir, c)
+	if err != nil {
+		return "", err
+	}
 	var rewound *model.RunState
 	if c.From != "" {
 		state, _, err := runner.Rewind(filepath.Join(dir, StateFile), c.From)
@@ -258,6 +270,7 @@ func change(dir string, info Info, c Changes) (string, error) {
 		rewound = &state
 	}
 	// --role alone: the incomplete agent step runs as that role.
+	var stepFrom string
 	if c.Role != "" && c.Provider == "" && c.Model == "" {
 		state := rewound
 		if state == nil {
@@ -272,26 +285,30 @@ func change(dir string, info Info, c Changes) (string, error) {
 			return "", err
 		}
 		if roleChange != nil {
-			pins = append(pins, *roleChange)
+			pins, stepFrom = append(pins, *roleChange), roleChange.From
 		}
 	}
-	if len(pins) > 0 {
-		if err := profile.AppendPinChanges(dir, pins); err != nil {
-			return "", fmt.Errorf("%w: %w", ErrInvalidChange, err)
-		}
+	if err := profile.CheckPinChanges(dir, pins); err != nil {
+		return "", fmt.Errorf("%w: %w", ErrInvalidChange, err)
 	}
+	now := time.Now().UTC()
+	for i := range pins {
+		pins[i].At = now // what a later finishResume finds them recorded by
+	}
+	pending := pendingResume{Changes: pins}
 	if rewound != nil {
-		err = stateio.WriteState(rewound, dir)
-	} else {
-		err = stateio.UpdateLifecycle(dir, func(*model.Lifecycle) {})
+		pending.Position = &rewound.CurrentStep
 	}
-	if err != nil {
+	if err := stateio.WriteJSONDurable(filepath.Join(dir, ResumeFile), pending); err != nil {
+		return "", fmt.Errorf("record the resume: %w", err)
+	}
+	if err := finishResume(dir); err != nil {
 		return "", err
 	}
-	// Written again whenever the reviewer or the challenger is named, so a
-	// retry of a resume that recorded its pin change and then failed leaves
-	// it matching the pins.
-	if c.Role == "reviewer" || c.Role == "challenger" {
+	// Written again whenever the reviewer or the challenger is named, or a
+	// step of theirs runs as another role, so a retry of a resume that
+	// recorded its pin change and then failed leaves it matching the pins.
+	if c.Role == "reviewer" || c.Role == "challenger" || stepFrom == "reviewer" || stepFrom == "challenger" {
 		now, err := profile.ReadPins(dir)
 		if err != nil {
 			return "", err
@@ -299,6 +316,75 @@ func change(dir string, info Info, c Changes) (string, error) {
 		if _, err := selection.WriteIndependence(dir, now); err != nil {
 			return "", err
 		}
+	}
+	return stateStamp(dir)
+}
+
+// ResumeFile is a resume's changes, written before any of them is made, and
+// removed once all are: the pin changes it records and the position it moves
+// the run back to.
+const ResumeFile = "resume.json"
+
+type pendingResume struct {
+	Changes  []profile.PinChange `json:"changes"`
+	Position *model.CurrentStep  `json:"position,omitempty"`
+}
+
+// finishResume makes the changes of the resume ResumeFile records, those not
+// made yet, and removes it; with no ResumeFile it does nothing. The caller
+// holds the run lock. The state is written even with no position to move to,
+// so a driver launched from the state before is refused.
+func finishResume(dir string) error {
+	path := filepath.Join(dir, ResumeFile)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var pending pendingResume
+	if err := json.Unmarshal(data, &pending); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if err := profile.CompletePinChanges(dir, pending.Changes); err != nil {
+		return fmt.Errorf("finish the resume recorded in %s: %w", path, err)
+	}
+	if pending.Position != nil {
+		state, err := stateio.ReadState(filepath.Join(dir, StateFile))
+		if err == nil {
+			state.CurrentStep = *pending.Position
+			err = stateio.WriteState(&state, dir)
+		}
+		if err != nil {
+			return err
+		}
+	} else if err := stateio.UpdateLifecycle(dir, func(*model.Lifecycle) {}); err != nil {
+		return err
+	}
+	return os.Remove(path)
+}
+
+// finishPending finishes, under the run lock, the resume ResumeFile records
+// for the run in dir, while the run still has the state the stamp seen names,
+// and returns the stamp of the state it leaves.
+func finishPending(dir, seen string) (string, error) {
+	if _, err := os.Stat(filepath.Join(dir, ResumeFile)); errors.Is(err, fs.ErrNotExist) {
+		return seen, nil
+	}
+	active, err := runlock.Acquire(dir)
+	if err != nil {
+		return "", fmt.Errorf("lock the run: %w", err)
+	}
+	if active > 0 {
+		return "", fmt.Errorf("%w (PID %d)", ErrRunning, active)
+	}
+	defer runlock.Delete(dir)
+	if now, err := stateStamp(dir); err != nil || now != seen {
+		return "", errors.Join(err, fmt.Errorf("%w: the run changed while it was being launched; retry", errChanged))
+	}
+	if err := finishResume(dir); err != nil {
+		return "", err
 	}
 	return stateStamp(dir)
 }
@@ -350,6 +436,10 @@ func stepRoleChange(dir string, state *model.RunState, role string) (*profile.Pi
 	if err != nil {
 		return nil, fmt.Errorf("%w: --role %s: %w", ErrInvalidChange, role, err)
 	}
+	if pos.Completed {
+		return nil, fmt.Errorf("%w: --role %s: the run has completed %s, and a resume runs the step after it; resume the run, or name a read-only node with --from",
+			ErrInvalidChange, role, pos.Path)
+	}
 	if pos.Step.StepType() != "agent" {
 		return nil, fmt.Errorf("%w: --role %s: the incomplete step %s is not an agent step; name --provider or --model to change the role's pin",
 			ErrInvalidChange, role, pos.Path)
@@ -390,23 +480,6 @@ func pendingStepRole(pins profile.Pins, state *model.RunState) (path, role strin
 		}
 	}
 	return path, role
-}
-
-// resumeRole is the role the step a driver of the run in dir runs first
-// takes in place of its own: the pending step role, when it names that step.
-func resumeRole(dir string, state *model.RunState, pins profile.Pins) (string, error) {
-	path, role := pendingStepRole(pins, state)
-	if path == "" {
-		return "", nil
-	}
-	pos, err := runner.IncompleteStep(filepath.Join(dir, StateFile), state)
-	if err != nil {
-		return "", fmt.Errorf("the step role %s recorded for %s: %w", role, path, err)
-	}
-	if pos.Path != path {
-		return "", nil
-	}
-	return role, nil
 }
 
 // Rerun starts a new run of the run in dir's workflow, with its parameters,
