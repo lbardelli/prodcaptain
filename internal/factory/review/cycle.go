@@ -262,10 +262,12 @@ type RemediationInput struct {
 
 // stop ends a built-in with a failed outcome: a refusal the operator fixes
 // before a resume, or a review cycle that failed the run. Output is the
-// step's result, when it has one.
+// step's result, when it has one; captures are its captures, so a loop's
+// break_if on the step reads them rather than failing on a missing one.
 type stop struct {
 	reason, next string
 	output       any
+	captures     map[string]string
 }
 
 func (s *stop) Error() string { return s.reason + "; " + s.next }
@@ -293,7 +295,7 @@ func cycleStep(op func(*reviewRun) (steps.Result, error)) steps.Func {
 		res, err := op(r)
 		var s *stop
 		if errors.As(err, &s) {
-			return steps.Result{Outcome: steps.Failed(s.reason, s.next), Output: s.output}, nil
+			return steps.Result{Outcome: steps.Failed(s.reason, s.next), Output: s.output, Captures: s.captures}, nil
 		}
 		return res, err
 	}
@@ -855,7 +857,8 @@ func (r *reviewRun) fail(c *Cycle, reason string, unresolved []string, next stri
 	if _, err := writeSummary(r.ctx, r.in, summaryOptions{outcome: outcome, reason: reason, unresolved: unresolved, file: SummaryFile}); err != nil {
 		return err
 	}
-	return &stop{reason: reason, next: next, output: Failure{Outcome: outcome, Reason: reason, Unresolved: unresolved, Next: next}}
+	captures := map[string]string{"done": "false", "unresolved": strings.Join(unresolved, ","), "unresolved_count": strconv.Itoa(len(unresolved))}
+	return &stop{reason: reason, next: next, output: Failure{Outcome: outcome, Reason: reason, Unresolved: unresolved, Next: next}, captures: captures}
 }
 
 // lastCycleProblems is what keeps the last cycle review.next recorded from

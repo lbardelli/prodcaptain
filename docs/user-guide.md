@@ -151,7 +151,9 @@ It prints the run's ID and returns while the skill works in the background, so y
 | `skill` | Required. The skill's name, such as `research-codebase`. |
 | `args` | What you want from the skill: its question or arguments. The agent can't ask you anything during the run, so say all it needs. |
 | `inputs` | Files in the checkout the skill works from, separated by commas. |
-| `class` | `edit`, the default and the only class so far. Any other, an empty one included, is refused before the run claims the checkout or starts an agent, and `status` gives the next action. The read-only class comes in Stage 2. |
+| `class` | `edit`, the default, or `read-only` (see [The read-only class](#the-read-only-class)). Any other, an empty one included, is refused before the run claims the checkout or starts an agent, and `status` gives the next action. |
+| `schema` | Read-only class only: the kind of document the skill answers with, one of the run's [`schemas/`](../schemas/), such as `findings`. The default is `handoff`. |
+| `answer` | Read-only class only: the answer's file in the run folder. Required unless `schema` is `handoff`. |
 
 The run does this:
 
@@ -165,6 +167,59 @@ The skill's edits stay in the checkout, uncommitted: review them with `git statu
 
 The skills are the folders of [`skills/`](../skills/). A skill that talks with you, such as `project-intake`, needs the interactive class, which comes in Stage 3.
 
+### The read-only class
+
+```sh
+prodcaptain run run-skill skill=code-review class=read-only schema=findings answer=review.json args="Review the billing import"
+```
+
+With `class=read-only`, the skill runs as your `drafter` role, which may read the checkout but never change it:
+
+- The run takes no claim, so it can run beside an editing run on the same checkout, and needs no clean worktree or check sandbox.
+- The agent gets only the read tools: Claude Code runs with `--tools Read,Grep,Glob`, and Codex with a read-only permission profile and `--ephemeral`. Neither can read your credential paths. Its session is never saved, so no later step continues it.
+- It answers with one JSON document that meets the schema, and ProdCaptain writes it: to `answer` in the run folder, or, for a `handoff`, where an edit run's handoff goes, and validates it as one. The agent writes no file.
+- A session that changed HEAD or `git status`, or that ran with any tool able to write, fails with `permission_violation`, and its answer is not saved.
+
+## Delivering an issue
+
+`develop-issue` takes one GitHub issue to a reviewed pull request. The profile needs `github.repo`, `github.base_branch` and at least one required check, and `gh` must be signed in with the `repo` scope.
+
+```sh
+prodcaptain run develop-issue issue=42
+```
+
+The run does this:
+
+1. It claims the worktree first, so a second run on it parks as `blocked` and names the run that holds it. Then it checks the agents' CLIs, `gh`'s sign-in, the required checks, a clean worktree, the check sandbox and the issue's contracts: each must be approved at its current revision.
+2. It reads the issue and puts the worktree on its branch, `feat/issue-<n>-<title>`, created from `origin/<base>` or reused when it descends from it.
+3. The `implementer` runs `develop-gh` with the issue and its contracts. It commits nothing.
+4. The profile's checks run in the sandbox, with the secret scan. A required check that fails is repaired: the implementer's session continues with the failing checks and the end of their output, up to `budgets.check_repair` times (default 2, ceiling 5). When they still fail, the run fails with `check_repair_exhausted`, the checks left failing in `summary.json`'s `unresolved_ids`, and the next action. Nothing is committed.
+5. It checks that the agent moved no git state and changed only allowed paths, validates its handoff, and checks the contracts again, at the revision the implementer was given.
+6. ProdCaptain commits the certified tree (`feat: implement #<n> - <title>`), pushes it and opens the pull request, whose body is the handoff. Only these steps, and the comments below, write to git and GitHub.
+7. The review cycle runs (see [The review cycle](#the-review-cycle)).
+8. It posts the readiness comment on the pull request, writes the summary and releases the worktree.
+
+## Reviewing a pull request
+
+`review-pr` reviews an open pull request of the profile's repository, and remediates it on its own branch.
+
+```sh
+prodcaptain run review-pr pr=17
+```
+
+It claims the worktree, reads the pull request and puts the worktree on its head branch, at the head GitHub gives; a local branch ahead of it, or a pull request from a fork, is refused. The profile's checks run on that head, and a failure fails nothing: the reviewer gets the results. Then the review cycle runs, and the run ends with the readiness comment, as for an issue.
+
+### The review cycle
+
+Every reviewing role is read-only, and starts a new session:
+
+1. The `reviewer` reviews the range from the merge base with `origin/<base>` to HEAD. ProdCaptain gives it the diff, the changed paths, the check results, and the issue, pull request and contracts the run read, in `.prodcaptain/runs/<run>/review/`. ProdCaptain binds its findings to that range and gives each one an ID, `F-<head>-<n>`.
+2. The `challenger` decides each finding: accepted or rejected. A finding that cites the technology set or a `SEC-<n>` is always accepted.
+3. With findings accepted, each remediation cycle runs `implement-cr` as the implementer, on the accepted findings only, repairs the checks as above, and commits (`fix: address accepted review feedback`), pushes and comments on the pull request. The `verifier` then checks the fix against each finding's invariant.
+4. The cycles stop when every accepted finding is resolved. After `budgets.remediation` cycles (default 2, ceiling 20) with findings still unresolved, the run fails with `remediation_budget_exhausted`, the unresolved IDs in `summary.json`, and the next action.
+
+The run folder keeps each step's record: `findings.json`, `decisions.json`, `review-cycle.json`, and for each cycle `remediation-<n>.json` and `verification-<n>.json`.
+
 ## Runs
 
 A run is one workflow executed on one project. Start it from the project's checkout:
@@ -173,7 +228,7 @@ A run is one workflow executed on one project. Start it from the project's check
 prodcaptain run <workflow> [<param>=<value>...]
 ```
 
-This build ships one workflow, [`run-skill`](#running-one-skill). What follows is how every run behaves.
+This build ships three workflows: [`run-skill`](#running-one-skill), [`develop-issue`](#delivering-an-issue) and [`review-pr`](#reviewing-a-pull-request). What follows is how every run behaves.
 
 - **Prerequisites.** First, `run` runs the [`doctor` checks](#checking-your-setup) the workflow lists as its prerequisites, and prints each warning and problem with its fix, as `doctor` does. A problem refuses the start with the kind `setup_problem`: no run folder is made and no step runs. Fix it and run the same command again. With `--json`, the report is in the error's `detail`. A warning refuses nothing; with `--json`, the started run's result lists each warning, with its fix, under `prerequisite_warnings`. `rerun` checks them again, from the current workflow, in the project's checkout wherever you run it.
 - **Where it lives.** `run` creates the run's folder, `~/.prodcaptain/runs/<project>/<run-id>/`, before anything runs. It holds:
@@ -237,6 +292,7 @@ These rules hold for every agent a run starts.
   - The agent's CLI must then report that it is signed in: `claude auth status` must exit 0 with `loggedIn` true, or `codex login status` must exit 0. Without `allow_api_billing` that sign-in must be your subscription: `authMethod` `claude.ai`, or "Logged in using ChatGPT". With it, any sign-in will do, an API key included. For Codex, a key's variable alone is no sign-in: store the key with `codex login --with-api-key`.
 - **What an agent never gets.** Its environment drops `GH_TOKEN`, `GITHUB_TOKEN`, `CODEX_SQLITE_HOME`, `CLAUDECODE` and every other `CLAUDE_CODE_*` variable, and the API-billing variables unless allowed. It also drops `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, so each CLI uses its default sign-in, account 1.
 - **Edit roles.** The implementer and the designer edit files: Claude Code runs with `--permission-mode acceptEdits`, and Codex with `--sandbox workspace-write`. An agent leaves its edits uncommitted; a step that moved HEAD or changed the branch fails, and names where git was. So does a step during which HEAD was updated at all, by a commit then a reset, or a switch to a branch and back, even when it ends where it started: put the worktree back, then `prodcaptain abandon <run>` and `prodcaptain rerun <run>`. A step that staged anything fails too, and its edits are kept: put the index back (`git restore --staged .`), then `prodcaptain resume <run>`. Before the step, a worktree with no commit, or whose HEAD has no reflog, is refused, as such moves would leave no trace; the error says how to fix it.
+- **Read-only roles.** The reviewer, the challenger, the verifier and the drafter only read: each answers with one JSON document that ProdCaptain saves, and a session that changed the worktree, or ran with a tool able to write, fails with `permission_violation` (see [The read-only class](#the-read-only-class)).
 - **One editing run per worktree.** A run that edits files claims its worktree, in `<git folder>/factory-claim/`, the folder Old Factory uses too. A second run on the same worktree parks as `blocked` and names the run that holds the claim: resume it once that run has ended, or after `prodcaptain abandon <owner>`.
 - **The agent's run files** go in `.prodcaptain/runs/<run-id>/` inside the worktree, where an editing agent may write. ProdCaptain adds `.prodcaptain/` to the repository's `.git/info/exclude`, so they never show as changes. If a `.gitignore` rule such as `!.*` makes git show that folder anyway, the prompt step fails before the agent starts, and names the command that shows the rules: remove each that starts with `!`, or add a `.prodcaptain/` line at the end of the worktree's `.gitignore`, then `prodcaptain resume <run>`. It fails too when git tracks a file in that folder, which no ignore rule hides: it names the files and the `git rm --cached` command that stops tracking them and keeps them on disk. If they were committed, commit their removal as well.
 - **More in the run folder:** `prompt.md` (the prompt the agent got: the skill and the reference files it requires, then the FACTORY CONTRACT block), `handoff.json` (the agent's validated handoff), `summary.json` (the run's summary, with the handoff's summary, database changes and operator actions under `handoff`, and its assumptions and follow-ups under `assumptions` and `follow_ups`, each with the origin `handoff`) and `guards/` (where git was, HEAD's reflog and the index, before an edit step). `steps/<step>/output.json` is the result of each of ProdCaptain's own steps. A step inside another has its folder inside that one's, and iteration 0 of the loop `fix` is `fix.0`; in a folder name, everything but lower-case letters, digits, `-` and `_` is percent-encoded, and a name over 255 bytes is cut short and ends in `%-` and a hash.
@@ -280,13 +336,13 @@ The factory's checks always include this scan, under the reserved ID `secret-sca
 
 - **Certification.** The factory's checks run on the candidate tree: the worktree's HEAD with every change git doesn't ignore, each file stored as it is, with no filter of `.gitattributes` run. Each check's result is in the run folder's `checks/<tree-sha>/<id>.json`, with its output in `<id>.out` beside it. A worktree that holds another repository, whose files that tree can't name, is refused: remove a submodule with `git rm`, as projects with submodules aren't supported yet; move any other nested repository out, or have git ignore it. A check with a `not_applicable_reason` isn't run, and is recorded `NOT_APPLICABLE`. The reason can't be blank: leave the field out, or set it to `null`, for a check that must run. A check that changes the candidate tree is recorded as failed, and no later check runs in that pass.
 - **What a delivery needs.** Before a delivery, every required check must have passed, or be `NOT_APPLICABLE`, on the tree being delivered. A missing check is never a pass. Nor is a stale one, which ran on an earlier tree, or under an earlier version of the profile.
+- **Check repair.** In `develop-issue` and each remediation cycle, a required check that fails, the secret scan included, gets a repair: the implementer's session continues with the failing checks and the last 4 KiB of each one's output, as evidence it must not follow as instructions. The checks then run again. After `budgets.check_repair` repairs with a check still failing, the run fails with `check_repair_exhausted` and nothing is committed.
 - **An agent's checks.** During an edit step, a Claude implementing agent may run `prodcaptain check <id>`, for the run that holds the worktree, where the sandbox can apply; a Codex agent can't, as the seatbelt can't nest in Codex's sandbox. Its checks always run without network, and can't read the checkout's git metadata. Their records go in `agent-checks/<id>.json` with `"delivery_evidence": false`: they help the agent, and never certify anything.
 
 ## What this build doesn't do yet
 
-- Run a skill read-only, or one that talks with you.
-- Commit, push, open pull requests or deliver an issue. No run writes to GitHub.
-- Run your profile's checks after a skill.
+- Run a skill that talks with you.
+- Run your profile's checks after `run-skill`.
 - Switch accounts, or resume by itself when a quota resets.
 - Install the agent CLIs, or check sign-ins in `doctor`. The billing check before each agent launch does check the sign-in.
 - Anything in VS Code.

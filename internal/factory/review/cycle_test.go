@@ -680,6 +680,9 @@ func TestRemediationBudgetExhausted(t *testing.T) {
 	if !ok || failure.Outcome != "failed" || !slices.Equal(failure.Unresolved, []string{f1}) || failure.Next != res.Outcome.Next {
 		t.Errorf("output = %#v, want the failure with unresolved [%s] and the next action", res.Output, f1)
 	}
+	if res.Captures["done"] != "false" || res.Captures["unresolved"] != f1 {
+		t.Errorf("captures = %v, want not done with %s unresolved, for the loop's break_if", res.Captures, f1)
+	}
 	s := r.summaryAt(t, SummaryFile)
 	if s.Outcome != "failed" || s.Reason == nil || !strings.HasPrefix(*s.Reason, BudgetExhausted) || !slices.Equal(s.UnresolvedIDs, []string{f1}) {
 		t.Errorf("summary = outcome %s, reason %v, unresolved %v; want failed, %s, [%s]", s.Outcome, s.Reason, s.UnresolvedIDs, BudgetExhausted, f1)

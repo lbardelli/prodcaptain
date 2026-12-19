@@ -1,5 +1,12 @@
 # Workflows
 
-ProdCaptain's workflows, one `<name>-vX.Y.yaml` file each, embedded in the binary with `skills/` and `schemas/`. So far there is `run-skill`, which runs one skill; its read-only class arrives in Stage 2.
+ProdCaptain's workflows, one `<name>-vX.Y.yaml` file each, embedded in the binary with `skills/` and `schemas/`. There are:
+
+- `run-skill`: runs one skill, in the edit or the read-only class.
+- `develop-issue`: delivers one GitHub issue as a reviewed pull request.
+- `review-pr`: reviews and remediates an open pull request.
+- `review-cycle`: the review cycle both of them run, as a sub-workflow. It is `hidden: true`, as it is not started on its own.
+
+Only the `deliver.*` and `comment.post` built-ins write to git and GitHub; an agent step that does fails the git-move guard.
 
 A workflow lists the `doctor` checks it needs under a top-level `prerequisites:` field, by check ID. `prodcaptain run` and `prodcaptain rerun` run them before the run has a folder: a problem refuses the start with its fix, and a warning is shown. An unknown ID, or one only a run can run such as `worktree.clean`, refuses the start and names the ID; those run-only checks go in the workflow's `preflight.run` step.

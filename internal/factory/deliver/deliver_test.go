@@ -17,6 +17,7 @@ import (
 	"prodcaptain"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/checks"
+	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/ghx/ghtest"
@@ -1048,4 +1049,42 @@ func TestCommentListFailsClosed(t *testing.T) {
 	f.gh.On(t, listPrefix, answer("[]"))
 	f.gh.On(t, postPrefix, answer(`{"id": 5, "html_url": "u5"}`))
 	f.ok(t, CommentName, in, "posted")
+}
+
+// A review of a pull request goes on its head branch, at the head fetch.pr
+// found on origin, and records the pull request and that head as pushed.
+func TestBranchOfAPullRequest(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	git(t, f.worktree, "switch", "-q", "-c", "feature")
+	git(t, f.worktree, "commit", "-q", "--allow-empty", "-m", "work")
+	head := git(t, f.worktree, "rev-parse", "HEAD")
+	git(t, f.worktree, "push", "-q", "origin", "feature")
+	git(t, f.worktree, "switch", "-q", "main")
+	git(t, f.worktree, "branch", "-q", "-D", "feature")
+
+	in := f.input("branch", "pr", "12")
+	if _, err := f.d.builtins()[BranchName](context.Background(), in); err == nil || !strings.Contains(err.Error(), "run fetch.pr first") {
+		t.Fatalf("with no pr.json: %v; want an error that names fetch.pr", err)
+	}
+	record := func(sha string) {
+		pr, _ := json.Marshal(fetch.PR{V: 1, Number: 12, URL: "https://github.com/o/r/pull/12", State: "OPEN", Base: "main", HeadBranch: "feature", HeadSHA: sha})
+		writeFile(t, filepath.Join(f.runDir, fetch.PRFile), string(pr))
+	}
+	record(head)
+	if got := f.ok(t, BranchName, in, "reused"); got["branch"] != "feature" || got["head"] != head {
+		t.Errorf("captures %v; want feature at %s", got, head)
+	}
+	l := f.ledger(t)
+	if l.PR == nil || l.PR.Number != 12 || l.Pushed != head || l.Branch != "feature" || l.Base != "main" {
+		t.Errorf("ledger %+v; want PR #12 with %s pushed on feature", l, head)
+	}
+
+	// A local branch ahead of the pull request isn't what is reviewed.
+	git(t, f.worktree, "commit", "-q", "--allow-empty", "-m", "local")
+	f.refused(t, BranchName, in, "is not pull request #12's head "+head)
+	record("0000000000000000000000000000000000000000")
+	if _, err := f.d.builtins()[BranchName](context.Background(), f.input("branch", "pr", "12", "branch", "other")); err == nil || !strings.Contains(err.Error(), "head branch feature") {
+		t.Errorf("another branch than the PR's: %v; want an error", err)
+	}
 }

@@ -247,7 +247,7 @@ func decodeIssue(data []byte) (Issue, bool) {
 // <run>/issue.json as gh gave it, with its sha256 and any factory-item marker
 // and Source: lines in <run>/issue-meta.json. A copy goes to the agents' run
 // folder in the worktree, where an agent can read it. Captures: number,
-// title, url and sha256.
+// title, url, sha256 and file, the copy's path in the worktree.
 func (f *fetch) issue(ctx context.Context) (steps.Result, error) {
 	n, err := f.number("issue")
 	if err != nil {
@@ -281,7 +281,8 @@ func (f *fetch) issue(ctx context.Context) (steps.Result, error) {
 	if err := stateio.WriteFileDurable(filepath.Join(f.in.ProjectRoot, rel, IssueFile), data); err != nil {
 		return steps.Result{}, err
 	}
-	captures := map[string]string{"number": strconv.Itoa(issue.Number), "title": issue.Title, "url": issue.URL, "sha256": meta.SHA256}
+	captures := map[string]string{"number": strconv.Itoa(issue.Number), "title": issue.Title, "url": issue.URL, "sha256": meta.SHA256,
+		"file": filepath.ToSlash(filepath.Join(rel, IssueFile))}
 	return steps.Result{Outcome: steps.OK(), Output: meta, Captures: captures}, nil
 }
 

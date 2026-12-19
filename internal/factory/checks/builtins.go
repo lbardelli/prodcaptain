@@ -215,6 +215,9 @@ type Finding struct {
 	Optional bool   `json:"-"`
 }
 
+// Passed reports whether the check passed, or is NOT_APPLICABLE, on the tree.
+func (f Finding) Passed() bool { return f.State == statePass }
+
 // Line is the finding on one line: its ID, whether it is optional, and its
 // status when it passed, or else its state and why.
 func (f Finding) Line() string {

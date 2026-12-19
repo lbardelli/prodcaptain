@@ -164,6 +164,15 @@ func ExecuteAgentStep(
 
 	mode := resolveModeFromProfile(step, profile)
 
+	if step.ReadOnly != nil {
+		readOnly, err := resolveReadOnly(step, ctx)
+		if err != nil {
+			emitAgentFailure(ctx, prefix, startTime, string(mode), step, err.Error(), log)
+			return OutcomeFailed, nil
+		}
+		resolved.ReadOnly = readOnly
+	}
+
 	intakeDelivery := newIntakeHandoffDelivery(ctx)
 	defer intakeDelivery.Finish()
 	prompt, err := buildAgentPrompt(step, ctx, intakeDelivery.claimed)
@@ -205,6 +214,14 @@ func ExecuteAgentStep(
 		launchDrop = drop
 	}
 
+	var before agentcli.WorktreeState
+	if step.ReadOnly != nil {
+		if before, err = prepareReadOnly(ctx.Context(), step); err != nil {
+			emitAgentPreStartFailure(ctx, prefix, startTime, step, err.Error(), log)
+			return OutcomeFailed, nil
+		}
+	}
+
 	emitAgentStart(ctx, prefix, startTime, prompt, mode, step, sessionID, cliName, resolvedModel)
 
 	// Bind the run-scoped endpoint before releasing the terminal lease.
@@ -224,11 +241,20 @@ func ExecuteAgentStep(
 	// InvokeAgent passes DropEnv to both the headless and the direct spawn.
 	agentInvocation.DropEnv = append(append([]string(nil), agentInvocation.DropEnv...), launchDrop...)
 	invocation, runErr := InvokeAgent(agentInvocation, runner, log)
+	if runErr == nil && step.ReadOnly != nil {
+		if err := finishReadOnly(ctx.Context(), step, adapter, before, &invocation); err != nil {
+			invocation.Outcome = OutcomeFailed
+			invocation.Stderr = strings.TrimSpace(invocation.Stderr + "\n" + err.Error())
+			RecordPreStartFailure(ctx, step, prefix, err)
+		}
+	}
 	if runErr == nil {
 		if step.Capture != "" {
 			captureAgentResponse(step, ctx, invocation.Response)
 		}
-		if step.Session == model.SessionNew || model.IsNamedSession(step.Session) {
+		// A read-only session is never persisted, so no later step can
+		// continue it.
+		if (step.Session == model.SessionNew || model.IsNamedSession(step.Session)) && step.ReadOnly == nil {
 			ctx.LastSessionStepID = step.ID
 			if profile := stepProfileName(step, ctx); profile != "" {
 				ctx.SessionProfiles[step.ID] = profile
@@ -590,6 +616,10 @@ func buildAdapterInput(
 	if ctx.SessionDir != "" {
 		input.RunID = filepath.Base(filepath.Clean(ctx.SessionDir))
 	}
+	if step.ReadOnly != nil {
+		input.OutputSchema = step.ReadOnly.Schema
+		input.ReadOnly = &agentcli.ReadOnly{Output: step.ReadOnly.Answer, Deny: ctx.ReadOnlyDeny}
+	}
 
 	// Block AskUserQuestion in autonomous mode so the agent cannot stall
 	// waiting for input. Applies to fresh and resumed autonomous sessions alike.
@@ -907,7 +937,10 @@ func recordSessionOnSpawn(step *model.Step, ctx *model.ExecutionContext, session
 	if model.IsNamedSession(step.Session) {
 		ctx.NamedSessions[string(step.Session)] = sessionID
 	}
-	ctx.LastSessionStepID = step.ID
+	// A read-only session is never persisted: no later step continues it.
+	if step.ReadOnly == nil {
+		ctx.LastSessionStepID = step.ID
+	}
 	if ctx.FlushState != nil {
 		ctx.FlushState()
 	}
@@ -932,7 +965,9 @@ func storeDiscoveredSession(
 		if model.IsNamedSession(step.Session) {
 			ctx.NamedSessions[string(step.Session)] = discoveredID
 		}
-		ctx.LastSessionStepID = step.ID
+		if step.ReadOnly == nil {
+			ctx.LastSessionStepID = step.ID
+		}
 		log.Printf("  session: %s\n", discoveredID)
 	}
 	return discoveredID

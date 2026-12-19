@@ -45,6 +45,10 @@ func Register() {
 		steps.Register(PromptName, cycleStep((*reviewRun).prompt))
 		steps.Register(NextName, cycleStep((*reviewRun).next))
 		steps.Register(ReadinessName, cycleStep((*reviewRun).readiness))
+		steps.Register(InputsName, cycleStep((*reviewRun).inputs))
+		steps.Register(BindName, cycleStep((*reviewRun).bind))
+		steps.Register(RemediationName, cycleStep((*reviewRun).remediationRecord))
+		steps.Register(RepairName, cycleStep((*reviewRun).repair))
 	})
 }
 

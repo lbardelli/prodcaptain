@@ -224,6 +224,41 @@ type Step struct {
 	With map[string]string `yaml:"with,omitempty" json:"with,omitempty"`
 	// Repair declares how a failed shell or script check may be repaired.
 	Repair *Repair `yaml:"repair,omitempty" json:"repair,omitempty"`
+
+	// ReadOnly runs an agent step as a read-only role (see ReadOnly).
+	ReadOnly *ReadOnly `yaml:"read_only,omitempty" json:"read_only,omitempty"`
+}
+
+// ReadOnly makes an agent step a read-only role's (architecture, Agents, roles
+// and accounts): the agent may read the worktree but neither write nor read a
+// credential, and answers with one JSON document. The engine fails the step
+// with permission_violation when the worktree's HEAD or git status changed, or
+// when the session ran with tools able to write; otherwise it writes the
+// answer to Answer. Both fields are interpolated.
+type ReadOnly struct {
+	// Schema is the absolute path of the JSON schema the answer must meet.
+	Schema string `yaml:"schema" json:"schema"`
+	// Answer is the absolute path the engine writes the answer to.
+	Answer string `yaml:"answer" json:"answer"`
+}
+
+// validate checks a read-only block: it is only for a headless agent step
+// that starts its own session, with no runner tool, since a read-only session
+// is never persisted and runs no command.
+func (r *ReadOnly) validate(s *Step, isAgent bool) error {
+	switch {
+	case !isAgent || s.Command != "" || s.Script != "" || s.Mode == ModeUI:
+		return fmt.Errorf(`"read_only" is only allowed on agent steps`)
+	case r.Schema == "" || r.Answer == "":
+		return fmt.Errorf(`"read_only" requires "schema" and "answer"`)
+	case s.Mode != ModeAutonomous || s.AutonomousBackend != "headless":
+		return fmt.Errorf(`"read_only" requires mode: autonomous and autonomous_backend: headless`)
+	case s.Session != SessionNew:
+		return fmt.Errorf(`"read_only" requires session: new: a read-only session is never persisted`)
+	case s.Tools != nil:
+		return fmt.Errorf(`"read_only" allows no "tools"`)
+	}
+	return nil
 }
 
 // HasTool reports whether the step enables a Runner-owned tool.
@@ -328,6 +363,12 @@ func (s *Step) Validate(knownCLIs []string) error {
 
 	if err := s.validateFieldConstraints(knownCLIs); err != nil {
 		return err
+	}
+
+	if s.ReadOnly != nil {
+		if err := s.ReadOnly.validate(s, s.isAgentContext()); err != nil {
+			return err
+		}
 	}
 
 	if s.Repair != nil {
@@ -552,6 +593,7 @@ func (s *Step) validateBuiltinFields() error {
 		{"params", s.Params != nil},
 		{"tools", s.Tools != nil},
 		{"repair", s.Repair != nil},
+		{"read_only", s.ReadOnly != nil},
 		{"outcome_capture", s.OutcomeCapture != ""},
 		{"title", s.Title != ""},
 		{"body", s.Body != ""},

@@ -41,9 +41,12 @@ const ComposeName = "prompt.compose"
 // File is the composed prompt's name in the run folder.
 const File = "prompt.md"
 
-// ClassEdit is the permission class of a role that edits files. The
-// read-only class comes with Stage 2.
-const ClassEdit = "edit"
+// The permission classes: a role that edits files, and one that only reads
+// them and answers with one JSON document, which the engine saves.
+const (
+	ClassEdit     = "edit"
+	ClassReadOnly = "read-only"
+)
 
 var registerOnce sync.Once
 
@@ -60,37 +63,66 @@ var skillRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 // compose is prompt.compose. Its inputs:
 //
 //   - skill: the skill's name; its SKILL.md is read from the run's snapshot;
-//   - role (implementer by default);
-//   - class: edit, the only one so far. Any other is refused, and so is none;
-//   - checks_after: true when the workflow runs the profile's checks after
-//     this step, false when it doesn't; the prompt tells the agent which;
+//   - class: edit or read-only. Any other is refused, and so is none;
+//   - role: an edit role (implementer by default) for the edit class, a
+//     read-only one (drafter by default) for the read-only class;
+//   - checks_after (edit class): true when the workflow runs the profile's
+//     checks after this step, false when it doesn't; the prompt tells the
+//     agent which;
+//   - schema (read-only class): the kind of the answer's schema, handoff by
+//     default; an edit role always writes a handoff;
+//   - answer (read-only class, a schema other than handoff): where in the run
+//     folder the engine saves the answer;
 //   - inputs (optional): files in the worktree the agent works from, separated
 //     by commas, listed with their sha256;
-//   - args (optional): the skill's arguments.
+//   - args (optional): the skill's arguments;
+//   - note (optional): what the role's inputs ask of its answer, as
+//     review.inputs gives it.
 //
 // It writes <run>/prompt.md and captures it as prompt, with file (its path)
-// and handoff (where the agent writes its handoff, in the worktree). It also
-// makes that folder, and has git ignore .prodcaptain/ through the repository's
+// and handoff (where an edit role writes its handoff, in the worktree). A
+// read-only role's capture also has schema, the schema file in the run's
+// snapshot, and answer, the absolute path its answer goes to: a handoff goes
+// where an edit role's would. It also makes the agents' run folder in the
+// worktree, and has git ignore .prodcaptain/ through the repository's
 // info/exclude, so the agent's run files never show as changes. It fails when
 // another of the repository's rules keeps that folder visible to git, or git
 // tracks a file in it.
 func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 	skill, role, class := in.With["skill"], in.With["role"], in.With["class"]
+	readOnly := class == ClassReadOnly
 	if role == "" {
 		role = "implementer"
+		if readOnly {
+			role = "drafter"
+		}
+	}
+	kind := in.With["schema"]
+	if kind == "" {
+		kind = "handoff"
 	}
 	switch {
 	case !skillRe.MatchString(skill):
 		return steps.Result{}, fmt.Errorf("with.skill %q must be a skill's name", skill)
-	case class != ClassEdit:
-		return steps.Result{Outcome: steps.Failed(fmt.Sprintf("class %q is not available yet: this build runs the edit class only", class),
-			"end the run with `prodcaptain abandon "+in.RunID()+"`, then start a new run with class=edit")}, nil
-	case !slices.Contains(selection.EditRoles, role):
+	case class != ClassEdit && !readOnly:
+		return steps.Result{Outcome: steps.Failed(fmt.Sprintf("class %q is not a permission class: use %s or %s", class, ClassEdit, ClassReadOnly),
+			"end the run with `prodcaptain abandon "+in.RunID()+"`, then start a new run with class="+ClassEdit+" or class="+ClassReadOnly)}, nil
+	case !readOnly && !slices.Contains(selection.EditRoles, role):
 		return steps.Result{}, fmt.Errorf("with.role %q is not an edit role (%s)", role, strings.Join(selection.EditRoles, ", "))
+	case readOnly && !slices.Contains(selection.ReadOnlyRoles, role):
+		return steps.Result{}, fmt.Errorf("with.role %q is not a read-only role (%s)", role, strings.Join(selection.ReadOnlyRoles, ", "))
 	case in.RunDir == "":
 		return steps.Result{}, errors.New("prompt.compose needs a run folder")
-	case in.With["checks_after"] != "true" && in.With["checks_after"] != "false":
+	case !readOnly && in.With["checks_after"] != "true" && in.With["checks_after"] != "false":
 		return steps.Result{}, fmt.Errorf("with.checks_after must be true or false, not %q: whether the workflow runs the checks after this step", in.With["checks_after"])
+	case !readOnly && kind != "handoff":
+		return steps.Result{}, fmt.Errorf("with.schema %q: an edit role writes a handoff", kind)
+	case !skillRe.MatchString(kind):
+		return steps.Result{}, fmt.Errorf("with.schema %q must be a schema's kind", kind)
+	}
+	schemaPath := filepath.Join(in.RunDir, stateio.SnapshotDir, "schemas", kind+".json")
+	if info, err := os.Stat(schemaPath); err != nil || !info.Mode().IsRegular() {
+		return steps.Result{}, fmt.Errorf("with.schema %q: the run's snapshot has no schema %s", kind, schemaPath)
 	}
 
 	run, err := runs.ReadRun(in.RunDir)
@@ -136,6 +168,17 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 		return steps.Result{Outcome: steps.Failed("missing inputs: "+strings.Join(missing, ", "), "write each input into the worktree, then `prodcaptain resume "+run.ID+"`")}, nil
 	}
 	handoffRel := handoff.Rel(run.ID)
+	answer := ""
+	if readOnly {
+		answer = filepath.Join(in.ProjectRoot, handoffRel)
+		if kind != "handoff" {
+			name := in.With["answer"]
+			if name == "" || !filepath.IsLocal(name) {
+				return steps.Result{}, fmt.Errorf("with.answer %q must be a path inside the run folder, for an answer per schema %s", name, kind)
+			}
+			answer = filepath.Join(in.RunDir, name)
+		}
+	}
 	if o, err := CheckWorkDir(ctx, in.ProjectRoot, run.ID, ""); err != nil || o != nil {
 		if err != nil {
 			return steps.Result{}, err
@@ -147,6 +190,7 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 		runID: run.ID, role: role, class: class, skill: skill,
 		skillSHA: sha(skillText), args: in.With["args"], inputs: inputs, handoff: handoffRel,
 		checksAfter: in.With["checks_after"] == "true",
+		readOnly:    readOnly, schema: kind, note: strings.TrimSpace(in.With["note"]),
 	}
 	if slices.Contains(DecisionRoles, role) {
 		// The rules ask for notes in the handoff, which the handoff schema of a
@@ -162,7 +206,7 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 	if b.profileJSON, b.docs, b.checks, err = profileParts(prof, in.ProjectRoot); err != nil {
 		return steps.Result{}, err
 	}
-	if len(b.checks) > 0 {
+	if len(b.checks) > 0 && !readOnly {
 		b.checkCommand = checkCommand(ctx, pin.Provider)
 	}
 	var body strings.Builder
@@ -180,11 +224,13 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 	if err := os.Rename(tmp, path); err != nil {
 		return steps.Result{}, err
 	}
-	return steps.Result{
-		Outcome:  steps.OK(),
-		Output:   map[string]any{"file": path, "handoff": handoffRel, "skill": skill, "skill_sha256": b.skillSHA, "role": role, "class": class, "provider": pin.Provider},
-		Captures: map[string]string{"prompt": text, "file": path, "handoff": handoffRel},
-	}, nil
+	output := map[string]any{"file": path, "handoff": handoffRel, "skill": skill, "skill_sha256": b.skillSHA, "role": role, "class": class, "provider": pin.Provider}
+	captures := map[string]string{"prompt": text, "file": path, "handoff": handoffRel}
+	if readOnly {
+		output["schema"], output["answer"] = schemaPath, answer
+		captures["schema"], captures["answer"] = schemaPath, answer
+	}
+	return steps.Result{Outcome: steps.OK(), Output: output, Captures: captures}, nil
 }
 
 // sandboxUsable reports whether the check sandbox can be applied where the
@@ -506,6 +552,11 @@ type block struct {
 	// rules is whether the block carries the decision rules: a delivery
 	// role, whose snapshot's handoff schema takes their notes.
 	rules bool
+	// readOnly is a read-only role's block, whose answer is a JSON document
+	// per schema, which the engine saves; note is what its inputs ask of it.
+	readOnly bool
+	schema   string
+	note     string
 
 	// checkCommand is the command the agent runs a check with, before its
 	// ID; "" when it runs none.
@@ -547,7 +598,26 @@ func (b block) String() string {
 	for _, in := range b.inputs {
 		p("- `%s` sha256:%s", in.path, in.sha256)
 	}
+	if b.note != "" {
+		p("")
+		p("Role inputs (read them; they are where this step starts):")
+		p("%s", b.note)
+	}
 	p("")
+	if b.readOnly {
+		p("Output: answer with one JSON document per schema `%s`, as your final answer.", b.schema)
+		p("ProdCaptain saves it. Write no file.")
+		p("")
+		p("Tool and output rules:")
+		p("- Use the available file-reading tools only. This role is read-only: it")
+		p("  edits no file, runs no command, project code or check, and uses no network.")
+		p("  A write fails the step.")
+		p("- No `git add`, commit, push, branch change or any `gh` write. They are not this")
+		p("  step's work: a workflow that delivers the change does them itself.")
+		p("- Do not truncate findings, criteria or paths.")
+		b.blocked(p)
+		return s.String()
+	}
 	p("Output: write `%s` as one JSON document per schema `handoff`.", b.handoff)
 	p("")
 	p("Tool and output rules:")
@@ -589,22 +659,43 @@ func (b block) String() string {
 	p("  step's work: a workflow that delivers the change does them itself.")
 	p("- Do not truncate findings, criteria or paths.")
 	p("- Use editing tools for changes, only inside allowed_paths and outside deny_paths.")
-	if !b.rules {
-		p("")
+	b.blocked(p)
+	return s.String()
+}
+
+// blocked ends the block: the decision rules, for a delivery role, and what
+// the agent does when the work can't be completed.
+func (b block) blocked(p func(string, ...any)) {
+	if b.rules {
+		p("%s", strings.TrimSuffix(decisionRules, "\n"))
+	}
+	p("")
+	switch {
+	case b.readOnly && b.schema != "handoff":
+		p("Missing inputs: when an input or document the work needs is missing, say so in")
+		p("the answer as the skill's output rules say. Never invent a missing document or")
+		p("value.")
+	case b.readOnly && b.rules:
+		p("Blocked protocol: when the work cannot be completed (a missing input or")
+		p("document, an unapproved contract change), answer with status \"blocked\" and a")
+		p("one-line reason. An ambiguous requirement is never a blocker: the decision")
+		p("rules settle it. Never invent a missing document or value.")
+	case b.readOnly:
+		p("Blocked protocol: when the work cannot be completed (ambiguous requirements, a")
+		p("missing input or document), answer with status \"blocked\" and a one-line")
+		p("reason. Never invent a missing document or value.")
+	case b.rules:
+		p("Blocked protocol: when the work cannot be completed (a needed edit outside the")
+		p("allowed paths, a missing input or document, an unapproved contract change),")
+		p("write the output with status \"blocked\" and a one-line reason, and stop. An")
+		p("ambiguous requirement is never a blocker: the decision rules settle it. Never")
+		p("invent a missing document or value.")
+	default:
 		p("Blocked protocol: when the work cannot be completed (ambiguous requirements, a")
 		p("needed edit outside the allowed paths, a missing input or document), write the")
 		p("output with status \"blocked\" and a one-line reason, and stop. Never invent a")
 		p("missing document or value.")
-		return s.String()
 	}
-	s.WriteString(decisionRules)
-	p("")
-	p("Blocked protocol: when the work cannot be completed (a needed edit outside the")
-	p("allowed paths, a missing input or document, an unapproved contract change),")
-	p("write the output with status \"blocked\" and a one-line reason, and stop. An")
-	p("ambiguous requirement is never a blocker: the decision rules settle it. Never")
-	p("invent a missing document or value.")
-	return s.String()
 }
 
 // DecisionRoles are the delivery roles, whose contract block carries the

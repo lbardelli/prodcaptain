@@ -1,0 +1,66 @@
+name: review-pr
+description: >-
+  Review an open pull request of the profile's repository (J4). The run claims
+  the worktree, fetches the pull request and puts the worktree on its head
+  branch at its head. The required checks run on that head, and their results
+  go to the reviewer. The review cycle then reviews, challenges, remediates
+  and verifies it, pushing each remediation to the pull request. The run ends
+  with the readiness comment on the pull request and the summary.
+# Checked by run start from doctor's registry, before the run has a folder.
+prerequisites: [platform, tool.git, tool.gh, profiles]
+params:
+  # The pull request's number, in the profile's github.repo.
+  - name: pr
+
+# Only built-ins write to git and GitHub: deliver.* and comment.post.
+steps:
+  - id: claim
+    builtin: claim.take
+
+  - id: preflight
+    builtin: preflight.run
+    with:
+      class: edit
+      roles: implementer,reviewer,challenger,verifier
+      checks: gh.auth,checks.required
+
+  - id: pins
+    builtin: pin.verify
+
+  - id: pr
+    builtin: fetch.pr
+    with:
+      pr: "{{pr}}"
+    capture: fetched
+
+  # The pull request's head branch, at the head fetch.pr found on origin.
+  - id: branch
+    builtin: deliver.branch
+    with:
+      pr: "{{pr}}"
+
+  # A failed check fails nothing here: the reviewer gets the results, and a
+  # remediation must pass them before ProdCaptain commits it.
+  - id: checks
+    builtin: checks.run
+
+  - id: review
+    workflow: review-cycle-v1.0.yaml
+    params:
+      pr: "{{pr}}"
+
+  - id: readiness
+    builtin: review.readiness
+    capture: ready
+
+  - id: ready-comment
+    builtin: comment.post
+    with:
+      pr: "{{pr}}"
+      body: "{{ready.comment}}"
+
+  - id: summary
+    builtin: review.summary
+
+  - id: release
+    builtin: claim.release

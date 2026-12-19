@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/engine/config"
 	engine "prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/engine/interactive"
@@ -99,6 +100,9 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 		// starts with no handoff, so a session that writes none is not taken
 		// for the one before it.
 		AutonomousPermissionMode: selection.EditPermissionMode,
+		// A read-only role may read neither a credential nor a sign-in
+		// folder. Without them, a read-only step fails closed.
+		ReadOnlyDeny: readOnlyDeny(dir),
 		AgentLaunch: func(ctx context.Context, cli string) ([]string, error) {
 			drop, err := checkLaunch(ctx, cli)
 			if err != nil {
@@ -470,3 +474,27 @@ type logger struct{ out io.Writer }
 func (l logger) Println(args ...any)               { fmt.Fprintln(l.out, args...) }
 func (l logger) Printf(format string, args ...any) { fmt.Fprintf(l.out, format, args...) }
 func (l logger) Errorf(format string, args ...any) { fmt.Fprintf(l.out, format, args...) }
+
+// readOnlyDeny are the paths a read-only role of the run in dir may not read
+// (agentcli.CredentialPaths): the credential files and sign-in folders under
+// the home folder, the accounts of the run's ProdCaptain home, and any sign-in
+// folder the environment names. With no home folder there are none, and a
+// read-only step then refuses to start.
+func readOnlyDeny(dir string) []string {
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return nil
+	}
+	var signIn []string
+	for _, name := range []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME"} {
+		if v := os.Getenv(name); filepath.IsAbs(v) {
+			signIn = append(signIn, v)
+		}
+	}
+	// The run folder is <prodcaptain home>/runs/<project>/<id>.
+	paths, err := agentcli.CredentialPaths(home, filepath.Dir(filepath.Dir(filepath.Dir(dir))), signIn...)
+	if err != nil {
+		return nil
+	}
+	return paths
+}

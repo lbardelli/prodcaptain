@@ -680,8 +680,12 @@ func TestPromptComposeRefuses(t *testing.T) {
 		{"a skill path", map[string]string{"skill": "../x"}, "", ""},
 		{"a read-only role", map[string]string{"skill": "develop-gh", "role": "reviewer"}, "", ""},
 		// A new run would park behind this run's claim: it ends first.
-		{"the read-only class", map[string]string{"skill": "develop-gh", "class": "read-only"}, `class "read-only" is not available yet`, "end the run with `prodcaptain abandon "},
-		{"an empty class", map[string]string{"skill": "develop-gh", "class": ""}, `class "" is not available yet`, "end the run with `prodcaptain abandon "},
+		{"an unknown class", map[string]string{"skill": "develop-gh", "class": "write"}, `class "write" is not a permission class`, "end the run with `prodcaptain abandon "},
+		{"an empty class", map[string]string{"skill": "develop-gh", "class": ""}, `class "" is not a permission class`, "class=read-only"},
+		{"an edit role, read-only", map[string]string{"skill": "develop-gh", "class": "read-only", "role": "implementer"}, "", ""},
+		{"an edit role's other schema", map[string]string{"skill": "develop-gh", "schema": "findings"}, "", ""},
+		{"a schema the snapshot lacks", map[string]string{"skill": "develop-gh", "class": "read-only", "schema": "findings", "answer": "a.json"}, "", ""},
+		{"an answer outside the run", map[string]string{"skill": "develop-gh", "class": "read-only", "schema": "summary", "answer": "../a.json"}, "", ""},
 		{"an unknown skill", map[string]string{"skill": "nope"}, "no skill nope", "end the run with `prodcaptain abandon "},
 		{"a missing input", map[string]string{"skill": "develop-gh", "inputs": "issue.json, gone.json"}, "missing inputs: gone.json", "`prodcaptain resume "},
 		{"an input outside the worktree", map[string]string{"skill": "develop-gh", "inputs": "../x"}, "", ""},
@@ -700,6 +704,66 @@ func TestPromptComposeRefuses(t *testing.T) {
 			}
 			if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, tc.failed) || !strings.Contains(res.Outcome.Next, tc.next) {
 				t.Fatalf("prompt.compose = %+v, %v; want failed with %q, next %q", res.Outcome, err, tc.failed, tc.next)
+			}
+		})
+	}
+}
+
+// J10.2, read-only class: the role answers with one JSON document, which the
+// engine saves where the capture says, and the prompt forbids every write. A
+// handoff answer goes where an edit role's handoff would.
+func TestPromptComposeReadOnly(t *testing.T) {
+	summary, err := fs.ReadFile(prodcaptain.Content, "schemas/summary.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, role, schema, answer string
+		want, absent               []string
+	}{
+		{"a reviewer's findings", "reviewer", "summary", "review.json",
+			[]string{"Role: reviewer\nPermission class: read-only\n", "Output: answer with one JSON document per schema `summary`",
+				"This role is read-only: it\n  edits no file", "\nDecision rules", "Role inputs (read them; they are where this step starts):\nReturn `reviewed: null`.\n",
+				"Missing inputs: when an input"},
+			[]string{"prodcaptain check", "Use editing tools", "Blocked protocol"}},
+		{"a drafter's handoff", "", "", "",
+			[]string{"Role: drafter\nPermission class: read-only\n", "per schema `handoff`", `answer with status "blocked"`, "(ambiguous requirements,"},
+			[]string{"Decision rules", "Role inputs"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			worktree := t.TempDir()
+			if out, err := exec.Command("git", "init", "-q", worktree).CombinedOutput(); err != nil {
+				t.Fatalf("git init: %v: %s", err, out)
+			}
+			in := setupIn(t, "claude", worktree, fstest.MapFS{"schemas/summary.json": {Data: summary}})
+			in.With = map[string]string{"skill": "develop-gh", "class": "read-only", "role": tc.role, "schema": tc.schema, "answer": tc.answer}
+			if tc.role == "reviewer" {
+				in.With["note"] = "Return `reviewed: null`.\n"
+			}
+			res, err := compose(context.Background(), in)
+			if err != nil || res.Outcome.Status != steps.StatusOK {
+				t.Fatalf("prompt.compose = %+v, %v", res.Outcome, err)
+			}
+			text := res.Captures["prompt"]
+			for _, w := range tc.want {
+				if !strings.Contains(text, w) {
+					t.Errorf("the prompt lacks %q:\n%s", w, text)
+				}
+			}
+			for _, w := range tc.absent {
+				if strings.Contains(text, w) {
+					t.Errorf("the prompt has %q:\n%s", w, text)
+				}
+			}
+			kind, answer := "summary", filepath.Join(in.RunDir, "review.json")
+			if tc.schema == "" {
+				kind, answer = "handoff", filepath.Join(worktree, handoff.Rel(filepath.Base(in.RunDir)))
+			}
+			if got := res.Captures["schema"]; got != filepath.Join(in.RunDir, stateio.SnapshotDir, "schemas", kind+".json") {
+				t.Errorf("schema = %q, want the snapshot's %s schema", got, kind)
+			}
+			if got := res.Captures["answer"]; got != answer {
+				t.Errorf("answer = %q, want %q", got, answer)
 			}
 		})
 	}

@@ -82,8 +82,19 @@ type Runner struct {
 	Getenv func(string) string
 }
 
+// testExe, when set, replaces sandbox.Exec for a Runner with no Exe.
+var testExe string
+
+// UseSandboxExec makes path the sandbox-exec of every Runner with no Exe. It
+// is for end-to-end tests that run where the seatbelt can't nest, and is
+// called before any check runs.
+func UseSandboxExec(path string) { testExe = path }
+
 func (r Runner) exe() string {
 	if r.Exe == "" {
+		if testExe != "" {
+			return testExe
+		}
 		return sandbox.Exec
 	}
 	return r.Exe

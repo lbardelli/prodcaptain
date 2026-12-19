@@ -2,13 +2,15 @@ name: run-skill
 description: >-
   Run one skill with the project's context (J10). The edit class claims the
   worktree, checks it is clean, and runs the skill as the implementer between
-  the git-move guards; its edits stay uncommitted. Any other class is refused:
-  the read-only class comes in a later stage.
+  the git-move guards; its edits stay uncommitted. The read-only class runs it
+  as the drafter, which may read the worktree but neither write nor read a
+  credential: it answers with one JSON document, which ProdCaptain saves in the
+  run folder. Any other class is refused.
 # Checked by run start from doctor's registry, before the run has a folder.
 prerequisites: [platform, tool.git, profiles]
 params:
   - name: skill
-  # The only class this build runs.
+  # The permission class: edit or read-only.
   - name: class
     required: false
     default: edit
@@ -20,17 +22,28 @@ params:
   - name: inputs
     required: false
     default: ""
+  # The read-only class's answer: the kind of the schema it meets, from the
+  # run's schemas, and its file in the run folder.
+  - name: schema
+    required: false
+    default: handoff
+  - name: answer
+    required: false
+    default: ""
 
 steps:
-  # prompt.compose refuses every class but edit, with the next action, before
+  # prompt.compose refuses every other class, with the next action, before
   # the run claims anything or starts an agent.
-  - id: refuse-class
+  - id: other-class
     skip_if: "{{class}} == edit"
-    builtin: prompt.compose
-    with:
-      skill: "{{skill}}"
-      class: "{{class}}"
-      checks_after: "false"
+    steps:
+      - id: refuse-class
+        skip_if: "{{class}} == read-only"
+        builtin: prompt.compose
+        with:
+          skill: "{{skill}}"
+          class: "{{class}}"
+          checks_after: "false"
 
   - id: edit
     skip_if: "{{class}} != edit"
@@ -93,3 +106,50 @@ steps:
 
       - id: release
         builtin: claim.release
+
+  # No claim: the drafter changes nothing in the worktree, and the engine
+  # fails the step with permission_violation if HEAD or git status moved.
+  - id: read-only
+    skip_if: "{{class}} != read-only"
+    steps:
+      - id: preflight
+        builtin: preflight.run
+        with:
+          roles: drafter
+          class: read-only
+
+      - id: pins
+        builtin: pin.verify
+
+      - id: prompt
+        builtin: prompt.compose
+        with:
+          skill: "{{skill}}"
+          role: drafter
+          class: read-only
+          schema: "{{schema}}"
+          answer: "{{answer}}"
+          args: "{{args}}"
+          inputs: "{{inputs}}"
+        capture: composed
+
+      - id: draft
+        agent: drafter
+        mode: autonomous
+        autonomous_backend: headless
+        session: new
+        prompt: "{{composed.prompt}}"
+        read_only:
+          schema: "{{composed.schema}}"
+          answer: "{{composed.answer}}"
+
+      # A handoff answer is validated as an edit run's is. Another kind met
+      # its schema when the engine saved it.
+      - id: handoff
+        skip_if: "{{schema}} != handoff"
+        builtin: handoff.validate
+        with:
+          path: "{{composed.handoff}}"
+
+      - id: summary
+        builtin: review.summary

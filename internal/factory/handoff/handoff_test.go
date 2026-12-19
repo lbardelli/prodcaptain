@@ -168,6 +168,26 @@ func TestHandoffValidateTakesAPathInsideTheWorktree(t *testing.T) {
 	}
 }
 
+// A remediation's handoff is recorded where with.record says, and never
+// replaces the implementation's; a record outside the run folder is refused.
+func TestHandoffValidateRecordsWhereTold(t *testing.T) {
+	in := setup(t, done)
+	in.With = map[string]string{"record": "remediate-1/handoff.json"}
+	if res, err := validate(context.Background(), in); err != nil || res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("handoff.validate = %+v, %v; want ok", res.Outcome, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(in.RunDir, "remediate-1", File)); err != nil || string(got) != done {
+		t.Errorf("the remediation's record = %q (%v), want the handoff", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(in.RunDir, File)); !os.IsNotExist(err) {
+		t.Errorf("the implementation's record was written too: %v", err)
+	}
+	in.With = map[string]string{"record": "../handoff.json"}
+	if _, err := validate(context.Background(), in); err == nil {
+		t.Fatal("handoff.validate recorded a handoff outside the run folder")
+	}
+}
+
 // The run's own schema is the one its snapshot holds.
 func TestHandoffValidateUsesTheSnapshotSchema(t *testing.T) {
 	in := setup(t, done)

@@ -18,6 +18,7 @@ import (
 	"prodcaptain/internal/app"
 	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/review"
@@ -39,6 +40,11 @@ func TestMain(m *testing.M) {
 			doctor.UseSandboxSelfTest(func(context.Context) ([]sandbox.Boundary, error) {
 				return []sandbox.Boundary{{Name: "network", Held: true}}, nil
 			})
+		}
+		// The checks too: a test that runs them names a stand-in that runs
+		// each one unconfined (fakeSandbox).
+		if fake := os.Getenv(fakeSandboxEnv); fake != "" {
+			checks.UseSandboxExec(fake)
 		}
 		os.Exit(app.Main(os.Args[1:], os.Stdout, os.Stderr))
 	}
@@ -385,16 +391,16 @@ fi
 	}
 }
 
-// Every class but edit is refused, an empty one too, before the run claims
-// the worktree or starts an agent. The read-only class comes in Stage 2.
+// Every class but edit and read-only is refused, an empty one too, before
+// the run claims the worktree or starts an agent.
 func TestRunSkillRefusesOtherClasses(t *testing.T) {
 	t.Parallel()
-	for _, class := range []string{"read-only", ""} {
+	for _, class := range []string{"write", ""} {
 		t.Run("class="+class, func(t *testing.T) {
 			t.Parallel()
 			p := newProject(t, research)
 			r := p.run(t, "class="+class, "--wait")
-			want(t, r, runs.Failed, "refuse-class", `class "`+class+`" is not available yet`, "start a new run with class=edit")
+			want(t, r, runs.Failed, "other-class/refuse-class", `class "`+class+`" is not a permission class`, "start a new run with class=edit or class=read-only")
 			if launch := p.recorded(t, "launches"); launch != "" || p.claimedBy(t) != "" {
 				t.Errorf("the refused run claimed the worktree (%q) or started the agent:\n%s", p.claimedBy(t), launch)
 			}
@@ -403,4 +409,78 @@ func TestRunSkillRefusesOtherClasses(t *testing.T) {
 			want(t, p.run(t, "class=edit", "--wait"), runs.Completed, "", "", "")
 		})
 	}
+}
+
+// readOnlyStub is a claude that answers a read-only call from $stub/answer:
+// with the session's tools, and the answer as its structured output. Its
+// work runs first, in the worktree.
+func readOnlyStub(work string) string {
+	return `if printf '%s\n' "$@" | grep -qx -- --json-schema; then
+` + work + `echo '{"type":"system","subtype":"init","session_id":"ro","tools":["Read","Grep","Glob","StructuredOutput"]}'
+echo '{"type":"result","subtype":"success","result":"done","structured_output":'"$(cat "$stub/answer")"'}'
+exit
+fi
+`
+}
+
+// J10, read-only class: the skill runs as the drafter, which may read the
+// worktree but not write it, with no claim; ProdCaptain saves its answer.
+func TestRunSkillReadOnly(t *testing.T) {
+	t.Parallel()
+	answer := `{"status":"done","reason":null,"summary":"Read the code.","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],` + evidence + `}`
+
+	t.Run("saves the answer and changes nothing", func(t *testing.T) {
+		t.Parallel()
+		p := newProject(t, readOnlyStub(""))
+		write(t, filepath.Join(p.stub, "answer"), answer, 0o600)
+		head := p.git(t, "rev-parse", "HEAD")
+		r := p.run(t, "class=read-only", "args=how it works", "inputs=notes.md", "--wait")
+		want(t, r, runs.Completed, "", "", "")
+
+		launch := p.recorded(t, "launches")
+		for _, w := range []string{"--json-schema\n", "--tools\nRead,Grep,Glob\n", "--no-session-persistence\n",
+			"Role: drafter\nPermission class: read-only\n", "Write no file."} {
+			if !strings.Contains(launch, w) {
+				t.Errorf("the drafter's command line lacks %q:\n%s", w, launch)
+			}
+		}
+		if strings.Contains(launch, "acceptEdits") {
+			t.Errorf("the drafter may edit:\n%s", launch)
+		}
+		if got := p.git(t, "status", "--porcelain", "--untracked-files=all"); got != "" || p.git(t, "rev-parse", "HEAD") != head {
+			t.Errorf("git status = %q, HEAD %s; want the worktree unchanged at %s", got, p.git(t, "rev-parse", "HEAD"), head)
+		}
+		if p.claimedBy(t) != "" {
+			t.Error("the read-only run left a claim")
+		}
+		s := p.result(t, "status", r.ID).Summary
+		if s == nil || s.Outcome != "done" || s.Handoff == nil || s.Handoff.Summary != "Read the code." {
+			t.Errorf("summary = %+v, want the drafter's answer", s)
+		}
+	})
+
+	t.Run("fails a drafter that writes", func(t *testing.T) {
+		t.Parallel()
+		p := newProject(t, readOnlyStub("echo x > notes.md\n"))
+		write(t, filepath.Join(p.stub, "answer"), answer, 0o600)
+		r := p.run(t, "class=read-only", "--wait")
+		want(t, r, runs.Failed, "read-only/draft", "permission_violation", "")
+	})
+
+	// A read-only run doesn't claim: it runs beside an edit run.
+	t.Run("runs while the worktree is claimed", func(t *testing.T) {
+		t.Parallel()
+		p := newProject(t, readOnlyStub("")+`if [ ! -e "$stub/working" ]; then
+  touch "$stub/working"
+  sleep 600
+fi
+`)
+		write(t, filepath.Join(p.stub, "answer"), answer, 0o600)
+		edit := p.run(t)
+		p.waitWorking(t, edit)
+		want(t, p.run(t, "class=read-only", "--wait"), runs.Completed, "", "", "")
+		if owner := p.claimedBy(t); owner != edit.ID {
+			t.Errorf("the worktree is claimed by %q, want %s", owner, edit.ID)
+		}
+	})
 }
