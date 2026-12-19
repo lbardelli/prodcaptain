@@ -187,6 +187,19 @@ func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
+	// The pull request is reviewed, and recorded as pushed, only at the head
+	// origin holds now: a branch moved, or rewound, since fetch.pr is another
+	// revision.
+	if fetched != nil && origin.head != fetched.HeadSHA {
+		at := "gone"
+		if origin.head != "" {
+			at = "at " + origin.head
+		}
+		return steps.Result{}, &refusal{
+			reason: fmt.Sprintf("origin/%s is %s, not at pull request #%d's head %s as the run read it", branch, at, fetched.Number, fetched.HeadSHA),
+			next:   "read the pull request again: " + d.in.AbandonThenRerun(),
+		}
+	}
 	local, tracking, base := "refs/heads/"+branch, "refs/remotes/origin/"+branch, "refs/remotes/origin/"+d.base
 	fetchArgs := []string{"fetch", "--quiet", "--no-tags", "origin", "+refs/heads/" + d.base + ":" + base}
 	if origin.head != "" {

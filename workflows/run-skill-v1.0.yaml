@@ -144,9 +144,10 @@ steps:
           answer: "{{composed.answer}}"
 
       # A handoff answer is validated as an edit run's is. Another kind met
-      # its schema when the engine saved it.
+      # its schema when the engine saved it. The kind is the one the drafter
+      # was given: an empty schema is a handoff.
       - id: handoff
-        skip_if: "{{schema}} != handoff"
+        skip_if: "{{composed.kind}} != handoff"
         builtin: handoff.validate
         with:
           path: "{{composed.handoff}}"

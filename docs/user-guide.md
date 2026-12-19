@@ -207,7 +207,7 @@ The run does this:
 prodcaptain run review-pr pr=17
 ```
 
-It claims the worktree, reads the pull request and puts the worktree on its head branch, at the head GitHub gives; a local branch ahead of it, or a pull request from a fork, is refused. A base branch that has moved on since the pull request was opened is fine: the review covers the changes since their merge base. Every contract that an issue the pull request closes cites must be approved at its current revision on that head, as for an issue; otherwise the run parks as `blocked`. A pull request that closes no issue has no contract to check. The profile's checks run on that head, and a failure fails nothing: the reviewer gets the results. Then the review cycle runs, and the run ends with the readiness comment, as for an issue.
+It claims the worktree, reads the pull request and puts the worktree on its head branch, at the head GitHub gives; a local branch ahead of it, or a pull request from a fork, is refused. So is a branch that origin has moved, or rewound, since the run read the pull request: start a new run to read it again. A base branch that has moved on since the pull request was opened is fine: the review covers the changes since their merge base. Every contract that an issue the pull request closes cites must be approved at its current revision on that head, as for an issue; otherwise the run parks as `blocked`. A pull request that closes no issue has no contract to check. The profile's checks run on that head, and a failure fails nothing: the reviewer gets the results. Then the review cycle runs, and the run ends with the readiness comment, as for an issue.
 
 ### The review cycle
 

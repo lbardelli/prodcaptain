@@ -86,8 +86,9 @@ var skillRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 // It writes <run>/prompt.md and captures it as prompt, with file (its path)
 // and handoff (where an edit role writes its handoff, in the worktree). A
 // read-only role's capture also has schema, the schema file in the run's
-// snapshot, and answer, the absolute path its answer goes to: a handoff goes
-// where an edit role's would. It also makes the agents' run folder in the
+// snapshot, kind, that schema's kind (handoff when none was given), and
+// answer, the absolute path its answer goes to: a handoff goes where an edit
+// role's would. It also makes the agents' run folder in the
 // worktree, and has git ignore .prodcaptain/ through the repository's
 // info/exclude, so the agent's run files never show as changes. It fails when
 // another of the repository's rules keeps that folder visible to git, or git
@@ -231,8 +232,8 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 	output := map[string]any{"file": path, "handoff": handoffRel, "skill": skill, "skill_sha256": b.skillSHA, "role": role, "class": class, "provider": pin.Provider}
 	captures := map[string]string{"prompt": text, "file": path, "handoff": handoffRel}
 	if readOnly {
-		output["schema"], output["answer"] = schemaPath, answer
-		captures["schema"], captures["answer"] = schemaPath, answer
+		output["schema"], output["kind"], output["answer"] = schemaPath, kind, answer
+		captures["schema"], captures["kind"], captures["answer"] = schemaPath, kind, answer
 	}
 	return steps.Result{Outcome: steps.OK(), Output: output, Captures: captures}, nil
 }

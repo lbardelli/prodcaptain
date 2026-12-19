@@ -1102,6 +1102,26 @@ func TestBranchOfAPullRequest(t *testing.T) {
 		t.Errorf("with the base moved on: captures %v; want feature at %s", got, head)
 	}
 
+	// origin's branch rewound since fetch.pr read it, with the local branch
+	// still at the head read: that head is no longer the pull request's.
+	git(t, f.worktree, "commit", "-q", "--allow-empty", "-m", "later")
+	later := git(t, f.worktree, "rev-parse", "HEAD")
+	git(t, f.worktree, "push", "-q", "origin", "feature")
+	record(later)
+	git(t, f.worktree, "push", "-q", "--force", "origin", head+":refs/heads/feature")
+	f.refused(t, BranchName, in, "origin/feature is at "+head+", not at pull request #12's head "+later)
+	if l := f.ledger(t); l.Pushed != head {
+		t.Errorf("ledger pushed %s; want %s still, the refused head never recorded", l.Pushed, head)
+	}
+	// The next action: a new run reads the pull request again, and the local
+	// branch is brought back to its head.
+	record(head)
+	f.refused(t, BranchName, in, "is not pull request #12's head "+head)
+	git(t, f.worktree, "reset", "-q", "--hard", head)
+	if got := f.ok(t, BranchName, in, "current"); got["head"] != head {
+		t.Errorf("after reading the pull request again: captures %v; want feature at %s", got, head)
+	}
+
 	// A local branch ahead of the pull request isn't what is reviewed.
 	git(t, f.worktree, "commit", "-q", "--allow-empty", "-m", "local")
 	f.refused(t, BranchName, in, "is not pull request #12's head "+head)

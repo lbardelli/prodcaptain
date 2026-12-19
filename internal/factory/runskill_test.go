@@ -459,6 +459,20 @@ func TestRunSkillReadOnly(t *testing.T) {
 		}
 	})
 
+	// An empty schema is a handoff, for the drafter and the run alike: the
+	// answer is validated as one, and the summary shows it (J10.2, J10.3).
+	t.Run("takes an empty schema as a handoff", func(t *testing.T) {
+		t.Parallel()
+		p := newProject(t, readOnlyStub(""))
+		write(t, filepath.Join(p.stub, "answer"), answer, 0o600)
+		r := p.run(t, "class=read-only", "schema=", "--wait")
+		want(t, r, runs.Completed, "", "", "")
+		s := p.result(t, "status", r.ID).Summary
+		if s == nil || s.Outcome != "done" || s.Handoff == nil || s.Handoff.Summary != "Read the code." {
+			t.Errorf("summary = %+v, want the drafter's handoff", s)
+		}
+	})
+
 	// J10.3: an answer per another schema is the skill's output too.
 	t.Run("shows an answer that is not a handoff", func(t *testing.T) {
 		t.Parallel()
