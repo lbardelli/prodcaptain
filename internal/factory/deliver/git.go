@@ -188,17 +188,17 @@ func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	// The pull request is reviewed, and recorded as pushed, only at the head
-	// origin holds now: a branch moved, or rewound, since fetch.pr is another
-	// revision.
-	if fetched != nil && origin.head != fetched.HeadSHA {
-		at := "gone"
-		if origin.head != "" {
-			at = "at " + origin.head
-		}
-		return steps.Result{}, &refusal{
+	// origin holds now: a branch moved, rewound or gone since fetch.pr is
+	// another revision. The head is the one the fetch below brought, as
+	// fetch.pr reads it: origin can move between ls-remote and the fetch.
+	notHead := func(at string) error {
+		return &refusal{
 			reason: fmt.Sprintf("origin/%s is %s, not at pull request #%d's head %s as the run read it", branch, at, fetched.Number, fetched.HeadSHA),
 			next:   "read the pull request again: " + d.in.AbandonThenRerun(),
 		}
+	}
+	if fetched != nil && origin.head == "" {
+		return steps.Result{}, notHead("gone")
 	}
 	local, tracking, base := "refs/heads/"+branch, "refs/remotes/origin/"+branch, "refs/remotes/origin/"+d.base
 	fetchArgs := []string{"fetch", "--quiet", "--no-tags", "origin", "+refs/heads/" + d.base + ":" + base}
@@ -207,6 +207,15 @@ func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
 	}
 	if _, err := d.run(ctx, fetchArgs...); err != nil {
 		return steps.Result{}, err
+	}
+	if fetched != nil {
+		at, err := d.run(ctx, "rev-parse", "--verify", "--quiet", tracking+"^{commit}")
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if at != fetched.HeadSHA {
+			return steps.Result{}, notHead("at " + at)
+		}
 	}
 	hasLocal, err := d.holds(ctx, "show-ref", "--verify", "--quiet", local)
 	if err != nil {

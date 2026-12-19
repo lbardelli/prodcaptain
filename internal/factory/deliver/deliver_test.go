@@ -1122,6 +1122,31 @@ func TestBranchOfAPullRequest(t *testing.T) {
 		t.Errorf("after reading the pull request again: captures %v; want feature at %s", got, head)
 	}
 
+	// origin's branch rewound after ls-remote read the pull request's head and
+	// before the fetch: what the fetch brought is what is checked. origin's
+	// upload-pack serves the first read as it is, and rewinds the branch
+	// before each later one.
+	git(t, f.worktree, "commit", "-q", "--allow-empty", "-m", "raced")
+	raced := git(t, f.worktree, "rev-parse", "HEAD")
+	git(t, f.worktree, "push", "-q", "origin", "feature")
+	record(raced)
+	wrapper := filepath.Join(t.TempDir(), "upload-pack")
+	writeFile(t, wrapper, fmt.Sprintf("#!/bin/sh\nif [ -e \"$0.seen\" ]; then git --git-dir=%q update-ref refs/heads/feature %s; fi\n: > \"$0.seen\"\nexec git upload-pack \"$@\"\n", f.remote, head))
+	if err := os.Chmod(wrapper, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	git(t, f.worktree, "config", "remote.origin.uploadpack", wrapper)
+	f.refused(t, BranchName, in, "origin/feature is at "+head+", not at pull request #12's head "+raced)
+	if l := f.ledger(t); l.Pushed != head {
+		t.Errorf("ledger pushed %s; want %s still, the rewound head never recorded", l.Pushed, head)
+	}
+	git(t, f.worktree, "config", "--unset", "remote.origin.uploadpack")
+	record(head)
+	git(t, f.worktree, "reset", "-q", "--hard", head)
+	if got := f.ok(t, BranchName, in, "current"); got["head"] != head {
+		t.Errorf("after the race, reading the pull request again: captures %v; want feature at %s", got, head)
+	}
+
 	// A local branch ahead of the pull request isn't what is reviewed.
 	git(t, f.worktree, "commit", "-q", "--allow-empty", "-m", "local")
 	f.refused(t, BranchName, in, "is not pull request #12's head "+head)
