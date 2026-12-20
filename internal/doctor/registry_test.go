@@ -46,6 +46,15 @@ func testEnv(t *testing.T, path string) Env {
 	t.Helper()
 	userHome := t.TempDir()
 	vars := map[string]string{"PATH": path, "HOME": userHome}
+	// Each pin is the newest release, found now: the newer-release check asks
+	// no vendor (TestNewerRelease asks a local one).
+	pinned := map[string]string{}
+	for provider, pin := range agentcli.Pins {
+		pinned[provider] = pin.Version
+	}
+	if err := RecordReleases(filepath.Join(userHome, ".prodcaptain"), pinned, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	return Env{GOOS: "darwin", GOARCH: "arm64", Getenv: func(k string) string { return vars[k] }, Home: filepath.Join(userHome, ".prodcaptain"),
 		SandboxSelfTest: func(context.Context) ([]sandbox.Boundary, error) {
 			return []sandbox.Boundary{{Name: "network", Held: true}}, nil

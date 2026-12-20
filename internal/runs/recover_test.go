@@ -18,6 +18,7 @@ import (
 
 	"prodcaptain/internal/app"
 	"prodcaptain/internal/doctor"
+	"prodcaptain/internal/doctor/doctortest"
 	"prodcaptain/internal/engine/config"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/runner"
@@ -153,6 +154,7 @@ func newProject(t *testing.T, fields string) *project {
 	p := &project{worktree: worktree, remote: remote, home: filepath.Join(root, "home"), stub: filepath.Join(root, "stub")}
 	w, _ := json.Marshal(worktree)
 	write(t, filepath.Join(p.home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, `+fields+`}`, 0o600)
+	doctortest.CurrentReleases(t, p.home) // run start asks no vendor
 	write(t, filepath.Join(p.stub, "claude"), fmt.Sprintf(claudeStub, quote(p.stub), quote(launchEnd), quote(launchEnd)), 0o755)
 	write(t, filepath.Join(p.stub, "codex"), fmt.Sprintf(codexStub, quote(p.stub), quote(launchEnd), quote(launchEnd)), 0o755)
 	p.env = gittest.Env(append(selection.CleanEnv(os.Environ(), false),

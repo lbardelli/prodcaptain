@@ -391,16 +391,12 @@ func (in *Installer) place(g *guard, tmp, stage, dir string) (err error) {
 // binary's own sha256 must both equal the pin, and the binary may have no
 // more bytes than the manifest's size, nor than the pin's cap.
 func (in *Installer) claude(ctx context.Context, g *guard, pin agentcli.Pin, stage string) (string, error) {
-	base := in.ClaudeBase
-	if base == "" {
-		base = ClaudeReleases
+	base, host, err := in.claudeBase()
+	if err != nil {
+		return "", err
 	}
-	baseURL, err := url.Parse(base)
-	if err != nil || baseURL.Scheme != "https" || baseURL.Host == "" {
-		return "", fmt.Errorf("Claude Code's release bucket %q is not an https URL", base)
-	}
-	client := in.httpClient(baseURL.Host)
-	release := strings.TrimSuffix(base, "/") + "/" + url.PathEscape(pin.Version) + "/"
+	client := in.httpClient(host)
+	release := base + "/" + url.PathEscape(pin.Version) + "/"
 	data, err := fetch(ctx, client, release+"manifest.json", manifestCap)
 	if err != nil {
 		return "", fmt.Errorf("Claude Code's manifest: %w", err)

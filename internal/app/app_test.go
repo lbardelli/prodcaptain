@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"prodcaptain/internal/doctor/doctortest"
 	"prodcaptain/internal/factory/sandbox"
 )
 
@@ -218,6 +219,7 @@ func TestDoctor(t *testing.T) {
 		t.Fatal(err)
 	}
 	vars := map[string]string{"HOME": t.TempDir(), "PATH": bin}
+	doctortest.CurrentReleases(t, filepath.Join(vars["HOME"], ".prodcaptain")) // the newer-release check asks no vendor
 	// A checkout of ProdCaptain's source, which the leak check scans.
 	dir := gitRepo(t, map[string]string{"go.mod": "module prodcaptain\n", "cmd/a.go": "package a\n"})
 	// The check sandbox holds here: whether the real seatbelt applies depends
@@ -259,7 +261,7 @@ func TestDoctor(t *testing.T) {
 		}
 	}
 	want := map[string]string{"platform": "ok", "tool.git": "ok", "tool.gh": "ok", "tool.claude": "ok", "tool.codex": "problem", "tool.node": "warning",
-		"gh.auth": "ok", "gh.project": "ok", "profiles": "warning", "leak_check": "warning", "sandbox": "ok"}
+		"gh.auth": "ok", "gh.project": "ok", "profiles": "warning", "leak_check": "warning", "sandbox": "ok", "cli.newer_release": "ok"}
 	if rep.Problems != 1 || !reflect.DeepEqual(statuses, want) {
 		t.Errorf("checks %v with %d problems; want %v with 1", statuses, rep.Problems, want)
 	}

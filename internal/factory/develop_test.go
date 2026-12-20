@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"prodcaptain/internal/doctor/doctortest"
 	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/review"
@@ -140,6 +141,7 @@ func newDelivery(t *testing.T) delivery {
 	}
 	d := delivery{project: project{worktree: worktree, stub: filepath.Join(root, "stub")}, remote: remote, gh: ghtest.New(t)}
 	home := filepath.Join(root, "home")
+	doctortest.CurrentReleases(t, home) // run start asks no vendor
 	w, _ := json.Marshal(worktree)
 	write(t, filepath.Join(home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
   "context": {"docs": []}, "github": {"repo": "o/r", "base_branch": "main"},
