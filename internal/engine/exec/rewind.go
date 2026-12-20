@@ -380,10 +380,16 @@ func isBlockingOutcome(ctx *model.ExecutionContext, step *model.Step, outcome St
 	if outcome == OutcomeAborted {
 		return true
 	}
-	if outcome == OutcomeFailed && ctx.StepFailure.Kind == model.FailureQuota {
+	if quotaFailure(ctx, outcome) {
 		return true
 	}
 	return outcome == OutcomeFailed && !step.ContinueOnFailure && !IsWarningOutcome(step, outcome)
+}
+
+// quotaFailure reports whether a failed outcome is one ctx's step failure
+// names as quota: the account hit its usage limit, so the run parks.
+func quotaFailure(ctx *model.ExecutionContext, outcome StepOutcome) bool {
+	return outcome == OutcomeFailed && ctx.StepFailure.Kind == model.FailureQuota
 }
 
 // terminalReplayBlocked marks the frame terminally blocked when the rerun
@@ -513,7 +519,7 @@ func AfterStepDispatch(ctx *model.ExecutionContext, steps []model.Step, i int, b
 
 	// A quota failure ends the cycle even on a step whose continue_on_failure
 	// or warn_on_failure would let the replay go on (ADR-008).
-	quota := outcome == OutcomeFailed && ctx.StepFailure.Kind == model.FailureQuota
+	quota := quotaFailure(ctx, outcome)
 	if replaying && isBlockingOutcome(ctx, &steps[i], outcome) {
 		absorbed = true
 		if stop := AbsorbReplayFailure(ctx, checkStep, steps[i].ID, outcome); stop {

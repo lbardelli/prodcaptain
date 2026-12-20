@@ -47,6 +47,11 @@ func TestQuotaFailureBlocksWhateverTolerance(t *testing.T) {
 			{"loop", map[string]string{
 				"flow-v1.0.yaml": "name: flow\nsteps:\n  - id: l\n    loop:\n      max: 1\n    steps:\n      - id: act\n    " + indent(act+tolerance) + "      - id: inner-after\n        command: echo AFTER\n  - id: after\n    command: echo AFTER\n",
 			}},
+			// R1-1 (round 4): a break_if that a failure would meet doesn't end
+			// the loop as a success past a quota failure.
+			{"loop with break_if: failure", map[string]string{
+				"flow-v1.0.yaml": "name: flow\nsteps:\n  - id: l\n    loop:\n      max: 2\n    steps:\n      - id: act\n    " + indent(act+tolerance+"    break_if: failure\n") + "      - id: inner-after\n        command: echo AFTER\n        break_if: success\n  - id: after\n    command: echo AFTER\n",
+			}},
 			{"sub-workflow", map[string]string{
 				"flow-v1.0.yaml":  "name: flow\nsteps:\n  - id: sub\n    workflow: child-v1.0.yaml\n" + tolerance + "  - id: after\n    command: echo AFTER\n",
 				"child-v1.0.yaml": "name: child\nsteps:\n  - id: act\n" + act + tolerance + "  - id: inner-after\n    command: echo AFTER\n",

@@ -53,6 +53,9 @@ func stubCodexProbe(t *testing.T, result codexprobe.Result, err error) *[]string
 // text match that the account confirms through app-server.
 func TestQuotaStructuredSwitchable(t *testing.T) {
 	claude := &ClaudeAdapter{}
+	// R4-1: a line longer than the stream scanner reads, such as a large
+	// tool output, doesn't hide the structured signal after it.
+	oversized := `{"type":"user","message":{"content":[{"type":"tool_result","content":"` + strings.Repeat("x", streamScanBufferMax) + `"}]}}` + "\n"
 	for _, tt := range []struct {
 		name, stdout string
 		resetsAt     int64
@@ -60,6 +63,8 @@ func TestQuotaStructuredSwitchable(t *testing.T) {
 	}{
 		{"a rejected rate limit", claudeRejected, 1797627600, "rate limit seven_day rejected"},
 		{"a 429 usage_limit_reached result", claudeResult("429", "usage_limit_reached"), 0, "api_error_status 429, api_error usage_limit_reached"},
+		{"a rejected rate limit after an oversized line", oversized + claudeRejected, 1797627600, "rate limit seven_day rejected"},
+		{"a 429 result after an oversized line", oversized + claudeResult("429", "usage_limit_reached"), 0, "api_error_status 429, api_error usage_limit_reached"},
 		{"the latest reset of several rejected limits",
 			`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1797627600,"rateLimitType":"seven_day"}}` + "\n" +
 				`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1797600000,"rateLimitType":"five_hour"}}` + "\n" +
@@ -163,14 +168,14 @@ func TestQuotaTextOnlyStops(t *testing.T) {
 // accounts.
 func TestNeverQuota(t *testing.T) {
 	claude := &ClaudeAdapter{}
-	// A line longer than the stream scanner reads hides whether a result
-	// event follows it.
+	// A line longer than the stream scanner reads must not hide the result
+	// event after it.
 	unreadable := `{"type":"assistant","text":"` + strings.Repeat("x", streamScanBufferMax) + `"}` + "\n" + claudeResult("500", "server_error")
 	for _, tt := range []struct {
 		name, stdout, stderr string
 		exit                 int
 	}{
-		{"an unreadable stream with a result after it", unreadable, "You've hit your limit\n", 1},
+		{"an oversized line, then a result", unreadable, "You've hit your limit\n", 1},
 		{"a result event whose fields don't decode", `{"type":"result","is_error":"true"}` + "\n", "You've hit your limit\n", 1},
 		{"overloaded", claudeResult("529", "overloaded_error"), "", 1},
 		{"a server error", claudeResult("500", "server_error"), "", 1},

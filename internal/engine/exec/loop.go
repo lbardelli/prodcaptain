@@ -659,6 +659,14 @@ func finishIterationBodyStep(
 		return iterationResult{aborted: true}, true
 	}
 
+	// A quota failure stops the loop before its break condition is read, so
+	// no break_if can end the loop as a success past it (ADR-008).
+	if quotaFailure(iterCtx, outcome) {
+		iterCtx.PropagateFailure()
+		persistIterationFailState(iterCtx, loopStepID, iteration, bodyStepID, bodyCompleted)
+		return iterationResult{failed: true}, true
+	}
+
 	brk, err := flowctl.EvaluateBreakIf(step.BreakIf, string(outcome), conditionResolver(iterCtx, step.ID))
 	if err != nil {
 		RecordPreStartFailure(iterCtx, step, audit.BuildPrefix(nestingToAudit(iterCtx), step.ID), fmt.Errorf("break_if: %w", err))
