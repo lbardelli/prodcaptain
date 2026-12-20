@@ -265,8 +265,14 @@ var writeClosedMarker = runlock.WriteClosedMarker
 // quota (quotaPark). The engine calls it while it still holds the run lock.
 func finish(dir, runID string, s runner.PostFinalizationSummary) error {
 	park := s.Park
-	if park == nil {
-		park = quotaPark(&s, runID)
+	if park == nil && s.Failure.Kind == model.FailureQuota {
+		// The engine wrote the run's position before this hook, so the
+		// park names the step resume continues from.
+		state, err := readState(dir)
+		if err != nil {
+			return err
+		}
+		park = quotaPark(&s, runID, currentStep(&state))
 	}
 	err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
 		l.Driver, l.Park, l.StatusReason = nil, park, ""

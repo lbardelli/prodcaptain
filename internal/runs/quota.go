@@ -1,7 +1,6 @@
 package runs
 
 import (
-	"strings"
 	"time"
 
 	"prodcaptain/internal/engine/model"
@@ -22,15 +21,17 @@ type QuotaPark struct {
 // no account is left to switch to, so the run waits for the reset (ADR-008).
 // A text-only quota, which never switches accounts, parks the same way. It is
 // nil for any other end. The engine keeps the failure in the state, so resume
-// runs the failed step again as it does for a failed run.
-func quotaPark(s *runner.PostFinalizationSummary, runID string) *model.Park {
+// runs the failed step again as it does for a failed run. step is the run's
+// saved position, the step resume continues from, as status shows it: the
+// park names that step, never one only a repair made up.
+func quotaPark(s *runner.PostFinalizationSummary, runID, step string) *model.Park {
 	origin := s.Failure.Origin
 	if s.Result != runner.ResultFailed || s.Failure.Kind != model.FailureQuota || origin == nil || origin.Quota == nil {
 		return nil
 	}
 	q := origin.Quota
 	data := QuotaPark{Structured: q.Structured}
-	park := &model.Park{Kind: model.ParkQuota, Step: crashStep(origin), Data: data}
+	park := &model.Park{Kind: model.ParkQuota, Step: step, Data: data}
 	switch {
 	case !q.Structured:
 		park.Reason = "the agent reported a usage limit that its CLI could not confirm: " + q.Evidence
@@ -46,20 +47,4 @@ func quotaPark(s *runner.PostFinalizationSummary, runID string) *model.Park {
 		park.Next = "once the account's usage limit resets, run prodcaptain resume " + runID
 	}
 	return park
-}
-
-// crashStep is the path of step IDs of the step a crash record names, as a
-// park names its step: loop iterations, sub-workflow names and repair
-// attempts are not part of it.
-func crashStep(record *model.CrashRecord) string {
-	ids := make([]string, 0, len(record.Path))
-	for _, segment := range record.Path {
-		if segment.StepID != "" && segment.RepairAttempt == nil {
-			ids = append(ids, segment.StepID)
-		}
-	}
-	if len(ids) == 0 {
-		return record.StepID
-	}
-	return strings.Join(ids, "/")
 }
