@@ -112,9 +112,9 @@ func (g *guard) writeFile(path string, r io.Reader, mode os.FileMode) error {
 	return err
 }
 
-// checkTree is check for an operation that takes away everything under path,
-// a delete or the source of a rename: it also refuses when a sign-in or PATH
-// folder lies inside path.
+// checkTree is check for an operation on everything under path: a delete,
+// or a rename, whose source it takes away and whose destination it fills. It
+// also refuses when a sign-in or PATH folder lies inside path.
 func (g *guard) checkTree(path string) error {
 	if err := g.check(path); err != nil {
 		return err
@@ -122,14 +122,14 @@ func (g *guard) checkTree(path string) error {
 	real := realPath(path)
 	for _, f := range g.forbidden {
 		if within(f.path, real) {
-			return fmt.Errorf("refused to remove or move %s: %s inside it is %s", path, f.path, f.why)
+			return fmt.Errorf("refused to remove, move or fill %s: %s inside it is %s", path, f.path, f.why)
 		}
 	}
 	return nil
 }
 
 func (g *guard) rename(from, to string) error {
-	if err := errors.Join(g.checkTree(from), g.check(to)); err != nil {
+	if err := errors.Join(g.checkTree(from), g.checkTree(to)); err != nil {
 		return err
 	}
 	return os.Rename(from, to)

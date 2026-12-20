@@ -140,6 +140,12 @@ func (in *Installer) install(ctx context.Context, pin agentcli.Pin) (path, statu
 	if in.working(ctx, g, tmp, dir, pin) {
 		return entry, AlreadyInstalled, nil
 	}
+	// The copy will fill the version folder: refuse before any download
+	// when a sign-in or PATH folder lies inside it, such as a codex-path/ on
+	// PATH before the copy exists.
+	if err := g.checkTree(dir); err != nil {
+		return "", "", err
+	}
 	stage := filepath.Join(tmp, "copy")
 	if err := g.mkdir(stage); err != nil {
 		return "", "", err

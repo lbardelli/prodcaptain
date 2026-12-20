@@ -456,6 +456,10 @@ func TestCodexInstallRefusals(t *testing.T) {
 		{"a link out through a link later in the archive", tarball(t, codexPackage("0.177.4",
 			entry{name: "a/link", kind: tar.TypeSymlink, link: "b/../download"}, entry{name: "a/b", kind: tar.TypeSymlink, link: ".."})), codexPin, sum, "points outside"},
 		{"a link to nothing", tarball(t, codexPackage("0.177.4", entry{name: "bin/gone", kind: tar.TypeSymlink, link: "missing"})), codexPin, sum, "leads nowhere"},
+		// a/link leaves the staged folder and comes back in by its name,
+		// copy, which it no longer has once renamed into place.
+		{"a link out and back in by the staged folder's name", tarball(t, codexPackage("0.177.4",
+			entry{name: "a/b", kind: tar.TypeSymlink, link: ".."}, entry{name: "a/link", kind: tar.TypeSymlink, link: "b/../copy/bin/codex"})), codexPin, sum, "points outside the folder on its way"},
 		{"a missing rg", tarball(t, codexPackage("0.177.4")[:2]), codexPin, sum, "no file codex-path/rg"},
 		{"a codex that reports another version", tarball(t, codexPackage("0.177.5")), codexPin, sum, "not the pinned 0.177.4"},
 	} {
@@ -654,6 +658,61 @@ func TestNoDeleteOrMoveTakesAProtectedFolder(t *testing.T) {
 		}
 	})
 
+	t.Run("a fresh install whose codex-path/ is on PATH", func(t *testing.T) {
+		t.Parallel()
+		m := newMachine(t)
+		archive := tarball(t, codexPackage("0.177.4"))
+		in, stub := m.codexInstaller(t, codexPin(archive), archive, sum(archive))
+		dir := agentcli.VersionDir(m.home, "codex", "0.177.4")
+		m.env["PATH"] = filepath.Join(dir, "codex-path") + ":" + m.env["PATH"]
+		before := m.snapshot(t)
+		if r := in.Install(context.Background(), "codex"); r.Status != Refused || !strings.Contains(r.Reason, "a PATH folder") {
+			t.Fatalf("Install = %+v, want refused", r)
+		}
+		m.untouched(t, before)
+		if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the version folder exists: %v", err)
+		}
+		if calls := stub.Calls(t); len(calls) != 0 {
+			t.Errorf("gh ran %d times; the refusal comes before any download", len(calls))
+		}
+	})
+
+	t.Run("a working copy whose codex-path/ is on PATH is already installed", func(t *testing.T) {
+		t.Parallel()
+		m := newMachine(t)
+		archive := tarball(t, codexPackage("0.177.4"))
+		in, _ := m.codexInstaller(t, codexPin(archive), archive, sum(archive))
+		if r := in.Install(context.Background(), "codex"); r.Status != Installed {
+			t.Fatalf("Install = %+v, want installed", r)
+		}
+		m.env["PATH"] = filepath.Join(agentcli.VersionDir(m.home, "codex", "0.177.4"), "codex-path") + ":" + m.env["PATH"]
+		if r := in.Install(context.Background(), "codex"); r.Status != AlreadyInstalled {
+			t.Errorf("a second Install = %+v, want already installed", r)
+		}
+	})
+
+	t.Run("a rename whose destination holds a PATH folder", func(t *testing.T) {
+		t.Parallel()
+		m := newMachine(t)
+		dest := filepath.Join(tmpDir(m.home), "dest")
+		m.env["PATH"] = filepath.Join(dest, "bin") + ":" + m.env["PATH"]
+		g, err := newGuard(m.home, m.getenv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := filepath.Join(tmpDir(m.home), "src")
+		if err := g.mkdirAll(filepath.Join(src, "bin")); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.rename(src, dest); err == nil || !strings.Contains(err.Error(), "a PATH folder") {
+			t.Errorf("rename = %v, want refused", err)
+		}
+		if _, err := os.Stat(dest); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the destination was filled: %v", err)
+		}
+	})
+
 	t.Run("replacing a broken copy whose codex-path/ is on PATH", func(t *testing.T) {
 		t.Parallel()
 		m := newMachine(t)
@@ -673,4 +732,38 @@ func TestNoDeleteOrMoveTakesAProtectedFolder(t *testing.T) {
 		}
 		m.untouched(t, before)
 	})
+}
+
+// A link that leaves the folder on its way is refused even when the route
+// comes back in by the folder's own name and ends at a file inside it.
+func TestLinksInsideRefusesARouteOutAndBack(t *testing.T) {
+	t.Parallel()
+	dest := filepath.Join(t.TempDir(), "copy")
+	for _, d := range []string{filepath.Join(dest, "a"), filepath.Join(dest, "bin")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dest, "bin", "codex"), []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"a/b": "..", "a/ok": "../bin/codex"} {
+		if err := os.Symlink(target, filepath.Join(dest, filepath.FromSlash(name))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := linksInside(dest); err != nil {
+		t.Fatalf("linksInside = %v on links that stay inside", err)
+	}
+	if err := os.Symlink("b/../copy/bin/codex", filepath.Join(dest, "a", "link")); err != nil {
+		t.Fatal(err)
+	}
+	// The route reaches a real file inside the folder, so following it
+	// whole, as EvalSymlinks does, finds nothing wrong.
+	if _, err := os.Stat(filepath.Join(dest, "a", "link")); err != nil {
+		t.Fatalf("the link doesn't resolve: %v", err)
+	}
+	if err := linksInside(dest); err == nil || !strings.Contains(err.Error(), `link "a/link" points outside the folder on its way`) {
+		t.Errorf("linksInside = %v, want a/link refused", err)
+	}
 }

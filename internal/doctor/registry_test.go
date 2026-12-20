@@ -440,15 +440,25 @@ func TestToolChecksDisableUpdates(t *testing.T) {
 	if _, err := Default.Run(context.Background(), e, []string{"tool.claude", "tool.codex", "tool.git"}); err != nil {
 		t.Fatal(err)
 	}
+	// Every run of an agent CLI, the Resolve probe's and doctor's own, has
+	// its setting; git runs as it is.
 	data, _ := os.ReadFile(log)
-	for _, want := range []string{
-		"claude DISABLE_UPDATES=1 --version\n",
-		"codex DISABLE_UPDATES= -c check_for_update_on_startup=false --version\n",
-		"git DISABLE_UPDATES= --version\n",
-	} {
-		if !strings.Contains(string(data), want) {
-			t.Errorf("the version checks ran as %q, want a line %q", data, want)
+	want := map[string]string{
+		"claude": "claude DISABLE_UPDATES=1 --version",
+		"codex":  "codex DISABLE_UPDATES= -c check_for_update_on_startup=false --version",
+		"git":    "git DISABLE_UPDATES= --version",
+	}
+	runs := map[string]int{}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		name, _, _ := strings.Cut(line, " ")
+		runs[name]++
+		if line != want[name] {
+			t.Errorf("%s ran as %q, want %q", name, line, want[name])
 		}
+	}
+	// Resolve probes each agent CLI, then doctor runs it again.
+	if runs["claude"] != 2 || runs["codex"] != 2 || runs["git"] != 1 {
+		t.Errorf("the version checks ran %v times, want claude and codex twice and git once", runs)
 	}
 }
 

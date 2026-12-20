@@ -26,25 +26,29 @@ func extract(g *guard, archive, dest string) error {
 }
 
 // linksInside refuses a link under dest that, followed through any chain of
-// links, leads outside dest or to nothing. A link's text can stay inside dest
-// while a link it passes through takes it out (a/b -> .., a/c -> b/../x), and
-// a link can name an entry later in the archive, so this runs on the result.
+// links, leaves dest at any step, even to come back in by dest's own name, or
+// leads to nothing. A link's text can stay inside dest while a link it passes
+// through takes it out (a/b -> .., a/c -> b/../x), and a link can name an
+// entry later in the archive, so this runs on the result. dest is renamed
+// into place afterwards, so a route through its name would break there.
+// os.Root follows each path one step at a time and refuses any step out.
 func linksInside(dest string) error {
-	root, err := filepath.EvalSymlinks(dest)
+	root, err := os.OpenRoot(dest)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = root.Close() }()
 	return filepath.WalkDir(dest, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.Type()&fs.ModeSymlink == 0 {
 			return err
 		}
 		rel, _ := filepath.Rel(dest, path)
-		target, err := filepath.EvalSymlinks(path)
-		if err != nil {
+		_, err = root.Stat(rel)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
 			return fmt.Errorf("link %q leads nowhere it can be followed: %w", filepath.ToSlash(rel), err)
-		}
-		if !within(target, root) {
-			return fmt.Errorf("link %q points outside the folder, to %s", filepath.ToSlash(rel), target)
+		case err != nil:
+			return fmt.Errorf("link %q points outside the folder on its way: %w", filepath.ToSlash(rel), err)
 		}
 		return nil
 	})
