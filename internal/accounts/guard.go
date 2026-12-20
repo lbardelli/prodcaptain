@@ -30,17 +30,6 @@ func (e *GuardError) Error() string {
 	return fmt.Sprintf("path guard: refused to %s %s: %s (P5: ProdCaptain never touches a sign-in folder, except the reads E5 names)", e.Op, e.Path, e.Why)
 }
 
-// CheckRead is the path guard for one read inside folder, the sign-in
-// folder of provider (E5), as far as that one folder goes: path must lie in
-// folder, under one of the provider's allowed folders or at one of its allowed
-// files, and must not resolve to any other entry of folder. An allowed folder
-// or file may link out of the sign-in folder, as a projects store kept as
-// persisted state does; Guard.CheckReadIn also refuses a read that then lands
-// in another sign-in folder.
-func CheckRead(provider, folder, path string) error {
-	return (&Guard{}).CheckReadIn(provider, folder, path)
-}
-
 func allowedList(provider string) string {
 	a := allowedReads[provider]
 	var names []string
@@ -277,43 +266,50 @@ func (g *Guard) MakeAccountFolder(provider string, n int) (string, error) {
 	return dir, nil
 }
 
-// realPath is path, cleaned, with the links of its longest existing ancestor
-// resolved; the rest is joined on as it is. A link whose target doesn't exist
-// yet is followed by hand, so a write through it is placed where it would
-// land.
+// realPath is where path leads on disk: its components are taken in order,
+// as the system takes them, each link followed where it stands, and each ..
+// applied to the folder reached so far, never to the spelling. The rest of
+// the path, from the first entry that doesn't exist, is joined on as it is. A
+// link whose target doesn't exist yet is followed too, so a write through it
+// is placed where it would land.
 func realPath(path string) string { return resolvePath(path, 0) }
 
-// maxLinks bounds the links resolvePath follows by hand, as the system's own
-// limit on a loop of links.
+// maxLinks bounds the links resolvePath follows, as the system's own limit
+// on a loop of links.
 const maxLinks = 40
 
 func resolvePath(path string, links int) string {
-	path = filepath.Clean(path)
-	rest := ""
-	for dir := path; ; {
-		if info, err := os.Lstat(dir); err == nil {
-			if real, err := filepath.EvalSymlinks(dir); err == nil {
-				return filepath.Join(real, rest)
-			}
-			if info.Mode()&fs.ModeSymlink != 0 && links < maxLinks {
-				if target, err := os.Readlink(dir); err == nil {
-					if !filepath.IsAbs(target) {
-						target = filepath.Join(filepath.Dir(dir), target)
-					}
-					return resolvePath(filepath.Join(target, rest), links+1)
-				}
-			}
-			return path
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return path
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return path
-		}
-		rest = filepath.Join(filepath.Base(dir), rest)
-		dir = parent
+	if !filepath.IsAbs(path) {
+		path = absPath(path)
 	}
+	parts := strings.Split(path, string(filepath.Separator))
+	cur := string(filepath.Separator)
+	for i, part := range parts {
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := filepath.Join(cur, part)
+		info, err := os.Lstat(next)
+		if err != nil {
+			return filepath.Join(append([]string{next}, parts[i+1:]...)...)
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			target, err := os.Readlink(next)
+			if err != nil || links >= maxLinks {
+				return filepath.Join(append([]string{next}, parts[i+1:]...)...)
+			}
+			if !filepath.IsAbs(target) {
+				target = cur + string(filepath.Separator) + target
+			}
+			return resolvePath(target+string(filepath.Separator)+strings.Join(parts[i+1:], string(filepath.Separator)), links+1)
+		}
+		cur = next
+	}
+	return cur
 }
 
 // step is one existing folder or file on a path's way up, as the system

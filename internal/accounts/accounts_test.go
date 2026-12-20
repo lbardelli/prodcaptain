@@ -191,8 +191,20 @@ func TestPathGuard(t *testing.T) {
 	}
 
 	// The adapters' own check, for one folder.
-	if err := accounts.CheckRead(accounts.Codex, codex, filepath.Join(claude, "projects", "x")); err == nil {
-		t.Error("CheckRead allowed a path outside the folder it was given")
+	if err := g.CheckReadIn(accounts.Codex, codex, filepath.Join(claude, "projects", "x")); err == nil {
+		t.Error("CheckReadIn allowed a path outside the folder it was given")
+	}
+	// A read named in one provider's allowed folder that leads into another
+	// provider's sign-in folder is refused, whichever folder the reader names.
+	cross := filepath.Join(claude, "projects", "cross.jsonl")
+	if err := os.Symlink(filepath.Join(codex, codexLogin), cross); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.CheckReadIn(accounts.Claude, claude, cross); !errors.As(err, new(*accounts.GuardError)) {
+		t.Errorf("read %s, linked to Codex's login file, allowed (%v)", cross, err)
+	}
+	if err := os.Remove(cross); err != nil {
+		t.Fatal(err)
 	}
 
 	// The account commands write only config.json and the new account's
@@ -258,6 +270,27 @@ func TestPathGuard(t *testing.T) {
 	if _, err := os.Lstat(lockTarget); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a registry change created %s through the linked lock (%v)", lockTarget, err)
 	}
+	// The same, with the lock linked through a link and then .., which the
+	// system applies after following the link: config.json.lock leads to
+	// /outside/alias/../planted.lock with alias linked to ~/.codex/sessions,
+	// so it lands in ~/.codex.
+	dotLinked := newMachine(t)
+	outside := t.TempDir()
+	if err := os.Symlink(filepath.Join(dotLinked.home, ".codex", "sessions"), filepath.Join(outside, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside+"/alias/../planted.lock", profile.SettingsPath(dotLinked.prodcaptain)+".lock"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := accounts.Add(dotLinked.prodcaptain, dotLinked.getenv, accounts.Claude, "", "", qualified); err == nil {
+		t.Error("Add locked config.json through a lock linked by alias/.. into ~/.codex")
+	}
+	if _, err := accounts.Remove(dotLinked.prodcaptain, dotLinked.getenv, accounts.Claude, 2); err == nil {
+		t.Error("Remove locked config.json through a lock linked by alias/.. into ~/.codex")
+	}
+	if _, err := os.Lstat(filepath.Join(dotLinked.home, ".codex", "planted.lock")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a registry change created ~/.codex/planted.lock through alias/.. (%v)", err)
+	}
 
 	// An allowed folder that is itself a link widens nothing: sessions/
 	// linking to its own sign-in folder's root, and projects/ linking to
@@ -292,8 +325,8 @@ func TestPathGuard(t *testing.T) {
 			t.Errorf("read %s through a linked allowed folder allowed (%v); the path guard must refuse it", path, err)
 		}
 	}
-	if err := accounts.CheckRead(accounts.Codex, lx, filepath.Join(lx, "sessions", codexLogin)); err == nil {
-		t.Error("CheckRead allowed the login file through sessions/ linked to the folder's root")
+	if err := lg.CheckReadIn(accounts.Codex, lx, filepath.Join(lx, "sessions", codexLogin)); err == nil {
+		t.Error("CheckReadIn allowed the login file through sessions/ linked to the folder's root")
 	}
 
 	// Nested and linked sign-in folders are each guarded: a CODEX_HOME inside
