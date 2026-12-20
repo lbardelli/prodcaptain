@@ -630,6 +630,11 @@ func (in *Installer) Prune(keep map[string]bool) ([]string, error) {
 			return removed, err
 		}
 		for _, v := range versions {
+			// Only a version folder is pruned: a file or a link beside them,
+			// such as Finder's .DS_Store, is left alone.
+			if !v.IsDir() {
+				continue
+			}
 			dir := agentcli.VersionDir(in.Home, p.Name(), v.Name())
 			if pin, ok := in.pins()[p.Name()]; (ok && pin.Version == v.Name()) || keep[dir] {
 				continue

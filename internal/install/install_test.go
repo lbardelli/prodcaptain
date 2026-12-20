@@ -601,6 +601,14 @@ func TestPruneKeepsPinnedAndUnfinishedRunsVersions(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dirs["2.1.200"], "claude"), []byte("claude"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// A file and a link beside the version folders are not version folders.
+	strays := []string{filepath.Join(m.home, "cli", "claude", ".DS_Store"), filepath.Join(m.home, "cli", "claude", "latest")}
+	if err := os.WriteFile(strays[0], []byte("finder"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dirs["2.1.332"], strays[1]); err != nil {
+		t.Fatal(err)
+	}
 	keep := map[string]bool{}
 	for _, path := range []string{filepath.Join(dirs["2.1.300"], "claude"), link} {
 		for _, dir := range VersionFolders(m.home, path) {
@@ -617,6 +625,11 @@ func TestPruneKeepsPinnedAndUnfinishedRunsVersions(t *testing.T) {
 	for _, v := range []string{"2.1.332", "2.1.300", "2.1.200"} {
 		if _, err := os.Stat(dirs[v]); err != nil {
 			t.Errorf("Prune removed %s: %v", dirs[v], err)
+		}
+	}
+	for _, path := range strays {
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("Prune removed %s: %v", path, err)
 		}
 	}
 }

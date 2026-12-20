@@ -68,7 +68,7 @@ func (a *app) installCLI(args []string) (any, error) {
 	if len(refused) > 0 {
 		return nil, &Error{
 			Kind:    KindInstallRefused,
-			Message: fmt.Sprintf("install-cli installed nothing for %s: nothing was changed for it; fix the reason and run it again", strings.Join(refused, " and ")),
+			Message: fmt.Sprintf("install-cli installed nothing for %s: see each CLI's reason for what happened and what to fix, then run it again", strings.Join(refused, " and ")),
 			Next:    "prodcaptain install-cli " + strings.Join(refused, " "),
 			Detail:  res,
 		}
