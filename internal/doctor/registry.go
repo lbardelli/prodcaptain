@@ -204,6 +204,7 @@ func newDefault() *Registry {
 	r.Add(Check{ID: "leak_check", Run: checkLeak})
 	r.Add(Check{ID: SandboxCheck, Run: checkSandbox})
 	r.Add(Check{ID: NewerReleaseCheck, Run: checkNewerRelease})
+	r.Add(Check{ID: AccountsCheck, Run: checkAccounts})
 	r.Add(Check{ID: "worktree.clean", RunOnly: true, Run: checkCleanWorktree})
 	r.Add(Check{ID: RequiredChecksCheck, RunOnly: true, Run: checkRequiredChecks})
 	r.Add(Check{ID: ContractsCheck, RunOnly: true, Run: checkContracts})

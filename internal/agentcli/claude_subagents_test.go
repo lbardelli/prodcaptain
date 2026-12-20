@@ -396,6 +396,38 @@ func TestClaudeTranscriptsFollowSymlinkedProjectsDir(t *testing.T) {
 	}
 }
 
+// A projects store that holds a sign-in folder, here ~/.claude/projects
+// linked to the home folder, which holds ~/.codex, is not read at all: its
+// reads go through os.Root, which keeps them in the store but not out of the
+// sign-in folders inside it (P5).
+func TestClaudeTranscriptsRefuseStoreHoldingSignInFolder(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	session := "dddddddd-dddd-dddd-dddd-dddddddddddd"
+	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(home, filepath.Join(home, ".claude", "projects")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	project := filepath.Join(home, claudePathUnsafeRe.ReplaceAllString(work, "-"))
+	sub := filepath.Join(project, session, "subagents")
+	writeClaudeFixture(t, filepath.Join(project, session+".jsonl"), `{"uuid":"first","type":"assistant","message":{"content":[{"type":"tool_use","name":"Agent","id":"tool"}]}}`+"\n"+`{"uuid":"last","type":"assistant","message":{"content":[]}}`+"\n")
+	writeClaudeFixture(t, filepath.Join(sub, "agent-a.meta.json"), `{"toolUseId":"tool"}`)
+	writeClaudeFixture(t, filepath.Join(sub, "agent-a.jsonl"), `{"type":"assistant","message":{"id":"m","model":"claude-haiku-4-5","usage":{"input_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":2}}}`+"\n")
+	stdout := `{"uuid":"first","type":"system","session_id":"` + session + `","model":"claude-sonnet-5-5"}` + "\n" + `{"uuid":"last","type":"assistant","message":{"model":"claude-sonnet-5-5"}}` + "\n" + `{"type":"result","usage":{"input_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1}}` + "\n"
+	got, err := (&ClaudeAdapter{}).ExtractUsageWithContext(stdout, UsageContext{Workdir: work, Env: []string{"HOME=" + home}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := got.Usage; u.SubagentCollectionReason != model.UnavailableSubagentSpanUnavailable || len(u.Allocations) != 1 {
+		t.Fatalf("usage=%+v; want no transcript read from a store holding ~/.codex", u)
+	}
+}
+
 func TestClaudeParentSpanSelectors(t *testing.T) {
 	old := `{"uuid":"old","type":"assistant","message":{"content":[{"type":"tool_use","name":"Agent","id":"old"}]}}` + "\n"
 	first := `{"uuid":"first","type":"assistant","message":{"content":[{"type":"tool_use","name":"Agent","id":"first"}]}}` + "\n"

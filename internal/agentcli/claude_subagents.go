@@ -615,8 +615,17 @@ func claudeTranscriptPaths(session string, uc *UsageContext) (projectsRoot, pare
 	if err != nil {
 		return "", "", "", model.UnavailableSubagentSpanUnavailable
 	}
+	if checkSignInRead(uc.Env, "claude", root, filepath.Join(root, "projects")) != nil {
+		return "", "", "", model.UnavailableSubagentSpanUnavailable
+	}
 	projects, err := filepath.EvalSymlinks(filepath.Join(root, "projects"))
 	if err != nil {
+		return "", "", "", model.UnavailableSubagentSpanUnavailable
+	}
+	// Every later read goes through os.Root on this store, which keeps it
+	// inside the store; a store that holds a sign-in folder, such as one
+	// linked to the home folder, could still reach that folder (P5).
+	if checkSignInStore(uc.Env, projects) != nil {
 		return "", "", "", model.UnavailableSubagentSpanUnavailable
 	}
 	project := claudePathUnsafeRe.ReplaceAllString(abs, "-")

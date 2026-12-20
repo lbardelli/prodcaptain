@@ -90,6 +90,10 @@ const usage = `usage:
   prodcaptain version [--json]
   prodcaptain doctor [--leak-check] [--json]
   prodcaptain install-cli [claude|codex] [--prune] [--json]   (installs the pinned agent CLIs into ~/.prodcaptain/cli)
+  prodcaptain account status [<provider> [<n>]] [--json]   (each account's sign-in, as its CLI reports it)
+  prodcaptain account add <provider> [--label <label>] [--billing subscription|api] [--json]
+  prodcaptain account remove <provider> <n> [--json]
+  prodcaptain account login <provider> <n>   (runs the CLI's own login for that account)
   prodcaptain profile import <oldfactory-profile.json> [--network <id,...>] [--json]
   prodcaptain profile show [<id>] [--json]
   prodcaptain config get [<key>] [--json]
@@ -116,6 +120,14 @@ type env struct {
 	// mean the real ones.
 	claudeReleases string
 	releasesHTTP   *http.Client
+	// stdin is what an account login's CLI reads; nil means os.Stdin.
+	// environ is the whole environment a child CLI starts from; nil means
+	// os.Environ.
+	stdin   io.Reader
+	environ func() []string
+	// multiAccount stands in for the pins' multi-account qualification;
+	// nil means agentcli.MultiAccount.
+	multiAccount func(string) bool
 }
 
 type app struct {
@@ -201,6 +213,8 @@ func (a *app) dispatch(args []string) (any, error) {
 			return a.secretScan(args[1:])
 		case "install-cli":
 			return a.installCLI(args[1:])
+		case "account":
+			return a.account(args[1:])
 		case "internal":
 			return a.internal(args[1:])
 		case "profile":

@@ -476,8 +476,8 @@ func isCodexIgnoredStderrLine(line string, state *codexIgnoredStderrState) bool 
 // session_meta payload and skipping sub-agent threads. CODEX_HOME is the
 // sign-in folder of a child started with env (E5).
 func discoverCodexInteractiveSession(spawnTime time.Time, excludeIDs, env []string) string {
-	home, err := codexHome(env)
-	if err != nil {
+	home, sessionsDir, err := codexSignInPath(env, "sessions")
+	if err != nil || checkSignInStore(env, sessionsDir) != nil {
 		return ""
 	}
 
@@ -485,8 +485,6 @@ func discoverCodexInteractiveSession(spawnTime time.Time, excludeIDs, env []stri
 	if err != nil {
 		return ""
 	}
-
-	sessionsDir := filepath.Join(home, "sessions")
 
 	type candidate struct {
 		path    string
@@ -498,7 +496,7 @@ func discoverCodexInteractiveSession(spawnTime time.Time, excludeIDs, env []stri
 		if walkErr != nil || info.IsDir() || !strings.HasSuffix(path, ".jsonl") {
 			return nil
 		}
-		if info.ModTime().Before(spawnTime) {
+		if info.ModTime().Before(spawnTime) || checkSignInRead(env, "codex", home, path) != nil {
 			return nil
 		}
 		candidates = append(candidates, candidate{path: path, modTime: info.ModTime()})

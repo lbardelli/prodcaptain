@@ -62,6 +62,7 @@ prodcaptain doctor --json
 | `leak_check` | the leak check below, on the checkout you run `doctor` in, when that checkout is ProdCaptain's source (its `go.mod` declares `module prodcaptain`). Anywhere else it is skipped. A match is listed by path, line and source (staged or working copy); a checkout git can't inspect is a problem. | as `doctor --leak-check` gives it |
 | `sandbox` | the check sandbox's self-test: macOS's seatbelt (`/usr/bin/sandbox-exec`) applies, and its six boundaries hold (see [Checks and the sandbox](#checks-and-the-sandbox)). A seatbelt that can't apply, or a boundary that doesn't hold, is a problem. | run ProdCaptain outside any other sandbox, as the seatbelt can't nest; a boundary that doesn't hold is reported as a ProdCaptain issue |
 | `cli.newer_release` | whether Claude Code or Codex has published a newer release than the version ProdCaptain pins. Claude's newest comes from its release bucket (`https://downloads.claude.ai/claude-code-releases/latest`), and Codex's from `gh api repos/openai/codex/releases/latest --hostname github.com`, the public repository whatever host `gh` would choose. The vendors are asked at most once a day: `~/.prodcaptain/state/cli-releases.json` keeps the versions found and when. A newer release is a warning naming both versions; ProdCaptain keeps running the pinned one. A vendor that can't be reached, or gives no version, is a "couldn't check" warning, and the next `doctor` or run start asks again. Neither refuses anything. | for a newer release, the release step that records a new pin, then `prodcaptain install-cli` once a ProdCaptain release carries it; for "couldn't check", nothing: the check runs again |
+| `accounts` | your accounts in `~/.prodcaptain/config.json` (see [Accounts](#accounts)): how many each provider has, and why it may have more or not. A provider whose pinned CLI isn't qualified for several accounts stays at one, and the line says so. Such a provider listing a second or third account, or an accounts list that can't be read, is a problem. | `prodcaptain account remove <provider> <n>`, or the field to correct in `config.json` |
 
 This build doesn't check the agent CLIs' sign-ins or billing yet.
 
@@ -92,6 +93,29 @@ prodcaptain install-cli [claude|codex] [--prune] [--json]
 Every agent the run starts, and its billing check, uses the CLI recorded there. Each Claude Code agent runs with `DISABLE_UPDATES=1`, and each Codex agent with `-c check_for_update_on_startup=false`, so neither updates itself during a run. A Codex agent running ProdCaptain's copy gets the copy's `bin/` and `codex-path/` at the front of its `PATH`.
 
 The reviewer runs on Codex by default, so `develop-issue` and `review-pr` need it unless you move the reviewer to Claude Code (`roles.reviewer.cli`). Sign in to each CLI with its own login, `claude auth login` or `codex login` with your ChatGPT plan. ProdCaptain's copy uses each CLI's default sign-in folder, as your own install does. `prodcaptain doctor` shows the version and path it found under `tool.claude` and `tool.codex`, and the billing check before each launch checks the sign-in.
+
+### Accounts
+
+```sh
+prodcaptain account status [<provider> [<n>]] [--json]
+prodcaptain account add <provider> [--label <label>] [--billing subscription|api] [--json]
+prodcaptain account remove <provider> <n> [--json]
+prodcaptain account login <provider> <n>
+```
+
+Each provider, `claude` or `codex`, can have up to three accounts. An account is a sign-in folder that only the provider's own CLI reads and writes: ProdCaptain never reads, copies or stores a token.
+
+- **Account 1** is the CLI's default sign-in, the one your own install uses. ProdCaptain runs it with neither `CLAUDE_CONFIG_DIR` nor `CODEX_HOME` set, whatever your shell sets. Every provider has it; you don't add it, and you can't remove it.
+- **Accounts 2 and 3** each get an empty folder, `~/.prodcaptain/accounts/<provider>/<n>/`, which ProdCaptain sets as `CLAUDE_CONFIG_DIR` or `CODEX_HOME` for that account's CLI. `config.json` lists them under `accounts`, with the provider, number, label, folder, billing (`subscription`, the default, or `api`) and order of use. It never holds a token.
+- **`account add`** adds the next free number, last in the order. It refuses a second or third account for a provider whose pinned CLI isn't qualified for several accounts yet. A provider is qualified only once its pinned version is shown to keep each account's sign-in apart and to report quota in a way ProdCaptain can tell from other failures (ADR-008). Claude Code 2.1.332 and Codex 0.177.4 aren't qualified yet, so each provider has one account. `doctor`'s `accounts` line says why.
+- **A provider that isn't qualified** has only account 1 to work with. If `config.json` lists another account for it, `account login` refuses that account, and `account status` lists it as refused without running the CLI. Both point you at `prodcaptain account remove <provider> <n>`.
+- **`account login`** runs the CLI's own login, `claude auth login` or `codex login`, in your terminal, with that account's folder variable. Sign in there as you normally would. It makes account 2 or 3's folder again if it is missing.
+- **`account status`** runs `claude auth status` or `codex login status` for each account, with that account's folder variable, and prints whether it is signed in. It runs each CLI with updates disabled, as runs do, and without the API-billing variables, so it shows the sign-in the folder holds.
+- **`account remove`** takes account 2 or 3 off the list. Its folder, and the sign-in in it, stay as they are: ProdCaptain never deletes anything in a sign-in folder. Sign out with the CLI first, or delete the folder yourself.
+- **What ProdCaptain never touches.** It writes nothing inside a sign-in folder: `~/.claude`, `~/.claude.json`, `~/.codex`, the folders `CLAUDE_CONFIG_DIR` and `CODEX_HOME` name, and every account folder. The only reads it makes there are the ones a run needs to follow its agents: Claude's transcripts under `projects/` and its `settings.json`, and Codex's rollouts under `sessions/`. `projects/`, `sessions/` and `settings.json` may link to a folder or file of yours outside every sign-in folder, such as a persisted projects store or your dotfiles. A link that leads to any other entry of a sign-in folder, its own or another one's, is refused, not followed. It never reads a login file, Codex's `config.toml` or your keychain.
+- **Other people's accounts.** Anthropic's and OpenAI's consumer terms forbid sharing a login. A provider can suspend an account that someone other than its owner uses, and that risk falls on the owner. Add only accounts of your own.
+
+A run still uses account 1 for every agent. Moving a run to another account when one hits its quota comes later.
 
 ## Importing a profile
 
@@ -414,8 +438,8 @@ The factory's checks always include this scan, under the reserved ID `secret-sca
 
 - Run a skill that talks with you.
 - Run your profile's checks after `run-skill`.
-- Switch accounts, or resume by itself when a quota resets.
-- Check the agent CLIs' sign-ins in `doctor`. The billing check before each agent launch does check the sign-in.
+- Run an agent on account 2 or 3, switch accounts, or resume by itself when a quota resets.
+- Check the agent CLIs' sign-ins in `doctor`. `prodcaptain account status` shows them, and the billing check before each agent launch checks the sign-in.
 - Anything in VS Code.
 
 ## Commands you don't run yourself

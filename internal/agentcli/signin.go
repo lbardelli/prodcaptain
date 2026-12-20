@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"prodcaptain/internal/accounts"
 )
 
 // The sign-in folder variables (E5). Account 1 leaves them unset, so the CLI
@@ -50,6 +52,60 @@ func claudeConfigDir(env []string) (string, error) {
 // codexHome is the Codex sign-in folder of a child started with env.
 func codexHome(env []string) (string, error) {
 	return signInFolder(env, codexHomeEnv, ".codex")
+}
+
+// signInGuard is the machine-wide path guard for a child started with env.
+// It knows the sign-in folders of both the child's environment (its HOME,
+// sign-in folder variables and PRODCAPTAIN_HOME, else this process's) and this
+// process's own, so a folder an account's variable replaces in the child,
+// such as the operator's CODEX_HOME, stays guarded.
+func signInGuard(env []string) *accounts.Guard {
+	getenv := func(name string) string {
+		if v := envValue(env, name); v != "" {
+			return v
+		}
+		return os.Getenv(name)
+	}
+	return accounts.NewGuard(Home(getenv), getenv).Merge(accounts.NewGuard(Home(os.Getenv), os.Getenv))
+}
+
+// checkSignInStore refuses a store the readers walk, list or open files in,
+// such as a sessions/ or projects/ folder, when a sign-in folder lies inside
+// where it resolves: walking it could reach that folder (P5). A store linked
+// to state outside every sign-in folder passes.
+func checkSignInStore(env []string, dir string) error {
+	if held, ok := signInGuard(env).ContainsSignIn(dir); ok {
+		return &accounts.GuardError{Op: "read", Path: dir, Why: "it holds the sign-in folder " + held}
+	}
+	return nil
+}
+
+// checkSignInRead is the path guard for a read of path inside folder, the
+// sign-in folder of provider that a child started with env uses (P5): only
+// the reads E5 names pass, and none that a link leads into another sign-in
+// folder.
+func checkSignInRead(env []string, provider, folder, path string) error {
+	return signInGuard(env).CheckReadIn(provider, folder, path)
+}
+
+// claudeSignInPath is rel inside the Claude sign-in folder of a child
+// started with env, with that folder, once the path guard allows reading it.
+func claudeSignInPath(env []string, rel ...string) (folder, path string, err error) {
+	if folder, err = claudeConfigDir(env); err != nil {
+		return "", "", err
+	}
+	path = filepath.Join(append([]string{folder}, rel...)...)
+	return folder, path, checkSignInRead(env, accounts.Claude, folder, path)
+}
+
+// codexSignInPath is rel inside the Codex sign-in folder of a child started
+// with env, with that folder, once the path guard allows reading it.
+func codexSignInPath(env []string, rel ...string) (folder, path string, err error) {
+	if folder, err = codexHome(env); err != nil {
+		return "", "", err
+	}
+	path = filepath.Join(append([]string{folder}, rel...)...)
+	return folder, path, checkSignInRead(env, accounts.Codex, folder, path)
 }
 
 // SignInFolderProbe is an optional extension of TurnDurabilityProbe for

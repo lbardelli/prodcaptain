@@ -19,6 +19,12 @@ type Pin struct {
 	Artifact string
 	SHA256   string
 	SizeCap  int64 // the artifact's most bytes
+	// MultiAccount is whether this version is qualified for more than one
+	// account (ADR-008, P31): it keeps each account's sign-in separate and
+	// tells quota errors apart. It is set only when the provider passes its
+	// spike conditions on this version; until then the provider has exactly
+	// one account.
+	MultiAccount bool
 }
 
 // Pins are the tested builds, by provider.
@@ -37,3 +43,7 @@ var Pins = map[string]Pin{
 
 // Providers are the pinned CLIs, in the order install-cli installs them.
 var Providers = []string{"claude", "codex"}
+
+// MultiAccount reports whether provider's pinned CLI is qualified for more
+// than one account (ADR-008). An unknown provider is not.
+func MultiAccount(provider string) bool { return Pins[provider].MultiAccount }

@@ -514,6 +514,27 @@ func TestInteractiveClaudeHomeRepositoryUsesWorkdirLocal(t *testing.T) {
 	}
 }
 
+// The status-line lookup reads no settings file inside a sign-in folder but
+// the user's settings.json (P5, E5): a project .claude that links to
+// ~/.claude, or the home folder used as the workdir, is refused before
+// anything there is opened.
+func TestInteractiveClaudeStatusLineStaysOutOfSignInFolders(t *testing.T) {
+	f := newInteractiveUsageFixture(t)
+	home := t.TempDir()
+	f.write(filepath.Join(home, ".claude", "settings.local.json"), map[string]any{"statusLine": map[string]any{"type": "command", "command": "SIGN-IN FOLDER"}})
+	f.uc.Env = append(f.uc.Env, "HOME="+home)
+	if err := os.Symlink(filepath.Join(home, ".claude"), filepath.Join(f.uc.Workdir, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	for _, workdir := range []string{f.uc.Workdir, home} {
+		f.uc.Workdir = workdir
+		line, err := resolveClaudeStatusLine(&f.uc)
+		if err == nil || !strings.Contains(err.Error(), "path guard") {
+			t.Fatalf("workdir %s: status line %+v, %v; want a path guard refusal", workdir, line, err)
+		}
+	}
+}
+
 func TestInteractiveSpanExactPositions(t *testing.T) {
 	for _, ending := range []string{"\r\n", ""} {
 		t.Run(fmt.Sprintf("ending-%q", ending), func(t *testing.T) {

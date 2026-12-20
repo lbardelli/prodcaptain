@@ -520,9 +520,38 @@ func profile1(c *checker, n node) {
 // settings checks the user settings, which apply to every project: a profile's
 // roles and budgets, with no layer below them but the built-in defaults.
 func settings(c *checker, n node) {
-	c.only(n, "roles", "budgets")
+	c.only(n, "roles", "budgets", "accounts")
 	opt(n, "roles", func(v node) { c.roleLayer(v, allRoles, "claude", "codex") })
 	opt(n, "budgets", c.budgets)
+	opt(n, "accounts", c.accounts)
+}
+
+// accounts checks the account registry (ADR-008): each entry names a sign-in
+// folder, never a token. Account 1 is the CLI's default sign-in and has no
+// folder of its own; accounts 2 and 3 name theirs.
+func (c *checker) accounts(n node) {
+	c.array(n)
+	for _, a := range n.items() {
+		if !c.only(a, "provider", "n", "label", "dir", "billing", "order") {
+			continue
+		}
+		c.oneOf(a.at("provider"), "claude", "codex")
+		c.integer(a.at("n"), 1)
+		if a.at("n").number() > 3 {
+			c.fail(a.at("n"), "must be at most 3: a provider has up to three accounts")
+		}
+		opt(a, "label", c.isString)
+		if a.at("n").number() == 1 {
+			if a.has("dir") {
+				c.fail(a.at("dir"), "must be absent: account 1 is the CLI's default sign-in")
+			}
+		} else {
+			c.match(absPath, a.at("dir"))
+		}
+		c.oneOf(a.at("billing"), "subscription", "api")
+		c.integer(a.at("order"), 1)
+	}
+	c.distinct(n.items(), "provider", "n")
 }
 
 // Budget is how often a loop may run: by default, and at most.
