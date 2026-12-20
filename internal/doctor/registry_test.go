@@ -427,7 +427,10 @@ func TestToolChecksProdCaptainCopy(t *testing.T) {
 // doctor's version check of an agent CLI runs with that provider's
 // update-disabling setting (ADR-015); another tool's runs as it is.
 func TestToolChecksDisableUpdates(t *testing.T) {
-	t.Parallel()
+	// The checks pass the caller's environment on, and a Claude child of
+	// ProdCaptain's runs with DISABLE_UPDATES=1: clear it, so the test sees only
+	// what doctor sets. t.Setenv rules out t.Parallel.
+	t.Setenv("DISABLE_UPDATES", "")
 	bin := t.TempDir()
 	log := filepath.Join(bin, "log")
 	for name, version := range map[string]string{"claude": PinnedClaudeVersion + " (Claude Code)", "codex": "codex-cli " + PinnedCodexVersion, "git": "git version 2.50.1"} {
