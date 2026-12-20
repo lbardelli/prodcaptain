@@ -454,13 +454,19 @@ func TestRunStartNewerRelease(t *testing.T) {
 	if code != 0 || !strings.Contains(stdout, `"prerequisite_warnings":[{"id":"cli.newer_release"`) {
 		t.Fatalf("run --json with a newer Claude: exit %d, %s; want the warning in the result", code, stdout)
 	}
+	// hasFix reports whether a recorded warning carries a fix: a string, and
+	// not an empty one.
+	hasFix := func(event map[string]any) bool {
+		fix, ok := event["fix"].(string)
+		return ok && fix != ""
+	}
 	// wantNewer checks a run recorded the one newer-release warning, naming
 	// both versions, with its fix.
 	wantNewer := func(command, stdout string) {
 		t.Helper()
 		got := events(stdout)
 		if len(got) != 1 || got[0]["check"] != doctor.NewerReleaseCheck || !strings.Contains(got[0]["message"].(string), "99.0.1") ||
-			!strings.Contains(got[0]["message"].(string), pinClaude) || got[0]["fix"] == "" {
+			!strings.Contains(got[0]["message"].(string), pinClaude) || !hasFix(got[0]) {
 			t.Errorf("%s recorded warnings %v; want one from %s naming 99.0.1 and %s, with its fix", command, got, doctor.NewerReleaseCheck, pinClaude)
 		}
 	}
@@ -489,8 +495,9 @@ func TestRunStartNewerRelease(t *testing.T) {
 		t.Fatalf("run offline: exit %d, %s; want it started", code, stdout)
 	}
 	got := events(stdout)
-	if len(got) != 2 || !strings.HasPrefix(got[0]["message"].(string), "couldn't check for a newer claude") || !strings.HasPrefix(got[1]["message"].(string), "couldn't check for a newer codex") {
-		t.Errorf("recorded warnings offline %v; want couldn't check for each CLI", got)
+	if len(got) != 2 || !strings.HasPrefix(got[0]["message"].(string), "couldn't check for a newer claude") || !strings.HasPrefix(got[1]["message"].(string), "couldn't check for a newer codex") ||
+		!hasFix(got[0]) || !hasFix(got[1]) {
+		t.Errorf("recorded warnings offline %v; want couldn't check for each CLI, each with its fix", got)
 	}
 	if data, _ := os.ReadFile(out); string(data) != "ran\nran\nran\nran\n" {
 		t.Errorf("the step wrote %q; want each of the 4 runs to run it", data)
