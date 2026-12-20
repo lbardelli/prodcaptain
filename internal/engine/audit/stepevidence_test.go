@@ -368,11 +368,22 @@ func TestCachedUnchangedFilesChargeNoReadBudgetButStillDiff(t *testing.T) {
 	}
 }
 
+// stoppedClockBudget is a fresh budget whose clock never moves. A test of the
+// cache's entry bound reads thousands of real files; on a loaded machine that
+// takes longer than the 2 s time budget, which these tests don't test
+// (TestObservationBudgetsAndIncompleteIdentity does, with its own clock).
+func stoppedClockBudget() *observeBudget {
+	budget := newObserveBudget()
+	start := budget.now()
+	budget.now = func() time.Time { return start }
+	budget.boundary()
+	return budget
+}
+
 func TestEvidenceCacheHasEntryBound(t *testing.T) {
 	dir := t.TempDir()
 	observer := newOutputObserver(t.TempDir(), "")
-	budget := newObserveBudget()
-	budget.boundary()
+	budget := stoppedClockBudget()
 	for i := 0; i < maxCachedFiles+1; i++ {
 		path := fmt.Sprintf("file-%d", i)
 		_ = os.WriteFile(filepath.Join(dir, path), []byte("x"), 0o600)
@@ -391,8 +402,7 @@ func TestEvidenceCacheHasEntryBound(t *testing.T) {
 func TestEvidenceCacheHoldsOutputAndRepositoryMaxima(t *testing.T) {
 	output, repo := t.TempDir(), t.TempDir()
 	observer := newOutputObserver(t.TempDir(), "")
-	budget := newObserveBudget()
-	budget.boundary()
+	budget := stoppedClockBudget()
 	read := func(root, path string) {
 		_ = os.WriteFile(filepath.Join(root, path), []byte("x"), 0o600)
 		if _, err := observer.readFile(root, path, budget); err != nil {
