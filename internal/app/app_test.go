@@ -265,7 +265,7 @@ func TestDoctor(t *testing.T) {
 	}
 
 	code, stdout, stderr := doctorCmd()
-	if code != 1 || !strings.Contains(stdout, "problem  tool.codex: codex not found on PATH\n           fix: install Codex") || !strings.Contains(stderr, "("+KindSetupProblem+")") {
+	if code != 1 || !strings.Contains(stdout, "problem  tool.codex: codex not found on PATH, and ProdCaptain has no copy\n           fix: install Codex") || !strings.Contains(stderr, "("+KindSetupProblem+")") {
 		t.Errorf("codex missing: exit %d, stdout %q, stderr %q; want the problem and its fix", code, stdout, stderr)
 	}
 

@@ -72,7 +72,7 @@ func ghHost(e Env) string {
 // the gh command that adds the scope.
 func ghScope(scope, why string) func(context.Context, Env) Result {
 	return func(ctx context.Context, e Env) Result {
-		path, found := tool{name: "gh"}.find(e)
+		path, found := tool{name: "gh"}.find(ctx, e)
 		if !found {
 			return problem(StatusProblem, "gh not found on PATH", ghInstallFix)
 		}

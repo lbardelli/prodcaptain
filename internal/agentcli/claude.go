@@ -256,14 +256,15 @@ func (a *ClaudeAdapter) DropSpawnEnvVars() []string {
 	return claudeEnclosingSessionEnvVars
 }
 
-// SpawnEnv keeps background work in the lifetime of a headless Claude turn.
-// The default Bash timeout accommodates long foreground checks. An inherited
-// Bash timeout remains the user's choice.
+// SpawnEnv disables Claude's self-update in every child (ADR-015), and keeps
+// background work in the lifetime of a headless Claude turn. The default Bash
+// timeout accommodates long foreground checks. An inherited Bash timeout
+// remains the user's choice.
 func (a *ClaudeAdapter) SpawnEnv(input *BuildArgsInput) ([]string, error) {
+	env := append([]string(nil), NoUpdateEnv...)
 	if input == nil {
-		return nil, nil
+		return env, nil
 	}
-	var env []string
 	if input.InvocationContext().IsHeadless() {
 		env = append(env, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1")
 		if _, defined := os.LookupEnv("BASH_DEFAULT_TIMEOUT_MS"); !defined {

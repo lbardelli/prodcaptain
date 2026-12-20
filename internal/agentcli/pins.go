@@ -6,3 +6,34 @@ const (
 	PinnedClaudeVersion = "2.1.332"
 	PinnedCodexVersion  = "0.177.4"
 )
+
+// Pin is the one tested build of an agent CLI (ADR-015): its version, and the
+// vendor artifact prodcaptain install-cli downloads, with that artifact's sha256
+// and the most bytes it may have. Recording a pin is a release-time step: the
+// vendor checksum, the codesign team, then the fixtures.
+type Pin struct {
+	Provider string // claude or codex
+	Version  string
+	// Artifact is the vendor artifact: for Claude the release bucket's
+	// darwin-arm64/claude, for Codex the release asset's name.
+	Artifact string
+	SHA256   string
+	SizeCap  int64 // the artifact's most bytes
+}
+
+// Pins are the tested builds, by provider.
+var Pins = map[string]Pin{
+	"claude": {
+		Provider: "claude", Version: PinnedClaudeVersion, Artifact: "darwin-arm64/claude",
+		SHA256:  "5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f",
+		SizeCap: 383795280,
+	},
+	"codex": {
+		Provider: "codex", Version: PinnedCodexVersion, Artifact: "codex-package-aarch64-apple-darwin.tar.gz",
+		SHA256:  "3bde8796924a26ba7a424aca76c739634bad495517d605b712dbf0a1c565c32c",
+		SizeCap: 170807262,
+	},
+}
+
+// Providers are the pinned CLIs, in the order install-cli installs them.
+var Providers = []string{"claude", "codex"}

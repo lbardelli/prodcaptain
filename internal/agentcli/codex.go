@@ -48,7 +48,7 @@ func (a *CodexAdapter) BuildArgsWithError(input *BuildArgsInput) ([]string, erro
 	if input.OutputSchema != "" {
 		return nil, errors.New("codex: an output schema is supported for read-only roles only")
 	}
-	args := []string{"codex"}
+	args := append([]string{"codex"}, CodexNoUpdateArgs...)
 	context := input.InvocationContext()
 
 	sessionID := normalizeCodexSessionID(input.SessionID)
@@ -115,11 +115,12 @@ func codexReadOnlyArgs(input *BuildArgsInput) ([]string, error) {
 	if _, err := readSchema(input.OutputSchema); err != nil {
 		return nil, fmt.Errorf("codex: %w", err)
 	}
-	args := []string{"codex", "exec", "--json", "--ephemeral",
+	args := append([]string{"codex"}, CodexNoUpdateArgs...)
+	args = append(args, "exec", "--json", "--ephemeral",
 		"--output-schema", input.OutputSchema, "-o", input.ReadOnly.Output, "-C", input.Workdir,
-		"-c", "default_permissions=" + tomlString(CodexReadOnlyProfile),
-		"-c", "permissions." + CodexReadOnlyProfile + "=" + codexReadOnlyProfile(input.ReadOnly.Deny),
-		"-c", `web_search="disabled"`, "-c", `approval_policy="never"`}
+		"-c", "default_permissions="+tomlString(CodexReadOnlyProfile),
+		"-c", "permissions."+CodexReadOnlyProfile+"="+codexReadOnlyProfile(input.ReadOnly.Deny),
+		"-c", `web_search="disabled"`, "-c", `approval_policy="never"`)
 	if input.Model != "" {
 		args = append(args, "-m", input.Model)
 	}

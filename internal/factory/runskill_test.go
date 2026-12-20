@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/app"
 	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/engine/model"
@@ -24,6 +25,7 @@ import (
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/factory/selection"
+	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 )
 
@@ -229,6 +231,60 @@ func (p project) recorded(t *testing.T, name string) string {
 }
 
 const blocked = string(model.ParkBlocked)
+
+// With ProdCaptain's copy of the pinned Claude Code installed and another
+// version on PATH, a run launches the copy, with updates disabled, and
+// records it in pins.json (ADR-015). The PATH install never runs.
+func TestRunLaunchesProdCaptainsCopy(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `echo "$DISABLE_UPDATES" > "$stub/disable_updates"
+`+research)
+	var home, path string
+	env := p.env[:0:0]
+	for _, kv := range p.env {
+		k, v, _ := strings.Cut(kv, "=")
+		switch k {
+		case "PRODCAPTAIN_CLAUDE":
+			continue
+		case "PRODCAPTAIN_HOME":
+			home = v
+		case "PATH":
+			path = v
+			continue
+		}
+		env = append(env, kv)
+	}
+	script, err := os.ReadFile(filepath.Join(p.stub, "claude"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyDir := agentcli.VersionDir(home, "claude", agentcli.PinnedClaudeVersion)
+	write(t, filepath.Join(copyDir, "claude"), string(script), 0o755)
+	write(t, filepath.Join(copyDir, agentcli.InstallFile), "{}\n", 0o644)
+	other := filepath.Join(filepath.Dir(p.stub), "path-bin")
+	write(t, filepath.Join(other, "claude"), "#!/bin/sh\necho \"$@\" >> '"+p.stub+"/path_launches'\necho '2.1.300 (Claude Code)'\n", 0o755)
+	p.env = append(env, "PATH="+other+string(filepath.ListSeparator)+path)
+
+	r := p.run(t, "args=how it works", "inputs=notes.md", "--wait")
+	want(t, r, runs.Completed, "", "", "")
+	if p.recorded(t, "launches") == "" {
+		t.Error("ProdCaptain's copy was not launched")
+	}
+	if got := p.recorded(t, "path_launches"); got != "" {
+		t.Errorf("the claude on PATH ran: %q", got)
+	}
+	if got := p.recorded(t, "disable_updates"); got != "1\n" {
+		t.Errorf("the agent's DISABLE_UPDATES = %q, want 1", got)
+	}
+	pins, err := profile.ReadPins(r.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPin := profile.CLIPin{Path: filepath.Join(copyDir, "claude"), Version: agentcli.PinnedClaudeVersion, Source: agentcli.SourceProdCaptain}
+	if got := pins.CLIs["claude"]; got != wantPin {
+		t.Errorf("pins.json clis.claude = %+v, want %+v", got, wantPin)
+	}
+}
 
 // J10, edit class: one skill runs on an agent with the project's context,
 // under the worktree's claim, and its edits stay uncommitted.

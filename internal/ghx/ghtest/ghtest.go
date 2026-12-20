@@ -26,6 +26,9 @@ type Reply struct {
 	Header         string // a response's status line and headers: see Head
 	Stdout, Stderr string
 	Code           int
+	// Files are written, by name, into the folder the run's last --dir or
+	// -D names, as gh release download writes the assets it downloads.
+	Files map[string]string
 }
 
 // Head is a response's status line and headers as gh api --include prints
@@ -89,6 +92,18 @@ for a in "$@"; do
   --silent=*) case "${a#*=}" in 1|t|T|true|TRUE|True) silent=1 ;; *) silent= ;; esac ;;
   esac
 done
+if [ -d "$reply/files" ]; then
+  out= next=
+  for a in "$@"; do
+    if [ -n "$next" ]; then out=$a; next=; continue; fi
+    case "$a" in
+    --) break ;;
+    --dir|-D) next=1 ;;
+    --dir=*) out=${a#--dir=} ;;
+    esac
+  done
+  [ -n "$out" ] && cp "$reply/files"/* "$out"/
+fi
 if [ -z "$silent" ]; then
   [ -z "$include" ] || cat "$reply/header"
   cat "$reply/stdout"
@@ -131,6 +146,12 @@ func (s *Stub) add(t testing.TB, prefix string, r Reply, once bool) {
 	mustWrite(t, filepath.Join(rule, "stdout"), r.Stdout, 0o600)
 	mustWrite(t, filepath.Join(rule, "stderr"), r.Stderr, 0o600)
 	mustWrite(t, filepath.Join(rule, "code"), strconv.Itoa(r.Code), 0o600)
+	if len(r.Files) > 0 {
+		mustMkdir(t, filepath.Join(rule, "files"))
+		for name, text := range r.Files {
+			mustWrite(t, filepath.Join(rule, "files", name), text, 0o600)
+		}
+	}
 	if once {
 		mustWrite(t, filepath.Join(rule, "once"), "", 0o600)
 	}

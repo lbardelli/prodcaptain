@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	"prodcaptain/internal/agentcli"
@@ -18,10 +19,26 @@ const statusTimeout = 30 * time.Second
 // RunStatus is the Status that runs the provider's CLI: the one the agent will
 // run as (agentcli.Executable).
 func RunStatus(ctx context.Context, env []string, name string, args ...string) (exit int, stdout, stderr string, err error) {
+	return RunStatusWith(nil)(ctx, env, name, args...)
+}
+
+// RunStatusWith is RunStatus running, for each CLI paths names, that program:
+// the one the run's pins recorded for its agents.
+func RunStatusWith(paths map[string]string) Status {
+	return func(ctx context.Context, env []string, name string, args ...string) (int, string, string, error) {
+		path := paths[name]
+		if path == "" {
+			path = agentcli.Executable(name, os.Getenv)
+		}
+		return runStatus(ctx, env, path, args...)
+	}
+}
+
+func runStatus(ctx context.Context, env []string, path string, args ...string) (exit int, stdout, stderr string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, agentcli.Executable(name, os.Getenv), args...) // #nosec G204 -- claude or codex
-	cmd.Env = env
+	cmd := exec.CommandContext(ctx, path, args...) // #nosec G204 -- claude or codex
+	cmd.Env = append(env, agentcli.CopyEnv(path, envValue(env, "PATH"))...)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err = cmd.Run()
@@ -50,4 +67,15 @@ func Launch(allowAPIBilling bool, environ func() []string, status Status) model.
 	return func(ctx context.Context, cli string) ([]string, error) {
 		return CheckBilling(ctx, cli, environ(), allowAPIBilling, status)
 	}
+}
+
+// envValue is key's value in env, the last one winning as exec takes it.
+func envValue(env []string, key string) string {
+	v := ""
+	for _, kv := range env {
+		if k, val, ok := strings.Cut(kv, "="); ok && k == key {
+			v = val
+		}
+	}
+	return v
 }

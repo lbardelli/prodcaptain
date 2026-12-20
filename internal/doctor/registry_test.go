@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"prodcaptain"
+	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/engine/workflowcatalog"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/factory/sandbox/sandboxtest"
@@ -401,6 +402,25 @@ func TestToolChecks(t *testing.T) {
 	}
 	if rep := newReport(results); rep.Problems != 1 || rep.Warnings != 1 {
 		t.Errorf("report counts %d problems, %d warnings; want 1 and 1", rep.Problems, rep.Warnings)
+	}
+}
+
+// doctor checks ProdCaptain's copy of an agent CLI, the one a run launches,
+// before another version on PATH (J1.2, ADR-015).
+func TestToolChecksProdCaptainCopy(t *testing.T) {
+	t.Parallel()
+	e := testEnv(t, stubTools(t, map[string]string{"claude": "2.1.300 (Claude Code)"}))
+	dir := agentcli.VersionDir(agentcli.Home(e.Getenv), "claude", PinnedClaudeVersion)
+	write(t, dir, map[string]string{"claude": "#!/bin/sh\necho '" + PinnedClaudeVersion + " (Claude Code)'\n", agentcli.InstallFile: "{}\n"})
+	if err := os.Chmod(filepath.Join(dir, "claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	results, err := Default.Run(context.Background(), e, []string{"tool.claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := results[0]; r.Status != StatusOK || r.Summary != PinnedClaudeVersion+" (Claude Code) at "+filepath.Join(dir, "claude") {
+		t.Errorf("tool.claude: %+v; want ok at ProdCaptain's copy", r)
 	}
 }
 

@@ -88,6 +88,7 @@ type envelope struct {
 const usage = `usage:
   prodcaptain version [--json]
   prodcaptain doctor [--leak-check] [--json]
+  prodcaptain install-cli [claude|codex] [--prune] [--json]   (installs the pinned agent CLIs into ~/.prodcaptain/cli)
   prodcaptain profile import <oldfactory-profile.json> [--network <id,...>] [--json]
   prodcaptain profile show [<id>] [--json]
   prodcaptain config get [<key>] [--json]
@@ -192,6 +193,8 @@ func (a *app) dispatch(args []string) (any, error) {
 			return a.check(args[1:])
 		case "secret-scan":
 			return a.secretScan(args[1:])
+		case "install-cli":
+			return a.installCLI(args[1:])
 		case "internal":
 			return a.internal(args[1:])
 		case "profile":
