@@ -500,6 +500,12 @@ func AfterStepDispatch(ctx *model.ExecutionContext, steps []model.Step, i int, b
 			return RewindOutcome{Stopped: true}, true
 		}
 	}
+	// In a container that an enclosing scope is replaying, the quota failure
+	// stops the container with the failure kept, so the replaying scope
+	// absorbs it and ends the cycle.
+	if !replaying && quota && replayOpen(ctx) {
+		return RewindOutcome{Stopped: true}, true
+	}
 
 	if rw := takeRewind(ctx); rw != nil {
 		targetIndex := indexOfStep(steps, rw.Target)

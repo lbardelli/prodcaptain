@@ -2,6 +2,8 @@ package exec
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -481,6 +483,60 @@ func TestRerunReplayStopsOnQuotaWhateverTolerance(t *testing.T) {
 			}
 			if len(runner.calls) != 3 {
 				t.Fatalf("process runs = %d, want 3 (act, check, the quota replay): %v", len(runner.calls), runner.calls)
+			}
+			if ctx.StepFailure.Kind != model.FailureQuota || ctx.StepFailure.Origin == nil || ctx.StepFailure.Origin.Quota == nil {
+				t.Fatalf("step failure = %+v, want quota with its crash record", ctx.StepFailure)
+			}
+		})
+	}
+}
+
+// A quota failure on a tolerated member of a replayed container ends the
+// rerun cycle: the container stops at that member, and neither a later
+// member nor the check runs again (ADR-008).
+func TestRerunReplayStopsOnQuotaInsideContainer(t *testing.T) {
+	members := func() []model.Step {
+		return []model.Step{
+			{ID: "a", Mode: model.ModeAutonomous, Prompt: "work", Session: model.SessionNew, ContinueOnFailure: true},
+			{ID: "b", Mode: model.ModeAutonomous, Prompt: "more", Session: model.SessionNew},
+		}
+	}
+	for _, tt := range []struct {
+		name string
+		work model.Step
+	}{
+		{"group", model.Step{ID: "work", Session: model.SessionNew, Steps: members()}},
+		{"loop", model.Step{ID: "work", Loop: &model.Loop{Max: intPtr(1)}, Steps: members()}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			useQuotaClaudeAdapter(t)
+			maxAttempts := 3
+			outer := model.Step{ID: "outer", Session: model.SessionNew, Steps: []model.Step{
+				tt.work,
+				{ID: "check", Command: "exit 1", Repair: &model.Repair{Rerun: "work", Max: &maxAttempts}},
+			}}
+			runner := &mockRunner{results: []ProcessResult{
+				{ExitCode: 0, Stdout: claudeUsageOutput("a first", 0)},
+				{ExitCode: 0, Stdout: claudeUsageOutput("b first", 0)},
+				{ExitCode: 1, Stderr: "check red"},
+				{Started: true, ExitCode: 1, Stdout: "usage limit"},
+				{ExitCode: 0, Stdout: claudeUsageOutput("b again", 0)},
+				{ExitCode: 0, Stdout: "check green"},
+			}}
+			ctx := makeCtx()
+			// A group shares its parent's context, so a replayed group rebuilds the
+			// check's evidence from the run's event log, as in a real run.
+			ctx.SessionDir = t.TempDir()
+			if err := os.WriteFile(filepath.Join(ctx.SessionDir, "events.jsonl"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			outcome, err := DispatchStep(&outer, ctx, runner, &mockGlob{}, &mockLogger{})
+			if err != nil || outcome != OutcomeFailed {
+				t.Fatalf("outcome = %q, err = %v; want failed", outcome, err)
+			}
+			if len(runner.calls) != 4 {
+				t.Fatalf("process runs = %d, want 4 (a, b, check, the quota replay of a): %v", len(runner.calls), runner.calls)
 			}
 			if ctx.StepFailure.Kind != model.FailureQuota || ctx.StepFailure.Origin == nil || ctx.StepFailure.Origin.Quota == nil {
 				t.Fatalf("step failure = %+v, want quota with its crash record", ctx.StepFailure)
