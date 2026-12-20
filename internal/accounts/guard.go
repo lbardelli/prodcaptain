@@ -123,13 +123,14 @@ type hit struct {
 func (g *Guard) hits(path string) []hit {
 	path = absPath(path)
 	paths := []string{path, realPath(path)}
+	ups := [][]step{ancestry(paths[0]), ancestry(paths[1])}
 	var out []hit
 	add := func(f signIn) bool {
 		found := false
 		for _, root := range []string{f.path, realPath(f.path)} {
-			for _, p := range paths {
-				if within(p, root) {
-					rel, _ := filepath.Rel(root, p)
+			rootInfo := statOrNil(root)
+			for i, p := range paths {
+				if rel, ok := relIn(p, ups[i], root, rootInfo); ok {
 					out = append(out, hit{signIn: f, rel: rel})
 					found = true
 				}
@@ -175,7 +176,7 @@ func (g *Guard) CheckReadIn(provider, folder, path string) error {
 		return &GuardError{Op: "read", Path: path, Why: fmt.Sprintf("the sign-in folder %q and the path must be absolute", folder)}
 	}
 	folder, path = filepath.Clean(folder), filepath.Clean(path)
-	if !within(path, folder) {
+	if !insideFS(path, folder) {
 		return &GuardError{Op: "read", Path: path, Why: "it is not in the sign-in folder " + folder}
 	}
 	withFolder := &Guard{accounts: g.accounts, folders: append(slices.Clone(g.folders), signIn{path: folder, provider: provider, why: provider + "'s sign-in folder"})}
@@ -194,7 +195,7 @@ func (g *Guard) ContainsSignIn(dir string) (string, bool) {
 		}
 		for _, p := range []string{f.path, realPath(f.path)} {
 			for _, d := range dirs {
-				if within(p, d) {
+				if insideFS(p, d) {
 					return f.path, true
 				}
 			}
@@ -228,7 +229,7 @@ func (g *Guard) MakeAccountFolder(provider string, n int) (string, error) {
 	// put one sign-in folder inside another.
 	for _, f := range g.folders {
 		for _, pair := range [][2]string{{dir, f.path}, {realPath(dir), realPath(f.path)}} {
-			if pair[0] != pair[1] && (within(pair[0], pair[1]) || within(pair[1], pair[0])) {
+			if !sameFS(pair[0], pair[1]) && (insideFS(pair[0], pair[1]) || insideFS(pair[1], pair[0])) {
 				return "", &GuardError{Op: "create", Path: dir, Why: "it overlaps " + f.why + " " + f.path}
 			}
 		}
@@ -293,7 +294,73 @@ func resolvePath(path string, links int) string {
 	}
 }
 
-// within reports whether path is root or inside it.
+// step is one existing folder or file on a path's way up, as the system
+// finds it.
+type step struct {
+	info os.FileInfo
+	at   string
+}
+
+// ancestry is every existing entry from path up to the file system's root,
+// nearest first.
+func ancestry(path string) []step {
+	var out []step
+	for dir := path; ; dir = filepath.Dir(dir) {
+		if info, err := os.Stat(dir); err == nil {
+			out = append(out, step{info: info, at: dir})
+		}
+		if filepath.Dir(dir) == dir {
+			return out
+		}
+	}
+}
+
+func statOrNil(path string) os.FileInfo {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil
+	}
+	return info
+}
+
+// relIn is path's place inside root, by its spelling, else by the entries
+// on disk: an entry on path's way up (up, from ancestry) that is root itself
+// puts path inside it. So another spelling of a folder, such as ~/.CODEX on a
+// volume that ignores case, still counts as that folder.
+func relIn(path string, up []step, root string, rootInfo os.FileInfo) (string, bool) {
+	if within(path, root) {
+		rel, _ := filepath.Rel(root, path)
+		return rel, true
+	}
+	if rootInfo == nil {
+		return "", false
+	}
+	for _, s := range up {
+		if os.SameFile(s.info, rootInfo) {
+			rel, _ := filepath.Rel(s.at, path)
+			return rel, true
+		}
+	}
+	return "", false
+}
+
+// insideFS reports whether path is root or inside it, by spelling or by the
+// entries on disk.
+func insideFS(path, root string) bool {
+	_, ok := relIn(path, ancestry(path), root, statOrNil(root))
+	return ok
+}
+
+// sameFS reports whether a and b are the same entry, by spelling or on disk.
+func sameFS(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ai, bi := statOrNil(a), statOrNil(b)
+	return ai != nil && bi != nil && os.SameFile(ai, bi)
+}
+
+// within reports whether path is root or inside it, by spelling.
 func within(path, root string) bool {
 	if root == string(filepath.Separator) {
 		return true

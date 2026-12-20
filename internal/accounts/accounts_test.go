@@ -364,6 +364,47 @@ func TestPathGuard(t *testing.T) {
 		t.Error("a write in the folder a relative CODEX_HOME names allowed")
 	}
 
+	// Another spelling of a sign-in folder is the same folder on a volume
+	// that ignores case, as macOS's does by default: a link to ~/.CODEX's
+	// login file, a store spelled ~/.CODEX, and a ProdCaptain folder inside
+	// ~/.CODEX are all guarded as ~/.codex.
+	t.Run("case aliases", func(t *testing.T) {
+		probe := t.TempDir()
+		if err := os.Mkdir(filepath.Join(probe, "CaseProbe"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(probe, "caseprobe")); err != nil {
+			t.Skip("this volume tells names apart by case")
+		}
+		c := newMachine(t)
+		upper := filepath.Join(c.home, ".CODEX")
+		cg := accounts.NewGuard(c.prodcaptain, c.getenv)
+		if err := os.Symlink(filepath.Join(upper, codexLogin), filepath.Join(c.home, ".claude", "projects", "alias.jsonl")); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{filepath.Join(c.home, ".claude", "projects", "alias.jsonl"), filepath.Join(upper, codexLogin)} {
+			if err := cg.CheckRead(path); !errors.As(err, new(*accounts.GuardError)) {
+				t.Errorf("read %s, the Codex login file by another spelling, allowed (%v)", path, err)
+			}
+		}
+		if err := cg.CheckRead(filepath.Join(upper, "sessions", "2026", "r.jsonl")); err != nil {
+			t.Errorf("a rollout under ~/.CODEX/sessions refused: %v", err)
+		}
+		if _, holds := cg.ContainsSignIn(upper); !holds {
+			t.Error("ContainsSignIn didn't find ~/.codex in ~/.CODEX")
+		}
+		before := tree(t, filepath.Join(c.home, ".codex"))
+		if _, err := accounts.Add(filepath.Join(upper, "oldfactory"), c.getenv, accounts.Codex, "", "", qualified); err == nil {
+			t.Error("Add wrote a registry in ~/.CODEX/oldfactory")
+		}
+		if _, err := accounts.Remove(filepath.Join(upper, "oldfactory"), c.getenv, accounts.Codex, 2); err == nil {
+			t.Error("Remove changed a registry in ~/.CODEX/oldfactory")
+		}
+		if got := tree(t, filepath.Join(c.home, ".codex")); got != before {
+			t.Errorf("refused registry changes in ~/.CODEX wrote in ~/.codex:\nbefore:\n%s\nafter:\n%s", before, got)
+		}
+	})
+
 	// An allowed folder may link to state outside every sign-in folder, as
 	// the eval sandbox's persisted projects store does, and an allowed file
 	// to the operator's dotfiles; neither may lead into a sign-in folder.
