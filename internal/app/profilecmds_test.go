@@ -35,6 +35,10 @@ func TestProfileAndConfigCommands(t *testing.T) {
 		{"profile show", sub, "", []string{`"id":"sample"`, `"reviewer":{"cli":"codex","model":"a-model","effort":"high"}`}},
 		{"profile show sample", home, "", []string{`"id":"sample"`}},
 		{"config set roles.reviewer.model ''", home, "", []string{`"value":null`}},
+		{"config set models.codex.gpt-6.2-sol.efforts low,high", home, "", []string{`"key":"models.codex.gpt-6.2-sol.efforts","value":["low","high"]`}},
+		{"config set models.codex.gpt-6.2-sol.family acme", home, KindInvalidInput, []string{`"path":"$.models.codex[0].family"`}},
+		{"config get models.codex", home, "", []string{`"value":[{"id":"gpt-6.2-sol","efforts":["low","high"]}]`}},
+		{"config get", home, "", []string{`"models":{"codex":[{"id":"gpt-6.2-sol","efforts":["low","high"]}]}`}},
 		{"profile show", home, KindInvalidInput, []string{"prodcaptain profile show <id>"}},
 		{"profile show sample --network deps", home, KindInvalidInput, []string{"usage:"}},
 		{"profile import", home, KindInvalidInput, []string{"usage:"}},
@@ -64,9 +68,13 @@ func TestProfileAndConfigCommands(t *testing.T) {
 
 	// People get the same facts as text.
 	_, stdout, _ := invoke(t, "darwin", "arm64", vars, sub, "profile", "show")
-	for _, want := range []string{"sample.json\n", `"version": 1`, "\nroles.reviewer.effort = high\n", "\nbudgets.remediation = 2\n"} {
+	for _, want := range []string{"sample.json\n", `"version": 1`, "\nroles.reviewer.effort = high\n", "\nbudgets.remediation = 2\n", "\nmodels.codex.gpt-6.2-sol = efforts low,high\n"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("profile show printed %q; want it to hold %q", stdout, want)
 		}
+	}
+	_, stdout, _ = invoke(t, "darwin", "arm64", vars, home, "config", "get", "models.codex")
+	if want := "models.codex.gpt-6.2-sol = efforts low,high\n"; stdout != want {
+		t.Errorf("config get models.codex printed %q; want %q", stdout, want)
 	}
 }

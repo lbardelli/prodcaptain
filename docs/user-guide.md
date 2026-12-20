@@ -101,6 +101,7 @@ The reviewer runs on Codex by default, so `develop-issue` and `review-pr` need i
 prodcaptain account status [<provider> [<n>]] [--json]
 prodcaptain account add <provider> [--label <label>] [--billing subscription|api] [--json]
 prodcaptain account remove <provider> <n> [--json]
+prodcaptain account order <provider> <n> [<n>...] [--json]
 prodcaptain account login <provider> <n>
 ```
 
@@ -112,6 +113,7 @@ Each provider, `claude` or `codex`, can have up to three accounts. An account is
 - **A provider that isn't qualified** has only account 1 to work with. If `config.json` lists another account for it, `account login` refuses that account, and `account status` lists it as refused without running the CLI. Both point you at `prodcaptain account remove <provider> <n>`.
 - **`account login`** runs the CLI's own login, `claude auth login` or `codex login`, in your terminal, with that account's folder variable. Sign in there as you normally would. It makes account 2 or 3's folder again if it is missing.
 - **`account status`** runs `claude auth status` or `codex login status` for each account, with that account's folder variable, and prints whether it is signed in. It runs each CLI with updates disabled, as runs do, and without the API-billing variables, so it shows the sign-in the folder holds.
+- **`account order`** sets the order in which runs use a provider's accounts: name each of its accounts once, first to last, such as `prodcaptain account order codex 2 1`. A list that leaves one out or names one twice is refused and changes nothing. A run already started keeps the order it pinned.
 - **`account remove`** takes account 2 or 3 off the list. Its folder, and the sign-in in it, stay as they are: ProdCaptain never deletes anything in a sign-in folder. Sign out with the CLI first, or delete the folder yourself.
 - **What ProdCaptain never touches.** It writes nothing inside a sign-in folder: `~/.claude`, `~/.claude.json`, `~/.codex`, the folders `CLAUDE_CONFIG_DIR` and `CODEX_HOME` name, and every account folder. The only reads it makes there are the ones a run needs to follow its agents: Claude's transcripts under `projects/` and its `settings.json`, and Codex's rollouts under `sessions/`. `projects/`, `sessions/` and `settings.json` may link to a folder or file of yours outside every sign-in folder, such as a persisted projects store or your dotfiles. A link that leads to any other entry of a sign-in folder, its own or another one's, is refused, not followed. It never reads a login file, Codex's `config.toml` or your keychain.
 - **Other people's accounts.** Anthropic's and OpenAI's consumer terms forbid sharing a login. A provider can suspend an account that someone other than its owner uses, and that risk falls on the owner. Add only accounts of your own.
@@ -163,6 +165,9 @@ prodcaptain config get budgets.research
 prodcaptain config set roles.reviewer.effort high
 prodcaptain config set budgets.research 4
 prodcaptain config set budgets.research ""
+prodcaptain config set models.codex.gpt-6.2-sol.efforts low,medium,high
+prodcaptain config set models.codex.gpt-6.2-sol.family openai
+prodcaptain config get models.codex
 ```
 
 `config get` shows your setting, or the default when there is none. An empty value removes a setting.
@@ -171,7 +176,13 @@ prodcaptain config set budgets.research ""
   - `cli`: `claude` or `codex`. The default is `codex` for the reviewer and `claude` for every other role.
   - `model` and `effort`: when not set, the CLI uses its own default. An effort is `low`, `medium`, `high` or `xhigh`; `run` and `rerun` refuse any other, and create no run.
   - `label`: a name for the sign-in, shown to you only.
-- **Budgets:** `budgets.<name>`, how often a loop may run. Each has a fixed ceiling, and a higher value is refused.
+- **Models:** `models.<provider>.<id>.<field>`, one list per provider (`claude` or `codex`) of the models you pick from. The list starts empty: add a model by setting one of its fields, and it goes last. The fields are:
+  - `label`: a name shown to you;
+  - `efforts`: the efforts the model supports, comma-separated, from `low`, `medium`, `high` and `xhigh`. A role on a listed model may use only one of them, so `config set` refuses a role effort the model doesn't support, and a model the list gives the other provider. Change the effort before the model when the new model doesn't support the old effort. A model you haven't listed, or listed with no efforts, isn't checked: its CLI accepts or refuses it.
+  - `family`: `anthropic`, `openai` or `google`. Review independence compares the reviewer's and the challenger's families (see [Readiness and independence](#readiness-and-independence)); without one listed, the family is told from the model's ID, and an ID it can't place counts as reduced.
+
+  `config set models.<provider>.<id> ""` removes a model, and an empty field value removes that field.
+- **Budgets:** `budgets.<name>`, how often a loop may run. Each has a fixed ceiling, and a higher value is refused, wherever it is set, so no loop ever runs past its ceiling.
 
   | Budget | Default | Ceiling |
   | --- | --- | --- |
@@ -182,9 +193,9 @@ prodcaptain config set budgets.research ""
   | `milestone_issues` | 100 | 100 |
   | `quota_retries` | 3 | 10 |
 
-A profile can set the same `roles` and `budgets`. Each field is decided on its own: the profile first, then your settings, then the default. So a profile that sets only the reviewer's `cli` keeps the `model` from your settings.
+A profile can set the same `roles`, `budgets` and `models`. Each role field and budget is decided on its own: the profile first, then your settings, then the default. So a profile that sets only the reviewer's `cli` keeps the `model` from your settings. A provider's model list is taken whole: a profile that lists `codex` models replaces your `codex` list for that project, and keeps your `claude` list. The roles are then checked against the lists, so `run` refuses a profile whose role effort its listed model doesn't support.
 
-A run pins these values when it starts (see [Runs](#runs)). A change to your settings or the profile applies to the next run, never to one already started.
+A run pins these values when it starts (see [Runs](#runs)), the model lists included. A change to your settings or the profile applies to the next run, never to one already started. A role's model or effort changed on resume is checked against the run's pinned lists.
 
 `PRODCAPTAIN_HOME` replaces `~/.prodcaptain` in every path above. It must be an absolute path outside every sign-in folder, and `HOME`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` must be absolute when set: otherwise every command that uses ProdCaptain's folder refuses to start, as `invalid_input`, before it writes anything, and `doctor` reports the same problem with the same fix.
 
@@ -293,7 +304,7 @@ When it is ready, the run writes `readiness.json` and posts one readiness commen
 
 The comment is posted once: it carries the marker `<!-- factory:<run>:<step>:<attempt> -->`, and a resumed, re-run or lost run finds it by that marker instead of posting another.
 
-**Independence** says whether the reviewer and the challenger ran models of different families, so that one model's blind spot isn't checked by the same model. It is decided by each one's model, never by its CLI, and case doesn't matter: a model whose name contains `claude`, or starts with `opus`, `sonnet`, `haiku` or `fable`, is Anthropic's; one starting with `gpt`, `chatgpt` or `o` and a digit, or containing `codex`, is OpenAI's; one starting with `gemini` is Google's. The run writes it to `independence.json`.
+**Independence** says whether the reviewer and the challenger ran models of different families, so that one model's blind spot isn't checked by the same model. It is decided by each one's model, never by its CLI. A model the run's model lists give a `family` (see [Settings and budgets](#settings-and-budgets)) has that family. Otherwise, and case doesn't matter, a model whose name contains `claude`, or starts with `opus`, `sonnet`, `haiku` or `fable`, is Anthropic's; one starting with `gpt`, `chatgpt` or `o` and a digit, or containing `codex`, is OpenAI's; one starting with `gemini` is Google's. The run writes it to `independence.json`.
 
 - **Independent:** the two models are of different families.
 - **Reduced:** they share a family, or a family can't be determined. A role with no `model` set runs its CLI's default model, whose family ProdCaptain can't know, so it is reduced. To get an independent review, set `roles.reviewer.model` and `roles.challenger.model` (see [Settings and budgets](#settings-and-budgets)) to models of different families.
@@ -315,7 +326,7 @@ This build ships three workflows: [`run-skill`](#running-one-skill), [`develop-i
 - **Where it lives.** `run` creates the run's folder, `~/.prodcaptain/runs/<project>/<run-id>/`, before anything runs. It holds:
   - `run.json`: the workflow, its parameters, the ProdCaptain version, the project, the worktree and, for a re-run, the run it re-runs. It is written once.
   - `snapshot/`: a copy of the workflows, skills and schemas the run uses, with `manifest.json` giving each file's sha256. The run always executes from this copy, so upgrading ProdCaptain never changes a run already started.
-  - `pins.json`: the agent of each role (CLI, model, effort), each provider's accounts in their order of use, and every budget, as your settings and the profile give them at the start, and the profile's sha256. A later change is added to its `changes` list; nothing is overwritten.
+  - `pins.json`: the agent of each role (CLI, model, effort), each provider's accounts in their order of use, every budget and each provider's model list, as your settings and the profile give them at the start, and the profile's sha256. A later change is added to its `changes` list; nothing is overwritten.
   - `state.json` (where the run is), `events.jsonl` (what happened), `metrics.json` (time and usage per step), `steps/` (each step's larger inputs and outputs) and `driver.log` (the driver's output).
 
   Run folders are kept until you delete them.

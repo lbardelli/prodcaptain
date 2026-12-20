@@ -21,15 +21,19 @@ import (
 // PinsFile is a run's pins, in its run folder.
 const PinsFile = "pins.json"
 
-// Pins are the selections a run starts with (ADR-003, P4): each role's agent
-// and every loop budget, resolved once from the merged settings and profile,
-// and the sha256 of the profile they came from. The first version is written
-// before the first step. A later change is appended to Changes, and the rest
-// is never rewritten.
+// Pins are the selections a run starts with (ADR-003, P4): each role's agent,
+// every loop budget and each provider's model list, resolved once from the
+// merged settings and profile, and the sha256 of the profile they came from.
+// The first version is written before the first step. A later change is
+// appended to Changes, and the rest is never rewritten.
 type Pins struct {
-	Roles         map[string]config.RolePin `json:"roles"`
-	Budgets       map[string]int            `json:"budgets"`
-	ProfileSHA256 string                    `json:"profile_sha256"`
+	Roles   map[string]config.RolePin `json:"roles"`
+	Budgets map[string]int            `json:"budgets"`
+	// Models are each provider's model list, as the run started with it: a
+	// later change of a role's model or effort is checked against it, and
+	// review independence takes a listed model's family from it.
+	Models        map[string][]Model `json:"models,omitempty"`
+	ProfileSHA256 string             `json:"profile_sha256"`
 	// CLIs are the agent CLIs the run launches, by provider: the path, the
 	// version and where it came from (agentcli.Resolve, ADR-015). A provider
 	// the run found no CLI for has none, and its launch fails.
@@ -113,6 +117,9 @@ type PinChange struct {
 // profile file as it was read.
 func NewPins(resolved Layer, profileDoc []byte) Pins {
 	p := Pins{Roles: map[string]config.RolePin{}, Budgets: maps.Clone(resolved.Budgets), Changes: []PinChange{}}
+	if len(resolved.Models) > 0 {
+		p.Models = maps.Clone(resolved.Models)
+	}
 	if p.Budgets == nil {
 		p.Budgets = map[string]int{}
 	}
@@ -251,7 +258,20 @@ func (p Pins) withChanges(cs []PinChange, skipRecorded bool) (Pins, error) {
 	if _, err := config.FromPins(current.Roles); err != nil {
 		return p, err
 	}
+	for _, name := range slices.Sorted(maps.Keys(current.Roles)) {
+		r := current.Roles[name]
+		if err := checkModel(p.Models, name, r.Provider, r.Model, r.Effort); err != nil {
+			return p, err
+		}
+	}
 	return p, nil
+}
+
+// Family is the family the run's model lists give provider's model, "" when
+// the lists don't name one.
+func (p Pins) Family(provider, model string) string {
+	m, _ := Listed(p.Models, provider, model)
+	return m.Family
 }
 
 // StepRoleKey is the key of a change that runs the step at path, its step IDs
@@ -282,7 +302,7 @@ func (p Pins) PendingStepRole(applied int) (path, role string) {
 
 // Effective are the pins with every change applied, in order.
 func (p Pins) Effective() Pins {
-	out := Pins{Roles: maps.Clone(p.Roles), Budgets: maps.Clone(p.Budgets), ProfileSHA256: p.ProfileSHA256, CLIs: maps.Clone(p.CLIs), Accounts: maps.Clone(p.Accounts), Changes: slices.Clone(p.Changes)}
+	out := Pins{Roles: maps.Clone(p.Roles), Budgets: maps.Clone(p.Budgets), Models: maps.Clone(p.Models), ProfileSHA256: p.ProfileSHA256, CLIs: maps.Clone(p.CLIs), Accounts: maps.Clone(p.Accounts), Changes: slices.Clone(p.Changes)}
 	if out.Roles == nil {
 		out.Roles = map[string]config.RolePin{}
 	}

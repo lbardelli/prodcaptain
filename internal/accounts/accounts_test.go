@@ -1,6 +1,7 @@
 package accounts_test
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -664,5 +665,85 @@ func TestAccountAddAndRemove(t *testing.T) {
 	}
 	if _, err := accounts.Load(m.prodcaptain); err == nil {
 		t.Fatal("Load took an account whose folder is ~/.codex")
+	}
+}
+
+// account order sets the order of use: every account of the provider, each
+// once. Account 1 moved from first is listed in config.json; moved back, it
+// comes first again. A wrong list is refused and changes nothing, and the
+// other provider and the settings stay as they are.
+func TestAccountOrder(t *testing.T) {
+	m := newMachine(t)
+	if err := profile.Set(m.prodcaptain, "roles.reviewer.model", "a-model"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := accounts.Add(m.prodcaptain, m.getenv, accounts.Codex, "", "", qualified); err != nil {
+			t.Fatal(err)
+		}
+	}
+	order := func(provider string) []int {
+		t.Helper()
+		all, err := accounts.Load(m.prodcaptain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ns []int
+		for i, a := range accounts.Of(all, provider) {
+			if a.Order != i+1 {
+				t.Fatalf("%s account %d has order %d, at place %d", provider, a.N, a.Order, i+1)
+			}
+			ns = append(ns, a.N)
+		}
+		return ns
+	}
+
+	got, err := accounts.SetOrder(m.prodcaptain, m.getenv, accounts.Codex, []int{3, 1, 2})
+	if err != nil || len(got) != 3 || got[0].N != 3 || got[1].N != 1 || got[2].N != 2 {
+		t.Fatalf("SetOrder(3, 1, 2) = %+v, %v", got, err)
+	}
+	if ns := order(accounts.Codex); !slices.Equal(ns, []int{3, 1, 2}) {
+		t.Fatalf("codex order = %v; want 3, 1, 2", ns)
+	}
+	before, err := os.ReadFile(profile.SettingsPath(m.prodcaptain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, refused := range [][]int{{3, 1}, {3, 1, 1}, {3, 1, 2, 2}, {1, 2, 4}, {}} {
+		if _, err := accounts.SetOrder(m.prodcaptain, m.getenv, accounts.Codex, refused); err == nil {
+			t.Errorf("SetOrder(%v) was taken", refused)
+		}
+	}
+	if _, err := accounts.SetOrder(m.prodcaptain, m.getenv, "gemini", []int{1}); err == nil {
+		t.Error("SetOrder took an unknown provider")
+	}
+	if after, err := os.ReadFile(profile.SettingsPath(m.prodcaptain)); err != nil || string(after) != string(before) {
+		t.Fatalf("a refused order changed config.json (%v)", err)
+	}
+
+	if _, err := accounts.SetOrder(m.prodcaptain, m.getenv, accounts.Codex, []int{1, 2, 3}); err != nil {
+		t.Fatal(err)
+	}
+	if ns := order(accounts.Codex); !slices.Equal(ns, []int{1, 2, 3}) {
+		t.Fatalf("codex order = %v; want 1, 2, 3", ns)
+	}
+	// A provider with account 1 only takes the one order there is, and
+	// config.json needs no entry for it.
+	if _, err := accounts.SetOrder(m.prodcaptain, m.getenv, accounts.Claude, []int{1}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := profile.SettingsValue(m.prodcaptain, "accounts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed []accounts.Account
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(listed, func(a accounts.Account) bool { return a.Provider == accounts.Claude }) {
+		t.Errorf("config.json lists claude accounts: %+v", listed)
+	}
+	if settings, err := profile.LoadSettings(m.prodcaptain); err != nil || settings.Roles["reviewer"].Model != "a-model" {
+		t.Fatalf("account order lost a setting: %+v, %v", settings, err)
 	}
 }

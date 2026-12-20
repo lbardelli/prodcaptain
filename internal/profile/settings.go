@@ -8,6 +8,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+
+	"prodcaptain/internal/schema"
 )
 
 // settingsPath is the user settings file. It applies to every project.
@@ -35,20 +37,19 @@ func parseSettings(path string, data []byte) (Layer, error) {
 }
 
 // Set changes one user setting; an empty value removes it. A change that would
-// leave the file invalid, such as a budget above its ceiling, is refused and
-// writes nothing. The file's other keys, such as the accounts, stay as they
-// are.
+// leave the file invalid, such as a budget above its ceiling, or a role on an
+// effort its listed model doesn't support, is refused and writes nothing. The
+// file's other keys, such as the accounts, stay as they are.
 func Set(home, key, value string) error {
 	return UpdateSettings(home, func(doc map[string]json.RawMessage) error {
 		var l Layer
-		if raw, ok := doc["roles"]; ok {
-			if err := json.Unmarshal(raw, &l.Roles); err != nil {
-				return err
-			}
-		}
-		if raw, ok := doc["budgets"]; ok {
-			if err := json.Unmarshal(raw, &l.Budgets); err != nil {
-				return err
+		// The file's keys that hold its Layer.
+		fields := map[string]any{"roles": &l.Roles, "budgets": &l.Budgets, "models": &l.Models}
+		for k, into := range fields {
+			if raw, ok := doc[k]; ok {
+				if err := json.Unmarshal(raw, into); err != nil {
+					return err
+				}
 			}
 		}
 		if err := l.set(key, value); err != nil {
@@ -58,12 +59,19 @@ func Set(home, key, value string) error {
 		if err != nil {
 			return err
 		}
+		if err := schema.Validate(nil, "settings", data); err != nil {
+			return err
+		}
+		if _, err := Resolve(Layer{}, Layer{}, l); err != nil {
+			return err
+		}
 		var layer map[string]json.RawMessage
 		if err := json.Unmarshal(data, &layer); err != nil {
 			return err
 		}
-		delete(doc, "roles")
-		delete(doc, "budgets")
+		for k := range fields {
+			delete(doc, k)
+		}
 		maps.Copy(doc, layer)
 		return nil
 	})

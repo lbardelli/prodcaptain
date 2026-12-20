@@ -468,7 +468,7 @@ func bfProfile(c *checker, n node) {
 // format left open are closed here.
 func profile1(c *checker, n node) {
 	c.profile(n, profileFormat{
-		keys:      []string{"version", "budgets", "doc_triage_max_items"},
+		keys:      []string{"version", "budgets", "models", "doc_triage_max_items"},
 		checkKeys: []string{"network"},
 		roles:     allRoles,
 	})
@@ -478,6 +478,7 @@ func profile1(c *checker, n node) {
 	nonblank := func(v node) { c.nonblank(v) }
 	count := func(v node) { c.integer(v, 1) }
 	opt(n, "budgets", c.budgets)
+	opt(n, "models", c.models)
 	opt(n, "doc_triage_max_items", count)
 	opt(n, "require_contract_approval", c.isBool)
 	opt(n, "identity_terms", c.nonblankList)
@@ -520,9 +521,10 @@ func profile1(c *checker, n node) {
 // settings checks the user settings, which apply to every project: a profile's
 // roles and budgets, with no layer below them but the built-in defaults.
 func settings(c *checker, n node) {
-	c.only(n, "roles", "budgets", "accounts")
+	c.only(n, "roles", "budgets", "models", "accounts")
 	opt(n, "roles", func(v node) { c.roleLayer(v, allRoles, "claude", "codex") })
 	opt(n, "budgets", c.budgets)
+	opt(n, "models", c.models)
 	opt(n, "accounts", c.accounts)
 }
 
@@ -552,6 +554,44 @@ func (c *checker) accounts(n node) {
 		c.integer(a.at("order"), 1)
 	}
 	c.distinct(n.items(), "provider", "n")
+}
+
+// Providers are the agent CLIs a model list may name.
+var Providers = []string{"claude", "codex"}
+
+// Efforts are the reasoning efforts a role may run at.
+var Efforts = []string{"low", "medium", "high", "xhigh"}
+
+// ModelFamilies are the families a listed model may name: review independence
+// compares them.
+var ModelFamilies = []string{"anthropic", "openai", "google"}
+
+// models checks a model list: by provider, each model's ID, its label, the
+// efforts it supports and its family.
+func (c *checker) models(n node) {
+	if !c.only(n, Providers...) {
+		return
+	}
+	for _, provider := range n.keys() {
+		list := n.at(provider)
+		c.array(list)
+		for _, m := range list.items() {
+			if !c.only(m, "id", "label", "efforts", "family") {
+				continue
+			}
+			c.nonblank(m.at("id"))
+			opt(m, "label", c.isString)
+			opt(m, "efforts", func(v node) {
+				c.array(v)
+				for _, e := range v.items() {
+					c.oneOf(e, Efforts...)
+				}
+				c.distinct(v.items())
+			})
+			opt(m, "family", func(v node) { c.oneOf(v, ModelFamilies...) })
+		}
+		c.distinct(list.items(), "id")
+	}
 }
 
 // Budget is how often a loop may run: by default, and at most.

@@ -239,6 +239,58 @@ func Remove(home string, getenv func(string) string, provider string, n int) (Ac
 	return removed, err
 }
 
+// SetOrder sets the order in which runs use provider's accounts: order names
+// each of its accounts once, first to last. Account 1 is listed in config.json
+// when it no longer comes first. It returns provider's accounts in their new
+// order.
+func SetOrder(home string, getenv func(string) string, provider string, order []int) ([]Account, error) {
+	if !slices.Contains(Providers, provider) {
+		return nil, fmt.Errorf("unknown provider %q: an account is claude or codex", provider)
+	}
+	home = absPath(home)
+	var mine []Account
+	err := update(home, NewGuard(home, getenv), func(listed []Account) ([]Account, error) {
+		all, err := complete(home, listed)
+		if err != nil {
+			return nil, err
+		}
+		mine = Of(all, provider)
+		have := make([]int, len(mine))
+		for i, a := range mine {
+			have[i] = a.N
+		}
+		if !slices.Equal(slices.Sorted(slices.Values(order)), slices.Sorted(slices.Values(have))) {
+			return nil, fmt.Errorf("%s has the accounts %s: name each of them once, in the order to use them, not %s", provider, numbers(have), numbers(order))
+		}
+		for i := range mine {
+			mine[i].Order = slices.Index(order, mine[i].N) + 1
+		}
+		slices.SortFunc(mine, func(a, b Account) int { return cmp.Compare(a.Order, b.Order) })
+		out := slices.DeleteFunc(slices.Clone(listed), func(a Account) bool { return a.Provider == provider })
+		for _, a := range mine {
+			// Account 1 first needs no entry: that is its default.
+			if a.N == 1 && a.Order == 1 && !slices.ContainsFunc(listed, func(l Account) bool { return l.Provider == provider && l.N == 1 }) {
+				continue
+			}
+			out = append(out, a)
+		}
+		return out, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return mine, nil
+}
+
+// numbers is ns, comma-separated.
+func numbers(ns []int) string {
+	s := make([]string, len(ns))
+	for i, n := range ns {
+		s[i] = strconv.Itoa(n)
+	}
+	return strings.Join(s, ", ")
+}
+
 // update changes the listed accounts in config.json, under its lock. The
 // guard refuses first when config.json, its lock or their folder is in a
 // sign-in folder, so a refused change creates nothing there.

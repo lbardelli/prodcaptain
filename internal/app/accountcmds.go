@@ -27,6 +27,7 @@ const accountUsage = `usage:
   prodcaptain account status [<provider> [<n>]] [--json]
   prodcaptain account add <provider> [--label <label>] [--billing subscription|api] [--json]
   prodcaptain account remove <provider> <n> [--json]
+  prodcaptain account order <provider> <n> [<n>...] [--json]
   prodcaptain account login <provider> <n>`
 
 // statusTimeout bounds one account's sign-in status command.
@@ -64,7 +65,7 @@ func (a *app) unqualified(provider string, n int) *Error {
 		Next: fmt.Sprintf("prodcaptain account remove %s %d", provider, n)}
 }
 
-// account runs `prodcaptain account login|status|add|remove` (ADR-008). Sign-in
+// account runs `prodcaptain account login|status|add|remove|order` (ADR-008). Sign-in
 // and status go only through the CLI's own commands, run with the account's
 // sign-in folder variable; ProdCaptain never opens a file in a sign-in folder.
 func (a *app) account(args []string) (any, error) {
@@ -98,8 +99,39 @@ func (a *app) account(args []string) (any, error) {
 			return nil, err
 		}
 		return a.accountLogin(home, provider, n)
+	case "order":
+		return a.accountOrder(home, args[1:])
 	}
 	return nil, errf(KindInvalidInput, "%s", accountUsage)
+}
+
+// accountOrder runs `prodcaptain account order <provider> <n>...`: the order in
+// which the next runs use provider's accounts. A run started already keeps
+// the order it pinned.
+func (a *app) accountOrder(home string, args []string) (any, error) {
+	if len(args) < 2 || !slices.Contains(accounts.Providers, args[0]) {
+		return nil, errf(KindInvalidInput, "%s", accountUsage)
+	}
+	order := make([]int, len(args)-1)
+	for i, s := range args[1:] {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 || n > accounts.MaxPerProvider {
+			return nil, errf(KindInvalidInput, "an account number is 1 to %d, not %q", accounts.MaxPerProvider, s)
+		}
+		order[i] = n
+	}
+	mine, err := accounts.SetOrder(home, a.env.getenv, args[0], order)
+	if err != nil {
+		return nil, &Error{Kind: KindAccountRefused, Message: err.Error()}
+	}
+	for _, acct := range mine {
+		label := ""
+		if acct.Label != "" {
+			label = " (" + acct.Label + ")"
+		}
+		a.text("%d. %s account %d%s", acct.Order, acct.Provider, acct.N, label)
+	}
+	return mine, nil
 }
 
 // accountArgs reads <provider> <n>.
