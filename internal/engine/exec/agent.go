@@ -154,9 +154,18 @@ func ExecuteAgentStep(
 	runner ProcessRunner,
 	log Logger,
 ) (StepOutcome, error) {
+	return executeAgentStep(step, ctx, runner, log, false)
+}
+
+// executeAgentStep is ExecuteAgentStep. With fresh, the step starts a new
+// session whatever its session setting: it runs again on another account
+// after a usage limit (ADR-008).
+func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner ProcessRunner, log Logger, fresh bool) (StepOutcome, error) {
 	if step.Prompt == "" {
 		return OutcomeFailed, nil
 	}
+	// The step as the workflow gives it, for a run on another account.
+	given := *step
 	// The step resume --role named, and only it, runs as that role, once.
 	if ctx.ResumeRole != "" && stepPathString(ctx, step) == ctx.ResumeRolePath {
 		ctx.StepRole = ctx.ResumeRole
@@ -200,18 +209,19 @@ func ExecuteAgentStep(
 	}
 
 	// The launch check runs before the session is resolved: the variables it
-	// drops decide the sign-in folder that holds the step's sessions (E5).
-	var launchDrop []string
+	// drops and the account it runs on decide the sign-in folder that holds
+	// the step's sessions (E5, ADR-008).
+	var launch model.AgentLaunch
 	if ctx.AgentLaunch != nil {
-		drop, launchErr := ctx.AgentLaunch(ctx.Context(), resolveCLIName(profile))
+		var launchErr error
+		launch, launchErr = ctx.AgentLaunch(ctx.Context(), resolveCLIName(profile))
 		if launchErr != nil {
 			emitAgentPreStartFailure(ctx, prefix, startTime, step, launchErr.Error(), log)
 			return OutcomeFailed, nil
 		}
-		launchDrop = drop
 	}
 
-	adapter, cliName, sessionID, isResume, err := resolveAdapterAndSession(step, ctx, profile, launchDrop)
+	adapter, cliName, sessionID, isResume, err := resolveAdapterAndSession(step, ctx, profile, launch, fresh)
 	if err != nil {
 		emitAgentFailure(ctx, prefix, startTime, string(mode), step, err.Error(), log)
 		return OutcomeFailed, nil
@@ -233,6 +243,9 @@ func ExecuteAgentStep(
 		emitAgentPreStartFailure(ctx, prefix, startTime, step, argsErr.Error(), log)
 		return OutcomeFailed, nil
 	}
+	// The agent, and any probe of its account, runs on the launch's account.
+	spawnEnv = append(spawnEnv, launch.Env...)
+	owner := sessionOwner(cliName, launch.Account)
 
 	var before readOnlyStart
 	if step.ReadOnly != nil {
@@ -251,7 +264,7 @@ func ExecuteAgentStep(
 
 	// Persist knowable session IDs before spawn so interruption cannot orphan
 	// the native session. CLI-assigned IDs are stored after discovery instead.
-	recordSessionOnSpawn(step, ctx, sessionID, cliName, isResume)
+	recordSessionOnSpawn(step, ctx, sessionID, owner, isResume)
 
 	agentInvocation := buildWorkflowAgentInvocation(
 		step, ctx, adapter, args, spawnEnv, prefix, invocationContext, cliName, resolvedModel, profile.Effort, sessionID, isResume, log,
@@ -259,7 +272,7 @@ func ExecuteAgentStep(
 		thenCall(intakeDelivery.Started, agentStarted(ctx, step, cliName, resolvedModel)),
 	)
 	// InvokeAgent passes DropEnv to both the headless and the direct spawn.
-	agentInvocation.DropEnv = append(append([]string(nil), agentInvocation.DropEnv...), launchDrop...)
+	agentInvocation.DropEnv = append(append([]string(nil), agentInvocation.DropEnv...), launch.Drop...)
 	invocation, runErr := InvokeAgent(agentInvocation, runner, log)
 	if step.ReadOnly != nil {
 		if runErr == nil {
@@ -275,6 +288,7 @@ func ExecuteAgentStep(
 		// Whatever the outcome: only the checked answer is kept.
 		removeStagedAnswer(step)
 	}
+	switched := switchAccount(ctx, &launch, &invocation, runErr, log)
 	if runErr == nil {
 		if step.Capture != "" {
 			captureAgentResponse(step, ctx, invocation.Response)
@@ -288,7 +302,71 @@ func ExecuteAgentStep(
 			}
 		}
 	}
-	return finishAgentStep(ctx, prefix, startTime, step, cliName, sessionID, invocationContext, isResume, &invocation, runErr, log)
+	outcome, err := finishAgentStep(ctx, prefix, startTime, step, cliName, owner, sessionID, invocationContext, isResume, &invocation, runErr, log)
+	if switched == nil {
+		return outcome, err
+	}
+	// The step runs again on the next account, in a new session: no account
+	// continues a session another started (ADR-008).
+	emitAudit(ctx, audit.Event{
+		Timestamp: formatAuditTimestamp(time.Now()), Prefix: prefix, Type: audit.EventAccountSwitched,
+		Data: map[string]any{"provider": cliName, "from": switched.From, "to": switched.To, "reason": switched.Reason},
+	})
+	log.Printf("%s: %s\n", prefix, switched.Reason)
+	ctx.StepFailure = model.StepFailure{}
+	again := given
+	if again.ReadOnly == nil {
+		// An edit step continues from the edits the earlier attempt left. It
+		// is told of the last switch only.
+		again.Prompt, _, _ = strings.Cut(again.Prompt, switchNoteStart)
+		again.Prompt += fmt.Sprintf(switchNoteStart+switchNote, cliName, switched.From, switched.To)
+	}
+	return executeAgentStep(&again, ctx, runner, log, true)
+}
+
+// switchNoteStart and switchNote are what an edit step that runs again on
+// another account is told: the provider and the two accounts.
+const (
+	switchNoteStart = "\n\nNote: an earlier attempt at this step, on "
+	switchNote      = "%s account %d, was interrupted when the account hit its usage limit. " +
+		"It may have left partial edits in the worktree. This attempt runs on account %d, in a new session: check what is there, and continue from it.\n"
+)
+
+// switchAccount asks the launch's account whether the step runs again on
+// another account, when its agent stopped on a usage limit, and returns the
+// switch it recorded; nil when there is none. With no account left, the
+// quota names the earliest reset of the accounts the run may use, when one
+// is known. A switch that fails is logged, and the step fails as quota.
+func switchAccount(ctx *model.ExecutionContext, launch *model.AgentLaunch, invocation *AgentInvocationResult, runErr error, log Logger) *model.AccountSwitch {
+	if runErr != nil || invocation.Quota == nil || launch.Switch == nil {
+		return nil
+	}
+	switched, err := launch.Switch(ctx.Context(), *invocation.Quota)
+	if err != nil {
+		log.Errorf("the account switch after a usage limit failed, so the run stops on it: %v", err)
+		return nil
+	}
+	if switched.To > 0 {
+		return &switched
+	}
+	// With no account left, the park names the reset the switch named, none
+	// when it named none: a reset the CLI gave that has already passed is
+	// never named.
+	if invocation.Quota.Structured {
+		q := *invocation.Quota
+		q.ResetsAt = switched.ResetsAt
+		invocation.Quota = &q
+	}
+	return nil
+}
+
+// sessionOwner is who a session belongs to: its CLI, and its account when
+// that is not account 1. Only the same owner continues a session.
+func sessionOwner(cli string, account int) string {
+	if account <= 1 {
+		return cli
+	}
+	return fmt.Sprintf("%s@%d", cli, account)
 }
 
 func finishAgentStep(
@@ -296,14 +374,14 @@ func finishAgentStep(
 	prefix string,
 	startTime time.Time,
 	step *model.Step,
-	cliName, sessionID string,
+	cliName, owner, sessionID string,
 	invocationContext agentcli.InvocationContext,
 	isResume bool,
 	invocation *AgentInvocationResult,
 	runErr error,
 	log Logger,
 ) (StepOutcome, error) {
-	discoveredID := storeDiscoveredSession(step, ctx, invocation.DiscoveredSessionID, cliName, isResume, log)
+	discoveredID := storeDiscoveredSession(step, ctx, invocation.DiscoveredSessionID, owner, isResume, log)
 	if runErr == nil && (invocation.Outcome == OutcomeSuccess || (invocation.Quota == nil && ToleratedFailure(ctx, step, invocation.Outcome))) {
 		// The step completed, a tolerated failure included, as the runner
 		// counts it: later steps and loop iterations may continue its session.
@@ -496,18 +574,27 @@ func resolveModeFromProfile(step *model.Step, profile *config.ResolvedAgent) mod
 // resolveAdapterAndSession returns the CLI adapter, name, session ID, and
 // whether the session is a resume (vs. fresh). For fresh Claude sessions, a
 // new UUID is generated so the runner knows the session ID deterministically.
+// With fresh, the step continues no session: neither the one its session
+// setting names nor one its earlier attempt started (ADR-008).
 func resolveAdapterAndSession(
-	step *model.Step, ctx *model.ExecutionContext, profile *config.ResolvedAgent, launchDrop []string,
+	step *model.Step, ctx *model.ExecutionContext, profile *config.ResolvedAgent, launch model.AgentLaunch, fresh bool,
 ) (adapter agentcli.Adapter, cliName, sessionID string, isResume bool, err error) {
 	cliName = resolveCLIName(profile)
 	adapter, err = agentAdapter(cliName)
 	if err != nil {
 		return nil, cliName, "", false, err
 	}
+	if fresh {
+		if cliName == "claude" {
+			sessionID = uuid.New().String()
+		}
+		return adapter, cliName, sessionID, false, nil
+	}
 	// The child's environment as far as it is known before the invocation is
 	// built: the spawn additions depend on the session, and none of them
 	// names a sign-in folder.
-	sessionEnv := agentChildEnvironment(slices.Concat(agentcli.DropSpawnEnvVars(adapter), launchDrop), nil)
+	sessionEnv := agentChildEnvironment(slices.Concat(agentcli.DropSpawnEnvVars(adapter), launch.Drop), launch.Env)
+	owner := sessionOwner(cliName, launch.Account)
 
 	sessionID, resolveErr := resolveSessionID(step, ctx)
 	if resolveErr != nil {
@@ -517,9 +604,10 @@ func resolveAdapterAndSession(
 	if isResume && ctx.WorkflowResumed && ctx.NewSessionOnResume && dropStartedSession(step, ctx, sessionID) {
 		sessionID, isResume = "", false
 	}
-	// A session another CLI created is not continued: the step starts a new
-	// one on its own CLI (J5.3). The records of the steps that made it stay.
-	if isResume && !sessionOnCLI(step, ctx, sessionID, cliName) {
+	// A session another CLI, or another account, created is not continued:
+	// the step starts a new one on its own (J5.3, ADR-008). The records of
+	// the steps that made it stay.
+	if isResume && !sessionOnCLI(step, ctx, sessionID, owner, launch.Account) {
 		sessionID, isResume = "", false
 	}
 
@@ -535,7 +623,7 @@ func resolveAdapterAndSession(
 	// A run that starts a new session on resume (J5.3) skips this for the
 	// step the resume re-enters.
 	if !isResume && step.Session == model.SessionNew && (!ctx.WorkflowResumed || !ctx.NewSessionOnResume) {
-		if persisted := ctx.SessionIDs[step.ID]; persisted != "" && sessionOnCLI(step, ctx, persisted, cliName) {
+		if persisted := ctx.SessionIDs[step.ID]; persisted != "" && sessionOnCLI(step, ctx, persisted, owner, launch.Account) {
 			if store, ok := adapter.(agentcli.SessionStore); ok {
 				sessionID = persisted
 				isResume = store.SessionExists(persisted, step.Workdir, sessionEnv)
@@ -592,18 +680,21 @@ func thenCall(first, next func()) func() {
 	}
 }
 
-// sessionOnCLI reports whether cliName may be given the session sessionID:
-// the CLI recorded as its creator is cliName or, when none is recorded, the
-// pins have not changed the provider of the role the step runs as.
-func sessionOnCLI(step *model.Step, ctx *model.ExecutionContext, sessionID, cliName string) bool {
+// sessionOnCLI reports whether owner, a CLI on an account (sessionOwner),
+// may be given the session sessionID: the owner recorded as its creator is
+// owner or, when none is recorded, the step runs on account 1 and the pins
+// have not changed the provider of the role it runs as. A session recorded
+// before accounts were recorded was started on account 1.
+func sessionOnCLI(step *model.Step, ctx *model.ExecutionContext, sessionID, owner string, account int) bool {
 	if created, ok := ctx.SessionCLIs[sessionID]; ok {
-		return created == cliName
+		return created == owner
 	}
-	return !ctx.ProviderChanged[stepProfileName(step, ctx)]
+	return account <= 1 && !ctx.ProviderChanged[stepProfileName(step, ctx)]
 }
 
-// recordSessionCLI records cliName as the CLI of the session sessionID, once:
-// a session continued keeps the CLI that created it.
+// recordSessionCLI records cliName, the CLI and account (sessionOwner), as
+// the creator of the session sessionID, once: a session continued keeps the
+// owner that created it.
 func recordSessionCLI(ctx *model.ExecutionContext, sessionID, cliName string) {
 	if sessionID == "" || cliName == "" {
 		return

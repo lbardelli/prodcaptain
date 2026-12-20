@@ -88,7 +88,7 @@ func TestInteractiveCostDiagnosticInTerminalAudit(t *testing.T) {
 	step := model.Step{ID: "interactive", Mode: model.ModeAutonomous}
 	detail := "invalid Claude settings /project/.claude/settings.json"
 	invocation := AgentInvocationResult{Outcome: OutcomeSuccess, CLILaunched: true, CostUnavailableReason: model.UnavailableCostReportUnavailable, CostReportError: detail}
-	_, err := finishAgentStep(ctx, "interactive", time.Now(), &step, "claude", "session", agentcli.ContextAutonomousInteractive, false, &invocation, nil, &mockLogger{})
+	_, err := finishAgentStep(ctx, "interactive", time.Now(), &step, "claude", "claude", "session", agentcli.ContextAutonomousInteractive, false, &invocation, nil, &mockLogger{})
 	if err != nil {
 		t.Fatal(err)
 	}

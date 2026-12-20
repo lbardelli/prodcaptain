@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/app"
 	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/doctor/doctortest"
@@ -51,8 +52,17 @@ done
 exec "$@"
 `
 
+// multiAccountEnv makes prodcaptain take Claude Code's pinned version as
+// qualified for several accounts (ADR-008), as no pinned version is yet.
+const multiAccountEnv = "PRODCAPTAIN_TEST_MULTI_ACCOUNT"
+
 func init() {
 	runs.CLIMain = func(args []string) int {
+		if os.Getenv(multiAccountEnv) != "" {
+			pin := agentcli.Pins["claude"]
+			pin.MultiAccount = true
+			agentcli.Pins["claude"] = pin
+		}
 		// An edit run's preflight probes the check sandbox. Where the seatbelt
 		// can't nest, it is taken to hold, so these runs still go end to end.
 		if sandbox.Probe(context.Background(), sandbox.Exec) != nil {
@@ -73,19 +83,25 @@ const launchEnd = "--- end of launch ---\n"
 // claudeStub answers a read-only role with $stub/answer as its structured
 // output, and otherwise runs $stub/work.sh in the worktree with $handoff set
 // to where the prompt says the handoff goes. Each launch appends "launch
-// claude" and its arguments, one a line, to $stub/launches, then launchEnd;
-// each sign-in status check appends "status claude", then launchEnd, and
-// reports it signed out while $stub/signed-out exists. While $stub/quota
+// claude" and its arguments, one a line, to $stub/launches, then launchEnd,
+// and its CLAUDE_CONFIG_DIR, or "unset", to $stub/accounts;
+// each sign-in status check appends "status claude" and "account " with its
+// CLAUDE_CONFIG_DIR, or "unset", then launchEnd. It reports it signed out
+// while $stub/signed-out exists, and an API key sign-in while the account's
+// folder has an api-billed file. While $stub/quota
 // exists, a launch prints it, and $stub/quota-stderr on stderr if it exists,
 // and exits 1, as Claude does on a usage limit.
 const claudeStub = `#!/bin/sh
 stub=%s
 case "$1" in
 --version) echo '2.1.332 (stub)'; exit ;;
-auth) printf 'status claude\n%%s' %s >> "$stub/launches"
-  if [ -e "$stub/signed-out" ]; then echo '{"loggedIn":false}'; else echo '{"loggedIn":true,"authMethod":"claude.ai"}'; fi; exit ;;
+auth) printf 'status claude\naccount %%s\n%%s' "${CLAUDE_CONFIG_DIR-unset}" %s >> "$stub/launches"
+  if [ -e "$stub/signed-out" ]; then echo '{"loggedIn":false}'
+  elif [ -n "${CLAUDE_CONFIG_DIR-}" ] && [ -e "$CLAUDE_CONFIG_DIR/api-billed" ]; then echo '{"loggedIn":true,"authMethod":"api_key"}'
+  else echo '{"loggedIn":true,"authMethod":"claude.ai"}'; fi; exit ;;
 esac
-{ echo 'launch claude'; printf '%%s\n' "$@"; printf '%%s' %s; } >> "$stub/launches"
+{ echo 'launch claude'; printf '%%s\n' "$@"; printf 'account %%s\n%%s' "${CLAUDE_CONFIG_DIR-unset}" %s; } >> "$stub/launches"
+printf '%%s\n' "${CLAUDE_CONFIG_DIR-unset}" >> "$stub/accounts"
 if [ -e "$stub/quota" ]; then cat "$stub/quota"; [ -e "$stub/quota-stderr" ] && cat "$stub/quota-stderr" >&2; exit 1; fi
 args=$(printf '%%s\n' "$@")
 if printf '%%s\n' "$args" | grep -qx -- --json-schema; then
@@ -101,16 +117,16 @@ echo '{"type":"result","subtype":"success","result":"done"}'
 // codexStub is a reviewer with no finding. As an edit role it runs
 // $stub/codex-work.sh in the worktree, with $args its arguments, one a line.
 // It records its launches and sign-in status checks in $stub/launches, as
-// claudeStub does.
+// claudeStub does, with CODEX_HOME as the account.
 const codexStub = `#!/bin/sh
 stub=%s
 # As codex does, a -c setting may come before the subcommand.
 first=$1; [ "$first" = -c ] && first=$3
 case "$first" in
 --version) echo 'codex-cli 0.177.4'; exit ;;
-login) printf 'status codex\n%%s' %s >> "$stub/launches"; echo 'Logged in using ChatGPT'; exit ;;
+login) printf 'status codex\naccount %%s\n%%s' "${CODEX_HOME-unset}" %s >> "$stub/launches"; echo 'Logged in using ChatGPT'; exit ;;
 esac
-{ echo 'launch codex'; printf '%%s\n' "$@"; printf '%%s' %s; } >> "$stub/launches"
+{ echo 'launch codex'; printf '%%s\n' "$@"; printf 'account %%s\n%%s' "${CODEX_HOME-unset}" %s; } >> "$stub/launches"
 args=$(printf '%%s\n' "$@")
 out=
 while [ $# -gt 0 ]; do
@@ -282,7 +298,8 @@ func (p *project) agentLaunches(t *testing.T, provider string) []string {
 }
 
 // wantBillingChecked fails unless every agent launch so far came right after
-// a sign-in status check on the provider that launched it (P9).
+// a sign-in status check on the provider that launched it, run under the
+// launch's account (P9).
 func (p *project) wantBillingChecked(t *testing.T) {
 	t.Helper()
 	log := p.launches(t)
@@ -296,11 +313,20 @@ func (p *project) wantBillingChecked(t *testing.T) {
 		if i == 0 || !strings.HasPrefix(log[i-1], "status "+provider+"\n") {
 			t.Errorf("launch %d, on %s, came after %q; want it right after a sign-in status check on %s\nlog:\n%s",
 				i, provider, strings.SplitN(log[max(i-1, 0)], "\n", 2)[0], provider, strings.Join(log, ""))
+		} else if checked, launched := entryAccount(log[i-1]), entryAccount(l); checked != launched {
+			t.Errorf("launch %d, on %s account %q, came after a sign-in status check on account %q; want the same account", i, provider, launched, checked)
 		}
 	}
 	if n == 0 {
 		t.Error("no agent launched")
 	}
+}
+
+// entryAccount is the sign-in folder variable a stub launch or status check
+// recorded, "unset" for none.
+func entryAccount(entry string) string {
+	lines := strings.Split(strings.TrimSuffix(entry, launchEnd), "\n")
+	return strings.TrimPrefix(lines[len(lines)-2], "account ")
 }
 
 // readOnlyLaunches are the launches of a read-only role.

@@ -166,6 +166,15 @@ func (e *BillingError) Error() string {
 // or "Logged in using ChatGPT". With it, any sign-in the command reports will
 // do. It returns the names to drop from the agent's environment.
 func CheckBilling(ctx context.Context, provider string, env []string, allowAPIBilling bool, status Status) (drop []string, err error) {
+	return CheckBillingOn(ctx, provider, env, nil, allowAPIBilling, status)
+}
+
+// CheckBillingOn is CheckBilling for an agent that runs on an account other
+// than the CLI's default sign-in: account is what the account adds to the
+// agent's environment, its sign-in folder variable (accounts.Account.Env).
+// The status command runs with it, so the check is of that account's
+// sign-in.
+func CheckBillingOn(ctx context.Context, provider string, env, account []string, allowAPIBilling bool, status Status) (drop []string, err error) {
 	if provider != Claude && provider != Codex {
 		return nil, &BillingError{Provider: provider, Reason: "unknown provider", Next: "pin the role to claude or codex"}
 	}
@@ -175,7 +184,7 @@ func CheckBilling(ctx context.Context, provider string, env []string, allowAPIBi
 			Next:   "unset them (`unset " + strings.Join(set, " ") + "`) to run on your subscription, or set billing.allow_api_billing in the project's profile"}
 	}
 	drop = Dropped(env, allowAPIBilling)
-	child := CleanEnv(env, allowAPIBilling)
+	child := append(CleanEnv(env, allowAPIBilling), account...)
 	switch provider {
 	case Claude:
 		exit, stdout, stderr, err := status(ctx, child, Claude, "auth", "status")

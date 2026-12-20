@@ -196,7 +196,7 @@ func TestAgentEnvCleaned(t *testing.T) {
 	ctx := model.NewRootContext(&model.RootContextOptions{
 		Params: map[string]string{}, WorkflowFile: "test.yaml",
 		AutonomousPermissionMode: string(EditPermissionMode),
-		AgentLaunch:              Launch(false, func() []string { return driverEnv }, stub.run),
+		AgentLaunch:              Launch(false, func() []string { return driverEnv }, stub.run, nil),
 	})
 	step := model.Step{ID: "implement", CLI: Claude, Mode: model.ModeAutonomous, Session: model.SessionNew, Prompt: "implement"}
 	outcome, err := engine.ExecuteAgentStep(&step, ctx, runner, quietLog{})
@@ -229,7 +229,7 @@ func TestBillingRefusalStopsTheLaunch(t *testing.T) {
 	runner := &recordingRunner{}
 	ctx := model.NewRootContext(&model.RootContextOptions{
 		Params: map[string]string{}, WorkflowFile: "test.yaml",
-		AgentLaunch: Launch(false, func() []string { return []string{"ANTHROPIC_API_KEY="} }, stub.run),
+		AgentLaunch: Launch(false, func() []string { return []string{"ANTHROPIC_API_KEY="} }, stub.run, nil),
 	})
 	step := model.Step{ID: "implement", CLI: Claude, Mode: model.ModeAutonomous, Session: model.SessionNew, Prompt: "implement"}
 	outcome, err := engine.ExecuteAgentStep(&step, ctx, runner, quietLog{})
@@ -280,7 +280,7 @@ func TestBillingPerRole(t *testing.T) {
 			ctx := model.NewRootContext(&model.RootContextOptions{
 				Params: map[string]string{}, WorkflowFile: "test.yaml", ProfileStore: cfg,
 				AutonomousPermissionMode: string(EditPermissionMode),
-				AgentLaunch:              Launch(false, func() []string { return []string{"PATH=/usr/bin:/bin"} }, stub.run),
+				AgentLaunch:              Launch(false, func() []string { return []string{"PATH=/usr/bin:/bin"} }, stub.run, nil),
 			})
 			step := model.Step{ID: role, Agent: role, Mode: model.ModeAutonomous, Session: model.SessionNew, Prompt: "p"}
 			_, _ = engine.ExecuteAgentStep(&step, ctx, runner, quietLog{})

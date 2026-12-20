@@ -61,20 +61,40 @@ func runStatus(ctx context.Context, env []string, name, path string, args ...str
 	return 0, out.String(), errOut.String(), nil
 }
 
+// Account is the account an agent of a provider launches on, for Launch:
+// the variables it adds to the agent's environment, its number, and its
+// quota switch (model.AgentLaunch's Env, Account and Switch). An error
+// refuses the launch.
+type Account func(ctx context.Context, cli string) (model.AgentLaunch, error)
+
 // Launch is the engine's check before every agent launch
-// (runner.Options.AgentLaunch): the billing check against the environment
-// the driver gives its agents, and the names to drop from it. environ is that
-// environment (os.Environ when nil), and status runs the sign-in status
-// commands (RunStatus when nil).
-func Launch(allowAPIBilling bool, environ func() []string, status Status) model.AgentLaunchFunc {
+// (runner.Options.AgentLaunch): the account the agent runs on, then the
+// billing check against the environment the driver gives its agents, run on
+// that account, and the names to drop from it. environ is that environment
+// (os.Environ when nil), status runs the sign-in status commands (RunStatus
+// when nil), and account picks the account (account 1, the CLI's default
+// sign-in, when nil).
+func Launch(allowAPIBilling bool, environ func() []string, status Status, account Account) model.AgentLaunchFunc {
 	if environ == nil {
 		environ = os.Environ
 	}
 	if status == nil {
 		status = RunStatus
 	}
-	return func(ctx context.Context, cli string) ([]string, error) {
-		return CheckBilling(ctx, cli, environ(), allowAPIBilling, status)
+	return func(ctx context.Context, cli string) (model.AgentLaunch, error) {
+		var launch model.AgentLaunch
+		if account != nil {
+			var err error
+			if launch, err = account(ctx, cli); err != nil {
+				return model.AgentLaunch{}, err
+			}
+		}
+		drop, err := CheckBillingOn(ctx, cli, environ(), launch.Env, allowAPIBilling, status)
+		if err != nil {
+			return model.AgentLaunch{}, err
+		}
+		launch.Drop = drop
+		return launch, nil
 	}
 }
 

@@ -10,9 +10,11 @@ import (
 	"maps"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"prodcaptain/internal/accounts"
 	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/doctor"
 	engine "prodcaptain/internal/engine/exec"
@@ -28,7 +30,7 @@ const runUsage = `usage:
   prodcaptain runs [--json]
   prodcaptain status <run> [--follow] [--json]
   prodcaptain stop <run> [--json]
-  prodcaptain resume <run> [--from <node>] [--role <role> [--provider <claude|codex>] [--model <model>]] [--wait] [--foreground] [--json]
+  prodcaptain resume <run> [--from <node>] [--role <role> [--provider <claude|codex>] [--model <model>]] [--account <n>] [--wait] [--foreground] [--json]
   prodcaptain rerun <run> [--wait] [--foreground] [--json]
   prodcaptain abandon <run> [--json]`
 
@@ -37,13 +39,13 @@ type runFlags struct {
 	words                    []string
 	wait, foreground, follow bool
 	// values are the options that take a value, by name: --from, --role,
-	// --provider and --model.
+	// --provider, --model and --account.
 	values map[string]string
 }
 
 // valueFlags are the run options that take a value, as --name <value> or
 // --name=<value>.
-var valueFlags = []string{"--from", "--role", "--provider", "--model"}
+var valueFlags = []string{"--from", "--role", "--provider", "--model", "--account"}
 
 // parseRunFlags reads args, refusing an option the command doesn't take.
 func parseRunFlags(cmd string, args []string, allowed ...string) (runFlags, error) {
@@ -109,7 +111,7 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 
 	allowed := map[string][]string{
 		"status": {"--follow"}, "stop": nil, "abandon": nil,
-		"resume": {"--wait", "--foreground", "--from", "--role", "--provider", "--model"}, "rerun": {"--wait", "--foreground"},
+		"resume": {"--wait", "--foreground", "--from", "--role", "--provider", "--model", "--account"}, "rerun": {"--wait", "--foreground"},
 	}[cmd]
 	f, err := parseRunFlags(cmd, args, allowed...)
 	if err != nil {
@@ -150,8 +152,14 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 	case "stop":
 		info, err = runs.Stop(dir)
 	case "resume":
+		account := 0
+		if v, ok := f.values["--account"]; ok {
+			if account, err = strconv.Atoi(v); err != nil || account < 1 || account > accounts.MaxPerProvider {
+				return nil, errf(KindInvalidInput, "resume --account takes an account number from 1 to %d, not %q\n%s", accounts.MaxPerProvider, v, runUsage)
+			}
+		}
 		info, err = runs.ResumeWith(dir, runs.Changes{
-			From: f.values["--from"], Role: f.values["--role"], Provider: f.values["--provider"], Model: f.values["--model"],
+			From: f.values["--from"], Role: f.values["--role"], Provider: f.values["--provider"], Model: f.values["--model"], Account: account,
 			CheckRewind: func(runDir, worktree string, node *model.Step) error {
 				return review.CheckRewind(context.Background(), runDir, worktree, a.runID, node)
 			},
@@ -305,11 +313,35 @@ func (a *app) runSpec(home, id string) (runs.Spec, error) {
 	}
 	pins := profile.NewPins(resolved, p.Doc)
 	pins.CLIs = a.resolveCLIs()
+	if pins.Accounts, err = a.accountPins(home, pins.CLIs); err != nil {
+		return runs.Spec{}, profileError(err)
+	}
 	return runs.Spec{
 		Home: home, Content: a.env.content, Project: p.ID, Worktree: p.Worktree,
 		Pins: pins, Version: binaryVersion(), Commit: binaryCommit(),
 		Prerequisites: a.prerequisites(home),
 	}, nil
+}
+
+// accountPins are the accounts a run may use, by provider, in the
+// registry's order (ADR-008): every account of a provider whose pinned CLI is
+// qualified for several (P31), when the run launches that pinned version;
+// else its account 1 alone, so a quota on it never switches.
+func (a *app) accountPins(home string, clis map[string]profile.CLIPin) (map[string][]profile.AccountPin, error) {
+	all, err := accounts.Load(home)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]profile.AccountPin{}
+	for _, provider := range accounts.Providers {
+		qualified := a.multiAccount(provider) && clis[provider].Version == agentcli.Pins[provider].Version
+		for _, acct := range accounts.Of(all, provider) {
+			if acct.N == 1 || qualified {
+				out[provider] = append(out[provider], profile.AccountPin{N: acct.N, Billing: acct.Billing})
+			}
+		}
+	}
+	return out, nil
 }
 
 // resolveCLIs finds the agent CLI of each provider the run may launch, in the

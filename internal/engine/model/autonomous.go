@@ -3,9 +3,40 @@ package model
 import "context"
 
 // AgentLaunchFunc decides whether an agent CLI may start (ExecutionContext.
-// AgentLaunch). It returns the environment variable names to remove from the
-// agent's environment, or an error that refuses the launch.
-type AgentLaunchFunc func(ctx context.Context, cli string) (drop []string, err error)
+// AgentLaunch), and on which account. It returns what the launch runs with,
+// or an error that refuses the launch.
+type AgentLaunchFunc func(ctx context.Context, cli string) (AgentLaunch, error)
+
+// AgentLaunch is what an allowed agent launch runs with (ADR-008).
+type AgentLaunch struct {
+	// Drop are the environment variable names to remove from the agent's
+	// environment.
+	Drop []string
+	// Env are the variables to add to it: the account's sign-in folder
+	// variable, none for account 1, the CLI's default sign-in.
+	Env []string
+	// Account is the number of the account the agent runs on; 0 is account
+	// 1. A session belongs to the account that started it: no other account
+	// continues it.
+	Account int
+	// Switch, when set, is called when the agent stopped on its account's
+	// usage limit. It decides whether the step runs again on another account
+	// of the same provider, and records that switch; with none left, it may
+	// name the earliest reset of the accounts the run may use.
+	Switch func(ctx context.Context, q Quota) (AccountSwitch, error)
+}
+
+// AccountSwitch is what AgentLaunch.Switch decided.
+type AccountSwitch struct {
+	// From is the account that hit its limit, To the account the step runs
+	// on next; To is 0 when no account is left, and the step fails as quota.
+	From, To int
+	// ResetsAt, when no account is left, is the earliest reset among the
+	// accounts the run may use, in Unix seconds; 0 when none is known.
+	ResetsAt int64
+	// Reason says why, for the run's events.
+	Reason string
+}
 
 // AutonomousBackend selects how an autonomous agent step runs. The value comes
 // from the run's pins (runner.Options), not from a user settings file.

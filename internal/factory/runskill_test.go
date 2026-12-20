@@ -36,6 +36,11 @@ const cliEnv = "PRODCAPTAIN_TEST_CLI"
 
 func TestMain(m *testing.M) {
 	if os.Getenv(cliEnv) != "" {
+		if os.Getenv(multiAccountEnv) != "" {
+			pin := agentcli.Pins["claude"]
+			pin.MultiAccount = true
+			agentcli.Pins["claude"] = pin
+		}
 		// An edit run's preflight probes the check sandbox. Where the seatbelt
 		// can't nest, as inside a check's own sandbox, it is taken to hold, so
 		// these runs still go end to end; elsewhere the real self-test runs.

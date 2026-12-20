@@ -378,7 +378,7 @@ func TestResolveAdapterAndSessionUsesChildSignInFolder(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			step := &model.Step{ID: "agent", Session: model.SessionNew, Workdir: workdir}
 			ctx := &model.ExecutionContext{SessionIDs: map[string]string{"agent": id}, SessionCLIs: map[string]string{id: "claude"}}
-			_, _, sessionID, isResume, err := resolveAdapterAndSession(step, ctx, &config.ResolvedAgent{CLI: "claude"}, tt.launchDrop)
+			_, _, sessionID, isResume, err := resolveAdapterAndSession(step, ctx, &config.ResolvedAgent{CLI: "claude"}, model.AgentLaunch{Drop: tt.launchDrop}, false)
 			if err != nil {
 				t.Fatal(err)
 			}
