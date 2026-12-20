@@ -467,7 +467,7 @@ func report(out io.Writer, r reportData) {
 	fmt.Fprintf(out, "- status reads a completed run with a summary.json and a %.1f KB state.json\n\n", float64(r.seeded.targetState)/1e3)
 	fmt.Fprintln(out, "| Command | Mode | n | p50 ms | p95 ms | min ms | max ms |")
 	fmt.Fprintln(out, "| --- | --- | --- | --- | --- | --- | --- |")
-	worst := time.Duration(0)
+	worst, slowest := time.Duration(0), ""
 	for _, mode := range []string{"warm", "cold"} {
 		samples := r.warm
 		if mode == "cold" {
@@ -479,17 +479,20 @@ func report(out io.Writer, r reportData) {
 				continue
 			}
 			p95 := percentile(s, 95)
-			if mode == "warm" && c.args != nil {
-				worst = max(worst, p95)
+			if mode == "warm" && c.args != nil && p95 > worst {
+				worst, slowest = p95, c.name
 			}
 			fmt.Fprintf(out, "| `%s` | %s | %d | %s | %s | %s | %s |\n", c.name, mode, len(s), ms(percentile(s, 50)), ms(p95), ms(s[0]), ms(s[len(s)-1]))
 		}
 	}
+	// Over the limit, the harness names the read and decides nothing: the
+	// proxy removes only process starts (ADR-006), and a read can be slow for
+	// its own work, as runs --json is with many runs.
 	verdict := "one process per call"
 	if worst > r.limit {
-		verdict = "the exec(argv) proxy"
+		verdict = "over the limit, no decision: find where `" + slowest + "` spends its time before choosing the exec(argv) proxy, which removes only process starts"
 	}
-	fmt.Fprintf(out, "\nWorst warm p95 of a read: %s ms; limit %s ms: %s.\n\n## Samples (ms, in order taken)\n\n", ms(worst), ms(r.limit), verdict)
+	fmt.Fprintf(out, "\nWorst warm p95 of a read: %s ms (`%s`); limit %s ms: %s.\n\n## Samples (ms, in order taken)\n\n", ms(worst), slowest, ms(r.limit), verdict)
 	for _, mode := range []string{"warm", "cold"} {
 		samples := r.warm
 		if mode == "cold" {
