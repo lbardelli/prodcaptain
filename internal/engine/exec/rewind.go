@@ -490,7 +490,10 @@ func AfterStepDispatch(ctx *model.ExecutionContext, steps []model.Step, i int, b
 		}
 	}
 
-	if replaying && isBlockingOutcome(&steps[i], outcome) {
+	// A quota failure ends the cycle even on a step whose continue_on_failure
+	// or warn_on_failure would let the replay go on (ADR-008).
+	quota := outcome == OutcomeFailed && ctx.StepFailure.Kind == model.FailureQuota
+	if replaying && (isBlockingOutcome(&steps[i], outcome) || quota) {
 		absorbed = true
 		if stop := AbsorbReplayFailure(ctx, checkStep, steps[i].ID, outcome); stop {
 			ctx.NestingPath = basePath
