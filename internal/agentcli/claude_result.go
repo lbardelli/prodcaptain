@@ -36,11 +36,21 @@ type ClaudeRateLimit struct {
 
 // ParseClaudeResult reads a stream-json stream's result and rate-limit
 // events. Lines that are not JSON are skipped, as the stream filters do; a
-// stream it can't scan is an error.
+// result event whose fields don't decode is found, with no fields; a stream
+// it can't scan is an error.
 func ParseClaudeResult(stdout string) (ClaudeResult, error) {
 	var r ClaudeResult
 	scanner := newStreamScanner(strings.NewReader(stdout))
 	for scanner.Scan() {
+		// The event's type is read on its own, so an event whose other
+		// fields don't decode still counts: a result event is found even
+		// when its fields can't be read.
+		var kind struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &kind) != nil {
+			continue
+		}
 		var event struct {
 			Type             string           `json:"type"`
 			Subtype          string           `json:"subtype"`
@@ -53,6 +63,9 @@ func ParseClaudeResult(stdout string) (ClaudeResult, error) {
 			RateLimitInfo    *ClaudeRateLimit `json:"rate_limit_info"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &event) != nil {
+			if kind.Type == "result" {
+				r = ClaudeResult{Found: true, RateLimits: r.RateLimits}
+			}
 			continue
 		}
 		switch event.Type {

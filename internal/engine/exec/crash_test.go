@@ -290,9 +290,18 @@ func TestInvokeAgentQuotaConfirmation(t *testing.T) {
 			if tt.wantInterrupted && got.Crashed {
 				t.Fatal("a stopped step was recorded as a crash")
 			}
+			// The launches are counted before they are read, so a missing one
+			// fails here instead of blocking the test.
+			launches := 1
+			if tt.ran {
+				launches = 2
+			}
+			if n := len(runner.options); n != launches {
+				t.Fatalf("%d launches (the turn, then the probe), want %d; confirmed %q", n, launches, adapter.confirmed)
+			}
 			turn := <-runner.options
 			if !tt.ran {
-				if adapter.confirmed != nil || len(runner.options) != 0 {
+				if adapter.confirmed != nil {
 					t.Fatalf("a structured quota was confirmed again: %q", adapter.confirmed)
 				}
 				return

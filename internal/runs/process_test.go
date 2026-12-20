@@ -167,9 +167,14 @@ func TestQuotaProbeRunsSupervised(t *testing.T) {
 	for _, tc := range []struct {
 		name, script string
 		deadline     time.Duration
+		reason       string // what the probe's error must say, when not empty
 	}{
-		{"the server exits, its child holding its output", `sleep 600 & echo $! > "$0.pid"; exit 0`, codexprobe.Timeout},
-		{"the server never answers", `sleep 600 & echo $! > "$0.pid"; wait`, 500 * time.Millisecond},
+		{"the server exits, its child holding its output", `sleep 600 & echo $! > "$0.pid"; exit 0`, codexprobe.Timeout, ""},
+		{"the server never answers", `sleep 600 & echo $! > "$0.pid"; wait`, 500 * time.Millisecond, ""},
+		// R2-1: the probe ends the server once it has the error, while the run
+		// is live; the error names the server's answer, never a cancellation
+		// or an interruption.
+		{"the server answers with an error", `sleep 600 & echo $! > "$0.pid"; read l; echo '{"id":1,"result":{}}'; read l; read l; echo '{"id":2,"error":{"code":-32600,"message":"usageUnavailable"}}'; wait`, codexprobe.Timeout, "error -32600: usageUnavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := filepath.Join(t.TempDir(), "codex")
@@ -190,6 +195,9 @@ func TestQuotaProbeRunsSupervised(t *testing.T) {
 			result, err := codexprobe.Probe(ctx, codexprobe.Run(run), server, nil)
 			if took := time.Since(start); err == nil || result.Confirmed || took > min(tc.deadline, 5*time.Second)+2*time.Second {
 				t.Fatalf("Probe = %+v, %v after %s; want an error within the deadline", result, err, took)
+			}
+			if tc.reason != "" && (!strings.Contains(err.Error(), tc.reason) || strings.Contains(err.Error(), "cancel") || strings.Contains(err.Error(), "interrupt")) {
+				t.Fatalf("Probe error = %q; want %q, and no cancellation or interruption", err, tc.reason)
 			}
 			data, readErr := os.ReadFile(server + ".pid")
 			child, parseErr := strconv.Atoi(strings.TrimSpace(string(data)))

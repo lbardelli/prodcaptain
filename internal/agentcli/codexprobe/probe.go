@@ -83,16 +83,28 @@ func Probe(ctx context.Context, run Run, executable string, args []string) (Resu
 		done <- err
 	}()
 	raw, err := converse(inW, outR)
+	// Whether the probe's time ran out, or the run was stopped, is read before
+	// the probe ends the server itself, which would end its context too.
+	ended := context.Cause(ctx)
 	_ = inW.Close()
+	// A server that closed its output has ended, or is ending, on its own: how
+	// it ended explains the failure. Otherwise the probe ends it now, and its
+	// end says only that.
+	var runErr error
+	if errors.Is(err, errServerClosed) {
+		runErr = <-done
+	}
 	cancel() // the answer is in, or never will be: end the server
-	runErr := <-done
+	if !errors.Is(err, errServerClosed) {
+		<-done
+	}
 	if err != nil {
-		if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
-			err = fmt.Errorf("%w (%w)", err, context.Cause(ctx))
+		if ended != nil {
+			err = fmt.Errorf("%w (%w)", err, ended)
 		}
 		if text := strings.TrimSpace(stderr.String()); text != "" {
 			err = fmt.Errorf("%w; stderr: %s", err, firstLine(text))
-		} else if runErr != nil {
+		} else if runErr != nil && ended == nil {
 			err = fmt.Errorf("%w; %w", err, runErr)
 		}
 		return Result{}, fmt.Errorf("codex app-server: %w", err)
@@ -154,8 +166,11 @@ func response(lines *bufio.Scanner, id int, method string) (json.RawMessage, err
 	if err := lines.Err(); err != nil {
 		return nil, fmt.Errorf("%s: %w", method, err)
 	}
-	return nil, fmt.Errorf("%s: the server closed its output before it answered", method)
+	return nil, fmt.Errorf("%s: %w", method, errServerClosed)
 }
+
+// errServerClosed is a server that closed its output before it answered.
+var errServerClosed = errors.New("the server closed its output before it answered")
 
 // window is one rate-limit window.
 type window struct {

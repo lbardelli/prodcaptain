@@ -157,6 +157,7 @@ func TestNeverQuota(t *testing.T) {
 		exit                 int
 	}{
 		{"an unreadable stream with a result after it", unreadable, "You've hit your limit\n", 1},
+		{"a result event whose fields don't decode", `{"type":"result","is_error":"true"}` + "\n", "You've hit your limit\n", 1},
 		{"overloaded", claudeResult("529", "overloaded_error"), "", 1},
 		{"a server error", claudeResult("500", "server_error"), "", 1},
 		{"an authentication failure", claudeResult("401", "authentication_failed"), "", 1},

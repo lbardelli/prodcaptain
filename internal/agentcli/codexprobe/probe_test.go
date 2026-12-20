@@ -145,7 +145,8 @@ func TestNullOrErrorStops(t *testing.T) {
 		t.Run(tt.answer, func(t *testing.T) {
 			t.Parallel()
 			r, err, got := probe(t, tt.answer)
-			if r.Confirmed || r.Detail != tt.detail || (err == nil) != (tt.err == "") || (err != nil && !strings.Contains(err.Error(), tt.err)) {
+			// The run is live, so no error speaks of a cancellation (R2-1).
+			if r.Confirmed || r.Detail != tt.detail || (err == nil) != (tt.err == "") || (err != nil && (!strings.Contains(err.Error(), tt.err) || strings.Contains(err.Error(), "cancel"))) {
 				t.Fatalf("Probe = %+v, %v; want unconfirmed, %q, error %q\nserver got:\n%s", r, err, tt.detail, tt.err, got)
 			}
 		})
