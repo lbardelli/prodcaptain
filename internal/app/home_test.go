@@ -113,15 +113,24 @@ func homeRefusal(t *testing.T, vars map[string]string, watch []string, want ...s
 	// "couldn't check" warning a failed check gives (SEC-2).
 	usesHome := map[string]string{"tool.claude": "skipped", "tool.codex": "skipped", "profiles": "skipped",
 		"leak_check": "skipped", "cli.newer_release": "warning", "accounts": "skipped"}
+	// The other checks run, and find what this machine has: no PATH, so no
+	// git, gh or Node, and the sandbox stand-in above.
+	ran := map[string]string{"platform": "ok", "tool.git": "problem", "tool.gh": "problem", "tool.node": "warning",
+		"gh.auth": "problem", "gh.project": "problem", "sandbox": "ok"}
 	for _, c := range rep.Checks {
 		notRun := strings.Contains(c.Summary, "until the home check's problem is fixed: "+home.Summary)
-		switch status, ok := usesHome[c.ID]; {
-		case c.ID == "home":
-		case ok && (c.Status != status || !notRun):
+		if status, ok := usesHome[c.ID]; ok && (c.Status != status || !notRun) {
 			t.Errorf("doctor's %s check: %s, %q; want %s, not run because of the home problem %q", c.ID, c.Status, c.Summary, status, home.Summary)
-		case !ok && notRun:
-			t.Errorf("doctor's %s check: %q; want it run, as it doesn't use ProdCaptain's home", c.ID, c.Summary)
 		}
+		if status, ok := ran[c.ID]; ok && (c.Status != status || notRun) {
+			t.Errorf("doctor's %s check: %s, %q; want it run, giving %s, as it doesn't use ProdCaptain's home", c.ID, c.Status, c.Summary, status)
+		}
+		if _, ok := usesHome[c.ID]; !ok && c.ID != "home" && ran[c.ID] == "" {
+			t.Errorf("doctor's %s check is in neither list of this test: add it to usesHome or ran", c.ID)
+		}
+	}
+	if c := rep.Checks[slices.Index(ids, doctor.NewerReleaseCheck)]; !strings.HasPrefix(c.Summary, "couldn't check") {
+		t.Errorf("doctor's %s check: %q; want the \"couldn't check\" warning (SEC-2)", c.ID, c.Summary)
 	}
 	_, refused, _ := invoke(t, "darwin", "arm64", vars, "", "runs", "--json")
 	msg := decode(t, refused).Error.Message
