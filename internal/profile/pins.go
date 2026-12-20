@@ -33,8 +33,52 @@ type Pins struct {
 	// CLIs are the agent CLIs the run launches, by provider: the path, the
 	// version and where it came from (agentcli.Resolve, ADR-015). A provider
 	// the run found no CLI for has none, and its launch fails.
-	CLIs    map[string]CLIPin `json:"clis,omitempty"`
-	Changes []PinChange       `json:"changes"`
+	CLIs map[string]CLIPin `json:"clis,omitempty"`
+	// Accounts are each provider's accounts the run may use, in the order it
+	// uses them (ADR-008): the registry's accounts when the provider's pinned
+	// CLI is qualified for several, else its account 1. The run starts on
+	// the first; a quota switch or resume --account moves it to another,
+	// recorded as a change of accounts.<provider>. A provider with none
+	// listed has its account 1 only.
+	Accounts map[string][]AccountPin `json:"accounts,omitempty"`
+	Changes  []PinChange             `json:"changes"`
+}
+
+// AccountPin is one account a run may use: its number and how it bills.
+type AccountPin struct {
+	N       int    `json:"n"`
+	Billing string `json:"billing"`
+}
+
+// AccountKey is the key of the pin that names the account provider's agents
+// run on.
+func AccountKey(provider string) string { return "accounts." + provider }
+
+// AccountOrder is provider's accounts the run may use, in order: account 1
+// alone when the pins list none.
+func (p Pins) AccountOrder(provider string) []AccountPin {
+	if order := p.Accounts[provider]; len(order) > 0 {
+		return order
+	}
+	return []AccountPin{{N: 1, Billing: "subscription"}}
+}
+
+// Account is the account provider's agents run on now: the last change of
+// accounts.<provider>, else the first in the order.
+func (p Pins) Account(provider string) AccountPin {
+	order := p.AccountOrder(provider)
+	current := order[0]
+	for _, c := range p.Changes {
+		if c.Key != AccountKey(provider) {
+			continue
+		}
+		if n, err := strconv.Atoi(c.To); err == nil {
+			if i := slices.IndexFunc(order, func(a AccountPin) bool { return a.N == n }); i >= 0 {
+				current = order[i]
+			}
+		}
+	}
+	return current
 }
 
 // CLIPin is the agent CLI a run launches for one provider.
@@ -200,6 +244,9 @@ func (p Pins) withChanges(cs []PinChange, skipRecorded bool) (Pins, error) {
 			c.At = now
 		}
 		p.Changes = append(p.Changes, c)
+		// The account is read from the changes: a later change in cs takes
+		// its From from this one.
+		current.Changes = append(current.Changes, c)
 	}
 	if _, err := config.FromPins(current.Roles); err != nil {
 		return p, err
@@ -235,7 +282,7 @@ func (p Pins) PendingStepRole(applied int) (path, role string) {
 
 // Effective are the pins with every change applied, in order.
 func (p Pins) Effective() Pins {
-	out := Pins{Roles: maps.Clone(p.Roles), Budgets: maps.Clone(p.Budgets), ProfileSHA256: p.ProfileSHA256, CLIs: maps.Clone(p.CLIs), Changes: slices.Clone(p.Changes)}
+	out := Pins{Roles: maps.Clone(p.Roles), Budgets: maps.Clone(p.Budgets), ProfileSHA256: p.ProfileSHA256, CLIs: maps.Clone(p.CLIs), Accounts: maps.Clone(p.Accounts), Changes: slices.Clone(p.Changes)}
 	if out.Roles == nil {
 		out.Roles = map[string]config.RolePin{}
 	}
@@ -272,8 +319,10 @@ func (p Pins) get(key string) (string, error) {
 		if pin, ok := p.Roles[parts[1]]; ok && pinField(&pin, parts[2]) != nil {
 			return *pinField(&pin, parts[2]), nil
 		}
+	case len(parts) == 2 && parts[0] == "accounts" && (parts[1] == "claude" || parts[1] == "codex"):
+		return strconv.Itoa(p.Account(parts[1]).N), nil
 	}
-	return "", fmt.Errorf("unknown pin %q: use roles.<role>.<provider|model|effort> or budgets.<name>, for a role or budget the run pinned", key)
+	return "", fmt.Errorf("unknown pin %q: use roles.<role>.<provider|model|effort>, budgets.<name> or accounts.<claude|codex>, for a role or budget the run pinned", key)
 }
 
 func (p *Pins) set(key, value string) error {
@@ -281,6 +330,15 @@ func (p *Pins) set(key, value string) error {
 		return err
 	}
 	parts := strings.Split(key, ".")
+	if parts[0] == "accounts" {
+		// The account is read from the changes (Account): set only checks
+		// that the run may use it.
+		n, err := strconv.Atoi(value)
+		if err != nil || !slices.ContainsFunc(p.AccountOrder(parts[1]), func(a AccountPin) bool { return a.N == n }) {
+			return fmt.Errorf("%s: the run may use no %s account %q (its accounts: %s)", key, parts[1], value, AccountNumbers(p.AccountOrder(parts[1])))
+		}
+		return nil
+	}
 	if parts[0] == "budgets" {
 		n, err := strconv.Atoi(value)
 		if err != nil || n < 0 {
@@ -296,4 +354,13 @@ func (p *Pins) set(key, value string) error {
 	*pinField(&pin, parts[2]) = value
 	p.Roles[parts[1]] = pin
 	return nil
+}
+
+// AccountNumbers is the numbers of order, comma-separated.
+func AccountNumbers(order []AccountPin) string {
+	ns := make([]string, len(order))
+	for i, a := range order {
+		ns[i] = strconv.Itoa(a.N)
+	}
+	return strings.Join(ns, ", ")
 }

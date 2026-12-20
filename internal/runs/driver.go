@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"prodcaptain/internal/accounts"
 	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/engine/config"
 	engine "prodcaptain/internal/engine/exec"
@@ -94,7 +95,8 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 	if err != nil {
 		return err
 	}
-	checkLaunch := selection.Launch(allowAPIBilling, baseEnvironment, selection.RunStatusWith(store.Executables))
+	home := filepath.Dir(filepath.Dir(filepath.Dir(dir)))
+	checkLaunch := selection.Launch(allowAPIBilling, baseEnvironment, selection.RunStatusWith(store.Executables), runAccount(home, dir, allowAPIBilling))
 	// The role resume --role recorded for a step (J5.3): it stays pending
 	// until the step's agent has started as it.
 	rolePath, stepRole := pendingStepRole(pins, &state)
@@ -113,12 +115,12 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 		// A read-only run takes no claim, so an edit run may change the
 		// worktree beside it; that change is not the read-only step's.
 		ClaimedByOther: func() string { return claimedByOther(run.Worktree, run.ID) },
-		AgentLaunch: func(ctx context.Context, cli string) ([]string, error) {
-			drop, err := checkLaunch(ctx, cli)
+		AgentLaunch: func(ctx context.Context, cli string) (model.AgentLaunch, error) {
+			launch, err := checkLaunch(ctx, cli)
 			if err != nil {
-				return nil, err
+				return model.AgentLaunch{}, err
 			}
-			return drop, handoff.Discard(run.Worktree, run.ID)
+			return launch, handoff.Discard(run.Worktree, run.ID)
 		},
 		ProcessRunner: &ProcessRunner{Context: ctx, Stdout: out, Stderr: out, Groups: func(g model.ProcessGroup, running bool) error {
 			err := errors.Join(recordGroup(dir, g, running),
@@ -200,6 +202,44 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 		return fmt.Errorf("the run ended (%s), but its end was not fully recorded; run prodcaptain stop %s to finish recording it: %w", result, run.ID, finishErr)
 	}
 	return nil
+}
+
+// runAccount is the account each agent of the run in dir, in ProdCaptain's
+// folder home, launches on (ADR-008): the one the run's pins give its
+// provider now, read at each launch, so a switch or resume --account holds
+// from the next launch on. Account 1 adds no variable; accounts 2 and 3 set
+// the provider's sign-in folder variable to their folder. An API-billed
+// account is refused unless the profile allows API billing. Its quota switch
+// moves the run to the provider's next account (accounts.SwitchAccount).
+func runAccount(home, dir string, allowAPIBilling bool) selection.Account {
+	return func(_ context.Context, cli string) (model.AgentLaunch, error) {
+		pins, err := profile.ReadPins(dir)
+		if err != nil {
+			return model.AgentLaunch{}, err
+		}
+		pin := pins.Account(cli)
+		if pin.Billing == accounts.BillingAPI && !allowAPIBilling {
+			return model.AgentLaunch{}, fmt.Errorf("%s account %d bills the API, and the project's profile does not set billing.allow_api_billing: run prodcaptain resume with --account naming a subscription account, or allow API billing", cli, pin.N)
+		}
+		acct := accounts.Account{Provider: cli, N: pin.N, Billing: pin.Billing}
+		if pin.N > 1 {
+			acct.Dir = accounts.Folder(home, cli, pin.N)
+		}
+		launch := model.AgentLaunch{Env: acct.Env(), Account: pin.N}
+		launch.Switch = func(_ context.Context, q model.Quota) (model.AccountSwitch, error) {
+			limit := accounts.Limit{Structured: q.Structured, Evidence: q.Evidence}
+			if q.ResetsAt > 0 {
+				limit.ResetsAt = time.Unix(q.ResetsAt, 0)
+			}
+			sw, err := accounts.SwitchAccount(home, os.Getenv, dir, cli, pin.N, limit, allowAPIBilling, time.Now())
+			out := model.AccountSwitch{From: sw.From, To: sw.To, Reason: sw.Reason}
+			if !sw.ResetsAt.IsZero() {
+				out.ResetsAt = sw.ResetsAt.Unix()
+			}
+			return out, err
+		}
+		return launch, nil
+	}
 }
 
 // stepStarted records that the agent of the step at path started as run: the

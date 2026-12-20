@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"prodcaptain/internal/accounts"
 	"prodcaptain/internal/engine/interactive"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/runlock"
@@ -200,6 +201,11 @@ type Changes struct {
 	// alone, it is the role the incomplete agent step runs as. Each change is
 	// recorded in the run's pins.
 	Role, Provider, Model string
+	// Account is the account of its provider the incomplete agent step runs
+	// on, in a new session (J5.3, ADR-008); 0 leaves it as it is. It is
+	// recorded in the run's pins, and the provider's later steps run on it
+	// too.
+	Account int
 	// CheckRewind, when set, refuses a From whose node, the agent step node
 	// of the run in runDir, can't run again on the worktree as it is now. It
 	// is called before anything changes.
@@ -224,7 +230,7 @@ func ResumeWith(dir string, c Changes, o LaunchOptions) (Info, error) {
 		return info, err
 	}
 	seen := info.stamp
-	if c.From != "" || c.Role != "" || c.Provider != "" || c.Model != "" {
+	if c.From != "" || c.Role != "" || c.Provider != "" || c.Model != "" || c.Account != 0 {
 		if seen, err = change(dir, info, c); err != nil {
 			return info, err
 		}
@@ -284,21 +290,30 @@ func change(dir string, info Info, c Changes) (string, error) {
 	}
 	// --role alone: the incomplete agent step runs as that role.
 	var stepFrom string
-	if c.Role != "" && c.Provider == "" && c.Model == "" {
-		state := rewound
-		if state == nil {
-			current, err := stateio.ReadState(filepath.Join(dir, StateFile))
-			if err != nil {
-				return "", err
-			}
-			state = &current
+	state := rewound
+	if state == nil && (c.Role != "" || c.Account != 0) {
+		current, err := stateio.ReadState(filepath.Join(dir, StateFile))
+		if err != nil {
+			return "", err
 		}
+		state = &current
+	}
+	if c.Role != "" && c.Provider == "" && c.Model == "" {
 		roleChange, err := stepRoleChange(dir, state, c.Role)
 		if err != nil {
 			return "", err
 		}
 		if roleChange != nil {
 			pins, stepFrom = append(pins, *roleChange), roleChange.From
+		}
+	}
+	if c.Account != 0 {
+		accountChange, err := stepAccountChange(dir, info.Project, state, c)
+		if err != nil {
+			return "", err
+		}
+		if accountChange != nil {
+			pins = append(pins, *accountChange)
 		}
 	}
 	if err := profile.CheckPinChanges(dir, pins); err != nil {
@@ -486,6 +501,73 @@ func stepRoleChange(dir string, state *model.RunState, role string) (*profile.Pi
 	}
 	return &profile.PinChange{Key: profile.StepRoleKey(pos.Path), From: current, To: role,
 		Reason: "prodcaptain resume --role " + role + ": " + pos.Path + " runs as " + role}, nil
+}
+
+// stepAccountChange is the pin change that runs the incomplete agent step of
+// the run in dir, of project, whose state is state, on account c.Account of
+// its provider (J5.3, ADR-008): the provider of the role it runs as, the one
+// c.Role names when given alone. It is nil when the provider is on that
+// account already. It refuses a step that is not an agent step, a change of
+// provider or model in the same resume, an account the run may not use, and
+// an API-billed one the profile doesn't allow.
+func stepAccountChange(dir, project string, state *model.RunState, c Changes) (*profile.PinChange, error) {
+	flag := "--account " + strconv.Itoa(c.Account)
+	if c.Provider != "" || c.Model != "" {
+		return nil, fmt.Errorf("%w: %s names an account of the incomplete step's provider: change --provider or --model in a resume of its own", ErrInvalidChange, flag)
+	}
+	pos, err := runner.IncompleteStep(filepath.Join(dir, StateFile), state)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s: %w", ErrInvalidChange, flag, err)
+	}
+	if pos.Completed {
+		return nil, fmt.Errorf("%w: %s: the run has completed %s, and a resume runs the step after it; resume the run, or name a read-only node with --from",
+			ErrInvalidChange, flag, pos.Path)
+	}
+	if pos.Step.StepType() != "agent" {
+		return nil, fmt.Errorf("%w: %s: the incomplete step %s is not an agent step", ErrInvalidChange, flag, pos.Path)
+	}
+	pins, err := profile.ReadPins(dir)
+	if err != nil {
+		return nil, err
+	}
+	role := pos.Role
+	if path, pending := pendingStepRole(pins, state); path == pos.Path {
+		role = pending
+	}
+	if c.Role != "" {
+		role = c.Role
+	}
+	provider := pos.Step.CLI
+	if role != "" {
+		pin, err := selection.Role(pins, role)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s: %w", ErrInvalidChange, flag, err)
+		}
+		provider = pin.Provider
+	}
+	if provider == "" {
+		return nil, fmt.Errorf("%w: %s: the provider of the incomplete step %s is not known", ErrInvalidChange, flag, pos.Path)
+	}
+	effective := pins.Effective()
+	i := slices.IndexFunc(effective.AccountOrder(provider), func(a profile.AccountPin) bool { return a.N == c.Account })
+	if i < 0 {
+		return nil, fmt.Errorf("%w: %s: %s runs on %s, and the run may use no %s account %d: its pins name the accounts %s",
+			ErrInvalidChange, flag, pos.Path, provider, provider, c.Account, profile.AccountNumbers(effective.AccountOrder(provider)))
+	}
+	if effective.AccountOrder(provider)[i].Billing == accounts.BillingAPI {
+		allowed, err := allowsAPIBilling(dir, project)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, fmt.Errorf("%w: %s: %s account %d bills the API, and the project's profile does not set billing.allow_api_billing", ErrInvalidChange, flag, provider, c.Account)
+		}
+	}
+	if effective.Account(provider).N == c.Account {
+		return nil, nil
+	}
+	return &profile.PinChange{Key: profile.AccountKey(provider), To: strconv.Itoa(c.Account),
+		Reason: fmt.Sprintf("prodcaptain resume %s: %s runs on %s account %d, in a new session", flag, pos.Path, provider, c.Account)}, nil
 }
 
 // pendingStepRole is the last step role `resume --role` recorded in pins

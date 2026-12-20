@@ -41,6 +41,9 @@ const (
 	EventAuditLaunchFailed      EventType = "audit_launch_failed"
 	EventAuditCompleted         EventType = "audit_completed"
 	EventAuditReportingWarning  EventType = "audit_reporting_warning"
+	// EventAccountSwitched is a step that runs again on another account of
+	// its provider after a quota (ADR-008).
+	EventAccountSwitched EventType = "account_switched"
 )
 
 // Event is a single event; Record is its line in events.jsonl.

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/app"
 	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/doctor/doctortest"
@@ -51,8 +52,17 @@ done
 exec "$@"
 `
 
+// multiAccountEnv makes prodcaptain take Claude Code's pinned version as
+// qualified for several accounts (ADR-008), as no pinned version is yet.
+const multiAccountEnv = "PRODCAPTAIN_TEST_MULTI_ACCOUNT"
+
 func init() {
 	runs.CLIMain = func(args []string) int {
+		if os.Getenv(multiAccountEnv) != "" {
+			pin := agentcli.Pins["claude"]
+			pin.MultiAccount = true
+			agentcli.Pins["claude"] = pin
+		}
 		// An edit run's preflight probes the check sandbox. Where the seatbelt
 		// can't nest, it is taken to hold, so these runs still go end to end.
 		if sandbox.Probe(context.Background(), sandbox.Exec) != nil {
@@ -73,7 +83,8 @@ const launchEnd = "--- end of launch ---\n"
 // claudeStub answers a read-only role with $stub/answer as its structured
 // output, and otherwise runs $stub/work.sh in the worktree with $handoff set
 // to where the prompt says the handoff goes. Each launch appends "launch
-// claude" and its arguments, one a line, to $stub/launches, then launchEnd;
+// claude" and its arguments, one a line, to $stub/launches, then launchEnd,
+// and its CLAUDE_CONFIG_DIR, or "unset", to $stub/accounts;
 // each sign-in status check appends "status claude", then launchEnd, and
 // reports it signed out while $stub/signed-out exists. While $stub/quota
 // exists, a launch prints it, and $stub/quota-stderr on stderr if it exists,
@@ -86,6 +97,7 @@ auth) printf 'status claude\n%%s' %s >> "$stub/launches"
   if [ -e "$stub/signed-out" ]; then echo '{"loggedIn":false}'; else echo '{"loggedIn":true,"authMethod":"claude.ai"}'; fi; exit ;;
 esac
 { echo 'launch claude'; printf '%%s\n' "$@"; printf '%%s' %s; } >> "$stub/launches"
+printf '%%s\n' "${CLAUDE_CONFIG_DIR-unset}" >> "$stub/accounts"
 if [ -e "$stub/quota" ]; then cat "$stub/quota"; [ -e "$stub/quota-stderr" ] && cat "$stub/quota-stderr" >&2; exit 1; fi
 args=$(printf '%%s\n' "$@")
 if printf '%%s\n' "$args" | grep -qx -- --json-schema; then
