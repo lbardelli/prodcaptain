@@ -477,7 +477,7 @@ func isCodexIgnoredStderrLine(line string, state *codexIgnoredStderrState) bool 
 // sign-in folder of a child started with env (E5).
 func discoverCodexInteractiveSession(spawnTime time.Time, excludeIDs, env []string) string {
 	home, sessionsDir, err := codexSignInPath(env, "sessions")
-	if err != nil {
+	if err != nil || checkSignInStore(env, sessionsDir) != nil {
 		return ""
 	}
 

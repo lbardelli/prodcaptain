@@ -68,6 +68,21 @@ func allowedAt(provider, rel string) bool {
 type Guard struct {
 	folders  []signIn
 	accounts string // <prodcaptain home>/accounts, the folder of accounts 2 and 3
+	// areas are the accounts folders guarded as a whole: this one, and those
+	// of any guard merged in.
+	areas []string
+}
+
+// Merge is a guard that knows the sign-in folders of both g and o, and makes
+// account folders in g's ProdCaptain folder. A reader builds it from a child's
+// environment and its own, so a folder the child's variables replace stays
+// guarded.
+func (g *Guard) Merge(o *Guard) *Guard {
+	return &Guard{
+		accounts: g.accounts,
+		folders:  slices.Concat(g.folders, o.folders),
+		areas:    slices.Concat(g.areas, o.areas),
+	}
 }
 
 // signIn is one sign-in folder, or a sign-in file such as ~/.claude.json,
@@ -89,6 +104,7 @@ func absPath(path string) string {
 // programs that use them take them.
 func NewGuard(home string, getenv func(string) string) *Guard {
 	g := &Guard{accounts: filepath.Join(absPath(home), "accounts")}
+	g.areas = []string{g.accounts}
 	add := func(path, provider, why string) {
 		if path != "" {
 			g.folders = append(g.folders, signIn{path: absPath(path), provider: provider, why: why})
@@ -138,14 +154,16 @@ func (g *Guard) hits(path string) []hit {
 		}
 		return found
 	}
-	inAccount := false
+	var inAccount []string
 	for _, f := range g.folders {
-		if add(f) && strings.HasPrefix(f.path, g.accounts+string(filepath.Separator)) {
-			inAccount = true
+		if add(f) {
+			inAccount = append(inAccount, f.path)
 		}
 	}
-	if g.accounts != "" && !inAccount {
-		add(signIn{path: g.accounts, why: "ProdCaptain's account sign-in folders"})
+	for _, area := range g.areas {
+		if !slices.ContainsFunc(inAccount, func(p string) bool { return strings.HasPrefix(p, area+string(filepath.Separator)) }) {
+			add(signIn{path: area, why: "ProdCaptain's account sign-in folders"})
+		}
 	}
 	return out
 }
@@ -179,7 +197,7 @@ func (g *Guard) CheckReadIn(provider, folder, path string) error {
 	if !insideFS(path, folder) {
 		return &GuardError{Op: "read", Path: path, Why: "it is not in the sign-in folder " + folder}
 	}
-	withFolder := &Guard{accounts: g.accounts, folders: append(slices.Clone(g.folders), signIn{path: folder, provider: provider, why: provider + "'s sign-in folder"})}
+	withFolder := &Guard{accounts: g.accounts, areas: g.areas, folders: append(slices.Clone(g.folders), signIn{path: folder, provider: provider, why: provider + "'s sign-in folder"})}
 	return withFolder.CheckRead(path)
 }
 
@@ -189,7 +207,11 @@ func (g *Guard) CheckReadIn(provider, folder, path string) error {
 func (g *Guard) ContainsSignIn(dir string) (string, bool) {
 	dir = absPath(dir)
 	dirs := []string{dir, realPath(dir)}
-	for _, f := range append(slices.Clone(g.folders), signIn{path: g.accounts}) {
+	all := slices.Clone(g.folders)
+	for _, area := range g.areas {
+		all = append(all, signIn{path: area})
+	}
+	for _, f := range all {
 		if f.path == "" {
 			continue
 		}

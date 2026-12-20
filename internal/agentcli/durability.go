@@ -117,6 +117,9 @@ func claudeSessionPath(env []string, sessionID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := checkSignInStore(env, root); err != nil {
+		return "", err
+	}
 	projects, err := os.ReadDir(root)
 	if errors.Is(err, fs.ErrNotExist) {
 		err = nil
@@ -140,6 +143,9 @@ func codexSessionPath(env []string, sessionID string) (string, error) {
 	}
 	home, root, err := codexSignInPath(env, "sessions")
 	if err != nil {
+		return "", err
+	}
+	if err := checkSignInStore(env, root); err != nil {
 		return "", err
 	}
 	var paths []string

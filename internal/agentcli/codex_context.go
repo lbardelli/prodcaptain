@@ -40,6 +40,9 @@ func codexContext(stdout string, uc UsageContext) (*model.ContextMeasurement, *m
 		return unavailableCodexContext(model.UnavailableNoUsageEvent), unavailableCodexRequests(model.UnavailableCodexRolloutNotFound)
 	}
 	home, sessions, err := codexSignInPath(uc.Env, "sessions")
+	if err == nil {
+		err = checkSignInStore(uc.Env, sessions)
+	}
 	if err != nil {
 		return unavailableCodexContext(model.UnavailableCodexRolloutNotFound), unavailableCodexRequests(model.UnavailableCodexRolloutNotFound)
 	}

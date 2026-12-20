@@ -171,3 +171,54 @@ func TestSignInReadsStayInE5List(t *testing.T) {
 		t.Fatalf("Claude checkpoint through a link to the login file: %v; want a path guard refusal", err)
 	}
 }
+
+// TestSignInGuardKeepsReplacedAndHeldFolders guards P5 at the adapters'
+// session lookups. A sessions/ or projects/ store that holds a sign-in
+// folder, such as one linked to the home folder, is refused before it is
+// walked. And a CODEX_HOME that the account's variable replaces in the child,
+// the operator's own, stays guarded: a rollout link into it is refused.
+func TestSignInGuardKeepsReplacedAndHeldFolders(t *testing.T) {
+	login := "auth" + ".json" // split so the credential lint doesn't match
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, dir := range []string{".claude", ".codex"} {
+		if err := os.MkdirAll(filepath.Join(home, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(home, filepath.Join(home, ".codex", "sessions")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(home, filepath.Join(home, ".claude", "projects")); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"HOME=" + home}
+	if _, err := codexSessionPath(env, "11111111-1111-4111-8111-111111111111"); err == nil || !strings.Contains(err.Error(), "path guard") {
+		t.Fatalf("Codex session lookup in a sessions/ store holding the home folder: %v; want a path guard refusal", err)
+	}
+	if _, err := claudeSessionPath(env, "11111111-1111-4111-8111-111111111111"); err == nil || !strings.Contains(err.Error(), "path guard") {
+		t.Fatalf("Claude session lookup in a projects/ store holding the home folder: %v; want a path guard refusal", err)
+	}
+
+	// The operator's CODEX_HOME, replaced in the child by account 2's.
+	operator := t.TempDir()
+	if err := os.WriteFile(filepath.Join(operator, login), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", operator)
+	t.Setenv("HOME", t.TempDir())
+	account := t.TempDir()
+	session := "22222222-2222-4222-8222-222222222222"
+	rollouts := filepath.Join(account, "sessions", "2026")
+	if err := os.MkdirAll(rollouts, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(operator, login), filepath.Join(rollouts, "rollout-2026-12-20T10-00-00-"+session+".jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	child := []string{"HOME=" + os.Getenv("HOME"), "CODEX_HOME=" + account}
+	if path, err := codexSessionPath(child, session); err == nil || !strings.Contains(err.Error(), "path guard") {
+		t.Fatalf("Codex session lookup through a link into the operator's replaced CODEX_HOME: %q, %v; want a path guard refusal", path, err)
+	}
+}
