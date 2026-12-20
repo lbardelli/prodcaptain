@@ -424,6 +424,34 @@ func TestToolChecksProdCaptainCopy(t *testing.T) {
 	}
 }
 
+// doctor's version check of an agent CLI runs with that provider's
+// update-disabling setting (ADR-015); another tool's runs as it is.
+func TestToolChecksDisableUpdates(t *testing.T) {
+	t.Parallel()
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	for name, version := range map[string]string{"claude": PinnedClaudeVersion + " (Claude Code)", "codex": "codex-cli " + PinnedCodexVersion, "git": "git version 2.50.1"} {
+		write(t, bin, map[string]string{name: "#!/bin/sh\necho \"" + name + " DISABLE_UPDATES=$DISABLE_UPDATES $*\" >> '" + log + "'\necho '" + version + "'\n"})
+		if err := os.Chmod(filepath.Join(bin, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := testEnv(t, bin)
+	if _, err := Default.Run(context.Background(), e, []string{"tool.claude", "tool.codex", "tool.git"}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(log)
+	for _, want := range []string{
+		"claude DISABLE_UPDATES=1 --version\n",
+		"codex DISABLE_UPDATES= -c check_for_update_on_startup=false --version\n",
+		"git DISABLE_UPDATES= --version\n",
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("the version checks ran as %q, want a line %q", data, want)
+		}
+	}
+}
+
 // PRODCAPTAIN_GH names the gh doctor checks, the one ghx runs, in place of gh
 // on PATH.
 func TestToolGHOverride(t *testing.T) {

@@ -264,7 +264,7 @@ func (in *Installer) probe(ctx context.Context, g *guard, tmp, executable string
 		}
 	}
 	env = append(env, "CLAUDE_CONFIG_DIR="+config, "CODEX_HOME="+config, "HOME="+config)
-	version, err := agentcli.ProbeVersion(ctx, executable, env)
+	version, err := agentcli.ProbeVersion(ctx, pin.Provider, executable, env)
 	if err != nil {
 		return fmt.Errorf("the version probe failed: %w", err)
 	}

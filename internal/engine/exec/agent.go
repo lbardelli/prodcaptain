@@ -633,7 +633,9 @@ func buildStepInvocation(
 		return nil, nil, "", err
 	}
 	if len(args) > 0 {
-		args[0] = launchExecutable(ctx, args[0])
+		if args[0], err = launchExecutable(ctx, args[0]); err != nil {
+			return nil, nil, "", err
+		}
 	}
 	spawnEnv, err = agentcli.SpawnEnvForInvocation(adapter, &input)
 	if err != nil {
@@ -650,14 +652,19 @@ func buildStepInvocation(
 }
 
 // launchExecutable is the program an agent launch of the CLI called name
-// runs: the one the run's pins recorded (agentcli.Resolve at run start), else
-// the one agentcli.Executable finds.
-func launchExecutable(ctx *model.ExecutionContext, name string) string {
+// runs: in a run, the one its pins recorded (agentcli.Resolve at run start),
+// and a CLI they don't record is refused; outside a run, the one
+// agentcli.Executable finds.
+func launchExecutable(ctx *model.ExecutionContext, name string) (string, error) {
 	cfg, _ := ctx.ProfileStore.(*config.Config)
-	if path := cfg.Executable(name); path != "" {
-		return path
+	path, inRun := cfg.Executable(name)
+	switch {
+	case !inRun:
+		return agentcli.Executable(name, os.Getenv), nil
+	case path == "":
+		return "", agentcli.UnrecordedError(name)
 	}
-	return agentcli.Executable(name, os.Getenv)
+	return path, nil
 }
 
 func buildAdapterInput(

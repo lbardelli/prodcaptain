@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -118,7 +119,7 @@ func Resolve(ctx context.Context, name string, getenv func(string) string) (Reso
 	pin, pinned := Pins[name]
 	if v, ok := executableVars[name]; ok {
 		if path := getenv(v); path != "" {
-			version, _ := ProbeVersion(ctx, path, nil)
+			version, _ := ProbeVersion(ctx, name, path, nil)
 			return Resolution{Path: path, Version: version, Source: SourceOverride}, nil
 		}
 	}
@@ -134,7 +135,7 @@ func Resolve(ctx context.Context, name string, getenv func(string) string) (Reso
 		if !isExecutable(path) {
 			continue
 		}
-		version, err := ProbeVersion(ctx, path, nil)
+		version, err := ProbeVersion(ctx, name, path, nil)
 		if err != nil {
 			version = ""
 		}
@@ -151,6 +152,13 @@ func Resolve(ctx context.Context, name string, getenv func(string) string) (Reso
 	return Resolution{}, fmt.Errorf("%s: %w on PATH, and ProdCaptain has no copy: run prodcaptain install-cli %s", name, ErrNotFound, name)
 }
 
+// UnrecordedError refuses to run the CLI of provider in a run whose pins
+// record none: the run found none when it started, and runs only the CLIs it
+// recorded then (ADR-015).
+func UnrecordedError(provider string) error {
+	return fmt.Errorf("the run recorded no %s CLI when it started, and runs only the CLIs it recorded: install it with prodcaptain install-cli %s, then start a new run", provider, provider)
+}
+
 // probeTimeout bounds a --version probe.
 const probeTimeout = 30 * time.Second
 
@@ -162,17 +170,19 @@ var versionToken = regexp.MustCompile(`\d+\.\d+\.\d+[0-9A-Za-z.+-]*`)
 // "2.1.332 (Claude Code)", "0.177.4" from "codex-cli 0.177.4".
 func ReportedVersion(out string) string { return versionToken.FindString(out) }
 
-// ProbeVersion runs path --version and returns the version it reports. env is
-// the probe's whole environment; nil is this process's. Either way the probe
-// runs with Claude's update-disabling setting.
-func ProbeVersion(ctx context.Context, path string, env []string) (string, error) {
+// ProbeVersion runs path, the agent CLI of provider, with --version and
+// returns the version it reports. env is the probe's whole environment; nil is
+// this process's. Either way the probe runs with the provider's
+// update-disabling setting (NoUpdate).
+func ProbeVersion(ctx context.Context, provider, path string, env []string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "--version") // #nosec G204 -- an agent CLI ProdCaptain runs
+	noUpdateEnv, noUpdateArgs := NoUpdate(provider)
+	cmd := exec.CommandContext(ctx, path, append(noUpdateArgs, "--version")...) // #nosec G204 -- an agent CLI ProdCaptain runs
 	if env == nil {
 		env = os.Environ()
 	}
-	cmd.Env = append(env, NoUpdateEnv...)
+	cmd.Env = slices.Concat(env, noUpdateEnv)
 	// A child the CLI leaves running can hold its output open.
 	cmd.WaitDelay = 2 * time.Second
 	out, err := cmd.Output()
@@ -194,6 +204,20 @@ var NoUpdateEnv = []string{"DISABLE_UPDATES=1"}
 // CodexNoUpdateArgs are Codex's update-disabling setting, which every Codex
 // child launches with (ADR-015).
 var CodexNoUpdateArgs = []string{"-c", "check_for_update_on_startup=false"}
+
+// NoUpdate is the update-disabling setting of provider's CLI, which every
+// process ProdCaptain starts from it carries (ADR-015): the environment entries
+// to add, and the arguments that go first, right after the executable. Both
+// are nil for any other program.
+func NoUpdate(provider string) (env, args []string) {
+	switch provider {
+	case "claude":
+		return slices.Clone(NoUpdateEnv), nil
+	case "codex":
+		return nil, slices.Clone(CodexNoUpdateArgs)
+	}
+	return nil, nil
+}
 
 // CopyEnv is what a child that runs executable needs from ProdCaptain's copy:
 // for a Codex copy, its bin/ and codex-path/ at the front of PATH, before

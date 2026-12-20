@@ -17,7 +17,41 @@ import (
 // with an absolute path or a .. element, a link whose target is absolute or
 // outside dest, an entry that would be written through a link, and anything
 // that isn't a file, a folder or a link. Every write goes through the guard.
+// Once every entry is out, each link must resolve inside dest (linksInside).
 func extract(g *guard, archive, dest string) error {
+	if err := unpack(g, archive, dest); err != nil {
+		return err
+	}
+	return linksInside(dest)
+}
+
+// linksInside refuses a link under dest that, followed through any chain of
+// links, leads outside dest or to nothing. A link's text can stay inside dest
+// while a link it passes through takes it out (a/b -> .., a/c -> b/../x), and
+// a link can name an entry later in the archive, so this runs on the result.
+func linksInside(dest string) error {
+	root, err := filepath.EvalSymlinks(dest)
+	if err != nil {
+		return err
+	}
+	return filepath.WalkDir(dest, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.Type()&fs.ModeSymlink == 0 {
+			return err
+		}
+		rel, _ := filepath.Rel(dest, path)
+		target, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return fmt.Errorf("link %q leads nowhere it can be followed: %w", filepath.ToSlash(rel), err)
+		}
+		if !within(target, root) {
+			return fmt.Errorf("link %q points outside the folder, to %s", filepath.ToSlash(rel), target)
+		}
+		return nil
+	})
+}
+
+// unpack writes every entry of the archive into dest.
+func unpack(g *guard, archive, dest string) error {
 	f, err := os.Open(archive) // #nosec G304 -- the archive in the temp folder, its sha256 checked
 	if err != nil {
 		return err

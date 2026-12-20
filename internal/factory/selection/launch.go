@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,23 +23,31 @@ func RunStatus(ctx context.Context, env []string, name string, args ...string) (
 	return RunStatusWith(nil)(ctx, env, name, args...)
 }
 
-// RunStatusWith is RunStatus running, for each CLI paths names, that program:
-// the one the run's pins recorded for its agents.
+// RunStatusWith is RunStatus running the CLIs a run's pins recorded, paths.
+// A run always passes a map, if only an empty one: a CLI it doesn't name is
+// refused, as its agent launch is. With nil, a CLI runs as
+// agentcli.Executable finds it.
 func RunStatusWith(paths map[string]string) Status {
 	return func(ctx context.Context, env []string, name string, args ...string) (int, string, string, error) {
 		path := paths[name]
-		if path == "" {
+		switch {
+		case paths == nil:
 			path = agentcli.Executable(name, os.Getenv)
+		case path == "":
+			return -1, "", "", agentcli.UnrecordedError(name)
 		}
-		return runStatus(ctx, env, path, args...)
+		return runStatus(ctx, env, name, path, args...)
 	}
 }
 
-func runStatus(ctx context.Context, env []string, path string, args ...string) (exit int, stdout, stderr string, err error) {
+// runStatus runs path, the CLI called name, with args, and with its
+// update-disabling setting (agentcli.NoUpdate).
+func runStatus(ctx context.Context, env []string, name, path string, args ...string) (exit int, stdout, stderr string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, args...) // #nosec G204 -- claude or codex
-	cmd.Env = append(env, agentcli.CopyEnv(path, envValue(env, "PATH"))...)
+	noUpdateEnv, noUpdateArgs := agentcli.NoUpdate(name)
+	cmd := exec.CommandContext(ctx, path, append(noUpdateArgs, args...)...) // #nosec G204 -- claude or codex
+	cmd.Env = slices.Concat(env, noUpdateEnv, agentcli.CopyEnv(path, envValue(env, "PATH")))
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err = cmd.Run()

@@ -94,7 +94,9 @@ echo '{"type":"result","subtype":"success","result":"done"}'
 
 // codexStub is the reviewer: one finding on a.txt.
 const codexStub = `#!/bin/sh
-case "$1" in
+# As codex does, a -c setting may come before the subcommand.
+first=$1; [ "$first" = -c ] && first=$3
+case "$first" in
 --version) echo 'codex-cli 0.177.4'; exit ;;
 login) echo 'Logged in using ChatGPT'; exit ;;
 esac

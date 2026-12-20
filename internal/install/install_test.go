@@ -38,8 +38,17 @@ func newMachine(t *testing.T) *machine {
 	}
 	m := &machine{root: root, userHome: filepath.Join(root, "user"), pathDir: filepath.Join(root, "user", ".local", "bin")}
 	m.home = filepath.Join(m.userHome, ".prodcaptain")
-	for _, d := range []string{m.pathDir, filepath.Join(m.userHome, ".claude"), filepath.Join(m.userHome, ".codex")} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
+	// Sentinels in the sign-in and PATH folders, whose content and mode a
+	// refused install must leave as they are.
+	for path, mode := range map[string]os.FileMode{
+		filepath.Join(m.userHome, ".claude", "settings.json"): 0o600,
+		filepath.Join(m.userHome, ".codex", "config.toml"):    0o600,
+		filepath.Join(m.pathDir, "tool"):                      0o755,
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("sentinel "+filepath.Base(path)+"\n"), mode); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -49,35 +58,99 @@ func newMachine(t *testing.T) *machine {
 
 func (m *machine) getenv(k string) string { return m.env[k] }
 
-// snapshot lists every path under the user's home but ProdCaptain's tmp/
-// folder, which only ever holds the install lock once a run ends.
-func (m *machine) snapshot(t *testing.T) []string {
+// state is every path under the test's root: its type and permissions, and
+// a file's sha256 or a link's target.
+type state map[string]string
+
+// snapshot is the machine's state now.
+func (m *machine) snapshot(t *testing.T) state {
 	t.Helper()
-	var paths []string
+	s := state{}
 	err := filepath.WalkDir(m.root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		rel, _ := filepath.Rel(m.root, path)
-		paths = append(paths, rel)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		desc := info.Mode().String()
+		switch {
+		case info.Mode()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			desc += " -> " + target
+		case info.Mode().IsRegular():
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			desc += " " + sum(data)
+		}
+		s[rel] = desc
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return paths
+	return s
 }
 
-// untouched checks that a refused install left the machine as before: the
-// paths before, plus at most tmp/ and its lock, with no temp folder left.
-func (m *machine) untouched(t *testing.T, before []string) {
+// changes lists how after differs from before: each path added (unless it
+// is one of mayAdd), removed, or changed in type, permissions or content.
+func changes(before, after state, mayAdd ...string) []string {
+	var out []string
+	for p, desc := range after {
+		was, ok := before[p]
+		switch {
+		case !ok && !slices.Contains(mayAdd, p):
+			out = append(out, "added "+p)
+		case ok && was != desc:
+			out = append(out, "changed "+p+": "+was+" to "+desc)
+		}
+	}
+	for p := range before {
+		if _, ok := after[p]; !ok {
+			out = append(out, "removed "+p)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// untouched checks that a refused install left the machine as before: every
+// path as it was, and nothing added but tmp/ and its lock, with no temp
+// folder left.
+func (m *machine) untouched(t *testing.T, before state) {
 	t.Helper()
 	tmp, _ := filepath.Rel(m.root, tmpDir(m.home))
-	allowed := append(slices.Clone(before), filepath.Dir(tmp), tmp, filepath.Join(tmp, lockName))
-	for _, p := range m.snapshot(t) {
-		if !slices.Contains(allowed, p) {
-			t.Errorf("the refused install left %s", p)
-		}
+	for _, c := range changes(before, m.snapshot(t), filepath.Dir(tmp), tmp, filepath.Join(tmp, lockName)) {
+		t.Errorf("the refused install %s", c)
+	}
+}
+
+// changes sees a sentinel removed, rewritten or given other permissions.
+func TestChangesSeesEveryChange(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	before := m.snapshot(t)
+	settings := filepath.Join(m.userHome, ".claude", "settings.json")
+	if err := os.WriteFile(settings, []byte("rewritten\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(m.userHome, ".codex", "config.toml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(m.pathDir, "tool"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got := changes(before, m.snapshot(t))
+	if len(got) != 3 || !strings.HasPrefix(got[0], "changed user/.claude/settings.json") ||
+		!strings.HasPrefix(got[1], "changed user/.local/bin/tool") || got[2] != "removed user/.codex/config.toml" {
+		t.Errorf("changes = %q, want the rewrite, the chmod and the removal", got)
 	}
 }
 
@@ -376,6 +449,13 @@ func TestCodexInstallRefusals(t *testing.T) {
 		{"a write through a link", tarball(t, codexPackage("0.177.4",
 			entry{name: "up", kind: tar.TypeSymlink, link: "bin"}, entry{name: "up/evil", kind: tar.TypeReg, body: "x"})), codexPin, sum, "through the link"},
 		{"a device", tarball(t, codexPackage("0.177.4", entry{name: "dev", kind: tar.TypeFifo})), codexPin, sum, "not a file, folder or link"},
+		// Each link's text stays inside, but a/b leads to the folder's root,
+		// so a/link, followed, leads to the temp folder's download/.
+		{"a link out through another link", tarball(t, codexPackage("0.177.4",
+			entry{name: "a/b", kind: tar.TypeSymlink, link: ".."}, entry{name: "a/link", kind: tar.TypeSymlink, link: "b/../download"})), codexPin, sum, "points outside"},
+		{"a link out through a link later in the archive", tarball(t, codexPackage("0.177.4",
+			entry{name: "a/link", kind: tar.TypeSymlink, link: "b/../download"}, entry{name: "a/b", kind: tar.TypeSymlink, link: ".."})), codexPin, sum, "points outside"},
+		{"a link to nothing", tarball(t, codexPackage("0.177.4", entry{name: "bin/gone", kind: tar.TypeSymlink, link: "missing"})), codexPin, sum, "leads nowhere"},
 		{"a missing rg", tarball(t, codexPackage("0.177.4")[:2]), codexPin, sum, "no file codex-path/rg"},
 		{"a codex that reports another version", tarball(t, codexPackage("0.177.5")), codexPin, sum, "not the pinned 0.177.4"},
 	} {
@@ -448,12 +528,10 @@ func TestPathGuardRefusesSignInAndPathFolders(t *testing.T) {
 			if r.Status != Refused || !strings.Contains(r.Reason, tc.reason) {
 				t.Fatalf("Install = %+v, want refused with %q", r, tc.reason)
 			}
-			// Nothing at all was written: not even tmp/ or its lock where
-			// the guard refused them.
-			for _, p := range m.snapshot(t) {
-				if !slices.Contains(before, p) {
-					t.Errorf("the refused install wrote %s", p)
-				}
+			// Nothing at all was written, not even tmp/ or its lock, and
+			// every sentinel is as it was.
+			for _, c := range changes(before, m.snapshot(t)) {
+				t.Errorf("the refused install %s", c)
 			}
 			if _, err := os.Stat(filepath.Join(m.home, "cli")); err == nil {
 				t.Errorf("the refused install made %s", filepath.Join(m.home, "cli"))
@@ -517,4 +595,82 @@ func TestPruneKeepsPinnedAndUnfinishedRunsVersions(t *testing.T) {
 			t.Errorf("Prune removed %s: %v", dirs[v], err)
 		}
 	}
+}
+
+// cli/ and tmp/ must be ProdCaptain's own folders: through a link that leads
+// elsewhere, install-cli would write, prune and clean up in another
+// program's folder. It refuses, and that folder stays as it was.
+func TestInstallerRootsMustBeProdCaptains(t *testing.T) {
+	t.Parallel()
+	binary := fakeClaude("2.1.332")
+	for _, root := range []string{"cli", "tmp"} {
+		t.Run(root, func(t *testing.T) {
+			t.Parallel()
+			m := newMachine(t)
+			other := filepath.Join(m.root, "other-app")
+			for _, d := range []string{filepath.Join(other, "a", "b"), filepath.Join(other, "install-x"), m.home} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(other, filepath.Join(m.home, root)); err != nil {
+				t.Fatal(err)
+			}
+			in := m.claudeInstaller((&bucket{manifest: manifest(sum(binary), len(binary)), binary: binary}).serve(t), claudePin(binary))
+			before := m.snapshot(t)
+			if r := in.Install(context.Background(), "claude"); r.Status != Refused || !strings.Contains(r.Reason, "outside ProdCaptain's folder") {
+				t.Errorf("Install = %+v, want refused", r)
+			}
+			if removed, err := in.Prune(nil); err == nil || !strings.Contains(err.Error(), "outside ProdCaptain's folder") {
+				t.Errorf("Prune = %v, %v; want refused", removed, err)
+			}
+			for _, c := range changes(before, m.snapshot(t)) {
+				t.Errorf("the refused install %s", c)
+			}
+		})
+	}
+}
+
+// No delete or move takes a PATH or sign-in folder with it, however deep it
+// lies in the folder deleted or moved.
+func TestNoDeleteOrMoveTakesAProtectedFolder(t *testing.T) {
+	t.Parallel()
+
+	t.Run("--prune of a version whose bin/ is on PATH", func(t *testing.T) {
+		t.Parallel()
+		m := newMachine(t)
+		old := agentcli.VersionDir(m.home, "codex", "0.100.0")
+		if err := os.MkdirAll(filepath.Join(old, "bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		m.env["PATH"] = filepath.Join(old, "bin") + ":" + m.env["PATH"]
+		in := &Installer{Home: m.home, Getenv: m.getenv, Pins: map[string]agentcli.Pin{"codex": {Provider: "codex", Version: "0.177.4"}}}
+		removed, err := in.Prune(nil)
+		if err == nil || !strings.Contains(err.Error(), "a PATH folder") {
+			t.Errorf("Prune = %v, %v; want refused", removed, err)
+		}
+		if _, err := os.Stat(filepath.Join(old, "bin")); err != nil {
+			t.Errorf("the PATH folder is gone: %v", err)
+		}
+	})
+
+	t.Run("replacing a broken copy whose codex-path/ is on PATH", func(t *testing.T) {
+		t.Parallel()
+		m := newMachine(t)
+		archive := tarball(t, codexPackage("0.177.4"))
+		in, _ := m.codexInstaller(t, codexPin(archive), archive, sum(archive))
+		dir := agentcli.VersionDir(m.home, "codex", "0.177.4")
+		if err := os.MkdirAll(filepath.Join(dir, "codex-path"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "codex-path", "rg"), []byte("rg"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		m.env["PATH"] = filepath.Join(dir, "codex-path") + ":" + m.env["PATH"]
+		before := m.snapshot(t)
+		if r := in.Install(context.Background(), "codex"); r.Status != Refused || !strings.Contains(r.Reason, "a PATH folder") {
+			t.Fatalf("Install = %+v, want refused", r)
+		}
+		m.untouched(t, before)
+	})
 }

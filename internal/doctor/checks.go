@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -137,8 +138,14 @@ func (t tool) check(ctx context.Context, e Env) Result {
 	}
 	ctx, cancel := context.WithTimeout(ctx, versionTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "--version")
-	cmd.Env = append(os.Environ(), "PATH="+e.Getenv("PATH"))
+	// An agent CLI runs with its update-disabling setting, as every process
+	// ProdCaptain starts from it does (ADR-015); its pin names it as one.
+	var noUpdateEnv, noUpdateArgs []string
+	if t.pin != "" {
+		noUpdateEnv, noUpdateArgs = agentcli.NoUpdate(t.name)
+	}
+	cmd := exec.CommandContext(ctx, path, append(noUpdateArgs, "--version")...) // #nosec G204 -- a tool doctor checks
+	cmd.Env = slices.Concat(os.Environ(), []string{"PATH=" + e.Getenv("PATH")}, noUpdateEnv)
 	// A child the tool leaves running can hold its output open: past the
 	// timeout, Output stops waiting for it after this delay.
 	cmd.WaitDelay = versionWaitDelay

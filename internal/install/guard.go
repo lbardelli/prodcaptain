@@ -29,7 +29,18 @@ func newGuard(home string, getenv func(string) string) (*guard, error) {
 	if !filepath.IsAbs(home) {
 		return nil, fmt.Errorf("ProdCaptain's folder %q is not an absolute path", home)
 	}
-	g := &guard{allowed: []string{realPath(agentcli.CLIDir(home)), realPath(tmpDir(home))}}
+	// cli/ and tmp/ must be ProdCaptain's own: a link that takes either out of
+	// its folder would carry every write, and --prune's and the crash
+	// cleanup's deletes, into another program's folder.
+	realHome := realPath(home)
+	g := &guard{}
+	for _, dir := range []string{agentcli.CLIDir(home), tmpDir(home)} {
+		real := realPath(dir)
+		if !within(real, realHome) || real == realHome {
+			return nil, fmt.Errorf("refused: %s leads to %s, outside ProdCaptain's folder %s; make it a plain folder there", dir, real, realHome)
+		}
+		g.allowed = append(g.allowed, real)
+	}
 	add := func(path, why string) {
 		if path != "" && filepath.IsAbs(path) {
 			g.forbidden = append(g.forbidden, forbiddenDir{path: realPath(path), why: why})
@@ -101,15 +112,31 @@ func (g *guard) writeFile(path string, r io.Reader, mode os.FileMode) error {
 	return err
 }
 
+// checkTree is check for an operation that takes away everything under path,
+// a delete or the source of a rename: it also refuses when a sign-in or PATH
+// folder lies inside path.
+func (g *guard) checkTree(path string) error {
+	if err := g.check(path); err != nil {
+		return err
+	}
+	real := realPath(path)
+	for _, f := range g.forbidden {
+		if within(f.path, real) {
+			return fmt.Errorf("refused to remove or move %s: %s inside it is %s", path, f.path, f.why)
+		}
+	}
+	return nil
+}
+
 func (g *guard) rename(from, to string) error {
-	if err := errors.Join(g.check(from), g.check(to)); err != nil {
+	if err := errors.Join(g.checkTree(from), g.check(to)); err != nil {
 		return err
 	}
 	return os.Rename(from, to)
 }
 
 func (g *guard) removeAll(path string) error {
-	if err := g.check(path); err != nil {
+	if err := g.checkTree(path); err != nil {
 		return err
 	}
 	return os.RemoveAll(path)

@@ -122,3 +122,27 @@ func TestCopyEnv(t *testing.T) {
 		}
 	}
 }
+
+// A version probe runs with the provider's update-disabling setting:
+// DISABLE_UPDATES=1 for Claude, -c check_for_update_on_startup=false first
+// for Codex.
+func TestProbeVersionDisablesUpdates(t *testing.T) {
+	t.Parallel()
+	for provider, want := range map[string]string{
+		"claude": "DISABLE_UPDATES=1 --version\n",
+		"codex":  "DISABLE_UPDATES= -c check_for_update_on_startup=false --version\n",
+	} {
+		dir := t.TempDir()
+		log := filepath.Join(dir, "log")
+		path := filepath.Join(dir, provider)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\necho \"DISABLE_UPDATES=$DISABLE_UPDATES $*\" >> '"+log+"'\necho 1.2.3\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if v, err := ProbeVersion(context.Background(), provider, path, []string{"PATH=/usr/bin:/bin"}); err != nil || v != "1.2.3" {
+			t.Fatalf("%s: ProbeVersion = %q, %v", provider, v, err)
+		}
+		if got, _ := os.ReadFile(log); string(got) != want {
+			t.Errorf("%s probe ran as %q, want %q", provider, got, want)
+		}
+	}
+}
