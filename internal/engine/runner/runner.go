@@ -162,6 +162,8 @@ type PostFinalizationSummary struct {
 	TopLevel           bool
 	// Park is the typed park of a run a step parked, or nil.
 	Park *model.Park
+	// Failure is the failure that ended a failed run; zero otherwise.
+	Failure model.StepFailure
 }
 
 // PostFinalizationHook is invoked after durable terminal evidence is flushed
@@ -821,11 +823,13 @@ func runAndPersistTopLevelStep(rs *runState, step *model.Step) (exec.StepOutcome
 
 	outcome, loopResult, err := runStep(step, rs)
 	rs.ctx.FlushState = nil
-	warning := exec.IsWarningOutcome(step, outcome)
+	// A quota failure is never tolerated, so its step stays incomplete and
+	// resume runs it again (ADR-008).
+	tolerated := exec.ToleratedFailure(rs.ctx, step, outcome)
 	if err == nil {
 		exec.ClearToleratedFailure(rs.ctx, step, outcome)
 	}
-	completed := err == nil && outcome != exec.OutcomeAborted && (outcome != exec.OutcomeFailed || warning || step.ContinueOnFailure)
+	completed := err == nil && outcome != exec.OutcomeAborted && (outcome != exec.OutcomeFailed || tolerated)
 	if !completed && rs.ctx.LastSubWorkflowChild == nil && resumeChild != nil {
 		// A resume can fail before any child step starts, for example when the
 		// persisted child ID no longer exists in a sub-workflow. Keep the prior
@@ -839,16 +843,16 @@ func runAndPersistTopLevelStep(rs *runState, step *model.Step) (exec.StepOutcome
 func handleFailedTopLevelStep(rs *runState, step *model.Step, index int) (WorkflowResult, bool) {
 	exec.RecordPreviousStep(rs.ctx, step, exec.OutcomeFailed)
 	persistPreviousStep(rs)
+	if !exec.ToleratedFailure(rs.ctx, step, exec.OutcomeFailed) {
+		rs.log.Printf("\nprodcaptain: step %q failed. Stopping.\n", step.ID)
+		return ResultFailed, true
+	}
 	if exec.IsWarningOutcome(step, exec.OutcomeFailed) {
 		rs.log.Printf("--- step %q failed (warning; workflow continued) ---\n\n", step.ID)
 		return ResultSuccess, stopAfterUntil(rs, step.ID, index)
 	}
-	if step.ContinueOnFailure {
-		rs.log.Printf("--- step %q failed (continue_on_failure) ---\n\n", step.ID)
-		return ResultSuccess, stopAfterUntil(rs, step.ID, index)
-	}
-	rs.log.Printf("\nprodcaptain: step %q failed. Stopping.\n", step.ID)
-	return ResultFailed, true
+	rs.log.Printf("--- step %q failed (continue_on_failure) ---\n\n", step.ID)
+	return ResultSuccess, stopAfterUntil(rs, step.ID, index)
 }
 
 func persistPreviousStep(rs *runState) {
@@ -1013,6 +1017,9 @@ func finalizeRun(rs *runState, result WorkflowResult) {
 			Result:             result,
 			TopLevel:           len(rs.ctx.NestingPath) == 0,
 			Park:               rs.ctx.Halt.Park(),
+		}
+		if result == ResultFailed {
+			summary.Failure = rs.ctx.StepFailure
 		}
 		if err := rs.postFinalizationHook(summary); err != nil {
 			rs.log.Printf("prodcaptain: warning: post-finalization hook: %v\n", err)

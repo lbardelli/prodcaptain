@@ -343,6 +343,17 @@ To stop a skill while it works and continue it later, from any terminal: `prodca
 
 A command that a run's status doesn't allow is refused with the kind `run_active`, `run_completed` or `run_closed`, and names the command to use instead. With `--json`, the document names the run in `run_id`.
 
+### When a run stops on quota
+
+When an agent stops because its account hit its usage limit, the run parks as `quota`. This build has one account per CLI, so there is no other account to switch to. `prodcaptain status <run>` gives the step, the signal the CLI reported and when the limit resets; with `--json`, the park's `data` holds `resets_at` (RFC 3339, when the CLI said) and `structured`.
+
+- **What counts as quota.** Only a limit the CLI reports:
+  - **Claude Code:** a rejected `rate_limit_event`, or a result with API error 429 `usage_limit_reached`. A rejected `rate_limit_event` gives the reset time; a 429 result alone gives none, and the run parks without one.
+  - **Codex:** `codex exec` reports a limit only as text ("hit your usage limit", "out of credits" or "spend cap"). ProdCaptain then asks the same account for its limits with `codex app-server`, under the same sign-in, which reads them and uses no quota. The quota is confirmed when Codex says ordinary usage is no longer allowed, or that a limit was reached; the reset time is the latest among its windows at 100 %.
+- **A limit only the text reports.** Claude's "hit your … limit" with no result, or a Codex text that its account doesn't confirm, also parks as `quota`, with no reset time: the reason says the CLI couldn't confirm it. Check the account's usage yourself.
+- **Never quota.** Overload, server errors, sign-in failures, temporary throttling and "exceeded retry limit … 429" fail the step as any other agent failure does.
+- **Resuming.** After the reset, `prodcaptain resume <run>`: the step runs again from the start, as for any resume. It never reattaches to a conversation its stopped attempt started: a `session: new` step, or the first step of a named session, starts a new one, and a step that continues an earlier conversation (`resume`, `inherit` or a named session) continues the one the completed steps left. While the limit still holds, the run parks again.
+
 ### Agents, billing and the worktree
 
 These rules hold for every agent a run starts.

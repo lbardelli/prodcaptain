@@ -129,7 +129,7 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 			return err
 		}},
 		PostFinalizationHook: func(s runner.PostFinalizationSummary) error {
-			finishErr = finish(dir, s)
+			finishErr = finish(dir, run.ID, s)
 			return finishErr
 		},
 		CheckLocked: func() error {
@@ -261,12 +261,23 @@ func providerChanged(p profile.Pins) map[string]bool {
 var writeClosedMarker = runlock.WriteClosedMarker
 
 // finish records how the run ended, and closes a completed run with the
-// closed marker. The engine calls it while it still holds the run lock.
-func finish(dir string, s runner.PostFinalizationSummary) error {
+// closed marker. A run that failed on its account's usage limit is parked as
+// quota (quotaPark). The engine calls it while it still holds the run lock.
+func finish(dir, runID string, s runner.PostFinalizationSummary) error {
+	park := s.Park
+	if park == nil && s.Failure.Kind == model.FailureQuota {
+		// The engine wrote the run's position before this hook, so the
+		// park names the step resume continues from.
+		state, err := readState(dir)
+		if err != nil {
+			return err
+		}
+		park = quotaPark(&s, runID, currentStep(&state))
+	}
 	err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
-		l.Driver, l.Park, l.StatusReason = nil, s.Park, ""
+		l.Driver, l.Park, l.StatusReason = nil, park, ""
 		switch {
-		case s.Park != nil:
+		case park != nil:
 			l.Status = model.StatusParked
 		case s.Result == runner.ResultSuccess:
 			l.Status = model.StatusCompleted

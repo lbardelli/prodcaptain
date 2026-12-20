@@ -75,7 +75,9 @@ const launchEnd = "--- end of launch ---\n"
 // to where the prompt says the handoff goes. Each launch appends "launch
 // claude" and its arguments, one a line, to $stub/launches, then launchEnd;
 // each sign-in status check appends "status claude", then launchEnd, and
-// reports it signed out while $stub/signed-out exists.
+// reports it signed out while $stub/signed-out exists. While $stub/quota
+// exists, a launch prints it, and $stub/quota-stderr on stderr if it exists,
+// and exits 1, as Claude does on a usage limit.
 const claudeStub = `#!/bin/sh
 stub=%s
 case "$1" in
@@ -84,6 +86,7 @@ auth) printf 'status claude\n%%s' %s >> "$stub/launches"
   if [ -e "$stub/signed-out" ]; then echo '{"loggedIn":false}'; else echo '{"loggedIn":true,"authMethod":"claude.ai"}'; fi; exit ;;
 esac
 { echo 'launch claude'; printf '%%s\n' "$@"; printf '%%s' %s; } >> "$stub/launches"
+if [ -e "$stub/quota" ]; then cat "$stub/quota"; [ -e "$stub/quota-stderr" ] && cat "$stub/quota-stderr" >&2; exit 1; fi
 args=$(printf '%%s\n' "$@")
 if printf '%%s\n' "$args" | grep -qx -- --json-schema; then
   echo '{"type":"system","subtype":"init","session_id":"ro","tools":["Read","Grep","Glob","StructuredOutput"]}'

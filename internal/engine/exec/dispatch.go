@@ -35,7 +35,7 @@ func DispatchStep(
 		}
 		return outcome, err
 	})
-	if err == nil && isLeafStep(step) && !isBlockingOutcome(step, outcome) {
+	if err == nil && isLeafStep(step) && !isBlockingOutcome(ctx, step, outcome) {
 		ctx.Halt.LeafCompleted(StepIDPath(ctx, step))
 	}
 	return outcome, err
@@ -328,7 +328,7 @@ func executeGroupStep(
 		}
 		ClearToleratedFailure(ctx, &steps[i], outcome)
 		recordPreviousStep(ctx, &steps[i], outcome)
-		if isBlockingOutcome(&steps[i], outcome) {
+		if isBlockingOutcome(ctx, &steps[i], outcome) {
 			ctx.NestingPath = originalNestingPath
 			emitStepEnd(ctx, prefix, startTime, string(OutcomeFailed), nil, step)
 			return OutcomeFailed, nil

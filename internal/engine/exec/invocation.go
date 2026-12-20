@@ -164,7 +164,17 @@ func InvokeAgent(input *AgentInvocation, runner ProcessRunner, fallbackLog Logge
 	if crashed && runErr == nil && input.InvocationContext.IsHeadless() {
 		if classifier, ok := input.Adapter.(agentcli.QuotaClassifier); ok {
 			if quota, found := classifier.ClassifyQuota(processResult.ExitCode, processResult.Stdout, processResult.Stderr); found {
-				result.Quota = &quota
+				if confirmer, ok := input.Adapter.(agentcli.QuotaConfirmer); ok && !quota.Structured && len(input.Args) > 0 {
+					quota = confirmer.ConfirmQuota(ctx, AgentChildRun(runner, &processOptions), input.Args[0], quota)
+				}
+				if ctx.Err() != nil {
+					// The run was stopped while the account was asked: it stops,
+					// and never parks on a quota it could not confirm.
+					runErr = ErrRunInterrupted
+					result.Outcome, result.Crashed, result.CrashError = OutcomeAborted, false, runErr.Error()
+				} else {
+					result.Quota = &quota
+				}
 			}
 		}
 	}
@@ -180,6 +190,23 @@ func InvokeAgent(input *AgentInvocation, runner ProcessRunner, fallbackLog Logge
 	result.FinishedAt = now()
 	result.Duration = result.FinishedAt.Sub(result.StartedAt)
 	return result, runErr
+}
+
+// AgentChildRun runs a further child of a turn, such as a quota probe, as
+// runner runs the turn's own: with its environment, working folder and
+// process-group supervision, its group recorded while it runs. Its output
+// goes only to the writers given, never to the run's log.
+func AgentChildRun(runner ProcessRunner, turn *AgentProcessOptions) agentcli.SupervisedRun {
+	return func(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+		_, err := runner.RunAgent(&AgentProcessOptions{
+			Context: ctx, Args: args, Env: turn.Env, DropEnv: turn.DropEnv, Workdir: turn.Workdir,
+			Stdin:         stdin,
+			StdoutWrapper: func(io.Writer) io.Writer { return stdout },
+			StderrWrapper: func(io.Writer) io.Writer { return stderr },
+			Supervision:   turn.Supervision,
+		})
+		return err
+	}
 }
 
 // agentChildEnvironment is the environment an agent child starts with: the

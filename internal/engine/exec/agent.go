@@ -264,6 +264,9 @@ func ExecuteAgentStep(
 	if step.ReadOnly != nil {
 		if runErr == nil {
 			if err := finishReadOnly(ctx.Context(), step, adapter, before, ctx.ClaimedByOther, &invocation, log); err != nil {
+				// A step that broke its read-only check fails on that, never
+				// as quota: the run must not park and resume past the write.
+				invocation.Quota = nil
 				invocation.Outcome = OutcomeFailed
 				invocation.Stderr = strings.TrimSpace(invocation.Stderr + "\n" + err.Error())
 				RecordPreStartFailure(ctx, step, prefix, err)
@@ -301,7 +304,7 @@ func finishAgentStep(
 	log Logger,
 ) (StepOutcome, error) {
 	discoveredID := storeDiscoveredSession(step, ctx, invocation.DiscoveredSessionID, cliName, isResume, log)
-	if runErr == nil && (invocation.Outcome == OutcomeSuccess || toleratedFailure(step, invocation.Outcome)) {
+	if runErr == nil && (invocation.Outcome == OutcomeSuccess || (invocation.Quota == nil && ToleratedFailure(ctx, step, invocation.Outcome))) {
 		// The step completed, a tolerated failure included, as the runner
 		// counts it: later steps and loop iterations may continue its session.
 		delete(ctx.StartedSessions, stepPathString(ctx, step))

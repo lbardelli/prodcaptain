@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"prodcaptain/internal/agentcli/codexprobe"
 	"prodcaptain/internal/engine/audit"
 	engine "prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/engine/loader"
@@ -156,6 +157,83 @@ func TestProcessRunnerTimeoutEndsTheWholeGroup(t *testing.T) {
 		t.Fatalf("stdout = %q, want the child's PID", result.Stdout)
 	}
 	waitFor(t, "the step's child to end", func() bool { return gone(child) })
+}
+
+// R1-3: the Codex quota probe's server runs as the turn's agent child does,
+// in its own process group that the driver records while it runs. The probe
+// returns by its deadline even when a process the server started keeps its
+// output open, and nothing the server started outlives it.
+func TestQuotaProbeRunsSupervised(t *testing.T) {
+	for _, tc := range []struct {
+		name, script string
+		// stop ends the probe's context once the server has started, as a
+		// Stop or a deadline does, instead of waiting for the probe itself.
+		stop   bool
+		reason string // what the probe's error must say, when not empty
+	}{
+		{"the server exits, its child holding its output", `sleep 600 & echo $! > "$0.pid"; exit 0`, false, ""},
+		// R5-1: the stop comes only once the server has started, so a slow
+		// start can't fail the test.
+		// The pid file appears whole (mv), so the stop never sees it empty.
+		{"the server never answers", `sleep 600 & echo $! > "$0.tmp"; mv "$0.tmp" "$0.pid"; wait`, true, ""},
+		// R2-1: the probe ends the server once it has the error, while the run
+		// is live; the error names the server's answer, never a cancellation
+		// or an interruption.
+		{"the server answers with an error", `sleep 600 & echo $! > "$0.pid"; read l; echo '{"id":1,"result":{}}'; read l; read l; echo '{"id":2,"error":{"code":-32600,"message":"usageUnavailable"}}'; wait`, false, "error -32600: usageUnavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := filepath.Join(t.TempDir(), "codex")
+			if err := os.WriteFile(server, []byte("#!/bin/sh\n"+tc.script+"\n"), 0o700); err != nil { // #nosec G306 -- an executable stub
+				t.Fatal(err)
+			}
+			var told []bool
+			r := &ProcessRunner{Stdout: io.Discard, Stderr: io.Discard, Groups: func(_ model.ProcessGroup, running bool) error {
+				told = append(told, running)
+				return nil
+			}}
+			run := engine.AgentChildRun(r, &engine.AgentProcessOptions{
+				Supervision: engine.AgentProcessSupervision{ProcessGroup: true, TerminationGrace: 200 * time.Millisecond},
+			})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			stopped := make(chan time.Time, 1)
+			if tc.stop {
+				go func() {
+					for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+						if _, err := os.Stat(server + ".pid"); err == nil {
+							break
+						}
+					}
+					stopped <- time.Now()
+					cancel()
+				}()
+			}
+			start := time.Now()
+			result, err := codexprobe.Probe(ctx, codexprobe.Run(run), server, nil)
+			end := time.Now()
+			// Bounded: by the stop, when there is one, else by the probe's own
+			// end of the server once it has its answer.
+			from, limit := start, 5*time.Second
+			if tc.stop {
+				from, limit = <-stopped, 2*time.Second
+			}
+			if took := end.Sub(from); err == nil || result.Confirmed || took > limit {
+				t.Fatalf("Probe = %+v, %v after %s; want an error within %s", result, err, took, limit)
+			}
+			if tc.reason != "" && (!strings.Contains(err.Error(), tc.reason) || strings.Contains(err.Error(), "cancel") || strings.Contains(err.Error(), "interrupt")) {
+				t.Fatalf("Probe error = %q; want %q, and no cancellation or interruption", err, tc.reason)
+			}
+			data, readErr := os.ReadFile(server + ".pid")
+			child, parseErr := strconv.Atoi(strings.TrimSpace(string(data)))
+			if readErr != nil || parseErr != nil {
+				t.Fatalf("the server's child: %q, %v, %v", data, readErr, parseErr)
+			}
+			waitFor(t, "the server's child to end", func() bool { return gone(child) })
+			if !slices.Equal(told, []bool{true, false}) {
+				t.Fatalf("Groups was told running = %v, want the group recorded, then removed", told)
+			}
+		})
+	}
 }
 
 // A step that ended by itself leaves nothing running either, however it ended.

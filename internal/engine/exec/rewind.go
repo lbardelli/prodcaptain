@@ -372,11 +372,24 @@ func replayOpen(ctx *model.ExecutionContext) bool {
 	return false
 }
 
-func isBlockingOutcome(step *model.Step, outcome StepOutcome) bool {
+// isBlockingOutcome reports whether step's outcome stops the enclosing
+// scope. A quota failure, which ctx's step failure names, always does, even
+// on a step whose continue_on_failure or warn_on_failure tolerates other
+// failures: the run parks at the step until the limit resets (ADR-008).
+func isBlockingOutcome(ctx *model.ExecutionContext, step *model.Step, outcome StepOutcome) bool {
 	if outcome == OutcomeAborted {
 		return true
 	}
+	if quotaFailure(ctx, outcome) {
+		return true
+	}
 	return outcome == OutcomeFailed && !step.ContinueOnFailure && !IsWarningOutcome(step, outcome)
+}
+
+// quotaFailure reports whether a failed outcome is one ctx's step failure
+// names as quota: the account hit its usage limit, so the run parks.
+func quotaFailure(ctx *model.ExecutionContext, outcome StepOutcome) bool {
+	return outcome == OutcomeFailed && ctx.StepFailure.Kind == model.FailureQuota
 }
 
 // terminalReplayBlocked marks the frame terminally blocked when the rerun
@@ -486,6 +499,13 @@ type RewindOutcome struct {
 //     concluded (the check's own re-entry cleared or terminally failed the
 //     frame), it is restored to basePath.
 func AfterStepDispatch(ctx *model.ExecutionContext, steps []model.Step, i int, basePath []model.NestingSegment, outcome StepOutcome) (result RewindOutcome, absorbed bool) {
+	// A step the operator stopped, or a shutdown signal ended, is never a
+	// failed repair attempt: the abort reaches the sequencer as it is, so the
+	// run stops at the step and resume runs it again (J5.2). An abort from a
+	// park or a reached --until keeps the replay's handling.
+	if outcome == OutcomeAborted && ctx.Interrupted() {
+		return RewindOutcome{}, false
+	}
 	// Only the scope that holds the owning check is the replaying scope. A
 	// group nested in the replay range shares the frame, but it leaves the
 	// failure to that scope, as a loop or sub-workflow body does.
@@ -506,8 +526,8 @@ func AfterStepDispatch(ctx *model.ExecutionContext, steps []model.Step, i int, b
 
 	// A quota failure ends the cycle even on a step whose continue_on_failure
 	// or warn_on_failure would let the replay go on (ADR-008).
-	quota := outcome == OutcomeFailed && ctx.StepFailure.Kind == model.FailureQuota
-	if replaying && (isBlockingOutcome(&steps[i], outcome) || quota) {
+	quota := quotaFailure(ctx, outcome)
+	if replaying && isBlockingOutcome(ctx, &steps[i], outcome) {
 		absorbed = true
 		if stop := AbsorbReplayFailure(ctx, checkStep, steps[i].ID, outcome); stop {
 			ctx.NestingPath = basePath
@@ -590,12 +610,12 @@ func AbsorbReplayFailure(ctx *model.ExecutionContext, checkStep *model.Step, fai
 	return false
 }
 
-// toleratedFailure reports whether a failed outcome for step is one its own
+// ToleratedFailure reports whether a failed outcome for step is one its own
 // continue_on_failure or warn_on_failure lets the enclosing scope advance
-// past. The sequencers use it to close the step's repair frame (if any) and
-// record the step as completed instead of stopping.
-func toleratedFailure(step *model.Step, outcome StepOutcome) bool {
-	return outcome == OutcomeFailed && !isBlockingOutcome(step, outcome)
+// past; a quota failure never is. The sequencers use it to close the step's
+// repair frame (if any) and record the step as completed instead of stopping.
+func ToleratedFailure(ctx *model.ExecutionContext, step *model.Step, outcome StepOutcome) bool {
+	return outcome == OutcomeFailed && !isBlockingOutcome(ctx, step, outcome)
 }
 
 // ClearToleratedFailure clears a tolerated step's failure evidence and repair
@@ -603,7 +623,7 @@ func toleratedFailure(step *model.Step, outcome StepOutcome) bool {
 // the owning check's open frame and evidence for the remaining repair cycle.
 // It reports whether flow control tolerates the step's outcome.
 func ClearToleratedFailure(ctx *model.ExecutionContext, step *model.Step, outcome StepOutcome) bool {
-	if !toleratedFailure(step, outcome) {
+	if !ToleratedFailure(ctx, step, outcome) {
 		return false
 	}
 	if frame := ctx.RepairFrame; frame != nil && frame.Phase == model.RepairPhaseReplaying && frame.CheckID != step.ID {
