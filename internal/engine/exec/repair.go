@@ -516,7 +516,7 @@ func runInlineRepairAgent(step *model.Step, ctx *model.ExecutionContext, runner 
 	}
 
 	outcome, runErr := ExecuteAgentStep(agentStep, attemptCtx, runner, log)
-	if attemptCtx.StepFailure.Kind == model.FailureInfrastructure {
+	if attemptCtx.StepFailure.Kind.FromCrash() {
 		ctx.StepFailure = attemptCtx.StepFailure
 		ctx.RepairFrame.LastAttemptCrashed = true
 		if attemptCtx.StepFailure.Origin != nil {
@@ -642,7 +642,7 @@ func terminalExhausted(step *model.Step, ctx *model.ExecutionContext, owningPref
 	ctx.StepFailure = model.StepFailure{Kind: model.FailureStep}
 	if frame.LastAttemptCrashed {
 		if origin := ctx.Crashes.FindPrefix(frame.LastCrashPrefix); origin != nil {
-			ctx.StepFailure = model.StepFailure{Kind: model.FailureInfrastructure, Origin: origin}
+			ctx.StepFailure = model.CrashFailure(origin)
 		}
 	}
 	return terminalFailed(step, ctx, owningPrefix, startTime, lastResult, false)

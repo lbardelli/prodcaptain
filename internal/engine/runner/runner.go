@@ -1026,7 +1026,7 @@ func finalizeRun(rs *runState, result WorkflowResult) {
 // failures and the failing check's record for ordinary step failures, with
 // the next action that record has.
 func classifyRunFailure(rs *runState) (reason, next string) {
-	if rs.ctx.StepFailure.Kind == model.FailureInfrastructure && rs.ctx.StepFailure.Origin != nil {
+	if rs.ctx.StepFailure.Kind.FromCrash() && rs.ctx.StepFailure.Origin != nil {
 		attempts := 0
 		if rs.ctx.RepairFrame != nil && rs.ctx.RepairFrame.LastAttemptCrashed {
 			attempts = rs.ctx.RepairFrame.Attempts
@@ -1080,7 +1080,7 @@ func runEndData(rs *runState, result WorkflowResult, totals *model.RunTotals, fa
 			kind = model.FailureStep
 		}
 		data["failure_kind"] = kind
-		if kind == model.FailureInfrastructure && rs.ctx.StepFailure.Origin != nil {
+		if kind.FromCrash() && rs.ctx.StepFailure.Origin != nil {
 			data["failure_origin"] = rs.ctx.StepFailure.Origin
 		}
 	}

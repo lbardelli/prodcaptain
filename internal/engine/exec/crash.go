@@ -48,11 +48,14 @@ func recordAgentCrash(ctx *model.ExecutionContext, step *model.Step, prefix stri
 			record.ExitCode = &exit
 		}
 	}
+	if invocation != nil {
+		record.Quota = invocation.Quota
+	}
 	if runErr != nil {
 		record.Error = runErr.Error()
 	}
 	ctx.Crashes.Add(&record)
-	ctx.StepFailure = model.StepFailure{Kind: model.FailureInfrastructure, Origin: &record}
+	ctx.StepFailure = model.CrashFailure(&record)
 }
 
 // ClassifyCrash formats the root reason for the crash that ended the run.
@@ -65,6 +68,9 @@ func ClassifyCrash(record *model.CrashRecord, repairAttempts int) string {
 		name = record.Path[len(record.Path)-2].StepID + " repair"
 	}
 	message := firstCrashLine(record.Error)
+	if message == "" && record.Quota != nil {
+		message = record.Quota.Evidence
+	}
 	if message == "" {
 		message = firstCrashLine(record.Stderr)
 	}
@@ -77,7 +83,11 @@ func ClassifyCrash(record *model.CrashRecord, repairAttempts int) string {
 	if runes := []rune(message); len(runes) > maxCrashReasonRunes {
 		message = string(runes[:maxCrashReasonRunes-1]) + "…"
 	}
-	reason := name + " failed (infrastructure): " + message
+	kind := model.FailureInfrastructure
+	if record.Quota != nil {
+		kind = model.FailureQuota
+	}
+	reason := name + " failed (" + string(kind) + "): " + message
 	if repairAttempts > 0 {
 		reason += fmt.Sprintf(" after %d repair attempts", repairAttempts)
 	}

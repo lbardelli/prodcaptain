@@ -366,6 +366,9 @@ type DiscoverOptions struct {
 	ProcessOutput string // Captured stdout/stderr from the CLI process (used by Codex headless)
 	Headless      bool
 	Workdir       string // Effective working directory of the CLI process (for filesystem discovery)
+	// Env is the CLI process's environment; filesystem discovery looks in the
+	// sign-in folder it selects (E5). Nil means the default folder.
+	Env []string
 	// ExcludeSessionIDs are chat IDs that must not be chosen as the parent
 	// session, typically nested agent-call children in the same workspace.
 	ExcludeSessionIDs []string
@@ -432,6 +435,15 @@ type ContextualUsageExtractor interface {
 // non-fatal bookkeeping error.
 type HeadlessResultFilter interface {
 	FilterHeadlessResult(exitCode int, stdout, stderr string) (filteredExitCode int, filteredStderr string)
+}
+
+// QuotaClassifier is an optional interface adapters may implement when a CLI
+// can report that a failed headless turn hit the account's usage limit (E4).
+// It is consulted only for a launched turn that exited non-zero, after
+// HeadlessResultFilter. It returns false for any other failure, which stays
+// an infrastructure failure.
+type QuotaClassifier interface {
+	ClassifyQuota(exitCode int, stdout, stderr string) (model.Quota, bool)
 }
 
 // StdoutWrapper is an optional interface adapters may implement to wrap the
@@ -536,7 +548,8 @@ func ExecutableName(logicalName string, adapter Adapter) string {
 // when a session:new step's ID was flushed to state before the CLI actually
 // created the session (pre-spawn crash).
 type SessionStore interface {
-	SessionExists(sessionID, workdir string) bool
+	// SessionExists looks in the sign-in folder of a child started with env.
+	SessionExists(sessionID, workdir string, env []string) bool
 }
 
 // registry holds the known CLI adapters, populated at init time.

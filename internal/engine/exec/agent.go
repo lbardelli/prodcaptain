@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -34,16 +35,18 @@ type directRunOptions struct {
 }
 
 type directInvocation struct {
-	usageCollector   agentcli.InteractiveUsageCollector
-	usagePlan        agentcli.InteractiveUsagePlan
-	ctx              *model.ExecutionContext
-	stepID           string
-	cliName          string
-	sessionID        string
-	probe            agentcli.TurnDurabilityProbe
-	spawnEnv         []string
-	dropEnv          []string
-	resolveSessionID func() string
+	usageCollector agentcli.InteractiveUsageCollector
+	usagePlan      agentcli.InteractiveUsagePlan
+	ctx            *model.ExecutionContext
+	stepID         string
+	cliName        string
+	sessionID      string
+	probe          agentcli.TurnDurabilityProbe
+	spawnEnv       []string
+	dropEnv        []string
+	// resolveSessionID discovers the session in the sign-in folder of a child
+	// started with env.
+	resolveSessionID func(env []string) string
 	onStarted        func()
 }
 
@@ -192,7 +195,19 @@ func ExecuteAgentStep(
 		return OutcomeFailed, nil
 	}
 
-	adapter, cliName, sessionID, isResume, err := resolveAdapterAndSession(step, ctx, profile)
+	// The launch check runs before the session is resolved: the variables it
+	// drops decide the sign-in folder that holds the step's sessions (E5).
+	var launchDrop []string
+	if ctx.AgentLaunch != nil {
+		drop, launchErr := ctx.AgentLaunch(ctx.Context(), resolveCLIName(profile))
+		if launchErr != nil {
+			emitAgentPreStartFailure(ctx, prefix, startTime, step, launchErr.Error(), log)
+			return OutcomeFailed, nil
+		}
+		launchDrop = drop
+	}
+
+	adapter, cliName, sessionID, isResume, err := resolveAdapterAndSession(step, ctx, profile, launchDrop)
 	if err != nil {
 		emitAgentFailure(ctx, prefix, startTime, string(mode), step, err.Error(), log)
 		return OutcomeFailed, nil
@@ -213,16 +228,6 @@ func ExecuteAgentStep(
 	if argsErr != nil {
 		emitAgentPreStartFailure(ctx, prefix, startTime, step, argsErr.Error(), log)
 		return OutcomeFailed, nil
-	}
-
-	var launchDrop []string
-	if ctx.AgentLaunch != nil {
-		drop, launchErr := ctx.AgentLaunch(ctx.Context(), cliName)
-		if launchErr != nil {
-			emitAgentPreStartFailure(ctx, prefix, startTime, step, launchErr.Error(), log)
-			return OutcomeFailed, nil
-		}
-		launchDrop = drop
 	}
 
 	var before readOnlyStart
@@ -389,8 +394,8 @@ func buildWorkflowDirectInvocation(
 	invocation := &directInvocation{
 		ctx: ctx, stepID: step.ID, cliName: cliName, sessionID: sessionID, probe: probe,
 		spawnEnv: spawnEnv, dropEnv: agentcli.DropSpawnEnvVars(adapter),
-		resolveSessionID: func() string {
-			return adapter.DiscoverSessionID(&agentcli.DiscoverOptions{SpawnTime: spawnTime, Workdir: step.Workdir})
+		resolveSessionID: func(env []string) string {
+			return adapter.DiscoverSessionID(&agentcli.DiscoverOptions{SpawnTime: spawnTime, Workdir: step.Workdir, Env: env})
 		},
 	}
 	return invocation
@@ -485,13 +490,17 @@ func resolveModeFromProfile(step *model.Step, profile *config.ResolvedAgent) mod
 // whether the session is a resume (vs. fresh). For fresh Claude sessions, a
 // new UUID is generated so the runner knows the session ID deterministically.
 func resolveAdapterAndSession(
-	step *model.Step, ctx *model.ExecutionContext, profile *config.ResolvedAgent,
+	step *model.Step, ctx *model.ExecutionContext, profile *config.ResolvedAgent, launchDrop []string,
 ) (adapter agentcli.Adapter, cliName, sessionID string, isResume bool, err error) {
 	cliName = resolveCLIName(profile)
 	adapter, err = agentcli.Get(cliName)
 	if err != nil {
 		return nil, cliName, "", false, err
 	}
+	// The child's environment as far as it is known before the invocation is
+	// built: the spawn additions depend on the session, and none of them
+	// names a sign-in folder.
+	sessionEnv := agentChildEnvironment(slices.Concat(agentcli.DropSpawnEnvVars(adapter), launchDrop), nil)
 
 	sessionID, resolveErr := resolveSessionID(step, ctx)
 	if resolveErr != nil {
@@ -522,7 +531,7 @@ func resolveAdapterAndSession(
 		if persisted := ctx.SessionIDs[step.ID]; persisted != "" && sessionOnCLI(step, ctx, persisted, cliName) {
 			if store, ok := adapter.(agentcli.SessionStore); ok {
 				sessionID = persisted
-				isResume = store.SessionExists(persisted, step.Workdir)
+				isResume = store.SessionExists(persisted, step.Workdir, sessionEnv)
 			}
 		}
 	}
@@ -534,7 +543,7 @@ func resolveAdapterAndSession(
 	// fresh session ID instead of resuming a conversation that does not exist.
 	if isResume && model.IsNamedSession(step.Session) {
 		if persisted := ctx.SessionIDs[step.ID]; persisted != "" && persisted == sessionID {
-			if store, ok := adapter.(agentcli.SessionStore); ok && !store.SessionExists(persisted, step.Workdir) {
+			if store, ok := adapter.(agentcli.SessionStore); ok && !store.SessionExists(persisted, step.Workdir, sessionEnv) {
 				isResume = false
 			}
 		}
@@ -847,12 +856,21 @@ func runDirectInteractive(args []string, options directRunOptions) (interactive.
 	if err != nil {
 		return interactive.DirectResult{}, fmt.Errorf("resolve watchdog executable: %w", err)
 	}
+	childEnv := agentChildEnvironment(invocation.dropEnv, invocation.spawnEnv)
+	var probe agentcli.TurnDurabilityProbe
+	if invocation.probe != nil {
+		probe = agentcli.DurabilityProbeForEnvironment(invocation.probe, childEnv)
+	}
+	var resolveSessionID func() string
+	if invocation.resolveSessionID != nil {
+		resolveSessionID = func() string { return invocation.resolveSessionID(childEnv) }
+	}
 	direct := interactive.NewDirectRunner(&interactive.DirectOptions{
 		UsageCollector: invocation.usageCollector, UsagePlan: invocation.usagePlan,
 		Args: args, Workdir: options.workdir, StepID: invocation.stepID,
 		SessionID: invocation.sessionID, CLI: invocation.cliName,
 		Env: invocation.spawnEnv, DropEnv: invocation.dropEnv,
-		Control: server, Probe: invocation.probe, ResolveSessionID: invocation.resolveSessionID, Foreground: true,
+		Control: server, Probe: probe, ResolveSessionID: resolveSessionID, Foreground: true,
 		WatchdogExecutable: executable, Logger: invocation.ctx.AuditLogger,
 		Prefix: audit.BuildPrefix(nestingToAudit(invocation.ctx), invocation.stepID),
 		Persist: func(metadata *interactive.ProcessMetadata) {

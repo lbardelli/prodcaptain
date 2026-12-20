@@ -441,14 +441,15 @@ var claudePathUnsafeRe = regexp.MustCompile(`[/._]`)
 
 // SessionExists reports whether the Claude CLI has a transcript on disk for
 // sessionID. Claude stores transcripts at
-// ~/.claude/projects/<encoded-cwd>/<session-id>.jsonl, where the encoding
-// replaces /, ., and _ with dashes. When workdir is empty the caller's
-// current directory is used.
-func (a *ClaudeAdapter) SessionExists(sessionID, workdir string) bool {
+// <config>/projects/<encoded-cwd>/<session-id>.jsonl, where <config> is the
+// sign-in folder of a child started with env (E5) and the encoding replaces
+// /, ., and _ with dashes. When workdir is empty the caller's current
+// directory is used.
+func (a *ClaudeAdapter) SessionExists(sessionID, workdir string, env []string) bool {
 	if sessionID == "" {
 		return false
 	}
-	home, err := os.UserHomeDir()
+	config, err := claudeConfigDir(env)
 	if err != nil {
 		return false
 	}
@@ -464,7 +465,7 @@ func (a *ClaudeAdapter) SessionExists(sessionID, workdir string) bool {
 		return false
 	}
 	encoded := claudePathUnsafeRe.ReplaceAllString(abs, "-")
-	path := filepath.Join(home, ".claude", "projects", encoded, sessionID+".jsonl")
+	path := filepath.Join(config, "projects", encoded, sessionID+".jsonl")
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
 }

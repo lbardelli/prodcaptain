@@ -81,7 +81,7 @@ func addStepFailureAuditData(ctx *model.ExecutionContext, step *model.Step, outc
 		kind = model.FailureStep
 	}
 	data["failure_kind"] = kind
-	if kind == model.FailureInfrastructure && ctx.StepFailure.Origin != nil {
+	if kind.FromCrash() && ctx.StepFailure.Origin != nil {
 		data["failure_origin"] = ctx.StepFailure.Origin
 	}
 }

@@ -529,7 +529,7 @@ func AbsorbReplayFailure(ctx *model.ExecutionContext, checkStep *model.Step, fai
 	if frame == nil {
 		return true
 	}
-	frame.LastAttemptCrashed = ctx.StepFailure.Kind == model.FailureInfrastructure
+	frame.LastAttemptCrashed = ctx.StepFailure.Kind.FromCrash()
 	frame.LastCrashPrefix = ""
 	if frame.LastAttemptCrashed && ctx.StepFailure.Origin != nil {
 		frame.LastCrashPrefix = ctx.StepFailure.Origin.Prefix
@@ -547,7 +547,7 @@ func AbsorbReplayFailure(ctx *model.ExecutionContext, checkStep *model.Step, fai
 
 	if frame.Attempts >= frame.Budget {
 		if frame.LastAttemptCrashed && frame.LastCrashPrefix != "" {
-			ctx.StepFailure = model.StepFailure{Kind: model.FailureInfrastructure, Origin: ctx.Crashes.FindPrefix(frame.LastCrashPrefix)}
+			ctx.StepFailure = model.CrashFailure(ctx.Crashes.FindPrefix(frame.LastCrashPrefix))
 		} else {
 			ctx.StepFailure = model.StepFailure{Kind: model.FailureStep}
 		}

@@ -39,18 +39,9 @@ func codexContext(stdout string, uc UsageContext) (*model.ContextMeasurement, *m
 	if session == "" {
 		return unavailableCodexContext(model.UnavailableNoUsageEvent), unavailableCodexRequests(model.UnavailableCodexRolloutNotFound)
 	}
-	home := ""
-	for _, entry := range uc.Env {
-		if v, ok := strings.CutPrefix(entry, "CODEX_HOME="); ok {
-			home = v
-		}
-	}
-	if home == "" {
-		dir, err := os.UserHomeDir()
-		if err != nil {
-			return unavailableCodexContext(model.UnavailableCodexRolloutNotFound), unavailableCodexRequests(model.UnavailableCodexRolloutNotFound)
-		}
-		home = filepath.Join(dir, ".codex")
+	home, err := codexHome(uc.Env)
+	if err != nil {
+		return unavailableCodexContext(model.UnavailableCodexRolloutNotFound), unavailableCodexRequests(model.UnavailableCodexRolloutNotFound)
 	}
 	path := findCodexRollout(filepath.Join(home, "sessions"), session)
 	if path == "" {
