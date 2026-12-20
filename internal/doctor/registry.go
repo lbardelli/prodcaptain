@@ -195,6 +195,7 @@ var Default = newDefault()
 func newDefault() *Registry {
 	r := &Registry{}
 	r.Add(Check{ID: "platform", Run: checkPlatform})
+	r.Add(Check{ID: HomeCheck, Run: checkHome})
 	for _, t := range tools {
 		r.Add(Check{ID: "tool." + t.name, Run: t.check})
 	}
