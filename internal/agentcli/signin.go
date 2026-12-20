@@ -54,10 +54,25 @@ func codexHome(env []string) (string, error) {
 	return signInFolder(env, codexHomeEnv, ".codex")
 }
 
+// signInGuard is the machine-wide path guard for a child started with env:
+// the child's HOME, sign-in folder variables and PRODCAPTAIN_HOME, else this
+// process's.
+func signInGuard(env []string) *accounts.Guard {
+	getenv := func(name string) string {
+		if v := envValue(env, name); v != "" {
+			return v
+		}
+		return os.Getenv(name)
+	}
+	return accounts.NewGuard(Home(getenv), getenv)
+}
+
 // checkSignInRead is the path guard for a read of path inside folder, the
-// sign-in folder of provider (P5): only the reads E5 names pass.
-func checkSignInRead(provider, folder, path string) error {
-	return accounts.CheckRead(provider, folder, path)
+// sign-in folder of provider that a child started with env uses (P5): only
+// the reads E5 names pass, and none that a link leads into another sign-in
+// folder.
+func checkSignInRead(env []string, provider, folder, path string) error {
+	return signInGuard(env).CheckReadIn(provider, folder, path)
 }
 
 // claudeSignInPath is rel inside the Claude sign-in folder of a child
@@ -67,7 +82,7 @@ func claudeSignInPath(env []string, rel ...string) (folder, path string, err err
 		return "", "", err
 	}
 	path = filepath.Join(append([]string{folder}, rel...)...)
-	return folder, path, checkSignInRead(accounts.Claude, folder, path)
+	return folder, path, checkSignInRead(env, accounts.Claude, folder, path)
 }
 
 // codexSignInPath is rel inside the Codex sign-in folder of a child started
@@ -77,7 +92,7 @@ func codexSignInPath(env []string, rel ...string) (folder, path string, err erro
 		return "", "", err
 	}
 	path = filepath.Join(append([]string{folder}, rel...)...)
-	return folder, path, checkSignInRead(accounts.Codex, folder, path)
+	return folder, path, checkSignInRead(env, accounts.Codex, folder, path)
 }
 
 // SignInFolderProbe is an optional extension of TurnDurabilityProbe for

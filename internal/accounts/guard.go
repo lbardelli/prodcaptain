@@ -30,10 +30,13 @@ func (e *GuardError) Error() string {
 }
 
 // CheckRead is the path guard for one read inside the sign-in folder of
-// provider (E5): path, inside folder, must be under one of the provider's
-// allowed folders or be one of its allowed files. Both the path as given and
-// where it resolves are checked, so a link inside an allowed folder can't
-// carry the read to a credential file.
+// provider (E5), as far as that one folder goes: path, inside folder, must be
+// under one of the provider's allowed folders or be one of its allowed files.
+// Both the path as given and where it resolves are checked, so a link can't
+// carry the read to another entry of the folder. An allowed folder or file
+// may link out of the sign-in folder, as a projects store kept as persisted
+// state does; Guard.CheckReadIn also refuses a read that then lands in
+// another sign-in folder.
 func CheckRead(provider, folder, path string) error {
 	allowed, ok := allowedReads[provider]
 	if !ok {
@@ -46,16 +49,22 @@ func CheckRead(provider, folder, path string) error {
 	if !within(path, folder) {
 		return &GuardError{Op: "read", Path: path, Why: "it is not in the sign-in folder " + folder}
 	}
-	real := realPath(path)
+	real, realFolder := realPath(path), realPath(folder)
+	// Where the read lands: in the folder, only at the allowed entry it was
+	// named by; outside it, wherever the allowed entry leads.
 	for _, tree := range allowed.trees {
 		root := filepath.Join(folder, tree)
-		if within(path, root) && within(real, realPath(root)) {
+		if !within(path, root) {
+			continue
+		}
+		if within(real, realFolder) {
+			if within(real, filepath.Join(realFolder, tree)) {
+				return nil
+			}
+		} else if within(real, realPath(root)) {
 			return nil
 		}
 	}
-	// An allowed file may link out of the folder, as a settings file kept
-	// with the operator's dotfiles does, but never to another entry in it.
-	realFolder := realPath(folder)
 	for _, file := range allowed.files {
 		if path == filepath.Join(folder, file) && (real == filepath.Join(realFolder, file) || !within(real, realFolder)) {
 			return nil
@@ -150,7 +159,22 @@ func (g *Guard) CheckRead(path string) error {
 	if provider == "" {
 		return &GuardError{Op: "read", Path: path, Why: "it is in " + why}
 	}
-	return CheckRead(provider, folder, filepath.Join(folder, relTo(folder, path)))
+	return g.CheckReadIn(provider, folder, filepath.Join(folder, relTo(folder, path)))
+}
+
+// CheckReadIn is CheckRead for a read inside folder, the sign-in folder of
+// provider, that also refuses a read landing, through a link, in any other
+// sign-in folder this guard knows: ~/.claude, ~/.codex, the folders the
+// variables name, or another account's folder.
+func (g *Guard) CheckReadIn(provider, folder, path string) error {
+	if err := CheckRead(provider, folder, path); err != nil {
+		return err
+	}
+	real := realPath(path)
+	if other, _, why, ok := g.owner(real); ok && realPath(other) != realPath(folder) {
+		return &GuardError{Op: "read", Path: path, Why: fmt.Sprintf("it leads to %s, in %s", real, why)}
+	}
+	return nil
 }
 
 // CheckWrite refuses a write of path inside a sign-in folder, or of a
@@ -217,14 +241,30 @@ func (g *Guard) MakeAccountFolder(provider string, n int) (string, error) {
 }
 
 // realPath is path, cleaned, with the links of its longest existing ancestor
-// resolved; the rest is joined on as it is.
-func realPath(path string) string {
+// resolved; the rest is joined on as it is. A link whose target doesn't exist
+// yet is followed by hand, so a write through it is placed where it would
+// land.
+func realPath(path string) string { return resolvePath(path, 0) }
+
+// maxLinks bounds the links resolvePath follows by hand, as the system's own
+// limit on a loop of links.
+const maxLinks = 40
+
+func resolvePath(path string, links int) string {
 	path = filepath.Clean(path)
 	rest := ""
 	for dir := path; ; {
-		if _, err := os.Lstat(dir); err == nil {
+		if info, err := os.Lstat(dir); err == nil {
 			if real, err := filepath.EvalSymlinks(dir); err == nil {
 				return filepath.Join(real, rest)
+			}
+			if info.Mode()&fs.ModeSymlink != 0 && links < maxLinks {
+				if target, err := os.Readlink(dir); err == nil {
+					if !filepath.IsAbs(target) {
+						target = filepath.Join(filepath.Dir(dir), target)
+					}
+					return resolvePath(filepath.Join(target, rest), links+1)
+				}
 			}
 			return path
 		} else if !errors.Is(err, fs.ErrNotExist) {

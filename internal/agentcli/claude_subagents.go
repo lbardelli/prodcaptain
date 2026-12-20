@@ -615,7 +615,7 @@ func claudeTranscriptPaths(session string, uc *UsageContext) (projectsRoot, pare
 	if err != nil {
 		return "", "", "", model.UnavailableSubagentSpanUnavailable
 	}
-	if checkSignInRead("claude", root, filepath.Join(root, "projects")) != nil {
+	if checkSignInRead(uc.Env, "claude", root, filepath.Join(root, "projects")) != nil {
 		return "", "", "", model.UnavailableSubagentSpanUnavailable
 	}
 	projects, err := filepath.EvalSymlinks(filepath.Join(root, "projects"))

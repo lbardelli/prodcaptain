@@ -176,11 +176,8 @@ func Add(home string, getenv func(string) string, provider, label, billing strin
 		return Account{}, &UnqualifiedError{Provider: provider}
 	}
 	guard := NewGuard(home, getenv)
-	if err := guard.CheckWrite(profile.SettingsPath(home)); err != nil {
-		return Account{}, err
-	}
 	var added Account
-	err := update(home, func(listed []Account) ([]Account, error) {
+	err := update(home, guard, func(listed []Account) ([]Account, error) {
 		all, err := complete(home, listed)
 		if err != nil {
 			return nil, err
@@ -209,12 +206,12 @@ func Add(home string, getenv func(string) string, provider, label, billing strin
 // renumbers the order of the provider's other accounts. Its sign-in folder
 // stays as it is: ProdCaptain never deletes inside a sign-in folder, so the
 // operator removes it, and the sign-in in it, with the CLI or by hand.
-func Remove(home, provider string, n int) (Account, error) {
+func Remove(home string, getenv func(string) string, provider string, n int) (Account, error) {
 	if n == 1 {
 		return Account{}, fmt.Errorf("%s account 1 is the CLI's default sign-in and can't be removed; sign out with the CLI instead", provider)
 	}
 	var removed Account
-	err := update(home, func(listed []Account) ([]Account, error) {
+	err := update(home, NewGuard(home, getenv), func(listed []Account) ([]Account, error) {
 		i := slices.IndexFunc(listed, func(a Account) bool { return a.Provider == provider && a.N == n })
 		if i < 0 {
 			return nil, fmt.Errorf("%s has no account %d", provider, n)
@@ -239,8 +236,16 @@ func Remove(home, provider string, n int) (Account, error) {
 	return removed, err
 }
 
-// update changes the listed accounts in config.json, under its lock.
-func update(home string, change func([]Account) ([]Account, error)) error {
+// update changes the listed accounts in config.json, under its lock. The
+// guard refuses first when config.json, its lock or their folder is in a
+// sign-in folder, so a refused change creates nothing there.
+func update(home string, guard *Guard, change func([]Account) ([]Account, error)) error {
+	settings := profile.SettingsPath(home)
+	for _, path := range []string{filepath.Dir(settings), settings, settings + ".lock"} {
+		if err := guard.CheckWrite(path); err != nil {
+			return err
+		}
+	}
 	return profile.UpdateSettings(home, func(doc map[string]json.RawMessage) error {
 		var listed []Account
 		if raw, ok := doc["accounts"]; ok {

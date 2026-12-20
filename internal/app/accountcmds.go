@@ -38,6 +38,30 @@ type accountStatus struct {
 	SignedIn bool   `json:"signed_in"`
 	Method   string `json:"method,omitempty"` // Claude's authMethod
 	Detail   string `json:"detail,omitempty"` // the CLI's own words, or why it could not run
+	// Refused is why the account's CLI was not run: a second or third
+	// account of a provider whose pinned CLI isn't qualified for several.
+	Refused string `json:"refused,omitempty"`
+}
+
+// multiAccount reports whether provider's pinned CLI is qualified for
+// several accounts.
+func (a *app) multiAccount(provider string) bool {
+	if a.env.multiAccount != nil {
+		return a.env.multiAccount(provider)
+	}
+	return agentcli.MultiAccount(provider)
+}
+
+// unqualified refuses account n of provider when n > 1 and the provider's
+// pinned CLI isn't qualified for several accounts (P31): no command signs in
+// to it or runs the CLI on it. Removing it stays possible.
+func (a *app) unqualified(provider string, n int) *Error {
+	if n == 1 || a.multiAccount(provider) {
+		return nil
+	}
+	err := &accounts.UnqualifiedError{Provider: provider}
+	return &Error{Kind: KindAccountRefused, Message: fmt.Sprintf("%s account %d: %s (pinned version %s)", provider, n, err, agentcli.Pins[provider].Version),
+		Next: fmt.Sprintf("prodcaptain account remove %s %d", provider, n)}
 }
 
 // account runs `prodcaptain account login|status|add|remove` (ADR-008). Sign-in
@@ -62,7 +86,7 @@ func (a *app) account(args []string) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		removed, err := accounts.Remove(home, provider, n)
+		removed, err := accounts.Remove(home, a.env.getenv, provider, n)
 		if err != nil {
 			return nil, &Error{Kind: KindAccountRefused, Message: err.Error()}
 		}
@@ -108,7 +132,7 @@ func (a *app) accountAdd(home string, args []string) (any, error) {
 			return nil, errf(KindInvalidInput, "%s", accountUsage)
 		}
 	}
-	added, err := accounts.Add(home, a.env.getenv, provider, label, billing, agentcli.MultiAccount)
+	added, err := accounts.Add(home, a.env.getenv, provider, label, billing, a.multiAccount)
 	var unqualified *accounts.UnqualifiedError
 	if errors.As(err, &unqualified) {
 		return nil, &Error{Kind: KindAccountRefused, Message: fmt.Sprintf("%s (pinned version %s)", err, agentcli.Pins[provider].Version), Next: "prodcaptain doctor"}
@@ -151,12 +175,17 @@ func (a *app) accountStatus(home string, args []string) (any, error) {
 	}
 	out := make([]accountStatus, 0, len(all))
 	for _, acct := range all {
-		st := a.signInStatus(acct)
-		out = append(out, st)
 		name := fmt.Sprintf("%s %d", acct.Provider, acct.N)
 		if acct.Label != "" {
 			name += " (" + acct.Label + ")"
 		}
+		if refused := a.unqualified(acct.Provider, acct.N); refused != nil {
+			out = append(out, accountStatus{Account: acct, Refused: refused.Message})
+			a.text("%s: refused: %s; fix: %s", name, refused.Message, refused.Next)
+			continue
+		}
+		st := a.signInStatus(acct)
+		out = append(out, st)
 		switch {
 		case st.SignedIn && st.Method != "":
 			a.text("%s: signed in (%s)", name, st.Method)
@@ -220,6 +249,9 @@ func (a *app) accountLogin(home, provider string, n int) (any, error) {
 	acct, ok := accounts.Find(all, provider, n)
 	if !ok {
 		return nil, errf(KindInvalidInput, "%s has no account %d: add it with prodcaptain account add %s", provider, n, provider)
+	}
+	if refused := a.unqualified(provider, n); refused != nil {
+		return nil, refused
 	}
 	if n > 1 {
 		if _, err := accounts.NewGuard(home, a.env.getenv).MakeAccountFolder(provider, n); err != nil {

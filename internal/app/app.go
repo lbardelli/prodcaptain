@@ -125,6 +125,9 @@ type env struct {
 	// os.Environ.
 	stdin   io.Reader
 	environ func() []string
+	// multiAccount stands in for the pins' multi-account qualification;
+	// nil means agentcli.MultiAccount.
+	multiAccount func(string) bool
 }
 
 type app struct {

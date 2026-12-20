@@ -114,10 +114,19 @@ func resolveClaudeStatusLine(uc *UsageContext) (map[string]any, error) {
 		paths = append(paths, filepath.Join(work, ".claude", "settings.local.json"))
 	}
 	userSettings := filepath.Join(config, "settings.json")
-	if err := checkSignInRead("claude", config, userSettings); err != nil {
+	if err := checkSignInRead(env, "claude", config, userSettings); err != nil {
 		return nil, err
 	}
 	paths = append(paths, filepath.Join(work, ".claude", "settings.json"), userSettings)
+	// Every candidate passes the machine-wide path guard first: a project's
+	// .claude can link into a sign-in folder, or be one, when the workdir is
+	// the home folder (P5).
+	guard := signInGuard(env)
+	for _, path := range paths {
+		if err := guard.CheckRead(path); err != nil {
+			return nil, err
+		}
+	}
 	var selected map[string]any
 	for _, path := range paths {
 		line, err := readClaudeStatusLine(path)

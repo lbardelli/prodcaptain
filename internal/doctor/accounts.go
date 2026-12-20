@@ -42,7 +42,10 @@ func checkAccounts(_ context.Context, e Env) Result {
 			d.Why = fmt.Sprintf("%s %s is qualified for up to %d accounts (ADR-008)", p, pin.Version, accounts.MaxPerProvider)
 		} else {
 			d.Why = fmt.Sprintf("%s %s is not qualified for several accounts yet (multi_account false): it stays at one account until a pinned version passes the account spike (ADR-008)", p, pin.Version)
-			for _, a := range mine[1:] {
+			for _, a := range mine {
+				if a.N == 1 {
+					continue
+				}
 				res.Status = StatusProblem
 				res.Problems = append(res.Problems, Problem{
 					Message: fmt.Sprintf("%s lists account %d, but %s", p, a.N, d.Why),

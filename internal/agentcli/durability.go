@@ -125,7 +125,7 @@ func claudeSessionPath(env []string, sessionID string) (string, error) {
 	for _, project := range projects {
 		path := filepath.Join(root, project.Name(), sessionID+".jsonl")
 		if _, statErr := os.Lstat(path); statErr == nil {
-			if guardErr := checkSignInRead("claude", config, path); guardErr != nil {
+			if guardErr := checkSignInRead(env, "claude", config, path); guardErr != nil {
 				return "", guardErr
 			}
 			paths = append(paths, path)
@@ -153,7 +153,7 @@ func codexSessionPath(env []string, sessionID string) (string, error) {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
 			return nil
 		}
-		if err := checkSignInRead("codex", home, path); err != nil {
+		if err := checkSignInRead(env, "codex", home, path); err != nil {
 			return err
 		}
 		if normalizeCodexSessionID(strings.TrimSuffix(entry.Name(), ".jsonl")) == sessionID || codexSessionID(path) == sessionID {

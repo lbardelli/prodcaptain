@@ -70,6 +70,9 @@ func fakeCLI(args []string) int {
 // variables.
 type accountsRun struct {
 	home, userHome, log string
+	// multiAccount stands in for the pins' qualification; nil uses the
+	// real pins.
+	multiAccount func(string) bool
 }
 
 func (r accountsRun) invoke(t *testing.T, args ...string) (int, string, string) {
@@ -91,7 +94,7 @@ func (r accountsRun) invoke(t *testing.T, args ...string) (int, string, string) 
 	}
 	var stdout, stderr bytes.Buffer
 	code := run(args, &stdout, &stderr, env{goos: "darwin", goarch: "arm64", getenv: func(k string) string { return vars[k] },
-		stdin: strings.NewReader(""), environ: environ})
+		stdin: strings.NewReader(""), environ: environ, multiAccount: r.multiAccount})
 	return code, stdout.String(), stderr.String()
 }
 
@@ -162,10 +165,43 @@ func TestAccountCommands(t *testing.T) {
 		t.Fatalf("a refused add made the accounts folder (%v)", err)
 	}
 
-	// Account 2, as a qualified pin would allow.
+	// Account 2 in a registry edited by hand, on the real, unqualified pin:
+	// no command signs in to it or runs the CLI on it (P31), and the fix it
+	// gives, remove, clears the refusal.
 	getenv := func(k string) string { return map[string]string{"HOME": r.userHome}[k] }
 	two, err := accounts.Add(r.home, getenv, accounts.Codex, "work", "", func(string) bool { return true })
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(two.Dir); err != nil { // login makes it again
+		t.Fatal(err)
+	}
+	code, stdout, _ = r.invoke(t, "account", "login", "codex", "2", "--json")
+	if d := decode(t, stdout); code != 1 || d.Error == nil || d.Error.Kind != KindAccountRefused || d.Error.Next != "prodcaptain account remove codex 2" {
+		t.Fatalf("account login codex 2 on an unqualified pin: exit %d, %s; want %s with the remove fix", code, stdout, KindAccountRefused)
+	}
+	if _, err := os.Stat(two.Dir); !os.IsNotExist(err) {
+		t.Fatalf("a refused login made account 2's folder (%v)", err)
+	}
+	code, stdout, _ = r.invoke(t, "account", "status", "--json")
+	if d := decode(t, stdout); code != 0 || json.Unmarshal(d.Result, &status) != nil || len(status.Accounts) != 3 || status.Accounts[2].N != 2 || status.Accounts[2].Refused == "" || status.Accounts[2].SignedIn {
+		t.Fatalf("account status with an unqualified account 2: exit %d, %s; want it listed as refused", code, stdout)
+	}
+	if calls := r.calls(t); len(calls) != 2 || slices.ContainsFunc(calls, func(c cliCall) bool { return c.CodexHome != nil }) {
+		t.Fatalf("status ran the CLI on the unqualified account 2: %+v", calls)
+	}
+	if code, _, _ = r.invoke(t, "account", "remove", "codex", "2"); code != 0 {
+		t.Fatalf("account remove codex 2, the refusal's fix: exit %d", code)
+	}
+	code, stdout, _ = r.invoke(t, "account", "status", "--json")
+	if d := decode(t, stdout); code != 0 || json.Unmarshal(d.Result, &status) != nil || len(status.Accounts) != 2 || slices.ContainsFunc(status.Accounts, func(s accountStatus) bool { return s.Refused != "" }) {
+		t.Fatalf("account status after the fix: exit %d, %s; want accounts 1 only, none refused", code, stdout)
+	}
+	r.calls(t)
+
+	// On a qualified pin, account 2 signs in with its own folder.
+	r.multiAccount = func(string) bool { return true }
+	if two, err = accounts.Add(r.home, getenv, accounts.Codex, "work", "", r.multiAccount); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(two.Dir); err != nil { // login makes it again

@@ -139,6 +139,24 @@ func TestSignInReadsStayInE5List(t *testing.T) {
 		t.Fatalf("DiscoverSessionID read a linked login file and found %q; want nothing", got)
 	}
 
+	// An allowed folder that is itself a link, here sessions/ to the
+	// sign-in folder's root, widens nothing: the login file there, named
+	// as a rollout, is still refused.
+	linked := t.TempDir()
+	linkedCodex := filepath.Join(linked, ".codex")
+	if err := os.MkdirAll(linkedCodex, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(linkedCodex, "rollout-stolen.jsonl"), []byte(`{"type":"session_meta","payload":{"id":"stolen","cwd":"`+cwd+`"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".", filepath.Join(linkedCodex, "sessions")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := codexSessionPath([]string{"HOME=" + linked}, "stolen"); err == nil || !strings.Contains(err.Error(), "path guard") {
+		t.Fatalf("Codex session lookup through a linked sessions/: %v; want a path guard refusal", err)
+	}
+
 	claude := filepath.Join(home, ".claude")
 	if err := os.MkdirAll(filepath.Join(claude, "projects", "-repo"), 0o700); err != nil {
 		t.Fatal(err)

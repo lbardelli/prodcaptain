@@ -496,7 +496,7 @@ func discoverCodexInteractiveSession(spawnTime time.Time, excludeIDs, env []stri
 		if walkErr != nil || info.IsDir() || !strings.HasSuffix(path, ".jsonl") {
 			return nil
 		}
-		if info.ModTime().Before(spawnTime) || checkSignInRead("codex", home, path) != nil {
+		if info.ModTime().Before(spawnTime) || checkSignInRead(env, "codex", home, path) != nil {
 			return nil
 		}
 		candidates = append(candidates, candidate{path: path, modTime: info.ModTime()})

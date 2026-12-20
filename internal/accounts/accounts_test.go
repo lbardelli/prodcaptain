@@ -208,7 +208,7 @@ func TestPathGuard(t *testing.T) {
 	if entries, err := os.ReadDir(account3.Dir); err != nil || len(entries) != 0 {
 		t.Fatalf("account 3's folder: %v, %v; want it made empty", entries, err)
 	}
-	if _, err := accounts.Remove(m.prodcaptain, accounts.Codex, 2); err != nil {
+	if _, err := accounts.Remove(m.prodcaptain, m.getenv, accounts.Codex, 2); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(account2.Dir, codexLogin)); err != nil {
@@ -229,12 +229,107 @@ func TestPathGuard(t *testing.T) {
 	if _, err := accounts.Add(linked.prodcaptain, linked.getenv, accounts.Codex, "", "", qualified); err == nil {
 		t.Error("Add made an account folder through a link into ~/.codex")
 	}
+	// No registry change writes config.json, its lock or their folder in a
+	// sign-in folder: not with ProdCaptain's folder inside one, and not
+	// through a lock file that links into one.
 	inside := newMachine(t)
-	if _, err := accounts.Add(filepath.Join(inside.home, ".codex", "prodcaptain"), inside.getenv, accounts.Codex, "", "", qualified); err == nil {
+	insideHome := filepath.Join(inside.home, ".codex", "prodcaptain")
+	insideBefore := tree(t, filepath.Join(inside.home, ".codex"))
+	if _, err := accounts.Add(insideHome, inside.getenv, accounts.Codex, "", "", qualified); err == nil {
 		t.Error("Add wrote a ProdCaptain folder inside ~/.codex")
 	}
-	if _, err := os.Stat(filepath.Join(inside.home, ".codex", "prodcaptain")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("a refused Add left %s behind: %v", filepath.Join(inside.home, ".codex", "prodcaptain"), err)
+	if _, err := accounts.Remove(insideHome, inside.getenv, accounts.Codex, 2); err == nil {
+		t.Error("Remove changed a registry inside ~/.codex")
+	}
+	if got := tree(t, filepath.Join(inside.home, ".codex")); got != insideBefore {
+		t.Errorf("refused registry changes wrote in ~/.codex:\nbefore:\n%s\nafter:\n%s", insideBefore, got)
+	}
+	lockLinked := newMachine(t)
+	lockTarget := filepath.Join(lockLinked.home, ".claude", "planted.lock")
+	if err := os.Symlink(lockTarget, profile.SettingsPath(lockLinked.prodcaptain)+".lock"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := accounts.Add(lockLinked.prodcaptain, lockLinked.getenv, accounts.Claude, "", "", qualified); err == nil {
+		t.Error("Add locked config.json through a lock file linked into ~/.claude")
+	}
+	if _, err := accounts.Remove(lockLinked.prodcaptain, lockLinked.getenv, accounts.Claude, 2); err == nil {
+		t.Error("Remove locked config.json through a lock file linked into ~/.claude")
+	}
+	if _, err := os.Lstat(lockTarget); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a registry change created %s through the linked lock (%v)", lockTarget, err)
+	}
+
+	// An allowed folder that is itself a link widens nothing: sessions/
+	// linking to its own sign-in folder's root, and projects/ linking to
+	// another account's folder.
+	linkedRoots := newMachine(t)
+	other, err := accounts.Add(linkedRoots.prodcaptain, linkedRoots.getenv, accounts.Claude, "", "", qualified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(other.Dir, claudeLogin), "{}")
+	lc, lx := filepath.Join(linkedRoots.home, ".claude"), filepath.Join(linkedRoots.home, ".codex")
+	for _, dir := range []string{filepath.Join(lc, "projects"), filepath.Join(lx, "sessions")} {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(".", filepath.Join(lx, "sessions")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other.Dir, filepath.Join(lc, "projects")); err != nil {
+		t.Fatal(err)
+	}
+	lg := accounts.NewGuard(linkedRoots.prodcaptain, linkedRoots.getenv)
+	for _, path := range []string{
+		filepath.Join(lx, "sessions", codexLogin),
+		filepath.Join(lx, "sessions", "config.toml"),
+		filepath.Join(lc, "projects", claudeLogin),
+		filepath.Join(lc, "projects"),
+	} {
+		var guardErr *accounts.GuardError
+		if err := lg.CheckRead(path); !errors.As(err, &guardErr) {
+			t.Errorf("read %s through a linked allowed folder allowed (%v); the path guard must refuse it", path, err)
+		}
+	}
+	if err := accounts.CheckRead(accounts.Codex, lx, filepath.Join(lx, "sessions", codexLogin)); err == nil {
+		t.Error("CheckRead allowed the login file through sessions/ linked to the folder's root")
+	}
+
+	// An allowed folder may link to state outside every sign-in folder, as
+	// the eval sandbox's persisted projects store does, and an allowed file
+	// to the operator's dotfiles; neither may lead into a sign-in folder.
+	persisted := newMachine(t)
+	store, dotfiles := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(store, "-repo", "s.jsonl"), "{}")
+	write(t, filepath.Join(dotfiles, "settings.json"), "{}")
+	pc := filepath.Join(persisted.home, ".claude")
+	for _, name := range []string{"projects", "settings.json"} {
+		if err := os.RemoveAll(filepath.Join(pc, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(store, filepath.Join(pc, "projects")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dotfiles, "settings.json"), filepath.Join(pc, "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	pg := accounts.NewGuard(persisted.prodcaptain, persisted.getenv)
+	for _, path := range []string{filepath.Join(pc, "projects", "-repo", "s.jsonl"), filepath.Join(pc, "settings.json")} {
+		if err := pg.CheckRead(path); err != nil {
+			t.Errorf("read %s, linked out of every sign-in folder, refused: %v", path, err)
+		}
+	}
+	if err := os.Remove(filepath.Join(pc, "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(persisted.home, ".codex", codexLogin), filepath.Join(pc, "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	var guardErr *accounts.GuardError
+	if err := pg.CheckRead(filepath.Join(pc, "settings.json")); !errors.As(err, &guardErr) {
+		t.Errorf("settings.json linked to Codex's login file allowed (%v); the path guard must refuse it", err)
 	}
 }
 
@@ -355,10 +450,10 @@ func TestAccountAddAndRemove(t *testing.T) {
 	if _, err := accounts.Add(m.prodcaptain, m.getenv, accounts.Codex, "", "credit-card", qualified); err == nil {
 		t.Fatal("Add took an unknown billing")
 	}
-	if _, err := accounts.Remove(m.prodcaptain, accounts.Codex, 1); err == nil {
+	if _, err := accounts.Remove(m.prodcaptain, m.getenv, accounts.Codex, 1); err == nil {
 		t.Fatal("Remove took away account 1")
 	}
-	if _, err := accounts.Remove(m.prodcaptain, accounts.Codex, 2); err != nil {
+	if _, err := accounts.Remove(m.prodcaptain, m.getenv, accounts.Codex, 2); err != nil {
 		t.Fatal(err)
 	}
 	all, err := accounts.Load(m.prodcaptain)

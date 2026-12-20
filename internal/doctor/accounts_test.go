@@ -39,6 +39,16 @@ func TestAccountsCheckSaysWhy(t *testing.T) {
 		t.Fatalf("codex with account 2 on an unqualified pin: %+v; want one problem saying why, with its fix", res)
 	}
 
+	// Account 1 ordered after account 2: still only account 2 is flagged.
+	config = `{"accounts":[{"provider":"codex","n":1,"billing":"subscription","order":3},{"provider":"codex","n":2,"dir":"` + dir + `","billing":"subscription","order":1}]}`
+	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res = checkAccounts(context.Background(), Env{Home: home})
+	if res.Status != StatusProblem || len(res.Problems) != 1 || res.Problems[0].Fix != "prodcaptain account remove codex 2" {
+		t.Fatalf("account 1 ordered last: %+v; want only account 2 flagged", res)
+	}
+
 	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"accounts":[{"provider":"codex","n":4}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
