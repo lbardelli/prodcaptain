@@ -7,11 +7,42 @@ type FailureKind string
 const (
 	FailureInfrastructure FailureKind = "infrastructure"
 	FailureStep           FailureKind = "step"
+	// FailureQuota is an agent that stopped on its account's usage limit
+	// (E4). Like an infrastructure failure, its crash record is the origin.
+	FailureQuota FailureKind = "quota"
 )
 
 type StepFailure struct {
 	Kind   FailureKind
 	Origin *CrashRecord
+}
+
+// CrashFailure is the failure an agent crash leaves: quota when its adapter
+// classified it as quota, otherwise infrastructure.
+func CrashFailure(origin *CrashRecord) StepFailure {
+	if origin != nil && origin.Quota != nil {
+		return StepFailure{Kind: FailureQuota, Origin: origin}
+	}
+	return StepFailure{Kind: FailureInfrastructure, Origin: origin}
+}
+
+// FromCrash reports whether the failure came from an agent crash, so its
+// origin is a crash record.
+func (k FailureKind) FromCrash() bool {
+	return k == FailureInfrastructure || k == FailureQuota
+}
+
+// Quota is what an adapter's quota classifier found in a failed agent turn
+// (E4).
+type Quota struct {
+	// Structured is true when the CLI reported the limit in a structured
+	// field. Only a structured signal may switch accounts; a text-only match
+	// stops the run (ADR-008).
+	Structured bool `json:"structured"`
+	// ResetsAt is when the limit resets, in Unix seconds, or 0 when unknown.
+	ResetsAt int64 `json:"resetsAt,omitempty"`
+	// Evidence names the signal, for the failure message.
+	Evidence string `json:"evidence,omitempty"`
 }
 
 type PreviousStepRecord struct {
@@ -32,6 +63,8 @@ type CrashRecord struct {
 	// not the agent CLI session; AgentSessionID carries that when known.
 	ExecutionSessionID string `json:"executionSessionId"`
 	AgentSessionID     string `json:"agentSessionId,omitempty"`
+	// Quota is set when the adapter classified the failure as quota.
+	Quota *Quota `json:"quota,omitempty"`
 }
 
 type CrashLedger struct {

@@ -58,6 +58,9 @@ type AgentInvocationResult struct {
 	ExitCode   int
 	Crashed    bool
 	CrashError string
+	// Quota is set when a crashed headless turn's adapter classified it as
+	// quota (E4).
+	Quota *model.Quota
 
 	CLI                 string
 	Model               string
@@ -127,7 +130,7 @@ func InvokeAgent(input *AgentInvocation, runner ProcessRunner, fallbackLog Logge
 		invocationCopy.onStarted = processOptions.NotifyStarted
 		direct = &invocationCopy
 	}
-	usageContext := agentcli.UsageContext{Workdir: input.Workdir, Env: BuildAgentEnvironment(os.Environ(), dropEnv, input.Env)}
+	usageContext := agentcli.UsageContext{Workdir: input.Workdir, Env: agentChildEnvironment(dropEnv, input.Env)}
 	prepareInvocationUsage(input, &processOptions, direct, &usageContext)
 	usageContext.StartedAt = time.Now()
 	outcome, processResult, launched, crashed, runErr := runAgentProcess(
@@ -158,6 +161,13 @@ func InvokeAgent(input *AgentInvocation, runner ProcessRunner, fallbackLog Logge
 	if runErr != nil {
 		result.CrashError = runErr.Error()
 	}
+	if crashed && runErr == nil && input.InvocationContext.IsHeadless() {
+		if classifier, ok := input.Adapter.(agentcli.QuotaClassifier); ok {
+			if quota, found := classifier.ClassifyQuota(processResult.ExitCode, processResult.Stdout, processResult.Stderr); found {
+				result.Quota = &quota
+			}
+		}
+	}
 	if runErr == nil {
 		result.Response = processResult.Stdout
 		if filter, ok := input.Adapter.(agentcli.OutputFilter); ok {
@@ -165,21 +175,28 @@ func InvokeAgent(input *AgentInvocation, runner ProcessRunner, fallbackLog Logge
 		}
 	}
 	if launched {
-		result.DiscoveredSessionID = discoverInvocationSessionID(input, startedAt, processResult.Stdout)
+		result.DiscoveredSessionID = discoverInvocationSessionID(input, startedAt, processResult.Stdout, usageContext.Env)
 	}
 	result.FinishedAt = now()
 	result.Duration = result.FinishedAt.Sub(result.StartedAt)
 	return result, runErr
 }
 
-func discoverInvocationSessionID(input *AgentInvocation, startedAt time.Time, stdout string) string {
+// agentChildEnvironment is the environment an agent child starts with: the
+// driver's own, without the dropped variables, plus the spawn additions.
+// Sign-in folder lookups (E5) read it.
+func agentChildEnvironment(drop, additions []string) []string {
+	return BuildAgentEnvironment(os.Environ(), drop, additions)
+}
+
+func discoverInvocationSessionID(input *AgentInvocation, startedAt time.Time, stdout string, env []string) string {
 	if input == nil || input.Adapter == nil {
 		return ""
 	}
 	opts := &agentcli.DiscoverOptions{
 		SpawnTime: startedAt, PresetID: input.SessionID,
 		Headless:      input.InvocationContext.IsHeadless(),
-		ProcessOutput: stdout, Workdir: input.Workdir,
+		ProcessOutput: stdout, Workdir: input.Workdir, Env: env,
 	}
 	return input.Adapter.DiscoverSessionID(opts)
 }

@@ -310,7 +310,7 @@ func executeCheckWithRepair(step *model.Step, ctx *model.ExecutionContext, runne
 	}
 
 	frame := &model.RepairFrame{
-		CheckID: checkID, Form: string(step.Repair.Form()), Target: step.Repair.Rerun,
+		CheckID: checkID, OwnerPrefix: owningPrefix, Form: string(step.Repair.Form()), Target: step.Repair.Rerun,
 		Phase: model.RepairPhaseChecking, Budget: step.Repair.Budget(), RangeCaptures: step.Repair.RangeCaptures,
 		StartedAt: startTime,
 	}
@@ -380,6 +380,14 @@ func runInlineRepairIteration(
 	flushState(ctx)
 
 	response, agentOutcome, runErr := runInlineRepairAgent(step, ctx, runner, log, attempt)
+	if ctx.StepFailure.Kind == model.FailureQuota {
+		// The account hit its usage limit (ADR-008): no further attempt runs
+		// on it. The cycle ends with the quota failure and its crash record.
+		frame.Attempts++
+		emitRepairAttemptEndRaw(ctx, owningPrefix, frame.Form, frame.Attempts, "failed", 0)
+		outcome, err = terminalFailed(step, ctx, owningPrefix, startTime, lastResult, false)
+		return outcome, true, lastResult, err
+	}
 	if runErr != nil {
 		if frame.LastAttemptCrashed {
 			frame.Attempts++
@@ -516,7 +524,7 @@ func runInlineRepairAgent(step *model.Step, ctx *model.ExecutionContext, runner 
 	}
 
 	outcome, runErr := ExecuteAgentStep(agentStep, attemptCtx, runner, log)
-	if attemptCtx.StepFailure.Kind == model.FailureInfrastructure {
+	if attemptCtx.StepFailure.Kind.FromCrash() {
 		ctx.StepFailure = attemptCtx.StepFailure
 		ctx.RepairFrame.LastAttemptCrashed = true
 		if attemptCtx.StepFailure.Origin != nil {
@@ -642,7 +650,7 @@ func terminalExhausted(step *model.Step, ctx *model.ExecutionContext, owningPref
 	ctx.StepFailure = model.StepFailure{Kind: model.FailureStep}
 	if frame.LastAttemptCrashed {
 		if origin := ctx.Crashes.FindPrefix(frame.LastCrashPrefix); origin != nil {
-			ctx.StepFailure = model.StepFailure{Kind: model.FailureInfrastructure, Origin: origin}
+			ctx.StepFailure = model.CrashFailure(origin)
 		}
 	}
 	return terminalFailed(step, ctx, owningPrefix, startTime, lastResult, false)

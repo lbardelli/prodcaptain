@@ -350,6 +350,17 @@ func inReplay(ctx *model.ExecutionContext, basePath []model.NestingSegment) bool
 // through. Only a blocking outcome inside a replay range counts as a failed
 // repair attempt; a replayed step whose own flow control tolerates its
 // failure proceeds through ordinary sequencing instead.
+// ownsRepairFrame reports whether the scope at basePath holds frame's check,
+// by the check's audit prefix, so a nested step that only shares the check's
+// ID is not taken for it. A frame saved before the prefix was recorded is
+// matched by the check's ID alone, as before.
+func ownsRepairFrame(frame *model.RepairFrame, basePath []model.NestingSegment) bool {
+	if frame.OwnerPrefix == "" {
+		return true
+	}
+	return audit.BuildPrefix(nestingSegmentsToAuditInfo(basePath), frame.CheckID) == frame.OwnerPrefix
+}
+
 // replayOpen reports whether ctx or an enclosing scope is replaying a
 // rerun-form repair cycle.
 func replayOpen(ctx *model.ExecutionContext) bool {
@@ -475,13 +486,16 @@ type RewindOutcome struct {
 //     concluded (the check's own re-entry cleared or terminally failed the
 //     frame), it is restored to basePath.
 func AfterStepDispatch(ctx *model.ExecutionContext, steps []model.Step, i int, basePath []model.NestingSegment, outcome StepOutcome) (result RewindOutcome, absorbed bool) {
-	replaying := inReplay(ctx, basePath)
+	// Only the scope that holds the owning check is the replaying scope. A
+	// group nested in the replay range shares the frame, but it leaves the
+	// failure to that scope, as a loop or sub-workflow body does.
 	var checkStep *model.Step
-	if replaying {
+	if inReplay(ctx, basePath) && ownsRepairFrame(ctx.RepairFrame, basePath) {
 		if idx := indexOfStep(steps, ctx.RepairFrame.CheckID); idx >= 0 {
 			checkStep = &steps[idx]
 		}
 	}
+	replaying := checkStep != nil
 	if replaying && steps[i].ID == ctx.RepairFrame.Target && outcome == OutcomeSuccess {
 		if response, blocked := targetDeclaredBlocked(ctx, ctx.RepairFrame); blocked {
 			ctx.NestingPath = basePath
@@ -490,12 +504,21 @@ func AfterStepDispatch(ctx *model.ExecutionContext, steps []model.Step, i int, b
 		}
 	}
 
-	if replaying && isBlockingOutcome(&steps[i], outcome) {
+	// A quota failure ends the cycle even on a step whose continue_on_failure
+	// or warn_on_failure would let the replay go on (ADR-008).
+	quota := outcome == OutcomeFailed && ctx.StepFailure.Kind == model.FailureQuota
+	if replaying && (isBlockingOutcome(&steps[i], outcome) || quota) {
 		absorbed = true
 		if stop := AbsorbReplayFailure(ctx, checkStep, steps[i].ID, outcome); stop {
 			ctx.NestingPath = basePath
 			return RewindOutcome{Stopped: true}, true
 		}
+	}
+	// In a container that an enclosing scope is replaying, the quota failure
+	// stops the container with the failure kept, so the replaying scope
+	// absorbs it and ends the cycle.
+	if !replaying && quota && replayOpen(ctx) {
+		return RewindOutcome{Stopped: true}, true
 	}
 
 	if rw := takeRewind(ctx); rw != nil {
@@ -529,7 +552,7 @@ func AbsorbReplayFailure(ctx *model.ExecutionContext, checkStep *model.Step, fai
 	if frame == nil {
 		return true
 	}
-	frame.LastAttemptCrashed = ctx.StepFailure.Kind == model.FailureInfrastructure
+	frame.LastAttemptCrashed = ctx.StepFailure.Kind.FromCrash()
 	frame.LastCrashPrefix = ""
 	if frame.LastAttemptCrashed && ctx.StepFailure.Origin != nil {
 		frame.LastCrashPrefix = ctx.StepFailure.Origin.Prefix
@@ -545,9 +568,11 @@ func AbsorbReplayFailure(ctx *model.ExecutionContext, checkStep *model.Step, fai
 		},
 	})
 
-	if frame.Attempts >= frame.Budget {
+	// A quota failure ends the cycle whatever budget is left: no further
+	// replay runs on an account that hit its usage limit (ADR-008).
+	if frame.Attempts >= frame.Budget || ctx.StepFailure.Kind == model.FailureQuota {
 		if frame.LastAttemptCrashed && frame.LastCrashPrefix != "" {
-			ctx.StepFailure = model.StepFailure{Kind: model.FailureInfrastructure, Origin: ctx.Crashes.FindPrefix(frame.LastCrashPrefix)}
+			ctx.StepFailure = model.CrashFailure(ctx.Crashes.FindPrefix(frame.LastCrashPrefix))
 		} else {
 			ctx.StepFailure = model.StepFailure{Kind: model.FailureStep}
 		}

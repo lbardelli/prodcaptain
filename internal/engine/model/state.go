@@ -59,6 +59,10 @@ const (
 // range of captures that must be replayed alongside the target step.
 type RepairFrame struct {
 	CheckID string `json:"checkId"`
+	// OwnerPrefix is the owning check's audit prefix: its scope and its ID.
+	// It tells the scope that owns the cycle from a nested scope holding a
+	// step with the same ID. A frame saved before it existed lacks it.
+	OwnerPrefix string `json:"ownerPrefix,omitempty"`
 	// Form is "inline" or "rerun", mirroring model.RepairForm.
 	Form   string `json:"form"`
 	Target string `json:"target,omitempty"`

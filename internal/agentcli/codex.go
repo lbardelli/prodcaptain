@@ -169,7 +169,8 @@ func (a *CodexAdapter) FilterHeadlessResult(exitCode int, stdout, stderr string)
 
 // DiscoverSessionID returns the session ID after a Codex process exits.
 // For headless mode, it parses the thread_id from the thread.started JSONL event.
-// For interactive mode, it scans ~/.codex/sessions/ for the most recent session file.
+// For interactive mode, it scans the sessions/ folder of the child's CODEX_HOME
+// for the most recent session file.
 func (a *CodexAdapter) DiscoverSessionID(opts *DiscoverOptions) string {
 	if opts.Headless {
 		if id := discoverCodexHeadlessSession(opts.ProcessOutput); id != "" {
@@ -180,7 +181,7 @@ func (a *CodexAdapter) DiscoverSessionID(opts *DiscoverOptions) string {
 	if opts.PresetID != "" {
 		return normalizeCodexSessionID(opts.PresetID)
 	}
-	return discoverCodexInteractiveSession(opts.SpawnTime, opts.ExcludeSessionIDs)
+	return discoverCodexInteractiveSession(opts.SpawnTime, opts.ExcludeSessionIDs, opts.Env)
 }
 
 // discoverCodexHeadlessSession parses the thread_id from the first JSONL event
@@ -470,11 +471,12 @@ func isCodexIgnoredStderrLine(line string, state *codexIgnoredStderrState) bool 
 	return false
 }
 
-// discoverCodexInteractiveSession scans ~/.codex/sessions/YYYY/MM/DD/ for the
-// most recent .jsonl file created after spawn time, matching CWD from the
-// session_meta payload and skipping sub-agent threads.
-func discoverCodexInteractiveSession(spawnTime time.Time, excludeIDs []string) string {
-	home, err := os.UserHomeDir()
+// discoverCodexInteractiveSession scans <CODEX_HOME>/sessions/YYYY/MM/DD/ for
+// the most recent .jsonl file created after spawn time, matching CWD from the
+// session_meta payload and skipping sub-agent threads. CODEX_HOME is the
+// sign-in folder of a child started with env (E5).
+func discoverCodexInteractiveSession(spawnTime time.Time, excludeIDs, env []string) string {
+	home, err := codexHome(env)
 	if err != nil {
 		return ""
 	}
@@ -484,7 +486,7 @@ func discoverCodexInteractiveSession(spawnTime time.Time, excludeIDs []string) s
 		return ""
 	}
 
-	sessionsDir := filepath.Join(home, ".codex", "sessions")
+	sessionsDir := filepath.Join(home, "sessions")
 
 	type candidate struct {
 		path    string

@@ -17,16 +17,54 @@ import (
 
 const durabilityPollInterval = 20 * time.Millisecond
 
-func (a *ClaudeAdapter) Checkpoint(_ context.Context, sessionID string) (Checkpoint, error) {
-	path, err := claudeSessionPath(sessionID)
+// claudeSessionStore finds Claude transcripts in the sign-in folder of a
+// child started with env (E5).
+type claudeSessionStore struct{ env []string }
+
+// codexSessionStore finds Codex rollouts in the sign-in folder of a child
+// started with env (E5).
+type codexSessionStore struct{ env []string }
+
+// ForEnvironment implements SignInFolderProbe.
+func (a *ClaudeAdapter) ForEnvironment(env []string) TurnDurabilityProbe {
+	return claudeSessionStore{env: env}
+}
+
+// ForEnvironment implements SignInFolderProbe.
+func (a *CodexAdapter) ForEnvironment(env []string) TurnDurabilityProbe {
+	return codexSessionStore{env: env}
+}
+
+// Checkpoint looks in the sign-in folder the driver's own environment
+// selects; a step binds the probe to its child's with ForEnvironment.
+func (a *ClaudeAdapter) Checkpoint(ctx context.Context, sessionID string) (Checkpoint, error) {
+	return claudeSessionStore{env: os.Environ()}.Checkpoint(ctx, sessionID)
+}
+
+func (a *ClaudeAdapter) WaitForCommittedTurn(ctx context.Context, sessionID string, after Checkpoint) error {
+	return claudeSessionStore{env: os.Environ()}.WaitForCommittedTurn(ctx, sessionID, after)
+}
+
+// Checkpoint looks in the sign-in folder the driver's own environment
+// selects; a step binds the probe to its child's with ForEnvironment.
+func (a *CodexAdapter) Checkpoint(ctx context.Context, sessionID string) (Checkpoint, error) {
+	return codexSessionStore{env: os.Environ()}.Checkpoint(ctx, sessionID)
+}
+
+func (a *CodexAdapter) WaitForCommittedTurn(ctx context.Context, sessionID string, after Checkpoint) error {
+	return codexSessionStore{env: os.Environ()}.WaitForCommittedTurn(ctx, sessionID, after)
+}
+
+func (s claudeSessionStore) Checkpoint(_ context.Context, sessionID string) (Checkpoint, error) {
+	path, err := claudeSessionPath(s.env, sessionID)
 	if err != nil {
 		return Checkpoint{}, err
 	}
 	return fileCheckpoint(path)
 }
 
-func (a *ClaudeAdapter) WaitForCommittedTurn(ctx context.Context, sessionID string, after Checkpoint) error {
-	path, err := claudeSessionPath(sessionID)
+func (s claudeSessionStore) WaitForCommittedTurn(ctx context.Context, sessionID string, after Checkpoint) error {
+	path, err := claudeSessionPath(s.env, sessionID)
 	if err != nil {
 		return err
 	}
@@ -47,16 +85,16 @@ func (a *ClaudeAdapter) WaitForCommittedTurn(ctx context.Context, sessionID stri
 	})
 }
 
-func (a *CodexAdapter) Checkpoint(_ context.Context, sessionID string) (Checkpoint, error) {
-	path, err := codexSessionPath(sessionID)
+func (s codexSessionStore) Checkpoint(_ context.Context, sessionID string) (Checkpoint, error) {
+	path, err := codexSessionPath(s.env, sessionID)
 	if err != nil {
 		return Checkpoint{}, err
 	}
 	return fileCheckpoint(path)
 }
 
-func (a *CodexAdapter) WaitForCommittedTurn(ctx context.Context, sessionID string, after Checkpoint) error {
-	path, err := codexSessionPath(sessionID)
+func (s codexSessionStore) WaitForCommittedTurn(ctx context.Context, sessionID string, after Checkpoint) error {
+	path, err := codexSessionPath(s.env, sessionID)
 	if err != nil {
 		return err
 	}
@@ -71,15 +109,15 @@ func (a *CodexAdapter) WaitForCommittedTurn(ctx context.Context, sessionID strin
 	})
 }
 
-func claudeSessionPath(sessionID string) (string, error) {
+func claudeSessionPath(env []string, sessionID string) (string, error) {
 	if err := validateSessionID(sessionID); err != nil {
 		return "", err
 	}
-	home, err := os.UserHomeDir()
+	config, err := claudeConfigDir(env)
 	if err != nil {
 		return "", err
 	}
-	root := filepath.Join(home, ".claude", "projects")
+	root := filepath.Join(config, "projects")
 	projects, err := os.ReadDir(root)
 	if errors.Is(err, fs.ErrNotExist) {
 		err = nil
@@ -94,15 +132,15 @@ func claudeSessionPath(sessionID string) (string, error) {
 	return exactlyOneSessionPath("Claude", sessionID, paths, err)
 }
 
-func codexSessionPath(sessionID string) (string, error) {
+func codexSessionPath(env []string, sessionID string) (string, error) {
 	if err := validateSessionID(sessionID); err != nil {
 		return "", err
 	}
-	home, err := os.UserHomeDir()
+	home, err := codexHome(env)
 	if err != nil {
 		return "", err
 	}
-	root := filepath.Join(home, ".codex", "sessions")
+	root := filepath.Join(home, "sessions")
 	var paths []string
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {

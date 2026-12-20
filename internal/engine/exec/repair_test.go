@@ -2,10 +2,13 @@ package exec
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/engine/config"
 	"prodcaptain/internal/engine/model"
@@ -346,5 +349,252 @@ func TestRepairOutputAgeSurvivesResume(t *testing.T) {
 	_, _, err = settleInternalCheck(&model.Step{ID: "check"}, ctx, &mockLogger{}, "[check]", time.Now(), ProcessResult{ExitCode: 1, Stderr: "fresh"})
 	if err != nil || restored.CheckBeforeLastRepair {
 		t.Fatalf("frame=%+v err=%v", restored, err)
+	}
+}
+
+// quotaClaudeAdapter is the Claude adapter plus a quota classifier that
+// matches a turn whose stdout reports a usage limit.
+type quotaClaudeAdapter struct{ *agentcli.ClaudeAdapter }
+
+func (quotaClaudeAdapter) ClassifyQuota(_ int, stdout, _ string) (model.Quota, bool) {
+	return model.Quota{Structured: true, Evidence: "usage limit"}, strings.Contains(stdout, "usage limit")
+}
+
+// An inline repair agent that fails on quota ends the cycle at once with the
+// quota failure and its crash record; no further attempt runs, whatever
+// budget is left (ADR-008).
+// useQuotaClaudeAdapter makes Claude steps classify quota for the test.
+func useQuotaClaudeAdapter(t *testing.T) {
+	t.Helper()
+	original := agentAdapter
+	agentAdapter = func(name string) (agentcli.Adapter, error) {
+		adapter, err := agentcli.Get(name)
+		if claude, ok := adapter.(*agentcli.ClaudeAdapter); ok {
+			return quotaClaudeAdapter{claude}, nil
+		}
+		return adapter, err
+	}
+	t.Cleanup(func() { agentAdapter = original })
+}
+
+func TestExecuteCheckStepInlineRepairStopsOnQuota(t *testing.T) {
+	useQuotaClaudeAdapter(t)
+	auditLog := &mockAuditLogger{}
+	ctx := makeCtx()
+	ctx.AuditLogger = auditLog
+	maxAttempts := 3
+	step := model.Step{
+		ID: "check", Command: "check-it",
+		Repair: &model.Repair{Prompt: "fix it", Agent: "implementor", Max: &maxAttempts},
+	}
+	runner := &mockRunner{results: []ProcessResult{
+		{ExitCode: 1, Stderr: "still broken"},
+		{Started: true, ExitCode: 1, Stdout: "usage limit"},
+		{Started: true, ExitCode: 0, Stdout: claudeUsageOutput("tried", 0)},
+		{ExitCode: 0},
+	}}
+
+	outcome, err := ExecuteCheckStep(&step, ctx, runner, &mockLogger{})
+	if err != nil || outcome != OutcomeFailed {
+		t.Fatalf("outcome = %q, err = %v; want failed", outcome, err)
+	}
+	if len(runner.calls) != 2 {
+		t.Fatalf("process runs = %d, want 2 (the check and one repair agent): %v", len(runner.calls), runner.calls)
+	}
+	if ctx.StepFailure.Kind != model.FailureQuota || ctx.StepFailure.Origin == nil || ctx.StepFailure.Origin.Quota == nil {
+		t.Fatalf("step failure = %+v, want quota with its crash record", ctx.StepFailure)
+	}
+	if ctx.RepairFrame == nil || ctx.RepairFrame.Phase != model.RepairPhaseFailed || ctx.LastFailure.RepairAttempts != 1 {
+		t.Fatalf("frame = %+v, last failure = %+v; want failed after 1 attempt", ctx.RepairFrame, ctx.LastFailure)
+	}
+}
+
+// A replayed step that fails on quota ends a rerun-form cycle at once, with
+// budget left, keeping the quota failure and its crash record; an
+// infrastructure crash still re-arms the next replay (ADR-008).
+func TestAbsorbReplayFailureStopsOnQuota(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		quota *model.Quota
+		stop  bool
+		kind  model.FailureKind
+	}{
+		{"quota", &model.Quota{Evidence: "usage limit"}, true, model.FailureQuota},
+		{"infrastructure", nil, false, model.FailureInfrastructure},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := makeCtx()
+			ctx.AuditLogger = &mockAuditLogger{}
+			record := model.CrashRecord{StepID: "act", Prefix: "[act]", Quota: tt.quota}
+			ctx.Crashes.Add(&record)
+			ctx.StepFailure = model.CrashFailure(&record)
+			ctx.RepairFrame = &model.RepairFrame{CheckID: "check", Form: string(model.RepairRerun), Target: "act", Budget: 3, Phase: model.RepairPhaseReplaying}
+			checkStep := &model.Step{ID: "check", Command: "check-it"}
+
+			stop := AbsorbReplayFailure(ctx, checkStep, "act", OutcomeFailed)
+			if stop != tt.stop {
+				t.Fatalf("stop = %t, want %t", stop, tt.stop)
+			}
+			if ctx.StepFailure.Kind != tt.kind || ctx.StepFailure.Origin == nil || ctx.StepFailure.Origin.Prefix != "[act]" {
+				t.Fatalf("step failure = %+v, want %s with the [act] crash record", ctx.StepFailure, tt.kind)
+			}
+			if stop && (ctx.RepairFrame.Phase != model.RepairPhaseFailed || ctx.PendingRewind != nil) {
+				t.Fatalf("frame = %+v, rewind = %+v; want failed and no replay", ctx.RepairFrame, ctx.PendingRewind)
+			}
+			if !stop && ctx.PendingRewind == nil {
+				t.Fatal("no replay re-armed for an infrastructure crash with budget left")
+			}
+		})
+	}
+}
+
+// A replayed step's quota failure ends the rerun cycle through the shared
+// sequencer path even when the step tolerates failure: no later replay step
+// and no check rerun follows (ADR-008).
+func TestRerunReplayStopsOnQuotaWhateverTolerance(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		tolerance func(*model.Step)
+	}{
+		{"blocking", func(*model.Step) {}},
+		{"continue_on_failure", func(s *model.Step) { s.ContinueOnFailure = true }},
+		{"warn_on_failure", func(s *model.Step) { s.WarnOnFailure = true }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			useQuotaClaudeAdapter(t)
+			maxAttempts := 3
+			act := model.Step{ID: "act", Mode: model.ModeAutonomous, Prompt: "work", Session: model.SessionNew}
+			tt.tolerance(&act)
+			group := model.Step{ID: "g", Session: model.SessionNew, Steps: []model.Step{
+				act,
+				{ID: "check", Command: "exit 1", Repair: &model.Repair{Rerun: "act", Max: &maxAttempts}},
+			}}
+			runner := &mockRunner{results: []ProcessResult{
+				{ExitCode: 0, Stdout: claudeUsageOutput("first", 0)},
+				{ExitCode: 1, Stderr: "check red"},
+				{Started: true, ExitCode: 1, Stdout: "usage limit"},
+				{ExitCode: 0, Stdout: "check green"},
+			}}
+			ctx := makeCtx()
+
+			outcome, err := DispatchStep(&group, ctx, runner, &mockGlob{}, &mockLogger{})
+			if err != nil || outcome != OutcomeFailed {
+				t.Fatalf("outcome = %q, err = %v; want failed", outcome, err)
+			}
+			if len(runner.calls) != 3 {
+				t.Fatalf("process runs = %d, want 3 (act, check, the quota replay): %v", len(runner.calls), runner.calls)
+			}
+			if ctx.StepFailure.Kind != model.FailureQuota || ctx.StepFailure.Origin == nil || ctx.StepFailure.Origin.Quota == nil {
+				t.Fatalf("step failure = %+v, want quota with its crash record", ctx.StepFailure)
+			}
+		})
+	}
+}
+
+// runReplayedContainer runs outer = [work, check (rerun work, budget 3)]
+// with the given process results, in a run folder with an event log: a
+// group shares its parent's context, so a replayed group rebuilds the
+// check's evidence from that log, as in a real run.
+func runReplayedContainer(t *testing.T, work model.Step, results []ProcessResult) (StepOutcome, *mockRunner, *model.ExecutionContext) {
+	t.Helper()
+	maxAttempts := 3
+	outer := model.Step{ID: "outer", Session: model.SessionNew, Steps: []model.Step{
+		work,
+		{ID: "check", Command: "exit 1", Repair: &model.Repair{Rerun: "work", Max: &maxAttempts}},
+	}}
+	runner := &mockRunner{results: results}
+	ctx := makeCtx()
+	ctx.SessionDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(ctx.SessionDir, "events.jsonl"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := DispatchStep(&outer, ctx, runner, &mockGlob{}, &mockLogger{})
+	if err != nil {
+		t.Fatalf("dispatch error: %v", err)
+	}
+	return outcome, runner, ctx
+}
+
+// A quota failure inside a replayed container ends the rerun cycle whatever
+// the container's shape or tolerance: the container stops at that member,
+// and neither a later member nor the check runs again (ADR-008).
+func TestRerunReplayStopsOnQuotaInsideContainer(t *testing.T) {
+	agent := func(id string, tolerate bool) model.Step {
+		return model.Step{ID: id, Mode: model.ModeAutonomous, Prompt: id, Session: model.SessionNew, ContinueOnFailure: tolerate}
+	}
+	for _, tt := range []struct {
+		name string
+		work model.Step
+	}{
+		{"group with a tolerated member", model.Step{ID: "work", Session: model.SessionNew, Steps: []model.Step{agent("a", true), agent("b", false)}}},
+		{"loop with a tolerated member", model.Step{ID: "work", Loop: &model.Loop{Max: intPtr(1)}, Steps: []model.Step{agent("a", true), agent("b", false)}}},
+		{"group with continue_on_failure", model.Step{ID: "work", Session: model.SessionNew, ContinueOnFailure: true, Steps: []model.Step{agent("a", false), agent("b", false)}}},
+		{"group with warn_on_failure", model.Step{ID: "work", Session: model.SessionNew, WarnOnFailure: true, Steps: []model.Step{agent("a", false), agent("b", false)}}},
+		{"group holding a tolerated group", model.Step{ID: "work", Session: model.SessionNew, Steps: []model.Step{
+			{ID: "inner", Session: model.SessionNew, ContinueOnFailure: true, Steps: []model.Step{agent("a", false)}},
+			agent("b", false),
+		}}},
+		// The member shares the owning check's ID, which validation allows
+		// across scopes; the group must not take itself for the owner.
+		{"tolerated group with a member named like the check", model.Step{ID: "work", Session: model.SessionNew, ContinueOnFailure: true, Steps: []model.Step{agent("check", false), agent("b", false)}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			useQuotaClaudeAdapter(t)
+			outcome, runner, ctx := runReplayedContainer(t, tt.work, []ProcessResult{
+				{ExitCode: 0, Stdout: claudeUsageOutput("a first", 0)},
+				{ExitCode: 0, Stdout: claudeUsageOutput("b first", 0)},
+				{ExitCode: 1, Stderr: "check red"},
+				{Started: true, ExitCode: 1, Stdout: "usage limit"},
+				{ExitCode: 0, Stdout: claudeUsageOutput("b again", 0)},
+				{ExitCode: 0, Stdout: "check green"},
+			})
+			if outcome != OutcomeFailed {
+				t.Fatalf("outcome = %q, want failed", outcome)
+			}
+			if len(runner.calls) != 4 {
+				t.Fatalf("process runs = %d, want 4 (a, b, check, the quota replay of a): %v", len(runner.calls), runner.calls)
+			}
+			if ctx.StepFailure.Kind != model.FailureQuota || ctx.StepFailure.Origin == nil || ctx.StepFailure.Origin.Quota == nil {
+				t.Fatalf("step failure = %+v, want quota with its crash record", ctx.StepFailure)
+			}
+		})
+	}
+}
+
+// A blocking failure that is not quota inside a replayed group is one failed
+// repair attempt of the scope that owns the check: with budget left, the
+// replay is armed again from the rerun target and the check runs again.
+func TestRerunReplayRetriesOtherFailureInsideGroup(t *testing.T) {
+	// "check" shares the owning check's ID, which validation allows across
+	// scopes; the replay is still armed by the scope that owns the check.
+	for _, first := range []string{"a", "check"} {
+		t.Run(first, func(t *testing.T) {
+			retryOtherFailureInsideGroup(t, first)
+		})
+	}
+}
+
+func retryOtherFailureInsideGroup(t *testing.T, first string) {
+	work := model.Step{ID: "work", Session: model.SessionNew, Steps: []model.Step{
+		{ID: first, Mode: model.ModeAutonomous, Prompt: "a", Session: model.SessionNew},
+		{ID: "b", Mode: model.ModeAutonomous, Prompt: "b", Session: model.SessionNew},
+	}}
+	outcome, runner, ctx := runReplayedContainer(t, work, []ProcessResult{
+		{ExitCode: 0, Stdout: claudeUsageOutput("a first", 0)},
+		{ExitCode: 0, Stdout: claudeUsageOutput("b first", 0)},
+		{ExitCode: 1, Stderr: "check red"},
+		{Started: true, ExitCode: 1, Stderr: "Selected model is at capacity"},
+		{ExitCode: 0, Stdout: claudeUsageOutput("a again", 0)},
+		{ExitCode: 0, Stdout: claudeUsageOutput("b again", 0)},
+		{ExitCode: 0, Stdout: "check green"},
+	})
+	if outcome != OutcomeSuccess {
+		t.Fatalf("outcome = %q, want success after a second replay", outcome)
+	}
+	if len(runner.calls) != 7 {
+		t.Fatalf("process runs = %d, want 7 (a, b, check, failed a, a, b, check): %v", len(runner.calls), runner.calls)
+	}
+	if ctx.RepairFrame != nil {
+		t.Fatalf("repair frame = %+v, want closed after the check passed", ctx.RepairFrame)
 	}
 }

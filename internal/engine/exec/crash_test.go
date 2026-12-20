@@ -3,11 +3,15 @@ package exec
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"prodcaptain/internal/agentcli"
+	"prodcaptain/internal/engine/config"
 	"prodcaptain/internal/engine/interactive"
 	"prodcaptain/internal/engine/model"
 )
@@ -157,6 +161,98 @@ func TestRecordAgentCrashAgentSessionID(t *testing.T) {
 			origin := ctx.StepFailure.Origin
 			if origin.AgentSessionID != tt.want || origin.ExecutionSessionID != "runner-exec" {
 				t.Fatalf("agent=%q execution=%q", origin.AgentSessionID, origin.ExecutionSessionID)
+			}
+		})
+	}
+}
+
+// quotaTestAdapter classifies a turn whose stdout reports a usage limit.
+type quotaTestAdapter struct{ invocationTestAdapter }
+
+func (*quotaTestAdapter) ClassifyQuota(exitCode int, stdout, _ string) (model.Quota, bool) {
+	if !strings.Contains(stdout, "usage limit") {
+		return model.Quota{}, false
+	}
+	return model.Quota{Structured: true, ResetsAt: 1766300000, Evidence: fmt.Sprintf("usage limit, exit %d", exitCode)}, true
+}
+
+// A crashed headless turn the adapter classifies as quota fails the step with
+// the quota kind and keeps the classification on its crash record; any other
+// turn, and any adapter without a classifier, stays as before (E4).
+func TestInvokeAgentQuotaClassification(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		adapter agentcli.Adapter
+		result  ProcessResult
+		kind    model.FailureKind // empty: the step did not crash
+	}{
+		{"quota", &quotaTestAdapter{}, ProcessResult{Started: true, ExitCode: 1, Stdout: "usage limit"}, model.FailureQuota},
+		{"other crash", &quotaTestAdapter{}, ProcessResult{Started: true, ExitCode: 1, Stdout: "overloaded"}, model.FailureInfrastructure},
+		{"success mentioning the limit", &quotaTestAdapter{}, ProcessResult{Started: true, Stdout: "usage limit"}, ""},
+		{"no classifier", &invocationTestAdapter{}, ProcessResult{Started: true, ExitCode: 1, Stdout: "usage limit"}, model.FailureInfrastructure},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			runner := &invocationRecordingRunner{options: make(chan AgentProcessOptions, 1), result: tt.result}
+			got, _ := InvokeAgent(&AgentInvocation{Context: context.Background(), Adapter: tt.adapter, Args: []string{"agent"}, CLI: "test", InvocationContext: agentcli.ContextAutonomousHeadless}, runner, &mockLogger{})
+			if got.Crashed != (tt.kind != "") {
+				t.Fatalf("Crashed = %t, want %t", got.Crashed, tt.kind != "")
+			}
+			if (got.Quota != nil) != (tt.kind == model.FailureQuota) {
+				t.Fatalf("Quota = %+v, want set %t", got.Quota, tt.kind == model.FailureQuota)
+			}
+			if !got.Crashed {
+				return
+			}
+			ctx := &model.ExecutionContext{ExecutionSessionID: "exec", Crashes: model.NewCrashLedger()}
+			recordAgentCrash(ctx, &model.Step{ID: "agent"}, "[agent]", 1, &got, nil)
+			if ctx.StepFailure.Kind != tt.kind {
+				t.Fatalf("failure kind = %q, want %q", ctx.StepFailure.Kind, tt.kind)
+			}
+			reason := ClassifyCrash(ctx.StepFailure.Origin, 0)
+			if want := "agent failed (" + string(tt.kind) + ")"; !strings.HasPrefix(reason, want) {
+				t.Fatalf("reason = %q, want prefix %q", reason, want)
+			}
+			if tt.kind == model.FailureQuota && (ctx.StepFailure.Origin.Quota == nil || ctx.StepFailure.Origin.Quota.ResetsAt != 1766300000 || !strings.Contains(reason, "usage limit, exit 1")) {
+				t.Fatalf("origin quota = %+v, reason %q", ctx.StepFailure.Origin.Quota, reason)
+			}
+		})
+	}
+}
+
+// A step re-entering a persisted session looks for it in the sign-in folder
+// of the child, which the launch check's dropped variables decide (E5): a
+// CLAUDE_CONFIG_DIR the driver has but the child doesn't is not searched.
+func TestResolveAdapterAndSessionUsesChildSignInFolder(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	workdir := t.TempDir()
+	const id = "4d3c2b1a-0000-4000-8000-000000000001"
+	encoded := strings.NewReplacer("/", "-", ".", "-", "_", "-").Replace(workdir)
+	transcript := filepath.Join(home, ".claude", "projects", encoded, id+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(transcript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transcript, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name       string
+		launchDrop []string
+		resume     bool
+	}{
+		{"variable dropped", []string{"CLAUDE_CONFIG_DIR"}, true},
+		{"variable inherited", nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			step := &model.Step{ID: "agent", Session: model.SessionNew, Workdir: workdir}
+			ctx := &model.ExecutionContext{SessionIDs: map[string]string{"agent": id}, SessionCLIs: map[string]string{id: "claude"}}
+			_, _, sessionID, isResume, err := resolveAdapterAndSession(step, ctx, &config.ResolvedAgent{CLI: "claude"}, tt.launchDrop)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sessionID != id || isResume != tt.resume {
+				t.Fatalf("session %q resume %t, want %q resume %t", sessionID, isResume, id, tt.resume)
 			}
 		})
 	}
