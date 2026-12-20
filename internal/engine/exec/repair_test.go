@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/engine/config"
 	"prodcaptain/internal/engine/model"
@@ -346,5 +347,95 @@ func TestRepairOutputAgeSurvivesResume(t *testing.T) {
 	_, _, err = settleInternalCheck(&model.Step{ID: "check"}, ctx, &mockLogger{}, "[check]", time.Now(), ProcessResult{ExitCode: 1, Stderr: "fresh"})
 	if err != nil || restored.CheckBeforeLastRepair {
 		t.Fatalf("frame=%+v err=%v", restored, err)
+	}
+}
+
+// quotaClaudeAdapter is the Claude adapter plus a quota classifier that
+// matches a turn whose stdout reports a usage limit.
+type quotaClaudeAdapter struct{ *agentcli.ClaudeAdapter }
+
+func (quotaClaudeAdapter) ClassifyQuota(_ int, stdout, _ string) (model.Quota, bool) {
+	return model.Quota{Structured: true, Evidence: "usage limit"}, strings.Contains(stdout, "usage limit")
+}
+
+// An inline repair agent that fails on quota ends the cycle at once with the
+// quota failure and its crash record; no further attempt runs, whatever
+// budget is left (ADR-008).
+func TestExecuteCheckStepInlineRepairStopsOnQuota(t *testing.T) {
+	original := agentAdapter
+	agentAdapter = func(name string) (agentcli.Adapter, error) {
+		adapter, err := agentcli.Get(name)
+		if claude, ok := adapter.(*agentcli.ClaudeAdapter); ok {
+			return quotaClaudeAdapter{claude}, nil
+		}
+		return adapter, err
+	}
+	defer func() { agentAdapter = original }()
+	auditLog := &mockAuditLogger{}
+	ctx := makeCtx()
+	ctx.AuditLogger = auditLog
+	maxAttempts := 3
+	step := model.Step{
+		ID: "check", Command: "check-it",
+		Repair: &model.Repair{Prompt: "fix it", Agent: "implementor", Max: &maxAttempts},
+	}
+	runner := &mockRunner{results: []ProcessResult{
+		{ExitCode: 1, Stderr: "still broken"},
+		{Started: true, ExitCode: 1, Stdout: "usage limit"},
+		{Started: true, ExitCode: 0, Stdout: claudeUsageOutput("tried", 0)},
+		{ExitCode: 0},
+	}}
+
+	outcome, err := ExecuteCheckStep(&step, ctx, runner, &mockLogger{})
+	if err != nil || outcome != OutcomeFailed {
+		t.Fatalf("outcome = %q, err = %v; want failed", outcome, err)
+	}
+	if len(runner.calls) != 2 {
+		t.Fatalf("process runs = %d, want 2 (the check and one repair agent): %v", len(runner.calls), runner.calls)
+	}
+	if ctx.StepFailure.Kind != model.FailureQuota || ctx.StepFailure.Origin == nil || ctx.StepFailure.Origin.Quota == nil {
+		t.Fatalf("step failure = %+v, want quota with its crash record", ctx.StepFailure)
+	}
+	if ctx.RepairFrame == nil || ctx.RepairFrame.Phase != model.RepairPhaseFailed || ctx.LastFailure.RepairAttempts != 1 {
+		t.Fatalf("frame = %+v, last failure = %+v; want failed after 1 attempt", ctx.RepairFrame, ctx.LastFailure)
+	}
+}
+
+// A replayed step that fails on quota ends a rerun-form cycle at once, with
+// budget left, keeping the quota failure and its crash record; an
+// infrastructure crash still re-arms the next replay (ADR-008).
+func TestAbsorbReplayFailureStopsOnQuota(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		quota *model.Quota
+		stop  bool
+		kind  model.FailureKind
+	}{
+		{"quota", &model.Quota{Evidence: "usage limit"}, true, model.FailureQuota},
+		{"infrastructure", nil, false, model.FailureInfrastructure},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := makeCtx()
+			ctx.AuditLogger = &mockAuditLogger{}
+			record := model.CrashRecord{StepID: "act", Prefix: "[act]", Quota: tt.quota}
+			ctx.Crashes.Add(&record)
+			ctx.StepFailure = model.CrashFailure(&record)
+			ctx.RepairFrame = &model.RepairFrame{CheckID: "check", Form: string(model.RepairRerun), Target: "act", Budget: 3, Phase: model.RepairPhaseReplaying}
+			checkStep := &model.Step{ID: "check", Command: "check-it"}
+
+			stop := AbsorbReplayFailure(ctx, checkStep, "act", OutcomeFailed)
+			if stop != tt.stop {
+				t.Fatalf("stop = %t, want %t", stop, tt.stop)
+			}
+			if ctx.StepFailure.Kind != tt.kind || ctx.StepFailure.Origin == nil || ctx.StepFailure.Origin.Prefix != "[act]" {
+				t.Fatalf("step failure = %+v, want %s with the [act] crash record", ctx.StepFailure, tt.kind)
+			}
+			if stop && (ctx.RepairFrame.Phase != model.RepairPhaseFailed || ctx.PendingRewind != nil) {
+				t.Fatalf("frame = %+v, rewind = %+v; want failed and no replay", ctx.RepairFrame, ctx.PendingRewind)
+			}
+			if !stop && ctx.PendingRewind == nil {
+				t.Fatal("no replay re-armed for an infrastructure crash with budget left")
+			}
+		})
 	}
 }

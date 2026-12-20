@@ -380,6 +380,14 @@ func runInlineRepairIteration(
 	flushState(ctx)
 
 	response, agentOutcome, runErr := runInlineRepairAgent(step, ctx, runner, log, attempt)
+	if ctx.StepFailure.Kind == model.FailureQuota {
+		// The account hit its usage limit (ADR-008): no further attempt runs
+		// on it. The cycle ends with the quota failure and its crash record.
+		frame.Attempts++
+		emitRepairAttemptEndRaw(ctx, owningPrefix, frame.Form, frame.Attempts, "failed", 0)
+		outcome, err = terminalFailed(step, ctx, owningPrefix, startTime, lastResult, false)
+		return outcome, true, lastResult, err
+	}
 	if runErr != nil {
 		if frame.LastAttemptCrashed {
 			frame.Attempts++

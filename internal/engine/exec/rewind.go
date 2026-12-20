@@ -545,7 +545,9 @@ func AbsorbReplayFailure(ctx *model.ExecutionContext, checkStep *model.Step, fai
 		},
 	})
 
-	if frame.Attempts >= frame.Budget {
+	// A quota failure ends the cycle whatever budget is left: no further
+	// replay runs on an account that hit its usage limit (ADR-008).
+	if frame.Attempts >= frame.Budget || ctx.StepFailure.Kind == model.FailureQuota {
 		if frame.LastAttemptCrashed && frame.LastCrashPrefix != "" {
 			ctx.StepFailure = model.CrashFailure(ctx.Crashes.FindPrefix(frame.LastCrashPrefix))
 		} else {

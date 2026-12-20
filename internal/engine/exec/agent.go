@@ -26,6 +26,10 @@ import (
 )
 
 var interactiveRunnerFn = runDirectInteractive
+
+// agentAdapter looks up a CLI's adapter; a test seam.
+var agentAdapter = agentcli.Get
+
 var osExecutableFn = os.Executable
 
 type directRunOptions struct {
@@ -493,7 +497,7 @@ func resolveAdapterAndSession(
 	step *model.Step, ctx *model.ExecutionContext, profile *config.ResolvedAgent, launchDrop []string,
 ) (adapter agentcli.Adapter, cliName, sessionID string, isResume bool, err error) {
 	cliName = resolveCLIName(profile)
-	adapter, err = agentcli.Get(cliName)
+	adapter, err = agentAdapter(cliName)
 	if err != nil {
 		return nil, cliName, "", false, err
 	}
