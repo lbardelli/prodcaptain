@@ -18,6 +18,7 @@ import (
 	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/app"
 	"prodcaptain/internal/doctor"
+	"prodcaptain/internal/doctor/doctortest"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/claim"
@@ -97,6 +98,7 @@ handoff=$(printf '%s\n' "$@" | sed -n 's/^Output: write .\(.*\). as one JSON doc
 ` + work + `echo '{"type":"result","subtype":"success","result":"done"}'
 `
 	write(t, filepath.Join(home, "projects", "demo.json"), profile, 0o600)
+	doctortest.CurrentReleases(t, home) // run start asks no vendor
 	write(t, filepath.Join(p.stub, "claude"), script, 0o755)
 	write(t, filepath.Join(p.worktree, "notes.md"), "notes\n", 0o644)
 	p.env = append(selection.CleanEnv(os.Environ(), false),

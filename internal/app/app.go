@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -110,6 +111,11 @@ type env struct {
 	content      fs.FS  // the shipped workflows, skills and schemas; nil means the binary's
 	// sandboxSelfTest is doctor's sandbox self-test; nil means the real one.
 	sandboxSelfTest func(context.Context) ([]sandbox.Boundary, error)
+	// claudeReleases and releasesHTTP stand in for Claude Code's release
+	// bucket and its transport in the newer-release check; empty and nil
+	// mean the real ones.
+	claudeReleases string
+	releasesHTTP   *http.Client
 }
 
 type app struct {
@@ -269,6 +275,7 @@ func (a *app) doctorEnv(home, worktree string) doctor.Env {
 	return doctor.Env{
 		GOOS: a.env.goos, GOARCH: a.env.goarch, Getenv: a.env.getenv, Home: home, Dir: dir,
 		Worktree: worktree, SandboxSelfTest: a.env.sandboxSelfTest,
+		ClaudeReleases: a.env.claudeReleases, HTTP: a.env.releasesHTTP,
 	}
 }
 

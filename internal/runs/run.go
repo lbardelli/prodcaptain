@@ -19,6 +19,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/engine/config"
 	"prodcaptain/internal/engine/loader"
 	"prodcaptain/internal/engine/model"
@@ -77,8 +78,19 @@ type Spec struct {
 	Parent          string
 	// Prerequisites runs the checks the workflow's prerequisites field lists
 	// in the worktree the run starts in, before anything is written: an error
-	// refuses the start, and no run folder is made. Nil runs none.
-	Prerequisites func(workflow, worktree string, ids []string) error
+	// refuses the start, and no run folder is made. It is called even when
+	// the workflow lists none, so it may add the checks every run start runs.
+	// The warnings it returns are recorded in the new run's events.jsonl. Nil
+	// runs none.
+	Prerequisites func(workflow, worktree string, ids []string) ([]Warning, error)
+}
+
+// Warning is a warning a run's start found, which the run records in its
+// events.jsonl as a warning event.
+type Warning struct {
+	Check   string
+	Message string
+	Fix     string
 }
 
 // RunsDir is the folder of every project's runs.
@@ -86,18 +98,18 @@ func RunsDir(home string) string { return filepath.Join(home, "runs") }
 
 // start refuses a spec no run can start from, then runs the workflow's
 // prerequisites. It writes nothing, and returns the workflow's path in the
-// content.
-func (s Spec) start() (file string, err error) {
+// content and the warnings the new run records.
+func (s Spec) start() (file string, warnings []Warning, err error) {
 	file, prerequisites, err := s.check()
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	if s.Prerequisites != nil && len(prerequisites) > 0 {
-		if err := s.Prerequisites(s.Workflow, s.Worktree, prerequisites); err != nil {
-			return "", err
+	if s.Prerequisites != nil {
+		if warnings, err = s.Prerequisites(s.Workflow, s.Worktree, prerequisites); err != nil {
+			return "", nil, err
 		}
 	}
-	return file, nil
+	return file, warnings, nil
 }
 
 // check refuses a spec no run can start from: a run keeps its workflow,
@@ -131,16 +143,16 @@ func (s Spec) check() (file string, prerequisites []string, err error) {
 // staging folder, which Find and List don't search, and moved into place
 // whole.
 func Create(s Spec) (dir string, run Run, err error) {
-	file, err := s.start()
+	file, warnings, err := s.start()
 	if err != nil {
 		return "", Run{}, err
 	}
-	return create(s, file)
+	return create(s, file, warnings)
 }
 
 // create makes the folder of a run of the workflow at file, from a spec start
-// accepted.
-func create(s Spec, file string) (dir string, run Run, err error) {
+// accepted, with the warnings start found as its first events.
+func create(s Spec, file string, warnings []Warning) (dir string, run Run, err error) {
 	run = Run{
 		ID: newID(), Workflow: s.Workflow, WorkflowFile: file,
 		Params: maps.Clone(s.Params), Version: s.Version, Commit: s.Commit,
@@ -165,6 +177,7 @@ func create(s Spec, file string) (dir string, run Run, err error) {
 		writeOnce(filepath.Join(building, RunFile), run),
 		profile.WritePins(building, s.Pins),
 		stateio.UpdateLifecycle(building, func(l *model.Lifecycle) { l.Status = model.StatusRunning }),
+		recordWarnings(building, warnings),
 	)
 	if err != nil {
 		return "", Run{}, err
@@ -182,6 +195,24 @@ func create(s Spec, file string) (dir string, run Run, err error) {
 		}
 	}
 	return folder, run, nil
+}
+
+// recordWarnings writes the warnings a run's start found into the events.jsonl
+// of the run being built in dir, as warning events, before the engine writes
+// any: the engine's log continues after them.
+func recordWarnings(dir string, warnings []Warning) error {
+	if len(warnings) == 0 {
+		return nil
+	}
+	log, err := audit.NewLogger(filepath.Join(dir, audit.EventsFile))
+	if err != nil {
+		return err
+	}
+	for _, w := range warnings {
+		log.Emit(audit.Event{Type: audit.EventWarning, Data: map[string]any{"check": w.Check, "message": w.Message, "fix": w.Fix}})
+	}
+	log.Close()
+	return nil
 }
 
 // runHolders are the folders Create syncs, so that a published run is still

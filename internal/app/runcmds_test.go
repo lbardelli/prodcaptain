@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,7 +13,13 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"prodcaptain/internal/agentcli"
+	"prodcaptain/internal/doctor"
+	"prodcaptain/internal/doctor/doctortest"
+	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/factory/sandbox"
+	"prodcaptain/internal/ghx"
+	"prodcaptain/internal/ghx/ghtest"
 )
 
 // runDoc is the envelope of a run command as a caller reads it.
@@ -44,6 +52,7 @@ func TestRunCommands(t *testing.T) {
 		"context": {"docs": []}, "agent_runner_profile": "default", "roles": {"reviewer": {"effort": "high"}},
 		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60}]}`})
 	vars := map[string]string{"PRODCAPTAIN_HOME": filepath.Join(home, "prodcaptain")}
+	doctortest.CurrentReleases(t, vars["PRODCAPTAIN_HOME"]) // run start asks no vendor
 	content := fstest.MapFS{
 		"workflows/flow-v1.0.yaml": {Data: []byte("name: flow\nparams:\n  - name: out\nsteps:\n  - id: write\n    command: \"echo ran >> {{out}}\"\n")},
 		"schemas/sample.json":      {Data: []byte("{}\n")},
@@ -158,6 +167,7 @@ func TestRunPrerequisites(t *testing.T) {
 	}
 	writeFiles(t, home, map[string]string{"prodcaptain/leak-terms.txt": "leakyterm\n", "oldfactory.json": profileAt(repo)})
 	vars := map[string]string{"PRODCAPTAIN_HOME": filepath.Join(home, "prodcaptain"), "PATH": bin}
+	doctortest.CurrentReleases(t, vars["PRODCAPTAIN_HOME"]) // run start asks no vendor
 	flow := func(name, prerequisites string) *fstest.MapFile {
 		return &fstest.MapFile{Data: []byte("name: " + name + "\nprerequisites: " + prerequisites +
 			"\nparams:\n  - name: out\nsteps:\n  - id: write\n    command: \"echo " + name + " >> {{out}}\"\n")}
@@ -365,5 +375,131 @@ func TestRunPrerequisites(t *testing.T) {
 	}
 	if runCount() != 4 || output() != "warns\nneeds\nleaks\nleaks\n" {
 		t.Errorf("refused workflows left %d runs and wrote %q", runCount(), output())
+	}
+}
+
+// SEC-2: every run start runs the newer-release check, even for a workflow
+// that lists no prerequisites. A newer release is shown and refuses
+// nothing, and the run records it in its events.jsonl, naming both versions;
+// a vendor that can't be reached gives "couldn't check", and the run starts.
+func TestRunStartNewerRelease(t *testing.T) {
+	t.Parallel()
+	pinClaude := agentcli.Pins["claude"].Version
+	latest := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("99.0.1\n"))
+	}))
+	defer latest.Close()
+	gh := ghtest.New(t)
+	gh.On(t, "api --include repos/openai/codex/releases/latest", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: "rust-v" + agentcli.Pins["codex"].Version + "\n"})
+	home := t.TempDir()
+	repo := gitRepo(t, map[string]string{"a.txt": "a\n"})
+	out := filepath.Join(t.TempDir(), "out")
+	writeFiles(t, home, map[string]string{"oldfactory.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
+		"context": {"docs": []}, "agent_runner_profile": "default",
+		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60}]}`})
+	// The gh stub needs mkdir and cat.
+	vars := map[string]string{"PRODCAPTAIN_HOME": filepath.Join(home, "prodcaptain"), "PATH": "/usr/bin:/bin", ghx.EnvGH: gh.Path}
+	content := fstest.MapFS{
+		"workflows/flow-v1.0.yaml": {Data: []byte("name: flow\nparams:\n  - name: out\nsteps:\n  - id: write\n    command: \"echo ran >> {{out}}\"\n")},
+	}
+	call := func(args ...string) (int, string, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := run(args, &stdout, &stderr, env{
+			goos: "darwin", goarch: "arm64", getenv: func(k string) string { return vars[k] }, dir: repo, content: content,
+			claudeReleases: latest.URL, releasesHTTP: latest.Client(),
+		})
+		return code, stdout.String(), stderr.String()
+	}
+	// events are the warning events the run's events.jsonl records.
+	events := func(stdout string) []map[string]any {
+		t.Helper()
+		var d struct {
+			Result struct {
+				Dir    string `json:"dir"`
+				Status string `json:"status"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &d); err != nil || d.Result.Status != "completed" {
+			t.Fatalf("run: %s (%v); want it completed", stdout, err)
+		}
+		data, err := os.ReadFile(filepath.Join(d.Result.Dir, audit.EventsFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var warnings []map[string]any
+		for line := range strings.Lines(string(data)) {
+			record, err := audit.ParseRecord([]byte(line))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if record.Type == audit.EventWarning {
+				warnings = append(warnings, record.Data)
+			}
+		}
+		if !strings.Contains(string(data), `"type":"run_start"`) {
+			t.Errorf("events.jsonl:\n%s\nwant the engine's events after the start's", data)
+		}
+		return warnings
+	}
+	if code, stdout, _ := call("profile", "import", filepath.Join(home, "oldfactory.json"), "--json"); code != 0 {
+		t.Fatalf("profile import: %s", stdout)
+	}
+
+	code, stdout, _ := call("run", "flow", "out="+out, "--foreground")
+	if code != 0 || !strings.Contains(stdout, "warning  cli.newer_release: newer release: claude 99.0.1 (pinned "+pinClaude+")") {
+		t.Errorf("run with a newer Claude: exit %d, stdout %q; want it started, showing both versions", code, stdout)
+	}
+	code, stdout, _ = call("run", "flow", "out="+out, "--foreground", "--json")
+	if code != 0 || !strings.Contains(stdout, `"prerequisite_warnings":[{"id":"cli.newer_release"`) {
+		t.Fatalf("run --json with a newer Claude: exit %d, %s; want the warning in the result", code, stdout)
+	}
+	// hasFix reports whether a recorded warning carries a fix: a string, and
+	// not an empty one.
+	hasFix := func(event map[string]any) bool {
+		fix, ok := event["fix"].(string)
+		return ok && fix != ""
+	}
+	// wantNewer checks a run recorded the one newer-release warning, naming
+	// both versions, with its fix.
+	wantNewer := func(command, stdout string) {
+		t.Helper()
+		got := events(stdout)
+		if len(got) != 1 || got[0]["check"] != doctor.NewerReleaseCheck || !strings.Contains(got[0]["message"].(string), "99.0.1") ||
+			!strings.Contains(got[0]["message"].(string), pinClaude) || !hasFix(got[0]) {
+			t.Errorf("%s recorded warnings %v; want one from %s naming 99.0.1 and %s, with its fix", command, got, doctor.NewerReleaseCheck, pinClaude)
+		}
+	}
+	wantNewer("run", stdout)
+
+	// rerun starts a new run, which records the warning too.
+	var started runDoc
+	if err := json.Unmarshal([]byte(stdout), &started); err != nil || started.RunID == "" {
+		t.Fatalf("run --json: %s (%v); want its run ID", stdout, err)
+	}
+	code, stdout, _ = call("rerun", started.RunID, "--foreground", "--json")
+	if code != 0 || !strings.Contains(stdout, `"prerequisite_warnings":[{"id":"cli.newer_release"`) {
+		t.Fatalf("rerun --json with a newer Claude: exit %d, %s; want the warning in the result", code, stdout)
+	}
+	wantNewer("rerun", stdout)
+
+	// Offline, with nothing recorded: couldn't check, and the run starts.
+	latest.Close()
+	if err := os.Remove(doctor.ReleasesFile(vars["PRODCAPTAIN_HOME"])); err != nil {
+		t.Fatal(err)
+	}
+	vars["PATH"] = t.TempDir() // no gh either
+	delete(vars, ghx.EnvGH)
+	code, stdout, _ = call("run", "flow", "out="+out, "--foreground", "--json")
+	if code != 0 {
+		t.Fatalf("run offline: exit %d, %s; want it started", code, stdout)
+	}
+	got := events(stdout)
+	if len(got) != 2 || !strings.HasPrefix(got[0]["message"].(string), "couldn't check for a newer claude") || !strings.HasPrefix(got[1]["message"].(string), "couldn't check for a newer codex") ||
+		!hasFix(got[0]) || !hasFix(got[1]) {
+		t.Errorf("recorded warnings offline %v; want couldn't check for each CLI, each with its fix", got)
+	}
+	if data, _ := os.ReadFile(out); string(data) != "ran\nran\nran\nran\n" {
+		t.Errorf("the step wrote %q; want each of the 4 runs to run it", data)
 	}
 }

@@ -515,7 +515,7 @@ func Rerun(dir string, spec Spec, o LaunchOptions) (Info, error) {
 		return Info{}, err
 	}
 	spec.Workflow, spec.Params, spec.Project, spec.Worktree, spec.Parent = info.Workflow, info.Params, info.Project, info.Worktree, info.ID
-	file, err := spec.start()
+	file, warnings, err := spec.start()
 	if err != nil {
 		return Info{}, err
 	}
@@ -535,7 +535,7 @@ func Rerun(dir string, spec Spec, o LaunchOptions) (Info, error) {
 			return Info{}, err
 		}
 	}
-	newDir, run, err := create(spec, file)
+	newDir, run, err := create(spec, file, warnings)
 	if err != nil {
 		return Info{Run: run, Dir: newDir}, err
 	}

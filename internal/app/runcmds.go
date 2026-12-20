@@ -328,15 +328,21 @@ func (a *app) resolveCLIs() map[string]profile.CLIPin {
 }
 
 // prerequisites runs a workflow's prerequisites when a run of the project in
-// worktree starts, from the registry doctor runs. Each warning and problem is
-// shown with its fix. A problem refuses the start, with the findings as the
-// error's detail; a warning refuses nothing.
-func (a *app) prerequisites(home string) func(string, string, []string) error {
-	return func(workflow, worktree string, ids []string) error {
+// worktree starts, from the registry doctor runs, and the newer-release check
+// every run start runs (SEC-2). Each warning and problem is shown with its
+// fix. A problem refuses the start, with the findings as the error's detail; a
+// warning refuses nothing, and the run records the newer-release check's in
+// its events.jsonl.
+func (a *app) prerequisites(home string) func(string, string, []string) ([]runs.Warning, error) {
+	return func(workflow, worktree string, ids []string) ([]runs.Warning, error) {
+		if !slices.Contains(ids, doctor.NewerReleaseCheck) {
+			ids = append(slices.Clone(ids), doctor.NewerReleaseCheck)
+		}
 		rep, err := doctor.Default.Prerequisites(context.Background(), a.doctorEnv(home, worktree), ids)
 		if err != nil {
-			return errf(KindInvalidInput, "workflow %s: %v", workflow, err)
+			return nil, errf(KindInvalidInput, "workflow %s: %v", workflow, err)
 		}
+		var recorded []runs.Warning
 		for _, c := range rep.Checks {
 			if c.Status == doctor.StatusWarning || c.Status == doctor.StatusProblem {
 				a.checkResult(c)
@@ -344,12 +350,17 @@ func (a *app) prerequisites(home string) func(string, string, []string) error {
 			if c.Status == doctor.StatusWarning {
 				a.warnings = append(a.warnings, c)
 			}
+			if c.Status == doctor.StatusWarning && c.ID == doctor.NewerReleaseCheck {
+				for _, p := range c.Problems {
+					recorded = append(recorded, runs.Warning{Check: c.ID, Message: p.Message, Fix: p.Fix})
+				}
+			}
 		}
 		if rep.Problems > 0 {
-			return &Error{Kind: KindSetupProblem, Detail: rep,
+			return nil, &Error{Kind: KindSetupProblem, Detail: rep,
 				Message: fmt.Sprintf("%s did not start: its prerequisites have %d problems; follow the fix under each, then start it again", workflow, rep.Problems)}
 		}
-		return nil
+		return recorded, nil
 	}
 }
 

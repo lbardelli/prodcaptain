@@ -61,6 +61,7 @@ prodcaptain doctor --json
 | `profiles` | each profile in `~/.prodcaptain/projects/` is valid, and its worktree exists. No profile at all is a warning. | the file and field to correct, or `prodcaptain profile import` |
 | `leak_check` | the leak check below, on the checkout you run `doctor` in, when that checkout is ProdCaptain's source (its `go.mod` declares `module prodcaptain`). Anywhere else it is skipped. A match is listed by path, line and source (staged or working copy); a checkout git can't inspect is a problem. | as `doctor --leak-check` gives it |
 | `sandbox` | the check sandbox's self-test: macOS's seatbelt (`/usr/bin/sandbox-exec`) applies, and its six boundaries hold (see [Checks and the sandbox](#checks-and-the-sandbox)). A seatbelt that can't apply, or a boundary that doesn't hold, is a problem. | run ProdCaptain outside any other sandbox, as the seatbelt can't nest; a boundary that doesn't hold is reported as a ProdCaptain issue |
+| `cli.newer_release` | whether Claude Code or Codex has published a newer release than the version ProdCaptain pins. Claude's newest comes from its release bucket (`https://downloads.claude.ai/claude-code-releases/latest`), and Codex's from `gh api repos/openai/codex/releases/latest --hostname github.com`, the public repository whatever host `gh` would choose. The vendors are asked at most once a day: `~/.prodcaptain/state/cli-releases.json` keeps the versions found and when. A newer release is a warning naming both versions; ProdCaptain keeps running the pinned one. A vendor that can't be reached, or gives no version, is a "couldn't check" warning, and the next `doctor` or run start asks again. Neither refuses anything. | for a newer release, the release step that records a new pin, then `prodcaptain install-cli` once a ProdCaptain release carries it; for "couldn't check", nothing: the check runs again |
 
 This build doesn't check the agent CLIs' sign-ins or billing yet.
 
@@ -285,6 +286,7 @@ prodcaptain run <workflow> [<param>=<value>...]
 This build ships three workflows: [`run-skill`](#running-one-skill), [`develop-issue`](#delivering-an-issue) and [`review-pr`](#reviewing-a-pull-request). What follows is how every run behaves.
 
 - **Prerequisites.** First, `run` runs the [`doctor` checks](#checking-your-setup) the workflow lists as its prerequisites, and prints each warning and problem with its fix, as `doctor` does. A problem refuses the start with the kind `setup_problem`: no run folder is made and no step runs. Fix it and run the same command again. With `--json`, the report is in the error's `detail`. A warning refuses nothing; with `--json`, the started run's result lists each warning, with its fix, under `prerequisite_warnings`. `rerun` checks them again, from the current workflow, in the project's checkout wherever you run it.
+- **Newer agent CLI releases.** Every `run` and `rerun` also runs the `cli.newer_release` check, whatever the workflow lists. Its warning, a newer release or "couldn't check", is shown like any other, and the run records it as a `warning` event at the start of its `events.jsonl`.
 - **Where it lives.** `run` creates the run's folder, `~/.prodcaptain/runs/<project>/<run-id>/`, before anything runs. It holds:
   - `run.json`: the workflow, its parameters, the ProdCaptain version, the project, the worktree and, for a re-run, the run it re-runs. It is written once.
   - `snapshot/`: a copy of the workflows, skills and schemas the run uses, with `manifest.json` giving each file's sha256. The run always executes from this copy, so upgrading ProdCaptain never changes a run already started.
@@ -403,7 +405,6 @@ The factory's checks always include this scan, under the reserved ID `secret-sca
 - Run your profile's checks after `run-skill`.
 - Switch accounts, or resume by itself when a quota resets.
 - Check the agent CLIs' sign-ins in `doctor`. The billing check before each agent launch does check the sign-in.
-- Warn about a newer vendor release of a pinned agent CLI.
 - Anything in VS Code.
 
 ## Commands you don't run yourself
