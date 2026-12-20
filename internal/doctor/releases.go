@@ -83,11 +83,7 @@ type ReleaseFinding struct {
 // warning naming both versions, and a failed check a "couldn't check"
 // warning: neither refuses anything.
 func checkNewerRelease(ctx context.Context, e Env) Result {
-	now := time.Now()
-	if e.Now != nil {
-		now = e.Now()
-	}
-	findings, recordErr, err := e.releases(ctx, now)
+	findings, recordErr, err := e.releases(ctx)
 	if err != nil {
 		return problem(StatusWarning, "couldn't check for newer agent CLI releases: "+err.Error(),
 			"make "+filepath.Dir(ReleasesFile(e.Home))+" a folder you can write; doctor and the next run start check again")
@@ -146,7 +142,7 @@ func newerReleaseFix(f ReleaseFinding) string {
 // releaseSource is how the operator looks up provider's newest release.
 func releaseSource(provider string) string {
 	if provider == "codex" {
-		return "gh api repos/" + install.CodexRepo + "/releases/latest --jq .tag_name"
+		return "gh api repos/" + install.CodexRepo + "/releases/latest --hostname " + install.CodexHost + " --jq .tag_name"
 	}
 	return "curl -fsS " + install.ClaudeReleases + "/latest"
 }
@@ -155,13 +151,18 @@ func releaseSource(provider string) string {
 // while it is current, else from the vendor, and records what the vendors
 // gave. A vendor that can't be asked is its finding's error; recordErr is a
 // record that failed; err stops the whole check, as the state folder can't be
-// locked.
-func (e Env) releases(ctx context.Context, now time.Time) (findings []ReleaseFinding, recordErr, err error) {
+// locked. The time a record is judged by is read once the lock is held, so a
+// check that waited for another one finds what that one recorded current.
+func (e Env) releases(ctx context.Context) (findings []ReleaseFinding, recordErr, err error) {
 	unlock, err := lockReleases(e.Home)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer unlock()
+	now := time.Now()
+	if e.Now != nil {
+		now = e.Now()
+	}
 	path := ReleasesFile(e.Home)
 	state := readReleases(path)
 	asked := false

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,8 +21,10 @@ import (
 )
 
 // codexLatest is the gh call that asks for Codex's newest release, as ghx runs
-// it.
-const codexLatest = "api --include repos/" + install.CodexRepo + "/releases/latest --jq .tag_name"
+// it: on github.com, whatever host gh would choose. codexRequests counts only
+// this exact call, so a lookup without --hostname github.com asks nothing the
+// tests count.
+const codexLatest = "api --include repos/" + install.CodexRepo + "/releases/latest --hostname github.com --jq .tag_name"
 
 // vendors are a local HTTPS server standing in for Claude's release bucket,
 // counting the requests for its latest object, and the recording gh stub
@@ -194,14 +197,23 @@ func TestNewerReleaseCouldNotCheck(t *testing.T) {
 }
 
 // Checks that start together ask each vendor once: the first records under
-// the lock, and the others read what it recorded.
+// the lock, and the others read what it recorded. The clock moves on at each
+// reading, so a check that read it before waiting for the lock would find the
+// record dated after its own time, and ask again.
 func TestNewerReleaseConcurrentChecksAskOnce(t *testing.T) {
 	t.Parallel()
 	v := newVendors(t, agentcli.Pins["claude"].Version, "rust-v"+agentcli.Pins["codex"].Version)
-	now := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
-	e := releaseEnv(t, v, &now)
+	start := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	e := releaseEnv(t, v, &start)
+	var ticks atomic.Int64
+	e.Now = func() time.Time {
+		at := start.Add(time.Duration(ticks.Add(1)) * time.Second)
+		runtime.Gosched() // let another check read a later time and lock first
+		return at
+	}
+	const checks = 8
 	var wg sync.WaitGroup
-	for range 4 {
+	for range checks {
 		wg.Go(func() {
 			if r := newerRelease(t, e); r.Status != StatusOK {
 				t.Errorf("concurrent check: %+v; want ok", r)
@@ -210,7 +222,7 @@ func TestNewerReleaseConcurrentChecksAskOnce(t *testing.T) {
 	}
 	wg.Wait()
 	if v.requests.Load() != 1 || v.codexRequests(t) != 1 {
-		t.Errorf("4 concurrent checks asked Claude %d and Codex %d times; want once each", v.requests.Load(), v.codexRequests(t))
+		t.Errorf("%d concurrent checks asked Claude %d and Codex %d times; want once each", checks, v.requests.Load(), v.codexRequests(t))
 	}
 }
 

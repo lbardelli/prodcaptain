@@ -10,6 +10,10 @@ import (
 	"prodcaptain/internal/ghx"
 )
 
+// CodexHost is the GitHub host of CodexRepo, the public vendor repository
+// Codex's newest release is read from.
+const CodexHost = "github.com"
+
 // latestCap is the most bytes of the Claude bucket's latest object, a plain
 // version string.
 const latestCap = 1 << 10
@@ -55,9 +59,11 @@ func (in *Installer) latestCodex(ctx context.Context) (string, error) {
 	if gh == nil {
 		gh = &ghx.Client{}
 	}
-	out, err := gh.Read(ctx, "api", "repos/"+CodexRepo+"/releases/latest", "--jq", ".tag_name")
+	// The public vendor repository, whatever host GH_HOST or gh's sign-ins
+	// would choose.
+	out, err := gh.Read(ctx, "api", "repos/"+CodexRepo+"/releases/latest", "--hostname", CodexHost, "--jq", ".tag_name")
 	if err != nil {
-		return "", fmt.Errorf("gh api repos/%s/releases/latest: %w", CodexRepo, err)
+		return "", fmt.Errorf("gh api repos/%s/releases/latest --hostname %s: %w", CodexRepo, CodexHost, err)
 	}
 	tag := strings.TrimSpace(string(out))
 	version, ok := strings.CutPrefix(tag, "rust-v")
