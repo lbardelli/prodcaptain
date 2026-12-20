@@ -93,6 +93,7 @@ func Default(provider string) Account {
 // Load is every account in ProdCaptain's folder home, by provider then order.
 // Each provider has its account 1, listed or not.
 func Load(home string) ([]Account, error) {
+	home = absPath(home)
 	raw, err := profile.SettingsValue(home, "accounts")
 	if err != nil {
 		return nil, err
@@ -175,6 +176,7 @@ func Add(home string, getenv func(string) string, provider, label, billing strin
 	if !multiAccount(provider) {
 		return Account{}, &UnqualifiedError{Provider: provider}
 	}
+	home = absPath(home)
 	guard := NewGuard(home, getenv)
 	var added Account
 	err := update(home, guard, func(listed []Account) ([]Account, error) {
@@ -210,6 +212,7 @@ func Remove(home string, getenv func(string) string, provider string, n int) (Ac
 	if n == 1 {
 		return Account{}, fmt.Errorf("%s account 1 is the CLI's default sign-in and can't be removed; sign out with the CLI instead", provider)
 	}
+	home = absPath(home)
 	var removed Account
 	err := update(home, NewGuard(home, getenv), func(listed []Account) ([]Account, error) {
 		i := slices.IndexFunc(listed, func(a Account) bool { return a.Provider == provider && a.N == n })

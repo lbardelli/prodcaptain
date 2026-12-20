@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -29,48 +30,15 @@ func (e *GuardError) Error() string {
 	return fmt.Sprintf("path guard: refused to %s %s: %s (P5: ProdCaptain never touches a sign-in folder, except the reads E5 names)", e.Op, e.Path, e.Why)
 }
 
-// CheckRead is the path guard for one read inside the sign-in folder of
-// provider (E5), as far as that one folder goes: path, inside folder, must be
-// under one of the provider's allowed folders or be one of its allowed files.
-// Both the path as given and where it resolves are checked, so a link can't
-// carry the read to another entry of the folder. An allowed folder or file
-// may link out of the sign-in folder, as a projects store kept as persisted
-// state does; Guard.CheckReadIn also refuses a read that then lands in
-// another sign-in folder.
+// CheckRead is the path guard for one read inside folder, the sign-in
+// folder of provider (E5), as far as that one folder goes: path must lie in
+// folder, under one of the provider's allowed folders or at one of its allowed
+// files, and must not resolve to any other entry of folder. An allowed folder
+// or file may link out of the sign-in folder, as a projects store kept as
+// persisted state does; Guard.CheckReadIn also refuses a read that then lands
+// in another sign-in folder.
 func CheckRead(provider, folder, path string) error {
-	allowed, ok := allowedReads[provider]
-	if !ok {
-		return &GuardError{Op: "read", Path: path, Why: fmt.Sprintf("unknown provider %q", provider)}
-	}
-	if !filepath.IsAbs(folder) || !filepath.IsAbs(path) {
-		return &GuardError{Op: "read", Path: path, Why: fmt.Sprintf("the sign-in folder %q and the path must be absolute", folder)}
-	}
-	folder, path = filepath.Clean(folder), filepath.Clean(path)
-	if !within(path, folder) {
-		return &GuardError{Op: "read", Path: path, Why: "it is not in the sign-in folder " + folder}
-	}
-	real, realFolder := realPath(path), realPath(folder)
-	// Where the read lands: in the folder, only at the allowed entry it was
-	// named by; outside it, wherever the allowed entry leads.
-	for _, tree := range allowed.trees {
-		root := filepath.Join(folder, tree)
-		if !within(path, root) {
-			continue
-		}
-		if within(real, realFolder) {
-			if within(real, filepath.Join(realFolder, tree)) {
-				return nil
-			}
-		} else if within(real, realPath(root)) {
-			return nil
-		}
-	}
-	for _, file := range allowed.files {
-		if path == filepath.Join(folder, file) && (real == filepath.Join(realFolder, file) || !within(real, realFolder)) {
-			return nil
-		}
-	}
-	return &GuardError{Op: "read", Path: path, Why: fmt.Sprintf("it is in %s's sign-in folder %s, outside the reads E5 allows (%s)", provider, folder, allowedList(provider))}
+	return (&Guard{}).CheckReadIn(provider, folder, path)
 }
 
 func allowedList(provider string) string {
@@ -82,10 +50,21 @@ func allowedList(provider string) string {
 	return strings.Join(append(names, a.files...), ", ")
 }
 
+// allowedAt reports whether rel, a path inside a sign-in folder of provider,
+// is one of the reads E5 allows there.
+func allowedAt(provider, rel string) bool {
+	allowed, ok := allowedReads[provider]
+	if !ok || rel == "." {
+		return false
+	}
+	first, _, _ := strings.Cut(rel, string(filepath.Separator))
+	return slices.Contains(allowed.trees, first) || slices.Contains(allowed.files, rel)
+}
+
 // Guard knows every sign-in folder of this machine: the CLIs' default ones,
 // the ones CLAUDE_CONFIG_DIR and CODEX_HOME name, and ProdCaptain's account
-// folders. It refuses any write inside them, and any read there that
-// CheckRead doesn't allow.
+// folders, each by its name and by where it resolves. It refuses any write
+// inside them, and any read there that E5 doesn't allow.
 type Guard struct {
 	folders  []signIn
 	accounts string // <prodcaptain home>/accounts, the folder of accounts 2 and 3
@@ -97,13 +76,22 @@ type signIn struct {
 	path, provider, why string
 }
 
+// absPath is path made absolute against the working directory, cleaned.
+func absPath(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return filepath.Clean(path)
+}
+
 // NewGuard is the guard for ProdCaptain's folder home, with the sign-in folders
-// getenv gives.
+// getenv gives. Relative paths are taken from the working directory, as the
+// programs that use them take them.
 func NewGuard(home string, getenv func(string) string) *Guard {
-	g := &Guard{accounts: filepath.Clean(filepath.Join(home, "accounts"))}
+	g := &Guard{accounts: filepath.Join(absPath(home), "accounts")}
 	add := func(path, provider, why string) {
-		if path != "" && filepath.IsAbs(path) {
-			g.folders = append(g.folders, signIn{path: filepath.Clean(path), provider: provider, why: why})
+		if path != "" {
+			g.folders = append(g.folders, signIn{path: absPath(path), provider: provider, why: why})
 		}
 	}
 	if h := getenv("HOME"); h != "" {
@@ -113,92 +101,118 @@ func NewGuard(home string, getenv func(string) string) *Guard {
 	}
 	add(getenv(Variable(Claude)), Claude, "the sign-in folder CLAUDE_CONFIG_DIR names")
 	add(getenv(Variable(Codex)), Codex, "the sign-in folder CODEX_HOME names")
+	for _, p := range Providers {
+		for n := 2; n <= MaxPerProvider; n++ {
+			add(filepath.Join(g.accounts, p, strconv.Itoa(n)), p, fmt.Sprintf("%s account %d's sign-in folder", p, n))
+		}
+	}
 	return g
 }
 
-// owner is the sign-in folder path lies in, by its name or where it
-// resolves, and that folder's provider; ok is false outside every one.
-func (g *Guard) owner(path string) (folder, provider, why string, ok bool) {
-	path = filepath.Clean(path)
-	real := realPath(path)
+// hit is a sign-in folder a path lies in, and where in it.
+type hit struct {
+	signIn
+	rel string
+}
+
+// hits are every sign-in folder path lies in, by its name or where it
+// resolves, each with path's place in it. Nested folders each count, so a
+// sign-in folder inside another's allowed folder is still guarded. Anything
+// under the accounts folder but outside an account's own folder counts as a
+// sign-in place that allows nothing.
+func (g *Guard) hits(path string) []hit {
+	path = absPath(path)
+	paths := []string{path, realPath(path)}
+	var out []hit
+	add := func(f signIn) bool {
+		found := false
+		for _, root := range []string{f.path, realPath(f.path)} {
+			for _, p := range paths {
+				if within(p, root) {
+					rel, _ := filepath.Rel(root, p)
+					out = append(out, hit{signIn: f, rel: rel})
+					found = true
+				}
+			}
+		}
+		return found
+	}
+	inAccount := false
 	for _, f := range g.folders {
-		if within(path, f.path) || within(real, realPath(f.path)) {
-			return f.path, f.provider, f.why, true
+		if add(f) && strings.HasPrefix(f.path, g.accounts+string(filepath.Separator)) {
+			inAccount = true
 		}
 	}
-	for _, p := range []string{path, real} {
-		for _, root := range []string{g.accounts, realPath(g.accounts)} {
-			rel, err := filepath.Rel(root, p)
-			if err != nil || !within(p, root) {
-				continue
+	if g.accounts != "" && !inAccount {
+		add(signIn{path: g.accounts, why: "ProdCaptain's account sign-in folders"})
+	}
+	return out
+}
+
+// CheckRead refuses a read of path that is, or resolves, inside a sign-in
+// folder anywhere E5 doesn't allow. A path outside every sign-in folder is
+// not the guard's.
+func (g *Guard) CheckRead(path string) error {
+	for _, h := range g.hits(path) {
+		if !allowedAt(h.provider, h.rel) {
+			if h.provider == "" {
+				return &GuardError{Op: "read", Path: path, Why: "it is in " + h.why + " " + h.path}
 			}
-			parts := strings.Split(rel, string(filepath.Separator))
-			if len(parts) >= 2 && knownProvider(parts[0]) && validN(parts[1]) {
-				return filepath.Join(root, parts[0], parts[1]), parts[0], "account " + parts[1] + "'s sign-in folder", true
-			}
-			return root, "", "ProdCaptain's account sign-in folders", true
+			return &GuardError{Op: "read", Path: path, Why: fmt.Sprintf("it is, or leads to, %s in %s %s, outside the reads E5 allows (%s)", h.rel, h.why, h.path, allowedList(h.provider))}
 		}
 	}
-	return "", "", "", false
+	return nil
+}
+
+// CheckReadIn is CheckRead for a read named inside folder, the sign-in
+// folder of provider that the reader uses, which this guard learns if it
+// didn't know it: path must lie in folder.
+func (g *Guard) CheckReadIn(provider, folder, path string) error {
+	if _, ok := allowedReads[provider]; !ok {
+		return &GuardError{Op: "read", Path: path, Why: fmt.Sprintf("unknown provider %q", provider)}
+	}
+	if !filepath.IsAbs(folder) || !filepath.IsAbs(path) {
+		return &GuardError{Op: "read", Path: path, Why: fmt.Sprintf("the sign-in folder %q and the path must be absolute", folder)}
+	}
+	folder, path = filepath.Clean(folder), filepath.Clean(path)
+	if !within(path, folder) {
+		return &GuardError{Op: "read", Path: path, Why: "it is not in the sign-in folder " + folder}
+	}
+	withFolder := &Guard{accounts: g.accounts, folders: append(slices.Clone(g.folders), signIn{path: folder, provider: provider, why: provider + "'s sign-in folder"})}
+	return withFolder.CheckRead(path)
+}
+
+// ContainsSignIn reports a sign-in folder that lies inside dir, by its name
+// or where it resolves, or is dir: reads confined to dir, as through os.Root,
+// could reach it. It names the first one found.
+func (g *Guard) ContainsSignIn(dir string) (string, bool) {
+	dir = absPath(dir)
+	dirs := []string{dir, realPath(dir)}
+	for _, f := range append(slices.Clone(g.folders), signIn{path: g.accounts}) {
+		if f.path == "" {
+			continue
+		}
+		for _, p := range []string{f.path, realPath(f.path)} {
+			for _, d := range dirs {
+				if within(p, d) {
+					return f.path, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+// CheckWrite refuses a write of path that is, or resolves, inside a sign-in
+// folder, or is a sign-in folder itself.
+func (g *Guard) CheckWrite(path string) error {
+	if hs := g.hits(path); len(hs) > 0 {
+		return &GuardError{Op: "write", Path: path, Why: "it is in " + hs[0].why + " " + hs[0].path}
+	}
+	return nil
 }
 
 func knownProvider(p string) bool { _, ok := allowedReads[p]; return ok }
-
-func validN(s string) bool {
-	n, err := strconv.Atoi(s)
-	return err == nil && strconv.Itoa(n) == s && n >= 2 && n <= MaxPerProvider
-}
-
-// CheckRead refuses a read of path inside a sign-in folder, unless E5 allows
-// it there. A path outside every sign-in folder is not the guard's.
-func (g *Guard) CheckRead(path string) error {
-	folder, provider, why, ok := g.owner(path)
-	if !ok {
-		return nil
-	}
-	if provider == "" {
-		return &GuardError{Op: "read", Path: path, Why: "it is in " + why}
-	}
-	return g.CheckReadIn(provider, folder, filepath.Join(folder, relTo(folder, path)))
-}
-
-// CheckReadIn is CheckRead for a read inside folder, the sign-in folder of
-// provider, that also refuses a read landing, through a link, in any other
-// sign-in folder this guard knows: ~/.claude, ~/.codex, the folders the
-// variables name, or another account's folder.
-func (g *Guard) CheckReadIn(provider, folder, path string) error {
-	if err := CheckRead(provider, folder, path); err != nil {
-		return err
-	}
-	real := realPath(path)
-	if other, _, why, ok := g.owner(real); ok && realPath(other) != realPath(folder) {
-		return &GuardError{Op: "read", Path: path, Why: fmt.Sprintf("it leads to %s, in %s", real, why)}
-	}
-	return nil
-}
-
-// CheckWrite refuses a write of path inside a sign-in folder, or of a
-// sign-in folder itself.
-func (g *Guard) CheckWrite(path string) error {
-	if _, _, why, ok := g.owner(path); ok {
-		return &GuardError{Op: "write", Path: path, Why: "it is in " + why}
-	}
-	return nil
-}
-
-// relTo is path relative to folder, where either path or its resolved form
-// lies in folder.
-func relTo(folder, path string) string {
-	for _, p := range []string{filepath.Clean(path), realPath(path)} {
-		for _, f := range []string{folder, realPath(folder)} {
-			if within(p, f) {
-				rel, _ := filepath.Rel(f, p)
-				return rel
-			}
-		}
-	}
-	return "."
-}
 
 // MakeAccountFolder creates the sign-in folder of account n of provider,
 // empty, with its parents. It is the one write the guard makes at a sign-in

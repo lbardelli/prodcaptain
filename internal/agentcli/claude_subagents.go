@@ -622,6 +622,12 @@ func claudeTranscriptPaths(session string, uc *UsageContext) (projectsRoot, pare
 	if err != nil {
 		return "", "", "", model.UnavailableSubagentSpanUnavailable
 	}
+	// Every later read goes through os.Root on this store, which keeps it
+	// inside the store; a store that holds a sign-in folder, such as one
+	// linked to the home folder, could still reach that folder (P5).
+	if _, holds := signInGuard(uc.Env).ContainsSignIn(projects); holds {
+		return "", "", "", model.UnavailableSubagentSpanUnavailable
+	}
 	project := claudePathUnsafeRe.ReplaceAllString(abs, "-")
 	{ // Check every location, including an exact project match, for ambiguity.
 		// Claude shortens and hashes long project directory names. List the

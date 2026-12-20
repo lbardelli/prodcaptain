@@ -296,6 +296,74 @@ func TestPathGuard(t *testing.T) {
 		t.Error("CheckRead allowed the login file through sessions/ linked to the folder's root")
 	}
 
+	// Nested and linked sign-in folders are each guarded: a CODEX_HOME inside
+	// ~/.claude/projects/ keeps its login file, though Claude's projects/
+	// allows reads around it; and an account folder that is itself a link
+	// keeps its target guarded, reached from anywhere.
+	nested := newMachine(t)
+	nestedCodex := filepath.Join(nested.home, ".claude", "projects", "codex-home")
+	write(t, filepath.Join(nestedCodex, codexLogin), "{}")
+	write(t, filepath.Join(nestedCodex, "sessions", "r.jsonl"), "{}")
+	ng := accounts.NewGuard(nested.prodcaptain, func(k string) string {
+		if k == "CODEX_HOME" {
+			return nestedCodex
+		}
+		return nested.getenv(k)
+	})
+	if err := ng.CheckRead(filepath.Join(nestedCodex, codexLogin)); !errors.As(err, new(*accounts.GuardError)) {
+		t.Errorf("Codex's login file in a CODEX_HOME inside ~/.claude/projects allowed (%v)", err)
+	}
+	if err := ng.CheckRead(filepath.Join(nestedCodex, "sessions", "r.jsonl")); err != nil {
+		t.Errorf("a rollout in a CODEX_HOME inside ~/.claude/projects refused: %v", err)
+	}
+	linkedAccount := newMachine(t)
+	accountTarget := t.TempDir()
+	write(t, filepath.Join(accountTarget, codexLogin), "{}")
+	if err := os.MkdirAll(filepath.Join(linkedAccount.prodcaptain, "accounts", "codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(accountTarget, accounts.Folder(linkedAccount.prodcaptain, accounts.Codex, 2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(accountTarget, filepath.Join(linkedAccount.home, ".claude", "projects", "to-account")); err != nil {
+		t.Fatal(err)
+	}
+	ag := accounts.NewGuard(linkedAccount.prodcaptain, linkedAccount.getenv)
+	for _, path := range []string{filepath.Join(linkedAccount.home, ".claude", "projects", "to-account", codexLogin), filepath.Join(accountTarget, codexLogin)} {
+		if err := ag.CheckRead(path); !errors.As(err, new(*accounts.GuardError)) {
+			t.Errorf("read %s, in a linked account folder's target, allowed (%v)", path, err)
+		}
+	}
+	if dir, holds := ag.ContainsSignIn(linkedAccount.home); !holds {
+		t.Error("ContainsSignIn found no sign-in folder in the home folder")
+	} else if _, holds := ag.ContainsSignIn(filepath.Join(linkedAccount.home, ".claude", "projects", "-repo")); holds {
+		t.Errorf("ContainsSignIn found %s in a plain projects folder", dir)
+	}
+
+	// Relative paths are guarded where they lead: ProdCaptain's folder given
+	// as .codex from the home folder, and a relative CODEX_HOME.
+	relative := newMachine(t)
+	t.Chdir(relative.home)
+	relBefore := tree(t, filepath.Join(relative.home, ".codex"))
+	if _, err := accounts.Remove(".codex", relative.getenv, accounts.Codex, 2); err == nil {
+		t.Error("Remove changed a registry at the relative home .codex")
+	}
+	if _, err := accounts.Add(filepath.Join(".codex", "oldfactory"), relative.getenv, accounts.Codex, "", "", qualified); err == nil {
+		t.Error("Add wrote a registry at the relative home .codex/oldfactory")
+	}
+	if got := tree(t, filepath.Join(relative.home, ".codex")); got != relBefore {
+		t.Errorf("refused registry changes at a relative home wrote in ~/.codex:\nbefore:\n%s\nafter:\n%s", relBefore, got)
+	}
+	rg := accounts.NewGuard(relative.prodcaptain, func(k string) string {
+		if k == "CODEX_HOME" {
+			return "work-codex"
+		}
+		return relative.getenv(k)
+	})
+	if err := rg.CheckWrite(filepath.Join(relative.home, "work-codex", "x")); err == nil {
+		t.Error("a write in the folder a relative CODEX_HOME names allowed")
+	}
+
 	// An allowed folder may link to state outside every sign-in folder, as
 	// the eval sandbox's persisted projects store does, and an allowed file
 	// to the operator's dotfiles; neither may lead into a sign-in folder.
