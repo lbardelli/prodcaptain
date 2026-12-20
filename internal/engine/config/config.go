@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"prodcaptain/internal/schema"
 )
 
 // RolePin is the selection a run pinned for one role, as pins.json records it.
@@ -58,7 +60,7 @@ func (c *Config) Executable(name string) (path string, inRun bool) {
 
 var (
 	validProviders = []string{"claude", "codex"}
-	validEfforts   = []string{"low", "medium", "high", "xhigh"}
+	validEfforts   = schema.Efforts
 )
 
 // FromPins builds the configuration from the run's pins, one agent per role

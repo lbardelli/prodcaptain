@@ -230,7 +230,27 @@ func TestAccountCommands(t *testing.T) {
 	}
 	r.calls(t)
 
-	for _, args := range [][]string{{"login", "codex", "3"}, {"login", "codex", "4"}, {"login", "gemini", "1"}, {"status", "codex", "3"}, {"remove", "codex", "1"}, {"frobnicate"}, {}} {
+	// account order puts account 2 first, for the next runs; status lists
+	// it first. It runs no CLI.
+	code, stdout, _ = r.invoke(t, "account", "order", "codex", "2", "1", "--json")
+	var ordered []accounts.Account
+	if d := decode(t, stdout); code != 0 || json.Unmarshal(d.Result, &ordered) != nil || len(ordered) != 2 || ordered[0].N != 2 || ordered[0].Order != 1 || ordered[1].N != 1 {
+		t.Fatalf("account order codex 2 1: exit %d, %s; want account 2, then 1", code, stdout)
+	}
+	code, stdout, _ = r.invoke(t, "account", "status", "codex", "--json")
+	if d := decode(t, stdout); code != 0 || json.Unmarshal(d.Result, &status) != nil || len(status.Accounts) != 2 || status.Accounts[0].N != 2 {
+		t.Fatalf("account status codex after the order: exit %d, %s; want account 2 first", code, stdout)
+	}
+	r.calls(t)
+	code, stdout, _ = r.invoke(t, "account", "order", "codex", "2", "--json")
+	if d := decode(t, stdout); code != 1 || d.Error == nil || d.Error.Kind != KindAccountRefused || !strings.Contains(d.Error.Message, "the accounts 2, 1") {
+		t.Fatalf("account order codex 2: exit %d, %s; want %s naming the accounts in their order", code, stdout, KindAccountRefused)
+	}
+	if code, _, _ = r.invoke(t, "account", "order", "codex", "1", "2"); code != 0 {
+		t.Fatalf("account order codex 1 2: exit %d", code)
+	}
+
+	for _, args := range [][]string{{"login", "codex", "3"}, {"login", "codex", "4"}, {"login", "gemini", "1"}, {"status", "codex", "3"}, {"remove", "codex", "1"}, {"order", "codex"}, {"order", "codex", "x"}, {"order", "gemini", "1"}, {"frobnicate"}, {}} {
 		if code, _, _ = r.invoke(t, append([]string{"account"}, args...)...); code == 0 {
 			t.Errorf("account %q succeeded; want a refusal", args)
 		}

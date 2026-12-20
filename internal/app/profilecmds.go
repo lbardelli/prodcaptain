@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"prodcaptain/internal/profile"
@@ -14,7 +16,7 @@ import (
 
 const (
 	profileUsage = "usage: prodcaptain profile import <oldfactory-profile.json> [--network <id,...>] [--json], or prodcaptain profile show [<id>] [--json]"
-	configUsage  = "usage: prodcaptain config get [<key>] [--json], or prodcaptain config set <key> <value> [--json]"
+	configUsage  = "usage: prodcaptain config get [<key>] [--json], or prodcaptain config set <key> <value> [--json]; a key is roles.<role>.<cli|model|effort|label>, budgets.<name> or models.<claude|codex>.<id>.<label|efforts|family>"
 )
 
 // profileError gives an error of the profile package its kind. A fault in a
@@ -171,19 +173,51 @@ func (a *app) config(args []string) (any, error) {
 	return map[string]any{"key": args[1], "value": value}, nil
 }
 
-// layer prints every setting of l.
+// layer prints every setting of l, then each provider's listed models.
 func (a *app) layer(l profile.Layer) {
 	for _, key := range profile.Keys() {
 		if value, _ := l.Get(key); value != nil {
 			a.setting(key, value)
 		}
 	}
+	for _, provider := range slices.Sorted(maps.Keys(l.Models)) {
+		for _, m := range l.Models[provider] {
+			a.setting("models."+provider+"."+m.ID, m)
+		}
+	}
 }
 
 func (a *app) setting(key string, value any) {
-	if value == nil {
+	switch v := value.(type) {
+	case nil:
 		a.text("%s is not set", key)
-		return
+	case profile.Model:
+		a.text("%s = %s", key, modelText(v))
+	case []profile.Model:
+		for _, m := range v {
+			a.text("%s.%s = %s", key, m.ID, modelText(m))
+		}
+	case []string:
+		a.text("%s = %s", key, strings.Join(v, ","))
+	default:
+		a.text("%s = %v", key, value)
 	}
-	a.text("%s = %v", key, value)
+}
+
+// modelText is a listed model's fields that are set, as people read them.
+func modelText(m profile.Model) string {
+	var parts []string
+	if m.Label != "" {
+		parts = append(parts, "label "+strconv.Quote(m.Label))
+	}
+	if len(m.Efforts) > 0 {
+		parts = append(parts, "efforts "+strings.Join(m.Efforts, ","))
+	}
+	if m.Family != "" {
+		parts = append(parts, "family "+m.Family)
+	}
+	if len(parts) == 0 {
+		return "listed"
+	}
+	return strings.Join(parts, "; ")
 }

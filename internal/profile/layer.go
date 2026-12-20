@@ -39,12 +39,56 @@ func (r *Role) field(name string) *string {
 	return nil
 }
 
+// Model is one model of a provider's list: its ID, as the CLI takes it, a
+// label for people, the efforts it supports and its family, which review
+// independence compares. An empty field is not known: an unlisted effort is
+// then not refused, and the family is told from the ID.
+type Model struct {
+	ID      string   `json:"id"`
+	Label   string   `json:"label,omitempty"`
+	Efforts []string `json:"efforts,omitempty"`
+	Family  string   `json:"family,omitempty"`
+}
+
 // Layer is one source of selections: a run override, a profile, the user
 // settings or the built-in defaults. A budget that is present is set, also
-// when it is 0.
+// when it is 0. Models are listed by provider, and a layer that lists a
+// provider replaces the list of the layers below it.
 type Layer struct {
-	Roles   map[string]Role `json:"roles,omitempty"`
-	Budgets map[string]int  `json:"budgets,omitempty"`
+	Roles   map[string]Role    `json:"roles,omitempty"`
+	Budgets map[string]int     `json:"budgets,omitempty"`
+	Models  map[string][]Model `json:"models,omitempty"`
+}
+
+// Listed is the model with the given ID in provider's list.
+func Listed(models map[string][]Model, provider, id string) (Model, bool) {
+	i := slices.IndexFunc(models[provider], func(m Model) bool { return m.ID == id })
+	if i < 0 {
+		return Model{}, false
+	}
+	return models[provider][i], true
+}
+
+// checkModel refuses a role's model that the lists give another provider, and
+// an effort its listed model doesn't support. A model no list names is the
+// CLI's to accept or refuse.
+func checkModel(models map[string][]Model, role, provider, model, effort string) error {
+	if model == "" {
+		return nil
+	}
+	m, listed := Listed(models, provider, model)
+	if !listed {
+		for _, other := range slices.Sorted(maps.Keys(models)) {
+			if _, ok := Listed(models, other, model); ok && other != provider {
+				return fmt.Errorf("roles.%s.model: %s is a %s model, and the role runs %s", role, model, other, provider)
+			}
+		}
+		return nil
+	}
+	if effort != "" && len(m.Efforts) > 0 && !slices.Contains(m.Efforts, effort) {
+		return fmt.Errorf("roles.%s.effort: %s supports %s, not %s", role, model, strings.Join(m.Efforts, ", "), effort)
+	}
+	return nil
 }
 
 // Defaults are the built-in defaults. They set the CLI of every role and every
@@ -66,10 +110,12 @@ func Defaults() Layer {
 
 // Resolve merges the layers field by field: the run override, then the profile,
 // then the settings, then the built-in defaults. So a profile that sets only a
-// role's CLI keeps the model the settings give that role.
+// role's CLI keeps the model the settings give that role. A provider's model
+// list comes whole from the first layer that lists the provider.
 //
 // Load and LoadSettings have validated their layers. The override comes from a
-// command, so it is validated here, budget ceilings included.
+// command, so it is validated here, budget ceilings included. The merged roles
+// are checked against the merged model lists.
 func Resolve(override, profile, settings Layer) (Layer, error) {
 	data, err := json.Marshal(override)
 	if err != nil {
@@ -90,11 +136,23 @@ func Resolve(override, profile, settings Layer) (Layer, error) {
 			merged.Roles[name] = role
 		}
 		maps.Copy(merged.Budgets, layer.Budgets)
+		if len(layer.Models) > 0 && merged.Models == nil {
+			merged.Models = map[string][]Model{}
+		}
+		maps.Copy(merged.Models, layer.Models)
+	}
+	for _, name := range slices.Sorted(maps.Keys(merged.Roles)) {
+		r := merged.Roles[name]
+		if err := checkModel(merged.Models, name, r.CLI, r.Model, r.Effort); err != nil {
+			return Layer{}, err
+		}
 	}
 	return merged, nil
 }
 
-// Keys are the names Get and set take: roles.<role>.<field> and budgets.<name>.
+// Keys are the fixed names Get and set take: roles.<role>.<field> and
+// budgets.<name>. They also take models.<provider>, for a provider's list,
+// and models.<provider>.<id>[.<label|efforts|family>], for one model.
 func Keys() []string {
 	var keys []string
 	d := Defaults()
@@ -109,8 +167,52 @@ func Keys() []string {
 	return keys
 }
 
-// Get returns the value at key: a string or an int, or nil when it is not set.
+// modelKey splits models.<provider>[.<id>[.<field>]]. A model ID may hold
+// dots, so a last segment that names a field is the field: the schema refuses
+// an ID that ends in one, so each key names one model and field.
+func modelKey(key string) (provider, id, field string, ok bool) {
+	rest, ok := strings.CutPrefix(key, "models.")
+	if !ok {
+		return "", "", "", false
+	}
+	provider, id, _ = strings.Cut(rest, ".")
+	if !slices.Contains(schema.Providers, provider) {
+		return "", "", "", false
+	}
+	if i := strings.LastIndex(id, "."); i >= 0 && slices.Contains(schema.ModelFields, id[i+1:]) {
+		id, field = id[:i], id[i+1:]
+	}
+	if field != "" && id == "" {
+		return "", "", "", false
+	}
+	return provider, id, field, true
+}
+
+// Get returns the value at key: a string, an int, a list of strings, a model or
+// a provider's model list, or nil when it is not set.
 func (l Layer) Get(key string) (any, error) {
+	if provider, id, field, ok := modelKey(key); ok {
+		if id == "" {
+			if list, listed := l.Models[provider]; listed {
+				return list, nil
+			}
+			return nil, nil
+		}
+		m, listed := Listed(l.Models, provider, id)
+		switch {
+		case !listed:
+			return nil, nil
+		case field == "":
+			return m, nil
+		case field == "label" && m.Label != "":
+			return m.Label, nil
+		case field == "efforts" && len(m.Efforts) > 0:
+			return m.Efforts, nil
+		case field == "family" && m.Family != "":
+			return m.Family, nil
+		}
+		return nil, nil
+	}
 	if !slices.Contains(Keys(), key) {
 		return nil, unknownKey(key)
 	}
@@ -128,9 +230,63 @@ func (l Layer) Get(key string) (any, error) {
 	return nil, nil
 }
 
+// setModel sets one field of a listed model, adding the model last to its
+// provider's list when it isn't listed. efforts takes a comma-separated list.
+// An empty value removes the field, or with no field the model; the last
+// model removed removes the provider's list.
+func (l *Layer) setModel(key, provider, id, field, value string) error {
+	if id == "" {
+		return fmt.Errorf("%s: name a model, as models.%s.<id>.<%s>", key, provider, strings.Join(schema.ModelFields, "|"))
+	}
+	list := slices.Clone(l.Models[provider])
+	i := slices.IndexFunc(list, func(m Model) bool { return m.ID == id })
+	switch {
+	case field == "" && value != "":
+		return fmt.Errorf("%s: set one of the model's fields, as %s.<%s>, or give an empty value to remove the model", key, key, strings.Join(schema.ModelFields, "|"))
+	case field == "" && i < 0:
+		return nil
+	case field == "":
+		list = slices.Delete(list, i, i+1)
+	default:
+		if i < 0 {
+			if value == "" {
+				return nil
+			}
+			list = append(list, Model{ID: id})
+			i = len(list) - 1
+		}
+		m := &list[i]
+		switch field {
+		case "label":
+			m.Label = value
+		case "family":
+			m.Family = value
+		case "efforts":
+			m.Efforts = nil
+			for e := range strings.SplitSeq(value, ",") {
+				if e = strings.TrimSpace(e); e != "" {
+					m.Efforts = append(m.Efforts, e)
+				}
+			}
+		}
+	}
+	if l.Models == nil {
+		l.Models = map[string][]Model{}
+	}
+	if len(list) == 0 {
+		delete(l.Models, provider)
+		return nil
+	}
+	l.Models[provider] = list
+	return nil
+}
+
 // set sets the value at key; an empty value removes it. It checks only what
 // the document's validation can't see.
 func (l *Layer) set(key, value string) error {
+	if provider, id, field, ok := modelKey(key); ok {
+		return l.setModel(key, provider, id, field, value)
+	}
 	if !slices.Contains(Keys(), key) {
 		return unknownKey(key)
 	}
@@ -166,8 +322,10 @@ func (l *Layer) set(key, value string) error {
 
 func unknownKey(key string) error {
 	d := Defaults()
-	return fmt.Errorf("unknown setting %q: use roles.<role>.<%s>, where the role is %s, or budgets.<name>, where the name is %s", key,
+	return fmt.Errorf("unknown setting %q: use roles.<role>.<%s>, where the role is %s; budgets.<name>, where the name is %s; or models.<provider>.<id>.<%s>, where the provider is %s", key,
 		strings.Join(roleFields, "|"),
 		strings.Join(slices.Sorted(maps.Keys(d.Roles)), ", "),
-		strings.Join(slices.Sorted(maps.Keys(d.Budgets)), ", "))
+		strings.Join(slices.Sorted(maps.Keys(d.Budgets)), ", "),
+		strings.Join(schema.ModelFields, "|"),
+		strings.Join(schema.Providers, ", "))
 }

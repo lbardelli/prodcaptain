@@ -108,9 +108,11 @@ func TestMergeOrder(t *testing.T) {
 	wantFault(t, err, "$.roles.reviewer.cli")
 }
 
-// A value above its ceiling is refused wherever it comes from, and the ceiling
-// itself is accepted (P17).
-func TestBudgetCeiling(t *testing.T) {
+// P17: every budget is clamped to its ceiling. No source can take a budget past
+// it: a value above it is refused wherever it comes from (a run override, a
+// setting, a profile or a change of a running run's pins), and nothing is
+// written; the ceiling itself is accepted.
+func TestBudgetClampedToCeiling(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]schema.Budget{
 		"check_repair":     {Default: 2, Ceiling: 5},
@@ -158,7 +160,275 @@ func TestBudgetCeiling(t *testing.T) {
 			}
 			_, err = load(above)
 			wantFault(t, err, path)
+
+			runDir := t.TempDir()
+			resolved, err := Resolve(Layer{}, Layer{}, Layer{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := WritePins(runDir, NewPins(resolved, nil)); err != nil {
+				t.Fatal(err)
+			}
+			if err := AppendPinChange(runDir, PinChange{Key: "budgets." + name, To: strconv.Itoa(want.Ceiling + 1)}); err == nil {
+				t.Errorf("a running run's budget was raised above its ceiling")
+			}
+			if err := AppendPinChange(runDir, PinChange{Key: "budgets." + name, To: strconv.Itoa(want.Ceiling)}); err != nil {
+				t.Errorf("a running run's budget at the ceiling is refused: %v", err)
+			}
+			if pins, err := ReadPins(runDir); err != nil || pins.Effective().Budgets[name] != want.Ceiling {
+				t.Errorf("the running run's budget is %d, %v; want %d", pins.Effective().Budgets[name], err, want.Ceiling)
+			}
 		})
+	}
+}
+
+// P4: a profile overrides the settings field by field, and a provider's model
+// list whole; a run pins what applied when it started, so a setting changed
+// mid-run applies only to the next run.
+func TestProfileOverridesSettings(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	for _, kv := range [][2]string{
+		{"roles.reviewer.cli", "codex"},
+		{"roles.reviewer.model", "gpt-x"},
+		{"roles.reviewer.effort", "high"},
+		{"roles.challenger.model", "claude-opus-5-5"},
+		{"models.codex.gpt-x.efforts", "low,medium,high,xhigh"},
+		{"models.codex.gpt-x.family", "openai"},
+		{"models.claude.claude-opus-5-5.label", "Opus 5.5"},
+		{"models.claude.claude-opus-5-5.family", "anthropic"},
+		{"budgets.research", "4"},
+		{"budgets.remediation", "5"},
+	} {
+		if err := Set(home, kv[0], kv[1]); err != nil {
+			t.Fatalf("set %s %s: %v", kv[0], kv[1], err)
+		}
+	}
+	profileDoc := func(effort string) string {
+		return `{"version": 1, "id": "sample", "worktree": "/w", "lifecycle": "inception", "context": {"docs": []},
+			"roles": {"reviewer": {"model": "gpt-y", "effort": "` + effort + `"}},
+			"models": {"codex": [{"id": "gpt-y", "label": "GPT Y", "efforts": ["medium", "high"], "family": "openai"}]},
+			"budgets": {"remediation": 7}}`
+	}
+	writeProfile(t, home, "sample", profileDoc("medium"))
+	p, err := Load(home, "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := LoadSettings(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Resolve(Layer{}, p.Layer, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Role{CLI: "codex", Model: "gpt-y", Effort: "medium"}); got.Roles["reviewer"] != want {
+		t.Errorf("reviewer = %+v; want %+v: the profile's model and effort, the settings' CLI", got.Roles["reviewer"], want)
+	}
+	if want := (Role{CLI: "claude", Model: "claude-opus-5-5"}); got.Roles["challenger"] != want {
+		t.Errorf("challenger = %+v; want %+v, from the settings", got.Roles["challenger"], want)
+	}
+	wantModels := map[string][]Model{
+		"codex":  {{ID: "gpt-y", Label: "GPT Y", Efforts: []string{"medium", "high"}, Family: "openai"}},
+		"claude": {{ID: "claude-opus-5-5", Label: "Opus 5.5", Family: "anthropic"}},
+	}
+	if diff := cmp.Diff(wantModels, got.Models); diff != "" {
+		t.Errorf("model lists (-want +got):\n%s", diff)
+	}
+	if got.Budgets["remediation"] != 7 || got.Budgets["research"] != 4 || got.Budgets["check_repair"] != 2 {
+		t.Errorf("budgets = %v; want remediation 7 from the profile, research 4 from the settings, check_repair 2 by default", got.Budgets)
+	}
+
+	// The run pins that, and its model list checks a later change.
+	runDir := t.TempDir()
+	if err := WritePins(runDir, NewPins(got, p.Doc)); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendPinChange(runDir, PinChange{Key: "roles.reviewer.effort", To: "xhigh"}); err == nil {
+		t.Error("a running run's reviewer moved to an effort its pinned model doesn't support")
+	}
+
+	// A setting changed mid-run reaches the next run only.
+	if err := Set(home, "roles.challenger.model", "claude-sonnet-5-5"); err != nil {
+		t.Fatal(err)
+	}
+	pins, err := ReadPins(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := pins.Effective().Roles["challenger"].Model; m != "claude-opus-5-5" {
+		t.Errorf("the running run's challenger model is %q; want claude-opus-5-5, as pinned", m)
+	}
+	if pins.Family("codex", "gpt-y") != "openai" {
+		t.Errorf("the pinned model list gives gpt-y the family %q; want openai", pins.Family("codex", "gpt-y"))
+	}
+	if settings, err = LoadSettings(home); err != nil {
+		t.Fatal(err)
+	}
+	if next, err := Resolve(Layer{}, p.Layer, settings); err != nil || next.Roles["challenger"].Model != "claude-sonnet-5-5" {
+		t.Errorf("the next run's challenger = %+v, %v; want claude-sonnet-5-5", next.Roles["challenger"], err)
+	}
+
+	// The profile's effort must be one its model supports.
+	writeProfile(t, home, "sample", profileDoc("xhigh"))
+	if p, err = Load(home, "sample"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Resolve(Layer{}, p.Layer, settings); err == nil || !strings.Contains(err.Error(), "roles.reviewer.effort") {
+		t.Errorf("a profile's reviewer on an effort gpt-y doesn't support resolves, %v; want a refusal naming roles.reviewer.effort", err)
+	}
+}
+
+// A model ID that ends in a field's name is refused wherever it comes from, as
+// the settings file, a profile or a run override give it, so every
+// models.<provider>.<id>[.<field>] key names one model and field. Other dotted
+// IDs are taken, and so is the ID the refusal asks for instead.
+func TestModelIDNotAFieldName(t *testing.T) {
+	t.Parallel()
+	for _, id := range []string{"custom.family", "x.label", "efforts"} {
+		t.Run(id, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			models := map[string]any{"codex": []any{map[string]any{"id": "gpt-6.2-sol"}, map[string]any{"id": id, "family": "openai"}}}
+			const path = "$.models.codex[1].id"
+
+			settings, err := json.Marshal(map[string]any{"models": models})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, "config.json"), settings, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err = LoadSettings(home)
+			wantFault(t, err, path)
+
+			doc, err := json.Marshal(map[string]any{
+				"version": 1, "id": "sample", "worktree": "/w", "lifecycle": "inception",
+				"context": map[string]any{"docs": []any{}}, "models": models,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeProfile(t, home, "sample", string(doc))
+			_, err = Load(home, "sample")
+			wantFault(t, err, path)
+
+			override := Layer{Models: map[string][]Model{"codex": {{ID: "gpt-6.2-sol"}, {ID: id}}}}
+			_, err = Resolve(override, Layer{}, Layer{})
+			wantFault(t, err, path)
+
+			// The fix: another ID.
+			renamed := strings.ReplaceAll(id, ".", "-") + "-model"
+			if err := os.Remove(filepath.Join(home, "config.json")); err != nil {
+				t.Fatal(err)
+			}
+			if err := Set(home, "models.codex."+renamed+".family", "openai"); err != nil {
+				t.Fatalf("the renamed model %s is refused: %v", renamed, err)
+			}
+			got, err := LoadSettings(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m, err := got.Get("models.codex." + renamed); err != nil || !cmp.Equal(m, Model{ID: renamed, Family: "openai"}) {
+				t.Errorf("get models.codex.%s = %v, %v; want the one model", renamed, m, err)
+			}
+		})
+	}
+}
+
+// config set edits a provider's model list one field at a time; get reads it
+// back. A model is added last, an empty value removes a field or the model, and
+// what the list's rules refuse writes nothing.
+func TestSetModels(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	for _, kv := range [][2]string{
+		{"models.codex.gpt-6.2-sol.label", "GPT 6.2 Sol"},
+		{"models.codex.gpt-6.2-sol.efforts", "low, medium,high"},
+		{"models.codex.gpt-6.2-sol.family", "openai"},
+		{"models.codex.house-model.family", "openai"},
+	} {
+		if err := Set(home, kv[0], kv[1]); err != nil {
+			t.Fatalf("set %s %s: %v", kv[0], kv[1], err)
+		}
+	}
+	settings, err := LoadSettings(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Model{
+		{ID: "gpt-6.2-sol", Label: "GPT 6.2 Sol", Efforts: []string{"low", "medium", "high"}, Family: "openai"},
+		{ID: "house-model", Family: "openai"},
+	}
+	if diff := cmp.Diff(want, settings.Models["codex"]); diff != "" {
+		t.Errorf("codex models (-want +got):\n%s", diff)
+	}
+	for key, value := range map[string]any{
+		"models.codex":                         want,
+		"models.codex.gpt-6.2-sol":             want[0],
+		"models.codex.gpt-6.2-sol.efforts":     []string{"low", "medium", "high"},
+		"models.codex.house-model.label":       nil,
+		"models.claude":                        nil,
+		"models.claude.claude-opus-5-5.family": nil,
+	} {
+		if got, err := settings.Get(key); err != nil || !cmp.Equal(got, value) {
+			t.Errorf("get %s = %v, %v; want %v", key, got, err, value)
+		}
+	}
+
+	path := filepath.Join(home, "config.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Set(home, "roles.reviewer.model", "gpt-6.2-sol"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Set(home, "roles.reviewer.effort", "xhigh"); err == nil || !strings.Contains(err.Error(), "roles.reviewer.effort") {
+		t.Errorf("set the reviewer's effort above what its model supports: %v; want a refusal", err)
+	}
+	if err := Set(home, "roles.implementer.model", "gpt-6.2-sol"); err == nil || !strings.Contains(err.Error(), "codex model") {
+		t.Errorf("set a codex model for the claude implementer: %v; want a refusal", err)
+	}
+	if err := Set(home, "roles.reviewer.model", ""); err != nil {
+		t.Fatal(err)
+	}
+	wantFault(t, Set(home, "models.codex.house-model.family", "acme"), "$.models.codex[1].family")
+	wantFault(t, Set(home, "models.codex.house-model.efforts", "high,huge"), "$.models.codex[1].efforts[1]")
+	// An ID ending in a field's name would be read back as that field of
+	// another model.
+	wantFault(t, Set(home, "models.codex.custom.family.label", "Custom"), "$.models.codex[2].id")
+	for key, value := range map[string]string{
+		"models.gemini.x.label":    "X", // no such provider
+		"models.codex":             "",  // no model named
+		"models.codex.gpt-6.2-sol": "x", // no field named
+		"models.codex..label":      "X", // a blank ID
+	} {
+		if err := Set(home, key, value); err == nil {
+			t.Errorf("set %s %q: accepted", key, value)
+		}
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
+		t.Errorf("the refusals changed config.json (%v):\n%s\nwant\n%s", err, after, before)
+	}
+
+	for _, key := range []string{"models.codex.gpt-6.2-sol.efforts", "models.codex.house-model"} {
+		if err := Set(home, key, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if settings, err = LoadSettings(home); err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff([]Model{{ID: "gpt-6.2-sol", Label: "GPT 6.2 Sol", Family: "openai"}}, settings.Models["codex"]); diff != "" {
+		t.Errorf("after the removals (-want +got):\n%s", diff)
+	}
+	if err := Set(home, "models.codex.gpt-6.2-sol", ""); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := SettingsValue(home, "models"); err != nil || raw != nil {
+		t.Errorf("after removing the last model, models = %s, %v; want it gone", raw, err)
 	}
 }
 

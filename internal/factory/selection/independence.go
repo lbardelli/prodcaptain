@@ -95,7 +95,8 @@ func Decide(reviewer, challenger Side) Independence {
 }
 
 // WriteIndependence decides the independence of the reviewer and the
-// challenger and writes it to the run's independence.json. A side whose step
+// challenger and writes it to the run's independence.json. A model the run's
+// model list names has the family listed there. A side whose step
 // has run is decided by the role, provider and model its agent last started
 // as and on, which a later pin change doesn't alter until the step runs
 // again. A side whose step hasn't run is decided by the run's pins, with
@@ -120,6 +121,13 @@ func WriteIndependence(runDir string, pins profile.Pins) (Independence, error) {
 				return Independence{}, err
 			}
 			sides[i] = SideOf(role, pin)
+		}
+		// The run's model list names a listed model's family; an unlisted
+		// one is told from its ID.
+		if model := sides[i].Model; model != nil {
+			if family := pins.Family(sides[i].CLI, *model); family != "" {
+				sides[i].Family = family
+			}
 		}
 		if as != role {
 			ranAs = append(ranAs, "the "+role+"'s step ran as the "+as)

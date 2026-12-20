@@ -110,6 +110,54 @@ func TestWriteIndependenceFollowsThePins(t *testing.T) {
 	}
 }
 
+// A model the run's model list names has the family listed there, which the
+// ID alone can't tell; the same model unlisted is of no known family, so the
+// review is reduced.
+func TestWriteIndependenceTakesTheListedFamily(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		reviewer string // the reviewer's model
+		models   map[string][]profile.Model
+		family   string
+	}{
+		{"listed", "house-model", map[string][]profile.Model{Codex: {{ID: "house-model", Family: "openai"}}}, "openai"},
+		{"listed without a family", "house-model", map[string][]profile.Model{Codex: {{ID: "house-model"}}}, UnknownFamily},
+		{"listed for another provider", "house-model", map[string][]profile.Model{Claude: {{ID: "house-model", Family: "openai"}}}, UnknownFamily},
+		{"unlisted", "house-model", nil, UnknownFamily},
+		// gpt-5.5's ID tells openai; the listed family wins.
+		{"listed against the ID", "gpt-5.5", map[string][]profile.Model{Codex: {{ID: "gpt-5.5", Family: "anthropic"}}}, "anthropic"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			runDir := t.TempDir()
+			roles := map[string]config.RolePin{
+				"reviewer":   {Provider: Codex, Model: tc.reviewer},
+				"challenger": {Provider: Claude, Model: "claude-opus-5-5"},
+			}
+			pins := profile.Pins{Roles: roles, Budgets: map[string]int{}, Models: tc.models, Changes: []profile.PinChange{}}
+			if err := profile.WritePins(runDir, pins); err != nil {
+				t.Fatal(err)
+			}
+			read, err := profile.ReadPins(runDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err := WriteIndependence(runDir, read)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantStatus := Reduced
+			if tc.family == "openai" {
+				wantStatus = Independent
+			}
+			if d.Reviewer.Family != tc.family || d.Status != wantStatus {
+				t.Errorf("independence = %s, reviewer family %q; want %s, %q", d.Status, d.Reviewer.Family, wantStatus, tc.family)
+			}
+		})
+	}
+}
+
 // J3.8, J5.3: a reviewer's or challenger's step that resume --role runs as
 // another role is decided by that role's pin, and the reason names it: the
 // review run as the challenger shares its family. Moved back, its own pin
