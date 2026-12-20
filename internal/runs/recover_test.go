@@ -100,7 +100,9 @@ echo '{"type":"result","subtype":"success","result":"done"}'
 // claudeStub does.
 const codexStub = `#!/bin/sh
 stub=%s
-case "$1" in
+# As codex does, a -c setting may come before the subcommand.
+first=$1; [ "$first" = -c ] && first=$3
+case "$first" in
 --version) echo 'codex-cli 0.177.4'; exit ;;
 login) printf 'status codex\n%%s' %s >> "$stub/launches"; echo 'Logged in using ChatGPT'; exit ;;
 esac

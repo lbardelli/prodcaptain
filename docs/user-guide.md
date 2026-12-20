@@ -55,8 +55,8 @@ prodcaptain doctor --json
 | `tool.gh` | `gh` on your `PATH`, at version 2.72.0 or later | `gh`'s official install instructions, or the upgrade |
 | `gh.auth` | `gh auth status --active --hostname <host>`: `gh`'s active account on the host your runs reach (`GH_HOST`, else `github.com`) is signed in, with the `repo` scope. Another account, or another host, doesn't count. | `gh auth login --hostname <host>`, `gh auth refresh --hostname <host> -s repo`, or `gh auth switch --hostname <host>` to an account that has it |
 | `gh.project` | the token of `gh`'s active account on that host has the `project` scope, which placing issues on a GitHub Project needs | `gh auth refresh --hostname <host> -s project`, or `gh auth switch --hostname <host>` |
-| `tool.claude` | `claude` on your `PATH`, and its version. The version ProdCaptain is tested with is 2.1.332: another one, a prerelease included, still runs, with a warning. | Claude Code's official install instructions, for that version |
-| `tool.codex` | `codex` on your `PATH`, and its version. A copy inside the VS Code OpenAI extension doesn't count. The version ProdCaptain is tested with is 0.177.4: another one, a prerelease included, still runs, with a warning. | Codex's official install instructions, for that version |
+| `tool.claude` | the `claude` a run launches (see [Installing the agent CLIs](#installing-the-agent-clis)), and its version. The version ProdCaptain is tested with is 2.1.332: another one, a prerelease included, still runs, with a warning. | Claude Code's official install instructions, for that version |
+| `tool.codex` | the `codex` a run launches, and its version. A copy inside the VS Code OpenAI extension doesn't count. The version ProdCaptain is tested with is 0.177.4: another one, a prerelease included, still runs, with a warning. | Codex's official install instructions, for that version |
 | `tool.node` | `node` on your `PATH`. It builds the VS Code extension only, so a missing Node is a warning. | Node 24 from the official macOS installer at nodejs.org |
 | `profiles` | each profile in `~/.prodcaptain/projects/` is valid, and its worktree exists. No profile at all is a warning. | the file and field to correct, or `prodcaptain profile import` |
 | `leak_check` | the leak check below, on the checkout you run `doctor` in, when that checkout is ProdCaptain's source (its `go.mod` declares `module prodcaptain`). Anywhere else it is skipped. A match is listed by path, line and source (staged or working copy); a checkout git can't inspect is a problem. | as `doctor --leak-check` gives it |
@@ -66,9 +66,31 @@ This build doesn't check the agent CLIs' sign-ins or billing yet.
 
 `prodcaptain doctor --leak-check` runs only the leak check. It searches ProdCaptain's shipped folders for the names of your projects, taken from your profiles and from a `leak-terms.txt` beside them, in `~/.prodcaptain` and in Old Factory's `~/.factory`. Without any term it reports `NOT RUN`, which is never a pass.
 
-### Installing Codex at the pinned version
+### Installing the agent CLIs
 
-The reviewer runs on Codex by default, so `develop-issue` and `review-pr` need it unless you move the reviewer to Claude Code (`roles.reviewer.cli`). This build doesn't install Codex for you. Install version 0.177.4, the one ProdCaptain is tested with, by Codex's official install instructions, so that `codex` is on your `PATH`; the copy inside the VS Code OpenAI extension isn't used. Then sign in with your ChatGPT plan with `codex login`. `prodcaptain doctor` shows the version it found under `tool.codex`, and the billing check before each launch checks the sign-in.
+```sh
+prodcaptain install-cli [claude|codex] [--prune] [--json]
+```
+
+`install-cli` puts ProdCaptain's own copy of the version each agent CLI is tested with, Claude Code 2.1.332 and Codex 0.177.4, into `~/.prodcaptain/cli/<provider>/<version>/`, where only ProdCaptain runs it. With no argument it installs both. It prints one line per CLI: installed, already installed, or refused with the reason. The first download is about 550 MB.
+
+- **Claude Code** comes from Anthropic's release bucket, `downloads.claude.ai`, over HTTPS only. A redirect to any other host is refused.
+- **Codex** comes from the `openai/codex` GitHub release, through `gh release download`, so `gh` must be installed and signed in.
+- **What it checks.** A build is installed only when its sha256 equals the one pinned in ProdCaptain, and the vendor's own checksum (Claude's release manifest, Codex's `codex-package_SHA256SUMS`) equals it too. A download over its size cap is refused. Codex's archive is refused when an entry has an absolute path or `..`, a link points outside its folder, or an entry is anything but a file, a folder or a link. Each copy must then report the pinned version from `--version`, run with an empty, throwaway sign-in folder and with updates disabled.
+- **What it never touches.** It writes only under `~/.prodcaptain/cli/` and `~/.prodcaptain/tmp/`, never in a `PATH` folder or a sign-in folder (`~/.claude`, `~/.codex`, or the folders `CLAUDE_CONFIG_DIR` and `CODEX_HOME` name), and it refuses to run if either of its folders is in one. It never runs a vendor installer or `claude install`, and never installs `gh` or git.
+- **When it fails,** nothing is installed and nothing outside its temp folder changed, and the temp folder is deleted. Fix the reason and run it again: it downloads from scratch. One case differs: when it was replacing a broken copy and can't move that copy back into its version folder, the version folder stays empty, and the temp folder is kept with the copy in it. Its reason says where the copy is kept, and the next run puts it back before anything else. A folder a crashed run left in `~/.prodcaptain/tmp/` is deleted the next time it runs; if it holds a broken copy moved aside, that copy is first put back in its version folder, unless that folder has been filled since. It fails with the kind `install_refused` and names the command to run again.
+- **`--prune`** then deletes the version folders that neither the current pins nor any unfinished run uses.
+
+**Which CLI a run launches.** When a run starts, ProdCaptain picks each agent CLI in this order, and records its path, version and where it came from in the run's `pins.json`, under `clis`:
+
+1. `PRODCAPTAIN_CLAUDE` or `PRODCAPTAIN_CODEX`, which tests use for stubs (`override`);
+2. ProdCaptain's copy from `install-cli` (`prodcaptain`);
+3. a `claude` or `codex` on your `PATH` that reports the tested version (`path`);
+4. else the first one on your `PATH`, whatever its version (`path_off_pin`). It still runs, and `doctor` warns about it.
+
+Every agent the run starts, and its billing check, uses the CLI recorded there. Each Claude Code agent runs with `DISABLE_UPDATES=1`, and each Codex agent with `-c check_for_update_on_startup=false`, so neither updates itself during a run. A Codex agent running ProdCaptain's copy gets the copy's `bin/` and `codex-path/` at the front of its `PATH`.
+
+The reviewer runs on Codex by default, so `develop-issue` and `review-pr` need it unless you move the reviewer to Claude Code (`roles.reviewer.cli`). Sign in to each CLI with its own login, `claude auth login` or `codex login` with your ChatGPT plan. ProdCaptain's copy uses each CLI's default sign-in folder, as your own install does. `prodcaptain doctor` shows the version and path it found under `tool.claude` and `tool.codex`, and the billing check before each launch checks the sign-in.
 
 ## Importing a profile
 
@@ -380,7 +402,8 @@ The factory's checks always include this scan, under the reserved ID `secret-sca
 - Run a skill that talks with you.
 - Run your profile's checks after `run-skill`.
 - Switch accounts, or resume by itself when a quota resets.
-- Install the agent CLIs, or check their sign-ins in `doctor`. The billing check before each agent launch does check the sign-in.
+- Check the agent CLIs' sign-ins in `doctor`. The billing check before each agent launch does check the sign-in.
+- Warn about a newer vendor release of a pinned agent CLI.
 - Anything in VS Code.
 
 ## Commands you don't run yourself

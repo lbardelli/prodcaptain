@@ -87,11 +87,14 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 	if err != nil {
 		return err
 	}
+	// Every agent launch, and its billing check, runs the CLI the run started
+	// with (ADR-015).
+	store.Executables = pins.Executables()
 	allowAPIBilling, err := allowsAPIBilling(dir, run.Project)
 	if err != nil {
 		return err
 	}
-	checkLaunch := selection.Launch(allowAPIBilling, baseEnvironment, nil)
+	checkLaunch := selection.Launch(allowAPIBilling, baseEnvironment, selection.RunStatusWith(store.Executables))
 	// The role resume --role recorded for a step (J5.3): it stays pending
 	// until the step's agent has started as it.
 	rolePath, stepRole := pendingStepRole(pins, &state)

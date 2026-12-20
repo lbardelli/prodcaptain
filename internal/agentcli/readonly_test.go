@@ -87,7 +87,7 @@ func TestReadOnlyToolsFailClosed(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := []string{
-			"codex", "exec", "--json", "--ephemeral",
+			"codex", "-c", "check_for_update_on_startup=false", "exec", "--json", "--ephemeral",
 			"--output-schema", input.OutputSchema, "-o", input.ReadOnly.Output, "-C", input.Workdir,
 			"-c", `default_permissions="prodcaptain-read-only"`,
 			"-c", `permissions.prodcaptain-read-only={filesystem={":root"="read","/home/u/.ssh"="deny"},network={enabled=false}}`,

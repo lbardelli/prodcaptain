@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/doctor"
 	engine "prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/engine/model"
@@ -302,11 +303,28 @@ func (a *app) runSpec(home, id string) (runs.Spec, error) {
 	if err != nil {
 		return runs.Spec{}, profileError(err)
 	}
+	pins := profile.NewPins(resolved, p.Doc)
+	pins.CLIs = a.resolveCLIs()
 	return runs.Spec{
 		Home: home, Content: a.env.content, Project: p.ID, Worktree: p.Worktree,
-		Pins: profile.NewPins(resolved, p.Doc), Version: binaryVersion(), Commit: binaryCommit(),
+		Pins: pins, Version: binaryVersion(), Commit: binaryCommit(),
 		Prerequisites: a.prerequisites(home),
 	}, nil
+}
+
+// resolveCLIs finds the agent CLI of each provider the run may launch, in the
+// pinned order (ADR-015), for its pins. A provider with none is left out: its
+// launch then fails, and doctor names the fix.
+func (a *app) resolveCLIs() map[string]profile.CLIPin {
+	clis := map[string]profile.CLIPin{}
+	for _, provider := range agentcli.Providers {
+		r, err := agentcli.Resolve(context.Background(), provider, a.env.getenv)
+		if err != nil {
+			continue
+		}
+		clis[provider] = profile.CLIPin{Path: r.Path, Version: r.Version, Source: r.Source}
+	}
+	return clis
 }
 
 // prerequisites runs a workflow's prerequisites when a run of the project in

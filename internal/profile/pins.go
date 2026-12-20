@@ -30,7 +30,29 @@ type Pins struct {
 	Roles         map[string]config.RolePin `json:"roles"`
 	Budgets       map[string]int            `json:"budgets"`
 	ProfileSHA256 string                    `json:"profile_sha256"`
-	Changes       []PinChange               `json:"changes"`
+	// CLIs are the agent CLIs the run launches, by provider: the path, the
+	// version and where it came from (agentcli.Resolve, ADR-015). A provider
+	// the run found no CLI for has none, and its launch fails.
+	CLIs    map[string]CLIPin `json:"clis,omitempty"`
+	Changes []PinChange       `json:"changes"`
+}
+
+// CLIPin is the agent CLI a run launches for one provider.
+type CLIPin struct {
+	Path    string `json:"path"`
+	Version string `json:"version"`
+	Source  string `json:"source"`
+}
+
+// Executables are the CLIs' paths, by provider.
+func (p Pins) Executables() map[string]string {
+	out := make(map[string]string, len(p.CLIs))
+	for provider, c := range p.CLIs {
+		if c.Path != "" {
+			out[provider] = c.Path
+		}
+	}
+	return out
 }
 
 // PinChange is one later change of a pin: the key, as Get names it, and the
@@ -213,7 +235,7 @@ func (p Pins) PendingStepRole(applied int) (path, role string) {
 
 // Effective are the pins with every change applied, in order.
 func (p Pins) Effective() Pins {
-	out := Pins{Roles: maps.Clone(p.Roles), Budgets: maps.Clone(p.Budgets), ProfileSHA256: p.ProfileSHA256, Changes: slices.Clone(p.Changes)}
+	out := Pins{Roles: maps.Clone(p.Roles), Budgets: maps.Clone(p.Budgets), ProfileSHA256: p.ProfileSHA256, CLIs: maps.Clone(p.CLIs), Changes: slices.Clone(p.Changes)}
 	if out.Roles == nil {
 		out.Roles = map[string]config.RolePin{}
 	}

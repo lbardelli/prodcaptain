@@ -248,7 +248,7 @@ func TestRunPrerequisites(t *testing.T) {
 
 	// Refused: the problem and its fix, the warning too, and no step or run.
 	code, stdout, stderr := call(repo, "run", "needs", "out="+out)
-	if code != 1 || !strings.Contains(stdout, "problem  tool.codex: codex not found on PATH\n           fix: install Codex") ||
+	if code != 1 || !strings.Contains(stdout, "problem  tool.codex: codex not found on PATH, and ProdCaptain has no copy\n           fix: install Codex") ||
 		!strings.Contains(stdout, "warning  tool.node: ") || !strings.Contains(stderr, "("+KindSetupProblem+")") {
 		t.Errorf("run with codex missing: exit %d, stdout %q, stderr %q; want the problem with its fix, and the warning", code, stdout, stderr)
 	}

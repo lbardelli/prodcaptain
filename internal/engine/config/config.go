@@ -39,6 +39,21 @@ type ResolvedAgent struct {
 // Config holds the agents a run's steps name.
 type Config struct {
 	ActiveAgents map[string]*Agent
+	// Executables are the agent CLIs the run's pins recorded, by CLI name:
+	// the program each agent launch runs (ADR-015). A run always sets it, if
+	// only to an empty map, and a CLI it doesn't name is refused. Nil outside
+	// a run: a CLI then runs as agentcli.Executable finds it.
+	Executables map[string]string
+}
+
+// Executable is the program the run's pins recorded for the CLI called name.
+// inRun reports whether the configuration is a run's: in one, an empty path
+// is a CLI the pins don't record, which may not run.
+func (c *Config) Executable(name string) (path string, inRun bool) {
+	if c == nil || c.Executables == nil {
+		return "", false
+	}
+	return c.Executables[name], true
 }
 
 var (

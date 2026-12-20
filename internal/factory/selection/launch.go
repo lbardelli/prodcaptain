@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"slices"
+	"strings"
 	"time"
 
 	"prodcaptain/internal/agentcli"
@@ -18,10 +20,34 @@ const statusTimeout = 30 * time.Second
 // RunStatus is the Status that runs the provider's CLI: the one the agent will
 // run as (agentcli.Executable).
 func RunStatus(ctx context.Context, env []string, name string, args ...string) (exit int, stdout, stderr string, err error) {
+	return RunStatusWith(nil)(ctx, env, name, args...)
+}
+
+// RunStatusWith is RunStatus running the CLIs a run's pins recorded, paths.
+// A run always passes a map, if only an empty one: a CLI it doesn't name is
+// refused, as its agent launch is. With nil, a CLI runs as
+// agentcli.Executable finds it.
+func RunStatusWith(paths map[string]string) Status {
+	return func(ctx context.Context, env []string, name string, args ...string) (int, string, string, error) {
+		path := paths[name]
+		switch {
+		case paths == nil:
+			path = agentcli.Executable(name, os.Getenv)
+		case path == "":
+			return -1, "", "", agentcli.UnrecordedError(name)
+		}
+		return runStatus(ctx, env, name, path, args...)
+	}
+}
+
+// runStatus runs path, the CLI called name, with args, and with its
+// update-disabling setting (agentcli.NoUpdate).
+func runStatus(ctx context.Context, env []string, name, path string, args ...string) (exit int, stdout, stderr string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, agentcli.Executable(name, os.Getenv), args...) // #nosec G204 -- claude or codex
-	cmd.Env = env
+	noUpdateEnv, noUpdateArgs := agentcli.NoUpdate(name)
+	cmd := exec.CommandContext(ctx, path, append(noUpdateArgs, args...)...) // #nosec G204 -- claude or codex
+	cmd.Env = slices.Concat(env, noUpdateEnv, agentcli.CopyEnv(path, envValue(env, "PATH")))
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err = cmd.Run()
@@ -50,4 +76,15 @@ func Launch(allowAPIBilling bool, environ func() []string, status Status) model.
 	return func(ctx context.Context, cli string) ([]string, error) {
 		return CheckBilling(ctx, cli, environ(), allowAPIBilling, status)
 	}
+}
+
+// envValue is key's value in env, the last one winning as exec takes it.
+func envValue(env []string, key string) string {
+	v := ""
+	for _, kv := range env {
+		if k, val, ok := strings.Cut(kv, "="); ok && k == key {
+			v = val
+		}
+	}
+	return v
 }

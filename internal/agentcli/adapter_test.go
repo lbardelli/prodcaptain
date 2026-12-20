@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -326,7 +327,7 @@ func TestCodexAdapter(t *testing.T) {
 			Prompt:  "do something",
 			Context: ContextAutonomousHeadless,
 		})
-		expected := []string{"codex", "--sandbox", "workspace-write", "exec", "--skip-git-repo-check", "--json", "--", "do something"}
+		expected := []string{"codex", "-c", "check_for_update_on_startup=false", "--sandbox", "workspace-write", "exec", "--skip-git-repo-check", "--json", "--", "do something"}
 		assertArgs(t, expected, args)
 	})
 
@@ -336,7 +337,7 @@ func TestCodexAdapter(t *testing.T) {
 			Context:        ContextAutonomousHeadless,
 			PermissionMode: "yolo",
 		})
-		expected := []string{"codex", "--sandbox", "danger-full-access", "exec", "--skip-git-repo-check", "--json", "--", "do something"}
+		expected := []string{"codex", "-c", "check_for_update_on_startup=false", "--sandbox", "danger-full-access", "exec", "--skip-git-repo-check", "--json", "--", "do something"}
 		assertArgs(t, expected, args)
 	})
 
@@ -372,7 +373,7 @@ func TestCodexAdapter(t *testing.T) {
 			Prompt:  "review code",
 			Context: ContextInteractive,
 		})
-		expected := []string{"codex", "--no-alt-screen", "--", "review code"}
+		expected := []string{"codex", "-c", "check_for_update_on_startup=false", "--no-alt-screen", "--", "review code"}
 		assertArgs(t, expected, args)
 	})
 
@@ -382,7 +383,7 @@ func TestCodexAdapter(t *testing.T) {
 			SessionID: "thread-abc",
 			Context:   ContextAutonomousHeadless,
 		})
-		expected := []string{"codex", "--sandbox", "workspace-write", "exec", "--skip-git-repo-check", "resume", "--json", "--", "thread-abc", "continue"}
+		expected := []string{"codex", "-c", "check_for_update_on_startup=false", "--sandbox", "workspace-write", "exec", "--skip-git-repo-check", "resume", "--json", "--", "thread-abc", "continue"}
 		assertArgs(t, expected, args)
 	})
 
@@ -392,7 +393,7 @@ func TestCodexAdapter(t *testing.T) {
 			SessionID: "thread-abc",
 			Context:   ContextInteractive,
 		})
-		expected := []string{"codex", "resume", "--no-alt-screen", "--", "thread-abc", "continue review"}
+		expected := []string{"codex", "-c", "check_for_update_on_startup=false", "resume", "--no-alt-screen", "--", "thread-abc", "continue review"}
 		assertArgs(t, expected, args)
 	})
 
@@ -402,7 +403,7 @@ func TestCodexAdapter(t *testing.T) {
 			SessionID: "rollout-2026-05-03T22-18-42-019df0c7-daf4-7120-b587-0731815d36cb",
 			Context:   ContextInteractive,
 		})
-		expected := []string{"codex", "resume", "--no-alt-screen", "--", "019df0c7-daf4-7120-b587-0731815d36cb", "continue review"}
+		expected := []string{"codex", "-c", "check_for_update_on_startup=false", "resume", "--no-alt-screen", "--", "019df0c7-daf4-7120-b587-0731815d36cb", "continue review"}
 		assertArgs(t, expected, args)
 	})
 
@@ -412,7 +413,7 @@ func TestCodexAdapter(t *testing.T) {
 			Model:   "o3",
 			Context: ContextAutonomousHeadless,
 		})
-		expected := []string{"codex", "--sandbox", "workspace-write", "exec", "--skip-git-repo-check", "--json", "-m", "o3", "--", "do something"}
+		expected := []string{"codex", "-c", "check_for_update_on_startup=false", "--sandbox", "workspace-write", "exec", "--skip-git-repo-check", "--json", "-m", "o3", "--", "do something"}
 		assertArgs(t, expected, args)
 	})
 
@@ -422,7 +423,7 @@ func TestCodexAdapter(t *testing.T) {
 			Model:   "o3",
 			Context: ContextInteractive,
 		})
-		expected := []string{"codex", "--no-alt-screen", "-m", "o3", "--", "review"}
+		expected := []string{"codex", "-c", "check_for_update_on_startup=false", "--no-alt-screen", "-m", "o3", "--", "review"}
 		assertArgs(t, expected, args)
 	})
 
@@ -435,7 +436,7 @@ func TestCodexAdapter(t *testing.T) {
 			Model:     "o3",
 			Context:   ContextAutonomousHeadless,
 		})
-		expected := []string{"codex", "--sandbox", "workspace-write", "exec", "--skip-git-repo-check", "resume", "--json", "-m", "o3", "--", "thread-abc", "continue"}
+		expected := []string{"codex", "-c", "check_for_update_on_startup=false", "--sandbox", "workspace-write", "exec", "--skip-git-repo-check", "resume", "--json", "-m", "o3", "--", "thread-abc", "continue"}
 		assertArgs(t, expected, args)
 	})
 
@@ -446,7 +447,7 @@ func TestCodexAdapter(t *testing.T) {
 			Model:     "gpt-5.4-mini",
 			Context:   ContextInteractive,
 		})
-		expected := []string{"codex", "resume", "--no-alt-screen", "-m", "gpt-5.4-mini", "--", "thread-abc", "continue review"}
+		expected := []string{"codex", "-c", "check_for_update_on_startup=false", "resume", "--no-alt-screen", "-m", "gpt-5.4-mini", "--", "thread-abc", "continue review"}
 		assertArgs(t, expected, args)
 	})
 
@@ -457,7 +458,7 @@ func TestCodexAdapter(t *testing.T) {
 			Effort:    "low",
 			Context:   ContextAutonomousHeadless,
 		})
-		expected := []string{"codex", "--sandbox", "workspace-write", "exec", "--skip-git-repo-check", "resume", "--json", "-c", `model_reasoning_effort="low"`, "--", "thread-abc", "continue"}
+		expected := []string{"codex", "-c", "check_for_update_on_startup=false", "--sandbox", "workspace-write", "exec", "--skip-git-repo-check", "resume", "--json", "-c", `model_reasoning_effort="low"`, "--", "thread-abc", "continue"}
 		assertArgs(t, expected, args)
 	})
 
@@ -467,7 +468,7 @@ func TestCodexAdapter(t *testing.T) {
 			Effort:  "medium",
 			Context: ContextAutonomousHeadless,
 		})
-		expected := []string{"codex", "--sandbox", "workspace-write", "exec", "--skip-git-repo-check", "--json", "-c", `model_reasoning_effort="medium"`, "--", "do something"}
+		expected := []string{"codex", "-c", "check_for_update_on_startup=false", "--sandbox", "workspace-write", "exec", "--skip-git-repo-check", "--json", "-c", `model_reasoning_effort="medium"`, "--", "do something"}
 		assertArgs(t, expected, args)
 	})
 
@@ -476,7 +477,7 @@ func TestCodexAdapter(t *testing.T) {
 			Prompt: "review",
 			Effort: "high",
 		})
-		expected := []string{"codex", "--no-alt-screen", "-c", `model_reasoning_effort="high"`, "--", "review"}
+		expected := []string{"codex", "-c", "check_for_update_on_startup=false", "--no-alt-screen", "-c", `model_reasoning_effort="high"`, "--", "review"}
 		assertArgs(t, expected, args)
 	})
 
@@ -487,7 +488,7 @@ func TestCodexAdapter(t *testing.T) {
 			Effort:    "medium",
 			Context:   ContextInteractive,
 		})
-		expected := []string{"codex", "resume", "--no-alt-screen", "-c", `model_reasoning_effort="medium"`, "--", "thread-abc", "continue review"}
+		expected := []string{"codex", "-c", "check_for_update_on_startup=false", "resume", "--no-alt-screen", "-c", `model_reasoning_effort="medium"`, "--", "thread-abc", "continue review"}
 		assertArgs(t, expected, args)
 	})
 
@@ -515,7 +516,7 @@ func TestCodexAdapter(t *testing.T) {
 			SystemPrompt: "should be ignored",
 			Context:      ContextAutonomousHeadless,
 		})
-		expected := []string{"codex", "--sandbox", "workspace-write", "exec", "--skip-git-repo-check", "--json", "--", "do something"}
+		expected := []string{"codex", "-c", "check_for_update_on_startup=false", "--sandbox", "workspace-write", "exec", "--skip-git-repo-check", "--json", "--", "do something"}
 		assertArgs(t, expected, args)
 	})
 
@@ -980,13 +981,13 @@ func (w errorWriter) Write([]byte) (int, error) {
 }
 
 func TestSpawnEnvForInvocationDefaultsToNil(t *testing.T) {
-	adapter, err := Get("claude")
+	adapter, err := Get("codex")
 	if err != nil {
 		t.Fatal(err)
 	}
 	env, err := SpawnEnvForInvocation(adapter, &BuildArgsInput{Context: ContextInteractive})
 	if err != nil || env != nil {
-		t.Fatalf("SpawnEnvForInvocation(claude) = %v, %v; want nil, nil", env, err)
+		t.Fatalf("SpawnEnvForInvocation(codex) = %v, %v; want nil, nil", env, err)
 	}
 }
 
@@ -998,9 +999,9 @@ func TestClaudeHeadlessSpawnEnvironment(t *testing.T) {
 		background string
 		want       []string
 	}{
-		{name: "default timeout", want: []string{"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "BASH_DEFAULT_TIMEOUT_MS=600000"}},
-		{name: "inherited timeout", timeout: "900000", want: []string{"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1"}},
-		{name: "override background setting", background: "0", want: []string{"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "BASH_DEFAULT_TIMEOUT_MS=600000"}},
+		{name: "default timeout", want: []string{"DISABLE_UPDATES=1", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "BASH_DEFAULT_TIMEOUT_MS=600000"}},
+		{name: "inherited timeout", timeout: "900000", want: []string{"DISABLE_UPDATES=1", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1"}},
+		{name: "override background setting", background: "0", want: []string{"DISABLE_UPDATES=1", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "BASH_DEFAULT_TIMEOUT_MS=600000"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.timeout != "" {
@@ -1029,9 +1030,11 @@ func TestClaudeHeadlessSpawnEnvironment(t *testing.T) {
 func TestClaudeInteractiveSpawnEnvironment(t *testing.T) {
 	t.Setenv("BASH_DEFAULT_TIMEOUT_MS", "900000")
 	for _, context := range []InvocationContext{ContextInteractive, ContextAutonomousInteractive} {
+		// Only the update-disabling setting, which every Claude child gets
+		// (ADR-015).
 		env, err := SpawnEnvForInvocation(&ClaudeAdapter{}, &BuildArgsInput{Context: context})
-		if err != nil || env != nil {
-			t.Fatalf("%s env = %v, %v; want nil, nil", context, env, err)
+		if err != nil || !slices.Equal(env, []string{"DISABLE_UPDATES=1"}) {
+			t.Fatalf("%s env = %v, %v; want only DISABLE_UPDATES=1", context, env, err)
 		}
 	}
 }

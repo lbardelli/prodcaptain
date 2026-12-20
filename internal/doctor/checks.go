@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -108,16 +109,19 @@ var tools = []tool{
 	{name: "node", missing: StatusWarning, fix: "install Node 24 with the official macOS installer from https://nodejs.org (needed only to build the VS Code extension)"},
 }
 
-// find is the tool's path: the program a run uses in place of an agent CLI
-// or gh, when its override names one (agentcli.Executable, ghx.Executable),
-// else the tool on PATH.
-func (t tool) find(e Env) (string, bool) {
-	path := agentcli.Executable(t.name, e.Getenv)
-	if t.name == "gh" {
-		path = ghx.Executable(e.Getenv)
+// find is the tool's path. For an agent CLI it is the one a run launches, in
+// the pinned order: its override, ProdCaptain's copy, then PATH
+// (agentcli.Resolve). For gh it is the program its override names
+// (ghx.Executable), else gh on PATH; for any other tool, the tool on PATH.
+func (t tool) find(ctx context.Context, e Env) (string, bool) {
+	if t.pin != "" {
+		r, err := agentcli.Resolve(ctx, t.name, e.Getenv)
+		return r.Path, err == nil
 	}
-	if path != t.name {
-		return path, true
+	if t.name == "gh" {
+		if path := ghx.Executable(e.Getenv); path != t.name {
+			return path, true
+		}
 	}
 	return lookPath(t.name, e.Getenv("PATH"))
 }
@@ -125,14 +129,23 @@ func (t tool) find(e Env) (string, bool) {
 // check finds the tool on PATH and reports the first line of its --version,
 // which must be at least its min; one that is not its pin is a warning.
 func (t tool) check(ctx context.Context, e Env) Result {
-	path, found := t.find(e)
+	path, found := t.find(ctx, e)
 	if !found {
+		if t.pin != "" {
+			return problem(t.missing, t.name+" not found on PATH, and ProdCaptain has no copy", t.fix)
+		}
 		return problem(t.missing, t.name+" not found on PATH", t.fix)
 	}
 	ctx, cancel := context.WithTimeout(ctx, versionTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "--version")
-	cmd.Env = append(os.Environ(), "PATH="+e.Getenv("PATH"))
+	// An agent CLI runs with its update-disabling setting, as every process
+	// ProdCaptain starts from it does (ADR-015); its pin names it as one.
+	var noUpdateEnv, noUpdateArgs []string
+	if t.pin != "" {
+		noUpdateEnv, noUpdateArgs = agentcli.NoUpdate(t.name)
+	}
+	cmd := exec.CommandContext(ctx, path, append(noUpdateArgs, "--version")...) // #nosec G204 -- a tool doctor checks
+	cmd.Env = slices.Concat(os.Environ(), []string{"PATH=" + e.Getenv("PATH")}, noUpdateEnv)
 	// A child the tool leaves running can hold its output open: past the
 	// timeout, Output stops waiting for it after this delay.
 	cmd.WaitDelay = versionWaitDelay

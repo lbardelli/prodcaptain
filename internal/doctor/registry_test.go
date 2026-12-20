@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"prodcaptain"
+	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/engine/workflowcatalog"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/factory/sandbox/sandboxtest"
@@ -401,6 +402,66 @@ func TestToolChecks(t *testing.T) {
 	}
 	if rep := newReport(results); rep.Problems != 1 || rep.Warnings != 1 {
 		t.Errorf("report counts %d problems, %d warnings; want 1 and 1", rep.Problems, rep.Warnings)
+	}
+}
+
+// doctor checks ProdCaptain's copy of an agent CLI, the one a run launches,
+// before another version on PATH (J1.2, ADR-015).
+func TestToolChecksProdCaptainCopy(t *testing.T) {
+	t.Parallel()
+	e := testEnv(t, stubTools(t, map[string]string{"claude": "2.1.300 (Claude Code)"}))
+	dir := agentcli.VersionDir(agentcli.Home(e.Getenv), "claude", PinnedClaudeVersion)
+	write(t, dir, map[string]string{"claude": "#!/bin/sh\necho '" + PinnedClaudeVersion + " (Claude Code)'\n", agentcli.InstallFile: "{}\n"})
+	if err := os.Chmod(filepath.Join(dir, "claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	results, err := Default.Run(context.Background(), e, []string{"tool.claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := results[0]; r.Status != StatusOK || r.Summary != PinnedClaudeVersion+" (Claude Code) at "+filepath.Join(dir, "claude") {
+		t.Errorf("tool.claude: %+v; want ok at ProdCaptain's copy", r)
+	}
+}
+
+// doctor's version check of an agent CLI runs with that provider's
+// update-disabling setting (ADR-015); another tool's runs as it is.
+func TestToolChecksDisableUpdates(t *testing.T) {
+	// The checks pass the caller's environment on, and a Claude child of
+	// ProdCaptain's runs with DISABLE_UPDATES=1: clear it, so the test sees only
+	// what doctor sets. t.Setenv rules out t.Parallel.
+	t.Setenv("DISABLE_UPDATES", "")
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	for name, version := range map[string]string{"claude": PinnedClaudeVersion + " (Claude Code)", "codex": "codex-cli " + PinnedCodexVersion, "git": "git version 2.50.1"} {
+		write(t, bin, map[string]string{name: "#!/bin/sh\necho \"" + name + " DISABLE_UPDATES=$DISABLE_UPDATES $*\" >> '" + log + "'\necho '" + version + "'\n"})
+		if err := os.Chmod(filepath.Join(bin, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := testEnv(t, bin)
+	if _, err := Default.Run(context.Background(), e, []string{"tool.claude", "tool.codex", "tool.git"}); err != nil {
+		t.Fatal(err)
+	}
+	// Every run of an agent CLI, the Resolve probe's and doctor's own, has
+	// its setting; git runs as it is.
+	data, _ := os.ReadFile(log)
+	want := map[string]string{
+		"claude": "claude DISABLE_UPDATES=1 --version",
+		"codex":  "codex DISABLE_UPDATES= -c check_for_update_on_startup=false --version",
+		"git":    "git DISABLE_UPDATES= --version",
+	}
+	runs := map[string]int{}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		name, _, _ := strings.Cut(line, " ")
+		runs[name]++
+		if line != want[name] {
+			t.Errorf("%s ran as %q, want %q", name, line, want[name])
+		}
+	}
+	// Resolve probes each agent CLI, then doctor runs it again.
+	if runs["claude"] != 2 || runs["codex"] != 2 || runs["git"] != 1 {
+		t.Errorf("the version checks ran %v times, want claude and codex twice and git once", runs)
 	}
 }
 
