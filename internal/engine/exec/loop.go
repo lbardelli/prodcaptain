@@ -671,7 +671,7 @@ func finishIterationBodyStep(
 		return iterationResult{breakTriggered: true}, true
 	}
 
-	if isBlockingOutcome(step, outcome) {
+	if isBlockingOutcome(iterCtx, step, outcome) {
 		iterCtx.PropagateFailure()
 		persistIterationFailState(iterCtx, loopStepID, iteration, bodyStepID, bodyCompleted)
 		return iterationResult{failed: true}, true

@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"prodcaptain/internal/agentcli"
@@ -221,19 +223,26 @@ func TestInvokeAgentQuotaClassification(t *testing.T) {
 }
 
 // textQuotaAdapter finds a text-only quota, or a structured one when stdout
-// says so, and confirms a text-only one as the account it asks says.
+// says so, and confirms a text-only one as the account it asks says: it runs
+// the probe through the run it is given, then calls stop, as a Stop during
+// the probe would, when one is set.
 type textQuotaAdapter struct {
 	invocationTestAdapter
 	confirm   bool
-	confirmed []string // the executable and environment each ConfirmQuota got
+	stop      context.CancelFunc
+	confirmed []string // the executable each ConfirmQuota got
 }
 
 func (*textQuotaAdapter) ClassifyQuota(_ int, stdout, _ string) (model.Quota, bool) {
 	return model.Quota{Structured: strings.Contains(stdout, "structured"), Evidence: "text"}, true
 }
 
-func (a *textQuotaAdapter) ConfirmQuota(_ context.Context, executable string, env []string, q model.Quota) model.Quota {
-	a.confirmed = append(append(a.confirmed, executable), env...)
+func (a *textQuotaAdapter) ConfirmQuota(ctx context.Context, run agentcli.SupervisedRun, executable string, q model.Quota) model.Quota {
+	a.confirmed = append(a.confirmed, executable)
+	_ = run(ctx, []string{executable, "app-server"}, strings.NewReader("{}"), io.Discard, io.Discard)
+	if a.stop != nil {
+		a.stop()
+	}
 	if a.confirm {
 		q.Structured, q.ResetsAt = true, 1766300000
 	}
@@ -241,39 +250,59 @@ func (a *textQuotaAdapter) ConfirmQuota(_ context.Context, executable string, en
 }
 
 // A text-only quota is confirmed by the adapter, which asks the account of
-// the turn: the CLI the turn ran, under the turn's environment. A structured
-// quota needs no confirmation.
+// the turn: the CLI the turn ran, run as the turn's child is, with its
+// environment and supervision. A structured quota needs no confirmation. A
+// Stop while the account is asked stops the step, with no quota, so the run
+// is stopped rather than parked (R1-4).
 func TestInvokeAgentQuotaConfirmation(t *testing.T) {
-	t.Setenv("CODEX_HOME", "/driver/home") // the driver's own, which the child doesn't get
 	for _, tt := range []struct {
-		name, stdout    string
-		confirm         bool
-		structured, ran bool
+		name, stdout          string
+		confirm, stop         bool
+		structured, ran       bool
+		wantOutcome           StepOutcome
+		wantInterrupted, quot bool
 	}{
-		{"confirmed", "limit", true, true, true},
-		{"not confirmed", "limit", false, false, true},
-		{"structured already", "structured", false, true, false},
+		{"confirmed", "limit", true, false, true, true, OutcomeFailed, false, true},
+		{"not confirmed", "limit", false, false, false, true, OutcomeFailed, false, true},
+		{"structured already", "structured", false, false, true, false, OutcomeFailed, false, true},
+		{"stopped while confirming", "limit", false, true, false, true, OutcomeAborted, true, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
 			adapter := &textQuotaAdapter{confirm: tt.confirm}
-			runner := &invocationRecordingRunner{options: make(chan AgentProcessOptions, 1), result: ProcessResult{Started: true, ExitCode: 1, Stdout: tt.stdout}}
-			got, _ := InvokeAgent(&AgentInvocation{
-				Context: context.Background(), Adapter: adapter, Args: []string{"/cli/codex", "exec"}, CLI: "codex",
-				Env: []string{"CODEX_HOME=/accounts/codex/2"}, DropEnv: []string{"CODEX_HOME"},
+			if tt.stop {
+				adapter.stop = cancel
+			}
+			runner := &invocationRecordingRunner{options: make(chan AgentProcessOptions, 2), result: ProcessResult{Started: true, ExitCode: 1, Stdout: tt.stdout}}
+			supervision := AgentProcessSupervision{ProcessGroup: true, TerminationGrace: time.Second}
+			got, err := InvokeAgent(&AgentInvocation{
+				Context: ctx, Adapter: adapter, Args: []string{"/cli/codex", "exec"}, CLI: "codex", Workdir: "/work",
+				Env: []string{"CODEX_HOME=/accounts/codex/2"}, DropEnv: []string{"CODEX_HOME"}, Supervision: supervision,
 				InvocationContext: agentcli.ContextAutonomousHeadless,
 			}, runner, &mockLogger{})
-			if got.Quota == nil || got.Quota.Structured != tt.structured {
+			if got.Outcome != tt.wantOutcome || errors.Is(err, ErrRunInterrupted) != tt.wantInterrupted || (got.Quota != nil) != tt.quot {
+				t.Fatalf("InvokeAgent = outcome %q, quota %+v, error %v; want %q, quota %t, interrupted %t", got.Outcome, got.Quota, err, tt.wantOutcome, tt.quot, tt.wantInterrupted)
+			}
+			if tt.quot && got.Quota.Structured != tt.structured {
 				t.Fatalf("Quota = %+v, want structured %t", got.Quota, tt.structured)
 			}
+			if tt.wantInterrupted && got.Crashed {
+				t.Fatal("a stopped step was recorded as a crash")
+			}
+			turn := <-runner.options
 			if !tt.ran {
-				if adapter.confirmed != nil {
+				if adapter.confirmed != nil || len(runner.options) != 0 {
 					t.Fatalf("a structured quota was confirmed again: %q", adapter.confirmed)
 				}
 				return
 			}
-			if len(adapter.confirmed) == 0 || adapter.confirmed[0] != "/cli/codex" ||
-				!slices.Contains(adapter.confirmed, "CODEX_HOME=/accounts/codex/2") || slices.Contains(adapter.confirmed, "CODEX_HOME=/driver/home") {
-				t.Fatalf("ConfirmQuota got %q; want the turn's CLI under the child's CODEX_HOME", adapter.confirmed)
+			probe := <-runner.options
+			if !slices.Equal(adapter.confirmed, []string{"/cli/codex"}) || !slices.Equal(probe.Args, []string{"/cli/codex", "app-server"}) || probe.Stdin == nil {
+				t.Fatalf("ConfirmQuota got %q, ran %q; want the turn's CLI, with the probe's input", adapter.confirmed, probe.Args)
+			}
+			if !slices.Equal(probe.Env, turn.Env) || !slices.Equal(probe.DropEnv, turn.DropEnv) || probe.Workdir != turn.Workdir || probe.Supervision != turn.Supervision || probe.CaptureStdout {
+				t.Fatalf("the probe ran with %+v; want the turn's environment, folder and supervision, its output not captured: %+v", probe, turn)
 			}
 		})
 	}

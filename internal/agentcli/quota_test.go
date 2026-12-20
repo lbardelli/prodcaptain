@@ -40,8 +40,8 @@ func stubCodexProbe(t *testing.T, result codexprobe.Result, err error) *[]string
 	t.Helper()
 	var ran []string
 	saved := codexProbe
-	codexProbe = func(_ context.Context, executable string, args, env []string) (codexprobe.Result, error) {
-		ran = append(append([]string{executable}, args...), env...)
+	codexProbe = func(_ context.Context, _ codexprobe.Run, executable string, args []string) (codexprobe.Result, error) {
+		ran = append([]string{executable}, args...)
 		return result, err
 	}
 	t.Cleanup(func() { codexProbe = saved })
@@ -80,14 +80,13 @@ func TestQuotaStructuredSwitchable(t *testing.T) {
 		if !ok || q.Structured {
 			t.Fatalf("ClassifyQuota = %+v, %t; want a text-only quota for the probe to confirm", q, ok)
 		}
-		env := []string{"CODEX_HOME=/accounts/codex/2"}
-		q = codex.ConfirmQuota(context.Background(), "/cli/codex", env, q)
+		q = codex.ConfirmQuota(context.Background(), nil, "/cli/codex", q)
 		if !q.Structured || q.ResetsAt != 1797627600 || !strings.Contains(q.Evidence, "confirmed: ordinaryUsageAllowed is false") {
 			t.Fatalf("ConfirmQuota = %+v; want structured with the account's reset", q)
 		}
-		want := append(append([]string{"/cli/codex"}, CodexNoUpdateArgs...), env...)
+		want := append([]string{"/cli/codex"}, CodexNoUpdateArgs...)
 		if !slices.Equal(*ran, want) {
-			t.Fatalf("the probe ran %q, want %q: the turn's CLI, without updates, under its account", *ran, want)
+			t.Fatalf("the probe ran %q, want %q: the turn's CLI, without updates", *ran, want)
 		}
 	})
 }
@@ -137,7 +136,7 @@ func TestQuotaTextOnlyStops(t *testing.T) {
 			if !ok {
 				t.Fatal("no quota found")
 			}
-			q = codex.ConfirmQuota(context.Background(), "codex", nil, q)
+			q = codex.ConfirmQuota(context.Background(), nil, "codex", q)
 			if q.Structured || q.ResetsAt != 0 || !strings.Contains(q.Evidence, tt.reason) {
 				t.Fatalf("ConfirmQuota = %+v; want text-only, with %q", q, tt.reason)
 			}
@@ -150,10 +149,14 @@ func TestQuotaTextOnlyStops(t *testing.T) {
 // accounts.
 func TestNeverQuota(t *testing.T) {
 	claude := &ClaudeAdapter{}
+	// A line longer than the stream scanner reads hides whether a result
+	// event follows it.
+	unreadable := `{"type":"assistant","text":"` + strings.Repeat("x", streamScanBufferMax) + `"}` + "\n" + claudeResult("500", "server_error")
 	for _, tt := range []struct {
 		name, stdout, stderr string
 		exit                 int
 	}{
+		{"an unreadable stream with a result after it", unreadable, "You've hit your limit\n", 1},
 		{"overloaded", claudeResult("529", "overloaded_error"), "", 1},
 		{"a server error", claudeResult("500", "server_error"), "", 1},
 		{"an authentication failure", claudeResult("401", "authentication_failed"), "", 1},

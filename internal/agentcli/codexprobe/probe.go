@@ -8,18 +8,18 @@ package codexprobe
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
+	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
-// Timeout bounds one probe, from the server's start to its exit.
+// Timeout bounds one probe, from the server's start to its end.
 const Timeout = 30 * time.Second
 
 // maxLine bounds one message from the server.
@@ -30,6 +30,12 @@ const (
 	initializeID = 1
 	rateLimitsID = 2
 )
+
+// Run runs args, the server's command line, as the caller supervises an
+// agent CLI child: under the failing turn's environment, in a process group
+// it records and ends when ctx ends. stdin, stdout and stderr are the
+// child's. It returns once the child and its group have ended.
+type Run func(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error
 
 // Result is what the account's limits say about a quota.
 type Result struct {
@@ -44,41 +50,50 @@ type Result struct {
 	Detail string
 }
 
-// Probe runs executable with args, then app-server, under env, and reads the
-// account's limits. args are the settings every Codex child gets, such as
-// the update-disabling one. An error is a probe that could not read the
-// limits: the server did not start, answered with an error, or did not answer
-// within Timeout.
-func Probe(ctx context.Context, executable string, args, env []string) (Result, error) {
+// Probe runs executable with args, then app-server, through run, and reads
+// the account's limits. args are the settings every Codex child gets, such as
+// the update-disabling one. Once it has its answer, it closes the server's
+// input and ends it. An error is a probe that could not read the limits: the
+// server did not start, answered with an error, or did not answer within
+// Timeout or before ctx ended.
+func Probe(ctx context.Context, run Run, executable string, args []string) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, executable, append(append([]string(nil), args...), "app-server")...) // #nosec G204 -- the pinned Codex the turn ran
-	cmd.Env = env
-	cmd.WaitDelay = 2 * time.Second
-	var stderr bytes.Buffer
-	cmd.Stderr = &limitedWriter{w: &stderr, n: 4096}
-	stdin, err := cmd.StdinPipe()
+	// The child gets the pipes' files themselves, so no copy waits on either
+	// side: the run returns once the child and its group have ended, however
+	// the probe is doing, and closing the write end then ends the reads.
+	inR, inW, err := os.Pipe()
 	if err != nil {
 		return Result{}, fmt.Errorf("codex app-server: %w", err)
 	}
-	stdout, err := cmd.StdoutPipe()
+	outR, outW, err := os.Pipe()
 	if err != nil {
+		_, _ = inR.Close(), inW.Close()
 		return Result{}, fmt.Errorf("codex app-server: %w", err)
 	}
-	if err := cmd.Start(); err != nil {
-		return Result{}, fmt.Errorf("codex app-server: %w", err)
-	}
-	raw, err := converse(stdin, stdout)
-	_ = stdin.Close()
-	waitErr := cmd.Wait()
+	defer outR.Close()
+	// When the probe ends, the server's input closes.
+	stop := context.AfterFunc(ctx, func() { _ = inW.Close() })
+	defer stop()
+	stderr := &limitedBuffer{n: 4096}
+	done := make(chan error, 1)
+	go func() {
+		err := run(ctx, append(append([]string{executable}, args...), "app-server"), inR, outW, stderr)
+		_, _ = outW.Close(), inR.Close()
+		done <- err
+	}()
+	raw, err := converse(inW, outR)
+	_ = inW.Close()
+	cancel() // the answer is in, or never will be: end the server
+	runErr := <-done
 	if err != nil {
-		if ctx.Err() != nil {
-			err = fmt.Errorf("%w (%w)", err, ctx.Err())
+		if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
+			err = fmt.Errorf("%w (%w)", err, context.Cause(ctx))
 		}
 		if text := strings.TrimSpace(stderr.String()); text != "" {
 			err = fmt.Errorf("%w; stderr: %s", err, firstLine(text))
-		} else if waitErr != nil {
-			err = fmt.Errorf("%w; %w", err, waitErr)
+		} else if runErr != nil {
+			err = fmt.Errorf("%w; %w", err, runErr)
 		}
 		return Result{}, fmt.Errorf("codex app-server: %w", err)
 	}
@@ -190,17 +205,25 @@ func firstLine(s string) string {
 	return strings.TrimSpace(line)
 }
 
-// limitedWriter keeps the first n bytes written to it, and drops the rest.
-type limitedWriter struct {
-	w io.Writer
-	n int
+// limitedBuffer keeps the first n bytes written to it, and drops the rest.
+// It is safe for the child's writer and the probe's reader at once.
+type limitedBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+	n   int
 }
 
-func (l *limitedWriter) Write(p []byte) (int, error) {
-	if l.n > 0 {
-		k := min(len(p), l.n)
-		_, _ = l.w.Write(p[:k])
-		l.n -= k
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if k := min(len(p), l.n-len(l.buf)); k > 0 {
+		l.buf = append(l.buf, p[:k]...)
 	}
 	return len(p), nil
+}
+
+func (l *limitedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return string(l.buf)
 }

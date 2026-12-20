@@ -52,8 +52,8 @@ func (a *CodexAdapter) ClassifyQuota(exitCode int, stdout, _ string) (model.Quot
 // (ADR-008). A confirmed quota is structured, with the account's reset time;
 // a probe that fails, or that confirms nothing, leaves the quota text-only,
 // and its evidence says why.
-func (a *CodexAdapter) ConfirmQuota(ctx context.Context, executable string, env []string, quota model.Quota) model.Quota {
-	result, err := codexProbe(ctx, executable, CodexNoUpdateArgs, env)
+func (a *CodexAdapter) ConfirmQuota(ctx context.Context, run SupervisedRun, executable string, quota model.Quota) model.Quota {
+	result, err := codexProbe(ctx, codexprobe.Run(run), executable, CodexNoUpdateArgs)
 	switch {
 	case err != nil:
 		quota.Evidence += "; not confirmed: " + boundEvidence(err.Error())

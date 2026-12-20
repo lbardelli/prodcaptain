@@ -446,14 +446,20 @@ type QuotaClassifier interface {
 	ClassifyQuota(exitCode int, stdout, stderr string) (model.Quota, bool)
 }
 
+// SupervisedRun runs args as the engine runs the turn's agent child: under
+// the turn's environment, and so its account, in a process group the driver
+// records and ends when ctx ends. stdin, stdout and stderr are the child's.
+// It returns once the child and its group have ended.
+type SupervisedRun func(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error
+
 // QuotaConfirmer is an optional interface for a CLI whose failed turn
 // reports quota only as text, but whose account can be asked for its limits
 // (ADR-008). It is consulted only for a quota ClassifyQuota found that is
-// not structured. It runs executable, the CLI the turn ran, under env, the
-// turn's environment and so its account, and returns the quota as the
-// account confirmed it: structured, with its reset time, or still text-only.
+// not structured. It runs executable, the CLI the turn ran, through run, and
+// returns the quota as the account confirmed it: structured, with its reset
+// time, or still text-only.
 type QuotaConfirmer interface {
-	ConfirmQuota(ctx context.Context, executable string, env []string, quota model.Quota) model.Quota
+	ConfirmQuota(ctx context.Context, run SupervisedRun, executable string, quota model.Quota) model.Quota
 }
 
 // StdoutWrapper is an optional interface adapters may implement to wrap the

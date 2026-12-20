@@ -27,13 +27,17 @@ const maxQuotaEvidence = 200
 //     your … limit" on stdout or stderr.
 //
 // Anything else is no quota: overload, server errors, authentication
-// failures and temporary throttling among them.
+// failures and temporary throttling among them, and any stream it can't
+// read in full.
 func (a *ClaudeAdapter) ClassifyQuota(exitCode int, stdout, stderr string) (model.Quota, bool) {
 	result, err := ParseClaudeResult(stdout)
-	if err == nil {
-		if quota, ok := claudeStructuredQuota(&result); ok {
-			return quota, true
-		}
+	if err != nil {
+		// A stream it can't read in full may hold a result event, so the
+		// text-only rule's "no result" can't be shown.
+		return model.Quota{}, false
+	}
+	if quota, ok := claudeStructuredQuota(&result); ok {
+		return quota, true
 	}
 	if result.Found || exitCode != 1 {
 		return model.Quota{}, false

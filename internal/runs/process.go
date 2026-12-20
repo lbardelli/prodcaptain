@@ -84,7 +84,7 @@ func (r *ProcessRunner) RunAgent(options *engine.AgentProcessOptions) (engine.Pr
 		ctx = r.Context
 	}
 	return r.run(&process{
-		ctx: ctx, args: options.Args, dir: options.Workdir, capture: options.CaptureStdout,
+		ctx: ctx, args: options.Args, stdin: options.Stdin, dir: options.Workdir, capture: options.CaptureStdout,
 		env:         engine.BuildAgentEnvironment(baseEnvironment(), options.DropEnv, options.Env),
 		supervision: options.Supervision, stdout: stdout, stderr: stderr, started: options.NotifyStarted,
 	})

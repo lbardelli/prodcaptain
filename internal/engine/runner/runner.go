@@ -823,11 +823,13 @@ func runAndPersistTopLevelStep(rs *runState, step *model.Step) (exec.StepOutcome
 
 	outcome, loopResult, err := runStep(step, rs)
 	rs.ctx.FlushState = nil
-	warning := exec.IsWarningOutcome(step, outcome)
+	// A quota failure is never tolerated, so its step stays incomplete and
+	// resume runs it again (ADR-008).
+	tolerated := exec.ToleratedFailure(rs.ctx, step, outcome)
 	if err == nil {
 		exec.ClearToleratedFailure(rs.ctx, step, outcome)
 	}
-	completed := err == nil && outcome != exec.OutcomeAborted && (outcome != exec.OutcomeFailed || warning || step.ContinueOnFailure)
+	completed := err == nil && outcome != exec.OutcomeAborted && (outcome != exec.OutcomeFailed || tolerated)
 	if !completed && rs.ctx.LastSubWorkflowChild == nil && resumeChild != nil {
 		// A resume can fail before any child step starts, for example when the
 		// persisted child ID no longer exists in a sub-workflow. Keep the prior
@@ -841,16 +843,16 @@ func runAndPersistTopLevelStep(rs *runState, step *model.Step) (exec.StepOutcome
 func handleFailedTopLevelStep(rs *runState, step *model.Step, index int) (WorkflowResult, bool) {
 	exec.RecordPreviousStep(rs.ctx, step, exec.OutcomeFailed)
 	persistPreviousStep(rs)
+	if !exec.ToleratedFailure(rs.ctx, step, exec.OutcomeFailed) {
+		rs.log.Printf("\nprodcaptain: step %q failed. Stopping.\n", step.ID)
+		return ResultFailed, true
+	}
 	if exec.IsWarningOutcome(step, exec.OutcomeFailed) {
 		rs.log.Printf("--- step %q failed (warning; workflow continued) ---\n\n", step.ID)
 		return ResultSuccess, stopAfterUntil(rs, step.ID, index)
 	}
-	if step.ContinueOnFailure {
-		rs.log.Printf("--- step %q failed (continue_on_failure) ---\n\n", step.ID)
-		return ResultSuccess, stopAfterUntil(rs, step.ID, index)
-	}
-	rs.log.Printf("\nprodcaptain: step %q failed. Stopping.\n", step.ID)
-	return ResultFailed, true
+	rs.log.Printf("--- step %q failed (continue_on_failure) ---\n\n", step.ID)
+	return ResultSuccess, stopAfterUntil(rs, step.ID, index)
 }
 
 func persistPreviousStep(rs *runState) {

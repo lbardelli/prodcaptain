@@ -259,7 +259,7 @@ func finishChildStep(childCtx *model.ExecutionContext, step *model.Step, outcome
 	recordPreviousStep(childCtx, step, outcome)
 	updateChildProgress(childCtx, step.ID, completed)
 
-	if isBlockingOutcome(step, outcome) {
+	if isBlockingOutcome(childCtx, step, outcome) {
 		childCtx.PropagateFailure()
 		return OutcomeFailed, true
 	}

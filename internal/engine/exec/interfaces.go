@@ -46,9 +46,11 @@ type AgentProcessOptions struct {
 	OutputCopySuffix string
 	StdoutWrapper    func(io.Writer) io.Writer
 	StderrWrapper    func(io.Writer) io.Writer
-	Supervision      AgentProcessSupervision
-	OnStarted        func()
-	startedOnce      *sync.Once
+	// Stdin is the child's input; nil is none.
+	Stdin       io.Reader
+	Supervision AgentProcessSupervision
+	OnStarted   func()
+	startedOnce *sync.Once
 }
 
 // NotifyStarted reports successful process launch exactly once.

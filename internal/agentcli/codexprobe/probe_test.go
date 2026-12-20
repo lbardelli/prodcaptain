@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -67,6 +69,16 @@ func TestMain(m *testing.M) {
 	os.Exit(0)
 }
 
+// runIn is a Run that starts the child plainly, under env: the engine's
+// supervision of it is tested where the engine runs it (internal/runs).
+func runIn(env []string) Run {
+	return func(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+		cmd := exec.CommandContext(ctx, args[0], args[1:]...) // #nosec G204 -- this test binary
+		cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = env, stdin, stdout, stderr
+		return cmd.Run()
+	}
+}
+
 // probe runs Probe against the stand-in server giving answer, under a
 // CODEX_HOME, and returns its result and what the server got.
 func probe(t *testing.T, answer string) (Result, error, string) {
@@ -77,7 +89,7 @@ func probe(t *testing.T, answer string) (Result, error, string) {
 	}
 	log := t.TempDir() + "/log"
 	env := []string{serverEnv + "=" + answer, serverEnv + "_LOG=" + log, "CODEX_HOME=/accounts/codex/2"}
-	r, err := Probe(context.Background(), self, []string{"-c", "check_for_update_on_startup=false"}, env)
+	r, err := Probe(context.Background(), runIn(env), self, []string{"-c", "check_for_update_on_startup=false"})
 	got, _ := os.ReadFile(log)
 	return r, err, string(got)
 }
@@ -150,7 +162,7 @@ func TestNullOrErrorStops(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 		defer cancel()
 		env := []string{serverEnv + "=silent", serverEnv + "_LOG=" + t.TempDir() + "/log"}
-		r, err := Probe(ctx, self, nil, env)
+		r, err := Probe(ctx, runIn(env), self, nil)
 		if err == nil || r.Confirmed || !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("Probe = %+v, %v; want the deadline's error", r, err)
 		}
