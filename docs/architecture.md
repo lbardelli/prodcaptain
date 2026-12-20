@@ -338,6 +338,13 @@ ProdCaptain never resumes a session started by another account.
   - for Codex, `codex-package-aarch64-apple-darwin.tar.gz`.
 
   It also names the minimum `gh` version.
+- **The models of each pin** ([ADR-016](adr/ADR-016-model-list-seed.md)). Each pin also lists the models its version offers: each model's ID, label, the efforts it supports and its model family. The list is data in `pins.go`, recorded with the pin. ProdCaptain never asks a CLI for its models.
+  - **Claude Code:** both the aliases, such as `opus` and `sonnet`, and the full model names.
+  - **Codex:** the models of the pinned version's catalog, except those it hides.
+  - **Efforts:** only the ones ProdCaptain accepts, `low`, `medium`, `high` and `xhigh`.
+  - **Family:** the one review independence decides from the model's ID.
+
+  These lists seed the user settings' model lists ([Settings and profiles](#settings-and-profiles-internalprofile)).
 - **Which executable runs,** in this order:
   1. `PRODCAPTAIN_CLAUDE` or `PRODCAPTAIN_CODEX`, for test stubs;
   2. ProdCaptain's own copy of the pinned version, in `~/.prodcaptain/cli/<provider>/<version>/`;
@@ -433,6 +440,11 @@ Notes:
   - `doc_triage_max_items` is allowed;
   - budgets and account overrides are added.
 - **Merge order:** run override, then profile, then settings, then defaults.
+- **Model lists.** Each provider has one list: each model's ID, label, supported efforts and model family. A profile's list for a provider replaces the settings' list for it, and a run pins the lists it resolved. The settings' lists start from the pins ([ADR-016](adr/ADR-016-model-list-seed.md)):
+  - **The seed.** A provider with no list in `config.json` reads as its pin's list ([Agents, roles and accounts](#agents-roles-and-accounts)). Reading writes nothing.
+  - **An edit.** Editing any field of a provider's list stores the whole list in `config.json` as the operator's. No later read, run or upgrade overwrites a field the operator set.
+  - **A pin change.** When a release changes a provider's pin, that provider's list, seeded or edited, gains the models the new version offers that it lacks. A model the new version no longer offers stays in the list, marked historic. No model is deleted.
+  - **Roles.** Seeding never sets or changes a role's model or effort. A role with none set still runs its CLI's default.
 - **Migration** (D7). `prodcaptain profile import <oldfactory-profile.json>` converts a OldFactory profile. OldFactory runs are finished in OldFactory, and ProdCaptain never reads OldFactory run folders.
 - **Failure.** An invalid file is refused, with the failing path.
 - **Recovery.** Writes are atomic (a temp file, then a rename) under a `flock`.
@@ -707,7 +719,7 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 
 | Path | Contents | Written by | Notes |
 | --- | --- | --- | --- |
-| `~/.prodcaptain/config.json` | User settings: accounts (label, folder, billing, order), models and efforts, role defaults, loop budgets | CLI (`config set`, `account …`) | Atomic, under `flock`; never tokens |
+| `~/.prodcaptain/config.json` | User settings: accounts (label, folder, billing, order), model lists per provider (stored once edited; until then read from the pins, ADR-016), role defaults, loop budgets | CLI (`config set`, `account …`) | Atomic, under `flock`; never tokens |
 | `~/.prodcaptain/accounts/<provider>/<n>/` | Sign-in folders for accounts 2 and 3 | the provider's own CLI only | ProdCaptain creates the empty folder |
 | `~/.prodcaptain/projects/<id>.json` | Profiles (format version 1) | CLI, `profile.*` built-ins | Never committed |
 | `~/.prodcaptain/runs/<project>/<run-id>/` | One run (below) | driver or attach, under the run lock; CLI for approvals and answers | Kept until the operator deletes them |
