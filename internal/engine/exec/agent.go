@@ -154,6 +154,13 @@ func ExecuteAgentStep(
 	runner ProcessRunner,
 	log Logger,
 ) (StepOutcome, error) {
+	return executeAgentStep(step, ctx, runner, log, false)
+}
+
+// executeAgentStep is ExecuteAgentStep. With fresh, the step starts a new
+// session whatever its session setting: it runs again on another account
+// after a usage limit (ADR-008).
+func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner ProcessRunner, log Logger, fresh bool) (StepOutcome, error) {
 	if step.Prompt == "" {
 		return OutcomeFailed, nil
 	}
@@ -214,7 +221,7 @@ func ExecuteAgentStep(
 		}
 	}
 
-	adapter, cliName, sessionID, isResume, err := resolveAdapterAndSession(step, ctx, profile, launch)
+	adapter, cliName, sessionID, isResume, err := resolveAdapterAndSession(step, ctx, profile, launch, fresh)
 	if err != nil {
 		emitAgentFailure(ctx, prefix, startTime, string(mode), step, err.Error(), log)
 		return OutcomeFailed, nil
@@ -314,7 +321,7 @@ func ExecuteAgentStep(
 		again.Prompt, _, _ = strings.Cut(again.Prompt, switchNoteStart)
 		again.Prompt += fmt.Sprintf(switchNoteStart+switchNote, cliName, switched.From, switched.To)
 	}
-	return ExecuteAgentStep(&again, ctx, runner, log)
+	return executeAgentStep(&again, ctx, runner, log, true)
 }
 
 // switchNoteStart and switchNote are what an edit step that runs again on
@@ -342,7 +349,10 @@ func switchAccount(ctx *model.ExecutionContext, launch *model.AgentLaunch, invoc
 	if switched.To > 0 {
 		return &switched
 	}
-	if switched.ResetsAt > 0 {
+	// With no account left, the park names the reset the switch named, none
+	// when it named none: a reset the CLI gave that has already passed is
+	// never named.
+	if invocation.Quota.Structured {
 		q := *invocation.Quota
 		q.ResetsAt = switched.ResetsAt
 		invocation.Quota = &q
@@ -564,13 +574,21 @@ func resolveModeFromProfile(step *model.Step, profile *config.ResolvedAgent) mod
 // resolveAdapterAndSession returns the CLI adapter, name, session ID, and
 // whether the session is a resume (vs. fresh). For fresh Claude sessions, a
 // new UUID is generated so the runner knows the session ID deterministically.
+// With fresh, the step continues no session: neither the one its session
+// setting names nor one its earlier attempt started (ADR-008).
 func resolveAdapterAndSession(
-	step *model.Step, ctx *model.ExecutionContext, profile *config.ResolvedAgent, launch model.AgentLaunch,
+	step *model.Step, ctx *model.ExecutionContext, profile *config.ResolvedAgent, launch model.AgentLaunch, fresh bool,
 ) (adapter agentcli.Adapter, cliName, sessionID string, isResume bool, err error) {
 	cliName = resolveCLIName(profile)
 	adapter, err = agentAdapter(cliName)
 	if err != nil {
 		return nil, cliName, "", false, err
+	}
+	if fresh {
+		if cliName == "claude" {
+			sessionID = uuid.New().String()
+		}
+		return adapter, cliName, sessionID, false, nil
 	}
 	// The child's environment as far as it is known before the invocation is
 	// built: the spawn additions depend on the session, and none of them

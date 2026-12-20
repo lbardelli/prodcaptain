@@ -175,6 +175,18 @@ func TestNoAccountLeftParks(t *testing.T) {
 	if sw := switchFrom(t, fresh, lone, 1, unknown, false); sw.To != 0 || !sw.ResetsAt.IsZero() {
 		t.Fatalf("switch with only unknown resets = %+v; want none and no reset", sw)
 	}
+
+	// A reset already past when the limit is handled counts as none: the
+	// mark holds UnknownReset from now, and the park names no reset.
+	past := accounts.Limit{Structured: true, ResetsAt: now.Add(-time.Minute), Evidence: "limit"}
+	late := newMachine(t)
+	if sw := switchFrom(t, late, newRun(t, sub(1)), 1, past, false); sw.To != 0 || !sw.ResetsAt.IsZero() {
+		t.Fatalf("switch on a reset already past = %+v; want none and no reset", sw)
+	}
+	want := accounts.Exhausted{Provider: accounts.Claude, N: 1, Until: now.Add(accounts.UnknownReset), ResetKnown: false}
+	if marks, err := accounts.ReadQuota(late.prodcaptain); err != nil || len(marks) != 1 || marks[0] != want {
+		t.Fatalf("quota.json after a reset already past = %+v (%v); want %+v", marks, err, want)
+	}
 }
 
 // An API-billed account is used only when the profile allows API billing:

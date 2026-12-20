@@ -13,9 +13,10 @@ import (
 )
 
 // claudeQuota is how Claude ends a turn on a usage limit: a rejected rate
-// limit, then a 429 usage_limit_reached result.
+// limit, then a 429 usage_limit_reached result. Its reset is far ahead: one
+// already past when the limit is handled is no reset time (ADR-008).
 const claudeQuota = `{"type":"system","subtype":"init","session_id":"ro","tools":["Read","Grep","Glob","StructuredOutput"]}
-{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1797627600,"rateLimitType":"seven_day"}}
+{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":4102444800,"rateLimitType":"seven_day"}}
 {"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"api_error","api_error_status":429,"api_error":"usage_limit_reached","result":"limit"}
 `
 
@@ -32,7 +33,7 @@ func TestQuotaParkResetsAt(t *testing.T) {
 	write(t, quota, claudeQuota, 0o600)
 
 	r := p.start(t, "run-skill", "skill=research-codebase", "class=read-only", "--wait")
-	reset := time.Unix(1797627600, 0)
+	reset := time.Unix(4102444800, 0)
 	want(t, r, string(model.ParkQuota), "", "resets at "+reset.Local().Format("2006-01-02 15:04 MST"))
 	wantQuotaPark(t, r, reset.UTC().Format(time.RFC3339), true)
 	if !strings.Contains(r.Park.Reason, "rate limit seven_day rejected") || r.Park.Next != "after "+reset.Local().Format("2006-01-02 15:04 MST")+", run prodcaptain resume "+r.ID {

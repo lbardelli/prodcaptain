@@ -92,7 +92,9 @@ func SwitchAccount(home string, getenv func(string) string, runDir, provider str
 		return sw, err
 	}
 	order := pins.AccountOrder(provider)
-	mark := Exhausted{Provider: provider, N: from, Until: limit.ResetsAt.UTC(), ResetKnown: !limit.ResetsAt.IsZero()}
+	// A reset that has already passed when the limit is handled tells
+	// nothing: the limit still held, so it counts as one with no reset time.
+	mark := Exhausted{Provider: provider, N: from, Until: limit.ResetsAt.UTC(), ResetKnown: limit.ResetsAt.After(now)}
 	if !mark.ResetKnown {
 		mark.Until = now.Add(UnknownReset).UTC()
 	}
