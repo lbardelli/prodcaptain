@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"prodcaptain/internal/agentcli"
 )
@@ -21,7 +22,27 @@ type guard struct {
 	forbidden []forbiddenDir
 }
 
-type forbiddenDir struct{ path, why string }
+// forbiddenDir is a sign-in or PATH folder: path is where it resolves, and
+// names is every place that reaches it (see names), so that no delete or
+// move takes away the folder, or a link on the way to it.
+type forbiddenDir struct {
+	path, why string
+	names     []string
+}
+
+// names is every place a delete or move must leave alone to keep path
+// working: path as given and resolved, and each step on the way to it (path
+// and each of its parents) where that step sits once its own parent
+// resolves. A step that is a link is caught there, even when the folder it
+// leads to lies elsewhere.
+func names(path string) []string {
+	path = filepath.Clean(path)
+	out := []string{path, realPath(path)}
+	for step := path; filepath.Dir(step) != step; step = filepath.Dir(step) {
+		out = append(out, filepath.Join(realPath(filepath.Dir(step)), filepath.Base(step)))
+	}
+	return out
+}
 
 // newGuard is the guard for ProdCaptain's folder home, with the sign-in folders
 // and PATH that getenv gives.
@@ -29,21 +50,22 @@ func newGuard(home string, getenv func(string) string) (*guard, error) {
 	if !filepath.IsAbs(home) {
 		return nil, fmt.Errorf("ProdCaptain's folder %q is not an absolute path", home)
 	}
-	// cli/ and tmp/ must be ProdCaptain's own: a link that takes either out of
-	// its folder would carry every write, and --prune's and the crash
-	// cleanup's deletes, into another program's folder.
+	// cli/ and tmp/ must be ProdCaptain's own: a link that takes either
+	// elsewhere, out of its folder or to another folder in it such as runs/,
+	// would carry every write, and --prune's and the crash cleanup's
+	// deletes, into that folder.
 	realHome := realPath(home)
 	g := &guard{}
 	for _, dir := range []string{agentcli.CLIDir(home), tmpDir(home)} {
-		real := realPath(dir)
-		if !within(real, realHome) || real == realHome {
-			return nil, fmt.Errorf("refused: %s leads to %s, outside ProdCaptain's folder %s; make it a plain folder there", dir, real, realHome)
+		real, own := realPath(dir), filepath.Join(realHome, filepath.Base(dir))
+		if real != own {
+			return nil, fmt.Errorf("refused: %s leads to %s, not ProdCaptain's own folder %s; make it a plain folder there", dir, real, own)
 		}
 		g.allowed = append(g.allowed, real)
 	}
 	add := func(path, why string) {
 		if path != "" && filepath.IsAbs(path) {
-			g.forbidden = append(g.forbidden, forbiddenDir{path: realPath(path), why: why})
+			g.forbidden = append(g.forbidden, forbiddenDir{path: realPath(path), names: names(path), why: why})
 		}
 	}
 	if h := getenv("HOME"); h != "" {
@@ -114,18 +136,33 @@ func (g *guard) writeFile(path string, r io.Reader, mode os.FileMode) error {
 
 // checkTree is check for an operation on everything under path: a delete,
 // or a rename, whose source it takes away and whose destination it fills. It
-// also refuses when a sign-in or PATH folder lies inside path.
+// also refuses when a sign-in or PATH folder, or a link on the way to one,
+// lies inside path, by its own name or its resolved one.
 func (g *guard) checkTree(path string) error {
 	if err := g.check(path); err != nil {
 		return err
 	}
-	real := realPath(path)
+	clean := filepath.Clean(path)
+	targets := []string{clean, realPath(clean), filepath.Join(realPath(filepath.Dir(clean)), filepath.Base(clean))}
 	for _, f := range g.forbidden {
-		if within(f.path, real) {
-			return fmt.Errorf("refused to remove, move or fill %s: %s inside it is %s", path, f.path, f.why)
+		for _, name := range f.names {
+			for _, t := range targets {
+				if within(name, t) {
+					return fmt.Errorf("refused to remove, move or fill %s: %s inside it leads to %s, %s", path, name, f.path, f.why)
+				}
+			}
 		}
 	}
 	return nil
+}
+
+// removeEmptyDir removes path if it is an empty folder, and leaves anything
+// else as it is.
+func (g *guard) removeEmptyDir(path string) error {
+	if err := g.checkTree(path); err != nil {
+		return err
+	}
+	return syscall.Rmdir(path)
 }
 
 func (g *guard) rename(from, to string) error {

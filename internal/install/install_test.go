@@ -603,35 +603,53 @@ func TestPruneKeepsPinnedAndUnfinishedRunsVersions(t *testing.T) {
 
 // cli/ and tmp/ must be ProdCaptain's own folders: through a link that leads
 // elsewhere, install-cli would write, prune and clean up in another
-// program's folder. It refuses, and that folder stays as it was.
+// program's folder, or in another of ProdCaptain's own, such as runs/. It
+// refuses, and that folder stays as it was.
 func TestInstallerRootsMustBeProdCaptains(t *testing.T) {
 	t.Parallel()
 	binary := fakeClaude("2.1.332")
 	for _, root := range []string{"cli", "tmp"} {
-		t.Run(root, func(t *testing.T) {
-			t.Parallel()
-			m := newMachine(t)
-			other := filepath.Join(m.root, "other-app")
-			for _, d := range []string{filepath.Join(other, "a", "b"), filepath.Join(other, "install-x"), m.home} {
-				if err := os.MkdirAll(d, 0o755); err != nil {
+		for name, other := range map[string]func(m *machine) string{
+			"another program's folder": func(m *machine) string { return filepath.Join(m.root, "other-app") },
+			"ProdCaptain's runs/":         func(m *machine) string { return filepath.Join(m.home, "runs") },
+		} {
+			t.Run(root+" to "+name, func(t *testing.T) {
+				t.Parallel()
+				m := newMachine(t)
+				other := other(m)
+				// Shaped like what prune and the crash cleanup look for:
+				// <provider>/<version> and install-*.
+				for _, d := range []string{filepath.Join(other, "a", "b"), filepath.Join(other, "install-x"), m.home} {
+					if err := os.MkdirAll(d, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.Symlink(other, filepath.Join(m.home, root)); err != nil {
 					t.Fatal(err)
 				}
-			}
-			if err := os.Symlink(other, filepath.Join(m.home, root)); err != nil {
-				t.Fatal(err)
-			}
-			in := m.claudeInstaller((&bucket{manifest: manifest(sum(binary), len(binary)), binary: binary}).serve(t), claudePin(binary))
-			before := m.snapshot(t)
-			if r := in.Install(context.Background(), "claude"); r.Status != Refused || !strings.Contains(r.Reason, "outside ProdCaptain's folder") {
-				t.Errorf("Install = %+v, want refused", r)
-			}
-			if removed, err := in.Prune(nil); err == nil || !strings.Contains(err.Error(), "outside ProdCaptain's folder") {
-				t.Errorf("Prune = %v, %v; want refused", removed, err)
-			}
-			for _, c := range changes(before, m.snapshot(t)) {
-				t.Errorf("the refused install %s", c)
-			}
-		})
+				in := m.claudeInstaller((&bucket{manifest: manifest(sum(binary), len(binary)), binary: binary}).serve(t), claudePin(binary))
+				before := m.snapshot(t)
+				if r := in.Install(context.Background(), "claude"); r.Status != Refused || !strings.Contains(r.Reason, "not ProdCaptain's own folder") {
+					t.Errorf("Install = %+v, want refused", r)
+				}
+				if removed, err := in.Prune(nil); err == nil || !strings.Contains(err.Error(), "not ProdCaptain's own folder") {
+					t.Errorf("Prune = %v, %v; want refused", removed, err)
+				}
+				for _, c := range changes(before, m.snapshot(t)) {
+					t.Errorf("the refused install %s", c)
+				}
+				// The fix the refusal names: a plain folder in place of the link.
+				if err := os.Remove(filepath.Join(m.home, root)); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(filepath.Join(m.home, root), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if r := in.Install(context.Background(), "claude"); r.Status != Installed {
+					t.Errorf("Install after the fix = %+v, want installed", r)
+				}
+			})
+		}
 	}
 }
 
@@ -657,6 +675,57 @@ func TestNoDeleteOrMoveTakesAProtectedFolder(t *testing.T) {
 			t.Errorf("the PATH folder is gone: %v", err)
 		}
 	})
+
+	// The PATH entry reaches a folder outside the version folder through a
+	// link inside it: deleting the version folder would delete the link and
+	// break the entry, though the folder it leads to is elsewhere.
+	for name, setup := range map[string]func(t *testing.T, m *machine, old string) (entry, link string){
+		"bin/ is a link": func(_ *testing.T, _ *machine, old string) (string, string) {
+			return filepath.Join(old, "bin"), filepath.Join(old, "bin")
+		},
+		"a link on the way to bin/": func(_ *testing.T, _ *machine, old string) (string, string) {
+			return filepath.Join(old, "link", "bin"), filepath.Join(old, "link")
+		},
+		"bin/ is a link, named through a link to ProdCaptain's folder": func(t *testing.T, m *machine, old string) (string, string) {
+			alias := filepath.Join(m.root, "alias")
+			if err := os.Symlink(m.home, alias); err != nil {
+				t.Fatal(err)
+			}
+			rel, _ := filepath.Rel(m.home, filepath.Join(old, "bin"))
+			return filepath.Join(alias, rel), filepath.Join(old, "bin")
+		},
+	} {
+		t.Run("--prune of a version where "+name+" on PATH", func(t *testing.T) {
+			t.Parallel()
+			m := newMachine(t)
+			old := agentcli.VersionDir(m.home, "codex", "0.100.0")
+			elsewhere := filepath.Join(m.root, "elsewhere")
+			for _, d := range []string{old, filepath.Join(elsewhere, "bin")} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			entry, link := setup(t, m, old)
+			target := elsewhere
+			if filepath.Base(link) == "bin" {
+				target = filepath.Join(elsewhere, "bin")
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			m.env["PATH"] = entry + ":" + m.env["PATH"]
+			in := &Installer{Home: m.home, Getenv: m.getenv, Pins: map[string]agentcli.Pin{"codex": {Provider: "codex", Version: "0.177.4"}}}
+			before := m.snapshot(t)
+			removed, err := in.Prune(nil)
+			if err == nil || !strings.Contains(err.Error(), "a PATH folder") {
+				t.Errorf("Prune = %v, %v; want refused", removed, err)
+			}
+			if _, err := os.Stat(entry); err != nil {
+				t.Errorf("the PATH entry %s is broken: %v", entry, err)
+			}
+			m.untouched(t, before)
+		})
+	}
 
 	t.Run("a fresh install whose codex-path/ is on PATH", func(t *testing.T) {
 		t.Parallel()
@@ -732,6 +801,32 @@ func TestNoDeleteOrMoveTakesAProtectedFolder(t *testing.T) {
 		}
 		m.untouched(t, before)
 	})
+}
+
+// A placement that fails removes the folders it made on the way, so the
+// refused install leaves nothing new under cli/.
+func TestAFailedPlacementLeavesNoNewFolder(t *testing.T) {
+	t.Parallel()
+	m := newMachine(t)
+	g, err := newGuard(m.home, m.getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(tmpDir(m.home), "install-x")
+	if err := g.mkdirAll(tmp); err != nil {
+		t.Fatal(err)
+	}
+	before := m.snapshot(t)
+	// No staged copy exists, so the final rename fails after cli/ and
+	// cli/claude/ were made for it.
+	in := &Installer{Home: m.home, Getenv: m.getenv}
+	err = in.place(g, tmp, filepath.Join(tmp, "copy"), agentcli.VersionDir(m.home, "claude", "2.1.332"))
+	if err == nil || !strings.Contains(err.Error(), "put the copy in place") {
+		t.Fatalf("place = %v, want the rename to fail", err)
+	}
+	for _, c := range changes(before, m.snapshot(t)) {
+		t.Errorf("the failed placement %s", c)
+	}
 }
 
 // A link that leaves the folder on its way is refused even when the route

@@ -294,8 +294,24 @@ func (in *Installer) writeRecord(g *guard, stage string, pin agentcli.Pin, sourc
 
 // place renames the staged version folder into place by one rename. A version
 // folder already there failed the working check, and is ProdCaptain's own: it is
-// moved aside into tmp, and moved back if the rename fails.
-func (in *Installer) place(g *guard, tmp, stage, dir string) error {
+// moved aside into tmp, and moved back if the rename fails. A folder place
+// makes on the way to dir, such as cli/ on a first install, is removed again
+// if placing fails.
+func (in *Installer) place(g *guard, tmp, stage, dir string) (err error) {
+	var made []string // deepest first
+	for d := filepath.Dir(dir); ; d = filepath.Dir(d) {
+		if _, statErr := os.Lstat(d); !errors.Is(statErr, fs.ErrNotExist) || filepath.Dir(d) == d {
+			break
+		}
+		made = append(made, d)
+	}
+	defer func() {
+		if err != nil {
+			for _, d := range made {
+				_ = g.removeEmptyDir(d)
+			}
+		}
+	}()
 	if err := g.mkdirAll(filepath.Dir(dir)); err != nil {
 		return err
 	}
