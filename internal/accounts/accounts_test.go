@@ -206,6 +206,37 @@ func TestPathGuard(t *testing.T) {
 	if err := os.Remove(cross); err != nil {
 		t.Fatal(err)
 	}
+	// A path given with .. after a link leads where the system takes it: the
+	// link first, then the ... Spelled ~/.claude/projects/alias/../<login>,
+	// with alias linked to ~/.codex/sessions, it is Codex's login file; the
+	// same from a link outside every sign-in folder.
+	alias := filepath.Join(claude, "projects", "alias")
+	if err := os.Symlink(filepath.Join(codex, "sessions"), alias); err != nil {
+		t.Fatal(err)
+	}
+	outsideLink := filepath.Join(elsewhere, "link")
+	if err := os.Symlink(filepath.Join(codex, "sessions"), outsideLink); err != nil {
+		t.Fatal(err)
+	}
+	sep := string(filepath.Separator)
+	viaAlias := alias + sep + ".." + sep + codexLogin
+	viaOutside := outsideLink + sep + ".." + sep + codexLogin
+	for _, path := range []string{viaAlias, viaOutside} {
+		if err := g.CheckRead(path); !errors.As(err, new(*accounts.GuardError)) {
+			t.Errorf("CheckRead %s, which leads to Codex's login file, allowed (%v)", path, err)
+		}
+	}
+	if err := g.CheckReadIn(accounts.Claude, claude, viaAlias); !errors.As(err, new(*accounts.GuardError)) {
+		t.Errorf("CheckReadIn %s, which leads to Codex's login file, allowed (%v)", viaAlias, err)
+	}
+	if _, holds := g.ContainsSignIn(outsideLink + sep + ".."); !holds {
+		t.Errorf("ContainsSignIn %s, which leads to ~/.codex, found no sign-in folder", outsideLink+sep+"..")
+	}
+	for _, link := range []string{alias, outsideLink} {
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// The account commands write only config.json and the new account's
 	// empty folder: every sign-in folder that existed is left as it was.

@@ -88,6 +88,19 @@ func absPath(path string) string {
 	return filepath.Clean(path)
 }
 
+// rawAbs is path made absolute against the working directory without any
+// cleaning, so a .. after a link still applies where the link leads when
+// realPath resolves it.
+func rawAbs(path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	if wd, err := os.Getwd(); err == nil {
+		return wd + string(filepath.Separator) + path
+	}
+	return path
+}
+
 // NewGuard is the guard for ProdCaptain's folder home, with the sign-in folders
 // getenv gives. Relative paths are taken from the working directory, as the
 // programs that use them take them.
@@ -126,8 +139,9 @@ type hit struct {
 // under the accounts folder but outside an account's own folder counts as a
 // sign-in place that allows nothing.
 func (g *Guard) hits(path string) []hit {
-	path = absPath(path)
-	paths := []string{path, realPath(path)}
+	// The spelling, cleaned, for the folders path names; where it leads,
+	// resolved from the path as given, for the folders it reaches.
+	paths := []string{absPath(path), realPath(rawAbs(path))}
 	ups := [][]step{ancestry(paths[0]), ancestry(paths[1])}
 	var out []hit
 	add := func(f signIn) bool {
@@ -182,8 +196,8 @@ func (g *Guard) CheckReadIn(provider, folder, path string) error {
 	if !filepath.IsAbs(folder) || !filepath.IsAbs(path) {
 		return &GuardError{Op: "read", Path: path, Why: fmt.Sprintf("the sign-in folder %q and the path must be absolute", folder)}
 	}
-	folder, path = filepath.Clean(folder), filepath.Clean(path)
-	if !insideFS(path, folder) {
+	folder = filepath.Clean(folder)
+	if !insideFS(filepath.Clean(path), folder) {
 		return &GuardError{Op: "read", Path: path, Why: "it is not in the sign-in folder " + folder}
 	}
 	withFolder := &Guard{accounts: g.accounts, areas: g.areas, folders: append(slices.Clone(g.folders), signIn{path: folder, provider: provider, why: provider + "'s sign-in folder"})}
@@ -194,8 +208,7 @@ func (g *Guard) CheckReadIn(provider, folder, path string) error {
 // or where it resolves, or is dir: reads confined to dir, as through os.Root,
 // could reach it. It names the first one found.
 func (g *Guard) ContainsSignIn(dir string) (string, bool) {
-	dir = absPath(dir)
-	dirs := []string{dir, realPath(dir)}
+	dirs := []string{absPath(dir), realPath(rawAbs(dir))}
 	all := slices.Clone(g.folders)
 	for _, area := range g.areas {
 		all = append(all, signIn{path: area})
@@ -279,9 +292,7 @@ func realPath(path string) string { return resolvePath(path, 0) }
 const maxLinks = 40
 
 func resolvePath(path string, links int) string {
-	if !filepath.IsAbs(path) {
-		path = absPath(path)
-	}
+	path = rawAbs(path)
 	parts := strings.Split(path, string(filepath.Separator))
 	cur := string(filepath.Separator)
 	for i, part := range parts {
