@@ -27,6 +27,8 @@ import (
 
 	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/ghx"
+	"prodcaptain/internal/profile"
+	"prodcaptain/internal/runs"
 )
 
 // What Install did with a CLI.
@@ -598,7 +600,7 @@ func fileSHA256(path string) (string, error) {
 
 // Prune deletes the version folders under cli/ that no current pin names and
 // that keep does not hold: keep is the version folders an unfinished run's
-// pins name. It returns the folders it deleted.
+// pins name (InUse). It returns the folders it deleted.
 func (in *Installer) Prune(keep map[string]bool) ([]string, error) {
 	g, err := newGuard(in.Home, in.Getenv)
 	if err != nil {
@@ -609,21 +611,43 @@ func (in *Installer) Prune(keep map[string]bool) ([]string, error) {
 		return nil, err
 	}
 	defer unlock()
+	dirs, err := unused(in.Home, in.pins(), keep)
+	if err != nil {
+		return nil, err
+	}
 	var removed []string
-	providers, err := os.ReadDir(agentcli.CLIDir(in.Home))
+	for _, dir := range dirs {
+		if err := g.removeAll(dir); err != nil {
+			return removed, err
+		}
+		removed = append(removed, dir)
+	}
+	return removed, nil
+}
+
+// Unused is the version folders under home's cli/ that --prune deletes: no
+// current pin names them, and keep (InUse) does not hold them. doctor lists
+// them, sorted, without deleting anything.
+func Unused(home string, keep map[string]bool) ([]string, error) {
+	return unused(home, agentcli.Pins, keep)
+}
+
+func unused(home string, pins map[string]agentcli.Pin, keep map[string]bool) ([]string, error) {
+	providers, err := os.ReadDir(agentcli.CLIDir(home))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	var dirs []string
 	for _, p := range providers {
 		if !p.IsDir() {
 			continue
 		}
-		versions, err := os.ReadDir(filepath.Join(agentcli.CLIDir(in.Home), p.Name()))
+		versions, err := os.ReadDir(filepath.Join(agentcli.CLIDir(home), p.Name()))
 		if err != nil {
-			return removed, err
+			return nil, err
 		}
 		for _, v := range versions {
 			// Only a version folder is pruned: a file or a link beside them,
@@ -631,18 +655,40 @@ func (in *Installer) Prune(keep map[string]bool) ([]string, error) {
 			if !v.IsDir() {
 				continue
 			}
-			dir := agentcli.VersionDir(in.Home, p.Name(), v.Name())
-			if pin, ok := in.pins()[p.Name()]; (ok && pin.Version == v.Name()) || keep[dir] {
+			dir := agentcli.VersionDir(home, p.Name(), v.Name())
+			if pin, ok := pins[p.Name()]; (ok && pin.Version == v.Name()) || keep[dir] {
 				continue
 			}
-			if err := g.removeAll(dir); err != nil {
-				return removed, err
-			}
-			removed = append(removed, dir)
+			dirs = append(dirs, dir)
 		}
 	}
-	slices.Sort(removed)
-	return removed, nil
+	slices.Sort(dirs)
+	return dirs, nil
+}
+
+// InUse is the version folders under home's cli/ that an unfinished run's
+// pins name, or that a CLI they name resolves into: --prune keeps them.
+func InUse(home string) (map[string]bool, error) {
+	infos, err := runs.List(home)
+	if err != nil {
+		return nil, err
+	}
+	keep := map[string]bool{}
+	for _, info := range infos {
+		if info.Status == runs.Completed || info.Status == runs.Abandoned {
+			continue
+		}
+		pins, err := profile.ReadPins(info.Dir)
+		if err != nil {
+			return nil, fmt.Errorf("run %s: %w", info.ID, err)
+		}
+		for _, c := range pins.CLIs {
+			for _, dir := range VersionFolders(home, c.Path) {
+				keep[dir] = true
+			}
+		}
+	}
+	return keep, nil
 }
 
 // VersionFolders are the version folders under home's cli/ that a run's

@@ -217,7 +217,7 @@ func TestPreflightRoleTools(t *testing.T) {
 	if o := check("implementer"); o.Status != steps.StatusOK {
 		t.Errorf("implementer on claude: %+v; want ok, with codex not asked for", o)
 	}
-	if o := check("implementer, reviewer"); o.Status != steps.StatusBlocked || !strings.Contains(o.Reason, "tool.codex: codex not found") || !strings.Contains(o.Next, "install Codex") {
+	if o := check("implementer, reviewer"); o.Status != steps.StatusBlocked || !strings.Contains(o.Reason, "tool.codex: codex not found") || !strings.Contains(o.Next, "prodcaptain install-cli codex") {
 		t.Errorf("reviewer on a missing codex: %+v; want blocked with the install fix", o)
 	}
 	getenv, stub := e.Getenv, filepath.Join(stubTools(t, map[string]string{"codex": "codex-cli 0.177.4"}), "codex")
@@ -243,8 +243,8 @@ func TestPreflightRoleTools(t *testing.T) {
 		res := run(role)
 		r := byID(res.Output.(Report).Checks)["tool."+c.name]
 		if res.Outcome.Status != steps.StatusOK || res.Captures["warnings"] != "1" || r.Status != StatusWarning || len(r.Problems) != 1 ||
-			r.Summary != c.name+" at "+stub+" is \""+c.version+"\", not the pinned "+c.name+" "+c.pin+" ProdCaptain is tested with; it still runs" ||
-			!strings.Contains(r.Problems[0].Fix, " "+c.pin+" as its official instructions say") {
+			r.Summary != "no pinned build of "+c.name+" "+c.pin+" found: a run launches "+c.name+" at "+stub+", which is \""+c.version+"\". It still runs, but on that version a quota signal stops the run and never switches accounts" ||
+			r.Problems[0].Fix != "prodcaptain install-cli "+c.name {
 			t.Errorf("%s %q: %+v, %+v; want ok, with a warning naming the pin and its install", c.name, c.version, res.Outcome, r)
 		}
 		stub = filepath.Join(stubTools(t, map[string]string{c.name: c.name + " " + c.pin}), c.name)

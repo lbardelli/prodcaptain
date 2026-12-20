@@ -293,6 +293,7 @@ func (a *app) doctorEnv(home, worktree string) doctor.Env {
 		GOOS: a.env.goos, GOARCH: a.env.goarch, Getenv: a.env.getenv, Home: home, Dir: dir,
 		Worktree: worktree, SandboxSelfTest: a.env.sandboxSelfTest,
 		ClaudeReleases: a.env.claudeReleases, HTTP: a.env.releasesHTTP,
+		Environ: a.env.environ, Content: a.env.content,
 	}
 }
 

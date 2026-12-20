@@ -95,16 +95,18 @@ const (
 	PinnedCodexVersion  = agentcli.PinnedCodexVersion
 )
 
+// InstallCLIFix installs ProdCaptain's copy of provider's pinned CLI.
+func InstallCLIFix(provider string) string { return "prodcaptain install-cli " + provider }
+
 // ghInstallFix installs gh.
 const ghInstallFix = "install gh as its official instructions say: https://github.com/cli/cli#installation"
 
 var tools = []tool{
 	{name: "git", missing: StatusProblem, fix: "install git with xcode-select --install"},
 	{name: "gh", missing: StatusProblem, fix: ghInstallFix, min: MinGHVersion},
-	{name: "claude", missing: StatusProblem, pin: PinnedClaudeVersion,
-		fix: "install Claude Code " + PinnedClaudeVersion + " as its official instructions say: https://docs.claude.com/en/docs/claude-code/setup"},
-	{name: "codex", missing: StatusProblem, pin: PinnedCodexVersion,
-		fix: "install Codex " + PinnedCodexVersion + " as its official instructions say: https://github.com/openai/codex#installation"},
+	// An agent CLI's one fix is ProdCaptain's own copy of the pin (D3, ADR-015).
+	{name: "claude", missing: StatusProblem, pin: PinnedClaudeVersion, fix: InstallCLIFix("claude")},
+	{name: "codex", missing: StatusProblem, pin: PinnedCodexVersion, fix: InstallCLIFix("codex")},
 	// Node builds the VS Code extension only, so a missing Node refuses nothing.
 	{name: "node", missing: StatusWarning, fix: "install Node 24 with the official macOS installer from https://nodejs.org (needed only to build the VS Code extension)"},
 }
@@ -169,7 +171,10 @@ func (t tool) check(ctx context.Context, e Env) Result {
 	}
 	res := Result{Status: StatusOK, Summary: fmt.Sprintf("%s at %s", version, path), Detail: map[string]string{"path": path, "version": version}}
 	if t.pin != "" && versionToken.FindString(version) != t.pin {
-		warn := problem(StatusWarning, fmt.Sprintf("%s at %s is %q, not the pinned %s %s ProdCaptain is tested with; it still runs", t.name, path, version, t.name, t.pin), t.fix)
+		// Resolve takes a pinned build, ProdCaptain's copy or one on PATH,
+		// before this one: none was found.
+		warn := problem(StatusWarning, fmt.Sprintf("no pinned build of %s %s found: a run launches %s at %s, which is %q. It still runs, but on that version a quota signal stops the run and never switches accounts",
+			t.name, t.pin, t.name, path, version), t.fix)
 		warn.Detail = res.Detail
 		return warn
 	}

@@ -9,8 +9,6 @@ import (
 	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/install"
-	"prodcaptain/internal/profile"
-	"prodcaptain/internal/runs"
 )
 
 // KindInstallRefused is an install-cli that refused to install a CLI.
@@ -74,7 +72,7 @@ func (a *app) installCLI(args []string) (any, error) {
 		}
 	}
 	if prune {
-		keep, err := unfinishedCLIs(home)
+		keep, err := install.InUse(home)
 		if err != nil {
 			return nil, err
 		}
@@ -86,29 +84,4 @@ func (a *app) installCLI(args []string) (any, error) {
 		}
 	}
 	return res, nil
-}
-
-// unfinishedCLIs are the version folders under home's cli/ that an unfinished
-// run's pins name, or that a CLI they name resolves into: --prune keeps them.
-func unfinishedCLIs(home string) (map[string]bool, error) {
-	infos, err := runs.List(home)
-	if err != nil {
-		return nil, err
-	}
-	keep := map[string]bool{}
-	for _, info := range infos {
-		if info.Status == runs.Completed || info.Status == runs.Abandoned {
-			continue
-		}
-		pins, err := profile.ReadPins(info.Dir)
-		if err != nil {
-			return nil, fmt.Errorf("run %s: %w", info.ID, err)
-		}
-		for _, c := range pins.CLIs {
-			for _, dir := range install.VersionFolders(home, c.Path) {
-				keep[dir] = true
-			}
-		}
-	}
-	return keep, nil
 }
