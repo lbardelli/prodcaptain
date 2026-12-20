@@ -475,13 +475,16 @@ type RewindOutcome struct {
 //     concluded (the check's own re-entry cleared or terminally failed the
 //     frame), it is restored to basePath.
 func AfterStepDispatch(ctx *model.ExecutionContext, steps []model.Step, i int, basePath []model.NestingSegment, outcome StepOutcome) (result RewindOutcome, absorbed bool) {
-	replaying := inReplay(ctx, basePath)
+	// Only the scope that holds the owning check is the replaying scope. A
+	// group nested in the replay range shares the frame, but it leaves the
+	// failure to that scope, as a loop or sub-workflow body does.
 	var checkStep *model.Step
-	if replaying {
+	if inReplay(ctx, basePath) {
 		if idx := indexOfStep(steps, ctx.RepairFrame.CheckID); idx >= 0 {
 			checkStep = &steps[idx]
 		}
 	}
+	replaying := checkStep != nil
 	if replaying && steps[i].ID == ctx.RepairFrame.Target && outcome == OutcomeSuccess {
 		if response, blocked := targetDeclaredBlocked(ctx, ctx.RepairFrame); blocked {
 			ctx.NestingPath = basePath
