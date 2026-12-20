@@ -149,6 +149,9 @@ type BillingError struct {
 	Provider string
 	Reason   string
 	Next     string
+	// NoStatus marks a status command that ran without giving a status
+	// document: signing in can't fix it, only another CLI build can.
+	NoStatus bool
 }
 
 func (e *BillingError) Error() string {
@@ -198,7 +201,7 @@ func CheckBillingOn(ctx context.Context, provider string, env, account []string,
 		// A document that doesn't say loggedIn is no sign-in, and signing in
 		// wouldn't add the field.
 		if json.Unmarshal([]byte(stdout), &st) != nil || st.LoggedIn == nil {
-			return nil, &BillingError{Provider: Claude, Reason: fmt.Sprintf("`claude auth status` exited %d without a status document that says loggedIn: %s", exit, firstLine(stdout, stderr)), Next: "update Claude Code, then sign in with `claude auth login`"}
+			return nil, &BillingError{Provider: Claude, Reason: fmt.Sprintf("`claude auth status` exited %d without a status document that says loggedIn: %s", exit, firstLine(stdout, stderr)), Next: "update Claude Code, then sign in with `claude auth login`", NoStatus: true}
 		}
 		method := st.AuthMethod
 		if method == "" {

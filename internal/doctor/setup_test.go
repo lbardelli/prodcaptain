@@ -32,9 +32,13 @@ func signInStub(t *testing.T, dir, name, version, out string, exit int) {
 func TestMissingCLIOffersInstall(t *testing.T) {
 	t.Parallel()
 	e := testEnv(t, t.TempDir())
-	results, err := Default.Run(context.Background(), e, []string{"tool.git", "tool.gh", "tool.claude", "tool.codex"})
+	ids := []string{"tool.git", "tool.gh", "tool.claude", "tool.codex"}
+	results, err := Default.Run(context.Background(), e, ids)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got := resultIDs(results); !slices.Equal(got, ids) {
+		t.Fatalf("missing CLIs: results for %v; want one for each of %v", got, ids)
 	}
 	want := map[string]string{
 		"tool.git":    "install git with xcode-select --install",
@@ -53,9 +57,13 @@ func TestMissingCLIOffersInstall(t *testing.T) {
 
 	// Off its pin, with no copy of ProdCaptain's: a warning, with the install.
 	e = testEnv(t, stubTools(t, map[string]string{"claude": "2.1.300 (Claude Code)", "codex": "codex-cli 0.170.0"}))
-	results, err = Default.Run(context.Background(), e, []string{"tool.claude", "tool.codex"})
+	ids = []string{"tool.claude", "tool.codex"}
+	results, err = Default.Run(context.Background(), e, ids)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got := resultIDs(results); !slices.Equal(got, ids) {
+		t.Fatalf("off-pin CLIs: results for %v; want one for each of %v", got, ids)
 	}
 	for _, r := range results {
 		name := strings.TrimPrefix(r.ID, "tool.")
@@ -65,8 +73,18 @@ func TestMissingCLIOffersInstall(t *testing.T) {
 	}
 }
 
+// resultIDs are the check IDs of results, in order.
+func resultIDs(results []Result) []string {
+	var ids []string
+	for _, r := range results {
+		ids = append(ids, r.ID)
+	}
+	return ids
+}
+
 // On a machine where every check that can find something wrong does, each
-// warning and problem doctor lists has one fix action (J1.2, P30).
+// warning and problem doctor lists has one fix action (J1.2, P30): each
+// check this machine breaks gives exactly the fix expected of it.
 func TestEveryProblemHasFixAction(t *testing.T) {
 	t.Parallel()
 	bin := stubTools(t, map[string]string{"codex": "codex-cli 0.1.0"})
@@ -87,27 +105,51 @@ func TestEveryProblemHasFixAction(t *testing.T) {
 		"config.json":       `{"accounts": [{"provider": "codex", "n": 2, "dir": "` + filepath.Join(e.Home, "accounts", "codex", "2") + `", "billing": "subscription", "order": 2}]}`,
 	})
 
+	// The machine is broken in each of these ways, and each check gives
+	// these fixes, in order.
+	want := map[string][]string{
+		"tool.git":       {"install git with xcode-select --install"},
+		"tool.gh":        {ghInstallFix},
+		"tool.claude":    {"prodcaptain install-cli claude"},
+		"tool.codex":     {"prodcaptain install-cli codex"},
+		UnusedCLIsCheck:  {PruneFix},
+		GHAuthCheck:      {ghInstallFix},
+		GHProjectCheck:   {ghInstallFix},
+		APIKeysCheck:     {"unset OPENAI_API_KEY"},
+		SkillsCheck:      {rebuildSkillsFix, rebuildSkillsFix, rebuildSkillsFix},
+		"profiles":       {"correct the path the error names in " + filepath.Join(e.Home, "projects", "bad.json")},
+		ProfileDocsCheck: {"restore docs/brief.md in " + worktree},
+		SandboxCheck:     {sandboxBrokenFix},
+		AccountsCheck:    {"prodcaptain account remove codex 2"},
+		SignInCheck:      {"prodcaptain account login claude 1", "prodcaptain account login codex 1"},
+	}
 	rep := Default.Doctor(context.Background(), e)
-	found := map[string]bool{}
+	got := byID(rep.Checks)
+	for id, fixes := range want {
+		c := got[id]
+		var have []string
+		for _, p := range c.Problems {
+			have = append(have, p.Fix)
+			if p.Message == "" {
+				t.Errorf("%s: %+v; want a message with the fix", id, p)
+			}
+		}
+		if (c.Status != StatusProblem && c.Status != StatusWarning) || !slices.Equal(have, fixes) {
+			t.Errorf("%s: %s with fixes %q; want a warning or problem with exactly %q", id, c.Status, have, fixes)
+		}
+	}
+	// Any other check that finds something here still lists it with a fix.
 	for _, c := range rep.Checks {
-		if c.Status != StatusProblem && c.Status != StatusWarning {
+		if _, listed := want[c.ID]; listed || (c.Status != StatusProblem && c.Status != StatusWarning) {
 			continue
 		}
 		if len(c.Problems) == 0 {
 			t.Errorf("%s is a %s with nothing listed: %+v", c.ID, c.Status, c)
 		}
 		for _, p := range c.Problems {
-			if p.Message == "" || strings.TrimSpace(p.Fix) == "" || strings.Contains(p.Fix, "\n") {
-				t.Errorf("%s: %+v; want a message and one fix action", c.ID, p)
+			if p.Message == "" || strings.TrimSpace(p.Fix) == "" {
+				t.Errorf("%s: %+v; want a message and its fix", c.ID, p)
 			}
-		}
-		found[c.ID] = true
-	}
-	// The machine is broken in each of these ways, so the test covers them.
-	for _, id := range []string{"tool.git", "tool.gh", "tool.claude", "tool.codex", UnusedCLIsCheck, GHAuthCheck, GHProjectCheck, APIKeysCheck,
-		SkillsCheck, "profiles", ProfileDocsCheck, SandboxCheck, AccountsCheck, SignInCheck} {
-		if !found[id] {
-			t.Errorf("%s found nothing wrong on this machine; want it to: %+v", id, byID(rep.Checks)[id])
 		}
 	}
 }
@@ -147,8 +189,26 @@ func TestSignInCheck(t *testing.T) {
 		r.Summary != "claude 1: signed in (subscription); codex 1: not signed in" {
 		t.Errorf("codex signed out: %+v; want one problem for codex 1, fixed by its account login", r)
 	}
-	if k := checkAPIKeys(context.Background(), e); k.Status != StatusWarning || len(k.Problems) != 1 || !strings.Contains(k.Summary, "ANTHROPIC_API_KEY") || !strings.Contains(k.Problems[0].Fix, "unset ANTHROPIC_API_KEY") {
+	if k := checkAPIKeys(context.Background(), e); k.Status != StatusWarning || len(k.Problems) != 1 || !strings.Contains(k.Summary, "ANTHROPIC_API_KEY") || k.Problems[0].Fix != "unset ANTHROPIC_API_KEY" {
 		t.Errorf("api_keys: %+v; want a warning naming ANTHROPIC_API_KEY, fixed by unsetting it", k)
+	}
+
+	// The status command runs on the CLI a run launches: the pinned build on
+	// PATH, not an off-pin one before it (R1-1).
+	off, pinned := t.TempDir(), t.TempDir()
+	signInStub(t, off, "claude", "2.1.300 (Claude Code)", `{"loggedIn":false,"authMethod":"none"}`, 1)
+	signInStub(t, pinned, "claude", PinnedClaudeVersion+" (Claude Code)", `{"loggedIn":true,"authMethod":"claude.ai"}`, 0)
+	e = testEnv(t, off+":"+pinned)
+	e.Environ = func() []string { return nil }
+	if r := checkSignIns(context.Background(), e); r.Status != StatusOK || !strings.HasPrefix(r.Summary, "claude 1: signed in (subscription)") {
+		t.Errorf("an off-pin claude before the pinned one: %+v; want claude 1 signed in, as the pinned one reports", r)
+	}
+
+	// A status command that gives no status document can't be fixed by
+	// signing in: its fix is the pinned build.
+	signInStub(t, pinned, "claude", PinnedClaudeVersion+" (Claude Code)", "unknown command: auth", 0)
+	if r := checkSignIns(context.Background(), e); r.Status != StatusProblem || len(r.Problems) != 1 || r.Problems[0].Fix != "prodcaptain install-cli claude" {
+		t.Errorf("no status document: %+v; want one problem fixed by prodcaptain install-cli claude", r)
 	}
 
 	// An account whose CLI isn't installed is not asked; tool.<cli> reports it.
@@ -174,6 +234,9 @@ func TestSkillsCheck(t *testing.T) {
 		"skills/other/x.sh":            {Data: []byte("")},
 		"skills/other/SKILL.md":        {Data: []byte("---\nname: wrong\nversion: \"1.0\"\nrequires:\n  - { path: scripts/gone.sh, optional: false }\n  - { path: ../../go.mod, optional: false }\n  - { path: /etc/hosts, optional: false }\n---\n")},
 		"skills/empty/references/a.md": {Data: []byte("")},
+		"skills/folder/SKILL.md":       {Data: []byte("---\nname: folder\nversion: 1.0.0\nrequires:\n  - { path: refs, optional: false }\n  - { path: \"\", optional: false }\n---\n")},
+		"skills/folder/refs/a.md":      {Data: []byte("")},
+		"skills/open/SKILL.md":         {Data: []byte("---\nname: open\nversion: 1.0.0\nrequires:\n  - { path: gone.sh, optional: false }\n")},
 	}
 	r := checkSkills(context.Background(), Env{Content: content})
 	var got []string
@@ -185,9 +248,12 @@ func TestSkillsCheck(t *testing.T) {
 	}
 	want := []string{
 		"skill empty: no SKILL.md",
+		"skill folder: it requires refs, and skills/folder/refs is not shipped as a file",
+		"skill folder: it requires an empty path",
+		"skill open: its SKILL.md has no front matter between two --- lines",
 		`skill other: its front matter names "wrong", not its folder's name "other"`,
 		`skill other: its front matter's version is "1.0", not X.Y.Z`,
-		"skill other: it requires scripts/gone.sh, and skills/other/scripts/gone.sh is not shipped",
+		"skill other: it requires scripts/gone.sh, and skills/other/scripts/gone.sh is not shipped as a file",
 		"skill other: it requires ../../go.mod, which is outside the shipped skills",
 		"skill other: it requires /etc/hosts, which is outside the shipped skills",
 	}
@@ -201,33 +267,36 @@ func TestSkillsCheck(t *testing.T) {
 	}
 }
 
-// A valid profile's contract document missing from its worktree is a
-// warning naming it, with the profile to correct; with a worktree given,
-// only that checkout's profile is read.
+// A valid profile's contract document missing from its worktree, or there as
+// the wrong type (a folder for adr_dir, a file for any other role), is a
+// warning naming it, with the profile to correct if the path is wrong; with a
+// worktree given, only that checkout's profile is read.
 func TestProfileDocsCheck(t *testing.T) {
 	t.Parallel()
 	e := testEnv(t, "")
-	worktree, other := t.TempDir(), t.TempDir()
+	worktree, other, swapped := t.TempDir(), t.TempDir(), t.TempDir()
 	write(t, worktree, map[string]string{"docs/brief.md": "# Brief\n"})
+	write(t, swapped, map[string]string{"docs/brief.md/x": "", "docs/adr": "not a folder\n"})
 	doc := func(id, wt string) string {
 		return `{"version": 1, "id": "` + id + `", "worktree": "` + wt + `", "lifecycle": "inception", "context": {"docs": [{"role": "brief", "path": "docs/brief.md"}, {"role": "adr_dir", "path": "docs/adr/"}]}}`
 	}
-	write(t, e.Home, map[string]string{"projects/p.json": doc("p", worktree), "projects/q.json": doc("q", other)})
+	write(t, e.Home, map[string]string{"projects/p.json": doc("p", worktree), "projects/q.json": doc("q", other), "projects/s.json": doc("s", swapped)})
 	r := checkProfileDocs(context.Background(), e)
-	var msgs []string
-	for _, p := range r.Problems {
-		msgs = append(msgs, p.Message)
+	correct := func(id string) string {
+		return "; if the path is wrong, correct it under context.docs in " + filepath.Join(e.Home, "projects", id+".json")
 	}
-	want := []string{
-		"profile p: its adr_dir document docs/adr/ is missing from " + worktree,
-		"profile q: its brief document docs/brief.md is missing from " + other,
-		"profile q: its adr_dir document docs/adr/ is missing from " + other,
+	want := []Problem{
+		{"profile p: its adr_dir document docs/adr/ is missing from " + worktree + correct("p"), "restore docs/adr/ in " + worktree},
+		{"profile q: its brief document docs/brief.md is missing from " + other + correct("q"), "restore docs/brief.md in " + other},
+		{"profile q: its adr_dir document docs/adr/ is missing from " + other + correct("q"), "restore docs/adr/ in " + other},
+		{"profile s: its brief document docs/brief.md is not a file in " + swapped + correct("s"), "restore docs/brief.md in " + swapped},
+		{"profile s: its adr_dir document docs/adr/ is not a folder in " + swapped + correct("s"), "restore docs/adr/ in " + swapped},
 	}
-	if r.Status != StatusWarning || !slices.Equal(msgs, want) || !strings.Contains(r.Problems[0].Fix, filepath.Join(e.Home, "projects", "p.json")) {
-		t.Errorf("missing documents: %+v; want warnings %q", r, want)
+	if r.Status != StatusWarning || !slices.Equal(r.Problems, want) {
+		t.Errorf("missing documents: %+v; want warnings %+v", r, want)
 	}
 	e.Worktree = worktree
-	if r := checkProfileDocs(context.Background(), e); len(r.Problems) != 1 || r.Problems[0].Message != want[0] {
-		t.Errorf("for %s only: %+v; want %q", worktree, r, want[0])
+	if r := checkProfileDocs(context.Background(), e); !slices.Equal(r.Problems, want[:1]) {
+		t.Errorf("for %s only: %+v; want %+v", worktree, r, want[0])
 	}
 }

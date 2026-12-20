@@ -81,8 +81,9 @@ type signInDetail struct {
 // account's folder variable, as the billing check before every launch does
 // (P9): a subscription account must be signed in with its subscription, an
 // API-billed one signed in at all. The API-billing variables are left to the
-// api_keys check. An account the accounts check refuses, or whose CLI isn't
-// installed, is not run: those checks report it.
+// api_keys check. Each runs on the CLI a run launches (agentcli.Resolve), the
+// one tool.<provider> reports. An account the accounts check refuses, or
+// whose CLI isn't installed, is not run: those checks report it.
 func checkSignIns(ctx context.Context, e Env) Result {
 	all, err := accounts.Load(e.Home)
 	if err != nil {
@@ -97,11 +98,11 @@ func checkSignIns(ctx context.Context, e Env) Result {
 			d.Billing = accounts.BillingSubscription
 		}
 		name := fmt.Sprintf("%s %d", a.Provider, a.N)
-		executable, found := tool{name: a.Provider}.executable(e)
+		resolved, resolveErr := agentcli.Resolve(ctx, a.Provider, e.Getenv)
 		switch {
 		case a.N > 1 && !agentcli.MultiAccount(a.Provider):
 			d.Status, d.Detail = StatusSkipped, "refused until the pinned CLI is qualified for several accounts: the accounts check reports it"
-		case !found:
+		case resolveErr != nil:
 			d.Status, d.Detail = StatusSkipped, a.Provider+" is not installed: tool."+a.Provider+" reports it"
 		default:
 			api := d.Billing == accounts.BillingAPI
@@ -112,13 +113,19 @@ func checkSignIns(ctx context.Context, e Env) Result {
 				env = selection.CleanEnv(env, false)
 			}
 			env = append(env, "PATH="+e.Getenv("PATH"), "HOME="+e.Getenv("HOME"))
-			status := selection.RunStatusWith(map[string]string{a.Provider: executable})
+			status := selection.RunStatusWith(map[string]string{a.Provider: resolved.Path})
 			_, err := selection.CheckBillingOn(ctx, a.Provider, env, a.Env(), api, status)
 			var be *selection.BillingError
 			switch {
 			case errors.As(err, &be):
+				// Signing in fixes only a sign-in the CLI reported; a CLI
+				// that gives no status document needs the pinned build.
+				fix := fmt.Sprintf("prodcaptain account login %s %d", a.Provider, a.N)
+				if be.NoStatus {
+					fix = InstallCLIFix(a.Provider)
+				}
 				d.Status, d.Detail = StatusProblem, be.Reason
-				res.Problems = append(res.Problems, Problem{Message: name + ": " + be.Reason, Fix: fmt.Sprintf("prodcaptain account login %s %d", a.Provider, a.N)})
+				res.Problems = append(res.Problems, Problem{Message: name + ": " + be.Reason, Fix: fix})
 			case err != nil:
 				d.Status, d.Detail = StatusProblem, err.Error()
 				res.Problems = append(res.Problems, Problem{Message: name + ": " + err.Error(), Fix: InstallCLIFix(a.Provider)})
@@ -137,17 +144,6 @@ func checkSignIns(ctx context.Context, e Env) Result {
 	return res
 }
 
-// executable is the agent CLI a status command runs, as agentcli.Executable
-// finds it, and whether there is one: an override, ProdCaptain's copy, or the
-// CLI on PATH.
-func (t tool) executable(e Env) (string, bool) {
-	path := agentcli.Executable(t.name, e.Getenv)
-	if path != t.name {
-		return path, true
-	}
-	return lookPath(t.name, e.Getenv("PATH"))
-}
-
 // checkAPIKeys reports the API-billing variables that are set: every agent
 // launch refuses them, unless the project's profile sets
 // billing.allow_api_billing (P9). Whether a project allows it is the
@@ -158,8 +154,8 @@ func checkAPIKeys(_ context.Context, e Env) Result {
 		return ok("no API-billing variable is set")
 	}
 	return problem(StatusWarning,
-		"API-billing variables are set: "+strings.Join(set, ", ")+". Every agent launch refuses them, unless the project's profile sets billing.allow_api_billing",
-		"unset "+strings.Join(set, " ")+" to run on your subscriptions, or set billing.allow_api_billing in the profile of each project that may bill the API")
+		"API-billing variables are set: "+strings.Join(set, ", ")+". Every agent launch refuses them, unless the project's profile sets billing.allow_api_billing, which a project that may bill the API sets instead of unsetting them",
+		"unset "+strings.Join(set, " "))
 }
 
 // skillVersion is a skill's version: X.Y.Z.
@@ -207,7 +203,11 @@ func skillProblems(content fs.FS, name string) []string {
 		return []string{"no SKILL.md: " + err.Error()}
 	}
 	var out []string
-	front := frontMatter(text)
+	front, closed := frontMatter(text)
+	if !closed {
+		// Without both delimiters, nothing in it can be read.
+		return []string{"its SKILL.md has no front matter between two --- lines"}
+	}
 	if front["name"] != name {
 		out = append(out, fmt.Sprintf("its front matter names %q, not its folder's name %q", front["name"], name))
 	}
@@ -222,27 +222,35 @@ func skillProblems(content fs.FS, name string) []string {
 		if r.Optional {
 			continue
 		}
+		if strings.TrimSpace(r.Path) == "" {
+			out = append(out, "it requires an empty path")
+			continue
+		}
 		p := path.Join(dir, r.Path)
 		if path.IsAbs(r.Path) || !strings.HasPrefix(p, "skills/") {
 			out = append(out, fmt.Sprintf("it requires %s, which is outside the shipped skills", r.Path))
 			continue
 		}
-		if _, err := fs.Stat(content, p); err != nil {
-			out = append(out, fmt.Sprintf("it requires %s, and %s is not shipped", r.Path, p))
+		if info, err := fs.Stat(content, p); err != nil || !info.Mode().IsRegular() {
+			out = append(out, fmt.Sprintf("it requires %s, and %s is not shipped as a file", r.Path, p))
 		}
 	}
 	return out
 }
 
 // frontMatter is the top-level "key: value" lines of a SKILL.md's front
-// matter, each value unquoted. Nested and list lines are left out.
-func frontMatter(text []byte) map[string]string {
+// matter, each value unquoted, and whether the front matter has both its
+// delimiters. Nested and list lines are left out.
+func frontMatter(text []byte) (map[string]string, bool) {
 	out := map[string]string{}
 	rest, ok := strings.CutPrefix(strings.ReplaceAll(string(text), "\r\n", "\n"), "---\n")
 	if !ok {
-		return out
+		return out, false
 	}
-	front, _, _ := strings.Cut(rest, "\n---")
+	front, _, ok := strings.Cut(rest, "\n---")
+	if !ok {
+		return out, false
+	}
 	for _, line := range strings.Split(front, "\n") {
 		if line == "" || line[0] == ' ' || line[0] == '\t' || line[0] == '-' {
 			continue
@@ -251,11 +259,12 @@ func frontMatter(text []byte) map[string]string {
 			out[k] = strings.Trim(strings.TrimSpace(v), `"'`)
 		}
 	}
-	return out
+	return out, true
 }
 
 // checkProfileDocs: each contract document a valid profile names by role
-// exists in its worktree. A missing one is a warning: a project being set up
+// exists in its worktree, as a folder for the adr_dir role and a file for
+// every other. A missing one is a warning: a project being set up
 // writes its documents as it goes. A profile the profiles check finds a
 // problem with is left to it. With e.Worktree set, only the profile naming
 // that checkout is read.
@@ -287,10 +296,10 @@ func checkProfileDocs(_ context.Context, e Env) Result {
 		}
 		for _, d := range pr.Docs {
 			docs++
-			if _, err := os.Stat(filepath.Join(p.Worktree, filepath.FromSlash(d.Path))); err != nil {
+			if why := docMissing(p.Worktree, d); why != "" {
 				res.Problems = append(res.Problems, Problem{
-					Message: fmt.Sprintf("profile %s: its %s document %s is missing from %s", p.ID, d.Role, d.Path, p.Worktree),
-					Fix:     fmt.Sprintf("restore %s in %s, or correct its path under context.docs in %s", d.Path, p.Worktree, p.Path),
+					Message: fmt.Sprintf("profile %s: its %s document %s %s %s; if the path is wrong, correct it under context.docs in %s", p.ID, d.Role, d.Path, why, p.Worktree, p.Path),
+					Fix:     fmt.Sprintf("restore %s in %s", d.Path, p.Worktree),
 				})
 			}
 		}
@@ -302,4 +311,19 @@ func checkProfileDocs(_ context.Context, e Env) Result {
 		res.Summary = fmt.Sprintf("%d contract documents in %d profiles, each present", docs, len(ps))
 	}
 	return res
+}
+
+// docMissing says why the document d is not present in worktree, or "" when
+// it is: an adr_dir role's path is a folder (profile.Doc), any other a file.
+func docMissing(worktree string, d profile.Doc) string {
+	info, err := os.Stat(filepath.Join(worktree, filepath.FromSlash(d.Path)))
+	switch {
+	case err != nil:
+		return "is missing from"
+	case d.Role == "adr_dir" && !info.IsDir():
+		return "is not a folder in"
+	case d.Role != "adr_dir" && !info.Mode().IsRegular():
+		return "is not a file in"
+	}
+	return ""
 }

@@ -342,6 +342,10 @@ func declaresModule(path, module string) (bool, error) {
 // every editing run at its start (ADR-014).
 const SandboxCheck = "sandbox"
 
+// sandboxBrokenFix is the fix for a boundary the self-test didn't show holds.
+const sandboxBrokenFix = "checks can't run until every boundary holds: read the self-test's detail (prodcaptain doctor --json); a probe it calls inconclusive, such as the network probe with no network, needs running again where it can complete; " +
+	"a boundary the sandbox let through is a ProdCaptain issue to report, with this macOS version and that detail (ADR-014)"
+
 // checkSandbox is the sandbox self-test: it probes the check sandbox's six
 // boundaries. A seatbelt that can't apply, or a boundary that didn't hold, is
 // a problem, so checks never run unsandboxed: it fails closed.
@@ -365,9 +369,7 @@ func checkSandbox(ctx context.Context, e Env) Result {
 	}
 	var res Result
 	if len(broken) > 0 {
-		res = problem(StatusProblem, "the check sandbox let through, or could not show it denies: "+strings.Join(broken, ", "),
-			"checks can't run until every boundary holds: read the self-test's detail (prodcaptain doctor --json); a probe it calls inconclusive, such as the network probe with no network, needs running again where it can complete; "+
-				"a boundary the sandbox let through is a ProdCaptain issue to report, with this macOS version and that detail (ADR-014)")
+		res = problem(StatusProblem, "the check sandbox let through, or could not show it denies: "+strings.Join(broken, ", "), sandboxBrokenFix)
 	} else {
 		res = ok(fmt.Sprintf("the seatbelt holds its %d boundaries", len(bounds)))
 	}
