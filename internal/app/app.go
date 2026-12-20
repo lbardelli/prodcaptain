@@ -263,18 +263,14 @@ func (a *app) dispatch(args []string) (any, error) {
 // problem with its fix. A problem fails the command, with the report as the
 // error's detail; a warning does not.
 //
-// A problem with ProdCaptain's home is reported alone: the other checks read
-// and write under that home, so they don't run until it is fixed.
+// A problem with ProdCaptain's home doesn't stop it: the checks that read or
+// write under that home are reported as not run, and the others still run.
 func (a *app) doctor() (any, error) {
 	home, err := a.resolveHome()
 	if err != nil {
 		return nil, err
 	}
-	e := a.doctorEnv(home, "")
-	rep, _ := doctor.Default.Prerequisites(context.Background(), e, []string{doctor.HomeCheck})
-	if rep.Problems == 0 {
-		rep = doctor.Default.Doctor(context.Background(), e)
-	}
+	rep := doctor.Default.Doctor(context.Background(), a.doctorEnv(home, ""))
 	for _, c := range rep.Checks {
 		a.checkResult(c)
 	}

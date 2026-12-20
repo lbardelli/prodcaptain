@@ -1,13 +1,20 @@
 package app
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+
+	"prodcaptain/internal/doctor"
+	"prodcaptain/internal/factory/sandbox"
 )
 
 // tree lists every entry under root, so a test can tell that a refused
@@ -31,7 +38,9 @@ func tree(t *testing.T, root string) []string {
 // homeRefusal runs commands that write under ProdCaptain's home, and one that
 // only reads it, with vars, and checks that each refuses as invalid input
 // with every phrase in want, writing nothing under the folders in watch.
-// doctor reports the same problem, with the same fix, as its home check.
+// doctor reports the same problem, with the same fix, as its home check; it
+// reports each check that reads or writes under the home as not run, giving
+// that problem, and still runs the others.
 func homeRefusal(t *testing.T, vars map[string]string, watch []string, want ...string) {
 	t.Helper()
 	before := map[string][]string{}
@@ -44,6 +53,7 @@ func homeRefusal(t *testing.T, vars map[string]string, watch []string, want ...s
 		{"account", "status"},
 		{"profile", "show"},
 		{"runs"},
+		{"check", "x"},
 	} {
 		code, stdout, _ := invoke(t, "darwin", "arm64", vars, "", append(args, "--json")...)
 		d := decode(t, stdout)
@@ -62,7 +72,13 @@ func homeRefusal(t *testing.T, vars map[string]string, watch []string, want ...s
 		}
 	}
 
-	code, stdout, _ := invoke(t, "darwin", "arm64", vars, "", "doctor", "--json")
+	var out bytes.Buffer
+	code := run([]string{"doctor", "--json"}, &out, io.Discard, env{goos: "darwin", goarch: "arm64", getenv: func(k string) string { return vars[k] },
+		// The real seatbelt can't nest where the test runs, as in TestDoctor.
+		sandboxSelfTest: func(context.Context) ([]sandbox.Boundary, error) {
+			return []sandbox.Boundary{{Name: "network", Held: true}}, nil
+		}})
+	stdout := out.String()
 	d := decode(t, stdout)
 	if code != 1 || d.Error == nil || d.Error.Kind != KindSetupProblem {
 		t.Fatalf("doctor: exit %d, %s; want exit 1 and %s", code, stdout, KindSetupProblem)
@@ -71,6 +87,7 @@ func homeRefusal(t *testing.T, vars map[string]string, watch []string, want ...s
 		Checks []struct {
 			ID       string `json:"id"`
 			Status   string `json:"status"`
+			Summary  string `json:"summary"`
 			Problems []struct {
 				Message string `json:"message"`
 				Fix     string `json:"fix"`
@@ -80,12 +97,35 @@ func homeRefusal(t *testing.T, vars map[string]string, watch []string, want ...s
 	if err := json.Unmarshal(d.Error.Detail, &rep); err != nil {
 		t.Fatal(err)
 	}
-	if len(rep.Checks) != 1 || rep.Checks[0].ID != "home" || rep.Checks[0].Status != "problem" || len(rep.Checks[0].Problems) == 0 {
-		t.Fatalf("doctor reported %+v; want the home check alone, as a problem", rep.Checks)
+	var ids []string
+	for _, c := range rep.Checks {
+		ids = append(ids, c.ID)
+	}
+	if want := doctor.Default.IDs(false); !reflect.DeepEqual(ids, want) {
+		t.Fatalf("doctor reported the checks %v; want every check, %v", ids, want)
+	}
+	home := rep.Checks[slices.Index(ids, "home")]
+	if home.Status != "problem" || len(home.Problems) == 0 {
+		t.Fatalf("doctor's home check: %+v; want a problem", home)
+	}
+	// The checks that read or write under ProdCaptain's home, and how doctor
+	// reports each one it doesn't run: the newer-release check as the
+	// "couldn't check" warning a failed check gives (SEC-2).
+	usesHome := map[string]string{"tool.claude": "skipped", "tool.codex": "skipped", "profiles": "skipped",
+		"leak_check": "skipped", "cli.newer_release": "warning", "accounts": "skipped"}
+	for _, c := range rep.Checks {
+		notRun := strings.Contains(c.Summary, "until the home check's problem is fixed: "+home.Summary)
+		switch status, ok := usesHome[c.ID]; {
+		case c.ID == "home":
+		case ok && (c.Status != status || !notRun):
+			t.Errorf("doctor's %s check: %s, %q; want %s, not run because of the home problem %q", c.ID, c.Status, c.Summary, status, home.Summary)
+		case !ok && notRun:
+			t.Errorf("doctor's %s check: %q; want it run, as it doesn't use ProdCaptain's home", c.ID, c.Summary)
+		}
 	}
 	_, refused, _ := invoke(t, "darwin", "arm64", vars, "", "runs", "--json")
 	msg := decode(t, refused).Error.Message
-	for _, p := range rep.Checks[0].Problems {
+	for _, p := range home.Problems {
 		if !strings.Contains(msg, p.Message+": "+p.Fix) {
 			t.Errorf("doctor's problem %q with fix %q is not the refusal %q", p.Message, p.Fix, msg)
 		}

@@ -21,6 +21,11 @@ func (a *app) check(args []string) (any, error) {
 	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
 		return nil, errf(KindInvalidInput, "usage: prodcaptain check <id> [--json]")
 	}
+	// The runner writes its record under ProdCaptain's home: refuse an unsafe
+	// one first (P5).
+	if _, err := a.home(); err != nil {
+		return nil, err
+	}
 	dir := a.env.dir
 	if dir == "" {
 		var err error

@@ -70,7 +70,13 @@ type Check struct {
 	// RunOnly marks a check that only a run needs, such as a clean worktree:
 	// preflight.run runs it when asked, and doctor never does.
 	RunOnly bool
-	Run     func(ctx context.Context, e Env) Result
+	// UsesHome marks a check that reads or writes under ProdCaptain's home.
+	// When the home check finds a problem, doctor doesn't run it (P5).
+	UsesHome bool
+	// NotRun is the result doctor gives a UsesHome check it doesn't run,
+	// given the home check's problem; nil is StatusSkipped, naming it.
+	NotRun func(why string) Result
+	Run    func(ctx context.Context, e Env) Result
 }
 
 // Registry is an ordered set of checks with unique IDs.
@@ -125,14 +131,18 @@ func (r *Registry) Run(ctx context.Context, e Env, ids []string) ([]Result, erro
 	}
 	results := make([]Result, 0, len(checks))
 	for _, c := range checks {
-		res := c.Run(ctx, e)
-		res.ID = c.ID
-		if res.Problems == nil {
-			res.Problems = []Problem{}
-		}
-		results = append(results, res)
+		results = append(results, finish(c, c.Run(ctx, e)))
 	}
 	return results, nil
+}
+
+// finish gives res its check's ID and a non-nil problem list.
+func finish(c Check, res Result) Result {
+	res.ID = c.ID
+	if res.Problems == nil {
+		res.Problems = []Problem{}
+	}
+	return res
 }
 
 // Report is what doctor found.
@@ -170,10 +180,38 @@ func (r *Registry) CheckPrerequisites(ids []string) error {
 	return nil
 }
 
-// Doctor runs every check that is not run-only.
+// Doctor runs every check that is not run-only. When the home check finds a
+// problem, a check that reads or writes under ProdCaptain's home doesn't run
+// (P5): it is reported as not run, with that problem as the reason. Every
+// other check still runs, so doctor lists every problem it can (J1.2).
 func (r *Registry) Doctor(ctx context.Context, e Env) Report {
-	results, _ := r.Run(ctx, e, r.IDs(false)) // every ID is registered
+	var home *Result
+	if c, ok := r.Lookup(HomeCheck); ok {
+		res := finish(c, c.Run(ctx, e))
+		home = &res
+	}
+	var results []Result
+	for _, c := range r.checks {
+		switch {
+		case c.RunOnly:
+		case c.ID == HomeCheck:
+			results = append(results, *home)
+		case c.UsesHome && home != nil && home.Status == StatusProblem:
+			results = append(results, finish(c, notRun(c, home.Summary)))
+		default:
+			results = append(results, finish(c, c.Run(ctx, e)))
+		}
+	}
 	return newReport(results)
+}
+
+// notRun is the result of a UsesHome check doctor doesn't run, because of
+// the home check's problem, why.
+func notRun(c Check, why string) Result {
+	if c.NotRun != nil {
+		return c.NotRun(why)
+	}
+	return Result{Status: StatusSkipped, Summary: "not run, as it reads or writes under ProdCaptain's home, until the home check's problem is fixed: " + why}
 }
 
 func newReport(results []Result) Report {
@@ -197,15 +235,16 @@ func newDefault() *Registry {
 	r.Add(Check{ID: "platform", Run: checkPlatform})
 	r.Add(Check{ID: HomeCheck, Run: checkHome})
 	for _, t := range tools {
-		r.Add(Check{ID: "tool." + t.name, Run: t.check})
+		// An agent CLI's check looks for ProdCaptain's copy under its home.
+		r.Add(Check{ID: "tool." + t.name, UsesHome: t.pin != "", Run: t.check})
 	}
 	r.Add(Check{ID: GHAuthCheck, Run: ghScope("repo", "every GitHub read and write")})
 	r.Add(Check{ID: GHProjectCheck, Run: ghScope("project", "placing issues on a GitHub Project")})
-	r.Add(Check{ID: "profiles", Run: checkProfiles})
-	r.Add(Check{ID: "leak_check", Run: checkLeak})
+	r.Add(Check{ID: "profiles", UsesHome: true, Run: checkProfiles})
+	r.Add(Check{ID: "leak_check", UsesHome: true, Run: checkLeak})
 	r.Add(Check{ID: SandboxCheck, Run: checkSandbox})
-	r.Add(Check{ID: NewerReleaseCheck, Run: checkNewerRelease})
-	r.Add(Check{ID: AccountsCheck, Run: checkAccounts})
+	r.Add(Check{ID: NewerReleaseCheck, UsesHome: true, NotRun: newerReleaseNotRun, Run: checkNewerRelease})
+	r.Add(Check{ID: AccountsCheck, UsesHome: true, Run: checkAccounts})
 	r.Add(Check{ID: "worktree.clean", RunOnly: true, Run: checkCleanWorktree})
 	r.Add(Check{ID: RequiredChecksCheck, RunOnly: true, Run: checkRequiredChecks})
 	r.Add(Check{ID: ContractsCheck, RunOnly: true, Run: checkContracts})
