@@ -352,7 +352,7 @@ When an agent stops because its account hit its usage limit, the run parks as `q
   - **Codex:** `codex exec` reports a limit only as text ("hit your usage limit", "out of credits" or "spend cap"). ProdCaptain then asks the same account for its limits with `codex app-server`, under the same sign-in, which reads them and uses no quota. The quota is confirmed when Codex says ordinary usage is no longer allowed, or that a limit was reached; the reset time is the latest among its windows at 100 %.
 - **A limit only the text reports.** Claude's "hit your … limit" with no result, or a Codex text that its account doesn't confirm, also parks as `quota`, with no reset time: the reason says the CLI couldn't confirm it. Check the account's usage yourself.
 - **Never quota.** Overload, server errors, sign-in failures, temporary throttling and "exceeded retry limit … 429" fail the step as any other agent failure does.
-- **Resuming.** After the reset, `prodcaptain resume <run>`: the step runs again in a new session. While the limit still holds, the run parks again.
+- **Resuming.** After the reset, `prodcaptain resume <run>`: the step runs again from the start, as for any resume. It never reattaches to a conversation its stopped attempt started: a `session: new` step, or the first step of a named session, starts a new one, and a step that continues an earlier conversation (`resume`, `inherit` or a named session) continues the one the completed steps left. While the limit still holds, the run parks again.
 
 ### Agents, billing and the worktree
 

@@ -22,6 +22,7 @@ type readOnlyRunner struct {
 	work     func(worktree string)
 	tools    string // the init event's tools, as JSON
 	result   string // the result event
+	exit     int    // the exit code
 }
 
 func (r *readOnlyRunner) RunAgent(o *AgentProcessOptions) (ProcessResult, error) {
@@ -30,7 +31,7 @@ func (r *readOnlyRunner) RunAgent(o *AgentProcessOptions) (ProcessResult, error)
 		r.work(r.worktree)
 	}
 	stdout := `{"type":"system","subtype":"init","tools":` + r.tools + "}\n" + r.result + "\n"
-	return ProcessResult{Started: true, Stdout: stdout}, nil
+	return ProcessResult{Started: true, Stdout: stdout, ExitCode: r.exit}, nil
 }
 
 const readOnlyTools = `["Read","Grep","Glob","StructuredOutput"]`
@@ -128,6 +129,41 @@ func TestReadOnlyStep(t *testing.T) {
 			}
 			if !os.IsNotExist(readErr) {
 				t.Errorf("a failed read-only step left an answer: %q", got)
+			}
+		})
+	}
+}
+
+// R1-2: a read-only session that hit its account's usage limit and also
+// changed the worktree fails on the change, never as quota, so the run fails
+// instead of parking to resume past the write; the same limit with no change
+// is still quota.
+func TestReadOnlyStepQuotaWithAWriteFails(t *testing.T) {
+	limited := `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1797627600,"rateLimitType":"seven_day"}}` + "\n" +
+		`{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"api_error","api_error_status":429,"api_error":"usage_limit_reached","result":"limit"}`
+	for _, tc := range []struct {
+		name  string
+		write bool
+		kind  model.FailureKind
+	}{
+		{"with a write", true, model.FailureInfrastructure},
+		{"without one", false, model.FailureQuota},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step, ctx, _ := readOnlyStep(t)
+			runner := readOnlyRunner{tools: readOnlyTools, result: limited, exit: 1, worktree: ctx.WorkingDir}
+			if tc.write {
+				runner.work = func(w string) { _ = os.WriteFile(filepath.Join(w, "x.md"), []byte("x\n"), 0o600) }
+			}
+			outcome, err := runClassified(ctx, func() (StepOutcome, error) { return ExecuteAgentStep(step, ctx, &runner, &mockLogger{}) })
+			if err != nil || outcome != OutcomeFailed {
+				t.Fatalf("outcome %s, %v; want failed", outcome, err)
+			}
+			if ctx.StepFailure.Kind != tc.kind {
+				t.Fatalf("failure kind %q, want %q", ctx.StepFailure.Kind, tc.kind)
+			}
+			if tc.write && (ctx.LastFailure == nil || !strings.Contains(ctx.LastFailure.Stderr, "permission_violation: the worktree's git status changed")) {
+				t.Fatalf("failure %+v; want the worktree change named", ctx.LastFailure)
 			}
 		})
 	}
