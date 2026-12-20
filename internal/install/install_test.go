@@ -532,10 +532,16 @@ func TestPathGuardRefusesSignInAndPathFolders(t *testing.T) {
 			if r.Status != Refused || !strings.Contains(r.Reason, tc.reason) {
 				t.Fatalf("Install = %+v, want refused with %q", r, tc.reason)
 			}
-			// Nothing at all was written, not even tmp/ or its lock, and
-			// every sentinel is as it was.
-			for _, c := range changes(before, m.snapshot(t)) {
-				t.Errorf("the refused install %s", c)
+			// With ProdCaptain's folder in a protected one, nothing at all
+			// was written, not even tmp/ or its lock. The version folder is
+			// checked after the "already installed" check, which takes the
+			// lock first, so there only tmp/ and its lock are new.
+			if tc.name == "the version folder on PATH" {
+				m.untouched(t, before)
+			} else {
+				for _, c := range changes(before, m.snapshot(t)) {
+					t.Errorf("the refused install %s", c)
+				}
 			}
 			if _, err := os.Stat(filepath.Join(m.home, "cli")); err == nil {
 				t.Errorf("the refused install made %s", filepath.Join(m.home, "cli"))
@@ -586,15 +592,29 @@ func TestPruneKeepsPinnedAndUnfinishedRunsVersions(t *testing.T) {
 	if err := os.MkdirAll(codexOld, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	keep := map[string]bool{VersionFolder(m.home, filepath.Join(dirs["2.1.300"], "claude")): true}
+	// One unfinished run records the copy's own path; another records a link
+	// on PATH that resolves into a copy.
+	link := filepath.Join(m.pathDir, "claude")
+	if err := os.Symlink(filepath.Join(dirs["2.1.200"], "claude"), link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirs["2.1.200"], "claude"), []byte("claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keep := map[string]bool{}
+	for _, path := range []string{filepath.Join(dirs["2.1.300"], "claude"), link} {
+		for _, dir := range VersionFolders(m.home, path) {
+			keep[dir] = true
+		}
+	}
 	removed, err := in.Prune(keep)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{dirs["2.1.200"], codexOld}; !slices.Equal(removed, want) {
+	if want := []string{codexOld}; !slices.Equal(removed, want) {
 		t.Errorf("Prune removed %v, want %v", removed, want)
 	}
-	for _, v := range []string{"2.1.332", "2.1.300"} {
+	for _, v := range []string{"2.1.332", "2.1.300", "2.1.200"} {
 		if _, err := os.Stat(dirs[v]); err != nil {
 			t.Errorf("Prune removed %s: %v", dirs[v], err)
 		}
@@ -694,6 +714,13 @@ func TestNoDeleteOrMoveTakesAProtectedFolder(t *testing.T) {
 			rel, _ := filepath.Rel(m.home, filepath.Join(old, "bin"))
 			return filepath.Join(alias, rel), filepath.Join(old, "bin")
 		},
+		"bin/ is a link, reached through a link from outside": func(t *testing.T, m *machine, old string) (string, string) {
+			alias := filepath.Join(m.root, "bin-alias")
+			if err := os.Symlink(filepath.Join(old, "bin"), alias); err != nil {
+				t.Fatal(err)
+			}
+			return alias, filepath.Join(old, "bin")
+		},
 	} {
 		t.Run("--prune of a version where "+name+" on PATH", func(t *testing.T) {
 			t.Parallel()
@@ -761,6 +788,24 @@ func TestNoDeleteOrMoveTakesAProtectedFolder(t *testing.T) {
 		}
 	})
 
+	t.Run("a working copy whose bin/ is on PATH is already installed", func(t *testing.T) {
+		t.Parallel()
+		m := newMachine(t)
+		archive := tarball(t, codexPackage("0.177.4"))
+		in, _ := m.codexInstaller(t, codexPin(archive), archive, sum(archive))
+		if r := in.Install(context.Background(), "codex"); r.Status != Installed {
+			t.Fatalf("Install = %+v, want installed", r)
+		}
+		m.env["PATH"] = filepath.Join(agentcli.VersionDir(m.home, "codex", "0.177.4"), "bin") + ":" + m.env["PATH"]
+		before := m.snapshot(t)
+		if r := in.Install(context.Background(), "codex"); r.Status != AlreadyInstalled {
+			t.Errorf("a second Install = %+v, want already installed", r)
+		}
+		for _, c := range changes(before, m.snapshot(t)) {
+			t.Errorf("the second install %s", c)
+		}
+	})
+
 	t.Run("a rename whose destination holds a PATH folder", func(t *testing.T) {
 		t.Parallel()
 		m := newMachine(t)
@@ -807,26 +852,91 @@ func TestNoDeleteOrMoveTakesAProtectedFolder(t *testing.T) {
 // refused install leaves nothing new under cli/.
 func TestAFailedPlacementLeavesNoNewFolder(t *testing.T) {
 	t.Parallel()
-	m := newMachine(t)
-	g, err := newGuard(m.home, m.getenv)
-	if err != nil {
-		t.Fatal(err)
+	for name, pathDir := range map[string]func(m *machine) string{
+		"": func(*machine) string { return "" },
+		" with a PATH folder not made yet under cli/claude/": func(m *machine) string { return filepath.Join(agentcli.VersionDir(m.home, "claude", "2.1.300"), "bin") },
+	} {
+		t.Run("a failed placement"+name, func(t *testing.T) {
+			t.Parallel()
+			m := newMachine(t)
+			if dir := pathDir(m); dir != "" {
+				m.env["PATH"] = dir + ":" + m.env["PATH"]
+			}
+			g, err := newGuard(m.home, m.getenv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tmp := filepath.Join(tmpDir(m.home), "install-x")
+			if err := g.mkdirAll(tmp); err != nil {
+				t.Fatal(err)
+			}
+			before := m.snapshot(t)
+			// No staged copy exists, so the final rename fails after cli/
+			// and cli/claude/ were made for it.
+			in := &Installer{Home: m.home, Getenv: m.getenv}
+			err = in.place(g, tmp, filepath.Join(tmp, "copy"), agentcli.VersionDir(m.home, "claude", "2.1.332"))
+			if err == nil || !strings.Contains(err.Error(), "put the copy in place") {
+				t.Fatalf("place = %v, want the rename to fail", err)
+			}
+			for _, c := range changes(before, m.snapshot(t)) {
+				t.Errorf("the failed placement %s", c)
+			}
+		})
 	}
-	tmp := filepath.Join(tmpDir(m.home), "install-x")
-	if err := g.mkdirAll(tmp); err != nil {
-		t.Fatal(err)
-	}
-	before := m.snapshot(t)
-	// No staged copy exists, so the final rename fails after cli/ and
-	// cli/claude/ were made for it.
-	in := &Installer{Home: m.home, Getenv: m.getenv}
-	err = in.place(g, tmp, filepath.Join(tmp, "copy"), agentcli.VersionDir(m.home, "claude", "2.1.332"))
-	if err == nil || !strings.Contains(err.Error(), "put the copy in place") {
-		t.Fatalf("place = %v, want the rename to fail", err)
-	}
-	for _, c := range changes(before, m.snapshot(t)) {
-		t.Errorf("the failed placement %s", c)
-	}
+}
+
+// A copy an install moved aside and never put back, as after a crash, goes
+// back to its version folder at the next start; once that folder is filled,
+// it is deleted with its temp folder.
+func TestAMovedAsideCopyIsPutBack(t *testing.T) {
+	t.Parallel()
+	archive := tarball(t, codexPackage("0.177.4"))
+
+	t.Run("its version folder is empty", func(t *testing.T) {
+		t.Parallel()
+		m := newMachine(t)
+		in, stub := m.codexInstaller(t, codexPin(archive), archive, sum(archive))
+		if r := in.Install(context.Background(), "codex"); r.Status != Installed {
+			t.Fatalf("Install = %+v, want installed", r)
+		}
+		calls := len(stub.Calls(t))
+		dir := agentcli.VersionDir(m.home, "codex", "0.177.4")
+		crashed := filepath.Join(tmpDir(m.home), tempPrefix+"codex-0.177.4-0123456789abcdef")
+		if err := os.Mkdir(crashed, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(dir, filepath.Join(crashed, replacedName)); err != nil {
+			t.Fatal(err)
+		}
+		if r := in.Install(context.Background(), "codex"); r.Status != AlreadyInstalled {
+			t.Errorf("Install = %+v, want already installed: the copy is put back", r)
+		}
+		if got := len(stub.Calls(t)); got != calls {
+			t.Errorf("gh ran %d more times; the copy put back needs no download", got-calls)
+		}
+		if _, err := os.Stat(crashed); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the crashed install's temp folder is still there: %v", err)
+		}
+	})
+
+	t.Run("its version folder is filled", func(t *testing.T) {
+		t.Parallel()
+		m := newMachine(t)
+		in, _ := m.codexInstaller(t, codexPin(archive), archive, sum(archive))
+		if r := in.Install(context.Background(), "codex"); r.Status != Installed {
+			t.Fatalf("Install = %+v, want installed", r)
+		}
+		crashed := filepath.Join(tmpDir(m.home), tempPrefix+"codex-0.177.4-0123456789abcdef")
+		if err := os.MkdirAll(filepath.Join(crashed, replacedName), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if r := in.Install(context.Background(), "codex"); r.Status != AlreadyInstalled {
+			t.Errorf("Install = %+v, want already installed", r)
+		}
+		if _, err := os.Stat(crashed); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the crashed install's temp folder is still there: %v", err)
+		}
+	})
 }
 
 // A link that leaves the folder on its way is refused even when the route

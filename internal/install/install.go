@@ -48,7 +48,10 @@ const (
 	sumsCap     = 1 << 20 // the most bytes of Codex's checksums file
 	lockName    = "install-cli.lock"
 	tempPrefix  = "install-"
-	noFollow    = syscall.O_NOFOLLOW
+	// replacedName is where, in its temp folder, an install keeps the
+	// broken copy it moved aside until the new copy is in place.
+	replacedName = "replaced"
+	noFollow     = syscall.O_NOFOLLOW
 )
 
 // codexRequired are the files a Codex package must hold.
@@ -116,9 +119,7 @@ func (in *Installer) install(ctx context.Context, pin agentcli.Pin) (path, statu
 	}
 	dir := agentcli.VersionDir(in.Home, pin.Provider, pin.Version)
 	entry := filepath.Join(dir, agentcli.CopyEntrypoint(pin.Provider))
-	// The guard refuses the version folder before anything is written or
-	// downloaded, so a refusal leaves the machine as it was.
-	if err := errors.Join(g.check(entry), g.check(tmpDir(in.Home))); err != nil {
+	if err := g.check(tmpDir(in.Home)); err != nil {
 		return "", "", err
 	}
 	unlock, err := in.lock(g)
@@ -133,17 +134,25 @@ func (in *Installer) install(ctx context.Context, pin agentcli.Pin) (path, statu
 	if err != nil {
 		return "", "", err
 	}
-	defer func() { _ = g.removeAll(tmp) }()
+	defer func() {
+		// A copy moved aside that couldn't be moved back stays, for the
+		// next start's cleanTemp to put back.
+		if _, err := os.Lstat(filepath.Join(tmp, replacedName)); err == nil {
+			return
+		}
+		_ = g.removeAll(tmp)
+	}()
 
 	// 1. Already installed: the version folder has its install.json, and the
-	// copy reports the pinned version.
+	// copy reports the pinned version. Nothing is written there, so a PATH
+	// folder inside a working copy, such as its bin/, doesn't stop it.
 	if in.working(ctx, g, tmp, dir, pin) {
 		return entry, AlreadyInstalled, nil
 	}
 	// The copy will fill the version folder: refuse before any download
-	// when a sign-in or PATH folder lies inside it, such as a codex-path/ on
-	// PATH before the copy exists.
-	if err := g.checkTree(dir); err != nil {
+	// when it is in a sign-in or PATH folder, or one lies inside it, such
+	// as a codex-path/ on PATH before the copy exists.
+	if err := errors.Join(g.check(entry), g.checkTree(dir)); err != nil {
 		return "", "", err
 	}
 	stage := filepath.Join(tmp, "copy")
@@ -221,11 +230,47 @@ func (in *Installer) cleanTemp(g *guard) error {
 		return err
 	}
 	for _, e := range entries {
-		if e.IsDir() && strings.HasPrefix(e.Name(), tempPrefix) {
-			if err := g.removeAll(filepath.Join(tmpDir(in.Home), e.Name())); err != nil {
-				return err
-			}
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), tempPrefix) {
+			continue
 		}
+		tmp := filepath.Join(tmpDir(in.Home), e.Name())
+		if err := in.putBack(g, tmp); err != nil {
+			return err
+		}
+		if err := g.removeAll(tmp); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// putBack moves a copy that an install moved aside into tmp, and never put
+// back, to its version folder, unless that folder was filled since.
+func (in *Installer) putBack(g *guard, tmp string) error {
+	aside := filepath.Join(tmp, replacedName)
+	if _, err := os.Lstat(aside); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	// The temp folder is install-<provider>-<version>-<random>.
+	name := strings.TrimPrefix(filepath.Base(tmp), tempPrefix)
+	provider, rest, ok1 := strings.Cut(name, "-")
+	cut := strings.LastIndex(rest, "-")
+	if !ok1 || cut <= 0 {
+		return fmt.Errorf("refused: %s holds a copy moved aside, but its name doesn't say whose; move it to its version folder under %s, or delete it", aside, agentcli.CLIDir(in.Home))
+	}
+	dir := agentcli.VersionDir(in.Home, provider, rest[:cut])
+	if _, err := os.Lstat(dir); err == nil {
+		return nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := g.mkdirAll(filepath.Dir(dir)); err != nil {
+		return err
+	}
+	if err := g.rename(aside, dir); err != nil {
+		return fmt.Errorf("move the copy kept in %s back to %s: %w", aside, dir, err)
 	}
 	return nil
 }
@@ -317,7 +362,7 @@ func (in *Installer) place(g *guard, tmp, stage, dir string) (err error) {
 	}
 	aside := ""
 	if _, err := os.Lstat(dir); err == nil {
-		aside = filepath.Join(tmp, "replaced")
+		aside = filepath.Join(tmp, replacedName)
 		if err := g.rename(dir, aside); err != nil {
 			return fmt.Errorf("move the broken copy aside: %w", err)
 		}
@@ -326,9 +371,17 @@ func (in *Installer) place(g *guard, tmp, stage, dir string) (err error) {
 	}
 	if err := g.rename(stage, dir); err != nil {
 		if aside != "" {
-			_ = g.rename(aside, dir)
+			if backErr := g.rename(aside, dir); backErr != nil {
+				return fmt.Errorf("put the copy in place: %w; moving the old copy back failed too (%v): it is kept in %s, and the next install-cli moves it back", err, backErr, aside)
+			}
 		}
 		return fmt.Errorf("put the copy in place: %w", err)
+	}
+	if aside != "" {
+		// The new copy is in place: the broken one can go. If it can't,
+		// the next start's cleanTemp deletes it, since its version folder
+		// is filled.
+		_ = g.removeAll(aside)
 	}
 	return nil
 }
@@ -589,6 +642,29 @@ func (in *Installer) Prune(keep map[string]bool) ([]string, error) {
 	}
 	slices.Sort(removed)
 	return removed, nil
+}
+
+// VersionFolders are the version folders under home's cli/ that a run's
+// recorded executable at path needs: the one path lies in, and the one it
+// resolves into, as when path is a link on PATH to ProdCaptain's copy. Each is
+// named under home's own cli/.
+func VersionFolders(home, path string) []string {
+	var out []string
+	if dir := VersionFolder(home, path); dir != "" {
+		out = append(out, dir)
+	}
+	realHome, err1 := filepath.EvalSymlinks(home)
+	real, err2 := filepath.EvalSymlinks(path)
+	if err1 != nil || err2 != nil {
+		return out
+	}
+	if dir := VersionFolder(realHome, real); dir != "" {
+		rel, err := filepath.Rel(realHome, dir)
+		if err == nil && !slices.Contains(out, filepath.Join(home, rel)) {
+			out = append(out, filepath.Join(home, rel))
+		}
+	}
+	return out
 }
 
 // VersionFolder is the version folder under home's cli/ that holds path, or

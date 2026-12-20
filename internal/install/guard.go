@@ -31,18 +31,57 @@ type forbiddenDir struct {
 }
 
 // names is every place a delete or move must leave alone to keep path
-// working: path as given and resolved, and each step on the way to it (path
-// and each of its parents) where that step sits once its own parent
-// resolves. A step that is a link is caught there, even when the folder it
-// leads to lies elsewhere.
+// working: path as given, and each step the system takes to reach it, where
+// that step sits. Links are followed one step at a time, as the system does,
+// and the steps inside each link's target are recorded too, so a link on the
+// way is caught wherever it lies, even when the folder it leads to lies
+// elsewhere. The last step is where path resolves; once a step doesn't
+// exist, the rest of the path is recorded as it is.
 func names(path string) []string {
-	path = filepath.Clean(path)
-	out := []string{path, realPath(path)}
-	for step := path; filepath.Dir(step) != step; step = filepath.Dir(step) {
-		out = append(out, filepath.Join(realPath(filepath.Dir(step)), filepath.Base(step)))
+	out := []string{filepath.Clean(path)}
+	var walk func(path string, links int)
+	walk = func(path string, links int) {
+		if links > maxLinks {
+			return
+		}
+		parts := strings.Split(path, string(filepath.Separator))
+		cur := string(filepath.Separator)
+		for i, part := range parts {
+			switch part {
+			case "", ".":
+				continue
+			case "..":
+				cur = filepath.Dir(cur)
+				continue
+			}
+			step := filepath.Join(cur, part)
+			out = append(out, step)
+			info, err := os.Lstat(step)
+			if err != nil {
+				out = append(out, filepath.Join(step, filepath.Join(parts[i+1:]...)))
+				return
+			}
+			if info.Mode()&fs.ModeSymlink != 0 {
+				target, err := os.Readlink(step)
+				if err != nil {
+					return
+				}
+				if !filepath.IsAbs(target) {
+					target = cur + string(filepath.Separator) + target
+				}
+				walk(target+string(filepath.Separator)+strings.Join(parts[i+1:], string(filepath.Separator)), links+1)
+				return
+			}
+			cur = step
+		}
 	}
+	walk(path, 0)
 	return out
 }
+
+// maxLinks is how many links names follows for one path, as the system's
+// own limit on a loop of links.
+const maxLinks = 40
 
 // newGuard is the guard for ProdCaptain's folder home, with the sign-in folders
 // and PATH that getenv gives.
@@ -157,9 +196,11 @@ func (g *guard) checkTree(path string) error {
 }
 
 // removeEmptyDir removes path if it is an empty folder, and leaves anything
-// else as it is.
+// else as it is. An empty folder holds no sign-in or PATH folder, so only
+// path itself is checked: a PATH folder named inside it, not made yet,
+// doesn't stop it.
 func (g *guard) removeEmptyDir(path string) error {
-	if err := g.checkTree(path); err != nil {
+	if err := g.check(path); err != nil {
 		return err
 	}
 	return syscall.Rmdir(path)

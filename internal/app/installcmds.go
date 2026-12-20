@@ -89,7 +89,7 @@ func (a *app) installCLI(args []string) (any, error) {
 }
 
 // unfinishedCLIs are the version folders under home's cli/ that an unfinished
-// run's pins name: --prune keeps them.
+// run's pins name, or that a CLI they name resolves into: --prune keeps them.
 func unfinishedCLIs(home string) (map[string]bool, error) {
 	infos, err := runs.List(home)
 	if err != nil {
@@ -105,7 +105,7 @@ func unfinishedCLIs(home string) (map[string]bool, error) {
 			return nil, fmt.Errorf("run %s: %w", info.ID, err)
 		}
 		for _, c := range pins.CLIs {
-			if dir := install.VersionFolder(home, c.Path); dir != "" {
+			for _, dir := range install.VersionFolders(home, c.Path) {
 				keep[dir] = true
 			}
 		}
