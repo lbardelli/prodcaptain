@@ -120,6 +120,20 @@ func TestQuotaTextOnlyStops(t *testing.T) {
 		}
 	}
 
+	// R3-1: a line longer than the stream scanner reads, such as a large tool
+	// output, does not hide the turn.failed after it.
+	t.Run("codex: after an oversized line", func(t *testing.T) {
+		ran := stubCodexProbe(t, codexprobe.Result{Detail: "ordinaryUsageAllowed is null"}, nil)
+		big := `{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"` + strings.Repeat("x", streamScanBufferMax) + `"}}` + "\n"
+		q, ok := codex.ClassifyQuota(1, big+codexFailed("You've hit your usage limit."), "")
+		if !ok || q.Structured {
+			t.Fatalf("ClassifyQuota = %+v, %t; want a text-only quota", q, ok)
+		}
+		if codex.ConfirmQuota(context.Background(), nil, "codex", q); len(*ran) == 0 {
+			t.Fatal("the probe was not asked")
+		}
+	})
+
 	for _, tt := range []struct {
 		name   string
 		result codexprobe.Result

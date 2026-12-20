@@ -67,18 +67,19 @@ func (a *CodexAdapter) ConfirmQuota(ctx context.Context, run SupervisedRun, exec
 }
 
 // codexTurnFailedMessage is the message of the stream's last turn.failed
-// event.
+// event. The stream is already in memory, and lines are read with no length
+// limit, so no oversized line before the failure, such as a large tool
+// output, can hide it.
 func codexTurnFailedMessage(stdout string) (string, bool) {
 	message, found := "", false
-	scanner := newStreamScanner(strings.NewReader(stdout))
-	for scanner.Scan() {
+	for _, line := range strings.Split(stdout, "\n") {
 		var event struct {
 			Type  string `json:"type"`
 			Error *struct {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
-		if json.Unmarshal(scanner.Bytes(), &event) != nil || event.Type != "turn.failed" || event.Error == nil {
+		if json.Unmarshal([]byte(strings.TrimSuffix(line, "\r")), &event) != nil || event.Type != "turn.failed" || event.Error == nil {
 			continue
 		}
 		message, found = event.Error.Message, true

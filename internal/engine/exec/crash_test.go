@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -249,6 +250,37 @@ func (a *textQuotaAdapter) ConfirmQuota(ctx context.Context, run agentcli.Superv
 	return q
 }
 
+// launchRecorder answers every agent launch with result and records it,
+// however many there are, so a test can count them after the invocation. The
+// shared invocationRecordingRunner sends each launch on a channel, which a
+// launch beyond its capacity would block.
+type launchRecorder struct {
+	mu       sync.Mutex
+	launches []AgentProcessOptions
+	result   ProcessResult
+}
+
+func (r *launchRecorder) RunShell(string, bool, string) (ProcessResult, error) {
+	return ProcessResult{}, nil
+}
+
+func (r *launchRecorder) RunScript(string, []byte, bool, string) (ProcessResult, error) {
+	return ProcessResult{}, nil
+}
+
+func (r *launchRecorder) RunAgent(options *AgentProcessOptions) (ProcessResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.launches = append(r.launches, *options)
+	return r.result, nil
+}
+
+func (r *launchRecorder) recorded() []AgentProcessOptions {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.launches)
+}
+
 // A text-only quota is confirmed by the adapter, which asks the account of
 // the turn: the CLI the turn ran, run as the turn's child is, with its
 // environment and supervision. A structured quota needs no confirmation. A
@@ -274,7 +306,7 @@ func TestInvokeAgentQuotaConfirmation(t *testing.T) {
 			if tt.stop {
 				adapter.stop = cancel
 			}
-			runner := &invocationRecordingRunner{options: make(chan AgentProcessOptions, 2), result: ProcessResult{Started: true, ExitCode: 1, Stdout: tt.stdout}}
+			runner := &launchRecorder{result: ProcessResult{Started: true, ExitCode: 1, Stdout: tt.stdout}}
 			supervision := AgentProcessSupervision{ProcessGroup: true, TerminationGrace: time.Second}
 			got, err := InvokeAgent(&AgentInvocation{
 				Context: ctx, Adapter: adapter, Args: []string{"/cli/codex", "exec"}, CLI: "codex", Workdir: "/work",
@@ -290,23 +322,24 @@ func TestInvokeAgentQuotaConfirmation(t *testing.T) {
 			if tt.wantInterrupted && got.Crashed {
 				t.Fatal("a stopped step was recorded as a crash")
 			}
-			// The launches are counted before they are read, so a missing one
-			// fails here instead of blocking the test.
-			launches := 1
+			// Every launch is recorded, so a missing one or an extra one fails
+			// here, at once.
+			launches := runner.recorded()
+			want := 1
 			if tt.ran {
-				launches = 2
+				want = 2
 			}
-			if n := len(runner.options); n != launches {
-				t.Fatalf("%d launches (the turn, then the probe), want %d; confirmed %q", n, launches, adapter.confirmed)
+			if len(launches) != want {
+				t.Fatalf("%d launches (the turn, then the probe), want %d; confirmed %q", len(launches), want, adapter.confirmed)
 			}
-			turn := <-runner.options
+			turn := launches[0]
 			if !tt.ran {
 				if adapter.confirmed != nil {
 					t.Fatalf("a structured quota was confirmed again: %q", adapter.confirmed)
 				}
 				return
 			}
-			probe := <-runner.options
+			probe := launches[1]
 			if !slices.Equal(adapter.confirmed, []string{"/cli/codex"}) || !slices.Equal(probe.Args, []string{"/cli/codex", "app-server"}) || probe.Stdin == nil {
 				t.Fatalf("ConfirmQuota got %q, ran %q; want the turn's CLI, with the probe's input", adapter.confirmed, probe.Args)
 			}
