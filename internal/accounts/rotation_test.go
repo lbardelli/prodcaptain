@@ -7,6 +7,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -108,8 +110,21 @@ func TestSwitchRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(marks) != 1 || marks[0] != (accounts.Exhausted{Provider: accounts.Claude, N: 1, Until: resetAt, ResetKnown: true}) {
+	known := accounts.Exhausted{Provider: accounts.Claude, N: 1, Until: resetAt, ResetKnown: true}
+	if len(marks) != 1 || marks[0] != known {
 		t.Fatalf("quota.json = %+v; want claude account 1 exhausted until %s", marks, resetAt)
+	}
+
+	// Another run then hits a limit on account 1 with no reset time: the
+	// known reset is kept, not shortened to UnknownReset, and it is the one
+	// that run's switch names.
+	other := newRun(t, sub(1), sub(2))
+	sw = switchFrom(t, m, other, 1, accounts.Limit{Structured: true, Evidence: "limit"}, false)
+	if sw.To != 2 || !strings.Contains(sw.Reason, "resets at "+resetAt.Format(time.RFC3339)) {
+		t.Fatalf("switch after a limit with no reset = %+v; want account 2, naming account 1's known reset %s", sw, resetAt)
+	}
+	if marks, err = accounts.ReadQuota(m.prodcaptain); err != nil || len(marks) != 1 || marks[0] != known {
+		t.Fatalf("quota.json after a limit with no reset = %+v (%v); want the known mark %+v kept", marks, err, known)
 	}
 }
 
@@ -149,9 +164,15 @@ func TestNoAccountLeftParks(t *testing.T) {
 		t.Fatalf("a run with no account left recorded %+v", c)
 	}
 
-	// With only unknown resets left, none is named.
+	// With only unknown resets left, none is named. (On this machine account
+	// 1 keeps its known reset, so a machine of its own.)
+	fresh := newMachine(t)
+	unknown := accounts.Limit{Structured: true, Evidence: "limit"}
+	if sw := switchFrom(t, fresh, newRun(t, sub(3), sub(1)), 3, unknown, false); sw.To != 1 {
+		t.Fatalf("the first switch on a fresh machine = %+v; want account 1", sw)
+	}
 	lone := newRun(t, sub(1), sub(3))
-	if sw := switchFrom(t, m, lone, 1, accounts.Limit{Structured: true, Evidence: "limit"}, false); sw.To != 0 || !sw.ResetsAt.IsZero() {
+	if sw := switchFrom(t, fresh, lone, 1, unknown, false); sw.To != 0 || !sw.ResetsAt.IsZero() {
 		t.Fatalf("switch with only unknown resets = %+v; want none and no reset", sw)
 	}
 }
@@ -172,17 +193,23 @@ func TestAPIBilledSkippedWithoutAllow(t *testing.T) {
 }
 
 // quota.json is shared across runs under its flock: runs that mark accounts
-// at once each keep their mark, and a mark that has expired is dropped.
+// at once each keep their mark, a mark of an account no run touches is kept
+// while it holds, and one that has expired is dropped.
 func TestQuotaJSONSharedLock(t *testing.T) {
 	m := newMachine(t)
 	path := accounts.QuotaFile(m.prodcaptain)
-	expired := `{"accounts": [{"provider": "codex", "n": 3, "until": "` + now.Add(-time.Minute).Format(time.RFC3339) + `", "reset_known": true}]}`
-	write(t, path, expired)
+	last := accounts.MaxPerProvider
+	// The workers mark accounts 1 to last-1 only: codex's last account has
+	// expired, and claude's holds for last hours.
+	held := accounts.Exhausted{Provider: accounts.Claude, N: last, Until: now.Add(time.Duration(last) * time.Hour), ResetKnown: true}
+	seed := `{"accounts": [{"provider": "codex", "n": ` + strconv.Itoa(last) + `, "until": "` + now.Add(-time.Minute).Format(time.RFC3339) + `", "reset_known": true},
+  {"provider": "claude", "n": ` + strconv.Itoa(last) + `, "until": "` + held.Until.Format(time.RFC3339) + `", "reset_known": true}]}`
+	write(t, path, seed)
 
 	var wg sync.WaitGroup
 	errs := make(chan error, 2*accounts.MaxPerProvider*5)
 	for _, provider := range accounts.Providers {
-		for n := 1; n <= accounts.MaxPerProvider; n++ {
+		for n := 1; n < last; n++ {
 			for range 5 {
 				run := newRun(t, sub(1), sub(2), sub(3))
 				wg.Go(func() {
@@ -204,13 +231,19 @@ func TestQuotaJSONSharedLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(marks) != 2*accounts.MaxPerProvider {
-		t.Fatalf("quota.json = %+v; want each of the %d accounts once", marks, 2*accounts.MaxPerProvider)
+	if len(marks) != 2*(last-1)+1 {
+		t.Fatalf("quota.json = %+v; want each of the %d marked accounts once, and claude account %d's held mark", marks, 2*(last-1), last)
 	}
 	for _, e := range marks {
+		if e.Provider == accounts.Codex && e.N == last {
+			t.Errorf("quota.json kept %+v; want the expired mark dropped", e)
+		}
 		if !e.Until.Equal(now.Add(time.Duration(e.N)*time.Hour)) || !e.ResetKnown {
 			t.Errorf("mark %+v; want until %d h from now", e, e.N)
 		}
+	}
+	if !slices.Contains(marks, held) {
+		t.Errorf("quota.json = %+v; want the held mark %+v kept", marks, held)
 	}
 	if _, err := os.Stat(path + ".lock"); err != nil {
 		t.Fatalf("the lock beside quota.json: %v", err)

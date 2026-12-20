@@ -11,6 +11,7 @@ import (
 	"prodcaptain/internal/app"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/profile"
+	"prodcaptain/internal/runs"
 )
 
 // onTwoAccounts gives the project's Claude Code a second account, with its
@@ -68,7 +69,27 @@ func TestResumeOnAccountRecorded(t *testing.T) {
 		t.Fatalf("refused resumes recorded %+v, or changed the state", c)
 	}
 
-	again := p.ok(t, "resume", r.ID, "--from", "read-only/draft", "--account", "2", "--wait").Result.Info
+	// Account 2 is signed in with an API key while account 1 is on its
+	// subscription: account 2's own sign-in check refuses the launch. Once
+	// account 2 is back on its subscription, the resume launches on it.
+	apiBilled := filepath.Join(folder, "api-billed")
+	write(t, apiBilled, "", 0o600)
+	refused := p.prodcaptain(t, "resume", r.ID, "--from", "read-only/draft", "--account", "2", "--wait")
+	if refused.Error != nil {
+		t.Fatalf("resume on an API-billed account 2 = %+v; want the run to fail at the billing check", refused.Error)
+	}
+	want(t, refused.Result.Info, runs.Failed, "read-only/draft", "authMethod api_key")
+	if got := p.recordedAccounts(t); len(got) != 1 {
+		t.Fatalf("the drafter ran with CLAUDE_CONFIG_DIR %q while account 2 is API-billed; want no launch", got)
+	}
+	if log := p.launches(t); !strings.HasPrefix(log[len(log)-1], "status claude\n") || entryAccount(log[len(log)-1]) != folder {
+		t.Fatalf("the last entry is %q; want the refusing sign-in status check, on account 2's folder %s", log[len(log)-1], folder)
+	}
+	if err := os.Remove(apiBilled); err != nil {
+		t.Fatal(err)
+	}
+
+	again := p.ok(t, "resume", r.ID, "--wait").Result.Info
 	want(t, again, string(model.ParkBlocked), "read-only/handoff", "the inputs are missing")
 	if got := p.recordedAccounts(t); len(got) != 2 || got[1] != folder {
 		t.Fatalf("the drafter ran with CLAUDE_CONFIG_DIR %q; want account 2's folder %s the second time", got, folder)

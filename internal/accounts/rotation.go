@@ -98,10 +98,18 @@ func SwitchAccount(home string, getenv func(string) string, runDir, provider str
 	}
 	var exhausted []Exhausted
 	err = updateQuota(home, getenv, func(doc *quotaDoc) {
-		doc.Accounts = slices.DeleteFunc(doc.Accounts, func(e Exhausted) bool {
-			return !e.Until.After(now) || (e.Provider == provider && e.N == from)
-		})
-		doc.Accounts = append(doc.Accounts, mark)
+		doc.Accounts = slices.DeleteFunc(doc.Accounts, func(e Exhausted) bool { return !e.Until.After(now) })
+		i := slices.IndexFunc(doc.Accounts, func(e Exhausted) bool { return e.Provider == provider && e.N == from })
+		switch {
+		case i < 0:
+			doc.Accounts = append(doc.Accounts, mark)
+		case doc.Accounts[i].ResetKnown && !mark.ResetKnown:
+			// A limit with no reset time doesn't shorten a reset the CLI
+			// reported for the account, maybe in another run.
+			mark = doc.Accounts[i]
+		default:
+			doc.Accounts[i] = mark
+		}
 		exhausted = slices.Clone(doc.Accounts)
 	})
 	if err != nil {

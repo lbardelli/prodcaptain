@@ -119,6 +119,15 @@ printf '%s\n' "$@" | grep -q 'was interrupted when the account hit its usage lim
 echo '# Topic' >> docs/research/topic.md
 ` + done
 	p := newProject(t, work)
+	// P9 compares the model and effort of both launches: pin them, so a
+	// launch without them can't pass as the same.
+	profilePath := filepath.Join(p.home(), "projects", "demo.json")
+	prof, err := os.ReadFile(profilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const docs = `"context": {"docs": []},`
+	write(t, profilePath, strings.Replace(string(prof), docs, docs+` "roles": {"implementer": {"model": "opus", "effort": "high"}},`, 1), 0o600)
 	p, folders := p.withAccounts(t, 1)
 	r := p.run(t, "--wait")
 	want(t, r, runs.Completed, "", "", "")
@@ -144,9 +153,9 @@ echo '# Topic' >> docs/research/topic.md
 		}
 		return ""
 	}
-	for _, name := range []string{"--model", "--effort"} {
-		if flag(first, name) != flag(second, name) {
-			t.Errorf("%s was %q on account 1 and %q on account 2; want the same", name, flag(first, name), flag(second, name))
+	for name, pinned := range map[string]string{"--model": "opus", "--effort": "high"} {
+		if flag(first, name) != pinned || flag(second, name) != pinned {
+			t.Errorf("%s was %q on account 1 and %q on account 2; want the pinned %q on both", name, flag(first, name), flag(second, name), pinned)
 		}
 	}
 	if s1, s2 := flag(first, "--session-id"), flag(second, "--session-id"); s1 == "" || s2 == "" || s1 == s2 || strings.Contains(second, "--resume") {
