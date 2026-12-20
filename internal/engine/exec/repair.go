@@ -310,7 +310,7 @@ func executeCheckWithRepair(step *model.Step, ctx *model.ExecutionContext, runne
 	}
 
 	frame := &model.RepairFrame{
-		CheckID: checkID, Form: string(step.Repair.Form()), Target: step.Repair.Rerun,
+		CheckID: checkID, OwnerPrefix: owningPrefix, Form: string(step.Repair.Form()), Target: step.Repair.Rerun,
 		Phase: model.RepairPhaseChecking, Budget: step.Repair.Budget(), RangeCaptures: step.Repair.RangeCaptures,
 		StartedAt: startTime,
 	}

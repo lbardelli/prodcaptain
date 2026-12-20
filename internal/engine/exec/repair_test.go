@@ -534,6 +534,9 @@ func TestRerunReplayStopsOnQuotaInsideContainer(t *testing.T) {
 			{ID: "inner", Session: model.SessionNew, ContinueOnFailure: true, Steps: []model.Step{agent("a", false)}},
 			agent("b", false),
 		}}},
+		// The member shares the owning check's ID, which validation allows
+		// across scopes; the group must not take itself for the owner.
+		{"tolerated group with a member named like the check", model.Step{ID: "work", Session: model.SessionNew, ContinueOnFailure: true, Steps: []model.Step{agent("check", false), agent("b", false)}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			useQuotaClaudeAdapter(t)
@@ -562,8 +565,18 @@ func TestRerunReplayStopsOnQuotaInsideContainer(t *testing.T) {
 // repair attempt of the scope that owns the check: with budget left, the
 // replay is armed again from the rerun target and the check runs again.
 func TestRerunReplayRetriesOtherFailureInsideGroup(t *testing.T) {
+	// "check" shares the owning check's ID, which validation allows across
+	// scopes; the replay is still armed by the scope that owns the check.
+	for _, first := range []string{"a", "check"} {
+		t.Run(first, func(t *testing.T) {
+			retryOtherFailureInsideGroup(t, first)
+		})
+	}
+}
+
+func retryOtherFailureInsideGroup(t *testing.T, first string) {
 	work := model.Step{ID: "work", Session: model.SessionNew, Steps: []model.Step{
-		{ID: "a", Mode: model.ModeAutonomous, Prompt: "a", Session: model.SessionNew},
+		{ID: first, Mode: model.ModeAutonomous, Prompt: "a", Session: model.SessionNew},
 		{ID: "b", Mode: model.ModeAutonomous, Prompt: "b", Session: model.SessionNew},
 	}}
 	outcome, runner, ctx := runReplayedContainer(t, work, []ProcessResult{

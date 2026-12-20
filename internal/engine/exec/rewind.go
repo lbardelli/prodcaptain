@@ -350,6 +350,17 @@ func inReplay(ctx *model.ExecutionContext, basePath []model.NestingSegment) bool
 // through. Only a blocking outcome inside a replay range counts as a failed
 // repair attempt; a replayed step whose own flow control tolerates its
 // failure proceeds through ordinary sequencing instead.
+// ownsRepairFrame reports whether the scope at basePath holds frame's check,
+// by the check's audit prefix, so a nested step that only shares the check's
+// ID is not taken for it. A frame saved before the prefix was recorded is
+// matched by the check's ID alone, as before.
+func ownsRepairFrame(frame *model.RepairFrame, basePath []model.NestingSegment) bool {
+	if frame.OwnerPrefix == "" {
+		return true
+	}
+	return audit.BuildPrefix(nestingSegmentsToAuditInfo(basePath), frame.CheckID) == frame.OwnerPrefix
+}
+
 // replayOpen reports whether ctx or an enclosing scope is replaying a
 // rerun-form repair cycle.
 func replayOpen(ctx *model.ExecutionContext) bool {
@@ -479,7 +490,7 @@ func AfterStepDispatch(ctx *model.ExecutionContext, steps []model.Step, i int, b
 	// group nested in the replay range shares the frame, but it leaves the
 	// failure to that scope, as a loop or sub-workflow body does.
 	var checkStep *model.Step
-	if inReplay(ctx, basePath) {
+	if inReplay(ctx, basePath) && ownsRepairFrame(ctx.RepairFrame, basePath) {
 		if idx := indexOfStep(steps, ctx.RepairFrame.CheckID); idx >= 0 {
 			checkStep = &steps[idx]
 		}
