@@ -449,11 +449,8 @@ func (a *ClaudeAdapter) SessionExists(sessionID, workdir string, env []string) b
 	if sessionID == "" {
 		return false
 	}
-	config, err := claudeConfigDir(env)
-	if err != nil {
-		return false
-	}
 	dir := workdir
+	var err error
 	if dir == "" {
 		dir, err = os.Getwd()
 		if err != nil {
@@ -465,7 +462,10 @@ func (a *ClaudeAdapter) SessionExists(sessionID, workdir string, env []string) b
 		return false
 	}
 	encoded := claudePathUnsafeRe.ReplaceAllString(abs, "-")
-	path := filepath.Join(config, "projects", encoded, sessionID+".jsonl")
+	_, path, err := claudeSignInPath(env, "projects", encoded, sessionID+".jsonl")
+	if err != nil {
+		return false
+	}
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
 }

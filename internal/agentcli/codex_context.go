@@ -39,12 +39,12 @@ func codexContext(stdout string, uc UsageContext) (*model.ContextMeasurement, *m
 	if session == "" {
 		return unavailableCodexContext(model.UnavailableNoUsageEvent), unavailableCodexRequests(model.UnavailableCodexRolloutNotFound)
 	}
-	home, err := codexHome(uc.Env)
+	home, sessions, err := codexSignInPath(uc.Env, "sessions")
 	if err != nil {
 		return unavailableCodexContext(model.UnavailableCodexRolloutNotFound), unavailableCodexRequests(model.UnavailableCodexRolloutNotFound)
 	}
-	path := findCodexRollout(filepath.Join(home, "sessions"), session)
-	if path == "" {
+	path := findCodexRollout(sessions, session)
+	if path == "" || checkSignInRead("codex", home, path) != nil {
 		return unavailableCodexContext(model.UnavailableCodexRolloutNotFound), unavailableCodexRequests(model.UnavailableCodexRolloutNotFound)
 	}
 	f, err := os.Open(path) // #nosec G304 -- located in the effective Codex sessions directory

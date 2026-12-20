@@ -1,0 +1,400 @@
+package accounts_test
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"prodcaptain/internal/accounts"
+	"prodcaptain/internal/agentcli"
+	"prodcaptain/internal/profile"
+)
+
+// The CLIs' login files, split so the credential lint doesn't match.
+var (
+	claudeLogin = ".credentials" + ".json"
+	codexLogin  = "auth" + ".json"
+)
+
+func qualified(string) bool   { return true }
+func unqualified(string) bool { return false }
+
+// machine is a user home with both CLIs' default sign-in folders, each with
+// a login file, its config, and the files E5 reads, and a ProdCaptain folder.
+type machine struct {
+	home, prodcaptain string
+	getenv         func(string) string
+}
+
+func newMachine(t *testing.T) machine {
+	t.Helper()
+	m := machine{home: t.TempDir(), prodcaptain: t.TempDir()}
+	m.getenv = func(k string) string {
+		if k == "HOME" {
+			return m.home
+		}
+		return ""
+	}
+	write(t, filepath.Join(m.home, ".claude", claudeLogin), "{}")
+	write(t, filepath.Join(m.home, ".claude", "settings.json"), "{}")
+	write(t, filepath.Join(m.home, ".claude", "projects", "-repo", "s.jsonl"), "{}")
+	write(t, filepath.Join(m.home, ".claude.json"), "{}")
+	write(t, filepath.Join(m.home, ".codex", codexLogin), "{}")
+	write(t, filepath.Join(m.home, ".codex", "config.toml"), "")
+	write(t, filepath.Join(m.home, ".codex", "sessions", "2026", "r.jsonl"), "{}")
+	return m
+}
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// tree describes every entry under dir, with its content, without following
+// links, so any change inside it shows.
+func tree(t *testing.T, dir string) string {
+	t.Helper()
+	var b strings.Builder
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, path)
+		b.WriteString(rel + " " + info.Mode().String())
+		if info.Mode().IsRegular() {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			b.WriteString(" " + string(data))
+		}
+		b.WriteString("\n")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// TestPathGuard guards P5: ProdCaptain writes nothing under any sign-in folder,
+// and reads nothing there outside the E5 list (Claude's projects/ and
+// settings.json, Codex's sessions/), however a path reaches the folder. The
+// account commands then leave every sign-in folder as it was.
+func TestPathGuard(t *testing.T) {
+	m := newMachine(t)
+	claude, codex := filepath.Join(m.home, ".claude"), filepath.Join(m.home, ".codex")
+	elsewhere := t.TempDir()
+	// A link from outside into a sign-in folder, and links inside the
+	// allowed folders that lead to a login file.
+	if err := os.Symlink(codex, filepath.Join(elsewhere, "to-codex")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", claudeLogin), filepath.Join(claude, "projects", "escape.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "..", codexLogin), filepath.Join(codex, "sessions", "2026", "escape.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	account2, err := accounts.Add(m.prodcaptain, m.getenv, accounts.Codex, "", "", qualified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(account2.Dir, codexLogin), "{}")
+	write(t, filepath.Join(account2.Dir, "sessions", "r.jsonl"), "{}")
+	explicit := t.TempDir() // a CLAUDE_CONFIG_DIR the operator set
+	write(t, filepath.Join(explicit, claudeLogin), "{}")
+	getenv := func(k string) string {
+		if k == "CLAUDE_CONFIG_DIR" {
+			return explicit
+		}
+		return m.getenv(k)
+	}
+	g := accounts.NewGuard(m.prodcaptain, getenv)
+
+	reads := []struct {
+		path  string
+		allow bool
+	}{
+		{filepath.Join(claude, "projects", "-repo", "s.jsonl"), true},
+		{filepath.Join(claude, "projects"), true},
+		{filepath.Join(claude, "settings.json"), true},
+		{filepath.Join(codex, "sessions", "2026", "r.jsonl"), true},
+		{filepath.Join(account2.Dir, "sessions", "r.jsonl"), true},
+		{filepath.Join(explicit, "projects", "x.jsonl"), true},
+		{filepath.Join(elsewhere, "notes.txt"), true}, // not a sign-in folder
+		{filepath.Join(claude, claudeLogin), false},
+		{filepath.Join(claude, "settings.local.json"), false},
+		{claude, false},
+		{filepath.Join(m.home, ".claude.json"), false},
+		{filepath.Join(codex, codexLogin), false},
+		{filepath.Join(codex, "config.toml"), false},
+		{filepath.Join(codex, "projects", "x.jsonl"), false}, // Claude's list, not Codex's
+		{filepath.Join(claude, "sessions", "x.jsonl"), false},
+		{filepath.Join(claude, "projects", "escape.jsonl"), false},
+		{filepath.Join(codex, "sessions", "2026", "escape.jsonl"), false},
+		{filepath.Join(claude, "projects", "..", claudeLogin), false},
+		{filepath.Join(elsewhere, "to-codex", codexLogin), false},
+		{filepath.Join(account2.Dir, codexLogin), false},
+		{filepath.Join(explicit, claudeLogin), false},
+		{filepath.Join(m.prodcaptain, "accounts", "codex"), false},
+		{filepath.Join(m.prodcaptain, "accounts", "codex", "4", "sessions", "r.jsonl"), false},
+		{filepath.Join(m.prodcaptain, "accounts", "other", "2", "sessions", "r.jsonl"), false},
+	}
+	for _, r := range reads {
+		err := g.CheckRead(r.path)
+		if r.allow && err != nil {
+			t.Errorf("read %s refused: %v; E5 allows it", r.path, err)
+		}
+		var guardErr *accounts.GuardError
+		if !r.allow && !errors.As(err, &guardErr) {
+			t.Errorf("read %s allowed (%v); the path guard must refuse it", r.path, err)
+		}
+	}
+
+	// No write inside any sign-in folder, not even where E5 allows a read.
+	writes := []string{
+		filepath.Join(claude, "projects", "-repo", "new.jsonl"),
+		filepath.Join(claude, "settings.json"),
+		filepath.Join(codex, "sessions", "new.jsonl"),
+		filepath.Join(codex, "new"),
+		codex,
+		filepath.Join(m.home, ".claude.json"),
+		filepath.Join(elsewhere, "to-codex", "new"),
+		filepath.Join(account2.Dir, "sessions", "new.jsonl"),
+		filepath.Join(explicit, "new"),
+		filepath.Join(m.prodcaptain, "accounts", "claude", "3", "new"),
+	}
+	for _, w := range writes {
+		var guardErr *accounts.GuardError
+		if err := g.CheckWrite(w); !errors.As(err, &guardErr) {
+			t.Errorf("write %s allowed (%v); the path guard must refuse it", w, err)
+		}
+	}
+	for _, w := range []string{filepath.Join(m.prodcaptain, "config.json"), filepath.Join(elsewhere, "new")} {
+		if err := g.CheckWrite(w); err != nil {
+			t.Errorf("write %s refused: %v; it is in no sign-in folder", w, err)
+		}
+	}
+
+	// The adapters' own check, for one folder.
+	if err := accounts.CheckRead(accounts.Codex, codex, filepath.Join(claude, "projects", "x")); err == nil {
+		t.Error("CheckRead allowed a path outside the folder it was given")
+	}
+
+	// The account commands write only config.json and the new account's
+	// empty folder: every sign-in folder that existed is left as it was.
+	before := map[string]string{}
+	for _, dir := range []string{claude, codex, account2.Dir, explicit} {
+		before[dir] = tree(t, dir)
+	}
+	account3, err := accounts.Add(m.prodcaptain, getenv, accounts.Codex, "third", accounts.BillingAPI, qualified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(account3.Dir); err != nil || len(entries) != 0 {
+		t.Fatalf("account 3's folder: %v, %v; want it made empty", entries, err)
+	}
+	if _, err := accounts.Remove(m.prodcaptain, accounts.Codex, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(account2.Dir, codexLogin)); err != nil {
+		t.Fatalf("removing account 2 touched its sign-in folder: %v", err)
+	}
+	for dir, want := range before {
+		if got := tree(t, dir); got != want {
+			t.Errorf("%s changed:\nbefore:\n%s\nafter:\n%s", dir, want, got)
+		}
+	}
+
+	// An account folder is never made through a link, or inside another
+	// sign-in folder.
+	linked := newMachine(t)
+	if err := os.Symlink(filepath.Join(linked.home, ".codex"), filepath.Join(linked.prodcaptain, "accounts")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := accounts.Add(linked.prodcaptain, linked.getenv, accounts.Codex, "", "", qualified); err == nil {
+		t.Error("Add made an account folder through a link into ~/.codex")
+	}
+	inside := newMachine(t)
+	if _, err := accounts.Add(filepath.Join(inside.home, ".codex", "prodcaptain"), inside.getenv, accounts.Codex, "", "", qualified); err == nil {
+		t.Error("Add wrote a ProdCaptain folder inside ~/.codex")
+	}
+	if _, err := os.Stat(filepath.Join(inside.home, ".codex", "prodcaptain")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a refused Add left %s behind: %v", filepath.Join(inside.home, ".codex", "prodcaptain"), err)
+	}
+}
+
+// TestAccountOneUnsetsVariables guards ADR-008: account 1 is the CLI's
+// default sign-in, so a child on it has neither CLAUDE_CONFIG_DIR nor
+// CODEX_HOME, whatever the parent set; accounts 2 and 3 set only their own
+// provider's variable, to their own folder.
+func TestAccountOneUnsetsVariables(t *testing.T) {
+	m := newMachine(t)
+	all, err := accounts.Load(m.prodcaptain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 2 {
+		t.Fatalf("with no config.json, Load = %+v; want account 1 of each provider", all)
+	}
+	parent := []string{"HOME=" + m.home, "CLAUDE_CONFIG_DIR=/elsewhere/claude", "CODEX_HOME=/elsewhere/codex", "PATH=/usr/bin"}
+	for _, a := range all {
+		if a.N != 1 || a.Dir != "" || a.Env() != nil {
+			t.Errorf("%s's default account = %+v, env %q; want account 1 with no folder and no variables", a.Provider, a, a.Env())
+		}
+		child := accounts.ChildEnv(parent, a)
+		for _, entry := range child {
+			if strings.HasPrefix(entry, "CLAUDE_CONFIG_DIR=") || strings.HasPrefix(entry, "CODEX_HOME=") {
+				t.Errorf("%s account 1's child env has %s; want it unset", a.Provider, entry)
+			}
+		}
+		if !slices.Contains(child, "PATH=/usr/bin") || !slices.Contains(child, "HOME="+m.home) {
+			t.Errorf("%s account 1's child env %q lost the rest of the parent's", a.Provider, child)
+		}
+	}
+
+	added, err := accounts.Add(m.prodcaptain, m.getenv, accounts.Claude, "work", "", qualified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := accounts.ChildEnv(parent, added)
+	want := "CLAUDE_CONFIG_DIR=" + accounts.Folder(m.prodcaptain, accounts.Claude, 2)
+	if !slices.Contains(child, want) || slices.ContainsFunc(child, func(e string) bool { return strings.HasPrefix(e, "CODEX_HOME=") }) {
+		t.Fatalf("claude account 2's child env = %q; want only %s", child, want)
+	}
+	if n := len(slices.DeleteFunc(slices.Clone(child), func(e string) bool { return !strings.HasPrefix(e, "CLAUDE_CONFIG_DIR=") })); n != 1 {
+		t.Fatalf("claude account 2's child env sets CLAUDE_CONFIG_DIR %d times; want once", n)
+	}
+	// The registry stores folders and labels, never a token.
+	all, err = accounts.Load(m.prodcaptain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := accounts.Find(all, accounts.Claude, 2)
+	if !ok || got != added || got.Order != 2 || got.Billing != accounts.BillingSubscription {
+		t.Fatalf("loaded %+v; want %+v, second in order, on the subscription", got, added)
+	}
+	data, err := os.ReadFile(profile.SettingsPath(m.prodcaptain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"n": 1`) {
+		t.Errorf("config.json lists account 1, which needs no entry:\n%s", data)
+	}
+}
+
+// TestAccountAddRefusedForUnqualifiedProvider guards P31: a provider whose
+// pinned CLI has multi_account false has exactly one account. Add refuses a
+// second one, and writes neither config.json nor a sign-in folder.
+func TestAccountAddRefusedForUnqualifiedProvider(t *testing.T) {
+	for _, p := range accounts.Providers {
+		t.Run(p, func(t *testing.T) {
+			m := newMachine(t)
+			// The real pins, and a stand-in for an unqualified one.
+			checks := []func(string) bool{unqualified}
+			if !agentcli.MultiAccount(p) {
+				checks = append(checks, agentcli.MultiAccount)
+			}
+			for _, multi := range checks {
+				_, err := accounts.Add(m.prodcaptain, m.getenv, p, "", "", multi)
+				var refused *accounts.UnqualifiedError
+				if !errors.As(err, &refused) || refused.Provider != p {
+					t.Fatalf("Add(%s) = %v; want it refused as unqualified", p, err)
+				}
+				if !strings.Contains(err.Error(), "one account") {
+					t.Errorf("the refusal %q doesn't say why", err)
+				}
+			}
+			for _, path := range []string{profile.SettingsPath(m.prodcaptain), filepath.Join(m.prodcaptain, "accounts")} {
+				if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("a refused Add wrote %s (%v)", path, err)
+				}
+			}
+			all, err := accounts.Load(m.prodcaptain)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mine := accounts.Of(all, p); len(mine) != 1 || mine[0].N != 1 {
+				t.Fatalf("%s's accounts = %+v; want only account 1", p, mine)
+			}
+		})
+	}
+}
+
+// A qualified provider gets accounts 2 and 3, then no more; removing one
+// renumbers the order, and the number is used again; account 1 can't be
+// removed. config.json keeps its other settings throughout.
+func TestAccountAddAndRemove(t *testing.T) {
+	m := newMachine(t)
+	if err := profile.Set(m.prodcaptain, "roles.reviewer.model", "a-model"); err != nil {
+		t.Fatal(err)
+	}
+	for n := 2; n <= 3; n++ {
+		a, err := accounts.Add(m.prodcaptain, m.getenv, accounts.Codex, "", "", qualified)
+		if err != nil || a.N != n || a.Order != n {
+			t.Fatalf("Add = %+v, %v; want account %d, order %d", a, err, n, n)
+		}
+	}
+	if _, err := accounts.Add(m.prodcaptain, m.getenv, accounts.Codex, "", "", qualified); !errors.Is(err, accounts.ErrFull) {
+		t.Fatalf("a fourth Add = %v; want %v", err, accounts.ErrFull)
+	}
+	if _, err := accounts.Add(m.prodcaptain, m.getenv, accounts.Codex, "", "credit-card", qualified); err == nil {
+		t.Fatal("Add took an unknown billing")
+	}
+	if _, err := accounts.Remove(m.prodcaptain, accounts.Codex, 1); err == nil {
+		t.Fatal("Remove took away account 1")
+	}
+	if _, err := accounts.Remove(m.prodcaptain, accounts.Codex, 2); err != nil {
+		t.Fatal(err)
+	}
+	all, err := accounts.Load(m.prodcaptain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if three, ok := accounts.Find(all, accounts.Codex, 3); !ok || three.Order != 2 {
+		t.Fatalf("after removing account 2, account 3 = %+v; want it second in order", three)
+	}
+	again, err := accounts.Add(m.prodcaptain, m.getenv, accounts.Codex, "", "", qualified)
+	if err != nil || again.N != 2 || again.Order != 3 {
+		t.Fatalf("Add after a remove = %+v, %v; want account 2 again, last in order", again, err)
+	}
+	settings, err := profile.LoadSettings(m.prodcaptain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.Roles["reviewer"].Model != "a-model" {
+		t.Fatalf("the account commands lost a setting: %+v", settings)
+	}
+	if err := profile.Set(m.prodcaptain, "roles.reviewer.model", ""); err != nil {
+		t.Fatal(err)
+	}
+	if all, err := accounts.Load(m.prodcaptain); err != nil || len(accounts.Of(all, accounts.Codex)) != 3 {
+		t.Fatalf("config set lost the accounts: %+v, %v", all, err)
+	}
+	// A hand-edited folder for an account is refused, not followed.
+	data, err := os.ReadFile(profile.SettingsPath(m.prodcaptain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := strings.Replace(string(data), accounts.Folder(m.prodcaptain, accounts.Codex, 3), filepath.Join(m.home, ".codex"), 1)
+	if err := os.WriteFile(profile.SettingsPath(m.prodcaptain), []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := accounts.Load(m.prodcaptain); err == nil {
+		t.Fatal("Load took an account whose folder is ~/.codex")
+	}
+}

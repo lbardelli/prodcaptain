@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"prodcaptain/internal/accounts"
 )
 
 // The sign-in folder variables (E5). Account 1 leaves them unset, so the CLI
@@ -50,6 +52,32 @@ func claudeConfigDir(env []string) (string, error) {
 // codexHome is the Codex sign-in folder of a child started with env.
 func codexHome(env []string) (string, error) {
 	return signInFolder(env, codexHomeEnv, ".codex")
+}
+
+// checkSignInRead is the path guard for a read of path inside folder, the
+// sign-in folder of provider (P5): only the reads E5 names pass.
+func checkSignInRead(provider, folder, path string) error {
+	return accounts.CheckRead(provider, folder, path)
+}
+
+// claudeSignInPath is rel inside the Claude sign-in folder of a child
+// started with env, with that folder, once the path guard allows reading it.
+func claudeSignInPath(env []string, rel ...string) (folder, path string, err error) {
+	if folder, err = claudeConfigDir(env); err != nil {
+		return "", "", err
+	}
+	path = filepath.Join(append([]string{folder}, rel...)...)
+	return folder, path, checkSignInRead(accounts.Claude, folder, path)
+}
+
+// codexSignInPath is rel inside the Codex sign-in folder of a child started
+// with env, with that folder, once the path guard allows reading it.
+func codexSignInPath(env []string, rel ...string) (folder, path string, err error) {
+	if folder, err = codexHome(env); err != nil {
+		return "", "", err
+	}
+	path = filepath.Join(append([]string{folder}, rel...)...)
+	return folder, path, checkSignInRead(accounts.Codex, folder, path)
 }
 
 // SignInFolderProbe is an optional extension of TurnDurabilityProbe for

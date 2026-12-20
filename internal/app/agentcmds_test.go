@@ -24,6 +24,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv(commandEnv) != "" {
 		os.Exit(Main(os.Args[1:], os.Stdout, os.Stderr))
 	}
+	if os.Getenv(fakeCLIEnv) != "" {
+		os.Exit(fakeCLI(os.Args[1:]))
+	}
 	os.Exit(m.Run())
 }
 

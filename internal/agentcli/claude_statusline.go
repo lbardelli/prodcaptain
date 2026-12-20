@@ -113,7 +113,11 @@ func resolveClaudeStatusLine(uc *UsageContext) (map[string]any, error) {
 	if root != work {
 		paths = append(paths, filepath.Join(work, ".claude", "settings.local.json"))
 	}
-	paths = append(paths, filepath.Join(work, ".claude", "settings.json"), filepath.Join(config, "settings.json"))
+	userSettings := filepath.Join(config, "settings.json")
+	if err := checkSignInRead("claude", config, userSettings); err != nil {
+		return nil, err
+	}
+	paths = append(paths, filepath.Join(work, ".claude", "settings.json"), userSettings)
 	var selected map[string]any
 	for _, path := range paths {
 		line, err := readClaudeStatusLine(path)

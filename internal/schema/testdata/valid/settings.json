@@ -3,5 +3,9 @@
     "implementer": {"model": "opus"},
     "reviewer": {"cli": "codex", "model": "gpt-5", "effort": "high"}
   },
-  "budgets": {"research": 1}
+  "budgets": {"research": 1},
+  "accounts": [
+    {"provider": "claude", "n": 1, "label": "mine", "billing": "subscription", "order": 1},
+    {"provider": "codex", "n": 2, "label": "work", "dir": "/Users/someone/.prodcaptain/accounts/codex/2", "billing": "subscription", "order": 2}
+  ]
 }
