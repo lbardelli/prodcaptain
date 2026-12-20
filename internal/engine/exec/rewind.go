@@ -499,6 +499,13 @@ type RewindOutcome struct {
 //     concluded (the check's own re-entry cleared or terminally failed the
 //     frame), it is restored to basePath.
 func AfterStepDispatch(ctx *model.ExecutionContext, steps []model.Step, i int, basePath []model.NestingSegment, outcome StepOutcome) (result RewindOutcome, absorbed bool) {
+	// A step the operator stopped, or a shutdown signal ended, is never a
+	// failed repair attempt: the abort reaches the sequencer as it is, so the
+	// run stops at the step and resume runs it again (J5.2). An abort from a
+	// park or a reached --until keeps the replay's handling.
+	if outcome == OutcomeAborted && ctx.Interrupted() {
+		return RewindOutcome{}, false
+	}
 	// Only the scope that holds the owning check is the replaying scope. A
 	// group nested in the replay range shares the frame, but it leaves the
 	// failure to that scope, as a loop or sub-workflow body does.

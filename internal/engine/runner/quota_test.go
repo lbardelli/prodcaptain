@@ -1,11 +1,13 @@
 package runner
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"prodcaptain/internal/engine/config"
 	"prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/engine/loader"
 	"prodcaptain/internal/engine/model"
@@ -116,4 +118,75 @@ func argIndex(args []string, s string) int {
 		}
 	}
 	return -1
+}
+
+// codexQuotaStdout is a codex exec turn that failed on its account's usage
+// limit, which its adapter reports only as text and confirms with a probe.
+const codexQuotaStdout = `{"type":"thread.started","thread_id":"t-1"}
+{"type":"turn.failed","error":{"message":"You've hit your usage limit."}}
+`
+
+// probeStoppingRunner runs the workflow's processes as mockRunner does, and
+// stops the run when the quota probe starts, as an operator's Stop would.
+type probeStoppingRunner struct {
+	mockRunner
+	stop context.CancelFunc
+}
+
+func (r *probeStoppingRunner) RunAgent(options *exec.AgentProcessOptions) (exec.ProcessResult, error) {
+	if args := options.Args; len(args) > 0 && args[len(args)-1] == "app-server" {
+		r.stop()
+		return exec.ProcessResult{}, exec.ErrRunInterrupted
+	}
+	return r.mockRunner.RunAgent(options)
+}
+
+// R1-4 (round 5): a Stop while the account is asked to confirm a quota, on a
+// rerun-form repair replay, stops the run. It is neither a failed repair
+// attempt nor a quota park, on the cycle's last attempt at the top level and
+// on any attempt inside a loop, and resume runs the step again.
+func TestStopDuringQuotaConfirmationInReplayStops(t *testing.T) {
+	const act = "agent: test-agent\n    session: new\n    mode: autonomous\n    prompt: work\n"
+	for _, tc := range []struct{ name, flow string }{
+		{"top level, last attempt", "name: flow\nsteps:\n  - id: act\n    " + act +
+			"  - id: check\n    command: \"exit 1\"\n    repair:\n      rerun: act\n      max: 1\n"},
+		{"loop, first of two attempts", "name: flow\nsteps:\n  - id: l\n    loop:\n      max: 1\n    steps:\n      - id: act\n        " +
+			strings.ReplaceAll(act, "\n    ", "\n        ") +
+			"      - id: check\n        command: \"exit 1\"\n        repair:\n          rerun: act\n          max: 2\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			dir, runDir := t.TempDir(), t.TempDir()
+			path := writeWorkflowFile(t, dir, "flow-v1.0.yaml", tc.flow)
+			w, err := loader.LoadWorkflow(path, loader.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			profiles := &config.Config{ActiveAgents: map[string]*config.Agent{"test-agent": {CLI: "codex"}}}
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			process := &probeStoppingRunner{stop: stop, mockRunner: mockRunner{results: []exec.ProcessResult{
+				{Started: true}, {ExitCode: 1, Stderr: "check red"}, {Started: true, ExitCode: 1, Stdout: codexQuotaStdout},
+			}}}
+			result, err := RunWorkflow(&w, map[string]string{}, &Options{
+				WorkflowFile: path, SessionDir: runDir, Context: ctx, ProcessRunner: process,
+				GlobExpander: &mockGlob{}, Log: &mockLog{}, ProfileStore: profiles,
+			})
+			if err != nil || result != ResultStopped {
+				t.Fatalf("run = %s, %v; want stopped", result, err)
+			}
+			state, err := stateio.ReadState(filepath.Join(runDir, "state.json"))
+			if err != nil || state.FailureKind != "" || state.Park != nil {
+				t.Fatalf("state = failure %q, park %+v, %v; want neither", state.FailureKind, state.Park, err)
+			}
+
+			resumed := &mockRunner{}
+			result, err = ResumeWorkflow(filepath.Join(runDir, "state.json"), &Options{
+				ProcessRunner: resumed, GlobExpander: &mockGlob{}, Log: &mockLog{}, ProfileStore: profiles,
+			})
+			if err != nil || result != ResultSuccess || len(resumed.calls) == 0 || argIndex(resumed.calls[0], "work") < 0 {
+				t.Fatalf("resume = %s, %v, ran %v; want the agent step again, then success", result, err, resumed.calls)
+			}
+		})
+	}
 }
