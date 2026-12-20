@@ -51,6 +51,7 @@ prodcaptain doctor --json
 | Check | What it looks for | Fix it gives |
 | --- | --- | --- |
 | `platform` | macOS on Apple silicon | — |
+| `home` | ProdCaptain's folder, `PRODCAPTAIN_HOME` else `~/.prodcaptain`, is outside every sign-in folder (`~/.claude`, `~/.codex`, and the folders `CLAUDE_CONFIG_DIR` and `CODEX_HOME` name), and `HOME`, `PRODCAPTAIN_HOME`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are absolute when set. With a problem here, the checks that read or write under that folder (`tool.claude`, `tool.codex`, `profiles`, `leak_check` and `accounts`) are `skipped`, naming it, and `cli.newer_release` gives its "couldn't check" warning; every other check still runs. | set the variable it names to an absolute path, or `PRODCAPTAIN_HOME` to a folder outside every sign-in folder |
 | `tool.git` | `git` on your `PATH`, and its version | `xcode-select --install` |
 | `tool.gh` | `gh` on your `PATH`, at version 2.72.0 or later | `gh`'s official install instructions, or the upgrade |
 | `gh.auth` | `gh auth status --active --hostname <host>`: `gh`'s active account on the host your runs reach (`GH_HOST`, else `github.com`) is signed in, with the `repo` scope. Another account, or another host, doesn't count. | `gh auth login --hostname <host>`, `gh auth refresh --hostname <host> -s repo`, or `gh auth switch --hostname <host>` to an account that has it |
@@ -185,7 +186,7 @@ A profile can set the same `roles` and `budgets`. Each field is decided on its o
 
 A run pins these values when it starts (see [Runs](#runs)). A change to your settings or the profile applies to the next run, never to one already started.
 
-`PRODCAPTAIN_HOME` replaces `~/.prodcaptain` in every path above.
+`PRODCAPTAIN_HOME` replaces `~/.prodcaptain` in every path above. It must be an absolute path outside every sign-in folder, and `HOME`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` must be absolute when set: otherwise every command that uses ProdCaptain's folder refuses to start, as `invalid_input`, before it writes anything, and `doctor` reports the same problem with the same fix.
 
 ## Running one skill
 

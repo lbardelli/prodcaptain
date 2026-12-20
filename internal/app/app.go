@@ -262,8 +262,11 @@ func (a *app) dispatch(args []string) (any, error) {
 // doctor runs `prodcaptain doctor`: every check of the shared registry, each
 // problem with its fix. A problem fails the command, with the report as the
 // error's detail; a warning does not.
+//
+// A problem with ProdCaptain's home doesn't stop it: the checks that read or
+// write under that home are reported as not run, and the others still run.
 func (a *app) doctor() (any, error) {
-	home, err := a.home()
+	home, err := a.resolveHome()
 	if err != nil {
 		return nil, err
 	}
@@ -333,8 +336,27 @@ func binaryVersion() string {
 	return "dev"
 }
 
-// home is ProdCaptain's folder: PRODCAPTAIN_HOME, else ~/.prodcaptain.
+// home is ProdCaptain's folder: PRODCAPTAIN_HOME, else ~/.prodcaptain. A command
+// refuses to start, before it writes anything, when a folder variable is not
+// absolute or the home is at or under a sign-in folder (P5); doctor reports
+// the same problems.
 func (a *app) home() (string, error) {
+	home, err := a.resolveHome()
+	if err != nil {
+		return "", err
+	}
+	if ps := doctor.HomeProblems(home, a.env.getenv); len(ps) > 0 {
+		msgs := make([]string, len(ps))
+		for i, p := range ps {
+			msgs[i] = p.Message + ": " + p.Fix
+		}
+		return "", errf(KindInvalidInput, "%s", strings.Join(msgs, "; "))
+	}
+	return home, nil
+}
+
+// resolveHome is ProdCaptain's folder as the variables give it, unchecked.
+func (a *app) resolveHome() (string, error) {
 	if h := a.env.getenv("PRODCAPTAIN_HOME"); h != "" {
 		return h, nil
 	}

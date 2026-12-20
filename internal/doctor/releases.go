@@ -76,6 +76,15 @@ type ReleaseFinding struct {
 	Error     string     `json:"error,omitempty"`
 }
 
+// newerReleaseNotRun is the check's result when doctor doesn't run it,
+// because the home check found a problem, why: the versions found are kept
+// under ProdCaptain's home, so it is the "couldn't check" warning a failed check
+// gives (SEC-2), never a refusal.
+func newerReleaseNotRun(why string) Result {
+	return problem(StatusWarning, "couldn't check for newer agent CLI releases, which are recorded under ProdCaptain's home, until the home check's problem is fixed: "+why,
+		"fix the home check's problem; doctor and the next run start check again")
+}
+
 // checkNewerRelease compares each pin with the vendor's newest release. A
 // version found within ReleaseCheckInterval is read from cli-releases.json,
 // and the vendor is not asked; an older one, or none, is asked for again,

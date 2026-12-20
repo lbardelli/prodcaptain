@@ -260,7 +260,7 @@ func TestDoctor(t *testing.T) {
 			}
 		}
 	}
-	want := map[string]string{"platform": "ok", "tool.git": "ok", "tool.gh": "ok", "tool.claude": "ok", "tool.codex": "problem", "tool.node": "warning",
+	want := map[string]string{"platform": "ok", "home": "ok", "tool.git": "ok", "tool.gh": "ok", "tool.claude": "ok", "tool.codex": "problem", "tool.node": "warning",
 		"gh.auth": "ok", "gh.project": "ok", "profiles": "warning", "leak_check": "warning", "sandbox": "ok", "cli.newer_release": "ok", "accounts": "ok"}
 	if rep.Problems != 1 || !reflect.DeepEqual(statuses, want) {
 		t.Errorf("checks %v with %d problems; want %v with 1", statuses, rep.Problems, want)
