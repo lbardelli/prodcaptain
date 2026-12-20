@@ -446,6 +446,16 @@ type QuotaClassifier interface {
 	ClassifyQuota(exitCode int, stdout, stderr string) (model.Quota, bool)
 }
 
+// QuotaConfirmer is an optional interface for a CLI whose failed turn
+// reports quota only as text, but whose account can be asked for its limits
+// (ADR-008). It is consulted only for a quota ClassifyQuota found that is
+// not structured. It runs executable, the CLI the turn ran, under env, the
+// turn's environment and so its account, and returns the quota as the
+// account confirmed it: structured, with its reset time, or still text-only.
+type QuotaConfirmer interface {
+	ConfirmQuota(ctx context.Context, executable string, env []string, quota model.Quota) model.Quota
+}
+
 // StdoutWrapper is an optional interface adapters may implement to wrap the
 // stdout io.Writer used by the process runner. This allows adapters that
 // produce structured output (e.g. JSONL) to filter bytes in-flight so the

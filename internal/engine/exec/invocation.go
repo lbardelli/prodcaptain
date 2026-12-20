@@ -164,6 +164,9 @@ func InvokeAgent(input *AgentInvocation, runner ProcessRunner, fallbackLog Logge
 	if crashed && runErr == nil && input.InvocationContext.IsHeadless() {
 		if classifier, ok := input.Adapter.(agentcli.QuotaClassifier); ok {
 			if quota, found := classifier.ClassifyQuota(processResult.ExitCode, processResult.Stdout, processResult.Stderr); found {
+				if confirmer, ok := input.Adapter.(agentcli.QuotaConfirmer); ok && !quota.Structured && len(input.Args) > 0 {
+					quota = confirmer.ConfirmQuota(ctx, input.Args[0], usageContext.Env, quota)
+				}
 				result.Quota = &quota
 			}
 		}

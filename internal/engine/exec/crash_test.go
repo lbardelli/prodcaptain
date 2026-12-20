@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -214,6 +215,65 @@ func TestInvokeAgentQuotaClassification(t *testing.T) {
 			}
 			if tt.kind == model.FailureQuota && (ctx.StepFailure.Origin.Quota == nil || ctx.StepFailure.Origin.Quota.ResetsAt != 1766300000 || !strings.Contains(reason, "usage limit, exit 1")) {
 				t.Fatalf("origin quota = %+v, reason %q", ctx.StepFailure.Origin.Quota, reason)
+			}
+		})
+	}
+}
+
+// textQuotaAdapter finds a text-only quota, or a structured one when stdout
+// says so, and confirms a text-only one as the account it asks says.
+type textQuotaAdapter struct {
+	invocationTestAdapter
+	confirm   bool
+	confirmed []string // the executable and environment each ConfirmQuota got
+}
+
+func (*textQuotaAdapter) ClassifyQuota(_ int, stdout, _ string) (model.Quota, bool) {
+	return model.Quota{Structured: strings.Contains(stdout, "structured"), Evidence: "text"}, true
+}
+
+func (a *textQuotaAdapter) ConfirmQuota(_ context.Context, executable string, env []string, q model.Quota) model.Quota {
+	a.confirmed = append(append(a.confirmed, executable), env...)
+	if a.confirm {
+		q.Structured, q.ResetsAt = true, 1766300000
+	}
+	return q
+}
+
+// A text-only quota is confirmed by the adapter, which asks the account of
+// the turn: the CLI the turn ran, under the turn's environment. A structured
+// quota needs no confirmation.
+func TestInvokeAgentQuotaConfirmation(t *testing.T) {
+	t.Setenv("CODEX_HOME", "/driver/home") // the driver's own, which the child doesn't get
+	for _, tt := range []struct {
+		name, stdout    string
+		confirm         bool
+		structured, ran bool
+	}{
+		{"confirmed", "limit", true, true, true},
+		{"not confirmed", "limit", false, false, true},
+		{"structured already", "structured", false, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			adapter := &textQuotaAdapter{confirm: tt.confirm}
+			runner := &invocationRecordingRunner{options: make(chan AgentProcessOptions, 1), result: ProcessResult{Started: true, ExitCode: 1, Stdout: tt.stdout}}
+			got, _ := InvokeAgent(&AgentInvocation{
+				Context: context.Background(), Adapter: adapter, Args: []string{"/cli/codex", "exec"}, CLI: "codex",
+				Env: []string{"CODEX_HOME=/accounts/codex/2"}, DropEnv: []string{"CODEX_HOME"},
+				InvocationContext: agentcli.ContextAutonomousHeadless,
+			}, runner, &mockLogger{})
+			if got.Quota == nil || got.Quota.Structured != tt.structured {
+				t.Fatalf("Quota = %+v, want structured %t", got.Quota, tt.structured)
+			}
+			if !tt.ran {
+				if adapter.confirmed != nil {
+					t.Fatalf("a structured quota was confirmed again: %q", adapter.confirmed)
+				}
+				return
+			}
+			if len(adapter.confirmed) == 0 || adapter.confirmed[0] != "/cli/codex" ||
+				!slices.Contains(adapter.confirmed, "CODEX_HOME=/accounts/codex/2") || slices.Contains(adapter.confirmed, "CODEX_HOME=/driver/home") {
+				t.Fatalf("ConfirmQuota got %q; want the turn's CLI under the child's CODEX_HOME", adapter.confirmed)
 			}
 		})
 	}

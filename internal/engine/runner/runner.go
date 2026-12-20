@@ -162,6 +162,8 @@ type PostFinalizationSummary struct {
 	TopLevel           bool
 	// Park is the typed park of a run a step parked, or nil.
 	Park *model.Park
+	// Failure is the failure that ended a failed run; zero otherwise.
+	Failure model.StepFailure
 }
 
 // PostFinalizationHook is invoked after durable terminal evidence is flushed
@@ -1013,6 +1015,9 @@ func finalizeRun(rs *runState, result WorkflowResult) {
 			Result:             result,
 			TopLevel:           len(rs.ctx.NestingPath) == 0,
 			Park:               rs.ctx.Halt.Park(),
+		}
+		if result == ResultFailed {
+			summary.Failure = rs.ctx.StepFailure
 		}
 		if err := rs.postFinalizationHook(summary); err != nil {
 			rs.log.Printf("prodcaptain: warning: post-finalization hook: %v\n", err)
