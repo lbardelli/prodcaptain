@@ -566,8 +566,14 @@ var Efforts = []string{"low", "medium", "high", "xhigh"}
 // compares them.
 var ModelFamilies = []string{"anthropic", "openai", "google"}
 
+// ModelFields are a listed model's fields that config set addresses as
+// models.<provider>.<id>.<field>.
+var ModelFields = []string{"label", "efforts", "family"}
+
 // models checks a model list: by provider, each model's ID, its label, the
-// efforts it supports and its family.
+// efforts it supports and its family. An ID whose last dot-separated segment
+// is one of ModelFields is refused: models.<provider>.<id>.<field> could not
+// tell it from a field of another model.
 func (c *checker) models(n node) {
 	if !c.only(n, Providers...) {
 		return
@@ -576,10 +582,16 @@ func (c *checker) models(n node) {
 		list := n.at(provider)
 		c.array(list)
 		for _, m := range list.items() {
-			if !c.only(m, "id", "label", "efforts", "family") {
+			if !c.only(m, append([]string{"id"}, ModelFields...)...) {
 				continue
 			}
-			c.nonblank(m.at("id"))
+			id := m.at("id")
+			c.nonblank(id)
+			if s, ok := id.value.(string); ok {
+				if last := s[strings.LastIndex(s, ".")+1:]; slices.Contains(ModelFields, last) {
+					c.fail(id, "must not end in .%s, nor be %s: models.<provider>.<id>.<field> would read it as a field", last, last)
+				}
+			}
 			opt(m, "label", c.isString)
 			opt(m, "efforts", func(v node) {
 				c.array(v)

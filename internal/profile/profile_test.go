@@ -280,6 +280,63 @@ func TestProfileOverridesSettings(t *testing.T) {
 	}
 }
 
+// A model ID that ends in a field's name is refused wherever it comes from, as
+// the settings file, a profile or a run override give it, so every
+// models.<provider>.<id>[.<field>] key names one model and field. Other dotted
+// IDs are taken, and so is the ID the refusal asks for instead.
+func TestModelIDNotAFieldName(t *testing.T) {
+	t.Parallel()
+	for _, id := range []string{"custom.family", "x.label", "efforts"} {
+		t.Run(id, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			models := map[string]any{"codex": []any{map[string]any{"id": "gpt-6.2-sol"}, map[string]any{"id": id, "family": "openai"}}}
+			const path = "$.models.codex[1].id"
+
+			settings, err := json.Marshal(map[string]any{"models": models})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, "config.json"), settings, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err = LoadSettings(home)
+			wantFault(t, err, path)
+
+			doc, err := json.Marshal(map[string]any{
+				"version": 1, "id": "sample", "worktree": "/w", "lifecycle": "inception",
+				"context": map[string]any{"docs": []any{}}, "models": models,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeProfile(t, home, "sample", string(doc))
+			_, err = Load(home, "sample")
+			wantFault(t, err, path)
+
+			override := Layer{Models: map[string][]Model{"codex": {{ID: "gpt-6.2-sol"}, {ID: id}}}}
+			_, err = Resolve(override, Layer{}, Layer{})
+			wantFault(t, err, path)
+
+			// The fix: another ID.
+			renamed := strings.ReplaceAll(id, ".", "-") + "-model"
+			if err := os.Remove(filepath.Join(home, "config.json")); err != nil {
+				t.Fatal(err)
+			}
+			if err := Set(home, "models.codex."+renamed+".family", "openai"); err != nil {
+				t.Fatalf("the renamed model %s is refused: %v", renamed, err)
+			}
+			got, err := LoadSettings(home)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m, err := got.Get("models.codex." + renamed); err != nil || !cmp.Equal(m, Model{ID: renamed, Family: "openai"}) {
+				t.Errorf("get models.codex.%s = %v, %v; want the one model", renamed, m, err)
+			}
+		})
+	}
+}
+
 // config set edits a provider's model list one field at a time; get reads it
 // back. A model is added last, an empty value removes a field or the model, and
 // what the list's rules refuse writes nothing.
@@ -339,6 +396,9 @@ func TestSetModels(t *testing.T) {
 	}
 	wantFault(t, Set(home, "models.codex.house-model.family", "acme"), "$.models.codex[1].family")
 	wantFault(t, Set(home, "models.codex.house-model.efforts", "high,huge"), "$.models.codex[1].efforts[1]")
+	// An ID ending in a field's name would be read back as that field of
+	// another model.
+	wantFault(t, Set(home, "models.codex.custom.family.label", "Custom"), "$.models.codex[2].id")
 	for key, value := range map[string]string{
 		"models.gemini.x.label":    "X", // no such provider
 		"models.codex":             "",  // no model named

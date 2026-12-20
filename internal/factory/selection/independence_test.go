@@ -115,23 +115,26 @@ func TestWriteIndependenceFollowsThePins(t *testing.T) {
 // review is reduced.
 func TestWriteIndependenceTakesTheListedFamily(t *testing.T) {
 	t.Parallel()
-	roles := map[string]config.RolePin{
-		"reviewer":   {Provider: Codex, Model: "house-model"},
-		"challenger": {Provider: Claude, Model: "claude-opus-5-5"},
-	}
 	for _, tc := range []struct {
-		name   string
-		models map[string][]profile.Model
-		family string
+		name     string
+		reviewer string // the reviewer's model
+		models   map[string][]profile.Model
+		family   string
 	}{
-		{"listed", map[string][]profile.Model{Codex: {{ID: "house-model", Family: "openai"}}}, "openai"},
-		{"listed without a family", map[string][]profile.Model{Codex: {{ID: "house-model"}}}, UnknownFamily},
-		{"listed for another provider", map[string][]profile.Model{Claude: {{ID: "house-model", Family: "openai"}}}, UnknownFamily},
-		{"unlisted", nil, UnknownFamily},
+		{"listed", "house-model", map[string][]profile.Model{Codex: {{ID: "house-model", Family: "openai"}}}, "openai"},
+		{"listed without a family", "house-model", map[string][]profile.Model{Codex: {{ID: "house-model"}}}, UnknownFamily},
+		{"listed for another provider", "house-model", map[string][]profile.Model{Claude: {{ID: "house-model", Family: "openai"}}}, UnknownFamily},
+		{"unlisted", "house-model", nil, UnknownFamily},
+		// gpt-5.5's ID tells openai; the listed family wins.
+		{"listed against the ID", "gpt-5.5", map[string][]profile.Model{Codex: {{ID: "gpt-5.5", Family: "anthropic"}}}, "anthropic"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			runDir := t.TempDir()
+			roles := map[string]config.RolePin{
+				"reviewer":   {Provider: Codex, Model: tc.reviewer},
+				"challenger": {Provider: Claude, Model: "claude-opus-5-5"},
+			}
 			pins := profile.Pins{Roles: roles, Budgets: map[string]int{}, Models: tc.models, Changes: []profile.PinChange{}}
 			if err := profile.WritePins(runDir, pins); err != nil {
 				t.Fatal(err)

@@ -181,7 +181,7 @@ prodcaptain config get models.codex
   - `efforts`: the efforts the model supports, comma-separated, from `low`, `medium`, `high` and `xhigh`. A role on a listed model may use only one of them, so `config set` refuses a role effort the model doesn't support, and a model the list gives the other provider. Change the effort before the model when the new model doesn't support the old effort. A model you haven't listed, or listed with no efforts, isn't checked: its CLI accepts or refuses it.
   - `family`: `anthropic`, `openai` or `google`. Review independence compares the reviewer's and the challenger's families (see [Readiness and independence](#readiness-and-independence)); without one listed, the family is told from the model's ID, and an ID it can't place counts as reduced.
 
-  `config set models.<provider>.<id> ""` removes a model, and an empty field value removes that field.
+  `config set models.<provider>.<id> ""` removes a model, and an empty field value removes that field. A model ID may hold dots, such as `gpt-6.2-sol`, but may not be `label`, `efforts` or `family`, nor end in `.label`, `.efforts` or `.family`: such an ID is refused, in your settings and in a profile, because its key would read as a field of another model.
 - **Budgets:** `budgets.<name>`, how often a loop may run. Each has a fixed ceiling, and a higher value is refused, wherever it is set, so no loop ever runs past its ceiling.
 
   | Budget | Default | Ceiling |

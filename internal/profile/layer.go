@@ -50,9 +50,6 @@ type Model struct {
 	Family  string   `json:"family,omitempty"`
 }
 
-// modelFields are the fields of a listed model that config set takes.
-var modelFields = []string{"label", "efforts", "family"}
-
 // Layer is one source of selections: a run override, a profile, the user
 // settings or the built-in defaults. A budget that is present is set, also
 // when it is 0. Models are listed by provider, and a layer that lists a
@@ -171,7 +168,8 @@ func Keys() []string {
 }
 
 // modelKey splits models.<provider>[.<id>[.<field>]]. A model ID may hold
-// dots, so a last segment that names a field is the field.
+// dots, so a last segment that names a field is the field: the schema refuses
+// an ID that ends in one, so each key names one model and field.
 func modelKey(key string) (provider, id, field string, ok bool) {
 	rest, ok := strings.CutPrefix(key, "models.")
 	if !ok {
@@ -181,7 +179,7 @@ func modelKey(key string) (provider, id, field string, ok bool) {
 	if !slices.Contains(schema.Providers, provider) {
 		return "", "", "", false
 	}
-	if i := strings.LastIndex(id, "."); i >= 0 && slices.Contains(modelFields, id[i+1:]) {
+	if i := strings.LastIndex(id, "."); i >= 0 && slices.Contains(schema.ModelFields, id[i+1:]) {
 		id, field = id[:i], id[i+1:]
 	}
 	if field != "" && id == "" {
@@ -238,13 +236,13 @@ func (l Layer) Get(key string) (any, error) {
 // model removed removes the provider's list.
 func (l *Layer) setModel(key, provider, id, field, value string) error {
 	if id == "" {
-		return fmt.Errorf("%s: name a model, as models.%s.<id>.<%s>", key, provider, strings.Join(modelFields, "|"))
+		return fmt.Errorf("%s: name a model, as models.%s.<id>.<%s>", key, provider, strings.Join(schema.ModelFields, "|"))
 	}
 	list := slices.Clone(l.Models[provider])
 	i := slices.IndexFunc(list, func(m Model) bool { return m.ID == id })
 	switch {
 	case field == "" && value != "":
-		return fmt.Errorf("%s: set one of the model's fields, as %s.<%s>, or give an empty value to remove the model", key, key, strings.Join(modelFields, "|"))
+		return fmt.Errorf("%s: set one of the model's fields, as %s.<%s>, or give an empty value to remove the model", key, key, strings.Join(schema.ModelFields, "|"))
 	case field == "" && i < 0:
 		return nil
 	case field == "":
@@ -328,6 +326,6 @@ func unknownKey(key string) error {
 		strings.Join(roleFields, "|"),
 		strings.Join(slices.Sorted(maps.Keys(d.Roles)), ", "),
 		strings.Join(slices.Sorted(maps.Keys(d.Budgets)), ", "),
-		strings.Join(modelFields, "|"),
+		strings.Join(schema.ModelFields, "|"),
 		strings.Join(schema.Providers, ", "))
 }
