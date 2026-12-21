@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -344,27 +345,45 @@ func TestWatchTailsEveryUnendedRun(t *testing.T) {
 	info, err = Launch(ended, LaunchOptions{Wait: true})
 	wantStatus(t, info, err, Completed)
 	had := readLog(t, before)
-	// A run whose log can't be read when watch starts.
+	// Two runs whose logs can't be read when watch starts, each with a line
+	// its driver is still writing. One ends before its log can be read.
 	blind, _ := f.gated(t, "blind")
-	info, err = Launch(blind, LaunchOptions{Wait: true})
-	wantStatus(t, info, err, string(model.ParkBlocked))
-	blindLog := filepath.Join(blind, audit.EventsFile)
-	if err := os.Chmod(blindLog, 0o200); err != nil {
-		t.Fatal(err)
+	blindEnded, _ := f.gated(t, "blind-ended")
+	for _, dir := range []string{blind, blindEnded} {
+		info, err = Launch(dir, LaunchOptions{Wait: true})
+		wantStatus(t, info, err, string(model.ParkBlocked))
+		appendLog(t, dir, `{"seq":1002,`)
+		if err := os.Chmod(filepath.Join(dir, audit.EventsFile), 0o200); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	w := startWatch(t, f.home)
 	w.quiet(t, "start")
 
-	// Once it can be read, the events it had before watch started are not
-	// reported; those logged since are.
-	if err := os.Chmod(blindLog, 0o600); err != nil {
-		t.Fatal(err)
+	// Once a log can be read, the events it had before watch started are not
+	// reported; those logged since are, though it couldn't be read then.
+	for _, dir := range []string{blind, blindEnded} {
+		appendLog(t, dir, `"type":"finished"}`+"\n"+`{"seq":1003,"type":"unread"}`+"\n")
+		if dir == blindEnded {
+			if err := runlock.Close(dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w.only(t, "a log watch can't read grew", WatchRunsChanged)
+		if err := os.Chmod(filepath.Join(dir, audit.EventsFile), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{`{"seq":1002,"type":"finished"}`, `{"seq":1003,"type":"unread"}`} {
+			if l := w.next(t, "event "+want); l.Type != WatchRunEvent || string(l.Event) != want {
+				t.Fatalf("watch wrote %+v; want event %s, logged since it started", l, want)
+			}
+		}
+		w.quiet(t, "the log became readable")
 	}
-	w.quiet(t, "the log became readable")
-	appendLog(t, blind, `{"seq":1002,"type":"since"}`+"\n")
-	if l := w.next(t, "the event logged since"); l.Type != WatchRunEvent || string(l.Event) != `{"seq":1002,"type":"since"}` {
-		t.Fatalf("watch wrote %+v; want only the event logged since it started", l)
+	appendLog(t, blind, `{"seq":1004,"type":"since"}`+"\n")
+	if l := w.next(t, "the event logged since"); l.Type != WatchRunEvent || string(l.Event) != `{"seq":1004,"type":"since"}` {
+		t.Fatalf("watch wrote %+v; want only the event logged since its log could be read", l)
 	}
 	w.quiet(t, "the event logged since")
 
@@ -513,8 +532,9 @@ func pipe(t *testing.T) (r, w *os.File) {
 }
 
 // startCLIWatch starts `prodcaptain watch --json` on home, as the extension
-// does: this binary as prodcaptain. exited reports its end.
-func startCLIWatch(t *testing.T, home string) (stdin io.WriteCloser, lines <-chan string, exited <-chan error) {
+// does: this binary as prodcaptain. output is the read end of its output pipe,
+// and exited reports its end.
+func startCLIWatch(t *testing.T, home string) (stdin io.WriteCloser, output *os.File, exited <-chan error) {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
@@ -535,7 +555,7 @@ func startCLIWatch(t *testing.T, home string) (stdin io.WriteCloser, lines <-cha
 	done, waited := make(chan error, 1), make(chan struct{})
 	go func() { done <- cmd.Wait(); close(waited) }()
 	t.Cleanup(func() { _ = cmd.Process.Kill(); <-waited })
-	return stdin, outputLines(out), done
+	return stdin, out, done
 }
 
 // awaitRunsChanged creates runs in f's home until watch reports one. A run
@@ -593,7 +613,8 @@ func outputEnds(t *testing.T, lines <-chan string, late int, after string) {
 func TestWatchExitsOnStdinClose(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	stdin, lines, exited := startCLIWatch(t, f.home)
+	stdin, output, exited := startCLIWatch(t, f.home)
+	lines := outputLines(output)
 	late := awaitRunsChanged(t, f, lines)
 
 	if err := stdin.Close(); err != nil {
@@ -613,8 +634,9 @@ func TestWatchExitsOnStdinClose(t *testing.T) {
 // startWatchUnder starts `prodcaptain watch --json` on home from a parent
 // process that then does what then says (watchParentEnv). Watch's stdin is
 // held open by this test, so only its parent's death can end it. It returns
-// the parent, the parent's end, watch's PID and watch's output.
-func startWatchUnder(t *testing.T, home, then string) (*exec.Cmd, <-chan error, int, <-chan string) {
+// the parent, the parent's end, watch's PID and the read end of watch's
+// output pipe.
+func startWatchUnder(t *testing.T, home, then string) (*exec.Cmd, <-chan error, int, *os.File) {
 	t.Helper()
 	inR, inW, err := os.Pipe()
 	if err != nil {
@@ -650,7 +672,7 @@ func startWatchUnder(t *testing.T, home, then string) (*exec.Cmd, <-chan error, 
 		t.Fatalf("the parent said %q; want the watch's PID", line)
 	}
 	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
-	return parent, exited, pid, outputLines(out)
+	return parent, exited, pid, out
 }
 
 // parentEnds waits for the parent of a watch to end, and returns how.
@@ -670,7 +692,8 @@ func parentEnds(t *testing.T, exited <-chan error) error {
 func TestWatchExitsOnParentDeath(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	parent, exited, pid, lines := startWatchUnder(t, f.home, "wait")
+	parent, exited, pid, output := startWatchUnder(t, f.home, "wait")
+	lines := outputLines(output)
 	late := awaitRunsChanged(t, f, lines)
 
 	if err := syscall.Kill(parent.Process.Pid, syscall.SIGKILL); err != nil {
@@ -686,12 +709,72 @@ func TestWatchExitsOnParentDeath(t *testing.T) {
 func TestWatchExitsOnParentDeathAtStart(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	_, exited, pid, lines := startWatchUnder(t, f.home, "exit")
+	_, exited, pid, output := startWatchUnder(t, f.home, "exit")
 	if err := parentEnds(t, exited); err != nil {
 		t.Fatalf("the parent ended with %v", err)
 	}
-	outputEnds(t, lines, 0, "its parent died at its start")
+	outputEnds(t, outputLines(output), 0, "its parent died at its start")
 	waitFor(t, "watch to end", func() bool { return gone(pid) })
+}
+
+// blockWatch makes watch block on writing an event of the run in dir: a
+// line longer than a pipe holds, of which this reads one byte, to know that
+// the write began. An event logged before watch first looked is not reported,
+// so it logs another until watch writes one.
+func blockWatch(t *testing.T, dir string, output *os.File) {
+	t.Helper()
+	t.Cleanup(func() { _ = output.Close() })
+	line := `{"seq":1,"type":"long","data":"` + strings.Repeat("x", 1<<20) + `"}` + "\n"
+	for deadline := time.Now().Add(watchDeadline); time.Now().Before(deadline); {
+		appendLog(t, dir, line)
+		if err := output.SetReadDeadline(time.Now().Add(4 * watchEventsEvery)); err != nil {
+			t.Fatal(err)
+		}
+		n, err := output.Read(make([]byte, 1))
+		if n == 1 {
+			return
+		}
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("watch's output ended (%v); want a line", err)
+		}
+	}
+	t.Fatalf("watch reported none of the events logged in %v", watchDeadline)
+}
+
+// ADR-006: watch ends when its stdin closes or its parent dies, though it is
+// writing a line nobody reads, with its output still open.
+func TestWatchExitsWhileAWriteIsBlocked(t *testing.T) {
+	t.Parallel()
+	t.Run("stdin closes", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		dir, _ := f.gated(t, "a")
+		stdin, output, exited := startCLIWatch(t, f.home)
+		blockWatch(t, dir, output)
+		if err := stdin.Close(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-exited:
+			if err != nil {
+				t.Errorf("watch ended with %v, want exit 0", err)
+			}
+		case <-time.After(watchDeadline):
+			t.Fatalf("watch did not exit in %v after stdin closed", watchDeadline)
+		}
+	})
+	t.Run("its parent dies", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		dir, _ := f.gated(t, "a")
+		parent, exited, pid, output := startWatchUnder(t, f.home, "wait")
+		blockWatch(t, dir, output)
+		if err := syscall.Kill(parent.Process.Pid, syscall.SIGKILL); err != nil {
+			t.Fatal(err)
+		}
+		_ = parentEnds(t, exited)
+		waitFor(t, "watch to end", func() bool { return gone(pid) })
+	})
 }
 
 // homeTree is every file and folder under home: its kind, mode, size,

@@ -69,7 +69,8 @@ type watchLine struct {
 // for a moment, so it never makes a driver's start wait or fail, and it
 // writes no file. It runs until Stdin closes or the process that started it
 // dies, even before Watch could note it, and fails only when it can't write
-// a line.
+// a line. A write that blocks, as when nobody reads Out, doesn't keep it from
+// ending: it returns and leaves that write behind, to end with the process.
 //
 // What is there when it starts is not reported: the extension reads that
 // itself. The events of a run found later are reported from its first.
@@ -102,28 +103,22 @@ func Watch(o WatchOptions) error {
 		_, _ = io.Copy(io.Discard, o.Stdin)
 		close(closed)
 	}()
-	runsTick, eventsTick := time.NewTicker(o.runsEvery), time.NewTicker(o.eventsEvery)
-	defer runsTick.Stop()
-	defer eventsTick.Stop()
+	// The looks write, so they run apart from what ends watch.
+	stop, failed := make(chan struct{}), make(chan error, 1)
+	defer close(stop)
+	go func() { failed <- w.look(stop) }()
+	parentTick := time.NewTicker(o.eventsEvery)
+	defer parentTick.Stop()
 	for {
-		var err error
-		folders := false
 		select {
 		case <-closed:
 			return nil
-		case <-runsTick.C:
-			folders, err = true, w.lookAtFolders()
-		case <-eventsTick.C:
+		case err := <-failed:
+			return err
+		case <-parentTick.C:
 			if os.Getppid() != parent {
 				return nil
 			}
-			err = w.tailEvents()
-		}
-		if err != nil {
-			return err
-		}
-		if o.looked != nil {
-			o.looked(folders)
 		}
 	}
 }
@@ -142,9 +137,35 @@ type watchedRun struct {
 	ended bool   // it carries the closed marker: its log grows no more
 	log   uint64 // the inode of the event log read, 0 before one exists
 	read  int64  // how much of that log has been reported
-	// untaken: the log was there at watch's start but couldn't be read, so
-	// where its events before the start end is still to be found.
-	untaken bool
+	// unread: the log was there at watch's start but couldn't be read. read
+	// is then its size at the start, which may end within a line.
+	unread bool
+}
+
+// look looks at the folders and at the event logs, each at its interval, until
+// stop closes or a line can't be written.
+func (w *watcher) look(stop <-chan struct{}) error {
+	runsTick, eventsTick := time.NewTicker(w.o.runsEvery), time.NewTicker(w.o.eventsEvery)
+	defer runsTick.Stop()
+	defer eventsTick.Stop()
+	for {
+		var err error
+		folders := false
+		select {
+		case <-stop:
+			return nil
+		case <-runsTick.C:
+			folders, err = true, w.lookAtFolders()
+		case <-eventsTick.C:
+			err = w.tailEvents()
+		}
+		if err != nil {
+			return err
+		}
+		if w.o.looked != nil {
+			w.o.looked(folders)
+		}
+	}
 }
 
 func (w *watcher) write(l watchLine) error {
@@ -197,9 +218,7 @@ func (w *watcher) lookAtRuns(first bool) (changed bool, err error) {
 				// The marker first: a run that ends after it was checked has
 				// its last events past the offset, and is tailed once more.
 				r.ended, _ = runlock.IsClosed(dir)
-				var taken bool
-				r.log, r.read, taken = completeLog(dir)
-				r.untaken = !taken
+				r.log, r.read, r.unread = completeLog(dir)
 			}
 			w.runs[dir] = r
 			changed = true
@@ -248,14 +267,9 @@ func (w *watcher) tailEvents() error {
 // reported, is read from its start. read says whether the log was read to its
 // end, or has none; err is only a line that couldn't be written.
 //
-// A log that couldn't be read at watch's start is first read only to find
-// where the events logged before the start end: none of them is reported.
+// A log that couldn't be read at watch's start is reported from the end of
+// the last line that was complete then, once it can be read.
 func (w *watcher) tail(dir string, r *watchedRun) (read bool, err error) {
-	if r.untaken {
-		r.log, r.read, read = completeLog(dir)
-		r.untaken = !read
-		return read, nil
-	}
 	f, err := os.Open(filepath.Join(dir, audit.EventsFile)) // #nosec G304 -- the run's own log
 	if errors.Is(err, fs.ErrNotExist) {
 		return true, nil
@@ -269,6 +283,20 @@ func (w *watcher) tail(dir string, r *watchedRun) (read bool, err error) {
 		return false, nil
 	}
 	ino := inode(info)
+	if r.unread {
+		if r.log == 0 { // not even its size could be read at the start
+			r.log, r.read = ino, info.Size()
+		}
+		if ino == r.log {
+			// A driver that resumed the run may have cut a half-written line.
+			n, err := audit.CompleteWithin(f, min(r.read, info.Size()))
+			if err != nil {
+				return false, nil
+			}
+			r.read = n
+		}
+		r.unread = false
+	}
 	if ino != r.log || info.Size() < r.read {
 		r.log, r.read = ino, 0
 	}
@@ -297,25 +325,26 @@ func (w *watcher) tail(dir string, r *watchedRun) (read bool, err error) {
 }
 
 // completeLog is the inode of a run's log and the length of its complete
-// lines, as they are now; zero for both when it has none. ok is false when the
-// log is there but can't be read.
-func completeLog(dir string) (ino uint64, n int64, ok bool) {
+// lines, as they are now; zero for both when it has none. When the log is
+// there but can't be read, unread is true and n is its whole size, or both are
+// zero when that can't be read either.
+func completeLog(dir string) (ino uint64, n int64, unread bool) {
 	path := filepath.Join(dir, audit.EventsFile)
 	info, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0, 0, true
+		return 0, 0, false
 	}
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, true
 	}
 	n, err = audit.CompleteSize(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0, 0, true
-	}
-	if err != nil {
 		return 0, 0, false
 	}
-	return inode(info), n, true
+	if err != nil {
+		return inode(info), info.Size(), true
+	}
+	return inode(info), n, false
 }
 
 // runStamp names what a run's status is worked out from, as it is now: its
