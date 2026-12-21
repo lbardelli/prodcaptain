@@ -48,10 +48,18 @@ var runStates = []string{
 func atImplement() *model.NestedStepState { return &model.NestedStepState{StepID: "implement"} }
 
 // inChecks is the check loop's first pass, at its repair: the loop's
-// iteration, budget and child, as the engine records them.
+// iteration, budget and child, and the implementer's session the repair
+// continues, as the engine records them.
 func inChecks() *model.NestedStepState {
 	pass, budget := 0, 6
-	return &model.NestedStepState{StepID: "checks", Iteration: &pass, Budget: &budget, Child: &model.NestedStepState{StepID: "repair"}}
+	sessions := func() *model.NestedStepState {
+		return &model.NestedStepState{LastSessionStepID: "implement",
+			SessionIDs: map[string]string{"implement": "session-1"}, SessionProfiles: map[string]string{"implement": "implementer"}}
+	}
+	top, child := sessions(), sessions()
+	top.StepID, top.Iteration, top.Budget, top.Child = "checks", &pass, &budget, child
+	child.StepID = "repair"
+	return top
 }
 
 func atSelect() *model.NestedStepState {
@@ -320,6 +328,20 @@ func TestViewModelFixtures(t *testing.T) {
 		record("pick-"+kind, w.repo, "pick", kind)
 	}
 	delete(w.vars, "PRODCAPTAIN_GH")
+	// Each picker reads exactly its endpoint's open items, every page in one
+	// paginated call, with no other argument.
+	var calls []string
+	for _, c := range gh.Calls(t) {
+		calls = append(calls, strings.Join(c.Args, " "))
+	}
+	wantCalls := []string{
+		"api --include --paginate repos/example/sample/issues?state=open&per_page=100",
+		"api --include --paginate repos/example/sample/pulls?state=open&per_page=100",
+		"api --include --paginate repos/example/sample/milestones?state=open&per_page=100",
+	}
+	if !slices.Equal(calls, wantCalls) {
+		t.Errorf("the pickers ran gh %q, want %q", calls, wantCalls)
+	}
 
 	if *update {
 		if err := os.RemoveAll(viewModels); err != nil {
@@ -357,6 +379,19 @@ func TestEveryAllowedActionIsACLICommand(t *testing.T) {
 	t.Parallel()
 	for _, state := range runStates {
 		checkGraphFixture(t, state)
+	}
+	// The agent step at the run's position names the role it resumes as,
+	// even when it continues another step's session.
+	var interrupted struct {
+		Result struct {
+			Graph runGraph `json:"graph"`
+		} `json:"result"`
+	}
+	readFixture(t, "status-interrupted", &interrupted)
+	for _, n := range interrupted.Result.Graph.Nodes {
+		if n.ID == "checks/repair" && n.Role != "implementer" {
+			t.Errorf("checks/repair, where the interrupted run is, has role %q, want implementer", n.Role)
+		}
 	}
 	for kind, want := range map[string]int{"issues": 2, "prs": 1, "milestones": 1} {
 		var d struct {
@@ -517,8 +552,26 @@ func checkGraphFixture(t *testing.T, state string) {
 		t.Errorf("status-%s.json is not a graph of a %s run: %+v", state, want, d)
 		return
 	}
-	if len(d.Result.Allowed) != len(d.Result.Actions) {
-		t.Errorf("status-%s.json: allowed %v, actions %v; want one command for each action", state, d.Result.Allowed, d.Result.Actions)
+	// The actions J5.1 gives each status (the user guide's status table),
+	// each allowed as that command on this run.
+	wantActions := map[string][]string{
+		"running": {"stop"}, "interrupted": {"resume", "stop", "abandon"},
+		"approval": {"resume", "stop", "abandon"}, "form": {"resume", "stop", "abandon"},
+		"blocked": {"resume", "stop", "abandon"}, "quota": {"resume", "stop", "abandon"},
+		"terminal": {"stop", "abandon"}, "stopped": {"resume", "rerun", "abandon"}, "stopped-terminal": {"rerun", "abandon"},
+		"failed": {"resume", "rerun", "abandon"}, "failed-terminal": {"rerun", "abandon"},
+		"completed": {"rerun"}, "abandoned": {"rerun"},
+	}[state]
+	if !slices.Equal(d.Result.Actions, wantActions) {
+		t.Errorf("status-%s.json allows %v, want %v", state, d.Result.Actions, wantActions)
+	}
+	if len(d.Result.Allowed) != len(wantActions) {
+		t.Errorf("status-%s.json: allowed %v; want one command for each of %v", state, d.Result.Allowed, wantActions)
+	}
+	for i, a := range d.Result.Allowed {
+		if i < len(wantActions) && (a.ID != wantActions[i] || !slices.Equal(a.Argv, []string{wantActions[i], "run-" + state})) {
+			t.Errorf("status-%s.json: allowed %+v, want %s on run-%s", state, a, wantActions[i], state)
+		}
 	}
 	if !interactive {
 		return

@@ -255,6 +255,7 @@
           "kind": "agent",
           "label": "repair",
           "state": "interrupted",
+          "role": "implementer",
           "badges": [],
           "actions": []
         },

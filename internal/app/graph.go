@@ -92,6 +92,9 @@ func (a *app) graphView(view runView, dir string, state model.RunState) (graphVi
 	if err := b.scope(workflow.Steps, file, "", positionOf(&state), active); err != nil {
 		return g, err
 	}
+	if err := positionRole(&g.Graph, dir, &state, b.completed); err != nil {
+		return g, err
+	}
 	if slices.Contains(view.Actions, runs.ActionResume) {
 		a.rerunActions(&g, dir, view)
 	}
@@ -99,6 +102,26 @@ func (a *app) graphView(view runView, dir string, state model.RunState) (graphVi
 		a.text("  %-9s %s", n.State, n.ID)
 	}
 	return g, nil
+}
+
+// positionRole names the role the agent step at the run's position runs as
+// when the run resumes, as the engine resolves it: a step that continues a
+// session, such as a check repair, declares none of its own. Every other
+// node keeps the role it declares.
+func positionRole(g *runGraph, dir string, state *model.RunState, completed bool) error {
+	if completed || positionOf(state) == nil || state.WorkflowFile == "" {
+		return nil
+	}
+	pos, err := runner.IncompleteStep(filepath.Join(dir, runs.StateFile), state)
+	if err != nil || pos.Role == "" {
+		return err
+	}
+	for i := range g.Nodes {
+		if g.Nodes[i].ID == pos.Path {
+			g.Nodes[i].Role = pos.Role
+		}
+	}
+	return nil
 }
 
 // rerunActions offers resume --from on each read-only node the run can go
