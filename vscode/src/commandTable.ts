@@ -15,6 +15,8 @@ export type Part =
   | { kind: 'value'; flag: string; name: string }
   /** Free text for a workflow's parameters, each sent as one element: <name>=<value>. */
   | { kind: 'params' }
+  /** Free text for optional flags, each given one sent as one element: --<name>=<value>. */
+  | { kind: 'options'; names: readonly string[] }
   /** Free text as the last argument, after --: it may be empty, or start with "-". */
   | { kind: 'rest'; name: string };
 
@@ -46,7 +48,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   // Actions.
   { id: 'run', parts: [lit('run'), word('workflow'), { kind: 'params' }] },
   { id: 'stop', parts: [lit('stop'), word('run')] },
-  { id: 'resume', parts: [lit('resume'), word('run')] },
+  { id: 'resume', parts: [lit('resume'), word('run'), { kind: 'options', names: ['role', 'provider', 'model', 'account'] }] },
   { id: 'resume-from', parts: [lit('resume'), word('run'), { kind: 'value', flag: '--from', name: 'node' }] },
   { id: 'rerun', parts: [lit('rerun'), word('run')] },
   { id: 'abandon', parts: [lit('abandon'), word('run')] },
@@ -59,7 +61,7 @@ export interface Request {
   readonly spec: CommandSpec;
   /** The word and value parts' values, by part name. */
   readonly values: Readonly<Record<string, string>>;
-  /** The workflow parameters, for an entry with a params part. */
+  /** The workflow parameters or the options, for an entry with a params or an options part. */
   readonly params: Readonly<Record<string, string>>;
 }
 
@@ -94,6 +96,7 @@ export function request(id: string, values: Record<string, string> = {}, params:
 function check(spec: CommandSpec, values: Record<string, string>, params: Record<string, string>): Request {
   const known = new Set<string>();
   let takesParams = false;
+  let options: readonly string[] | undefined;
   for (const p of spec.parts) {
     switch (p.kind) {
       case 'word': {
@@ -118,6 +121,10 @@ function check(spec: CommandSpec, values: Record<string, string>, params: Record
       case 'params':
         takesParams = true;
         break;
+      case 'options':
+        takesParams = true;
+        options = p.names;
+        break;
     }
   }
   for (const k of Object.keys(values)) {
@@ -132,6 +139,9 @@ function check(spec: CommandSpec, values: Record<string, string>, params: Record
   for (const n of names) {
     if (!PARAM_NAME.test(n) || !isText(params[n])) {
       throw new Refusal(`"${n}" is not a parameter name`);
+    }
+    if (options && !options.includes(n)) {
+      throw new Refusal(`${spec.id} takes no ${n}`);
     }
   }
   return { spec, values: { ...values }, params: { ...params } };
@@ -193,8 +203,9 @@ function bind(spec: CommandSpec, argv: string[]): Record<string, string> | undef
         }
         break;
       case 'params':
-        // A view model's run action carries no parameter values: the
-        // operator gives them, apart from argv.
+      case 'options':
+        // A view model's action carries no parameter values: the operator
+        // gives them, apart from argv.
         break;
       case 'rest':
         if (s !== '--' || i + 2 !== argv.length) {
@@ -229,6 +240,11 @@ export function toArgv(r: Request): string[] {
       case 'params':
         for (const [n, v] of Object.entries(r.params)) {
           out.push(`${n}=${v}`);
+        }
+        break;
+      case 'options':
+        for (const [n, v] of Object.entries(r.params)) {
+          out.push(`--${n}=${v}`);
         }
         break;
       case 'rest':

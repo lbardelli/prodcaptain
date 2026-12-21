@@ -6,8 +6,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Config } from './Config';
 import { Home } from './Home';
-import type { ConfigView, Envelope, HomeView, PanelMessage, Route, VsCodeApi } from './protocol';
-import { ActionOutcomes, Send } from './parts';
+import { Run } from './Run';
+import type { ConfigView, Envelope, HomeView, PanelMessage, Picked, Route, RunView, VsCodeApi } from './protocol';
+import { ActionOutcomes, PickerList, Pickers, Send } from './parts';
 
 const SCREENS: { screen: Route['screen']; title: string }[] = [
   { screen: 'home', title: 'Home' },
@@ -34,6 +35,7 @@ export function App({ api }: { api: VsCodeApi }) {
   const [notice, setNotice] = useState('');
   // Each answered action's outcome, by the id the webview gave it.
   const [outcomes, setOutcomes] = useState<ReadonlyMap<number, boolean>>(new Map());
+  const [lists, setLists] = useState<ReadonlyMap<string, PickerList>>(new Map());
   const [start] = useState(firstId);
   const lastId = useRef(start);
 
@@ -52,6 +54,12 @@ export function App({ api }: { api: VsCodeApi }) {
           api.setState({ route: m.route });
           setSnapshot({ route: m.route, failure: m.message });
           break;
+        case 'picked':
+          listed(m.kind, m.envelope.error ? { failure: errorText(m.envelope) } : { items: m.envelope.result as Picked[] });
+          break;
+        case 'pick-failed':
+          listed(m.kind, { failure: m.message });
+          break;
         case 'result':
           setNotice(m.envelope.error ? errorText(m.envelope) : '');
           answered(m.id, !m.envelope.error);
@@ -69,6 +77,7 @@ export function App({ api }: { api: VsCodeApi }) {
         setOutcomes((o) => new Map(o).set(id, ok));
       }
     };
+    const listed = (kind: string, list: PickerList) => setLists((l) => new Map(l).set(kind, list));
     window.addEventListener('message', onMessage);
     api.postMessage({ type: 'ready' });
     return () => window.removeEventListener('message', onMessage);
@@ -78,6 +87,10 @@ export function App({ api }: { api: VsCodeApi }) {
     const id = ++lastId.current;
     api.postMessage(params ? { type: 'action', argv, params, id } : { type: 'action', argv, id });
     return id;
+  };
+  const ask = (kind: string) => {
+    setLists((l) => new Map(l).set(kind, 'reading'));
+    api.postMessage({ type: 'pick', kind });
   };
   const route = snapshot?.route;
 
@@ -108,7 +121,9 @@ export function App({ api }: { api: VsCodeApi }) {
         </section>
       ) : (
         <ActionOutcomes.Provider value={outcomes}>
-          <Screen route={snapshot.route} envelope={snapshot.envelope} send={send} />
+          <Pickers.Provider value={{ lists, ask }}>
+            <Screen route={snapshot.route} envelope={snapshot.envelope} send={send} />
+          </Pickers.Provider>
         </ActionOutcomes.Provider>
       )}
     </>
@@ -146,9 +161,20 @@ function Screen({ route, envelope, send }: { route: Route; envelope: Envelope; s
           <Config view={envelope.result as ConfigView} send={send} />
         </>
       );
+    case 'run': {
+      const view = envelope.result as RunView;
+      return (
+        <>
+          <h1>
+            {view.workflow} <small>{title(route)}</small>
+          </h1>
+          <Run key={view.run_id} view={view} send={send} />
+        </>
+      );
+    }
     default:
-      // The run canvas and the journey builder come later; until then the
-      // snapshot is shown as it is.
+      // The journey builder comes later; until then the snapshot is shown as
+      // it is.
       return (
         <>
           <h1>{title(route)}</h1>

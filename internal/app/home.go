@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 
 	"prodcaptain/internal/doctor"
+	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 )
@@ -188,6 +190,10 @@ func (a *app) homeWorkflows(home, worktree string, hasProject bool) ([]homeWorkf
 	for _, r := range rep.Checks {
 		results[r.ID] = r
 	}
+	skills, err := skillNames(a.env.content)
+	if err != nil {
+		return nil, doctor.Result{}, err
+	}
 	out := make([]homeWorkflow, 0, len(list))
 	for _, w := range list {
 		hw := homeWorkflow{Workflow: w, Checks: []doctor.Result{}, Ready: hasProject, Actions: []action{}}
@@ -201,13 +207,37 @@ func (a *app) homeWorkflows(home, worktree string, hasProject bool) ([]homeWorkf
 		if hw.Ready {
 			run := action{ID: "run", Argv: []string{"run", w.Name}}
 			for _, p := range w.Params {
-				run.Params = append(run.Params, actionParam{Name: p.Name, Required: p.IsRequired(), Default: p.Default})
+				param := actionParam{Name: p.Name, Required: p.IsRequired(), Default: p.Default, Pick: paramPickers[p.Name]}
+				switch p.Name {
+				case "skill":
+					param.Choices = skills
+				case "class":
+					param.Choices = []string{prompt.ClassEdit, prompt.ClassReadOnly, prompt.ClassInteractive}
+				}
+				run.Params = append(run.Params, param)
 			}
 			hw.Actions = append(hw.Actions, run)
 		}
 		out = append(out, hw)
 	}
 	return out, results[doctor.NewerReleaseCheck], nil
+}
+
+// paramPickers are the pickers of the workflow parameters that name an open
+// issue or pull request (J3.1, J4.1), by parameter.
+var paramPickers = map[string]string{"issue": "issues", "pr": "prs"}
+
+// skillNames are the skills content ships, which run-skill runs (J10.1).
+func skillNames(content fs.FS) ([]string, error) {
+	files, err := fs.Glob(content, "skills/*/SKILL.md")
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, f := range files {
+		names = append(names, path.Base(path.Dir(f)))
+	}
+	return names, nil
 }
 
 // sidebar is the tree the extension's TreeView shows: the workflows a run

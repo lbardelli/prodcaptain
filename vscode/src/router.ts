@@ -18,6 +18,8 @@ export type WebviewMessage =
   /** The webview loaded, or became visible again, and wants a fresh snapshot. */
   | { type: 'ready' }
   | { type: 'navigate'; route: Route }
+  /** The launch form wants a picker's list, by the kind the view model names. */
+  | { type: 'pick'; kind: string; request: Request }
   /**
    * An action a view model offered, as its argv, with the operator's
    * parameter values; id, when given, comes back on the action's outcome.
@@ -72,13 +74,17 @@ export function parseMessage(raw: unknown): WebviewMessage {
       return { type: 'ready' };
     case 'navigate':
       return { type: 'navigate', route: parseRoute(raw.route) };
+    case 'pick': {
+      const kind = typeof raw.kind === 'string' ? raw.kind : '';
+      return { type: 'pick', kind, request: request('pick', { kind }) };
+    }
     case 'action': {
       const id = messageId(raw);
       if (raw.id !== undefined && id === undefined) {
         throw new Refusal('an action id is a whole number from 0');
       }
-      const request = match(Array.isArray(raw.argv) ? raw.argv : [], stringRecord(raw.params, 'params'));
-      return id === undefined ? { type: 'action', request } : { type: 'action', request, id };
+      const accepted = match(Array.isArray(raw.argv) ? raw.argv : [], stringRecord(raw.params, 'params'));
+      return id === undefined ? { type: 'action', request: accepted } : { type: 'action', request: accepted, id };
     }
     default:
       throw new Refusal(`"${raw.type}" is not a webview message`);

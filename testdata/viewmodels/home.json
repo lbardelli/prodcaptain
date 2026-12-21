@@ -135,7 +135,8 @@
             "params": [
               {
                 "name": "issue",
-                "required": true
+                "required": true,
+                "pick": "issues"
               }
             ]
           }
@@ -201,7 +202,8 @@
             "params": [
               {
                 "name": "pr",
-                "required": true
+                "required": true,
+                "pick": "prs"
               }
             ]
           }
@@ -278,12 +280,36 @@
             "params": [
               {
                 "name": "skill",
-                "required": true
+                "required": true,
+                "choices": [
+                  "audit-tests",
+                  "challenge-cr",
+                  "code-review",
+                  "contract-doc-update",
+                  "develop-gh",
+                  "feature-intake",
+                  "implement-cr",
+                  "implementation-plan",
+                  "implementation-plan-review",
+                  "onboard-project",
+                  "plan-to-issues",
+                  "project-intake",
+                  "project-shape",
+                  "project-status-doc-triage",
+                  "research-codebase",
+                  "security-baseline",
+                  "solution-architecture"
+                ]
               },
               {
                 "name": "class",
                 "required": false,
-                "default": "edit"
+                "default": "edit",
+                "choices": [
+                  "edit",
+                  "read-only",
+                  "interactive"
+                ]
               },
               {
                 "name": "args",
@@ -350,7 +376,8 @@
                 "params": [
                   {
                     "name": "issue",
-                    "required": true
+                    "required": true,
+                    "pick": "issues"
                   }
                 ]
               }
@@ -370,7 +397,8 @@
                 "params": [
                   {
                     "name": "pr",
-                    "required": true
+                    "required": true,
+                    "pick": "prs"
                   }
                 ]
               }
@@ -390,12 +418,36 @@
                 "params": [
                   {
                     "name": "skill",
-                    "required": true
+                    "required": true,
+                    "choices": [
+                      "audit-tests",
+                      "challenge-cr",
+                      "code-review",
+                      "contract-doc-update",
+                      "develop-gh",
+                      "feature-intake",
+                      "implement-cr",
+                      "implementation-plan",
+                      "implementation-plan-review",
+                      "onboard-project",
+                      "plan-to-issues",
+                      "project-intake",
+                      "project-shape",
+                      "project-status-doc-triage",
+                      "research-codebase",
+                      "security-baseline",
+                      "solution-architecture"
+                    ]
                   },
                   {
                     "name": "class",
                     "required": false,
-                    "default": "edit"
+                    "default": "edit",
+                    "choices": [
+                      "edit",
+                      "read-only",
+                      "interactive"
+                    ]
                   },
                   {
                     "name": "args",

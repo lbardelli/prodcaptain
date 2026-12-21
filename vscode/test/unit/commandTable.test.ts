@@ -47,8 +47,9 @@ describe('command table', () => {
         }
       }
       for (const p of spec.parts) {
-        const flag = p.kind === 'literal' && p.value.startsWith('-') ? p.value : p.kind === 'value' ? p.flag : undefined;
-        if (flag) {
+        const flags =
+          p.kind === 'literal' && p.value.startsWith('-') ? [p.value] : p.kind === 'value' ? [p.flag] : p.kind === 'options' ? p.names.map((n) => `--${n}`) : [];
+        for (const flag of flags) {
           assert.ok(new RegExp(`prodcaptain [^\\n]*\\b${command}\\b[^\\n]*${flag}\\b`).test(usage), `${spec.id}: ${command} takes no ${flag}`);
         }
       }
@@ -100,6 +101,13 @@ describe('command table', () => {
     }
     assert.throws(() => match(['stop', 'r1'], { x: 'y' }), Refusal, 'parameters on stop');
     assert.throws(() => match(['run', 'w'], { '--wait': 'y' }), Refusal, 'a parameter name that is a flag');
+    assert.throws(() => match(['resume', 'r1'], { from: 'x' }), Refusal, 'an option resume lists elsewhere');
+    assert.throws(() => match(['resume', 'r1'], { attach: '' }), Refusal, 'an option of the CLI the table leaves out');
+    assert.throws(() => match(['resume', 'r1', '--from', 'n'], { role: 'reviewer' }), Refusal, 'options on resume --from');
+  });
+
+  it("sends a resume's changes as --<name>=<value>, each one element", () => {
+    assert.deepEqual(toArgv(match(['resume', 'r1'], { role: 'reviewer', model: '--json' })), ['resume', 'r1', '--role=reviewer', '--model=--json', '--json']);
   });
 
   it('sends free text that starts with -- as a value, never as a flag', () => {

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -24,6 +25,7 @@ import (
 	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/doctor/doctortest"
 	"prodcaptain/internal/engine/audit"
+	"prodcaptain/internal/engine/config"
 	"prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/engine/loader"
 	"prodcaptain/internal/engine/model"
@@ -301,6 +303,16 @@ func (w *viewWorld) setState(t *testing.T, name string, dir string, r runs.Run) 
 			logEnd(t, dir, []audit.NestingInfo{{StepID: "checks", Iteration: &first}}, step, exec.OutcomeSuccess)
 		}
 	}
+	var ran map[string]model.AgentRun
+	if name == "failed" {
+		// Its implementer has run, on a model the pins don't name, and the
+		// steps at its position read what earlier ones captured.
+		ran = map[string]model.AgentRun{"implement": {Role: "implementer", CLI: "claude", Model: "opus"}}
+		logEvent(t, dir, nil, "implement", map[string]any{"outcome": string(exec.OutcomeSuccess), "duration_ms": 61000,
+			"usage": map[string]any{"token_totals": model.TokenTotals{Input: 1200, Output: 300, Total: 1500}}})
+		pos.CapturedVariables = map[string]model.CapturedValue{"opened": model.NewCapturedMap(map[string]string{"number": "8"}), "scope": model.NewCapturedString("the run's")}
+		pos.Child.CapturedVariables = map[string]model.CapturedValue{"scope": model.NewCapturedString("the review's")}
+	}
 	state := model.RunState{RunID: r.ID, WorkflowFile: filepath.Join(dir, stateio.SnapshotDir, filepath.FromSlash(r.WorkflowFile)),
 		WorkflowName: r.Workflow, CurrentStep: model.CurrentStep{Nested: pos}, Params: r.Params, Completed: completed}
 	if name == "failed" || name == "failed-terminal" {
@@ -310,7 +322,7 @@ func (w *viewWorld) setState(t *testing.T, name string, dir string, r runs.Run) 
 		t.Fatal(err)
 	}
 	err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
-		l.Status, l.Park, l.StatusReason = status, park, reason
+		l.Status, l.Park, l.StatusReason, l.AgentRuns = status, park, reason, ran
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -321,11 +333,17 @@ func (w *viewWorld) setState(t *testing.T, name string, dir string, r runs.Run) 
 // engine does.
 func logEnd(t *testing.T, dir string, nesting []audit.NestingInfo, step string, outcome exec.StepOutcome) {
 	t.Helper()
+	logEvent(t, dir, nesting, step, map[string]any{"outcome": string(outcome)})
+}
+
+// logEvent records a step's step_end event with data.
+func logEvent(t *testing.T, dir string, nesting []audit.NestingInfo, step string, data map[string]any) {
+	t.Helper()
 	log, err := audit.NewLogger(filepath.Join(dir, audit.EventsFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	log.Emit(audit.Event{Type: audit.EventStepEnd, Prefix: audit.BuildPrefix(nesting, step), Data: map[string]any{"outcome": string(outcome)}})
+	log.Emit(audit.Event{Type: audit.EventStepEnd, Prefix: audit.BuildPrefix(nesting, step), Data: data})
 	log.Close()
 }
 
@@ -394,7 +412,10 @@ func TestViewModelFixtures(t *testing.T) {
 		record("status-"+state, w.repo, "status", w.ids[state], "--graph")
 	}
 	record("runs", w.repo, "runs")
-	record("home", w.repo, "home")
+	// Home on the content ProdCaptain ships, whose skills run-skill offers.
+	shipped := *w
+	shipped.content = prodcaptain.Content
+	got["home"] = w.normalize(t, shipped.call(t, w.repo, "home"))
 	// Home on a Mac without gh: the workflows that need it show the problem
 	// and its fix, and offer no run.
 	noGH := *w
@@ -411,8 +432,6 @@ func TestViewModelFixtures(t *testing.T) {
 	// doctor's two answers: a problem, here content without its skills, is an
 	// error with the report in it; the content ProdCaptain ships passes.
 	record("doctor-problem", w.repo, "doctor")
-	shipped := *w
-	shipped.content = prodcaptain.Content
 	got["doctor"] = w.normalize(t, shipped.call(t, w.repo, "doctor"))
 	var report struct {
 		Error  any            `json:"error"`
@@ -565,6 +584,125 @@ func TestEveryAllowedActionIsACLICommand(t *testing.T) {
 	}
 	if !signIn {
 		t.Error("doctor-signed-out.json: the sign-in problem's fix action account login claude 1 was not checked")
+	}
+}
+
+// The recorded view models give the operator's choices with each action that
+// takes values: the picker of an issue or a pull request, the skills and
+// classes of run-skill (J3.1, J4.1, J10.1), and the changes a resume may make,
+// except at an interactive step, which resumes in a terminal (J5.3).
+func TestActionParams(t *testing.T) {
+	t.Parallel()
+	var home struct {
+		Result homeView `json:"result"`
+	}
+	readFixture(t, "home", &home)
+	params := map[string]actionParam{}
+	for _, w := range home.Result.Workflows {
+		for _, a := range w.Actions {
+			for _, p := range a.Params {
+				params[w.Name+" "+p.Name] = p
+			}
+		}
+	}
+	if p := params["develop-issue issue"]; p.Pick != "issues" || !p.Required {
+		t.Errorf("develop-issue's issue = %+v; want a required one from pick issues", p)
+	}
+	if p := params["review-pr pr"]; p.Pick != "prs" || !p.Required {
+		t.Errorf("review-pr's pr = %+v; want a required one from pick prs", p)
+	}
+	if p := params["run-skill skill"]; !slices.Contains(p.Choices, "code-review") || slices.Contains(p.Choices, "README.md") {
+		t.Errorf("run-skill's skill = %+v; want the shipped skills as its choices", p)
+	}
+	if p := params["run-skill class"]; !slices.Equal(p.Choices, []string{"edit", "read-only", "interactive"}) || p.Default != "edit" {
+		t.Errorf("run-skill's class = %+v; want the three classes, edit by default", p)
+	}
+	for _, state := range runStates {
+		var d struct {
+			Result struct {
+				Allowed []action `json:"allowed"`
+			} `json:"result"`
+		}
+		readFixture(t, "status-"+state, &d)
+		for _, a := range d.Result.Allowed {
+			var names []string
+			for _, p := range a.Params {
+				names = append(names, p.Name)
+			}
+			var want []string
+			if a.ID == runs.ActionResume && !atInteractive(state) {
+				want = []string{"role", "provider", "model", "account"}
+			}
+			if !slices.Equal(names, want) {
+				t.Errorf("status-%s.json: %s takes %v, want %v", state, a.ID, names, want)
+			}
+		}
+	}
+}
+
+// A node shows the agent its step ran on, else the one its role is pinned to,
+// and how its last run ended; the run shows the values its position reads.
+func TestGraphDetails(t *testing.T) {
+	t.Parallel()
+	var d struct {
+		Result struct {
+			Graph     runGraph      `json:"graph"`
+			Variables []runVariable `json:"variables"`
+		} `json:"result"`
+	}
+	readFixture(t, "status-failed", &d)
+	nodes := map[string]graphNode{}
+	for _, n := range d.Result.Graph.Nodes {
+		nodes[n.ID] = n
+	}
+	if n := nodes["implement"]; n.Agent == nil || *n.Agent != (nodeAgent{Role: "implementer", Provider: "claude", Model: "opus", Account: 1}) {
+		t.Errorf("implement ran on %+v; want claude opus on account 1", n.Agent)
+	}
+	if n := nodes["implement"]; n.LastRun == nil || n.LastRun.Outcome != "success" || n.LastRun.DurationMS != 61000 ||
+		n.LastRun.Tokens == nil || *n.LastRun.Tokens != (model.TokenTotals{Input: 1200, Output: 300, Total: 1500}) {
+		t.Errorf("implement's last run = %+v; want its outcome, time and tokens", n.LastRun)
+	}
+	if n := nodes["review/remediation/verify"]; n.Agent == nil || n.Agent.Provider != "claude" || n.LastRun != nil {
+		t.Errorf("review/remediation/verify = %+v; want its role's pinned CLI and no run", n)
+	}
+	if n := nodes["push"]; n.Agent != nil {
+		t.Errorf("push, a built-in, has the agent %+v", n.Agent)
+	}
+	want := []runVariable{{Name: "opened", Value: map[string]any{"number": "8"}}, {Name: "scope", Value: "the review's"}}
+	if !reflect.DeepEqual(d.Result.Variables, want) {
+		t.Errorf("variables = %+v, want %+v", d.Result.Variables, want)
+	}
+
+	// Once the run moves to another account, a step it has left, done or
+	// skipped in a later pass, no longer says which it ran on; the one the run
+	// is at does, and so does one that never ran. A step that ran as another
+	// role says so, with that role's effort, also once the role has moved to
+	// another CLI.
+	pins := profile.Pins{Roles: map[string]config.RolePin{"implementer": {Provider: "claude", Effort: "high"}, "verifier": {Provider: "codex", Effort: "low"}},
+		Accounts: map[string][]profile.AccountPin{"claude": {{N: 1}, {N: 2}}},
+		Changes: []profile.PinChange{{Key: profile.AccountKey("claude"), From: "1", To: "2"},
+			{Key: "roles.verifier.provider", From: "codex", To: "claude"}}}
+	g := runGraph{Nodes: []graphNode{
+		{ID: "a", Kind: "agent", Role: "implementer", State: nodeDone},
+		{ID: "b", Kind: "agent", Role: "implementer", State: runs.Stopped},
+		{ID: "c", Kind: "agent", Role: "implementer", State: nodePending},
+		{ID: "d", Kind: "agent", Role: "implementer", State: nodeSkipped},
+		{ID: "e", Kind: "agent", Role: "implementer", State: nodeSkipped},
+		{ID: "f", Kind: "agent", Role: "implementer", State: nodeDone},
+	}}
+	old := model.AgentRun{Role: "implementer", CLI: "claude", Model: "old"}
+	nodeAgents(&g, pins, map[string]model.AgentRun{"a": old, "b": old, "c": old, "d": old, "f": {Role: "verifier", CLI: "codex"}})
+	for i, want := range []nodeAgent{
+		{Role: "implementer", Provider: "claude", Model: "old", Effort: "high"},
+		{Role: "implementer", Provider: "claude", Model: "old", Effort: "high", Account: 2},
+		{Role: "implementer", Provider: "claude", Effort: "high", Account: 2},
+		{Role: "implementer", Provider: "claude", Model: "old", Effort: "high"},
+		{Role: "implementer", Provider: "claude", Effort: "high", Account: 2},
+		{Role: "verifier", Provider: "codex", Effort: "low", Account: 1},
+	} {
+		if got := g.Nodes[i].Agent; got == nil || *got != want {
+			t.Errorf("node %s runs on %+v, want %+v", g.Nodes[i].ID, got, want)
+		}
 	}
 }
 
