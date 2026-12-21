@@ -6,7 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import { Refusal } from './commandTable';
-import { parseMessage, parseRoute, Route, snapshotRequest } from './router';
+import { messageId, parseMessage, parseRoute, Route, snapshotRequest } from './router';
 import { Envelope } from './runner';
 import type { Request } from './commandTable';
 
@@ -25,9 +25,15 @@ export type PanelMessage =
   | { type: 'snapshot'; route: Route; envelope: Envelope }
   /** The route's read failed, so there is no snapshot of it to draw. */
   | { type: 'snapshot-failed'; route: Route; message: string }
-  | { type: 'result'; envelope: Envelope }
-  | { type: 'refused'; message: string }
-  | { type: 'failed'; message: string };
+  /** An action's outcome, each with the id the action carried, if any. */
+  | { type: 'result'; envelope: Envelope; id?: number }
+  | { type: 'refused'; message: string; id?: number }
+  | { type: 'failed'; message: string; id?: number };
+
+/** The id field of an outcome: the action's id, or nothing. */
+function withId(id: number | undefined): { id?: number } {
+  return id === undefined ? {} : { id };
+}
 
 export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unknown }> {
   private panel: vscode.WebviewPanel | undefined;
@@ -107,7 +113,7 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     } catch (e) {
       if (e instanceof Refusal) {
         this.host.log(`refused a webview message: ${e.message}`);
-        await this.post({ type: 'refused', message: e.message });
+        await this.post({ type: 'refused', message: e.message, ...withId(messageId(raw)) });
         return;
       }
       throw e;
@@ -122,9 +128,9 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
         return;
       case 'action':
         try {
-          await this.post({ type: 'result', envelope: await this.host.act(msg.request) });
+          await this.post({ type: 'result', envelope: await this.host.act(msg.request), ...withId(msg.id) });
         } catch (e) {
-          await this.post({ type: 'failed', message: (e as Error).message });
+          await this.post({ type: 'failed', message: (e as Error).message, ...withId(msg.id) });
         }
         await this.sendSnapshot();
         return;

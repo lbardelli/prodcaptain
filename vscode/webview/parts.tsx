@@ -3,8 +3,11 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import type { CheckResult, Problem } from './protocol';
 
-/** Sends a CLI command's argv, with any parameter values, to the shim. */
-export type Send = (argv: string[], params?: Record<string, string>) => void;
+/**
+ * Sends a CLI command's argv, with any parameter values, to the shim, and
+ * returns the action's id, which its outcome comes back with.
+ */
+export type Send = (argv: string[], params?: Record<string, string>) => number;
 
 /** The mark of a check's status, as doctor gives it. */
 const MARKS: Record<string, string> = { ok: '✓', problem: '✗', warning: '!', skipped: '–' };
@@ -53,13 +56,8 @@ export function Check({ check, send }: { check: CheckResult; send: Send }) {
   );
 }
 
-/** The latest outcome of an action the webview sent: its number, and whether it succeeded. */
-export interface Outcome {
-  seq: number;
-  ok: boolean;
-}
-
-export const ActionOutcome = createContext<Outcome>({ seq: 0, ok: false });
+/** The outcome of each action the shim has answered, by the action's id: whether it succeeded. */
+export const ActionOutcomes = createContext<ReadonlyMap<number, boolean>>(new Map());
 
 /**
  * One setting's editor: its value, and Save once it changes, which runs
@@ -70,18 +68,20 @@ export const ActionOutcome = createContext<Outcome>({ seq: 0, ok: false });
  * the draft, to correct.
  */
 export function Setting({ label, settingKey, value, send }: { label: string; settingKey: string; value: string; send: Send }) {
-  const outcome = useContext(ActionOutcome);
+  const outcomes = useContext(ActionOutcomes);
   const [draft, setDraft] = useState(value);
-  // The outcome number when this editor saved, until the next outcome.
-  const [savedAt, setSavedAt] = useState<number>();
+  // The id of this editor's save, until its own outcome comes back; any
+  // other action's outcome leaves the editor as it is.
+  const [saving, setSaving] = useState<number>();
   useEffect(() => {
-    if (savedAt !== undefined && outcome.seq > savedAt) {
-      if (outcome.ok) {
+    const ok = saving === undefined ? undefined : outcomes.get(saving);
+    if (ok !== undefined) {
+      if (ok) {
         setDraft(value);
       }
-      setSavedAt(undefined);
+      setSaving(undefined);
     }
-  }, [outcome, savedAt, value]);
+  }, [outcomes, saving, value]);
   const changed = draft !== value;
   return (
     <form
@@ -90,8 +90,7 @@ export function Setting({ label, settingKey, value, send }: { label: string; set
       onSubmit={(e) => {
         e.preventDefault();
         if (changed) {
-          setSavedAt(outcome.seq);
-          send(['config', 'set', settingKey, '--', draft]);
+          setSaving(send(['config', 'set', settingKey, '--', draft]));
         }
       }}
     >

@@ -86,8 +86,23 @@ function submit(form: Element): void {
   });
 }
 
-function actions(m: Mounted): WebviewMessage[] {
-  return m.posted.filter((p) => p.type === 'action');
+/** The actions the webview posted, without the ids it numbers them with. */
+function actions(m: Mounted): Omit<Extract<WebviewMessage, { type: 'action' }>, 'id'>[] {
+  return m.posted.flatMap((p) => {
+    if (p.type !== 'action') {
+      return [];
+    }
+    const { id: _id, ...rest } = p;
+    return [rest];
+  });
+}
+
+/** The id of the last action the webview posted. */
+function lastActionId(m: Mounted): number {
+  const posted = m.posted.filter((p) => p.type === 'action');
+  const last = posted[posted.length - 1];
+  assert.ok(last && last.type === 'action', 'an action was posted');
+  return last.type === 'action' ? last.id : -1;
 }
 
 function all(m: Mounted, selector: string): Element[] {
@@ -95,7 +110,7 @@ function all(m: Mounted, selector: string): Element[] {
 }
 
 /** The argv the shim spawns for a posted action. */
-function spawned(msg: WebviewMessage): string[] {
+function spawned(msg: unknown): string[] {
   const parsed = parseMessage(msg);
   assert.equal(parsed.type, 'action');
   return parsed.type === 'action' ? toArgv(parsed.request) : [];
@@ -279,30 +294,43 @@ describe('webview', () => {
     ]);
   });
 
-  it("shows the snapshot's value once a save succeeds, also an unchanged one, and keeps a refused save's draft", () => {
+  it("shows the snapshot's value once its own save succeeds, also an unchanged one, and keeps a refused save's draft", () => {
     const config = fixture('config');
     const m = show('config', 'config');
     const input = (key: string) => m.container.querySelector(`[data-key="${key}"] input`) as HTMLInputElement;
     const saveButton = (key: string) => m.container.querySelector(`[data-key="${key}"] button`) as HTMLButtonElement;
+    const save = (key: string, v: string): number => {
+      type(input(key), v);
+      submit(m.container.querySelector(`[data-key="${key}"]`)!);
+      return lastActionId(m);
+    };
     assert.equal(input('budgets.research').value, '3');
     // An edit not saved, in another editor.
     type(input('roles.reviewer.effort'), 'high');
-    // Clearing a budget that is at its default leaves the effective value 3.
-    type(input('budgets.research'), '');
-    submit(m.container.querySelector('[data-key="budgets.research"]')!);
-    deliver({ type: 'result', envelope: { v: 1, result: { key: 'budgets.research', value: 3 } } });
-    deliver({ type: 'snapshot', route: { screen: 'config' }, envelope: config });
-    assert.equal(input('budgets.research').value, '3', 'the snapshot value, after the save');
-    assert.equal(saveButton('budgets.research').disabled, true, 'nothing left to save');
-    assert.equal(input('roles.reviewer.effort').value, 'high', 'the other editor keeps its unsaved edit');
-    // A refused save keeps the draft to correct, also after a later action succeeds.
-    type(input('budgets.check_repair'), '99');
-    submit(m.container.querySelector('[data-key="budgets.check_repair"]')!);
-    deliver({ type: 'result', envelope: { v: 1, error: { kind: 'invalid_input', message: 'budgets.check_repair is over its ceiling of 5' } } });
-    deliver({ type: 'snapshot', route: { screen: 'config' }, envelope: config });
+    // Two saves at once: a refused one, and one that clears a budget at its
+    // default, which leaves the effective value 3.
+    const refused = save('budgets.check_repair', '99');
+    const cleared = save('budgets.research', '');
+    assert.notEqual(refused, cleared, 'each action has its own id');
+    // Another action's outcome comes first, then the refusal, then the
+    // success: each editor acts only on its own save's outcome.
+    deliver({ type: 'result', envelope: { v: 1, result: {} }, id: cleared + 100 });
     deliver({ type: 'result', envelope: { v: 1, result: {} } });
-    assert.equal(input('budgets.check_repair').value, '99');
+    deliver({ type: 'result', envelope: { v: 1, error: { kind: 'invalid_input', message: 'budgets.check_repair is over its ceiling of 5' } }, id: refused });
+    deliver({ type: 'snapshot', route: { screen: 'config' }, envelope: config });
+    assert.equal(input('budgets.research').value, '', 'still waiting for its own outcome');
+    deliver({ type: 'result', envelope: { v: 1, result: { key: 'budgets.research', value: 3 } }, id: cleared });
+    deliver({ type: 'snapshot', route: { screen: 'config' }, envelope: config });
+    assert.equal(input('budgets.research').value, '3', 'the snapshot value, after its save succeeded');
+    assert.equal(saveButton('budgets.research').disabled, true, 'nothing left to save');
+    assert.equal(input('budgets.check_repair').value, '99', 'the refused save keeps its draft');
     assert.equal(saveButton('budgets.check_repair').disabled, false);
+    assert.equal(input('roles.reviewer.effort').value, 'high', 'the other editor keeps its unsaved edit');
+    // A refusal from the shim's router answers the save by its id too.
+    const again = save('budgets.research', '4');
+    deliver({ type: 'refused', message: 'not a command of the table', id: again });
+    deliver({ type: 'snapshot', route: { screen: 'config' }, envelope: config });
+    assert.equal(input('budgets.research').value, '4', 'a refused save keeps its draft');
   });
 
   it("shows a command's error instead of its screen, and an action's error as a notice", () => {

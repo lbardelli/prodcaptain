@@ -3,11 +3,11 @@
 // draws the screen the snapshot is for, and sends navigation and actions back.
 // The route it keeps is the serializer's state; everything else is the
 // latest snapshot's.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Config } from './Config';
 import { Home } from './Home';
 import type { ConfigView, Envelope, HomeView, PanelMessage, Route, VsCodeApi } from './protocol';
-import { ActionOutcome, Outcome, Send } from './parts';
+import { ActionOutcomes, Send } from './parts';
 
 const SCREENS: { screen: Route['screen']; title: string }[] = [
   { screen: 'home', title: 'Home' },
@@ -21,7 +21,9 @@ type Shown = { route: Route; envelope: Envelope } | { route: Route; failure: str
 export function App({ api }: { api: VsCodeApi }) {
   const [snapshot, setSnapshot] = useState<Shown>();
   const [notice, setNotice] = useState('');
-  const [outcome, setOutcome] = useState<Outcome>({ seq: 0, ok: false });
+  // Each answered action's outcome, by the id the webview gave it.
+  const [outcomes, setOutcomes] = useState<ReadonlyMap<number, boolean>>(new Map());
+  const lastId = useRef(0);
 
   useEffect(() => {
     const onMessage = (e: MessageEvent<PanelMessage>) => {
@@ -40,13 +42,19 @@ export function App({ api }: { api: VsCodeApi }) {
           break;
         case 'result':
           setNotice(m.envelope.error ? errorText(m.envelope) : '');
-          setOutcome((o) => ({ seq: o.seq + 1, ok: !m.envelope.error }));
+          answered(m.id, !m.envelope.error);
           break;
         case 'refused':
         case 'failed':
           setNotice(m.message);
-          setOutcome((o) => ({ seq: o.seq + 1, ok: false }));
+          answered(m.id, false);
           break;
+      }
+    };
+    // An outcome without an id answers no action the webview can tell.
+    const answered = (id: number | undefined, ok: boolean) => {
+      if (id !== undefined) {
+        setOutcomes((o) => new Map(o).set(id, ok));
       }
     };
     window.addEventListener('message', onMessage);
@@ -54,7 +62,11 @@ export function App({ api }: { api: VsCodeApi }) {
     return () => window.removeEventListener('message', onMessage);
   }, [api]);
 
-  const send: Send = (argv, params) => api.postMessage(params ? { type: 'action', argv, params } : { type: 'action', argv });
+  const send: Send = (argv, params) => {
+    const id = ++lastId.current;
+    api.postMessage(params ? { type: 'action', argv, params, id } : { type: 'action', argv, id });
+    return id;
+  };
   const route = snapshot?.route;
 
   return (
@@ -83,9 +95,9 @@ export function App({ api }: { api: VsCodeApi }) {
           <p role="alert">{snapshot.failure}</p>
         </section>
       ) : (
-        <ActionOutcome.Provider value={outcome}>
+        <ActionOutcomes.Provider value={outcomes}>
           <Screen route={snapshot.route} envelope={snapshot.envelope} send={send} />
-        </ActionOutcome.Provider>
+        </ActionOutcomes.Provider>
       )}
     </>
   );

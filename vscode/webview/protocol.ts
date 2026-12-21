@@ -13,7 +13,8 @@ export type { Envelope, PanelMessage, Route };
 export type WebviewMessage =
   | { type: 'ready' }
   | { type: 'navigate'; route: Route }
-  | { type: 'action'; argv: string[]; params?: Record<string, string> };
+  /** id is this action's own number: its outcome comes back with it. */
+  | { type: 'action'; argv: string[]; params?: Record<string, string>; id: number };
 
 /** The part of VS Code's webview API the webview uses. */
 export interface VsCodeApi {

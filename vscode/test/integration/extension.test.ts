@@ -259,6 +259,26 @@ describe('extension against a real prodcaptain', function () {
     assert.deepEqual(posted.map((m) => m.type === 'snapshot' && m.route.screen), ['config']);
   });
 
+  it("answers each action with the id it carried: its result, its failure, or the router's refusal", async () => {
+    const p = new PanelManager(vscode.Uri.file(process.cwd()), {
+      read: () => Promise.resolve({ v: 1, result: {} }),
+      act: (r) => (r.spec.id === 'stop' ? Promise.resolve({ v: 1, result: { id: 'r1' } }) : Promise.reject(new Error('abandon failed'))),
+      log: () => undefined,
+    });
+    await p.handleMessage({ type: 'action', argv: ['stop', 'r1'], id: 1 });
+    await p.handleMessage({ type: 'action', argv: ['abandon', 'r1'], id: 2 });
+    await p.handleMessage({ type: 'action', argv: ['internal', 'drive'], id: 3 });
+    const outcomes = p.posted.filter((m) => m.type !== 'snapshot');
+    assert.deepEqual(
+      outcomes.map((m) => [m.type, m.type === 'snapshot-failed' ? undefined : m.id]),
+      [
+        ['result', 1],
+        ['failed', 2],
+        ['refused', 3],
+      ],
+    );
+  });
+
   it('posts a failed read as the route having no snapshot, not as a failed action', async () => {
     const p = new PanelManager(vscode.Uri.file(process.cwd()), {
       read: () => Promise.reject(new Error('prodcaptain printed no JSON envelope')),
