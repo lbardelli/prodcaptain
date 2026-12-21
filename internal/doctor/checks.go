@@ -128,6 +128,34 @@ func (t tool) find(ctx context.Context, e Env) (string, bool) {
 	return lookPath(t.name, e.Getenv("PATH"))
 }
 
+// override is the variable that selects an agent CLI in place of every
+// other build (agentcli.Resolve takes it first), when it is set, and ""
+// otherwise.
+func (t tool) override(e Env) string {
+	if v := agentcli.OverrideVariable(t.name); t.pin != "" && v != "" && e.Getenv(v) != "" {
+		return v
+	}
+	return ""
+}
+
+// fixFor is the fix for a problem with the build of t a run launches: with an
+// override set, no install changes that build, so the fix acts on the
+// override.
+func (t tool) fixFor(e Env) string {
+	if v := t.override(e); v != "" {
+		return "unset " + v
+	}
+	return t.fix
+}
+
+// selectedBy says which override selected t's build, or "" for none.
+func (t tool) selectedBy(e Env) string {
+	if v := t.override(e); v != "" {
+		return fmt.Sprintf(" (selected by %s=%s)", v, e.Getenv(v))
+	}
+	return ""
+}
+
 // check finds the tool on PATH and reports the first line of its --version,
 // which must be at least its min; one that is not its pin is a warning.
 func (t tool) check(ctx context.Context, e Env) Result {
@@ -153,7 +181,7 @@ func (t tool) check(ctx context.Context, e Env) Result {
 	cmd.WaitDelay = versionWaitDelay
 	out, err := cmd.Output()
 	if err != nil {
-		return problem(t.missing, fmt.Sprintf("%s found at %s, but %s --version failed: %v", t.name, path, t.name, err), t.fix)
+		return problem(t.missing, fmt.Sprintf("%s found at %s%s, but %s --version failed: %v", t.name, path, t.selectedBy(e), t.name, err), t.fixFor(e))
 	}
 	version := ""
 	for _, line := range strings.Split(string(out), "\n") {
@@ -163,7 +191,7 @@ func (t tool) check(ctx context.Context, e Env) Result {
 		}
 	}
 	if version == "" {
-		return problem(t.missing, fmt.Sprintf("%s found at %s, but %s --version printed no version", t.name, path, t.name), t.fix)
+		return problem(t.missing, fmt.Sprintf("%s found at %s%s, but %s --version printed no version", t.name, path, t.selectedBy(e), t.name), t.fixFor(e))
 	}
 	if t.min != "" && !atLeast(version, t.min) {
 		return problem(t.missing, fmt.Sprintf("%s at %s is %q, and ProdCaptain needs %s %s or later", t.name, path, version, t.name, t.min),
@@ -171,10 +199,13 @@ func (t tool) check(ctx context.Context, e Env) Result {
 	}
 	res := Result{Status: StatusOK, Summary: fmt.Sprintf("%s at %s", version, path), Detail: map[string]string{"path": path, "version": version}}
 	if t.pin != "" && versionToken.FindString(version) != t.pin {
-		// Resolve takes a pinned build, ProdCaptain's copy or one on PATH,
-		// before this one: none was found.
-		warn := problem(StatusWarning, fmt.Sprintf("no pinned build of %s %s found: a run launches %s at %s, which is %q. It still runs, but on that version a quota signal stops the run and never switches accounts",
-			t.name, t.pin, t.name, path, version), t.fix)
+		// Without an override, Resolve takes a pinned build, ProdCaptain's copy
+		// or one on PATH, before this one: none was found.
+		msg := fmt.Sprintf("no pinned build of %s %s found: a run launches %s at %s, which is %q", t.name, t.pin, t.name, path, version)
+		if by := t.selectedBy(e); by != "" {
+			msg = fmt.Sprintf("a run launches %s at %s%s, which is %q, not the pinned %s %s", t.name, path, by, version, t.name, t.pin)
+		}
+		warn := problem(StatusWarning, msg+". It still runs, but on that version a quota signal stops the run and never switches accounts", t.fixFor(e))
 		warn.Detail = res.Detail
 		return warn
 	}

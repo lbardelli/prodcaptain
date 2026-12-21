@@ -42,7 +42,7 @@ func TestMissingCLIOffersInstall(t *testing.T) {
 	}
 	want := map[string]string{
 		"tool.git":    "install git with xcode-select --install",
-		"tool.gh":     ghInstallFix,
+		"tool.gh":     "install gh as its official instructions say: https://github.com/cli/cli#installation",
 		"tool.claude": "prodcaptain install-cli claude",
 		"tool.codex":  "prodcaptain install-cli codex",
 	}
@@ -50,9 +50,6 @@ func TestMissingCLIOffersInstall(t *testing.T) {
 		if r.Status != StatusProblem || len(r.Problems) != 1 || r.Problems[0].Fix != want[r.ID] {
 			t.Errorf("%s missing: %+v; want one problem whose fix is %q", r.ID, r, want[r.ID])
 		}
-	}
-	if !strings.Contains(ghInstallFix, "https://github.com/cli/cli#installation") {
-		t.Errorf("gh's fix %q; want its official instructions", ghInstallFix)
 	}
 
 	// Off its pin, with no copy of ProdCaptain's: a warning, with the install.
@@ -82,6 +79,42 @@ func resultIDs(results []Result) []string {
 	return ids
 }
 
+// An off-pin CLI that PRODCAPTAIN_CLAUDE selects is warned about by name, even
+// with ProdCaptain's pinned copy installed: the copy doesn't change what runs, so
+// the fix unsets the override, after which the copy runs and the warning
+// goes (R2-2).
+func TestOverrideOffPinFix(t *testing.T) {
+	t.Parallel()
+	override := filepath.Join(stubTools(t, map[string]string{"claude": "2.1.300 (Claude Code)"}), "claude")
+	e := testEnv(t, "")
+	dir := agentcli.VersionDir(e.Home, "claude", PinnedClaudeVersion)
+	write(t, dir, map[string]string{"claude": "#!/bin/sh\necho '" + PinnedClaudeVersion + " (Claude Code)'\n", agentcli.InstallFile: "{}\n"})
+	if err := os.Chmod(filepath.Join(dir, "claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	vars := map[string]string{"HOME": e.Getenv("HOME"), "PRODCAPTAIN_CLAUDE": override}
+	e.Getenv = func(k string) string { return vars[k] }
+	r := byID(mustRun(t, e, "tool.claude"))["tool.claude"]
+	if r.Status != StatusWarning || len(r.Problems) != 1 || !strings.Contains(r.Summary, "(selected by PRODCAPTAIN_CLAUDE="+override+")") ||
+		strings.Contains(r.Summary, "no pinned build") || r.Problems[0].Fix != "unset PRODCAPTAIN_CLAUDE" {
+		t.Errorf("an off-pin override with the pinned copy installed: %+v; want a warning naming the override, fixed by unsetting it", r)
+	}
+	delete(vars, "PRODCAPTAIN_CLAUDE") // the fix
+	if r := byID(mustRun(t, e, "tool.claude"))["tool.claude"]; r.Status != StatusOK || !strings.Contains(r.Summary, filepath.Join(dir, "claude")) {
+		t.Errorf("after unset PRODCAPTAIN_CLAUDE: %+v; want ok on ProdCaptain's copy", r)
+	}
+}
+
+// mustRun runs the registry's checks ids on e.
+func mustRun(t *testing.T, e Env, ids ...string) []Result {
+	t.Helper()
+	results, err := Default.Run(context.Background(), e, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return results
+}
+
 // On a machine where every check that can find something wrong does, each
 // warning and problem doctor lists has one fix action (J1.2, P30): each
 // check this machine breaks gives exactly the fix expected of it.
@@ -106,22 +139,28 @@ func TestEveryProblemHasFixAction(t *testing.T) {
 	})
 
 	// The machine is broken in each of these ways, and each check gives
-	// these fixes, in order.
+	// these fixes, in order. Each is written out, not taken from the code,
+	// so a fix that grows a second action fails here.
+	const (
+		ghFix      = "install gh as its official instructions say: https://github.com/cli/cli#installation"
+		rebuildFix = "rebuild prodcaptain from a clean checkout of its source: go build -o ~/.local/bin/prodcaptain ./cmd/prodcaptain"
+	)
 	want := map[string][]string{
 		"tool.git":       {"install git with xcode-select --install"},
-		"tool.gh":        {ghInstallFix},
+		"tool.gh":        {ghFix},
 		"tool.claude":    {"prodcaptain install-cli claude"},
 		"tool.codex":     {"prodcaptain install-cli codex"},
-		UnusedCLIsCheck:  {PruneFix},
-		GHAuthCheck:      {ghInstallFix},
-		GHProjectCheck:   {ghInstallFix},
+		UnusedCLIsCheck:  {"prodcaptain install-cli --prune"},
+		GHAuthCheck:      {ghFix},
+		GHProjectCheck:   {ghFix},
 		APIKeysCheck:     {"unset OPENAI_API_KEY"},
-		SkillsCheck:      {rebuildSkillsFix, rebuildSkillsFix, rebuildSkillsFix},
+		SkillsCheck:      {rebuildFix, rebuildFix, rebuildFix},
 		"profiles":       {"correct the path the error names in " + filepath.Join(e.Home, "projects", "bad.json")},
 		ProfileDocsCheck: {"restore docs/brief.md in " + worktree},
-		SandboxCheck:     {sandboxBrokenFix},
-		AccountsCheck:    {"prodcaptain account remove codex 2"},
-		SignInCheck:      {"prodcaptain account login claude 1", "prodcaptain account login codex 1"},
+		SandboxCheck: {"checks can't run until every boundary holds: read the self-test's detail (prodcaptain doctor --json); a probe it calls inconclusive, such as the network probe with no network, needs running again where it can complete; " +
+			"a boundary the sandbox let through is a ProdCaptain issue to report, with this macOS version and that detail (ADR-014)"},
+		AccountsCheck: {"prodcaptain account remove codex 2"},
+		SignInCheck:   {"prodcaptain account login claude 1", "prodcaptain install-cli codex"},
 	}
 	rep := Default.Doctor(context.Background(), e)
 	got := byID(rep.Checks)
@@ -211,6 +250,21 @@ func TestSignInCheck(t *testing.T) {
 		t.Errorf("no status document: %+v; want one problem fixed by prodcaptain install-cli claude", r)
 	}
 
+	// Codex's status without a sign-in state, such as an unknown command, is
+	// no sign-in to fix: its fix is the pinned build (R2-1).
+	signInStub(t, pinned, "codex", "codex-cli "+PinnedCodexVersion, "error: unrecognized subcommand 'login'", 2)
+	if r := checkSignIns(context.Background(), e); r.Status != StatusProblem || len(r.Problems) != 2 || r.Problems[1].Fix != "prodcaptain install-cli codex" {
+		t.Errorf("codex without a sign-in state: %+v; want its problem fixed by prodcaptain install-cli codex", r)
+	}
+
+	// With an override selecting the CLI, no install changes what runs: the
+	// fix unsets the override (R2-2).
+	vars := map[string]string{"PATH": off + ":" + pinned, "HOME": e.Getenv("HOME"), "PRODCAPTAIN_CLAUDE": filepath.Join(pinned, "claude")}
+	e.Getenv = func(k string) string { return vars[k] }
+	if r := checkSignIns(context.Background(), e); r.Status != StatusProblem || r.Problems[0].Fix != "unset PRODCAPTAIN_CLAUDE" {
+		t.Errorf("an override with no status document: %+v; want its fix to unset PRODCAPTAIN_CLAUDE", r)
+	}
+
 	// An account whose CLI isn't installed is not asked; tool.<cli> reports it.
 	e = testEnv(t, t.TempDir())
 	e.Environ = func() []string { return []string{"PATH=/bin"} }
@@ -237,6 +291,7 @@ func TestSkillsCheck(t *testing.T) {
 		"skills/folder/SKILL.md":       {Data: []byte("---\nname: folder\nversion: 1.0.0\nrequires:\n  - { path: refs, optional: false }\n  - { path: \"\", optional: false }\n---\n")},
 		"skills/folder/refs/a.md":      {Data: []byte("")},
 		"skills/open/SKILL.md":         {Data: []byte("---\nname: open\nversion: 1.0.0\nrequires:\n  - { path: gone.sh, optional: false }\n")},
+		"skills/dashes/SKILL.md":       {Data: []byte("---\nname: dashes\nversion: 1.0.0\nrequires:\n  - { path: gone.sh, optional: false }\n---x\n")},
 	}
 	r := checkSkills(context.Background(), Env{Content: content})
 	var got []string
@@ -247,6 +302,7 @@ func TestSkillsCheck(t *testing.T) {
 		}
 	}
 	want := []string{
+		"skill dashes: its SKILL.md has no front matter between two --- lines",
 		"skill empty: no SKILL.md",
 		"skill folder: it requires refs, and skills/folder/refs is not shipped as a file",
 		"skill folder: it requires an empty path",

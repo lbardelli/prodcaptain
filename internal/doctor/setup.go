@@ -98,6 +98,9 @@ func checkSignIns(ctx context.Context, e Env) Result {
 			d.Billing = accounts.BillingSubscription
 		}
 		name := fmt.Sprintf("%s %d", a.Provider, a.N)
+		// The build's fixes are its tool check's: the pinned install, or
+		// unsetting the override that selects it.
+		cli := tool{name: a.Provider, pin: agentcli.Pins[a.Provider].Version, fix: InstallCLIFix(a.Provider)}
 		resolved, resolveErr := agentcli.Resolve(ctx, a.Provider, e.Getenv)
 		switch {
 		case a.N > 1 && !agentcli.MultiAccount(a.Provider):
@@ -122,13 +125,13 @@ func checkSignIns(ctx context.Context, e Env) Result {
 				// that gives no status document needs the pinned build.
 				fix := fmt.Sprintf("prodcaptain account login %s %d", a.Provider, a.N)
 				if be.NoStatus {
-					fix = InstallCLIFix(a.Provider)
+					fix = cli.fixFor(e)
 				}
 				d.Status, d.Detail = StatusProblem, be.Reason
 				res.Problems = append(res.Problems, Problem{Message: name + ": " + be.Reason, Fix: fix})
 			case err != nil:
 				d.Status, d.Detail = StatusProblem, err.Error()
-				res.Problems = append(res.Problems, Problem{Message: name + ": " + err.Error(), Fix: InstallCLIFix(a.Provider)})
+				res.Problems = append(res.Problems, Problem{Message: name + ": " + err.Error(), Fix: cli.fixFor(e)})
 			default:
 				d.Status = StatusOK
 			}
@@ -239,15 +242,11 @@ func skillProblems(content fs.FS, name string) []string {
 }
 
 // frontMatter is the top-level "key: value" lines of a SKILL.md's front
-// matter, each value unquoted, and whether the front matter has both its
-// delimiters. Nested and list lines are left out.
+// matter (prompt.FrontMatter), each value unquoted, and whether the front
+// matter is closed. Nested and list lines are left out.
 func frontMatter(text []byte) (map[string]string, bool) {
 	out := map[string]string{}
-	rest, ok := strings.CutPrefix(strings.ReplaceAll(string(text), "\r\n", "\n"), "---\n")
-	if !ok {
-		return out, false
-	}
-	front, _, ok := strings.Cut(rest, "\n---")
+	front, ok := prompt.FrontMatter(text)
 	if !ok {
 		return out, false
 	}

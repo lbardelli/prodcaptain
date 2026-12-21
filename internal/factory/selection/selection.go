@@ -219,6 +219,12 @@ func CheckBillingOn(ctx context.Context, provider string, env, account []string,
 		if err != nil {
 			return nil, fmt.Errorf("billing check for codex: run `codex login status`: %w", err)
 		}
+		// Codex reports a sign-in state as "Logged in using …" or "Not logged
+		// in". Anything else, such as an unknown command, is no state, and
+		// signing in wouldn't change it.
+		if out := stdout + "\n" + stderr; !strings.Contains(out, "Logged in using") && !strings.Contains(out, "Not logged in") {
+			return nil, &BillingError{Provider: Codex, Reason: fmt.Sprintf("`codex login status` exited %d without a sign-in state: %s", exit, firstLine(stdout, stderr)), Next: "update Codex, then sign in with `codex login`", NoStatus: true}
+		}
 		if allowAPIBilling && exit != 0 {
 			return nil, &BillingError{Provider: Codex, Reason: fmt.Sprintf("Codex is not signed in (`codex login status` exited %d: %s)", exit, firstLine(stdout, stderr)), Next: "sign in with `codex login`, or store an API key with `codex login --with-api-key`: a key's variable alone is no sign-in"}
 		}

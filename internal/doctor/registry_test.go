@@ -232,20 +232,23 @@ func TestPreflightRoleTools(t *testing.T) {
 	}
 
 	// A CLI found, but not exactly at its pin (a prerelease of it included),
-	// still runs, with a warning naming both versions and the pinned install
-	// (ADR-015); at the pin, the warning goes (J3.1, the pinned CLIs).
+	// still runs, with a warning naming both versions (ADR-015); at the pin,
+	// the warning goes (J3.1, the pinned CLIs). Here the override selects it,
+	// so the warning names the override, and its fix unsets it: no install
+	// changes what an override selects.
 	for _, c := range []struct{ name, version, pin string }{
 		{"claude", "2.1.331 (Claude Code)", PinnedClaudeVersion}, {"codex", "codex-cli 0.178.0", PinnedCodexVersion},
 		{"codex", "codex-cli dev", PinnedCodexVersion}, {"codex", "codex-cli 0.177.4-alpha.1", PinnedCodexVersion}, {"codex", "codex-cli 0.177.4.1", PinnedCodexVersion},
 	} {
 		role := map[string]string{"claude": "implementer", "codex": "reviewer"}[c.name]
+		variable := "PRODCAPTAIN_" + strings.ToUpper(c.name)
 		stub = filepath.Join(stubTools(t, map[string]string{c.name: c.version}), c.name)
 		res := run(role)
 		r := byID(res.Output.(Report).Checks)["tool."+c.name]
 		if res.Outcome.Status != steps.StatusOK || res.Captures["warnings"] != "1" || r.Status != StatusWarning || len(r.Problems) != 1 ||
-			r.Summary != "no pinned build of "+c.name+" "+c.pin+" found: a run launches "+c.name+" at "+stub+", which is \""+c.version+"\". It still runs, but on that version a quota signal stops the run and never switches accounts" ||
-			r.Problems[0].Fix != "prodcaptain install-cli "+c.name {
-			t.Errorf("%s %q: %+v, %+v; want ok, with a warning naming the pin and its install", c.name, c.version, res.Outcome, r)
+			r.Summary != "a run launches "+c.name+" at "+stub+" (selected by "+variable+"="+stub+"), which is \""+c.version+"\", not the pinned "+c.name+" "+c.pin+". It still runs, but on that version a quota signal stops the run and never switches accounts" ||
+			r.Problems[0].Fix != "unset "+variable {
+			t.Errorf("%s %q: %+v, %+v; want ok, with a warning naming the pin and the override, fixed by unsetting it", c.name, c.version, res.Outcome, r)
 		}
 		stub = filepath.Join(stubTools(t, map[string]string{c.name: c.name + " " + c.pin}), c.name)
 		if res := run(role); res.Outcome.Status != steps.StatusOK || res.Captures["warnings"] != "0" {

@@ -303,14 +303,28 @@ func references(dir string, skillText []byte) (refs []reference, absent []string
 	return refs, absent, nil
 }
 
+// FrontMatter is a SKILL.md's front matter: the lines between its first
+// line, "---", and the next line that is exactly "---". ok is false without
+// both, so a line such as "---note" never closes it.
+func FrontMatter(skillText []byte) (front string, ok bool) {
+	rest, ok := strings.CutPrefix(strings.ReplaceAll(string(skillText), "\r\n", "\n"), "---\n")
+	if !ok {
+		return "", false
+	}
+	var lines []string
+	for _, line := range strings.SplitAfter(rest, "\n") {
+		if strings.TrimSuffix(line, "\n") == "---" {
+			return strings.Join(lines, "\n"), true
+		}
+		lines = append(lines, strings.TrimSuffix(line, "\n"))
+	}
+	return "", false
+}
+
 // Requires reads the requires list of a SKILL.md's front matter. Only that
 // key is parsed: the other keys are free text, which need not be valid YAML.
 func Requires(skillText []byte) ([]Requirement, error) {
-	rest, ok := strings.CutPrefix(strings.ReplaceAll(string(skillText), "\r\n", "\n"), "---\n")
-	if !ok {
-		return nil, nil
-	}
-	front, _, ok := strings.Cut(rest, "\n---")
+	front, ok := FrontMatter(skillText)
 	if !ok {
 		return nil, nil
 	}
