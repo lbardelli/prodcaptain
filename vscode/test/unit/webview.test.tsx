@@ -68,9 +68,13 @@ function pick(m: Mounted, id: string): void {
   click(m.container.querySelector(`.react-flow__node[data-id="${id}"]`)!);
 }
 
-/** The IDs of the enabled actions drawn inside selector. */
+/**
+ * The action of every enabled button inside selector that sends a command:
+ * all of them but Keep it, which only closes a question. One that names no
+ * action comes out as its text, so no list of actions matches it.
+ */
 function enabled(m: Mounted, selector: string): string[] {
-  return all(m, `${selector} button[data-action]:not(:disabled)`).map((b) => b.getAttribute('data-action')!);
+  return all(m, `${selector} button:not(:disabled):not(.keep)`).map((b) => b.getAttribute('data-action') ?? `no action: ${b.textContent}`);
 }
 
 /** Unmounts m, as VS Code does to a hidden webview, which loads again when shown. */
@@ -480,7 +484,9 @@ describe('webview', function () {
           pick(m, node.id);
           const want = [...ids(view.allowed), ...ids(node.actions)].sort();
           assert.deepEqual(enabled(m, '.top-bar').sort(), want, `${node.id}: the top bar`);
-          assert.deepEqual(enabled(m, '.node-panel').sort(), want, `${node.id}: the node panel`);
+          // The panel also resumes with changes, when Go's resume takes any.
+          const withChanges = view.allowed.filter((a) => a.id === 'resume' && a.params).map((a) => a.id);
+          assert.deepEqual(enabled(m, '.node-panel').sort(), [...want, ...withChanges].sort(), `${node.id}: the node panel`);
         }
         assert.deepEqual(actions(m), []);
       });
@@ -506,11 +512,19 @@ describe('webview', function () {
           }
           assert.deepEqual(actions(m).slice(before), [{ type: 'action', argv: a.argv }], `${state} ${place} ${a.id}`);
           // Until its outcome comes, no other action can be sent.
-          assert.deepEqual(enabled(m, '.run-screen'), [], `${state} ${place} ${a.id}: waiting`);
+          assert.deepEqual([...enabled(m, '.top-bar'), ...enabled(m, '.node-panel')], [], `${state} ${place} ${a.id}: waiting`);
           deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
         }
       }
     }
+    // A question already open, and the resume with changes, wait as well.
+    const { m } = showRun('interrupted');
+    pick(m, 'checks/repair');
+    click(m.container.querySelector('.top-bar [data-action="abandon"]')!);
+    assert.ok(enabled(m, '.top-bar').includes('abandon'), 'the confirmation can be answered');
+    click(m.container.querySelector('.node-panel [data-action="stop"]')!);
+    assert.equal(all(m, '.confirm-abandon:disabled, .resume-with button[type="submit"]:disabled').length, 2);
+    assert.deepEqual([...enabled(m, '.top-bar'), ...enabled(m, '.node-panel')], []);
   });
 
   for (const state of runStates) {

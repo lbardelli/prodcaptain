@@ -93,9 +93,11 @@ type nodeRepair struct {
 
 // nodeAgent is the agent CLI an agent step started on or, before it has
 // started, the one the run's pins give its role. An empty model or effort is
-// the CLI's default. Account is 0 when the run has moved to another account
-// since the step ended, as nothing tells which of them the step ran on.
+// the CLI's default. Role is the one it ran as, which a resume may have
+// changed from the step's own. Account is 0 when the run has moved to another
+// account since the step ended, as nothing tells which of them it ran on.
 type nodeAgent struct {
+	Role     string `json:"role"`
 	Provider string `json:"provider"`
 	Model    string `json:"model,omitempty"`
 	Effort   string `json:"effort,omitempty"`
@@ -233,12 +235,11 @@ func nodeAgents(g *runGraph, pins profile.Pins, ran map[string]model.AgentRun) {
 			}
 			run = model.AgentRun{Role: n.Role, CLI: pin.Provider, Model: pin.Model}
 		}
-		agent := nodeAgent{Provider: run.CLI, Model: run.Model}
-		if pin := roles[run.Role]; pin.Provider == run.CLI {
-			agent.Effort = pin.Effort
-		}
+		// No command changes a role's effort, so its pin is the one it ran with.
+		agent := nodeAgent{Role: run.Role, Provider: run.CLI, Model: run.Model, Effort: roles[run.Role].Effort}
 		moved := slices.ContainsFunc(pins.Changes, func(c profile.PinChange) bool { return c.Key == profile.AccountKey(run.CLI) })
-		if !moved || n.State != nodeDone {
+		left := started && (n.State == nodeDone || n.State == nodeSkipped)
+		if !moved || !left {
 			agent.Account = pins.Account(run.CLI).N
 		}
 		n.Agent = &agent

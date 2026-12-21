@@ -134,6 +134,7 @@
           "state": "stopped",
           "role": "implementer",
           "agent": {
+            "role": "implementer",
             "provider": "claude",
             "account": 1
           },

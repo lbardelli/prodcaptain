@@ -83,6 +83,7 @@ function RunControls({ view, node, pending, send }: { view: RunView; node?: Grap
           Close this run for good?{' '}
           <button
             className="confirm-abandon"
+            data-action={id}
             disabled={pending}
             onClick={() => {
               setConfirming(false);
@@ -187,7 +188,7 @@ function Step({ data: { node, container } }: NodeProps<StepNode>) {
       <div className="step-title">
         <strong>{node.label}</strong> <span className="step-state">{node.state}</span>
       </div>
-      {node.role ? <div className="step-role">{node.role}</div> : null}
+      {roleOf(node) ? <div className="step-role">{roleOf(node)}</div> : null}
       <div className="step-badges">
         {badges.map((b) => (
           <span className="badge" key={b}>
@@ -198,6 +199,11 @@ function Step({ data: { node, container } }: NodeProps<StepNode>) {
       <Handle type="source" position={Position.Bottom} isConnectable={false} />
     </div>
   );
+}
+
+/** The role the step ran as, else the one it declares. */
+function roleOf(n: GraphNode): string | undefined {
+  return n.agent?.role ?? n.role;
 }
 
 function agentName(a: NonNullable<GraphNode['agent']>): string {
@@ -230,7 +236,7 @@ function NodePanel(props: { node: GraphNode; resume?: Action; pending: boolean; 
   const facts: [string, string | undefined][] = [
     ['State', node.state],
     ['Kind', node.kind],
-    ['Role', node.role],
+    ['Role', roleOf(node)],
     ['CLI', agent?.provider],
     ['Model', agent && (agent.model ?? "the CLI's default")],
     ['Effort', agent && (agent.effort ?? "the CLI's default")],
@@ -261,7 +267,7 @@ function NodePanel(props: { node: GraphNode; resume?: Action; pending: boolean; 
       {resume?.params ? (
         <details className="resume-with">
           <summary>Resume on another role, provider, model or account</summary>
-          <ParamsForm params={resume.params} label="Resume with these" disabled={props.pending} onSubmit={(values) => props.send(resume.argv, values)} />
+          <ParamsForm params={resume.params} action={resume.id} label="Resume with these" disabled={props.pending} onSubmit={(values) => props.send(resume.argv, values)} />
         </details>
       ) : null}
     </>

@@ -190,6 +190,7 @@
           "state": "done",
           "role": "implementer",
           "agent": {
+            "role": "implementer",
             "provider": "claude",
             "account": 1
           },
@@ -366,6 +367,7 @@
           "state": "done",
           "role": "reviewer",
           "agent": {
+            "role": "reviewer",
             "provider": "codex",
             "account": 1
           },
@@ -419,6 +421,7 @@
           "state": "done",
           "role": "challenger",
           "agent": {
+            "role": "challenger",
             "provider": "claude",
             "account": 1
           },
@@ -494,6 +497,7 @@
           "state": "skipped",
           "role": "implementer",
           "agent": {
+            "role": "implementer",
             "provider": "claude",
             "account": 1
           },
@@ -673,6 +677,7 @@
           "state": "skipped",
           "role": "verifier",
           "agent": {
+            "role": "verifier",
             "provider": "claude",
             "account": 1
           },

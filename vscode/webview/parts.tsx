@@ -135,6 +135,8 @@ export const Pickers = createContext<{ lists: ReadonlyMap<string, PickerList>; a
  */
 export function ParamsForm(props: {
   params: Param[];
+  /** The ID of the action the button sends. */
+  action: string;
   label: string;
   className?: string;
   disabled: boolean;
@@ -162,7 +164,7 @@ export function ParamsForm(props: {
       {props.params.map((p) => (
         <ParamField key={p.name} param={p} value={values[p.name] ?? ''} onChange={(v) => setValues((old) => ({ ...old, [p.name]: v }))} />
       ))}
-      <button className={props.className} type="submit" disabled={props.disabled}>
+      <button className={props.className} data-action={props.action} type="submit" disabled={props.disabled}>
         {props.label}
       </button>
     </form>

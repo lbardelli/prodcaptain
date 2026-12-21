@@ -84,7 +84,7 @@ export interface GraphNode {
   label: string;
   state: string;
   role?: string;
-  agent?: { provider: string; model?: string; effort?: string; account?: number };
+  agent?: { role: string; provider: string; model?: string; effort?: string; account?: number };
   last_run?: { outcome: string; duration_ms: number; tokens?: { input: number; output: number; total: number } };
   iteration?: number;
   budget?: number;

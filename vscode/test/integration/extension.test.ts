@@ -8,7 +8,7 @@ import { realpathSync } from 'node:fs';
 import * as vscode from 'vscode';
 import { request, Request } from '../../src/commandTable';
 import type { Api, RunRefresh } from '../../src/extension';
-import { PanelManager } from '../../src/panel';
+import { PanelManager, PanelMessage } from '../../src/panel';
 import { Envelope, parseEnvelope } from '../../src/runner';
 import { api, until } from './support';
 
@@ -106,6 +106,12 @@ function startedBeforeLine(a: Api, home: number, panel: number, type: string, wh
   });
 }
 
+/** Marks now in the messages the panel posted, and gives those posted since: it keeps only the last ones. */
+function postedSince(a: Api): () => PanelMessage[] {
+  const last = a.panel.posted.at(-1);
+  return () => a.panel.posted.slice(last ? a.panel.posted.lastIndexOf(last) + 1 : 0);
+}
+
 /** Runs the real binary with argv exactly as given, past the command table. */
 function raw(argv: string[]): Promise<ReturnType<typeof parseEnvelope>> {
   return new Promise((resolve) => {
@@ -150,9 +156,9 @@ describe('extension against a real prodcaptain', function () {
       const last = a.panel.posted[a.panel.posted.length - 1];
       assert.equal(last.type, 'refused', JSON.stringify(argv));
     }
-    const before = a.panel.posted.length;
+    const since = postedSince(a);
     await a.panel.handleMessage({ type: 'action', argv: ['stop', 'no-such-run'] });
-    const result = a.panel.posted.slice(before).find((m) => m.type === 'result');
+    const result = since().find((m) => m.type === 'result');
     assert.ok(result && result.type === 'result');
     assert.equal(result.envelope.error?.kind, 'run_not_found');
   });
@@ -160,11 +166,11 @@ describe('extension against a real prodcaptain', function () {
   it('opens the panel, whose webview asks for a snapshot', async () => {
     const a = await api();
     await a.ready();
-    const before = a.panel.posted.length;
+    const since = postedSince(a);
     await vscode.commands.executeCommand('prodcaptain.openHome');
     assert.ok(a.panel.isOpen);
     // The webview's own ready message brings the snapshot.
-    const snap = await until(() => a.panel.posted.slice(before).find((m) => m.type === 'snapshot'));
+    const snap = await until(() => since().find((m) => m.type === 'snapshot'));
     assert.ok(snap.type === 'snapshot');
     assert.equal(snap.route.screen, 'home');
     assert.equal(snap.envelope.v, 1);
@@ -258,6 +264,44 @@ describe('extension against a real prodcaptain', function () {
         ['refused', 3],
       ],
     );
+  });
+
+  it('refuses a second start of a workflow until the first has its outcome, also after the screen or the webview changed', async () => {
+    const acts: { resolve: (e: Envelope) => void; reject: (e: Error) => void }[] = [];
+    // A host whose actions the test finishes.
+    const p = new PanelManager(vscode.Uri.file(process.cwd()), {
+      read: () => Promise.resolve({ v: 1, result: {} }),
+      act: () => new Promise<Envelope>((resolve, reject) => acts.push({ resolve, reject })),
+      log: () => undefined,
+    });
+    const run = (workflow: string, id: number) => p.handleMessage({ type: 'action', argv: ['run', workflow], id });
+    const refused = () => p.posted.flatMap((m) => (m.type === 'refused' ? [m.id] : []));
+    const first = run('run-skill', 1);
+    await p.handleMessage({ type: 'navigate', route: { screen: 'config' } });
+    await p.handleMessage({ type: 'navigate', route: { screen: 'home' } });
+    void run('run-skill', 2);
+    await until(() => refused().length === 1, 5000, 'start 2 of run-skill to be refused');
+    await p.handleMessage({ type: 'ready' });
+    void run('run-skill', 3);
+    await until(() => refused().length === 2, 5000, 'start 3 of run-skill to be refused');
+    assert.deepEqual(refused(), [2, 3]);
+    assert.equal(acts.length, 1, 'only the first start runs');
+    // Another workflow starts meanwhile.
+    const other = run('review-pr', 4);
+    assert.equal(acts.length, 2);
+    // Each outcome, a failure or a result, allows the next start.
+    acts[0].reject(new Error('no answer'));
+    await first;
+    const second = run('run-skill', 5);
+    assert.equal(acts.length, 3);
+    acts[2].resolve({ v: 1, result: {} });
+    await second;
+    const third = run('run-skill', 6);
+    assert.equal(acts.length, 4);
+    acts[1].resolve({ v: 1, result: {} });
+    acts[3].resolve({ v: 1, result: {} });
+    await Promise.all([other, third]);
+    assert.deepEqual(refused(), [2, 3]);
   });
 
   it('posts a failed read as the route having no snapshot, not as a failed action', async () => {

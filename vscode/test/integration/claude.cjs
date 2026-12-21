@@ -1,7 +1,7 @@
 // A stand-in for Claude Code in the integration tests, as .vscode-test.mjs
 // installs it: it is signed in, refuses every sign-in, and as a read-only
 // role answers one done handoff once the file <work>/finish exists. Each
-// launch adds a line to <work>/launches. WORK is set above by the install.
+// launch adds a line to <work>/launches, the model it was given, if any. WORK is set above by the install.
 const { appendFileSync, existsSync } = require('node:fs');
 const { join } = require('node:path');
 
@@ -14,7 +14,7 @@ if (args[0] === '--version') {
 } else if (args[0] === 'auth') {
   process.exitCode = 1;
 } else {
-  appendFileSync(join(WORK, 'launches'), 'launch\n');
+  appendFileSync(join(WORK, 'launches'), `${args[args.indexOf('--model') + 1 || args.length] ?? ''}\n`);
   const waiting = setInterval(() => {
     if (!existsSync(join(WORK, 'finish'))) {
       return;

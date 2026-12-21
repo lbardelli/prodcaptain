@@ -14,11 +14,14 @@ import { api, connect, until, webview } from './support';
 const work = process.env.PRODCAPTAIN_TEST_CLAUDE ?? '';
 const DRAFT = 'read-only/draft';
 
-/** How many times the stub agent has been started. */
-function launches(): number {
+/** The model each launch of the stub agent was given, '' for none. */
+function models(): string[] {
   const file = join(work, 'launches');
-  return existsSync(file) ? readFileSync(file, 'utf8').split('\n').length - 1 : 0;
+  return existsSync(file) ? readFileSync(file, 'utf8').split('\n').slice(0, -1) : [];
 }
+
+/** How many times the stub agent has been started. */
+const launches = () => models().length;
 
 describe('the Run screen against a real run', function () {
   this.timeout(180000);
@@ -57,17 +60,22 @@ describe('the Run screen against a real run', function () {
     return view;
   }
 
-  /** Starts a read-only skill from Home's launch form; its canvas opens. */
-  async function launch(): Promise<string> {
-    const before = launches();
+  /** Starts a skill from Home's launch form; its canvas opens. */
+  async function start(skill: string, permission: string): Promise<string> {
     await vscode.commands.executeCommand('prodcaptain.openHome');
     page = await webview(browser);
     const card = page.locator('[data-workflow="run-skill"]');
-    await card.locator('select[name="skill"]').selectOption('code-review');
-    await card.locator('select[name="class"]').selectOption('read-only');
+    await card.locator('select[name="skill"]').selectOption(skill);
+    await card.locator('select[name="class"]').selectOption(permission);
     await card.locator('button.run').click();
     await page.locator('.run-screen').waitFor();
-    const id = a.panel.current.runId ?? '';
+    return a.panel.current.runId ?? '';
+  }
+
+  /** Starts a read-only skill, whose agent then works until it is told to finish. */
+  async function launch(): Promise<string> {
+    const before = launches();
+    const id = await start('code-review', 'read-only');
     await until(() => launches() > before, 30000, 'the agent to start');
     await shows(id, 'running');
     return id;
@@ -76,7 +84,7 @@ describe('the Run screen against a real run', function () {
   /** Clicks an action in the top bar or the node panel, and waits for the agent when it starts one. */
   async function click(place: string, action: string): Promise<void> {
     const before = launches();
-    await page.locator(`${place} [data-action="${action}"]`).click();
+    await page.locator(`${place} .run-controls [data-action="${action}"]`).click();
     if (action === 'abandon') {
       await page.locator(`${place} .confirm-abandon`).click();
     }
@@ -85,11 +93,11 @@ describe('the Run screen against a real run', function () {
     }
   }
 
-  /** Picks the agent's step on the canvas. */
-  async function pickDraft(): Promise<void> {
+  /** Picks a step on the canvas. */
+  async function pick(step: string): Promise<void> {
     await page.locator('.react-flow__controls-fitview').click();
-    await page.locator(`.react-flow__node[data-id="${DRAFT}"]`).click();
-    await page.locator(`.node-panel code:text-is("${DRAFT}")`).waitFor();
+    await page.locator(`.react-flow__node[data-id="${step}"]`).click();
+    await page.locator(`.node-panel code:text-is("${step}")`).waitFor();
   }
 
   /** How many times the run has composed the agent's prompt, which only a re-run of the node repeats. */
@@ -107,7 +115,7 @@ describe('the Run screen against a real run', function () {
     assert.equal(await page.locator('.react-flow__node').first().evaluate((n) => getComputedStyle(n).position), 'absolute');
 
     for (const place of ['.top-bar', '.node-panel']) {
-      await pickDraft();
+      await pick(DRAFT);
       await click(place, 'stop');
       let view = await shows(id, 'stopped');
       assert.equal(view.step, DRAFT);
@@ -137,6 +145,59 @@ describe('the Run screen against a real run', function () {
     }
     await click('.top-bar', 'stop');
     await shows(id, 'stopped');
+  });
+
+  it("runControls: Resume with a role's model changed, from the node panel", async () => {
+    const id = await launch();
+    await click('.top-bar', 'stop');
+    await shows(id, 'stopped');
+    await pick(DRAFT);
+    await page.locator('.resume-with summary').click();
+    const form = page.locator('.resume-with form');
+    await form.locator('select[name="role"]').selectOption('drafter');
+    await form.locator('input[name="model"]').fill('opus');
+    const before = launches();
+    await form.locator('button[type="submit"]').click();
+    await until(() => launches() > before, 30000, 'the agent to start again');
+    assert.equal(models().at(-1), 'opus');
+    const view = (await shows(id, 'running')) as RunView & { pins: { changes: { key: string; to: string }[] } };
+    assert.ok(view.pins.changes.some((c) => c.key === 'roles.drafter.model' && c.to === 'opus'), JSON.stringify(view.pins.changes));
+    const agent = view.graph.nodes.find((n) => n.id === DRAFT)?.agent;
+    assert.deepEqual([agent?.role, agent?.model], ['drafter', 'opus']);
+    await until(async () => (await page.locator('.node-panel [data-fact="Model"] dd').textContent()) === 'opus', 30000, 'the panel to show the model');
+    await click('.top-bar', 'stop');
+    await shows(id, 'stopped');
+    await click('.top-bar', 'abandon');
+    await shows(id, 'abandoned');
+  });
+
+  it("runControls: Resume at an interactive step opens the CLI's terminal, from the top bar and the node panel", async () => {
+    const step = 'interactive/implement';
+    const id = await start('project-intake', 'interactive');
+    await shows(id, 'terminal');
+    for (const place of ['.top-bar', '.node-panel']) {
+      await pick(step);
+      const before = launches();
+      const opened = new Promise<vscode.Terminal>((resolve) => {
+        const d = vscode.window.onDidOpenTerminal((t) => {
+          d.dispose();
+          resolve(t);
+        });
+      });
+      await click(place, 'resume');
+      const terminal = await opened;
+      const options = terminal.creationOptions as vscode.TerminalOptions;
+      assert.equal(options.isTransient, true);
+      assert.deepEqual(options.shellArgs, ['resume', id, '--attach']);
+      // Closed before the step is done, the run waits there still.
+      await until(() => launches() > before, 30000, 'the agent to start in the terminal');
+      terminal.dispose();
+      await until(async () => (await status(id)).allowed.some((x) => x.id === 'resume'), 30000, 'the run to offer resume again');
+      assert.equal((await status(id)).step, step);
+      await until(async () => page.locator(`${place} .run-controls [data-action="resume"]`).isEnabled(), 30000, 'Resume to be enabled again');
+    }
+    await click('.top-bar', 'abandon');
+    await shows(id, 'abandoned');
   });
 
   it('survivesWatchRestart: the run and the canvas go on after watch is killed', async () => {

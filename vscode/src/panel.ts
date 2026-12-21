@@ -50,6 +50,12 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
   private postedRequest = 0;
   /** How many snapshot requests have had their answer, posted or not. */
   private answered = 0;
+  /**
+   * The workflows whose run command has no outcome yet. Kept here, as the
+   * launch form loses its own state when the webview reloads or shows
+   * another screen.
+   */
+  private readonly starting = new Set<string>();
   /** Every message posted, for the tests' and the output channel's sake. */
   readonly posted: PanelMessage[] = [];
 
@@ -139,10 +145,19 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
           await this.post({ type: 'pick-failed', kind: msg.kind, message: (e as Error).message });
         }
         return;
-      case 'action':
+      case 'action': {
+        const workflow = msg.request.spec.id === 'run' ? msg.request.values.workflow : undefined;
+        if (workflow !== undefined) {
+          if (this.starting.has(workflow)) {
+            const message = `${workflow} is already starting. Once its run shows on Home, you can run it again.`;
+            await this.post({ type: 'refused', message, ...withId(msg.id) });
+            return;
+          }
+          this.starting.add(workflow);
+        }
         try {
           const from = this.route;
-          const envelope = await this.host.act(msg.request);
+          const envelope = await this.host.act(msg.request).finally(() => this.starting.delete(workflow ?? ''));
           await this.post({ type: 'result', envelope, ...withId(msg.id) });
           // A new run opens on its canvas, unless the operator has gone to
           // another screen meanwhile.
@@ -154,6 +169,7 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
         }
         await this.sendSnapshot();
         return;
+      }
     }
   }
 

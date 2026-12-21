@@ -655,7 +655,7 @@ func TestGraphDetails(t *testing.T) {
 	for _, n := range d.Result.Graph.Nodes {
 		nodes[n.ID] = n
 	}
-	if n := nodes["implement"]; n.Agent == nil || *n.Agent != (nodeAgent{Provider: "claude", Model: "opus", Account: 1}) {
+	if n := nodes["implement"]; n.Agent == nil || *n.Agent != (nodeAgent{Role: "implementer", Provider: "claude", Model: "opus", Account: 1}) {
 		t.Errorf("implement ran on %+v; want claude opus on account 1", n.Agent)
 	}
 	if n := nodes["implement"]; n.LastRun == nil || n.LastRun.Outcome != "success" || n.LastRun.DurationMS != 61000 ||
@@ -673,19 +673,33 @@ func TestGraphDetails(t *testing.T) {
 		t.Errorf("variables = %+v, want %+v", d.Result.Variables, want)
 	}
 
-	// Once the run moves to another account, a step that has ended no longer
-	// says which it ran on; the one the run is at does.
-	pins := profile.Pins{Roles: map[string]config.RolePin{"implementer": {Provider: "claude", Effort: "high"}},
+	// Once the run moves to another account, a step it has left, done or
+	// skipped in a later pass, no longer says which it ran on; the one the run
+	// is at does, and so does one that never ran. A step that ran as another
+	// role says so, with that role's effort, also once the role has moved to
+	// another CLI.
+	pins := profile.Pins{Roles: map[string]config.RolePin{"implementer": {Provider: "claude", Effort: "high"}, "verifier": {Provider: "codex", Effort: "low"}},
 		Accounts: map[string][]profile.AccountPin{"claude": {{N: 1}, {N: 2}}},
-		Changes:  []profile.PinChange{{Key: profile.AccountKey("claude"), From: "1", To: "2"}}}
+		Changes: []profile.PinChange{{Key: profile.AccountKey("claude"), From: "1", To: "2"},
+			{Key: "roles.verifier.provider", From: "codex", To: "claude"}}}
 	g := runGraph{Nodes: []graphNode{
 		{ID: "a", Kind: "agent", Role: "implementer", State: nodeDone},
 		{ID: "b", Kind: "agent", Role: "implementer", State: runs.Stopped},
 		{ID: "c", Kind: "agent", Role: "implementer", State: nodePending},
+		{ID: "d", Kind: "agent", Role: "implementer", State: nodeSkipped},
+		{ID: "e", Kind: "agent", Role: "implementer", State: nodeSkipped},
+		{ID: "f", Kind: "agent", Role: "implementer", State: nodeDone},
 	}}
 	old := model.AgentRun{Role: "implementer", CLI: "claude", Model: "old"}
-	nodeAgents(&g, pins, map[string]model.AgentRun{"a": old, "b": old, "c": old})
-	for i, want := range []nodeAgent{{Provider: "claude", Model: "old", Effort: "high"}, {Provider: "claude", Model: "old", Effort: "high", Account: 2}, {Provider: "claude", Effort: "high", Account: 2}} {
+	nodeAgents(&g, pins, map[string]model.AgentRun{"a": old, "b": old, "c": old, "d": old, "f": {Role: "verifier", CLI: "codex"}})
+	for i, want := range []nodeAgent{
+		{Role: "implementer", Provider: "claude", Model: "old", Effort: "high"},
+		{Role: "implementer", Provider: "claude", Model: "old", Effort: "high", Account: 2},
+		{Role: "implementer", Provider: "claude", Effort: "high", Account: 2},
+		{Role: "implementer", Provider: "claude", Model: "old", Effort: "high"},
+		{Role: "implementer", Provider: "claude", Effort: "high", Account: 2},
+		{Role: "verifier", Provider: "codex", Effort: "low", Account: 1},
+	} {
 		if got := g.Nodes[i].Agent; got == nil || *got != want {
 			t.Errorf("node %s runs on %+v, want %+v", g.Nodes[i].ID, got, want)
 		}

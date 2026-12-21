@@ -116,5 +116,5 @@ function RunForm({ name, run, send: post }: { name: string; run: Action | undefi
       </button>
     );
   }
-  return <ParamsForm params={run.params ?? []} label="Run" className="run" disabled={pending} onSubmit={(values) => send(run.argv, values)} />;
+  return <ParamsForm params={run.params ?? []} action={run.id} label="Run" className="run" disabled={pending} onSubmit={(values) => send(run.argv, values)} />;
 }

@@ -33,7 +33,8 @@ const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.e
 git('init', '-q');
 git('add', '-A');
 git('commit', '-q', '-m', 'first');
-const profile = { version: 1, id: 'demo', worktree: workspace, lifecycle: 'inception', context: { docs: [] }, checks: [] };
+const checks = [{ id: 'true', command: '/usr/bin/true', timeout_s: 10, required: true }];
+const profile = { version: 1, id: 'demo', worktree: workspace, lifecycle: 'inception', context: { docs: [] }, checks };
 writeFileSync(join(home, 'projects', 'demo.json'), JSON.stringify(profile));
 // The newest releases, as found now, so no run start asks a vendor.
 const found = { version: '0.0.1', checked_at: new Date().toISOString() };
