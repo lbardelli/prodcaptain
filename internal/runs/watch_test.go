@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"prodcaptain/internal/engine/audit"
+	"prodcaptain/internal/engine/interactive"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/runlock"
 	"prodcaptain/internal/profile"
@@ -56,8 +57,12 @@ func watchParent(then string) int {
 type watching struct {
 	lines         chan watchLine
 	folders, logs atomic.Int64 // the looks Watch has ended
-	stdin         *io.PipeWriter
-	done          chan error
+	// reused makes Watch see every PID as taken by another process: the real
+	// start time of the process, changed. A test can't make the system give a
+	// dead driver's PID to a new process.
+	reused atomic.Bool
+	stdin  *io.PipeWriter
+	done   chan error
 }
 
 func startWatch(t *testing.T, home string) *watching {
@@ -84,9 +89,16 @@ func startWatch(t *testing.T, home string) *watching {
 			w.logs.Add(1)
 		}
 	}
+	started := func(pid int) (string, error) {
+		s, err := interactive.ReadProcessIdentity(pid)
+		if w.reused.Load() {
+			s += "-reused"
+		}
+		return s, err
+	}
 	go func() {
 		w.done <- Watch(WatchOptions{Home: home, Version: 1, Out: written, Stdin: stdin,
-			runsEvery: 20 * time.Millisecond, eventsEvery: 5 * time.Millisecond, looked: looked})
+			runsEvery: 20 * time.Millisecond, eventsEvery: 5 * time.Millisecond, looked: looked, started: started})
 		_ = written.Close()
 	}()
 	t.Cleanup(func() {
@@ -288,6 +300,10 @@ steps:
 	group := lifecycle(t, long).Groups[0]
 	t.Cleanup(func() { _ = syscall.Kill(-group.PGID, syscall.SIGKILL) })
 	w.changed(t, WatchRunsChanged, "the driver started")
+	// The driver's PID is alive at both looks, but is another process's at the
+	// second: the driver died between them.
+	w.reused.Store(true)
+	w.changed(t, WatchRunsChanged, "another process took the driver's PID")
 	if err := syscall.Kill(info.PID, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
@@ -524,19 +540,20 @@ func startCLIWatch(t *testing.T, home string) (stdin io.WriteCloser, lines <-cha
 
 // awaitRunsChanged creates runs in f's home until watch reports one. A run
 // created before watch first looked is not reported, and the test can't see
-// that look, so it tries again after each look watch would have made.
-func awaitRunsChanged(t *testing.T, f fixture, lines <-chan string) {
+// that look, so it tries again after each look watch would have made. late is
+// how many more runs it created: watch may still report each, in a line of its
+// own, as a run is published whole.
+func awaitRunsChanged(t *testing.T, f fixture, lines <-chan string) (late int) {
 	t.Helper()
 	deadline := time.After(watchDeadline)
-	for {
+	for ; ; late++ {
 		f.gated(t, "a")
 		select {
 		case line, ok := <-lines:
-			var l watchLine
-			if !ok || json.Unmarshal([]byte(line), &l) != nil || l.V != 1 || l.Type != WatchRunsChanged {
+			if !ok || !isRunsChanged(line) {
 				t.Fatalf("watch wrote %q (output open: %v); want a runs_changed line", line, ok)
 			}
-			return
+			return late
 		case <-time.After(3 * watchRunsEvery):
 		case <-deadline:
 			t.Fatalf("watch reported none of the runs created in %v", watchDeadline)
@@ -544,9 +561,14 @@ func awaitRunsChanged(t *testing.T, f fixture, lines <-chan string) {
 	}
 }
 
-// outputEnds checks that watch's output ends, with nothing more written,
-// after what was done.
-func outputEnds(t *testing.T, lines <-chan string, after string) {
+func isRunsChanged(line string) bool {
+	var l watchLine
+	return json.Unmarshal([]byte(line), &l) == nil && l.V == 1 && l.Type == WatchRunsChanged
+}
+
+// outputEnds checks that watch's output ends after what was done, with nothing
+// more written but at most late runs_changed lines (awaitRunsChanged).
+func outputEnds(t *testing.T, lines <-chan string, late int, after string) {
 	t.Helper()
 	deadline := time.After(watchDeadline)
 	for {
@@ -555,7 +577,11 @@ func outputEnds(t *testing.T, lines <-chan string, after string) {
 			if !ok {
 				return
 			}
-			t.Errorf("after %s, watch wrote %q; want nothing", after, line)
+			if late > 0 && isRunsChanged(line) {
+				late--
+				continue
+			}
+			t.Errorf("after %s, watch wrote %q; want nothing, or %d late runs_changed", after, line, late)
 		case <-deadline:
 			t.Fatalf("watch's output did not end in %v after %s", watchDeadline, after)
 		}
@@ -568,12 +594,12 @@ func TestWatchExitsOnStdinClose(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	stdin, lines, exited := startCLIWatch(t, f.home)
-	awaitRunsChanged(t, f, lines)
+	late := awaitRunsChanged(t, f, lines)
 
 	if err := stdin.Close(); err != nil {
 		t.Fatal(err)
 	}
-	outputEnds(t, lines, "stdin closed")
+	outputEnds(t, lines, late, "stdin closed")
 	select {
 	case err := <-exited:
 		if err != nil {
@@ -645,13 +671,13 @@ func TestWatchExitsOnParentDeath(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	parent, exited, pid, lines := startWatchUnder(t, f.home, "wait")
-	awaitRunsChanged(t, f, lines)
+	late := awaitRunsChanged(t, f, lines)
 
 	if err := syscall.Kill(parent.Process.Pid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	_ = parentEnds(t, exited)
-	outputEnds(t, lines, "its parent died")
+	outputEnds(t, lines, late, "its parent died")
 	waitFor(t, "watch to end", func() bool { return gone(pid) })
 }
 
@@ -664,7 +690,7 @@ func TestWatchExitsOnParentDeathAtStart(t *testing.T) {
 	if err := parentEnds(t, exited); err != nil {
 		t.Fatalf("the parent ended with %v", err)
 	}
-	outputEnds(t, lines, "its parent died at its start")
+	outputEnds(t, lines, 0, "its parent died at its start")
 	waitFor(t, "watch to end", func() bool { return gone(pid) })
 }
 

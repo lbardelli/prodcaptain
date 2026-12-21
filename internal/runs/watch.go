@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"prodcaptain/internal/engine/audit"
+	"prodcaptain/internal/engine/interactive"
 	"prodcaptain/internal/engine/runlock"
 	"prodcaptain/internal/profile"
 )
@@ -43,6 +44,9 @@ type WatchOptions struct {
 	// folders, or at the event logs, ended.
 	runsEvery, eventsEvery time.Duration
 	looked                 func(folders bool)
+	// started is a process's start time, interactive.ReadProcessIdentity
+	// unless a test makes another process take a driver's PID.
+	started func(pid int) (string, error)
 }
 
 // watchLine is one line watch writes. A run event is the event's line of the
@@ -75,6 +79,9 @@ func Watch(o WatchOptions) error {
 	}
 	if o.eventsEvery == 0 {
 		o.eventsEvery = watchEventsEvery
+	}
+	if o.started == nil {
+		o.started = interactive.ReadProcessIdentity
 	}
 	// A process whose parent dies gets launchd as its parent. A parent that
 	// died before this look is not there to compare with, but watch is never
@@ -199,7 +206,7 @@ func (w *watcher) lookAtRuns(first bool) (changed bool, err error) {
 		}
 		// An ended run is still looked at: its driver releases the lock after
 		// it writes the closed marker.
-		if s := runStamp(dir); s != r.stamp {
+		if s := w.runStamp(dir); s != r.stamp {
 			r.stamp, changed = s, true
 		}
 	}
@@ -312,15 +319,21 @@ func completeLog(dir string) (ino uint64, n int64, ok bool) {
 }
 
 // runStamp names what a run's status is worked out from, as it is now: its
-// state file, its lock file and whether the process the lock names is alive,
-// and its closed marker. Each write of the state or the lock replaces or
-// rewrites its file, so a status change changes the stamp; so does the death
-// of a driver, which changes nothing on disk. It reads the lock's PID and
-// never takes the lock.
-func runStamp(dir string) string {
+// state file, its lock file and the process the lock names, and its closed
+// marker. Each write of the state or the lock replaces or rewrites its file,
+// so a status change changes the stamp; so does the death of a driver, which
+// changes nothing on disk. The process is named by its start time too, so a
+// driver's death shows even when another process has its PID by the next look.
+// It reads the lock's PID and never takes the lock.
+func (w *watcher) runStamp(dir string) string {
 	lock := fileStamp(filepath.Join(dir, "lock"))
 	if lock != "none" {
-		lock += fmt.Sprintf("/%d", runlock.Check(dir))
+		status, pid, _ := runlock.Inspect(dir) // a lock it can't read is stale
+		lock += fmt.Sprintf("/%d", status)
+		if status == runlock.LockActive {
+			started, _ := w.o.started(pid) // none when it has died since
+			lock += fmt.Sprintf("/%d-%s", pid, started)
+		}
 	}
 	return fileStamp(filepath.Join(dir, StateFile)) + " " + lock + " " +
 		fileStamp(filepath.Join(dir, runlock.ClosedMarkerName))
