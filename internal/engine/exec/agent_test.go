@@ -2625,9 +2625,14 @@ func TestExecuteAgentStepCoordinatesIntakeHandoffAcrossConcurrentContexts(t *tes
 	first := model.NewSubWorkflowContext(root, &model.SubWorkflowContextOptions{StepID: "first"})
 	second := model.NewSubWorkflowContext(root, &model.SubWorkflowContextOptions{StepID: "second"})
 	// Isolate unrelated one-shot parent bookkeeping while retaining the shared
-	// run-scoped intake tracker that this test exercises.
+	// run-scoped intake tracker that this test exercises. StartedSessions is
+	// isolated too: contexts share it by reference, the engine runs one step
+	// at a time, and only this test runs two at once, so two agent steps
+	// writing it together would be a test-made race (concurrent map writes).
 	first.ParentContext = nil
 	second.ParentContext = nil
+	first.StartedSessions = map[string]string{}
+	second.StartedSessions = map[string]string{}
 	runner := newSynchronizedAgentRunner()
 	steps := []model.Step{
 		{ID: "first", Agent: "lead", Session: model.SessionNew, Mode: model.ModeAutonomous, Prompt: "First task."},
