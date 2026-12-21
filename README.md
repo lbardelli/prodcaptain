@@ -4,7 +4,7 @@ ProdCaptain runs an engineering methodology across GitHub projects with Claude C
 
 It is one Go binary, `prodcaptain`, plus a thin VS Code extension with no business logic. It replaces Old Factory and its workflow-engine fork with fewer moving parts and one approval gate.
 
-> **Status: Stage 2 in progress.** Stage 1, the engine, is built, and its verification and three closeouts are merged. Stage 2's delivery work is merged: `prodcaptain run develop-issue` takes an issue to a reviewed pull request, `prodcaptain run review-pr` reviews and remediates an open one, and each ends with one readiness comment. ProdCaptain makes every commit, push, pull request and comment itself, after the profile's checks and the secret scan pass in the check sandbox. A run can be stopped, resumed (on another provider or model too), re-run from one read-only node, re-run or abandoned without repeating a write. `prodcaptain doctor` checks the platform, the installed CLIs, `gh`'s sign-in and scopes, your profiles, the leak check and the check sandbox; it doesn't check the agent CLIs' sign-ins yet, which the billing check before each agent launch does. The stage ends with its manual verification ([#28](https://github.com/lbardelli/ProdCaptain/issues/28)) and its three closeouts: documentation reconciliation, test audit and phase overview. The first release, v1.0.0, is the production release. Until then, nothing is released, and you can only build from source ([docs/user-guide.md](docs/user-guide.md)).
+> **Status: Stage 3 in progress.** Stages 1 and 2, the engine and delivery, are built, and their verifications and closeouts are done. From the command line, `prodcaptain run develop-issue` takes an issue to a reviewed pull request, `prodcaptain run review-pr` reviews and remediates an open one, and `prodcaptain run run-skill` runs one skill, interactive ones included, through `prodcaptain resume <run> --attach`. ProdCaptain makes every commit, push, pull request and comment itself, after the profile's checks and the secret scan pass in the check sandbox, and a run can be stopped, resumed, re-run from one read-only node, re-run or abandoned without repeating a write. Stage 3's work is merged: `prodcaptain install-cli` installs the pinned Claude Code and Codex, `prodcaptain doctor` checks the whole setup, sign-ins included, with one fix for each problem, `prodcaptain config` sets roles, models and budgets, and a run stops on a usage limit and resumes after it. The VS Code extension, built from source, shows Home, Config and each run's canvas, and every action in it is a `prodcaptain` command. Each provider has one account in this build: the account commands for a second and a third exist, but no pinned CLI is qualified for several yet. This build can't approve a contract, so a run only delivers an issue that cites none. Stage 3's verification ([#49](https://github.com/lbardelli/ProdCaptain/issues/49)) is done, and the stage ends with its three closeouts: documentation reconciliation, test audit and phase overview. The first release, v1.0.0, is the production release. Until then, nothing is released, and you can only build from source ([docs/user-guide.md](docs/user-guide.md)).
 
 ## What it does
 
@@ -82,16 +82,19 @@ Release 1 is built in seven stages, one [milestone](https://github.com/lbardelli
 
 ## Developer setup
 
-You need a Mac on Apple silicon, git, `gh` and Go 1.27.5. `go.mod` pins the toolchain, so an older Go from 1.21 on downloads it. Then, from the checkout:
+You need a Mac on Apple silicon, git, `gh`, Go 1.27.5, and Node.js 24 with npm, from the official macOS installer at nodejs.org. `go.mod` pins the toolchain, so an older Go from 1.21 on downloads it. Then, from the checkout:
 
 ```sh
-go mod download                              # deps
+go mod download && npm --prefix vscode ci    # deps
 go vet ./...                                 # go-vet
 go test ./...                                # go-test, formatting and the dependency allowlist included
 go tool govulncheck ./...                    # govulncheck
 go run ./cmd/prodcaptain doctor --leak-check    # leak-check
+npm --prefix vscode test                     # vscode-test: the extension's tests and its packaging
 go run ./cmd/prodcaptain secret-scan            # the secret scan, with nothing staged
 ```
+
+`npm --prefix vscode test` builds `prodcaptain` from the checkout and downloads VS Code 1.100.0 into `vscode/.vscode-test/` the first time.
 
 These are the factory profile's required checks. Each PR must pass them, and the secret scan, on its head. There is no hosted CI ([ADR-010](docs/adr/ADR-010-local-release-and-ssh-signing.md)).
 
