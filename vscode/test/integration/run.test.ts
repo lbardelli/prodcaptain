@@ -148,6 +148,8 @@ describe('the Run screen against a real run', function () {
   });
 
   it("runControls: Resume with a role's model changed, from the node panel", async () => {
+    // Long enough that the step on the canvas has no room for all of it.
+    const model = 'claude-opus-5-5-with-a-long-name-20261221';
     const id = await launch();
     await click('.top-bar', 'stop');
     await shows(id, 'stopped');
@@ -155,16 +157,24 @@ describe('the Run screen against a real run', function () {
     await page.locator('.resume-with summary').click();
     const form = page.locator('.resume-with form');
     await form.locator('select[name="role"]').selectOption('drafter');
-    await form.locator('input[name="model"]').fill('opus');
+    await form.locator('input[name="model"]').fill(model);
     const before = launches();
     await form.locator('button[type="submit"]').click();
     await until(() => launches() > before, 30000, 'the agent to start again');
-    assert.equal(models().at(-1), 'opus');
+    assert.equal(models().at(-1), model);
     const view = (await shows(id, 'running')) as RunView & { pins: { changes: { key: string; to: string }[] } };
-    assert.ok(view.pins.changes.some((c) => c.key === 'roles.drafter.model' && c.to === 'opus'), JSON.stringify(view.pins.changes));
+    assert.ok(view.pins.changes.some((c) => c.key === 'roles.drafter.model' && c.to === model), JSON.stringify(view.pins.changes));
     const agent = view.graph.nodes.find((n) => n.id === DRAFT)?.agent;
-    assert.deepEqual([agent?.role, agent?.model], ['drafter', 'opus']);
-    await until(async () => (await page.locator('.node-panel [data-fact="Model"] dd').textContent()) === 'opus', 30000, 'the panel to show the model');
+    assert.deepEqual([agent?.role, agent?.model], ['drafter', model]);
+    await until(async () => (await page.locator('.node-panel [data-fact="Model"] dd').textContent()) === model, 30000, 'the panel to show the model');
+    // The step's other badges stay in view beside it.
+    const row = page.locator(`.step[data-step="${DRAFT}"] .step-badges`);
+    const outside = await row.evaluate((el) => {
+      const right = el.getBoundingClientRect().right;
+      return [...el.children].filter((b) => b.getBoundingClientRect().right > right + 0.5).map((b) => b.textContent);
+    });
+    assert.deepEqual(outside, [], 'badges cut off');
+    assert.ok((await row.locator('.badge').allTextContents()).includes('read-only'));
     await click('.top-bar', 'stop');
     await shows(id, 'stopped');
     await click('.top-bar', 'abandon');

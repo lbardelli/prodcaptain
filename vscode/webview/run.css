@@ -32,7 +32,9 @@
 .step-state, .run-status { color: var(--state, inherit); font-weight: bold; }
 .step-role { opacity: 0.8; }
 .step-badges { display: flex; gap: 4px; overflow: hidden; white-space: nowrap; }
-.badge { padding: 0 6px; border-radius: 8px; font-size: 0.85em; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); }
+.badge { flex: none; padding: 0 6px; border-radius: 8px; font-size: 0.85em; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); }
+/* A long model name gives way, so the other badges stay in view. */
+.badge.agent { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
 .state-done, .state-completed { --state: var(--vscode-testing-iconPassed); }
 .state-running { --state: var(--vscode-progressBar-background); }
 .state-failed { --state: var(--vscode-testing-iconFailed); }

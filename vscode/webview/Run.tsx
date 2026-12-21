@@ -181,7 +181,7 @@ function Canvas({ view, selected, onSelect }: { view: RunView; selected?: string
 
 /** One step on the canvas: its title, state, role, agent, pass and badges. */
 function Step({ data: { node, container } }: NodeProps<StepNode>) {
-  const badges = [node.agent ? agentName(node.agent) : undefined, passOf(node), repairOf(node), ...node.badges].filter((b) => b !== undefined);
+  const badges = [passOf(node), repairOf(node), ...node.badges].filter((b) => b !== undefined);
   return (
     <div className={`step state-${node.state}${container ? ' container' : ''}`} data-step={node.id} title={node.id}>
       <Handle type="target" position={Position.Top} isConnectable={false} />
@@ -190,6 +190,11 @@ function Step({ data: { node, container } }: NodeProps<StepNode>) {
       </div>
       {roleOf(node) ? <div className="step-role">{roleOf(node)}</div> : null}
       <div className="step-badges">
+        {node.agent ? (
+          <span className="badge agent" title={agentName(node.agent)}>
+            {agentName(node.agent)}
+          </span>
+        ) : null}
         {badges.map((b) => (
           <span className="badge" key={b}>
             {b}
@@ -267,6 +272,11 @@ function NodePanel(props: { node: GraphNode; resume?: Action; pending: boolean; 
       {resume?.params ? (
         <details className="resume-with">
           <summary>Resume on another role, provider, model or account</summary>
+          <p>
+            A role alone runs the step the run is at as that role. A provider or a model needs a role, and changes that role from the step the run is at on,
+            whichever role that step runs as. An account applies to that step and to its provider&apos;s later steps. Which step you picked on the canvas
+            makes no difference.
+          </p>
           <ParamsForm params={resume.params} action={resume.id} label="Resume with these" disabled={props.pending} onSubmit={(values) => props.send(resume.argv, values)} />
         </details>
       ) : null}
