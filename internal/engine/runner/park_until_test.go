@@ -248,10 +248,10 @@ steps:
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ until, wantErr string }{
-		{"group/leaf", "is a group"},
+		{"group/leaf", ""},
 		{"sub/inner", ""},
 		{"group", ""},
-		{"group/missing", "is a group"},
+		{"group/missing", `no step "missing"`},
 		{"loop/leaf", ""},
 		{"loop/missing", `no step "missing"`},
 		{"loop/leaf/deeper", "is a leaf step"},
@@ -459,6 +459,15 @@ func TestResumeNestedUntilAgainstSavedPosition(t *testing.T) {
 		"      - id: cycle\n        loop:\n          max: 2\n          over: \"*.md\"\n          as: task\n        steps:\n" +
 		"          - id: work\n            command: echo work\n          - id: review\n            command: echo review\n          - id: extra\n            command: echo extra\n" +
 		"  - id: last\n    command: echo last\n"}
+	// #94: a nested --until passes through groups. sharedID is a group s
+	// whose member loop is also s: each keeps its own level of the position.
+	group := map[string]string{"flow-v1.0.yaml": "name: flow\nsteps:\n  - id: g\n    steps:\n      - id: interactive\n        command: echo leaf\n" +
+		"      - id: sibling\n        command: echo sibling\n      - id: tail\n        command: echo tail\n  - id: last\n    command: echo last\n"}
+	groupInLoop := map[string]string{"flow-v1.0.yaml": "name: flow\nsteps:\n  - id: cycle\n    loop:\n      max: 2\n    steps:\n      - id: g\n        steps:\n" +
+		"          - id: work\n            command: echo work\n          - id: review\n            command: echo review\n          - id: extra\n            command: echo extra\n  - id: last\n    command: echo last\n"}
+	sharedID := map[string]string{"flow-v1.0.yaml": "name: flow\nsteps:\n  - id: s\n    steps:\n      - id: s\n        loop:\n          max: 1\n        steps:\n" +
+		"          - id: work\n            command: echo work\n          - id: review\n            command: echo review\n          - id: extra\n            command: echo extra\n" +
+		"      - id: after\n        command: echo after\n  - id: last\n    command: echo last\n"}
 	// A for-each loop with one match runs one iteration, whatever its max.
 	oneMatch := &mockGlob{matches: []string{"task-1.md"}}
 	// A for-each loop matches its files again on resume: these globs stand for
@@ -494,6 +503,12 @@ func TestResumeNestedUntilAgainstSavedPosition(t *testing.T) {
 			wantErr: "already past", recovered: "echo extra,echo last"},
 		{name: "nested for-each, a file added reaches the leaf", first: "outer/cycle/review", resume: "outer/cycle/work", files: nestedForEach, glob: oneMatch, resumeGlob: twoMatches,
 			want: "echo extra,echo work"},
+		{name: "group, leaf already passed", first: "g/sibling", resume: "g/interactive", files: group, wantErr: "already past", recovered: "echo tail,echo last"},
+		{name: "group, leaf ahead", first: "g/sibling", resume: "g/tail", files: group, want: "echo tail"},
+		{name: "group in a loop, an iteration left reaches the leaf", first: "cycle/g/review", resume: "cycle/g/work", files: groupInLoop, want: "echo extra,echo work"},
+		{name: "loop member sharing its group's ID, leaf already passed", first: "s/s/review", resume: "s/s/work", files: sharedID,
+			wantErr: "already past", recovered: "echo extra,echo after,echo last"},
+		{name: "loop member sharing its group's ID, leaf ahead", first: "s/s/work", resume: "s/s/extra", files: sharedID, want: "echo review,echo extra"},
 		{name: "for-each in sub-workflow, a file added since the stop reaches the leaf", first: "sub/cycle/review", resume: "sub/cycle/work", files: subLoop(forEach), glob: oneMatch, resumeGlob: twoMatches,
 			want: "echo extra,echo work"},
 	} {
@@ -619,6 +634,12 @@ func TestParkResumeKeepsLevelsThatShareAnID(t *testing.T) {
 		return indent + "- id: s\n" + indent + "  workflow: child-v1.0.yaml\n" + indent + "  params:\n" + indent + "    gate: \"{{gate}}\"\n"
 	}
 	head := "name: flow\nparams:\n  - name: gate\nsteps:\n"
+	// loopS is a loop s whose first body step parks.
+	loopS := func(indent string) string {
+		return indent + "- id: s\n" + indent + "  loop:\n" + indent + "    max: 1\n" + indent + "  steps:\n" +
+			indent + "    - id: wait\n" + indent + "      builtin: test_runner.gate_file\n" + indent + "      with:\n" + indent + "        path: \"{{gate}}\"\n" +
+			indent + "    - id: use\n" + indent + "      command: echo tail\n"
+	}
 	for _, tc := range []struct {
 		name    string
 		files   map[string]string
@@ -636,6 +657,21 @@ func TestParkResumeKeepsLevelsThatShareAnID(t *testing.T) {
 			"flow-v1.0.yaml": head + "  - id: g\n    steps:\n      - id: first\n        command: echo before\n" +
 				"      - id: s\n        loop:\n          max: 1\n        steps:\n          - id: wait\n            builtin: test_runner.gate_file\n            with:\n              path: \"{{gate}}\"\n" +
 				"          - id: use\n            command: echo tail\n      - id: after\n        command: echo after\n  - id: last\n    command: echo last\n",
+		}, "echo tail,echo after,echo last"},
+		// #94: a group, or a sub-workflow, whose member loop shares its ID.
+		// The loop's entry carries an iteration, but it describes the member,
+		// not the step that holds it, so it stays a level of its own.
+		{"loop member of a group with the group's ID", map[string]string{
+			"flow-v1.0.yaml": head + "  - id: s\n    steps:\n      - id: first\n        command: echo before\n" + loopS("      ") +
+				"      - id: after\n        command: echo after\n  - id: last\n    command: echo last\n",
+		}, "echo tail,echo after,echo last"},
+		{"group in a loop body, its loop member sharing both IDs", map[string]string{
+			"flow-v1.0.yaml": head + "  - id: s\n    loop:\n      max: 1\n    steps:\n      - id: s\n        steps:\n          - id: first\n            command: echo before\n" + loopS("          ") +
+				"          - id: after\n            command: echo after\n  - id: last\n    command: echo last\n",
+		}, "echo tail,echo after,echo last"},
+		{"loop in a sub-workflow with the sub-workflow step's ID", map[string]string{
+			"child-v1.0.yaml": "name: child\nparams:\n  - name: gate\nsteps:\n  - id: first\n    command: echo before\n" + loopS("  ") + "  - id: after\n    command: echo after\n",
+			"flow-v1.0.yaml":  head + sub("  ") + "  - id: last\n    command: echo last\n",
 		}, "echo tail,echo after,echo last"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -700,5 +736,188 @@ func TestResumeLoopInLoopKeepsInnerPosition(t *testing.T) {
 				t.Fatalf("resumed commands = %s, want echo extra,echo last without the completed steps", got)
 			}
 		})
+	}
+}
+
+// groupMembers is a group's member list at indent: the leaf ask between prep
+// and sibling. ask stands for the interactive step attach runs: the driver
+// stops after it whatever its mode, and an interactive step needs a terminal
+// (exec's TestStopAfterInteractiveAgentLeafInGroup runs one).
+func groupMembers(indent string) string {
+	return indent + "steps:\n" +
+		indent + "  - id: prep\n" + indent + "    command: echo prep\n" +
+		indent + "  - id: ask\n" + indent + "    command: echo ask\n" +
+		indent + "  - id: sibling\n" + indent + "    command: echo sibling\n"
+}
+
+// E3 and ADR-009 (#94): attach runs the leaf inside a group through a nested
+// --until exactly once and leaves the leaf's next sibling
+// pending. A normal resume then starts at that sibling.
+func TestUntilLeafInsideGroupRunsOnce(t *testing.T) {
+	last := "  - id: last\n    command: echo last\n"
+	for _, tc := range []struct {
+		name, until string
+		files       map[string]string
+	}{
+		{"top-level group", "g/ask", map[string]string{
+			"flow-v1.0.yaml": "name: flow\nsteps:\n  - id: g\n" + groupMembers("    ") + last,
+		}},
+		{"group in a group", "outer/g/ask", map[string]string{
+			"flow-v1.0.yaml": "name: flow\nsteps:\n  - id: outer\n    steps:\n      - id: g\n" + groupMembers("        ") + last,
+		}},
+		{"group in a loop", "cycle/g/ask", map[string]string{
+			"flow-v1.0.yaml": "name: flow\nsteps:\n  - id: cycle\n    loop:\n      max: 1\n    steps:\n      - id: g\n" + groupMembers("        ") + last,
+		}},
+		{"group in a sub-workflow", "sub/g/ask", map[string]string{
+			"child-v1.0.yaml": "name: child\nsteps:\n  - id: g\n" + groupMembers("    "),
+			"flow-v1.0.yaml":  "name: flow\nsteps:\n  - id: sub\n    workflow: child-v1.0.yaml\n" + last,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			w, path := writeWorkflows(t, tc.files, "flow-v1.0.yaml")
+			sessionDir := t.TempDir()
+			runner := &mockRunner{}
+			result, err := RunWorkflow(&w, map[string]string{}, &Options{
+				WorkflowFile: path, SessionDir: sessionDir, Until: tc.until,
+				ProcessRunner: runner, GlobExpander: &mockGlob{}, Log: &mockLog{},
+			})
+			if err != nil || result != ResultSuccess {
+				t.Fatalf("RunWorkflow() = (%q, %v), want success after the leaf", result, err)
+			}
+			if got := strings.Join(commands(runner), ","); got != "echo prep,echo ask" {
+				t.Fatalf("commands = %s, want echo prep,echo ask: the leaf once, and not its sibling", got)
+			}
+			state, err := stateio.ReadState(filepath.Join(sessionDir, "state.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state.Completed {
+				t.Fatal("a run stopped by --until was marked completed")
+			}
+
+			resumed := &mockRunner{}
+			result, err = ResumeWorkflow(filepath.Join(sessionDir, "state.json"), &Options{
+				ProcessRunner: resumed, GlobExpander: &mockGlob{}, Log: &mockLog{},
+			})
+			if got := strings.Join(commands(resumed), ","); err != nil || result != ResultSuccess || got != "echo sibling,echo last" {
+				t.Fatalf("ResumeWorkflow() = (%q, %v), commands %s; want success with echo sibling,echo last", result, err, got)
+			}
+		})
+	}
+}
+
+// #94: resume refuses a nested --until through a group whose saved repair
+// frame restarts it from its first member, before any step runs: the leaf
+// and the completed members would run again. A resume without --until
+// continues the repair as before.
+func TestUntilThroughGroupRefusedWithSavedRepairFrame(t *testing.T) {
+	members := func(indent string) string {
+		return indent + "steps:\n" +
+			indent + "  - id: act\n" + indent + "    mode: autonomous\n" + indent + "    prompt: open it\n" + indent + "    agent: test-agent\n" + indent + "    session: new\n" +
+			indent + "  - id: verify\n" + indent + "    command: exit 1\n" + indent + "    repair:\n" + indent + "      rerun: act\n" + indent + "      max: 2\n" +
+			indent + "  - id: ask\n" + indent + "    command: echo ask\n" +
+			indent + "  - id: sibling\n" + indent + "    command: echo sibling\n"
+	}
+	loop := func(max string) string {
+		return "name: test\nsteps:\n  - id: cycle\n    loop:\n      max: " + max + "\n    steps:\n      - id: g\n" + members("        ")
+	}
+	for _, tc := range []struct {
+		name, until, source string
+		// iterations is how many passes of the group the recovering resume runs.
+		iterations int
+	}{
+		{"top-level group", "g/ask", "name: test\nsteps:\n  - id: g\n" + members("    "), 1},
+		{"group in a loop", "cycle/g/ask", loop("1"), 1},
+		// R1-1: an iteration left that reaches the leaf again doesn't hide the
+		// saved frame, which restarts the group in the saved iteration.
+		{"group in a loop with an iteration left", "cycle/g/ask", loop("2"), 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			sessionDir := t.TempDir()
+			workflowPath := writeWorkflowFile(t, t.TempDir(), "test-v1.0.yaml", tc.source)
+			// Calls: act, verify (fails, rewinds), act replay: interrupted.
+			runInterrupted(t, workflowPath, sessionDir, &abortingRunner{
+				mockRunner: mockRunner{results: []exec.ProcessResult{
+					{ExitCode: 0, Stdout: claudeAgentOutput("opened (draft)")},
+					{ExitCode: 1, Stderr: "not ready"},
+				}},
+				abortOnCall: 3,
+			}, &Options{ProfileStore: testAgentProfileStore()})
+			statePath := filepath.Join(sessionDir, "state.json")
+			before, err := os.ReadFile(statePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			refused := &mockRunner{}
+			result, err := ResumeWorkflow(statePath, &Options{
+				Until: tc.until, ProcessRunner: refused, GlobExpander: &mockGlob{}, Log: &mockLog{}, ProfileStore: testAgentProfileStore(),
+			})
+			if err == nil || !strings.Contains(err.Error(), "repair") {
+				t.Fatalf("ResumeWorkflow(--until %s) = (%q, %v), want a repair refusal", tc.until, result, err)
+			}
+			if len(refused.calls) != 0 {
+				t.Fatalf("a refused resume ran %v", refused.calls)
+			}
+			if after, err := os.ReadFile(statePath); err != nil || string(after) != string(before) {
+				t.Fatalf("a refused resume changed state.json (err %v)", err)
+			}
+
+			// Each pass runs act, verify, ask and sibling.
+			var results []exec.ProcessResult
+			for range tc.iterations {
+				results = append(results, exec.ProcessResult{Stdout: claudeAgentOutput("opened (ready)")}, exec.ProcessResult{Stdout: "pr is open"}, exec.ProcessResult{}, exec.ProcessResult{})
+			}
+			resumed := &mockRunner{results: results}
+			result, err = ResumeWorkflow(statePath, &Options{
+				ProcessRunner: resumed, GlobExpander: &mockGlob{}, Log: &mockLog{}, ProfileStore: testAgentProfileStore(),
+			})
+			if err != nil || result != ResultSuccess {
+				t.Fatalf("ResumeWorkflow() = (%q, %v), want success", result, err)
+			}
+			if len(resumed.calls) != 4*tc.iterations {
+				t.Fatalf("resumed calls = %v, want act, verify, ask, sibling %d times", resumed.calls, tc.iterations)
+			}
+		})
+	}
+}
+
+// E3 and #94 (R1-2): a container on the leaf's path that completed in the
+// saved position is past the leaf, as normal resume reads it, even when it
+// was skipped and saved no member. Resume refuses the --until before any step
+// runs, and a resume without it continues after the container.
+func TestResumeNestedUntilRefusedPastCompletedGroup(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	sessionDir := t.TempDir()
+	workflowPath := writeWorkflowFile(t, t.TempDir(), "flow-v1.0.yaml", "name: flow\nsteps:\n  - id: outer\n    steps:\n"+
+		"      - id: prep\n        command: echo prep\n"+
+		"      - id: g\n        skip_if: previous_success\n        steps:\n          - id: ask\n            command: echo ask\n          - id: sibling\n            command: echo sibling\n"+
+		"      - id: after\n        command: echo after\n  - id: last\n    command: echo last\n")
+	// Calls: prep, then after: interrupted, so the saved position is g, done.
+	runInterrupted(t, workflowPath, sessionDir, &abortingRunner{abortOnCall: 2}, &Options{})
+	statePath := filepath.Join(sessionDir, "state.json")
+	state, err := stateio.ReadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := state.CurrentStep.Nested; n == nil || n.Child == nil || n.Child.StepID != "g" || !n.Child.Completed {
+		t.Fatalf("saved position = %+v, want outer at g, completed", n)
+	}
+
+	refused := &mockRunner{}
+	result, err := ResumeWorkflow(statePath, &Options{Until: "outer/g/ask", ProcessRunner: refused, GlobExpander: &mockGlob{}, Log: &mockLog{}})
+	if err == nil || !strings.Contains(err.Error(), "already past") {
+		t.Fatalf("ResumeWorkflow(--until outer/g/ask) = (%q, %v), want an already past refusal", result, err)
+	}
+	if len(refused.calls) != 0 {
+		t.Fatalf("a refused resume ran %v", commands(refused))
+	}
+
+	recovered := &mockRunner{}
+	result, err = ResumeWorkflow(statePath, &Options{ProcessRunner: recovered, GlobExpander: &mockGlob{}, Log: &mockLog{}})
+	if got := strings.Join(commands(recovered), ","); err != nil || result != ResultSuccess || got != "echo after,echo last" {
+		t.Fatalf("ResumeWorkflow() = (%q, %v), commands %s; want success with echo after,echo last", result, err, got)
 	}
 }

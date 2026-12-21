@@ -535,7 +535,7 @@ func TestSubWorkflowState_PreservesLastSessionStepID(t *testing.T) {
 	child.SessionProfiles["proposal"] = "planner"
 	child.LastSessionStepID = "proposal"
 
-	recordChildProgress(child, "proposal", true)
+	recordChildProgress(child, &model.Step{ID: "proposal"}, true)
 
 	entry := parent.LastSubWorkflowChild
 	if entry == nil {
@@ -565,7 +565,7 @@ func TestRecordChildProgressPreservesSameIDSubWorkflowNesting(t *testing.T) {
 		},
 	}
 
-	recordChildProgress(child, "define", false)
+	recordChildProgress(child, &model.Step{ID: "define", Workflow: "define-v1.0.yaml"}, false)
 
 	got := parent.LastSubWorkflowChild
 	if got == nil || got.StepID != "define" {

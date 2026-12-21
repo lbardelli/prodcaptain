@@ -366,19 +366,27 @@ func mergeContinuingFailureCaptures(step *model.Step, parent, iterCtx *model.Exe
 	}
 }
 
+// OwnLoopEntry reports whether deeper is step's own loop entry: the entry a
+// loop step writes for itself, with its iteration, into the context it runs
+// in. Only that entry merges into the entry recorded for step. Any other
+// deeper entry is a level of its own, even when its step shares step's ID (a
+// group, loop body or sub-workflow may hold a loop with its own ID): merging
+// it would drop a level of the saved position, and resume and a nested
+// --until would read the wrong step (J5.3, #94).
+func OwnLoopEntry(step *model.Step, deeper *model.NestedStepState) bool {
+	return step != nil && step.Loop != nil && deeper != nil && deeper.StepID == step.ID && deeper.Iteration != nil
+}
+
 // newIterationBodyEntry builds a NestedStepState for the body step currently
 // executing inside a loop iteration, or for a group's current member. If
-// deeperChild is the body step's own loop entry (same ID, with an iteration),
-// its Iteration/Child are promoted; otherwise deeperChild is attached as Child.
-// An ID match alone is not enough: a sub-workflow's child step may reuse the
-// sub-workflow step's ID, and merging them would drop a level of the saved
-// position, so resume would run completed steps again.
-func newIterationBodyEntry(iterCtx *model.ExecutionContext, bodyStepID string, bodyCompleted bool, deeperChild *model.NestedStepState) *model.NestedStepState {
-	if bodyStepID == "" {
+// deeperChild is the body step's own loop entry (OwnLoopEntry), its
+// Iteration/Child are promoted; otherwise deeperChild is attached as Child.
+func newIterationBodyEntry(iterCtx *model.ExecutionContext, body *model.Step, bodyCompleted bool, deeperChild *model.NestedStepState) *model.NestedStepState {
+	if body == nil {
 		return deeperChild
 	}
 	entry := &model.NestedStepState{
-		StepID:            bodyStepID,
+		StepID:            body.ID,
 		SessionIDs:        copyMap(iterCtx.SessionIDs),
 		SessionProfiles:   copyMap(iterCtx.SessionProfiles),
 		CapturedVariables: copyMap(iterCtx.CapturedVariables),
@@ -388,7 +396,7 @@ func newIterationBodyEntry(iterCtx *model.ExecutionContext, bodyStepID string, b
 		PreviousStep:      iterCtx.PreviousStep,
 		Repair:            iterCtx.RepairFrame,
 	}
-	if deeperChild != nil && deeperChild.StepID == bodyStepID && deeperChild.Iteration != nil {
+	if OwnLoopEntry(body, deeperChild) {
 		entry.Iteration = deeperChild.Iteration
 		entry.LoopVar = deeperChild.LoopVar
 		entry.Budget = deeperChild.Budget
@@ -421,7 +429,9 @@ func flushLoopState(ctx *model.ExecutionContext) {
 		if seg.StepID == "" {
 			break
 		}
-		recordChildProgress(cur, seg.StepID, false)
+		// The entry is for the container cur runs in, and the deeper entry is a
+		// loop running inside it, never the container's own: no merge.
+		recordChildProgress(cur, &model.Step{ID: seg.StepID}, false)
 		cur = cur.ParentContext
 	}
 	if ctx.FlushState != nil {
@@ -557,18 +567,19 @@ func executeIterationBody(
 			if resumeBody != nil {
 				if err := resumeIterationBodyAt(iterCtx, resumeBody, basePath); err != nil {
 					iterCtx.StepFailure = model.StepFailure{Kind: model.FailureStep}
-					persistIterationFailState(iterCtx, loopStepID, iteration, steps[i].ID, false)
+					persistIterationFailState(iterCtx, loopStepID, iteration, &steps[i], false)
 					return iterationResult{failed: true}, err
 				}
 			}
 		}
 
-		bodyStepID := steps[i].ID
+		body := &steps[i]
+		bodyStepID := body.ID
 		if iterCtx.Halt.StopReached() {
 			// The --until leaf has completed (change E3): this step does not
 			// start, and its skip_if is not evaluated. Resume starts it.
-			setBody(bodyStepID, false)
-			persistIterationFailState(iterCtx, loopStepID, iteration, bodyStepID, false)
+			setBody(body, false)
+			persistIterationFailState(iterCtx, loopStepID, iteration, body, false)
 			return iterationResult{aborted: true}, nil
 		}
 		skip, skipErr := ShouldSkipStep(steps[i].SkipIf, iterCtx, bodyStepID)
@@ -576,11 +587,11 @@ func executeIterationBody(
 			iterCtx.StepFailure = model.StepFailure{Kind: model.FailureStep}
 			RecordPreStartFailure(iterCtx, &steps[i], audit.BuildPrefix(nestingToAudit(iterCtx), bodyStepID), skipErr)
 			iterCtx.PropagateFailure()
-			persistIterationFailState(iterCtx, loopStepID, iteration, bodyStepID, false)
+			persistIterationFailState(iterCtx, loopStepID, iteration, body, false)
 			return iterationResult{failed: true}, fmt.Errorf("step %q skip_if evaluation failed: %w", bodyStepID, skipErr)
 		}
 		if skip {
-			setBody(bodyStepID, true)
+			setBody(body, true)
 			emitSkippedChildStep(iterCtx, &steps[i])
 			recordPreviousStep(iterCtx, &steps[i], OutcomeSkipped)
 			markSkippedLeaf(iterCtx, &steps[i])
@@ -590,14 +601,14 @@ func executeIterationBody(
 			continue
 		}
 
-		setBody(bodyStepID, false)
+		setBody(body, false)
 
 		outcome, dispatchErr := DispatchStep(&steps[i], iterCtx, runner, glob, log)
 		if dispatchErr != nil {
 			if iterCtx.StepFailure.Kind == "" {
 				iterCtx.StepFailure = model.StepFailure{Kind: model.FailureStep}
 			}
-			persistIterationFailState(iterCtx, loopStepID, iteration, bodyStepID, false)
+			persistIterationFailState(iterCtx, loopStepID, iteration, body, false)
 			iterCtx.PropagateFailure()
 			return iterationResult{failed: true}, dispatchErr
 		}
@@ -605,7 +616,7 @@ func executeIterationBody(
 		rw, absorbed := AfterStepDispatch(iterCtx, steps, i, basePath, outcome)
 		if rw.Stopped {
 			iterCtx.PropagateFailure()
-			persistIterationFailState(iterCtx, loopStepID, iteration, bodyStepID, false)
+			persistIterationFailState(iterCtx, loopStepID, iteration, body, false)
 			return iterationResult{failed: true}, nil
 		}
 		if rw.Rewound {
@@ -616,7 +627,7 @@ func executeIterationBody(
 			continue
 		}
 
-		if result, done := finishIterationBodyStep(iterCtx, loopStepID, iteration, bodyStepID, &steps[i], outcome, setBody); done {
+		if result, done := finishIterationBodyStep(iterCtx, loopStepID, iteration, body, outcome, setBody); done {
 			return result, nil
 		}
 	}
@@ -624,7 +635,7 @@ func executeIterationBody(
 		// The --until leaf completed in this iteration (change E3): the loop
 		// stops here, before it counts the iteration toward its max, so it
 		// never reports exhaustion. Resume finds every body step done.
-		persistIterationFailState(iterCtx, loopStepID, iteration, steps[len(steps)-1].ID, true)
+		persistIterationFailState(iterCtx, loopStepID, iteration, &steps[len(steps)-1], true)
 		return iterationResult{aborted: true}, nil
 	}
 	return iterationResult{}, nil
@@ -638,10 +649,9 @@ func finishIterationBodyStep(
 	iterCtx *model.ExecutionContext,
 	loopStepID string,
 	iteration *int,
-	bodyStepID string,
 	step *model.Step,
 	outcome StepOutcome,
-	setBody func(stepID string, completed bool),
+	setBody func(body *model.Step, completed bool),
 ) (result iterationResult, done bool) {
 	// A tolerated failure resumes at the next step, so it counts as completed
 	// and its repair frame (if any) is done.
@@ -649,13 +659,13 @@ func finishIterationBodyStep(
 	if outcome != OutcomeAborted {
 		recordPreviousStep(iterCtx, step, outcome)
 	}
-	setBody(bodyStepID, bodyCompleted)
+	setBody(step, bodyCompleted)
 	if bodyCompleted {
 		flushState(iterCtx)
 	}
 
 	if outcome == OutcomeAborted {
-		persistIterationFailState(iterCtx, loopStepID, iteration, bodyStepID, bodyCompleted)
+		persistIterationFailState(iterCtx, loopStepID, iteration, step, bodyCompleted)
 		return iterationResult{aborted: true}, true
 	}
 
@@ -663,7 +673,7 @@ func finishIterationBodyStep(
 	// no break_if can end the loop as a success past it (ADR-008).
 	if quotaFailure(iterCtx, outcome) {
 		iterCtx.PropagateFailure()
-		persistIterationFailState(iterCtx, loopStepID, iteration, bodyStepID, bodyCompleted)
+		persistIterationFailState(iterCtx, loopStepID, iteration, step, bodyCompleted)
 		return iterationResult{failed: true}, true
 	}
 
@@ -672,7 +682,7 @@ func finishIterationBodyStep(
 		RecordPreStartFailure(iterCtx, step, audit.BuildPrefix(nestingToAudit(iterCtx), step.ID), fmt.Errorf("break_if: %w", err))
 		iterCtx.StepFailure = model.StepFailure{Kind: model.FailureStep}
 		iterCtx.PropagateFailure()
-		persistIterationFailState(iterCtx, loopStepID, iteration, bodyStepID, bodyCompleted)
+		persistIterationFailState(iterCtx, loopStepID, iteration, step, bodyCompleted)
 		return iterationResult{failed: true}, true
 	}
 	if brk {
@@ -681,7 +691,7 @@ func finishIterationBodyStep(
 
 	if isBlockingOutcome(iterCtx, step, outcome) {
 		iterCtx.PropagateFailure()
-		persistIterationFailState(iterCtx, loopStepID, iteration, bodyStepID, bodyCompleted)
+		persistIterationFailState(iterCtx, loopStepID, iteration, step, bodyCompleted)
 		return iterationResult{failed: true}, true
 	}
 	if outcome == OutcomeFailed {
@@ -722,7 +732,7 @@ func resolveIterationResume(iterCtx *model.ExecutionContext, steps []model.Step)
 // from a read-only snapshot of the context tree, temporarily installs it on
 // the outermost ancestor for the flush, then restores prior state.
 //
-// Returns (setBody, restoreFlush). setBody(stepID, completed) advances the
+// Returns (setBody, restoreFlush). setBody(body, completed) advances the
 // body-step position the next flush will capture. restoreFlush should be
 // deferred to reinstate the prior FlushState.
 //
@@ -733,16 +743,16 @@ func installIterationFlush(
 	iterCtx *model.ExecutionContext,
 	loopStepID string,
 	iteration *int,
-) (setBody func(stepID string, completed bool), restoreFlush func()) {
+) (setBody func(body *model.Step, completed bool), restoreFlush func()) {
 	outerFlush := iterCtx.FlushState
-	var bodyStepID string
+	var body *model.Step
 	var bodyCompleted bool
-	setBody = func(stepID string, completed bool) {
-		bodyStepID = stepID
+	setBody = func(step *model.Step, completed bool) {
+		body = step
 		bodyCompleted = completed
 	}
 	iterCtx.FlushState = func() {
-		root, chain := buildIterationFlushChain(iterCtx, loopStepID, iteration, bodyStepID, bodyCompleted)
+		root, chain := buildIterationFlushChain(iterCtx, loopStepID, iteration, body, bodyCompleted)
 		if root == nil || chain == nil {
 			// Defensive: reached only when an ancestor context has empty
 			// NestingPath or empty StepID, which should be unreachable under
@@ -754,7 +764,7 @@ func installIterationFlush(
 				Data: map[string]any{
 					"error":      "iteration flush chain construction failed",
 					"loopStepId": loopStepID,
-					"bodyStepId": bodyStepID,
+					"bodyStepId": stepIDOf(body),
 				},
 			})
 			if outerFlush != nil {
@@ -780,7 +790,7 @@ func installIterationFlush(
 // recordLoopIterationProgress) and lose the body-step information needed for
 // mid-iteration resume. Relies on the existing recordChildProgress merge
 // branch to propagate this through any enclosing sub-workflow levels.
-func persistIterationFailState(iterCtx *model.ExecutionContext, loopStepID string, iteration *int, bodyStepID string, bodyCompleted bool) {
+func persistIterationFailState(iterCtx *model.ExecutionContext, loopStepID string, iteration *int, body *model.Step, bodyCompleted bool) {
 	parent := iterCtx.ParentContext
 	if parent == nil || loopStepID == "" || iteration == nil {
 		return
@@ -788,7 +798,7 @@ func persistIterationFailState(iterCtx *model.ExecutionContext, loopStepID strin
 
 	deep := iterCtx.LastSubWorkflowChild
 	iterCtx.LastSubWorkflowChild = nil
-	bodyEntry := newIterationBodyEntry(iterCtx, bodyStepID, bodyCompleted, deep)
+	bodyEntry := newIterationBodyEntry(iterCtx, body, bodyCompleted, deep)
 	parent.LastSubWorkflowChild = newLoopStepMarker(parent, loopStepID, *iteration, iterationBudget(iterCtx), iterationLoopVar(iterCtx), bodyEntry)
 }
 
@@ -821,6 +831,13 @@ func iterationBudget(iterCtx *model.ExecutionContext) *int {
 	return iterCtx.NestingPath[len(iterCtx.NestingPath)-1].Budget
 }
 
+func stepIDOf(step *model.Step) string {
+	if step == nil {
+		return ""
+	}
+	return step.ID
+}
+
 func copyIntPtr(v *int) *int {
 	if v == nil {
 		return nil
@@ -845,10 +862,10 @@ func buildIterationFlushChain(
 	iterCtx *model.ExecutionContext,
 	loopStepID string,
 	iteration *int,
-	bodyStepID string,
+	body *model.Step,
 	bodyCompleted bool,
 ) (root *model.ExecutionContext, chain *model.NestedStepState) {
-	bodyEntry := newIterationBodyEntry(iterCtx, bodyStepID, bodyCompleted, iterCtx.LastSubWorkflowChild)
+	bodyEntry := newIterationBodyEntry(iterCtx, body, bodyCompleted, iterCtx.LastSubWorkflowChild)
 
 	if loopStepID != "" && iteration != nil && iterCtx.ParentContext != nil {
 		chain = newLoopStepMarker(iterCtx.ParentContext, loopStepID, *iteration, iterationBudget(iterCtx), iterationLoopVar(iterCtx), bodyEntry)

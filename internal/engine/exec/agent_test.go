@@ -2862,3 +2862,50 @@ func TestResumeRoleOnlyAtItsPath(t *testing.T) {
 		t.Errorf("started %q, role %q, step role %q; want %q, the role taken once, by the first draft", started, ctx.ResumeRole, ctx.StepRole, want)
 	}
 }
+
+// E3 and ADR-009 (#94): attach runs an interactive agent leaf inside a group
+// through a nested --until exactly once. The group starts no other member and
+// saves the next one as pending; resuming the group from that saved entry
+// runs only that member, never the leaf again.
+func TestStopAfterInteractiveAgentLeafInGroup(t *testing.T) {
+	oldRunner, oldTTY := interactiveRunnerFn, isStdinTerminal
+	t.Cleanup(func() { interactiveRunnerFn, isStdinTerminal = oldRunner, oldTTY })
+	var launches int
+	interactiveRunnerFn = func(_ []string, _ directRunOptions) (interactive.DirectResult, error) {
+		launches++
+		return interactive.DirectResult{Completed: true}, nil
+	}
+	isStdinTerminal = func() bool { return true }
+	group := model.Step{ID: "g", Steps: []model.Step{
+		{ID: "prep", Command: "echo prep"},
+		{ID: "ask", Mode: model.ModeInteractive, Prompt: "plan", Session: model.SessionNew},
+		{ID: "sibling", Command: "echo sibling"},
+	}}
+
+	ctx := makeCtx()
+	ctx.Halt = model.NewHaltState([]string{"g", "ask"})
+	runner := &mockRunner{}
+	outcome, err := DispatchStep(&group, ctx, runner, &mockGlob{}, &mockLogger{})
+	if err != nil || outcome != OutcomeAborted {
+		t.Fatalf("DispatchStep() = (%q, %v), want aborted after the leaf", outcome, err)
+	}
+	if launches != 1 || len(runner.calls) != 1 || !strings.Contains(runner.calls[0][2], "echo prep") {
+		t.Fatalf("interactive launches = %d, calls = %v; want the leaf g/ask once after g/prep, and not the sibling", launches, runner.calls)
+	}
+	saved := ctx.LastSubWorkflowChild
+	if saved == nil || saved.StepID != "sibling" || saved.Completed {
+		t.Fatalf("saved group position = %+v, want sibling pending", saved)
+	}
+
+	// A normal resume hands the group its saved entry.
+	resumed := makeCtx()
+	resumed.ResumeChildState = saved
+	resumedRunner := &mockRunner{}
+	outcome, err = DispatchStep(&group, resumed, resumedRunner, &mockGlob{}, &mockLogger{})
+	if err != nil || outcome != OutcomeSuccess {
+		t.Fatalf("resumed DispatchStep() = (%q, %v), want success", outcome, err)
+	}
+	if launches != 1 || len(resumedRunner.calls) != 1 || !strings.Contains(resumedRunner.calls[0][2], "echo sibling") {
+		t.Fatalf("resume ran %v with %d interactive launches; want only g/sibling, and the leaf not again", resumedRunner.calls, launches)
+	}
+}

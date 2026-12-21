@@ -169,14 +169,14 @@ func TestLoopBodyAdvancesPastExhaustedWarningCheck(t *testing.T) {
 	iterCtx.RepairFrame = &model.RepairFrame{CheckID: "check", Form: "inline", Phase: model.RepairPhaseFailed, Attempts: 1, Budget: 1}
 	step := &model.Step{ID: "check", Command: "exit 1", WarnOnFailure: true}
 	var recorded map[string]bool
-	setBody := func(stepID string, completed bool) {
+	setBody := func(body *model.Step, completed bool) {
 		if recorded == nil {
 			recorded = map[string]bool{}
 		}
-		recorded[stepID] = completed
+		recorded[body.ID] = completed
 	}
 
-	result, done := finishIterationBodyStep(iterCtx, "loop", intPtr(0), "check", step, OutcomeFailed, setBody)
+	result, done := finishIterationBodyStep(iterCtx, "loop", intPtr(0), step, OutcomeFailed, setBody)
 	if done {
 		t.Fatalf("expected the iteration to continue past a warn_on_failure check, got done=%v result=%+v", done, result)
 	}

@@ -13,10 +13,10 @@ const untilPathSeparator = "/"
 
 // validateUntilStep checks that --until names a step. A bare ID names a
 // top-level step. A slash-separated path of step IDs names a nested leaf step
-// (change E3): each segment before the last names a loop or sub-workflow
-// step, and a sub-workflow's file must be a static path. Groups are refused
-// for now (#94): a group with a saved repair frame restarts from its first
-// member on resume, so the leaf would run again.
+// (change E3): each segment before the last names a loop, group or
+// sub-workflow step, and a sub-workflow's file must be a static path. A
+// group with a saved repair frame is refused when resume checks its saved
+// position (nestedUntilCheck).
 func validateUntilStep(workflow *model.Workflow, runDir, workflowFile, until string) error {
 	if until == "" {
 		return nil
@@ -45,10 +45,6 @@ func validateNestedUntil(steps []model.Step, runDir, workflowFile string, path [
 			return fmt.Errorf("--until step %q: a nested --until must name a leaf step, and %q has steps", until, id)
 		case last:
 			return nil
-		case step.Loop == nil && len(step.Steps) > 0:
-			// A group with a saved repair frame restarts from its first member
-			// on resume, so the leaf would run again (#94).
-			return fmt.Errorf("--until step %q: %q is a group, and a nested --until cannot pass through a group yet; name a step inside a loop or sub-workflow", until, id)
 		case len(step.Steps) > 0:
 			steps = step.Steps
 		case step.Workflow != "":
@@ -95,29 +91,44 @@ func untilTopLevelID(until string) string {
 
 // nestedUntilCheck compares the saved position of the step that holds a
 // nested --until leaf with that leaf. saved describes path[0]; the walk
-// follows path down the saved chain. A position past the leaf is not passed
-// while a counted loop on the path has an iteration left under its saved
-// budget (max or max_param): that iteration reaches the leaf again. A
-// for-each loop matches its files again when resume re-enters it, so the walk
-// only records it: the loop decides with its current matches, before any step
-// starts. A loop that breaks earlier is caught at run time, when the run stops
-// after the step that holds the leaf.
+// follows path down the saved chain. A position past the leaf, or a
+// completed container on the leaf's path, is not passed while a counted loop
+// on the path has an iteration left under its saved budget (max or
+// max_param): that iteration reaches the leaf again. The walk still goes on
+// down the saved chain then, because a group on it with a saved repair frame
+// refuses the --until whatever the loop does (restartsGroup). A for-each
+// loop matches its files again when resume re-enters it, so the walk only
+// records it: the loop decides with its current matches, before any step
+// starts. A loop that breaks earlier is caught at run time, when the run
+// stops after the step that holds the leaf.
 func nestedUntilCheck(steps []model.Step, runDir, workflowFile string, path []string, saved *model.NestedStepState) (model.UntilLoopCheck, error) {
 	var check model.UntilLoopCheck
+	// again is set once a counted loop on the path has an iteration left.
+	again := false
+	passed := func(p bool) (model.UntilLoopCheck, error) {
+		check.Passed = p && !again
+		return check, nil
+	}
 	for depth := 0; depth < len(path)-1; depth++ {
 		step := findStep(steps, path[depth])
 		if step == nil || saved == nil {
-			return check, nil
+			return passed(false)
 		}
 		if step.Loop != nil && saved.Iteration != nil {
-			if step.Loop.Over != "" {
-				check.Loops = append(check.Loops, depth)
-			} else if *saved.Iteration+1 < loopBudget(step, saved) {
-				return check, nil
+			switch {
+			case step.Loop.Over != "":
+				if !again {
+					check.Loops = append(check.Loops, depth)
+				}
+			case *saved.Iteration+1 < loopBudget(step, saved):
+				again = true
 			}
 		}
 		if saved.Child == nil {
-			return check, nil
+			return passed(false)
+		}
+		if restartsGroup(step, saved) {
+			return check, fmt.Errorf("--until step %q: group %q has a saved repair frame, so resume restarts it from its first member and would run its completed steps again; resume without --until to finish the repair", strings.Join(path, untilPathSeparator), step.ID)
 		}
 		inner := step.Steps
 		if step.Workflow != "" {
@@ -132,19 +143,32 @@ func nestedUntilCheck(steps []model.Step, runDir, workflowFile string, path []st
 		target, at := stepIndex(inner, path[depth+1]), stepIndex(inner, position.StepID)
 		switch {
 		case target < 0 || at < 0 || at < target:
-			return check, nil
+			return passed(false)
 		case at == target && depth+1 < len(path)-1:
+			if position.Completed {
+				// The container that holds the leaf finished in the saved
+				// position, as normal resume reads it: it moves past it.
+				return passed(true)
+			}
 			// At the container that holds the leaf: compare inside it.
 			steps, saved = inner, position
 		case at == target:
-			check.Passed = position.Completed
-			return check, nil
+			return passed(position.Completed)
 		default:
-			check.Passed = true
-			return check, nil
+			return passed(true)
 		}
 	}
-	return check, nil
+	return passed(false)
+}
+
+// restartsGroup reports whether resume restarts the group step from its first
+// member instead of at its saved member: saved, the group's entry, carries
+// the repair frame of the scope the group runs in, and an open frame makes
+// the group start over (exec.resumeGroupAt). The --until leaf would then run
+// again, so attach is refused until the engine can resume at that leaf.
+func restartsGroup(step *model.Step, saved *model.NestedStepState) bool {
+	return step.Loop == nil && step.Workflow == "" && len(step.Steps) > 0 &&
+		saved.Repair != nil && stepIndex(step.Steps, saved.Child.StepID) >= 0
 }
 
 // loopBudget is the number of iterations the saved counted loop runs with. A

@@ -535,7 +535,7 @@ func TestBuildIterationFlushChainLeavesTopLevelStepForRunner(t *testing.T) {
 		iterCtx,
 		"implement-tasks",
 		&iteration,
-		"implement-single-task",
+		&model.Step{ID: "implement-single-task", Workflow: "implement-single-task-v1.0.yaml"},
 		false,
 	)
 
