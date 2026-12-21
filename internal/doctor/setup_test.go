@@ -238,17 +238,22 @@ func TestUnusedCLIsCheck(t *testing.T) {
 	// Its pins missing, or not valid JSON: nothing says which copies it
 	// uses, and it can't be resumed. The fix abandons it, which clears the
 	// warning (R3-2).
+	// The cases run in this order, which leaves no pins file for the folder
+	// case below: a map's random order made "not valid JSON" write it back.
 	pinsFile := filepath.Join(runDir, profile.PinsFile)
-	for name, broken := range map[string]func() error{
-		"not valid JSON": func() error { return os.WriteFile(pinsFile, []byte("{"), 0o600) },
-		"missing":        func() error { return os.Remove(pinsFile) },
+	for _, c := range []struct {
+		name   string
+		broken func() error
+	}{
+		{"not valid JSON", func() error { return os.WriteFile(pinsFile, []byte("{"), 0o600) }},
+		{"missing", func() error { return os.Remove(pinsFile) }},
 	} {
-		if err := broken(); err != nil {
+		if err := c.broken(); err != nil {
 			t.Fatal(err)
 		}
 		r := checkUnusedCLIs(context.Background(), e)
 		if r.Status != StatusWarning || len(r.Problems) != 1 || !strings.Contains(r.Summary, "run "+run.ID+": its pins "+pinsFile) || r.Problems[0].Fix != "prodcaptain abandon "+run.ID {
-			t.Errorf("pins %s: %+v; want a warning naming the run and its pins, fixed by prodcaptain abandon %s", name, r, run.ID)
+			t.Errorf("pins %s: %+v; want a warning naming the run and its pins, fixed by prodcaptain abandon %s", c.name, r, run.ID)
 		}
 	}
 	// Pins that fail to read for another reason, here a folder in their
