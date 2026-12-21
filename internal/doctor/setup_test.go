@@ -12,6 +12,8 @@ import (
 
 	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/factory/sandbox"
+	"prodcaptain/internal/profile"
+	"prodcaptain/internal/runs"
 )
 
 // signInStub writes into dir an agent CLI that prints its --version line and
@@ -211,6 +213,46 @@ func TestUnusedCLIsCheck(t *testing.T) {
 	if r.Status != StatusWarning || len(r.Problems) != 1 || !strings.Contains(r.Summary, old) || strings.Contains(r.Summary, PinnedClaudeVersion) || r.Problems[0].Fix != PruneFix {
 		t.Errorf("an old copy: %+v; want a warning naming %s only, fixed by %s", r, old, PruneFix)
 	}
+
+	// An unfinished run whose recorded CLI is in an old version folder keeps
+	// that folder off the list (R3-1).
+	used := agentcli.VersionDir(e.Home, "codex", "0.150.0")
+	if err := os.MkdirAll(filepath.Join(used, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pins := profile.NewPins(profile.Defaults(), []byte(`{"id": "demo"}`))
+	pins.CLIs = map[string]profile.CLIPin{"codex": {Path: filepath.Join(used, "bin", "codex"), Version: "0.150.0", Source: agentcli.SourceProdCaptain}}
+	runDir, run, err := runs.Create(runs.Spec{Home: e.Home, Workflow: "flow", Project: "demo", Worktree: t.TempDir(), Version: "test", Pins: pins,
+		Content: fstest.MapFS{"workflows/flow-v1.0.yaml": {Data: []byte("name: flow\nsteps:\n  - id: s\n    command: \"true\"\n")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := checkUnusedCLIs(context.Background(), e); r.Status != StatusWarning || !slices.Equal(r.Detail.([]string), []string{old}) {
+		t.Errorf("with an unfinished run on %s: %+v; want only %s listed", used, r, old)
+	}
+
+	// Its pins missing, or not valid JSON: nothing says which copies it
+	// uses, and it can't be resumed. The fix abandons it, which clears the
+	// warning (R3-2).
+	pinsFile := filepath.Join(runDir, profile.PinsFile)
+	for name, broken := range map[string]func() error{
+		"not valid JSON": func() error { return os.WriteFile(pinsFile, []byte("{"), 0o600) },
+		"missing":        func() error { return os.Remove(pinsFile) },
+	} {
+		if err := broken(); err != nil {
+			t.Fatal(err)
+		}
+		r := checkUnusedCLIs(context.Background(), e)
+		if r.Status != StatusWarning || len(r.Problems) != 1 || !strings.Contains(r.Summary, "run "+run.ID+": its pins "+pinsFile) || r.Problems[0].Fix != "prodcaptain abandon "+run.ID {
+			t.Errorf("pins %s: %+v; want a warning naming the run and its pins, fixed by prodcaptain abandon %s", name, r, run.ID)
+		}
+	}
+	if _, err := runs.Abandon(runDir); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkUnusedCLIs(context.Background(), e); r.Status != StatusWarning || !slices.Equal(r.Detail.([]string), []string{old, used}) || r.Problems[0].Fix != PruneFix {
+		t.Errorf("after abandoning the run: %+v; want both old copies listed, fixed by %s", r, PruneFix)
+	}
 }
 
 // Each account's sign-in is asked of its CLI: a subscription account must be
@@ -258,11 +300,13 @@ func TestSignInCheck(t *testing.T) {
 	}
 
 	// With an override selecting the CLI, no install changes what runs: the
-	// fix unsets the override (R2-2).
-	vars := map[string]string{"PATH": off + ":" + pinned, "HOME": e.Getenv("HOME"), "PRODCAPTAIN_CLAUDE": filepath.Join(pinned, "claude")}
+	// problem names the override and its value, and the fix unsets it (R2-2).
+	overridden := filepath.Join(pinned, "claude")
+	vars := map[string]string{"PATH": off + ":" + pinned, "HOME": e.Getenv("HOME"), "PRODCAPTAIN_CLAUDE": overridden}
 	e.Getenv = func(k string) string { return vars[k] }
-	if r := checkSignIns(context.Background(), e); r.Status != StatusProblem || r.Problems[0].Fix != "unset PRODCAPTAIN_CLAUDE" {
-		t.Errorf("an override with no status document: %+v; want its fix to unset PRODCAPTAIN_CLAUDE", r)
+	if r := checkSignIns(context.Background(), e); r.Status != StatusProblem || r.Problems[0].Fix != "unset PRODCAPTAIN_CLAUDE" ||
+		!strings.HasPrefix(r.Problems[0].Message, "claude 1 (selected by PRODCAPTAIN_CLAUDE="+overridden+"): ") {
+		t.Errorf("an override with no status document: %+v; want a problem naming PRODCAPTAIN_CLAUDE=%s, fixed by unsetting it", r, overridden)
 	}
 
 	// An account whose CLI isn't installed is not asked; tool.<cli> reports it.

@@ -56,6 +56,11 @@ func checkUnusedCLIs(_ context.Context, e Env) Result {
 	if err == nil {
 		dirs, err = install.Unused(e.Home, keep)
 	}
+	var bad *install.BadPinsError
+	if errors.As(err, &bad) {
+		return problem(StatusWarning, "couldn't list the unused copies under "+cli+": "+bad.Error()+". The run can't be resumed without its pins",
+			"prodcaptain abandon "+bad.Run)
+	}
 	if err != nil {
 		return problem(StatusWarning, "couldn't list the unused copies under "+cli+": "+err.Error(),
 			"make "+cli+" and "+runs.RunsDir(e.Home)+" readable, as the error names")
@@ -127,11 +132,16 @@ func checkSignIns(ctx context.Context, e Env) Result {
 				if be.NoStatus {
 					fix = cli.fixFor(e)
 				}
+				msg := name + ": " + be.Reason
+				if be.NoStatus {
+					// A build problem: name the override that selects it.
+					msg = name + cli.selectedBy(e) + ": " + be.Reason
+				}
 				d.Status, d.Detail = StatusProblem, be.Reason
-				res.Problems = append(res.Problems, Problem{Message: name + ": " + be.Reason, Fix: fix})
+				res.Problems = append(res.Problems, Problem{Message: msg, Fix: fix})
 			case err != nil:
 				d.Status, d.Detail = StatusProblem, err.Error()
-				res.Problems = append(res.Problems, Problem{Message: name + ": " + err.Error(), Fix: cli.fixFor(e)})
+				res.Problems = append(res.Problems, Problem{Message: name + cli.selectedBy(e) + ": " + err.Error(), Fix: cli.fixFor(e)})
 			default:
 				d.Status = StatusOK
 			}
