@@ -269,8 +269,13 @@ func invocationProvider(cliName, modelName string) string {
 	return ""
 }
 
+// prepareInvocationUsage prepares the usage collection of a session the
+// direct interactive runner starts: an interactive step's, which runs in a
+// terminal through resume --attach, or an autonomous one on the interactive
+// backend. For Claude, the status line records the usage through
+// `prodcaptain internal statusline-record` (E13).
 func prepareInvocationUsage(input *AgentInvocation, processOptions *AgentProcessOptions, direct *directInvocation, usageContext *agentcli.UsageContext) {
-	if input.InvocationContext != agentcli.ContextAutonomousInteractive {
+	if input.InvocationContext.IsHeadless() {
 		return
 	}
 	collector, ok := input.Adapter.(agentcli.InteractiveUsageCollector)

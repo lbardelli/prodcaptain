@@ -91,6 +91,14 @@ const launchEnd = "--- end of launch ---\n"
 // folder has an api-billed file. While $stub/quota
 // exists, a launch prints it, and $stub/quota-stderr on stderr if it exists,
 // and exits 1, as Claude does on a usage limit.
+//
+// An interactive session, as resume --attach starts it with no -p, runs
+// $stub/work.sh, appends one turn to its transcript in its account's
+// projects/ folder, and gives each $stub/statusline-*.json, in name order and
+// with SESSION replaced by its session, to the status-line command its
+// --settings name, as Claude's status line does. Then it ends the step as its
+// prompt says, with the command it names, and runs its Stop hook,
+// turn-committed; unless $stub/no-complete exists, when it just exits.
 const claudeStub = `#!/bin/sh
 stub=%s
 case "$1" in
@@ -110,6 +118,22 @@ if printf '%%s\n' "$args" | grep -qx -- --json-schema; then
   exit
 fi
 handoff=$(printf '%%s\n' "$args" | sed -n 's/^Output: write .\(.*\). as one JSON document.*/\1/p')
+if ! printf '%%s\n' "$args" | grep -qx -- -p; then
+  [ -e "$stub/work.sh" ] && . "$stub/work.sh"
+  session=$(printf '%%s\n' "$args" | sed -n '/^--session-id$/{n;p;}')
+  store=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/stub
+  mkdir -p "$store"
+  printf '%%s\n' '{"type":"user","promptId":"prompt","message":{"content":"work"}}' \
+    '{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"id":"m1","model":"opus","content":[],"usage":{"input_tokens":2,"cache_read_input_tokens":3,"cache_creation_input_tokens":4,"output_tokens":8}}}' >> "$store/$session.jsonl"
+  statusline=$(printf '%%s\n' "$args" | sed -n 's/.*"statusLine":{"command":"\([^"]*\)".*/\1/p')
+  for payload in "$stub"/statusline-*.json; do
+    [ -e "$payload" ] && sed "s/SESSION/$session/" "$payload" | eval "$statusline"
+  done
+  [ -e "$stub/no-complete" ] && exit 0
+  complete=$(printf '%%s\n' "$args" | sed -n 's/.*You MUST run the absolute path command .\(.*\). with your shell tool.*/\1/p')
+  eval "$complete" && eval "${complete%% step complete} internal turn-committed"
+  exit
+fi
 [ -e "$stub/work.sh" ] && . "$stub/work.sh"
 echo '{"type":"result","subtype":"success","result":"done"}'
 `
@@ -117,7 +141,9 @@ echo '{"type":"result","subtype":"success","result":"done"}'
 // codexStub is a reviewer with no finding. As an edit role it runs
 // $stub/codex-work.sh in the worktree, with $args its arguments, one a line.
 // It records its launches and sign-in status checks in $stub/launches, as
-// claudeStub does, with CODEX_HOME as the account.
+// claudeStub does, with CODEX_HOME as the account. An interactive session,
+// with --no-alt-screen, runs $stub/codex-work.sh, ends the step as its prompt
+// says, and runs the notify command its -c notify names.
 const codexStub = `#!/bin/sh
 stub=%s
 # As codex does, a -c setting may come before the subcommand.
@@ -128,6 +154,13 @@ login) printf 'status codex\naccount %%s\n%%s' "${CODEX_HOME-unset}" %s >> "$stu
 esac
 { echo 'launch codex'; printf '%%s\n' "$@"; printf 'account %%s\n%%s' "${CODEX_HOME-unset}" %s; } >> "$stub/launches"
 args=$(printf '%%s\n' "$@")
+if printf '%%s\n' "$args" | grep -qx -- --no-alt-screen; then
+  [ -e "$stub/codex-work.sh" ] && . "$stub/codex-work.sh"
+  complete=$(printf '%%s\n' "$args" | sed -n 's/.*You MUST run the absolute path command .\(.*\). with your shell tool.*/\1/p')
+  notify=$(printf '%%s\n' "$args" | sed -n 's/^notify=\["\([^"]*\)","internal","turn-committed"\]$/\1/p')
+  eval "$complete" && "$notify" internal turn-committed '{"type":"agent-turn-complete"}'
+  exit
+fi
 out=
 while [ $# -gt 0 ]; do
   if [ "$1" = -o ]; then out=$2; fi

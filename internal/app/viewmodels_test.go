@@ -372,14 +372,9 @@ func TestViewModelFixtures(t *testing.T) {
 	}
 	record("account-login", w.repo, "account", "login", "claude", "1")
 
-	// Until attach exists (#45), resume refuses a run at an interactive step;
-	// once it does, it answers with the terminal that resumes it attached.
-	if out := w.call(t, w.repo, "resume", w.ids["terminal"]); !strings.Contains(out, `"kind":"`+KindInvalidInput+`"`) || !strings.Contains(out, "interactive step") {
-		t.Errorf("resume at an interactive step = %s; want it refused while attach isn't built", out)
-	}
-	attachReady = true
+	// Resume on a run at an interactive step answers with the terminal that
+	// resumes it attached (ADR-009).
 	record("resume-terminal", w.repo, "resume", w.ids["terminal"])
-	attachReady = false
 
 	gh := ghtest.New(t)
 	page := func(body string) ghtest.Reply { return ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: body} }
@@ -609,8 +604,9 @@ func readFixture(t *testing.T, name string, v any) {
 }
 
 // checkGraphFixture checks the recorded graph of a run in state: a success
-// envelope whose run shows that state's status, with its graph, and which
-// offers no resume, not even from a node, at an interactive step (J5.1).
+// envelope whose run shows that state's status, with its graph. At an
+// interactive step it offers resume, which runs it attached in a terminal
+// (ADR-009), but no resume from a node, which a resume there refuses (J5.1).
 func checkGraphFixture(t *testing.T, state string) {
 	t.Helper()
 	var d struct {
@@ -635,8 +631,8 @@ func checkGraphFixture(t *testing.T, state string) {
 		"running": {"stop"}, "interrupted": {"resume", "stop", "abandon"},
 		"approval": {"resume", "stop", "abandon"}, "form": {"resume", "stop", "abandon"},
 		"blocked": {"resume", "stop", "abandon"}, "quota": {"resume", "stop", "abandon"},
-		"terminal": {"stop", "abandon"}, "stopped": {"resume", "rerun", "abandon"}, "stopped-terminal": {"rerun", "abandon"},
-		"failed": {"resume", "rerun", "abandon"}, "failed-terminal": {"rerun", "abandon"},
+		"terminal": {"resume", "stop", "abandon"}, "stopped": {"resume", "rerun", "abandon"}, "stopped-terminal": {"resume", "rerun", "abandon"},
+		"failed": {"resume", "rerun", "abandon"}, "failed-terminal": {"resume", "rerun", "abandon"},
 		"completed": {"rerun"}, "abandoned": {"rerun"},
 	}[state]
 	if !slices.Equal(d.Result.Actions, wantActions) {
@@ -657,12 +653,10 @@ func checkGraphFixture(t *testing.T, state string) {
 	if !slices.ContainsFunc(d.Result.Graph.Nodes, func(n graphNode) bool { return n.State == want && slices.Contains(n.Badges, badgeInteractive) }) {
 		t.Errorf("status-%s.json has no %s node with the %s badge: %+v", state, want, badgeInteractive, d.Result.Graph.Nodes)
 	}
-	offered := slices.Contains(d.Result.Actions, runs.ActionResume)
 	for _, n := range d.Result.Graph.Nodes {
-		offered = offered || len(n.Actions) > 0
-	}
-	if offered {
-		t.Errorf("status-%s.json offers resume at an interactive step, which resume can't drive", state)
+		if len(n.Actions) > 0 {
+			t.Errorf("status-%s.json offers %+v on node %s at an interactive step, where a resume from a node is refused", state, n.Actions, n.ID)
+		}
 	}
 }
 

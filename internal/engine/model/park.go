@@ -39,6 +39,11 @@ type HaltState struct {
 	// the for-each loops on the leaf's path to match their files again.
 	untilLoops   UntilLoopCheck
 	untilRefused bool
+	// until is the path of the --until step, top-level or nested, and
+	// untilRan whether it ran and succeeded in this invocation: a skipped
+	// leaf, or one a loop never reached, reaches the stop without running.
+	until    []string
+	untilRan bool
 }
 
 // UntilLoopCheck is a resume's nested --until check that only the run can
@@ -156,6 +161,40 @@ func (h *HaltState) LeafCompleted(path []string) {
 	if slices.Equal(path, h.stopAfter) {
 		h.stopReached = true
 	}
+}
+
+// WatchUntil names the --until step, as a path of step IDs, whose run
+// UntilRan reports.
+func (h *HaltState) WatchUntil(path []string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.until = slices.Clone(path)
+}
+
+// LeafSucceeded records that the leaf step at path ran and succeeded.
+func (h *HaltState) LeafSucceeded(path []string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.until) > 0 && slices.Equal(path, h.until) {
+		h.untilRan = true
+	}
+}
+
+// UntilRan reports whether the --until step ran and succeeded, rather than
+// being skipped or never reached.
+func (h *HaltState) UntilRan() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.untilRan
 }
 
 // StopReached reports whether the stop-after leaf has completed, so no further

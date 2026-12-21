@@ -168,26 +168,22 @@ func describe(run Run, dir string, s observation) Info {
 	default: // running, or no status: the driver died
 		info.Status = Interrupted
 	}
-	info.Actions = actions(info.Status, info.Park)
+	info.Actions = actions(info.Status)
 	return info
 }
 
-// actions are what a status, and the park a parked or stopped run keeps,
-// allow (architecture, Run lifecycle). Approve, answer and attach come in
-// later stages; until then a run at an interactive step can't be resumed.
-func actions(status string, park *model.Park) []string {
-	terminal := park != nil && park.Kind == model.ParkTerminal
-	switch {
-	case status == Running:
+// actions are what a status allows (architecture, Run lifecycle). A run that
+// waits at an interactive step resumes too: in a terminal, through
+// resume --attach, which resume --json hands the extension as a terminal
+// spec (ADR-009). Approve and answer come in later stages.
+func actions(status string) []string {
+	switch status {
+	case Running:
 		return []string{ActionStop}
-	case status == Completed || status == Abandoned:
+	case Completed, Abandoned:
 		return []string{ActionRerun}
-	case (status == Stopped || status == Failed) && terminal:
-		return []string{ActionRerun, ActionAbandon}
-	case status == Stopped || status == Failed:
+	case Stopped, Failed:
 		return []string{ActionResume, ActionRerun, ActionAbandon}
-	case terminal:
-		return []string{ActionStop, ActionAbandon}
 	default: // interrupted, or parked
 		return []string{ActionResume, ActionStop, ActionAbandon}
 	}

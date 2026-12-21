@@ -487,7 +487,9 @@ func TestExecuteAgentStep(t *testing.T) {
 		}
 	})
 
-	t.Run("interactive terminal event reports pty usage unavailable", func(t *testing.T) {
+	// E13: an interactive step's Claude session is collected from its
+	// transcript and status line; this one wrote no transcript.
+	t.Run("interactive step collects its claude usage", func(t *testing.T) {
 		oldFn := interactiveRunnerFn
 		interactiveRunnerFn = func(_ []string, _ directRunOptions) (interactive.DirectResult, error) {
 			return interactive.DirectResult{Completed: true}, nil
@@ -504,8 +506,35 @@ func TestExecuteAgentStep(t *testing.T) {
 		}
 		end := findAuditEvent(auditLog.events, audit.EventStepEnd)
 		usage := end.Data["usage"].(model.UsageRecord)
-		if usage.Status != model.UsageUnavailable || usage.Reason != model.UnavailableInteractiveContext {
+		if usage.Status != model.UsageUnavailable || usage.Reason != model.UnavailableTranscriptMissing || usage.Source != "claude:session-transcript" {
 			t.Fatalf("usage = %+v", usage)
+		}
+	})
+
+	// ADR-009: the driver, which has no terminal, parks the run at an
+	// interactive step as terminal, with resume --attach as the next action,
+	// and starts no agent.
+	t.Run("parks an interactive step when the run parks them", func(t *testing.T) {
+		oldFn := interactiveRunnerFn
+		interactiveRunnerFn = func(_ []string, _ directRunOptions) (interactive.DirectResult, error) {
+			t.Fatal("the parked step started its agent")
+			return interactive.DirectResult{}, nil
+		}
+		defer func() { interactiveRunnerFn = oldFn }()
+		ctx := makeCtx()
+		ctx.ParkInteractive = true
+		runner := &mockRunner{}
+		step := model.Step{ID: "s", Mode: model.ModeInteractive, Prompt: "interview", Session: model.SessionNew}
+		outcome, err := ExecuteAgentStep(&step, ctx, runner, &mockLogger{})
+		if err != nil || outcome != OutcomeAborted {
+			t.Fatalf("outcome = %q, %v; want aborted", outcome, err)
+		}
+		park := ctx.Halt.Park()
+		if park == nil || park.Kind != model.ParkTerminal || park.Step != "s" || !strings.HasSuffix(park.Next, " --attach") {
+			t.Fatalf("park = %+v; want terminal at s, with resume --attach next", park)
+		}
+		if len(runner.calls) != 0 {
+			t.Fatalf("the parked step ran %d processes", len(runner.calls))
 		}
 	})
 

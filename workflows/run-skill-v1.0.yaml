@@ -2,7 +2,10 @@ name: run-skill
 description: >-
   Run one skill with the project's context (J10). The edit class claims the
   worktree, checks it is clean, and runs the skill as the implementer between
-  the git-move guards; its edits stay uncommitted. The read-only class runs it
+  the git-move guards; its edits stay uncommitted. The interactive class does
+  the same for a skill whose capabilities include interactive, with the
+  implementer in a terminal with the operator: the run parks at that step,
+  and prodcaptain resume --attach runs it (ADR-009). The read-only class runs it
   as the drafter, which may read the worktree but neither write nor read a
   credential: it answers with one JSON document, which ProdCaptain saves in the
   run folder. Any other class is refused.
@@ -10,7 +13,7 @@ description: >-
 prerequisites: [platform, tool.git, profiles]
 params:
   - name: skill
-  # The permission class: edit or read-only.
+  # The permission class: edit, read-only or interactive.
   - name: class
     required: false
     default: edit
@@ -33,17 +36,21 @@ params:
 
 steps:
   # prompt.compose refuses every other class, with the next action, before
-  # the run claims anything or starts an agent.
+  # the run claims anything or starts an agent. A condition compares one
+  # value, so each class the step lets through is one group.
   - id: other-class
     skip_if: "{{class}} == edit"
     steps:
-      - id: refuse-class
+      - id: not-read-only
         skip_if: "{{class}} == read-only"
-        builtin: prompt.compose
-        with:
-          skill: "{{skill}}"
-          class: "{{class}}"
-          checks_after: "false"
+        steps:
+          - id: refuse-class
+            skip_if: "{{class}} == interactive"
+            builtin: prompt.compose
+            with:
+              skill: "{{skill}}"
+              class: "{{class}}"
+              checks_after: "false"
 
   - id: edit
     skip_if: "{{class}} != edit"
@@ -86,6 +93,67 @@ steps:
         agent: implementer
         mode: autonomous
         autonomous_backend: headless
+        session: new
+        tools: [check]
+        prompt: "{{composed.prompt}}"
+
+      - id: guard-after
+        builtin: guard.no_git_moves
+        with:
+          phase: after
+          key: implement
+
+      - id: handoff
+        builtin: handoff.validate
+        with:
+          path: "{{composed.handoff}}"
+
+      - id: summary
+        builtin: review.summary
+
+      - id: release
+        builtin: claim.release
+
+  # J10.2: the edit class's steps, with the implementer in a terminal with
+  # the operator. The driver parks the run at the interactive step, and
+  # prodcaptain resume --attach runs that step alone, then starts the driver
+  # for the rest. prompt.compose refuses a skill that is not interactive
+  # before any agent starts.
+  - id: interactive
+    skip_if: "{{class}} != interactive"
+    steps:
+      - id: claim
+        builtin: claim.take
+
+      - id: preflight
+        builtin: preflight.run
+        with:
+          roles: implementer
+          class: edit
+
+      - id: pins
+        builtin: pin.verify
+
+      - id: prompt
+        builtin: prompt.compose
+        with:
+          skill: "{{skill}}"
+          role: implementer
+          class: interactive
+          args: "{{args}}"
+          inputs: "{{inputs}}"
+          checks_after: "false"
+        capture: composed
+
+      - id: guard-before
+        builtin: guard.no_git_moves
+        with:
+          phase: before
+          key: implement
+
+      - id: implement
+        agent: implementer
+        mode: interactive
         session: new
         tools: [check]
         prompt: "{{composed.prompt}}"

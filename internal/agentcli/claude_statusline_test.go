@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -64,5 +65,47 @@ func TestClaudeSettingsRootNotOwned(t *testing.T) {
 	}
 	if got != work {
 		t.Fatalf("settings root = %q, want working directory %q", got, work)
+	}
+}
+
+// TestClaudeStatusLineFollowsLinkedSettings: a user settings.json that is a
+// link to a file outside the config folder, as into a dotfiles repository,
+// gives its statusLine, so the interactive step's usage report is not lost
+// (PR #130, R2-2). One linked into a sign-in folder's credential file, its
+// own or another provider's, is still refused by the path guard (P5).
+func TestClaudeStatusLineFollowsLinkedSettings(t *testing.T) {
+	f := newInteractiveUsageFixture(t)
+	config := strings.TrimPrefix(f.uc.Env[0], "CLAUDE_CONFIG_DIR=")
+	settings := filepath.Join(config, "settings.json")
+	dotfiles := filepath.Join(t.TempDir(), "dotfiles", "claude-settings.json")
+	f.write(dotfiles, map[string]any{"statusLine": map[string]any{"type": "command", "command": "DOTFILES"}})
+	if err := os.Symlink(dotfiles, settings); err != nil {
+		t.Fatal(err)
+	}
+	line, err := resolveClaudeStatusLine(&f.uc)
+	if err != nil || line["command"] != "DOTFILES" {
+		t.Fatalf("status line of a linked settings.json = %+v, %v; want the dotfiles one", line, err)
+	}
+	plan, err := f.a.PrepareInteractiveUsage(f.session, false, f.uc)
+	if err != nil || !plan.ReportEnabled || plan.ReportError != "" || plan.StatusLine["command"] != "DOTFILES" {
+		t.Fatalf("usage plan = %+v, %v; want the report enabled with the linked status line", plan, err)
+	}
+
+	home := t.TempDir()
+	f.uc.Env = append(f.uc.Env, "HOME="+home)
+	// The names are split, as TestNoCredentialAccess asks: no file here is
+	// a real credential, but none may be named as one either.
+	for _, credential := range []string{filepath.Join(config, ".credentials"+".json"), filepath.Join(home, ".codex", "auth"+".json")} {
+		f.write(credential, map[string]any{"statusLine": map[string]any{"type": "command", "command": "CREDENTIAL"}})
+		if err := os.Remove(settings); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(credential, settings); err != nil {
+			t.Fatal(err)
+		}
+		line, err := resolveClaudeStatusLine(&f.uc)
+		if err == nil || !strings.Contains(err.Error(), "path guard") {
+			t.Fatalf("settings.json linked to %s: status line %+v, %v; want a path guard refusal", credential, line, err)
+		}
 	}
 }

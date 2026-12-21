@@ -90,7 +90,11 @@ type Options struct {
 	// ReadOnlyDeny are the paths a read-only agent step may not read.
 	ReadOnlyDeny []string
 	// ClaimedByOther names another run holding the worktree's claim, or "".
-	ClaimedByOther    func() string
+	ClaimedByOther func() string
+	// ParkInteractive parks the run at an interactive agent step, which then
+	// runs in a terminal through resume --attach (ADR-009): the detached
+	// driver sets it, as it has no terminal.
+	ParkInteractive   bool
 	SessionIDs        map[string]string
 	SessionProfiles   map[string]string
 	CapturedVariables map[string]model.CapturedValue
@@ -164,6 +168,12 @@ type PostFinalizationSummary struct {
 	Park *model.Park
 	// Failure is the failure that ended a failed run; zero otherwise.
 	Failure model.StepFailure
+	// UntilRan is true when the run had an --until step, and that step ran
+	// and succeeded: a skipped one, or one a loop never reached, did not.
+	UntilRan bool
+	// UntilRemaining is true when the run stopped after its --until step
+	// with steps left to run, so it has not completed.
+	UntilRemaining bool
 }
 
 // PostFinalizationHook is invoked after durable terminal evidence is flushed
@@ -637,6 +647,7 @@ func buildExecutionContext(
 		AutonomousPermissionMode: string(model.EffectiveAutonomousPermissionMode(opts.AutonomousPermissionMode)),
 		ReadOnlyDeny:             opts.ReadOnlyDeny,
 		ClaimedByOther:           opts.ClaimedByOther,
+		ParkInteractive:          opts.ParkInteractive,
 		SessionDir:               sessionDir,
 		AgentLaunch:              opts.AgentLaunch,
 		IntakeHandoffContents:    opts.IntakeHandoffContents,
@@ -660,6 +671,9 @@ func buildExecutionContext(
 		ctx.ResumeChildState = opts.ChildState
 	}
 	ctx.Halt.DeferUntilCheck(opts.untilLoops)
+	if opts.Until != "" {
+		ctx.Halt.WatchUntil(strings.Split(opts.Until, untilPathSeparator))
+	}
 	ctx.RestorePreviousStep(opts.PreviousStep)
 	ctx.Crashes.Restore(opts.Crashes)
 	if opts.LastSessionStepID != "" {
@@ -1017,6 +1031,8 @@ func finalizeRun(rs *runState, result WorkflowResult) {
 			Result:             result,
 			TopLevel:           len(rs.ctx.NestingPath) == 0,
 			Park:               rs.ctx.Halt.Park(),
+			UntilRan:           rs.ctx.Halt.UntilRan(),
+			UntilRemaining:     result == ResultSuccess && rs.untilLeavesRemaining,
 		}
 		if result == ResultFailed {
 			summary.Failure = rs.ctx.StepFailure

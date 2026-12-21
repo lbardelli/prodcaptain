@@ -198,6 +198,10 @@ type ExecutionContext struct {
 	// claim, or "": a read-only step's worktree may change under that run,
 	// which is not the step's write. Nil when no run can hold it.
 	ClaimedByOther func() string
+	// ParkInteractive parks the run at an interactive agent step instead of
+	// running it: the detached driver has no terminal, so the step runs in
+	// one through resume --attach (ADR-009).
+	ParkInteractive bool
 
 	// SessionDir is the absolute path of the run's session directory
 	// (e.g. ~/.prodcaptain/projects/<encoded-cwd>/runs/<run-id>). Exposed to
@@ -321,6 +325,7 @@ type RootContextOptions struct {
 	AutonomousPermissionMode string
 	ReadOnlyDeny             []string
 	ClaimedByOther           func() string
+	ParkInteractive          bool
 	SessionDir               string
 	AgentLaunch              AgentLaunchFunc
 	IntakeHandoffContents    string
@@ -400,6 +405,7 @@ func NewRootContext(opts *RootContextOptions) *ExecutionContext {
 		AutonomousPermissionMode: opts.AutonomousPermissionMode,
 		ReadOnlyDeny:             opts.ReadOnlyDeny,
 		ClaimedByOther:           opts.ClaimedByOther,
+		ParkInteractive:          opts.ParkInteractive,
 		SessionDir:               opts.SessionDir,
 		AgentLaunch:              opts.AgentLaunch,
 		IntakeHandoffContents:    opts.IntakeHandoffContents,
@@ -574,6 +580,7 @@ func NewLoopIterationContext(parent *ExecutionContext, opts LoopIterationOptions
 		AutonomousPermissionMode: parent.AutonomousPermissionMode,
 		ReadOnlyDeny:             parent.ReadOnlyDeny,
 		ClaimedByOther:           parent.ClaimedByOther,
+		ParkInteractive:          parent.ParkInteractive,
 		SessionDir:               parent.SessionDir,
 		AgentLaunch:              parent.AgentLaunch,
 		IntakeHandoffContents:    parent.IntakeHandoffContents,
@@ -642,6 +649,7 @@ func NewRepairAttemptContext(owner *ExecutionContext, checkID string, attempt in
 		AutonomousPermissionMode: owner.AutonomousPermissionMode,
 		ReadOnlyDeny:             owner.ReadOnlyDeny,
 		ClaimedByOther:           owner.ClaimedByOther,
+		ParkInteractive:          owner.ParkInteractive,
 		SessionDir:               owner.SessionDir,
 		AgentLaunch:              owner.AgentLaunch,
 		IntakeHandoffContents:    owner.IntakeHandoffContents,
@@ -732,6 +740,7 @@ func NewSubWorkflowContext(parent *ExecutionContext, opts *SubWorkflowContextOpt
 		AutonomousPermissionMode: parent.AutonomousPermissionMode,
 		ReadOnlyDeny:             parent.ReadOnlyDeny,
 		ClaimedByOther:           parent.ClaimedByOther,
+		ParkInteractive:          parent.ParkInteractive,
 		SessionDir:               parent.SessionDir,
 		AgentLaunch:              parent.AgentLaunch,
 		IntakeHandoffContents:    parent.IntakeHandoffContents,

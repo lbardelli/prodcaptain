@@ -45,12 +45,19 @@ const File = "prompt.md"
 // answers: an answer names a file there, never a record the run keeps.
 const AnswersDir = "answers"
 
-// The permission classes: a role that edits files, and one that only reads
-// them and answers with one JSON document, which the engine saves.
+// The permission classes: a role that edits files, one that only reads them
+// and answers with one JSON document, which the engine saves, and an edit
+// role that runs interactively, in a terminal with the operator, for a skill
+// whose capabilities include interactive (J10.2, ADR-009).
 const (
-	ClassEdit     = "edit"
-	ClassReadOnly = "read-only"
+	ClassEdit        = "edit"
+	ClassReadOnly    = "read-only"
+	ClassInteractive = "interactive"
 )
+
+// CapabilityInteractive is the capability of a skill that may run in the
+// interactive class.
+const CapabilityInteractive = "interactive"
 
 var registerOnce sync.Once
 
@@ -67,10 +74,13 @@ var skillRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 // compose is prompt.compose. Its inputs:
 //
 //   - skill: the skill's name; its SKILL.md is read from the run's snapshot;
-//   - class: edit or read-only. Any other is refused, and so is none;
-//   - role: an edit role (implementer by default) for the edit class, a
-//     read-only one (drafter by default) for the read-only class;
-//   - checks_after (edit class): true when the workflow runs the profile's
+//   - class: edit, read-only or interactive. Any other is refused, and so is
+//     none, and so is interactive for a skill whose front matter's
+//     capabilities don't include interactive;
+//   - role: an edit role (implementer by default) for the edit and the
+//     interactive class, a read-only one (drafter by default) for the
+//     read-only class;
+//   - checks_after (edit and interactive class): true when the workflow runs the profile's
 //     checks after this step, false when it doesn't; the prompt tells the
 //     agent which;
 //   - schema (read-only class): the kind of the answer's schema, handoff by
@@ -109,9 +119,9 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 	switch {
 	case !skillRe.MatchString(skill):
 		return steps.Result{}, fmt.Errorf("with.skill %q must be a skill's name", skill)
-	case class != ClassEdit && !readOnly:
-		return steps.Result{Outcome: steps.Failed(fmt.Sprintf("class %q is not a permission class: use %s or %s", class, ClassEdit, ClassReadOnly),
-			"end the run with `prodcaptain abandon "+in.RunID()+"`, then start a new run with class="+ClassEdit+" or class="+ClassReadOnly)}, nil
+	case class != ClassEdit && class != ClassInteractive && !readOnly:
+		return steps.Result{Outcome: steps.Failed(fmt.Sprintf("class %q is not a permission class: use %s, %s or %s", class, ClassEdit, ClassReadOnly, ClassInteractive),
+			"end the run with `prodcaptain abandon "+in.RunID()+"`, then start a new run with class="+ClassEdit+", class="+ClassReadOnly+" or class="+ClassInteractive)}, nil
 	case !readOnly && !slices.Contains(selection.EditRoles, role):
 		return steps.Result{}, fmt.Errorf("with.role %q is not an edit role (%s)", role, strings.Join(selection.EditRoles, ", "))
 	case readOnly && !slices.Contains(selection.ReadOnlyRoles, role):
@@ -156,6 +166,16 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 	}
 	if err != nil {
 		return steps.Result{}, err
+	}
+	if class == ClassInteractive {
+		caps, err := Capabilities(skillText)
+		if err != nil {
+			return steps.Result{}, fmt.Errorf("skill %s: %w", skill, err)
+		}
+		if !slices.Contains(caps, CapabilityInteractive) {
+			return steps.Result{Outcome: steps.Failed("skill "+skill+" is not interactive: its capabilities do not include "+CapabilityInteractive,
+				abandon+"start a new run with class="+ClassEdit+" or class="+ClassReadOnly)}, nil
+		}
 	}
 	refs, absent, err := references(skillDir, skillText)
 	if err != nil {
@@ -345,6 +365,28 @@ func Requires(skillText []byte) ([]Requirement, error) {
 		return nil, fmt.Errorf("the front matter's requires: %w", err)
 	}
 	return doc.Requires, nil
+}
+
+// Capabilities reads the capabilities list of a SKILL.md's front matter, such
+// as [read-repo, edit-repo, interactive]. Only that key is parsed, as
+// Requires parses only its own.
+func Capabilities(skillText []byte) ([]string, error) {
+	front, ok := FrontMatter(skillText)
+	if !ok {
+		return nil, nil
+	}
+	for _, line := range strings.Split(front, "\n") {
+		if strings.HasPrefix(line, "capabilities:") {
+			var doc struct {
+				Capabilities []string `yaml:"capabilities"`
+			}
+			if err := yaml.Unmarshal([]byte(line), &doc); err != nil {
+				return nil, fmt.Errorf("the front matter's capabilities: %w", err)
+			}
+			return doc.Capabilities, nil
+		}
+	}
+	return nil, nil
 }
 
 // homeOf is ProdCaptain's home of the run folder dir, <home>/runs/<project>/<id>.

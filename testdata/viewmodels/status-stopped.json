@@ -80,11 +80,11 @@
       "changes": []
     },
     "snapshot": {
-      "workflows/README.md": "5598f3bfe6d1132a7dee411d678dffcc5db43ba5bb0d784b055883d26b47f254",
+      "workflows/README.md": "8e50812e74c36fb758b0d90f2c03d22fc7bdae7693d7b55b0b96ede28d523cfc",
       "workflows/develop-issue-v1.0.yaml": "5c1640f81816365d6ea5192919f52b969b95f380695a84e9e4d2c84cabc6b8e4",
       "workflows/review-cycle-v1.0.yaml": "0c3edec0cb0290203a384221f8d6d39e78ad363eec1c3587e543c0a3ea870f66",
       "workflows/review-pr-v1.0.yaml": "48dff406fce35b221f6fbf11900b6f2668d0841adfa798eba6b3ea5b63d5850d",
-      "workflows/run-skill-v1.0.yaml": "21e362906ed436269bed2f4448bf251ee1d8dea0fe7dc7d0dbe4c747fa3cbc35"
+      "workflows/run-skill-v1.0.yaml": "3f9918615ed39475bf48473576845a7569850b8a26dedc95ed632bc6f435e283"
     },
     "allowed": [
       {

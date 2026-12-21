@@ -2,7 +2,7 @@
 
 ProdCaptain's workflows, one `<name>-vX.Y.yaml` file each, embedded in the binary with `skills/` and `schemas/`. There are:
 
-- `run-skill`: runs one skill, in the edit or the read-only class.
+- `run-skill`: runs one skill, in the edit, the read-only or the interactive class. The interactive class parks the run at its interactive step, which `prodcaptain resume <run> --attach` runs in a terminal (ADR-009).
 - `develop-issue`: delivers one GitHub issue as a reviewed pull request.
 - `review-pr`: reviews and remediates an open pull request.
 - `review-cycle`: the review cycle both of them run, as a sub-workflow. It is `hidden: true`, as it is not started on its own.
