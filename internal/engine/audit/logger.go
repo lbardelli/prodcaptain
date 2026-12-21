@@ -139,8 +139,7 @@ func recoverLog(f *os.File) (size, seq int64, err error) {
 }
 
 // CompleteSize is the length of the complete lines of the event log at
-// filePath: what recoverLog keeps, and no later write changes. It reads back
-// from the log's end, so it costs the same however long the log is.
+// filePath: what recoverLog keeps, and no later write changes.
 func CompleteSize(filePath string) (int64, error) {
 	f, err := os.Open(filePath) // #nosec G304 -- the event log path is constructed internally
 	if err != nil {
@@ -151,8 +150,15 @@ func CompleteSize(filePath string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	return CompleteWithin(f, info.Size())
+}
+
+// CompleteWithin is the length of the complete lines in the first size bytes
+// of an event log. It reads back from there, so it costs the same however
+// long the log is.
+func CompleteWithin(f io.ReaderAt, size int64) (int64, error) {
 	buf := make([]byte, 4096)
-	for end := info.Size(); end > 0; {
+	for end := size; end > 0; {
 		start := max(end-int64(len(buf)), 0)
 		// A driver may cut the log short meanwhile: the read then ends early.
 		n, err := f.ReadAt(buf[:end-start], start)

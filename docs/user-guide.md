@@ -42,7 +42,7 @@ prodcaptain version
 
 `zsh: command not found: prodcaptain` means that terminal's `PATH` doesn't have `~/.local/bin` yet.
 
-It prints `prodcaptain` and the version, which for a source build is the module version Go stamps from the checkout. Add `--json` to any command for one JSON document on stdout, in the form `{"v":1,"result":…}` or `{"v":1,"error":{"kind":…,"message":…}}`; a run command adds `"run_id"`. A command that fails exits with status 1, except `prodcaptain secret-scan`, which has [its own codes](#the-secret-scan).
+It prints `prodcaptain` and the version, which for a source build is the module version Go stamps from the checkout. Add `--json` to any command for one JSON document on stdout, in the form `{"v":1,"result":…}` or `{"v":1,"error":{"kind":…,"message":…}}`; a run command adds `"run_id"`. `prodcaptain watch --json` is the exception: it writes [a line per change](#what-the-vs-code-extension-reads) instead. A command that fails exits with status 1, except `prodcaptain secret-scan`, which has [its own codes](#the-secret-scan).
 
 To update, pull the checkout and run the same `go build` command again.
 
@@ -618,15 +618,22 @@ The factory's checks always include this scan, under the reserved ID `secret-sca
 
 ## What the VS Code extension reads
 
-The extension runs `prodcaptain` commands, with `--json`, for everything it shows and does, so it can do nothing you can't do from a terminal. Each answers in the envelope above. Besides `runs`, `status <run> --graph`, `config get` and `doctor`, two commands are there for it, and work in a terminal too:
+The extension runs `prodcaptain` commands, with `--json`, for everything it shows and does, so it can do nothing you can't do from a terminal. Each answers in the envelope above, except `watch`, which writes the lines its entry below describes. Besides `runs`, `status <run> --graph`, `config get` and `doctor`, three commands are there for it, and work in a terminal too:
 
 ```sh
 prodcaptain home [--json]                           # this checkout's project, progress, journeys and workflows
 prodcaptain pick issues|prs|milestones [--json]     # the open ones of its GitHub repository
+prodcaptain watch --json                            # a line each time a run or a setting changes, until you press Ctrl-D
 ```
 
 - **`home`** works from the project's checkout. It gives the project from its profile, with its repository; the project's runs counted by status and by workflow; the journeys of its `user_journey` document, each with its step IDs; and each workflow you can start, with its prerequisites checked as `run` checks them. A workflow whose prerequisites have a problem, or any workflow in a checkout with no profile, has no `run` action; the problem's fix is under its check. In a checkout no profile names, `project` is `null` and `setup` gives the fix. `newer_release` is the result of the [`cli.newer_release` check](#checking-your-setup), a warning when a vendor has published a newer agent CLI or couldn't be asked; it keeps no workflow from starting. The sidebar tree lists the workflows, then the project's runs, newest first, each with the actions its status allows.
 - **`pick`** reads the checkout's repository (the profile's `github.repo`) through `gh` each time, every page, with no cache: open issues (not pull requests), open pull requests with their branch, or open milestones with their issue counts.
+- **`watch`** tells the extension when to read again. It writes one JSON object per line, each `{"v":1, "type": …}`:
+  - `runs_changed` when a run is created, removed or abandoned, changes status, or its driver dies. It looks at the run folders every second.
+  - `run_event`, with `run_id` and `event`, for each event a run that hasn't ended adds to its `events.jsonl`, as the run wrote it. It looks every 250 ms. A run has ended once it is completed or abandoned. Events already there when `watch` starts aren't repeated; a run created later is reported from its first event.
+  - `config_changed` when `~/.prodcaptain/config.json` changes, from `config set` or by hand.
+
+  It only reads: it writes no file, takes no lock, and reads nothing from you. It runs until its input closes (Ctrl-D in a terminal) or the program that started it ends, as when you close the VS Code window. It doesn't stop or slow a run, and a run keeps going if it ends. It takes no argument but `--json`. It writes the envelope only when it fails: then its last line is the envelope, with the error.
 - **Actions.** Every action a result offers is the command that does it, as `argv` after `prodcaptain`. A `run` action lists the workflow's parameters, each given as `<name>=<value>`.
 - **Terminals.** `account login --json` answers with the terminal that runs the sign-in. When `resume --attach` exists, `resume --json` at an interactive step will answer the same way; until then it is refused, as above.
 

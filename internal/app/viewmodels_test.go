@@ -34,7 +34,7 @@ import (
 	"prodcaptain/internal/runs"
 )
 
-var update = flag.Bool("update", false, "rewrite the recorded view models in testdata/viewmodels")
+var update = flag.Bool("update", false, "rewrite the recorded view models in testdata/viewmodels and the watch output in testdata/watch")
 
 // viewModels is where the recorded view models are kept, for the webview's
 // tests to read: each file is one command's JSON envelope, as the extension
