@@ -109,8 +109,10 @@ func Attach(dir string, out io.Writer) (Info, error) {
 	}
 	// The driver runs the rest of the run, while it still has the state this
 	// attach left.
+	// The driver may end before launch sees it run: then it is not named, and
+	// the status the caller reports says how the run ended.
 	now, err = launch(dir, now.stamp, LaunchOptions{})
-	if err == nil {
+	if err == nil && now.Status == Running && now.PID > 0 {
 		fmt.Fprintf(out, "prodcaptain: run %s continues in its driver (PID %d)\n", info.ID, now.PID)
 	}
 	return now, err

@@ -385,8 +385,10 @@ func TestAttachStartsDriverAfter(t *testing.T) {
 	}
 
 	a := p.attach(t, r.ID)
-	if a.err != nil || !strings.Contains(a.output, "continues in its driver") {
-		t.Fatalf("resume --attach = %v; want it to start the driver; printed:\n%s", a.err, a.output)
+	// Whether the attach names the driver depends on whether launch saw it
+	// run; the metrics below prove the driver ran the rest.
+	if a.err != nil || !strings.Contains(a.output, "step interactive/implement completed") || strings.Contains(a.output, "(PID 0)") {
+		t.Fatalf("resume --attach = %v; want its step completed, and no driver named PID 0; printed:\n%s", a.err, a.output)
 	}
 	want(t, settled(t, r), runs.Completed, "", "")
 	executions, session, _ := stepSessions(t, r)
