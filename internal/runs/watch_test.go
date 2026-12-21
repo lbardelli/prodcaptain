@@ -20,6 +20,7 @@ import (
 
 	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/engine/runlock"
 	"prodcaptain/internal/profile"
 )
 
@@ -100,23 +101,36 @@ func startWatch(t *testing.T, home string) *watching {
 }
 
 // settle waits until Watch has looked at the folders and at the logs twice
-// more, so what was on disk before has been reported.
-func (w *watching) settle(t *testing.T) {
+// more, so what was on disk before has been reported. It fails at the
+// deadline of the helper that called it.
+func (w *watching) settle(t *testing.T, deadline time.Time, after string) {
 	t.Helper()
 	folders, logs := w.folders.Load(), w.logs.Load()
-	waitFor(t, "watch to look again", func() bool { return w.folders.Load() >= folders+2 && w.logs.Load() >= logs+2 })
+	for w.folders.Load() < folders+2 || w.logs.Load() < logs+2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("after %s, watch did not look again in %v", after, watchDeadline)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // next is the next line Watch writes that is not of a kind skipped.
 func (w *watching) next(t *testing.T, what string, skipped ...string) watchLine {
 	t.Helper()
-	for deadline := time.After(20 * time.Second); ; {
+	return w.nextBy(t, time.Now().Add(watchDeadline), what, skipped...)
+}
+
+// nextBy is next, failing at the deadline of the helper that called it.
+func (w *watching) nextBy(t *testing.T, deadline time.Time, what string, skipped ...string) watchLine {
+	t.Helper()
+	timeout := time.After(time.Until(deadline))
+	for {
 		select {
 		case l := <-w.lines:
 			if !slices.Contains(skipped, l.Type) {
 				return l
 			}
-		case <-deadline:
+		case <-timeout:
 			t.Fatalf("timed out waiting for %s", what)
 		}
 	}
@@ -127,14 +141,20 @@ func (w *watching) next(t *testing.T, what string, skipped ...string) watchLine 
 // looks to settle, each reported.
 func (w *watching) only(t *testing.T, after string, allowed ...string) {
 	t.Helper()
-	deadline := time.Now().Add(watchDeadline)
+	w.onlyBy(t, time.Now().Add(watchDeadline), after, allowed...)
+}
+
+// onlyBy is only, failing at the deadline of the helper that called it, even
+// while watch keeps writing.
+func (w *watching) onlyBy(t *testing.T, deadline time.Time, after string, allowed ...string) {
+	t.Helper()
 	for {
-		if time.Now().After(deadline) {
-			t.Fatalf("after %s, watch kept writing for %v", after, watchDeadline)
-		}
-		w.settle(t)
+		w.settle(t, deadline, after)
 		wrote := false
 		for drained := false; !drained; {
+			if time.Now().After(deadline) {
+				t.Fatalf("after %s, watch kept writing for %v", after, watchDeadline)
+			}
 			select {
 			case l := <-w.lines:
 				if !slices.Contains(allowed, l.Type) {
@@ -158,10 +178,11 @@ func (w *watching) quiet(t *testing.T, after string) { t.Helper(); w.only(t, aft
 // else but the events the change appended.
 func (w *watching) changed(t *testing.T, kind, after string) {
 	t.Helper()
-	if l := w.next(t, kind+" after "+after, WatchRunEvent); l.Type != kind {
+	deadline := time.Now().Add(watchDeadline)
+	if l := w.nextBy(t, deadline, kind+" after "+after, WatchRunEvent); l.Type != kind {
 		t.Fatalf("after %s, watch wrote %+v; want %s", after, l, kind)
 	}
-	w.only(t, after, kind, WatchRunEvent)
+	w.onlyBy(t, deadline, after, kind, WatchRunEvent)
 }
 
 // events collects the run events Watch writes for each run until each run's
@@ -194,7 +215,7 @@ func (w *watching) events(t *testing.T, logs map[string]string, got map[string][
 			}
 			t.Fatalf("after %v, watch had not written each run's events as its log has them (events written, of the log's): %v", watchDeadline, counts)
 		}
-		l := w.next(t, "the runs' events")
+		l := w.nextBy(t, deadline, "the runs' events")
 		switch dir, ok := ids[l.RunID]; {
 		case l.Type == WatchRunsChanged:
 		case l.Type != WatchRunEvent || !ok:
@@ -356,6 +377,25 @@ func TestWatchTailsEveryUnendedRun(t *testing.T) {
 		t.Fatalf("watch wrote %+v; want the whole line as an event", l)
 	}
 	w.quiet(t, "a line that isn't JSON")
+
+	// A log that can't be read when the run ends is read at a later look:
+	// its last events are still reported.
+	log := filepath.Join(after, audit.EventsFile)
+	if err := os.Chmod(log, 0o200); err != nil {
+		t.Fatal(err)
+	}
+	appendLog(t, after, `{"seq":1001,"type":"last"}`+"\n")
+	if err := runlock.Close(after); err != nil {
+		t.Fatal(err)
+	}
+	w.only(t, "the run ended with a log watch can't read", WatchRunsChanged)
+	if err := os.Chmod(log, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if l := w.next(t, "the event logged as the run ended", WatchRunsChanged); l.Type != WatchRunEvent || string(l.Event) != `{"seq":1001,"type":"last"}` {
+		t.Fatalf("watch wrote %+v; want the event logged as the run ended", l)
+	}
+	w.quiet(t, "the ended run's last event")
 }
 
 func wantStatusErr(info Info, err error, status string, done chan<- error) {

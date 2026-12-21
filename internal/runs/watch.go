@@ -210,7 +210,8 @@ func (w *watcher) lookAtRuns(first bool) (changed bool, err error) {
 // tailEvents reports the events each run that has not ended appended to its
 // log since the last look. A run is ended once it carries the closed marker:
 // its driver wrote the marker after its last event, so the log is read once
-// more after the marker is seen, and then no more.
+// more after the marker is seen, and then no more. A read that fails leaves
+// the run to the next look.
 func (w *watcher) tailEvents() error {
 	for dir, r := range w.runs {
 		if r.ended {
@@ -220,10 +221,11 @@ func (w *watcher) tailEvents() error {
 		if err != nil {
 			continue
 		}
-		if err := w.tail(dir, r); err != nil {
+		read, err := w.tail(dir, r)
+		if err != nil {
 			return err
 		}
-		r.ended = closed
+		r.ended = closed && read
 	}
 	return nil
 }
@@ -231,43 +233,47 @@ func (w *watcher) tailEvents() error {
 // tail reports the complete lines a run's log has past what was reported. A
 // line the driver is still writing waits for its end; one that isn't JSON,
 // as a cut one would be, is skipped. A log replaced, or shorter than what was
-// reported, is read from its start.
-func (w *watcher) tail(dir string, r *watchedRun) error {
+// reported, is read from its start. read says whether the log was read to its
+// end, or has none; err is only a line that couldn't be written.
+func (w *watcher) tail(dir string, r *watchedRun) (read bool, err error) {
 	f, err := os.Open(filepath.Join(dir, audit.EventsFile)) // #nosec G304 -- the run's own log
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
 	if err != nil {
-		return nil // none yet, or not readable now: the next look tries again
+		return false, nil // not readable now: the next look tries again
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
-		return nil
+		return false, nil
 	}
 	ino := inode(info)
 	if ino != r.log || info.Size() < r.read {
 		r.log, r.read = ino, 0
 	}
 	if info.Size() == r.read {
-		return nil
+		return true, nil
 	}
 	data := make([]byte, info.Size()-r.read)
 	n, err := f.ReadAt(data, r.read)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return nil
+		return false, nil
 	}
 	end := bytes.LastIndexByte(data[:n], '\n')
 	if end < 0 {
-		return nil
+		return true, nil
 	}
 	for line := range bytes.SplitSeq(data[:end], []byte{'\n'}) {
 		if !json.Valid(line) || len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
 		if err := w.write(watchLine{Type: WatchRunEvent, RunID: r.id, Event: line}); err != nil {
-			return err
+			return false, err
 		}
 	}
 	r.read += int64(end) + 1
-	return nil
+	return true, nil
 }
 
 // completeLog is the inode of a run's log and the length of its complete
