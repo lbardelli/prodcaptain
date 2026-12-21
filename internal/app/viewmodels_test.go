@@ -532,6 +532,8 @@ func TestEveryAllowedActionIsACLICommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	total := 0
+	// The doctor problem's fix action is in its error envelope's detail.
+	signIn := false
 	for _, f := range files {
 		data, err := os.ReadFile(f)
 		if err != nil {
@@ -546,15 +548,23 @@ func TestEveryAllowedActionIsACLICommand(t *testing.T) {
 			t.Errorf("%s: not a version %d envelope (%v)", f, Version, err)
 			continue
 		}
-		for _, argv := range actionArgvs(d.Result) {
+		// A failed command's view model, such as doctor's report, is in its
+		// error, and its actions are checked too.
+		for _, argv := range append(actionArgvs(d.Result), actionArgvs(d.Error)...) {
 			total++
 			if !isCommand(argv) {
 				t.Errorf("%s: the action %v names no CLI command", filepath.Base(f), argv)
+			}
+			if filepath.Base(f) == "doctor-signed-out.json" && slices.Equal(argv, []string{"account", "login", "claude", "1"}) {
+				signIn = true
 			}
 		}
 	}
 	if total == 0 {
 		t.Fatal("the recorded view models allow no action")
+	}
+	if !signIn {
+		t.Error("doctor-signed-out.json: the sign-in problem's fix action account login claude 1 was not checked")
 	}
 }
 

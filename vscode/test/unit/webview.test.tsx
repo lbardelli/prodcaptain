@@ -149,9 +149,13 @@ describe('webview', () => {
         for (const c of w.checks) {
           const li: Element | null = card.querySelector(`[data-check="${c.id}"]`);
           assert.equal(li?.querySelector('.mark')?.textContent, MARKS[c.status], `${w.name}: ${c.id} is ${c.status}`);
-          for (const p of c.problems) {
-            assert.ok(li?.textContent?.includes(p.message) && li.textContent.includes(p.fix), `${w.name}: ${c.id} shows ${p.message} and its fix`);
-          }
+          // Each problem on its own element, in order: its message, then its fix.
+          const drawn: Element[] = li ? [...li.querySelectorAll('.problem')] : [];
+          assert.equal(drawn.length, c.problems.length, `${w.name}: ${c.id} draws each problem`);
+          c.problems.forEach((p, i) => {
+            assert.equal(drawn[i].querySelector('.problem-message')?.textContent, p.message, `${w.name}: ${c.id} problem ${i + 1}'s message`);
+            assert.equal(drawn[i].querySelector('.problem-fix code')?.textContent, p.fix, `${w.name}: ${c.id} problem ${i + 1}'s fix`);
+          });
         }
         // Run is enabled exactly when Go lists the run action.
         const run = card.querySelector('button.run') as HTMLButtonElement;

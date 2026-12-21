@@ -202,8 +202,12 @@ func run(args []string, stdout, stderr io.Writer, e env) int {
 }
 
 func (a *app) dispatch(args []string) (any, error) {
-	// --json is found first, so that even a refusal is a document.
+	// --json is found first, so that even a refusal is a document. After
+	// "--" every argument is a value, never a flag.
 	for _, s := range args {
+		if s == "--" {
+			break
+		}
 		if s == "--json" {
 			a.json = true
 		}

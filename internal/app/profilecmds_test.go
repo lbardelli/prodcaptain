@@ -80,8 +80,18 @@ func TestProfileAndConfigCommands(t *testing.T) {
 		}
 	}
 
+	// A --json after -- is the value, not the output flag: without --json
+	// before it, the answer is text, and the value is saved as given.
+	code, stdout, _ := invoke(t, "darwin", "arm64", vars, home, "config", "set", "roles.reviewer.label", "--", "--json")
+	if code != 0 || stdout != "roles.reviewer.label = --json\n" {
+		t.Errorf("config set roles.reviewer.label -- --json: exit %d, printed %q; want the text roles.reviewer.label = --json", code, stdout)
+	}
+	if _, out, _ := invoke(t, "darwin", "arm64", vars, home, "config", "get", "roles.reviewer.label", "--json"); !strings.Contains(out, `"value":"--json"`) {
+		t.Errorf("config get roles.reviewer.label --json = %s; want the saved value --json", out)
+	}
+
 	// People get the same facts as text.
-	_, stdout, _ := invoke(t, "darwin", "arm64", vars, sub, "profile", "show")
+	_, stdout, _ = invoke(t, "darwin", "arm64", vars, sub, "profile", "show")
 	for _, want := range []string{"sample.json\n", `"version": 1`, "\nroles.reviewer.effort = high\n", "\nbudgets.remediation = 2\n", "\nmodels.codex.gpt-6.2-sol = efforts low,high\n"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("profile show printed %q; want it to hold %q", stdout, want)
