@@ -63,7 +63,9 @@ The extension looks for the binary in this order: the `prodcaptain.path` setting
 What it does:
 
 - **The sidebar.** The ProdCaptain view in the activity bar shows the tree `prodcaptain home --json` gives for the workspace's checkout: the workflows, then the project's runs. Each item offers only the actions that result allows. **Run Workflow** asks for each of the workflow's parameters first.
-- **The panel.** **ProdCaptain: Open Home**, **Open Config** and **Open Journeys** open one ProdCaptain panel, which VS Code reopens with the window. Clicking a run opens it there. For now the panel shows the command's result as it is; the screens that draw it come next.
+- **The panel.** **ProdCaptain: Open Home**, **Open Config** and **Open Journeys** open one ProdCaptain panel, which VS Code reopens with the window. Clicking a run opens it there. Each time the panel becomes visible it reads its screen again, so it never shows an old answer. Home and Config are drawn; a run and Journeys still show the command's result as it is, until their screens come.
+- **Home** shows the checkout's project, its runs counted by status and by workflow, the newer-release warning when there is one, and a card for each workflow. Each prerequisite on a card is ✓ (passed), ✗ (a problem), ! (a warning) or – (not run), with the check's summary, and each problem with its fix. A fix that is a command the extension runs, such as `prodcaptain account login claude 1`, has a **Fix** button that runs exactly that command; any other fix, such as installing `gh`, is text for you to follow. **Run** is offered only when `prodcaptain` offers the run: it asks for the workflow's parameters on the card, and a card with a ✗ has it disabled.
+- **Config** shows your accounts, role defaults, model lists and budgets, as `prodcaptain config get` gives them. **Sign in** on an account opens the terminal that runs its sign-in. Each setting has **Save**, which runs `prodcaptain config set <key> -- <value>` once you change it; an empty value removes the setting. **Remove** takes a model off its list, and **List a model** adds one by setting one of its fields. `prodcaptain` checks every value, and a refusal is shown at the top of the panel.
 - **Live updates.** The extension keeps one `prodcaptain watch --json` running per window and reads again on each line. If `watch` ends, it is started again, at most 3 times in 3 minutes; after that the extension stops trying and offers **Restart Live Updates**. Runs carry on either way.
 - **Terminals.** A sign-in, or resuming a run that waits at an interactive step, opens a terminal that runs `prodcaptain` itself, as the command's result describes. VS Code doesn't reopen these terminals with the window. When one closes, the extension reads the run again; a step the terminal didn't finish still waits, and **Resume** opens it again.
 - **The output.** The **ProdCaptain** output channel logs each command the extension ran and each refusal.
@@ -348,10 +350,11 @@ prodcaptain config set budgets.research 4
 prodcaptain config set budgets.research ""
 prodcaptain config set models.codex.gpt-6.2-sol.efforts low,medium,high
 prodcaptain config set models.codex.gpt-6.2-sol.family openai
+prodcaptain config set roles.reviewer.label -- "-my label"
 prodcaptain config get models.codex
 ```
 
-`config get` shows your setting, or the default when there is none. An empty value removes a setting.
+`config get` shows your setting, or the default when there is none. An empty value removes a setting. A value after `--` is taken as it is, even one that starts with `-`; the VS Code extension always sends it that way. With no key, `config get` also lists your accounts, each with the command that signs in to it; it doesn't ask the CLIs who is signed in, which `prodcaptain account status` does.
 
 - **Roles:** `roles.<role>.<field>`. The roles are `implementer`, `designer`, `reviewer`, `challenger`, `verifier` and `drafter`. The fields are:
   - `cli`: `claude` or `codex`. The default is `codex` for the reviewer and `claude` for every other role.
@@ -676,7 +679,8 @@ prodcaptain watch --json                            # a line each time a run or 
   - `config_changed` when `~/.prodcaptain/config.json` changes, from `config set` or by hand.
 
   It only reads: it writes no file, takes no lock, and reads nothing from you. It runs until its input closes (Ctrl-D in a terminal) or the program that started it ends, as when you close the VS Code window. It doesn't stop or slow a run, and a run keeps going if it ends. It takes no argument but `--json`. It writes the envelope only when it fails: then its last line is the envelope, with the error.
-- **Actions.** Every action a result offers is the command that does it, as `argv` after `prodcaptain`. A `run` action lists the workflow's parameters, each given as `<name>=<value>`.
+- **Actions.** Every action a result offers is the command that does it, as `argv` after `prodcaptain`. A `run` action lists the workflow's parameters, each given as `<name>=<value>`. A problem whose fix is a command the extension runs (`account login`, `stop` or `abandon`) gives it as its `action`, the same command as its `fix` text; every other fix has none.
+- **`config get`**, with no key, adds `keys`, the role and budget keys `config set` takes; `providers` and `model_fields`, from which a model's key is made; and `accounts`, each with its `login` action, or why it is `refused`.
 - **Terminals.** `account login --json` answers with the terminal that runs the sign-in. `resume --json` on a run that waits at an interactive step answers the same way, with the terminal that runs `prodcaptain resume <run> --attach` in the run's checkout.
 
 ## What this build doesn't do yet
@@ -684,7 +688,7 @@ prodcaptain watch --json                            # a line each time a run or 
 - Run your profile's checks after `run-skill`.
 - Resume by itself when a quota resets.
 - Qualify Claude Code or Codex for several accounts: until a pinned version is, runs use account 1 only, and never switch.
-- Draw Home, Config, the run canvas or the journey builder in VS Code: the extension's panel shows the commands' results as they are, until its screens come in a later stage.
+- Draw the run canvas or the journey builder in VS Code: for a run and Journeys the extension's panel shows the commands' results as they are, until their screens come in a later stage.
 
 ## Commands you don't run yourself
 

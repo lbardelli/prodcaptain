@@ -6,7 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import { Refusal } from './commandTable';
-import { parseMessage, parseRoute, Route, snapshotRequest } from './router';
+import { messageId, parseMessage, parseRoute, Route, snapshotRequest } from './router';
 import { Envelope } from './runner';
 import type { Request } from './commandTable';
 
@@ -23,9 +23,17 @@ export interface PanelHost {
 /** What the shim posts to the webview. */
 export type PanelMessage =
   | { type: 'snapshot'; route: Route; envelope: Envelope }
-  | { type: 'result'; envelope: Envelope }
-  | { type: 'refused'; message: string }
-  | { type: 'failed'; message: string };
+  /** The route's read failed, so there is no snapshot of it to draw. */
+  | { type: 'snapshot-failed'; route: Route; message: string }
+  /** An action's outcome, each with the id the action carried, if any. */
+  | { type: 'result'; envelope: Envelope; id?: number }
+  | { type: 'refused'; message: string; id?: number }
+  | { type: 'failed'; message: string; id?: number };
+
+/** The id field of an outcome: the action's id, or nothing. */
+function withId(id: number | undefined): { id?: number } {
+  return id === undefined ? {} : { id };
+}
 
 export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unknown }> {
   private panel: vscode.WebviewPanel | undefined;
@@ -105,7 +113,7 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     } catch (e) {
       if (e instanceof Refusal) {
         this.host.log(`refused a webview message: ${e.message}`);
-        await this.post({ type: 'refused', message: e.message });
+        await this.post({ type: 'refused', message: e.message, ...withId(messageId(raw)) });
         return;
       }
       throw e;
@@ -120,9 +128,9 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
         return;
       case 'action':
         try {
-          await this.post({ type: 'result', envelope: await this.host.act(msg.request) });
+          await this.post({ type: 'result', envelope: await this.host.act(msg.request), ...withId(msg.id) });
         } catch (e) {
-          await this.post({ type: 'failed', message: (e as Error).message });
+          await this.post({ type: 'failed', message: (e as Error).message, ...withId(msg.id) });
         }
         await this.sendSnapshot();
         return;
@@ -143,7 +151,8 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
 
   private attach(panel: vscode.WebviewPanel): void {
     this.panel = panel;
-    panel.webview.html = html(randomBytes(16).toString('base64'), panel.webview.cspSource);
+    const script = panel.webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview.js'));
+    panel.webview.html = html(randomBytes(16).toString('base64'), panel.webview.cspSource, script.toString());
     panel.webview.onDidReceiveMessage((m) => {
       this.handleMessage(m).catch((e: Error) => this.host.log(`webview message failed: ${e.message}`));
     });
@@ -166,7 +175,7 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     try {
       m = { type: 'snapshot', route, envelope: await this.host.read(snapshotRequest(route)) };
     } catch (e) {
-      m = { type: 'failed', message: (e as Error).message };
+      m = { type: 'snapshot-failed', route, message: (e as Error).message };
     }
     this.answered++;
     if (n === this.snapshots) {
@@ -185,11 +194,11 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
 }
 
 /**
- * The webview's page: a nonce-based CSP, and a script that asks for a
- * snapshot on load, keeps its route as the serializer's state, and shows what
- * the shim sends. The screens themselves are drawn by a later webview bundle.
+ * The webview's page: a nonce-based CSP, the styles, and the React bundle
+ * (dist/webview.js), which draws the screens from the snapshots the shim
+ * posts. Nothing else loads: localResourceRoots is dist/ only.
  */
-function html(nonce: string, cspSource: string): string {
+function html(nonce: string, cspSource: string, script: string): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -200,39 +209,31 @@ function html(nonce: string, cspSource: string): string {
 <style nonce="${nonce}">
 body { font-family: var(--vscode-font-family); color: var(--vscode-foreground); }
 nav button { margin-right: 4px; }
+nav button[aria-current="page"] { font-weight: bold; }
 pre { white-space: pre-wrap; word-break: break-word; }
+.notice, [role="alert"] { color: var(--vscode-errorForeground); }
+section { margin-bottom: 1.5em; }
+ul.checks, ul.problems { list-style: none; padding-left: 0; }
+ul.problems { padding-left: 1.5em; }
+.mark { display: inline-block; width: 1.2em; font-weight: bold; }
+.mark-ok { color: var(--vscode-testing-iconPassed); }
+.mark-problem { color: var(--vscode-testing-iconFailed); }
+.mark-warning { color: var(--vscode-editorWarning-foreground); }
+.problem-message, .problem-fix { display: block; }
+.workflow { border: 1px solid var(--vscode-panel-border); padding: 0.5em 1em; margin-bottom: 1em; }
+.workflow.not-ready h3 { opacity: 0.7; }
+label { display: inline-block; margin-right: 1em; }
+.setting-label { display: inline-block; min-width: 6em; }
+.setting { margin: 0.25em 0; }
+input, select { background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); }
+dl { display: grid; grid-template-columns: max-content auto; gap: 0.25em 1em; }
+dd { margin: 0; }
+td, th { text-align: left; padding: 0.15em 1em 0.15em 0; }
 </style>
 </head>
 <body>
-<nav>
-<button data-screen="home">Home</button><button data-screen="config">Config</button><button data-screen="journeys">Journeys</button>
-</nav>
-<h1 id="title">ProdCaptain</h1>
-<p id="notice"></p>
-<pre id="body"></pre>
-<script nonce="${nonce}">
-const vscode = acquireVsCodeApi();
-const title = document.getElementById('title');
-const notice = document.getElementById('notice');
-const body = document.getElementById('body');
-for (const b of document.querySelectorAll('nav button')) {
-  b.addEventListener('click', () => vscode.postMessage({ type: 'navigate', route: { screen: b.dataset.screen } }));
-}
-window.addEventListener('message', (e) => {
-  const m = e.data;
-  if (m.type === 'snapshot') {
-    vscode.setState({ route: m.route });
-    title.textContent = m.route.screen === 'run' ? 'Run ' + m.route.runId : m.route.screen;
-    notice.textContent = m.envelope.error ? m.envelope.error.message : '';
-    body.textContent = JSON.stringify(m.envelope.result ?? null, null, 2);
-  } else if (m.type === 'refused' || m.type === 'failed') {
-    notice.textContent = m.message;
-  } else if (m.type === 'result' && m.envelope.error) {
-    notice.textContent = m.envelope.error.message;
-  }
-});
-vscode.postMessage({ type: 'ready' });
-</script>
+<div id="root"></div>
+<script nonce="${nonce}" src="${script}"></script>
 </body>
 </html>`;
 }

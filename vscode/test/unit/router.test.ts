@@ -37,6 +37,16 @@ describe('router', () => {
     assert.deepEqual(toArgv(snapshotRequest({ screen: 'config' })), ['config', 'get', '--json']);
   });
 
+  it("keeps an action's id, so its outcome can be told apart, and refuses one that isn't a whole number", () => {
+    const m = parseMessage({ type: 'action', argv: ['stop', 'r1'], id: 7 });
+    assert.equal(m.type === 'action' && m.id, 7);
+    const none = parseMessage({ type: 'action', argv: ['stop', 'r1'] });
+    assert.equal(none.type === 'action' && none.id, undefined);
+    for (const id of [-1, 1.5, '7', null, Number.MAX_SAFE_INTEGER + 1]) {
+      assert.throws(() => parseMessage({ type: 'action', argv: ['stop', 'r1'], id }), Refusal, JSON.stringify(id));
+    }
+  });
+
   it('reads a terminal spec, and refuses a malformed one', () => {
     const t = { name: 'Run r1: s', shellPath: '/bin/prodcaptain', shellArgs: ['resume', 'r1', '--attach'], cwd: '/w', env: { PRODCAPTAIN_HOME: '/h' } };
     assert.deepEqual(terminalSpec({ terminal: t }), t);

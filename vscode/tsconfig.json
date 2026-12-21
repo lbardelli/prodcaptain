@@ -2,7 +2,8 @@
   "compilerOptions": {
     "target": "ES2022",
     "module": "commonjs",
-    "lib": ["ES2022"],
+    "lib": ["ES2022", "DOM"],
+    "jsx": "react-jsx",
     "outDir": "out",
     "rootDir": ".",
     "strict": true,
@@ -14,5 +15,5 @@
     "sourceMap": true,
     "types": ["node", "mocha", "vscode"]
   },
-  "include": ["src/**/*.ts", "test/**/*.ts"]
+  "include": ["src/**/*.ts", "webview/**/*.ts", "webview/**/*.tsx", "test/**/*.ts", "test/**/*.tsx"]
 }

@@ -109,4 +109,20 @@ describe('command table', () => {
     // An ID can't be free text: one that would read as a flag is refused.
     assert.throws(() => request('stop', { run: '--json' }), Refusal);
   });
+
+  it('sends a config value after --, with --json before it', () => {
+    for (const value of ['gpt-6.2-sol', '--json', '-x', '']) {
+      assert.deepEqual(toArgv(match(['config', 'set', 'roles.reviewer.model', '--', value])), ['config', 'set', 'roles.reviewer.model', '--json', '--', value]);
+    }
+    assert.deepEqual(toArgv(request('config-set', { key: 'budgets.research', value: '4' })), ['config', 'set', 'budgets.research', '--json', '--', '4']);
+    // The value is one argument, after --; the key is a word.
+    for (const argv of [
+      ['config', 'set', 'k', 'v'],
+      ['config', 'set', 'k', '--', 'v', 'w'],
+      ['config', 'set', 'k', '--'],
+      ['config', 'set', '--json', '--', 'v'],
+    ]) {
+      assert.throws(() => match(argv), Refusal, JSON.stringify(argv));
+    }
+  });
 });

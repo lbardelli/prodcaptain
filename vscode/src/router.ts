@@ -18,8 +18,11 @@ export type WebviewMessage =
   /** The webview loaded, or became visible again, and wants a fresh snapshot. */
   | { type: 'ready' }
   | { type: 'navigate'; route: Route }
-  /** An action a view model offered, as its argv, with the operator's parameter values. */
-  | { type: 'action'; request: Request };
+  /**
+   * An action a view model offered, as its argv, with the operator's
+   * parameter values; id, when given, comes back on the action's outcome.
+   */
+  | { type: 'action'; request: Request; id?: number };
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -50,6 +53,15 @@ export function parseRoute(v: unknown): Route {
   return { screen, runId };
 }
 
+/**
+ * The id an action message carries, so its outcome can be told apart from
+ * another's: a whole number from 0, or none.
+ */
+export function messageId(raw: unknown): number | undefined {
+  const id = isRecord(raw) ? raw.id : undefined;
+  return Number.isSafeInteger(id) && (id as number) >= 0 ? (id as number) : undefined;
+}
+
 /** The message raw is; a Refusal when it is anything else. */
 export function parseMessage(raw: unknown): WebviewMessage {
   if (!isRecord(raw) || typeof raw.type !== 'string') {
@@ -60,8 +72,14 @@ export function parseMessage(raw: unknown): WebviewMessage {
       return { type: 'ready' };
     case 'navigate':
       return { type: 'navigate', route: parseRoute(raw.route) };
-    case 'action':
-      return { type: 'action', request: match(Array.isArray(raw.argv) ? raw.argv : [], stringRecord(raw.params, 'params')) };
+    case 'action': {
+      const id = messageId(raw);
+      if (raw.id !== undefined && id === undefined) {
+        throw new Refusal('an action id is a whole number from 0');
+      }
+      const request = match(Array.isArray(raw.argv) ? raw.argv : [], stringRecord(raw.params, 'params'));
+      return id === undefined ? { type: 'action', request } : { type: 'action', request, id };
+    }
     default:
       throw new Refusal(`"${raw.type}" is not a webview message`);
   }

@@ -10,13 +10,14 @@ import (
 	"strconv"
 	"strings"
 
+	"prodcaptain/internal/accounts"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/schema"
 )
 
 const (
 	profileUsage = "usage: prodcaptain profile import <oldfactory-profile.json> [--network <id,...>] [--json], or prodcaptain profile show [<id>] [--json]"
-	configUsage  = "usage: prodcaptain config get [<key>] [--json], or prodcaptain config set <key> <value> [--json]; a key is roles.<role>.<cli|model|effort|label>, budgets.<name> or models.<claude|codex>.<id>.<label|efforts|family>"
+	configUsage  = "usage: prodcaptain config get [<key>] [--json], or prodcaptain config set <key> [--] <value> [--json]; a key is roles.<role>.<cli|model|effort|label>, budgets.<name> or models.<claude|codex>.<id>.<label|efforts|family>"
 )
 
 // profileError gives an error of the profile package its kind. A fault in a
@@ -135,10 +136,38 @@ func (a *app) profileShow(home string, id []string) (any, error) {
 	}{p.Path, p.Doc, effective}, nil
 }
 
+// configView is `prodcaptain config get` with no key: every setting as it
+// applies to every project, and the accounts, each with the sign-in it
+// allows (ADR-006). Config in the extension draws it.
+type configView struct {
+	profile.Layer
+	// Keys are the keys config set takes for roles and budgets; a model's
+	// key is models.<provider>.<id>.<field>, from Providers and ModelFields.
+	Keys        []string        `json:"keys"`
+	Providers   []string        `json:"providers"`
+	ModelFields []string        `json:"model_fields"`
+	Accounts    []configAccount `json:"accounts"`
+}
+
+// configAccount is one account of the registry. Its sign-in status is not
+// asked here, as that runs each CLI: `account status` asks it.
+type configAccount struct {
+	accounts.Account
+	// Refused is why no command runs this account's CLI (P31).
+	Refused string   `json:"refused,omitempty"`
+	Actions []action `json:"actions"`
+}
+
 // config runs `prodcaptain config get` and `prodcaptain config set`. get shows each
 // setting as it applies to every project: what is set, else the default.
+// Arguments after "--" are taken as given, so a value can start with "-".
 func (a *app) config(args []string) (any, error) {
+	var values []string
+	if i := slices.Index(args, "--"); i >= 0 {
+		args, values = args[:i], args[i+1:]
+	}
 	args = slices.DeleteFunc(slices.Clone(args), func(s string) bool { return s == "--json" })
+	args = append(args, values...)
 	home, err := a.home()
 	if err != nil {
 		return nil, err
@@ -162,8 +191,30 @@ func (a *app) config(args []string) (any, error) {
 		return nil, profileError(err)
 	}
 	if len(args) == 1 {
+		all, err := accounts.Load(home)
+		if err != nil {
+			return nil, profileError(err)
+		}
+		v := configView{Layer: effective, Keys: profile.Keys(), Providers: schema.Providers, ModelFields: schema.ModelFields,
+			Accounts: make([]configAccount, 0, len(all))}
+		for _, acct := range all {
+			c := configAccount{Account: acct, Actions: []action{}}
+			if refused := a.unqualified(acct.Provider, acct.N); refused != nil {
+				c.Refused = refused.Message
+			} else {
+				c.Actions = append(c.Actions, action{ID: "login", Argv: []string{"account", "login", acct.Provider, strconv.Itoa(acct.N)}})
+			}
+			v.Accounts = append(v.Accounts, c)
+		}
 		a.layer(effective)
-		return effective, nil
+		for _, c := range v.Accounts {
+			if c.Refused != "" {
+				a.text("account %s %d: refused: %s", c.Provider, c.N, c.Refused)
+			} else {
+				a.text("account %s %d: %s billing; sign in with: prodcaptain account login %s %d", c.Provider, c.N, c.Billing, c.Provider, c.N)
+			}
+		}
+		return v, nil
 	}
 	value, err := effective.Get(args[1])
 	if err != nil {

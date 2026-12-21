@@ -1,4 +1,5 @@
 **
 !package.json
 !dist/extension.js
+!dist/webview.js
 !media/**

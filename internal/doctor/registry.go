@@ -59,6 +59,16 @@ type Env struct {
 type Problem struct {
 	Message string `json:"message"`
 	Fix     string `json:"fix"`
+	// Action is Fix as the arguments of the prodcaptain command it is, when
+	// that command is one the extension runs as a button (ADR-006): Home
+	// offers it, and every other fix is shown as its text.
+	Action []string `json:"action,omitempty"`
+}
+
+// commandProblem is a problem whose fix is the prodcaptain command args, which
+// the extension runs: its Fix and its Action are the same command.
+func commandProblem(message string, args ...string) Problem {
+	return Problem{Message: message, Fix: "prodcaptain " + strings.Join(args, " "), Action: args}
 }
 
 // Result is one check's result.

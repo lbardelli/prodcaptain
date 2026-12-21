@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"prodcaptain"
@@ -61,11 +62,12 @@ func checkUnusedCLIs(_ context.Context, e Env) Result {
 	if errors.As(err, &bad) {
 		// A running run can't be abandoned: stop it first, and the next
 		// doctor gives abandon.
-		msg, fix := ". The run can't be resumed without its pins", "prodcaptain abandon "+bad.Run
+		msg, fix := ". The run can't be resumed without its pins", []string{"abandon", bad.Run}
 		if bad.Running {
-			msg, fix = ". The run can't be resumed without its pins, and it is running: stop it, then abandon it", "prodcaptain stop "+bad.Run
+			msg, fix = ". The run can't be resumed without its pins, and it is running: stop it, then abandon it", []string{"stop", bad.Run}
 		}
-		return problem(StatusWarning, "couldn't list the unused copies under "+cli+": "+bad.Error()+msg, fix)
+		summary := "couldn't list the unused copies under " + cli + ": " + bad.Error() + msg
+		return Result{Status: StatusWarning, Summary: summary, Problems: []Problem{commandProblem(summary, fix...)}}
 	}
 	if err != nil {
 		return problem(StatusWarning, "couldn't list the unused copies under "+cli+": "+err.Error(),
@@ -144,14 +146,13 @@ func checkSignIns(ctx context.Context, e Env) Result {
 			case errors.As(err, &be):
 				// Signing in fixes only a sign-in the CLI reported; a CLI
 				// that gives no status document needs the pinned build.
-				fix := fmt.Sprintf("prodcaptain account login %s %d", a.Provider, a.N)
-				msg := name + ": " + be.Reason
+				p := commandProblem(name+": "+be.Reason, "account", "login", a.Provider, strconv.Itoa(a.N))
 				if be.NoStatus {
 					// A build problem: name what selects the build.
-					fix, msg = buildFix, name+buildAt+": "+be.Reason
+					p = Problem{Message: name + buildAt + ": " + be.Reason, Fix: buildFix}
 				}
 				d.Status, d.Detail = StatusProblem, be.Reason
-				res.Problems = append(res.Problems, Problem{Message: msg, Fix: fix})
+				res.Problems = append(res.Problems, p)
 			case err != nil:
 				d.Status, d.Detail = StatusProblem, err.Error()
 				res.Problems = append(res.Problems, Problem{Message: name + buildAt + ": " + err.Error(), Fix: buildFix})

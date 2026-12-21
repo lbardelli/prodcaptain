@@ -99,7 +99,7 @@ const usage = `usage:
   prodcaptain profile import <oldfactory-profile.json> [--network <id,...>] [--json]
   prodcaptain profile show [<id>] [--json]
   prodcaptain config get [<key>] [--json]
-  prodcaptain config set <key> <value> [--json]   (an empty value removes the setting)
+  prodcaptain config set <key> [--] <value> [--json]   (an empty value removes the setting; after --, the value is taken as given)
   prodcaptain run <workflow> [<param>=<value>...] [--wait] [--foreground] [--json]
   prodcaptain runs [--json]
   prodcaptain status <run> [--follow] [--graph] [--json]
@@ -202,8 +202,12 @@ func run(args []string, stdout, stderr io.Writer, e env) int {
 }
 
 func (a *app) dispatch(args []string) (any, error) {
-	// --json is found first, so that even a refusal is a document.
+	// --json is found first, so that even a refusal is a document. After
+	// "--" every argument is a value, never a flag.
 	for _, s := range args {
+		if s == "--" {
+			break
+		}
 		if s == "--json" {
 			a.json = true
 		}
