@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "result": [
+    {
+      "number": 3,
+      "title": "Stage 3",
+      "url": "https://github.com/example/sample/milestone/3",
+      "open_issues": 4,
+      "closed_issues": 2
+    }
+  ]
+}

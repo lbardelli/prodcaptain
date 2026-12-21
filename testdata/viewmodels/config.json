@@ -1,0 +1,33 @@
+{
+  "v": 1,
+  "result": {
+    "roles": {
+      "challenger": {
+        "cli": "claude"
+      },
+      "designer": {
+        "cli": "claude"
+      },
+      "drafter": {
+        "cli": "claude"
+      },
+      "implementer": {
+        "cli": "claude"
+      },
+      "reviewer": {
+        "cli": "codex"
+      },
+      "verifier": {
+        "cli": "claude"
+      }
+    },
+    "budgets": {
+      "check_repair": 2,
+      "journey_turns": 200,
+      "milestone_issues": 100,
+      "quota_retries": 3,
+      "remediation": 2,
+      "research": 3
+    }
+  }
+}

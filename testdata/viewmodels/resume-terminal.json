@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "run_id": "run-terminal",
+  "result": {
+    "terminal": {
+      "name": "Run run-terminal: implement",
+      "shellPath": "/usr/local/bin/prodcaptain",
+      "shellArgs": [
+        "resume",
+        "run-terminal",
+        "--attach"
+      ],
+      "cwd": "/fixture/sample",
+      "env": {}
+    }
+  }
+}

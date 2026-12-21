@@ -278,6 +278,64 @@ func Prerequisites(content fs.FS, workflow string) ([]string, error) {
 	return parsePrerequisites(data, file)
 }
 
+// Workflow is one workflow a run can start, as Home lists it: the latest
+// version of each one the content ships that is not hidden.
+type Workflow struct {
+	Name          string        `json:"name"`
+	File          string        `json:"file"`
+	Description   string        `json:"description,omitempty"`
+	Params        []model.Param `json:"params"`
+	Prerequisites []string      `json:"prerequisites"`
+}
+
+// Workflows lists the workflows in content a run can start, by name: the
+// latest version of each, leaving out the hidden ones, which only another
+// workflow runs.
+func Workflows(content fs.FS) ([]Workflow, error) {
+	entries, err := fs.ReadDir(content, "workflows")
+	if err != nil {
+		return nil, fmt.Errorf("read the shipped workflows: %w", err)
+	}
+	var files []string
+	for _, e := range entries {
+		if !e.IsDir() && (strings.HasSuffix(e.Name(), ".yaml") || strings.HasSuffix(e.Name(), ".yml")) {
+			files = append(files, e.Name())
+		}
+	}
+	list := []Workflow{}
+	for _, g := range workflowcatalog.Build(files).Groups {
+		if g.Err != nil || g.Selected == nil {
+			return nil, fmt.Errorf("workflow %q: %v", g.CanonicalName, g.Err)
+		}
+		file := path.Join("workflows", g.Selected.Path)
+		data, err := fs.ReadFile(content, file)
+		if err != nil {
+			return nil, fmt.Errorf("read the workflow: %w", err)
+		}
+		w, err := loader.ParseWorkflowSource(data, file, loader.Options{})
+		if err != nil {
+			return nil, fmt.Errorf("workflow %s: %w", file, err)
+		}
+		if w.Hidden {
+			continue
+		}
+		prerequisites, err := parsePrerequisites(data, file)
+		if err != nil {
+			return nil, err
+		}
+		params := w.Params
+		if params == nil {
+			params = []model.Param{}
+		}
+		if prerequisites == nil {
+			prerequisites = []string{}
+		}
+		list = append(list, Workflow{Name: g.CanonicalName, File: file, Description: strings.TrimSpace(w.Description), Params: params, Prerequisites: prerequisites})
+	}
+	slices.SortFunc(list, func(a, b Workflow) int { return strings.Compare(a.Name, b.Name) })
+	return list, nil
+}
+
 // parsePrerequisites reads a workflow's prerequisites field: when present, a
 // list of check IDs, each a non-empty string named once. A null field or entry
 // is refused, not dropped. The engine ignores the field; whether each ID is a

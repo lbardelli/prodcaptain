@@ -1,0 +1,205 @@
+{
+  "v": 1,
+  "error": {
+    "kind": "setup_problem",
+    "message": "doctor found 1 problems: follow the fix under each",
+    "detail": {
+      "checks": [
+        {
+          "id": "platform",
+          "status": "ok",
+          "summary": "macOS on Apple silicon (darwin/arm64)",
+          "problems": []
+        },
+        {
+          "id": "home",
+          "status": "ok",
+          "summary": "ProdCaptain's home /fixture/home/.prodcaptain is absolute and outside every sign-in folder",
+          "problems": []
+        },
+        {
+          "id": "tool.git",
+          "status": "ok",
+          "summary": "git version 2.50.1 at /fixture/bin/git",
+          "problems": [],
+          "detail": {
+            "path": "/fixture/bin/git",
+            "version": "git version 2.50.1"
+          }
+        },
+        {
+          "id": "tool.gh",
+          "status": "ok",
+          "summary": "gh version 2.107.0 at /fixture/bin/gh",
+          "problems": [],
+          "detail": {
+            "path": "/fixture/bin/gh",
+            "version": "gh version 2.107.0"
+          }
+        },
+        {
+          "id": "tool.claude",
+          "status": "ok",
+          "summary": "2.1.332 (Claude Code) at /fixture/bin/claude",
+          "problems": [],
+          "detail": {
+            "path": "/fixture/bin/claude",
+            "version": "2.1.332 (Claude Code)"
+          }
+        },
+        {
+          "id": "tool.codex",
+          "status": "ok",
+          "summary": "codex-cli 0.177.4 at /fixture/bin/codex",
+          "problems": [],
+          "detail": {
+            "path": "/fixture/bin/codex",
+            "version": "codex-cli 0.177.4"
+          }
+        },
+        {
+          "id": "tool.node",
+          "status": "warning",
+          "summary": "node not found on PATH",
+          "problems": [
+            {
+              "message": "node not found on PATH",
+              "fix": "install Node 24 with the official macOS installer from https://nodejs.org (needed only to build the VS Code extension)"
+            }
+          ]
+        },
+        {
+          "id": "cli.unused",
+          "status": "ok",
+          "summary": "no copy under /fixture/home/.prodcaptain/cli is unused",
+          "problems": []
+        },
+        {
+          "id": "gh.auth",
+          "status": "ok",
+          "summary": "gh's active account on github.com is signed in with the repo scope",
+          "problems": []
+        },
+        {
+          "id": "gh.project",
+          "status": "ok",
+          "summary": "gh's active account on github.com is signed in with the project scope",
+          "problems": []
+        },
+        {
+          "id": "api_keys",
+          "status": "ok",
+          "summary": "no API-billing variable is set",
+          "problems": []
+        },
+        {
+          "id": "skills",
+          "status": "problem",
+          "summary": "the shipped skills can't be read: open skills: file does not exist",
+          "problems": [
+            {
+              "message": "the shipped skills can't be read: open skills: file does not exist",
+              "fix": "rebuild prodcaptain from a clean checkout of its source: go build -o ~/.local/bin/prodcaptain ./cmd/prodcaptain"
+            }
+          ]
+        },
+        {
+          "id": "profiles",
+          "status": "ok",
+          "summary": "1 valid, each worktree present",
+          "problems": []
+        },
+        {
+          "id": "profiles.documents",
+          "status": "ok",
+          "summary": "1 contract documents in 1 profiles, each present",
+          "problems": []
+        },
+        {
+          "id": "leak_check",
+          "status": "skipped",
+          "summary": "the leak check scans only ProdCaptain's source checkout, and this folder is not one",
+          "problems": []
+        },
+        {
+          "id": "sandbox",
+          "status": "ok",
+          "summary": "the seatbelt holds its 1 boundaries",
+          "problems": [],
+          "detail": [
+            {
+              "name": "network",
+              "held": true
+            }
+          ]
+        },
+        {
+          "id": "cli.newer_release",
+          "status": "ok",
+          "summary": "no newer release than claude 2.1.332, codex 0.177.4",
+          "problems": [],
+          "detail": [
+            {
+              "provider": "claude",
+              "pinned": "2.1.332",
+              "newest": "2.1.332",
+              "checked_at": "2026-01-01T00:00:00Z",
+              "newer": false
+            },
+            {
+              "provider": "codex",
+              "pinned": "0.177.4",
+              "newest": "0.177.4",
+              "checked_at": "2026-01-01T00:00:00Z",
+              "newer": false
+            }
+          ]
+        },
+        {
+          "id": "accounts",
+          "status": "ok",
+          "summary": "accounts claude: 1 of 1 (one until its pinned CLI is qualified, ADR-008); codex: 1 of 1 (one until its pinned CLI is qualified, ADR-008)",
+          "problems": [],
+          "detail": [
+            {
+              "provider": "claude",
+              "accounts": 1,
+              "version": "2.1.332",
+              "multi_account": false,
+              "why": "claude 2.1.332 is not qualified for several accounts yet (multi_account false): it stays at one account until a pinned version passes the account spike (ADR-008)"
+            },
+            {
+              "provider": "codex",
+              "accounts": 1,
+              "version": "0.177.4",
+              "multi_account": false,
+              "why": "codex 0.177.4 is not qualified for several accounts yet (multi_account false): it stays at one account until a pinned version passes the account spike (ADR-008)"
+            }
+          ]
+        },
+        {
+          "id": "accounts.signin",
+          "status": "ok",
+          "summary": "claude 1: signed in (subscription); codex 1: signed in (subscription)",
+          "problems": [],
+          "detail": [
+            {
+              "provider": "claude",
+              "n": 1,
+              "billing": "subscription",
+              "status": "ok"
+            },
+            {
+              "provider": "codex",
+              "n": 1,
+              "billing": "subscription",
+              "status": "ok"
+            }
+          ]
+        }
+      ],
+      "problems": 1,
+      "warnings": 1
+    }
+  }
+}

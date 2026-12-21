@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "result": [
+    {
+      "number": 7,
+      "title": "Build the view models",
+      "url": "https://github.com/example/sample/issues/7",
+      "labels": [
+        "feature"
+      ],
+      "milestone": "Stage 3"
+    }
+  ]
+}

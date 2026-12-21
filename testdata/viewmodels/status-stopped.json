@@ -1,0 +1,950 @@
+{
+  "v": 1,
+  "run_id": "run-stopped",
+  "result": {
+    "run_id": "run-stopped",
+    "workflow": "develop-issue",
+    "workflow_file": "workflows/develop-issue-v1.0.yaml",
+    "params": {
+      "issue": "7"
+    },
+    "version": "v0.0.0-fixture",
+    "project": "sample",
+    "worktree": "/fixture/sample",
+    "created_at": "2026-01-01T00:00:00Z",
+    "dir": "/fixture/home/.prodcaptain/runs/sample/run-stopped",
+    "status": "stopped",
+    "reason": "stopped by the operator",
+    "step": "review/select",
+    "actions": [
+      "resume",
+      "rerun",
+      "abandon"
+    ],
+    "pins": {
+      "roles": {
+        "challenger": {
+          "provider": "claude"
+        },
+        "designer": {
+          "provider": "claude"
+        },
+        "drafter": {
+          "provider": "claude"
+        },
+        "implementer": {
+          "provider": "claude"
+        },
+        "reviewer": {
+          "provider": "codex"
+        },
+        "verifier": {
+          "provider": "claude"
+        }
+      },
+      "budgets": {
+        "check_repair": 2,
+        "journey_turns": 200,
+        "milestone_issues": 100,
+        "quota_retries": 3,
+        "remediation": 2,
+        "research": 3
+      },
+      "profile_sha256": "<sha256>",
+      "clis": {
+        "claude": {
+          "path": "/fixture/bin/claude",
+          "version": "2.1.332",
+          "source": "path"
+        },
+        "codex": {
+          "path": "/fixture/bin/codex",
+          "version": "0.177.4",
+          "source": "path"
+        }
+      },
+      "accounts": {
+        "claude": [
+          {
+            "n": 1,
+            "billing": "subscription"
+          }
+        ],
+        "codex": [
+          {
+            "n": 1,
+            "billing": "subscription"
+          }
+        ]
+      },
+      "changes": []
+    },
+    "snapshot": {
+      "workflows/README.md": "5598f3bfe6d1132a7dee411d678dffcc5db43ba5bb0d784b055883d26b47f254",
+      "workflows/develop-issue-v1.0.yaml": "5c1640f81816365d6ea5192919f52b969b95f380695a84e9e4d2c84cabc6b8e4",
+      "workflows/review-cycle-v1.0.yaml": "0c3edec0cb0290203a384221f8d6d39e78ad363eec1c3587e543c0a3ea870f66",
+      "workflows/review-pr-v1.0.yaml": "48dff406fce35b221f6fbf11900b6f2668d0841adfa798eba6b3ea5b63d5850d",
+      "workflows/run-skill-v1.0.yaml": "21e362906ed436269bed2f4448bf251ee1d8dea0fe7dc7d0dbe4c747fa3cbc35"
+    },
+    "allowed": [
+      {
+        "id": "resume",
+        "argv": [
+          "resume",
+          "run-stopped"
+        ]
+      },
+      {
+        "id": "rerun",
+        "argv": [
+          "rerun",
+          "run-stopped"
+        ]
+      },
+      {
+        "id": "abandon",
+        "argv": [
+          "abandon",
+          "run-stopped"
+        ]
+      }
+    ],
+    "graph": {
+      "nodes": [
+        {
+          "id": "claim",
+          "step": "claim",
+          "kind": "builtin",
+          "label": "claim",
+          "state": "done",
+          "badges": [
+            "claim.take"
+          ],
+          "actions": []
+        },
+        {
+          "id": "preflight",
+          "step": "preflight",
+          "kind": "builtin",
+          "label": "preflight",
+          "state": "done",
+          "badges": [
+            "preflight.run"
+          ],
+          "actions": []
+        },
+        {
+          "id": "pins",
+          "step": "pins",
+          "kind": "builtin",
+          "label": "pins",
+          "state": "done",
+          "badges": [
+            "pin.verify"
+          ],
+          "actions": []
+        },
+        {
+          "id": "issue",
+          "step": "issue",
+          "kind": "builtin",
+          "label": "issue",
+          "state": "done",
+          "badges": [
+            "fetch.issue"
+          ],
+          "actions": []
+        },
+        {
+          "id": "contract",
+          "step": "contract",
+          "kind": "builtin",
+          "label": "contract",
+          "state": "done",
+          "badges": [
+            "contract.check"
+          ],
+          "actions": []
+        },
+        {
+          "id": "branch",
+          "step": "branch",
+          "kind": "builtin",
+          "label": "branch",
+          "state": "done",
+          "badges": [
+            "deliver.branch"
+          ],
+          "actions": []
+        },
+        {
+          "id": "prompt",
+          "step": "prompt",
+          "kind": "builtin",
+          "label": "prompt",
+          "state": "done",
+          "badges": [
+            "prompt.compose"
+          ],
+          "actions": []
+        },
+        {
+          "id": "guard-before",
+          "step": "guard-before",
+          "kind": "builtin",
+          "label": "guard-before",
+          "state": "done",
+          "badges": [
+            "guard.no_git_moves"
+          ],
+          "actions": []
+        },
+        {
+          "id": "implement",
+          "step": "implement",
+          "kind": "agent",
+          "label": "implement",
+          "state": "done",
+          "role": "implementer",
+          "badges": [],
+          "actions": []
+        },
+        {
+          "id": "checks",
+          "step": "checks",
+          "kind": "loop",
+          "label": "checks",
+          "state": "done",
+          "badges": [],
+          "actions": []
+        },
+        {
+          "id": "checks/run-checks",
+          "step": "run-checks",
+          "parent": "checks",
+          "kind": "builtin",
+          "label": "run-checks",
+          "state": "done",
+          "badges": [
+            "checks.run"
+          ],
+          "actions": []
+        },
+        {
+          "id": "checks/repair-gate",
+          "step": "repair-gate",
+          "parent": "checks",
+          "kind": "builtin",
+          "label": "repair-gate",
+          "state": "done",
+          "badges": [
+            "checks.repair"
+          ],
+          "actions": []
+        },
+        {
+          "id": "checks/repair",
+          "step": "repair",
+          "parent": "checks",
+          "kind": "agent",
+          "label": "repair",
+          "state": "done",
+          "badges": [],
+          "actions": []
+        },
+        {
+          "id": "guard-after",
+          "step": "guard-after",
+          "kind": "builtin",
+          "label": "guard-after",
+          "state": "done",
+          "badges": [
+            "guard.no_git_moves"
+          ],
+          "actions": []
+        },
+        {
+          "id": "scope",
+          "step": "scope",
+          "kind": "builtin",
+          "label": "scope",
+          "state": "done",
+          "badges": [
+            "guard.scope"
+          ],
+          "actions": []
+        },
+        {
+          "id": "handoff",
+          "step": "handoff",
+          "kind": "builtin",
+          "label": "handoff",
+          "state": "done",
+          "badges": [
+            "handoff.validate"
+          ],
+          "actions": []
+        },
+        {
+          "id": "contract-implemented",
+          "step": "contract-implemented",
+          "kind": "builtin",
+          "label": "contract-implemented",
+          "state": "done",
+          "badges": [
+            "contract.check"
+          ],
+          "actions": []
+        },
+        {
+          "id": "commit",
+          "step": "commit",
+          "kind": "builtin",
+          "label": "commit",
+          "state": "done",
+          "badges": [
+            "deliver.commit"
+          ],
+          "actions": []
+        },
+        {
+          "id": "push",
+          "step": "push",
+          "kind": "builtin",
+          "label": "push",
+          "state": "done",
+          "badges": [
+            "deliver.push"
+          ],
+          "actions": []
+        },
+        {
+          "id": "pr",
+          "step": "pr",
+          "kind": "builtin",
+          "label": "pr",
+          "state": "done",
+          "badges": [
+            "deliver.pr"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review",
+          "step": "review",
+          "kind": "sub-workflow",
+          "label": "review",
+          "state": "stopped",
+          "badges": [],
+          "actions": []
+        },
+        {
+          "id": "review/review-inputs",
+          "step": "review-inputs",
+          "parent": "review",
+          "kind": "builtin",
+          "label": "review-inputs",
+          "state": "done",
+          "badges": [
+            "review.inputs"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/review-prompt",
+          "step": "review-prompt",
+          "parent": "review",
+          "kind": "builtin",
+          "label": "review-prompt",
+          "state": "done",
+          "badges": [
+            "prompt.compose"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/review",
+          "step": "review",
+          "parent": "review",
+          "kind": "agent",
+          "label": "review",
+          "state": "done",
+          "role": "reviewer",
+          "badges": [
+            "read-only"
+          ],
+          "actions": [
+            {
+              "id": "resume_from",
+              "argv": [
+                "resume",
+                "run-stopped",
+                "--from",
+                "review/review"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "review/bind",
+          "step": "bind",
+          "parent": "review",
+          "kind": "builtin",
+          "label": "bind",
+          "state": "done",
+          "badges": [
+            "review.bind"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/challenge-inputs",
+          "step": "challenge-inputs",
+          "parent": "review",
+          "kind": "builtin",
+          "label": "challenge-inputs",
+          "state": "done",
+          "badges": [
+            "review.inputs"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/challenge-prompt",
+          "step": "challenge-prompt",
+          "parent": "review",
+          "kind": "builtin",
+          "label": "challenge-prompt",
+          "state": "done",
+          "badges": [
+            "prompt.compose"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/challenge",
+          "step": "challenge",
+          "parent": "review",
+          "kind": "agent",
+          "label": "challenge",
+          "state": "done",
+          "role": "challenger",
+          "badges": [
+            "read-only"
+          ],
+          "actions": [
+            {
+              "id": "resume_from",
+              "argv": [
+                "resume",
+                "run-stopped",
+                "--from",
+                "review/challenge"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "review/select",
+          "step": "select",
+          "parent": "review",
+          "kind": "builtin",
+          "label": "select",
+          "state": "stopped",
+          "badges": [
+            "review.select"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/remediation",
+          "step": "remediation",
+          "parent": "review",
+          "kind": "loop",
+          "label": "remediation",
+          "state": "pending",
+          "badges": [],
+          "actions": []
+        },
+        {
+          "id": "review/remediation/remediation-input",
+          "step": "remediation-input",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "remediation-input",
+          "state": "pending",
+          "badges": [
+            "review.prompt"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/remediation/remediate-prompt",
+          "step": "remediate-prompt",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "remediate-prompt",
+          "state": "pending",
+          "badges": [
+            "prompt.compose"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/remediation/guard-before",
+          "step": "guard-before",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "guard-before",
+          "state": "pending",
+          "badges": [
+            "guard.no_git_moves"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/remediation/remediate",
+          "step": "remediate",
+          "parent": "review/remediation",
+          "kind": "agent",
+          "label": "remediate",
+          "state": "pending",
+          "role": "implementer",
+          "badges": [],
+          "actions": []
+        },
+        {
+          "id": "review/remediation/checks",
+          "step": "checks",
+          "parent": "review/remediation",
+          "kind": "loop",
+          "label": "checks",
+          "state": "pending",
+          "badges": [],
+          "actions": []
+        },
+        {
+          "id": "review/remediation/checks/run-checks",
+          "step": "run-checks",
+          "parent": "review/remediation/checks",
+          "kind": "builtin",
+          "label": "run-checks",
+          "state": "pending",
+          "badges": [
+            "checks.run"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/remediation/checks/repair-gate",
+          "step": "repair-gate",
+          "parent": "review/remediation/checks",
+          "kind": "builtin",
+          "label": "repair-gate",
+          "state": "pending",
+          "badges": [
+            "checks.repair"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/remediation/checks/repair",
+          "step": "repair",
+          "parent": "review/remediation/checks",
+          "kind": "agent",
+          "label": "repair",
+          "state": "pending",
+          "badges": [],
+          "actions": []
+        },
+        {
+          "id": "review/remediation/guard-after",
+          "step": "guard-after",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "guard-after",
+          "state": "pending",
+          "badges": [
+            "guard.no_git_moves"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/remediation/scope",
+          "step": "scope",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "scope",
+          "state": "pending",
+          "badges": [
+            "guard.scope"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/remediation/handoff",
+          "step": "handoff",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "handoff",
+          "state": "pending",
+          "badges": [
+            "handoff.validate"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/remediation/contract-implemented",
+          "step": "contract-implemented",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "contract-implemented",
+          "state": "pending",
+          "badges": [
+            "contract.check"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/remediation/remediation-commit",
+          "step": "remediation-commit",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "remediation-commit",
+          "state": "pending",
+          "badges": [
+            "deliver.commit"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/remediation/remediation-push",
+          "step": "remediation-push",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "remediation-push",
+          "state": "pending",
+          "badges": [
+            "deliver.push"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/remediation/remediation-record",
+          "step": "remediation-record",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "remediation-record",
+          "state": "pending",
+          "badges": [
+            "review.remediation"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/remediation/remediation-comment",
+          "step": "remediation-comment",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "remediation-comment",
+          "state": "pending",
+          "badges": [
+            "comment.post"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/remediation/verify-inputs",
+          "step": "verify-inputs",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "verify-inputs",
+          "state": "pending",
+          "badges": [
+            "review.inputs"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/remediation/verify-prompt",
+          "step": "verify-prompt",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "verify-prompt",
+          "state": "pending",
+          "badges": [
+            "prompt.compose"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/remediation/verify",
+          "step": "verify",
+          "parent": "review/remediation",
+          "kind": "agent",
+          "label": "verify",
+          "state": "pending",
+          "role": "verifier",
+          "badges": [
+            "read-only"
+          ],
+          "actions": []
+        },
+        {
+          "id": "review/remediation/next",
+          "step": "next",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "next",
+          "state": "pending",
+          "badges": [
+            "review.next"
+          ],
+          "actions": []
+        },
+        {
+          "id": "readiness",
+          "step": "readiness",
+          "kind": "builtin",
+          "label": "readiness",
+          "state": "pending",
+          "badges": [
+            "review.readiness"
+          ],
+          "actions": []
+        },
+        {
+          "id": "ready-comment",
+          "step": "ready-comment",
+          "kind": "builtin",
+          "label": "ready-comment",
+          "state": "pending",
+          "badges": [
+            "comment.post"
+          ],
+          "actions": []
+        },
+        {
+          "id": "summary",
+          "step": "summary",
+          "kind": "builtin",
+          "label": "summary",
+          "state": "pending",
+          "badges": [
+            "review.summary"
+          ],
+          "actions": []
+        },
+        {
+          "id": "release",
+          "step": "release",
+          "kind": "builtin",
+          "label": "release",
+          "state": "pending",
+          "badges": [
+            "claim.release"
+          ],
+          "actions": []
+        }
+      ],
+      "edges": [
+        {
+          "from": "claim",
+          "to": "preflight"
+        },
+        {
+          "from": "preflight",
+          "to": "pins"
+        },
+        {
+          "from": "pins",
+          "to": "issue"
+        },
+        {
+          "from": "issue",
+          "to": "contract"
+        },
+        {
+          "from": "contract",
+          "to": "branch"
+        },
+        {
+          "from": "branch",
+          "to": "prompt"
+        },
+        {
+          "from": "prompt",
+          "to": "guard-before"
+        },
+        {
+          "from": "guard-before",
+          "to": "implement"
+        },
+        {
+          "from": "implement",
+          "to": "checks"
+        },
+        {
+          "from": "checks/run-checks",
+          "to": "checks/repair-gate"
+        },
+        {
+          "from": "checks/repair-gate",
+          "to": "checks/repair"
+        },
+        {
+          "from": "checks",
+          "to": "guard-after"
+        },
+        {
+          "from": "guard-after",
+          "to": "scope"
+        },
+        {
+          "from": "scope",
+          "to": "handoff"
+        },
+        {
+          "from": "handoff",
+          "to": "contract-implemented"
+        },
+        {
+          "from": "contract-implemented",
+          "to": "commit"
+        },
+        {
+          "from": "commit",
+          "to": "push"
+        },
+        {
+          "from": "push",
+          "to": "pr"
+        },
+        {
+          "from": "pr",
+          "to": "review"
+        },
+        {
+          "from": "review/review-inputs",
+          "to": "review/review-prompt"
+        },
+        {
+          "from": "review/review-prompt",
+          "to": "review/review"
+        },
+        {
+          "from": "review/review",
+          "to": "review/bind"
+        },
+        {
+          "from": "review/bind",
+          "to": "review/challenge-inputs"
+        },
+        {
+          "from": "review/challenge-inputs",
+          "to": "review/challenge-prompt"
+        },
+        {
+          "from": "review/challenge-prompt",
+          "to": "review/challenge"
+        },
+        {
+          "from": "review/challenge",
+          "to": "review/select"
+        },
+        {
+          "from": "review/select",
+          "to": "review/remediation"
+        },
+        {
+          "from": "review/remediation/remediation-input",
+          "to": "review/remediation/remediate-prompt"
+        },
+        {
+          "from": "review/remediation/remediate-prompt",
+          "to": "review/remediation/guard-before"
+        },
+        {
+          "from": "review/remediation/guard-before",
+          "to": "review/remediation/remediate"
+        },
+        {
+          "from": "review/remediation/remediate",
+          "to": "review/remediation/checks"
+        },
+        {
+          "from": "review/remediation/checks/run-checks",
+          "to": "review/remediation/checks/repair-gate"
+        },
+        {
+          "from": "review/remediation/checks/repair-gate",
+          "to": "review/remediation/checks/repair"
+        },
+        {
+          "from": "review/remediation/checks",
+          "to": "review/remediation/guard-after"
+        },
+        {
+          "from": "review/remediation/guard-after",
+          "to": "review/remediation/scope"
+        },
+        {
+          "from": "review/remediation/scope",
+          "to": "review/remediation/handoff"
+        },
+        {
+          "from": "review/remediation/handoff",
+          "to": "review/remediation/contract-implemented"
+        },
+        {
+          "from": "review/remediation/contract-implemented",
+          "to": "review/remediation/remediation-commit"
+        },
+        {
+          "from": "review/remediation/remediation-commit",
+          "to": "review/remediation/remediation-push"
+        },
+        {
+          "from": "review/remediation/remediation-push",
+          "to": "review/remediation/remediation-record"
+        },
+        {
+          "from": "review/remediation/remediation-record",
+          "to": "review/remediation/remediation-comment"
+        },
+        {
+          "from": "review/remediation/remediation-comment",
+          "to": "review/remediation/verify-inputs"
+        },
+        {
+          "from": "review/remediation/verify-inputs",
+          "to": "review/remediation/verify-prompt"
+        },
+        {
+          "from": "review/remediation/verify-prompt",
+          "to": "review/remediation/verify"
+        },
+        {
+          "from": "review/remediation/verify",
+          "to": "review/remediation/next"
+        },
+        {
+          "from": "review",
+          "to": "readiness"
+        },
+        {
+          "from": "readiness",
+          "to": "ready-comment"
+        },
+        {
+          "from": "ready-comment",
+          "to": "summary"
+        },
+        {
+          "from": "summary",
+          "to": "release"
+        }
+      ]
+    }
+  }
+}

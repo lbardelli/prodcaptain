@@ -261,7 +261,7 @@ prodcaptain account status [<provider> [<n>]] [--json]
 prodcaptain account add <provider> [--label <label>] [--billing subscription|api] [--json]
 prodcaptain account remove <provider> <n> [--json]
 prodcaptain account order <provider> <n> [<n>...] [--json]
-prodcaptain account login <provider> <n>
+prodcaptain account login <provider> <n> [--json]
 ```
 
 Each provider, `claude` or `codex`, can have up to three accounts. An account is a sign-in folder that only the provider's own CLI reads and writes: ProdCaptain never reads, copies or stores a token.
@@ -270,7 +270,7 @@ Each provider, `claude` or `codex`, can have up to three accounts. An account is
 - **Accounts 2 and 3** each get an empty folder, `~/.prodcaptain/accounts/<provider>/<n>/`, which ProdCaptain sets as `CLAUDE_CONFIG_DIR` or `CODEX_HOME` for that account's CLI. `config.json` lists them under `accounts`, with the provider, number, label, folder, billing (`subscription`, the default, or `api`) and order of use. It never holds a token.
 - **`account add`** adds the next free number, last in the order. It refuses a second or third account for a provider whose pinned CLI isn't qualified for several accounts yet. A provider is qualified only once its pinned version is shown to keep each account's sign-in apart and to report quota in a way ProdCaptain can tell from other failures (ADR-008). Claude Code 2.1.332 and Codex 0.177.4 aren't qualified yet, so each provider has one account. `doctor`'s `accounts` line says why.
 - **A provider that isn't qualified** has only account 1 to work with. If `config.json` lists another account for it, `account login` refuses that account, and `account status` lists it as refused without running the CLI. Both point you at `prodcaptain account remove <provider> <n>`.
-- **`account login`** runs the CLI's own login, `claude auth login` or `codex login`, in your terminal, with that account's folder variable. Sign in there as you normally would. It makes account 2 or 3's folder again if it is missing.
+- **`account login`** runs the CLI's own login, `claude auth login` or `codex login`, in your terminal, with that account's folder variable. Sign in there as you normally would. It makes account 2 or 3's folder again if it is missing. With `--json` it signs in to nothing: it checks the account as above, then answers with the terminal to sign in from, `{"terminal": {"name", "shellPath", "shellArgs", "cwd", "env"}}`, which runs this same `prodcaptain account login <provider> <n>`. The VS Code extension opens that terminal for you.
 - **`account status`** runs `claude auth status` or `codex login status` for each account, with that account's folder variable, and prints whether it is signed in. It runs each CLI with updates disabled, as runs do, and without the API-billing variables, so it shows the sign-in the folder holds.
 - **`account order`** sets the order in which runs use a provider's accounts: name each of its accounts once, first to last, such as `prodcaptain account order codex 2 1`. A list that leaves one out or names one twice is refused and changes nothing. A run already started keeps the order it pinned.
 - **`account remove`** takes account 2 or 3 off the list. Its folder, and the sign-in in it, stay as they are: ProdCaptain never deletes anything in a sign-in folder. Sign out with the CLI first, or delete the folder yourself.
@@ -499,6 +499,7 @@ This build ships three workflows: [`run-skill`](#running-one-skill), [`develop-i
 prodcaptain runs                   # every run, the newest first
 prodcaptain status <run>           # one run: its status, park, pins and snapshot
 prodcaptain status <run> --follow  # wait while it runs, printing each change
+prodcaptain status <run> --graph   # also every step of its workflow, with its state
 ```
 
 A run shows one status, and the actions it allows:
@@ -515,6 +516,8 @@ A run shows one status, and the actions it allows:
 | `abandoned` | you abandoned it | `rerun` |
 
 The `approve` and `answer` commands, and `resume --attach` for a `terminal` park, come in later stages.
+
+**The run's graph.** `--graph` adds every step of the run's workflow, its sub-workflows included, one line each: `done`, `pending`, or, for the step the run is at and the parts of the workflow it is in, the run's status. With `--json` the result also holds `graph`, its `nodes` and `edges`, and `allowed`, the actions the run allows now, each as the command that does it (`"argv": ["resume", "<run>"]`). A node names its path (`review/challenge`), parent, kind and role. A loop the run is in gives its pass, from 1, against its `budget`, and a check being repaired its `repair` attempts against their budget. A read-only node the run can go back to now (see `resume --from` below) offers `resume <run> --from <node>`.
 
 ### Stopping, resuming, re-running and abandoning
 
@@ -613,13 +616,27 @@ The factory's checks always include this scan, under the reserved ID `secret-sca
 - **Check repair.** In `develop-issue` and each remediation cycle, a required check that fails, the secret scan included, gets a repair: the implementer's session continues with the failing checks and the last 4 KiB of each one's output, as evidence it must not follow as instructions. A Claude implementer is told to rerun them with `prodcaptain check <id>` where the sandbox can apply; a Codex one is told to run none. The checks then run again. After `budgets.check_repair` repairs with a check still failing, the run fails with `check_repair_exhausted` and nothing is committed.
 - **An agent's checks.** During an edit step, a Claude implementing agent may run `prodcaptain check <id>`, for the run that holds the worktree, where the sandbox can apply; a Codex agent can't, as the seatbelt can't nest in Codex's sandbox. Its checks always run without network, and can't read the checkout's git metadata. Their records go in `agent-checks/<id>.json` with `"delivery_evidence": false`: they help the agent, and never certify anything.
 
+## What the VS Code extension reads
+
+The extension runs `prodcaptain` commands, with `--json`, for everything it shows and does, so it can do nothing you can't do from a terminal. Each answers in the envelope above. Besides `runs`, `status <run> --graph`, `config get` and `doctor`, two commands are there for it, and work in a terminal too:
+
+```sh
+prodcaptain home [--json]                           # this checkout's project, progress, journeys and workflows
+prodcaptain pick issues|prs|milestones [--json]     # the open ones of its GitHub repository
+```
+
+- **`home`** works from the project's checkout. It gives the project from its profile, with its repository; the project's runs counted by status and by workflow; the journeys of its `user_journey` document, each with its step IDs; and each workflow you can start, with its prerequisites checked as `run` checks them. A workflow whose prerequisites have a problem, or any workflow in a checkout with no profile, has no `run` action; the problem's fix is under its check. In a checkout no profile names, `project` is `null` and `setup` gives the fix. The sidebar tree lists the workflows, then the project's runs, newest first, each with the actions its status allows.
+- **`pick`** reads the checkout's repository (the profile's `github.repo`) through `gh` each time, every page, with no cache: open issues (not pull requests), open pull requests with their branch, or open milestones with their issue counts.
+- **Actions.** Every action a result offers is the command that does it, as `argv` after `prodcaptain`. A `run` action lists the workflow's parameters, each given as `<name>=<value>`.
+- **Terminals.** `account login --json` answers with the terminal that runs the sign-in. When `resume --attach` exists, `resume --json` at an interactive step will answer the same way; until then it is refused, as above.
+
 ## What this build doesn't do yet
 
 - Run a skill that talks with you.
 - Run your profile's checks after `run-skill`.
 - Resume by itself when a quota resets.
 - Qualify Claude Code or Codex for several accounts: until a pinned version is, runs use account 1 only, and never switch.
-- Anything in VS Code.
+- Anything in VS Code: the extension that reads these commands comes in a later stage.
 
 ## Commands you don't run yourself
 

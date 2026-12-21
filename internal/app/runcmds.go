@@ -28,7 +28,7 @@ import (
 const runUsage = `usage:
   prodcaptain run <workflow> [<param>=<value>...] [--wait] [--foreground] [--json]
   prodcaptain runs [--json]
-  prodcaptain status <run> [--follow] [--json]
+  prodcaptain status <run> [--follow] [--graph] [--json]
   prodcaptain stop <run> [--json]
   prodcaptain resume <run> [--from <node>] [--role <role> [--provider <claude|codex>] [--model <model>]] [--account <n>] [--wait] [--foreground] [--json]
   prodcaptain rerun <run> [--wait] [--foreground] [--json]
@@ -36,8 +36,8 @@ const runUsage = `usage:
 
 // runFlags are the arguments of a run command: its words and its options.
 type runFlags struct {
-	words                    []string
-	wait, foreground, follow bool
+	words                           []string
+	wait, foreground, follow, graph bool
 	// values are the options that take a value, by name: --from, --role,
 	// --provider, --model and --account.
 	values map[string]string
@@ -78,6 +78,8 @@ func parseRunFlags(cmd string, args []string, allowed ...string) (runFlags, erro
 			f.foreground = true
 		case s == "--follow":
 			f.follow = true
+		case s == "--graph":
+			f.graph = true
 		default:
 			f.words = append(f.words, s)
 		}
@@ -110,7 +112,7 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 	}
 
 	allowed := map[string][]string{
-		"status": {"--follow"}, "stop": nil, "abandon": nil,
+		"status": {"--follow", "--graph"}, "stop": nil, "abandon": nil,
 		"resume": {"--wait", "--foreground", "--from", "--role", "--provider", "--model", "--account"}, "rerun": {"--wait", "--foreground"},
 	}[cmd]
 	f, err := parseRunFlags(cmd, args, allowed...)
@@ -148,10 +150,20 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 		if err != nil {
 			return nil, runError(err, a.runID)
 		}
-		return a.showRun(info, dir)
+		view, err := a.showRun(info, dir)
+		switch {
+		case err != nil:
+			return nil, err
+		case !f.graph:
+			return view, nil
+		}
+		return a.graphView(view, dir)
 	case "stop":
 		info, err = runs.Stop(dir)
 	case "resume":
+		if spec, ok, err := a.attachTerminal(dir, f); ok || err != nil {
+			return spec, err
+		}
 		account := 0
 		if v, ok := f.values["--account"]; ok {
 			if account, err = strconv.Atoi(v); err != nil || account < 1 || account > accounts.MaxPerProvider {
@@ -420,14 +432,14 @@ type runView struct {
 	Summary  *review.Summary   `json:"summary,omitempty"`
 }
 
-func (a *app) showRun(info runs.Info, dir string) (any, error) {
+func (a *app) showRun(info runs.Info, dir string) (runView, error) {
 	pins, err := profile.ReadPins(dir)
 	if err != nil {
-		return nil, err
+		return runView{}, err
 	}
 	manifest, err := runs.ReadManifest(dir)
 	if err != nil {
-		return nil, err
+		return runView{}, err
 	}
 	a.report(info)
 	a.text("  workflow %s, created %s by prodcaptain %s", info.WorkflowFile, info.CreatedAt.Local().Format(time.DateTime), info.Version)
@@ -449,7 +461,7 @@ func (a *app) showRun(info runs.Info, dir string) (any, error) {
 		return view, nil
 	}
 	if err != nil {
-		return nil, err
+		return runView{}, err
 	}
 	view.Summary = &summary
 	if h := summary.Handoff; h != nil {
