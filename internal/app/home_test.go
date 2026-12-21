@@ -15,6 +15,7 @@ import (
 
 	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/factory/sandbox"
+	"prodcaptain/internal/factory/selection"
 )
 
 // tree lists every entry under root, so a test can tell that a refused
@@ -112,11 +113,16 @@ func homeRefusal(t *testing.T, vars map[string]string, watch []string, want ...s
 	// reports each one it doesn't run: the newer-release check as the
 	// "couldn't check" warning a failed check gives (SEC-2).
 	usesHome := map[string]string{"tool.claude": "skipped", "tool.codex": "skipped", "profiles": "skipped",
-		"leak_check": "skipped", "cli.newer_release": "warning", "accounts": "skipped"}
+		"leak_check": "skipped", "cli.newer_release": "warning", "accounts": "skipped",
+		"cli.unused": "skipped", "profiles.documents": "skipped", "accounts.signin": "skipped"}
 	// The other checks run, and find what this machine has: no PATH, so no
 	// git, gh or Node, and the sandbox stand-in above.
 	ran := map[string]string{"platform": "ok", "tool.git": "problem", "tool.gh": "problem", "tool.node": "warning",
-		"gh.auth": "problem", "gh.project": "problem", "sandbox": "ok"}
+		"gh.auth": "problem", "gh.project": "problem", "sandbox": "ok", "skills": "ok", "api_keys": "ok"}
+	// The API-billing variables are this process's own.
+	if len(selection.BillingVars(os.Environ())) > 0 {
+		ran["api_keys"] = "warning"
+	}
 	for _, c := range rep.Checks {
 		notRun := strings.Contains(c.Summary, "until the home check's problem is fixed: "+home.Summary)
 		if status, ok := usesHome[c.ID]; ok && (c.Status != status || !notRun) {

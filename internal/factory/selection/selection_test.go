@@ -62,7 +62,8 @@ func TestBillingRefusesAPIKey(t *testing.T) {
 					}
 				})
 				t.Run(fmt.Sprintf("%s %s=%q allowed", provider, name, value), func(t *testing.T) {
-					stub := &statusStub{stdout: claudeAPIKey}
+					// Each provider's own API-key sign-in, as its status reports it.
+					stub := &statusStub{stdout: map[string]string{Claude: claudeAPIKey, Codex: "Logged in using an API key - sk-***\n"}[provider]}
 					drop, err := CheckBilling(context.Background(), provider, env, true, stub.run)
 					if err != nil {
 						t.Fatalf("CheckBilling with allow_api_billing = %v", err)
@@ -99,6 +100,7 @@ func TestBillingRefusesAPIKey(t *testing.T) {
 		{"codex ChatGPT", Codex, statusStub{stdout: codexSubscription}, "", ""},
 		{"codex API key", Codex, statusStub{stdout: "Logged in using an API key - sk-***\n"}, "not signed in with ChatGPT", ""},
 		{"codex signed out", Codex, statusStub{exit: 1, stdout: "Not logged in\n"}, "exited 1", "exited 1"},
+		{"codex status unknown command", Codex, statusStub{exit: 2, stdout: "error: unrecognized subcommand 'login'\n"}, "without a sign-in state", "without a sign-in state"},
 	} {
 		for allow, refused := range map[bool]string{false: tc.refused, true: tc.refusedAPI} {
 			t.Run(fmt.Sprintf("%s, API billing allowed %v", tc.name, allow), func(t *testing.T) {

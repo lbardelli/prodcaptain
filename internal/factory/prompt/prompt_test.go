@@ -772,3 +772,26 @@ func TestPromptComposeReadOnly(t *testing.T) {
 		})
 	}
 }
+
+// Only a line that is exactly "---" closes a skill's front matter: a line
+// such as "---x" doesn't, so requires after it is still read, and front
+// matter it alone would close is no front matter.
+func TestFrontMatterClosesOnlyAtDashes(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, text string
+		ok         bool
+		requires   []Requirement
+	}{
+		{"closed", "---\nname: a\nrequires:\n  - { path: r.md, optional: false }\n---\n", true, []Requirement{{Path: "r.md"}}},
+		{"closed at the end", "---\nname: a\nrequires:\n  - { path: r.md, optional: false }\n---", true, []Requirement{{Path: "r.md"}}},
+		{"---x before requires", "---\nname: a\n---x\nrequires:\n  - { path: r.md, optional: false }\n---\n", true, []Requirement{{Path: "r.md"}}},
+		{"closed only by ---x", "---\nname: a\nrequires:\n  - { path: r.md, optional: false }\n---x\n", false, nil},
+	} {
+		_, ok := FrontMatter([]byte(c.text))
+		reqs, err := Requires([]byte(c.text))
+		if ok != c.ok || err != nil || !slices.Equal(reqs, c.requires) {
+			t.Errorf("%s: closed %v, requires %+v, %v; want closed %v, requires %+v", c.name, ok, reqs, err, c.ok, c.requires)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package doctor
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"strings"
 	"time"
@@ -46,6 +47,12 @@ type Env struct {
 	// Now is the time the newer-release check dates its findings by; nil is
 	// time.Now.
 	Now func() time.Time
+	// Environ is the whole environment, whose API-billing variables the
+	// api_keys and sign-in checks read; nil is os.Environ.
+	Environ func() []string
+	// Content is the shipped content whose skills the skills check reads;
+	// nil is the binary's own.
+	Content fs.FS
 }
 
 // Problem is one thing wrong, with the one action that fixes it.
@@ -238,13 +245,18 @@ func newDefault() *Registry {
 		// An agent CLI's check looks for ProdCaptain's copy under its home.
 		r.Add(Check{ID: "tool." + t.name, UsesHome: t.pin != "", Run: t.check})
 	}
+	r.Add(Check{ID: UnusedCLIsCheck, UsesHome: true, Run: checkUnusedCLIs})
 	r.Add(Check{ID: GHAuthCheck, Run: ghScope("repo", "every GitHub read and write")})
 	r.Add(Check{ID: GHProjectCheck, Run: ghScope("project", "placing issues on a GitHub Project")})
+	r.Add(Check{ID: APIKeysCheck, Run: checkAPIKeys})
+	r.Add(Check{ID: SkillsCheck, Run: checkSkills})
 	r.Add(Check{ID: "profiles", UsesHome: true, Run: checkProfiles})
+	r.Add(Check{ID: ProfileDocsCheck, UsesHome: true, Run: checkProfileDocs})
 	r.Add(Check{ID: "leak_check", UsesHome: true, Run: checkLeak})
 	r.Add(Check{ID: SandboxCheck, Run: checkSandbox})
 	r.Add(Check{ID: NewerReleaseCheck, UsesHome: true, NotRun: newerReleaseNotRun, Run: checkNewerRelease})
 	r.Add(Check{ID: AccountsCheck, UsesHome: true, Run: checkAccounts})
+	r.Add(Check{ID: SignInCheck, UsesHome: true, Run: checkSignIns})
 	r.Add(Check{ID: "worktree.clean", RunOnly: true, Run: checkCleanWorktree})
 	r.Add(Check{ID: RequiredChecksCheck, RunOnly: true, Run: checkRequiredChecks})
 	r.Add(Check{ID: ContractsCheck, RunOnly: true, Run: checkContracts})

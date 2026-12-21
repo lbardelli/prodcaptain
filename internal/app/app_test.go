@@ -204,8 +204,11 @@ func TestDoctorLeakCheck(t *testing.T) {
 func TestDoctor(t *testing.T) {
 	t.Parallel()
 	bin := t.TempDir()
+	// Claude Code and Codex also answer their sign-in status: signed in with
+	// a subscription.
+	signedIn := map[string]string{"claude": `*"auth status"*) echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit 0;;`, "codex": `*"login status"*) echo 'Logged in using ChatGPT'; exit 0;;`}
 	stub := func(name, version string) {
-		writeFiles(t, bin, map[string]string{name: "#!/bin/sh\necho '" + version + "'\n"})
+		writeFiles(t, bin, map[string]string{name: "#!/bin/sh\ncase \"$*\" in " + signedIn[name] + " esac\necho '" + version + "'\n"})
 		if err := os.Chmod(filepath.Join(bin, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -227,6 +230,7 @@ func TestDoctor(t *testing.T) {
 	doctorCmd := func(args ...string) (int, string, string) {
 		var stdout, stderr bytes.Buffer
 		code := run(append([]string{"doctor"}, args...), &stdout, &stderr, env{goos: "darwin", goarch: "arm64", getenv: func(k string) string { return vars[k] }, dir: dir,
+			environ: func() []string { return nil }, // no API-billing variable, whatever this machine sets
 			sandboxSelfTest: func(context.Context) ([]sandbox.Boundary, error) {
 				return []sandbox.Boundary{{Name: "network", Held: true}}, nil
 			}})
@@ -261,13 +265,14 @@ func TestDoctor(t *testing.T) {
 		}
 	}
 	want := map[string]string{"platform": "ok", "home": "ok", "tool.git": "ok", "tool.gh": "ok", "tool.claude": "ok", "tool.codex": "problem", "tool.node": "warning",
-		"gh.auth": "ok", "gh.project": "ok", "profiles": "warning", "leak_check": "warning", "sandbox": "ok", "cli.newer_release": "ok", "accounts": "ok"}
+		"gh.auth": "ok", "gh.project": "ok", "profiles": "warning", "leak_check": "warning", "sandbox": "ok", "cli.newer_release": "ok", "accounts": "ok",
+		"cli.unused": "ok", "api_keys": "ok", "skills": "ok", "profiles.documents": "ok", "accounts.signin": "ok"}
 	if rep.Problems != 1 || !reflect.DeepEqual(statuses, want) {
 		t.Errorf("checks %v with %d problems; want %v with 1", statuses, rep.Problems, want)
 	}
 
 	code, stdout, stderr := doctorCmd()
-	if code != 1 || !strings.Contains(stdout, "problem  tool.codex: codex not found on PATH, and ProdCaptain has no copy\n           fix: install Codex") || !strings.Contains(stderr, "("+KindSetupProblem+")") {
+	if code != 1 || !strings.Contains(stdout, "problem  tool.codex: codex not found on PATH, and ProdCaptain has no copy\n           fix: prodcaptain install-cli codex") || !strings.Contains(stderr, "("+KindSetupProblem+")") {
 		t.Errorf("codex missing: exit %d, stdout %q, stderr %q; want the problem and its fix", code, stdout, stderr)
 	}
 

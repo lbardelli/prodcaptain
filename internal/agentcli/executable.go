@@ -18,6 +18,10 @@ import (
 // versions).
 var executableVars = map[string]string{"claude": "PRODCAPTAIN_CLAUDE", "codex": "PRODCAPTAIN_CODEX"}
 
+// OverrideVariable is the variable that names the program run in place of
+// the agent CLI called name, or "" for another program.
+func OverrideVariable(name string) string { return executableVars[name] }
+
 // InstallFile is the record install-cli writes in each version folder it
 // installs. A version folder without it is not an installed copy.
 const InstallFile = "install.json"

@@ -264,8 +264,8 @@ func CheckCommand(ctx context.Context, provider string) string {
 // prompt.
 type reference struct{ path, text string }
 
-// requirement is one entry of a skill's requires front matter.
-type requirement struct {
+// Requirement is one entry of a skill's requires front matter.
+type Requirement struct {
 	Path     string `yaml:"path"`
 	Optional bool   `yaml:"optional"`
 }
@@ -276,7 +276,7 @@ type requirement struct {
 // one is left out. Other requires entries (scripts, files of other skills or
 // of the project) are not the skill's references, and are not inlined.
 func references(dir string, skillText []byte) (refs []reference, absent []string, err error) {
-	reqs, err := requires(skillText)
+	reqs, err := Requires(skillText)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -303,14 +303,28 @@ func references(dir string, skillText []byte) (refs []reference, absent []string
 	return refs, absent, nil
 }
 
-// requires reads the requires list of a SKILL.md's front matter. Only that
-// key is parsed: the other keys are free text, which need not be valid YAML.
-func requires(skillText []byte) ([]requirement, error) {
+// FrontMatter is a SKILL.md's front matter: the lines between its first
+// line, "---", and the next line that is exactly "---". ok is false without
+// both, so a line such as "---note" never closes it.
+func FrontMatter(skillText []byte) (front string, ok bool) {
 	rest, ok := strings.CutPrefix(strings.ReplaceAll(string(skillText), "\r\n", "\n"), "---\n")
 	if !ok {
-		return nil, nil
+		return "", false
 	}
-	front, _, ok := strings.Cut(rest, "\n---")
+	var lines []string
+	for _, line := range strings.SplitAfter(rest, "\n") {
+		if strings.TrimSuffix(line, "\n") == "---" {
+			return strings.Join(lines, "\n"), true
+		}
+		lines = append(lines, strings.TrimSuffix(line, "\n"))
+	}
+	return "", false
+}
+
+// Requires reads the requires list of a SKILL.md's front matter. Only that
+// key is parsed: the other keys are free text, which need not be valid YAML.
+func Requires(skillText []byte) ([]Requirement, error) {
+	front, ok := FrontMatter(skillText)
 	if !ok {
 		return nil, nil
 	}
@@ -325,7 +339,7 @@ func requires(skillText []byte) ([]requirement, error) {
 		}
 	}
 	var doc struct {
-		Requires []requirement `yaml:"requires"`
+		Requires []Requirement `yaml:"requires"`
 	}
 	if err := yaml.Unmarshal([]byte(strings.Join(block, "\n")), &doc); err != nil {
 		return nil, fmt.Errorf("the front matter's requires: %w", err)

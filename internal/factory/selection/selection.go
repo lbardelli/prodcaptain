@@ -149,6 +149,9 @@ type BillingError struct {
 	Provider string
 	Reason   string
 	Next     string
+	// NoStatus marks a status command that ran without giving a status
+	// document: signing in can't fix it, only another CLI build can.
+	NoStatus bool
 }
 
 func (e *BillingError) Error() string {
@@ -198,7 +201,7 @@ func CheckBillingOn(ctx context.Context, provider string, env, account []string,
 		// A document that doesn't say loggedIn is no sign-in, and signing in
 		// wouldn't add the field.
 		if json.Unmarshal([]byte(stdout), &st) != nil || st.LoggedIn == nil {
-			return nil, &BillingError{Provider: Claude, Reason: fmt.Sprintf("`claude auth status` exited %d without a status document that says loggedIn: %s", exit, firstLine(stdout, stderr)), Next: "update Claude Code, then sign in with `claude auth login`"}
+			return nil, &BillingError{Provider: Claude, Reason: fmt.Sprintf("`claude auth status` exited %d without a status document that says loggedIn: %s", exit, firstLine(stdout, stderr)), Next: "update Claude Code, then sign in with `claude auth login`", NoStatus: true}
 		}
 		method := st.AuthMethod
 		if method == "" {
@@ -215,6 +218,12 @@ func CheckBillingOn(ctx context.Context, provider string, env, account []string,
 		exit, stdout, stderr, err := status(ctx, child, Codex, "login", "status")
 		if err != nil {
 			return nil, fmt.Errorf("billing check for codex: run `codex login status`: %w", err)
+		}
+		// Codex reports a sign-in state as "Logged in using …" or "Not logged
+		// in". Anything else, such as an unknown command, is no state, and
+		// signing in wouldn't change it.
+		if out := stdout + "\n" + stderr; !strings.Contains(out, "Logged in using") && !strings.Contains(out, "Not logged in") {
+			return nil, &BillingError{Provider: Codex, Reason: fmt.Sprintf("`codex login status` exited %d without a sign-in state: %s", exit, firstLine(stdout, stderr)), Next: "update Codex, then sign in with `codex login`", NoStatus: true}
 		}
 		if allowAPIBilling && exit != 0 {
 			return nil, &BillingError{Provider: Codex, Reason: fmt.Sprintf("Codex is not signed in (`codex login status` exited %d: %s)", exit, firstLine(stdout, stderr)), Next: "sign in with `codex login`, or store an API key with `codex login --with-api-key`: a key's variable alone is no sign-in"}
