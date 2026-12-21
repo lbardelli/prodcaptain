@@ -668,9 +668,10 @@ func unused(home string, pins map[string]agentcli.Pin, keep map[string]bool) ([]
 
 // BadPinsError is an unfinished run whose pins file is missing or not valid
 // JSON. Nothing can say which CLI copies it uses, and it can't be resumed:
-// abandoning it is what clears it.
+// abandoning it is what clears it, once it is no longer running (Running).
 type BadPinsError struct {
 	Run, File string
+	Running   bool
 	Err       error
 }
 
@@ -696,7 +697,7 @@ func InUse(home string) (map[string]bool, error) {
 		if err != nil && !errors.Is(err, fs.ErrPermission) {
 			// A missing or invalid pins file: the run can't go on, as
 			// resuming it reads its pins (BadPinsError).
-			return nil, &BadPinsError{Run: info.ID, File: filepath.Join(info.Dir, profile.PinsFile), Err: err}
+			return nil, &BadPinsError{Run: info.ID, File: filepath.Join(info.Dir, profile.PinsFile), Running: info.Status == runs.Running, Err: err}
 		}
 		if err != nil {
 			return nil, fmt.Errorf("run %s: %w", info.ID, err)

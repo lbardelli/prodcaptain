@@ -58,8 +58,13 @@ func checkUnusedCLIs(_ context.Context, e Env) Result {
 	}
 	var bad *install.BadPinsError
 	if errors.As(err, &bad) {
-		return problem(StatusWarning, "couldn't list the unused copies under "+cli+": "+bad.Error()+". The run can't be resumed without its pins",
-			"prodcaptain abandon "+bad.Run)
+		// A running run can't be abandoned: stop it first, and the next
+		// doctor gives abandon.
+		msg, fix := ". The run can't be resumed without its pins", "prodcaptain abandon "+bad.Run
+		if bad.Running {
+			msg, fix = ". The run can't be resumed without its pins, and it is running: stop it, then abandon it", "prodcaptain stop "+bad.Run
+		}
+		return problem(StatusWarning, "couldn't list the unused copies under "+cli+": "+bad.Error()+msg, fix)
 	}
 	if err != nil {
 		return problem(StatusWarning, "couldn't list the unused copies under "+cli+": "+err.Error(),
@@ -107,6 +112,16 @@ func checkSignIns(ctx context.Context, e Env) Result {
 		// unsetting the override that selects it.
 		cli := tool{name: a.Provider, pin: agentcli.Pins[a.Provider].Version, fix: InstallCLIFix(a.Provider)}
 		resolved, resolveErr := agentcli.Resolve(ctx, a.Provider, e.Getenv)
+		// A build problem's fix changes the CLI a run launches: the override's
+		// or the pinned install's (cli.fixFor), or, for ProdCaptain's own copy,
+		// which install-cli takes as installed while its install.json is
+		// there, that record removed first, so install-cli replaces it.
+		buildFix, buildAt := cli.fixFor(e), cli.selectedBy(e)
+		if resolveErr == nil && resolved.Source == agentcli.SourceProdCaptain {
+			record := filepath.Join(agentcli.VersionDir(agentcli.Home(e.Getenv), a.Provider, cli.pin), agentcli.InstallFile)
+			buildFix = "rm " + record + " && " + InstallCLIFix(a.Provider)
+			buildAt = " (ProdCaptain's copy at " + resolved.Path + ")"
+		}
 		switch {
 		case a.N > 1 && !agentcli.MultiAccount(a.Provider):
 			d.Status, d.Detail = StatusSkipped, "refused until the pinned CLI is qualified for several accounts: the accounts check reports it"
@@ -129,19 +144,16 @@ func checkSignIns(ctx context.Context, e Env) Result {
 				// Signing in fixes only a sign-in the CLI reported; a CLI
 				// that gives no status document needs the pinned build.
 				fix := fmt.Sprintf("prodcaptain account login %s %d", a.Provider, a.N)
-				if be.NoStatus {
-					fix = cli.fixFor(e)
-				}
 				msg := name + ": " + be.Reason
 				if be.NoStatus {
-					// A build problem: name the override that selects it.
-					msg = name + cli.selectedBy(e) + ": " + be.Reason
+					// A build problem: name what selects the build.
+					fix, msg = buildFix, name+buildAt+": "+be.Reason
 				}
 				d.Status, d.Detail = StatusProblem, be.Reason
 				res.Problems = append(res.Problems, Problem{Message: msg, Fix: fix})
 			case err != nil:
 				d.Status, d.Detail = StatusProblem, err.Error()
-				res.Problems = append(res.Problems, Problem{Message: name + cli.selectedBy(e) + ": " + err.Error(), Fix: cli.fixFor(e)})
+				res.Problems = append(res.Problems, Problem{Message: name + buildAt + ": " + err.Error(), Fix: buildFix})
 			default:
 				d.Status = StatusOK
 			}

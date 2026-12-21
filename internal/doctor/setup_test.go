@@ -11,6 +11,7 @@ import (
 	"testing/fstest"
 
 	"prodcaptain/internal/agentcli"
+	"prodcaptain/internal/engine/runlock"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -247,6 +248,24 @@ func TestUnusedCLIsCheck(t *testing.T) {
 			t.Errorf("pins %s: %+v; want a warning naming the run and its pins, fixed by prodcaptain abandon %s", name, r, run.ID)
 		}
 	}
+	// While its driver holds its lock the run is running, which abandon
+	// refuses: the fix is to stop it (R4-1). Once the driver ends, as stop
+	// makes it, the fix is abandon again. (The test holds the lock itself,
+	// so it releases it rather than run stop, which would signal the holder.)
+	if pid, err := runlock.Acquire(runDir); err != nil || pid != 0 {
+		t.Fatalf("hold the run's lock: %d, %v", pid, err)
+	}
+	if r := checkUnusedCLIs(context.Background(), e); r.Status != StatusWarning || len(r.Problems) != 1 || r.Problems[0].Fix != "prodcaptain stop "+run.ID ||
+		!strings.Contains(r.Summary, "it is running: stop it, then abandon it") {
+		t.Errorf("pins missing, run running: %+v; want a warning fixed by prodcaptain stop %s", r, run.ID)
+	}
+	if _, err := runs.Abandon(runDir); err == nil {
+		t.Fatal("abandon of a running run succeeded; the test needs it refused")
+	}
+	runlock.Delete(runDir)
+	if r := checkUnusedCLIs(context.Background(), e); r.Status != StatusWarning || len(r.Problems) != 1 || r.Problems[0].Fix != "prodcaptain abandon "+run.ID {
+		t.Errorf("pins missing, run no longer running: %+v; want prodcaptain abandon %s", r, run.ID)
+	}
 	if _, err := runs.Abandon(runDir); err != nil {
 		t.Fatal(err)
 	}
@@ -307,6 +326,33 @@ func TestSignInCheck(t *testing.T) {
 	if r := checkSignIns(context.Background(), e); r.Status != StatusProblem || r.Problems[0].Fix != "unset PRODCAPTAIN_CLAUDE" ||
 		!strings.HasPrefix(r.Problems[0].Message, "claude 1 (selected by PRODCAPTAIN_CLAUDE="+overridden+"): ") {
 		t.Errorf("an override with no status document: %+v; want a problem naming PRODCAPTAIN_CLAUDE=%s, fixed by unsetting it", r, overridden)
+	}
+
+	// ProdCaptain's own copy, reporting its pin but with no status document:
+	// install-cli takes it as installed while its install.json is there, so
+	// the fix removes that record first, and install-cli then replaces the
+	// copy (R4-2; TestInstallReplacesABrokenCopyAndCleansCrashedTempFolders
+	// covers the replacement). With the record gone, the copy is no longer
+	// the CLI a run launches.
+	e = testEnv(t, t.TempDir())
+	e.Environ = func() []string { return nil }
+	copyDir := agentcli.VersionDir(e.Home, "claude", PinnedClaudeVersion)
+	if err := os.MkdirAll(copyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	signInStub(t, copyDir, "claude", PinnedClaudeVersion+" (Claude Code)", "unknown command: auth", 0)
+	record := filepath.Join(copyDir, agentcli.InstallFile)
+	write(t, copyDir, map[string]string{agentcli.InstallFile: "{}\n"})
+	r = checkSignIns(context.Background(), e)
+	if r.Status != StatusProblem || len(r.Problems) != 1 || r.Problems[0].Fix != "rm "+record+" && prodcaptain install-cli claude" ||
+		!strings.HasPrefix(r.Problems[0].Message, "claude 1 (ProdCaptain's copy at "+filepath.Join(copyDir, "claude")+"): ") {
+		t.Errorf("ProdCaptain's copy with no status document: %+v; want a problem naming the copy, fixed by removing %s and reinstalling", r, record)
+	}
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkSignIns(context.Background(), e); r.Status != StatusOK || !strings.HasPrefix(r.Summary, "claude 1: not checked") {
+		t.Errorf("after removing %s: %+v; want the copy no longer used", record, r)
 	}
 
 	// An account whose CLI isn't installed is not asked; tool.<cli> reports it.
