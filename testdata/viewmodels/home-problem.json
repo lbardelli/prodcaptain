@@ -257,7 +257,12 @@
               {
                 "name": "class",
                 "required": false,
-                "default": "edit"
+                "default": "edit",
+                "choices": [
+                  "edit",
+                  "read-only",
+                  "interactive"
+                ]
               },
               {
                 "name": "args",
@@ -341,7 +346,12 @@
                   {
                     "name": "class",
                     "required": false,
-                    "default": "edit"
+                    "default": "edit",
+                    "choices": [
+                      "edit",
+                      "read-only",
+                      "interactive"
+                    ]
                   },
                   {
                     "name": "args",

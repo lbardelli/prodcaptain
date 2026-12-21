@@ -133,6 +133,10 @@
           "label": "discuss",
           "state": "stopped",
           "role": "implementer",
+          "agent": {
+            "provider": "claude",
+            "account": 1
+          },
           "badges": [
             "interactive"
           ],
@@ -145,6 +149,7 @@
           "to": "discuss"
         }
       ]
-    }
+    },
+    "variables": []
   }
 }

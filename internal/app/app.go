@@ -104,7 +104,7 @@ const usage = `usage:
   prodcaptain runs [--json]
   prodcaptain status <run> [--follow] [--graph] [--json]
   prodcaptain watch --json   (one JSON line per change: runs_changed, run_event, config_changed, after a first runs_changed once it has looked; until stdin closes or its parent dies)
-  prodcaptain stop|resume|rerun|abandon <run> [--json]   (resume and rerun also take --wait and --foreground; resume also --from <node>)
+  prodcaptain stop|resume|rerun|abandon <run> [--json]   (resume and rerun also take --wait and --foreground; resume also --from <node>, --role <role>, --provider <provider>, --model <model> and --account <n>)
   prodcaptain resume <run> --attach [--json]   (in a terminal: runs the interactive step the run waits at, then its driver continues the run)
   prodcaptain step complete [--json]   (run by the agent of an interactive step)
   prodcaptain check <id> [--json]   (run by an implementing agent: one check, in the sandbox; not delivery evidence)

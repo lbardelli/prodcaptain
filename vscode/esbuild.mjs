@@ -1,6 +1,7 @@
 // Builds the extension's two bundles (ADR-007): the shim, Node/CJS for VS
 // Code's extension host, with the vscode module left to the host; and the
-// webview, browser/IIFE, with React in it, which the panel loads from dist/.
+// webview, browser/IIFE, with React in it, which the panel loads from dist/,
+// with the styles it imports beside it in webview.css.
 import { build } from 'esbuild';
 
 await Promise.all([

@@ -92,6 +92,39 @@
         "argv": [
           "resume",
           "run-stopped"
+        ],
+        "params": [
+          {
+            "name": "role",
+            "required": false,
+            "choices": [
+              "challenger",
+              "designer",
+              "drafter",
+              "implementer",
+              "reviewer",
+              "verifier"
+            ]
+          },
+          {
+            "name": "provider",
+            "required": false,
+            "choices": [
+              "claude",
+              "codex"
+            ]
+          },
+          {
+            "name": "model",
+            "required": false
+          },
+          {
+            "name": "account",
+            "required": false,
+            "choices": [
+              "1"
+            ]
+          }
         ]
       },
       {
@@ -206,6 +239,10 @@
           "label": "implement",
           "state": "done",
           "role": "implementer",
+          "agent": {
+            "provider": "claude",
+            "account": 1
+          },
           "badges": [],
           "actions": []
         },
@@ -225,6 +262,10 @@
           "kind": "builtin",
           "label": "run-checks",
           "state": "done",
+          "last_run": {
+            "outcome": "success",
+            "duration_ms": 0
+          },
           "badges": [
             "checks.run"
           ],
@@ -237,6 +278,10 @@
           "kind": "builtin",
           "label": "repair-gate",
           "state": "done",
+          "last_run": {
+            "outcome": "success",
+            "duration_ms": 0
+          },
           "badges": [
             "checks.repair"
           ],
@@ -370,6 +415,10 @@
           "label": "review",
           "state": "done",
           "role": "reviewer",
+          "agent": {
+            "provider": "codex",
+            "account": 1
+          },
           "badges": [
             "read-only"
           ],
@@ -429,6 +478,10 @@
           "label": "challenge",
           "state": "done",
           "role": "challenger",
+          "agent": {
+            "provider": "claude",
+            "account": 1
+          },
           "badges": [
             "read-only"
           ],
@@ -510,6 +563,10 @@
           "label": "remediate",
           "state": "pending",
           "role": "implementer",
+          "agent": {
+            "provider": "claude",
+            "account": 1
+          },
           "badges": [],
           "actions": []
         },
@@ -685,6 +742,10 @@
           "label": "verify",
           "state": "pending",
           "role": "verifier",
+          "agent": {
+            "provider": "claude",
+            "account": 1
+          },
           "badges": [
             "read-only"
           ],
@@ -945,6 +1006,7 @@
           "to": "release"
         }
       ]
-    }
+    },
+    "variables": []
   }
 }

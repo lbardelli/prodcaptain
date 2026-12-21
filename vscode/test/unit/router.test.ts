@@ -15,6 +15,8 @@ describe('router', () => {
       { type: 'action', argv: ['run', 'w'], params: { n: 1 } },
       { type: 'exec', argv: ['stop', 'r1'] },
       { type: 'navigate', route: { screen: 'shell' } },
+      { type: 'pick', kind: 'repos' },
+      { type: 'pick' },
       { type: 'navigate', route: { screen: 'run', runId: '--json' } },
       { type: 'navigate', route: { screen: 'run' } },
       'stop r1',
@@ -32,6 +34,8 @@ describe('router', () => {
     assert.deepEqual(parseMessage({ type: 'ready' }), { type: 'ready' });
     const nav = parseMessage({ type: 'navigate', route: { screen: 'run', runId: 'r1' } });
     assert.deepEqual(nav, { type: 'navigate', route: { screen: 'run', runId: 'r1' } });
+    const pick = parseMessage({ type: 'pick', kind: 'issues' });
+    assert.deepEqual(pick.type === 'pick' && toArgv(pick.request), ['pick', 'issues', '--json']);
     assert.deepEqual(toArgv(snapshotRequest({ screen: 'run', runId: 'r1' })), ['status', 'r1', '--graph', '--json']);
     assert.deepEqual(toArgv(snapshotRequest({ screen: 'home' })), ['home', '--json']);
     assert.deepEqual(toArgv(snapshotRequest({ screen: 'config' })), ['config', 'get', '--json']);

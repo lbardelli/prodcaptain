@@ -10,29 +10,9 @@ import { request, Request } from '../../src/commandTable';
 import type { Api, RunRefresh } from '../../src/extension';
 import { PanelManager } from '../../src/panel';
 import { Envelope, parseEnvelope } from '../../src/runner';
+import { api, until } from './support';
 
 const binary = process.env.PRODCAPTAIN_TEST_BINARY ?? '';
-
-async function api(): Promise<Api> {
-  const ext = vscode.extensions.getExtension<Api>('prodcaptain.prodcaptain');
-  assert.ok(ext, 'the extension is not installed in the test host');
-  return ext.activate();
-}
-
-/** Waits until cond holds, polling, for at most ms. */
-async function until<T>(cond: () => T | undefined | false, ms = 30000): Promise<T> {
-  const end = Date.now() + ms;
-  for (;;) {
-    const v = cond();
-    if (v) {
-      return v;
-    }
-    if (Date.now() > end) {
-      throw new Error('timed out');
-    }
-    await new Promise((r) => setTimeout(r, 50));
-  }
-}
 
 /** Settles the next time event fires; fails after ms. */
 function next<T>(event: vscode.Event<T>, what: string, ms = 30000): Promise<T> {
@@ -201,13 +181,14 @@ describe('extension against a real prodcaptain', function () {
     // again, at the start and again once the new watch's first line says it
     // has noted what is there, so no change in between is lost.
     const first = await until(() => w.pid);
+    const restarts = w.recentRestarts;
     // Nothing is being read, so the reads a watch start asks for begin at once.
     await idle(a);
     let spawnRead = startedBeforeLine(a, a.homeReadsStarted, a.panel.snapshotsStarted, 'runs_changed', "the restarted watch's first line");
     let readyRead = readAfterLine(a, 'runs_changed', "the restarted watch's first line");
     process.kill(first, 'SIGKILL');
     const second = await until(() => (w.pid !== undefined && w.pid !== first ? w.pid : undefined));
-    assert.equal(w.recentRestarts, 1);
+    assert.equal(w.recentRestarts, restarts + 1);
     await spawnRead;
     await readyRead;
 
@@ -270,7 +251,7 @@ describe('extension against a real prodcaptain', function () {
     await p.handleMessage({ type: 'action', argv: ['internal', 'drive'], id: 3 });
     const outcomes = p.posted.filter((m) => m.type !== 'snapshot');
     assert.deepEqual(
-      outcomes.map((m) => [m.type, m.type === 'snapshot-failed' ? undefined : m.id]),
+      outcomes.map((m) => [m.type, 'id' in m ? m.id : undefined]),
       [
         ['result', 1],
         ['failed', 2],
@@ -293,8 +274,8 @@ describe('extension against a real prodcaptain', function () {
     const a = await api();
     await a.ready();
     const opened = next(vscode.window.onDidOpenTerminal, 'the sign-in terminal');
-    // PRODCAPTAIN_CLAUDE is /usr/bin/false in the test host, so the sign-in in
-    // the terminal fails at once instead of starting a real one.
+    // PRODCAPTAIN_CLAUDE is a stub in the test host, so the sign-in in the
+    // terminal fails at once instead of starting a real one.
     const env = await a.act(request('account-login', { provider: 'claude', n: '1' }));
     assert.equal(env.error, undefined, JSON.stringify(env));
     const spec = (env.result as { terminal: { shellPath: string; shellArgs: string[] } }).terminal;

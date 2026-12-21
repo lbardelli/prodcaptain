@@ -1,9 +1,9 @@
-// The webview draws Home and Config from the view models Go recorded in
+// The webview draws Home, Config and Run from the view models Go recorded in
 // testdata/viewmodels, and sends only what they give: every message it posts
 // passes the shim's router, and every action is a view model's argv or a
 // config set of a key the config view names (P22).
 import * as assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { JSDOM } from 'jsdom';
 import { act } from 'react';
@@ -11,7 +11,8 @@ import type { Root } from 'react-dom/client';
 import { toArgv } from '../../src/commandTable';
 import { parseMessage } from '../../src/router';
 import { App } from '../../webview/App';
-import type { CheckResult, ConfigView, Envelope, HomeView, PanelMessage, Route, WebviewMessage } from '../../webview/protocol';
+import { place } from '../../webview/layout';
+import type { Action, CheckResult, ConfigView, Envelope, HomeView, PanelMessage, Route, RunView, WebviewMessage } from '../../webview/protocol';
 
 // The recorded view models, from out/test/unit.
 const viewModels = join(__dirname, '..', '..', '..', '..', 'testdata', 'viewmodels');
@@ -53,6 +54,25 @@ function mount(): Mounted {
   return m;
 }
 
+/** Shows the recorded run in state, status-<state>.json. */
+function showRun(state: string): { m: Mounted; view: RunView } {
+  const m = mount();
+  const envelope = fixture(`status-${state}`);
+  const view = envelope.result as RunView;
+  deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope });
+  return { m, view };
+}
+
+/** Picks a node on the canvas, as a click does. */
+function pick(m: Mounted, id: string): void {
+  click(m.container.querySelector(`.react-flow__node[data-id="${id}"]`)!);
+}
+
+/** The IDs of the enabled actions drawn inside selector. */
+function enabled(m: Mounted, selector: string): string[] {
+  return all(m, `${selector} button[data-action]:not(:disabled)`).map((b) => b.getAttribute('data-action')!);
+}
+
 /** Unmounts m, as VS Code does to a hidden webview, which loads again when shown. */
 function unmount(m: Mounted): void {
   act(() => m.root.unmount());
@@ -84,6 +104,14 @@ function type(input: HTMLInputElement, value: string): void {
     const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!;
     setter.call(input, value);
     input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  });
+}
+
+/** Chooses value in a React-controlled select. */
+function choose(select: HTMLSelectElement, value: string): void {
+  act(() => {
+    select.value = value;
+    select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
   });
 }
 
@@ -123,12 +151,24 @@ function spawned(msg: unknown): string[] {
   return parsed.type === 'action' ? toArgv(parsed.request) : [];
 }
 
-describe('webview', () => {
+describe('webview', function () {
+  // Each case draws whole screens; a busy machine takes longer than mocha's 2 s.
+  this.timeout(20000);
+
   before(() => {
-    dom = new JSDOM('<!DOCTYPE html><body></body>');
+    dom = new JSDOM('<!DOCTYPE html><body></body>', { pretendToBeVisual: true });
     globals.window = dom.window;
     globals.document = dom.window.document;
     globals.IS_REACT_ACT_ENVIRONMENT = true;
+    // React Flow draws in animation frames, and measures its nodes with a
+    // ResizeObserver, which jsdom lacks as it has no layout to measure.
+    globals.requestAnimationFrame = dom.window.requestAnimationFrame;
+    globals.cancelAnimationFrame = dom.window.cancelAnimationFrame;
+    globals.ResizeObserver = class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    };
     createRoot = (require('react-dom/client') as typeof import('react-dom/client')).createRoot;
   });
 
@@ -143,6 +183,9 @@ describe('webview', () => {
     delete globals.window;
     delete globals.document;
     delete globals.IS_REACT_ACT_ENVIRONMENT;
+    delete globals.requestAnimationFrame;
+    delete globals.cancelAnimationFrame;
+    delete globals.ResizeObserver;
     dom.window.close();
   });
 
@@ -241,7 +284,7 @@ describe('webview', () => {
     const m = show('home', 'home');
     const card = m.container.querySelector('[data-workflow="develop-issue"]')!;
     type(card.querySelector('input[name="issue"]') as HTMLInputElement, '47');
-    submit(card.querySelector('form.run-form')!);
+    submit(card.querySelector('form')!);
     const sent = actions(m);
     assert.deepEqual(sent, [{ type: 'action', argv: ['run', 'develop-issue'], params: { issue: '47' } }]);
     assert.deepEqual(spawned(sent[0]), ['run', 'develop-issue', 'issue=47', '--json']);
@@ -413,5 +456,166 @@ describe('webview', () => {
     // A new snapshot draws its screen again.
     deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: fixture('home') });
     assert.ok(all(m, 'button.run').length > 0);
+  });
+
+  // Every recorded `status --graph`, one per status J5.1 names.
+  const runStates = readdirSync(viewModels).flatMap((f) => /^status-(.+)\.json$/.exec(f)?.[1] ?? []);
+
+  describe('allowedActions', () => {
+    it('has a recorded run for every status', () => {
+      const statuses = new Set(runStates.map((s) => (fixture(`status-${s}`).result as RunView).status));
+      for (const s of ['running', 'approval', 'form', 'terminal', 'blocked', 'quota', 'stopped', 'interrupted', 'failed', 'completed', 'abandoned']) {
+        assert.ok(statuses.has(s), `no recorded ${s} run`);
+      }
+    });
+
+    for (const state of runStates) {
+      it(`enables exactly the actions status-${state}.json allows, in the top bar and on each node`, () => {
+        const { m, view } = showRun(state);
+        const ids = (actions: Action[]) => actions.map((a) => a.id).sort();
+        // With no node picked, only the run's own actions.
+        assert.deepEqual(enabled(m, '.top-bar').sort(), ids(view.allowed));
+        assert.deepEqual(enabled(m, '.node-panel'), []);
+        for (const node of view.graph.nodes) {
+          pick(m, node.id);
+          const want = [...ids(view.allowed), ...ids(node.actions)].sort();
+          assert.deepEqual(enabled(m, '.top-bar').sort(), want, `${node.id}: the top bar`);
+          assert.deepEqual(enabled(m, '.node-panel').sort(), want, `${node.id}: the node panel`);
+        }
+        assert.deepEqual(actions(m), []);
+      });
+    }
+  });
+
+  it("runs each allowed action as exactly its argv, from the top bar and the node panel, one at a time", () => {
+    for (const state of ['running', 'stopped', 'completed']) {
+      const { m, view } = showRun(state);
+      const node = view.graph.nodes.find((n) => n.actions.length > 0) ?? view.graph.nodes[0];
+      pick(m, node.id);
+      for (const place of ['.top-bar', '.node-panel']) {
+        for (const a of [...view.allowed, ...node.actions]) {
+          const before = actions(m).length;
+          click(m.container.querySelector(`${place} [data-action="${a.id}"]`)!);
+          if (a.id === 'abandon') {
+            // Abandon asks first: nothing is sent until it is confirmed.
+            assert.equal(actions(m).length, before);
+            click(m.container.querySelector(`${place} button.keep`)!);
+            assert.equal(actions(m).length, before);
+            click(m.container.querySelector(`${place} [data-action="abandon"]`)!);
+            click(m.container.querySelector(`${place} button.confirm-abandon`)!);
+          }
+          assert.deepEqual(actions(m).slice(before), [{ type: 'action', argv: a.argv }], `${state} ${place} ${a.id}`);
+          // Until its outcome comes, no other action can be sent.
+          assert.deepEqual(enabled(m, '.run-screen'), [], `${state} ${place} ${a.id}: waiting`);
+          deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
+        }
+      }
+    }
+  });
+
+  for (const state of runStates) {
+    it(`draws every step of status-${state}.json with its state and badges`, () => {
+      const { m, view } = showRun(state);
+      const drawn = all(m, '.step');
+      assert.deepEqual(drawn.map((d) => d.getAttribute('data-step')).sort(), view.graph.nodes.map((n) => n.id).sort());
+      for (const n of view.graph.nodes) {
+        const el = drawn.find((d) => d.getAttribute('data-step') === n.id)!;
+        assert.equal(el.querySelector('.step-state')?.textContent, n.state, n.id);
+        const badges = [...el.querySelectorAll('.badge')].map((b) => b.textContent);
+        for (const b of n.badges) {
+          assert.ok(badges.includes(b), `${n.id} has the badge ${b}`);
+        }
+      }
+    });
+  }
+
+  it("draws a loop's pass and repairs, and what the picked node ran on and how it ended", () => {
+    // The interrupted run is in its check loop's first pass, with its repair.
+    const { m } = showRun('interrupted');
+    const checks = m.container.querySelector('.step[data-step="checks"]')!;
+    assert.deepEqual([...checks.querySelectorAll('.badge')].map((b) => b.textContent), ['pass 1 of 6', 'repair 1 of 2']);
+
+    // What the picked node ran on and how it ended, through a refresh too.
+    const failed = showRun('failed');
+    pick(failed.m, 'implement');
+    const fact = (name: string) => failed.m.container.querySelector(`.node-panel [data-fact="${name}"] dd`)?.textContent;
+    const facts = () => ['Role', 'CLI', 'Model', 'Account', 'Last run', 'Tokens'].map(fact);
+    const want = ['implementer', 'claude', 'opus', '1', 'success in 1 min 1 s', '1200 in, 300 out'];
+    assert.deepEqual(facts(), want);
+    deliver({ type: 'snapshot', route: { screen: 'run', runId: failed.view.run_id }, envelope: fixture('status-failed') });
+    assert.deepEqual(facts(), want);
+    assert.ok(failed.m.container.querySelector('.top-bar')?.textContent?.includes(failed.view.reason!));
+  });
+
+  it('places every step inside its container, apart from the others in it', () => {
+    const { nodes } = (fixture('status-interrupted').result as RunView).graph;
+    const boxes = place((fixture('status-interrupted').result as RunView).graph);
+    for (const n of nodes) {
+      const b = boxes.get(n.id)!;
+      const parent = n.parent ? boxes.get(n.parent)! : undefined;
+      assert.ok(b.x >= 0 && b.y >= 0, `${n.id} starts inside its container`);
+      assert.ok(!parent || (b.x + b.width <= parent.width && b.y + b.height <= parent.height), `${n.id} ends inside its container`);
+      for (const o of nodes) {
+        const c = boxes.get(o.id)!;
+        const apart = b.x + b.width <= c.x || c.x + c.width <= b.x || b.y + b.height <= c.y || c.y + c.height <= b.y;
+        assert.ok(o.id === n.id || o.parent !== n.parent || apart, `${n.id} and ${o.id} overlap`);
+      }
+    }
+  });
+
+  it("shows the run's parameters and captured values, and the skill's output", () => {
+    const { m, view } = showRun('failed');
+    const value = (name: string) => m.container.querySelector(`[data-variable="${name}"] pre`)?.textContent;
+    assert.equal(value('issue'), view.params!.issue);
+    assert.deepEqual(JSON.parse(value('opened')!), { number: '8' });
+    assert.equal(value('scope'), "the review's");
+    assert.equal(m.container.querySelector('.run-output'), null, 'no output yet');
+    const done = fixture('status-completed');
+    (done.result as RunView).summary = { handoff: { summary: 'Read the code.', operator_actions: ['read it'] } };
+    deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: done });
+    assert.match(m.container.querySelector('.run-output')?.textContent ?? '', /Read the code\..*read it/);
+  });
+
+  it('resumes on another role, provider, model or account with only the values given', () => {
+    const { m } = showRun('stopped');
+    pick(m, 'review/review');
+    const form = m.container.querySelector('.resume-with form')!;
+    choose(form.querySelector('select[name="role"]') as HTMLSelectElement, 'reviewer');
+    type(form.querySelector('input[name="model"]') as HTMLInputElement, 'opus');
+    submit(form);
+    const sent = actions(m);
+    assert.deepEqual(sent, [{ type: 'action', argv: ['resume', 'run-stopped'], params: { role: 'reviewer', model: 'opus' } }]);
+    assert.deepEqual(spawned(sent[0]), ['resume', 'run-stopped', '--role=reviewer', '--model=opus', '--json']);
+    // At an interactive step resume opens a terminal, and takes no change.
+    const terminal = showRun('terminal');
+    pick(terminal.m, 'discuss');
+    assert.equal(terminal.m.container.querySelector('.resume-with'), null);
+  });
+
+  it("launches a workflow on an issue picked from GitHub's open ones, once", () => {
+    const m = show('home', 'home');
+    const card = m.container.querySelector('[data-workflow="develop-issue"]')!;
+    const picker = () => card.querySelector('.picker')!;
+    click(picker().querySelector('button.pick')!);
+    assert.deepEqual(m.posted[m.posted.length - 1], { type: 'pick', kind: 'issues' });
+    // A list that can't be read says why, and can be asked for again.
+    deliver({ type: 'picked', kind: 'issues', envelope: { v: 1, error: { kind: 'github_error', message: 'gh could not read', next: 'gh auth login' } } });
+    assert.equal(picker().querySelector('[role="alert"]')?.textContent, 'gh could not read Next: gh auth login');
+    click(picker().querySelector('button.pick')!);
+    deliver({ type: 'picked', kind: 'issues', envelope: fixture('pick-issues') });
+    choose(picker().querySelector('select')!, '9');
+    submit(card.querySelector('form')!);
+    submit(card.querySelector('form')!); // a second click before the outcome
+    assert.deepEqual(actions(m), [{ type: 'action', argv: ['run', 'develop-issue'], params: { issue: '9' } }]);
+  });
+
+  it('launches a skill from the choices Go gives (J10.1)', () => {
+    const m = show('home', 'home');
+    const form = m.container.querySelector('[data-workflow="run-skill"] form')!;
+    choose(form.querySelector('select[name="skill"]') as HTMLSelectElement, 'code-review');
+    assert.equal((form.querySelector('select[name="class"]') as HTMLSelectElement).value, 'edit', "the workflow's default");
+    choose(form.querySelector('select[name="class"]') as HTMLSelectElement, 'read-only');
+    submit(form);
+    assert.deepEqual(actions(m), [{ type: 'action', argv: ['run', 'run-skill'], params: { skill: 'code-review', class: 'read-only', schema: 'handoff' } }]);
   });
 });

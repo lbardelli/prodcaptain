@@ -1,35 +1,67 @@
 // The extension's integration tests (@vscode/test-cli): VS Code runs them
 // with the extension loaded, against a real prodcaptain binary built from this
-// checkout, with its own ProdCaptain home and an empty workspace.
+// checkout, with its own ProdCaptain home and a workspace that is a project's
+// checkout. A stub stands in for Claude Code, so a run goes end to end
+// without an agent. The tests click the real webview through VS Code's
+// debugging port, on this Mac only.
 import { defineConfig } from '@vscode/test-cli';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const root = mkdtempSync(join(tmpdir(), 'prodcaptain-vscode-test-'));
+// The real path, as git names a checkout.
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'prodcaptain-vscode-test-')));
 const bin = join(root, 'bin');
 const home = join(root, 'home');
 const workspace = join(root, 'workspace');
-for (const d of [bin, home, workspace]) {
+const work = join(root, 'claude');
+for (const d of [bin, join(home, 'projects'), join(home, 'state'), workspace, work]) {
   mkdirSync(d, { recursive: true });
 }
 execFileSync('go', ['build', '-o', join(bin, 'prodcaptain'), './cmd/prodcaptain'], { cwd: resolve(here, '..'), stdio: 'inherit' });
+
+const claude = join(bin, 'claude-stub');
+writeFileSync(claude, `#!${process.execPath}\nconst WORK = ${JSON.stringify(work)};\n${readFileSync(join(here, 'test', 'integration', 'claude.cjs'), 'utf8')}`);
+chmodSync(claude, 0o755);
+
+writeFileSync(join(workspace, 'notes.md'), 'notes\n');
+const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd: workspace });
+git('init', '-q');
+git('add', '-A');
+git('commit', '-q', '-m', 'first');
+const profile = { version: 1, id: 'demo', worktree: workspace, lifecycle: 'inception', context: { docs: [] }, checks: [] };
+writeFileSync(join(home, 'projects', 'demo.json'), JSON.stringify(profile));
+// The newest releases, as found now, so no run start asks a vendor.
+const found = { version: '0.0.1', checked_at: new Date().toISOString() };
+writeFileSync(join(home, 'state', 'cli-releases.json'), JSON.stringify({ releases: { claude: found, codex: found } }));
+
+/** A port that is free now. */
+const port = await new Promise((done) => {
+  const s = createServer().listen(0, '127.0.0.1', () => {
+    const { port } = s.address();
+    s.close(() => done(port));
+  });
+});
 
 export default defineConfig({
   files: 'out/test/integration/**/*.test.js',
   version: '1.100.0',
   workspaceFolder: workspace,
+  launchArgs: [`--remote-debugging-port=${port}`],
   env: {
     PRODCAPTAIN_HOME: home,
     PRODCAPTAIN_TEST_BINARY: join(bin, 'prodcaptain'),
+    PRODCAPTAIN_TEST_CLAUDE: work,
+    PRODCAPTAIN_TEST_DEBUG_PORT: String(port),
     // The binary is found on PATH, as an installed one would be. PATH holds
-    // only it and the system folders, and the agent CLIs are /usr/bin/false,
-    // so a sign-in terminal a test opens can't start a real sign-in.
+    // only it and the system folders, and the agent CLIs are stubs, so a
+    // sign-in terminal a test opens can't start a real sign-in.
     PATH: [bin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(delimiter),
-    PRODCAPTAIN_CLAUDE: '/usr/bin/false',
+    PRODCAPTAIN_CLAUDE: claude,
     PRODCAPTAIN_CODEX: '/usr/bin/false',
   },
   mocha: { ui: 'bdd', timeout: 120000 },

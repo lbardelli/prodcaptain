@@ -3,10 +3,14 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
+	"prodcaptain/internal/accounts"
 	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/engine/loader"
@@ -34,6 +38,15 @@ type graphView struct {
 	runView
 	Allowed []action `json:"allowed"`
 	Graph   runGraph `json:"graph"`
+	// Variables are the values the run's steps captured, as the steps at its
+	// position read them, by name.
+	Variables []runVariable `json:"variables"`
+}
+
+// runVariable is one captured value: a string, a list, or a map of strings.
+type runVariable struct {
+	Name  string `json:"name"`
+	Value any    `json:"value"`
 }
 
 // runGraph is the run's workflow as nodes and edges: every step at every
@@ -58,6 +71,10 @@ type graphNode struct {
 	// status.
 	State string `json:"state"`
 	Role  string `json:"role,omitempty"`
+	// Agent is what an agent step runs on, and LastRun how the step's last
+	// run ended.
+	Agent   *nodeAgent   `json:"agent,omitempty"`
+	LastRun *nodeLastRun `json:"last_run,omitempty"`
 	// Iteration is the pass a loop at the run's position is in, from 1, and
 	// Budget the passes it may run.
 	Iteration *int        `json:"iteration,omitempty"`
@@ -74,6 +91,25 @@ type nodeRepair struct {
 	Phase    string `json:"phase"`
 }
 
+// nodeAgent is the agent CLI an agent step started on or, before it has
+// started, the one the run's pins give its role. An empty model or effort is
+// the CLI's default. Account is 0 when the run has moved to another account
+// since the step ended, as nothing tells which of them the step ran on.
+type nodeAgent struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
+	Account  int    `json:"account,omitempty"`
+}
+
+// nodeLastRun is how a step's last run ended, as the event log records it.
+type nodeLastRun struct {
+	Outcome    string `json:"outcome"`
+	DurationMS int64  `json:"duration_ms"`
+	// Tokens are the ones its agent used, when its CLI reported them.
+	Tokens *model.TokenTotals `json:"tokens,omitempty"`
+}
+
 // graphEdge joins a step to the next one in its container.
 type graphEdge struct {
 	From string `json:"from"`
@@ -85,7 +121,13 @@ type graphEdge struct {
 // log is read as that observation found it, so the graph, the status and the
 // actions show one moment of the run.
 func (a *app) graphView(view runView, dir string, state model.RunState) (graphView, error) {
-	g := graphView{runView: view, Allowed: runActions(view.ID, view.Actions)}
+	g := graphView{runView: view, Allowed: runActions(view.ID, view.Actions), Variables: variables(&state)}
+	for i := range g.Allowed {
+		// An interactive step resumes in a terminal, which takes no change.
+		if g.Allowed[i].ID == runs.ActionResume && (view.Park == nil || view.Park.Kind != model.ParkTerminal) {
+			g.Allowed[i].Params = resumeParams(view.Pins)
+		}
+	}
 	file := state.WorkflowFile
 	if file == "" { // the run has not started
 		file = filepath.Join(dir, stateio.SnapshotDir, filepath.FromSlash(view.WorkflowFile))
@@ -105,6 +147,7 @@ func (a *app) graphView(view runView, dir string, state model.RunState) (graphVi
 	if err := positionRole(&g.Graph, dir, &state, b.completed); err != nil {
 		return g, err
 	}
+	nodeAgents(&g.Graph, view.Pins, state.AgentRuns)
 	// A log that says the run completed, before its state could, leaves no
 	// position to go back to; one that can't be parsed says nothing.
 	ended, err := audit.LatestRunCompleted(bytes.NewReader(log))
@@ -135,6 +178,71 @@ func positionRole(g *runGraph, dir string, state *model.RunState, completed bool
 		}
 	}
 	return nil
+}
+
+// resumeParams are the changes a resume may make (J5.3): a role of the
+// run's, the provider and model it runs on, and the account of the incomplete
+// step. Which of them go together is for resume to say.
+func resumeParams(pins profile.Pins) []actionParam {
+	var numbers []string
+	for _, provider := range accounts.Providers {
+		for _, acct := range pins.AccountOrder(provider) {
+			if n := strconv.Itoa(acct.N); !slices.Contains(numbers, n) {
+				numbers = append(numbers, n)
+			}
+		}
+	}
+	slices.Sort(numbers)
+	return []actionParam{
+		{Name: "role", Choices: slices.Sorted(maps.Keys(pins.Roles))},
+		{Name: "provider", Choices: accounts.Providers},
+		{Name: "model"},
+		{Name: "account", Choices: numbers},
+	}
+}
+
+// variables are the captured values at the run's position: a step inside a
+// container reads its own scope's value before the container's.
+func variables(state *model.RunState) []runVariable {
+	values := map[string]model.CapturedValue{}
+	for n := positionOf(state); n != nil; n = n.Child {
+		maps.Copy(values, n.CapturedVariables)
+	}
+	out := make([]runVariable, 0, len(values))
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		out = append(out, runVariable{Name: name, Value: values[name].AuditValue()})
+	}
+	return out
+}
+
+// nodeAgents sets the agent of each agent step: the one it last started on,
+// which ran holds by the step's path, unless the run has gone back before it;
+// else the one its role is pinned to, with every later change.
+func nodeAgents(g *runGraph, pins profile.Pins, ran map[string]model.AgentRun) {
+	roles := pins.Effective().Roles
+	for i := range g.Nodes {
+		n := &g.Nodes[i]
+		if n.Kind != "agent" {
+			continue
+		}
+		run, started := ran[n.ID]
+		if started = started && n.State != nodePending; !started {
+			pin, ok := roles[n.Role]
+			if !ok {
+				continue
+			}
+			run = model.AgentRun{Role: n.Role, CLI: pin.Provider, Model: pin.Model}
+		}
+		agent := nodeAgent{Provider: run.CLI, Model: run.Model}
+		if pin := roles[run.Role]; pin.Provider == run.CLI {
+			agent.Effort = pin.Effort
+		}
+		moved := slices.ContainsFunc(pins.Changes, func(c profile.PinChange) bool { return c.Key == profile.AccountKey(run.CLI) })
+		if !moved || n.State != nodeDone {
+			agent.Account = pins.Account(run.CLI).N
+		}
+		n.Agent = &agent
+	}
 }
 
 // rerunActions offers resume --from on each read-only node the run can go
@@ -210,6 +318,7 @@ type stepEnds []stepEnd
 type stepEnd struct {
 	path    []audit.PathStep
 	skipped bool
+	run     nodeLastRun
 }
 
 func stepEndsOf(log []byte) stepEnds {
@@ -217,10 +326,40 @@ func stepEndsOf(log []byte) stepEnds {
 	for line := range bytes.Lines(log) {
 		// A line that can't be parsed, such as one being written, says nothing.
 		if r, err := audit.ParseRecord(line); err == nil && r.Type == audit.EventStepEnd {
-			ends = append(ends, stepEnd{path: r.Steps(), skipped: r.Data["outcome"] == string(exec.OutcomeSkipped)})
+			end := stepEnd{path: r.Steps(), skipped: r.Data["outcome"] == string(exec.OutcomeSkipped)}
+			end.run = lastRunOf(r.Data)
+			ends = append(ends, end)
 		}
 	}
 	return ends
+}
+
+// lastRunOf reads how a step's run ended from its step_end event.
+func lastRunOf(data map[string]any) nodeLastRun {
+	var end struct {
+		nodeLastRun
+		Usage struct {
+			Totals *model.TokenTotals `json:"token_totals"`
+		} `json:"usage"`
+	}
+	raw, err := json.Marshal(data)
+	if err != nil || json.Unmarshal(raw, &end) != nil {
+		return nodeLastRun{} // an event of another shape gives nothing
+	}
+	end.Tokens = end.Usage.Totals
+	return end.nodeLastRun
+}
+
+// lastRun is how the step at path last ended, in whatever pass of the loops
+// it is in; nil when it never ran.
+func (e stepEnds) lastRun(path []audit.PathStep) *nodeLastRun {
+	sameStep := func(a, b audit.PathStep) bool { return a.ID == b.ID }
+	for _, end := range slices.Backward(e) {
+		if !end.skipped && end.run.Outcome != "" && slices.EqualFunc(end.path, path, sameStep) {
+			return &end.run
+		}
+	}
+	return nil
 }
 
 // skipped reports whether the step at path was skipped the last time it ended.
@@ -280,6 +419,7 @@ func (b *graphBuilder) scope(steps []model.Step, file string, path []audit.PathS
 		n := graphNode{ID: id, Step: s.ID, Parent: parent, Kind: s.StepType(), Label: label(s), Role: s.Agent, Badges: badges(s), Actions: []action{}}
 		childPhase := before
 		here := audit.PathStep{ID: s.ID, Iteration: -1}
+		n.LastRun = b.ends.lastRun(append(slices.Clone(path), here))
 		switch {
 		case p == skipped || i > reached:
 			n.State, childPhase = nodeSkipped, skipped

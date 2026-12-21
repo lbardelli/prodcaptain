@@ -190,6 +190,10 @@
           "label": "implement",
           "state": "running",
           "role": "implementer",
+          "agent": {
+            "provider": "claude",
+            "account": 1
+          },
           "badges": [],
           "actions": []
         },
@@ -354,6 +358,10 @@
           "label": "review",
           "state": "pending",
           "role": "reviewer",
+          "agent": {
+            "provider": "codex",
+            "account": 1
+          },
           "badges": [
             "read-only"
           ],
@@ -403,6 +411,10 @@
           "label": "challenge",
           "state": "pending",
           "role": "challenger",
+          "agent": {
+            "provider": "claude",
+            "account": 1
+          },
           "badges": [
             "read-only"
           ],
@@ -474,6 +486,10 @@
           "label": "remediate",
           "state": "pending",
           "role": "implementer",
+          "agent": {
+            "provider": "claude",
+            "account": 1
+          },
           "badges": [],
           "actions": []
         },
@@ -649,6 +665,10 @@
           "label": "verify",
           "state": "pending",
           "role": "verifier",
+          "agent": {
+            "provider": "claude",
+            "account": 1
+          },
           "badges": [
             "read-only"
           ],
@@ -909,6 +929,7 @@
           "to": "release"
         }
       ]
-    }
+    },
+    "variables": []
   }
 }

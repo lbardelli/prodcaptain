@@ -25,10 +25,16 @@ export type PanelMessage =
   | { type: 'snapshot'; route: Route; envelope: Envelope }
   /** The route's read failed, so there is no snapshot of it to draw. */
   | { type: 'snapshot-failed'; route: Route; message: string }
+  /** A picker's list, or why it could not be read. */
+  | { type: 'picked'; kind: string; envelope: Envelope }
+  | { type: 'pick-failed'; kind: string; message: string }
   /** An action's outcome, each with the id the action carried, if any. */
   | { type: 'result'; envelope: Envelope; id?: number }
   | { type: 'refused'; message: string; id?: number }
   | { type: 'failed'; message: string; id?: number };
+
+/** The commands of the table that start a new run, which their envelope names. */
+const STARTS_RUN = ['run', 'rerun'];
 
 /** The id field of an outcome: the action's id, or nothing. */
 function withId(id: number | undefined): { id?: number } {
@@ -126,9 +132,23 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
         this.route = msg.route;
         await this.sendSnapshot();
         return;
+      case 'pick':
+        try {
+          await this.post({ type: 'picked', kind: msg.kind, envelope: await this.host.read(msg.request) });
+        } catch (e) {
+          await this.post({ type: 'pick-failed', kind: msg.kind, message: (e as Error).message });
+        }
+        return;
       case 'action':
         try {
-          await this.post({ type: 'result', envelope: await this.host.act(msg.request), ...withId(msg.id) });
+          const from = this.route;
+          const envelope = await this.host.act(msg.request);
+          await this.post({ type: 'result', envelope, ...withId(msg.id) });
+          // A new run opens on its canvas, unless the operator has gone to
+          // another screen meanwhile.
+          if (STARTS_RUN.includes(msg.request.spec.id) && !envelope.error && envelope.run_id && this.route === from) {
+            this.route = parseRoute({ screen: 'run', runId: envelope.run_id });
+          }
         } catch (e) {
           await this.post({ type: 'failed', message: (e as Error).message, ...withId(msg.id) });
         }
@@ -151,8 +171,8 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
 
   private attach(panel: vscode.WebviewPanel): void {
     this.panel = panel;
-    const script = panel.webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview.js'));
-    panel.webview.html = html(randomBytes(16).toString('base64'), panel.webview.cspSource, script.toString());
+    const dist = (name: string) => panel.webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'dist', name)).toString();
+    panel.webview.html = html(randomBytes(16).toString('base64'), panel.webview.cspSource, dist('webview.js'), dist('webview.css'));
     panel.webview.onDidReceiveMessage((m) => {
       this.handleMessage(m).catch((e: Error) => this.host.log(`webview message failed: ${e.message}`));
     });
@@ -194,11 +214,11 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
 }
 
 /**
- * The webview's page: a nonce-based CSP, the styles, and the React bundle
- * (dist/webview.js), which draws the screens from the snapshots the shim
+ * The webview's page: a nonce-based CSP, the styles, with the canvas's
+ * (dist/webview.css), and the React bundle (dist/webview.js), which draws the screens from the snapshots the shim
  * posts. Nothing else loads: localResourceRoots is dist/ only.
  */
-function html(nonce: string, cspSource: string, script: string): string {
+function html(nonce: string, cspSource: string, script: string, styles: string): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -206,6 +226,7 @@ function html(nonce: string, cspSource: string, script: string): string {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${cspSource}; style-src ${cspSource} 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ProdCaptain</title>
+<link rel="stylesheet" href="${styles}">
 <style nonce="${nonce}">
 body { font-family: var(--vscode-font-family); color: var(--vscode-foreground); }
 nav button { margin-right: 4px; }

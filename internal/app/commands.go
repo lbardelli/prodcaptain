@@ -74,14 +74,14 @@ func isCommand(argv []string) bool {
 
 // action is something a view model allows now: the CLI command that does it,
 // as its arguments after the binary and without --json. The extension runs
-// exactly this argv, adding a value for each name in Params as
-// --<name>=<value> or <name>=<value> (Params' own form says which), and
-// disables every action a view model doesn't list.
+// exactly this argv, adding a value for each name in Params, and disables
+// every action a view model doesn't list.
 type action struct {
 	ID   string   `json:"id"`
 	Argv []string `json:"argv"`
 	// Params are the values the operator gives before the command runs:
-	// each workflow parameter of a run action, as <name>=<value>.
+	// each workflow parameter of a run action, as <name>=<value>, and each
+	// change a resume may make (J5.3), as --<name>=<value>.
 	Params []actionParam `json:"params,omitempty"`
 }
 
@@ -90,6 +90,11 @@ type actionParam struct {
 	Name     string `json:"name"`
 	Required bool   `json:"required"`
 	Default  string `json:"default,omitempty"`
+	// Choices are the values it takes, when they are known.
+	Choices []string `json:"choices,omitempty"`
+	// Pick is the picker that lists its values, each by its number:
+	// `prodcaptain pick <pick>`.
+	Pick string `json:"pick,omitempty"`
 }
 
 // runActions are the actions a run's status allows (runs.Info.Actions), each
