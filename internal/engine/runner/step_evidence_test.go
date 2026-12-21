@@ -77,7 +77,7 @@ printf '%s\n' '{"type":"thread.started","thread_id":"repair"}' '{"type":"item.co
 	_ = os.WriteFile(filepath.Join(bin, "codex"), []byte(stub), 0o700)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("EVIDENCE_SESSION", session)
-	workflowFile, _ := filepath.Abs("../testdata/step-evidence-v1.0.yaml")
+	workflowFile := filepath.Join(testdataDir, "step-evidence-v1.0.yaml")
 	workflow, err := loader.LoadWorkflow(workflowFile, loader.Options{})
 	if err != nil {
 		t.Fatal(err)

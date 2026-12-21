@@ -554,10 +554,7 @@ func TestPrepareRun_PersistsAgentOverride(t *testing.T) {
 
 func TestPrepareRunPersistsIntakeHandoffAndPrepareResumeRestoresProvenance(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	workflowPath, err := filepath.Abs(filepath.Join("..", "testdata", "intake-handoff-reference-v1.0.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	workflowPath := filepath.Join(testdataDir, "intake-handoff-reference-v1.0.yaml")
 	workflow, err := loader.LoadWorkflow(workflowPath, loader.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -747,10 +744,7 @@ steps:
 }
 
 func TestRunWorkflowInterpolatesEmptyIntakeHandoff(t *testing.T) {
-	workflowPath, err := filepath.Abs(filepath.Join("..", "testdata", "intake-handoff-reference-v1.0.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	workflowPath := filepath.Join(testdataDir, "intake-handoff-reference-v1.0.yaml")
 	workflow, err := loader.LoadWorkflow(workflowPath, loader.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -1024,10 +1018,7 @@ func TestPrepareResume_MissingDefinitionUsesSuccessfulAuditCompletion(t *testing
 // A resumed run must interpolate the value its original invocation had.
 func TestResumeKeepsOriginalHandoffContents(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	workflowPath, err := filepath.Abs(filepath.Join("..", "testdata", "intake-handoff-reference-v1.0.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	workflowPath := filepath.Join(testdataDir, "intake-handoff-reference-v1.0.yaml")
 	workflow, err := loader.LoadWorkflow(workflowPath, loader.Options{})
 	if err != nil {
 		t.Fatal(err)

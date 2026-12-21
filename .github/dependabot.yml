@@ -18,6 +18,10 @@ updates:
       # Stays at engines.vscode's version: vsce refuses to package the
       # extension when these types are newer than the VS Code it supports.
       - dependency-name: "@types/vscode"
+      # ADR-007 pins @xyflow/react 12.x: the move to 13 is deliberate, never
+      # a grouped update (13.1.0 broke the webview's types).
+      - dependency-name: "@xyflow/react"
+        update-types: ["version-update:semver-major"]
     groups:
       npm-packages:
         patterns:
