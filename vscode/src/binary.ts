@@ -1,10 +1,11 @@
 // Finds the prodcaptain binary and checks that it speaks this extension's
-// envelope: the prodcaptain.path setting, then PATH, then ~/.local/bin.
+// envelope and has the commands it reads: the prodcaptain.path setting, then
+// PATH, then ~/.local/bin.
 import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
-import { request } from './commandTable';
-import { CommandFailure, ENVELOPE_VERSION, Runner } from './runner';
+import { request, toArgv } from './commandTable';
+import { CommandFailure, ENVELOPE_VERSION, execFile, parseEnvelope, Runner } from './runner';
 
 export type Located =
   | { status: 'ok'; binary: string; version: string }
@@ -57,7 +58,28 @@ export function find(setting: string | undefined, pathEnv: string | undefined, h
   return { problem: 'no prodcaptain binary on PATH or in ~/.local/bin, and the prodcaptain.path setting is empty' };
 }
 
-/** Finds the binary and checks it with `prodcaptain version --json`. */
+/**
+ * Whether the binary has no watch command: it answers an unknown command
+ * with invalid_input and its usage text. watch is the newest command the
+ * extension reads, so a binary that has it has the others too. A watch whose
+ * stdin is closed, as here, only starts and ends; how it fails otherwise is
+ * not a mismatch.
+ */
+async function lacksWatch(binary: string, cwd: string): Promise<boolean> {
+  const out = await execFile(binary, toArgv(request('watch')), cwd);
+  try {
+    const { error } = parseEnvelope(out);
+    return error?.kind === 'invalid_input' && error.message.startsWith('usage:');
+  } catch {
+    return false; // no single envelope: it ran
+  }
+}
+
+/**
+ * Finds the binary and checks it with `prodcaptain version --json`, and that it
+ * is not one from before the commands the extension reads: the envelope
+ * version is the same in both.
+ */
 export async function locate(setting: string | undefined, pathEnv: string | undefined, cwd: string, home: string = homedir()): Promise<Located> {
   const f = find(setting, pathEnv, home);
   if (!f.binary) {
@@ -68,6 +90,13 @@ export async function locate(setting: string | undefined, pathEnv: string | unde
     const version = (env.result as { version?: unknown } | undefined)?.version;
     if (env.error || typeof version !== 'string' || version === '') {
       return { status: 'mismatch', binary: f.binary, message: `${f.binary} version --json reported no version${env.error ? `: ${env.error.message}` : ''}` };
+    }
+    if (await lacksWatch(f.binary, cwd)) {
+      return {
+        status: 'mismatch',
+        binary: f.binary,
+        message: `${f.binary} (${version}) is older than this extension and lacks commands it needs. Rebuild or update prodcaptain, then choose Find Again, or run "ProdCaptain: Find the prodcaptain Binary Again"`,
+      };
     }
     return { status: 'ok', binary: f.binary, version };
   } catch (e) {

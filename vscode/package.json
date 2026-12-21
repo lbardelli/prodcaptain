@@ -81,7 +81,7 @@
   "scripts": {
     "build": "node esbuild.mjs",
     "compile": "tsc -p .",
-    "pretest": "npm run compile && npm run build",
+    "pretest": "npm run compile && npm run package",
     "test": "npm run test:unit && npm run test:vscode",
     "test:unit": "mocha --recursive out/test/unit",
     "test:vscode": "vscode-test",
@@ -94,7 +94,7 @@
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@types/vscode": "1.150.0",
+    "@types/vscode": "1.100.0",
     "@vscode/test-cli": "^0.0.16",
     "@vscode/test-electron": "^4.0.0",
     "@vscode/vsce": "^4.1.1",

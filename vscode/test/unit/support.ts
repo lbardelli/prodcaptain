@@ -16,11 +16,18 @@ export function tempDir(): string {
  * argv it received as its result, in the envelope version v.
  */
 export function argvEcho(dir: string, name = 'prodcaptain', v = 1): string {
+  return script(dir, name, `process.stdout.write(JSON.stringify({ v: ${v}, result: { argv: process.argv.slice(2), version: 'test' } }) + '\\n');`);
+}
+
+/** An executable at <dir>/<name> that answers version, and every other command with error. */
+export function onlyVersion(dir: string, name: string, error: { kind: string; message: string }): string {
+  const answers = { version: { v: 1, result: { version: 'test' } }, other: { v: 1, error } };
+  return script(dir, name, `const a = ${JSON.stringify(answers)};\nconsole.log(JSON.stringify(process.argv[2] === 'version' ? a.version : a.other));`);
+}
+
+function script(dir: string, name: string, body: string): string {
   const p = join(dir, name);
-  writeFileSync(
-    p,
-    `#!${process.execPath}\nprocess.stdout.write(JSON.stringify({ v: ${v}, result: { argv: process.argv.slice(2), version: 'test' } }) + '\\n');\n`,
-  );
+  writeFileSync(p, `#!${process.execPath}\n${body}\n`);
   chmodSync(p, 0o755);
   return p;
 }

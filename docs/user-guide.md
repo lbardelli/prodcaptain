@@ -44,7 +44,7 @@ prodcaptain version
 
 It prints `prodcaptain` and the version, which for a source build is the module version Go stamps from the checkout. Add `--json` to any command for one JSON document on stdout, in the form `{"v":1,"result":…}` or `{"v":1,"error":{"kind":…,"message":…}}`; a run command adds `"run_id"`. `prodcaptain watch --json` is the exception: it writes [a line per change](#what-the-vs-code-extension-reads) instead. A command that fails exits with status 1, except `prodcaptain secret-scan`, which has [its own codes](#the-secret-scan).
 
-To update, pull the checkout and run the same `go build` command again.
+To update, pull the checkout and run the same `go build` command again. If you use the VS Code extension, [rebuild it too](#installing-the-vs-code-extension-from-source).
 
 ### Installing the VS Code extension from source
 
@@ -56,9 +56,20 @@ npm --prefix vscode run package
 code --install-extension vscode/dist/prodcaptain.vsix
 ```
 
-Run the same three commands again after you pull. The extension's tests are `npm --prefix vscode test`; they build `prodcaptain` from the checkout and download VS Code 1.100.0 into `vscode/.vscode-test/` the first time.
+To update, pull the checkout, then rebuild both the binary and the extension: the extension runs commands an older `prodcaptain` doesn't have.
 
-The extension looks for the binary in this order: the `prodcaptain.path` setting, then the first `prodcaptain` on the `PATH` VS Code started with, then `~/.local/bin/prodcaptain`. `prodcaptain.path` is read from your user settings only, never from a workspace's. At startup it runs `prodcaptain version --json`. When it finds no binary, or one that answers in another envelope version, it says so and offers **Set prodcaptain.path** and **Find Again**; after you rebuild or move the binary, run **ProdCaptain: Find the prodcaptain Binary Again** from the command palette.
+```sh
+go build -o ~/.local/bin/prodcaptain ./cmd/prodcaptain
+npm --prefix vscode ci
+npm --prefix vscode run package
+code --install-extension vscode/dist/prodcaptain.vsix
+```
+
+If a command fails, stop there: `vscode/dist/prodcaptain.vsix` may be left from an earlier build. Then run **Developer: Reload Window** from the command palette, so that VS Code uses the new build.
+
+The extension's tests are `npm --prefix vscode test`; they build `prodcaptain` from the checkout and download VS Code 1.100.0 into `vscode/.vscode-test/` the first time.
+
+The extension looks for the binary in this order: the `prodcaptain.path` setting, then the first `prodcaptain` on the `PATH` VS Code started with, then `~/.local/bin/prodcaptain`. `prodcaptain.path` is read from your user settings only, never from a workspace's. At startup it runs `prodcaptain version --json`. When it finds no binary, one that answers in another envelope version, or one too old to have the commands it needs, it says so, starts nothing, and offers **Set prodcaptain.path** and **Find Again**. After you rebuild or move the binary, choose **Find Again**, or run **ProdCaptain: Find the prodcaptain Binary Again** from the command palette.
 
 What it does:
 
@@ -333,6 +344,7 @@ prodcaptain profile import ~/.factory/projects/<id>.json --network deps
   | `milestone_runner.quota_retries` | `budgets.quota_retries` |
 
 - **Set the implementer yourself.** `agent_runner_profile` only names a set in Agent Runner's own configuration, which ProdCaptain doesn't read. If that set chose an agent other than the default (Claude Code), set `roles.implementer` and `roles.designer` in the new profile or in your settings.
+- **A profile with no required check can't deliver an issue.** The import accepts one, such as a profile with `"checks": []`, and doesn't warn you, but [`develop-issue`](#delivering-an-issue) then parks as `blocked` before any agent starts. Mark at least one check `"required": true` in the new profile first.
 - **What is refused.** The import writes nothing if the profile has an unknown key, an invalid value or a budget above its ceiling, or if its `worktree` isn't the root of a git checkout. The error names the path, such as `$.remediation_budget`.
 - **A checkout in another folder.** The profile's `worktree` must be the checkout you will run in. If you cloned the project somewhere else, copy the Old Factory profile, set `worktree` to the new folder's full path in the copy, and import the copy.
 - **One profile per checkout.** If another profile already names the same `worktree`, the import is refused and names that file. Delete it first to use the new one.
@@ -457,6 +469,8 @@ With `class=read-only`, the skill runs as your `drafter` role, which may read th
 ```sh
 prodcaptain run develop-issue issue=42
 ```
+
+**This build can't approve a contract yet.** Every contract the issue cites in its `Contract refs` section must be approved, and the command that approves one, `prodcaptain approve`, isn't in this build. A run on an issue that cites a contract parks as `blocked`, and its next action names that command. Until it comes, deliver only issues that cite no contract, in a project whose profile doesn't set `require_contract_approval`: with it, an issue must cite an approved contract.
 
 The run does this:
 
