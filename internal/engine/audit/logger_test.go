@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -54,6 +55,19 @@ func TestBuildPrefix(t *testing.T) {
 		result := BuildPrefix(path, "sub:100%")
 		if expected := "[l%3a0, a%2c b, sub:c%2c d%3a1, sub%3a100%25]"; result != expected {
 			t.Fatalf("expected %q, got %q", expected, result)
+		}
+		// Steps reads the names back.
+		record := Record{Path: prefixPath(result)}
+		if got, want := record.Steps(), []PathStep{{"l:0", -1}, {"a, b", -1}, {"sub:100%", -1}}; !slices.Equal(got, want) {
+			t.Fatalf("Steps() = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("Steps keeps a loop's pass and drops the markers", func(t *testing.T) {
+		path := []NestingInfo{{StepID: "loop", Iteration: intPtr(2), SubWorkflowName: "body"}, {StepID: "check", RepairAttempt: intPtr(1)}}
+		record := Record{Path: prefixPath(BuildPrefix(path, "leaf"))}
+		if got, want := record.Steps(), []PathStep{{"loop", 2}, {"check", -1}, {"leaf", -1}}; !slices.Equal(got, want) {
+			t.Fatalf("Steps() = %v, want %v", got, want)
 		}
 	})
 

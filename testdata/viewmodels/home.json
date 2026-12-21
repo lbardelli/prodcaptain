@@ -303,6 +303,28 @@
         ]
       }
     ],
+    "newer_release": {
+      "id": "cli.newer_release",
+      "status": "ok",
+      "summary": "no newer release than claude 2.1.332, codex 0.177.4",
+      "problems": [],
+      "detail": [
+        {
+          "provider": "claude",
+          "pinned": "2.1.332",
+          "newest": "2.1.332",
+          "checked_at": "2026-01-01T00:00:00Z",
+          "newer": false
+        },
+        {
+          "provider": "codex",
+          "pinned": "0.177.4",
+          "newest": "0.177.4",
+          "checked_at": "2026-01-01T00:00:00Z",
+          "newer": false
+        }
+      ]
+    },
     "sidebar": [
       {
         "id": "workflows",

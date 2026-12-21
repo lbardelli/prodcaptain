@@ -19,8 +19,8 @@ import (
 )
 
 // NewerReleaseCheck is the ID of the check that warns when a newer release of
-// a pinned agent CLI is published (SEC-2). doctor runs it, and so does every
-// run start.
+// a pinned agent CLI is published (SEC-2). doctor runs it, and so do Home and
+// every run start.
 const NewerReleaseCheck = "cli.newer_release"
 
 // ReleaseCheckInterval is how long a version found stays current: the vendors

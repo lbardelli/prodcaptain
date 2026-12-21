@@ -3,6 +3,7 @@ package runs
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/runlock"
 	"prodcaptain/internal/engine/stateio"
@@ -56,6 +58,22 @@ type Info struct {
 
 	driver *model.ProcessIdentity
 	stamp  string // the observation's
+	events int64  // the event log's size at the observation
+}
+
+// EventLog is the run's events.jsonl as the observation that gave i found it:
+// the log only grows, so what a driver has recorded since is left out. It is
+// empty while the run has none.
+func (i Info) EventLog() ([]byte, error) {
+	if i.events == 0 {
+		return nil, nil
+	}
+	f, err := os.Open(filepath.Join(i.Dir, audit.EventsFile)) // #nosec G304 -- the run's own folder
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(io.LimitReader(f, i.events))
 }
 
 // Status works out the status of the run in dir (ADR-002): running while a
@@ -87,6 +105,7 @@ func Observe(dir string) (Info, model.RunState, error) {
 type observation struct {
 	state  model.RunState
 	stamp  string // names the state file read, as stateStamp does
+	events int64  // the event log's size
 	closed bool
 	held   bool
 	pid    int // the lock holder's, as the lock file says
@@ -95,7 +114,7 @@ type observation struct {
 // describe is the run's Info from what its folder says.
 func describe(run Run, dir string, s observation) Info {
 	l := s.state.Lifecycle
-	info := Info{Run: run, Dir: dir, Step: currentStep(&s.state), Reason: l.StatusReason, driver: l.Driver, stamp: s.stamp}
+	info := Info{Run: run, Dir: dir, Step: currentStep(&s.state), Reason: l.StatusReason, driver: l.Driver, stamp: s.stamp, events: s.events}
 	if info.Reason == "" {
 		info.Reason = s.state.FailureReason
 	}
@@ -228,7 +247,8 @@ func stateStamp(dir string) (string, error) {
 	return fmt.Sprintf("%d-%d", stat.Ino, info.ModTime().UnixNano()), nil
 }
 
-// readSnapshot reads the run's state and closed marker, as they are now. The
+// readSnapshot reads the run's state, event log size and closed marker, as
+// they are now. The
 // stamp comes first: a write during the read leaves it older than the state,
 // so a driver given it refuses the run.
 func readSnapshot(dir string) (observation, error) {
@@ -240,8 +260,14 @@ func readSnapshot(dir string) (observation, error) {
 	if err != nil {
 		return observation{}, err
 	}
+	var events int64
+	if log, err := os.Stat(filepath.Join(dir, audit.EventsFile)); err == nil {
+		events = log.Size()
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return observation{}, err
+	}
 	closed, err := runlock.IsClosed(dir)
-	return observation{state: state, stamp: stamp, closed: closed}, err
+	return observation{state: state, stamp: stamp, events: events, closed: closed}, err
 }
 
 // observe reads the run's folder coherently with the run lock. It asks for

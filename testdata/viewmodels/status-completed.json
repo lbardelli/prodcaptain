@@ -425,7 +425,7 @@
           "parent": "review",
           "kind": "loop",
           "label": "remediation",
-          "state": "done",
+          "state": "skipped",
           "badges": [],
           "actions": []
         },
@@ -435,7 +435,7 @@
           "parent": "review/remediation",
           "kind": "builtin",
           "label": "remediation-input",
-          "state": "done",
+          "state": "skipped",
           "badges": [
             "review.prompt"
           ],
@@ -447,7 +447,7 @@
           "parent": "review/remediation",
           "kind": "builtin",
           "label": "remediate-prompt",
-          "state": "done",
+          "state": "skipped",
           "badges": [
             "prompt.compose"
           ],
@@ -459,7 +459,7 @@
           "parent": "review/remediation",
           "kind": "builtin",
           "label": "guard-before",
-          "state": "done",
+          "state": "skipped",
           "badges": [
             "guard.no_git_moves"
           ],
@@ -471,7 +471,7 @@
           "parent": "review/remediation",
           "kind": "agent",
           "label": "remediate",
-          "state": "done",
+          "state": "skipped",
           "role": "implementer",
           "badges": [],
           "actions": []
@@ -482,7 +482,7 @@
           "parent": "review/remediation",
           "kind": "loop",
           "label": "checks",
-          "state": "done",
+          "state": "skipped",
           "badges": [],
           "actions": []
         },
@@ -492,7 +492,7 @@
           "parent": "review/remediation/checks",
           "kind": "builtin",
           "label": "run-checks",
-          "state": "done",
+          "state": "skipped",
           "badges": [
             "checks.run"
           ],
@@ -504,7 +504,7 @@
           "parent": "review/remediation/checks",
           "kind": "builtin",
           "label": "repair-gate",
-          "state": "done",
+          "state": "skipped",
           "badges": [
             "checks.repair"
           ],
@@ -516,7 +516,7 @@
           "parent": "review/remediation/checks",
           "kind": "agent",
           "label": "repair",
-          "state": "done",
+          "state": "skipped",
           "badges": [],
           "actions": []
         },
@@ -526,7 +526,7 @@
           "parent": "review/remediation",
           "kind": "builtin",
           "label": "guard-after",
-          "state": "done",
+          "state": "skipped",
           "badges": [
             "guard.no_git_moves"
           ],
@@ -538,7 +538,7 @@
           "parent": "review/remediation",
           "kind": "builtin",
           "label": "scope",
-          "state": "done",
+          "state": "skipped",
           "badges": [
             "guard.scope"
           ],
@@ -550,7 +550,7 @@
           "parent": "review/remediation",
           "kind": "builtin",
           "label": "handoff",
-          "state": "done",
+          "state": "skipped",
           "badges": [
             "handoff.validate"
           ],
@@ -562,7 +562,7 @@
           "parent": "review/remediation",
           "kind": "builtin",
           "label": "contract-implemented",
-          "state": "done",
+          "state": "skipped",
           "badges": [
             "contract.check"
           ],
@@ -574,7 +574,7 @@
           "parent": "review/remediation",
           "kind": "builtin",
           "label": "remediation-commit",
-          "state": "done",
+          "state": "skipped",
           "badges": [
             "deliver.commit"
           ],
@@ -586,7 +586,7 @@
           "parent": "review/remediation",
           "kind": "builtin",
           "label": "remediation-push",
-          "state": "done",
+          "state": "skipped",
           "badges": [
             "deliver.push"
           ],
@@ -598,7 +598,7 @@
           "parent": "review/remediation",
           "kind": "builtin",
           "label": "remediation-record",
-          "state": "done",
+          "state": "skipped",
           "badges": [
             "review.remediation"
           ],
@@ -610,7 +610,7 @@
           "parent": "review/remediation",
           "kind": "builtin",
           "label": "remediation-comment",
-          "state": "done",
+          "state": "skipped",
           "badges": [
             "comment.post"
           ],
@@ -622,7 +622,7 @@
           "parent": "review/remediation",
           "kind": "builtin",
           "label": "verify-inputs",
-          "state": "done",
+          "state": "skipped",
           "badges": [
             "review.inputs"
           ],
@@ -634,7 +634,7 @@
           "parent": "review/remediation",
           "kind": "builtin",
           "label": "verify-prompt",
-          "state": "done",
+          "state": "skipped",
           "badges": [
             "prompt.compose"
           ],
@@ -646,7 +646,7 @@
           "parent": "review/remediation",
           "kind": "agent",
           "label": "verify",
-          "state": "done",
+          "state": "skipped",
           "role": "verifier",
           "badges": [
             "read-only"
@@ -659,7 +659,7 @@
           "parent": "review/remediation",
           "kind": "builtin",
           "label": "next",
-          "state": "done",
+          "state": "skipped",
           "badges": [
             "review.next"
           ],

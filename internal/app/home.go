@@ -30,7 +30,11 @@ type homeView struct {
 	Progress  homeProgress    `json:"progress"`
 	Journeys  homeJourneys    `json:"journeys"`
 	Workflows []homeWorkflow  `json:"workflows"`
-	Sidebar   []treeItem      `json:"sidebar"`
+	// NewerRelease is the newer-release check's result (SEC-2): a warning
+	// when a vendor has published a newer agent CLI than the pinned one, or
+	// couldn't be asked. It never keeps a workflow from starting.
+	NewerRelease doctor.Result `json:"newer_release"`
+	Sidebar      []treeItem    `json:"sidebar"`
 }
 
 type homeProject struct {
@@ -135,7 +139,7 @@ func (a *app) homeCommand(args []string) (any, error) {
 		}
 		v.Progress.ByWorkflow[r.Workflow][r.Status]++
 	}
-	if v.Workflows, err = a.homeWorkflows(home, worktree, p != nil); err != nil {
+	if v.Workflows, v.NewerRelease, err = a.homeWorkflows(home, worktree, p != nil); err != nil {
 		return nil, err
 	}
 	v.Sidebar = sidebar(v.Workflows, projectRuns)
@@ -161,13 +165,14 @@ func (a *app) checkoutProfile(home string) (*profile.Profile, *doctor.Problem, e
 }
 
 // homeWorkflows evaluates every workflow's prerequisites once, through the
-// registry run start uses, in the project's worktree.
-func (a *app) homeWorkflows(home, worktree string, hasProject bool) ([]homeWorkflow, error) {
+// registry run start uses, in the project's worktree, and with them the
+// newer-release check, which every run start runs too (SEC-2).
+func (a *app) homeWorkflows(home, worktree string, hasProject bool) ([]homeWorkflow, doctor.Result, error) {
 	list, err := runs.Workflows(a.env.content)
 	if err != nil {
-		return nil, err
+		return nil, doctor.Result{}, err
 	}
-	var ids []string
+	ids := []string{doctor.NewerReleaseCheck}
 	for _, w := range list {
 		for _, id := range w.Prerequisites {
 			if !slices.Contains(ids, id) {
@@ -175,15 +180,13 @@ func (a *app) homeWorkflows(home, worktree string, hasProject bool) ([]homeWorkf
 			}
 		}
 	}
+	rep, err := doctor.Default.Prerequisites(context.Background(), a.doctorEnv(home, worktree), ids)
+	if err != nil {
+		return nil, doctor.Result{}, errf(KindInvalidInput, "%v", err)
+	}
 	results := map[string]doctor.Result{}
-	if len(ids) > 0 {
-		rep, err := doctor.Default.Prerequisites(context.Background(), a.doctorEnv(home, worktree), ids)
-		if err != nil {
-			return nil, errf(KindInvalidInput, "%v", err)
-		}
-		for _, r := range rep.Checks {
-			results[r.ID] = r
-		}
+	for _, r := range rep.Checks {
+		results[r.ID] = r
 	}
 	out := make([]homeWorkflow, 0, len(list))
 	for _, w := range list {
@@ -204,7 +207,7 @@ func (a *app) homeWorkflows(home, worktree string, hasProject bool) ([]homeWorkf
 		}
 		out = append(out, hw)
 	}
-	return out, nil
+	return out, results[doctor.NewerReleaseCheck], nil
 }
 
 // sidebar is the tree the extension's TreeView shows: the workflows a run
@@ -230,6 +233,9 @@ func (a *app) homeText(v homeView) {
 		a.text("no project: %s; fix: %s", v.Setup.Message, v.Setup.Fix)
 	} else {
 		a.text("project %s (%s), %d runs", v.Project.ID, v.Project.Worktree, v.Progress.Runs)
+	}
+	if v.NewerRelease.Status == doctor.StatusWarning {
+		a.checkResult(v.NewerRelease)
 	}
 	for _, w := range v.Workflows {
 		mark := "✓"

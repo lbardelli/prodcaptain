@@ -7,6 +7,7 @@ import (
 	"flag"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,14 +17,20 @@ import (
 	"syscall"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"prodcaptain"
+	"prodcaptain/internal/agentcli"
+	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/doctor/doctortest"
+	"prodcaptain/internal/engine/audit"
+	"prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/engine/loader"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/ghx/ghtest"
+	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 )
 
@@ -98,7 +105,9 @@ func (w *viewWorld) call(t *testing.T, dir string, args ...string) string {
 func newViewWorld(t *testing.T) *viewWorld {
 	t.Helper()
 	w := &viewWorld{ids: map[string]string{}, paths: map[string]string{}}
-	// ProdCaptain's shipped workflows, the only content the graphs read.
+	// ProdCaptain's shipped workflows, the only content the graphs read: each
+	// status lists the checksum of every file of the run's snapshot, so the
+	// skills would change every recorded graph with each of their edits.
 	mfs := fstest.MapFS{}
 	err := fs.WalkDir(prodcaptain.Content, "workflows", func(p string, e fs.DirEntry, err error) error {
 		if err != nil || e.IsDir() {
@@ -216,6 +225,8 @@ func (w *viewWorld) setState(t *testing.T, name string, dir string, r runs.Run) 
 		park = &model.Park{Kind: model.ParkTerminal, Step: "implement", Reason: "the step is interactive"}
 	case "completed":
 		completed, status = true, model.StatusCompleted
+		// The review accepted no finding, so the remediation was skipped.
+		logEnd(t, dir, []audit.NestingInfo{{StepID: "review", SubWorkflowName: "review-cycle"}}, "remediation", exec.OutcomeSkipped)
 	case "abandoned":
 		pos, status = atSelect(), model.StatusAbandoned
 	}
@@ -233,6 +244,18 @@ func (w *viewWorld) setState(t *testing.T, name string, dir string, r runs.Run) 
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// logEnd records in the event log of the run in dir that a step ended, as the
+// engine does.
+func logEnd(t *testing.T, dir string, nesting []audit.NestingInfo, step string, outcome exec.StepOutcome) {
+	t.Helper()
+	log, err := audit.NewLogger(filepath.Join(dir, audit.EventsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log.Emit(audit.Event{Type: audit.EventStepEnd, Prefix: audit.BuildPrefix(nesting, step), Data: map[string]any{"outcome": string(outcome)}})
+	log.Close()
 }
 
 const journeysDoc = `# Sample — User journeys
@@ -302,7 +325,19 @@ func TestViewModelFixtures(t *testing.T) {
 	record("runs", w.repo, "runs")
 	record("home", w.repo, "home")
 	record("config", w.repo, "config", "get")
-	record("doctor", w.repo, "doctor")
+	// doctor's two answers: a problem, here content without its skills, is an
+	// error with the report in it; the content ProdCaptain ships passes.
+	record("doctor-problem", w.repo, "doctor")
+	shipped := *w
+	shipped.content = prodcaptain.Content
+	got["doctor"] = w.normalize(t, shipped.call(t, w.repo, "doctor"))
+	var report struct {
+		Error  any            `json:"error"`
+		Result *doctor.Report `json:"result"`
+	}
+	if err := json.Unmarshal(got["doctor"], &report); err != nil || report.Error != nil || report.Result == nil || report.Result.Problems != 0 {
+		t.Errorf("doctor on the shipped content = %s (%v); want a result with no problem", got["doctor"], err)
+	}
 	record("account-login", w.repo, "account", "login", "claude", "1")
 
 	// Until attach exists (#45), resume refuses a run at an interactive step;
@@ -502,11 +537,17 @@ func TestCommandTable(t *testing.T) {
 }
 
 // In a checkout no profile names, Home shows no project, the fix that makes
-// one, and every workflow without its run action.
+// one, every workflow without its run action, and the warning of a newer
+// agent CLI release (SEC-2).
 func TestHomeWithoutProfile(t *testing.T) {
 	t.Parallel()
 	repo := gitRepo(t, map[string]string{"a.txt": "a\n"})
 	vars := map[string]string{"HOME": t.TempDir()}
+	bfHome := filepath.Join(vars["HOME"], ".prodcaptain")
+	doctortest.CurrentReleases(t, bfHome) // the newer-release check asks no vendor
+	if err := doctor.RecordReleases(bfHome, map[string]string{"claude": "99.0.1"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	code, stdout, _ := invoke(t, "darwin", "arm64", vars, repo, "home", "--json")
 	d := decode(t, stdout)
 	var v homeView
@@ -515,6 +556,9 @@ func TestHomeWithoutProfile(t *testing.T) {
 	}
 	if v.Project != nil || v.Setup == nil || v.Setup.Fix != "prodcaptain profile import <oldfactory-profile.json>" || len(v.Workflows) == 0 {
 		t.Fatalf("home = %s; want no project, the import fix, and the workflows", stdout)
+	}
+	if r := v.NewerRelease; r.Status != doctor.StatusWarning || !strings.Contains(r.Summary, "claude 99.0.1 (pinned "+agentcli.Pins["claude"].Version+")") {
+		t.Errorf("newer_release = %+v; want the warning naming both versions", r)
 	}
 	for _, w := range v.Workflows {
 		if w.Ready || len(w.Actions) != 0 {
@@ -590,9 +634,10 @@ func checkGraphFixture(t *testing.T, state string) {
 	}
 }
 
-// The graph shows a step the state records as completed as done, with the
-// run resuming after it, never a loop's pass past its budget, and a check
-// loop's repairs against the pinned budgets.check_repair.
+// The graph shows a step the state records as completed as done, or skipped
+// when its log says so, with the run resuming after it, never a loop's pass
+// past its budget, and the check and remediation loops against the pinned
+// budgets their built-ins hold.
 func TestGraphNodeStates(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join("..", "..", "workflows", "develop-issue-v1.0.yaml")
@@ -601,9 +646,22 @@ func TestGraphNodeStates(t *testing.T) {
 		t.Fatal(err)
 	}
 	pass := func(n int) *int { return &n }
+	in := func(steps ...audit.PathStep) []audit.PathStep { return steps }
+	step := func(id string) audit.PathStep { return audit.PathStep{ID: id, Iteration: -1} }
+	remediating := func(index int) *model.NestedStepState {
+		return &model.NestedStepState{StepID: "review", Child: &model.NestedStepState{StepID: "remediation", Iteration: pass(index), Budget: pass(20), Child: &model.NestedStepState{StepID: "verify"}}}
+	}
+	remediationPass := func(want int) func(*testing.T, map[string]graphNode) {
+		return func(t *testing.T, nodes map[string]graphNode) {
+			if n := nodes["review/remediation"]; n.Iteration == nil || *n.Iteration != want || n.Budget == nil || *n.Budget != 2 {
+				t.Errorf("remediation pass %v of %v; want %d of the pinned 2", n.Iteration, n.Budget, want)
+			}
+		}
+	}
 	for _, c := range []struct {
 		name  string
 		pos   *model.NestedStepState
+		ends  stepEnds
 		want  map[string]string // node -> state
 		check func(t *testing.T, nodes map[string]graphNode)
 	}{
@@ -637,11 +695,25 @@ func TestGraphNodeStates(t *testing.T) {
 					t.Errorf("repairs %+v; want 2 of the pinned 3, repairing", r)
 				}
 			}},
+		{name: "a remediation cycle", pos: remediating(0), check: remediationPass(1),
+			want: map[string]string{"review/remediation": runs.Stopped, "review/remediation/remediate": nodeDone, "review/remediation/verify": runs.Stopped}},
+		{name: "a remediation past its last cycle", pos: remediating(2), check: remediationPass(2),
+			want: map[string]string{"review/remediation": runs.Stopped}},
+		{name: "a skipped loop", pos: &model.NestedStepState{StepID: "review", Child: &model.NestedStepState{StepID: "remediation", Completed: true}},
+			ends: stepEnds{{path: in(step("review"), step("select"))}, {path: in(step("review"), step("remediation")), skipped: true}},
+			want: map[string]string{"review": runs.Stopped, "review/select": nodeDone, "review/remediation": nodeSkipped,
+				"review/remediation/remediate": nodeSkipped, "review/remediation/checks/repair": nodeSkipped, "readiness": nodePending}},
+		{name: "a loop skipped before a rewind", pos: &model.NestedStepState{StepID: "readiness"},
+			ends: stepEnds{{path: in(step("review"), step("remediation")), skipped: true}, {path: in(step("review"), step("remediation"))}},
+			want: map[string]string{"review/remediation": nodeDone, "review/remediation/remediate": nodeDone}},
+		{name: "a step skipped in another pass", pos: &model.NestedStepState{StepID: "checks", Iteration: pass(1), Budget: pass(6), Child: &model.NestedStepState{StepID: "repair-gate"}},
+			ends: stepEnds{{path: in(audit.PathStep{ID: "checks", Iteration: 1}, step("run-checks"))}, {path: in(audit.PathStep{ID: "checks", Iteration: 2}, step("run-checks")), skipped: true}},
+			want: map[string]string{"checks/run-checks": nodeDone, "checks/repair-gate": runs.Stopped}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var g runGraph
-			b := graphBuilder{status: runs.Stopped, graph: &g, checkRepair: 3}
-			if err := b.scope(workflow.Steps, file, "", c.pos, active); err != nil {
+			b := graphBuilder{status: runs.Stopped, graph: &g, pins: profile.Pins{Budgets: map[string]int{"check_repair": 3, "remediation": 2}}, ends: c.ends}
+			if err := b.scope(workflow.Steps, file, nil, c.pos, active); err != nil {
 				t.Fatal(err)
 			}
 			nodes := map[string]graphNode{}
@@ -657,5 +729,143 @@ func TestGraphNodeStates(t *testing.T) {
 				c.check(t, nodes)
 			}
 		})
+	}
+}
+
+// The nodes a graph offers to run again come from the observation that gave
+// its status and node states: a resume that moves the run on meanwhile, even
+// to its end, changes none of them, and trying one node changes no other.
+func TestGraphFromOneObservation(t *testing.T) {
+	t.Parallel()
+	w := newViewWorld(t)
+	dir, err := runs.Find(filepath.Join(w.vars["HOME"], ".prodcaptain"), w.ids["failed"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	logEnd(t, dir, nil, "claim", exec.OutcomeSuccess)
+	info, state, err := runs.Observe(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &app{out: io.Discard, errOut: io.Discard, env: w.env(w.repo)}
+	graph := func() string {
+		t.Helper()
+		view, err := a.showRun(info, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, err := a.graphView(view, dir, state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	want := graph()
+	for _, node := range []string{"review/review", "review/challenge"} {
+		if !strings.Contains(want, `"--from","`+node+`"`) {
+			t.Fatalf("the failed run's graph offers no resume --from %s: %s", node, want)
+		}
+	}
+
+	moved := state
+	moved.CurrentStep = model.CurrentStep{Nested: atImplement()}
+	if err := stateio.WriteState(&moved, dir); err != nil {
+		t.Fatal(err)
+	}
+	logEnd(t, dir, nil, "claim", exec.OutcomeSkipped)
+	log, err := audit.NewLogger(filepath.Join(dir, audit.EventsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log.Emit(audit.Event{Type: audit.EventRunEnd, Data: map[string]any{"outcome": "success"}})
+	log.Close()
+	if got := graph(); got != want {
+		t.Errorf("the graph of one observation changed with the run:\n%s\nwant\n%s", got, want)
+	}
+}
+
+// A step the engine skips shows as skipped, with every step inside it,
+// wherever its skip_if is: at the top level, in a group, in a sub-workflow
+// and in a loop, whose last pass counts. The steps that ran show done.
+func TestGraphSkippedSteps(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	repo := gitRepo(t, map[string]string{"a.txt": "a\n"})
+	writeFiles(t, home, map[string]string{"oldfactory.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
+		"context": {"docs": []}, "agent_runner_profile": "default",
+		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60}]}`})
+	vars := map[string]string{"PRODCAPTAIN_HOME": filepath.Join(home, "prodcaptain"), "PATH": "/usr/bin:/bin"}
+	doctortest.CurrentReleases(t, vars["PRODCAPTAIN_HOME"]) // run start asks no vendor
+	content := fstest.MapFS{
+		"workflows/flow-v1.0.yaml": {Data: []byte(`name: flow
+params:
+  - name: go
+steps:
+  - {id: ran, command: "true"}
+  - {id: top, command: "true", skip_if: "{{go}} == no"}
+  - id: group
+    steps:
+      - {id: ran, command: "true"}
+      - {id: member, command: "true", skip_if: "{{go}} == no"}
+  - {id: sub, workflow: sub-v1.0.yaml, params: {go: "{{go}}"}}
+  - id: whole
+    skip_if: "{{go}} == no"
+    loop: {max: 2}
+    steps:
+      - {id: inside, command: "true"}
+  - id: loop
+    loop: {max: 2, as_index: index}
+    steps:
+      - {id: first, command: "true", skip_if: "{{index}} != 0"}
+      - {id: second, command: "true", skip_if: "{{index}} == 0"}
+      - {id: last, command: "echo {{index}}", capture: at, break_if: "{{at}} == 1"}
+`)},
+		"workflows/sub-v1.0.yaml": {Data: []byte(`name: sub
+hidden: true
+params:
+  - name: go
+steps:
+  - {id: ran, command: "true"}
+  - {id: child, command: "true", skip_if: "{{go}} == no"}
+`)},
+	}
+	call := func(args ...string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := run(append(args, "--json"), &stdout, &stderr, env{goos: "darwin", goarch: "arm64", getenv: func(k string) string { return vars[k] }, dir: repo, content: content})
+		if code != 0 {
+			t.Fatalf("%v: exit %d, %s\n%s", args, code, stdout.String(), stderr.String())
+		}
+		return stdout.String()
+	}
+	call("profile", "import", filepath.Join(home, "oldfactory.json"))
+	var started runDoc
+	if err := json.Unmarshal([]byte(call("run", "flow", "go=no", "--foreground")), &started); err != nil {
+		t.Fatal(err)
+	}
+	var v graphView
+	if err := json.Unmarshal(decode(t, call("status", started.RunID, "--graph")).Result, &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.Status != runs.Completed {
+		t.Fatalf("the run is %s, want it completed", v.Status)
+	}
+	got := map[string]string{}
+	for _, n := range v.Graph.Nodes {
+		got[n.ID] = n.State
+	}
+	want := map[string]string{
+		"ran": nodeDone, "top": nodeSkipped,
+		"group": nodeDone, "group/ran": nodeDone, "group/member": nodeSkipped,
+		"sub": nodeDone, "sub/ran": nodeDone, "sub/child": nodeSkipped,
+		"whole": nodeSkipped, "whole/inside": nodeSkipped,
+		"loop": nodeDone, "loop/first": nodeSkipped, "loop/second": nodeDone, "loop/last": nodeDone,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("node states %v, want %v", got, want)
 	}
 }
