@@ -1,0 +1,223 @@
+// The shim's fixed command table (ADR-006): the only prodcaptain commands the
+// extension runs. Every argv it spawns is built here, from a table entry and
+// the values a request gives, so a view model, a webview message or a typed
+// value can never add a command or a flag. Free text never stands alone: it
+// goes in as --flag=value or <name>=<value>, so it reaches the binary as a
+// value even when it starts with "--".
+
+/** One element of a command's argv. */
+export type Part =
+  /** A fixed word: the command, a subcommand or a flag. */
+  | { kind: 'literal'; value: string }
+  /** An ID such as a run, a workflow or an account number: one argv element that never starts with "-". */
+  | { kind: 'word'; name: string; choices?: readonly string[] }
+  /** Free text for a flag, sent as one element: <flag>=<value>. */
+  | { kind: 'value'; flag: string; name: string }
+  /** Free text for a workflow's parameters, each sent as one element: <name>=<value>. */
+  | { kind: 'params' };
+
+export interface CommandSpec {
+  /** The table's own name for the entry. */
+  readonly id: string;
+  readonly parts: readonly Part[];
+}
+
+const lit = (value: string): Part => ({ kind: 'literal', value });
+const word = (name: string, choices?: readonly string[]): Part => ({ kind: 'word', name, choices });
+
+/**
+ * The table. Each entry is a CLI command, as `prodcaptain <argv> --json`; the
+ * runner adds --json. It holds the reads and actions of the architecture's
+ * extension interface, and nothing an agent or the driver runs.
+ */
+export const COMMANDS: readonly CommandSpec[] = [
+  // Reads.
+  { id: 'version', parts: [lit('version')] },
+  { id: 'doctor', parts: [lit('doctor')] },
+  { id: 'home', parts: [lit('home')] },
+  { id: 'runs', parts: [lit('runs')] },
+  { id: 'status-graph', parts: [lit('status'), word('run'), lit('--graph')] },
+  { id: 'config-get', parts: [lit('config'), lit('get')] },
+  { id: 'config-get-key', parts: [lit('config'), lit('get'), word('key')] },
+  { id: 'pick', parts: [lit('pick'), word('kind', ['issues', 'prs', 'milestones'])] },
+  { id: 'watch', parts: [lit('watch')] },
+  // Actions.
+  { id: 'run', parts: [lit('run'), word('workflow'), { kind: 'params' }] },
+  { id: 'stop', parts: [lit('stop'), word('run')] },
+  { id: 'resume', parts: [lit('resume'), word('run')] },
+  { id: 'resume-from', parts: [lit('resume'), word('run'), { kind: 'value', flag: '--from', name: 'node' }] },
+  { id: 'rerun', parts: [lit('rerun'), word('run')] },
+  { id: 'abandon', parts: [lit('abandon'), word('run')] },
+  { id: 'account-login', parts: [lit('account'), lit('login'), word('provider'), word('n')] },
+];
+
+/** A request the table accepted: its entry and the values it was given. */
+export interface Request {
+  readonly spec: CommandSpec;
+  /** The word and value parts' values, by part name. */
+  readonly values: Readonly<Record<string, string>>;
+  /** The workflow parameters, for an entry with a params part. */
+  readonly params: Readonly<Record<string, string>>;
+}
+
+/** A request the table refused. */
+export class Refusal extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'Refusal';
+  }
+}
+
+const PARAM_NAME = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
+
+/** A word is one argv element that can't be read as a flag. */
+function isWord(s: string): boolean {
+  return s !== '' && !s.startsWith('-') && !s.includes('\0');
+}
+
+function isText(s: unknown): s is string {
+  return typeof s === 'string' && !s.includes('\0');
+}
+
+/** The entry with this ID, with its values; refused when they don't fit. */
+export function request(id: string, values: Record<string, string> = {}, params: Record<string, string> = {}): Request {
+  const spec = COMMANDS.find((c) => c.id === id);
+  if (!spec) {
+    throw new Refusal(`"${id}" is not a command of the extension's table`);
+  }
+  return check(spec, values, params);
+}
+
+function check(spec: CommandSpec, values: Record<string, string>, params: Record<string, string>): Request {
+  const known = new Set<string>();
+  let takesParams = false;
+  for (const p of spec.parts) {
+    switch (p.kind) {
+      case 'word': {
+        known.add(p.name);
+        const v = values[p.name];
+        if (!isText(v) || !isWord(v)) {
+          throw new Refusal(`${spec.id} needs ${p.name} as one word that doesn't start with "-"`);
+        }
+        if (p.choices && !p.choices.includes(v)) {
+          throw new Refusal(`${spec.id} takes ${p.name} ${p.choices.join(', ')}, not "${v}"`);
+        }
+        break;
+      }
+      case 'value': {
+        known.add(p.name);
+        if (!isText(values[p.name])) {
+          throw new Refusal(`${spec.id} needs a ${p.name}`);
+        }
+        break;
+      }
+      case 'params':
+        takesParams = true;
+        break;
+    }
+  }
+  for (const k of Object.keys(values)) {
+    if (!known.has(k)) {
+      throw new Refusal(`${spec.id} takes no ${k}`);
+    }
+  }
+  const names = Object.keys(params);
+  if (names.length > 0 && !takesParams) {
+    throw new Refusal(`${spec.id} takes no parameters`);
+  }
+  for (const n of names) {
+    if (!PARAM_NAME.test(n) || !isText(params[n])) {
+      throw new Refusal(`"${n}" is not a parameter name`);
+    }
+  }
+  return { spec, values: { ...values }, params: { ...params } };
+}
+
+/**
+ * The request an action's argv makes: argv as a view model gives it (after
+ * the binary, without --json), and the parameter values the operator gave.
+ * It must be exactly one entry of the table, or it is refused.
+ */
+export function match(argv: readonly unknown[], params: Record<string, string> = {}): Request {
+  if (!Array.isArray(argv) || argv.length === 0 || !argv.every(isText)) {
+    throw new Refusal('an action is a list of words');
+  }
+  let last: Refusal | undefined;
+  for (const spec of COMMANDS) {
+    const values = bind(spec, argv as string[]);
+    if (!values) {
+      continue;
+    }
+    try {
+      return check(spec, values, params);
+    } catch (e) {
+      last = e instanceof Refusal ? e : last;
+    }
+  }
+  throw last ?? new Refusal(`"${(argv as string[]).join(' ')}" is not a command of the extension's table`);
+}
+
+/** The values argv gives each part of spec, or undefined when it doesn't fit. */
+function bind(spec: CommandSpec, argv: string[]): Record<string, string> | undefined {
+  const values: Record<string, string> = {};
+  let i = 0;
+  for (const p of spec.parts) {
+    const s = argv[i];
+    switch (p.kind) {
+      case 'literal':
+        if (s !== p.value) {
+          return undefined;
+        }
+        i++;
+        break;
+      case 'word':
+        if (s === undefined || !isWord(s)) {
+          return undefined;
+        }
+        values[p.name] = s;
+        i++;
+        break;
+      case 'value':
+        if (s === p.flag && i + 1 < argv.length) {
+          values[p.name] = argv[i + 1];
+          i += 2;
+        } else if (s !== undefined && s.startsWith(p.flag + '=')) {
+          values[p.name] = s.slice(p.flag.length + 1);
+          i++;
+        } else {
+          return undefined;
+        }
+        break;
+      case 'params':
+        // A view model's run action carries no parameter values: the
+        // operator gives them, apart from argv.
+        break;
+    }
+  }
+  return i === argv.length ? values : undefined;
+}
+
+/** The argv to spawn for a request: the binary's arguments, ending in --json. */
+export function toArgv(r: Request): string[] {
+  const out: string[] = [];
+  for (const p of r.spec.parts) {
+    switch (p.kind) {
+      case 'literal':
+        out.push(p.value);
+        break;
+      case 'word':
+        out.push(r.values[p.name]);
+        break;
+      case 'value':
+        out.push(`${p.flag}=${r.values[p.name]}`);
+        break;
+      case 'params':
+        for (const [n, v] of Object.entries(r.params)) {
+          out.push(`${n}=${v}`);
+        }
+        break;
+    }
+  }
+  out.push('--json');
+  return out;
+}

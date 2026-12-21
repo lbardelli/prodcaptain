@@ -1,0 +1,49 @@
+// The binary is the prodcaptain.path setting, then the first on PATH, then
+// ~/.local/bin, and must answer `version --json` in envelope version 1.
+import * as assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { find, locate } from '../../src/binary';
+import { argvEcho, tempDir } from './support';
+
+describe('binary lookup', () => {
+  const root = tempDir();
+  const home = join(root, 'home');
+  const local = join(home, '.local', 'bin');
+  const pathA = join(root, 'a');
+  const pathB = join(root, 'b');
+  const set = join(root, 'set');
+  for (const d of [local, pathA, pathB, set]) {
+    mkdirSync(d, { recursive: true });
+  }
+  const atLocal = argvEcho(local);
+  const atB = argvEcho(pathB);
+  const atSet = argvEcho(set, 'my-prodcaptain');
+  // Not executable: PATH lookup passes over it.
+  writeFileSync(join(pathA, 'prodcaptain'), '');
+  const path = [pathA, pathB].join(':');
+
+  it('takes the setting, then PATH, then ~/.local/bin', () => {
+    assert.deepEqual(find(atSet, path, home), { binary: atSet });
+    assert.deepEqual(find('', path, home), { binary: atB });
+    assert.deepEqual(find(undefined, pathA, home), { binary: atLocal });
+    assert.deepEqual(find('~/.local/bin/prodcaptain', '', home), { binary: atLocal });
+  });
+
+  it('reports a setting that names no executable instead of passing over it', () => {
+    assert.match(find(join(set, 'missing'), path, home).problem ?? '', /not an executable file/);
+    assert.match(find('bin/prodcaptain', path, home).problem ?? '', /absolute path/);
+    assert.match(find('', pathA, join(root, 'nobody')).problem ?? '', /no prodcaptain binary/);
+  });
+
+  it('checks version --json, and reports a missing binary or another envelope version', async () => {
+    const ok = await locate('', path, root, home);
+    assert.deepEqual(ok, { status: 'ok', binary: atB, version: 'test' });
+    const missing = await locate('', '', root, join(root, 'nobody'));
+    assert.equal(missing.status, 'missing');
+    const v2 = argvEcho(join(root, 'set'), 'v2-prodcaptain', 2);
+    const mismatch = await locate(v2, '', root, home);
+    assert.equal(mismatch.status, 'mismatch');
+    assert.match(mismatch.status === 'mismatch' ? mismatch.message : '', /envelope version 2/);
+  });
+});

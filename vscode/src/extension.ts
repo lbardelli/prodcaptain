@@ -1,0 +1,354 @@
+// The extension's entry point: a shim with no business logic (ADR-007). It
+// finds prodcaptain, keeps one `prodcaptain watch --json` running, draws the
+// sidebar and the panel from what prodcaptain returns, and runs only the
+// commands of its table.
+import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import * as vscode from 'vscode';
+import { match, Refusal, request, Request, toArgv } from './commandTable';
+import { locate, Located } from './binary';
+import { PanelManager, VIEW_TYPE } from './panel';
+import { parseRoute, Screen, TerminalSpec, terminalSpec } from './router';
+import { CommandFailure, Envelope, Runner } from './runner';
+import { HomeSnapshot, Sidebar, SidebarItem, ViewAction } from './sidebar';
+import { WatchLine, WatchSupervisor } from './watch';
+
+/** A run the shim read again after its terminal closed. */
+export interface RunRefresh {
+  runId: string;
+  envelope?: Envelope;
+  error?: string;
+}
+
+/** What activate returns: the shim's parts, for the integration tests. */
+export interface Api {
+  /** Settles once the binary has been looked for, at activation or after a fix. */
+  ready(): Promise<Located>;
+  readonly runner: Runner | undefined;
+  readonly watch: WatchSupervisor | undefined;
+  readonly panel: PanelManager;
+  readonly sidebar: Sidebar;
+  /** Runs an action the table accepted, and opens the terminal it asks for. */
+  act(r: Request): Promise<Envelope>;
+  /** Opens a Go-supplied terminal; refused unless it runs this binary. */
+  openTerminal(spec: TerminalSpec, runId?: string): vscode.Terminal;
+  readonly onDidRefreshRun: vscode.Event<RunRefresh>;
+  readonly onWatchLine: vscode.Event<WatchLine>;
+}
+
+/** Runs fn once at a time; calls made while it runs make one more run after it. */
+function coalesce(fn: () => Promise<void>): () => Promise<void> {
+  let running: Promise<void> | undefined;
+  let again = false;
+  const go = async (): Promise<void> => {
+    if (running) {
+      again = true;
+      return running;
+    }
+    running = (async () => {
+      do {
+        again = false;
+        await fn();
+      } while (again);
+    })().finally(() => {
+      running = undefined;
+    });
+    return running;
+  };
+  return go;
+}
+
+class Shim implements Api {
+  runner: Runner | undefined;
+  watch: WatchSupervisor | undefined;
+  readonly panel: PanelManager;
+  readonly sidebar = new Sidebar();
+  private readonly output = vscode.window.createOutputChannel('ProdCaptain');
+  private located: Promise<Located> = Promise.resolve({ status: 'missing', message: 'not looked for yet' });
+  /** Counts setUp calls, so only the latest one starts watch. */
+  private generation = 0;
+  private readonly terminals = new Map<vscode.Terminal, string | undefined>();
+  private readonly runRefreshed = new vscode.EventEmitter<RunRefresh>();
+  private readonly watchLines = new vscode.EventEmitter<WatchLine>();
+  readonly onDidRefreshRun = this.runRefreshed.event;
+  readonly onWatchLine = this.watchLines.event;
+  readonly refreshHome = coalesce(() => this.readHome());
+  readonly refreshPanel = coalesce(() => this.panel.refresh());
+
+  constructor(private readonly context: vscode.ExtensionContext) {
+    this.panel = new PanelManager(context.extensionUri, {
+      read: (r) => this.read(r),
+      act: (r) => this.act(r),
+      log: (m) => this.log(m),
+    });
+  }
+
+  ready(): Promise<Located> {
+    return this.located;
+  }
+
+  log(message: string): void {
+    this.output.appendLine(message);
+  }
+
+  activate(): void {
+    const ctx = this.context;
+    this.sidebar.view = vscode.window.createTreeView('prodcaptain.sidebar', { treeDataProvider: this.sidebar });
+    ctx.subscriptions.push(
+      this.output,
+      this.sidebar.view,
+      this.sidebar,
+      this.runRefreshed,
+      this.watchLines,
+      vscode.window.registerWebviewPanelSerializer(VIEW_TYPE, this.panel),
+      vscode.window.onDidCloseTerminal((t) => this.terminalClosed(t)),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration('prodcaptain.path')) {
+          void this.setUp();
+        }
+      }),
+      this.command('prodcaptain.openHome', () => this.open('home')),
+      this.command('prodcaptain.openConfig', () => this.open('config')),
+      this.command('prodcaptain.openJourneys', () => this.open('journeys')),
+      this.command('prodcaptain.refresh', () => Promise.all([this.refreshHome(), this.refreshPanel()])),
+      this.command('prodcaptain.locateBinary', () => this.setUp()),
+      this.command('prodcaptain.restartWatch', () => this.watch?.restartNow()),
+      this.command('prodcaptain.openRun', (item: SidebarItem) => this.panel.show(parseRoute({ screen: 'run', runId: item?.run_id }))),
+      this.command('prodcaptain.startWorkflow', (item: SidebarItem) => this.itemAction(item, 'run')),
+      this.command('prodcaptain.stop', (item: SidebarItem) => this.itemAction(item, 'stop')),
+      this.command('prodcaptain.resume', (item: SidebarItem) => this.itemAction(item, 'resume')),
+      this.command('prodcaptain.rerun', (item: SidebarItem) => this.itemAction(item, 'rerun')),
+      this.command('prodcaptain.abandon', (item: SidebarItem) => this.itemAction(item, 'abandon')),
+      { dispose: () => this.watch?.dispose() },
+    );
+    void this.setUp();
+  }
+
+  /** Registers a command whose refusals and failures are shown, not thrown. */
+  private command(id: string, fn: (...args: never[]) => unknown): vscode.Disposable {
+    return vscode.commands.registerCommand(id, async (...args: never[]) => {
+      try {
+        return await fn(...args);
+      } catch (e) {
+        void vscode.window.showErrorMessage(`ProdCaptain: ${(e as Error).message}`);
+        this.log(`${id} failed: ${(e as Error).message}`);
+        return undefined;
+      }
+    });
+  }
+
+  private cwd(): string {
+    return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? homedir();
+  }
+
+  /** Finds the binary, and with it starts watch and reads Home. */
+  setUp(): Promise<Located> {
+    this.watch?.dispose();
+    this.watch = undefined;
+    this.runner = undefined;
+    const setting = vscode.workspace.getConfiguration('prodcaptain').get<string>('path');
+    const generation = ++this.generation;
+    this.located = locate(setting, process.env.PATH, this.cwd()).then(async (found) => {
+      if (generation !== this.generation) {
+        return found; // a later setUp replaced this one
+      }
+      if (found.status !== 'ok') {
+        this.log(found.message);
+        this.sidebar.update(undefined, found.message);
+        void this.showFix(found.message);
+        return found;
+      }
+      this.log(`using ${found.binary} (prodcaptain ${found.version})`);
+      this.runner = new Runner({ binary: found.binary, cwd: () => this.cwd() });
+      this.watch = new WatchSupervisor({
+        binary: found.binary,
+        argv: toArgv(request('watch')),
+        cwd: () => this.cwd(),
+        onLine: (l) => this.watchLine(l),
+        onGiveUp: (reason) => void this.watchGaveUp(reason),
+        onLog: (m) => this.log(m),
+      });
+      this.watch.start();
+      await this.refreshHome();
+      await this.refreshPanel();
+      return found;
+    });
+    return this.located;
+  }
+
+  private async showFix(message: string): Promise<void> {
+    const settings = 'Set prodcaptain.path';
+    const again = 'Find Again';
+    const pick = await vscode.window.showErrorMessage(`ProdCaptain: ${message}`, settings, again);
+    if (pick === settings) {
+      await vscode.commands.executeCommand('workbench.action.openSettings', 'prodcaptain.path');
+    } else if (pick === again) {
+      await this.setUp();
+    }
+  }
+
+  private async watchGaveUp(reason: string): Promise<void> {
+    this.log(reason);
+    const restart = 'Restart Live Updates';
+    if ((await vscode.window.showWarningMessage(`ProdCaptain: ${reason}`, restart)) === restart) {
+      this.watch?.restartNow();
+    }
+  }
+
+  private watchLine(l: WatchLine): void {
+    this.watchLines.fire(l);
+    const route = this.panel.current;
+    switch (l.type) {
+      case 'runs_changed':
+        void this.refreshHome();
+        void this.refreshPanel();
+        break;
+      case 'run_event':
+        if (route.screen === 'run' && route.runId === l.run_id) {
+          void this.refreshPanel();
+        }
+        break;
+      case 'config_changed':
+        void this.refreshHome();
+        if (route.screen !== 'run') {
+          void this.refreshPanel();
+        }
+        break;
+    }
+  }
+
+  private requireRunner(): Runner {
+    if (!this.runner) {
+      throw new CommandFailure('prodcaptain is not set up: run "ProdCaptain: Find the prodcaptain Binary Again"');
+    }
+    return this.runner;
+  }
+
+  read(r: Request): Promise<Envelope> {
+    return this.requireRunner().run(r);
+  }
+
+  private async readHome(): Promise<void> {
+    if (!this.runner) {
+      return;
+    }
+    try {
+      const env = await this.runner.run(request('home'));
+      this.sidebar.update(env.result as HomeSnapshot | undefined, env.error ? `${env.error.message}` : undefined);
+    } catch (e) {
+      this.sidebar.update(undefined, (e as Error).message);
+      this.log(`home failed: ${(e as Error).message}`);
+    }
+  }
+
+  async act(r: Request): Promise<Envelope> {
+    const env = await this.requireRunner().run(r);
+    this.log(`ran prodcaptain ${toArgv(r).join(' ')}: ${env.error ? `${env.error.kind}: ${env.error.message}` : 'ok'}`);
+    if (env.error) {
+      const next = env.error.next ? ` Next: ${env.error.next}` : '';
+      void vscode.window.showErrorMessage(`ProdCaptain: ${env.error.message}${next}`);
+    } else {
+      const spec = terminalSpec(env.result);
+      if (spec) {
+        this.openTerminal(spec, r.values.run ?? env.run_id);
+      }
+    }
+    void this.refreshHome();
+    return env;
+  }
+
+  openTerminal(spec: TerminalSpec, runId?: string): vscode.Terminal {
+    const binary = this.requireRunner().binary;
+    let same = false;
+    try {
+      same = realpathSync(spec.shellPath) === realpathSync(binary);
+    } catch {
+      same = false;
+    }
+    if (!same) {
+      throw new Refusal(`prodcaptain asked for a terminal that runs ${spec.shellPath}, not ${binary}`);
+    }
+    const t = vscode.window.createTerminal({
+      name: spec.name,
+      shellPath: spec.shellPath,
+      shellArgs: spec.shellArgs,
+      cwd: spec.cwd,
+      env: spec.env,
+      isTransient: true,
+    });
+    this.terminals.set(t, runId);
+    t.show();
+    return t;
+  }
+
+  /**
+   * A terminal of the shim's closed: its run is read again. Nothing is
+   * reported back; a step the terminal didn't finish stays parked.
+   */
+  private async terminalClosed(t: vscode.Terminal): Promise<void> {
+    if (!this.terminals.has(t)) {
+      return;
+    }
+    const runId = this.terminals.get(t);
+    this.terminals.delete(t);
+    void this.refreshHome();
+    if (!runId) {
+      return;
+    }
+    const refresh: RunRefresh = { runId };
+    try {
+      refresh.envelope = await this.read(request('status-graph', { run: runId }));
+      const route = this.panel.current;
+      if (route.screen === 'run' && route.runId === runId) {
+        await this.refreshPanel();
+      }
+    } catch (e) {
+      refresh.error = (e as Error).message;
+      this.log(`reading run ${runId} after its terminal closed failed: ${refresh.error}`);
+    }
+    this.runRefreshed.fire(refresh);
+  }
+
+  private async open(screen: Screen): Promise<void> {
+    const found = await this.located;
+    if (found.status !== 'ok') {
+      await this.showFix(found.message);
+      return;
+    }
+    this.panel.show({ screen });
+  }
+
+  /** Runs the action with this ID that Go gave the item; it has none otherwise. */
+  private async itemAction(item: SidebarItem | undefined, id: string): Promise<void> {
+    const a: ViewAction | undefined = item?.actions?.find((x) => x.id === id);
+    if (!a) {
+      throw new Refusal(`this item allows no ${id}`);
+    }
+    const params: Record<string, string> = {};
+    for (const p of a.params ?? []) {
+      const value = await vscode.window.showInputBox({
+        title: `${item?.label}: ${p.name}`,
+        prompt: p.required ? `${p.name} (required)` : `${p.name} (optional)`,
+        value: p.default ?? '',
+        validateInput: (v) => (p.required && v === '' ? `${p.name} is required` : undefined),
+      });
+      if (value === undefined) {
+        return; // cancelled
+      }
+      if (value !== '' || p.required) {
+        params[p.name] = value;
+      }
+    }
+    await this.act(match(a.argv, params));
+  }
+}
+
+export function activate(context: vscode.ExtensionContext): Api {
+  const shim = new Shim(context);
+  shim.activate();
+  return shim;
+}
+
+export function deactivate(): void {
+  // The watch process is stopped by the context's subscriptions.
+}
