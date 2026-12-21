@@ -17,27 +17,129 @@ Until the first release, you install ProdCaptain by building it from a checkout 
 You need:
 
 - a Mac on Apple silicon;
-- git;
+- git, from the Xcode Command Line Tools: `xcode-select --install`;
 - Go 1.27.5. `go.mod` names this toolchain, so any Go from 1.21 on downloads it the first time you build, unless you have set `GOTOOLCHAIN=local`.
 
-Build and install the binary into `~/.local/bin`:
+In the checkout's folder, build and install the binary into `~/.local/bin`:
 
 ```sh
 mkdir -p ~/.local/bin
 go build -o ~/.local/bin/prodcaptain ./cmd/prodcaptain
 ```
 
-Put `~/.local/bin` on your `PATH` if it isn't there yet, for example with `export PATH="$HOME/.local/bin:$PATH"` in `~/.zprofile`.
+Put `~/.local/bin` on your `PATH`, once, if it isn't there yet:
 
-Check the install:
+```sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
+source ~/.zprofile
+```
+
+A terminal that was already open needs the `source` line too, or a new window. Check the install:
 
 ```sh
 prodcaptain version
 ```
 
+`zsh: command not found: prodcaptain` means that terminal's `PATH` doesn't have `~/.local/bin` yet.
+
 It prints `prodcaptain` and the version, which for a source build is the module version Go stamps from the checkout. Add `--json` to any command for one JSON document on stdout, in the form `{"v":1,"result":…}` or `{"v":1,"error":{"kind":…,"message":…}}`; a run command adds `"run_id"`. A command that fails exits with status 1, except `prodcaptain secret-scan`, which has [its own codes](#the-secret-scan).
 
 To update, pull the checkout and run the same `go build` command again.
+
+## Setting up for the first time
+
+Do these steps once, in order, in your own terminal. You need a GitHub account, a Claude subscription and a ChatGPT plan that includes Codex.
+
+### Step 1: install and sign in to GitHub's CLI
+
+Install `gh` with [its official instructions](https://github.com/cli/cli#installation), then sign in, with the `project` scope ProdCaptain needs beside the default ones:
+
+```sh
+gh auth login --hostname github.com --scopes project
+```
+
+Answer its questions and finish in the browser. If you were already signed in to `gh`, add the scope instead: `gh auth refresh --hostname github.com -s project`.
+
+### Step 2: install the agent CLIs
+
+```sh
+prodcaptain install-cli
+```
+
+It installs ProdCaptain's own copies of Claude Code and Codex, about 550 MB, and prints one line for each:
+
+```text
+claude 2.1.332: installed at /Users/you/.prodcaptain/cli/claude/2.1.332/claude
+codex 0.177.4: installed at /Users/you/.prodcaptain/cli/codex/0.177.4/bin/codex
+```
+
+Installing doesn't sign you in, and it doesn't put `claude` or `codex` on your `PATH`: only ProdCaptain runs these copies. So `codex login` answers `command not found` unless you also installed Codex yourself. Sign in through `prodcaptain account login`, as in the next steps: it runs the right copy for you.
+
+### Step 3: see who is signed in
+
+```sh
+prodcaptain account status
+```
+
+```text
+claude 1: signed in (claude.ai)
+codex 1: not signed in: Not logged in; sign in with: prodcaptain account login codex 1
+```
+
+The `1` is the account number: account 1 is the CLI's default sign-in, the one any Claude Code or Codex you installed yourself uses too. If you had already signed in there, it shows as signed in here, and you can skip its step below.
+
+### Step 4: sign in to Claude Code
+
+```sh
+prodcaptain account login claude 1
+```
+
+1. Your browser opens Claude's sign-in page. If it doesn't, open the link the terminal prints.
+2. Sign in with the Claude account that has your subscription, and approve the access.
+3. If the page gives you a code, paste it in the terminal.
+
+The command ends with `claude account 1: login finished; check it with: prodcaptain account status claude 1`.
+
+### Step 5: sign in to Codex
+
+```sh
+prodcaptain account login codex 1
+```
+
+1. Your browser opens OpenAI's sign-in page. If it doesn't, open the link the terminal prints, on this same Mac: the page reports back to the waiting command at `localhost`.
+2. Sign in with the ChatGPT account that has your plan. Don't use an API key: a run refuses one unless the project's profile allows API billing.
+3. When the page says you are signed in, go back to the terminal.
+
+The command ends with `codex account 1: login finished; check it with: prodcaptain account status codex 1`.
+
+### Step 6: check everything
+
+```sh
+prodcaptain account status
+prodcaptain doctor
+```
+
+Both accounts must be signed in with their subscription:
+
+```text
+claude 1: signed in (claude.ai)
+codex 1: signed in: Logged in using ChatGPT
+```
+
+`doctor` must end with `0 problems`. If it finds one, the line under it gives the action that fixes it. These warnings are normal at this point:
+
+- **`profiles`**, until you [import a project's profile](#importing-a-profile), which is your next step.
+- **`cli.newer_release`**, when a vendor has published a newer CLI. There is nothing for you to do: ProdCaptain keeps running the version it is tested with, and its fix is for whoever prepares ProdCaptain's next release.
+- **`tool.node`**, if you don't have Node, which only building the VS Code extension needs.
+
+### If a sign-in goes wrong
+
+| What you see | What to do |
+| --- | --- |
+| `codex: command not found`, or the same for `claude` | Use `prodcaptain account login codex 1` or `prodcaptain account login claude 1`. ProdCaptain's copies aren't on your `PATH`. |
+| `login_failed` | The sign-in was cancelled or refused in the browser. Run the same command again. |
+| `account status` says signed in, but `doctor`'s `accounts.signin` reports a problem | The sign-in is an API key or a Console account, not your subscription. [Sign out](#signing-out-or-changing-the-signed-in-account), then sign in with the subscription. |
+| `doctor` warns about `api_keys` | A variable such as `OPENAI_API_KEY` is set. Run the `unset` it gives, and remove the variable from your shell's startup files. |
 
 ## Checking your setup
 
@@ -96,9 +198,63 @@ prodcaptain install-cli [claude|codex] [--prune] [--json]
 
 Every agent the run starts, and its billing check, uses the CLI recorded there. Each Claude Code agent runs with `DISABLE_UPDATES=1`, and each Codex agent with `-c check_for_update_on_startup=false`, so neither updates itself during a run. A Codex agent running ProdCaptain's copy gets the copy's `bin/` and `codex-path/` at the front of its `PATH`.
 
-The reviewer runs on Codex by default, so `develop-issue` and `review-pr` need it unless you move the reviewer to Claude Code (`roles.reviewer.cli`). Sign in to each CLI with its own login, `claude auth login` or `codex login` with your ChatGPT plan. ProdCaptain's copy uses each CLI's default sign-in folder, as your own install does. `prodcaptain doctor` shows the version and path it found under `tool.claude` and `tool.codex`, and each account's sign-in under `accounts.signin`; the billing check before each launch checks the sign-in again.
+The reviewer runs on Codex by default, so `develop-issue` and `review-pr` need it unless you move the reviewer to Claude Code (`roles.reviewer.cli`). Sign in to each CLI with `prodcaptain account login claude 1` and `prodcaptain account login codex 1` (see [Setting up for the first time](#setting-up-for-the-first-time)). ProdCaptain's copy uses each CLI's default sign-in folder, as your own install does, so one sign-in serves both. `prodcaptain doctor` shows the version and path it found under `tool.claude` and `tool.codex`, and each account's sign-in under `accounts.signin`; the billing check before each launch checks the sign-in again.
 
 ### Accounts
+
+An account is one sign-in to a provider. You need one for Claude Code and one for Codex, and [the first-time setup](#setting-up-for-the-first-time) signs in both. A second account of the same provider is a spare: a run moves to it when the first hits its usage limit.
+
+**In this build each provider has one account.** The commands for a second and a third exist, but refuse until the provider's pinned CLI is qualified for several accounts, and neither is yet. To see where each provider stands, read `doctor`'s `accounts` line: `1 of 1` means one account only, `1 of 3` means you can add two more.
+
+#### Adding a second account
+
+Once `doctor` shows `1 of 3` for the provider, here Codex:
+
+1. Add the account, with a label to tell it apart. It gets the next free number, 2, and its own empty sign-in folder:
+
+   ```sh
+   prodcaptain account add codex --label work
+   ```
+
+2. Sign in to it. Account 1's sign-in isn't touched. The browser may still be signed in to account 1's ChatGPT, so check which account the page shows before you approve, or open the printed link in a private window:
+
+   ```sh
+   prodcaptain account login codex 2
+   ```
+
+3. Check both:
+
+   ```sh
+   prodcaptain account status codex
+   ```
+
+4. Runs use account 1 first, then 2. To use account 2 first:
+
+   ```sh
+   prodcaptain account order codex 2 1
+   ```
+
+For Claude Code, replace `codex` with `claude`. While the provider still shows `1 of 1`, step 1 is refused with `account_refused` ("codex stays at one account…"), and nothing changes. Nothing is wrong with your setup: use account 1.
+
+Runs then switch by themselves on a confirmed usage limit (see [When a run stops on quota](#when-a-run-stops-on-quota)). You can also choose the account yourself, with `prodcaptain resume <run> --account 2`.
+
+#### Signing out, or changing the signed-in account
+
+ProdCaptain has no sign-out command: use the CLI's own. For account 1, run ProdCaptain's copy by its full path, then sign in again:
+
+```sh
+~/.prodcaptain/cli/claude/2.1.332/claude auth logout
+prodcaptain account login claude 1
+```
+
+```sh
+~/.prodcaptain/cli/codex/0.177.4/bin/codex logout
+prodcaptain account login codex 1
+```
+
+This also signs out a Claude Code or Codex you installed yourself, as account 1 is the same sign-in. For account 2 or 3, put the account's folder in front of the logout command, or you sign out account 1 instead: `CLAUDE_CONFIG_DIR=~/.prodcaptain/accounts/claude/2` for Claude Code, `CODEX_HOME=~/.prodcaptain/accounts/codex/2` for Codex.
+
+#### Account commands
 
 ```sh
 prodcaptain account status [<provider> [<n>]] [--json]
@@ -407,7 +563,7 @@ These rules hold for every agent a run starts.
 
 - **Billing check.** Before every agent launch, the run checks that the agent bills your subscription:
   - It refuses while any API-billing variable is set, even to an empty value: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_USE_*`, `ANTHROPIC_PROFILE`, `OPENAI_API_KEY`, `CODEX_API_KEY` or `CODEX_ACCESS_TOKEN`. The step fails and names them. Unset them, or set `"billing": {"allow_api_billing": true}` in the project's profile to allow API billing; the agent then keeps them.
-  - The agent's CLI must then report that it is signed in: `claude auth status` must exit 0 with `loggedIn` true, or `codex login status` must exit 0. Without `allow_api_billing` that sign-in must be your subscription: `authMethod` `claude.ai`, or "Logged in using ChatGPT". With it, any sign-in will do, an API key included. For Codex, a key's variable alone is no sign-in: store the key with `codex login --with-api-key`.
+  - The agent's CLI must then report that it is signed in: `claude auth status` must exit 0 with `loggedIn` true, or `codex login status` must exit 0. Without `allow_api_billing` that sign-in must be your subscription: `authMethod` `claude.ai`, or "Logged in using ChatGPT". With it, any sign-in will do, an API key included. For Codex, a key's variable alone is no sign-in: store the key with `codex login --with-api-key`, running ProdCaptain's copy by its full path, `~/.prodcaptain/cli/codex/0.177.4/bin/codex`, when `codex` isn't on your `PATH`.
 - **What an agent never gets.** Its environment drops `GH_TOKEN`, `GITHUB_TOKEN`, `CODEX_SQLITE_HOME`, `CLAUDECODE` and every other `CLAUDE_CODE_*` variable, and the API-billing variables unless allowed. It also drops `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, so each CLI uses its default sign-in, account 1, unless the agent runs on account 2 or 3, which sets its provider's variable to that account's folder (see [Accounts](#accounts)).
 - **Edit roles.** The implementer and the designer edit files: Claude Code runs with `--permission-mode acceptEdits`, and Codex with `--sandbox workspace-write`. An agent leaves its edits uncommitted; a step that moved HEAD or changed the branch fails, and names where git was. So does a step during which HEAD was updated at all, by a commit then a reset, or a switch to a branch and back, even when it ends where it started: put the worktree back, then `prodcaptain abandon <run>` and `prodcaptain rerun <run>`. A step that staged anything fails too, and its edits are kept: put the index back (`git restore --staged .`), then `prodcaptain resume <run>`. Before the step, a worktree with no commit, or whose HEAD has no reflog, is refused, as such moves would leave no trace; the error says how to fix it.
 - **Read-only roles.** The reviewer, the challenger, the verifier and the drafter only read: each answers with one JSON document that ProdCaptain saves, and a session that changed the worktree, or ran with a tool able to write, fails with `permission_violation` (see [The read-only class](#the-read-only-class)).
