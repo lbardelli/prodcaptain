@@ -330,17 +330,20 @@ func TestViewModelFixtures(t *testing.T) {
 	delete(w.vars, "PRODCAPTAIN_GH")
 	// Each picker reads exactly its endpoint's open items, every page in one
 	// paginated call, with no other argument.
-	var calls []string
-	for _, c := range gh.Calls(t) {
-		calls = append(calls, strings.Join(c.Args, " "))
+	// Each argument is compared on its own, so one that merged two, or an
+	// extra one, fails.
+	calls := gh.Calls(t)
+	var wantCalls [][]string
+	for _, kind := range []string{"issues", "pulls", "milestones"} {
+		wantCalls = append(wantCalls, []string{"api", "--include", "--paginate", "repos/example/sample/" + kind + "?state=open&per_page=100"})
 	}
-	wantCalls := []string{
-		"api --include --paginate repos/example/sample/issues?state=open&per_page=100",
-		"api --include --paginate repos/example/sample/pulls?state=open&per_page=100",
-		"api --include --paginate repos/example/sample/milestones?state=open&per_page=100",
+	if len(calls) != len(wantCalls) {
+		t.Errorf("the pickers ran gh %d times (%+v), want %q", len(calls), calls, wantCalls)
 	}
-	if !slices.Equal(calls, wantCalls) {
-		t.Errorf("the pickers ran gh %q, want %q", calls, wantCalls)
+	for i := range min(len(calls), len(wantCalls)) {
+		if !slices.Equal(calls[i].Args, wantCalls[i]) {
+			t.Errorf("gh call %d had arguments %q, want %q", i+1, calls[i].Args, wantCalls[i])
+		}
 	}
 
 	if *update {
@@ -388,10 +391,12 @@ func TestEveryAllowedActionIsACLICommand(t *testing.T) {
 		} `json:"result"`
 	}
 	readFixture(t, "status-interrupted", &interrupted)
-	for _, n := range interrupted.Result.Graph.Nodes {
-		if n.ID == "checks/repair" && n.Role != "implementer" {
-			t.Errorf("checks/repair, where the interrupted run is, has role %q, want implementer", n.Role)
-		}
+	repair := slices.IndexFunc(interrupted.Result.Graph.Nodes, func(n graphNode) bool { return n.ID == "checks/repair" })
+	switch {
+	case repair < 0:
+		t.Error("the interrupted run's graph has no checks/repair node, where the run is")
+	case interrupted.Result.Graph.Nodes[repair].Role != "implementer":
+		t.Errorf("checks/repair, where the interrupted run is, has role %q, want implementer", interrupted.Result.Graph.Nodes[repair].Role)
 	}
 	for kind, want := range map[string]int{"issues": 2, "prs": 1, "milestones": 1} {
 		var d struct {
