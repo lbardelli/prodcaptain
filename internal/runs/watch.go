@@ -135,6 +135,9 @@ type watchedRun struct {
 	ended bool   // it carries the closed marker: its log grows no more
 	log   uint64 // the inode of the event log read, 0 before one exists
 	read  int64  // how much of that log has been reported
+	// untaken: the log was there at watch's start but couldn't be read, so
+	// where its events before the start end is still to be found.
+	untaken bool
 }
 
 func (w *watcher) write(l watchLine) error {
@@ -187,7 +190,9 @@ func (w *watcher) lookAtRuns(first bool) (changed bool, err error) {
 				// The marker first: a run that ends after it was checked has
 				// its last events past the offset, and is tailed once more.
 				r.ended, _ = runlock.IsClosed(dir)
-				r.log, r.read = completeLog(dir)
+				var taken bool
+				r.log, r.read, taken = completeLog(dir)
+				r.untaken = !taken
 			}
 			w.runs[dir] = r
 			changed = true
@@ -235,7 +240,15 @@ func (w *watcher) tailEvents() error {
 // as a cut one would be, is skipped. A log replaced, or shorter than what was
 // reported, is read from its start. read says whether the log was read to its
 // end, or has none; err is only a line that couldn't be written.
+//
+// A log that couldn't be read at watch's start is first read only to find
+// where the events logged before the start end: none of them is reported.
 func (w *watcher) tail(dir string, r *watchedRun) (read bool, err error) {
+	if r.untaken {
+		r.log, r.read, read = completeLog(dir)
+		r.untaken = !read
+		return read, nil
+	}
 	f, err := os.Open(filepath.Join(dir, audit.EventsFile)) // #nosec G304 -- the run's own log
 	if errors.Is(err, fs.ErrNotExist) {
 		return true, nil
@@ -277,18 +290,25 @@ func (w *watcher) tail(dir string, r *watchedRun) (read bool, err error) {
 }
 
 // completeLog is the inode of a run's log and the length of its complete
-// lines, as they are now; zero for both when it has none.
-func completeLog(dir string) (uint64, int64) {
+// lines, as they are now; zero for both when it has none. ok is false when the
+// log is there but can't be read.
+func completeLog(dir string) (ino uint64, n int64, ok bool) {
 	path := filepath.Join(dir, audit.EventsFile)
 	info, err := os.Stat(path)
-	if err != nil {
-		return 0, 0
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, 0, true
 	}
-	n, err := audit.CompleteSize(path)
 	if err != nil {
-		return 0, 0
+		return 0, 0, false
 	}
-	return inode(info), n
+	n, err = audit.CompleteSize(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, 0, true
+	}
+	if err != nil {
+		return 0, 0, false
+	}
+	return inode(info), n, true
 }
 
 // runStamp names what a run's status is worked out from, as it is now: its

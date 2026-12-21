@@ -328,9 +328,29 @@ func TestWatchTailsEveryUnendedRun(t *testing.T) {
 	info, err = Launch(ended, LaunchOptions{Wait: true})
 	wantStatus(t, info, err, Completed)
 	had := readLog(t, before)
+	// A run whose log can't be read when watch starts.
+	blind, _ := f.gated(t, "blind")
+	info, err = Launch(blind, LaunchOptions{Wait: true})
+	wantStatus(t, info, err, string(model.ParkBlocked))
+	blindLog := filepath.Join(blind, audit.EventsFile)
+	if err := os.Chmod(blindLog, 0o200); err != nil {
+		t.Fatal(err)
+	}
 
 	w := startWatch(t, f.home)
 	w.quiet(t, "start")
+
+	// Once it can be read, the events it had before watch started are not
+	// reported; those logged since are.
+	if err := os.Chmod(blindLog, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.quiet(t, "the log became readable")
+	appendLog(t, blind, `{"seq":1002,"type":"since"}`+"\n")
+	if l := w.next(t, "the event logged since"); l.Type != WatchRunEvent || string(l.Event) != `{"seq":1002,"type":"since"}` {
+		t.Fatalf("watch wrote %+v; want only the event logged since it started", l)
+	}
+	w.quiet(t, "the event logged since")
 
 	// Two runs at once: one that was there, and one created since, whose
 	// whole log is reported.
@@ -567,8 +587,8 @@ func TestWatchExitsOnStdinClose(t *testing.T) {
 // startWatchUnder starts `prodcaptain watch --json` on home from a parent
 // process that then does what then says (watchParentEnv). Watch's stdin is
 // held open by this test, so only its parent's death can end it. It returns
-// the parent, watch's PID and watch's output.
-func startWatchUnder(t *testing.T, home, then string) (*exec.Cmd, int, <-chan string) {
+// the parent, the parent's end, watch's PID and watch's output.
+func startWatchUnder(t *testing.T, home, then string) (*exec.Cmd, <-chan error, int, <-chan string) {
 	t.Helper()
 	inR, inW, err := os.Pipe()
 	if err != nil {
@@ -589,7 +609,9 @@ func startWatchUnder(t *testing.T, home, then string) (*exec.Cmd, int, <-chan st
 	if err := parent.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = syscall.Kill(-parent.Process.Pid, syscall.SIGKILL); _ = parent.Wait() })
+	exited, waited := make(chan error, 1), make(chan struct{})
+	go func() { exited <- parent.Wait(); close(waited) }()
+	t.Cleanup(func() { _ = syscall.Kill(-parent.Process.Pid, syscall.SIGKILL); <-waited })
 	_, _, _ = inR.Close(), written.Close(), saying.Close()
 	var line string
 	select {
@@ -602,7 +624,19 @@ func startWatchUnder(t *testing.T, home, then string) (*exec.Cmd, int, <-chan st
 		t.Fatalf("the parent said %q; want the watch's PID", line)
 	}
 	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
-	return parent, pid, outputLines(out)
+	return parent, exited, pid, outputLines(out)
+}
+
+// parentEnds waits for the parent of a watch to end, and returns how.
+func parentEnds(t *testing.T, exited <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-exited:
+		return err
+	case <-time.After(watchDeadline):
+		t.Fatalf("watch's parent did not end in %v", watchDeadline)
+	}
+	return nil
 }
 
 // ADR-006: watch ends when the process that started it dies, though its
@@ -610,13 +644,13 @@ func startWatchUnder(t *testing.T, home, then string) (*exec.Cmd, int, <-chan st
 func TestWatchExitsOnParentDeath(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	parent, pid, lines := startWatchUnder(t, f.home, "wait")
+	parent, exited, pid, lines := startWatchUnder(t, f.home, "wait")
 	awaitRunsChanged(t, f, lines)
 
 	if err := syscall.Kill(parent.Process.Pid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	_ = parent.Wait()
+	_ = parentEnds(t, exited)
 	outputEnds(t, lines, "its parent died")
 	waitFor(t, "watch to end", func() bool { return gone(pid) })
 }
@@ -626,8 +660,8 @@ func TestWatchExitsOnParentDeath(t *testing.T) {
 func TestWatchExitsOnParentDeathAtStart(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	parent, pid, lines := startWatchUnder(t, f.home, "exit")
-	if err := parent.Wait(); err != nil {
+	_, exited, pid, lines := startWatchUnder(t, f.home, "exit")
+	if err := parentEnds(t, exited); err != nil {
 		t.Fatalf("the parent ended with %v", err)
 	}
 	outputEnds(t, lines, "its parent died at its start")
