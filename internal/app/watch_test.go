@@ -118,6 +118,7 @@ func TestWatchFixtures(t *testing.T) {
 		t.Helper()
 		var seen []watchLineDoc
 		var text []string
+		deadline := time.After(20 * time.Second)
 		for !done(seen) {
 			select {
 			case l, ok := <-lines:
@@ -125,8 +126,8 @@ func TestWatchFixtures(t *testing.T) {
 					t.Fatalf("watch ended (%s); got %v", stderr.String(), text)
 				}
 				seen, text = append(seen, l), append(text, <-raw)
-			case <-time.After(20 * time.Second):
-				t.Fatalf("timed out; watch wrote %v", text)
+			case <-deadline:
+				t.Fatalf("the phase did not end in 20s; watch wrote %v", text)
 			}
 		}
 		phases = append(phases, text)

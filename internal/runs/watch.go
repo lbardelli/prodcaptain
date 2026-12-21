@@ -301,9 +301,10 @@ func runStamp(dir string) string {
 }
 
 // fileStamp names a file as it is now: its inode, modification time and
-// size; "none" when it doesn't exist.
+// size; "none" when it doesn't exist. A symbolic link is followed, as the
+// settings are read through one.
 func fileStamp(path string) string {
-	info, err := os.Lstat(path)
+	info, err := os.Stat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return "none"

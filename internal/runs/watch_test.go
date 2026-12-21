@@ -88,7 +88,14 @@ func startWatch(t *testing.T, home string) *watching {
 			runsEvery: 20 * time.Millisecond, eventsEvery: 5 * time.Millisecond, looked: looked})
 		_ = written.Close()
 	}()
-	t.Cleanup(func() { _ = in.Close(); <-w.done })
+	t.Cleanup(func() {
+		_ = in.Close()
+		select {
+		case <-w.done:
+		case <-time.After(watchDeadline):
+			t.Errorf("watch did not end in %v after its stdin closed", watchDeadline)
+		}
+	})
 	return w
 }
 
@@ -120,7 +127,11 @@ func (w *watching) next(t *testing.T, what string, skipped ...string) watchLine 
 // looks to settle, each reported.
 func (w *watching) only(t *testing.T, after string, allowed ...string) {
 	t.Helper()
+	deadline := time.Now().Add(watchDeadline)
 	for {
+		if time.Now().After(deadline) {
+			t.Fatalf("after %s, watch kept writing for %v", after, watchDeadline)
+		}
 		w.settle(t)
 		wrote := false
 		for drained := false; !drained; {
@@ -165,6 +176,7 @@ func (w *watching) events(t *testing.T, logs map[string]string, got map[string][
 		}
 		ids[r.ID] = dir
 	}
+	deadline := time.Now().Add(watchDeadline)
 	for {
 		done := true
 		for dir, want := range logs {
@@ -174,6 +186,13 @@ func (w *watching) events(t *testing.T, logs map[string]string, got map[string][
 		}
 		if done {
 			return
+		}
+		if time.Now().After(deadline) {
+			counts := map[string]string{}
+			for dir, want := range logs {
+				counts[filepath.Base(dir)] = fmt.Sprintf("%d of %d", len(got[dir]), strings.Count(want, "\n"))
+			}
+			t.Fatalf("after %v, watch had not written each run's events as its log has them (events written, of the log's): %v", watchDeadline, counts)
 		}
 		l := w.next(t, "the runs' events")
 		switch dir, ok := ids[l.RunID]; {
@@ -369,6 +388,21 @@ func TestWatchConfigChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.changed(t, WatchConfigChanged, "the settings were removed")
+
+	// Settings kept elsewhere, with config.json a link to them, are read
+	// through the link: an edit of the file it names changes them.
+	target := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(target, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, profile.SettingsPath(home)); err != nil {
+		t.Fatal(err)
+	}
+	w.changed(t, WatchConfigChanged, "the settings became a link")
+	if err := os.WriteFile(target, []byte(`{"roles": {"implementer": {"effort": "high"}}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.changed(t, WatchConfigChanged, "the linked settings were edited")
 }
 
 // watchDeadline bounds each wait on a watch process, so a test that watch
@@ -652,8 +686,13 @@ steps:
 	}
 	w.quiet(t, "nothing changed")
 	_ = w.stdin.Close()
-	if err := <-w.done; err != nil {
-		t.Errorf("watch ended with %v", err)
+	select {
+	case err := <-w.done:
+		if err != nil {
+			t.Errorf("watch ended with %v", err)
+		}
+	case <-time.After(watchDeadline):
+		t.Fatalf("watch did not end in %v after its stdin closed", watchDeadline)
 	}
 	w.done <- nil // for the cleanup
 
