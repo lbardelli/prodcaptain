@@ -207,14 +207,16 @@ func TestWatchFixtures(t *testing.T) {
 }
 
 // normalizeWatch is the recording of the phases: in each, one runs_changed
-// first if there was any, the run events in order, then the config changes;
+// first if there was any, the run events in order, then the config changes.
+// The run phases change no setting, so a config_changed in one comes late
+// from the settings setup, the first phase: it is checked, and left out;
 // with the run's ID, its sessions, its folders, its times and its durations
 // as placeholders. Every line is checked to be a watch line first.
 func normalizeWatch(t *testing.T, phases [][]string, id string, paths map[string]string) []byte {
 	t.Helper()
 	var b bytes.Buffer
 	ids := map[string]string{id: "20260101-000000-000001"}
-	for _, phase := range phases {
+	for i, phase := range phases {
 		var changed, events, config []string
 		for _, line := range phase {
 			var l watchLineDoc
@@ -227,7 +229,9 @@ func normalizeWatch(t *testing.T, phases [][]string, id string, paths map[string
 			case l.Type == runs.WatchRunEvent && l.RunID == id && json.Valid(l.Event):
 				events = append(events, line)
 			case l.Type == runs.WatchConfigChanged && l.RunID == "" && l.Event == nil:
-				config = append(config, line)
+				if i == 0 {
+					config = append(config, line)
+				}
 			default:
 				t.Fatalf("watch wrote %q, not one of its lines", line)
 			}
