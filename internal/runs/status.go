@@ -162,7 +162,9 @@ func describe(run Run, dir string, s observation) Info {
 		// A failed run keeps the park it failed at, as a stopped one does:
 		// at an interactive step, resume can't drive it (checkDrivable).
 		info.Status, info.Park = Failed, l.Park
-		if l.StatusReason == "" { // else the driver could not start the run
+		// Else the driver could not start the run, or an attach recorded the
+		// failure with its own next action.
+		if l.StatusReason == "" {
 			info.Next = s.state.FailureNext
 		}
 	default: // running, or no status: the driver died

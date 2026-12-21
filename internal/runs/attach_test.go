@@ -241,12 +241,13 @@ func stepSessions(t *testing.T, r runs.Info) (int, map[string]string, metrics.Ar
 	return len(artifact.Sessions), session, artifact
 }
 
-// ranAlone fails unless implement succeeded in an execution of its own, the
-// attach's, and the steps after it in another, the driver's.
+// ranAlone fails unless implement, guard-after and handoff all succeeded:
+// implement in an execution of its own, the attach's, and the steps after it
+// together in another, the driver's.
 func ranAlone(t *testing.T, session map[string]string) {
 	t.Helper()
-	if attach := session["implement"]; attach == "" || session["guard-before"] == attach || session["guard-after"] == attach ||
-		session["handoff"] == attach || session["handoff"] != session["guard-after"] {
+	attach, driver := session["implement"], session["guard-after"]
+	if attach == "" || driver == "" || session["handoff"] != driver || driver == attach || session["guard-before"] == attach {
 		t.Errorf("the steps ran in the executions %v; want implement alone in the attach, and the steps after it in the driver", session)
 	}
 }
@@ -332,8 +333,10 @@ func TestAttachRunsOneNestedStep(t *testing.T) {
 // TestAttachStartsDriverAfter: the attach starts the detached driver only
 // once its step ran and completed, then exits, and the driver, an execution
 // of its own, finishes the run. An attach whose step did not complete, because
-// the agent exited without prodcaptain step complete or its terminal closed,
-// starts no driver and leaves the run at the step, still parked there: one
+// the agent exited without prodcaptain step complete, its terminal closed, or
+// the step failed, here on the sign-in check of its launch, starts no driver
+// and leaves the run stopped or failed at the step, still parked there. Its
+// reason names resume --attach, a failure's after what failed, and one
 // Resume, resume --json, opens its terminal again (J8.3).
 func TestAttachStartsDriverAfter(t *testing.T) {
 	t.Parallel()
@@ -347,6 +350,7 @@ func TestAttachStartsDriverAfter(t *testing.T) {
 	}{
 		{"the agent exits without step complete", "no-complete", "", runs.Stopped},
 		{"the terminal closes before the step completes", "hang", filepath.Join(p.stub, "hung"), runs.Stopped},
+		{"the step fails", "signed-out", "", runs.Failed},
 	} {
 		write(t, filepath.Join(p.stub, c.file), "", 0o600)
 		a := p.attachHangingUp(t, r.ID, c.hangup)
@@ -368,6 +372,9 @@ func TestAttachStartsDriverAfter(t *testing.T) {
 		if now.Park == nil || now.Park.Kind != model.ParkTerminal || now.Park.Next != "prodcaptain "+terminal {
 			t.Fatalf("%s: the run keeps the park %+v; want the terminal park at its step", c.name, now.Park)
 		}
+		if !strings.Contains(now.Reason, "prodcaptain "+terminal) || (c.status == runs.Failed && !strings.Contains(now.Reason, "signed in")) {
+			t.Fatalf("%s: the run's reason is %q; want what failed, if anything, then prodcaptain %s", c.name, now.Reason, terminal)
+		}
 		if log := driverLog(t, r); strings.Contains(log, `stopped after step "interactive/implement"`) {
 			t.Fatalf("%s: the attach stopped after its step, which never completed:\n%s", c.name, log)
 		}
@@ -383,12 +390,12 @@ func TestAttachStartsDriverAfter(t *testing.T) {
 	}
 	want(t, settled(t, r), runs.Completed, "", "")
 	executions, session, _ := stepSessions(t, r)
-	if executions != 5 {
-		t.Errorf("the run had %d executions; want 5: the driver, three attaches, the driver", executions)
+	if executions != 6 {
+		t.Errorf("the run had %d executions; want 6: the driver, four attaches, the driver", executions)
 	}
 	ranAlone(t, session)
 	if n := len(p.interactiveLaunches(t, "claude")); n != 3 {
-		t.Fatalf("claude ran %d times in a terminal; want three times, once per attach", n)
+		t.Fatalf("claude ran %d times in a terminal; want three times, once per attach that launched it", n)
 	}
 }
 

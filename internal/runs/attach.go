@@ -184,14 +184,28 @@ func finishAttach(dir, runID string, park model.Park, s runner.PostFinalizationS
 	if err := finish(dir, runID, s); err != nil {
 		return err
 	}
+	// A failed step's reason says why it failed; the next action is added to
+	// it, in place of the plain resume that a terminal park refuses.
+	state, err := readState(dir)
+	if err != nil {
+		return err
+	}
+	next := "run prodcaptain resume " + runID + " --attach in a terminal to run it again"
 	return stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
 		if l.Park != nil {
 			return // a park finish recorded, such as quota
 		}
 		kept := park
 		l.Park = &kept
-		if l.Status == model.StatusStopped {
-			l.StatusReason = "step " + park.Step + " did not complete in resume --attach; run prodcaptain resume " + runID + " --attach in a terminal to run it again"
+		switch l.Status {
+		case model.StatusStopped:
+			l.StatusReason = "step " + park.Step + " did not complete in resume --attach; " + next
+		case model.StatusFailed:
+			why := state.FailureReason
+			if why == "" {
+				why = "step " + park.Step + " failed in resume --attach"
+			}
+			l.StatusReason = why + "; " + next
 		}
 	})
 }
