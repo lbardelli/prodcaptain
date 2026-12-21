@@ -279,6 +279,32 @@ describe('webview', () => {
     ]);
   });
 
+  it("shows the snapshot's value once a save succeeds, also an unchanged one, and keeps a refused save's draft", () => {
+    const config = fixture('config');
+    const m = show('config', 'config');
+    const input = (key: string) => m.container.querySelector(`[data-key="${key}"] input`) as HTMLInputElement;
+    const saveButton = (key: string) => m.container.querySelector(`[data-key="${key}"] button`) as HTMLButtonElement;
+    assert.equal(input('budgets.research').value, '3');
+    // An edit not saved, in another editor.
+    type(input('roles.reviewer.effort'), 'high');
+    // Clearing a budget that is at its default leaves the effective value 3.
+    type(input('budgets.research'), '');
+    submit(m.container.querySelector('[data-key="budgets.research"]')!);
+    deliver({ type: 'result', envelope: { v: 1, result: { key: 'budgets.research', value: 3 } } });
+    deliver({ type: 'snapshot', route: { screen: 'config' }, envelope: config });
+    assert.equal(input('budgets.research').value, '3', 'the snapshot value, after the save');
+    assert.equal(saveButton('budgets.research').disabled, true, 'nothing left to save');
+    assert.equal(input('roles.reviewer.effort').value, 'high', 'the other editor keeps its unsaved edit');
+    // A refused save keeps the draft to correct, also after a later action succeeds.
+    type(input('budgets.check_repair'), '99');
+    submit(m.container.querySelector('[data-key="budgets.check_repair"]')!);
+    deliver({ type: 'result', envelope: { v: 1, error: { kind: 'invalid_input', message: 'budgets.check_repair is over its ceiling of 5' } } });
+    deliver({ type: 'snapshot', route: { screen: 'config' }, envelope: config });
+    deliver({ type: 'result', envelope: { v: 1, result: {} } });
+    assert.equal(input('budgets.check_repair').value, '99');
+    assert.equal(saveButton('budgets.check_repair').disabled, false);
+  });
+
   it("shows a command's error instead of its screen, and an action's error as a notice", () => {
     const m = mount();
     const failed = fixture('doctor-problem');
@@ -303,6 +329,8 @@ describe('webview', () => {
     assert.equal(all(m, 'input').length, 0);
     assert.equal(m.container.querySelector('.error h1')?.textContent, 'Config');
     assert.equal(m.container.querySelector('.error [role="alert"]')?.textContent, 'prodcaptain printed no JSON envelope');
+    // The route kept for a restored panel is the one that failed.
+    assert.deepEqual(m.states[m.states.length - 1], { route: { screen: 'config' } });
     // A new snapshot draws its screen again.
     deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: fixture('home') });
     assert.ok(all(m, 'button.run').length > 0);

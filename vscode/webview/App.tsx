@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react';
 import { Config } from './Config';
 import { Home } from './Home';
 import type { ConfigView, Envelope, HomeView, PanelMessage, Route, VsCodeApi } from './protocol';
-import type { Send } from './parts';
+import { ActionOutcome, Outcome, Send } from './parts';
 
 const SCREENS: { screen: Route['screen']; title: string }[] = [
   { screen: 'home', title: 'Home' },
@@ -21,6 +21,7 @@ type Shown = { route: Route; envelope: Envelope } | { route: Route; failure: str
 export function App({ api }: { api: VsCodeApi }) {
   const [snapshot, setSnapshot] = useState<Shown>();
   const [notice, setNotice] = useState('');
+  const [outcome, setOutcome] = useState<Outcome>({ seq: 0, ok: false });
 
   useEffect(() => {
     const onMessage = (e: MessageEvent<PanelMessage>) => {
@@ -32,15 +33,19 @@ export function App({ api }: { api: VsCodeApi }) {
           break;
         case 'snapshot-failed':
           // Nothing of an earlier snapshot stays drawn: its actions may no
-          // longer be allowed.
+          // longer be allowed. The route is kept all the same, as the shim
+          // keeps it, so a restored panel reads it again.
+          api.setState({ route: m.route });
           setSnapshot({ route: m.route, failure: m.message });
           break;
         case 'result':
           setNotice(m.envelope.error ? errorText(m.envelope) : '');
+          setOutcome((o) => ({ seq: o.seq + 1, ok: !m.envelope.error }));
           break;
         case 'refused':
         case 'failed':
           setNotice(m.message);
+          setOutcome((o) => ({ seq: o.seq + 1, ok: false }));
           break;
       }
     };
@@ -78,7 +83,9 @@ export function App({ api }: { api: VsCodeApi }) {
           <p role="alert">{snapshot.failure}</p>
         </section>
       ) : (
-        <Screen route={snapshot.route} envelope={snapshot.envelope} send={send} />
+        <ActionOutcome.Provider value={outcome}>
+          <Screen route={snapshot.route} envelope={snapshot.envelope} send={send} />
+        </ActionOutcome.Provider>
       )}
     </>
   );
