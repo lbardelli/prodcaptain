@@ -50,23 +50,47 @@ function next<T>(event: vscode.Event<T>, what: string, ms = 30000): Promise<T> {
 }
 
 /**
- * Settles with a Home read that starts after the next watch line of this
- * type: the shim reads again when the line comes; fails after ms.
+ * Settles once a Home read and a panel snapshot that both started after the
+ * next watch line of this type have finished: reads already running when
+ * the line came, such as those a watch start began, don't count. Fails after
+ * ms.
  */
 function readAfterLine(a: Api, type: string, what: string, ms = 30000): Promise<void> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      d.dispose();
+      line.dispose();
       reject(new Error(`timed out waiting for ${what}`));
     }, ms);
-    const d = a.onWatchLine((l) => {
+    // The shim begins its reads for the line after this listener runs, so
+    // the counts taken here are those of the reads already running.
+    const line = a.onWatchLine((l) => {
       if (l.type === type) {
-        d.dispose();
+        line.dispose();
         clearTimeout(timer);
-        next(a.onDidReadHome, `a Home read after ${what}`).then(resolve, reject);
+        readsAfter(a, a.homeReadsStarted, a.panel.snapshotsStarted, what, ms).then(resolve, reject);
       }
     });
   });
+}
+
+/**
+ * Settles once a Home read numbered above home and a panel snapshot numbered
+ * above panel have finished: reads that started after those counts were
+ * taken. Fails after ms.
+ */
+function readsAfter(a: Api, home: number, panel: number, what: string, ms = 30000): Promise<void> {
+  let homeDone = false;
+  const read = a.onDidReadHome((n) => {
+    homeDone ||= n > home;
+  });
+  return until(() => homeDone && a.panel.lastPostedSnapshot > panel, ms)
+    .then(
+      () => undefined,
+      () => {
+        throw new Error(`timed out waiting for a Home read and a panel snapshot that start after ${what}`);
+      },
+    )
+    .finally(() => read.dispose());
 }
 
 /** Runs the real binary with argv exactly as given, past the command table. */
@@ -139,31 +163,26 @@ describe('extension against a real prodcaptain', function () {
     await vscode.commands.executeCommand('prodcaptain.openHome');
     const w = a.watch;
     assert.ok(w);
-    const snapshots = () => a.panel.posted.filter((m) => m.type === 'snapshot').length;
 
     // An automatic restart: watch dies, a new one starts, and both are read
     // again, at the start and again once the new watch's first line says it
     // has noted what is there, so no change in between is lost.
     const first = await until(() => w.pid);
-    let before = snapshots();
-    let homeRead = next(a.onDidReadHome, 'a Home read after the automatic restart');
+    let spawnRead = readsAfter(a, a.homeReadsStarted, a.panel.snapshotsStarted, 'the automatic restart');
     let readyRead = readAfterLine(a, 'runs_changed', "the restarted watch's first line");
     process.kill(first, 'SIGKILL');
     const second = await until(() => (w.pid !== undefined && w.pid !== first ? w.pid : undefined));
     assert.equal(w.recentRestarts, 1);
-    await homeRead;
+    await spawnRead;
     await readyRead;
-    await until(() => snapshots() > before);
 
     // The fix action's restart is read again the same way.
-    before = snapshots();
-    homeRead = next(a.onDidReadHome, 'a Home read after restartWatch');
-    readyRead = readAfterLine(a, 'runs_changed', "the first line of the watch restartWatch started");
+    spawnRead = readsAfter(a, a.homeReadsStarted, a.panel.snapshotsStarted, 'restartWatch');
+    readyRead = readAfterLine(a, 'runs_changed', 'the first line of the watch restartWatch started');
     await vscode.commands.executeCommand('prodcaptain.restartWatch');
     await until(() => (w.pid !== undefined && w.pid !== second ? w.pid : undefined));
-    await homeRead;
+    await spawnRead;
     await readyRead;
-    await until(() => snapshots() > before);
 
     // A change to a setting reaches the shim as a watch line. A new watch
     // says nothing when it has read the settings, so the change is made

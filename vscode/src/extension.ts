@@ -35,8 +35,10 @@ export interface Api {
   openTerminal(spec: TerminalSpec, runId?: string): vscode.Terminal;
   readonly onDidRefreshRun: vscode.Event<RunRefresh>;
   readonly onWatchLine: vscode.Event<WatchLine>;
-  /** Fires after each read of `home --json` for the sidebar. */
-  readonly onDidReadHome: vscode.Event<void>;
+  /** How many reads of `home --json` for the sidebar have started. */
+  readonly homeReadsStarted: number;
+  /** Fires after each read of `home --json` for the sidebar, with its start number. */
+  readonly onDidReadHome: vscode.Event<number>;
 }
 
 class Shim implements Api {
@@ -51,7 +53,8 @@ class Shim implements Api {
   private readonly terminals = new Map<vscode.Terminal, string | undefined>();
   private readonly runRefreshed = new vscode.EventEmitter<RunRefresh>();
   private readonly watchLines = new vscode.EventEmitter<WatchLine>();
-  private readonly homeRead = new vscode.EventEmitter<void>();
+  private readonly homeRead = new vscode.EventEmitter<number>();
+  private homeReads = 0;
   readonly onDidRefreshRun = this.runRefreshed.event;
   readonly onWatchLine = this.watchLines.event;
   readonly onDidReadHome = this.homeRead.event;
@@ -223,10 +226,15 @@ class Shim implements Api {
     return this.requireRunner().run(r);
   }
 
+  get homeReadsStarted(): number {
+    return this.homeReads;
+  }
+
   private async readHome(): Promise<void> {
     if (!this.runner) {
       return;
     }
+    const n = ++this.homeReads;
     try {
       const env = await this.runner.run(request('home'));
       this.sidebar.update(env.result as HomeSnapshot | undefined, env.error ? `${env.error.message}` : undefined);
@@ -234,7 +242,7 @@ class Shim implements Api {
       this.sidebar.update(undefined, (e as Error).message);
       this.log(`home failed: ${(e as Error).message}`);
     }
-    this.homeRead.fire();
+    this.homeRead.fire(n);
   }
 
   async act(r: Request): Promise<Envelope> {
