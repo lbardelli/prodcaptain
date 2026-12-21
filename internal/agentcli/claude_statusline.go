@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
+
+	"prodcaptain/internal/accounts"
 )
 
 var ownedClaudePathFn = ownedClaudePath
@@ -129,7 +132,7 @@ func resolveClaudeStatusLine(uc *UsageContext) (map[string]any, error) {
 	}
 	var selected map[string]any
 	for _, path := range paths {
-		line, err := readClaudeStatusLine(path)
+		line, err := readClaudeStatusLine(guard, path)
 		if err != nil {
 			return nil, err
 		}
@@ -140,8 +143,24 @@ func resolveClaudeStatusLine(uc *UsageContext) (map[string]any, error) {
 	return selected, nil
 }
 
-func readClaudeStatusLine(path string) (map[string]any, error) {
-	root, err := os.OpenRoot(filepath.Dir(path))
+// readClaudeStatusLine reads the statusLine of the settings file at path,
+// which the path guard has passed. A settings file may be a link, such as a
+// user settings.json linked into a dotfiles repository: it is read where it
+// resolves, once the guard passes that file too, so a link that leads into a
+// sign-in folder is still refused (P5). The resolved file is opened through
+// its own folder's os.Root, so no further link is followed.
+func readClaudeStatusLine(guard *accounts.Guard, path string) (map[string]any, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("claude settings %s: %w", path, err)
+	}
+	if err := guard.CheckRead(resolved); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(filepath.Dir(resolved))
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
@@ -149,7 +168,7 @@ func readClaudeStatusLine(path string) (map[string]any, error) {
 		return nil, fmt.Errorf("claude settings %s: %w", path, err)
 	}
 	defer func() { _ = root.Close() }()
-	raw, err := root.ReadFile(filepath.Base(path))
+	raw, err := root.ReadFile(filepath.Base(resolved))
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
@@ -215,4 +234,60 @@ func MergeInteractiveUsageSettings(args []string, p *InteractiveUsagePlan, execu
 		}
 	}
 	return append(result, "--settings", string(raw))
+}
+
+// RecordClaudeStatusLine appends what Claude's status-line payload says of
+// the session's usage to the report at path, as one ClaudeStatusReport line
+// (change E13): the session, the prompt, the total cost, the current usage
+// and the context window. No other field of the payload is kept. A payload
+// that is not JSON, or a report that can't be written, records nothing: the
+// status line must never fail on it, and the step's usage then says the
+// report is missing.
+func RecordClaudeStatusLine(path string, payload []byte, now time.Time) {
+	var input struct {
+		SessionID string `json:"session_id"`
+		PromptID  string `json:"prompt_id"`
+		Cost      struct {
+			Total *float64 `json:"total_cost_usd"`
+		} `json:"cost"`
+		Context struct {
+			Usage  json.RawMessage `json:"current_usage"`
+			Window json.RawMessage `json:"context_window_size"`
+		} `json:"context_window"`
+	}
+	if json.Unmarshal(payload, &input) != nil {
+		return
+	}
+	record := ClaudeStatusReport{RecordedAt: now.UTC(), SessionID: input.SessionID, PromptID: input.PromptID, TotalCostUSD: input.Cost.Total, CurrentUsage: input.Context.Usage, ContextWindowSize: claudeContextWindow(input.Context.Window)}
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return
+	}
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.OpenFile(filepath.Base(path), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	_, _ = f.Write(append(raw, '\n'))
+}
+
+// claudeContextWindow is the payload's context window size, a positive whole
+// number, or nil. The window is optional: a form it can't read must not
+// discard the report's usage and cost.
+func claudeContextWindow(raw json.RawMessage) *int64 {
+	var integer *int64
+	if json.Unmarshal(raw, &integer) == nil && integer != nil && *integer > 0 {
+		return integer
+	}
+	var number *float64
+	if json.Unmarshal(raw, &number) != nil || number == nil || *number <= 0 || *number >= float64(1<<63) || math.Trunc(*number) != *number {
+		return nil
+	}
+	value := int64(*number)
+	return &value
 }

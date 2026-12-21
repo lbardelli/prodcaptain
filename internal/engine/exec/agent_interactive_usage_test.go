@@ -24,7 +24,10 @@ func TestInteractiveUsageGating(t *testing.T) {
 		context agentcli.InvocationContext
 		want    model.UnavailableReason
 	}{
-		{"human-claude", &agentcli.ClaudeAdapter{}, agentcli.ContextInteractive, model.UnavailableInteractiveContext},
+		// An interactive step's Claude session is collected as an autonomous
+		// one on the interactive backend is (E13): here it has no transcript.
+		{"human-claude", &agentcli.ClaudeAdapter{}, agentcli.ContextInteractive, model.UnavailableTranscriptMissing},
+		{"human-codex", &agentcli.CodexAdapter{}, agentcli.ContextInteractive, model.UnavailableInteractiveContext},
 		{"autonomous-claude", &agentcli.ClaudeAdapter{}, agentcli.ContextAutonomousInteractive, model.UnavailableTranscriptMissing},
 		{"autonomous-codex", &agentcli.CodexAdapter{}, agentcli.ContextAutonomousInteractive, model.UnavailableInteractiveContext},
 	} {

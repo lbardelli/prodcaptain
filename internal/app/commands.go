@@ -32,7 +32,7 @@ var commands = map[string][]string{
 	"step":        {"complete"},
 	"check":       nil,
 	"secret-scan": nil,
-	"internal":    {"drive", "turn-committed", "watchdog"},
+	"internal":    {"drive", "turn-committed", "statusline-record", "watchdog"},
 }
 
 // checkSubcommand refuses a command whose first argument, --json aside, is

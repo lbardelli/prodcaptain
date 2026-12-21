@@ -35,8 +35,8 @@ func (a *app) step(args []string) (any, error) {
 }
 
 // internal runs the commands ProdCaptain starts itself: run, resume and rerun
-// start drive, an agent CLI's hook calls turn-committed, and an interactive
-// step starts the watchdog.
+// start drive, an agent CLI's hook calls turn-committed, Claude's status line
+// runs statusline-record, and an interactive step starts the watchdog.
 func (a *app) internal(args []string) (any, error) {
 	if len(args) == 0 {
 		return nil, errf(KindInvalidInput, "internal needs a command")
@@ -52,6 +52,8 @@ func (a *app) internal(args []string) (any, error) {
 		}
 		_, err := a.sendControl(control.MessageTurnCommitted)
 		return map[string]string{}, err
+	case "statusline-record":
+		return a.statuslineRecord(args[1:])
 	case "watchdog":
 		parent := os.NewFile(watchdogPipe, "watchdog-parent")
 		if parent == nil {

@@ -440,23 +440,19 @@ func badges(s *model.Step) []string {
 	return out
 }
 
-// attachReady turns on resume's terminal spec at an interactive step. It is
-// off until `prodcaptain resume <run> --attach`, which the terminal runs, is
-// built (#45); until then such a run allows no resume, and resume refuses.
-var attachReady = false
-
-// attachTerminal answers `prodcaptain resume <run> --json` on a run parked at an
-// interactive step with the terminal that resumes it attached, once attach
-// exists. ok says whether it answered.
+// attachTerminal answers `prodcaptain resume <run> --json` on a run that waits
+// at an interactive step with the terminal that resumes it attached
+// (ADR-009): `prodcaptain resume <run> --attach`, in the run's worktree. ok says
+// whether it answered.
 func (a *app) attachTerminal(dir string, f runFlags) (any, bool, error) {
-	if !attachReady || !a.json || len(f.values) > 0 {
+	if !a.json || len(f.values) > 0 {
 		return nil, false, nil
 	}
 	info, err := runs.Status(dir)
 	if err != nil {
 		return nil, false, runError(err, a.runID)
 	}
-	if info.Park == nil || info.Park.Kind != model.ParkTerminal || info.Status != string(model.ParkTerminal) {
+	if info.Park == nil || info.Park.Kind != model.ParkTerminal || !slices.Contains(info.Actions, runs.ActionResume) {
 		return nil, false, nil
 	}
 	cwd := info.Worktree

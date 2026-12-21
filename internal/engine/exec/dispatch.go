@@ -38,6 +38,9 @@ func DispatchStep(
 	if err == nil && isLeafStep(step) && !isBlockingOutcome(ctx, step, outcome) {
 		ctx.Halt.LeafCompleted(StepIDPath(ctx, step))
 	}
+	if err == nil && isLeafStep(step) && outcome == OutcomeSuccess {
+		ctx.Halt.LeafSucceeded(StepIDPath(ctx, step))
+	}
 	return outcome, err
 }
 

@@ -53,8 +53,6 @@ func allow(info Info, action string) error {
 		kind = ErrClosed
 	case info.Status == Completed:
 		kind = ErrCompleted
-	case action == ActionResume && info.Park != nil && info.Park.Kind == model.ParkTerminal:
-		kind = ErrAttach
 	case action == ActionRerun:
 		kind = ErrActive
 	default:
@@ -228,6 +226,10 @@ func ResumeWith(dir string, c Changes, o LaunchOptions) (Info, error) {
 	}
 	if err := allow(info, ActionResume); err != nil {
 		return info, err
+	}
+	// The interactive step runs in a terminal: the driver can't run it.
+	if info.Park != nil && info.Park.Kind == model.ParkTerminal {
+		return info, fmt.Errorf("%w: %s", ErrAttach, info.ID)
 	}
 	seen := info.stamp
 	if c.From != "" || c.Role != "" || c.Provider != "" || c.Model != "" || c.Account != 0 {

@@ -373,7 +373,7 @@ It prints the run's ID and returns while the skill works in the background, so y
 | `skill` | Required. The skill's name, such as `research-codebase`. |
 | `args` | What you want from the skill: its question or arguments. The agent can't ask you anything during the run, so say all it needs. |
 | `inputs` | Files in the checkout the skill works from, separated by commas. |
-| `class` | `edit`, the default, or `read-only` (see [The read-only class](#the-read-only-class)). Any other, an empty one included, is refused before the run claims the checkout or starts an agent, and `status` gives the next action. |
+| `class` | `edit`, the default, `read-only` (see [The read-only class](#the-read-only-class)) or `interactive` (see [The interactive class](#the-interactive-class)). Any other, an empty one included, is refused before the run claims the checkout or starts an agent, and `status` gives the next action. |
 | `schema` | Read-only class only: the kind of document the skill answers with, one of the run's [`schemas/`](../schemas/), such as `findings`. The default is `handoff`. |
 | `answer` | Read-only class only: the answer's file name, such as `review.json`, saved in the run folder's `answers/`. A name with a folder in it is refused, so an answer never replaces a record of the run. Required unless `schema` is `handoff`. |
 
@@ -387,7 +387,26 @@ The run does this:
 
 The skill's edits stay in the checkout, uncommitted: review them with `git status` and `git diff`, then commit or discard them yourself. Read the skill's output with `prodcaptain status <run>`: it shows what the skill reports, any database changes to apply, and anything left for you to do.
 
-The skills are the folders of [`skills/`](../skills/). A skill that talks with you, such as `project-intake`, needs the interactive class, which comes in Stage 3.
+The skills are the folders of [`skills/`](../skills/). A skill that talks with you, such as `project-intake`, runs in the [interactive class](#the-interactive-class).
+
+### The interactive class
+
+```sh
+prodcaptain run run-skill skill=project-intake class=interactive
+```
+
+With `class=interactive`, the skill runs as your `implementer` role, as in the edit class, but in a terminal, where you work with the agent. Only a skill whose `capabilities` in its `SKILL.md` include `interactive` runs in this class: another is refused before any agent starts, and `status` names the classes to use instead.
+
+1. The run claims the checkout, checks it, writes the prompt and checks git, as the edit class does. Then it reaches the interactive step and parks as `terminal`: the run's driver runs in the background, with no terminal, so it never starts the agent itself. `prodcaptain status <run>` gives the next action, `prodcaptain resume <run> --attach`.
+2. Run that command in a terminal, in the project's checkout. It takes the run, starts the agent in that terminal, on the step's account, and you work with it there.
+3. When you and the agent agree that the step is done, the agent runs `prodcaptain step complete` (see [Commands you don't run yourself](#commands-you-dont-run-yourself)). ProdCaptain waits until the agent's turn is saved, records the step's usage, and stops after that one step.
+4. Only when the step completed does the command start the run's driver in the background for the rest: the git check, the handoff and the summary, as in the edit class. Then it exits, and you can close the terminal.
+
+If the agent exits before it runs `prodcaptain step complete`, or you close the terminal, the step has not completed: the command says so, starts no driver, and the run shows `stopped` (or `failed`) at that step, still waiting there. `prodcaptain resume <run> --attach`, in a terminal, runs the step again, in a new session, and so does Resume in VS Code, which opens that terminal; the edits the agent had made are still in the checkout. Should the command itself be killed before it records the end, the run shows `interrupted`: `prodcaptain resume <run>` parks it at the step again first.
+
+`resume --attach` takes no other option. It refuses a run that is not waiting at an interactive step, and one whose standard input is not a terminal.
+
+While a Claude Code agent works in the terminal, ProdCaptain puts its own command, `prodcaptain internal statusline-record`, in Claude Code's status line, so it can record the step's token usage and cost. Your own status line, if you have one in your Claude Code settings, still shows: ProdCaptain runs it on the same input. A `settings.json` that is a link, as into a dotfiles repository, is followed, unless it leads into a sign-in folder.
 
 ### The read-only class
 
@@ -509,13 +528,13 @@ A run shows one status, and the actions it allows:
 | `running` | its driver is executing it | `stop` |
 | `interrupted` | its driver died, for example in a crash or a reboot, or never started | `resume`, `stop`, `abandon` |
 | `approval`, `form`, `blocked`, `quota` | it is parked, waiting for you; `status` gives the reason and the next action | `resume`, `stop`, `abandon` |
-| `terminal` | it is parked at an interactive step, which needs a terminal | `stop`, `abandon` |
-| `stopped` | you stopped it | `resume`, `rerun`, `abandon`; at an interactive step, `rerun`, `abandon` |
-| `failed` | a step failed; `status` gives the reason and, when ProdCaptain knows it, the next action | `resume`, `rerun`, `abandon`; at an interactive step, `rerun`, `abandon` |
+| `terminal` | it is parked at an interactive step, which runs in a terminal: `prodcaptain resume <run> --attach` | `resume`, `stop`, `abandon` |
+| `stopped` | you stopped it | `resume`, `rerun`, `abandon` |
+| `failed` | a step failed; `status` gives the reason and, when ProdCaptain knows it, the next action | `resume`, `rerun`, `abandon` |
 | `completed` | it finished | `rerun` |
 | `abandoned` | you abandoned it | `rerun` |
 
-The `approve` and `answer` commands, and `resume --attach` for a `terminal` park, come in later stages.
+At an interactive step, whether the run is parked there or stopped or failed there, `resume` means `resume --attach`, in a terminal ([The interactive class](#the-interactive-class)): a plain `prodcaptain resume <run>` is refused with the kind `invalid_input` and names it. The `approve` and `answer` commands come in later stages.
 
 **The run's graph.** `--graph` adds every step of the run's workflow, its sub-workflows included, one line each: `done`, `skipped`, `pending`, or, for the step the run is at and the parts of the workflow it is in, the run's status. With `--json` the result also holds `graph`, its `nodes` and `edges`, and `allowed`, the actions the run allows now, each as the command that does it (`"argv": ["resume", "<run>"]`). A node names its path (`review/challenge`), parent, kind and the role it declares; the step the run is at names the role it runs as when the run resumes, such as `implementer` for a check repair, which continues the implementer's session. A step the run has completed shows `done`, even when the run stopped right after it. A step the workflow skipped shows `skipped`, and so does every step inside it, such as the remediation when the review leaves no accepted finding; a step of a loop shows how its last pass ended, and one that pass never reached shows `skipped`, such as the repair once the checks pass. A loop the run is in gives its pass, from 1, against its `budget`, which for the remediation is the run's `budgets.remediation`; a check loop also gives its `repair` attempts so far against the run's `budgets.check_repair`. A read-only node the run can go back to now (see `resume --from` below) offers `resume <run> --from <node>`.
 
@@ -524,6 +543,7 @@ The `approve` and `answer` commands, and `resume --attach` for a `terminal` park
 ```sh
 prodcaptain stop <run>
 prodcaptain resume <run> [--from <node>] [--role <role> [--provider <claude|codex>] [--model <model>]] [--account <n>] [--wait] [--foreground]
+prodcaptain resume <run> --attach
 prodcaptain rerun <run> [--wait] [--foreground]
 prodcaptain abandon <run>
 ```
@@ -635,11 +655,10 @@ prodcaptain watch --json                            # a line each time a run or 
 
   It only reads: it writes no file, takes no lock, and reads nothing from you. It runs until its input closes (Ctrl-D in a terminal) or the program that started it ends, as when you close the VS Code window. It doesn't stop or slow a run, and a run keeps going if it ends. It takes no argument but `--json`. It writes the envelope only when it fails: then its last line is the envelope, with the error.
 - **Actions.** Every action a result offers is the command that does it, as `argv` after `prodcaptain`. A `run` action lists the workflow's parameters, each given as `<name>=<value>`.
-- **Terminals.** `account login --json` answers with the terminal that runs the sign-in. When `resume --attach` exists, `resume --json` at an interactive step will answer the same way; until then it is refused, as above.
+- **Terminals.** `account login --json` answers with the terminal that runs the sign-in. `resume --json` on a run that waits at an interactive step answers the same way, with the terminal that runs `prodcaptain resume <run> --attach` in the run's checkout.
 
 ## What this build doesn't do yet
 
-- Run a skill that talks with you.
 - Run your profile's checks after `run-skill`.
 - Resume by itself when a quota resets.
 - Qualify Claude Code or Codex for several accounts: until a pinned version is, runs use account 1 only, and never switch.
@@ -651,7 +670,7 @@ In an interactive step you work with the agent in its own terminal session. Prod
 
 - `prodcaptain step complete` ends the agent's current step. The agent runs it when you and it agree that the step is done.
 - `prodcaptain check <id>` runs one of the profile's checks in the sandbox, for an implementing agent (see [Checks and the sandbox](#checks-and-the-sandbox)). It fails with the kind `check_failed` when the check fails, and with `check_refused` when it can't run the check: no run holds the worktree, the check is unknown, or the sandbox can't apply.
-- The `prodcaptain internal` commands are started by ProdCaptain, and by the hooks it gives to the agent CLIs. `prodcaptain internal drive <run folder> <state>` is a run's driver; it runs the run only if nothing has changed the run since the command that started it read it. `<state>` names the `state.json` that command read.
+- The `prodcaptain internal` commands are started by ProdCaptain, and by the hooks it gives to the agent CLIs. `prodcaptain internal drive <run folder> <state>` is a run's driver; it runs the run only if nothing has changed the run since the command that started it read it. `<state>` names the `state.json` that command read. `prodcaptain internal turn-committed` is Claude Code's Stop hook, and Codex's `notify` command, given on its command line, never in its `config.toml`: it tells ProdCaptain that the agent's turn is saved. `prodcaptain internal statusline-record --report <file>` is Claude Code's status line during an interactive step: it records the step's usage in the run folder, then runs your own status line, if you have one.
 
 Outside an interactive step, `step complete` fails with the kind `control_error` and changes nothing.
 

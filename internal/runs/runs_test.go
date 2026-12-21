@@ -1361,10 +1361,16 @@ func TestDriverEnvironAbsoluteHome(t *testing.T) {
 	}
 }
 
-// F10: a run at an interactive step can't be resumed until attach comes, and
-// its actions say so, whether it is parked there or was stopped there.
+// F10, ADR-009: a run at an interactive step resumes in a terminal, through
+// resume --attach, whether it is parked there or was stopped there. A plain
+// resume refuses it and names attach, a driver started on it anyway runs
+// nothing and records nothing, and an attach without a terminal is refused.
 func TestTerminalParkActions(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it stands in for the terminal check, which only Attach
+	// reads, so a test run from a terminal still sees none.
+	terminal := stdinIsTerminal
+	stdinIsTerminal = func() bool { return false }
+	t.Cleanup(func() { stdinIsTerminal = terminal })
 	f := newFixture(t)
 	dir := f.create(t, gateFlow("x"), nil)
 	park := &model.Park{Kind: model.ParkTerminal, Step: "gate"}
@@ -1373,8 +1379,8 @@ func TestTerminalParkActions(t *testing.T) {
 		want    string
 		actions []string
 	}{
-		{model.StatusParked, string(model.ParkTerminal), []string{ActionStop, ActionAbandon}},
-		{model.StatusStopped, Stopped, []string{ActionRerun, ActionAbandon}},
+		{model.StatusParked, string(model.ParkTerminal), []string{ActionResume, ActionStop, ActionAbandon}},
+		{model.StatusStopped, Stopped, []string{ActionResume, ActionRerun, ActionAbandon}},
 	} {
 		if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status, l.Park = c.status, park }); err != nil {
 			t.Fatal(err)
@@ -1387,9 +1393,12 @@ func TestTerminalParkActions(t *testing.T) {
 		if _, err := Resume(dir, LaunchOptions{Wait: true}); !errors.Is(err, ErrAttach) {
 			t.Errorf("resume of a %s run at a terminal park = %v, want ErrAttach", c.want, err)
 		}
-		// A driver started on it anyway runs nothing and records nothing.
 		if err := Drive(context.Background(), dir, stampOf(t, dir), io.Discard); !errors.Is(err, ErrAttach) {
 			t.Errorf("a driver on a %s run at a terminal park = %v, want ErrAttach", c.want, err)
+		}
+		// The test's standard input is not a terminal.
+		if _, err := Attach(dir, io.Discard); !errors.Is(err, ErrNoTerminal) {
+			t.Errorf("attach of a %s run with no terminal = %v, want ErrNoTerminal", c.want, err)
 		}
 		info, err = Status(dir)
 		wantStatus(t, info, err, c.want)

@@ -31,13 +31,14 @@ const runUsage = `usage:
   prodcaptain status <run> [--follow] [--graph] [--json]
   prodcaptain stop <run> [--json]
   prodcaptain resume <run> [--from <node>] [--role <role> [--provider <claude|codex>] [--model <model>]] [--account <n>] [--wait] [--foreground] [--json]
+  prodcaptain resume <run> --attach [--json]   (in a terminal: runs the interactive step the run waits at)
   prodcaptain rerun <run> [--wait] [--foreground] [--json]
   prodcaptain abandon <run> [--json]`
 
 // runFlags are the arguments of a run command: its words and its options.
 type runFlags struct {
-	words                           []string
-	wait, foreground, follow, graph bool
+	words                                   []string
+	wait, foreground, follow, graph, attach bool
 	// values are the options that take a value, by name: --from, --role,
 	// --provider, --model and --account.
 	values map[string]string
@@ -80,6 +81,8 @@ func parseRunFlags(cmd string, args []string, allowed ...string) (runFlags, erro
 			f.follow = true
 		case s == "--graph":
 			f.graph = true
+		case s == "--attach":
+			f.attach = true
 		default:
 			f.words = append(f.words, s)
 		}
@@ -113,7 +116,7 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 
 	allowed := map[string][]string{
 		"status": {"--follow", "--graph"}, "stop": nil, "abandon": nil,
-		"resume": {"--wait", "--foreground", "--from", "--role", "--provider", "--model", "--account"}, "rerun": {"--wait", "--foreground"},
+		"resume": {"--wait", "--foreground", "--attach", "--from", "--role", "--provider", "--model", "--account"}, "rerun": {"--wait", "--foreground"},
 	}[cmd]
 	f, err := parseRunFlags(cmd, args, allowed...)
 	if err != nil {
@@ -165,6 +168,15 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 	case "stop":
 		info, err = runs.Stop(dir)
 	case "resume":
+		if f.attach {
+			// The interactive step runs in this terminal: it changes nothing
+			// else, and waits for nothing but its step.
+			if f.wait || f.foreground || len(f.values) > 0 {
+				return nil, errf(KindInvalidInput, "resume --attach takes no other option\n%s", runUsage)
+			}
+			info, err = runs.Attach(dir, a.errOut)
+			break
+		}
 		if spec, ok, err := a.attachTerminal(dir, f); ok || err != nil {
 			return spec, err
 		}
@@ -540,7 +552,13 @@ func runError(err error, id string) error {
 	case errors.Is(err, runs.ErrInvalidChange):
 		return &Error{Kind: KindInvalidInput, Message: err.Error(), Next: "prodcaptain status " + id}
 	case errors.Is(err, runs.ErrAttach):
-		return &Error{Kind: KindInvalidInput, Message: err.Error() + ": resuming it needs a terminal, which resume --attach brings in a later stage", Next: "prodcaptain abandon " + id}
+		return &Error{Kind: KindInvalidInput, Message: err.Error() + ": it runs in a terminal", Next: "prodcaptain resume " + id + " --attach"}
+	case errors.Is(err, runs.ErrNoTerminal):
+		return &Error{Kind: KindInvalidInput, Message: err.Error(), Next: "prodcaptain resume " + id + " --attach"}
+	case errors.Is(err, runs.ErrStepNotRun):
+		return &Error{Kind: KindInvalidInput, Message: err.Error(), Next: "prodcaptain resume " + id + " --attach"}
+	case errors.Is(err, runs.ErrNotAtTerminal), errors.Is(err, runs.ErrStepPassed):
+		return &Error{Kind: KindInvalidInput, Message: err.Error(), Next: "prodcaptain resume " + id}
 	case errors.Is(err, fs.ErrNotExist):
 		return &Error{Kind: KindRunNotFound, Message: err.Error(), Next: "prodcaptain runs"}
 	default:

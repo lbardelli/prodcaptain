@@ -190,6 +190,9 @@ func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner Proc
 	}
 
 	mode := resolveModeFromProfile(step, profile)
+	if mode == model.ModeInteractive && ctx.ParkInteractive {
+		return parkInteractive(ctx, step, prefix, startTime, log), nil
+	}
 
 	if step.ReadOnly != nil {
 		readOnly, err := resolveReadOnly(step, ctx)
@@ -322,6 +325,23 @@ func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner Proc
 		again.Prompt += fmt.Sprintf(switchNoteStart+switchNote, cliName, switched.From, switched.To)
 	}
 	return executeAgentStep(&again, ctx, runner, log, true)
+}
+
+// parkInteractive parks the run at the interactive agent step: the driver has
+// no terminal to run it in, so it ends aborted and stays incomplete, and
+// `prodcaptain resume <run> --attach` runs it in a terminal (ADR-009).
+func parkInteractive(ctx *model.ExecutionContext, step *model.Step, prefix string, startTime time.Time, log Logger) StepOutcome {
+	path := stepPathString(ctx, step)
+	park := model.Park{
+		Kind: model.ParkTerminal, Step: path,
+		Reason: "step " + path + " is interactive: it runs in a terminal",
+		Next:   "prodcaptain resume " + filepath.Base(ctx.SessionDir) + " --attach",
+	}
+	ctx.Halt.SetPark(park)
+	emitStepStart(ctx, prefix, startTime, map[string]any{"mode": string(model.ModeInteractive)})
+	log.Printf("  agent step %s parked the run (%s): %s\n", step.ID, park.Kind, park.Reason)
+	emitStepEnd(ctx, prefix, startTime, string(OutcomeAborted), map[string]any{"park": string(park.Kind)}, step)
+	return OutcomeAborted
 }
 
 // switchNoteStart and switchNote are what an edit step that runs again on
@@ -1289,14 +1309,15 @@ func emitAgentEnd(
 //nolint:gocritic // UsageContext is an immutable value shared by adapter capability interfaces.
 func extractAgentUsage(adapter agentcli.Adapter, cliName string, invocationContext agentcli.InvocationContext, rawStdout string, usageContext agentcli.UsageContext) (agentcli.UsageExtraction, error) {
 	if !invocationContext.IsHeadless() {
-		if invocationContext == agentcli.ContextAutonomousInteractive {
-			if collector, ok := adapter.(agentcli.InteractiveUsageCollector); ok {
-				plan := agentcli.InteractiveUsagePlan{PrepareErr: model.UnavailableTranscriptSpanUnavailable}
-				if usageContext.InteractivePlan != nil {
-					plan = *usageContext.InteractivePlan
-				}
-				return collector.ExtractInteractiveUsage(plan, usageContext), nil
+		// A session of the direct interactive runner, interactive or
+		// autonomous: its collector reads the session's transcript and, for
+		// Claude, the status line's reports (E13).
+		if collector, ok := adapter.(agentcli.InteractiveUsageCollector); ok {
+			plan := agentcli.InteractiveUsagePlan{PrepareErr: model.UnavailableTranscriptSpanUnavailable}
+			if usageContext.InteractivePlan != nil {
+				plan = *usageContext.InteractivePlan
 			}
+			return collector.ExtractInteractiveUsage(plan, usageContext), nil
 		}
 		u := defaultAgentUsage(cliName, false)
 		u.Context = &model.ContextMeasurement{Status: model.ContextUnavailable, Reason: u.Reason, Source: "prodcaptain"}

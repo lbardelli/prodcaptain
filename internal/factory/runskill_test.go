@@ -463,7 +463,7 @@ func TestRunSkillRefusesOtherClasses(t *testing.T) {
 			t.Parallel()
 			p := newProject(t, research)
 			r := p.run(t, "class="+class, "--wait")
-			want(t, r, runs.Failed, "other-class/refuse-class", `class "`+class+`" is not a permission class`, "start a new run with class=edit or class=read-only")
+			want(t, r, runs.Failed, "other-class/not-read-only/refuse-class", `class "`+class+`" is not a permission class`, "start a new run with class=edit, class=read-only or class=interactive")
 			if launch := p.recorded(t, "launches"); launch != "" || p.claimedBy(t) != "" {
 				t.Errorf("the refused run claimed the worktree (%q) or started the agent:\n%s", p.claimedBy(t), launch)
 			}
@@ -472,6 +472,40 @@ func TestRunSkillRefusesOtherClasses(t *testing.T) {
 			want(t, p.run(t, "class=edit", "--wait"), runs.Completed, "", "", "")
 		})
 	}
+}
+
+// J10.2, ADR-009: the interactive class runs a skill whose capabilities
+// include interactive as the implementer, under the claim and between the
+// git-move guards, as the edit class does. The driver parks the run at that
+// step, with resume --attach as its next action, before any agent starts. A
+// skill that is not interactive is refused before any agent starts.
+func TestRunSkillInteractive(t *testing.T) {
+	t.Parallel()
+
+	t.Run("parks at its step for resume --attach", func(t *testing.T) {
+		t.Parallel()
+		p := newProject(t, research)
+		r := p.result(t, "run", "run-skill", "skill=project-intake", "class=interactive", "--wait")
+		t.Cleanup(func() { p.prodcaptain(t, "stop", r.ID) })
+		want(t, r, string(model.ParkTerminal), "interactive/implement", "step interactive/implement is interactive", "prodcaptain resume "+r.ID+" --attach")
+		if launch := p.recorded(t, "launches"); launch != "" {
+			t.Errorf("the driver started the agent:\n%s", launch)
+		}
+		if owner := p.claimedBy(t); owner != r.ID {
+			t.Errorf("the worktree is claimed by %q, want the run %s", owner, r.ID)
+		}
+	})
+
+	t.Run("refuses a skill that is not interactive", func(t *testing.T) {
+		t.Parallel()
+		p := newProject(t, research)
+		r := p.result(t, "run", "run-skill", "skill=project-shape", "class=interactive", "--wait")
+		t.Cleanup(func() { p.prodcaptain(t, "stop", r.ID) })
+		want(t, r, runs.Failed, "interactive/prompt", "skill project-shape is not interactive", "start a new run with class=edit or class=read-only")
+		if launch := p.recorded(t, "launches"); launch != "" {
+			t.Errorf("the refused run started the agent:\n%s", launch)
+		}
+	})
 }
 
 // readOnlyStub is a claude that answers a read-only call from $stub/answer:

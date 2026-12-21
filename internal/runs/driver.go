@@ -69,31 +69,55 @@ func Drive(ctx context.Context, dir, seen string, out io.Writer) error {
 // driveRun is Drive. beforeLock, when set, is called once the driver has
 // chosen to start or resume the run, before it takes the run lock.
 func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock func()) error {
+	_, err := execute(ctx, dir, seen, out, beforeLock, nil)
+	return err
+}
+
+// attachment is what makes an execution an attach (ADR-009): it runs only
+// the interactive step the run is parked at, in this process's terminal, and
+// stops after it (E3).
+type attachment struct {
+	// park is the terminal park the run waits at: its step is the path of
+	// step IDs of the interactive step.
+	park model.Park
+}
+
+// execute runs the run in dir, as its detached driver when at is nil, which
+// parks the run at any interactive step, or as an attach, which runs the one
+// interactive step at.step and stops after it. seen is the stamp of the state
+// the launching command saw. It returns how the run ended, as the engine
+// summarized it.
+func execute(ctx context.Context, dir, seen string, out io.Writer, beforeLock func(), at *attachment) (runner.PostFinalizationSummary, error) {
+	var summary runner.PostFinalizationSummary
 	run, err := ReadRun(dir)
 	if err != nil {
-		return err
+		return summary, err
 	}
 	state, err := readState(dir)
 	if err != nil {
-		return err
+		return summary, err
 	}
-	if err := checkDrivable(run, dir, seen); err != nil {
-		return refuse(run, dir, seen, err)
+	check := func() error { return checkDrivable(run, dir, seen) }
+	if at != nil {
+		check = func() error { return checkAttachable(run, dir, seen, at.park.Step) }
+	}
+	if err := check(); err != nil {
+		return summary, refuse(run, dir, seen, err, at)
 	}
 	pins, err := profile.ReadPins(dir)
 	if err != nil {
-		return err
+		return summary, err
 	}
 	store, err := config.FromPins(pins.Effective().Roles)
 	if err != nil {
-		return err
+		return summary, err
 	}
 	// Every agent launch, and its billing check, runs the CLI the run started
 	// with (ADR-015).
 	store.Executables = pins.Executables()
 	allowAPIBilling, err := allowsAPIBilling(dir, run.Project)
 	if err != nil {
-		return err
+		return summary, err
 	}
 	home := filepath.Dir(filepath.Dir(filepath.Dir(dir)))
 	checkLaunch := selection.Launch(allowAPIBilling, baseEnvironment, selection.RunStatusWith(store.Executables), runAccount(home, dir, allowAPIBilling))
@@ -115,6 +139,9 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 		// A read-only run takes no claim, so an edit run may change the
 		// worktree beside it; that change is not the read-only step's.
 		ClaimedByOther: func() string { return claimedByOther(run.Worktree, run.ID) },
+		// The driver never has a terminal: an interactive step parks the run,
+		// and an attach runs it (ADR-009).
+		ParkInteractive: at == nil,
 		AgentLaunch: func(ctx context.Context, cli string) (model.AgentLaunch, error) {
 			launch, err := checkLaunch(ctx, cli)
 			if err != nil {
@@ -131,11 +158,16 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 			return err
 		}},
 		PostFinalizationHook: func(s runner.PostFinalizationSummary) error {
-			finishErr = finish(dir, run.ID, s)
+			summary = s
+			if at != nil {
+				finishErr = finishAttach(dir, run.ID, at.park, s)
+			} else {
+				finishErr = finish(dir, run.ID, s)
+			}
 			return finishErr
 		},
 		CheckLocked: func() error {
-			if err := checkDrivable(run, dir, seen); err != nil {
+			if err := check(); err != nil {
 				return err
 			}
 			// A resume that recorded a pin change and failed before writing
@@ -159,6 +191,9 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 			}
 		},
 	}
+	if at != nil {
+		opts.Until = at.park.Step
+	}
 	if beforeLock != nil {
 		beforeLock()
 	}
@@ -175,7 +210,7 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 		h, err = runner.PrepareResume(filepath.Join(dir, StateFile), opts)
 	}
 	if err != nil {
-		return refuse(run, dir, seen, err)
+		return summary, refuse(run, dir, seen, err, at)
 	}
 	// The engine holds the run lock now, and the groups an earlier driver
 	// left have ended.
@@ -199,9 +234,9 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 	result := runner.ExecuteFromHandle(h, opts)
 	fmt.Fprintf(out, "prodcaptain: run %s ended: %s\n", run.ID, result)
 	if finishErr != nil {
-		return fmt.Errorf("the run ended (%s), but its end was not fully recorded; run prodcaptain stop %s to finish recording it: %w", result, run.ID, finishErr)
+		return summary, fmt.Errorf("the run ended (%s), but its end was not fully recorded; run prodcaptain stop %s to finish recording it: %w", result, run.ID, finishErr)
 	}
-	return nil
+	return summary, nil
 }
 
 // runAccount is the account each agent of the run in dir, in ProdCaptain's
@@ -388,8 +423,14 @@ func endOrphans(dir string) error {
 // a run another process closed or changed meanwhile, one at a terminal park,
 // and one whose orphaned groups could not be ended. The cause may come from
 // before the driver's own check under the lock, so refuse checks there itself
-// that the run still has the state seen.
-func refuse(run Run, dir, seen string, cause error) error {
+// that the run still has the state seen. An attach, at non-nil, records
+// nothing.
+func refuse(run Run, dir, seen string, cause error, at *attachment) error {
+	if at != nil {
+		// An attach that could not start leaves the run as it found it: still
+		// parked at its interactive step, or as another process left it.
+		return cause
+	}
 	if errors.Is(cause, runner.ErrAlreadyCompleted) {
 		if err := settle(dir, "", func(l *model.Lifecycle) { l.Status = model.StatusCompleted }); err != nil {
 			return err
