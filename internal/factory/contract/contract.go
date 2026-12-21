@@ -17,7 +17,9 @@
 //   - contract.require_manifest: the approved manifest still matches its
 //     documents;
 //   - contract.require_on_base: the plan, the manifest and its documents are
-//     on origin/<base> at their approved revisions.
+//     on origin/<base> at their approved revisions;
+//   - gate.contracts: the one gate, which parks the run until the manifest is
+//     approved at its sha256 and HEAD (`prodcaptain approve`, Approve).
 package contract
 
 import (
@@ -88,6 +90,7 @@ func (c Checker) builtins() map[string]steps.Func {
 		ManifestName:        c.step((*run).manifest),
 		RequireManifestName: c.step((*run).requireManifest),
 		RequireOnBaseName:   c.step((*run).requireOnBase),
+		GateName:            c.step((*run).gate),
 	}
 }
 

@@ -17,11 +17,27 @@
     "park": {
       "kind": "approval",
       "step": "review/select",
-      "reason": "the contracts wait for the operator's approval",
-      "next": "prodcaptain resume run-approval"
+      "reason": "the contract documents in docs/plans/f.contracts.json wait for approval at the contracts gate",
+      "next": "read the diff, then approve them with `prodcaptain approve run-approval --sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`",
+      "data": {
+        "diff": "diff --git a/docs/architecture.md b/docs/architecture.md\n--- a/docs/architecture.md\n+++ b/docs/architecture.md\n@@ -1 +1 @@\n-v1\n+v2\n",
+        "docs": [
+          {
+            "changed": true,
+            "path": "docs/architecture.md",
+            "role": "architecture",
+            "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+          }
+        ],
+        "gate": "contracts",
+        "git_sha": "1111111111111111111111111111111111111111",
+        "manifest": "docs/plans/f.contracts.json",
+        "manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
     },
     "step": "review/select",
     "actions": [
+      "approve",
       "resume",
       "stop",
       "abandon"
@@ -92,6 +108,15 @@
       "workflows/run-skill-v1.0.yaml": "3f9918615ed39475bf48473576845a7569850b8a26dedc95ed632bc6f435e283"
     },
     "allowed": [
+      {
+        "id": "approve",
+        "argv": [
+          "approve",
+          "run-approval",
+          "--sha256",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ]
+      },
       {
         "id": "resume",
         "argv": [

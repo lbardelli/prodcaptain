@@ -51,6 +51,9 @@ var runStates = []string{
 	"stopped", "stopped-terminal", "failed", "failed-terminal", "completed", "abandoned",
 }
 
+// gateSum is the manifest sha256 the approval state's contracts gate shows.
+var gateSum = strings.Repeat("a", 64)
+
 // atInteractive reports whether a run in state is parked at an interactive step.
 func atInteractive(state string) bool { return strings.HasSuffix(state, "terminal") }
 
@@ -269,9 +272,14 @@ func (w *viewWorld) setState(t *testing.T, name string, dir string, r runs.Run) 
 	case "interrupted":
 		pos, status = inChecks(), model.StatusRunning
 	case "approval":
-		pos, park = atSelect(), &model.Park{Kind: model.ParkApproval, Step: "review/select", Reason: "the contracts wait for the operator's approval", Next: "prodcaptain resume " + r.ID}
+		pos, park = atSelect(), &model.Park{Kind: model.ParkApproval, Step: "review/select", Reason: "the contract documents in docs/plans/f.contracts.json wait for approval at the contracts gate",
+			Next: "read the diff, then approve them with `prodcaptain approve " + r.ID + " --sha256 " + gateSum + "`",
+			Data: map[string]any{"gate": "contracts", "manifest": "docs/plans/f.contracts.json", "manifest_sha256": gateSum, "git_sha": strings.Repeat("1", 40),
+				"docs": []any{map[string]any{"role": "architecture", "path": "docs/architecture.md", "sha256": strings.Repeat("2", 64), "changed": true}},
+				"diff": "diff --git a/docs/architecture.md b/docs/architecture.md\n--- a/docs/architecture.md\n+++ b/docs/architecture.md\n@@ -1 +1 @@\n-v1\n+v2\n"}}
 	case "form":
-		park = &model.Park{Kind: model.ParkForm, Step: "implement", Reason: "the step asks a question", Next: "prodcaptain resume " + r.ID}
+		park = &model.Park{Kind: model.ParkForm, Step: "implement", Reason: "question 1 waits for an answer: Who uses it?", Next: "answer it with `prodcaptain answer " + r.ID + " -- <answer>`",
+			Data: map[string]any{"n": 1, "question": "Who uses it?", "options": []any{"operators", "reviewers"}, "open_questions": []any{"billing?"}}}
 	case "terminal":
 		park = &model.Park{Kind: model.ParkTerminal, Step: "discuss", Reason: "the step is interactive"}
 	case "blocked":
@@ -630,8 +638,11 @@ func TestActionParams(t *testing.T) {
 				names = append(names, p.Name)
 			}
 			var want []string
-			if a.ID == runs.ActionResume && !atInteractive(state) {
+			switch {
+			case a.ID == runs.ActionResume && !atInteractive(state):
 				want = []string{"role", "provider", "model", "account"}
+			case a.ID == runs.ActionAnswer:
+				want = []string{"answer"}
 			}
 			if !slices.Equal(names, want) {
 				t.Errorf("status-%s.json: %s takes %v, want %v", state, a.ID, names, want)
@@ -843,7 +854,7 @@ func checkGraphFixture(t *testing.T, state string) {
 	// each allowed as that command on this run.
 	wantActions := map[string][]string{
 		"running": {"stop"}, "interrupted": {"resume", "stop", "abandon"},
-		"approval": {"resume", "stop", "abandon"}, "form": {"resume", "stop", "abandon"},
+		"approval": {"approve", "resume", "stop", "abandon"}, "form": {"answer", "resume", "stop", "abandon"},
 		"blocked": {"resume", "stop", "abandon"}, "quota": {"resume", "stop", "abandon"},
 		"terminal": {"resume", "stop", "abandon"}, "stopped": {"resume", "rerun", "abandon"}, "stopped-terminal": {"resume", "rerun", "abandon"},
 		"failed": {"resume", "rerun", "abandon"}, "failed-terminal": {"resume", "rerun", "abandon"},
@@ -856,7 +867,15 @@ func checkGraphFixture(t *testing.T, state string) {
 		t.Errorf("status-%s.json: allowed %v; want one command for each of %v", state, d.Result.Allowed, wantActions)
 	}
 	for i, a := range d.Result.Allowed {
-		if i < len(wantActions) && (a.ID != wantActions[i] || !slices.Equal(a.Argv, []string{wantActions[i], "run-" + state})) {
+		if i >= len(wantActions) {
+			break
+		}
+		argv := []string{wantActions[i], "run-" + state}
+		if argv[0] == "approve" {
+			// Bound to the manifest the gate shows (P24).
+			argv = append(argv, "--sha256", gateSum)
+		}
+		if a.ID != wantActions[i] || !slices.Equal(a.Argv, argv) {
 			t.Errorf("status-%s.json: allowed %+v, want %s on run-%s", state, a, wantActions[i], state)
 		}
 	}

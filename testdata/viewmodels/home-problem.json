@@ -632,6 +632,19 @@
             "run_id": "run-form",
             "actions": [
               {
+                "id": "answer",
+                "argv": [
+                  "answer",
+                  "run-form"
+                ],
+                "params": [
+                  {
+                    "name": "answer",
+                    "required": true
+                  }
+                ]
+              },
+              {
                 "id": "resume",
                 "argv": [
                   "resume",
@@ -661,6 +674,15 @@
             "status": "approval",
             "run_id": "run-approval",
             "actions": [
+              {
+                "id": "approve",
+                "argv": [
+                  "approve",
+                  "run-approval",
+                  "--sha256",
+                  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                ]
+              },
               {
                 "id": "resume",
                 "argv": [

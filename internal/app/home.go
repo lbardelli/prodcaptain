@@ -253,7 +253,7 @@ func sidebar(workflows []homeWorkflow, projectRuns []runs.Info) []treeItem {
 		if r.Step != "" {
 			label += " at " + r.Step
 		}
-		rs.Children = append(rs.Children, treeItem{ID: "run:" + r.ID, Label: label, Kind: "run", Status: r.Status, RunID: r.ID, Actions: runActions(r.ID, r.Actions)})
+		rs.Children = append(rs.Children, treeItem{ID: "run:" + r.ID, Label: label, Kind: "run", Status: r.Status, RunID: r.ID, Actions: runActions(r)})
 	}
 	return []treeItem{wf, rs}
 }

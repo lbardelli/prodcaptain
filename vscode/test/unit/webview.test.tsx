@@ -477,16 +477,23 @@ describe('webview', function () {
       it(`enables exactly the actions status-${state}.json allows, in the top bar and on each node`, () => {
         const { m, view } = showRun(state);
         const ids = (actions: Action[]) => actions.map((a) => a.id).sort();
+        // Approve and answer are the parked step's own: its panel shows what
+        // they act on, the gate's diff or the question.
+        const parkIds = ['approve', 'answer'];
+        const runIds = ids(view.allowed.filter((a) => !parkIds.includes(a.id)));
         // With no node picked, only the run's own actions.
-        assert.deepEqual(enabled(m, '.top-bar').sort(), ids(view.allowed));
+        assert.deepEqual(enabled(m, '.top-bar').sort(), runIds);
         assert.deepEqual(enabled(m, '.node-panel'), []);
         for (const node of view.graph.nodes) {
           pick(m, node.id);
-          const want = [...ids(view.allowed), ...ids(node.actions)].sort();
+          const want = [...runIds, ...ids(node.actions)].sort();
           assert.deepEqual(enabled(m, '.top-bar').sort(), want, `${node.id}: the top bar`);
           // The panel also resumes with changes, when Go's resume takes any.
           const withChanges = view.allowed.filter((a) => a.id === 'resume' && a.params).map((a) => a.id);
-          assert.deepEqual(enabled(m, '.node-panel').sort(), [...want, ...withChanges].sort(), `${node.id}: the node panel`);
+          // At the parked step: Approve at the gate; Back and Skip at a
+          // question, whose Answer waits for the answer's text.
+          const parked = node.id !== view.park?.step ? [] : view.park.kind === 'approval' ? ['approve'] : view.park.kind === 'form' ? ['answer', 'answer'] : [];
+          assert.deepEqual(enabled(m, '.node-panel').sort(), [...want, ...withChanges, ...parked].sort(), `${node.id}: the node panel`);
         }
         assert.deepEqual(actions(m), []);
       });
@@ -588,6 +595,45 @@ describe('webview', function () {
     (done.result as RunView).summary = { handoff: { summary: 'Read the code.', operator_actions: ['read it'] } };
     deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: done });
     assert.match(m.container.querySelector('.run-output')?.textContent ?? '', /Read the code\..*read it/);
+  });
+
+  it('approves the contracts gate at the revision it shows, with no Reject', () => {
+    const { m, view } = showRun('approval');
+    pick(m, view.park!.step);
+    const panel = m.container.querySelector('.node-panel .gate-panel')!;
+    assert.match(panel.querySelector('.gate-diff')?.textContent ?? '', /\+v2/);
+    assert.deepEqual(all(m, '.gate-docs [data-doc]').map((d) => d.getAttribute('data-doc')), ['docs/architecture.md']);
+    // Approve and Stop; no button rejects.
+    const labels = all(m, '.node-panel button').map((b) => b.textContent ?? '');
+    assert.ok(labels.includes('Approve') && labels.includes('Stop'), `the panel offers ${labels}`);
+    assert.ok(!labels.some((l) => /reject/i.test(l)), `the panel offers ${labels}`);
+    click(panel.querySelector('[data-action="approve"]')!);
+    const approve = view.allowed.find((a) => a.id === 'approve')!;
+    const sent = actions(m);
+    assert.deepEqual(sent, [{ type: 'action', argv: approve.argv }]);
+    assert.deepEqual(spawned(sent[0]), ['approve', 'run-approval', `--sha256=${'a'.repeat(64)}`, '--json']);
+  });
+
+  it('answers a question with the option picked, or goes back or skips it', () => {
+    const { m, view } = showRun('form');
+    pick(m, view.park!.step);
+    const panel = () => m.container.querySelector('.node-panel .form-panel')!;
+    assert.equal(panel().querySelector('.form-question')?.textContent, 'Who uses it?');
+    assert.deepEqual(all(m, '.form-open li').map((l) => l.textContent), ['billing?']);
+    const button = (reply: string) => panel().querySelector(`[data-reply="${reply}"]`) as HTMLButtonElement;
+    assert.ok(button('answer').disabled, 'Answer waits for an answer');
+    click(panel().querySelector('input[value="operators"]')!);
+    click(button('answer'));
+    const sent = actions(m);
+    assert.deepEqual(sent, [{ type: 'action', argv: ['answer', 'run-form'], params: { answer: '{"action":"answer","text":"operators"}' } }]);
+    assert.deepEqual(spawned(sent[0]), ['answer', 'run-form', '--json', '--', '{"action":"answer","text":"operators"}']);
+    deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
+    for (const reply of ['back', 'skip']) {
+      click(button(reply));
+      const last = actions(m).pop()!;
+      assert.deepEqual(spawned(last), ['answer', 'run-form', '--json', '--', `{"action":"${reply}"}`]);
+      deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
+    }
   });
 
   it('resumes on another role, provider, model or account with only the values given', () => {

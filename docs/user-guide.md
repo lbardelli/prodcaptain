@@ -470,7 +470,7 @@ With `class=read-only`, the skill runs as your `drafter` role, which may read th
 prodcaptain run develop-issue issue=42
 ```
 
-**This build can't approve a contract yet.** Every contract the issue cites in its `Contract refs` section must be approved, and the command that approves one, `prodcaptain approve`, isn't in this build. A run on an issue that cites a contract parks as `blocked`, and its next action names that command. Until it comes, deliver only issues that cite no contract, in a project whose profile doesn't set `require_contract_approval`: with it, an issue must cite an approved contract.
+**This build can't approve a contract for an issue yet.** Every contract the issue cites in its `Contract refs` section must be approved, at [the contracts gate](#approving-contracts-and-answering-questions) of a design run, and this build ships no design workflow. A run on an issue that cites a contract parks as `blocked`, and its next action names the gate. Until the design workflows come, deliver only issues that cite no contract, in a project whose profile doesn't set `require_contract_approval`: with it, an issue must cite an approved contract.
 
 The run does this:
 
@@ -570,14 +570,16 @@ A run shows one status, and the actions it allows:
 | --- | --- | --- |
 | `running` | its driver is executing it | `stop` |
 | `interrupted` | its driver died, for example in a crash or a reboot, or never started | `resume`, `stop`, `abandon` |
-| `approval`, `form`, `blocked`, `quota` | it is parked, waiting for you; `status` gives the reason and the next action | `resume`, `stop`, `abandon` |
+| `approval` | it is parked at [the contracts gate](#approving-contracts-and-answering-questions), waiting for your approval | `approve`, `resume`, `stop`, `abandon` |
+| `form` | it is parked at [a question](#approving-contracts-and-answering-questions), waiting for your answer | `answer`, `resume`, `stop`, `abandon` |
+| `blocked`, `quota` | it is parked, waiting for you; `status` gives the reason and the next action | `resume`, `stop`, `abandon` |
 | `terminal` | it is parked at an interactive step, which runs in a terminal: `prodcaptain resume <run> --attach` | `resume`, `stop`, `abandon` |
 | `stopped` | you stopped it | `resume`, `rerun`, `abandon` |
 | `failed` | a step failed; `status` gives the reason and, when ProdCaptain knows it, the next action | `resume`, `rerun`, `abandon` |
 | `completed` | it finished | `rerun` |
 | `abandoned` | you abandoned it | `rerun` |
 
-At an interactive step, whether the run is parked there or stopped or failed there, `resume` means `resume --attach`, in a terminal ([The interactive class](#the-interactive-class)): a plain `prodcaptain resume <run>` is refused with the kind `invalid_input` and names it. The `approve` and `answer` commands come in later stages.
+At an interactive step, whether the run is parked there or stopped or failed there, `resume` means `resume --attach`, in a terminal ([The interactive class](#the-interactive-class)): a plain `prodcaptain resume <run>` is refused with the kind `invalid_input` and names it.
 
 **The run's graph.** `--graph` adds every step of the run's workflow, its sub-workflows included, one line each: `done`, `skipped`, `pending`, or, for the step the run is at and the parts of the workflow it is in, the run's status. With `--json` the result also holds `graph`, its `nodes` and `edges`, and `allowed`, the actions the run allows now, each as the command that does it (`"argv": ["resume", "<run>"]`). A node names its path (`review/challenge`), parent, kind and the role it declares; the step the run is at names the role it runs as when the run resumes, such as `implementer` for a check repair, which continues the implementer's session. A step the run has completed shows `done`, even when the run stopped right after it. A step the workflow skipped shows `skipped`, and so does every step inside it, such as the remediation when the review leaves no accepted finding; a step of a loop shows how its last pass ended, and one that pass never reached shows `skipped`, such as the repair once the checks pass. A loop the run is in gives its pass, from 1, against its `budget`, which for the remediation is the run's `budgets.remediation`; a check loop also gives its `repair` attempts so far against the run's `budgets.check_repair`. A read-only node the run can go back to now (see `resume --from` below) offers `resume <run> --from <node>`. With `--json`, an agent step also gives its `agent`: the role, provider, model, effort and account it ran with, or the ones its role is pinned to when it hasn't run. The account is left out when the run has moved to another one since the step ended. A step that has ended gives its `last_run`: the outcome, `duration_ms` and, for an agent, its tokens. `variables` lists the values captured by the steps before the one the run is at.
 
@@ -604,6 +606,24 @@ prodcaptain abandon <run>
 To stop a skill while it works and continue it later, from any terminal: `prodcaptain stop <run>`, then `prodcaptain resume <run>`. The skill starts again in a new session, and the edits it had made are still in the checkout.
 
 A command that a run's status doesn't allow is refused with the kind `run_active`, `run_completed` or `run_closed`, and names the command to use instead. With `--json`, the document names the run in `run_id`.
+
+### Approving contracts and answering questions
+
+```sh
+prodcaptain approve <run> --sha256 <manifest-sha256> [--wait] [--foreground]
+prodcaptain answer <run> [--wait] [--foreground] [--] '{"action": "answer", "text": "operators"}'
+```
+
+ProdCaptain has exactly one gate: the contracts gate, where you approve the contract documents a design run wrote. Everything else a run asks you is input, not approval. No workflow of this build reaches the gate or asks a question yet; the design workflows and the journey builder that use them come in a later stage.
+
+- **The contracts gate.** The run parks as `approval` at its `gate.contracts` step unless an approval of its contract manifest already matches: the manifest at its current sha256, and HEAD as it is now. A run's own approval matches, and so does one recorded for the project by another run at the same sha256 and HEAD. While it waits, `status` gives the manifest, its sha256, HEAD, each document it lists and the diff of the changed ones since the design run started, and its next action is the `approve` command for that sha256.
+- **`approve`** approves exactly what the gate shows. It refuses, with the kind `approval_stale`, a sha256 other than the gate's, a manifest or a document it lists (or the feature brief) that changed since the gate opened, and a HEAD that moved since; with the kind `not_waiting`, a run that isn't at the gate. A refusal writes nothing. Otherwise it writes the approval to the run's `approvals/contracts.json` and to `~/.prodcaptain/approvals/<project>/<sha256>.contracts.json`, with a copy of the manifest beside it, then starts the run's driver, which passes the gate. Approving again once the run has passed the gate changes nothing.
+- **No Reject.** **Stop** leaves the gate open: `prodcaptain resume <run>` brings the run back to it. **Abandon** closes the run.
+- **An edit reopens the gate.** When a document the manifest lists, or the brief, changes after you approved, the gate brings the manifest up to date when the run comes back to it, which gives the manifest a new sha256: the gate opens again, for you to approve the new revision.
+- **Questions.** A run that asks you something parks as `form`, with the question, the suggestions you may pick and the questions still open. `answer` records your reply to `answers/<n>.json` in the run folder, then starts the driver. The reply is one JSON object: `{"action": "answer", "text": "…"}` with your answer, its text one of the suggestions or your own words, or `{"action": "back"}` or `{"action": "skip"}`. A reply of any other shape is refused with the kind `invalid_input`, and a run not waiting at a question with `not_waiting`; neither writes anything.
+- **`--wait` and `--foreground`** work as they do for `resume`.
+
+In VS Code, pick the step the run waits at on the canvas. At the gate its panel shows the documents and their diff, with **Approve**; **Stop** is with the run's other controls. At a question it shows the question, its suggestions and a box for your answer, with **Answer**, **Back** and **Skip**.
 
 ### When a run stops on quota
 
@@ -697,7 +717,7 @@ prodcaptain watch --json                            # a line each time a run or 
   - `config_changed` when `~/.prodcaptain/config.json` changes, from `config set` or by hand.
 
   It only reads: it writes no file, takes no lock, and reads nothing from you. It runs until its input closes (Ctrl-D in a terminal) or the program that started it ends, as when you close the VS Code window. It doesn't stop or slow a run, and a run keeps going if it ends. It takes no argument but `--json`. It writes the envelope only when it fails: then its last line is the envelope, with the error.
-- **Actions.** Every action a result offers is the command that does it, as `argv` after `prodcaptain`. A `run` action lists the workflow's parameters, each given as `<name>=<value>`, with its `choices` when only certain values exist, or `pick`, the `prodcaptain pick` list it comes from. A `resume` action lists the changes it may make (`role`, `provider`, `model` and `account`), each given as `--<name>=<value>`; at an interactive step it has none. A problem whose fix is a command the extension runs (`account login`, `stop` or `abandon`) gives it as its `action`, the same command as its `fix` text; every other fix has none.
+- **Actions.** Every action a result offers is the command that does it, as `argv` after `prodcaptain`. A `run` action lists the workflow's parameters, each given as `<name>=<value>`, with its `choices` when only certain values exist, or `pick`, the `prodcaptain pick` list it comes from. A `resume` action lists the changes it may make (`role`, `provider`, `model` and `account`), each given as `--<name>=<value>`; at an interactive step it has none. An `approve` action carries the gate's manifest sha256, as `--sha256 <sha256>`, so it approves only what the gate showed. An `answer` action lists `answer`, the reply, which goes after `--`. A problem whose fix is a command the extension runs (`account login`, `stop` or `abandon`) gives it as its `action`, the same command as its `fix` text; every other fix has none.
 - **`config get`**, with no key, adds `keys`, the role and budget keys `config set` takes; `providers` and `model_fields`, from which a model's key is made; and `accounts`, each with its `login` action, or why it is `refused`.
 - **Terminals.** `account login --json` answers with the terminal that runs the sign-in. `resume --json` on a run that waits at an interactive step answers the same way, with the terminal that runs `prodcaptain resume <run> --attach` in the run's checkout.
 

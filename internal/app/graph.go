@@ -123,7 +123,7 @@ type graphEdge struct {
 // log is read as that observation found it, so the graph, the status and the
 // actions show one moment of the run.
 func (a *app) graphView(view runView, dir string, state model.RunState) (graphView, error) {
-	g := graphView{runView: view, Allowed: runActions(view.ID, view.Actions), Variables: variables(&state)}
+	g := graphView{runView: view, Allowed: runActions(view.Info), Variables: variables(&state)}
 	for i := range g.Allowed {
 		// An interactive step resumes in a terminal, which takes no change.
 		if g.Allowed[i].ID == runs.ActionResume && (view.Park == nil || view.Park.Kind != model.ParkTerminal) {

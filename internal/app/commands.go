@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/runs"
 )
 
 // commands are the CLI's commands, each with the subcommands it takes, and
@@ -29,6 +32,8 @@ var commands = map[string][]string{
 	"resume":      nil,
 	"rerun":       nil,
 	"abandon":     nil,
+	"approve":     nil,
+	"answer":      nil,
 	"step":        {"complete"},
 	"check":       nil,
 	"secret-scan": nil,
@@ -98,13 +103,35 @@ type actionParam struct {
 }
 
 // runActions are the actions a run's status allows (runs.Info.Actions), each
-// as its command on the run.
-func runActions(id string, allowed []string) []action {
-	out := make([]action, 0, len(allowed))
-	for _, a := range allowed {
-		out = append(out, action{ID: a, Argv: []string{a, id}})
+// as its command on the run. Approve is bound to the manifest sha256 the
+// contracts gate shows, so it approves only what the operator saw; answer
+// asks for the answer, which goes after --.
+func runActions(info runs.Info) []action {
+	out := make([]action, 0, len(info.Actions))
+	for _, a := range info.Actions {
+		act := action{ID: a, Argv: []string{a, info.ID}}
+		switch a {
+		case runs.ActionApprove:
+			if sum := gateSHA256(info.Park); sum != "" {
+				act.Argv = append(act.Argv, "--sha256", sum)
+			}
+		case runs.ActionAnswer:
+			act.Params = []actionParam{{Name: "answer", Required: true}}
+		}
+		out = append(out, act)
 	}
 	return out
+}
+
+// gateSHA256 is the manifest sha256 the contracts gate a run parked at
+// shows, or "" for any other park.
+func gateSHA256(p *model.Park) string {
+	if p == nil || p.Kind != model.ParkApproval {
+		return ""
+	}
+	data, _ := p.Data.(map[string]any)
+	sum, _ := data["manifest_sha256"].(string)
+	return sum
 }
 
 // terminal is a terminal the extension opens for a command that needs one,
