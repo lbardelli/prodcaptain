@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -54,6 +55,19 @@ func TestBuildPrefix(t *testing.T) {
 		result := BuildPrefix(path, "sub:100%")
 		if expected := "[l%3a0, a%2c b, sub:c%2c d%3a1, sub%3a100%25]"; result != expected {
 			t.Fatalf("expected %q, got %q", expected, result)
+		}
+		// Steps reads the names back.
+		record := Record{Path: prefixPath(result)}
+		if got, want := record.Steps(), []PathStep{{"l:0", -1}, {"a, b", -1}, {"sub:100%", -1}}; !slices.Equal(got, want) {
+			t.Fatalf("Steps() = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("Steps keeps a loop's pass and drops the markers", func(t *testing.T) {
+		path := []NestingInfo{{StepID: "loop", Iteration: intPtr(2), SubWorkflowName: "body"}, {StepID: "check", RepairAttempt: intPtr(1)}}
+		record := Record{Path: prefixPath(BuildPrefix(path, "leaf"))}
+		if got, want := record.Steps(), []PathStep{{"loop", 2}, {"check", -1}, {"leaf", -1}}; !slices.Equal(got, want) {
+			t.Fatalf("Steps() = %v, want %v", got, want)
 		}
 	})
 
@@ -301,5 +315,33 @@ func TestRecordTextReportsUnusableFile(t *testing.T) {
 		if text, err := record.Text(runDir, "stdout"); err == nil {
 			t.Errorf("file %q read as %q, want an error", file, text)
 		}
+	}
+}
+
+// The complete part of a log ends at its last newline, however long the line
+// a crash cut short after it.
+func TestCompleteSize(t *testing.T) {
+	t.Parallel()
+	line := `{"seq":1,"type":"run_start"}` + "\n"
+	for name, c := range map[string]struct {
+		log  string
+		want int
+	}{
+		"empty":                {"", 0},
+		"complete lines":       {line + line, 2 * len(line)},
+		"a cut line":           {line + `{"seq":2`, len(line)},
+		"a long cut line":      {line + strings.Repeat("x", 10000), len(line)},
+		"only a long cut line": {strings.Repeat("x", 10000), 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), EventsFile)
+			if err := os.WriteFile(path, []byte(c.log), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := CompleteSize(path); err != nil || got != int64(c.want) {
+				t.Errorf("CompleteSize = %d, %v; want %d", got, err, c.want)
+			}
+		})
 	}
 }

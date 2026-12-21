@@ -3,6 +3,7 @@ package runs
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/runlock"
 	"prodcaptain/internal/engine/stateio"
@@ -56,6 +58,29 @@ type Info struct {
 
 	driver *model.ProcessIdentity
 	stamp  string // the observation's
+	events int64  // the length of the event log's complete lines at the observation
+	// eventsErr is why the observation has no such length.
+	eventsErr error
+}
+
+// EventLog is the complete lines of the run's events.jsonl as the observation
+// that gave i found them. They never change: a driver only appends to the log,
+// or cuts off a line written in part, so what it has recorded since is left
+// out. It is empty while the run has none. A log that can't be read fails here
+// and nowhere else: a run's status and its commands don't depend on it.
+func (i Info) EventLog() ([]byte, error) {
+	if i.eventsErr != nil {
+		return nil, fmt.Errorf("read the run's event log: %w", i.eventsErr)
+	}
+	if i.events == 0 {
+		return nil, nil
+	}
+	f, err := os.Open(filepath.Join(i.Dir, audit.EventsFile)) // #nosec G304 -- the run's own folder
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(io.LimitReader(f, i.events))
 }
 
 // Status works out the status of the run in dir (ADR-002): running while a
@@ -75,20 +100,47 @@ func Status(dir string) (Info, error) {
 	return describe(run, dir, s), nil
 }
 
+// errMoved is an observation during which a driver wrote the run's state, so
+// its state and its event log are not of one moment.
+var errMoved = errors.New("the run's state keeps changing; retry")
+
+// Observe is Status with the state that same observation read, so a caller
+// that shows both, such as the run's graph, shows one moment of the run. It
+// observes again while a driver writes the state meanwhile; if that never
+// settles, only EventLog fails.
+func Observe(dir string) (Info, model.RunState, error) {
+	run, err := ReadRun(dir)
+	if err != nil {
+		return Info{}, model.RunState{}, err
+	}
+	var s observation
+	for range 100 {
+		if s, err = observe(dir); err != nil {
+			return Info{}, model.RunState{}, err
+		}
+		if !errors.Is(s.eventsErr, errMoved) {
+			break
+		}
+	}
+	return describe(run, dir, s), s.state, nil
+}
+
 // observation is what a run's folder says at one moment: its state, its closed
 // marker, and whether a process holds its lock.
 type observation struct {
-	state  model.RunState
-	stamp  string // names the state file read, as stateStamp does
-	closed bool
-	held   bool
-	pid    int // the lock holder's, as the lock file says
+	state     model.RunState
+	stamp     string // names the state file read, as stateStamp does
+	events    int64  // the length of the event log's complete lines
+	eventsErr error  // why that length is unknown, or not of the state's moment
+	closed    bool
+	held      bool
+	pid       int // the lock holder's, as the lock file says
 }
 
 // describe is the run's Info from what its folder says.
 func describe(run Run, dir string, s observation) Info {
 	l := s.state.Lifecycle
-	info := Info{Run: run, Dir: dir, Step: currentStep(&s.state), Reason: l.StatusReason, driver: l.Driver, stamp: s.stamp}
+	info := Info{Run: run, Dir: dir, Step: currentStep(&s.state), Reason: l.StatusReason, driver: l.Driver, stamp: s.stamp, events: s.events, eventsErr: s.eventsErr}
 	if info.Reason == "" {
 		info.Reason = s.state.FailureReason
 	}
@@ -107,7 +159,9 @@ func describe(run Run, dir string, s observation) Info {
 	case l.Status == model.StatusStopped:
 		info.Status, info.Park = Stopped, l.Park
 	case l.Status == model.StatusFailed:
-		info.Status = Failed
+		// A failed run keeps the park it failed at, as a stopped one does:
+		// at an interactive step, resume can't drive it (checkDrivable).
+		info.Status, info.Park = Failed, l.Park
 		if l.StatusReason == "" { // else the driver could not start the run
 			info.Next = s.state.FailureNext
 		}
@@ -219,9 +273,12 @@ func stateStamp(dir string) (string, error) {
 	return fmt.Sprintf("%d-%d", stat.Ino, info.ModTime().UnixNano()), nil
 }
 
-// readSnapshot reads the run's state and closed marker, as they are now. The
-// stamp comes first: a write during the read leaves it older than the state,
-// so a driver given it refuses the run.
+// readSnapshot reads the run's state, the length of its event log and its
+// closed marker, as they are now. The stamp comes first: a write during the
+// read leaves it older than the state, so a driver given it refuses the run. It
+// is read again after the log's length: if it changed, the two are not of one
+// moment. Neither that nor a log that can't be read fails the snapshot, which
+// every status and run command needs; it is kept for EventLog.
 func readSnapshot(dir string) (observation, error) {
 	stamp, err := stateStamp(dir)
 	if err != nil {
@@ -231,8 +288,15 @@ func readSnapshot(dir string) (observation, error) {
 	if err != nil {
 		return observation{}, err
 	}
+	events, eventsErr := audit.CompleteSize(filepath.Join(dir, audit.EventsFile))
+	if errors.Is(eventsErr, fs.ErrNotExist) {
+		eventsErr = nil
+	}
+	if now, err := stateStamp(dir); eventsErr == nil && (err != nil || now != stamp) {
+		eventsErr = errMoved
+	}
 	closed, err := runlock.IsClosed(dir)
-	return observation{state: state, stamp: stamp, closed: closed}, err
+	return observation{state: state, stamp: stamp, events: events, eventsErr: eventsErr, closed: closed}, err
 }
 
 // observe reads the run's folder coherently with the run lock. It asks for

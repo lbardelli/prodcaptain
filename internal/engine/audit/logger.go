@@ -3,6 +3,7 @@ package audit
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -49,6 +51,32 @@ func (r *Record) Prefix() string {
 }
 
 const prefixSeparator = ", "
+
+// PathStep is one step of a record's path, outermost first.
+type PathStep struct {
+	ID string
+	// Iteration is the pass, from 0, of a loop the path goes through; -1 for
+	// any other step, a loop's own events included.
+	Iteration int
+}
+
+// Steps are the steps the record's path names: its tokens without the
+// sub-workflow names and repair attempts BuildPrefix adds after a step.
+func (r *Record) Steps() []PathStep {
+	var out []PathStep
+	for i, token := range r.Path {
+		id, suffix, marked := strings.Cut(token, ":")
+		if i > 0 && marked && (id == "sub" || id == "attempt") {
+			continue
+		}
+		step := PathStep{ID: tokenUnescaper.Replace(id), Iteration: -1}
+		if n, err := strconv.Atoi(suffix); marked && err == nil {
+			step.Iteration = n
+		}
+		out = append(out, step)
+	}
+	return out
+}
 
 func prefixPath(prefix string) []string {
 	if prefix == "" {
@@ -110,6 +138,35 @@ func recoverLog(f *os.File) (size, seq int64, err error) {
 	}
 }
 
+// CompleteSize is the length of the complete lines of the event log at
+// filePath: what recoverLog keeps, and no later write changes. It reads back
+// from the log's end, so it costs the same however long the log is.
+func CompleteSize(filePath string) (int64, error) {
+	f, err := os.Open(filePath) // #nosec G304 -- the event log path is constructed internally
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	buf := make([]byte, 4096)
+	for end := info.Size(); end > 0; {
+		start := max(end-int64(len(buf)), 0)
+		// A driver may cut the log short meanwhile: the read then ends early.
+		n, err := f.ReadAt(buf[:end-start], start)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return 0, err
+		}
+		if i := bytes.LastIndexByte(buf[:n], '\n'); i >= 0 {
+			return start + int64(i) + 1, nil
+		}
+		end = start
+	}
+	return 0, nil
+}
+
 // Emit appends one event. Logging never fails a run, so an event that cannot
 // be written is dropped, whole.
 func (l *Logger) Emit(event Event) {
@@ -169,6 +226,9 @@ type NestingInfo struct {
 // tokenEscaper escapes what a prefix gives a meaning of its own, so a step
 // named "loop:0" or "a, b" does not read as an iteration or as two steps.
 var tokenEscaper = strings.NewReplacer("%", "%25", ":", "%3a", ",", "%2c")
+
+// tokenUnescaper reverses tokenEscaper.
+var tokenUnescaper = strings.NewReplacer("%25", "%", "%3a", ":", "%2c", ",")
 
 // BuildPrefix constructs the nesting prefix string. Two different step paths
 // have different prefixes: a ":", "," or "%" in a name is percent-encoded.

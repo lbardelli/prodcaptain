@@ -319,7 +319,19 @@ func Rewind(stateFilePath, from string) (model.RunState, string, error) {
 	if resumeAlreadyCompleted(stateFilePath, &state) {
 		return state, "", ErrAlreadyCompleted
 	}
-	steps, children, err := recordedSteps(filepath.Dir(stateFilePath), &state)
+	return RewindState(filepath.Dir(stateFilePath), state, from)
+}
+
+// RewindState is Rewind on state, already read from the run folder runDir and
+// not completed. It reads only the run's snapshot, and changes nothing state
+// points to, so a caller can try several nodes on one observation of the run.
+func RewindState(runDir string, state model.RunState, from string) (model.RunState, string, error) {
+	// exec.RewindState changes the entries of the position in place.
+	for entry := &state.CurrentStep.Nested; *entry != nil; entry = &(*entry).Child {
+		own := **entry
+		*entry = &own
+	}
+	steps, children, err := recordedSteps(runDir, &state)
 	if err != nil {
 		return state, "", err
 	}

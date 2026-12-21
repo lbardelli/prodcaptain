@@ -21,6 +21,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/engine/config"
 	"prodcaptain/internal/engine/interactive"
 	"prodcaptain/internal/engine/model"
@@ -509,6 +510,109 @@ func TestResumeEndsGroupsLeftMeanwhile(t *testing.T) {
 	}
 	if l := lifecycle(t, dir); len(l.Groups) != 0 {
 		t.Errorf("the completed run still records groups %+v", l.Groups)
+	}
+}
+
+// A run's event log that can't be read fails only what needs it, the run's
+// graph: the run is still listed, stopped and resumed (J5.1-J5.3).
+func TestUnreadableEventLog(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	dir := f.create(t, `name: flow
+params:
+  - name: gate
+  - name: out
+steps:
+  - id: long
+    command: "[ -e {{gate}} ] || sleep 60"
+  - id: write
+    command: "echo resumed >> {{out}}"
+`, nil)
+	info, err := Launch(dir, LaunchOptions{})
+	wantStatus(t, info, err, Running)
+	waitFor(t, "the step's group to be recorded", func() bool { return len(lifecycle(t, dir).Groups) == 1 })
+	if err := os.Chmod(filepath.Join(dir, audit.EventsFile), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	info, _, err = Observe(dir)
+	wantStatus(t, info, err, Running)
+	if _, err := info.EventLog(); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("EventLog = %v; want the read's own error", err)
+	}
+	if infos, err := List(f.home); err != nil || len(infos) != 1 || infos[0].Status != Running {
+		t.Errorf("List = %+v, %v; want the running run", infos, err)
+	}
+	info, err = Stop(dir)
+	wantStatus(t, info, err, Stopped)
+
+	if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err = Resume(dir, LaunchOptions{Wait: true})
+	wantStatus(t, info, err, Completed)
+	wantOut(t, f, "resumed\n")
+}
+
+// An observation's state and event log are of one moment, even when a driver
+// writes both during it: here, while the state is being read. The state file
+// is a pipe, so the read waits until the driver's writes are done.
+func TestObserveWhileTheDriverWrites(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	dir := f.create(t, gateFlow("unused"), nil)
+	if _, err := runlock.Acquire(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer runlock.Delete(dir)
+	at := func(step string) *model.RunState {
+		return &model.RunState{CurrentStep: model.CurrentStep{StepID: step}}
+	}
+	old, err := json.Marshal(at("gate"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(dir, StateFile)
+	if err := os.Remove(state); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(state, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wrote := make(chan error, 1)
+	go func() {
+		wrote <- func() error {
+			pipe, err := os.OpenFile(state, os.O_WRONLY, 0) // once the observation reads it
+			if err != nil {
+				return err
+			}
+			defer func() { _ = pipe.Close() }()
+			log, err := audit.NewLogger(filepath.Join(dir, audit.EventsFile))
+			if err != nil {
+				return err
+			}
+			log.Emit(audit.Event{Type: audit.EventStepEnd, Prefix: "[gate]"})
+			log.Close()
+			// Not WriteState, which first reads the file: here, the pipe.
+			if err := stateio.WriteJSONAtomic(state, at("write")); err != nil {
+				return err
+			}
+			_, err = pipe.Write(old)
+			return err
+		}()
+	}()
+
+	info, got, err := Observe(dir)
+	wantStatus(t, info, err, Running)
+	if err := <-wrote; err != nil {
+		t.Fatal(err)
+	}
+	log, err := info.EventLog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ended := strings.Contains(string(log), `"step_end"`); info.Step != "write" || got.CurrentStep.StepID != "write" || !ended {
+		t.Errorf("observed step %q (state %q) with the gate's end logged: %t; want the write step, with it", info.Step, got.CurrentStep.StepID, ended)
 	}
 }
 

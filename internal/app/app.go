@@ -89,19 +89,21 @@ type envelope struct {
 const usage = `usage:
   prodcaptain version [--json]
   prodcaptain doctor [--leak-check] [--json]
+  prodcaptain home [--json]   (the project of this checkout: its progress, journeys, workflows and sidebar)
+  prodcaptain pick issues|prs|milestones [--json]   (the open ones of this checkout's repository, through gh)
   prodcaptain install-cli [claude|codex] [--prune] [--json]   (installs the pinned agent CLIs into ~/.prodcaptain/cli)
   prodcaptain account status [<provider> [<n>]] [--json]   (each account's sign-in, as its CLI reports it)
   prodcaptain account add <provider> [--label <label>] [--billing subscription|api] [--json]
   prodcaptain account remove <provider> <n> [--json]
-  prodcaptain account login <provider> <n>   (runs the CLI's own login for that account)
+  prodcaptain account login <provider> <n> [--json]   (runs the CLI's own login for that account; --json answers with the terminal to run it in)
   prodcaptain profile import <oldfactory-profile.json> [--network <id,...>] [--json]
   prodcaptain profile show [<id>] [--json]
   prodcaptain config get [<key>] [--json]
   prodcaptain config set <key> <value> [--json]   (an empty value removes the setting)
   prodcaptain run <workflow> [<param>=<value>...] [--wait] [--foreground] [--json]
   prodcaptain runs [--json]
-  prodcaptain status <run> [--follow] [--json]
-  prodcaptain stop|resume|rerun|abandon <run> [--json]   (resume and rerun also take --wait and --foreground)
+  prodcaptain status <run> [--follow] [--graph] [--json]
+  prodcaptain stop|resume|rerun|abandon <run> [--json]   (resume and rerun also take --wait and --foreground; resume also --from <node>)
   prodcaptain step complete [--json]   (run by the agent of an interactive step)
   prodcaptain check <id> [--json]   (run by an implementing agent: one check, in the sandbox; not delivery evidence)
   prodcaptain secret-scan [--json]   (exits 0 clean, 1 with secrets found, 2 when the scan fails, 3 with staged changes)`
@@ -128,6 +130,9 @@ type env struct {
 	// multiAccount stands in for the pins' multi-account qualification;
 	// nil means agentcli.MultiAccount.
 	multiAccount func(string) bool
+	// executable is this binary's path in a terminal spec; empty means
+	// os.Executable.
+	executable string
 }
 
 type app struct {
@@ -201,10 +206,23 @@ func (a *app) dispatch(args []string) (any, error) {
 	if err := platformGuard(a.env.goos, a.env.goarch); err != nil {
 		return nil, err
 	}
+	// Only the table's commands run (P23).
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		if _, ok := commands[args[0]]; !ok {
+			return nil, errf(KindInvalidInput, "%s", usage)
+		}
+		if err := checkSubcommand(args[0], args[1:]); err != nil {
+			return nil, err
+		}
+	}
 	// These read their own arguments: an agent CLI's hook adds one to step and
 	// internal, and profile and config have subcommands.
 	if len(args) > 0 {
 		switch args[0] {
+		case "home":
+			return a.homeCommand(args[1:])
+		case "pick":
+			return a.pick(args[1:])
 		case "step":
 			return a.step(args[1:])
 		case "check":

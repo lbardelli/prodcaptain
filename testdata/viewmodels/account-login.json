@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "result": {
+    "terminal": {
+      "name": "Sign in: claude account 1",
+      "shellPath": "/usr/local/bin/prodcaptain",
+      "shellArgs": [
+        "account",
+        "login",
+        "claude",
+        "1"
+      ],
+      "cwd": "/fixture/sample",
+      "env": {}
+    }
+  }
+}

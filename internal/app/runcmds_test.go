@@ -378,8 +378,8 @@ func TestRunPrerequisites(t *testing.T) {
 	}
 }
 
-// SEC-2: every run start runs the newer-release check, even for a workflow
-// that lists no prerequisites. A newer release is shown and refuses
+// SEC-2: every run start, and Home, runs the newer-release check, even for a
+// workflow that lists no prerequisites. A newer release is shown and refuses
 // nothing, and the run records it in its events.jsonl, naming both versions;
 // a vendor that can't be reached gives "couldn't check", and the run starts.
 func TestRunStartNewerRelease(t *testing.T) {
@@ -446,6 +446,26 @@ func TestRunStartNewerRelease(t *testing.T) {
 		t.Fatalf("profile import: %s", stdout)
 	}
 
+	// wantHome checks Home shows the check's warning and still offers the run.
+	wantHome := func(message string) {
+		t.Helper()
+		code, stdout, _ := call("home", "--json")
+		var v homeView
+		if err := json.Unmarshal(decode(t, stdout).Result, &v); code != 0 || err != nil {
+			t.Fatalf("home --json: exit %d, %s (%v)", code, stdout, err)
+		}
+		if v.NewerRelease.Status != doctor.StatusWarning || !strings.Contains(v.NewerRelease.Summary, message) {
+			t.Errorf("Home's newer_release = %+v; want a warning with %q", v.NewerRelease, message)
+		}
+		if len(v.Workflows) != 1 || !v.Workflows[0].Ready || len(v.Workflows[0].Actions) != 1 {
+			t.Errorf("Home's workflows = %+v; want flow ready to run", v.Workflows)
+		}
+		if code, stdout, _ = call("home"); code != 0 || !strings.Contains(stdout, "warning  cli.newer_release: ") || !strings.Contains(stdout, message) {
+			t.Errorf("home: exit %d, %q; want the warning with %q", code, stdout, message)
+		}
+	}
+	wantHome("newer release: claude 99.0.1 (pinned " + pinClaude + ")")
+
 	code, stdout, _ := call("run", "flow", "out="+out, "--foreground")
 	if code != 0 || !strings.Contains(stdout, "warning  cli.newer_release: newer release: claude 99.0.1 (pinned "+pinClaude+")") {
 		t.Errorf("run with a newer Claude: exit %d, stdout %q; want it started, showing both versions", code, stdout)
@@ -502,4 +522,5 @@ func TestRunStartNewerRelease(t *testing.T) {
 	if data, _ := os.ReadFile(out); string(data) != "ran\nran\nran\nran\n" {
 		t.Errorf("the step wrote %q; want each of the 4 runs to run it", data)
 	}
+	wantHome("couldn't check claude")
 }

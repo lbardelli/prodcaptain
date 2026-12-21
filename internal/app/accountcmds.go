@@ -285,6 +285,16 @@ func (a *app) accountLogin(home, provider string, n int) (any, error) {
 	if refused := a.unqualified(provider, n); refused != nil {
 		return nil, refused
 	}
+	// Under --json the caller has no terminal to sign in from, such as the
+	// extension: the answer is the terminal that runs this same command,
+	// which then makes the folder and runs the login.
+	if a.json {
+		cwd, err := a.cwd()
+		if err != nil {
+			return nil, err
+		}
+		return a.terminal(fmt.Sprintf("Sign in: %s account %d", provider, n), cwd, "account", "login", provider, strconv.Itoa(n))
+	}
 	if n > 1 {
 		if _, err := accounts.NewGuard(home, a.env.getenv).MakeAccountFolder(provider, n); err != nil {
 			return nil, &Error{Kind: KindAccountRefused, Message: err.Error()}
@@ -299,11 +309,7 @@ func (a *app) accountLogin(home, provider string, n int) (any, error) {
 	if cmd.Stdin == nil {
 		cmd.Stdin = os.Stdin
 	}
-	// Under --json, stdout carries only the result document.
 	cmd.Stdout, cmd.Stderr = a.out, a.errOut
-	if a.json {
-		cmd.Stdout = a.errOut
-	}
 	if err := cmd.Run(); err != nil {
 		return nil, &Error{Kind: KindLoginFailed, Message: fmt.Sprintf("`%s %s` for %s account %d did not succeed: %v", provider, strings.Join(args, " "), provider, n, err),
 			Next: fmt.Sprintf("prodcaptain account login %s %d", provider, n)}

@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "result": [
+    {
+      "number": 8,
+      "title": "A pull request",
+      "url": "https://github.com/example/sample/pull/8",
+      "head": "feat/issue-7",
+      "draft": false
+    }
+  ]
+}

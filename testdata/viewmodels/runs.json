@@ -1,0 +1,294 @@
+{
+  "v": 1,
+  "result": [
+    {
+      "run_id": "run-abandoned",
+      "workflow": "develop-issue",
+      "workflow_file": "workflows/develop-issue-v1.0.yaml",
+      "params": {
+        "issue": "7"
+      },
+      "version": "v0.0.0-fixture",
+      "project": "sample",
+      "worktree": "/fixture/sample",
+      "created_at": "2026-01-01T00:00:00Z",
+      "dir": "/fixture/home/.prodcaptain/runs/sample/run-abandoned",
+      "status": "abandoned",
+      "step": "review/select",
+      "actions": [
+        "rerun"
+      ]
+    },
+    {
+      "run_id": "run-completed",
+      "workflow": "develop-issue",
+      "workflow_file": "workflows/develop-issue-v1.0.yaml",
+      "params": {
+        "issue": "7"
+      },
+      "version": "v0.0.0-fixture",
+      "project": "sample",
+      "worktree": "/fixture/sample",
+      "created_at": "2026-01-01T00:00:00Z",
+      "dir": "/fixture/home/.prodcaptain/runs/sample/run-completed",
+      "status": "completed",
+      "step": "implement",
+      "actions": [
+        "rerun"
+      ]
+    },
+    {
+      "run_id": "run-failed-terminal",
+      "workflow": "interactive-flow",
+      "workflow_file": "workflows/interactive-flow-v1.0.yaml",
+      "params": {},
+      "version": "v0.0.0-fixture",
+      "project": "sample",
+      "worktree": "/fixture/sample",
+      "created_at": "2026-01-01T00:00:00Z",
+      "dir": "/fixture/home/.prodcaptain/runs/sample/run-failed-terminal",
+      "status": "failed",
+      "reason": "the review cycle's budget is spent with accepted findings open",
+      "park": {
+        "kind": "terminal",
+        "step": "discuss",
+        "reason": "the step is interactive"
+      },
+      "step": "discuss",
+      "actions": [
+        "rerun",
+        "abandon"
+      ]
+    },
+    {
+      "run_id": "run-failed",
+      "workflow": "develop-issue",
+      "workflow_file": "workflows/develop-issue-v1.0.yaml",
+      "params": {
+        "issue": "7"
+      },
+      "version": "v0.0.0-fixture",
+      "project": "sample",
+      "worktree": "/fixture/sample",
+      "created_at": "2026-01-01T00:00:00Z",
+      "dir": "/fixture/home/.prodcaptain/runs/sample/run-failed",
+      "status": "failed",
+      "reason": "the review cycle's budget is spent with accepted findings open",
+      "step": "review/select",
+      "actions": [
+        "resume",
+        "rerun",
+        "abandon"
+      ]
+    },
+    {
+      "run_id": "run-stopped-terminal",
+      "workflow": "interactive-flow",
+      "workflow_file": "workflows/interactive-flow-v1.0.yaml",
+      "params": {},
+      "version": "v0.0.0-fixture",
+      "project": "sample",
+      "worktree": "/fixture/sample",
+      "created_at": "2026-01-01T00:00:00Z",
+      "dir": "/fixture/home/.prodcaptain/runs/sample/run-stopped-terminal",
+      "status": "stopped",
+      "reason": "stopped by the operator",
+      "park": {
+        "kind": "terminal",
+        "step": "discuss",
+        "reason": "the step is interactive"
+      },
+      "step": "discuss",
+      "actions": [
+        "rerun",
+        "abandon"
+      ]
+    },
+    {
+      "run_id": "run-stopped",
+      "workflow": "develop-issue",
+      "workflow_file": "workflows/develop-issue-v1.0.yaml",
+      "params": {
+        "issue": "7"
+      },
+      "version": "v0.0.0-fixture",
+      "project": "sample",
+      "worktree": "/fixture/sample",
+      "created_at": "2026-01-01T00:00:00Z",
+      "dir": "/fixture/home/.prodcaptain/runs/sample/run-stopped",
+      "status": "stopped",
+      "reason": "stopped by the operator",
+      "step": "review/select",
+      "actions": [
+        "resume",
+        "rerun",
+        "abandon"
+      ]
+    },
+    {
+      "run_id": "run-quota",
+      "workflow": "develop-issue",
+      "workflow_file": "workflows/develop-issue-v1.0.yaml",
+      "params": {
+        "issue": "7"
+      },
+      "version": "v0.0.0-fixture",
+      "project": "sample",
+      "worktree": "/fixture/sample",
+      "created_at": "2026-01-01T00:00:00Z",
+      "dir": "/fixture/home/.prodcaptain/runs/sample/run-quota",
+      "status": "quota",
+      "park": {
+        "kind": "quota",
+        "step": "implement",
+        "reason": "claude account 1 is out of quota until 2026-01-01 12:00",
+        "next": "prodcaptain resume run-quota"
+      },
+      "step": "implement",
+      "actions": [
+        "resume",
+        "stop",
+        "abandon"
+      ]
+    },
+    {
+      "run_id": "run-blocked",
+      "workflow": "develop-issue",
+      "workflow_file": "workflows/develop-issue-v1.0.yaml",
+      "params": {
+        "issue": "7"
+      },
+      "version": "v0.0.0-fixture",
+      "project": "sample",
+      "worktree": "/fixture/sample",
+      "created_at": "2026-01-01T00:00:00Z",
+      "dir": "/fixture/home/.prodcaptain/runs/sample/run-blocked",
+      "status": "blocked",
+      "park": {
+        "kind": "blocked",
+        "step": "implement",
+        "reason": "the implementer is blocked: the issue's contract changed",
+        "next": "prodcaptain resume run-blocked"
+      },
+      "step": "implement",
+      "actions": [
+        "resume",
+        "stop",
+        "abandon"
+      ]
+    },
+    {
+      "run_id": "run-terminal",
+      "workflow": "interactive-flow",
+      "workflow_file": "workflows/interactive-flow-v1.0.yaml",
+      "params": {},
+      "version": "v0.0.0-fixture",
+      "project": "sample",
+      "worktree": "/fixture/sample",
+      "created_at": "2026-01-01T00:00:00Z",
+      "dir": "/fixture/home/.prodcaptain/runs/sample/run-terminal",
+      "status": "terminal",
+      "park": {
+        "kind": "terminal",
+        "step": "discuss",
+        "reason": "the step is interactive"
+      },
+      "step": "discuss",
+      "actions": [
+        "stop",
+        "abandon"
+      ]
+    },
+    {
+      "run_id": "run-form",
+      "workflow": "develop-issue",
+      "workflow_file": "workflows/develop-issue-v1.0.yaml",
+      "params": {
+        "issue": "7"
+      },
+      "version": "v0.0.0-fixture",
+      "project": "sample",
+      "worktree": "/fixture/sample",
+      "created_at": "2026-01-01T00:00:00Z",
+      "dir": "/fixture/home/.prodcaptain/runs/sample/run-form",
+      "status": "form",
+      "park": {
+        "kind": "form",
+        "step": "implement",
+        "reason": "the step asks a question",
+        "next": "prodcaptain resume run-form"
+      },
+      "step": "implement",
+      "actions": [
+        "resume",
+        "stop",
+        "abandon"
+      ]
+    },
+    {
+      "run_id": "run-approval",
+      "workflow": "develop-issue",
+      "workflow_file": "workflows/develop-issue-v1.0.yaml",
+      "params": {
+        "issue": "7"
+      },
+      "version": "v0.0.0-fixture",
+      "project": "sample",
+      "worktree": "/fixture/sample",
+      "created_at": "2026-01-01T00:00:00Z",
+      "dir": "/fixture/home/.prodcaptain/runs/sample/run-approval",
+      "status": "approval",
+      "park": {
+        "kind": "approval",
+        "step": "review/select",
+        "reason": "the contracts wait for the operator's approval",
+        "next": "prodcaptain resume run-approval"
+      },
+      "step": "review/select",
+      "actions": [
+        "resume",
+        "stop",
+        "abandon"
+      ]
+    },
+    {
+      "run_id": "run-interrupted",
+      "workflow": "develop-issue",
+      "workflow_file": "workflows/develop-issue-v1.0.yaml",
+      "params": {
+        "issue": "7"
+      },
+      "version": "v0.0.0-fixture",
+      "project": "sample",
+      "worktree": "/fixture/sample",
+      "created_at": "2026-01-01T00:00:00Z",
+      "dir": "/fixture/home/.prodcaptain/runs/sample/run-interrupted",
+      "status": "interrupted",
+      "step": "checks/repair",
+      "actions": [
+        "resume",
+        "stop",
+        "abandon"
+      ]
+    },
+    {
+      "run_id": "run-running",
+      "workflow": "develop-issue",
+      "workflow_file": "workflows/develop-issue-v1.0.yaml",
+      "params": {
+        "issue": "7"
+      },
+      "version": "v0.0.0-fixture",
+      "project": "sample",
+      "worktree": "/fixture/sample",
+      "created_at": "2026-01-01T00:00:00Z",
+      "dir": "/fixture/home/.prodcaptain/runs/sample/run-running",
+      "status": "running",
+      "step": "implement",
+      "pid": 4242,
+      "actions": [
+        "stop"
+      ]
+    }
+  ]
+}

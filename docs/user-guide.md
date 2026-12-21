@@ -168,7 +168,7 @@ prodcaptain doctor --json
 | `profiles.documents` | each contract document a valid profile lists under `context.docs` exists in its worktree: a folder for the `adr_dir` role, a file for every other. A missing one, or one of the wrong type, is a warning, as a new project writes its documents as it goes. The warning names the profile, in case it is the path that is wrong. | restore the document |
 | `leak_check` | the leak check below, on the checkout you run `doctor` in, when that checkout is ProdCaptain's source (its `go.mod` declares `module prodcaptain`). Anywhere else it is skipped. A match is listed by path, line and source (staged or working copy); a checkout git can't inspect is a problem. | as `doctor --leak-check` gives it |
 | `sandbox` | the check sandbox's self-test: macOS's seatbelt (`/usr/bin/sandbox-exec`) applies, and its six boundaries hold (see [Checks and the sandbox](#checks-and-the-sandbox)). A seatbelt that can't apply, or a boundary that doesn't hold, is a problem. | run ProdCaptain outside any other sandbox, as the seatbelt can't nest; a boundary that doesn't hold is reported as a ProdCaptain issue |
-| `cli.newer_release` | whether Claude Code or Codex has published a newer release than the version ProdCaptain pins. Claude's newest comes from its release bucket (`https://downloads.claude.ai/claude-code-releases/latest`), and Codex's from `gh api repos/openai/codex/releases/latest --hostname github.com`, the public repository whatever host `gh` would choose. The vendors are asked at most once a day: `~/.prodcaptain/state/cli-releases.json` keeps the versions found and when. A newer release is a warning naming both versions; ProdCaptain keeps running the pinned one. A vendor that can't be reached, or gives no version, is a "couldn't check" warning, and the next `doctor` or run start asks again. Neither refuses anything. | for a newer release, the release step that records a new pin, then `prodcaptain install-cli` once a ProdCaptain release carries it; for "couldn't check", nothing: the check runs again |
+| `cli.newer_release` | whether Claude Code or Codex has published a newer release than the version ProdCaptain pins. Claude's newest comes from its release bucket (`https://downloads.claude.ai/claude-code-releases/latest`), and Codex's from `gh api repos/openai/codex/releases/latest --hostname github.com`, the public repository whatever host `gh` would choose. The vendors are asked at most once a day: `~/.prodcaptain/state/cli-releases.json` keeps the versions found and when. A newer release is a warning naming both versions; ProdCaptain keeps running the pinned one. A vendor that can't be reached, or gives no version, is a "couldn't check" warning, and the next `doctor`, `home` or run start asks again. Neither refuses anything. | for a newer release, the release step that records a new pin, then `prodcaptain install-cli` once a ProdCaptain release carries it; for "couldn't check", nothing: the check runs again |
 | `accounts` | your accounts in `~/.prodcaptain/config.json` (see [Accounts](#accounts)): how many each provider has, and why it may have more or not. A provider whose pinned CLI isn't qualified for several accounts stays at one, and the line says so. Such a provider listing a second or third account, or an accounts list that can't be read, is a problem. | `prodcaptain account remove <provider> <n>`, or the field to correct in `config.json` |
 | `accounts.signin` | each account's sign-in, from `claude auth status` or `codex login status` run on the CLI a run launches (the one `tool.claude` or `tool.codex` shows) with that account's folder variable, with updates disabled and without the API-billing variables, as the billing check before each launch runs it. A `subscription` account must be signed in with its subscription (Claude's `authMethod` `claude.ai`, or Codex's "Logged in using ChatGPT"), and an `api` account signed in at all. An account the `accounts` check refuses, or whose CLI isn't installed, isn't asked: those checks report it. | `prodcaptain account login <provider> <n>`; when the status command can't run, or reports no sign-in state (Claude's status document, or Codex's "Logged in using …" or "Not logged in"), `prodcaptain install-cli <provider>`; `unset PRODCAPTAIN_CLAUDE` or `unset PRODCAPTAIN_CODEX` when that variable selects the CLI; and for ProdCaptain's own copy, which `install-cli` counts as installed while its `install.json` is there, `rm <its install.json> && prodcaptain install-cli <provider>` |
 
@@ -261,7 +261,7 @@ prodcaptain account status [<provider> [<n>]] [--json]
 prodcaptain account add <provider> [--label <label>] [--billing subscription|api] [--json]
 prodcaptain account remove <provider> <n> [--json]
 prodcaptain account order <provider> <n> [<n>...] [--json]
-prodcaptain account login <provider> <n>
+prodcaptain account login <provider> <n> [--json]
 ```
 
 Each provider, `claude` or `codex`, can have up to three accounts. An account is a sign-in folder that only the provider's own CLI reads and writes: ProdCaptain never reads, copies or stores a token.
@@ -270,7 +270,7 @@ Each provider, `claude` or `codex`, can have up to three accounts. An account is
 - **Accounts 2 and 3** each get an empty folder, `~/.prodcaptain/accounts/<provider>/<n>/`, which ProdCaptain sets as `CLAUDE_CONFIG_DIR` or `CODEX_HOME` for that account's CLI. `config.json` lists them under `accounts`, with the provider, number, label, folder, billing (`subscription`, the default, or `api`) and order of use. It never holds a token.
 - **`account add`** adds the next free number, last in the order. It refuses a second or third account for a provider whose pinned CLI isn't qualified for several accounts yet. A provider is qualified only once its pinned version is shown to keep each account's sign-in apart and to report quota in a way ProdCaptain can tell from other failures (ADR-008). Claude Code 2.1.332 and Codex 0.177.4 aren't qualified yet, so each provider has one account. `doctor`'s `accounts` line says why.
 - **A provider that isn't qualified** has only account 1 to work with. If `config.json` lists another account for it, `account login` refuses that account, and `account status` lists it as refused without running the CLI. Both point you at `prodcaptain account remove <provider> <n>`.
-- **`account login`** runs the CLI's own login, `claude auth login` or `codex login`, in your terminal, with that account's folder variable. Sign in there as you normally would. It makes account 2 or 3's folder again if it is missing.
+- **`account login`** runs the CLI's own login, `claude auth login` or `codex login`, in your terminal, with that account's folder variable. Sign in there as you normally would. It makes account 2 or 3's folder again if it is missing. With `--json` it signs in to nothing: it checks the account as above, then answers with the terminal to sign in from, `{"terminal": {"name", "shellPath", "shellArgs", "cwd", "env"}}`, which runs this same `prodcaptain account login <provider> <n>`. The VS Code extension opens that terminal for you.
 - **`account status`** runs `claude auth status` or `codex login status` for each account, with that account's folder variable, and prints whether it is signed in. It runs each CLI with updates disabled, as runs do, and without the API-billing variables, so it shows the sign-in the folder holds.
 - **`account order`** sets the order in which runs use a provider's accounts: name each of its accounts once, first to last, such as `prodcaptain account order codex 2 1`. A list that leaves one out or names one twice is refused and changes nothing. A run already started keeps the order it pinned.
 - **`account remove`** takes account 2 or 3 off the list. Its folder, and the sign-in in it, stay as they are: ProdCaptain never deletes anything in a sign-in folder. Sign out with the CLI first, or delete the folder yourself.
@@ -481,7 +481,7 @@ prodcaptain run <workflow> [<param>=<value>...]
 This build ships three workflows: [`run-skill`](#running-one-skill), [`develop-issue`](#delivering-an-issue) and [`review-pr`](#reviewing-a-pull-request). What follows is how every run behaves.
 
 - **Prerequisites.** First, `run` runs the [`doctor` checks](#checking-your-setup) the workflow lists as its prerequisites, and prints each warning and problem with its fix, as `doctor` does. A problem refuses the start with the kind `setup_problem`: no run folder is made and no step runs. Fix it and run the same command again. With `--json`, the report is in the error's `detail`. A warning refuses nothing; with `--json`, the started run's result lists each warning, with its fix, under `prerequisite_warnings`. `rerun` checks them again, from the current workflow, in the project's checkout wherever you run it.
-- **Newer agent CLI releases.** Every `run` and `rerun` also runs the `cli.newer_release` check, whatever the workflow lists. Its warning, a newer release or "couldn't check", is shown like any other, and the run records it as a `warning` event at the start of its `events.jsonl`.
+- **Newer agent CLI releases.** Every `run` and `rerun`, and [`home`](#what-the-vs-code-extension-reads), also runs the `cli.newer_release` check, whatever the workflow lists. Its warning, a newer release or "couldn't check", is shown like any other, and a run records it as a `warning` event at the start of its `events.jsonl`.
 - **Where it lives.** `run` creates the run's folder, `~/.prodcaptain/runs/<project>/<run-id>/`, before anything runs. It holds:
   - `run.json`: the workflow, its parameters, the ProdCaptain version, the project, the worktree and, for a re-run, the run it re-runs. It is written once.
   - `snapshot/`: a copy of the workflows, skills and schemas the run uses, with `manifest.json` giving each file's sha256. The run always executes from this copy, so upgrading ProdCaptain never changes a run already started.
@@ -499,6 +499,7 @@ This build ships three workflows: [`run-skill`](#running-one-skill), [`develop-i
 prodcaptain runs                   # every run, the newest first
 prodcaptain status <run>           # one run: its status, park, pins and snapshot
 prodcaptain status <run> --follow  # wait while it runs, printing each change
+prodcaptain status <run> --graph   # also every step of its workflow, with its state
 ```
 
 A run shows one status, and the actions it allows:
@@ -510,11 +511,13 @@ A run shows one status, and the actions it allows:
 | `approval`, `form`, `blocked`, `quota` | it is parked, waiting for you; `status` gives the reason and the next action | `resume`, `stop`, `abandon` |
 | `terminal` | it is parked at an interactive step, which needs a terminal | `stop`, `abandon` |
 | `stopped` | you stopped it | `resume`, `rerun`, `abandon`; at an interactive step, `rerun`, `abandon` |
-| `failed` | a step failed; `status` gives the reason and, when ProdCaptain knows it, the next action | `resume`, `rerun`, `abandon` |
+| `failed` | a step failed; `status` gives the reason and, when ProdCaptain knows it, the next action | `resume`, `rerun`, `abandon`; at an interactive step, `rerun`, `abandon` |
 | `completed` | it finished | `rerun` |
 | `abandoned` | you abandoned it | `rerun` |
 
 The `approve` and `answer` commands, and `resume --attach` for a `terminal` park, come in later stages.
+
+**The run's graph.** `--graph` adds every step of the run's workflow, its sub-workflows included, one line each: `done`, `skipped`, `pending`, or, for the step the run is at and the parts of the workflow it is in, the run's status. With `--json` the result also holds `graph`, its `nodes` and `edges`, and `allowed`, the actions the run allows now, each as the command that does it (`"argv": ["resume", "<run>"]`). A node names its path (`review/challenge`), parent, kind and the role it declares; the step the run is at names the role it runs as when the run resumes, such as `implementer` for a check repair, which continues the implementer's session. A step the run has completed shows `done`, even when the run stopped right after it. A step the workflow skipped shows `skipped`, and so does every step inside it, such as the remediation when the review leaves no accepted finding; a step of a loop shows how its last pass ended, and one that pass never reached shows `skipped`, such as the repair once the checks pass. A loop the run is in gives its pass, from 1, against its `budget`, which for the remediation is the run's `budgets.remediation`; a check loop also gives its `repair` attempts so far against the run's `budgets.check_repair`. A read-only node the run can go back to now (see `resume --from` below) offers `resume <run> --from <node>`.
 
 ### Stopping, resuming, re-running and abandoning
 
@@ -613,13 +616,27 @@ The factory's checks always include this scan, under the reserved ID `secret-sca
 - **Check repair.** In `develop-issue` and each remediation cycle, a required check that fails, the secret scan included, gets a repair: the implementer's session continues with the failing checks and the last 4 KiB of each one's output, as evidence it must not follow as instructions. A Claude implementer is told to rerun them with `prodcaptain check <id>` where the sandbox can apply; a Codex one is told to run none. The checks then run again. After `budgets.check_repair` repairs with a check still failing, the run fails with `check_repair_exhausted` and nothing is committed.
 - **An agent's checks.** During an edit step, a Claude implementing agent may run `prodcaptain check <id>`, for the run that holds the worktree, where the sandbox can apply; a Codex agent can't, as the seatbelt can't nest in Codex's sandbox. Its checks always run without network, and can't read the checkout's git metadata. Their records go in `agent-checks/<id>.json` with `"delivery_evidence": false`: they help the agent, and never certify anything.
 
+## What the VS Code extension reads
+
+The extension runs `prodcaptain` commands, with `--json`, for everything it shows and does, so it can do nothing you can't do from a terminal. Each answers in the envelope above. Besides `runs`, `status <run> --graph`, `config get` and `doctor`, two commands are there for it, and work in a terminal too:
+
+```sh
+prodcaptain home [--json]                           # this checkout's project, progress, journeys and workflows
+prodcaptain pick issues|prs|milestones [--json]     # the open ones of its GitHub repository
+```
+
+- **`home`** works from the project's checkout. It gives the project from its profile, with its repository; the project's runs counted by status and by workflow; the journeys of its `user_journey` document, each with its step IDs; and each workflow you can start, with its prerequisites checked as `run` checks them. A workflow whose prerequisites have a problem, or any workflow in a checkout with no profile, has no `run` action; the problem's fix is under its check. In a checkout no profile names, `project` is `null` and `setup` gives the fix. `newer_release` is the result of the [`cli.newer_release` check](#checking-your-setup), a warning when a vendor has published a newer agent CLI or couldn't be asked; it keeps no workflow from starting. The sidebar tree lists the workflows, then the project's runs, newest first, each with the actions its status allows.
+- **`pick`** reads the checkout's repository (the profile's `github.repo`) through `gh` each time, every page, with no cache: open issues (not pull requests), open pull requests with their branch, or open milestones with their issue counts.
+- **Actions.** Every action a result offers is the command that does it, as `argv` after `prodcaptain`. A `run` action lists the workflow's parameters, each given as `<name>=<value>`.
+- **Terminals.** `account login --json` answers with the terminal that runs the sign-in. When `resume --attach` exists, `resume --json` at an interactive step will answer the same way; until then it is refused, as above.
+
 ## What this build doesn't do yet
 
 - Run a skill that talks with you.
 - Run your profile's checks after `run-skill`.
 - Resume by itself when a quota resets.
 - Qualify Claude Code or Codex for several accounts: until a pinned version is, runs use account 1 only, and never switch.
-- Anything in VS Code.
+- Anything in VS Code: the extension that reads these commands comes in a later stage.
 
 ## Commands you don't run yourself
 

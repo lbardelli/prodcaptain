@@ -1,0 +1,760 @@
+{
+  "v": 1,
+  "result": {
+    "project": {
+      "id": "sample",
+      "worktree": "/fixture/sample",
+      "repo": "example/sample",
+      "base_branch": "main"
+    },
+    "progress": {
+      "runs": 13,
+      "by_status": {
+        "abandoned": 1,
+        "approval": 1,
+        "blocked": 1,
+        "completed": 1,
+        "failed": 2,
+        "form": 1,
+        "interrupted": 1,
+        "quota": 1,
+        "running": 1,
+        "stopped": 2,
+        "terminal": 1
+      },
+      "by_workflow": {
+        "develop-issue": {
+          "abandoned": 1,
+          "approval": 1,
+          "blocked": 1,
+          "completed": 1,
+          "failed": 1,
+          "form": 1,
+          "interrupted": 1,
+          "quota": 1,
+          "running": 1,
+          "stopped": 1
+        },
+        "interactive-flow": {
+          "failed": 1,
+          "stopped": 1,
+          "terminal": 1
+        }
+      }
+    },
+    "journeys": {
+      "document": "docs/journeys.md",
+      "list": [
+        {
+          "id": "J1",
+          "title": "Configure a project",
+          "steps": [
+            {
+              "id": "J1.1",
+              "step": "Create the profile",
+              "priority": "must"
+            },
+            {
+              "id": "J1.2",
+              "step": "Check the setup",
+              "priority": "must"
+            }
+          ]
+        },
+        {
+          "id": "J5",
+          "title": "Recover",
+          "steps": [
+            {
+              "id": "J5.1",
+              "step": "See the run's state and the actions it allows",
+              "priority": "must"
+            }
+          ]
+        }
+      ]
+    },
+    "workflows": [
+      {
+        "name": "develop-issue",
+        "file": "workflows/develop-issue-v1.0.yaml",
+        "description": "Deliver one GitHub issue (J3). The run claims the worktree, checks its prerequisites and the issue's contracts, and puts the worktree on the issue's branch. The implementer runs develop-gh between the git-move guards; the required checks then run, with up to budgets.check_repair repairs. ProdCaptain commits, pushes and opens the pull request, and the review cycle reviews, challenges, remediates and verifies it. The run ends with the readiness comment on the pull request and the summary.",
+        "params": [
+          {
+            "name": "issue"
+          }
+        ],
+        "prerequisites": [
+          "platform",
+          "tool.git",
+          "tool.gh",
+          "profiles"
+        ],
+        "checks": [
+          {
+            "id": "platform",
+            "status": "ok",
+            "summary": "macOS on Apple silicon (darwin/arm64)",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "status": "ok",
+            "summary": "git version 2.50.1 at /fixture/bin/git",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin/git",
+              "version": "git version 2.50.1"
+            }
+          },
+          {
+            "id": "tool.gh",
+            "status": "ok",
+            "summary": "gh version 2.107.0 at /fixture/bin/gh",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin/gh",
+              "version": "gh version 2.107.0"
+            }
+          },
+          {
+            "id": "profiles",
+            "status": "ok",
+            "summary": "1 valid, each worktree present",
+            "problems": []
+          }
+        ],
+        "ready": true,
+        "actions": [
+          {
+            "id": "run",
+            "argv": [
+              "run",
+              "develop-issue"
+            ],
+            "params": [
+              {
+                "name": "issue",
+                "required": true
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "review-pr",
+        "file": "workflows/review-pr-v1.0.yaml",
+        "description": "Review an open pull request of the profile's repository (J4). The run claims the worktree, fetches the pull request and puts the worktree on its head branch at its head, where every contract the issues it closes cite must be approved at its current revision. The required checks run on that head, and their results go to the reviewer. The review cycle then reviews, challenges, remediates and verifies it, pushing each remediation to the pull request. The run ends with the readiness comment on the pull request and the summary.",
+        "params": [
+          {
+            "name": "pr"
+          }
+        ],
+        "prerequisites": [
+          "platform",
+          "tool.git",
+          "tool.gh",
+          "profiles"
+        ],
+        "checks": [
+          {
+            "id": "platform",
+            "status": "ok",
+            "summary": "macOS on Apple silicon (darwin/arm64)",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "status": "ok",
+            "summary": "git version 2.50.1 at /fixture/bin/git",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin/git",
+              "version": "git version 2.50.1"
+            }
+          },
+          {
+            "id": "tool.gh",
+            "status": "ok",
+            "summary": "gh version 2.107.0 at /fixture/bin/gh",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin/gh",
+              "version": "gh version 2.107.0"
+            }
+          },
+          {
+            "id": "profiles",
+            "status": "ok",
+            "summary": "1 valid, each worktree present",
+            "problems": []
+          }
+        ],
+        "ready": true,
+        "actions": [
+          {
+            "id": "run",
+            "argv": [
+              "run",
+              "review-pr"
+            ],
+            "params": [
+              {
+                "name": "pr",
+                "required": true
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "run-skill",
+        "file": "workflows/run-skill-v1.0.yaml",
+        "description": "Run one skill with the project's context (J10). The edit class claims the worktree, checks it is clean, and runs the skill as the implementer between the git-move guards; its edits stay uncommitted. The read-only class runs it as the drafter, which may read the worktree but neither write nor read a credential: it answers with one JSON document, which ProdCaptain saves in the run folder. Any other class is refused.",
+        "params": [
+          {
+            "name": "skill"
+          },
+          {
+            "name": "class",
+            "required": false,
+            "default": "edit"
+          },
+          {
+            "name": "args",
+            "required": false
+          },
+          {
+            "name": "inputs",
+            "required": false
+          },
+          {
+            "name": "schema",
+            "required": false,
+            "default": "handoff"
+          },
+          {
+            "name": "answer",
+            "required": false
+          }
+        ],
+        "prerequisites": [
+          "platform",
+          "tool.git",
+          "profiles"
+        ],
+        "checks": [
+          {
+            "id": "platform",
+            "status": "ok",
+            "summary": "macOS on Apple silicon (darwin/arm64)",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "status": "ok",
+            "summary": "git version 2.50.1 at /fixture/bin/git",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin/git",
+              "version": "git version 2.50.1"
+            }
+          },
+          {
+            "id": "profiles",
+            "status": "ok",
+            "summary": "1 valid, each worktree present",
+            "problems": []
+          }
+        ],
+        "ready": true,
+        "actions": [
+          {
+            "id": "run",
+            "argv": [
+              "run",
+              "run-skill"
+            ],
+            "params": [
+              {
+                "name": "skill",
+                "required": true
+              },
+              {
+                "name": "class",
+                "required": false,
+                "default": "edit"
+              },
+              {
+                "name": "args",
+                "required": false
+              },
+              {
+                "name": "inputs",
+                "required": false
+              },
+              {
+                "name": "schema",
+                "required": false,
+                "default": "handoff"
+              },
+              {
+                "name": "answer",
+                "required": false
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "newer_release": {
+      "id": "cli.newer_release",
+      "status": "ok",
+      "summary": "no newer release than claude 2.1.332, codex 0.177.4",
+      "problems": [],
+      "detail": [
+        {
+          "provider": "claude",
+          "pinned": "2.1.332",
+          "newest": "2.1.332",
+          "checked_at": "2026-01-01T00:00:00Z",
+          "newer": false
+        },
+        {
+          "provider": "codex",
+          "pinned": "0.177.4",
+          "newest": "0.177.4",
+          "checked_at": "2026-01-01T00:00:00Z",
+          "newer": false
+        }
+      ]
+    },
+    "sidebar": [
+      {
+        "id": "workflows",
+        "label": "Workflows",
+        "kind": "section",
+        "actions": [],
+        "children": [
+          {
+            "id": "workflow:develop-issue",
+            "label": "develop-issue",
+            "kind": "workflow",
+            "actions": [
+              {
+                "id": "run",
+                "argv": [
+                  "run",
+                  "develop-issue"
+                ],
+                "params": [
+                  {
+                    "name": "issue",
+                    "required": true
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "workflow:review-pr",
+            "label": "review-pr",
+            "kind": "workflow",
+            "actions": [
+              {
+                "id": "run",
+                "argv": [
+                  "run",
+                  "review-pr"
+                ],
+                "params": [
+                  {
+                    "name": "pr",
+                    "required": true
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "workflow:run-skill",
+            "label": "run-skill",
+            "kind": "workflow",
+            "actions": [
+              {
+                "id": "run",
+                "argv": [
+                  "run",
+                  "run-skill"
+                ],
+                "params": [
+                  {
+                    "name": "skill",
+                    "required": true
+                  },
+                  {
+                    "name": "class",
+                    "required": false,
+                    "default": "edit"
+                  },
+                  {
+                    "name": "args",
+                    "required": false
+                  },
+                  {
+                    "name": "inputs",
+                    "required": false
+                  },
+                  {
+                    "name": "schema",
+                    "required": false,
+                    "default": "handoff"
+                  },
+                  {
+                    "name": "answer",
+                    "required": false
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "runs",
+        "label": "Runs",
+        "kind": "section",
+        "actions": [],
+        "children": [
+          {
+            "id": "run:run-abandoned",
+            "label": "develop-issue at review/select",
+            "kind": "run",
+            "status": "abandoned",
+            "run_id": "run-abandoned",
+            "actions": [
+              {
+                "id": "rerun",
+                "argv": [
+                  "rerun",
+                  "run-abandoned"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "run:run-completed",
+            "label": "develop-issue at implement",
+            "kind": "run",
+            "status": "completed",
+            "run_id": "run-completed",
+            "actions": [
+              {
+                "id": "rerun",
+                "argv": [
+                  "rerun",
+                  "run-completed"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "run:run-failed-terminal",
+            "label": "interactive-flow at discuss",
+            "kind": "run",
+            "status": "failed",
+            "run_id": "run-failed-terminal",
+            "actions": [
+              {
+                "id": "rerun",
+                "argv": [
+                  "rerun",
+                  "run-failed-terminal"
+                ]
+              },
+              {
+                "id": "abandon",
+                "argv": [
+                  "abandon",
+                  "run-failed-terminal"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "run:run-failed",
+            "label": "develop-issue at review/select",
+            "kind": "run",
+            "status": "failed",
+            "run_id": "run-failed",
+            "actions": [
+              {
+                "id": "resume",
+                "argv": [
+                  "resume",
+                  "run-failed"
+                ]
+              },
+              {
+                "id": "rerun",
+                "argv": [
+                  "rerun",
+                  "run-failed"
+                ]
+              },
+              {
+                "id": "abandon",
+                "argv": [
+                  "abandon",
+                  "run-failed"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "run:run-stopped-terminal",
+            "label": "interactive-flow at discuss",
+            "kind": "run",
+            "status": "stopped",
+            "run_id": "run-stopped-terminal",
+            "actions": [
+              {
+                "id": "rerun",
+                "argv": [
+                  "rerun",
+                  "run-stopped-terminal"
+                ]
+              },
+              {
+                "id": "abandon",
+                "argv": [
+                  "abandon",
+                  "run-stopped-terminal"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "run:run-stopped",
+            "label": "develop-issue at review/select",
+            "kind": "run",
+            "status": "stopped",
+            "run_id": "run-stopped",
+            "actions": [
+              {
+                "id": "resume",
+                "argv": [
+                  "resume",
+                  "run-stopped"
+                ]
+              },
+              {
+                "id": "rerun",
+                "argv": [
+                  "rerun",
+                  "run-stopped"
+                ]
+              },
+              {
+                "id": "abandon",
+                "argv": [
+                  "abandon",
+                  "run-stopped"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "run:run-quota",
+            "label": "develop-issue at implement",
+            "kind": "run",
+            "status": "quota",
+            "run_id": "run-quota",
+            "actions": [
+              {
+                "id": "resume",
+                "argv": [
+                  "resume",
+                  "run-quota"
+                ]
+              },
+              {
+                "id": "stop",
+                "argv": [
+                  "stop",
+                  "run-quota"
+                ]
+              },
+              {
+                "id": "abandon",
+                "argv": [
+                  "abandon",
+                  "run-quota"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "run:run-blocked",
+            "label": "develop-issue at implement",
+            "kind": "run",
+            "status": "blocked",
+            "run_id": "run-blocked",
+            "actions": [
+              {
+                "id": "resume",
+                "argv": [
+                  "resume",
+                  "run-blocked"
+                ]
+              },
+              {
+                "id": "stop",
+                "argv": [
+                  "stop",
+                  "run-blocked"
+                ]
+              },
+              {
+                "id": "abandon",
+                "argv": [
+                  "abandon",
+                  "run-blocked"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "run:run-terminal",
+            "label": "interactive-flow at discuss",
+            "kind": "run",
+            "status": "terminal",
+            "run_id": "run-terminal",
+            "actions": [
+              {
+                "id": "stop",
+                "argv": [
+                  "stop",
+                  "run-terminal"
+                ]
+              },
+              {
+                "id": "abandon",
+                "argv": [
+                  "abandon",
+                  "run-terminal"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "run:run-form",
+            "label": "develop-issue at implement",
+            "kind": "run",
+            "status": "form",
+            "run_id": "run-form",
+            "actions": [
+              {
+                "id": "resume",
+                "argv": [
+                  "resume",
+                  "run-form"
+                ]
+              },
+              {
+                "id": "stop",
+                "argv": [
+                  "stop",
+                  "run-form"
+                ]
+              },
+              {
+                "id": "abandon",
+                "argv": [
+                  "abandon",
+                  "run-form"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "run:run-approval",
+            "label": "develop-issue at review/select",
+            "kind": "run",
+            "status": "approval",
+            "run_id": "run-approval",
+            "actions": [
+              {
+                "id": "resume",
+                "argv": [
+                  "resume",
+                  "run-approval"
+                ]
+              },
+              {
+                "id": "stop",
+                "argv": [
+                  "stop",
+                  "run-approval"
+                ]
+              },
+              {
+                "id": "abandon",
+                "argv": [
+                  "abandon",
+                  "run-approval"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "run:run-interrupted",
+            "label": "develop-issue at checks/repair",
+            "kind": "run",
+            "status": "interrupted",
+            "run_id": "run-interrupted",
+            "actions": [
+              {
+                "id": "resume",
+                "argv": [
+                  "resume",
+                  "run-interrupted"
+                ]
+              },
+              {
+                "id": "stop",
+                "argv": [
+                  "stop",
+                  "run-interrupted"
+                ]
+              },
+              {
+                "id": "abandon",
+                "argv": [
+                  "abandon",
+                  "run-interrupted"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "run:run-running",
+            "label": "develop-issue at implement",
+            "kind": "run",
+            "status": "running",
+            "run_id": "run-running",
+            "actions": [
+              {
+                "id": "stop",
+                "argv": [
+                  "stop",
+                  "run-running"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
