@@ -560,11 +560,15 @@ func TestPrepareRunPersistsIntakeHandoffAndPrepareResumeRestoresProvenance(t *te
 		t.Fatal(err)
 	}
 	sessionDir := t.TempDir()
+	// The workflow sits in this checkout: without a project root of its own,
+	// the run and its resume would record Git checkpoints of the checkout.
+	projectRoot := t.TempDir()
 	runner := &mockRunner{}
 
 	handle, err := PrepareRun(&workflow, nil, &Options{
 		WorkflowFile:          workflowPath,
 		SessionDir:            sessionDir,
+		ProjectRoot:           projectRoot,
 		IntakeHandoffContents: "sealed context",
 		IntakeParentRunID:     "intake-parent-run",
 		ProcessRunner:         runner,
@@ -588,6 +592,7 @@ func TestPrepareRunPersistsIntakeHandoffAndPrepareResumeRestoresProvenance(t *te
 	finalizeRun(handle.rs, ResultStopped)
 	resumedRunner := &mockRunner{}
 	resumed, err := PrepareResume(filepath.Join(sessionDir, "state.json"), &Options{
+		ProjectRoot:   projectRoot,
 		ProcessRunner: resumedRunner,
 		GlobExpander:  &mockGlob{},
 		Log:           &mockLog{},
@@ -753,6 +758,7 @@ func TestRunWorkflowInterpolatesEmptyIntakeHandoff(t *testing.T) {
 	result, err := RunWorkflow(&workflow, nil, &Options{
 		SessionDir:    t.TempDir(),
 		WorkflowFile:  workflowPath,
+		ProjectRoot:   t.TempDir(),
 		ProcessRunner: processRunner,
 		GlobExpander:  &mockGlob{},
 		Log:           &mockLog{},
@@ -1024,10 +1030,14 @@ func TestResumeKeepsOriginalHandoffContents(t *testing.T) {
 		t.Fatal(err)
 	}
 	sessionDir := t.TempDir()
+	// The workflow sits in this checkout: without a project root of its own,
+	// the run and its resume would record Git checkpoints of the checkout.
+	projectRoot := t.TempDir()
 
 	handle, err := PrepareRun(&workflow, nil, &Options{
 		WorkflowFile:          workflowPath,
 		SessionDir:            sessionDir,
+		ProjectRoot:           projectRoot,
 		IntakeHandoffContents: "agreed context",
 		IntakeParentRunID:     "intake-parent-run",
 		ProcessRunner:         &mockRunner{},
@@ -1041,6 +1051,7 @@ func TestResumeKeepsOriginalHandoffContents(t *testing.T) {
 
 	resumedRunner := &mockRunner{}
 	resumed, err := PrepareResume(filepath.Join(sessionDir, "state.json"), &Options{
+		ProjectRoot:   projectRoot,
 		ProcessRunner: resumedRunner,
 		GlobExpander:  &mockGlob{},
 		Log:           &mockLog{},
