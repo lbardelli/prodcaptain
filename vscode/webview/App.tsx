@@ -15,8 +15,11 @@ const SCREENS: { screen: Route['screen']; title: string }[] = [
   { screen: 'journeys', title: 'Journeys' },
 ];
 
+/** What the screen draws: the latest snapshot, or why the latest read failed. */
+type Shown = { route: Route; envelope: Envelope } | { route: Route; failure: string };
+
 export function App({ api }: { api: VsCodeApi }) {
-  const [snapshot, setSnapshot] = useState<{ route: Route; envelope: Envelope }>();
+  const [snapshot, setSnapshot] = useState<Shown>();
   const [notice, setNotice] = useState('');
 
   useEffect(() => {
@@ -26,6 +29,11 @@ export function App({ api }: { api: VsCodeApi }) {
         case 'snapshot':
           api.setState({ route: m.route });
           setSnapshot({ route: m.route, envelope: m.envelope });
+          break;
+        case 'snapshot-failed':
+          // Nothing of an earlier snapshot stays drawn: its actions may no
+          // longer be allowed.
+          setSnapshot({ route: m.route, failure: m.message });
           break;
         case 'result':
           setNotice(m.envelope.error ? errorText(m.envelope) : '');
@@ -62,7 +70,16 @@ export function App({ api }: { api: VsCodeApi }) {
           {notice}
         </p>
       ) : null}
-      {snapshot ? <Screen route={snapshot.route} envelope={snapshot.envelope} send={send} /> : <p>Loading…</p>}
+      {!snapshot ? (
+        <p>Loading…</p>
+      ) : 'failure' in snapshot ? (
+        <section className="error">
+          <h1>{title(snapshot.route)}</h1>
+          <p role="alert">{snapshot.failure}</p>
+        </section>
+      ) : (
+        <Screen route={snapshot.route} envelope={snapshot.envelope} send={send} />
+      )}
     </>
   );
 }

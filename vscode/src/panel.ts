@@ -23,6 +23,8 @@ export interface PanelHost {
 /** What the shim posts to the webview. */
 export type PanelMessage =
   | { type: 'snapshot'; route: Route; envelope: Envelope }
+  /** The route's read failed, so there is no snapshot of it to draw. */
+  | { type: 'snapshot-failed'; route: Route; message: string }
   | { type: 'result'; envelope: Envelope }
   | { type: 'refused'; message: string }
   | { type: 'failed'; message: string };
@@ -167,7 +169,7 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     try {
       m = { type: 'snapshot', route, envelope: await this.host.read(snapshotRequest(route)) };
     } catch (e) {
-      m = { type: 'failed', message: (e as Error).message };
+      m = { type: 'snapshot-failed', route, message: (e as Error).message };
     }
     this.answered++;
     if (n === this.snapshots) {

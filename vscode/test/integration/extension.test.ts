@@ -259,6 +259,16 @@ describe('extension against a real prodcaptain', function () {
     assert.deepEqual(posted.map((m) => m.type === 'snapshot' && m.route.screen), ['config']);
   });
 
+  it('posts a failed read as the route having no snapshot, not as a failed action', async () => {
+    const p = new PanelManager(vscode.Uri.file(process.cwd()), {
+      read: () => Promise.reject(new Error('prodcaptain printed no JSON envelope')),
+      act: () => Promise.reject(new Error('no actions here')),
+      log: () => undefined,
+    });
+    await p.handleMessage({ type: 'navigate', route: { screen: 'config' } });
+    assert.deepEqual(p.posted, [{ type: 'snapshot-failed', route: { screen: 'config' }, message: 'prodcaptain printed no JSON envelope' }]);
+  });
+
   it('opens the terminal a real account login answers with, as transient', async () => {
     const a = await api();
     await a.ready();

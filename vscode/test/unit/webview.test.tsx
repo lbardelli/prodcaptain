@@ -184,22 +184,34 @@ describe('webview', () => {
     const env = fixture('home-problem');
     const view = env.result as HomeView;
     view.workflows[0].checks.push(signIn);
+    let clicked = 0;
     for (const envelope of [fixture('home'), fixture('home-problem'), env]) {
       const m = mount();
       deliver({ type: 'snapshot', route: { screen: 'home' }, envelope });
-      const h = envelope.result as HomeView;
-      const problems = h.workflows.flatMap((w) => w.checks.flatMap((c) => c.problems));
-      const withAction = problems.filter((p) => p.action);
-      const buttons = all(m, 'button.fix-action');
-      assert.equal(buttons.length, withAction.length, 'one Fix button per fix that is a command, none for the rest');
-      buttons.forEach((b, i) => {
-        const before = actions(m).length;
-        click(b);
-        const sent = actions(m).slice(before);
-        assert.deepEqual(sent, [{ type: 'action', argv: withAction[i].action }], `Fix sends only ${withAction[i].fix}`);
-        assert.equal(['prodcaptain', ...spawned(sent[0]).filter((a) => a !== '--json')].join(' '), withAction[i].fix);
-      });
+      // Each problem's Fix button is looked for on that problem's own element.
+      for (const w of (envelope.result as HomeView).workflows) {
+        for (const c of w.checks) {
+          const drawn = [...m.container.querySelectorAll(`[data-workflow="${w.name}"] [data-check="${c.id}"] .problem`)];
+          assert.equal(drawn.length, c.problems.length, `${w.name}: ${c.id} draws each problem`);
+          c.problems.forEach((p, i) => {
+            const buttons = [...drawn[i].querySelectorAll('button')];
+            const where = `${w.name}: ${c.id} problem ${i + 1}`;
+            if (!p.action) {
+              assert.equal(buttons.length, 0, `${where}: a fix that is text has no button`);
+              return;
+            }
+            assert.equal(buttons.length, 1, `${where}: one Fix button`);
+            const before = actions(m).length;
+            click(buttons[0]);
+            clicked++;
+            const sent = actions(m).slice(before);
+            assert.deepEqual(sent, [{ type: 'action', argv: p.action }], `${where}: Fix sends only ${p.fix}`);
+            assert.equal(['prodcaptain', ...spawned(sent[0]).filter((a) => a !== '--json')].join(' '), p.fix);
+          });
+        }
+      }
     }
+    assert.equal(clicked, 1, 'the sign-in fix was clicked');
     assert.deepEqual(signIn.problems[0].action, ['account', 'login', 'claude', '1']);
   });
 
@@ -277,6 +289,22 @@ describe('webview', () => {
     deliver({ type: 'refused', message: 'not a command of the table' });
     assert.equal(m.container.querySelector('.notice')?.textContent, 'not a command of the table');
     deliver({ type: 'result', envelope: { v: 1, result: {} } });
-    assert.equal(m.container.querySelector('.notice'), null);
+    assert.equal(m.container.querySelector('.notice')?.textContent, undefined);
+  });
+
+  it('draws no action of an earlier snapshot once a later read fails', () => {
+    const m = show('home', 'home');
+    assert.ok(all(m, 'button.run').length > 0, 'the snapshot has actions');
+    deliver({ type: 'snapshot-failed', route: { screen: 'config' }, message: 'prodcaptain printed no JSON envelope' });
+    // Only the navigation is left; the route that failed shows why.
+    // Compared as text: a failed assertion on DOM elements would make assert
+    // walk the whole jsdom window.
+    assert.deepEqual(all(m, 'button').filter((b) => !b.closest('nav')).map((b) => b.textContent), []);
+    assert.equal(all(m, 'input').length, 0);
+    assert.equal(m.container.querySelector('.error h1')?.textContent, 'Config');
+    assert.equal(m.container.querySelector('.error [role="alert"]')?.textContent, 'prodcaptain printed no JSON envelope');
+    // A new snapshot draws its screen again.
+    deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: fixture('home') });
+    assert.ok(all(m, 'button.run').length > 0);
   });
 });
