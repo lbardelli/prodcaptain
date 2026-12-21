@@ -742,7 +742,7 @@ func TestResumeLoopInLoopKeepsInnerPosition(t *testing.T) {
 // groupMembers is a group's member list at indent: the leaf ask between prep
 // and sibling. ask stands for the interactive step attach runs: the driver
 // stops after it whatever its mode, and an interactive step needs a terminal
-// (exec's TestStopAfterInteractiveLeafInGroup runs one).
+// (exec's TestStopAfterInteractiveAgentLeafInGroup runs one).
 func groupMembers(indent string) string {
 	return indent + "steps:\n" +
 		indent + "  - id: prep\n" + indent + "    command: echo prep\n" +
@@ -819,9 +819,19 @@ func TestUntilThroughGroupRefusedWithSavedRepairFrame(t *testing.T) {
 			indent + "  - id: ask\n" + indent + "    command: echo ask\n" +
 			indent + "  - id: sibling\n" + indent + "    command: echo sibling\n"
 	}
-	for _, tc := range []struct{ name, until, source string }{
-		{"top-level group", "g/ask", "name: test\nsteps:\n  - id: g\n" + members("    ")},
-		{"group in a loop", "cycle/g/ask", "name: test\nsteps:\n  - id: cycle\n    loop:\n      max: 1\n    steps:\n      - id: g\n" + members("        ")},
+	loop := func(max string) string {
+		return "name: test\nsteps:\n  - id: cycle\n    loop:\n      max: " + max + "\n    steps:\n      - id: g\n" + members("        ")
+	}
+	for _, tc := range []struct {
+		name, until, source string
+		// iterations is how many passes of the group the recovering resume runs.
+		iterations int
+	}{
+		{"top-level group", "g/ask", "name: test\nsteps:\n  - id: g\n" + members("    "), 1},
+		{"group in a loop", "cycle/g/ask", loop("1"), 1},
+		// R1-1: an iteration left that reaches the leaf again doesn't hide the
+		// saved frame, which restarts the group in the saved iteration.
+		{"group in a loop with an iteration left", "cycle/g/ask", loop("2"), 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
@@ -855,19 +865,59 @@ func TestUntilThroughGroupRefusedWithSavedRepairFrame(t *testing.T) {
 				t.Fatalf("a refused resume changed state.json (err %v)", err)
 			}
 
-			resumed := &mockRunner{results: []exec.ProcessResult{
-				{ExitCode: 0, Stdout: claudeAgentOutput("opened (ready)")},
-				{ExitCode: 0, Stdout: "pr is open"},
-			}}
+			// Each pass runs act, verify, ask and sibling.
+			var results []exec.ProcessResult
+			for range tc.iterations {
+				results = append(results, exec.ProcessResult{Stdout: claudeAgentOutput("opened (ready)")}, exec.ProcessResult{Stdout: "pr is open"}, exec.ProcessResult{}, exec.ProcessResult{})
+			}
+			resumed := &mockRunner{results: results}
 			result, err = ResumeWorkflow(statePath, &Options{
 				ProcessRunner: resumed, GlobExpander: &mockGlob{}, Log: &mockLog{}, ProfileStore: testAgentProfileStore(),
 			})
 			if err != nil || result != ResultSuccess {
 				t.Fatalf("ResumeWorkflow() = (%q, %v), want success", result, err)
 			}
-			if len(resumed.calls) != 4 {
-				t.Fatalf("resumed calls = %v, want act, verify, ask, sibling", resumed.calls)
+			if len(resumed.calls) != 4*tc.iterations {
+				t.Fatalf("resumed calls = %v, want act, verify, ask, sibling %d times", resumed.calls, tc.iterations)
 			}
 		})
+	}
+}
+
+// E3 and #94 (R1-2): a container on the leaf's path that completed in the
+// saved position is past the leaf, as normal resume reads it, even when it
+// was skipped and saved no member. Resume refuses the --until before any step
+// runs, and a resume without it continues after the container.
+func TestResumeNestedUntilRefusedPastCompletedGroup(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	sessionDir := t.TempDir()
+	workflowPath := writeWorkflowFile(t, t.TempDir(), "flow-v1.0.yaml", "name: flow\nsteps:\n  - id: outer\n    steps:\n"+
+		"      - id: prep\n        command: echo prep\n"+
+		"      - id: g\n        skip_if: previous_success\n        steps:\n          - id: ask\n            command: echo ask\n          - id: sibling\n            command: echo sibling\n"+
+		"      - id: after\n        command: echo after\n  - id: last\n    command: echo last\n")
+	// Calls: prep, then after: interrupted, so the saved position is g, done.
+	runInterrupted(t, workflowPath, sessionDir, &abortingRunner{abortOnCall: 2}, &Options{})
+	statePath := filepath.Join(sessionDir, "state.json")
+	state, err := stateio.ReadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := state.CurrentStep.Nested; n == nil || n.Child == nil || n.Child.StepID != "g" || !n.Child.Completed {
+		t.Fatalf("saved position = %+v, want outer at g, completed", n)
+	}
+
+	refused := &mockRunner{}
+	result, err := ResumeWorkflow(statePath, &Options{Until: "outer/g/ask", ProcessRunner: refused, GlobExpander: &mockGlob{}, Log: &mockLog{}})
+	if err == nil || !strings.Contains(err.Error(), "already past") {
+		t.Fatalf("ResumeWorkflow(--until outer/g/ask) = (%q, %v), want an already past refusal", result, err)
+	}
+	if len(refused.calls) != 0 {
+		t.Fatalf("a refused resume ran %v", commands(refused))
+	}
+
+	recovered := &mockRunner{}
+	result, err = ResumeWorkflow(statePath, &Options{ProcessRunner: recovered, GlobExpander: &mockGlob{}, Log: &mockLog{}})
+	if got := strings.Join(commands(recovered), ","); err != nil || result != ResultSuccess || got != "echo after,echo last" {
+		t.Fatalf("ResumeWorkflow() = (%q, %v), commands %s; want success with echo after,echo last", result, err, got)
 	}
 }
