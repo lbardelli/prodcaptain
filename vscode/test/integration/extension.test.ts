@@ -266,43 +266,48 @@ describe('extension against a real prodcaptain', function () {
     );
   });
 
-  it('refuses a second start of a workflow until the first has its outcome, also after the screen or the webview changed', async () => {
-    const acts: { resolve: (e: Envelope) => void; reject: (e: Error) => void }[] = [];
-    // A host whose actions the test finishes.
-    const p = new PanelManager(vscode.Uri.file(process.cwd()), {
-      read: () => Promise.resolve({ v: 1, result: {} }),
-      act: () => new Promise<Envelope>((resolve, reject) => acts.push({ resolve, reject })),
-      log: () => undefined,
+  for (const [command, one, another] of [
+    ['run', 'run-skill', 'review-pr'],
+    ['rerun', 'r1', 'r2'],
+  ]) {
+    it(`refuses a second ${command} of ${one} until the first has its outcome, also after the screen or the webview changed`, async () => {
+      const acts: { resolve: (e: Envelope) => void; reject: (e: Error) => void }[] = [];
+      // A host whose actions the test finishes.
+      const p = new PanelManager(vscode.Uri.file(process.cwd()), {
+        read: () => Promise.resolve({ v: 1, result: {} }),
+        act: () => new Promise<Envelope>((resolve, reject) => acts.push({ resolve, reject })),
+        log: () => undefined,
+      });
+      const start = (what: string, id: number) => p.handleMessage({ type: 'action', argv: [command, what], id });
+      const refused = () => p.posted.flatMap((m) => (m.type === 'refused' ? [m.id] : []));
+      const first = start(one, 1);
+      await p.handleMessage({ type: 'navigate', route: { screen: 'config' } });
+      await p.handleMessage({ type: 'navigate', route: { screen: 'home' } });
+      void start(one, 2);
+      await until(() => refused().length === 1, 5000, 'start 2 to be refused');
+      await p.handleMessage({ type: 'ready' });
+      void start(one, 3);
+      await until(() => refused().length === 2, 5000, 'start 3 to be refused');
+      assert.deepEqual(refused(), [2, 3]);
+      assert.equal(acts.length, 1, 'only the first start runs');
+      // Another one starts meanwhile.
+      const other = start(another, 4);
+      assert.equal(acts.length, 2);
+      // Each outcome, a failure or a result, allows the next start.
+      acts[0].reject(new Error('no answer'));
+      await first;
+      const second = start(one, 5);
+      assert.equal(acts.length, 3);
+      acts[2].resolve({ v: 1, result: {} });
+      await second;
+      const third = start(one, 6);
+      assert.equal(acts.length, 4);
+      acts[1].resolve({ v: 1, result: {} });
+      acts[3].resolve({ v: 1, result: {} });
+      await Promise.all([other, third]);
+      assert.deepEqual(refused(), [2, 3]);
     });
-    const run = (workflow: string, id: number) => p.handleMessage({ type: 'action', argv: ['run', workflow], id });
-    const refused = () => p.posted.flatMap((m) => (m.type === 'refused' ? [m.id] : []));
-    const first = run('run-skill', 1);
-    await p.handleMessage({ type: 'navigate', route: { screen: 'config' } });
-    await p.handleMessage({ type: 'navigate', route: { screen: 'home' } });
-    void run('run-skill', 2);
-    await until(() => refused().length === 1, 5000, 'start 2 of run-skill to be refused');
-    await p.handleMessage({ type: 'ready' });
-    void run('run-skill', 3);
-    await until(() => refused().length === 2, 5000, 'start 3 of run-skill to be refused');
-    assert.deepEqual(refused(), [2, 3]);
-    assert.equal(acts.length, 1, 'only the first start runs');
-    // Another workflow starts meanwhile.
-    const other = run('review-pr', 4);
-    assert.equal(acts.length, 2);
-    // Each outcome, a failure or a result, allows the next start.
-    acts[0].reject(new Error('no answer'));
-    await first;
-    const second = run('run-skill', 5);
-    assert.equal(acts.length, 3);
-    acts[2].resolve({ v: 1, result: {} });
-    await second;
-    const third = run('run-skill', 6);
-    assert.equal(acts.length, 4);
-    acts[1].resolve({ v: 1, result: {} });
-    acts[3].resolve({ v: 1, result: {} });
-    await Promise.all([other, third]);
-    assert.deepEqual(refused(), [2, 3]);
-  });
+  }
 
   it('posts a failed read as the route having no snapshot, not as a failed action', async () => {
     const p = new PanelManager(vscode.Uri.file(process.cwd()), {

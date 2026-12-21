@@ -33,8 +33,20 @@ export type PanelMessage =
   | { type: 'refused'; message: string; id?: number }
   | { type: 'failed'; message: string; id?: number };
 
-/** The commands of the table that start a new run, which their envelope names. */
-const STARTS_RUN = ['run', 'rerun'];
+/**
+ * The start of a new run that r asks for, which its envelope names: the
+ * workflow to run, or the run to run again. Undefined for any other command.
+ */
+function startOf(r: Request): string | undefined {
+  switch (r.spec.id) {
+    case 'run':
+      return `run ${r.values.workflow}`;
+    case 'rerun':
+      return `rerun ${r.values.run}`;
+    default:
+      return undefined;
+  }
+}
 
 /** The id field of an outcome: the action's id, or nothing. */
 function withId(id: number | undefined): { id?: number } {
@@ -51,9 +63,9 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
   /** How many snapshot requests have had their answer, posted or not. */
   private answered = 0;
   /**
-   * The workflows whose run command has no outcome yet. Kept here, as the
-   * launch form loses its own state when the webview reloads or shows
-   * another screen.
+   * The starts of a run that have no outcome yet, by startOf. Kept here, as
+   * the launch form and the Run screen lose their own state when the webview
+   * reloads or shows another screen.
    */
   private readonly starting = new Set<string>();
   /** Every message posted, for the tests' and the output channel's sake. */
@@ -146,22 +158,22 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
         }
         return;
       case 'action': {
-        const workflow = msg.request.spec.id === 'run' ? msg.request.values.workflow : undefined;
-        if (workflow !== undefined) {
-          if (this.starting.has(workflow)) {
-            const message = `${workflow} is already starting. Once its run shows on Home, you can run it again.`;
+        const start = startOf(msg.request);
+        if (start !== undefined) {
+          if (this.starting.has(start)) {
+            const message = `prodcaptain ${start} is already starting a run. Once that run shows in the sidebar, you can start another.`;
             await this.post({ type: 'refused', message, ...withId(msg.id) });
             return;
           }
-          this.starting.add(workflow);
+          this.starting.add(start);
         }
         try {
           const from = this.route;
-          const envelope = await this.host.act(msg.request).finally(() => this.starting.delete(workflow ?? ''));
+          const envelope = await this.host.act(msg.request).finally(() => this.starting.delete(start ?? ''));
           await this.post({ type: 'result', envelope, ...withId(msg.id) });
           // A new run opens on its canvas, unless the operator has gone to
           // another screen meanwhile.
-          if (STARTS_RUN.includes(msg.request.spec.id) && !envelope.error && envelope.run_id && this.route === from) {
+          if (start !== undefined && !envelope.error && envelope.run_id && this.route === from) {
             this.route = parseRoute({ screen: 'run', runId: envelope.run_id });
           }
         } catch (e) {
