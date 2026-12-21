@@ -29,8 +29,9 @@ export interface WatchOptions {
   onLog?: (message: string) => void;
   /**
    * Called each time a watch process starts: the first, each restart and
-   * restartNow. watch reports only changes after it starts, so the caller
-   * reads the current state again here.
+   * restartNow. watch reports only changes after it has noted what is there,
+   * which its first line, a runs_changed, says; the caller reads the current
+   * state here and again on that line.
    */
   onSpawn?: () => void;
   /** The clock, in milliseconds; Date.now by default. */

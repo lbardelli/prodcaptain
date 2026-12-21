@@ -163,8 +163,9 @@ class Shim implements Api {
   }
 
   /**
-   * A watch process started: it reports only what changes from now on, so
-   * Home and the open panel are read again, after the spawn.
+   * A watch process started: it reports only what changes after it has
+   * noted what is there, so Home and the open panel are read again now, and
+   * again on its first line, a runs_changed written once it has noted it.
    */
   private watchStarted(): void {
     this.spawnReads = Promise.all([this.refreshHome(), this.refreshPanel()]);

@@ -49,6 +49,26 @@ function next<T>(event: vscode.Event<T>, what: string, ms = 30000): Promise<T> {
   });
 }
 
+/**
+ * Settles with a Home read that starts after the next watch line of this
+ * type: the shim reads again when the line comes; fails after ms.
+ */
+function readAfterLine(a: Api, type: string, what: string, ms = 30000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      d.dispose();
+      reject(new Error(`timed out waiting for ${what}`));
+    }, ms);
+    const d = a.onWatchLine((l) => {
+      if (l.type === type) {
+        d.dispose();
+        clearTimeout(timer);
+        next(a.onDidReadHome, `a Home read after ${what}`).then(resolve, reject);
+      }
+    });
+  });
+}
+
 /** Runs the real binary with argv exactly as given, past the command table. */
 function raw(argv: string[]): Promise<ReturnType<typeof parseEnvelope>> {
   return new Promise((resolve) => {
@@ -121,22 +141,28 @@ describe('extension against a real prodcaptain', function () {
     assert.ok(w);
     const snapshots = () => a.panel.posted.filter((m) => m.type === 'snapshot').length;
 
-    // An automatic restart: watch dies, a new one starts, and both are read again.
+    // An automatic restart: watch dies, a new one starts, and both are read
+    // again, at the start and again once the new watch's first line says it
+    // has noted what is there, so no change in between is lost.
     const first = await until(() => w.pid);
     let before = snapshots();
     let homeRead = next(a.onDidReadHome, 'a Home read after the automatic restart');
+    let readyRead = readAfterLine(a, 'runs_changed', "the restarted watch's first line");
     process.kill(first, 'SIGKILL');
     const second = await until(() => (w.pid !== undefined && w.pid !== first ? w.pid : undefined));
     assert.equal(w.recentRestarts, 1);
     await homeRead;
+    await readyRead;
     await until(() => snapshots() > before);
 
     // The fix action's restart is read again the same way.
     before = snapshots();
     homeRead = next(a.onDidReadHome, 'a Home read after restartWatch');
+    readyRead = readAfterLine(a, 'runs_changed', "the first line of the watch restartWatch started");
     await vscode.commands.executeCommand('prodcaptain.restartWatch');
     await until(() => (w.pid !== undefined && w.pid !== second ? w.pid : undefined));
     await homeRead;
+    await readyRead;
     await until(() => snapshots() > before);
 
     // A change to a setting reaches the shim as a watch line. A new watch

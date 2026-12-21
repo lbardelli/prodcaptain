@@ -73,7 +73,10 @@ type watchLine struct {
 // ending: it returns and leaves that write behind, to end with the process.
 //
 // What is there when it starts is not reported: the extension reads that
-// itself. The events of a run found later are reported from its first.
+// itself. Once watch has noted it, it writes one runs_changed line, so the
+// extension reads it then: a change before that line is in that read, and a
+// change after it is reported. The events of a run found later are reported
+// from its first.
 func Watch(o WatchOptions) error {
 	if o.runsEvery == 0 {
 		o.runsEvery = watchRunsEvery
@@ -106,7 +109,14 @@ func Watch(o WatchOptions) error {
 	// The looks write, so they run apart from what ends watch.
 	stop, failed := make(chan struct{}), make(chan error, 1)
 	defer close(stop)
-	go func() { failed <- w.look(stop) }()
+	go func() {
+		// The first line says watch has noted what is there: read it now.
+		if err := w.write(watchLine{Type: WatchRunsChanged}); err != nil {
+			failed <- err
+			return
+		}
+		failed <- w.look(stop)
+	}()
 	parentTick := time.NewTicker(o.eventsEvery)
 	defer parentTick.Stop()
 	for {
