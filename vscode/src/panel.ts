@@ -30,6 +30,8 @@ export type PanelMessage =
 export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unknown }> {
   private panel: vscode.WebviewPanel | undefined;
   private route: Route = { screen: 'home' };
+  /** Counts snapshot requests, so only the latest one's answer is posted. */
+  private snapshots = 0;
   /** Every message posted, for the tests' and the output channel's sake. */
   readonly posted: PanelMessage[] = [];
 
@@ -133,12 +135,22 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     });
   }
 
+  /**
+   * Reads the current route and posts it. Reads can overlap (navigation,
+   * actions, watch), and finish in any order: an answer is posted only when
+   * no later request has started, so an older read never replaces a newer one.
+   */
   private async sendSnapshot(): Promise<void> {
+    const n = ++this.snapshots;
     const route = this.route;
+    let m: PanelMessage;
     try {
-      await this.post({ type: 'snapshot', route, envelope: await this.host.read(snapshotRequest(route)) });
+      m = { type: 'snapshot', route, envelope: await this.host.read(snapshotRequest(route)) };
     } catch (e) {
-      await this.post({ type: 'failed', message: (e as Error).message });
+      m = { type: 'failed', message: (e as Error).message };
+    }
+    if (n === this.snapshots) {
+      await this.post(m);
     }
   }
 

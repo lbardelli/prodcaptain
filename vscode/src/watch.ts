@@ -27,6 +27,12 @@ export interface WatchOptions {
   /** Called once when watch exited too often; restartNow starts it again. */
   onGiveUp: (reason: string) => void;
   onLog?: (message: string) => void;
+  /**
+   * Called each time a watch process starts: the first, each restart and
+   * restartNow. watch reports only changes after it starts, so the caller
+   * reads the current state again here.
+   */
+  onSpawn?: () => void;
   /** The clock, in milliseconds; Date.now by default. */
   now?: () => number;
 }
@@ -134,6 +140,7 @@ export class WatchSupervisor {
     };
     c.on('error', (e) => end(`it could not start: ${e.message}`));
     c.on('exit', (code, signal) => end(`it exited with ${signal ?? `status ${code}`}`));
+    this.opts.onSpawn?.();
   }
 
   private exited(c: ChildProcessWithoutNullStreams, why: string): void {

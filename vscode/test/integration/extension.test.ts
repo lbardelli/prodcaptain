@@ -6,9 +6,10 @@ import * as assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import * as vscode from 'vscode';
-import { request } from '../../src/commandTable';
+import { request, Request } from '../../src/commandTable';
 import type { Api, RunRefresh } from '../../src/extension';
-import { parseEnvelope } from '../../src/runner';
+import { PanelManager } from '../../src/panel';
+import { Envelope, parseEnvelope } from '../../src/runner';
 
 const binary = process.env.PRODCAPTAIN_TEST_BINARY ?? '';
 
@@ -31,6 +32,21 @@ async function until<T>(cond: () => T | undefined | false, ms = 30000): Promise<
     }
     await new Promise((r) => setTimeout(r, 50));
   }
+}
+
+/** Settles the next time event fires; fails after ms. */
+function next<T>(event: vscode.Event<T>, what: string, ms = 30000): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      d.dispose();
+      reject(new Error(`timed out waiting for ${what}`));
+    }, ms);
+    const d = event((v) => {
+      clearTimeout(timer);
+      d.dispose();
+      resolve(v);
+    });
+  });
 }
 
 /** Runs the real binary with argv exactly as given, past the command table. */
@@ -97,31 +113,91 @@ describe('extension against a real prodcaptain', function () {
     assert.equal(snap.envelope.v, 1);
   });
 
-  it('keeps one watch running, and restarts it when it dies', async () => {
+  it('keeps one watch running, restarts it when it dies, and reads Home and the panel at each start', async () => {
     const a = await api();
     await a.ready();
+    await vscode.commands.executeCommand('prodcaptain.openHome');
     const w = a.watch;
     assert.ok(w);
+    const snapshots = () => a.panel.posted.filter((m) => m.type === 'snapshot').length;
+
+    // An automatic restart: watch dies, a new one starts, and both are read again.
     const first = await until(() => w.pid);
+    let before = snapshots();
+    let homeRead = next(a.onDidReadHome, 'a Home read after the automatic restart');
     process.kill(first, 'SIGKILL');
     const second = await until(() => (w.pid !== undefined && w.pid !== first ? w.pid : undefined));
-    assert.notEqual(second, first);
     assert.equal(w.recentRestarts, 1);
-    // A change to a setting reaches the shim as a watch line.
-    const seen = new Promise<void>((resolve) => {
-      const d = a.onWatchLine((l) => {
-        if (l.type === 'config_changed') {
-          d.dispose();
-          resolve();
-        }
-      });
+    await homeRead;
+    await until(() => snapshots() > before);
+
+    // The fix action's restart is read again the same way.
+    before = snapshots();
+    homeRead = next(a.onDidReadHome, 'a Home read after restartWatch');
+    await vscode.commands.executeCommand('prodcaptain.restartWatch');
+    await until(() => (w.pid !== undefined && w.pid !== second ? w.pid : undefined));
+    await homeRead;
+    await until(() => snapshots() > before);
+
+    // A change to a setting reaches the shim as a watch line. A new watch
+    // says nothing when it has read the settings, so the change is made
+    // again, with another value, until one lands after that read.
+    let seen = false;
+    const d = a.onWatchLine((l) => {
+      seen ||= l.type === 'config_changed';
     });
-    const set = await raw(['config', 'set', 'budgets.remediation', '3', '--json']);
-    assert.equal(set.error, undefined, JSON.stringify(set));
-    await seen;
+    try {
+      const end = Date.now() + 30000;
+      for (let i = 0; !seen; i++) {
+        assert.ok(Date.now() < end, 'no config_changed line within 30 s');
+        const set = await raw(['config', 'set', 'budgets.remediation', String(3 + (i % 2)), '--json']);
+        assert.equal(set.error, undefined, JSON.stringify(set));
+        await until(() => seen, 1500).catch(() => undefined);
+      }
+    } finally {
+      d.dispose();
+    }
   });
 
-  it('opens a Go-supplied terminal as transient, and reads its run when it closes', async () => {
+  it('posts only the latest snapshot when reads finish out of order', async () => {
+    const pending: { r: Request; resolve: (e: Envelope) => void }[] = [];
+    // A host whose reads the test finishes, in the order it chooses.
+    const p = new PanelManager(vscode.Uri.file(process.cwd()), {
+      read: (r) => new Promise<Envelope>((resolve) => pending.push({ r, resolve })),
+      act: () => Promise.reject(new Error('no actions here')),
+      log: () => undefined,
+    });
+    const home = p.handleMessage({ type: 'navigate', route: { screen: 'home' } });
+    const config = p.handleMessage({ type: 'navigate', route: { screen: 'config' } });
+    await until(() => pending.length === 2);
+    // The newer read, config, finishes first; the older, home, after it.
+    pending[1].resolve({ v: 1, result: { screen: 'config' } });
+    pending[0].resolve({ v: 1, result: { screen: 'home' } });
+    await Promise.all([home, config]);
+    const posted = p.posted.filter((m) => m.type === 'snapshot');
+    assert.deepEqual(posted.map((m) => m.type === 'snapshot' && m.route.screen), ['config']);
+  });
+
+  it('opens the terminal a real account login answers with, as transient', async () => {
+    const a = await api();
+    await a.ready();
+    const opened = next(vscode.window.onDidOpenTerminal, 'the sign-in terminal');
+    // PRODCAPTAIN_CLAUDE is /usr/bin/false in the test host, so the sign-in in
+    // the terminal fails at once instead of starting a real one.
+    const env = await a.act(request('account-login', { provider: 'claude', n: '1' }));
+    assert.equal(env.error, undefined, JSON.stringify(env));
+    const spec = (env.result as { terminal: { shellPath: string; shellArgs: string[] } }).terminal;
+    assert.equal(realpathSync(spec.shellPath), realpathSync(binary));
+    const t = await opened;
+    const o = t.creationOptions as vscode.TerminalOptions;
+    assert.equal(o.isTransient, true);
+    assert.equal(o.shellPath, spec.shellPath);
+    assert.deepEqual(o.shellArgs, spec.shellArgs);
+    assert.deepEqual(spec.shellArgs, ['account', 'login', 'claude', '1']);
+    t.dispose();
+  });
+
+  it('opens a Go-supplied terminal for a run as transient, and reads the run when it closes', async () => {
     const a = await api();
     await a.ready();
     const refreshed = new Promise<RunRefresh>((resolve) => {

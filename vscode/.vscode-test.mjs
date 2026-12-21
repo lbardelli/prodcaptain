@@ -25,8 +25,12 @@ export default defineConfig({
   env: {
     PRODCAPTAIN_HOME: home,
     PRODCAPTAIN_TEST_BINARY: join(bin, 'prodcaptain'),
-    // The binary is found on PATH, as an installed one would be.
-    PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`,
+    // The binary is found on PATH, as an installed one would be. PATH holds
+    // only it and the system folders, and the agent CLIs are /usr/bin/false,
+    // so a sign-in terminal a test opens can't start a real sign-in.
+    PATH: [bin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(delimiter),
+    PRODCAPTAIN_CLAUDE: '/usr/bin/false',
+    PRODCAPTAIN_CODEX: '/usr/bin/false',
   },
   mocha: { ui: 'bdd', timeout: 120000 },
 });

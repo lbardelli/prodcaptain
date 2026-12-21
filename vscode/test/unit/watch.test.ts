@@ -5,7 +5,7 @@ import * as assert from 'node:assert/strict';
 import { MAX_RESTARTS, RESTART_WINDOW_MS, WatchLine, WatchSupervisor } from '../../src/watch';
 
 /** A watch stand-in: node running code, which reads stdin like watch does. */
-function supervisor(code: string, now: () => number, events: { lines: WatchLine[]; logs: string[]; gaveUp: string[] }): WatchSupervisor {
+function supervisor(code: string, now: () => number, events: { lines: WatchLine[]; logs: string[]; gaveUp: string[]; spawns?: number }): WatchSupervisor {
   return new WatchSupervisor({
     binary: process.execPath,
     argv: ['-e', code],
@@ -14,6 +14,9 @@ function supervisor(code: string, now: () => number, events: { lines: WatchLine[
     onLine: (l) => events.lines.push(l),
     onGiveUp: (r) => events.gaveUp.push(r),
     onLog: (m) => events.logs.push(m),
+    onSpawn: () => {
+      events.spawns = (events.spawns ?? 0) + 1;
+    },
   });
 }
 
@@ -32,8 +35,8 @@ const crashes = "process.stdout.write(JSON.stringify({v:1,type:'runs_changed'})+
 const waitsForStdin = "process.stdout.write(JSON.stringify({v:1,type:'config_changed'})+'\\n'); process.stdin.resume(); process.stdin.on('end', () => process.exit(0))";
 
 describe('watch supervisor', () => {
-  it('restarts watch at most 3 times in 3 minutes, then gives up once', async () => {
-    const ev = { lines: [] as WatchLine[], logs: [] as string[], gaveUp: [] as string[] };
+  it('restarts watch at most 3 times in 3 minutes, then gives up once, reporting each start', async () => {
+    const ev = { lines: [] as WatchLine[], logs: [] as string[], gaveUp: [] as string[], spawns: 0 };
     const w = supervisor(crashes, () => 1000, ev);
     w.start();
     await until(() => ev.gaveUp.length === 1);
@@ -42,10 +45,14 @@ describe('watch supervisor', () => {
     assert.equal(ev.gaveUp.length, 1);
     assert.equal(w.pid, undefined);
     assert.match(ev.gaveUp[0], /4 times in 3 minutes/);
+    // The first start and each automatic restart were reported.
+    assert.equal(ev.spawns, MAX_RESTARTS + 1);
     // The fix action starts it again, with a fresh allowance.
     w.restartNow();
     await until(() => ev.gaveUp.length === 2);
     await until(() => ev.lines.length === 2 * (MAX_RESTARTS + 1));
+    // restartNow's start and its own restarts were reported too.
+    assert.equal(ev.spawns, 2 * (MAX_RESTARTS + 1));
     w.dispose();
   });
 

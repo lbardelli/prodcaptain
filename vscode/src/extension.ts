@@ -7,6 +7,7 @@ import { homedir } from 'node:os';
 import * as vscode from 'vscode';
 import { match, Refusal, request, Request, toArgv } from './commandTable';
 import { locate, Located } from './binary';
+import { coalesce } from './coalesce';
 import { PanelManager, VIEW_TYPE } from './panel';
 import { parseRoute, Screen, TerminalSpec, terminalSpec } from './router';
 import { CommandFailure, Envelope, Runner } from './runner';
@@ -34,28 +35,8 @@ export interface Api {
   openTerminal(spec: TerminalSpec, runId?: string): vscode.Terminal;
   readonly onDidRefreshRun: vscode.Event<RunRefresh>;
   readonly onWatchLine: vscode.Event<WatchLine>;
-}
-
-/** Runs fn once at a time; calls made while it runs make one more run after it. */
-function coalesce(fn: () => Promise<void>): () => Promise<void> {
-  let running: Promise<void> | undefined;
-  let again = false;
-  const go = async (): Promise<void> => {
-    if (running) {
-      again = true;
-      return running;
-    }
-    running = (async () => {
-      do {
-        again = false;
-        await fn();
-      } while (again);
-    })().finally(() => {
-      running = undefined;
-    });
-    return running;
-  };
-  return go;
+  /** Fires after each read of `home --json` for the sidebar. */
+  readonly onDidReadHome: vscode.Event<void>;
 }
 
 class Shim implements Api {
@@ -70,8 +51,12 @@ class Shim implements Api {
   private readonly terminals = new Map<vscode.Terminal, string | undefined>();
   private readonly runRefreshed = new vscode.EventEmitter<RunRefresh>();
   private readonly watchLines = new vscode.EventEmitter<WatchLine>();
+  private readonly homeRead = new vscode.EventEmitter<void>();
   readonly onDidRefreshRun = this.runRefreshed.event;
   readonly onWatchLine = this.watchLines.event;
+  readonly onDidReadHome = this.homeRead.event;
+  /** The re-reads the latest watch start began. */
+  private spawnReads: Promise<unknown> = Promise.resolve();
   readonly refreshHome = coalesce(() => this.readHome());
   readonly refreshPanel = coalesce(() => this.panel.refresh());
 
@@ -100,6 +85,7 @@ class Shim implements Api {
       this.sidebar,
       this.runRefreshed,
       this.watchLines,
+      this.homeRead,
       vscode.window.registerWebviewPanelSerializer(VIEW_TYPE, this.panel),
       vscode.window.onDidCloseTerminal((t) => this.terminalClosed(t)),
       vscode.workspace.onDidChangeConfiguration((e) => {
@@ -167,13 +153,21 @@ class Shim implements Api {
         onLine: (l) => this.watchLine(l),
         onGiveUp: (reason) => void this.watchGaveUp(reason),
         onLog: (m) => this.log(m),
+        onSpawn: () => this.watchStarted(),
       });
       this.watch.start();
-      await this.refreshHome();
-      await this.refreshPanel();
+      await this.spawnReads;
       return found;
     });
     return this.located;
+  }
+
+  /**
+   * A watch process started: it reports only what changes from now on, so
+   * Home and the open panel are read again, after the spawn.
+   */
+  private watchStarted(): void {
+    this.spawnReads = Promise.all([this.refreshHome(), this.refreshPanel()]);
   }
 
   private async showFix(message: string): Promise<void> {
@@ -239,6 +233,7 @@ class Shim implements Api {
       this.sidebar.update(undefined, (e as Error).message);
       this.log(`home failed: ${(e as Error).message}`);
     }
+    this.homeRead.fire();
   }
 
   async act(r: Request): Promise<Envelope> {
