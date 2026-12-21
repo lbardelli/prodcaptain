@@ -56,7 +56,8 @@ var (
 // When a look at the run folders falls against a run's events depends on
 // timing, so the recording is kept by phase: each phase's runs_changed lines
 // are one, first, then its events in the order the run wrote them, then its
-// config_changed.
+// config_changed. The first phase is watch's first line, the runs_changed
+// that says it has noted what is there.
 func TestWatchFixtures(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -140,26 +141,14 @@ func TestWatchFixtures(t *testing.T) {
 		}
 		return false
 	}
-	// Watch reports only what changes once it has first looked, which this
-	// test can't see: the settings are changed until watch reports it.
-	efforts := []string{"high", "low"}
-	deadline := time.After(20 * time.Second)
-	for i := 0; len(phases) == 0; i++ {
-		call(home, "config", "set", "roles.implementer.effort", efforts[i%2])
-		select {
-		case l, ok := <-lines:
-			if !ok {
-				t.Fatalf("watch ended before it reported a settings change: %s", stderr.String())
-			}
-			if l.Type != runs.WatchConfigChanged {
-				t.Fatalf("watch wrote %s; want config_changed", <-raw)
-			}
-			phases = append(phases, []string{<-raw})
-		case <-time.After(3 * time.Second):
-		case <-deadline:
-			t.Fatal("watch reported none of the settings changes made in 20s")
-		}
+	// Watch reports only what changes once it has first looked, and its first
+	// line says it has: a settings change made after it is reported.
+	phase(func(seen []watchLineDoc) bool { return len(seen) == 1 })
+	if l := phases[0]; !strings.Contains(l[0], `"type":"runs_changed"`) {
+		t.Fatalf("watch's first line is %s; want runs_changed", l[0])
 	}
+	call(home, "config", "set", "roles.implementer.effort", "high")
+	phase(func(seen []watchLineDoc) bool { return has(seen, runs.WatchConfigChanged, "") })
 
 	d := call(repo, "run", "flow", "gate="+gate, "--foreground")
 	if d.Result.Status != "failed" {
@@ -209,7 +198,7 @@ func TestWatchFixtures(t *testing.T) {
 // normalizeWatch is the recording of the phases: in each, one runs_changed
 // first if there was any, the run events in order, then the config changes.
 // The run phases change no setting, so a config_changed in one comes late
-// from the settings setup, the first phase: it is checked, and left out;
+// from the settings phase, the second: it is checked, and left out;
 // with the run's ID, its sessions, its folders, its times and its durations
 // as placeholders. Every line is checked to be a watch line first.
 func normalizeWatch(t *testing.T, phases [][]string, id string, paths map[string]string) []byte {
@@ -229,7 +218,7 @@ func normalizeWatch(t *testing.T, phases [][]string, id string, paths map[string
 			case l.Type == runs.WatchRunEvent && l.RunID == id && json.Valid(l.Event):
 				events = append(events, line)
 			case l.Type == runs.WatchConfigChanged && l.RunID == "" && l.Event == nil:
-				if i == 0 {
+				if i == settingsPhase {
 					config = append(config, line)
 				}
 			default:
@@ -258,6 +247,10 @@ func normalizeWatch(t *testing.T, phases [][]string, id string, paths map[string
 	}
 	return b.Bytes()
 }
+
+// settingsPhase is the phase of the recording that changes a setting: the
+// one after watch's first line.
+const settingsPhase = 1
 
 // resolved is dir with its symbolic links resolved, as a run records it.
 func resolved(dir string) string {

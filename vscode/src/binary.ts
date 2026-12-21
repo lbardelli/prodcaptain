@@ -1,0 +1,77 @@
+// Finds the prodcaptain binary and checks that it speaks this extension's
+// envelope: the prodcaptain.path setting, then PATH, then ~/.local/bin.
+import { accessSync, constants, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { delimiter, isAbsolute, join } from 'node:path';
+import { request } from './commandTable';
+import { CommandFailure, ENVELOPE_VERSION, Runner } from './runner';
+
+export type Located =
+  | { status: 'ok'; binary: string; version: string }
+  | { status: 'missing'; message: string }
+  | { status: 'mismatch'; binary: string; message: string };
+
+function isExecutable(p: string): boolean {
+  try {
+    if (!statSync(p).isFile()) {
+      return false;
+    }
+    accessSync(p, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Expands a leading ~ to home. */
+function expandHome(p: string, home: string): string {
+  return p === '~' ? home : p.startsWith('~/') ? join(home, p.slice(2)) : p;
+}
+
+/**
+ * The binary to run: the setting when it is set, else the first prodcaptain on
+ * PATH, else ~/.local/bin/prodcaptain. A setting that names no executable is
+ * reported, never passed over for another binary.
+ */
+export function find(setting: string | undefined, pathEnv: string | undefined, home: string = homedir()): { binary?: string; problem?: string } {
+  const set = setting?.trim();
+  if (set) {
+    const p = expandHome(set, home);
+    if (!isAbsolute(p)) {
+      return { problem: `the prodcaptain.path setting is "${set}": it must be an absolute path` };
+    }
+    return isExecutable(p) ? { binary: p } : { problem: `the prodcaptain.path setting names ${p}, which is not an executable file` };
+  }
+  for (const dir of (pathEnv ?? '').split(delimiter)) {
+    if (dir && isAbsolute(dir)) {
+      const p = join(dir, 'prodcaptain');
+      if (isExecutable(p)) {
+        return { binary: p };
+      }
+    }
+  }
+  const local = join(home, '.local', 'bin', 'prodcaptain');
+  if (isExecutable(local)) {
+    return { binary: local };
+  }
+  return { problem: 'no prodcaptain binary on PATH or in ~/.local/bin, and the prodcaptain.path setting is empty' };
+}
+
+/** Finds the binary and checks it with `prodcaptain version --json`. */
+export async function locate(setting: string | undefined, pathEnv: string | undefined, cwd: string, home: string = homedir()): Promise<Located> {
+  const f = find(setting, pathEnv, home);
+  if (!f.binary) {
+    return { status: 'missing', message: f.problem ?? 'no prodcaptain binary' };
+  }
+  try {
+    const env = await new Runner({ binary: f.binary, cwd: () => cwd }).run(request('version'));
+    const version = (env.result as { version?: unknown } | undefined)?.version;
+    if (env.error || typeof version !== 'string' || version === '') {
+      return { status: 'mismatch', binary: f.binary, message: `${f.binary} version --json reported no version${env.error ? `: ${env.error.message}` : ''}` };
+    }
+    return { status: 'ok', binary: f.binary, version };
+  } catch (e) {
+    const why = e instanceof CommandFailure ? e.message : `it could not be run: ${(e as Error).message}`;
+    return { status: 'mismatch', binary: f.binary, message: `${f.binary} is not a prodcaptain this extension can use (envelope version ${ENVELOPE_VERSION}): ${why}` };
+  }
+}

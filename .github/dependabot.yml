@@ -10,3 +10,11 @@ updates:
       go-modules:
         patterns:
           - "*"
+  - package-ecosystem: npm
+    directory: /vscode
+    schedule:
+      interval: weekly
+    groups:
+      npm-packages:
+        patterns:
+          - "*"

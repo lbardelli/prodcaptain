@@ -46,6 +46,28 @@ It prints `prodcaptain` and the version, which for a source build is the module 
 
 To update, pull the checkout and run the same `go build` command again.
 
+### Installing the VS Code extension from source
+
+The extension runs `prodcaptain` commands and shows what they return; it does nothing the command line can't. To build it you also need VS Code 1.100 or later, with its `code` command on your `PATH`, and Node.js 24 with npm, from the official macOS installer at nodejs.org. In the checkout's folder:
+
+```sh
+npm --prefix vscode ci
+npm --prefix vscode run package
+code --install-extension vscode/dist/prodcaptain.vsix
+```
+
+Run the same three commands again after you pull. The extension's tests are `npm --prefix vscode test`; they build `prodcaptain` from the checkout and download VS Code 1.100.0 into `vscode/.vscode-test/` the first time.
+
+The extension looks for the binary in this order: the `prodcaptain.path` setting, then the first `prodcaptain` on the `PATH` VS Code started with, then `~/.local/bin/prodcaptain`. `prodcaptain.path` is read from your user settings only, never from a workspace's. At startup it runs `prodcaptain version --json`. When it finds no binary, or one that answers in another envelope version, it says so and offers **Set prodcaptain.path** and **Find Again**; after you rebuild or move the binary, run **ProdCaptain: Find the prodcaptain Binary Again** from the command palette.
+
+What it does:
+
+- **The sidebar.** The ProdCaptain view in the activity bar shows the tree `prodcaptain home --json` gives for the workspace's checkout: the workflows, then the project's runs. Each item offers only the actions that result allows. **Run Workflow** asks for each of the workflow's parameters first.
+- **The panel.** **ProdCaptain: Open Home**, **Open Config** and **Open Journeys** open one ProdCaptain panel, which VS Code reopens with the window. Clicking a run opens it there. For now the panel shows the command's result as it is; the screens that draw it come next.
+- **Live updates.** The extension keeps one `prodcaptain watch --json` running per window and reads again on each line. If `watch` ends, it is started again, at most 3 times in 3 minutes; after that the extension stops trying and offers **Restart Live Updates**. Runs carry on either way.
+- **Terminals.** A sign-in, or resuming a run that waits at an interactive step, opens a terminal that runs `prodcaptain` itself, as the command's result describes. VS Code doesn't reopen these terminals with the window. When one closes, the extension reads the run again; a step the terminal didn't finish still waits, and **Resume** opens it again.
+- **The output.** The **ProdCaptain** output channel logs each command the extension ran and each refusal.
+
 ## Setting up for the first time
 
 Do these steps once, in order, in your own terminal. You need a GitHub account, a Claude subscription and a ChatGPT plan that includes Codex.
@@ -638,7 +660,7 @@ The factory's checks always include this scan, under the reserved ID `secret-sca
 
 ## What the VS Code extension reads
 
-The extension runs `prodcaptain` commands, with `--json`, for everything it shows and does, so it can do nothing you can't do from a terminal. Each answers in the envelope above, except `watch`, which writes the lines its entry below describes. Besides `runs`, `status <run> --graph`, `config get` and `doctor`, three commands are there for it, and work in a terminal too:
+The [extension](#installing-the-vs-code-extension-from-source) runs `prodcaptain` commands, with `--json`, for everything it shows and does, so it can do nothing you can't do from a terminal. It runs each one itself, never through a shell, and only the commands of its own fixed table; anything you type goes in as one value, such as `--from=<node>` or `<name>=<value>`, so it is never read as an option. Each answers in the envelope above, except `watch`, which writes the lines its entry below describes. Besides `runs`, `status <run> --graph`, `config get` and `doctor`, three commands are there for it, and work in a terminal too:
 
 ```sh
 prodcaptain home [--json]                           # this checkout's project, progress, journeys and workflows
@@ -649,7 +671,7 @@ prodcaptain watch --json                            # a line each time a run or 
 - **`home`** works from the project's checkout. It gives the project from its profile, with its repository; the project's runs counted by status and by workflow; the journeys of its `user_journey` document, each with its step IDs; and each workflow you can start, with its prerequisites checked as `run` checks them. A workflow whose prerequisites have a problem, or any workflow in a checkout with no profile, has no `run` action; the problem's fix is under its check. In a checkout no profile names, `project` is `null` and `setup` gives the fix. `newer_release` is the result of the [`cli.newer_release` check](#checking-your-setup), a warning when a vendor has published a newer agent CLI or couldn't be asked; it keeps no workflow from starting. The sidebar tree lists the workflows, then the project's runs, newest first, each with the actions its status allows.
 - **`pick`** reads the checkout's repository (the profile's `github.repo`) through `gh` each time, every page, with no cache: open issues (not pull requests), open pull requests with their branch, or open milestones with their issue counts.
 - **`watch`** tells the extension when to read again. It writes one JSON object per line, each `{"v":1, "type": …}`:
-  - `runs_changed` when a run is created, removed or abandoned, changes status, or its driver dies. It looks at the run folders every second.
+  - `runs_changed` when a run is created, removed or abandoned, changes status, or its driver dies. It looks at the run folders every second. Its first line is also a `runs_changed`, written once it has noted the runs and settings as they are when it starts: read them then, and every later change is reported.
   - `run_event`, with `run_id` and `event`, for each event a run that hasn't ended adds to its `events.jsonl`, as the run wrote it. It looks every 250 ms. A run has ended once it is completed or abandoned. Events already there when `watch` starts aren't repeated; a run created later is reported from its first event.
   - `config_changed` when `~/.prodcaptain/config.json` changes, from `config set` or by hand.
 
@@ -662,7 +684,7 @@ prodcaptain watch --json                            # a line each time a run or 
 - Run your profile's checks after `run-skill`.
 - Resume by itself when a quota resets.
 - Qualify Claude Code or Codex for several accounts: until a pinned version is, runs use account 1 only, and never switch.
-- Anything in VS Code: the extension that reads these commands comes in a later stage.
+- Draw Home, Config, the run canvas or the journey builder in VS Code: the extension's panel shows the commands' results as they are, until its screens come in a later stage.
 
 ## Commands you don't run yourself
 

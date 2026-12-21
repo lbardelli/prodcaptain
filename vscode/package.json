@@ -1,0 +1,101 @@
+{
+  "name": "prodcaptain",
+  "displayName": "ProdCaptain",
+  "description": "Runs ProdCaptain workflows from VS Code through the prodcaptain command line.",
+  "version": "0.0.0",
+  "private": true,
+  "publisher": "prodcaptain",
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished",
+    "onWebviewPanel:prodcaptain.main"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "ProdCaptain",
+      "properties": {
+        "prodcaptain.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "The `prodcaptain` binary to run. Empty means the first `prodcaptain` on `PATH`, then `~/.local/bin/prodcaptain`. It is read from your user settings only, so a workspace can't choose the binary the extension runs."
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "prodcaptain",
+          "title": "ProdCaptain",
+          "icon": "media/prodcaptain.svg"
+        }
+      ]
+    },
+    "views": {
+      "prodcaptain": [
+        {
+          "id": "prodcaptain.sidebar",
+          "name": "Workflows and runs"
+        }
+      ]
+    },
+    "commands": [
+      { "command": "prodcaptain.openHome", "title": "Open Home", "category": "ProdCaptain" },
+      { "command": "prodcaptain.openConfig", "title": "Open Config", "category": "ProdCaptain" },
+      { "command": "prodcaptain.openJourneys", "title": "Open Journeys", "category": "ProdCaptain" },
+      { "command": "prodcaptain.refresh", "title": "Refresh", "category": "ProdCaptain", "icon": "$(refresh)" },
+      { "command": "prodcaptain.locateBinary", "title": "Find the prodcaptain Binary Again", "category": "ProdCaptain" },
+      { "command": "prodcaptain.restartWatch", "title": "Restart Live Updates", "category": "ProdCaptain" },
+      { "command": "prodcaptain.openRun", "title": "Open Run", "category": "ProdCaptain" },
+      { "command": "prodcaptain.startWorkflow", "title": "Run Workflow", "category": "ProdCaptain", "icon": "$(play)" },
+      { "command": "prodcaptain.stop", "title": "Stop", "category": "ProdCaptain", "icon": "$(debug-stop)" },
+      { "command": "prodcaptain.resume", "title": "Resume", "category": "ProdCaptain", "icon": "$(debug-continue)" },
+      { "command": "prodcaptain.rerun", "title": "Re-run", "category": "ProdCaptain", "icon": "$(debug-restart)" },
+      { "command": "prodcaptain.abandon", "title": "Abandon", "category": "ProdCaptain", "icon": "$(trash)" }
+    ],
+    "menus": {
+      "commandPalette": [
+        { "command": "prodcaptain.openRun", "when": "false" },
+        { "command": "prodcaptain.startWorkflow", "when": "false" },
+        { "command": "prodcaptain.stop", "when": "false" },
+        { "command": "prodcaptain.resume", "when": "false" },
+        { "command": "prodcaptain.rerun", "when": "false" },
+        { "command": "prodcaptain.abandon", "when": "false" }
+      ],
+      "view/title": [
+        { "command": "prodcaptain.refresh", "when": "view == prodcaptain.sidebar", "group": "navigation" }
+      ],
+      "view/item/context": [
+        { "command": "prodcaptain.startWorkflow", "when": "view == prodcaptain.sidebar && viewItem =~ /:run:/", "group": "inline" },
+        { "command": "prodcaptain.stop", "when": "view == prodcaptain.sidebar && viewItem =~ /:stop:/", "group": "inline" },
+        { "command": "prodcaptain.resume", "when": "view == prodcaptain.sidebar && viewItem =~ /:resume:/", "group": "inline" },
+        { "command": "prodcaptain.rerun", "when": "view == prodcaptain.sidebar && viewItem =~ /:rerun:/", "group": "inline" },
+        { "command": "prodcaptain.abandon", "when": "view == prodcaptain.sidebar && viewItem =~ /:abandon:/", "group": "inline" }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "compile": "tsc -p .",
+    "pretest": "npm run compile && npm run build",
+    "test": "npm run test:unit && npm run test:vscode",
+    "test:unit": "mocha --recursive out/test/unit",
+    "test:vscode": "vscode-test",
+    "package": "npm run build && vsce package --no-dependencies --skip-license --allow-missing-repository -o dist/prodcaptain.vsix"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^24.19.5",
+    "@types/vscode": "1.100.0",
+    "@vscode/test-cli": "^0.0.16",
+    "@vscode/test-electron": "^4.0.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "mocha": "^12.0.3",
+    "typescript": "~5.9.3"
+  }
+}

@@ -1,3 +1,4 @@
+{"v":1,"type":"runs_changed"}
 {"v":1,"type":"config_changed"}
 {"v":1,"type":"runs_changed"}
 {"v":1,"type":"run_event","run_id":"20260101-000000-000001","event":{"seq":1,"ts":"2026-01-01T00:00:00Z","type":"run_start","path":[],"data":{"context":{"capturedVariables":{},"params":{"gate":"/fixture/files/gate"},"sessionIds":{}},"execution_session_id":"00000000-0000-0000-0000-000000000001","workflow_file":"/fixture/home/prodcaptain/runs/sample/20260101-000000-000001/snapshot/workflows/flow-v1.0.yaml","workflow_hash":"2d39a34c2d94332660b32cd54f8f50d455f498f8ee599581cc5763b1ed652161","workflow_name":"flow"}}}

@@ -110,6 +110,10 @@ func startWatch(t *testing.T, home string) *watching {
 			t.Errorf("watch did not end in %v after its stdin closed", watchDeadline)
 		}
 	})
+	// Watch's first line says it has noted what is there.
+	if l := w.next(t, "watch's first line"); l.Type != WatchRunsChanged {
+		t.Fatalf("watch's first line is %+v; want runs_changed", l)
+	}
 	return w
 }
 
@@ -327,6 +331,20 @@ steps:
 	}
 	w.changed(t, WatchRunsChanged, "a run was removed")
 	w.quiet(t, "a run was removed")
+}
+
+// ADR-006: watch's first line, one runs_changed, comes once it has noted what
+// is there, so the extension reads then. What was there is not reported
+// again, and a change made right after that line is, with no retry.
+func TestWatchFirstLineSaysItHasLooked(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.gated(t, "before")
+	w := startWatch(t, f.home) // reads and checks the first line
+	w.quiet(t, "its first line")
+	f.gated(t, "after")
+	w.changed(t, WatchRunsChanged, "a run was created right after the first line")
+	w.quiet(t, "the run was created")
 }
 
 // ADR-006: a run_event for each event a run that has not ended appends, in
@@ -558,14 +576,22 @@ func startCLIWatch(t *testing.T, home string) (stdin io.WriteCloser, output *os.
 	return stdin, out, done
 }
 
-// awaitRunsChanged creates runs in f's home until watch reports one. A run
-// created before watch first looked is not reported, and the test can't see
-// that look, so it tries again after each look watch would have made. late is
-// how many more runs it created: watch may still report each, in a line of its
-// own, as a run is published whole.
+// awaitRunsChanged reads watch's first line, which says it has noted what is
+// there, then creates runs in f's home until watch reports one. A run is
+// published in steps, so it tries again after each look watch would have
+// made. late is how many more runs it created: watch may still report each,
+// in a line of its own, as a run is published whole.
 func awaitRunsChanged(t *testing.T, f fixture, lines <-chan string) (late int) {
 	t.Helper()
 	deadline := time.After(watchDeadline)
+	select {
+	case line, ok := <-lines:
+		if !ok || !isRunsChanged(line) {
+			t.Fatalf("watch's first line is %q (output open: %v); want runs_changed", line, ok)
+		}
+	case <-deadline:
+		t.Fatalf("watch wrote no first line in %v", watchDeadline)
+	}
 	for ; ; late++ {
 		f.gated(t, "a")
 		select {
@@ -713,7 +739,9 @@ func TestWatchExitsOnParentDeathAtStart(t *testing.T) {
 	if err := parentEnds(t, exited); err != nil {
 		t.Fatalf("the parent ended with %v", err)
 	}
-	outputEnds(t, outputLines(output), 0, "its parent died at its start")
+	// Watch may have noted its parent and the runs, and written its first
+	// line, before it saw its parent had died.
+	outputEnds(t, outputLines(output), 1, "its parent died at its start")
 	waitFor(t, "watch to end", func() bool { return gone(pid) })
 }
 
@@ -724,6 +752,16 @@ func TestWatchExitsOnParentDeathAtStart(t *testing.T) {
 func blockWatch(t *testing.T, dir string, output *os.File) {
 	t.Helper()
 	t.Cleanup(func() { _ = output.Close() })
+	// Watch's first line, runs_changed, comes before any event: read it whole,
+	// so the byte read below is the event's.
+	if err := output.SetReadDeadline(time.Now().Add(watchDeadline)); err != nil {
+		t.Fatal(err)
+	}
+	for b := make([]byte, 1); b[0] != '\n'; {
+		if _, err := output.Read(b); err != nil {
+			t.Fatalf("watch wrote no first line (%v)", err)
+		}
+	}
 	line := `{"seq":1,"type":"long","data":"` + strings.Repeat("x", 1<<20) + `"}` + "\n"
 	for deadline := time.Now().Add(watchDeadline); time.Now().Before(deadline); {
 		appendLog(t, dir, line)

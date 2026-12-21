@@ -1,0 +1,329 @@
+// The extension in VS Code, against a real prodcaptain binary built from this
+// checkout (.vscode-test.mjs): it finds the binary on PATH, keeps watch
+// running, feeds the sidebar from home, routes webview messages through the
+// command table, and opens transient terminals from Go-supplied specs.
+import * as assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+import * as vscode from 'vscode';
+import { request, Request } from '../../src/commandTable';
+import type { Api, RunRefresh } from '../../src/extension';
+import { PanelManager } from '../../src/panel';
+import { Envelope, parseEnvelope } from '../../src/runner';
+
+const binary = process.env.PRODCAPTAIN_TEST_BINARY ?? '';
+
+async function api(): Promise<Api> {
+  const ext = vscode.extensions.getExtension<Api>('prodcaptain.prodcaptain');
+  assert.ok(ext, 'the extension is not installed in the test host');
+  return ext.activate();
+}
+
+/** Waits until cond holds, polling, for at most ms. */
+async function until<T>(cond: () => T | undefined | false, ms = 30000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = cond();
+    if (v) {
+      return v;
+    }
+    if (Date.now() > end) {
+      throw new Error('timed out');
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+/** Settles the next time event fires; fails after ms. */
+function next<T>(event: vscode.Event<T>, what: string, ms = 30000): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      d.dispose();
+      reject(new Error(`timed out waiting for ${what}`));
+    }, ms);
+    const d = event((v) => {
+      clearTimeout(timer);
+      d.dispose();
+      resolve(v);
+    });
+  });
+}
+
+/**
+ * Settles once a Home read and a panel snapshot that both started after the
+ * next watch line of this type have finished: reads already running when
+ * the line came, such as those a watch start began, don't count. Fails after
+ * ms.
+ */
+function readAfterLine(a: Api, type: string, what: string, ms = 30000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      line.dispose();
+      reject(new Error(`timed out waiting for ${what}`));
+    }, ms);
+    // The shim begins its reads for the line after this listener runs, so
+    // the counts taken here are those of the reads already running.
+    const line = a.onWatchLine((l) => {
+      if (l.type === type) {
+        line.dispose();
+        clearTimeout(timer);
+        readsAfter(a, a.homeReadsStarted, a.panel.snapshotsStarted, what, ms).then(resolve, reject);
+      }
+    });
+  });
+}
+
+/**
+ * Settles once a Home read numbered above home and a panel snapshot numbered
+ * above panel have finished: reads that started after those counts were
+ * taken. Fails after ms.
+ */
+function readsAfter(a: Api, home: number, panel: number, what: string, ms = 30000): Promise<void> {
+  let homeDone = false;
+  const read = a.onDidReadHome((n) => {
+    homeDone ||= n > home;
+  });
+  return until(() => homeDone && a.panel.lastPostedSnapshot > panel, ms)
+    .then(
+      () => undefined,
+      () => {
+        throw new Error(`timed out waiting for a Home read and a panel snapshot that start after ${what}`);
+      },
+    )
+    .finally(() => read.dispose());
+}
+
+/** Waits until no Home read or panel snapshot is running. */
+function idle(a: Api): Promise<unknown> {
+  return until(() => a.homeReadsStarted === a.homeReadsFinished && a.panel.snapshotsStarted === a.panel.snapshotsFinished);
+}
+
+/**
+ * Settles when the next watch line of this type comes, if by then a Home
+ * read numbered above home and a panel snapshot numbered above panel have
+ * both started; fails if either hasn't, or after ms. The shim begins its
+ * reads for the line after this listener runs, so only reads begun before
+ * the line, at the watch's start, count.
+ */
+function startedBeforeLine(a: Api, home: number, panel: number, type: string, what: string, ms = 30000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      line.dispose();
+      reject(new Error(`timed out waiting for ${what}`));
+    }, ms);
+    const line = a.onWatchLine((l) => {
+      if (l.type !== type) {
+        return;
+      }
+      line.dispose();
+      clearTimeout(timer);
+      if (a.homeReadsStarted > home && a.panel.snapshotsStarted > panel) {
+        resolve();
+      } else {
+        reject(new Error(`by ${what}, Home reads started went ${home} → ${a.homeReadsStarted} and panel snapshots ${panel} → ${a.panel.snapshotsStarted}; want both to have gone up when the watch started`));
+      }
+    });
+  });
+}
+
+/** Runs the real binary with argv exactly as given, past the command table. */
+function raw(argv: string[]): Promise<ReturnType<typeof parseEnvelope>> {
+  return new Promise((resolve) => {
+    execFile(binary, argv, (_err, stdout, stderr) => resolve(parseEnvelope({ code: null, signal: null, stdout, stderr })));
+  });
+}
+
+describe('extension against a real prodcaptain', function () {
+  this.timeout(120000);
+
+  it('finds prodcaptain on PATH and checks version --json', async () => {
+    const a = await api();
+    const found = await a.ready();
+    assert.equal(found.status, 'ok', JSON.stringify(found));
+    assert.equal(found.status === 'ok' && realpathSync(found.binary), realpathSync(binary));
+  });
+
+  it('feeds the sidebar from home --json', async () => {
+    const a = await api();
+    await a.ready();
+    const roots = await until(() => (a.sidebar.roots.length > 0 ? a.sidebar.roots : undefined));
+    assert.deepEqual(roots.map((r) => r.id), ['workflows', 'runs']);
+  });
+
+  it('sends free text starting with -- to the binary as a value', async () => {
+    const a = await api();
+    await a.ready();
+    assert.ok(a.runner);
+    // As a value, --json is the node to resume from: the run is looked for.
+    const asValue = await a.runner.run(request('resume-from', { run: 'no-such-run', node: '--json' }));
+    assert.equal(asValue.error?.kind, 'run_not_found', JSON.stringify(asValue));
+    // Read as a flag, the same text leaves --from without a value.
+    const asFlag = await raw(['resume', 'no-such-run', '--from', '--json', '--json']);
+    assert.equal(asFlag.error?.kind, 'invalid_input', JSON.stringify(asFlag));
+  });
+
+  it('refuses a webview message outside the command table, and runs one inside it', async () => {
+    const a = await api();
+    await a.ready();
+    for (const argv of [['internal', 'drive', '/tmp/x', 'state.json'], ['step', 'complete'], ['stop', 'r1', '--foreground']]) {
+      await a.panel.handleMessage({ type: 'action', argv });
+      const last = a.panel.posted[a.panel.posted.length - 1];
+      assert.equal(last.type, 'refused', JSON.stringify(argv));
+    }
+    const before = a.panel.posted.length;
+    await a.panel.handleMessage({ type: 'action', argv: ['stop', 'no-such-run'] });
+    const result = a.panel.posted.slice(before).find((m) => m.type === 'result');
+    assert.ok(result && result.type === 'result');
+    assert.equal(result.envelope.error?.kind, 'run_not_found');
+  });
+
+  it('opens the panel, whose webview asks for a snapshot', async () => {
+    const a = await api();
+    await a.ready();
+    const before = a.panel.posted.length;
+    await vscode.commands.executeCommand('prodcaptain.openHome');
+    assert.ok(a.panel.isOpen);
+    // The webview's own ready message brings the snapshot.
+    const snap = await until(() => a.panel.posted.slice(before).find((m) => m.type === 'snapshot'));
+    assert.ok(snap.type === 'snapshot');
+    assert.equal(snap.route.screen, 'home');
+    assert.equal(snap.envelope.v, 1);
+  });
+
+  it('keeps one watch running, restarts it when it dies, and reads Home and the panel at each start', async () => {
+    const a = await api();
+    await a.ready();
+    await vscode.commands.executeCommand('prodcaptain.openHome');
+    const w = a.watch;
+    assert.ok(w);
+
+    // An automatic restart: watch dies, a new one starts, and both are read
+    // again, at the start and again once the new watch's first line says it
+    // has noted what is there, so no change in between is lost.
+    const first = await until(() => w.pid);
+    // Nothing is being read, so the reads a watch start asks for begin at once.
+    await idle(a);
+    let spawnRead = startedBeforeLine(a, a.homeReadsStarted, a.panel.snapshotsStarted, 'runs_changed', "the restarted watch's first line");
+    let readyRead = readAfterLine(a, 'runs_changed', "the restarted watch's first line");
+    process.kill(first, 'SIGKILL');
+    const second = await until(() => (w.pid !== undefined && w.pid !== first ? w.pid : undefined));
+    assert.equal(w.recentRestarts, 1);
+    await spawnRead;
+    await readyRead;
+
+    // The fix action's restart is read again the same way.
+    await idle(a);
+    spawnRead = startedBeforeLine(a, a.homeReadsStarted, a.panel.snapshotsStarted, 'runs_changed', 'the first line of the watch restartWatch started');
+    readyRead = readAfterLine(a, 'runs_changed', 'the first line of the watch restartWatch started');
+    await vscode.commands.executeCommand('prodcaptain.restartWatch');
+    await until(() => (w.pid !== undefined && w.pid !== second ? w.pid : undefined));
+    await spawnRead;
+    await readyRead;
+
+    // A change to a setting reaches the shim as a watch line. A new watch
+    // says nothing when it has read the settings, so the change is made
+    // again, with another value, until one lands after that read.
+    let seen = false;
+    const d = a.onWatchLine((l) => {
+      seen ||= l.type === 'config_changed';
+    });
+    try {
+      const end = Date.now() + 30000;
+      for (let i = 0; !seen; i++) {
+        assert.ok(Date.now() < end, 'no config_changed line within 30 s');
+        const set = await raw(['config', 'set', 'budgets.remediation', String(3 + (i % 2)), '--json']);
+        assert.equal(set.error, undefined, JSON.stringify(set));
+        await until(() => seen, 1500).catch(() => undefined);
+      }
+    } finally {
+      d.dispose();
+    }
+  });
+
+  it('posts only the latest snapshot when reads finish out of order', async () => {
+    const pending: { r: Request; resolve: (e: Envelope) => void }[] = [];
+    // A host whose reads the test finishes, in the order it chooses.
+    const p = new PanelManager(vscode.Uri.file(process.cwd()), {
+      read: (r) => new Promise<Envelope>((resolve) => pending.push({ r, resolve })),
+      act: () => Promise.reject(new Error('no actions here')),
+      log: () => undefined,
+    });
+    const home = p.handleMessage({ type: 'navigate', route: { screen: 'home' } });
+    const config = p.handleMessage({ type: 'navigate', route: { screen: 'config' } });
+    await until(() => pending.length === 2);
+    // The newer read, config, finishes first; the older, home, after it.
+    pending[1].resolve({ v: 1, result: { screen: 'config' } });
+    pending[0].resolve({ v: 1, result: { screen: 'home' } });
+    await Promise.all([home, config]);
+    const posted = p.posted.filter((m) => m.type === 'snapshot');
+    assert.deepEqual(posted.map((m) => m.type === 'snapshot' && m.route.screen), ['config']);
+  });
+
+  it('opens the terminal a real account login answers with, as transient', async () => {
+    const a = await api();
+    await a.ready();
+    const opened = next(vscode.window.onDidOpenTerminal, 'the sign-in terminal');
+    // PRODCAPTAIN_CLAUDE is /usr/bin/false in the test host, so the sign-in in
+    // the terminal fails at once instead of starting a real one.
+    const env = await a.act(request('account-login', { provider: 'claude', n: '1' }));
+    assert.equal(env.error, undefined, JSON.stringify(env));
+    const spec = (env.result as { terminal: { shellPath: string; shellArgs: string[] } }).terminal;
+    assert.equal(realpathSync(spec.shellPath), realpathSync(binary));
+    const t = await opened;
+    const o = t.creationOptions as vscode.TerminalOptions;
+    assert.equal(o.isTransient, true);
+    assert.equal(o.shellPath, spec.shellPath);
+    assert.deepEqual(o.shellArgs, spec.shellArgs);
+    assert.deepEqual(spec.shellArgs, ['account', 'login', 'claude', '1']);
+    t.dispose();
+  });
+
+  it('opens a Go-supplied terminal for a run as transient, and reads the run when it closes', async () => {
+    const a = await api();
+    await a.ready();
+    const refreshed = new Promise<RunRefresh>((resolve) => {
+      const d = a.onDidRefreshRun((r) => {
+        d.dispose();
+        resolve(r);
+      });
+    });
+    const t = a.openTerminal({ name: 'test', shellPath: binary, shellArgs: ['version'], cwd: process.cwd(), env: {} }, 'no-such-run');
+    assert.equal((t.creationOptions as vscode.TerminalOptions).isTransient, true);
+    t.dispose();
+    const r = await refreshed;
+    assert.equal(r.runId, 'no-such-run');
+    assert.equal(r.envelope?.error?.kind, 'run_not_found');
+    // A spec that runs anything but this binary is refused.
+    assert.throws(() => a.openTerminal({ name: 'x', shellPath: '/bin/sh', shellArgs: [], cwd: '/', env: {} }), /not/);
+  });
+  it('drops a Home read that a failed lookup of prodcaptain overtook', async () => {
+    const a = await api();
+    await a.ready();
+    await idle(a);
+    // A runner whose Home read the test finishes: it stands in for the
+    // binary in use when prodcaptain.path changes while a read runs.
+    let finish!: (e: Envelope) => void;
+    const pending = new Promise<Envelope>((r) => (finish = r));
+    (a as unknown as { runner: unknown }).runner = { binary, run: () => pending };
+    const started = a.homeReadsStarted;
+    void vscode.commands.executeCommand('prodcaptain.refresh');
+    await until(() => a.homeReadsStarted > started);
+    const settings = vscode.workspace.getConfiguration('prodcaptain');
+    try {
+      // prodcaptain.path now names no binary: the sidebar says so.
+      await settings.update('path', '/nonexistent/prodcaptain', vscode.ConfigurationTarget.Global);
+      await until(() => a.sidebar.view?.message?.includes('not an executable file'));
+      const read = next(a.onDidReadHome, 'the overtaken Home read');
+      finish({ v: 1, result: { sidebar: [{ id: 'stale', label: 'stale', kind: 'section', actions: [] }] } });
+      await read;
+      assert.deepEqual(a.sidebar.roots, []);
+      assert.match(a.sidebar.view?.message ?? '', /not an executable file/);
+    } finally {
+      // The fix: clear the setting, and the binary on PATH is found again.
+      await settings.update('path', undefined, vscode.ConfigurationTarget.Global);
+      await until(() => a.runner);
+      assert.equal((await a.ready()).status, 'ok');
+      await until(() => (a.sidebar.roots.length > 0 ? true : undefined));
+    }
+  });
+});

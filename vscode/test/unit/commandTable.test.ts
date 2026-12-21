@@ -1,0 +1,112 @@
+// The command table holds only CLI commands (ADR-006), and builds argv so
+// that free text is always a value.
+import * as assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { COMMANDS, match, Refusal, request, toArgv } from '../../src/commandTable';
+
+// The repository root, from out/test/unit.
+const repo = join(__dirname, '..', '..', '..', '..');
+
+/** The Go dispatcher's command table: each command and its subcommands. */
+function cliCommands(): Map<string, string[] | null> {
+  const src = readFileSync(join(repo, 'internal', 'app', 'commands.go'), 'utf8');
+  const body = /var commands = map\[string\]\[\]string\{([\s\S]*?)\n\}/.exec(src);
+  assert.ok(body, 'internal/app/commands.go has no commands table');
+  const out = new Map<string, string[] | null>();
+  for (const m of body[1].matchAll(/^\s*"([^"]+)":\s*(nil|\{([^}]*)\}),/gm)) {
+    out.set(m[1], m[2] === 'nil' ? null : [...m[3].matchAll(/"([^"]+)"/g)].map((s) => s[1]));
+  }
+  assert.ok(out.size > 10, `read only ${out.size} commands from commands.go`);
+  return out;
+}
+
+/** The CLI's usage text, which names every flag a command takes. */
+function cliUsage(): string {
+  const src = readFileSync(join(repo, 'internal', 'app', 'app.go'), 'utf8');
+  const m = /const usage = `([\s\S]*?)`/.exec(src);
+  assert.ok(m, 'internal/app/app.go has no usage');
+  return m[1];
+}
+
+describe('command table', () => {
+  it('holds only CLI commands, subcommands and flags', () => {
+    const cli = cliCommands();
+    const usage = cliUsage();
+    for (const spec of COMMANDS) {
+      const [first, second] = spec.parts;
+      assert.equal(first.kind, 'literal', `${spec.id} starts with a command`);
+      const command = first.kind === 'literal' ? first.value : '';
+      assert.ok(cli.has(command), `${spec.id}: "${command}" is not a CLI command`);
+      const subs = cli.get(command);
+      if (subs) {
+        const given = second?.kind === 'literal' ? [second.value] : second?.kind === 'word' ? (second.choices ?? []) : [];
+        assert.ok(given.length > 0, `${spec.id}: ${command} needs a subcommand from ${subs.join(', ')}`);
+        for (const s of given) {
+          assert.ok(subs.includes(s), `${spec.id}: "${s}" is not a subcommand of ${command}`);
+        }
+      }
+      for (const p of spec.parts) {
+        const flag = p.kind === 'literal' && p.value.startsWith('-') ? p.value : p.kind === 'value' ? p.flag : undefined;
+        if (flag) {
+          assert.ok(new RegExp(`prodcaptain [^\\n]*\\b${command}\\b[^\\n]*${flag}\\b`).test(usage), `${spec.id}: ${command} takes no ${flag}`);
+        }
+      }
+    }
+  });
+
+  it('holds none of the commands an agent or the driver runs', () => {
+    const names = COMMANDS.map((c) => (c.parts[0].kind === 'literal' ? c.parts[0].value : ''));
+    for (const c of ['internal', 'step', 'check', 'secret-scan', 'install-cli', 'profile']) {
+      assert.ok(!names.includes(c), `the table holds ${c}`);
+    }
+  });
+
+  it('accepts each action argv a view model gives, and rebuilds it with --json', () => {
+    const cases: [string[], string[]][] = [
+      [['run', 'develop-issue'], ['run', 'develop-issue', '--json']],
+      [['stop', 'r1'], ['stop', 'r1', '--json']],
+      [['resume', 'r1'], ['resume', 'r1', '--json']],
+      [['rerun', 'r1'], ['rerun', 'r1', '--json']],
+      [['abandon', 'r1'], ['abandon', 'r1', '--json']],
+      [['resume', 'r1', '--from', 'review/challenge'], ['resume', 'r1', '--from=review/challenge', '--json']],
+      [['status', 'r1', '--graph'], ['status', 'r1', '--graph', '--json']],
+      [['account', 'login', 'claude', '2'], ['account', 'login', 'claude', '2', '--json']],
+      [['pick', 'prs'], ['pick', 'prs', '--json']],
+    ];
+    for (const [argv, want] of cases) {
+      assert.deepEqual(toArgv(match(argv)), want, argv.join(' '));
+    }
+  });
+
+  it('refuses every argv outside the table', () => {
+    const refused: unknown[][] = [
+      ['internal', 'drive', '/tmp/run', 'state.json'],
+      ['step', 'complete'],
+      ['secret-scan'],
+      ['rm', '-rf', '/'],
+      ['stop', '--json'],
+      ['stop', 'r1', '--foreground'],
+      ['run', 'develop-issue', '--wait'],
+      ['run', '--wait'],
+      ['resume', 'r1', '--attach'],
+      ['pick', 'repos'],
+      ['config', 'set', 'k', 'v'],
+      ['stop', 1],
+      [],
+    ];
+    for (const argv of refused) {
+      assert.throws(() => match(argv), Refusal, JSON.stringify(argv));
+    }
+    assert.throws(() => match(['stop', 'r1'], { x: 'y' }), Refusal, 'parameters on stop');
+    assert.throws(() => match(['run', 'w'], { '--wait': 'y' }), Refusal, 'a parameter name that is a flag');
+  });
+
+  it('sends free text that starts with -- as a value, never as a flag', () => {
+    assert.deepEqual(toArgv(request('resume-from', { run: 'r1', node: '--json' })), ['resume', 'r1', '--from=--json', '--json']);
+    assert.deepEqual(toArgv(match(['resume', 'r1', '--from', '--wait'])), ['resume', 'r1', '--from=--wait', '--json']);
+    assert.deepEqual(toArgv(match(['run', 'w'], { note: '--foreground --wait' })), ['run', 'w', 'note=--foreground --wait', '--json']);
+    // An ID can't be free text: one that would read as a flag is refused.
+    assert.throws(() => request('stop', { run: '--json' }), Refusal);
+  });
+});
