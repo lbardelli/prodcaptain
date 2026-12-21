@@ -317,3 +317,31 @@ func TestRecordTextReportsUnusableFile(t *testing.T) {
 		}
 	}
 }
+
+// The complete part of a log ends at its last newline, however long the line
+// a crash cut short after it.
+func TestCompleteSize(t *testing.T) {
+	t.Parallel()
+	line := `{"seq":1,"type":"run_start"}` + "\n"
+	for name, c := range map[string]struct {
+		log  string
+		want int
+	}{
+		"empty":                {"", 0},
+		"complete lines":       {line + line, 2 * len(line)},
+		"a cut line":           {line + `{"seq":2`, len(line)},
+		"a long cut line":      {line + strings.Repeat("x", 10000), len(line)},
+		"only a long cut line": {strings.Repeat("x", 10000), 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), EventsFile)
+			if err := os.WriteFile(path, []byte(c.log), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := CompleteSize(path); err != nil || got != int64(c.want) {
+				t.Errorf("CompleteSize = %d, %v; want %d", got, err, c.want)
+			}
+		})
+	}
+}

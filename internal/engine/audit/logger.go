@@ -3,6 +3,7 @@ package audit
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -135,6 +136,35 @@ func recoverLog(f *os.File) (size, seq int64, err error) {
 			seq = max(seq, record.Seq)
 		}
 	}
+}
+
+// CompleteSize is the length of the complete lines of the event log at
+// filePath: what recoverLog keeps, and no later write changes. It reads back
+// from the log's end, so it costs the same however long the log is.
+func CompleteSize(filePath string) (int64, error) {
+	f, err := os.Open(filePath) // #nosec G304 -- the event log path is constructed internally
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	buf := make([]byte, 4096)
+	for end := info.Size(); end > 0; {
+		start := max(end-int64(len(buf)), 0)
+		// A driver may cut the log short meanwhile: the read then ends early.
+		n, err := f.ReadAt(buf[:end-start], start)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return 0, err
+		}
+		if i := bytes.LastIndexByte(buf[:n], '\n'); i >= 0 {
+			return start + int64(i) + 1, nil
+		}
+		end = start
+	}
+	return 0, nil
 }
 
 // Emit appends one event. Logging never fails a run, so an event that cannot

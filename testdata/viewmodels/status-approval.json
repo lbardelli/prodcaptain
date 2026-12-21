@@ -253,7 +253,7 @@
           "parent": "checks",
           "kind": "agent",
           "label": "repair",
-          "state": "done",
+          "state": "skipped",
           "badges": [],
           "actions": []
         },

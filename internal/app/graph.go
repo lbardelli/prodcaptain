@@ -170,7 +170,7 @@ const (
 	before  phase = iota // the run has not reached it
 	active               // the run is in it
 	after                // the run has left it
-	skipped              // the run skipped it, or a step it is in
+	skipped              // the run skipped it or a step it is in, or its loop's final pass never reached it
 )
 
 // positionOf is the run's position at the top of its workflow; none before
@@ -223,20 +223,28 @@ func stepEndsOf(log []byte) stepEnds {
 	return ends
 }
 
-// anyPass is the iteration of a loop the run has left, in a path given to
-// skipped: its last pass is the one that counts.
-const anyPass = -2
-
 // skipped reports whether the step at path was skipped the last time it ended.
 func (e stepEnds) skipped(path []audit.PathStep) bool {
 	for _, end := range slices.Backward(e) {
-		if slices.EqualFunc(end.path, path, func(a, b audit.PathStep) bool {
-			return a.ID == b.ID && (a.Iteration == b.Iteration || b.Iteration == anyPass)
-		}) {
+		if slices.Equal(end.path, path) {
 			return end.skipped
 		}
 	}
 	return false
+}
+
+// lastPass is the final pass of the loop at path, which the run has left, and
+// the step of its body that pass ended at; ok is false when it ran none. The
+// loop's last event gives both, whatever passes an earlier try at it, before
+// a resume started it over, recorded.
+func (e stepEnds) lastPass(path []audit.PathStep) (pass int, step string, ok bool) {
+	n := len(path) - 1
+	for _, end := range slices.Backward(e) {
+		if len(end.path) > len(path) && slices.Equal(end.path[:n], path[:n]) && end.path[n].ID == path[n].ID && end.path[n].Iteration >= 0 {
+			return end.path[n].Iteration, end.path[n+1].ID, true
+		}
+	}
+	return -1, "", false
 }
 
 // scope adds the steps of the container at path, in the phase given, and the
@@ -255,6 +263,13 @@ func (b *graphBuilder) scope(steps []model.Step, file string, path []audit.PathS
 			p = before
 		}
 	}
+	// The final pass of a loop the run has left may end before its last step,
+	// at a break_if: it never reached the steps after that one.
+	reached := len(steps)
+	if p == after && len(path) > 0 && path[len(path)-1].Iteration >= 0 {
+		_, last, _ := b.ends.lastPass(path)
+		reached = slices.IndexFunc(steps, func(s model.Step) bool { return s.ID == last })
+	}
 	prev := ""
 	for i := range steps {
 		s := &steps[i]
@@ -266,7 +281,7 @@ func (b *graphBuilder) scope(steps []model.Step, file string, path []audit.PathS
 		childPhase := before
 		here := audit.PathStep{ID: s.ID, Iteration: -1}
 		switch {
-		case p == skipped:
+		case p == skipped || i > reached:
 			n.State, childPhase = nodeSkipped, skipped
 		case b.completed || p == after || p == active && (i < at || i == at && entry.Completed):
 			// A position the state records as completed is a run between
@@ -275,8 +290,11 @@ func (b *graphBuilder) scope(steps []model.Step, file string, path []audit.PathS
 			if b.ends.skipped(append(slices.Clone(path), here)) {
 				n.State, childPhase = nodeSkipped, skipped
 			}
-			if s.Loop != nil {
-				here.Iteration = anyPass
+			if s.Loop != nil && childPhase == after {
+				pass, _, ok := b.ends.lastPass(append(slices.Clone(path), here))
+				if here.Iteration = pass; !ok {
+					childPhase = skipped
+				}
 			}
 		case p == active && i == at:
 			n.State, childPhase = b.status, active
@@ -318,7 +336,7 @@ func (b *graphBuilder) scope(steps []model.Step, file string, path []audit.PathS
 // engine records it. The budget is the loop's max, or in the remediation loop
 // the pinned budgets.remediation, which review.next holds: max only caps it.
 func (b *graphBuilder) loopPass(n *graphNode, s *model.Step, entry *model.NestedStepState) int {
-	index := anyPass
+	index := -1
 	for _, e := range []*model.NestedStepState{entry, entry.Child} {
 		if e != nil && e.Iteration != nil {
 			index = *e.Iteration

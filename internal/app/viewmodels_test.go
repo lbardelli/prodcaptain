@@ -230,6 +230,14 @@ func (w *viewWorld) setState(t *testing.T, name string, dir string, r runs.Run) 
 	case "abandoned":
 		pos, status = atSelect(), model.StatusAbandoned
 	}
+	if completed || pos.StepID == "review" {
+		// The checks passed the first time, so their gate ended the loop before
+		// the repair.
+		first := 0
+		for _, step := range []string{"run-checks", "repair-gate"} {
+			logEnd(t, dir, []audit.NestingInfo{{StepID: "checks", Iteration: &first}}, step, exec.OutcomeSuccess)
+		}
+	}
 	state := model.RunState{RunID: r.ID, WorkflowFile: filepath.Join(dir, stateio.SnapshotDir, filepath.FromSlash(r.WorkflowFile)),
 		WorkflowName: "develop-issue", CurrentStep: model.CurrentStep{Nested: pos}, Params: r.Params, Completed: completed}
 	if name == "failed" || name == "failed-terminal" {
@@ -648,6 +656,16 @@ func TestGraphNodeStates(t *testing.T) {
 	pass := func(n int) *int { return &n }
 	in := func(steps ...audit.PathStep) []audit.PathStep { return steps }
 	step := func(id string) audit.PathStep { return audit.PathStep{ID: id, Iteration: -1} }
+	inPass := func(n int, steps ...string) stepEnds { // in the check loop
+		var ends stepEnds
+		for _, id := range steps {
+			ends = append(ends, stepEnd{path: in(audit.PathStep{ID: "checks", Iteration: n}, step(id))})
+		}
+		return ends
+	}
+	remediationChecks := func(cycle, n int, id string) stepEnd {
+		return stepEnd{path: in(step("review"), audit.PathStep{ID: "remediation", Iteration: cycle}, audit.PathStep{ID: "checks", Iteration: n}, step(id))}
+	}
 	remediating := func(index int) *model.NestedStepState {
 		return &model.NestedStepState{StepID: "review", Child: &model.NestedStepState{StepID: "remediation", Iteration: pass(index), Budget: pass(20), Child: &model.NestedStepState{StepID: "verify"}}}
 	}
@@ -668,6 +686,7 @@ func TestGraphNodeStates(t *testing.T) {
 		{name: "a completed step", pos: &model.NestedStepState{StepID: "implement", Completed: true},
 			want: map[string]string{"implement": nodeDone, "checks": nodePending, "checks/run-checks": nodePending}},
 		{name: "a completed loop", pos: &model.NestedStepState{StepID: "checks", Completed: true, Iteration: pass(6), Budget: pass(6)},
+			ends: inPass(5, "run-checks", "repair-gate", "repair"),
 			want: map[string]string{"checks": nodeDone, "checks/repair": nodeDone, "guard-after": nodePending},
 			check: func(t *testing.T, nodes map[string]graphNode) {
 				if n := nodes["checks"]; n.Iteration != nil || n.Repair != nil {
@@ -704,8 +723,26 @@ func TestGraphNodeStates(t *testing.T) {
 			want: map[string]string{"review": runs.Stopped, "review/select": nodeDone, "review/remediation": nodeSkipped,
 				"review/remediation/remediate": nodeSkipped, "review/remediation/checks/repair": nodeSkipped, "readiness": nodePending}},
 		{name: "a loop skipped before a rewind", pos: &model.NestedStepState{StepID: "readiness"},
-			ends: stepEnds{{path: in(step("review"), step("remediation")), skipped: true}, {path: in(step("review"), step("remediation"))}},
+			ends: stepEnds{{path: in(step("review"), step("remediation")), skipped: true},
+				{path: in(step("review"), audit.PathStep{ID: "remediation", Iteration: 0}, step("next"))}, {path: in(step("review"), step("remediation"))}},
 			want: map[string]string{"review/remediation": nodeDone, "review/remediation/remediate": nodeDone}},
+		{name: "checks that pass the first time", pos: &model.NestedStepState{StepID: "guard-after"},
+			ends: inPass(0, "run-checks", "repair-gate"),
+			want: map[string]string{"checks": nodeDone, "checks/run-checks": nodeDone, "checks/repair-gate": nodeDone, "checks/repair": nodeSkipped}},
+		{name: "checks that pass after a repair", pos: &model.NestedStepState{StepID: "guard-after"},
+			ends: slices.Concat(inPass(0, "run-checks", "repair-gate", "repair"), inPass(1, "run-checks", "repair-gate")),
+			want: map[string]string{"checks/repair-gate": nodeDone, "checks/repair": nodeSkipped}},
+		{name: "a loop started over", pos: &model.NestedStepState{StepID: "guard-after"},
+			ends: slices.Concat(inPass(0, "run-checks", "repair-gate", "repair"), inPass(1, "run-checks", "repair-gate", "repair"), inPass(0, "run-checks", "repair-gate")),
+			want: map[string]string{"checks/repair-gate": nodeDone, "checks/repair": nodeSkipped}},
+		{name: "a loop in a loop's final pass", pos: &model.NestedStepState{StepID: "readiness"},
+			ends: stepEnds{remediationChecks(0, 0, "repair"), remediationChecks(0, 1, "repair-gate"), remediationChecks(1, 0, "repair-gate"),
+				{path: in(step("review"), audit.PathStep{ID: "remediation", Iteration: 1}, step("next"))}},
+			want: map[string]string{"review/remediation/next": nodeDone, "review/remediation/checks": nodeDone,
+				"review/remediation/checks/repair-gate": nodeDone, "review/remediation/checks/repair": nodeSkipped}},
+		{name: "a loop that ran no pass", pos: &model.NestedStepState{StepID: "guard-after"},
+			ends: stepEnds{{path: in(step("checks"))}},
+			want: map[string]string{"checks": nodeDone, "checks/run-checks": nodeSkipped}},
 		{name: "a step skipped in another pass", pos: &model.NestedStepState{StepID: "checks", Iteration: pass(1), Budget: pass(6), Child: &model.NestedStepState{StepID: "repair-gate"}},
 			ends: stepEnds{{path: in(audit.PathStep{ID: "checks", Iteration: 1}, step("run-checks"))}, {path: in(audit.PathStep{ID: "checks", Iteration: 2}, step("run-checks")), skipped: true}},
 			want: map[string]string{"checks/run-checks": nodeDone, "checks/repair-gate": runs.Stopped}},
@@ -734,7 +771,9 @@ func TestGraphNodeStates(t *testing.T) {
 
 // The nodes a graph offers to run again come from the observation that gave
 // its status and node states: a resume that moves the run on meanwhile, even
-// to its end, changes none of them, and trying one node changes no other.
+// to its end, changes none of them, and trying one node changes no other. The
+// line a crash cut short, which that resume cuts off to write its own events
+// in its place, leaves room for none of them.
 func TestGraphFromOneObservation(t *testing.T) {
 	t.Parallel()
 	w := newViewWorld(t)
@@ -743,6 +782,16 @@ func TestGraphFromOneObservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	logEnd(t, dir, nil, "claim", exec.OutcomeSuccess)
+	cut, err := os.OpenFile(filepath.Join(dir, audit.EventsFile), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cut.WriteString(`{"seq":2,"type":"step_end","data":{"output":"` + strings.Repeat("x", 1000)); err != nil {
+		t.Fatal(err)
+	}
+	if err := cut.Close(); err != nil {
+		t.Fatal(err)
+	}
 	info, state, err := runs.Observe(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -790,7 +839,9 @@ func TestGraphFromOneObservation(t *testing.T) {
 
 // A step the engine skips shows as skipped, with every step inside it,
 // wherever its skip_if is: at the top level, in a group, in a sub-workflow
-// and in a loop, whose last pass counts. The steps that ran show done.
+// and in a loop, whose last pass counts. So does a step that ran in an earlier
+// pass, when a break_if ended the last one before it. The steps that ran show
+// done.
 func TestGraphSkippedSteps(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -823,6 +874,7 @@ steps:
       - {id: first, command: "true", skip_if: "{{index}} != 0"}
       - {id: second, command: "true", skip_if: "{{index}} == 0"}
       - {id: last, command: "echo {{index}}", capture: at, break_if: "{{at}} == 1"}
+      - {id: bypassed, command: "true"}
 `)},
 		"workflows/sub-v1.0.yaml": {Data: []byte(`name: sub
 hidden: true
@@ -863,7 +915,7 @@ steps:
 		"group": nodeDone, "group/ran": nodeDone, "group/member": nodeSkipped,
 		"sub": nodeDone, "sub/ran": nodeDone, "sub/child": nodeSkipped,
 		"whole": nodeSkipped, "whole/inside": nodeSkipped,
-		"loop": nodeDone, "loop/first": nodeSkipped, "loop/second": nodeDone, "loop/last": nodeDone,
+		"loop": nodeDone, "loop/first": nodeSkipped, "loop/second": nodeDone, "loop/last": nodeDone, "loop/bypassed": nodeSkipped,
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("node states %v, want %v", got, want)

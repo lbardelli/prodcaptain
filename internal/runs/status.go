@@ -58,12 +58,13 @@ type Info struct {
 
 	driver *model.ProcessIdentity
 	stamp  string // the observation's
-	events int64  // the event log's size at the observation
+	events int64  // the length of the event log's complete lines at the observation
 }
 
-// EventLog is the run's events.jsonl as the observation that gave i found it:
-// the log only grows, so what a driver has recorded since is left out. It is
-// empty while the run has none.
+// EventLog is the complete lines of the run's events.jsonl as the observation
+// that gave i found them. They never change: a driver only appends to the log,
+// or cuts off a line written in part, so what it has recorded since is left
+// out. It is empty while the run has none.
 func (i Info) EventLog() ([]byte, error) {
 	if i.events == 0 {
 		return nil, nil
@@ -105,7 +106,7 @@ func Observe(dir string) (Info, model.RunState, error) {
 type observation struct {
 	state  model.RunState
 	stamp  string // names the state file read, as stateStamp does
-	events int64  // the event log's size
+	events int64  // the length of the event log's complete lines
 	closed bool
 	held   bool
 	pid    int // the lock holder's, as the lock file says
@@ -247,10 +248,9 @@ func stateStamp(dir string) (string, error) {
 	return fmt.Sprintf("%d-%d", stat.Ino, info.ModTime().UnixNano()), nil
 }
 
-// readSnapshot reads the run's state, event log size and closed marker, as
-// they are now. The
-// stamp comes first: a write during the read leaves it older than the state,
-// so a driver given it refuses the run.
+// readSnapshot reads the run's state, the length of its event log and its
+// closed marker, as they are now. The stamp comes first: a write during the
+// read leaves it older than the state, so a driver given it refuses the run.
 func readSnapshot(dir string) (observation, error) {
 	stamp, err := stateStamp(dir)
 	if err != nil {
@@ -260,10 +260,8 @@ func readSnapshot(dir string) (observation, error) {
 	if err != nil {
 		return observation{}, err
 	}
-	var events int64
-	if log, err := os.Stat(filepath.Join(dir, audit.EventsFile)); err == nil {
-		events = log.Size()
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	events, err := audit.CompleteSize(filepath.Join(dir, audit.EventsFile))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return observation{}, err
 	}
 	closed, err := runlock.IsClosed(dir)
