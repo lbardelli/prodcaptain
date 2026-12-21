@@ -94,6 +94,7 @@ func atSelect() *model.NestedStepState {
 type viewWorld struct {
 	vars    map[string]string
 	repo    string
+	bin     string // the tool stubs
 	content fs.FS
 	ids     map[string]string // state -> run ID
 	paths   map[string]string // a folder of the test -> its placeholder
@@ -155,6 +156,7 @@ func newViewWorld(t *testing.T) *viewWorld {
 	w.vars = map[string]string{"HOME": home, "PATH": bin}
 	doctortest.CurrentReleases(t, filepath.Join(home, ".prodcaptain"))
 	w.repo = gitRepo(t, map[string]string{"go.mod": "module sample\n", "docs/journeys.md": journeysDoc})
+	w.bin = bin
 	w.note(t, bin, "/fixture/bin")
 	w.note(t, home, "/fixture/home")
 	w.note(t, w.repo, "/fixture/sample")
@@ -190,6 +192,43 @@ func newViewWorld(t *testing.T) *viewWorld {
 		w.setState(t, name, dir, r)
 	}
 	return w
+}
+
+// toolsWithout is a folder of the world's tool stubs without the named one,
+// for PATH.
+func (w *viewWorld) toolsWithout(t *testing.T, name string) string {
+	t.Helper()
+	bin := w.toolsBut(t, name)
+	w.note(t, bin, "/fixture/bin-without-"+name)
+	return bin
+}
+
+// toolsWith is a folder of the world's tool stubs with the named one
+// replaced by script, for PATH.
+func (w *viewWorld) toolsWith(t *testing.T, name, script string) string {
+	t.Helper()
+	bin := w.toolsBut(t, name)
+	writeFiles(t, bin, map[string]string{name: script})
+	if err := os.Chmod(filepath.Join(bin, name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.note(t, bin, "/fixture/bin-with-"+name)
+	return bin
+}
+
+// toolsBut links every tool stub but the named one into a new folder.
+func (w *viewWorld) toolsBut(t *testing.T, name string) string {
+	t.Helper()
+	bin := t.TempDir()
+	for _, tool := range []string{"git", "gh", "claude", "codex"} {
+		if tool == name {
+			continue
+		}
+		if err := os.Symlink(filepath.Join(w.bin, tool), filepath.Join(bin, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return bin
 }
 
 // note records the placeholder of a folder, under each of its names.
@@ -356,6 +395,18 @@ func TestViewModelFixtures(t *testing.T) {
 	}
 	record("runs", w.repo, "runs")
 	record("home", w.repo, "home")
+	// Home on a Mac without gh: the workflows that need it show the problem
+	// and its fix, and offer no run.
+	noGH := *w
+	noGH.vars = maps.Clone(w.vars)
+	noGH.vars["PATH"] = w.toolsWithout(t, "gh")
+	got["home-problem"] = w.normalize(t, noGH.call(t, w.repo, "home"))
+	// Config with a listed model, and a role that runs it.
+	for _, set := range [][]string{{"models.codex.gpt-6.2-sol.efforts", "low,medium,high"}, {"models.codex.gpt-6.2-sol.label", "GPT-6.2 Sol"}, {"roles.reviewer.model", "gpt-6.2-sol"}} {
+		if out := w.call(t, w.repo, "config", "set", set[0], set[1]); strings.Contains(out, `"error"`) {
+			t.Fatalf("config set %v: %s", set, out)
+		}
+	}
 	record("config", w.repo, "config", "get")
 	// doctor's two answers: a problem, here content without its skills, is an
 	// error with the report in it; the content ProdCaptain ships passes.
@@ -371,6 +422,12 @@ func TestViewModelFixtures(t *testing.T) {
 		t.Errorf("doctor on the shipped content = %s (%v); want a result with no problem", got["doctor"], err)
 	}
 	record("account-login", w.repo, "account", "login", "claude", "1")
+	// doctor with Claude signed out: the sign-in problem's fix is a command
+	// the extension runs, so it carries its action.
+	signedOut := shipped
+	signedOut.vars = maps.Clone(w.vars)
+	signedOut.vars["PATH"] = w.toolsWith(t, "claude", "#!/bin/sh\ncase \"$*\" in *\"auth status\"*) echo '{\"loggedIn\":false,\"authMethod\":\"none\"}'; exit 1;; esac\necho '2.1.332 (Claude Code)'\n")
+	got["doctor-signed-out"] = w.normalize(t, signedOut.call(t, w.repo, "doctor"))
 
 	// Resume on a run at an interactive step answers with the terminal that
 	// resumes it attached (ADR-009).
@@ -508,6 +565,15 @@ func actionArgvs(v any) [][]string {
 	switch x := v.(type) {
 	case map[string]any:
 		for k, child := range x {
+			// A problem's fix action, as its argv.
+			if list, ok := child.([]any); ok && k == "action" {
+				var argv []string
+				for _, s := range list {
+					str, _ := s.(string)
+					argv = append(argv, str)
+				}
+				out = append(out, argv)
+			}
 			if list, ok := child.([]any); ok && (k == "actions" || k == "allowed") {
 				for _, item := range list {
 					if name, ok := item.(string); ok { // a run's actions, by name

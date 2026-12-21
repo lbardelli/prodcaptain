@@ -2,6 +2,7 @@ package app
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -38,7 +39,14 @@ func TestProfileAndConfigCommands(t *testing.T) {
 		{"config set models.codex.gpt-6.2-sol.efforts low,high", home, "", []string{`"key":"models.codex.gpt-6.2-sol.efforts","value":["low","high"]`}},
 		{"config set models.codex.gpt-6.2-sol.family acme", home, KindInvalidInput, []string{`"path":"$.models.codex[0].family"`}},
 		{"config get models.codex", home, "", []string{`"value":[{"id":"gpt-6.2-sol","efforts":["low","high"]}]`}},
-		{"config get", home, "", []string{`"models":{"codex":[{"id":"gpt-6.2-sol","efforts":["low","high"]}]}`}},
+		{"config get", home, "", []string{`"models":{"codex":[{"id":"gpt-6.2-sol","efforts":["low","high"]}]}`,
+			`"accounts":[{"provider":"claude","n":1,"billing":"subscription","order":1,"actions":[{"id":"login","argv":["account","login","claude","1"]}]}`}},
+		// After --, a value is taken as given, also one that starts with "-"
+		// or is --json; before it, --json is the output flag.
+		{"config set roles.reviewer.label -- -a-label", home, "", []string{`"key":"roles.reviewer.label","value":"-a-label"`}},
+		{"config set roles.reviewer.label -- --json", home, "", []string{`"key":"roles.reviewer.label","value":"--json"`}},
+		{"config set roles.reviewer.label -- ''", home, "", []string{`"key":"roles.reviewer.label","value":null`}},
+		{"config set roles.reviewer.label -- a b", home, KindInvalidInput, []string{"usage:"}},
 		{"profile show", home, KindInvalidInput, []string{"prodcaptain profile show <id>"}},
 		{"profile show sample --network deps", home, KindInvalidInput, []string{"usage:"}},
 		{"profile import", home, KindInvalidInput, []string{"usage:"}},
@@ -50,7 +58,13 @@ func TestProfileAndConfigCommands(t *testing.T) {
 		for i := range args {
 			args[i] = strings.Trim(args[i], "'")
 		}
-		code, stdout, _ := invoke(t, "darwin", "arm64", vars, step.dir, append(args, "--json")...)
+		// --json goes before any --, as the extension sends it.
+		if i := slices.Index(args, "--"); i >= 0 {
+			args = slices.Insert(args, i, "--json")
+		} else {
+			args = append(args, "--json")
+		}
+		code, stdout, _ := invoke(t, "darwin", "arm64", vars, step.dir, args...)
 		d := decode(t, stdout)
 		kind := ""
 		if d.Error != nil {

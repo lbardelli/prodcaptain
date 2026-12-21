@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -183,6 +184,16 @@ func TestEveryProblemHasFixAction(t *testing.T) {
 			t.Errorf("%s: %s with fixes %q; want a warning or problem with exactly %q", id, c.Status, have, fixes)
 		}
 	}
+	// A fix that is a command the extension runs carries it as its action,
+	// the same command as its text; no other fix has one.
+	wantActions := map[string][]string{"prodcaptain account login claude 1": {"account", "login", "claude", "1"}}
+	for _, c := range rep.Checks {
+		for _, p := range c.Problems {
+			if want := wantActions[p.Fix]; !slices.Equal(p.Action, want) {
+				t.Errorf("%s: the fix %q has the action %q, want %q", c.ID, p.Fix, p.Action, want)
+			}
+		}
+	}
 	// Any other check that finds something here still lists it with a fix.
 	for _, c := range rep.Checks {
 		if _, listed := want[c.ID]; listed || (c.Status != StatusProblem && c.Status != StatusWarning) {
@@ -277,7 +288,7 @@ func TestUnusedCLIsCheck(t *testing.T) {
 	if pid, err := runlock.Acquire(runDir); err != nil || pid != 0 {
 		t.Fatalf("hold the run's lock: %d, %v", pid, err)
 	}
-	if r := checkUnusedCLIs(context.Background(), e); r.Status != StatusWarning || len(r.Problems) != 1 || r.Problems[0].Fix != "prodcaptain stop "+run.ID ||
+	if r := checkUnusedCLIs(context.Background(), e); r.Status != StatusWarning || len(r.Problems) != 1 || r.Problems[0].Fix != "prodcaptain stop "+run.ID || !slices.Equal(r.Problems[0].Action, []string{"stop", run.ID}) ||
 		!strings.Contains(r.Summary, "it is running: stop it, then abandon it") {
 		t.Errorf("pins missing, run running: %+v; want a warning fixed by prodcaptain stop %s", r, run.ID)
 	}
@@ -285,7 +296,8 @@ func TestUnusedCLIsCheck(t *testing.T) {
 		t.Fatal("abandon of a running run succeeded; the test needs it refused")
 	}
 	runlock.Delete(runDir)
-	if r := checkUnusedCLIs(context.Background(), e); r.Status != StatusWarning || len(r.Problems) != 1 || r.Problems[0].Fix != "prodcaptain abandon "+run.ID {
+	if r := checkUnusedCLIs(context.Background(), e); r.Status != StatusWarning || len(r.Problems) != 1 || r.Problems[0].Fix != "prodcaptain abandon "+run.ID ||
+		!slices.Equal(r.Problems[0].Action, []string{"abandon", run.ID}) {
 		t.Errorf("pins missing, run no longer running: %+v; want prodcaptain abandon %s", r, run.ID)
 	}
 	if _, err := runs.Abandon(runDir); err != nil {
@@ -484,17 +496,17 @@ func TestProfileDocsCheck(t *testing.T) {
 		return "; if the path is wrong, correct it under context.docs in " + filepath.Join(e.Home, "projects", id+".json")
 	}
 	want := []Problem{
-		{"profile p: its adr_dir document docs/adr/ is missing from " + worktree + correct("p"), "restore docs/adr/ in " + worktree},
-		{"profile q: its brief document docs/brief.md is missing from " + other + correct("q"), "restore docs/brief.md in " + other},
-		{"profile q: its adr_dir document docs/adr/ is missing from " + other + correct("q"), "restore docs/adr/ in " + other},
-		{"profile s: its brief document docs/brief.md is not a file in " + swapped + correct("s"), "restore docs/brief.md in " + swapped},
-		{"profile s: its adr_dir document docs/adr/ is not a folder in " + swapped + correct("s"), "restore docs/adr/ in " + swapped},
+		{Message: "profile p: its adr_dir document docs/adr/ is missing from " + worktree + correct("p"), Fix: "restore docs/adr/ in " + worktree},
+		{Message: "profile q: its brief document docs/brief.md is missing from " + other + correct("q"), Fix: "restore docs/brief.md in " + other},
+		{Message: "profile q: its adr_dir document docs/adr/ is missing from " + other + correct("q"), Fix: "restore docs/adr/ in " + other},
+		{Message: "profile s: its brief document docs/brief.md is not a file in " + swapped + correct("s"), Fix: "restore docs/brief.md in " + swapped},
+		{Message: "profile s: its adr_dir document docs/adr/ is not a folder in " + swapped + correct("s"), Fix: "restore docs/adr/ in " + swapped},
 	}
-	if r.Status != StatusWarning || !slices.Equal(r.Problems, want) {
+	if r.Status != StatusWarning || !reflect.DeepEqual(r.Problems, want) {
 		t.Errorf("missing documents: %+v; want warnings %+v", r, want)
 	}
 	e.Worktree = worktree
-	if r := checkProfileDocs(context.Background(), e); !slices.Equal(r.Problems, want[:1]) {
+	if r := checkProfileDocs(context.Background(), e); !reflect.DeepEqual(r.Problems, want[:1]) {
 		t.Errorf("for %s only: %+v; want %+v", worktree, r, want[0])
 	}
 }

@@ -2,8 +2,8 @@
 // extension runs. Every argv it spawns is built here, from a table entry and
 // the values a request gives, so a view model, a webview message or a typed
 // value can never add a command or a flag. Free text never stands alone: it
-// goes in as --flag=value or <name>=<value>, so it reaches the binary as a
-// value even when it starts with "--".
+// goes in as --flag=value, <name>=<value> or after --, so it reaches the
+// binary as a value even when it starts with "--".
 
 /** One element of a command's argv. */
 export type Part =
@@ -14,7 +14,9 @@ export type Part =
   /** Free text for a flag, sent as one element: <flag>=<value>. */
   | { kind: 'value'; flag: string; name: string }
   /** Free text for a workflow's parameters, each sent as one element: <name>=<value>. */
-  | { kind: 'params' };
+  | { kind: 'params' }
+  /** Free text as the last argument, after --: it may be empty, or start with "-". */
+  | { kind: 'rest'; name: string };
 
 export interface CommandSpec {
   /** The table's own name for the entry. */
@@ -49,6 +51,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: 'rerun', parts: [lit('rerun'), word('run')] },
   { id: 'abandon', parts: [lit('abandon'), word('run')] },
   { id: 'account-login', parts: [lit('account'), lit('login'), word('provider'), word('n')] },
+  { id: 'config-set', parts: [lit('config'), lit('set'), word('key'), { kind: 'rest', name: 'value' }] },
 ];
 
 /** A request the table accepted: its entry and the values it was given. */
@@ -104,7 +107,8 @@ function check(spec: CommandSpec, values: Record<string, string>, params: Record
         }
         break;
       }
-      case 'value': {
+      case 'value':
+      case 'rest': {
         known.add(p.name);
         if (!isText(values[p.name])) {
           throw new Refusal(`${spec.id} needs a ${p.name}`);
@@ -192,14 +196,25 @@ function bind(spec: CommandSpec, argv: string[]): Record<string, string> | undef
         // A view model's run action carries no parameter values: the
         // operator gives them, apart from argv.
         break;
+      case 'rest':
+        if (s !== '--' || i + 2 !== argv.length) {
+          return undefined;
+        }
+        values[p.name] = argv[i + 1];
+        i += 2;
+        break;
     }
   }
   return i === argv.length ? values : undefined;
 }
 
-/** The argv to spawn for a request: the binary's arguments, ending in --json. */
+/**
+ * The argv to spawn for a request: the binary's arguments, with --json. It
+ * ends the argv, or comes just before a --, after which everything is a value.
+ */
 export function toArgv(r: Request): string[] {
   const out: string[] = [];
+  const after: string[] = [];
   for (const p of r.spec.parts) {
     switch (p.kind) {
       case 'literal':
@@ -216,8 +231,11 @@ export function toArgv(r: Request): string[] {
           out.push(`${n}=${v}`);
         }
         break;
+      case 'rest':
+        after.push('--', r.values[p.name]);
+        break;
     }
   }
-  out.push('--json');
+  out.push('--json', ...after);
   return out;
 }

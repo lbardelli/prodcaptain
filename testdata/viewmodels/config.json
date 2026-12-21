@@ -15,7 +15,8 @@
         "cli": "claude"
       },
       "reviewer": {
-        "cli": "codex"
+        "cli": "codex",
+        "model": "gpt-6.2-sol"
       },
       "verifier": {
         "cli": "claude"
@@ -28,6 +29,96 @@
       "quota_retries": 3,
       "remediation": 2,
       "research": 3
-    }
+    },
+    "models": {
+      "codex": [
+        {
+          "id": "gpt-6.2-sol",
+          "label": "GPT-6.2 Sol",
+          "efforts": [
+            "low",
+            "medium",
+            "high"
+          ]
+        }
+      ]
+    },
+    "keys": [
+      "roles.challenger.cli",
+      "roles.challenger.model",
+      "roles.challenger.effort",
+      "roles.challenger.label",
+      "roles.designer.cli",
+      "roles.designer.model",
+      "roles.designer.effort",
+      "roles.designer.label",
+      "roles.drafter.cli",
+      "roles.drafter.model",
+      "roles.drafter.effort",
+      "roles.drafter.label",
+      "roles.implementer.cli",
+      "roles.implementer.model",
+      "roles.implementer.effort",
+      "roles.implementer.label",
+      "roles.reviewer.cli",
+      "roles.reviewer.model",
+      "roles.reviewer.effort",
+      "roles.reviewer.label",
+      "roles.verifier.cli",
+      "roles.verifier.model",
+      "roles.verifier.effort",
+      "roles.verifier.label",
+      "budgets.check_repair",
+      "budgets.journey_turns",
+      "budgets.milestone_issues",
+      "budgets.quota_retries",
+      "budgets.remediation",
+      "budgets.research"
+    ],
+    "providers": [
+      "claude",
+      "codex"
+    ],
+    "model_fields": [
+      "label",
+      "efforts",
+      "family"
+    ],
+    "accounts": [
+      {
+        "provider": "claude",
+        "n": 1,
+        "billing": "subscription",
+        "order": 1,
+        "actions": [
+          {
+            "id": "login",
+            "argv": [
+              "account",
+              "login",
+              "claude",
+              "1"
+            ]
+          }
+        ]
+      },
+      {
+        "provider": "codex",
+        "n": 1,
+        "billing": "subscription",
+        "order": 1,
+        "actions": [
+          {
+            "id": "login",
+            "argv": [
+              "account",
+              "login",
+              "codex",
+              "1"
+            ]
+          }
+        ]
+      }
+    ]
   }
 }

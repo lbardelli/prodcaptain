@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -123,7 +124,7 @@ func TestNewerRelease(t *testing.T) {
 
 	// 23 h later: no request, the same finding.
 	now = now.Add(23 * time.Hour)
-	if again := newerRelease(t, e); again.Status != StatusWarning || again.Problems[0] != p || v.requests.Load() != 1 || v.codexRequests(t) != 1 {
+	if again := newerRelease(t, e); again.Status != StatusWarning || !reflect.DeepEqual(again.Problems[0], p) || v.requests.Load() != 1 || v.codexRequests(t) != 1 {
 		t.Errorf("a check within 24 h: %+v, Claude asked %d and Codex %d times; want the same warning and no request", again, v.requests.Load(), v.codexRequests(t))
 	}
 

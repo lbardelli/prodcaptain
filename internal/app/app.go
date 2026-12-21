@@ -99,7 +99,7 @@ const usage = `usage:
   prodcaptain profile import <oldfactory-profile.json> [--network <id,...>] [--json]
   prodcaptain profile show [<id>] [--json]
   prodcaptain config get [<key>] [--json]
-  prodcaptain config set <key> <value> [--json]   (an empty value removes the setting)
+  prodcaptain config set <key> [--] <value> [--json]   (an empty value removes the setting; after --, the value is taken as given)
   prodcaptain run <workflow> [<param>=<value>...] [--wait] [--foreground] [--json]
   prodcaptain runs [--json]
   prodcaptain status <run> [--follow] [--graph] [--json]
