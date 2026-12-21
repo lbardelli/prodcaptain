@@ -53,6 +53,13 @@ function mount(): Mounted {
   return m;
 }
 
+/** Unmounts m, as VS Code does to a hidden webview, which loads again when shown. */
+function unmount(m: Mounted): void {
+  act(() => m.root.unmount());
+  m.container.remove();
+  mounted.splice(mounted.indexOf(m), 1);
+}
+
 function deliver(msg: PanelMessage): void {
   act(() => {
     dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: msg }));
@@ -331,6 +338,50 @@ describe('webview', () => {
     deliver({ type: 'refused', message: 'not a command of the table', id: again });
     deliver({ type: 'snapshot', route: { screen: 'config' }, envelope: config });
     assert.equal(input('budgets.research').value, '4', 'a refused save keeps its draft');
+  });
+
+  it('settles no save with the outcome of an action an earlier load of the webview sent', () => {
+    const config = fixture('config');
+    const input = (m: Mounted, key: string) => m.container.querySelector(`[data-key="${key}"] input`) as HTMLInputElement;
+    // An action sent by a load of the webview that is then hidden.
+    const earlier = (): number => {
+      const m = show('config', 'config');
+      click(m.container.querySelector('[data-account="claude 1"] button.action-login')!);
+      const id = lastActionId(m);
+      unmount(m);
+      return id;
+    };
+    const saveResearch = (m: Mounted): number => {
+      type(input(m, 'budgets.research'), '');
+      submit(m.container.querySelector('[data-key="budgets.research"]')!);
+      return lastActionId(m);
+    };
+
+    // The earlier action fails after the new load's save is sent: the save
+    // waits for its own outcome, and its success shows the snapshot's value.
+    let old = earlier();
+    let m = show('config', 'config');
+    let mine = saveResearch(m);
+    assert.notEqual(mine, old, 'a new load gives its actions new ids');
+    deliver({ type: 'result', envelope: { v: 1, error: { kind: 'account_refused', message: 'sign-in failed' } }, id: old });
+    deliver({ type: 'snapshot', route: { screen: 'config' }, envelope: config });
+    deliver({ type: 'result', envelope: { v: 1, result: { key: 'budgets.research', value: 3 } }, id: mine });
+    deliver({ type: 'snapshot', route: { screen: 'config' }, envelope: config });
+    assert.equal(input(m, 'budgets.research').value, '3', "its own success shows the snapshot's value");
+    unmount(m);
+
+    // The earlier action succeeds before the new load's save is sent: the
+    // save is not settled by it, and its own refusal keeps the draft.
+    old = earlier();
+    m = show('config', 'config');
+    deliver({ type: 'result', envelope: { v: 1, result: {} }, id: old });
+    mine = saveResearch(m);
+    assert.notEqual(mine, old, 'a new load gives its actions new ids');
+    deliver({ type: 'snapshot', route: { screen: 'config' }, envelope: config });
+    assert.equal(input(m, 'budgets.research').value, '', 'still waiting for its own outcome');
+    deliver({ type: 'refused', message: 'not a command of the table', id: mine });
+    deliver({ type: 'snapshot', route: { screen: 'config' }, envelope: config });
+    assert.equal(input(m, 'budgets.research').value, '', 'its own refusal keeps the draft');
   });
 
   it("shows a command's error instead of its screen, and an action's error as a notice", () => {

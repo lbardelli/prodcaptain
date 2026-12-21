@@ -18,12 +18,24 @@ const SCREENS: { screen: Route['screen']; title: string }[] = [
 /** What the screen draws: the latest snapshot, or why the latest read failed. */
 type Shown = { route: Route; envelope: Envelope } | { route: Route; failure: string };
 
+/**
+ * Where a mount's action ids start: at random, as the webview loads again
+ * each time it is shown while an action it sent may still be running, so an
+ * id from an earlier load is not given again. It stays below 2^52, leaving
+ * room under Number.MAX_SAFE_INTEGER, the largest id the router takes.
+ */
+function firstId(): number {
+  const [high, low] = crypto.getRandomValues(new Uint32Array(2));
+  return (high & 0xfffff) * 2 ** 32 + low;
+}
+
 export function App({ api }: { api: VsCodeApi }) {
   const [snapshot, setSnapshot] = useState<Shown>();
   const [notice, setNotice] = useState('');
   // Each answered action's outcome, by the id the webview gave it.
   const [outcomes, setOutcomes] = useState<ReadonlyMap<number, boolean>>(new Map());
-  const lastId = useRef(0);
+  const [start] = useState(firstId);
+  const lastId = useRef(start);
 
   useEffect(() => {
     const onMessage = (e: MessageEvent<PanelMessage>) => {
