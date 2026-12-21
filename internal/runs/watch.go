@@ -184,6 +184,9 @@ func (w *watcher) lookAtRuns(first bool) (changed bool, err error) {
 			}
 			r = &watchedRun{id: run.ID}
 			if first {
+				// The marker first: a run that ends after it was checked has
+				// its last events past the offset, and is tailed once more.
+				r.ended, _ = runlock.IsClosed(dir)
 				r.log, r.read = completeLog(dir)
 			}
 			w.runs[dir] = r
@@ -193,9 +196,6 @@ func (w *watcher) lookAtRuns(first bool) (changed bool, err error) {
 		// it writes the closed marker.
 		if s := runStamp(dir); s != r.stamp {
 			r.stamp, changed = s, true
-		}
-		if first {
-			r.ended, _ = runlock.IsClosed(dir)
 		}
 	}
 	for dir := range w.runs {

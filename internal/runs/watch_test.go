@@ -634,11 +634,21 @@ steps:
 	}
 	defer func() { _ = lock.Close() }()
 	fd := int(lock.Fd()) // #nosec G115 -- a live descriptor
+	deadline := time.Now().Add(watchDeadline)
 	for from := w.folders.Load(); w.folders.Load() < from+20; {
 		if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 			t.Fatalf("the run lock was held while watch looked: %v", err)
 		}
 		_ = syscall.Flock(fd, syscall.LOCK_UN)
+		select {
+		case err := <-w.done:
+			w.done <- err // for the cleanup
+			t.Fatalf("watch ended while it should look (%v), after %d looks at the folders", err, w.folders.Load()-from)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("watch looked at the folders %d times in %v, want 20", w.folders.Load()-from, watchDeadline)
+		}
 	}
 	w.quiet(t, "nothing changed")
 	_ = w.stdin.Close()
