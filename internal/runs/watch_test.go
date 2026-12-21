@@ -2,7 +2,6 @@ package runs
 
 import (
 	"bufio"
-	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -25,12 +24,13 @@ import (
 )
 
 // watchParentEnv makes the test binary start `prodcaptain watch --json` with
-// fd 3 as its stdin and fd 4 as its stdout, print its PID, then wait to be
-// killed: the parent of a watch that dies.
+// fd 3 as its stdin and fd 4 as its stdout, and print its PID: the parent of
+// a watch that dies. Its value says what the parent does then: "wait" to be
+// killed, or "exit" at once, before watch may have looked at its parent.
 const watchParentEnv = "PRODCAPTAIN_TEST_WATCH_PARENT"
 
 // watchParent is the test binary as watchParentEnv makes it.
-func watchParent() int {
+func watchParent(then string) int {
 	self, err := os.Executable()
 	if err != nil {
 		fmt.Println(err)
@@ -44,7 +44,9 @@ func watchParent() int {
 		return 1
 	}
 	fmt.Println(cmd.Process.Pid)
-	time.Sleep(time.Hour)
+	if then != "exit" {
+		time.Sleep(time.Hour)
+	}
 	return 0
 }
 
@@ -369,9 +371,40 @@ func TestWatchConfigChanged(t *testing.T) {
 	w.changed(t, WatchConfigChanged, "the settings were removed")
 }
 
+// watchDeadline bounds each wait on a watch process, so a test that watch
+// fails ends with a message instead of hanging.
+const watchDeadline = 20 * time.Second
+
+// outputLines are the lines of a process's output, as it writes them. The
+// channel closes when the output ends.
+func outputLines(r io.ReadCloser) <-chan string {
+	lines := make(chan string, 100)
+	go func() {
+		defer close(lines)
+		defer func() { _ = r.Close() }()
+		s := bufio.NewScanner(r)
+		s.Buffer(nil, 1<<20)
+		for s.Scan() {
+			lines <- s.Text()
+		}
+	}()
+	return lines
+}
+
+// pipe is an output pipe for a child: the child gets the write end, which
+// this process closes once the child has started.
+func pipe(t *testing.T) (r, w *os.File) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, w
+}
+
 // startCLIWatch starts `prodcaptain watch --json` on home, as the extension
-// does: this binary as prodcaptain.
-func startCLIWatch(t *testing.T, home string) (*exec.Cmd, io.WriteCloser, *bufio.Reader) {
+// does: this binary as prodcaptain. exited reports its end.
+func startCLIWatch(t *testing.T, home string) (stdin io.WriteCloser, lines <-chan string, exited <-chan error) {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
@@ -379,30 +412,59 @@ func startCLIWatch(t *testing.T, home string) (*exec.Cmd, io.WriteCloser, *bufio
 	}
 	cmd := exec.Command(self, "watch", "--json")
 	cmd.Env = append(os.Environ(), CLIEnv+"=1", "PRODCAPTAIN_HOME="+home)
-	stdin, err := cmd.StdinPipe()
+	stdin, err = cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	out, written := pipe(t)
+	cmd.Stdout, cmd.Stderr = written, os.Stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	return cmd, stdin, bufio.NewReader(stdout)
+	_ = written.Close()
+	done, waited := make(chan error, 1), make(chan struct{})
+	go func() { done <- cmd.Wait(); close(waited) }()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); <-waited })
+	return stdin, outputLines(out), done
 }
 
-// readWatchLine reads one line of a watch process and checks it is a watch line.
-func readWatchLine(t *testing.T, out *bufio.Reader, want string) {
+// awaitRunsChanged creates runs in f's home until watch reports one. A run
+// created before watch first looked is not reported, and the test can't see
+// that look, so it tries again after each look watch would have made.
+func awaitRunsChanged(t *testing.T, f fixture, lines <-chan string) {
 	t.Helper()
-	line, err := out.ReadString('\n')
-	var l watchLine
-	if err != nil || json.Unmarshal([]byte(line), &l) != nil || l.V != 1 || l.Type != want {
-		t.Fatalf("watch wrote %q, %v; want a %s line", line, err, want)
+	deadline := time.After(watchDeadline)
+	for {
+		f.gated(t, "a")
+		select {
+		case line, ok := <-lines:
+			var l watchLine
+			if !ok || json.Unmarshal([]byte(line), &l) != nil || l.V != 1 || l.Type != WatchRunsChanged {
+				t.Fatalf("watch wrote %q (output open: %v); want a runs_changed line", line, ok)
+			}
+			return
+		case <-time.After(3 * watchRunsEvery):
+		case <-deadline:
+			t.Fatalf("watch reported none of the runs created in %v", watchDeadline)
+		}
+	}
+}
+
+// outputEnds checks that watch's output ends, with nothing more written,
+// after what was done.
+func outputEnds(t *testing.T, lines <-chan string, after string) {
+	t.Helper()
+	deadline := time.After(watchDeadline)
+	for {
+		select {
+		case line, ok := <-lines:
+			if !ok {
+				return
+			}
+			t.Errorf("after %s, watch wrote %q; want nothing", after, line)
+		case <-deadline:
+			t.Fatalf("watch's output did not end in %v after %s", watchDeadline, after)
+		}
 	}
 }
 
@@ -411,20 +473,62 @@ func readWatchLine(t *testing.T, out *bufio.Reader, want string) {
 func TestWatchExitsOnStdinClose(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cmd, stdin, out := startCLIWatch(t, f.home)
-	f.gated(t, "a")
-	readWatchLine(t, out, WatchRunsChanged)
+	stdin, lines, exited := startCLIWatch(t, f.home)
+	awaitRunsChanged(t, f, lines)
 
 	if err := stdin.Close(); err != nil {
 		t.Fatal(err)
 	}
-	rest, err := io.ReadAll(out)
-	if err != nil || len(rest) != 0 {
-		t.Errorf("after stdin closed, watch wrote %q, %v; want nothing", rest, err)
+	outputEnds(t, lines, "stdin closed")
+	select {
+	case err := <-exited:
+		if err != nil {
+			t.Errorf("watch ended with %v, want exit 0", err)
+		}
+	case <-time.After(watchDeadline):
+		t.Fatalf("watch did not exit in %v after stdin closed", watchDeadline)
 	}
-	if err := cmd.Wait(); err != nil {
-		t.Errorf("watch ended with %v, want exit 0", err)
+}
+
+// startWatchUnder starts `prodcaptain watch --json` on home from a parent
+// process that then does what then says (watchParentEnv). Watch's stdin is
+// held open by this test, so only its parent's death can end it. It returns
+// the parent, watch's PID and watch's output.
+func startWatchUnder(t *testing.T, home, then string) (*exec.Cmd, int, <-chan string) {
+	t.Helper()
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = inW.Close() })
+	out, written := pipe(t)
+	said, saying := pipe(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := exec.Command(self)
+	parent.Env = append(os.Environ(), watchParentEnv+"="+then, "PRODCAPTAIN_HOME="+home)
+	parent.ExtraFiles = []*os.File{inR, written}
+	parent.Stdout, parent.Stderr = saying, os.Stderr
+	parent.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := parent.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-parent.Process.Pid, syscall.SIGKILL); _ = parent.Wait() })
+	_, _, _ = inR.Close(), written.Close(), saying.Close()
+	var line string
+	select {
+	case line = <-outputLines(said):
+	case <-time.After(watchDeadline):
+		t.Fatalf("the parent said nothing in %v", watchDeadline)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil {
+		t.Fatalf("the parent said %q; want the watch's PID", line)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	return parent, pid, outputLines(out)
 }
 
 // ADR-006: watch ends when the process that started it dies, though its
@@ -432,54 +536,27 @@ func TestWatchExitsOnStdinClose(t *testing.T) {
 func TestWatchExitsOnParentDeath(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	inR, inW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	outR, outW, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = inW.Close(); _ = outR.Close() })
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	parent := exec.Command(self)
-	parent.Env = append(os.Environ(), watchParentEnv+"=1", "PRODCAPTAIN_HOME="+f.home)
-	parent.ExtraFiles = []*os.File{inR, outW}
-	parent.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	said, err := parent.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := parent.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = syscall.Kill(-parent.Process.Pid, syscall.SIGKILL); _ = parent.Wait() })
-	_ = inR.Close()
-	_ = outW.Close()
-	line, err := bufio.NewReader(said).ReadString('\n')
-	pid, convErr := strconv.Atoi(strings.TrimSpace(line))
-	if err != nil || convErr != nil {
-		t.Fatalf("the parent said %q, %v; want the watch's PID", line, err)
-	}
-	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
-	out := bufio.NewReader(outR)
-	f.gated(t, "a")
-	readWatchLine(t, out, WatchRunsChanged)
+	parent, pid, lines := startWatchUnder(t, f.home, "wait")
+	awaitRunsChanged(t, f, lines)
 
 	if err := syscall.Kill(parent.Process.Pid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	_ = parent.Wait()
-	if err := outR.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
-		t.Fatal(err)
+	outputEnds(t, lines, "its parent died")
+	waitFor(t, "watch to end", func() bool { return gone(pid) })
+}
+
+// ADR-006: watch ends when the process that started it died before watch
+// could note which process that was.
+func TestWatchExitsOnParentDeathAtStart(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	parent, pid, lines := startWatchUnder(t, f.home, "exit")
+	if err := parent.Wait(); err != nil {
+		t.Fatalf("the parent ended with %v", err)
 	}
-	rest, err := io.ReadAll(out)
-	if err != nil || len(rest) != 0 {
-		t.Errorf("after its parent died, watch wrote %q, %v; want its end and nothing", rest, err)
-	}
+	outputEnds(t, lines, "its parent died at its start")
 	waitFor(t, "watch to end", func() bool { return gone(pid) })
 }
 

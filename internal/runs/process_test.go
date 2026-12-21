@@ -61,8 +61,8 @@ func TestMain(m *testing.M) {
 	if dir := os.Getenv(driverEnv); dir != "" {
 		os.Exit(drive(dir))
 	}
-	if os.Getenv(watchParentEnv) != "" {
-		os.Exit(watchParent())
+	if then := os.Getenv(watchParentEnv); then != "" {
+		os.Exit(watchParent(then))
 	}
 	// Start runs this binary as `<binary> internal drive <dir> <status>`.
 	if len(os.Args) == 5 && os.Args[1] == "internal" && os.Args[2] == "drive" {

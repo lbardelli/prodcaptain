@@ -64,7 +64,8 @@ type watchLine struct {
 // It only reads: it takes no lock, not even the run lock that Status takes
 // for a moment, so it never makes a driver's start wait or fail, and it
 // writes no file. It runs until Stdin closes or the process that started it
-// dies, and fails only when it can't write a line.
+// dies, even before Watch could note it, and fails only when it can't write
+// a line.
 //
 // What is there when it starts is not reported: the extension reads that
 // itself. The events of a run found later are reported from its first.
@@ -75,7 +76,13 @@ func Watch(o WatchOptions) error {
 	if o.eventsEvery == 0 {
 		o.eventsEvery = watchEventsEvery
 	}
+	// A process whose parent dies gets launchd as its parent. A parent that
+	// died before this look is not there to compare with, but watch is never
+	// a launchd job: launchd as its parent means its own parent has died.
 	parent := os.Getppid()
+	if parent == 1 {
+		return nil
+	}
 	w := &watcher{o: o, enc: json.NewEncoder(o.Out), runs: map[string]*watchedRun{}}
 	w.enc.SetEscapeHTML(false)
 	w.config = fileStamp(profile.SettingsPath(o.Home))
@@ -100,7 +107,6 @@ func Watch(o WatchOptions) error {
 		case <-runsTick.C:
 			folders, err = true, w.lookAtFolders()
 		case <-eventsTick.C:
-			// A process whose parent dies gets launchd as its parent.
 			if os.Getppid() != parent {
 				return nil
 			}

@@ -142,18 +142,22 @@ func TestWatchFixtures(t *testing.T) {
 	// Watch reports only what changes once it has first looked, which this
 	// test can't see: the settings are changed until watch reports it.
 	efforts := []string{"high", "low"}
-	for i := 0; ; i++ {
+	deadline := time.After(20 * time.Second)
+	for i := 0; len(phases) == 0; i++ {
 		call(home, "config", "set", "roles.implementer.effort", efforts[i%2])
 		select {
-		case l := <-lines:
+		case l, ok := <-lines:
+			if !ok {
+				t.Fatalf("watch ended before it reported a settings change: %s", stderr.String())
+			}
 			if l.Type != runs.WatchConfigChanged {
 				t.Fatalf("watch wrote %s; want config_changed", <-raw)
 			}
 			phases = append(phases, []string{<-raw})
 		case <-time.After(3 * time.Second):
-			continue
+		case <-deadline:
+			t.Fatal("watch reported none of the settings changes made in 20s")
 		}
-		break
 	}
 
 	d := call(repo, "run", "flow", "gate="+gate, "--foreground")
@@ -175,8 +179,13 @@ func TestWatchFixtures(t *testing.T) {
 	if err := closeStdin.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if code := <-ended; code != 0 {
-		t.Fatalf("watch ended with %d: %s", code, stderr.String())
+	select {
+	case code := <-ended:
+		if code != 0 {
+			t.Fatalf("watch ended with %d: %s", code, stderr.String())
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("watch did not end in 20s after its stdin closed")
 	}
 
 	paths := map[string]string{home: "/fixture/home", repo: "/fixture/sample", filepath.Dir(gate): "/fixture/files"}
