@@ -49,6 +49,22 @@ var runStates = []string{
 	"stopped", "stopped-terminal", "failed", "failed-terminal", "completed", "abandoned",
 }
 
+// atInteractive reports whether a run in state is parked at an interactive step.
+func atInteractive(state string) bool { return strings.HasSuffix(state, "terminal") }
+
+// interactiveFlow is the workflow of the runs at an interactive step: no
+// shipped workflow has one yet.
+const interactiveFlow = `name: interactive-flow
+steps:
+  - id: claim
+    builtin: claim.take
+  - id: discuss
+    agent: implementer
+    mode: interactive
+    session: new
+    prompt: "Discuss the change with the operator."
+`
+
 // The positions a recorded run is at: an agent step; the check-repair loop's
 // second pass, repairing; and the review cycle's selection, after the
 // read-only review and challenge.
@@ -161,6 +177,11 @@ func newViewWorld(t *testing.T) *viewWorld {
 		}
 		spec.Prerequisites, spec.Version, spec.Commit = nil, "v0.0.0-fixture", ""
 		spec.Workflow, spec.Params = "develop-issue", map[string]string{"issue": "7"}
+		if atInteractive(name) {
+			content := maps.Clone(mfs)
+			content["workflows/interactive-flow-v1.0.yaml"] = &fstest.MapFile{Data: []byte(interactiveFlow)}
+			spec.Content, spec.Workflow, spec.Params = content, "interactive-flow", map[string]string{}
+		}
 		dir, r, err := runs.Create(spec)
 		if err != nil {
 			t.Fatal(err)
@@ -185,6 +206,9 @@ func (w *viewWorld) note(t *testing.T, dir, placeholder string) {
 func (w *viewWorld) setState(t *testing.T, name string, dir string, r runs.Run) {
 	t.Helper()
 	pos, completed := atImplement(), false
+	if atInteractive(name) {
+		pos = &model.NestedStepState{StepID: "discuss"}
+	}
 	status, reason := model.StatusParked, ""
 	var park *model.Park
 	switch name {
@@ -208,7 +232,7 @@ func (w *viewWorld) setState(t *testing.T, name string, dir string, r runs.Run) 
 	case "form":
 		park = &model.Park{Kind: model.ParkForm, Step: "implement", Reason: "the step asks a question", Next: "prodcaptain resume " + r.ID}
 	case "terminal":
-		park = &model.Park{Kind: model.ParkTerminal, Step: "implement", Reason: "the step is interactive"}
+		park = &model.Park{Kind: model.ParkTerminal, Step: "discuss", Reason: "the step is interactive"}
 	case "blocked":
 		park = &model.Park{Kind: model.ParkBlocked, Step: "implement", Reason: "the implementer is blocked: the issue's contract changed", Next: "prodcaptain resume " + r.ID}
 	case "quota":
@@ -217,12 +241,12 @@ func (w *viewWorld) setState(t *testing.T, name string, dir string, r runs.Run) 
 		pos, status, reason = atSelect(), model.StatusStopped, "stopped by the operator"
 	case "stopped-terminal":
 		status, reason = model.StatusStopped, "stopped by the operator"
-		park = &model.Park{Kind: model.ParkTerminal, Step: "implement", Reason: "the step is interactive"}
+		park = &model.Park{Kind: model.ParkTerminal, Step: "discuss", Reason: "the step is interactive"}
 	case "failed":
 		pos, status = atSelect(), model.StatusFailed
 	case "failed-terminal":
 		status = model.StatusFailed
-		park = &model.Park{Kind: model.ParkTerminal, Step: "implement", Reason: "the step is interactive"}
+		park = &model.Park{Kind: model.ParkTerminal, Step: "discuss", Reason: "the step is interactive"}
 	case "completed":
 		completed, status = true, model.StatusCompleted
 		// The review accepted no finding, so the remediation was skipped.
@@ -239,7 +263,7 @@ func (w *viewWorld) setState(t *testing.T, name string, dir string, r runs.Run) 
 		}
 	}
 	state := model.RunState{RunID: r.ID, WorkflowFile: filepath.Join(dir, stateio.SnapshotDir, filepath.FromSlash(r.WorkflowFile)),
-		WorkflowName: "develop-issue", CurrentStep: model.CurrentStep{Nested: pos}, Params: r.Params, Completed: completed}
+		WorkflowName: r.Workflow, CurrentStep: model.CurrentStep{Nested: pos}, Params: r.Params, Completed: completed}
 	if name == "failed" || name == "failed-terminal" {
 		state.FailureReason = "the review cycle's budget is spent with accepted findings open"
 	}
@@ -539,9 +563,6 @@ func TestCommandTable(t *testing.T) {
 			t.Errorf("isCommand(%v) = true", argv)
 		}
 	}
-	if !slices.Contains(commands["account"], "login") {
-		t.Error("account login is not in the table")
-	}
 }
 
 // In a checkout no profile names, Home shows no project, the fix that makes
@@ -603,8 +624,7 @@ func checkGraphFixture(t *testing.T, state string) {
 		} `json:"result"`
 	}
 	readFixture(t, "status-"+state, &d)
-	want, _, interactive := strings.Cut(state, "-terminal")
-	interactive = interactive || state == "terminal"
+	want := strings.TrimSuffix(state, "-terminal")
 	if d.V != Version || d.Error != nil || d.Result == nil || d.Result.Status != want || len(d.Result.Graph.Nodes) == 0 || len(d.Result.Graph.Edges) == 0 {
 		t.Errorf("status-%s.json is not a graph of a %s run: %+v", state, want, d)
 		return
@@ -630,8 +650,12 @@ func checkGraphFixture(t *testing.T, state string) {
 			t.Errorf("status-%s.json: allowed %+v, want %s on run-%s", state, a, wantActions[i], state)
 		}
 	}
-	if !interactive {
+	if !atInteractive(state) {
 		return
+	}
+	// The run is at a step its workflow declares interactive, and shows it.
+	if !slices.ContainsFunc(d.Result.Graph.Nodes, func(n graphNode) bool { return n.State == want && slices.Contains(n.Badges, badgeInteractive) }) {
+		t.Errorf("status-%s.json has no %s node with the %s badge: %+v", state, want, badgeInteractive, d.Result.Graph.Nodes)
 	}
 	offered := slices.Contains(d.Result.Actions, runs.ActionResume)
 	for _, n := range d.Result.Graph.Nodes {

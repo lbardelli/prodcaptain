@@ -28,12 +28,16 @@
           "approval": 1,
           "blocked": 1,
           "completed": 1,
-          "failed": 2,
+          "failed": 1,
           "form": 1,
           "interrupted": 1,
           "quota": 1,
           "running": 1,
-          "stopped": 2,
+          "stopped": 1
+        },
+        "interactive-flow": {
+          "failed": 1,
+          "stopped": 1,
           "terminal": 1
         }
       }
@@ -456,7 +460,7 @@
           },
           {
             "id": "run:run-failed-terminal",
-            "label": "develop-issue at implement",
+            "label": "interactive-flow at discuss",
             "kind": "run",
             "status": "failed",
             "run_id": "run-failed-terminal",
@@ -509,7 +513,7 @@
           },
           {
             "id": "run:run-stopped-terminal",
-            "label": "develop-issue at implement",
+            "label": "interactive-flow at discuss",
             "kind": "run",
             "status": "stopped",
             "run_id": "run-stopped-terminal",
@@ -622,7 +626,7 @@
           },
           {
             "id": "run:run-terminal",
-            "label": "develop-issue at implement",
+            "label": "interactive-flow at discuss",
             "kind": "run",
             "status": "terminal",
             "run_id": "run-terminal",

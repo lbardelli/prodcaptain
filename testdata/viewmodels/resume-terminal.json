@@ -3,7 +3,7 @@
   "run_id": "run-terminal",
   "result": {
     "terminal": {
-      "name": "Run run-terminal: implement",
+      "name": "Run run-terminal: discuss",
       "shellPath": "/usr/local/bin/prodcaptain",
       "shellArgs": [
         "resume",

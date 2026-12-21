@@ -39,11 +39,9 @@
     },
     {
       "run_id": "run-failed-terminal",
-      "workflow": "develop-issue",
-      "workflow_file": "workflows/develop-issue-v1.0.yaml",
-      "params": {
-        "issue": "7"
-      },
+      "workflow": "interactive-flow",
+      "workflow_file": "workflows/interactive-flow-v1.0.yaml",
+      "params": {},
       "version": "v0.0.0-fixture",
       "project": "sample",
       "worktree": "/fixture/sample",
@@ -53,10 +51,10 @@
       "reason": "the review cycle's budget is spent with accepted findings open",
       "park": {
         "kind": "terminal",
-        "step": "implement",
+        "step": "discuss",
         "reason": "the step is interactive"
       },
-      "step": "implement",
+      "step": "discuss",
       "actions": [
         "rerun",
         "abandon"
@@ -85,11 +83,9 @@
     },
     {
       "run_id": "run-stopped-terminal",
-      "workflow": "develop-issue",
-      "workflow_file": "workflows/develop-issue-v1.0.yaml",
-      "params": {
-        "issue": "7"
-      },
+      "workflow": "interactive-flow",
+      "workflow_file": "workflows/interactive-flow-v1.0.yaml",
+      "params": {},
       "version": "v0.0.0-fixture",
       "project": "sample",
       "worktree": "/fixture/sample",
@@ -99,10 +95,10 @@
       "reason": "stopped by the operator",
       "park": {
         "kind": "terminal",
-        "step": "implement",
+        "step": "discuss",
         "reason": "the step is interactive"
       },
-      "step": "implement",
+      "step": "discuss",
       "actions": [
         "rerun",
         "abandon"
@@ -183,11 +179,9 @@
     },
     {
       "run_id": "run-terminal",
-      "workflow": "develop-issue",
-      "workflow_file": "workflows/develop-issue-v1.0.yaml",
-      "params": {
-        "issue": "7"
-      },
+      "workflow": "interactive-flow",
+      "workflow_file": "workflows/interactive-flow-v1.0.yaml",
+      "params": {},
       "version": "v0.0.0-fixture",
       "project": "sample",
       "worktree": "/fixture/sample",
@@ -196,10 +190,10 @@
       "status": "terminal",
       "park": {
         "kind": "terminal",
-        "step": "implement",
+        "step": "discuss",
         "reason": "the step is interactive"
       },
-      "step": "implement",
+      "step": "discuss",
       "actions": [
         "stop",
         "abandon"
