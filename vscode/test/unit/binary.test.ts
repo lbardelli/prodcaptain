@@ -1,10 +1,11 @@
 // The binary is the prodcaptain.path setting, then the first on PATH, then
-// ~/.local/bin, and must answer `version --json` in envelope version 1.
+// ~/.local/bin, must answer `version --json` in envelope version 1, and must
+// have the commands the extension reads.
 import * as assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { find, locate } from '../../src/binary';
-import { argvEcho, tempDir } from './support';
+import { argvEcho, onlyVersion, tempDir } from './support';
 
 describe('binary lookup', () => {
   const root = tempDir();
@@ -45,5 +46,16 @@ describe('binary lookup', () => {
     const mismatch = await locate(v2, '', root, home);
     assert.equal(mismatch.status, 'mismatch');
     assert.match(mismatch.status === 'mismatch' ? mismatch.message : '', /envelope version 2/);
+  });
+
+  it('reports a binary without the commands it reads, but not one whose commands fail for another reason', async () => {
+    const old = onlyVersion(set, 'old-prodcaptain', { kind: 'invalid_input', message: 'usage:\n  prodcaptain version [--json]' });
+    const mismatch = await locate(old, '', root, home);
+    assert.equal(mismatch.status, 'mismatch');
+    const message = mismatch.status === 'mismatch' ? mismatch.message : '';
+    assert.match(message, /older than this extension.*Rebuild or update prodcaptain, then choose Find Again/);
+    assert.doesNotMatch(message, /usage:/);
+    const failing = onlyVersion(set, 'failing-prodcaptain', { kind: 'invalid_input', message: 'neither PRODCAPTAIN_HOME nor HOME is set' });
+    assert.deepEqual(await locate(failing, '', root, home), { status: 'ok', binary: failing, version: 'test' });
   });
 });

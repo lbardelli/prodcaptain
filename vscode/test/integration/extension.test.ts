@@ -356,6 +356,27 @@ describe('extension against a real prodcaptain', function () {
     // A spec that runs anything but this binary is refused.
     assert.throws(() => a.openTerminal({ name: 'x', shellPath: '/bin/sh', shellArgs: [], cwd: '/', env: {} }), /not/);
   });
+
+  it('shows the fix for a prodcaptain older than its commands, and starts no watch', async () => {
+    const a = await api();
+    await a.ready();
+    const settings = vscode.workspace.getConfiguration('prodcaptain');
+    try {
+      await settings.update('path', process.env.PRODCAPTAIN_TEST_OLD_BINARY, vscode.ConfigurationTarget.Global);
+      const message = await until(() => (a.sidebar.view?.message?.includes('older than this extension') ? a.sidebar.view.message : undefined), 30000, 'the old binary to be reported');
+      assert.equal((await a.ready()).status, 'mismatch');
+      assert.match(message, /Rebuild or update prodcaptain, then choose Find Again/);
+      assert.doesNotMatch(message, /usage:/);
+      assert.equal(a.watch, undefined);
+      assert.equal(a.runner, undefined);
+    } finally {
+      await settings.update('path', undefined, vscode.ConfigurationTarget.Global);
+      await until(() => a.runner);
+      assert.equal((await a.ready()).status, 'ok');
+      await until(() => (a.sidebar.roots.length > 0 ? true : undefined));
+    }
+  });
+
   it('drops a Home read that a failed lookup of prodcaptain overtook', async () => {
     const a = await api();
     await a.ready();

@@ -5,7 +5,7 @@
 // without an agent. The tests click the real webview through VS Code's
 // debugging port, on this Mac only.
 import { defineConfig } from '@vscode/test-cli';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -27,6 +27,14 @@ execFileSync('go', ['build', '-o', join(bin, 'prodcaptain'), './cmd/prodcaptain'
 const claude = join(bin, 'claude-stub');
 writeFileSync(claude, `#!${process.execPath}\nconst WORK = ${JSON.stringify(work)};\n${readFileSync(join(here, 'test', 'integration', 'claude.cjs'), 'utf8')}`);
 chmodSync(claude, 0o755);
+
+// A prodcaptain from before the commands the extension reads: it answers
+// version, and any other command as the real one answers an unknown command.
+const oldBinary = join(bin, 'prodcaptain-old');
+const { stdout: unknown } = spawnSync(join(bin, 'prodcaptain'), ['no-such-command', '--json'], { encoding: 'utf8' });
+const oldVersion = JSON.stringify({ v: 1, result: { version: 'old' } });
+writeFileSync(oldBinary, `#!${process.execPath}\nprocess.stdout.write(process.argv[2] === 'version' ? ${JSON.stringify(oldVersion)} : ${JSON.stringify(unknown)});\n`);
+chmodSync(oldBinary, 0o755);
 
 writeFileSync(join(workspace, 'notes.md'), 'notes\n');
 const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd: workspace });
@@ -52,10 +60,14 @@ export default defineConfig({
   files: 'out/test/integration/**/*.test.js',
   version: '1.100.0',
   workspaceFolder: workspace,
-  launchArgs: [`--remote-debugging-port=${port}`],
+  // VS Code on macOS takes PATH and the rest from a login shell, where
+  // ~/.local/bin, with an installed prodcaptain, can come first: the test host
+  // keeps the env below instead.
+  launchArgs: [`--remote-debugging-port=${port}`, '--force-disable-user-env'],
   env: {
     PRODCAPTAIN_HOME: home,
     PRODCAPTAIN_TEST_BINARY: join(bin, 'prodcaptain'),
+    PRODCAPTAIN_TEST_OLD_BINARY: oldBinary,
     PRODCAPTAIN_TEST_CLAUDE: work,
     PRODCAPTAIN_TEST_DEBUG_PORT: String(port),
     // The binary is found on PATH, as an installed one would be. PATH holds

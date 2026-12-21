@@ -14,6 +14,10 @@ updates:
     directory: /vscode
     schedule:
       interval: weekly
+    ignore:
+      # Stays at engines.vscode's version: vsce refuses to package the
+      # extension when these types are newer than the VS Code it supports.
+      - dependency-name: "@types/vscode"
     groups:
       npm-packages:
         patterns:
