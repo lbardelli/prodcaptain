@@ -19,6 +19,7 @@ import (
 
 	"prodcaptain"
 	"prodcaptain/internal/doctor/doctortest"
+	"prodcaptain/internal/engine/loader"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/sandbox"
@@ -46,11 +47,11 @@ var runStates = []string{
 // read-only review and challenge.
 func atImplement() *model.NestedStepState { return &model.NestedStepState{StepID: "implement"} }
 
+// inChecks is the check loop's first pass, at its repair: the loop's
+// iteration, budget and child, as the engine records them.
 func inChecks() *model.NestedStepState {
-	pass, budget := 1, 6
-	return &model.NestedStepState{StepID: "checks", Iteration: &pass, Budget: &budget, Child: &model.NestedStepState{
-		StepID: "repair", Repair: &model.RepairFrame{CheckID: "run-checks", Form: "patch", Phase: model.RepairPhaseRepairing, Attempts: 1, Budget: 3},
-	}}
+	pass, budget := 0, 6
+	return &model.NestedStepState{StepID: "checks", Iteration: &pass, Budget: &budget, Child: &model.NestedStepState{StepID: "repair"}}
 }
 
 func atSelect() *model.NestedStepState {
@@ -307,10 +308,13 @@ func TestViewModelFixtures(t *testing.T) {
 
 	gh := ghtest.New(t)
 	page := func(body string) ghtest.Reply { return ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: body} }
-	gh.On(t, "api --include --paginate repos/example/sample/issues", page(`[{"number": 7, "title": "Build the view models", "html_url": "https://github.com/example/sample/issues/7", "labels": [{"name": "feature"}], "milestone": {"title": "Stage 3"}},
-		{"number": 8, "title": "A pull request", "html_url": "https://github.com/example/sample/pull/8", "labels": [], "pull_request": {}}]`))
-	gh.On(t, "api --include --paginate repos/example/sample/pulls", page(`[{"number": 8, "title": "A pull request", "html_url": "https://github.com/example/sample/pull/8", "draft": false, "head": {"ref": "feat/issue-7"}}]`))
-	gh.On(t, "api --include --paginate repos/example/sample/milestones", page(`[{"number": 3, "title": "Stage 3", "html_url": "https://github.com/example/sample/milestone/3", "open_issues": 4, "closed_issues": 2, "due_on": null}]`))
+	// Each stub answers only the open items' endpoint; the issues come in two
+	// pages, and every page is read.
+	gh.On(t, "api --include --paginate repos/example/sample/issues?state=open&per_page=100", page(`[{"number": 7, "title": "Build the view models", "html_url": "https://github.com/example/sample/issues/7", "labels": [{"name": "feature"}], "milestone": {"title": "Stage 3"}},
+		{"number": 8, "title": "A pull request", "html_url": "https://github.com/example/sample/pull/8", "labels": [], "pull_request": {}}]`+"\n"+ghtest.Head("200 OK")+
+		`[{"number": 9, "title": "On the second page", "html_url": "https://github.com/example/sample/issues/9", "labels": [], "milestone": null}]`))
+	gh.On(t, "api --include --paginate repos/example/sample/pulls?state=open&per_page=100", page(`[{"number": 8, "title": "A pull request", "html_url": "https://github.com/example/sample/pull/8", "draft": false, "head": {"ref": "feat/issue-7"}}]`))
+	gh.On(t, "api --include --paginate repos/example/sample/milestones?state=open&per_page=100", page(`[{"number": 3, "title": "Stage 3", "html_url": "https://github.com/example/sample/milestone/3", "open_issues": 4, "closed_issues": 2, "due_on": null}]`))
 	w.vars["PRODCAPTAIN_GH"] = gh.Path
 	for _, kind := range []string{"issues", "prs", "milestones"} {
 		record("pick-"+kind, w.repo, "pick", kind)
@@ -352,8 +356,16 @@ func TestViewModelFixtures(t *testing.T) {
 func TestEveryAllowedActionIsACLICommand(t *testing.T) {
 	t.Parallel()
 	for _, state := range runStates {
-		if _, err := os.Stat(filepath.Join(viewModels, "status-"+state+".json")); err != nil {
-			t.Errorf("no recorded graph for a %s run: %v", state, err)
+		checkGraphFixture(t, state)
+	}
+	for kind, want := range map[string]int{"issues": 2, "prs": 1, "milestones": 1} {
+		var d struct {
+			Result []any `json:"result"`
+			Error  any   `json:"error"`
+		}
+		readFixture(t, "pick-"+kind, &d)
+		if d.Error != nil || len(d.Result) != want {
+			t.Errorf("pick-%s.json: %d results, error %v; want %d from every page of the open ones", kind, len(d.Result), d.Error, want)
 		}
 	}
 	files, err := filepath.Glob(filepath.Join(viewModels, "*.json"))
@@ -396,6 +408,10 @@ func actionArgvs(v any) [][]string {
 		for k, child := range x {
 			if list, ok := child.([]any); ok && (k == "actions" || k == "allowed") {
 				for _, item := range list {
+					if name, ok := item.(string); ok { // a run's actions, by name
+						out = append(out, []string{name})
+						continue
+					}
 					if obj, ok := item.(map[string]any); ok {
 						var argv []string
 						if raw, ok := obj["argv"].([]any); ok {
@@ -464,5 +480,124 @@ func TestHomeWithoutProfile(t *testing.T) {
 		if w.Ready || len(w.Actions) != 0 {
 			t.Errorf("workflow %s is offered without a project: %+v", w.Name, w)
 		}
+	}
+}
+
+// readFixture decodes the recorded view model name into v.
+func readFixture(t *testing.T, name string, v any) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(viewModels, name+".json"))
+	if err != nil {
+		t.Fatalf("no recorded %s: %v", name, err)
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		t.Fatalf("%s.json: %v", name, err)
+	}
+}
+
+// checkGraphFixture checks the recorded graph of a run in state: a success
+// envelope whose run shows that state's status, with its graph, and which
+// offers no resume, not even from a node, at an interactive step (J5.1).
+func checkGraphFixture(t *testing.T, state string) {
+	t.Helper()
+	var d struct {
+		V      int `json:"v"`
+		Error  any `json:"error"`
+		Result *struct {
+			Status  string   `json:"status"`
+			Actions []string `json:"actions"`
+			Allowed []action `json:"allowed"`
+			Graph   runGraph `json:"graph"`
+		} `json:"result"`
+	}
+	readFixture(t, "status-"+state, &d)
+	want, _, interactive := strings.Cut(state, "-terminal")
+	interactive = interactive || state == "terminal"
+	if d.V != Version || d.Error != nil || d.Result == nil || d.Result.Status != want || len(d.Result.Graph.Nodes) == 0 || len(d.Result.Graph.Edges) == 0 {
+		t.Errorf("status-%s.json is not a graph of a %s run: %+v", state, want, d)
+		return
+	}
+	if len(d.Result.Allowed) != len(d.Result.Actions) {
+		t.Errorf("status-%s.json: allowed %v, actions %v; want one command for each action", state, d.Result.Allowed, d.Result.Actions)
+	}
+	if !interactive {
+		return
+	}
+	offered := slices.Contains(d.Result.Actions, runs.ActionResume)
+	for _, n := range d.Result.Graph.Nodes {
+		offered = offered || len(n.Actions) > 0
+	}
+	if offered {
+		t.Errorf("status-%s.json offers resume at an interactive step, which resume can't drive", state)
+	}
+}
+
+// The graph shows a step the state records as completed as done, with the
+// run resuming after it, never a loop's pass past its budget, and a check
+// loop's repairs against the pinned budgets.check_repair.
+func TestGraphNodeStates(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join("..", "..", "workflows", "develop-issue-v1.0.yaml")
+	workflow, err := loader.LoadWorkflow(file, loader.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass := func(n int) *int { return &n }
+	for _, c := range []struct {
+		name  string
+		pos   *model.NestedStepState
+		want  map[string]string // node -> state
+		check func(t *testing.T, nodes map[string]graphNode)
+	}{
+		{name: "a completed step", pos: &model.NestedStepState{StepID: "implement", Completed: true},
+			want: map[string]string{"implement": nodeDone, "checks": nodePending, "checks/run-checks": nodePending}},
+		{name: "a completed loop", pos: &model.NestedStepState{StepID: "checks", Completed: true, Iteration: pass(6), Budget: pass(6)},
+			want: map[string]string{"checks": nodeDone, "checks/repair": nodeDone, "guard-after": nodePending},
+			check: func(t *testing.T, nodes map[string]graphNode) {
+				if n := nodes["checks"]; n.Iteration != nil || n.Repair != nil {
+					t.Errorf("a completed loop shows pass %v and repairs %+v", n.Iteration, n.Repair)
+				}
+			}},
+		{name: "a loop past its last pass", pos: &model.NestedStepState{StepID: "checks", Iteration: pass(6), Budget: pass(6), Child: &model.NestedStepState{StepID: "run-checks"}},
+			want: map[string]string{"checks": runs.Stopped, "checks/run-checks": runs.Stopped},
+			check: func(t *testing.T, nodes map[string]graphNode) {
+				if n := nodes["checks"]; n.Iteration == nil || *n.Iteration != 6 || *n.Budget != 6 {
+					t.Errorf("pass %v of %v; want 6 of 6", n.Iteration, n.Budget)
+				}
+			}},
+		{name: "a completed step in a loop", pos: &model.NestedStepState{StepID: "checks", Iteration: pass(0), Budget: pass(6), Child: &model.NestedStepState{StepID: "run-checks", Completed: true}},
+			want: map[string]string{"checks": runs.Stopped, "checks/run-checks": nodeDone, "checks/repair-gate": nodePending},
+			check: func(t *testing.T, nodes map[string]graphNode) {
+				if r := nodes["checks"].Repair; r == nil || *r != (nodeRepair{Attempts: 0, Budget: 3, Phase: model.RepairPhaseChecking}) {
+					t.Errorf("repairs %+v; want 0 of the pinned 3, checking", r)
+				}
+			}},
+		{name: "a check loop's second repair", pos: &model.NestedStepState{StepID: "checks", Iteration: pass(1), Budget: pass(6), Child: &model.NestedStepState{StepID: "repair"}},
+			want: map[string]string{"checks": runs.Stopped, "checks/repair": runs.Stopped},
+			check: func(t *testing.T, nodes map[string]graphNode) {
+				if r := nodes["checks"].Repair; r == nil || *r != (nodeRepair{Attempts: 2, Budget: 3, Phase: model.RepairPhaseRepairing}) {
+					t.Errorf("repairs %+v; want 2 of the pinned 3, repairing", r)
+				}
+			}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var g runGraph
+			b := graphBuilder{status: runs.Stopped, graph: &g, checkRepair: 3}
+			if err := b.scope(workflow.Steps, file, "", c.pos, active); err != nil {
+				t.Fatal(err)
+			}
+			nodes := map[string]graphNode{}
+			for _, n := range g.Nodes {
+				nodes[n.ID] = n
+			}
+			for id, want := range c.want {
+				if got := nodes[id].State; got != want {
+					t.Errorf("%s is %q, want %q", id, got, want)
+				}
+			}
+			if c.check != nil {
+				c.check(t, nodes)
+			}
+		})
 	}
 }

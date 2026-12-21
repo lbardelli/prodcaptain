@@ -2,9 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,7 +11,9 @@ import (
 	"prodcaptain/internal/engine/runner"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/review"
+	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
+	"prodcaptain/internal/schema"
 )
 
 // The states a graph node shows besides the run's own status, which the
@@ -77,17 +76,10 @@ type graphEdge struct {
 }
 
 // graphView adds the run's graph and allowed actions to what status shows.
-func (a *app) graphView(view runView, dir string) (graphView, error) {
+// state is the one the observation that gave view's status read, so the
+// graph, the status and the actions show one moment of the run.
+func (a *app) graphView(view runView, dir string, state model.RunState) (graphView, error) {
 	g := graphView{runView: view, Allowed: runActions(view.ID, view.Actions)}
-	var state model.RunState
-	stateFile := filepath.Join(dir, runs.StateFile)
-	if _, err := os.Stat(stateFile); err == nil {
-		if state, err = stateio.ReadState(stateFile); err != nil {
-			return g, err
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return g, err
-	}
 	file := state.WorkflowFile
 	if file == "" { // the run has not started
 		file = filepath.Join(dir, stateio.SnapshotDir, filepath.FromSlash(view.WorkflowFile))
@@ -96,7 +88,7 @@ func (a *app) graphView(view runView, dir string) (graphView, error) {
 	if err != nil {
 		return g, err
 	}
-	b := graphBuilder{status: view.Status, completed: view.Status == runs.Completed, graph: &g.Graph}
+	b := graphBuilder{status: view.Status, completed: view.Status == runs.Completed, graph: &g.Graph, checkRepair: checkRepairBudget(view.Pins)}
 	if err := b.scope(workflow.Steps, file, "", positionOf(&state), active); err != nil {
 		return g, err
 	}
@@ -160,6 +152,18 @@ type graphBuilder struct {
 	status    string
 	completed bool
 	graph     *runGraph
+	// checkRepair is the run's pinned budgets.check_repair, which the
+	// checks.repair gate of a check loop spends.
+	checkRepair int
+}
+
+// checkRepairBudget is the run's pinned budgets.check_repair, or its default
+// when the run pinned none, as checks.repair reads it.
+func checkRepairBudget(pins profile.Pins) int {
+	if n, ok := pins.Effective().Budgets["check_repair"]; ok {
+		return n
+	}
+	return schema.Budgets["check_repair"].Default
 }
 
 // scope adds the steps of one container, in the phase given, and the edges
@@ -183,11 +187,14 @@ func (b *graphBuilder) scope(steps []model.Step, file, parent string, entry *mod
 		n := graphNode{ID: id, Step: s.ID, Parent: parent, Kind: s.StepType(), Label: label(s), Role: s.Agent, Badges: badges(s), Actions: []action{}}
 		childPhase := before
 		switch {
-		case b.completed || p == after || p == active && i < at:
+		case b.completed || p == after || p == active && (i < at || i == at && entry.Completed):
+			// A position the state records as completed is a run between
+			// two steps: that step is done, and the run resumes after it.
 			n.State, childPhase = nodeDone, after
 		case p == active && i == at:
 			n.State, childPhase = b.status, active
 			loopPass(&n, s, entry)
+			b.checkRepairPass(&n, s, entry)
 		default:
 			n.State = nodePending
 		}
@@ -238,6 +245,42 @@ func loopPass(n *graphNode, s *model.Step, entry *model.NestedStepState) {
 		budget := *s.Loop.Max
 		n.Budget = &budget
 	}
+	if n.Iteration != nil && n.Budget != nil && *n.Iteration > *n.Budget {
+		// A loop that has run every pass records the one after its last.
+		pass := *n.Budget
+		n.Iteration = &pass
+	}
+}
+
+// checkGate is the built-in that decides a check loop's repairs, against
+// budgets.check_repair: the loop's max only caps it.
+const checkGate = "checks.repair"
+
+// checkRepairPass sets the repairs of a check loop the run is in: one for
+// each pass before this one, as checks.repair counts them by the loop's
+// index, and this pass's own once the run is past its gate.
+func (b *graphBuilder) checkRepairPass(n *graphNode, s *model.Step, entry *model.NestedStepState) {
+	if s.Loop == nil {
+		return
+	}
+	gate := slices.IndexFunc(s.Steps, func(c model.Step) bool {
+		name, _, _ := strings.Cut(c.Builtin, "@")
+		return name == checkGate
+	})
+	if gate < 0 {
+		return
+	}
+	attempts := 0
+	if n.Iteration != nil {
+		attempts = *n.Iteration - 1
+	}
+	phase := model.RepairPhaseChecking
+	if entry.Child != nil {
+		if at := slices.IndexFunc(s.Steps, func(c model.Step) bool { return c.ID == entry.Child.StepID }); at > gate {
+			attempts, phase = attempts+1, model.RepairPhaseRepairing
+		}
+	}
+	n.Repair = &nodeRepair{Attempts: min(attempts, b.checkRepair), Budget: b.checkRepair, Phase: phase}
 }
 
 // childSteps are a container's steps, a sub-workflow's loaded from the run's

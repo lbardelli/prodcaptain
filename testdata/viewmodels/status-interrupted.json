@@ -214,8 +214,13 @@
           "kind": "loop",
           "label": "checks",
           "state": "interrupted",
-          "iteration": 2,
+          "iteration": 1,
           "budget": 6,
+          "repair": {
+            "attempts": 1,
+            "budget": 2,
+            "phase": "repairing"
+          },
           "badges": [],
           "actions": []
         },
@@ -226,11 +231,6 @@
           "kind": "builtin",
           "label": "run-checks",
           "state": "done",
-          "repair": {
-            "attempts": 1,
-            "budget": 3,
-            "phase": "repairing"
-          },
           "badges": [
             "checks.run"
           ],

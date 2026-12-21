@@ -440,13 +440,6 @@
             "run_id": "run-failed-terminal",
             "actions": [
               {
-                "id": "resume",
-                "argv": [
-                  "resume",
-                  "run-failed-terminal"
-                ]
-              },
-              {
                 "id": "rerun",
                 "argv": [
                   "rerun",

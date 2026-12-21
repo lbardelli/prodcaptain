@@ -15,9 +15,13 @@
     "dir": "/fixture/home/.prodcaptain/runs/sample/run-failed-terminal",
     "status": "failed",
     "reason": "the review cycle's budget is spent with accepted findings open",
+    "park": {
+      "kind": "terminal",
+      "step": "implement",
+      "reason": "the step is interactive"
+    },
     "step": "implement",
     "actions": [
-      "resume",
       "rerun",
       "abandon"
     ],
@@ -87,13 +91,6 @@
       "workflows/run-skill-v1.0.yaml": "21e362906ed436269bed2f4448bf251ee1d8dea0fe7dc7d0dbe4c747fa3cbc35"
     },
     "allowed": [
-      {
-        "id": "resume",
-        "argv": [
-          "resume",
-          "run-failed-terminal"
-        ]
-      },
       {
         "id": "rerun",
         "argv": [

@@ -64,15 +64,22 @@ type Info struct {
 // lock is free and this process holds it, so a driver that ends meanwhile is
 // never seen as one that died.
 func Status(dir string) (Info, error) {
+	info, _, err := Observe(dir)
+	return info, err
+}
+
+// Observe is Status with the state that same observation read, so a caller
+// that shows both, such as the run's graph, shows one moment of the run.
+func Observe(dir string) (Info, model.RunState, error) {
 	run, err := ReadRun(dir)
 	if err != nil {
-		return Info{}, err
+		return Info{}, model.RunState{}, err
 	}
 	s, err := observe(dir)
 	if err != nil {
-		return Info{}, err
+		return Info{}, model.RunState{}, err
 	}
-	return describe(run, dir, s), nil
+	return describe(run, dir, s), s.state, nil
 }
 
 // observation is what a run's folder says at one moment: its state, its closed
@@ -107,7 +114,9 @@ func describe(run Run, dir string, s observation) Info {
 	case l.Status == model.StatusStopped:
 		info.Status, info.Park = Stopped, l.Park
 	case l.Status == model.StatusFailed:
-		info.Status = Failed
+		// A failed run keeps the park it failed at, as a stopped one does:
+		// at an interactive step, resume can't drive it (checkDrivable).
+		info.Status, info.Park = Failed, l.Park
 		if l.StatusReason == "" { // else the driver could not start the run
 			info.Next = s.state.FailureNext
 		}

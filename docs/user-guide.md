@@ -511,13 +511,13 @@ A run shows one status, and the actions it allows:
 | `approval`, `form`, `blocked`, `quota` | it is parked, waiting for you; `status` gives the reason and the next action | `resume`, `stop`, `abandon` |
 | `terminal` | it is parked at an interactive step, which needs a terminal | `stop`, `abandon` |
 | `stopped` | you stopped it | `resume`, `rerun`, `abandon`; at an interactive step, `rerun`, `abandon` |
-| `failed` | a step failed; `status` gives the reason and, when ProdCaptain knows it, the next action | `resume`, `rerun`, `abandon` |
+| `failed` | a step failed; `status` gives the reason and, when ProdCaptain knows it, the next action | `resume`, `rerun`, `abandon`; at an interactive step, `rerun`, `abandon` |
 | `completed` | it finished | `rerun` |
 | `abandoned` | you abandoned it | `rerun` |
 
 The `approve` and `answer` commands, and `resume --attach` for a `terminal` park, come in later stages.
 
-**The run's graph.** `--graph` adds every step of the run's workflow, its sub-workflows included, one line each: `done`, `pending`, or, for the step the run is at and the parts of the workflow it is in, the run's status. With `--json` the result also holds `graph`, its `nodes` and `edges`, and `allowed`, the actions the run allows now, each as the command that does it (`"argv": ["resume", "<run>"]`). A node names its path (`review/challenge`), parent, kind and role. A loop the run is in gives its pass, from 1, against its `budget`, and a check being repaired its `repair` attempts against their budget. A read-only node the run can go back to now (see `resume --from` below) offers `resume <run> --from <node>`.
+**The run's graph.** `--graph` adds every step of the run's workflow, its sub-workflows included, one line each: `done`, `pending`, or, for the step the run is at and the parts of the workflow it is in, the run's status. With `--json` the result also holds `graph`, its `nodes` and `edges`, and `allowed`, the actions the run allows now, each as the command that does it (`"argv": ["resume", "<run>"]`). A node names its path (`review/challenge`), parent, kind and role. A step the run has completed shows `done`, even when the run stopped right after it. A loop the run is in gives its pass, from 1, against its `budget`; a check loop also gives its `repair` attempts so far against the run's `budgets.check_repair`. A read-only node the run can go back to now (see `resume --from` below) offers `resume <run> --from <node>`.
 
 ### Stopping, resuming, re-running and abandoning
 

@@ -51,9 +51,13 @@
       "dir": "/fixture/home/.prodcaptain/runs/sample/run-failed-terminal",
       "status": "failed",
       "reason": "the review cycle's budget is spent with accepted findings open",
+      "park": {
+        "kind": "terminal",
+        "step": "implement",
+        "reason": "the step is interactive"
+      },
       "step": "implement",
       "actions": [
-        "resume",
         "rerun",
         "abandon"
       ]
