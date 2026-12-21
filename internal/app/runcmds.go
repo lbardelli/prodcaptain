@@ -555,7 +555,9 @@ func runError(err error, id string) error {
 		return &Error{Kind: KindInvalidInput, Message: err.Error() + ": it runs in a terminal", Next: "prodcaptain resume " + id + " --attach"}
 	case errors.Is(err, runs.ErrNoTerminal):
 		return &Error{Kind: KindInvalidInput, Message: err.Error(), Next: "prodcaptain resume " + id + " --attach"}
-	case errors.Is(err, runs.ErrNotAtTerminal), errors.Is(err, runs.ErrStepNotRun):
+	case errors.Is(err, runs.ErrStepNotRun):
+		return &Error{Kind: KindInvalidInput, Message: err.Error(), Next: "prodcaptain resume " + id + " --attach"}
+	case errors.Is(err, runs.ErrNotAtTerminal), errors.Is(err, runs.ErrStepPassed):
 		return &Error{Kind: KindInvalidInput, Message: err.Error(), Next: "prodcaptain resume " + id}
 	case errors.Is(err, fs.ErrNotExist):
 		return &Error{Kind: KindRunNotFound, Message: err.Error(), Next: "prodcaptain runs"}

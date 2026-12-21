@@ -98,7 +98,8 @@ const launchEnd = "--- end of launch ---\n"
 // with SESSION replaced by its session, to the status-line command its
 // --settings name, as Claude's status line does. Then it ends the step as its
 // prompt says, with the command it names, and runs its Stop hook,
-// turn-committed; unless $stub/no-complete exists, when it just exits.
+// turn-committed; unless $stub/no-complete exists, when it just exits, or
+// $stub/hang exists, when it makes $stub/hung and waits until it is ended.
 const claudeStub = `#!/bin/sh
 stub=%s
 case "$1" in
@@ -130,6 +131,7 @@ if ! printf '%%s\n' "$args" | grep -qx -- -p; then
     [ -e "$payload" ] && sed "s/SESSION/$session/" "$payload" | eval "$statusline"
   done
   [ -e "$stub/no-complete" ] && exit 0
+  if [ -e "$stub/hang" ]; then : > "$stub/hung"; while :; do sleep 1; done; fi
   complete=$(printf '%%s\n' "$args" | sed -n 's/.*You MUST run the absolute path command .\(.*\). with your shell tool.*/\1/p')
   eval "$complete" && eval "${complete%% step complete} internal turn-committed"
   exit

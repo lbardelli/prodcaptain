@@ -25,9 +25,15 @@ var (
 	// the interactive agent needs one.
 	ErrNoTerminal = errors.New("resume --attach runs the interactive step in this terminal, and standard input is not a terminal")
 	// ErrStepNotRun ends an attach whose interactive step did not run to its
-	// completion: the agent ended without `prodcaptain step complete`, the step
-	// failed or was stopped, or the run never reached it. No driver starts.
+	// completion: the agent ended without `prodcaptain step complete`, or the
+	// step failed or was stopped, as when its terminal closed. The run keeps
+	// its terminal park, so the next resume --attach runs the step again. No
+	// driver starts.
 	ErrStepNotRun = errors.New("the interactive step did not complete")
+	// ErrStepPassed ends an attach whose run went past its interactive step
+	// without running it: a condition skipped it, or a loop ended before it.
+	// The run is stopped there, and a plain resume continues it.
+	ErrStepPassed = errors.New("the run went past the interactive step without running it")
 )
 
 // stdinIsTerminal reports whether this process's standard input is a
@@ -50,8 +56,8 @@ var stdinIsTerminal = func() bool { return isatty.IsTerminal(os.Stdin.Fd()) }
 //
 // Its engine output goes to the run's driver.log, so the agent has the
 // terminal; out gets what it did. A step that did not complete leaves the run
-// stopped or failed there, and no driver starts: Resume parks it at the
-// step again, so a terminal opens for it again.
+// stopped or failed there, still parked at the step, and no driver starts:
+// Resume opens a terminal for it again (J8.3).
 func Attach(dir string, out io.Writer) (Info, error) {
 	info, err := Status(dir)
 	if err != nil {
@@ -80,7 +86,7 @@ func Attach(dir string, out io.Writer) (Info, error) {
 	defer func() { _ = log.Close() }()
 	ctx, stop := engine.ShutdownSignalContext()
 	defer stop()
-	s, err := execute(ctx, dir, seen, log, nil, &attachment{step: step})
+	s, err := execute(ctx, dir, seen, log, nil, &attachment{park: *info.Park})
 	if err != nil {
 		return info, err
 	}
@@ -88,8 +94,14 @@ func Attach(dir string, out io.Writer) (Info, error) {
 	if err != nil {
 		return now, err
 	}
-	if !s.UntilRan {
-		return now, fmt.Errorf("%w: step %s of run %s did not complete, and the run is %s; run prodcaptain resume %s to run it again", ErrStepNotRun, step, info.ID, now.Status, info.ID)
+	switch {
+	case s.UntilRan:
+	case now.Park != nil && now.Park.Kind == model.ParkTerminal:
+		return now, fmt.Errorf("%w: step %s of run %s did not complete, and the run is %s at it; run prodcaptain resume %s --attach in a terminal to run it again", ErrStepNotRun, step, info.ID, now.Status, info.ID)
+	case now.Park != nil:
+		return now, fmt.Errorf("%w: step %s of run %s did not complete, and the run is %s: %s", ErrStepNotRun, step, info.ID, now.Status, now.Park.Reason)
+	default:
+		return now, fmt.Errorf("%w: run %s is %s after step %s; run prodcaptain resume %s to continue it", ErrStepPassed, info.ID, now.Status, step, info.ID)
 	}
 	fmt.Fprintf(out, "prodcaptain: run %s: step %s completed\n", info.ID, step)
 	if !s.UntilRemaining {
@@ -146,20 +158,40 @@ func checkAttachable(run Run, dir, seen, path string) error {
 	return nil
 }
 
-// finishAttach records how an attach ended, under the run lock. An attach
-// stops after its step (E3), so a run with steps left is never recorded
-// completed: it is stopped there, with what continues it. Every other end is
-// recorded as the driver records it (finish).
-func finishAttach(dir, runID, step string, s runner.PostFinalizationSummary) error {
-	if !s.UntilRemaining || s.Park != nil {
+// finishAttach records how an attach from park ended, under the run lock.
+//   - A park of the run's own, such as quota, and a run that completed, are
+//     recorded as the driver records them (finish).
+//   - A run that stopped after the step (E3) with steps left is never
+//     recorded completed: it is stopped there, with what continues it.
+//   - A step that did not complete, because the agent ended without
+//     `prodcaptain step complete` or the step failed or was stopped, as when its
+//     terminal closed, leaves the run stopped or failed at the step, still
+//     parked there: one Resume opens a terminal for it again (J8.3).
+func finishAttach(dir, runID string, park model.Park, s runner.PostFinalizationSummary) error {
+	switch {
+	case s.Park != nil, s.Result == runner.ResultSuccess && !s.UntilRemaining:
 		return finish(dir, runID, s)
+	case s.Result == runner.ResultSuccess:
+		reason := "resume --attach ran step " + park.Step + "; the run's driver continues it"
+		if !s.UntilRan {
+			reason = "the run went past step " + park.Step + " without running it; run prodcaptain resume " + runID + " to continue it"
+		}
+		return stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
+			l.Driver, l.Park = nil, nil
+			l.Status, l.StatusReason = model.StatusStopped, reason
+		})
 	}
-	reason := "resume --attach ran step " + step + "; the run's driver continues it"
-	if !s.UntilRan {
-		reason = "resume --attach stopped without completing step " + step + "; run prodcaptain resume " + runID + " to run it again"
+	if err := finish(dir, runID, s); err != nil {
+		return err
 	}
 	return stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
-		l.Driver, l.Park = nil, nil
-		l.Status, l.StatusReason = model.StatusStopped, reason
+		if l.Park != nil {
+			return // a park finish recorded, such as quota
+		}
+		kept := park
+		l.Park = &kept
+		if l.Status == model.StatusStopped {
+			l.StatusReason = "step " + park.Step + " did not complete in resume --attach; run prodcaptain resume " + runID + " --attach in a terminal to run it again"
+		}
 	})
 }

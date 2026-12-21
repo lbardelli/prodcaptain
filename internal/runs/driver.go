@@ -77,8 +77,9 @@ func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock f
 // the interactive step the run is parked at, in this process's terminal, and
 // stops after it (E3).
 type attachment struct {
-	// step is the path of step IDs of the step the run is parked at.
-	step string
+	// park is the terminal park the run waits at: its step is the path of
+	// step IDs of the interactive step.
+	park model.Park
 }
 
 // execute runs the run in dir, as its detached driver when at is nil, which
@@ -98,7 +99,7 @@ func execute(ctx context.Context, dir, seen string, out io.Writer, beforeLock fu
 	}
 	check := func() error { return checkDrivable(run, dir, seen) }
 	if at != nil {
-		check = func() error { return checkAttachable(run, dir, seen, at.step) }
+		check = func() error { return checkAttachable(run, dir, seen, at.park.Step) }
 	}
 	if err := check(); err != nil {
 		return summary, refuse(run, dir, seen, err, at)
@@ -159,7 +160,7 @@ func execute(ctx context.Context, dir, seen string, out io.Writer, beforeLock fu
 		PostFinalizationHook: func(s runner.PostFinalizationSummary) error {
 			summary = s
 			if at != nil {
-				finishErr = finishAttach(dir, run.ID, at.step, s)
+				finishErr = finishAttach(dir, run.ID, at.park, s)
 			} else {
 				finishErr = finish(dir, run.ID, s)
 			}
@@ -191,7 +192,7 @@ func execute(ctx context.Context, dir, seen string, out io.Writer, beforeLock fu
 		},
 	}
 	if at != nil {
-		opts.Until = at.step
+		opts.Until = at.park.Step
 	}
 	if beforeLock != nil {
 		beforeLock()

@@ -7,8 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -67,6 +65,13 @@ type attached struct {
 // its standard input and outputs. It waits for it to exit.
 func (p *project) attach(t *testing.T, id string) attached {
 	t.Helper()
+	return p.attachHangingUp(t, id, "")
+}
+
+// attachHangingUp is attach, which closes the terminal, as closing its
+// window does, once the file hangup exists; "" never closes it.
+func (p *project) attachHangingUp(t *testing.T, id, hangup string) attached {
+	t.Helper()
 	controller, terminal := openPTY(t)
 	self, err := os.Executable()
 	if err != nil {
@@ -96,6 +101,18 @@ func (p *project) attach(t *testing.T, id string) attached {
 		t.Fatal(err)
 	}
 	_ = terminal.Close()
+	if hangup != "" {
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+			if _, err := os.Stat(hangup); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				_ = cmd.Process.Kill()
+				t.Fatalf("%s never appeared", hangup)
+			}
+		}
+		_ = controller.Close()
+	}
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
 	var waitErr error
@@ -123,6 +140,11 @@ func openPTY(t *testing.T) (controller, terminal *os.File) {
 	t.Helper()
 	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// Non-blocking, so the runtime poller reads it and a Close takes effect
+	// at once, as a terminal window's does, even while a Read waits.
+	if err := unix.SetNonblock(fd, true); err != nil {
 		t.Fatal(err)
 	}
 	controller = os.NewFile(uintptr(fd), "/dev/ptmx")
@@ -173,6 +195,62 @@ func driverLog(t *testing.T, r runs.Info) string {
 	return string(data)
 }
 
+// terminalSpec is what resume --json answers on the run: the arguments and
+// folder of the terminal it opens, or none when it answers with no terminal.
+func (p *project) terminalSpec(t *testing.T, id string) (args string, cwd string) {
+	t.Helper()
+	var spec struct {
+		Result struct {
+			Terminal *struct {
+				ShellArgs []string `json:"shellArgs"`
+				Cwd       string   `json:"cwd"`
+			} `json:"terminal"`
+		} `json:"result"`
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, "resume", id, "--json") // #nosec G204 -- this test binary, as prodcaptain
+	cmd.Dir, cmd.Env = p.worktree, p.env
+	out, _ := cmd.Output()
+	if err := json.Unmarshal(out, &spec); err != nil || spec.Result.Terminal == nil {
+		return "", ""
+	}
+	return strings.Join(spec.Result.Terminal.ShellArgs, " "), spec.Result.Terminal.Cwd
+}
+
+// stepSessions are the run's executions, from its metrics: the number of
+// them, and the execution each step last succeeded in, by step ID.
+func stepSessions(t *testing.T, r runs.Info) (int, map[string]string, metrics.Artifact) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(r.Dir, metrics.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var artifact metrics.Artifact
+	if err := json.Unmarshal(data, &artifact); err != nil {
+		t.Fatal(err)
+	}
+	session := map[string]string{}
+	for _, s := range artifact.Steps {
+		if s.Outcome == "success" {
+			session[s.ID] = s.ExecutionSessionID
+		}
+	}
+	return len(artifact.Sessions), session, artifact
+}
+
+// ranAlone fails unless implement succeeded in an execution of its own, the
+// attach's, and the steps after it in another, the driver's.
+func ranAlone(t *testing.T, session map[string]string) {
+	t.Helper()
+	if attach := session["implement"]; attach == "" || session["guard-before"] == attach || session["guard-after"] == attach ||
+		session["handoff"] == attach || session["handoff"] != session["guard-after"] {
+		t.Errorf("the steps ran in the executions %v; want implement alone in the attach, and the steps after it in the driver", session)
+	}
+}
+
 // interactiveLaunches are the provider's agent launches that ran in a
 // terminal, with no -p (Claude) or --no-alt-screen (Codex).
 func (p *project) interactiveLaunches(t *testing.T, provider string) []string {
@@ -206,23 +284,8 @@ func TestAttachRunsOneNestedStep(t *testing.T) {
 	}
 	r := interactiveRun(t, p)
 
-	var spec struct {
-		Result struct {
-			Terminal struct {
-				ShellArgs []string `json:"shellArgs"`
-				Cwd       string   `json:"cwd"`
-			} `json:"terminal"`
-		} `json:"result"`
-	}
-	self, _ := os.Executable()
-	cmd := exec.Command(self, "resume", r.ID, "--json") // #nosec G204 -- this test binary, as prodcaptain
-	cmd.Dir, cmd.Env = p.worktree, p.env
-	out, err := cmd.Output()
-	if err != nil || json.Unmarshal(out, &spec) != nil {
-		t.Fatalf("resume --json = %s, %v; want a terminal spec", out, err)
-	}
-	if got := strings.Join(spec.Result.Terminal.ShellArgs, " "); got != "resume "+r.ID+" --attach" || spec.Result.Terminal.Cwd != p.worktree {
-		t.Fatalf("the terminal runs %q in %s; want resume %s --attach in the worktree %s", got, spec.Result.Terminal.Cwd, r.ID, p.worktree)
+	if args, cwd := p.terminalSpec(t, r.ID); args != "resume "+r.ID+" --attach" || cwd != p.worktree {
+		t.Fatalf("the terminal runs %q in %s; want resume %s --attach in the worktree %s", args, cwd, r.ID, p.worktree)
 	}
 
 	a := p.attach(t, r.ID)
@@ -247,31 +310,16 @@ func TestAttachRunsOneNestedStep(t *testing.T) {
 
 	// Three executions: the driver that parked the run, the attach that ran
 	// the step and stopped after it, and the driver that ran the rest.
-	data, err := os.ReadFile(filepath.Join(r.Dir, metrics.FileName))
-	if err != nil {
-		t.Fatal(err)
+	executions, session, artifact := stepSessions(t, r)
+	if executions != 3 {
+		t.Errorf("the run had %d executions; want 3: the driver, the attach, the driver", executions)
 	}
-	var artifact metrics.Artifact
-	if err := json.Unmarshal(data, &artifact); err != nil {
-		t.Fatal(err)
-	}
-	session := map[string]string{}
+	ranAlone(t, session)
 	var step *metrics.StepRecord
 	for i := range artifact.Steps {
-		s := &artifact.Steps[i]
-		if s.Outcome == "success" {
-			session[s.ID] = s.ExecutionSessionID
-		}
-		if s.ID == "implement" && s.AgentInvoked && s.Outcome == "success" {
+		if s := &artifact.Steps[i]; s.ID == "implement" && s.AgentInvoked && s.Outcome == "success" {
 			step = s
 		}
-	}
-	if len(artifact.Sessions) != 3 {
-		t.Errorf("the run had %d executions; want 3: the driver, the attach, the driver", len(artifact.Sessions))
-	}
-	if attach := session["implement"]; attach == "" || session["guard-before"] == attach || session["guard-after"] == attach ||
-		session["handoff"] == attach || session["handoff"] != session["guard-after"] {
-		t.Errorf("the steps ran in the executions %v; want implement alone in the attach, and the steps after it in the driver", session)
 	}
 	if step == nil || step.Usage == nil || step.Usage.Tokens[model.TokenOutput] != 8 {
 		t.Fatalf("the interactive step's metrics are %+v; want its usage, 8 output tokens", step)
@@ -282,48 +330,65 @@ func TestAttachRunsOneNestedStep(t *testing.T) {
 }
 
 // TestAttachStartsDriverAfter: the attach starts the detached driver only
-// once its step ran and completed, then exits, and the driver, another
-// process, finishes the run. An agent that exits without prodcaptain step
-// complete leaves the run stopped at its step with no driver started; resume
-// parks it there again, so its terminal opens again, and a second attach
-// completes it.
+// once its step ran and completed, then exits, and the driver, an execution
+// of its own, finishes the run. An attach whose step did not complete, because
+// the agent exited without prodcaptain step complete or its terminal closed,
+// starts no driver and leaves the run at the step, still parked there: one
+// Resume, resume --json, opens its terminal again (J8.3).
 func TestAttachStartsDriverAfter(t *testing.T) {
 	t.Parallel()
 	p := interactiveProject(t, "")
 	r := interactiveRun(t, p)
+	terminal := "resume " + r.ID + " --attach"
 
-	write(t, filepath.Join(p.stub, "no-complete"), "", 0o600)
+	for _, c := range []struct {
+		name, file, hangup string
+		status             string
+	}{
+		{"the agent exits without step complete", "no-complete", "", runs.Stopped},
+		{"the terminal closes before the step completes", "hang", filepath.Join(p.stub, "hung"), runs.Stopped},
+	} {
+		write(t, filepath.Join(p.stub, c.file), "", 0o600)
+		a := p.attachHangingUp(t, r.ID, c.hangup)
+		if err := os.Remove(filepath.Join(p.stub, c.file)); err != nil {
+			t.Fatal(err)
+		}
+		var exit *exec.ExitError
+		if c.hangup == "" && (!errors.As(a.err, &exit) || !strings.Contains(a.output, "did not complete") || !strings.Contains(a.output, terminal)) {
+			t.Fatalf("%s: attach = %v; want a failure naming %s; printed:\n%s", c.name, a.err, terminal, a.output)
+		}
+		if a.err == nil || strings.Contains(a.output, "continues in its driver") {
+			t.Fatalf("%s: attach = %v; want a failure and no driver; printed:\n%s", c.name, a.err, a.output)
+		}
+		now, err := runs.Status(r.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want(t, now, c.status, "interactive/implement", "")
+		if now.Park == nil || now.Park.Kind != model.ParkTerminal || now.Park.Next != "prodcaptain "+terminal {
+			t.Fatalf("%s: the run keeps the park %+v; want the terminal park at its step", c.name, now.Park)
+		}
+		if log := driverLog(t, r); strings.Contains(log, `stopped after step "interactive/implement"`) {
+			t.Fatalf("%s: the attach stopped after its step, which never completed:\n%s", c.name, log)
+		}
+		// One Resume opens the terminal at the same step.
+		if args, cwd := p.terminalSpec(t, r.ID); args != terminal || cwd != p.worktree {
+			t.Fatalf("%s: resume --json opens %q in %q; want %s in the worktree", c.name, args, cwd, terminal)
+		}
+	}
+
 	a := p.attach(t, r.ID)
-	var exit *exec.ExitError
-	if !errors.As(a.err, &exit) || !strings.Contains(a.output, "did not complete") || strings.Contains(a.output, "continues in its driver") {
-		t.Fatalf("an attach whose agent never completed = %v; want a failure and no driver; printed:\n%s", a.err, a.output)
-	}
-	now, err := runs.Status(r.Dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want(t, now, runs.Stopped, "interactive/implement", "")
-	if log := driverLog(t, r); strings.Contains(log, "builtin handoff.validate") || strings.Contains(log, "builtin guard.no_git_moves (after)") {
-		t.Fatalf("a step after the interactive one ran:\n%s", log)
-	}
-
-	again := p.ok(t, "resume", r.ID, "--wait").Result.Info
-	want(t, again, string(model.ParkTerminal), "interactive/implement", "is interactive")
-
-	if err := os.Remove(filepath.Join(p.stub, "no-complete")); err != nil {
-		t.Fatal(err)
-	}
-	a = p.attach(t, r.ID)
-	m := regexp.MustCompile(`continues in its driver \(PID (\d+)\)`).FindStringSubmatch(a.output)
-	if a.err != nil || m == nil {
+	if a.err != nil || !strings.Contains(a.output, "continues in its driver") {
 		t.Fatalf("resume --attach = %v; want it to start the driver; printed:\n%s", a.err, a.output)
 	}
-	if pid, _ := strconv.Atoi(m[1]); pid == a.pid || pid <= 0 {
-		t.Fatalf("the driver's PID is %d, the attach's %d; want a process of its own", pid, a.pid)
-	}
 	want(t, settled(t, r), runs.Completed, "", "")
-	if n := len(p.interactiveLaunches(t, "claude")); n != 2 {
-		t.Fatalf("claude ran %d times in a terminal; want twice, once per attach", n)
+	executions, session, _ := stepSessions(t, r)
+	if executions != 5 {
+		t.Errorf("the run had %d executions; want 5: the driver, three attaches, the driver", executions)
+	}
+	ranAlone(t, session)
+	if n := len(p.interactiveLaunches(t, "claude")); n != 3 {
+		t.Fatalf("claude ran %d times in a terminal; want three times, once per attach", n)
 	}
 }
 

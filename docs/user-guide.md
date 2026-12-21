@@ -402,7 +402,7 @@ With `class=interactive`, the skill runs as your `implementer` role, as in the e
 3. When you and the agent agree that the step is done, the agent runs `prodcaptain step complete` (see [Commands you don't run yourself](#commands-you-dont-run-yourself)). ProdCaptain waits until the agent's turn is saved, records the step's usage, and stops after that one step.
 4. Only when the step completed does the command start the run's driver in the background for the rest: the git check, the handoff and the summary, as in the edit class. Then it exits, and you can close the terminal.
 
-If the agent exits before it runs `prodcaptain step complete`, or you close the terminal, the step has not completed: the command says so, starts no driver, and the run shows `stopped` (or `failed`) at that step. `prodcaptain resume <run>` parks it at the step again, and `prodcaptain resume <run> --attach` runs the step again, in a new session; the edits the agent had made are still in the checkout.
+If the agent exits before it runs `prodcaptain step complete`, or you close the terminal, the step has not completed: the command says so, starts no driver, and the run shows `stopped` (or `failed`) at that step, still waiting there. `prodcaptain resume <run> --attach`, in a terminal, runs the step again, in a new session, and so does Resume in VS Code, which opens that terminal; the edits the agent had made are still in the checkout. Should the command itself be killed before it records the end, the run shows `interrupted`: `prodcaptain resume <run>` parks it at the step again first.
 
 `resume --attach` takes no other option. It refuses a run that is not waiting at an interactive step, and one whose standard input is not a terminal.
 
