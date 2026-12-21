@@ -251,6 +251,20 @@ func TestUnusedCLIsCheck(t *testing.T) {
 			t.Errorf("pins %s: %+v; want a warning naming the run and its pins, fixed by prodcaptain abandon %s", name, r, run.ID)
 		}
 	}
+	// Pins that fail to read for another reason, here a folder in their
+	// place, may be intact once read again: no abandon or stop, and the
+	// warning names the error with the filesystem fix (R6-2).
+	if err := os.Mkdir(pinsFile, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkUnusedCLIs(context.Background(), e); r.Status != StatusWarning || len(r.Problems) != 1 || !strings.Contains(r.Summary, pinsFile) ||
+		strings.HasPrefix(r.Problems[0].Fix, "prodcaptain ") || !strings.HasSuffix(r.Problems[0].Fix, "readable, as the error names") {
+		t.Errorf("pins a folder: %+v; want the filesystem fix, not abandon or stop", r)
+	}
+	if err := os.Remove(pinsFile); err != nil {
+		t.Fatal(err)
+	}
+
 	// While its driver holds its lock the run is running, which abandon
 	// refuses: the fix is to stop it (R4-1). Once the driver ends, as stop
 	// makes it, the fix is abandon again. (The test holds the lock itself,
@@ -294,6 +308,14 @@ func TestSignInCheck(t *testing.T) {
 	}
 	if k := checkAPIKeys(context.Background(), e); k.Status != StatusWarning || len(k.Problems) != 1 || !strings.Contains(k.Summary, "ANTHROPIC_API_KEY") || k.Problems[0].Fix != "unset ANTHROPIC_API_KEY" {
 		t.Errorf("api_keys: %+v; want a warning naming ANTHROPIC_API_KEY, fixed by unsetting it", k)
+	}
+	// A name that isn't a shell identifier, which a launcher other than a
+	// shell can set, is never pasted as shell syntax: the one fix names each
+	// variable to remove (R6-1).
+	odd := func() []string { return []string{"CLAUDE_CODE_USE_X; printf unexpected=1", "OPENAI_API_KEY=k"} }
+	if k := checkAPIKeys(context.Background(), Env{Environ: odd}); k.Status != StatusWarning || len(k.Problems) != 1 ||
+		k.Problems[0].Fix != `remove "CLAUDE_CODE_USE_X; printf unexpected", "OPENAI_API_KEY" from the environment that launches prodcaptain` {
+		t.Errorf("api_keys with a name that isn't a shell identifier: %+v; want one fix naming both variables, with no unset", k)
 	}
 
 	// The status command runs on the CLI a run launches: the pinned build on

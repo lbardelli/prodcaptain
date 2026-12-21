@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"prodcaptain"
@@ -178,10 +179,24 @@ func checkAPIKeys(_ context.Context, e Env) Result {
 	if len(set) == 0 {
 		return ok("no API-billing variable is set")
 	}
+	// unset is a shell command only for names that are shell identifiers. A
+	// name another launcher set that isn't one can't be unset in a shell, and
+	// is never pasted as shell syntax: the one fix then names every variable.
+	fix := "unset " + strings.Join(set, " ")
+	if slices.ContainsFunc(set, func(n string) bool { return !shellName.MatchString(n) }) {
+		quoted := make([]string, len(set))
+		for i, n := range set {
+			quoted[i] = fmt.Sprintf("%q", n)
+		}
+		fix = "remove " + strings.Join(quoted, ", ") + " from the environment that launches prodcaptain"
+	}
 	return problem(StatusWarning,
 		"API-billing variables are set: "+strings.Join(set, ", ")+". Every agent launch refuses them, unless the project's profile sets billing.allow_api_billing, which a project that may bill the API sets instead of unsetting them",
-		"unset "+strings.Join(set, " "))
+		fix)
 }
+
+// shellName is a POSIX shell variable name, which unset takes.
+var shellName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // skillVersion is a skill's version: X.Y.Z.
 var skillVersion = regexp.MustCompile(`^\d+\.\d+\.\d+$`)

@@ -694,9 +694,12 @@ func InUse(home string) (map[string]bool, error) {
 			continue
 		}
 		pins, err := profile.ReadPins(info.Dir)
-		if err != nil && !errors.Is(err, fs.ErrPermission) {
+		var syntaxErr *json.SyntaxError
+		var typeErr *json.UnmarshalTypeError
+		if errors.Is(err, fs.ErrNotExist) || errors.As(err, &syntaxErr) || errors.As(err, &typeErr) {
 			// A missing or invalid pins file: the run can't go on, as
-			// resuming it reads its pins (BadPinsError).
+			// resuming it reads its pins (BadPinsError). Any other read
+			// error, which may pass, keeps its own message and fix.
 			return nil, &BadPinsError{Run: info.ID, File: filepath.Join(info.Dir, profile.PinsFile), Running: info.Status == runs.Running, Err: err}
 		}
 		if err != nil {
