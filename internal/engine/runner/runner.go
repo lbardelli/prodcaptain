@@ -1263,10 +1263,9 @@ func writeStepState(step *model.Step, ctx *model.ExecutionContext, workflow *mod
 
 	// When the loop executor wrote iteration metadata onto ctx.LastSubWorkflowChild
 	// (top-level loop case), promote Iteration onto the top-level NestedStepState
-	// instead of wrapping in a duplicated child entry. Only do this if the stored
-	// StepID matches the step we are writing for and iteration metadata is
-	// present — otherwise the entry is genuinely a nested step whose ID may
-	// happen to match its parent.
+	// instead of wrapping in a duplicated child entry. Only do this for the
+	// step's own loop entry (exec.OwnLoopEntry): any other entry is genuinely a
+	// nested step whose ID may happen to match its parent.
 	//
 	// Note: we intentionally do not clear ctx.LastSubWorkflowChild here. The
 	// mid-step FlushState callback and the post-step write both read it, and
@@ -1274,9 +1273,7 @@ func writeStepState(step *model.Step, ctx *model.ExecutionContext, workflow *mod
 	// mid-step flush consumed it. executeSteps resets the chain at the top of
 	// the next iteration.
 	switch {
-	case ctx.LastSubWorkflowChild != nil &&
-		ctx.LastSubWorkflowChild.StepID == step.ID &&
-		ctx.LastSubWorkflowChild.Iteration != nil:
+	case exec.OwnLoopEntry(step, ctx.LastSubWorkflowChild):
 		iteration = ctx.LastSubWorkflowChild.Iteration
 		loopVar = ctx.LastSubWorkflowChild.LoopVar
 		budget = ctx.LastSubWorkflowChild.Budget

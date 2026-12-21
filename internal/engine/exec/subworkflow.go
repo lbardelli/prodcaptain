@@ -189,7 +189,7 @@ func executeChildSteps(
 		if childCtx.Halt.StopReached() {
 			// The --until leaf has completed (change E3): this step does not
 			// start, and its skip_if is not evaluated. Resume starts it.
-			updateChildProgress(childCtx, workflow.Steps[i].ID, false)
+			updateChildProgress(childCtx, &workflow.Steps[i], false)
 			return OutcomeAborted, nil
 		}
 		skip, skipErr := ShouldSkipStep(workflow.Steps[i].SkipIf, childCtx, workflow.Steps[i].ID)
@@ -205,7 +205,7 @@ func executeChildSteps(
 			continue
 		}
 
-		updateChildProgress(childCtx, workflow.Steps[i].ID, false)
+		updateChildProgress(childCtx, &workflow.Steps[i], false)
 
 		outcome, err := DispatchStep(&workflow.Steps[i], childCtx, runner, glob, log)
 		if err != nil {
@@ -219,7 +219,7 @@ func executeChildSteps(
 		rw, absorbed := AfterStepDispatch(childCtx, workflow.Steps, i, basePath, outcome)
 		if rw.Stopped {
 			childCtx.PropagateFailure()
-			updateChildProgress(childCtx, workflow.Steps[i].ID, false)
+			updateChildProgress(childCtx, &workflow.Steps[i], false)
 			return OutcomeFailed, nil
 		}
 		if rw.Rewound {
@@ -252,12 +252,12 @@ func finishChildStep(childCtx *model.ExecutionContext, step *model.Step, outcome
 	completed := (outcome != OutcomeFailed && outcome != OutcomeAborted) || ClearToleratedFailure(childCtx, step, outcome)
 
 	if outcome == OutcomeAborted {
-		updateChildProgress(childCtx, step.ID, completed)
+		updateChildProgress(childCtx, step, completed)
 		return OutcomeAborted, true
 	}
 
 	recordPreviousStep(childCtx, step, outcome)
-	updateChildProgress(childCtx, step.ID, completed)
+	updateChildProgress(childCtx, step, completed)
 
 	if isBlockingOutcome(childCtx, step, outcome) {
 		childCtx.PropagateFailure()
@@ -270,12 +270,12 @@ func finishChildStep(childCtx *model.ExecutionContext, step *model.Step, outcome
 }
 
 func skipChildStep(childCtx *model.ExecutionContext, step *model.Step) {
-	updateChildProgress(childCtx, step.ID, true)
+	updateChildProgress(childCtx, step, true)
 	emitSkippedChildStep(childCtx, step)
 }
 
-func updateChildProgress(childCtx *model.ExecutionContext, childStepID string, completed bool) {
-	recordChildProgress(childCtx, childStepID, completed)
+func updateChildProgress(childCtx *model.ExecutionContext, child *model.Step, completed bool) {
+	recordChildProgress(childCtx, child, completed)
 	flushChildProgress(childCtx)
 }
 
@@ -292,7 +292,7 @@ func emitSkippedChildStep(childCtx *model.ExecutionContext, step *model.Step) {
 	emitStepEnd(childCtx, prefix, startTime, string(OutcomeSkipped), map[string]any{"skip_if": step.SkipIf}, step)
 }
 
-func recordChildProgress(childCtx *model.ExecutionContext, childStepID string, completed bool) {
+func recordChildProgress(childCtx *model.ExecutionContext, child *model.Step, completed bool) {
 	parent := childCtx.ParentContext
 	if parent == nil {
 		return
@@ -305,7 +305,7 @@ func recordChildProgress(childCtx *model.ExecutionContext, childStepID string, c
 	}
 
 	entry := &model.NestedStepState{
-		StepID:            childStepID,
+		StepID:            child.ID,
 		SessionIDs:        copyMap(childCtx.SessionIDs),
 		SessionProfiles:   copyMap(childCtx.SessionProfiles),
 		CapturedVariables: copyMap(childCtx.CapturedVariables),
@@ -315,12 +315,9 @@ func recordChildProgress(childCtx *model.ExecutionContext, childStepID string, c
 		PreviousStep:      childCtx.PreviousStep,
 		Repair:            childCtx.RepairFrame,
 	}
-	// When the deeper state already describes this same step (e.g. a loop step
-	// that has written its own iteration metadata into childCtx.LastSubWorkflowChild),
-	// promote its Iteration/Child so we do not produce a duplicated wrapper.
-	// Matching IDs alone are insufficient because nested sub-workflows may
-	// legitimately reuse their parent's step ID.
-	if nestedChild != nil && nestedChild.StepID == childStepID && nestedChild.Iteration != nil {
+	// When the deeper state is the child loop step's own entry, promote its
+	// Iteration/Child so we do not produce a duplicated wrapper (OwnLoopEntry).
+	if OwnLoopEntry(child, nestedChild) {
 		entry.Iteration = nestedChild.Iteration
 		entry.LoopVar = nestedChild.LoopVar
 		entry.Budget = nestedChild.Budget

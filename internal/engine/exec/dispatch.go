@@ -59,12 +59,12 @@ func markSkippedLeaf(ctx *model.ExecutionContext, step *model.Step) {
 // child step. Resume then starts the group at that member, and never runs a
 // completed member again (J5.3).
 type groupPosition struct {
-	memberID  string
+	member    *model.Step
 	completed bool
 }
 
-func (p *groupPosition) at(memberID string, completed bool) {
-	p.memberID, p.completed = memberID, completed
+func (p *groupPosition) at(member *model.Step, completed bool) {
+	p.member, p.completed = member, completed
 }
 
 // trackGroupPosition wraps ctx.FlushState so every flush while the group runs
@@ -76,7 +76,7 @@ func trackGroupPosition(ctx *model.ExecutionContext) (*groupPosition, func()) {
 	outerFlush := ctx.FlushState
 	ctx.FlushState = func() {
 		inner := ctx.LastSubWorkflowChild
-		ctx.LastSubWorkflowChild = newIterationBodyEntry(ctx, pos.memberID, pos.completed, inner)
+		ctx.LastSubWorkflowChild = newIterationBodyEntry(ctx, pos.member, pos.completed, inner)
 		if outerFlush != nil {
 			outerFlush()
 		}
@@ -84,7 +84,7 @@ func trackGroupPosition(ctx *model.ExecutionContext) (*groupPosition, func()) {
 	}
 	return pos, func() {
 		ctx.FlushState = outerFlush
-		ctx.LastSubWorkflowChild = newIterationBodyEntry(ctx, pos.memberID, pos.completed, ctx.LastSubWorkflowChild)
+		ctx.LastSubWorkflowChild = newIterationBodyEntry(ctx, pos.member, pos.completed, ctx.LastSubWorkflowChild)
 	}
 }
 
@@ -270,7 +270,7 @@ func executeGroupStep(
 		if ctx.Halt.StopReached() {
 			// The --until leaf has completed (change E3): this member does not
 			// start, and its skip_if is not evaluated. Resume starts it.
-			pos.at(steps[i].ID, false)
+			pos.at(&steps[i], false)
 			ctx.NestingPath = originalNestingPath
 			emitStepEnd(ctx, prefix, startTime, string(OutcomeAborted), nil, step)
 			return OutcomeAborted, nil
@@ -289,11 +289,11 @@ func executeGroupStep(
 			emitSkippedChildStep(ctx, &steps[i])
 			recordPreviousStep(ctx, &steps[i], OutcomeSkipped)
 			markSkippedLeaf(ctx, &steps[i])
-			pos.at(steps[i].ID, true)
+			pos.at(&steps[i], true)
 			flushState(ctx)
 			continue
 		}
-		pos.at(steps[i].ID, false)
+		pos.at(&steps[i], false)
 		// The member's own nested position, if it has one, is written here.
 		ctx.LastSubWorkflowChild = nil
 		outcome, err := DispatchStep(&steps[i], ctx, runner, glob, log)
@@ -333,7 +333,7 @@ func executeGroupStep(
 			emitStepEnd(ctx, prefix, startTime, string(OutcomeFailed), nil, step)
 			return OutcomeFailed, nil
 		}
-		pos.at(steps[i].ID, true)
+		pos.at(&steps[i], true)
 		flushState(ctx)
 		ctx.StepFailure = model.StepFailure{}
 	}

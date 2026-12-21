@@ -13,10 +13,10 @@ const untilPathSeparator = "/"
 
 // validateUntilStep checks that --until names a step. A bare ID names a
 // top-level step. A slash-separated path of step IDs names a nested leaf step
-// (change E3): each segment before the last names a loop or sub-workflow
-// step, and a sub-workflow's file must be a static path. Groups are refused
-// for now (#94): a group with a saved repair frame restarts from its first
-// member on resume, so the leaf would run again.
+// (change E3): each segment before the last names a loop, group or
+// sub-workflow step, and a sub-workflow's file must be a static path. A
+// group with a saved repair frame is refused when resume checks its saved
+// position (nestedUntilCheck).
 func validateUntilStep(workflow *model.Workflow, runDir, workflowFile, until string) error {
 	if until == "" {
 		return nil
@@ -45,10 +45,6 @@ func validateNestedUntil(steps []model.Step, runDir, workflowFile string, path [
 			return fmt.Errorf("--until step %q: a nested --until must name a leaf step, and %q has steps", until, id)
 		case last:
 			return nil
-		case step.Loop == nil && len(step.Steps) > 0:
-			// A group with a saved repair frame restarts from its first member
-			// on resume, so the leaf would run again (#94).
-			return fmt.Errorf("--until step %q: %q is a group, and a nested --until cannot pass through a group yet; name a step inside a loop or sub-workflow", until, id)
 		case len(step.Steps) > 0:
 			steps = step.Steps
 		case step.Workflow != "":
@@ -119,6 +115,9 @@ func nestedUntilCheck(steps []model.Step, runDir, workflowFile string, path []st
 		if saved.Child == nil {
 			return check, nil
 		}
+		if restartsGroup(step, saved) {
+			return check, fmt.Errorf("--until step %q: group %q has a saved repair frame, so resume restarts it from its first member and would run its completed steps again; resume without --until to finish the repair", strings.Join(path, untilPathSeparator), step.ID)
+		}
 		inner := step.Steps
 		if step.Workflow != "" {
 			workflowFile = loader.ResolveRelativeWorkflowPath(workflowFile, step.Workflow)
@@ -145,6 +144,16 @@ func nestedUntilCheck(steps []model.Step, runDir, workflowFile string, path []st
 		}
 	}
 	return check, nil
+}
+
+// restartsGroup reports whether resume restarts the group step from its first
+// member instead of at its saved member: saved, the group's entry, carries
+// the repair frame of the scope the group runs in, and an open frame makes
+// the group start over (exec.resumeGroupAt). The --until leaf would then run
+// again, so attach is refused until the engine can resume at that leaf.
+func restartsGroup(step *model.Step, saved *model.NestedStepState) bool {
+	return step.Loop == nil && step.Workflow == "" && len(step.Steps) > 0 &&
+		saved.Repair != nil && stepIndex(step.Steps, saved.Child.StepID) >= 0
 }
 
 // loopBudget is the number of iterations the saved counted loop runs with. A
