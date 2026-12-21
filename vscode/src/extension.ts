@@ -35,8 +35,9 @@ export interface Api {
   openTerminal(spec: TerminalSpec, runId?: string): vscode.Terminal;
   readonly onDidRefreshRun: vscode.Event<RunRefresh>;
   readonly onWatchLine: vscode.Event<WatchLine>;
-  /** How many reads of `home --json` for the sidebar have started. */
+  /** How many reads of `home --json` for the sidebar have started, and finished. */
   readonly homeReadsStarted: number;
+  readonly homeReadsFinished: number;
   /** Fires after each read of `home --json` for the sidebar, with its start number. */
   readonly onDidReadHome: vscode.Event<number>;
 }
@@ -55,6 +56,7 @@ class Shim implements Api {
   private readonly watchLines = new vscode.EventEmitter<WatchLine>();
   private readonly homeRead = new vscode.EventEmitter<number>();
   private homeReads = 0;
+  private homeReadsDone = 0;
   readonly onDidRefreshRun = this.runRefreshed.event;
   readonly onWatchLine = this.watchLines.event;
   readonly onDidReadHome = this.homeRead.event;
@@ -230,18 +232,38 @@ class Shim implements Api {
     return this.homeReads;
   }
 
+  get homeReadsFinished(): number {
+    return this.homeReadsDone;
+  }
+
+  /**
+   * Reads Home for the sidebar. A read that a later setUp overtook, as when
+   * prodcaptain.path changed while it ran, is dropped, success or failure: it
+   * came from a binary the shim no longer uses.
+   */
   private async readHome(): Promise<void> {
-    if (!this.runner) {
+    const runner = this.runner;
+    if (!runner) {
       return;
     }
+    const generation = this.generation;
     const n = ++this.homeReads;
+    let home: HomeSnapshot | undefined;
+    let message: string | undefined;
     try {
-      const env = await this.runner.run(request('home'));
-      this.sidebar.update(env.result as HomeSnapshot | undefined, env.error ? `${env.error.message}` : undefined);
+      const env = await runner.run(request('home'));
+      home = env.result as HomeSnapshot | undefined;
+      message = env.error?.message;
     } catch (e) {
-      this.sidebar.update(undefined, (e as Error).message);
-      this.log(`home failed: ${(e as Error).message}`);
+      message = (e as Error).message;
+      this.log(`home failed: ${message}`);
     }
+    if (generation === this.generation) {
+      this.sidebar.update(home, message);
+    } else {
+      this.log('dropped a Home read from before prodcaptain was looked for again');
+    }
+    this.homeReadsDone++;
     this.homeRead.fire(n);
   }
 

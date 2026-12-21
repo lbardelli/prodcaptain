@@ -34,6 +34,8 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
   private snapshots = 0;
   /** The number of the snapshot request whose answer was posted last. */
   private postedRequest = 0;
+  /** How many snapshot requests have had their answer, posted or not. */
+  private answered = 0;
   /** Every message posted, for the tests' and the output channel's sake. */
   readonly posted: PanelMessage[] = [];
 
@@ -49,6 +51,11 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
   /** How many snapshot requests have started. */
   get snapshotsStarted(): number {
     return this.snapshots;
+  }
+
+  /** How many snapshot requests have had their answer, posted or not. */
+  get snapshotsFinished(): number {
+    return this.answered;
   }
 
   /** The number of the snapshot request whose answer was posted last. */
@@ -161,6 +168,7 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     } catch (e) {
       m = { type: 'failed', message: (e as Error).message };
     }
+    this.answered++;
     if (n === this.snapshots) {
       this.postedRequest = n;
       await this.post(m);

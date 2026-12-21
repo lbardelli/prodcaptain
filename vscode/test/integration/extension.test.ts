@@ -93,6 +93,39 @@ function readsAfter(a: Api, home: number, panel: number, what: string, ms = 3000
     .finally(() => read.dispose());
 }
 
+/** Waits until no Home read or panel snapshot is running. */
+function idle(a: Api): Promise<unknown> {
+  return until(() => a.homeReadsStarted === a.homeReadsFinished && a.panel.snapshotsStarted === a.panel.snapshotsFinished);
+}
+
+/**
+ * Settles when the next watch line of this type comes, if by then a Home
+ * read numbered above home and a panel snapshot numbered above panel have
+ * both started; fails if either hasn't, or after ms. The shim begins its
+ * reads for the line after this listener runs, so only reads begun before
+ * the line, at the watch's start, count.
+ */
+function startedBeforeLine(a: Api, home: number, panel: number, type: string, what: string, ms = 30000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      line.dispose();
+      reject(new Error(`timed out waiting for ${what}`));
+    }, ms);
+    const line = a.onWatchLine((l) => {
+      if (l.type !== type) {
+        return;
+      }
+      line.dispose();
+      clearTimeout(timer);
+      if (a.homeReadsStarted > home && a.panel.snapshotsStarted > panel) {
+        resolve();
+      } else {
+        reject(new Error(`by ${what}, Home reads started went ${home} → ${a.homeReadsStarted} and panel snapshots ${panel} → ${a.panel.snapshotsStarted}; want both to have gone up when the watch started`));
+      }
+    });
+  });
+}
+
 /** Runs the real binary with argv exactly as given, past the command table. */
 function raw(argv: string[]): Promise<ReturnType<typeof parseEnvelope>> {
   return new Promise((resolve) => {
@@ -168,7 +201,9 @@ describe('extension against a real prodcaptain', function () {
     // again, at the start and again once the new watch's first line says it
     // has noted what is there, so no change in between is lost.
     const first = await until(() => w.pid);
-    let spawnRead = readsAfter(a, a.homeReadsStarted, a.panel.snapshotsStarted, 'the automatic restart');
+    // Nothing is being read, so the reads a watch start asks for begin at once.
+    await idle(a);
+    let spawnRead = startedBeforeLine(a, a.homeReadsStarted, a.panel.snapshotsStarted, 'runs_changed', "the restarted watch's first line");
     let readyRead = readAfterLine(a, 'runs_changed', "the restarted watch's first line");
     process.kill(first, 'SIGKILL');
     const second = await until(() => (w.pid !== undefined && w.pid !== first ? w.pid : undefined));
@@ -177,7 +212,8 @@ describe('extension against a real prodcaptain', function () {
     await readyRead;
 
     // The fix action's restart is read again the same way.
-    spawnRead = readsAfter(a, a.homeReadsStarted, a.panel.snapshotsStarted, 'restartWatch');
+    await idle(a);
+    spawnRead = startedBeforeLine(a, a.homeReadsStarted, a.panel.snapshotsStarted, 'runs_changed', 'the first line of the watch restartWatch started');
     readyRead = readAfterLine(a, 'runs_changed', 'the first line of the watch restartWatch started');
     await vscode.commands.executeCommand('prodcaptain.restartWatch');
     await until(() => (w.pid !== undefined && w.pid !== second ? w.pid : undefined));
@@ -259,5 +295,35 @@ describe('extension against a real prodcaptain', function () {
     assert.equal(r.envelope?.error?.kind, 'run_not_found');
     // A spec that runs anything but this binary is refused.
     assert.throws(() => a.openTerminal({ name: 'x', shellPath: '/bin/sh', shellArgs: [], cwd: '/', env: {} }), /not/);
+  });
+  it('drops a Home read that a failed lookup of prodcaptain overtook', async () => {
+    const a = await api();
+    await a.ready();
+    await idle(a);
+    // A runner whose Home read the test finishes: it stands in for the
+    // binary in use when prodcaptain.path changes while a read runs.
+    let finish!: (e: Envelope) => void;
+    const pending = new Promise<Envelope>((r) => (finish = r));
+    (a as unknown as { runner: unknown }).runner = { binary, run: () => pending };
+    const started = a.homeReadsStarted;
+    void vscode.commands.executeCommand('prodcaptain.refresh');
+    await until(() => a.homeReadsStarted > started);
+    const settings = vscode.workspace.getConfiguration('prodcaptain');
+    try {
+      // prodcaptain.path now names no binary: the sidebar says so.
+      await settings.update('path', '/nonexistent/prodcaptain', vscode.ConfigurationTarget.Global);
+      await until(() => a.sidebar.view?.message?.includes('not an executable file'));
+      const read = next(a.onDidReadHome, 'the overtaken Home read');
+      finish({ v: 1, result: { sidebar: [{ id: 'stale', label: 'stale', kind: 'section', actions: [] }] } });
+      await read;
+      assert.deepEqual(a.sidebar.roots, []);
+      assert.match(a.sidebar.view?.message ?? '', /not an executable file/);
+    } finally {
+      // The fix: clear the setting, and the binary on PATH is found again.
+      await settings.update('path', undefined, vscode.ConfigurationTarget.Global);
+      await until(() => a.runner);
+      assert.equal((await a.ready()).status, 'ok');
+      await until(() => (a.sidebar.roots.length > 0 ? true : undefined));
+    }
   });
 });
