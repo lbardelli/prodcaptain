@@ -1,0 +1,584 @@
+package runs
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"prodcaptain/internal/engine/audit"
+	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/profile"
+)
+
+// watchParentEnv makes the test binary start `prodcaptain watch --json` with
+// fd 3 as its stdin and fd 4 as its stdout, print its PID, then wait to be
+// killed: the parent of a watch that dies.
+const watchParentEnv = "PRODCAPTAIN_TEST_WATCH_PARENT"
+
+// watchParent is the test binary as watchParentEnv makes it.
+func watchParent() int {
+	self, err := os.Executable()
+	if err != nil {
+		fmt.Println(err)
+		return 1
+	}
+	cmd := exec.Command(self, "watch", "--json")
+	cmd.Env = append(os.Environ(), CLIEnv+"=1")
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.NewFile(3, "stdin"), os.NewFile(4, "stdout"), os.Stderr
+	if err := cmd.Start(); err != nil {
+		fmt.Println(err)
+		return 1
+	}
+	fmt.Println(cmd.Process.Pid)
+	time.Sleep(time.Hour)
+	return 0
+}
+
+// watching is a Watch running in this process, looking far more often than
+// the CLI's does.
+type watching struct {
+	lines         chan watchLine
+	folders, logs atomic.Int64 // the looks Watch has ended
+	stdin         *io.PipeWriter
+	done          chan error
+}
+
+func startWatch(t *testing.T, home string) *watching {
+	t.Helper()
+	w := &watching{lines: make(chan watchLine, 1000), done: make(chan error, 1)}
+	stdin, in := io.Pipe()
+	out, written := io.Pipe()
+	w.stdin = in
+	go func() {
+		s := bufio.NewScanner(out)
+		s.Buffer(nil, 1<<20)
+		for s.Scan() {
+			var l watchLine
+			if err := json.Unmarshal(s.Bytes(), &l); err != nil || l.V != 1 {
+				l = watchLine{Type: "not a watch line: " + s.Text()}
+			}
+			w.lines <- l
+		}
+	}()
+	looked := func(folders bool) {
+		if folders {
+			w.folders.Add(1)
+		} else {
+			w.logs.Add(1)
+		}
+	}
+	go func() {
+		w.done <- Watch(WatchOptions{Home: home, Version: 1, Out: written, Stdin: stdin,
+			runsEvery: 20 * time.Millisecond, eventsEvery: 5 * time.Millisecond, looked: looked})
+		_ = written.Close()
+	}()
+	t.Cleanup(func() { _ = in.Close(); <-w.done })
+	return w
+}
+
+// settle waits until Watch has looked at the folders and at the logs twice
+// more, so what was on disk before has been reported.
+func (w *watching) settle(t *testing.T) {
+	t.Helper()
+	folders, logs := w.folders.Load(), w.logs.Load()
+	waitFor(t, "watch to look again", func() bool { return w.folders.Load() >= folders+2 && w.logs.Load() >= logs+2 })
+}
+
+// next is the next line Watch writes that is not of a kind skipped.
+func (w *watching) next(t *testing.T, what string, skipped ...string) watchLine {
+	t.Helper()
+	for deadline := time.After(20 * time.Second); ; {
+		select {
+		case l := <-w.lines:
+			if !slices.Contains(skipped, l.Type) {
+				return l
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
+// only checks that Watch writes nothing more but lines of the kinds allowed,
+// until it has looked again without writing any: a change may take several
+// looks to settle, each reported.
+func (w *watching) only(t *testing.T, after string, allowed ...string) {
+	t.Helper()
+	for {
+		w.settle(t)
+		wrote := false
+		for drained := false; !drained; {
+			select {
+			case l := <-w.lines:
+				if !slices.Contains(allowed, l.Type) {
+					t.Fatalf("after %s, watch wrote %+v; want only %v", after, l, allowed)
+				}
+				wrote = true
+			default:
+				drained = true
+			}
+		}
+		if !wrote {
+			return
+		}
+	}
+}
+
+// quiet checks that Watch writes nothing more.
+func (w *watching) quiet(t *testing.T, after string) { t.Helper(); w.only(t, after) }
+
+// changed waits for a line of kind after what was done, and then for nothing
+// else but the events the change appended.
+func (w *watching) changed(t *testing.T, kind, after string) {
+	t.Helper()
+	if l := w.next(t, kind+" after "+after, WatchRunEvent); l.Type != kind {
+		t.Fatalf("after %s, watch wrote %+v; want %s", after, l, kind)
+	}
+	w.only(t, after, kind, WatchRunEvent)
+}
+
+// events collects the run events Watch writes for each run until each run's
+// events are what its log holds, and fails on any other line.
+func (w *watching) events(t *testing.T, logs map[string]string, got map[string][]string) {
+	t.Helper()
+	ids := map[string]string{} // run ID -> folder
+	for dir := range logs {
+		r, err := ReadRun(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[r.ID] = dir
+	}
+	for {
+		done := true
+		for dir, want := range logs {
+			if strings.Join(got[dir], "") != want {
+				done = false
+			}
+		}
+		if done {
+			return
+		}
+		l := w.next(t, "the runs' events")
+		switch dir, ok := ids[l.RunID]; {
+		case l.Type == WatchRunsChanged:
+		case l.Type != WatchRunEvent || !ok:
+			t.Fatalf("watch wrote %+v; want an event of %v", l, ids)
+		default:
+			got[dir] = append(got[dir], string(l.Event)+"\n")
+		}
+	}
+}
+
+func readLog(t *testing.T, dir string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, audit.EventsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func appendLog(t *testing.T, dir, text string) {
+	t.Helper()
+	f, err := os.OpenFile(filepath.Join(dir, audit.EventsFile), os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(text); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// gated is a run of the gate flow with its own gate and output, in f's home.
+func (f fixture) gated(t *testing.T, name string) (dir, gate string) {
+	t.Helper()
+	files := t.TempDir()
+	gate = filepath.Join(files, "gate")
+	return f.create(t, gateFlow(name), map[string]string{"gate": gate, "out": filepath.Join(files, "out")}), gate
+}
+
+// ADR-006: runs_changed when a run is created, changes status, loses its
+// driver, is abandoned or is removed; nothing while nothing changes.
+func TestWatchRunsChanged(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	w := startWatch(t, f.home) // the home doesn't exist yet
+	w.quiet(t, "start")
+
+	dir, gate := f.gated(t, "a")
+	w.changed(t, WatchRunsChanged, "a run was created")
+	info, err := Launch(dir, LaunchOptions{Wait: true})
+	wantStatus(t, info, err, string(model.ParkBlocked))
+	w.changed(t, WatchRunsChanged, "the run parked")
+	w.quiet(t, "the run parked")
+
+	// A driver that dies changes nothing on disk.
+	long := f.create(t, `name: flow
+params:
+  - name: gate
+  - name: out
+steps:
+  - id: long
+    command: "[ -f {{gate}} ] || sleep 60"
+`, nil)
+	w.changed(t, WatchRunsChanged, "a second run was created")
+	info, err = Launch(long, LaunchOptions{})
+	wantStatus(t, info, err, Running)
+	waitFor(t, "the step's group to be recorded", func() bool { return len(lifecycle(t, long).Groups) == 1 })
+	group := lifecycle(t, long).Groups[0]
+	t.Cleanup(func() { _ = syscall.Kill(-group.PGID, syscall.SIGKILL) })
+	w.changed(t, WatchRunsChanged, "the driver started")
+	if err := syscall.Kill(info.PID, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	w.changed(t, WatchRunsChanged, "the driver died")
+	info, err = Status(long)
+	wantStatus(t, info, err, Interrupted)
+
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err = Resume(dir, LaunchOptions{Wait: true})
+	wantStatus(t, info, err, Completed)
+	w.changed(t, WatchRunsChanged, "the run completed")
+	if _, err := Abandon(long); err != nil {
+		t.Fatal(err)
+	}
+	w.changed(t, WatchRunsChanged, "a run was abandoned")
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	w.changed(t, WatchRunsChanged, "a run was removed")
+	w.quiet(t, "a run was removed")
+}
+
+// ADR-006: a run_event for each event a run that has not ended appends, in
+// its order, as the log has it; the events already there when watch starts,
+// and those of an ended run, are not reported; a line is reported once whole.
+func TestWatchTailsEveryUnendedRun(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	before, gate := f.gated(t, "before")
+	info, err := Launch(before, LaunchOptions{Wait: true})
+	wantStatus(t, info, err, string(model.ParkBlocked))
+	ended, endedGate := f.gated(t, "ended")
+	if err := os.WriteFile(endedGate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err = Launch(ended, LaunchOptions{Wait: true})
+	wantStatus(t, info, err, Completed)
+	had := readLog(t, before)
+
+	w := startWatch(t, f.home)
+	w.quiet(t, "start")
+
+	// Two runs at once: one that was there, and one created since, whose
+	// whole log is reported.
+	after, _ := f.gated(t, "after")
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	beforeDone := make(chan error, 1)
+	go func() {
+		info, err := Resume(before, LaunchOptions{Wait: true})
+		wantStatusErr(info, err, Completed, beforeDone)
+	}()
+	info, err = Launch(after, LaunchOptions{Wait: true})
+	wantStatus(t, info, err, string(model.ParkBlocked))
+	if err := <-beforeDone; err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	w.events(t, map[string]string{before: strings.TrimPrefix(readLog(t, before), had), after: readLog(t, after)}, got)
+	if len(got[before]) == 0 || len(got[after]) == 0 {
+		t.Fatalf("events %v; want some of each run", got)
+	}
+	for _, line := range got[after] {
+		var e struct {
+			Seq  int64  `json:"seq"`
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal([]byte(line), &e); err != nil || e.Seq == 0 || e.Type == "" {
+			t.Errorf("event %q is not the log's line: %v", line, err)
+		}
+	}
+	w.only(t, "the runs' events", WatchRunsChanged)
+
+	// The completed runs are ended: what their logs get is not reported.
+	appendLog(t, before, `{"seq":1000,"type":"late"}`+"\n")
+	appendLog(t, ended, `{"seq":1000,"type":"late"}`+"\n")
+	w.quiet(t, "an ended run's log grew")
+
+	// A line is reported once whole; a line that isn't JSON is not.
+	appendLog(t, after, `{"seq":1000,`)
+	w.quiet(t, "half a line")
+	appendLog(t, after, `"type":"whole"}`+"\nnot json\n")
+	if l := w.next(t, "the whole line"); l.Type != WatchRunEvent || string(l.Event) != `{"seq":1000,"type":"whole"}` {
+		t.Fatalf("watch wrote %+v; want the whole line as an event", l)
+	}
+	w.quiet(t, "a line that isn't JSON")
+}
+
+func wantStatusErr(info Info, err error, status string, done chan<- error) {
+	if err == nil && info.Status != status {
+		err = fmt.Errorf("status %q, want %q", info.Status, status)
+	}
+	done <- err
+}
+
+// ADR-006: config_changed when the settings file is created, changed or
+// removed, and not when another file of the home changes.
+func TestWatchConfigChanged(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	w := startWatch(t, home)
+	w.quiet(t, "start")
+	if err := profile.Set(home, "roles.implementer.effort", "high"); err != nil {
+		t.Fatal(err)
+	}
+	w.changed(t, WatchConfigChanged, "the settings were created")
+	if err := profile.Set(home, "roles.implementer.effort", "low"); err != nil {
+		t.Fatal(err)
+	}
+	w.changed(t, WatchConfigChanged, "a setting changed")
+	if err := os.WriteFile(filepath.Join(home, "other.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.quiet(t, "another file changed")
+	if err := os.Remove(profile.SettingsPath(home)); err != nil {
+		t.Fatal(err)
+	}
+	w.changed(t, WatchConfigChanged, "the settings were removed")
+}
+
+// startCLIWatch starts `prodcaptain watch --json` on home, as the extension
+// does: this binary as prodcaptain.
+func startCLIWatch(t *testing.T, home string) (*exec.Cmd, io.WriteCloser, *bufio.Reader) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, "watch", "--json")
+	cmd.Env = append(os.Environ(), CLIEnv+"=1", "PRODCAPTAIN_HOME="+home)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	return cmd, stdin, bufio.NewReader(stdout)
+}
+
+// readWatchLine reads one line of a watch process and checks it is a watch line.
+func readWatchLine(t *testing.T, out *bufio.Reader, want string) {
+	t.Helper()
+	line, err := out.ReadString('\n')
+	var l watchLine
+	if err != nil || json.Unmarshal([]byte(line), &l) != nil || l.V != 1 || l.Type != want {
+		t.Fatalf("watch wrote %q, %v; want a %s line", line, err, want)
+	}
+}
+
+// ADR-006: the CLI's watch writes its lines and nothing else, and ends with
+// exit 0 when its stdin closes.
+func TestWatchExitsOnStdinClose(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	cmd, stdin, out := startCLIWatch(t, f.home)
+	f.gated(t, "a")
+	readWatchLine(t, out, WatchRunsChanged)
+
+	if err := stdin.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rest, err := io.ReadAll(out)
+	if err != nil || len(rest) != 0 {
+		t.Errorf("after stdin closed, watch wrote %q, %v; want nothing", rest, err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Errorf("watch ended with %v, want exit 0", err)
+	}
+}
+
+// ADR-006: watch ends when the process that started it dies, though its
+// stdin stays open: VS Code never kills it.
+func TestWatchExitsOnParentDeath(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inW.Close(); _ = outR.Close() })
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := exec.Command(self)
+	parent.Env = append(os.Environ(), watchParentEnv+"=1", "PRODCAPTAIN_HOME="+f.home)
+	parent.ExtraFiles = []*os.File{inR, outW}
+	parent.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	said, err := parent.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := parent.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-parent.Process.Pid, syscall.SIGKILL); _ = parent.Wait() })
+	_ = inR.Close()
+	_ = outW.Close()
+	line, err := bufio.NewReader(said).ReadString('\n')
+	pid, convErr := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil || convErr != nil {
+		t.Fatalf("the parent said %q, %v; want the watch's PID", line, err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	out := bufio.NewReader(outR)
+	f.gated(t, "a")
+	readWatchLine(t, out, WatchRunsChanged)
+
+	if err := syscall.Kill(parent.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	_ = parent.Wait()
+	if err := outR.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	rest, err := io.ReadAll(out)
+	if err != nil || len(rest) != 0 {
+		t.Errorf("after its parent died, watch wrote %q, %v; want its end and nothing", rest, err)
+	}
+	waitFor(t, "watch to end", func() bool { return gone(pid) })
+}
+
+// homeTree is every file and folder under home: its kind, mode, size,
+// modification time and, for a file, its sha256.
+func homeTree(t *testing.T, home string) map[string]string {
+	t.Helper()
+	tree := map[string]string{}
+	err := filepath.WalkDir(home, func(p string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := e.Info()
+		if err != nil {
+			return err
+		}
+		s := fmt.Sprintf("%v %d %d", info.Mode(), info.Size(), info.ModTime().UnixNano())
+		if info.Mode().IsRegular() {
+			data, err := os.ReadFile(p) // #nosec G304 -- the test's own home
+			if err != nil {
+				return err
+			}
+			s += fmt.Sprintf(" %x", sha256.Sum256(data))
+		}
+		tree[p] = s
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tree
+}
+
+// ADR-006: watch writes nothing, and holds no lock: while it watches a run
+// whose driver died, leaving its lock file, that lock is free every time a
+// driver would take it.
+func TestWatchWritesNothing(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	parked, _ := f.gated(t, "parked")
+	info, err := Launch(parked, LaunchOptions{Wait: true})
+	wantStatus(t, info, err, string(model.ParkBlocked))
+	done, gate := f.gated(t, "done")
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err = Launch(done, LaunchOptions{Wait: true})
+	wantStatus(t, info, err, Completed)
+	died := f.create(t, `name: flow
+params:
+  - name: gate
+  - name: out
+steps:
+  - id: long
+    command: "sleep 60"
+`, nil)
+	info, err = Launch(died, LaunchOptions{})
+	wantStatus(t, info, err, Running)
+	waitFor(t, "the step's group to be recorded", func() bool { return len(lifecycle(t, died).Groups) == 1 })
+	group := lifecycle(t, died).Groups[0]
+	t.Cleanup(func() { _ = syscall.Kill(-group.PGID, syscall.SIGKILL) })
+	if err := syscall.Kill(info.PID, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the driver's death", func() bool { return gone(info.PID) })
+	if err := profile.Set(f.home, "roles.implementer.effort", "high"); err != nil {
+		t.Fatal(err)
+	}
+	tree := homeTree(t, f.home)
+
+	w := startWatch(t, f.home)
+	lock, err := os.OpenFile(filepath.Join(died, "lock"), os.O_RDONLY, 0) // #nosec G304 -- the test's run
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	fd := int(lock.Fd()) // #nosec G115 -- a live descriptor
+	for from := w.folders.Load(); w.folders.Load() < from+20; {
+		if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			t.Fatalf("the run lock was held while watch looked: %v", err)
+		}
+		_ = syscall.Flock(fd, syscall.LOCK_UN)
+	}
+	w.quiet(t, "nothing changed")
+	_ = w.stdin.Close()
+	if err := <-w.done; err != nil {
+		t.Errorf("watch ended with %v", err)
+	}
+	w.done <- nil // for the cleanup
+
+	now := homeTree(t, f.home)
+	for p, s := range now {
+		if tree[p] != s {
+			t.Errorf("%s was written while watch ran: %q, was %q", p, s, tree[p])
+		}
+	}
+	for p := range tree {
+		if _, ok := now[p]; !ok {
+			t.Errorf("%s was removed while watch ran", p)
+		}
+	}
+}

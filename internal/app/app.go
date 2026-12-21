@@ -103,6 +103,7 @@ const usage = `usage:
   prodcaptain run <workflow> [<param>=<value>...] [--wait] [--foreground] [--json]
   prodcaptain runs [--json]
   prodcaptain status <run> [--follow] [--graph] [--json]
+  prodcaptain watch --json   (one JSON line per change: runs_changed, run_event, config_changed; until stdin closes or its parent dies)
   prodcaptain stop|resume|rerun|abandon <run> [--json]   (resume and rerun also take --wait and --foreground; resume also --from <node>)
   prodcaptain step complete [--json]   (run by the agent of an interactive step)
   prodcaptain check <id> [--json]   (run by an implementing agent: one check, in the sandbox; not delivery evidence)
@@ -144,6 +145,9 @@ type app struct {
 	// warnings are the prerequisite warnings of the run this command starts,
 	// which its result carries under --json.
 	warnings []doctor.Result
+	// streamed is set by a command that wrote its result as a stream of
+	// lines, such as watch, so no document follows them unless it failed.
+	streamed bool
 }
 
 // Main runs one command and returns the process exit code.
@@ -173,7 +177,7 @@ func run(args []string, stdout, stderr io.Writer, e env) int {
 	if err != nil && !errors.As(err, &fe) {
 		fe = &Error{Kind: KindInternal, Message: err.Error()}
 	}
-	if a.json {
+	if a.json && (fe != nil || !a.streamed) {
 		doc := envelope{V: Version, RunID: a.runID, Error: fe}
 		if fe == nil {
 			doc.Result = result
@@ -239,6 +243,8 @@ func (a *app) dispatch(args []string) (any, error) {
 			return a.profile(args[1:])
 		case "config":
 			return a.config(args[1:])
+		case "watch":
+			return a.watch(args[1:])
 		case "run", "runs", "status", "stop", "resume", "rerun", "abandon":
 			return a.runCommand(args[0], args[1:])
 		}

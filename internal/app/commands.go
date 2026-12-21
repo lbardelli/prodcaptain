@@ -24,6 +24,7 @@ var commands = map[string][]string{
 	"run":         nil,
 	"runs":        nil,
 	"status":      nil,
+	"watch":       nil,
 	"stop":        nil,
 	"resume":      nil,
 	"rerun":       nil,
