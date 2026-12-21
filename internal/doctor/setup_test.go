@@ -2,7 +2,10 @@ package doctor
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -332,10 +335,17 @@ func TestSignInCheck(t *testing.T) {
 	// install-cli takes it as installed while its install.json is there, so
 	// the fix removes that record first, and install-cli then replaces the
 	// copy (R4-2; TestInstallReplacesABrokenCopyAndCleansCrashedTempFolders
-	// covers the replacement). With the record gone, the copy is no longer
-	// the CLI a run launches.
+	// covers the replacement). The fix is run as displayed, in a shell, with a
+	// home whose path has a space and a quote (R5-1): it removes exactly that
+	// record, and the copy is then no longer the CLI a run launches.
 	e = testEnv(t, t.TempDir())
 	e.Environ = func() []string { return nil }
+	parent := t.TempDir()
+	decoy := filepath.Join(parent, "Factory")
+	write(t, parent, map[string]string{"Factory": "keep\n"})
+	e.Home = filepath.Join(parent, "Factory Data", "it's")
+	homeVars := map[string]string{"HOME": e.Getenv("HOME"), "PATH": e.Getenv("PATH"), "PRODCAPTAIN_HOME": e.Home}
+	e.Getenv = func(k string) string { return homeVars[k] }
 	copyDir := agentcli.VersionDir(e.Home, "claude", PinnedClaudeVersion)
 	if err := os.MkdirAll(copyDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -344,15 +354,30 @@ func TestSignInCheck(t *testing.T) {
 	record := filepath.Join(copyDir, agentcli.InstallFile)
 	write(t, copyDir, map[string]string{agentcli.InstallFile: "{}\n"})
 	r = checkSignIns(context.Background(), e)
-	if r.Status != StatusProblem || len(r.Problems) != 1 || r.Problems[0].Fix != "rm "+record+" && prodcaptain install-cli claude" ||
+	if r.Status != StatusProblem || len(r.Problems) != 1 || !strings.HasSuffix(r.Problems[0].Fix, " && prodcaptain install-cli claude") ||
 		!strings.HasPrefix(r.Problems[0].Message, "claude 1 (ProdCaptain's copy at "+filepath.Join(copyDir, "claude")+"): ") {
-		t.Errorf("ProdCaptain's copy with no status document: %+v; want a problem naming the copy, fixed by removing %s and reinstalling", r, record)
+		t.Fatalf("ProdCaptain's copy with no status document: %+v; want a problem naming the copy, fixed by removing %s and reinstalling", r, record)
 	}
-	if err := os.Remove(record); err != nil {
+	bin, called := t.TempDir(), filepath.Join(t.TempDir(), "called")
+	if err := os.WriteFile(filepath.Join(bin, "prodcaptain"), []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" > '"+called+"'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	sh := exec.Command("/bin/sh", "-c", r.Problems[0].Fix)
+	sh.Env = []string{"PATH=" + bin + ":/usr/bin:/bin"}
+	if out, err := sh.CombinedOutput(); err != nil {
+		t.Fatalf("the fix %q failed: %v: %s", r.Problems[0].Fix, err, out)
+	}
+	if _, err := os.Stat(record); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("after the fix, %s: %v; want it removed", record, err)
+	}
+	if _, err := os.Stat(decoy); err != nil {
+		t.Errorf("the fix touched %s, a path before the space: %v", decoy, err)
+	}
+	if got, err := os.ReadFile(called); err != nil || string(got) != "install-cli claude\n" {
+		t.Errorf("the fix ran prodcaptain with %q, %v; want install-cli claude", got, err)
+	}
 	if r := checkSignIns(context.Background(), e); r.Status != StatusOK || !strings.HasPrefix(r.Summary, "claude 1: not checked") {
-		t.Errorf("after removing %s: %+v; want the copy no longer used", record, r)
+		t.Errorf("after the fix: %+v; want the copy no longer used", r)
 	}
 
 	// An account whose CLI isn't installed is not asked; tool.<cli> reports it.

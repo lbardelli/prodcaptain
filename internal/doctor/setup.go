@@ -119,7 +119,7 @@ func checkSignIns(ctx context.Context, e Env) Result {
 		buildFix, buildAt := cli.fixFor(e), cli.selectedBy(e)
 		if resolveErr == nil && resolved.Source == agentcli.SourceProdCaptain {
 			record := filepath.Join(agentcli.VersionDir(agentcli.Home(e.Getenv), a.Provider, cli.pin), agentcli.InstallFile)
-			buildFix = "rm " + record + " && " + InstallCLIFix(a.Provider)
+			buildFix = "rm " + shellQuote(record) + " && " + InstallCLIFix(a.Provider)
 			buildAt = " (ProdCaptain's copy at " + resolved.Path + ")"
 		}
 		switch {
@@ -347,4 +347,10 @@ func docMissing(worktree string, d profile.Doc) string {
 		return "is not a file in"
 	}
 	return ""
+}
+
+// shellQuote is s as one POSIX shell word, so a fix the operator pastes acts
+// on exactly that path, whatever characters ProdCaptain's home has.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
