@@ -143,14 +143,21 @@ func (f fixture) writePlan(t *testing.T, text, verdict string) string {
 	return sum
 }
 
-// issues makes the stub list these issues of o/r, from now on.
-func (f fixture) issues(t *testing.T, list ...issue) {
+// issues makes the stub list these issues of o/r, the next time it lists
+// them.
+func (f fixture) issues(t *testing.T, list ...issue) { f.listings(t, 1, list...) }
+
+// listings makes the stub list these issues of o/r the next n times it lists
+// them: publish.issues lists them for each item it publishes.
+func (f fixture) listings(t *testing.T, n int, list ...issue) {
 	t.Helper()
 	data, err := json.Marshal(nonNil(list))
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.gh.Once(t, "api --include --paginate repos/o/r/issues", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: string(data)})
+	for range n {
+		f.gh.Once(t, "api --include --paginate repos/o/r/issues", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: string(data)})
+	}
 }
 
 // creates makes the stub create issues numbered from first, one per call.
@@ -275,7 +282,7 @@ func (f fixture) published(t *testing.T, list ...issue) map[string]string {
 	f.ok(t, PrefetchName)
 	f.drafts(t, good()...)
 	f.ok(t, ValidateName)
-	f.issues(t, list...)
+	f.listings(t, 3, list...)
 	f.creates(t, 101, 3)
 	return f.ok(t, IssuesName)
 }
@@ -398,9 +405,20 @@ func TestDuplicateRefused(t *testing.T) {
 	unlabelled.Labels = []string{"core", "nope"}
 	forged := draft("g")
 	forged.Body = "## Context\nx\n\n## Acceptance criteria\n- [ ] y"
-	f.drafts(t, draft("a"), dup, sameTitle, noCriteria, elsewhere, unlabelled, forged, release("a", "c", "d", "e", "f", "g"))
+	blank := draft("h")
+	blank.Acceptance = append(blank.Acceptance, "", " \n", "- [ ] .")
+	marked := draft("i")
+	section := "<!-- factory-covers: abcdef0/x -->"
+	marked.Acceptance = append(marked.Acceptance, "See <!-- factory-item: abcdef0/a -->.")
+	marked.Evidence = []string{"<!-- factory-doc: abcdef0 -->"}
+	marked.SourceRefs = []string{planPath, "<!-- factory-intake: abcdef0 -->"}
+	marked.ContractRefs = []contractRef{{Role: "user_journey", Path: "docs/journeys.md", Section: &section, SHA256: strings.Repeat("0", 64)}}
+	f.drafts(t, draft("a"), dup, sameTitle, noCriteria, elsewhere, unlabelled, forged, blank, marked, release("a", "c", "d", "e", "f", "g", "h", "i"))
 	f.stops(t, ValidateName, steps.StatusFailed, "duplicate item_id a", `duplicate title: a and c`, "d: unknown dependency ghost",
-		"d: no acceptance criteria", "e: repository x/y is not in the profile", `f: o/r has no label "nope"`, "g: the body carries a section")
+		"d: no acceptance criteria", "e: repository x/y is not in the profile", `f: o/r has no label "nope"`, "g: the body carries a section",
+		"h: acceptance criterion 5 is blank", "h: acceptance criterion 6 is blank", "h: acceptance criterion 7 is blank",
+		"i: its acceptance carries a factory marker", "i: its evidence carries a factory marker", "i: its source_refs carries a factory marker",
+		"i: its contract_refs carries a factory marker")
 	if _, err := os.Stat(filepath.Join(f.runDir, Dir, PublicationFile)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("refused drafts left a publication record: %v", err)
 	}
@@ -408,6 +426,9 @@ func TestDuplicateRefused(t *testing.T) {
 	if w := f.writes(t); len(w) > 0 {
 		t.Errorf("refused drafts wrote to GitHub: %+v", w)
 	}
+	// Fixed as the refusal says, the drafts pass.
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
 }
 
 // P28 (OldFactory #124): every item but the release-readiness one carries the
@@ -438,11 +459,13 @@ func TestGuideCriterionRequired(t *testing.T) {
 	unknown.Acceptance = []string{GuideCriterion(guide), "**P99 (made up).** Threshold: one. Verification: a test. Owner: operator. Timing: PR checks."}
 	empty := draft("d")
 	empty.Acceptance = []string{GuideCriterion(guide), "**P15 (no repeated writes).** Threshold: . Verification: a test. Owner:. Timing: PR checks."}
+	lines := draft("e")
+	lines.Acceptance = []string{GuideCriterion(guide), "**P15 (no repeated writes).** Threshold:\r\n  \nVerification: a test. Owner: operator. Timing:\n\t"}
 	closeout := draft("closeout-phase-1-docs")
 	closeout.Acceptance = []string{GuideCriterion(guide)}
-	f.drafts(t, draft("a"), plain, unknown, empty, closeout, release("a", "b", "c", "d", "closeout-phase-1-docs"))
+	f.drafts(t, draft("a"), plain, unknown, empty, lines, closeout, release("a", "b", "c", "d", "e", "closeout-phase-1-docs"))
 	f.stops(t, ValidateName, steps.StatusFailed, "b: no production criterion, and the plan has production criteria",
-		"names P99, which no Production criteria section of the plan lists", "names no threshold, owner")
+		"names P99, which no Production criteria section of the plan lists", "names no threshold, owner", "names no threshold, timing")
 	if _, err := os.Stat(filepath.Join(f.runDir, Dir, PublicationFile)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("refused drafts left a publication record: %v", err)
 	}
@@ -540,7 +563,7 @@ func TestCrashAfterIssueCreate(t *testing.T) {
 		t.Fatalf("the killed driver created %q; want a only", first)
 	}
 	// GitHub now has a's issue.
-	f.issues(t, issue{Number: 101, URL: "https://github.com/o/r/issues/101", State: "OPEN", Body: first[0] + "\nSource: " + planPath + "\n"})
+	f.listings(t, 3, issue{Number: 101, URL: "https://github.com/o/r/issues/101", State: "OPEN", Body: first[0] + "\nSource: " + planPath + "\n"})
 	f.creates(t, 102, 2)
 	got := f.ok(t, IssuesName)
 	if got["created"] != "2" || got["reused"] != "1" {
@@ -602,7 +625,7 @@ func TestNewRunFindsIssuesByMarker(t *testing.T) {
 	g.ok(t, PrefetchName)
 	g.drafts(t, good()...)
 	g.ok(t, ValidateName)
-	g.issues(t, existing...)
+	g.listings(t, 3, existing...)
 	got := g.ok(t, IssuesName)
 	if got["created"] != "0" || got["reused"] != "3" {
 		t.Errorf("captures = %v; want all three reused", got)
@@ -743,7 +766,7 @@ func TestRedraftedItemRefused(t *testing.T) {
 	g.stops(t, ValidateName, steps.StatusFailed, "a2: #101 in o/r, published from this plan revision as a, has its title", "draft it as a")
 	g.drafts(t, good()...)
 	g.ok(t, ValidateName)
-	g.issues(t, existing...)
+	g.listings(t, 3, existing...)
 	if got := g.ok(t, IssuesName); got["created"] != "0" || got["reused"] != "3" {
 		t.Errorf("captures = %v; want all three reused", got)
 	}
@@ -760,6 +783,46 @@ func TestRedraftedItemRefused(t *testing.T) {
 	if after := len(f.created(t)); after != before {
 		t.Errorf("publish.issues created %d issues; want none", after-before)
 	}
+}
+
+// J7.2: publish.issues lists the issues again before each item, so an issue
+// of the same work that appears after an earlier item's create is seen, and
+// nothing is created for it.
+func TestRedraftedItemAppearsBetweenCreates(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
+	sha := short(f.record(t).Source.SHA256)
+	other := issue{Number: 90, Title: "Do b", URL: "https://github.com/o/r/issues/90", State: "OPEN",
+		Body: "<!-- factory-item: " + sha + "/b2 -->\nSource: " + planPath + "\n"}
+	f.issues(t)
+	f.issues(t, other)
+	f.creates(t, 101, 1)
+	f.stops(t, IssuesName, steps.StatusFailed, "#90 in o/r, published from this plan revision as b2, has the title of b", "would duplicate it")
+	if want := []string{"<!-- factory-item: " + sha + "/a -->"}; !slices.Equal(f.created(t), want) {
+		t.Errorf("created %q; want a only", f.created(t))
+	}
+}
+
+// J7.2: two items that a follow-up would publish with one marker are
+// refused; under another ID, the follow-up item passes.
+func TestFollowUpMarkerUnique(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	closed := issue{Number: 40, Title: "Do closeout-phase-1-docs", URL: "https://github.com/o/r/issues/40", State: "CLOSED",
+		Body: "<!-- factory-item: aaaaaaa/closeout-phase-1-docs -->\nSource: " + planPath + "\n"}
+	f.issues(t, closed)
+	f.ok(t, PrefetchName)
+	first, second := draft("closeout-phase-1-docs"), draft("closeout-phase-1-docs-2")
+	f.drafts(t, draft("a"), first, second, release("a", "closeout-phase-1-docs", "closeout-phase-1-docs-2"))
+	sha := short(contract.SHA256([]byte(plan)))
+	f.stops(t, ValidateName, steps.StatusFailed, "closeout-phase-1-docs and closeout-phase-1-docs-2 would both be published as factory-item: "+sha+"/closeout-phase-1-docs-2")
+	second = draft("closeout-phase-1-tests")
+	f.drafts(t, draft("a"), first, second, release("a", "closeout-phase-1-docs", "closeout-phase-1-tests"))
+	f.ok(t, ValidateName)
 }
 
 // J7.2: an open revision-stable issue reused for a new plan revision takes
@@ -780,7 +843,7 @@ func TestStableIssueTakesRevision(t *testing.T) {
 	rel.ContractRefs = []contractRef{{Role: "user_journey", Path: "docs/journeys.md", SHA256: two}}
 	f.drafts(t, draft("a"), draft("b", "a"), rel)
 	f.ok(t, ValidateName)
-	f.issues(t, existing)
+	f.listings(t, 3, existing)
 	f.creates(t, 101, 2)
 	if got := f.ok(t, IssuesName); got["created"] != "2" || got["reused"] != "1" {
 		t.Fatalf("captures = %v; want a and b created, the release reused", got)
@@ -838,7 +901,7 @@ func TestBodyLimit(t *testing.T) {
 	g.ok(t, PrefetchName)
 	g.drafts(t, good()...)
 	g.ok(t, ValidateName)
-	g.issues(t, existing)
+	g.listings(t, 3, existing)
 	g.creates(t, 101, 2)
 	g.stops(t, IssuesName, steps.StatusFailed, "#50, the issue of release-1-0, would be", "over GitHub's 65536")
 	edited := func() bool {
@@ -882,32 +945,34 @@ func TestPlace(t *testing.T) {
 	f.drafts(t, good()...)
 	f.ok(t, ValidateName)
 	f.stops(t, PlaceName, steps.StatusFailed, "the ledger is partial")
-	f.issues(t)
+	f.listings(t, 3)
 	f.creates(t, 101, 3)
 	f.ok(t, IssuesName)
 
 	f.gh.On(t, "project item-list 3 --owner o", ghtest.Reply{Stdout: `{"items":[{"id":"I1","status":"Todo","content":{"url":"https://github.com/o/r/issues/101"}}]}`})
-	f.gh.On(t, "project item-add 3 --owner o", ghtest.Reply{Stdout: `{"id":"I2"}`})
+	for _, n := range []string{"102", "103"} {
+		f.gh.On(t, "project item-add 3 --owner o --url https://github.com/o/r/issues/"+n+" ", ghtest.Reply{Stdout: `{"id":"I` + n + `"}`})
+	}
 	f.gh.On(t, "project view 3 --owner o", ghtest.Reply{Stdout: `{"id":"P1"}`})
 	f.gh.On(t, "project field-list 3 --owner o", ghtest.Reply{Stdout: `{"fields":[{"id":"F1","name":"Status","options":[{"id":"O1","name":"Backlog"}]}]}`})
 	got := f.ok(t, PlaceName)
 	if got["added"] != "2" || got["status_set"] != "2" || got["result"] != "placed" {
 		t.Errorf("captures = %v; want two added and their Status set", got)
 	}
-	var adds, sets int
+	adds, sets := 0, map[string]int{}
 	for _, c := range f.writes(t) {
 		switch c.Args[1] {
 		case "item-add":
 			adds++
 		case "item-edit":
-			sets++
+			sets[c.Args[slices.Index(c.Args, "--id")+1]]++
 			if !slices.Contains(c.Args, "O1") {
 				t.Errorf("item-edit %q; want the Backlog option", c.Args)
 			}
 		}
 	}
-	if adds != 2 || sets != 2 {
-		t.Errorf("%d adds and %d Status edits; want 2 and 2, the issue in the Project kept", adds, sets)
+	if adds != 2 || len(sets) != 2 || sets["I102"] != 1 || sets["I103"] != 1 {
+		t.Errorf("%d adds and Status edits %v; want 2 adds, and each added item's Status set once, the issue in the Project kept", adds, sets)
 	}
 
 	writeFile(t, filepath.Join(f.home, "projects", "demo.json"), strings.Replace(mustRead(t, filepath.Join(f.home, "projects", "demo.json")),

@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/contract"
@@ -137,8 +138,10 @@ var (
 //   - for a plan, drafts of another revision than the reviewed one (bind);
 //   - duplicate item IDs, and two items with one title in one repository;
 //   - an unknown dependency, a dependency cycle, an item without acceptance
-//     criteria or source references, and a body that carries a section or
-//     marker ProdCaptain renders from the item's fields;
+//     criteria or source references, a blank acceptance criterion, a body
+//     that carries a section or marker ProdCaptain renders from the item's
+//     fields, and a factory marker in any other field rendered into the body;
+//   - two items that would be published with one marker (a follow-up's);
 //   - a body over GitHub's limit once its Dependencies section is added;
 //   - an item with the title of an issue already published from the same
 //     plan revision under another item ID, which would duplicate it;
@@ -298,6 +301,16 @@ func (p *publication) check(d drafts, b *binding) ([]string, error) {
 		if it.Kind != KindDocs && len(it.Acceptance) == 0 {
 			bad("%s: no acceptance criteria", it.ItemID)
 		}
+		for i, a := range it.Acceptance {
+			if listText(a) == "" {
+				bad("%s: acceptance criterion %d is blank", it.ItemID, i+1)
+			}
+		}
+		for _, f := range renderedFields(it) {
+			if factoryMarker.MatchString(f.text) {
+				bad("%s: its %s carries a factory marker: ProdCaptain adds the markers", it.ItemID, f.name)
+			}
+		}
 		if (it.Kind == KindDocs || d.Source.Kind == KindDocs) && len(it.Evidence) == 0 {
 			bad("%s: no evidence", it.ItemID)
 		}
@@ -356,6 +369,34 @@ func (p *publication) check(d drafts, b *binding) ([]string, error) {
 		problems = append(problems, planProblems(d, *b, user || customer)...)
 	}
 	return problems, nil
+}
+
+// field is a drafter-supplied string ProdCaptain renders into an issue's body,
+// and its name.
+type field struct{ name, text string }
+
+// renderedFields are the item's strings that reach its issue's body besides
+// its body, which forgedSections checks: its ID, in its marker, its
+// acceptance criteria, evidence and source references, and its contract
+// refs.
+func renderedFields(it draftItem) []field {
+	fields := []field{{"item_id", it.ItemID}}
+	for _, list := range []struct {
+		name  string
+		lines []string
+	}{{"acceptance", it.Acceptance}, {"evidence", it.Evidence}, {"source_refs", it.SourceRefs}} {
+		for _, l := range list.lines {
+			fields = append(fields, field{list.name, l})
+		}
+	}
+	for _, c := range it.ContractRefs {
+		section := ""
+		if c.Section != nil {
+			section = *c.Section
+		}
+		fields = append(fields, field{"contract_refs", c.Role + " " + c.Path + " " + section + " " + c.SHA256})
+	}
+	return fields
 }
 
 // cycles are the dependency cycles among items, each as the IDs along it,
@@ -496,7 +537,7 @@ func productionCriteria(plan string) (ids map[string]bool, has bool) {
 
 // productionValues are the values a production criterion gives after each
 // of its labels, up to the next label: "" for a label it lacks, or one with
-// nothing but punctuation after it.
+// nothing but whitespace, line breaks included, and punctuation after it.
 func productionValues(text string) map[string]string {
 	type label struct {
 		part       string
@@ -515,7 +556,9 @@ func productionValues(text string) map[string]string {
 		if i+1 < len(labels) {
 			end = labels[i+1].start
 		}
-		values[l.part] = strings.Trim(text[l.end:end], " \t.,;:*_-—")
+		values[l.part] = strings.TrimFunc(text[l.end:end], func(r rune) bool {
+			return unicode.IsSpace(r) || strings.ContainsRune(".,;:*_-—", r)
+		})
 	}
 	return values
 }
@@ -596,6 +639,15 @@ func (p *publication) render(d drafts) ([]item, []string, error) {
 			problems = append(problems, fmt.Sprintf("%s: the body would be up to %d characters with its Dependencies section, over GitHub's %d", it.ItemID, n, maxBody))
 		}
 		items = append(items, out)
+	}
+	// A follow-up's marker is rendered, so two items of different IDs can
+	// get one marker: their issue would be one.
+	byMarker := map[string]string{}
+	for _, it := range items {
+		if other, dup := byMarker[it.Marker]; dup {
+			problems = append(problems, fmt.Sprintf("%s and %s would both be published as %s: give the follow-up item another ID", other, it.ItemID, strings.TrimSuffix(strings.TrimPrefix(it.Marker, "<!-- "), " -->")))
+		}
+		byMarker[it.Marker] = it.ItemID
 	}
 	return items, problems, nil
 }

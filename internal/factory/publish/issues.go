@@ -176,26 +176,26 @@ func (p *publication) issues(ctx context.Context) (steps.Result, error) {
 	if err := p.saveLedger(led); err != nil {
 		return steps.Result{}, err
 	}
-	listed := map[string][]issue{}
 	counts := map[string]int{}
 	for i, it := range rec.Items {
 		li := &led.Items[i]
 		if done(li.Status) {
 			continue
 		}
-		if _, ok := listed[it.Repo]; !ok {
-			if listed[it.Repo], err = p.issuesOf(ctx, it.Repo); err != nil {
-				return steps.Result{}, err
-			}
+		// A fresh list for each item: an issue that appeared since the last
+		// create, by this run or another, is seen before this one.
+		listed, err := p.issuesOf(ctx, it.Repo)
+		if err != nil {
+			return steps.Result{}, err
 		}
-		found, err := p.find(listed[it.Repo], it, rec.Source.Path)
+		found, err := p.find(listed, it, rec.Source.Path)
 		if err != nil {
 			return steps.Result{}, err
 		}
 		if found != nil {
 			li.Status, li.URL = StatusReused, &found.URL
 		} else {
-			if is, other := sameWork(listed[it.Repo], it); is != nil {
+			if is, other := sameWork(listed, it); is != nil {
 				return steps.Result{}, p.again("#%d in %s, published from this plan revision as %s, has the title of %s, %q: publishing %s would duplicate it",
 					is.Number, it.Repo, other, it.ItemID, it.Title, it.ItemID)
 			}

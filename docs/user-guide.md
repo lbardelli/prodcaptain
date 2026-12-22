@@ -574,7 +574,9 @@ prodcaptain run plan-to-issues plan=docs/plans/<plan>.md review=docs/plans/<plan
    - duplicate item IDs, or two items with one title in a repository;
    - an item with the title of an issue already published from the same plan revision under another item ID: draft it under that ID, and its issue is reused;
    - a dependency on an unknown item, and a dependency cycle;
-   - an item without acceptance criteria or source references;
+   - an item without acceptance criteria or source references, and a blank acceptance criterion;
+   - a factory marker (`<!-- factory-…: -->`) in any field of an item: ProdCaptain adds the markers;
+   - two items that would be published with one marker: an item drafted with the ID of a completed closeout's follow-up, such as `closeout-phase-1-docs-2`, while the closeout is drafted too;
    - a body that, with its Dependencies section, would go over GitHub's 65536 characters;
    - a repository not in the profile, and a label or milestone the repository doesn't have;
    - a contract ref the approved manifest doesn't list;
