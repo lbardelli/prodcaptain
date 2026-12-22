@@ -413,12 +413,18 @@ func TestDuplicateRefused(t *testing.T) {
 	marked.Evidence = []string{"<!-- factory-doc: abcdef0 -->"}
 	marked.SourceRefs = []string{planPath, "<!-- factory-intake: abcdef0 -->"}
 	marked.ContractRefs = []contractRef{{Role: "user_journey", Path: "docs/journeys.md", Section: &section, SHA256: strings.Repeat("0", 64)}}
-	f.drafts(t, draft("a"), dup, sameTitle, noCriteria, elsewhere, unlabelled, forged, blank, marked, release("a", "c", "d", "e", "f", "g", "h", "i"))
+	broken := draft("j")
+	broken.Acceptance = append(broken.Acceptance, "It works\n## Sources")
+	broken.Evidence = []string{"line one\r\nline two"}
+	spaced := draft("delivery one")
+	f.drafts(t, draft("a"), dup, sameTitle, noCriteria, elsewhere, unlabelled, forged, blank, marked, broken, spaced,
+		release("a", "c", "d", "e", "f", "g", "h", "i", "j", "delivery one"))
 	f.stops(t, ValidateName, steps.StatusFailed, "duplicate item_id a", `duplicate title: a and c`, "d: unknown dependency ghost",
 		"d: no acceptance criteria", "e: repository x/y is not in the profile", `f: o/r has no label "nope"`, "g: the body carries a section",
 		"h: acceptance criterion 5 is blank", "h: acceptance criterion 6 is blank", "h: acceptance criterion 7 is blank",
 		"i: its acceptance carries a factory marker", "i: its evidence carries a factory marker", "i: its source_refs carries a factory marker",
-		"i: its contract_refs carries a factory marker")
+		"i: its contract_refs carries a factory marker", "j: its acceptance has a line break", "j: its evidence has a line break",
+		"delivery one: an item_id is letters, digits")
 	if _, err := os.Stat(filepath.Join(f.runDir, Dir, PublicationFile)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("refused drafts left a publication record: %v", err)
 	}
@@ -461,11 +467,14 @@ func TestGuideCriterionRequired(t *testing.T) {
 	empty.Acceptance = []string{GuideCriterion(guide), "**P15 (no repeated writes).** Threshold: . Verification: a test. Owner:. Timing: PR checks."}
 	lines := draft("e")
 	lines.Acceptance = []string{GuideCriterion(guide), "**P15 (no repeated writes).** Threshold:\r\n  \nVerification: a test. Owner: operator. Timing:\n\t"}
+	marks := draft("f")
+	marks.Acceptance = []string{GuideCriterion(guide), "**P15 (no repeated writes).** Threshold: ! Verification: a test. Owner: ~ Timing: PR checks."}
 	closeout := draft("closeout-phase-1-docs")
 	closeout.Acceptance = []string{GuideCriterion(guide)}
-	f.drafts(t, draft("a"), plain, unknown, empty, lines, closeout, release("a", "b", "c", "d", "e", "closeout-phase-1-docs"))
+	f.drafts(t, draft("a"), plain, unknown, empty, lines, marks, closeout, release("a", "b", "c", "d", "e", "f", "closeout-phase-1-docs"))
 	f.stops(t, ValidateName, steps.StatusFailed, "b: no production criterion, and the plan has production criteria",
-		"names P99, which no Production criteria section of the plan lists", "names no threshold, owner", "names no threshold, timing")
+		"names P99, which no Production criteria section of the plan lists", "names no threshold, owner", "names no threshold, timing",
+		"e: its acceptance has a line break", "Threshold: ! Verification: a …\" names no threshold, owner")
 	if _, err := os.Stat(filepath.Join(f.runDir, Dir, PublicationFile)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("refused drafts left a publication record: %v", err)
 	}
@@ -799,6 +808,20 @@ func TestRedraftedItemRefused(t *testing.T) {
 	}
 }
 
+// J7.2: an issue whose marker carries an item ID with a space, as an earlier
+// format allowed, is still recognized as the same work.
+func TestRedraftedItemOfSpacedID(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	sha := short(contract.SHA256([]byte(plan)))
+	spaced := issue{Number: 120, Title: "Do a", URL: "https://github.com/o/r/issues/120", State: "OPEN",
+		Body: "<!-- factory-item: " + sha + "/delivery one -->\nSource: " + planPath + "\n"}
+	f.issues(t, spaced)
+	f.ok(t, PrefetchName)
+	f.drafts(t, good()...)
+	f.stops(t, ValidateName, steps.StatusFailed, "a: #120 in o/r, published from this plan revision as delivery one, has its title")
+}
+
 // J7.2: publish.issues lists the issues again before each item, so an issue
 // of the same work that appears after an earlier item's create is seen, and
 // nothing is created for it.
@@ -904,6 +927,38 @@ func TestStableIssueTakesRevision(t *testing.T) {
 	}
 	if strings.Contains(edit, "An old criterion") || strings.Contains(edit, zero) || !strings.HasSuffix(edit, "## Contract refs\n- user_journey `docs/journeys.md` sha256:"+two+"\n") {
 		t.Errorf("the reused issue keeps the earlier revision's criteria or contract refs:\n%s", edit)
+	}
+}
+
+// J7.2: an open revision-stable issue filed from this revision, and since
+// given another revision's criteria (A, then B, then A again), takes this
+// revision's criteria and contract refs back.
+func TestStableIssueReturnsToRevision(t *testing.T) {
+	t.Parallel()
+	sha, two := short(contract.SHA256([]byte(plan))), strings.Repeat("2", 64)
+	cur := "<!-- factory-item: " + sha + "/release-1-0 -->\nSource: " + planPath + "\n<!-- factory-covers: bbbbbbb/release-1-0 -->\n\n" +
+		"Closed by hand by the release owner.\n\n## Acceptance criteria\n- [x] The release owner approved the candidate\n- [ ] B's criterion\n\n" +
+		"## Sources\n- " + planPath + "\n\n## Contract refs\n- user_journey `docs/journeys.md` sha256:" + two + "\n"
+	f := setup(t).withViews(t, func(gh *ghtest.Stub) { gh.On(t, "issue view 50 ", view(t, cur)) })
+	existing := issue{Number: 50, Title: "Verify release readiness", URL: "https://github.com/o/r/issues/50", State: "OPEN", Body: cur}
+	f.issues(t, existing)
+	f.ok(t, PrefetchName)
+	rel := release("a", "b")
+	rel.Acceptance = []string{"The release owner approved the candidate.", "A's criterion."}
+	f.drafts(t, draft("a"), draft("b", "a"), rel)
+	f.ok(t, ValidateName)
+	f.listings(t, 3, existing)
+	f.creates(t, 101, 2)
+	f.ok(t, IssuesName)
+	var edit string
+	for _, c := range f.writes(t) {
+		if c.Args[1] == "edit" && c.Args[2] == "50" {
+			edit = c.Stdin
+		}
+	}
+	if !strings.Contains(edit, "## Acceptance criteria\n- [x] The release owner approved the candidate\n- [ ] A's criterion\n") ||
+		strings.Contains(edit, "B's criterion") || strings.Contains(edit, "## Contract refs") {
+		t.Errorf("the issue keeps revision B's criteria or contract refs:\n%s", edit)
 	}
 }
 

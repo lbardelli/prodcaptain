@@ -125,6 +125,8 @@ var (
 	productionID = regexp.MustCompile(`\*\*(P[0-9]+)\b`)
 	// closeoutID is a phase closeout item's ID, or its follow-up's.
 	closeoutID = regexp.MustCompile(`^closeout-[a-z0-9]+(?:-[a-z0-9]+)*-(?:docs|tests|overview)(?:-[0-9]+)?$`)
+	// itemID is an item ID, as its marker carries it.
+	itemID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	// journeyRef is a journey or step ID: J7, J1b, J7.2.
 	journeyRef = regexp.MustCompile(`\bJ[0-9]+[a-z]?(?:\.[0-9]+)?\b`)
 )
@@ -138,7 +140,8 @@ var (
 //   - for a plan, drafts of another revision than the reviewed one (bind);
 //   - duplicate item IDs, and two items with one title in one repository;
 //   - an unknown dependency, a dependency cycle, an item without acceptance
-//     criteria (any item of a plan) or source references, a blank acceptance criterion, a body
+//     criteria (any item of a plan) or source references, an item_id that
+//     isn't letters, digits, '.', '_' and '-', a value with a line break, a blank acceptance criterion, a body
 //     that carries a section or marker ProdCaptain renders from the item's
 //     fields, and a factory marker in any other field rendered into the body;
 //   - two items that would be published with one marker (a follow-up's), or
@@ -285,6 +288,9 @@ func (p *publication) check(d drafts, b *binding) ([]string, error) {
 			bad("duplicate item_id %s", it.ItemID)
 		}
 		ids[it.ItemID] = true
+		if !itemID.MatchString(it.ItemID) {
+			bad("%s: an item_id is letters, digits, '.', '_' and '-', starting with a letter or digit", it.ItemID)
+		}
 		key := it.Repo + "\n" + normalTitle(it.Title)
 		if other, dup := titles[key]; dup {
 			bad("duplicate title: %s and %s are both %q in %s", other, it.ItemID, it.Title, it.Repo)
@@ -310,6 +316,9 @@ func (p *publication) check(d drafts, b *binding) ([]string, error) {
 		for _, f := range renderedFields(it) {
 			if factoryMarker.MatchString(f.text) {
 				bad("%s: its %s carries a factory marker: ProdCaptain adds the markers", it.ItemID, f.name)
+			}
+			if strings.ContainsAny(f.text, "\r\n") {
+				bad("%s: its %s has a line break: each value is one line of the issue", it.ItemID, f.name)
 			}
 		}
 		if (it.Kind == KindDocs || d.Source.Kind == KindDocs) && len(it.Evidence) == 0 {
@@ -535,7 +544,8 @@ func productionCriteria(plan string) (ids map[string]bool, has bool) {
 
 // productionValues are the values a production criterion gives after each
 // of its labels, up to the next label: "" for a label it lacks, or one with
-// nothing but whitespace, line breaks included, and punctuation after it.
+// nothing but whitespace, line breaks included, punctuation and symbols
+// after it.
 func productionValues(text string) map[string]string {
 	type label struct {
 		part       string
@@ -555,7 +565,7 @@ func productionValues(text string) map[string]string {
 			end = labels[i+1].start
 		}
 		values[l.part] = strings.TrimFunc(text[l.end:end], func(r rune) bool {
-			return unicode.IsSpace(r) || strings.ContainsRune(".,;:*_-—", r)
+			return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r)
 		})
 	}
 	return values

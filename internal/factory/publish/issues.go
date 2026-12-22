@@ -254,8 +254,10 @@ func (p *publication) find(listed []issue, it item, source string) (*issue, erro
 }
 
 var (
-	issueURL   = regexp.MustCompile(`https?://\S+/issues/([0-9]+)`)
-	itemMarker = regexp.MustCompile(`<!-- factory-item: ([0-9a-f]+)/(\S+) -->`)
+	issueURL = regexp.MustCompile(`https?://\S+/issues/([0-9]+)`)
+	// itemMarker reads the item ID up to the marker's end, so the marker of
+	// an issue published with another ID format is still read.
+	itemMarker = regexp.MustCompile(`<!-- factory-item: ([0-9a-f]+)/([^\n]+?) -->`)
 )
 
 // sameWork is the issue of listed, and its item ID, published from the
@@ -310,9 +312,10 @@ func (p *publication) create(ctx context.Context, it item) (string, error) {
 
 // link writes each issue's "## Dependencies" section, where it differs from
 // what the issue has (ports OldFactory publish.go:1338-1440). An open
-// revision-stable issue reused for a revision it doesn't cover yet also
-// takes that revision's acceptance criteria and contract refs, keeping
-// the ticks of the criteria that are unchanged, and its covers line. An
+// revision-stable issue also takes this revision's acceptance criteria and
+// contract refs, keeping the ticks of the criteria that are unchanged, even
+// when it covered this revision before another one, and a covers line for
+// a revision it doesn't cover yet. An
 // edit over GitHub's body limit is refused, with nothing written. It returns
 // how many issues it changed.
 func (p *publication) link(ctx context.Context, rec record, led *Ledger) (int, error) {
@@ -348,7 +351,7 @@ func (p *publication) link(ctx context.Context, rec record, led *Ledger) (int, e
 		}
 		next := setDependencies(cur.Body, section)
 		id := stableID(it.Marker)
-		if id != "" && !cur.closed() && !covers(cur.Body, it.Marker) {
+		if id != "" && !cur.closed() {
 			for _, heading := range []string{"Acceptance criteria", "Contract refs"} {
 				next = setSection(next, heading, ticked(cur.Body, sectionOf(it.Body, heading)))
 			}

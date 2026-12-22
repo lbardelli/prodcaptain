@@ -572,6 +572,8 @@ prodcaptain run plan-to-issues plan=docs/plans/<plan>.md review=docs/plans/<plan
 3. **The issues are drafted.** A read-only `drafter` session runs the `plan-to-issues` skill on the plan and what GitHub has, and answers with the drafts.
 4. **The drafts are checked** (`publish.validate`), with nothing written to GitHub. It refuses, listing every problem at once:
    - duplicate item IDs, or two items with one title in a repository;
+   - an item ID that isn't letters, digits, `.`, `_` and `-`, starting with a letter or digit;
+   - a line break in any field of an item but its body: each criterion, evidence line, source and contract ref is one line of the issue;
    - an item with the title of an issue already published from the same plan revision under another item ID: draft it under that ID, and its issue is reused;
    - a dependency on an unknown item, and a dependency cycle;
    - an item without acceptance criteria or source references, and a blank acceptance criterion;
@@ -590,7 +592,7 @@ prodcaptain run plan-to-issues plan=docs/plans/<plan>.md review=docs/plans/<plan
 5. **The issues are published** (`publish.issues`), one at a time, at least a second apart, under the project's publish lock, `~/.prodcaptain/locks/<project>-publish.lock`: a second publication of the project at the same time fails, to be resumed once the first ends. Each issue starts with its marker, `<!-- factory-item: <plan sha7>/<item ID> -->`, then `Source: <plan path>`, and carries its acceptance criteria as checkboxes. Before it creates an issue, ProdCaptain looks for one with its marker in a fresh list of the repository's issues, and reuses it: a resumed run, or a new run after the run folder is lost, never creates an issue twice. An issue published from the same plan revision under another item ID, with the item's title, fails the step before the create. An edit that would take an issue over GitHub's limit fails the step, with nothing written: shorten that issue, then resume. Once each item has its issue, the "Dependencies" section of each issue lists the issues it is blocked by. The run's `publish/ledger.json` records each item's issue. On a GitHub rate limit the step waits and retries; when the limit lasts longer, the step fails, and `prodcaptain resume` continues from the ledger.
 6. **The issues are placed** (`publish.place`) in the profile's `github.project`, with an empty Status set to `github.project.status` (`Backlog` by default). It needs the `project` scope, which `prodcaptain doctor` checks. When placement fails, the issues stay published: fix the cause, such as `gh auth refresh -s project`, then resume. Without a `github.project`, nothing is placed.
 
-A phase's closeout issues and the release-readiness issue are reused across revisions of the same plan: a revised plan keeps them, and adds its work to them. An open one takes the revised plan's acceptance criteria and contract refs, and keeps the tick of each criterion whose text is unchanged. One that was closed takes no new work: the revised plan files a follow-up, `(follow-up 2)`.
+A phase's closeout issues and the release-readiness issue are reused across revisions of the same plan: a revised plan keeps them, and adds its work to them. An open one takes the published plan revision's acceptance criteria and contract refs each time, and keeps the tick of each criterion whose text is unchanged. One that was closed takes no new work: the revised plan files a follow-up, `(follow-up 2)`.
 
 ### Release readiness
 
