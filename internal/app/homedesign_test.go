@@ -43,7 +43,13 @@ type homeWorld struct {
 
 func newHomeWorld(t *testing.T) homeWorld {
 	t.Helper()
-	w := homeWorld{repo: gitRepo(t, map[string]string{"docs/journeys.md": homeJourneysDoc}), gh: ghtest.New(t)}
+	return newHomeWorldWith(t, homeJourneysDoc)
+}
+
+// newHomeWorldWith is newHomeWorld with doc as its journeys document.
+func newHomeWorldWith(t *testing.T, doc string) homeWorld {
+	t.Helper()
+	w := homeWorld{repo: gitRepo(t, map[string]string{"docs/journeys.md": doc}), gh: ghtest.New(t)}
 	w.vars = map[string]string{"HOME": t.TempDir()}
 	w.vars["PRODCAPTAIN_GH"] = w.gh.Path
 	doctortest.CurrentReleases(t, filepath.Join(w.vars["HOME"], ".prodcaptain"))
@@ -124,6 +130,23 @@ func TestHomeJourneysCitations(t *testing.T) {
 	for _, j := range v.Journeys.List {
 		if j.CitedBy == nil || len(j.CitedBy) != 0 {
 			t.Errorf("%s cited by %+v after a failed read; want an empty list", j.ID, j.CitedBy)
+		}
+	}
+
+	// A document read only in part, here up to a line longer than the
+	// reader takes, lists the journeys before it. Their citations are not
+	// read, and Home says why, so none is shown as uncited.
+	partly := newHomeWorldWith(t, homeJourneysDoc+strings.Repeat("x", 2<<20)+"\n")
+	v = partly.home(t)
+	if v.Journeys.Problem == "" || len(v.Journeys.List) != 2 {
+		t.Fatalf("journeys = %+v; want both journeys, and the document's problem", v.Journeys.List)
+	}
+	if !strings.Contains(v.Journeys.CitationsProblem, "read only in part: "+v.Journeys.Problem) {
+		t.Errorf("citations_problem = %q; want why the citations were not read (%s)", v.Journeys.CitationsProblem, v.Journeys.Problem)
+	}
+	for _, c := range partly.gh.Calls(t) {
+		if len(c.Args) > 0 && c.Args[0] == "api" {
+			t.Errorf("gh %v ran; want no citation read of a document read in part", c.Args)
 		}
 	}
 }

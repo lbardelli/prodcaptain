@@ -133,9 +133,15 @@ func (a *app) homeCommand(args []string) (any, error) {
 		v.Project = &homeProject{ID: p.ID, Worktree: p.Worktree, Repo: repo, BaseBranch: base}
 		worktree = p.Worktree
 		v.Journeys = readJourneys(p)
-		if v.Journeys.Problem == "" {
+		switch {
+		case v.Journeys.Problem == "":
 			v.Journeys.Approval = a.journeyApprovalOf(home, p, v.Journeys.Document)
 			a.cite(&v.Journeys, p.Worktree, repo)
+		case len(v.Journeys.List) > 0:
+			// A document read in part lists the journeys before its problem,
+			// and its citations are not read: say so, so none is shown as
+			// uncited without a read.
+			v.Journeys.CitationsProblem = "the citations were not read, as the user_journey document was read only in part: " + v.Journeys.Problem
 		}
 		all, err := runs.List(home)
 		if err != nil {
