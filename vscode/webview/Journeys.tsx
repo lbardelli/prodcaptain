@@ -77,7 +77,8 @@ export function JourneysPart({ journeys, navigate }: { journeys: HomeJourneys; n
                     </li>
                   ))}
                 </ul>
-              ) : (
+              ) : journeys.citations_problem ? null : (
+                // Only a read that succeeded can tell that nothing cites it.
                 <p className="uncited">No issue or pull request cites it.</p>
               )}
             </li>

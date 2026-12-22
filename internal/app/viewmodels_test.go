@@ -53,10 +53,11 @@ var runStates = []string{
 	"stopped", "stopped-terminal", "failed", "failed-terminal", "completed", "abandoned",
 }
 
-// journeyStates are the questions a journey-builder run is recorded at, each
-// after the answer before it: the first, with nothing drafted; the second,
-// after a persona; the third, after that persona's goal (J9.2, J9.3).
-var journeyStates = []string{"journeys-1", "journeys-2", "journeys-3"}
+// journeyQuestions is how many questions the world's one journey-builder
+// run is recorded at, in turn, each after the answer before it: the first,
+// with nothing drafted; the second, after a persona; the third, after that
+// persona's goal (J9.2, J9.3). Each is status-journeys-<n>.json.
+const journeyQuestions = 3
 
 // gateSum is the manifest sha256 the approval state's contracts gate shows.
 var gateSum = strings.Repeat("a", 64)
@@ -110,6 +111,9 @@ type viewWorld struct {
 	content fs.FS
 	ids     map[string]string // state -> run ID
 	paths   map[string]string // a folder of the test -> its placeholder
+	// journeys is the journey-builder run, ids["journeys"], in its folder.
+	journeys    runs.Run
+	journeysDir string
 }
 
 func (w *viewWorld) env(dir string) env {
@@ -203,20 +207,17 @@ func newViewWorld(t *testing.T) *viewWorld {
 		w.ids[name] = r.ID
 		w.setState(t, name, dir, r)
 	}
-	for i, name := range journeyStates {
-		spec, err := a.runSpec(bfHome, "sample")
-		if err != nil {
-			t.Fatal(err)
-		}
-		spec.Prerequisites, spec.Version, spec.Commit = nil, "v0.0.0-fixture", ""
-		spec.Workflow, spec.Params = "journey-builder", map[string]string{"setup": "false"}
-		dir, r, err := runs.Create(spec)
-		if err != nil {
-			t.Fatal(err)
-		}
-		w.ids[name] = r.ID
-		setJourneyState(t, i+1, dir, r)
+	spec, err := a.runSpec(bfHome, "sample")
+	if err != nil {
+		t.Fatal(err)
 	}
+	spec.Prerequisites, spec.Version, spec.Commit = nil, "v0.0.0-fixture", ""
+	spec.Workflow, spec.Params = "journey-builder", map[string]string{"setup": "false"}
+	if w.journeysDir, w.journeys, err = runs.Create(spec); err != nil {
+		t.Fatal(err)
+	}
+	w.ids["journeys"] = w.journeys.ID
+	setJourneyState(t, 1, w.journeysDir, w.journeys)
 	return w
 }
 
@@ -480,8 +481,14 @@ func TestViewModelFixtures(t *testing.T) {
 		t.Helper()
 		got[name] = w.normalize(t, w.call(t, dir, args...))
 	}
-	for _, state := range append(slices.Clone(runStates), journeyStates...) {
+	for _, state := range runStates {
 		record("status-"+state, w.repo, "status", w.ids[state], "--graph")
+	}
+	// The journey-builder run at each question in turn; Home sees it at the
+	// last.
+	for n := 1; n <= journeyQuestions; n++ {
+		setJourneyState(t, n, w.journeysDir, w.journeys)
+		record(fmt.Sprintf("status-journeys-%d", n), w.repo, "status", w.ids["journeys"], "--graph")
 	}
 	record("runs", w.repo, "runs")
 	// Home on the content ProdCaptain ships, whose skills run-skill offers, with

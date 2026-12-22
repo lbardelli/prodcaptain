@@ -8,14 +8,14 @@
       "base_branch": "main"
     },
     "progress": {
-      "runs": 16,
+      "runs": 14,
       "by_status": {
         "abandoned": 1,
         "approval": 1,
         "blocked": 1,
         "completed": 1,
         "failed": 2,
-        "form": 4,
+        "form": 2,
         "interrupted": 1,
         "quota": 1,
         "running": 1,
@@ -41,7 +41,7 @@
           "terminal": 1
         },
         "journey-builder": {
-          "form": 3
+          "form": 1
         }
       }
     },
@@ -84,7 +84,7 @@
       },
       "citations_problem": "gh not found on PATH: install GitHub's CLI to see the issues and pull requests citing the journeys",
       "builder": {
-        "run_id": "run-journeys-3",
+        "run_id": "run-journeys",
         "status": "form"
       }
     },
@@ -96,9 +96,9 @@
           "standard-design",
           "architecture-design"
         ],
-        "runs": 3,
+        "runs": 1,
         "by_status": {
-          "form": 3
+          "form": 1
         }
       },
       "backlog": {
@@ -575,17 +575,17 @@
         "actions": [],
         "children": [
           {
-            "id": "run:run-journeys-3",
+            "id": "run:run-journeys",
             "label": "journey-builder at turns/ask",
             "kind": "run",
             "status": "form",
-            "run_id": "run-journeys-3",
+            "run_id": "run-journeys",
             "actions": [
               {
                 "id": "answer",
                 "argv": [
                   "answer",
-                  "run-journeys-3"
+                  "run-journeys"
                 ],
                 "params": [
                   {
@@ -598,107 +598,21 @@
                 "id": "resume",
                 "argv": [
                   "resume",
-                  "run-journeys-3"
+                  "run-journeys"
                 ]
               },
               {
                 "id": "stop",
                 "argv": [
                   "stop",
-                  "run-journeys-3"
+                  "run-journeys"
                 ]
               },
               {
                 "id": "abandon",
                 "argv": [
                   "abandon",
-                  "run-journeys-3"
-                ]
-              }
-            ]
-          },
-          {
-            "id": "run:run-journeys-2",
-            "label": "journey-builder at turns/ask",
-            "kind": "run",
-            "status": "form",
-            "run_id": "run-journeys-2",
-            "actions": [
-              {
-                "id": "answer",
-                "argv": [
-                  "answer",
-                  "run-journeys-2"
-                ],
-                "params": [
-                  {
-                    "name": "answer",
-                    "required": true
-                  }
-                ]
-              },
-              {
-                "id": "resume",
-                "argv": [
-                  "resume",
-                  "run-journeys-2"
-                ]
-              },
-              {
-                "id": "stop",
-                "argv": [
-                  "stop",
-                  "run-journeys-2"
-                ]
-              },
-              {
-                "id": "abandon",
-                "argv": [
-                  "abandon",
-                  "run-journeys-2"
-                ]
-              }
-            ]
-          },
-          {
-            "id": "run:run-journeys-1",
-            "label": "journey-builder at turns/ask",
-            "kind": "run",
-            "status": "form",
-            "run_id": "run-journeys-1",
-            "actions": [
-              {
-                "id": "answer",
-                "argv": [
-                  "answer",
-                  "run-journeys-1"
-                ],
-                "params": [
-                  {
-                    "name": "answer",
-                    "required": true
-                  }
-                ]
-              },
-              {
-                "id": "resume",
-                "argv": [
-                  "resume",
-                  "run-journeys-1"
-                ]
-              },
-              {
-                "id": "stop",
-                "argv": [
-                  "stop",
-                  "run-journeys-1"
-                ]
-              },
-              {
-                "id": "abandon",
-                "argv": [
-                  "abandon",
-                  "run-journeys-1"
+                  "run-journeys"
                 ]
               }
             ]

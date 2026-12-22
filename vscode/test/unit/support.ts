@@ -13,10 +13,22 @@ export function tempDir(): string {
 
 /**
  * An executable at <dir>/<name> that answers like `prodcaptain --json` with the
- * argv it received as its result, in the envelope version v.
+ * argv it received as its result, in the envelope version v. Its result also
+ * carries the Home fields the extension checks, as a current prodcaptain's
+ * `home --json` does.
  */
 export function argvEcho(dir: string, name = 'prodcaptain', v = 1): string {
-  return script(dir, name, `process.stdout.write(JSON.stringify({ v: ${v}, result: { argv: process.argv.slice(2), version: 'test' } }) + '\\n');`);
+  return script(
+    dir,
+    name,
+    `process.stdout.write(JSON.stringify({ v: ${v}, result: { argv: process.argv.slice(2), version: 'test', journeys: { list: [] }, design_backlog: {} } }) + '\\n');`,
+  );
+}
+
+/** An executable at <dir>/<name> that answers version, and home with result, as a prodcaptain of another Home shape. */
+export function homeShape(dir: string, name: string, result: unknown): string {
+  const answers = { version: { v: 1, result: { version: 'test' } }, home: { v: 1, result }, other: { v: 1, result: {} } };
+  return script(dir, name, `const a = ${JSON.stringify(answers)};\nconsole.log(JSON.stringify(a[process.argv[2]] ?? a.other));`);
 }
 
 /** An executable at <dir>/<name> that answers version, and every other command with error. */

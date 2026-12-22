@@ -1,8 +1,8 @@
 {
   "v": 1,
-  "run_id": "run-journeys-2",
+  "run_id": "run-journeys",
   "result": {
-    "run_id": "run-journeys-2",
+    "run_id": "run-journeys",
     "workflow": "journey-builder",
     "workflow_file": "workflows/journey-builder-v1.0.yaml",
     "params": {
@@ -12,13 +12,13 @@
     "project": "sample",
     "worktree": "/fixture/sample",
     "created_at": "2026-01-01T00:00:00Z",
-    "dir": "/fixture/home/.prodcaptain/runs/sample/run-journeys-2",
+    "dir": "/fixture/home/.prodcaptain/runs/sample/run-journeys",
     "status": "form",
     "park": {
       "kind": "form",
       "step": "turns/ask",
       "reason": "question 2 waits for an answer: What does the Operator want to achieve?",
-      "next": "answer it with `prodcaptain answer run-journeys-2 -- <answer>`",
+      "next": "answer it with `prodcaptain answer run-journeys -- <answer>`",
       "data": {
         "n": 2,
         "open_questions": [],
@@ -109,7 +109,7 @@
         "id": "answer",
         "argv": [
           "answer",
-          "run-journeys-2"
+          "run-journeys"
         ],
         "params": [
           {
@@ -122,7 +122,7 @@
         "id": "resume",
         "argv": [
           "resume",
-          "run-journeys-2"
+          "run-journeys"
         ],
         "params": [
           {
@@ -162,14 +162,14 @@
         "id": "stop",
         "argv": [
           "stop",
-          "run-journeys-2"
+          "run-journeys"
         ]
       },
       {
         "id": "abandon",
         "argv": [
           "abandon",
-          "run-journeys-2"
+          "run-journeys"
         ]
       }
     ],
