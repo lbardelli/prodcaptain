@@ -631,3 +631,55 @@ func TestBriefKeepsItsOwnFile(t *testing.T) {
 	invalid := brief(PathDirect, func(b map[string]any) { b["acceptance"] = []string{} })
 	cites.fails(t, BriefName, []string{"answer", cites.answer(t, "1", invalid)}, "does not satisfy schemas/feature-brief.json")
 }
+
+// A failure whose next action starts the intake again names the files the
+// run wrote and still holds, to move out of the worktree first; a direct
+// path without acceptance criteria (a design path's brief, which may have
+// none, with the direct path preset) goes on from the run's source, in a
+// new run, as a rerun keeps the old goal and path.
+func TestRestartNamesTheFilesLeft(t *testing.T) {
+	t.Parallel()
+	const moveBrief = "first move docs/plans/export-summary.brief.json, docs/plans/export-summary.brief.md out of the worktree"
+	empty := func(b map[string]any) { b["acceptance"] = []string{} }
+
+	f := setup(t, "")
+	f.ok(t, RequestName, "goal", "Export it", "path", PathDirect)
+	// The first draft wrote nothing yet: no files to move.
+	res := f.fails(t, BriefName, []string{"answer", f.answer(t, "0", brief(PathDirect, func(b map[string]any) { delete(b, "goal") }))}, "does not satisfy")
+	if strings.Contains(res.Outcome.Next, "first move") || !strings.HasPrefix(res.Outcome.Next, "end the run with `prodcaptain abandon run-1`") {
+		t.Errorf("first draft: next = %q; want abandon and rerun alone", res.Outcome.Next)
+	}
+	f.ok(t, BriefName, "answer", f.answer(t, "1", brief(PathStandardDesign, empty)))
+	f.ok(t, PathName)
+	res = f.fails(t, BriefToIssueName, nil, "has no acceptance criteria")
+	if want := moveBrief + ", keeping them elsewhere to read: a new run starts only from a clean worktree, and doesn't replace a brief it didn't write. " +
+		"Then end the run with `prodcaptain abandon run-1`, then start `prodcaptain run feature-intake goal=\"<the goal, with what done means>\"`, " +
+		"or the same goal with path=<architecture, standard_design or stop> to take another path"; res.Outcome.Next != want {
+		t.Errorf("no acceptance from a goal: next =\n%q; want\n%q", res.Outcome.Next, want)
+	}
+	// A later draft that fails names the files the earlier one wrote.
+	res = f.fails(t, BriefName, []string{"answer", f.answer(t, "2", brief(PathDirect, func(b map[string]any) { delete(b, "goal") }))}, "does not satisfy")
+	if !strings.HasPrefix(res.Outcome.Next, moveBrief) {
+		t.Errorf("later draft: next = %q; want it to start with %q", res.Outcome.Next, moveBrief)
+	}
+	// With the brief gone, the rendering it left is still named.
+	if err := os.Remove(filepath.Join(f.worktree, "docs/plans/export-summary.brief.json")); err != nil {
+		t.Fatal(err)
+	}
+	res = f.fails(t, PathName, nil, "is gone")
+	if !strings.HasPrefix(res.Outcome.Next, "first move docs/plans/export-summary.brief.md out of the worktree") {
+		t.Errorf("brief gone: next = %q; want the rendering named", res.Outcome.Next)
+	}
+
+	issue := setup(t, "")
+	issue.gh.On(t, "issue view 7 --repo o/r --json number,title,body,url,state,comments", ghtest.Reply{Stdout: issue7})
+	issue.ok(t, RequestName, "issue", "7", "path", PathDirect)
+	issue.ok(t, BriefName, "answer", issue.answer(t, "0", brief(PathStandardDesign, empty)))
+	issue.ok(t, PathName)
+	res = issue.fails(t, BriefToIssueName, nil, "has no acceptance criteria")
+	if want := "Then write the acceptance criteria in issue o/r#7, then end the run with `prodcaptain abandon run-1`, then run it again with `prodcaptain rerun run-1`; " +
+		"or end the run with `prodcaptain abandon run-1`, then start `prodcaptain run feature-intake issue=7 path=<architecture, standard_design or stop>` to take another path"; !strings.HasPrefix(res.Outcome.Next, moveBrief) ||
+		!strings.HasSuffix(res.Outcome.Next, want) {
+		t.Errorf("no acceptance from an issue: next =\n%q; want it to end with\n%q", res.Outcome.Next, want)
+	}
+}

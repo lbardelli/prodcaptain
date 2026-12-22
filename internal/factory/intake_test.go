@@ -121,28 +121,11 @@ func TestFeatureIntakeResearchBudgetExhausted(t *testing.T) {
 		t.Errorf("an exhausted intake wrote:\n%s", strings.Join(writes, "\n"))
 	}
 
-	// The next action followed as written, in the same worktree: every
-	// file the run left is one it names to move out of the worktree; once
-	// moved, a new run from the answered goal passes preflight, drafts, and
-	// writes its brief at the same slug.
-	left, err := exec.Command("git", "-C", d.worktree, "status", "--porcelain", "--untracked-files=all").Output()
-	if err != nil || len(left) == 0 {
-		t.Fatalf("git status: %v, %q; want the brief and the research left", err, left)
-	}
-	kept := t.TempDir()
-	var rels []string
-	for _, line := range strings.Split(strings.TrimSpace(string(left)), "\n") {
-		rels = append(rels, strings.TrimPrefix(line, "?? "))
-	}
-	if move := "move " + strings.Join(rels, ", ") + " out of the worktree"; !strings.Contains(r.Next, move) {
-		t.Errorf("next %q; want %q, every file the run left", r.Next, move)
-	}
-	for _, rel := range rels {
-		if err := os.Rename(filepath.Join(d.worktree, rel), filepath.Join(kept, filepath.Base(rel))); err != nil {
-			t.Fatal(err)
-		}
-	}
-	d.prodcaptain(t, "abandon", r.ID)
+	// The next action followed as written, in the same worktree: once the
+	// files it names are moved out, a new run from the answered goal passes
+	// preflight, drafts from that goal, and writes its brief at the same
+	// slug.
+	d.moveLeft(t, r)
 	d.designer(t, intakeBrief("stop"))
 	again := d.result(t, "run", "feature-intake", "goal=Let operators export the summary of a run as JSON", "--wait")
 	t.Cleanup(func() { d.prodcaptain(t, "stop", again.ID) })
@@ -150,4 +133,56 @@ func TestFeatureIntakeResearchBudgetExhausted(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(d.worktree, "docs/plans/export-summary.brief.json")); err != nil {
 		t.Errorf("the new run wrote no brief at the same slug: %v", err)
 	}
+	request := filepath.Join(".prodcaptain", "runs", again.ID, "intake", "request.md")
+	if text, err := os.ReadFile(filepath.Join(d.worktree, request)); err != nil || !strings.Contains(string(text), "Let operators export the summary of a run as JSON") {
+		t.Errorf("the new run's request %s = %q, %v; want the answered goal", request, text, err)
+	}
+	if launches := d.recorded(t, "launches"); !strings.Contains(launches, filepath.ToSlash(request)) {
+		t.Errorf("the new run's drafter was not given its request %s; launches:\n%s", request, launches)
+	}
+}
+
+// J2.4: a brief without acceptance criteria, a design path's with the
+// direct path preset, stops the direct path before anything is published; its next action, followed as written in the same
+// worktree, starts a run that passes preflight and drafts.
+func TestFeatureIntakeDirectWithoutAcceptance(t *testing.T) {
+	t.Parallel()
+	d := newIntake(t, "", "")
+	d.designer(t, strings.Replace(intakeBrief("standard_design"), `"acceptance":["The export holds every finding."]`, `"acceptance":[]`, 1))
+	r := d.result(t, "run", "feature-intake", "goal=Let operators export the summary of a run", "path=direct", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, runs.Failed, "", "has no acceptance criteria", "goal=")
+	if writes, _ := d.writes(t, r); len(writes) > 0 {
+		t.Errorf("a brief without acceptance criteria wrote:\n%s", strings.Join(writes, "\n"))
+	}
+	d.moveLeft(t, r)
+	d.designer(t, intakeBrief("stop"))
+	again := d.result(t, "run", "feature-intake", "goal=Let operators export the summary of a run, as a JSON file", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", again.ID) })
+	want(t, again, runs.Completed, "", "", "")
+}
+
+// moveLeft follows the first part of a failed intake's next action: every
+// file the run left in the worktree is one it names, to move out of the
+// worktree; they are moved, and the run is abandoned.
+func (d delivery) moveLeft(t *testing.T, r result) {
+	t.Helper()
+	left, err := exec.Command("git", "-C", d.worktree, "status", "--porcelain", "--untracked-files=all").Output()
+	if err != nil || len(left) == 0 {
+		t.Fatalf("git status: %v, %q; want the files the run left", err, left)
+	}
+	var rels []string
+	for _, line := range strings.Split(strings.TrimSpace(string(left)), "\n") {
+		rels = append(rels, strings.TrimPrefix(line, "?? "))
+	}
+	if move := "move " + strings.Join(rels, ", ") + " out of the worktree"; !strings.Contains(r.Next, move) {
+		t.Errorf("next %q; want %q, every file the run left", r.Next, move)
+	}
+	kept := t.TempDir()
+	for _, rel := range rels {
+		if err := os.Rename(filepath.Join(d.worktree, rel), filepath.Join(kept, filepath.Base(rel))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.prodcaptain(t, "abandon", r.ID)
 }

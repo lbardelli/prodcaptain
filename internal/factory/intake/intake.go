@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -162,6 +163,32 @@ func (s *stop) Error() string { return s.outcome.Reason }
 // fail is a failed outcome, as an error, so a helper deep in a step can end
 // it.
 func fail(reason, next string) error { return &stop{steps.Failed(reason, next)} }
+
+// afresh is a next action that starts feature intake again in this
+// worktree, as then says: the files this run wrote there and still holds,
+// its brief's and its research, are named to move out first, as a new run
+// starts only from a clean worktree (the preflight's worktree.clean) and
+// replaces no brief it didn't write.
+func (n *intake) afresh(then string) string {
+	s, found, err := ReadState(n.in.RunDir)
+	if err != nil || !found {
+		return then
+	}
+	var left []string
+	for _, rel := range append(slices.Sorted(maps.Keys(s.Written)), append(slices.Clone(s.Research), s.Pending)...) {
+		if rel == "" || slices.Contains(left, rel) {
+			continue
+		}
+		if _, err := os.Lstat(n.abs(rel)); err == nil {
+			left = append(left, rel)
+		}
+	}
+	if len(left) == 0 {
+		return then
+	}
+	return "first move " + strings.Join(left, ", ") + " out of the worktree, keeping them elsewhere to read: a new run starts only from a clean worktree, " +
+		"and doesn't replace a brief it didn't write. Then " + then
+}
 
 // resume is the next action that fixes, then resumes the run.
 func (n *intake) resume(fix string) string {
@@ -333,7 +360,7 @@ func (n *intake) repo() (string, error) {
 		return "", err
 	}
 	if repo == "" {
-		return "", fail("the profile "+n.profile.ID+" names no github.repo", n.in.AbandonThenRerun()+" once github.repo is set in "+n.profile.Path)
+		return "", fail("the profile "+n.profile.ID+" names no github.repo", n.afresh("set github.repo in "+n.profile.Path+", then "+n.in.AbandonThenRerun()))
 	}
 	return repo, nil
 }

@@ -94,7 +94,7 @@ func (n *intake) brief() (steps.Result, error) {
 	file := filepath.Join(n.in.RunDir, prompt.AnswersDir, name)
 	data, err := os.ReadFile(file) // #nosec G304 -- the run's own folder
 	if errors.Is(err, fs.ErrNotExist) {
-		return steps.Result{}, fail("the drafter left no feature brief at "+file, n.in.AbandonThenRerun())
+		return steps.Result{}, fail("the drafter left no feature brief at "+file, n.afresh(n.in.AbandonThenRerun()))
 	}
 	if err != nil {
 		return steps.Result{}, err
@@ -104,14 +104,14 @@ func (n *intake) brief() (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	if err := schema.Validate(schemas, "feature-brief", data); err != nil {
-		return steps.Result{}, fail("the drafter's brief "+file+" does not satisfy schemas/feature-brief.json: "+err.Error(), n.in.AbandonThenRerun())
+		return steps.Result{}, fail("the drafter's brief "+file+" does not satisfy schemas/feature-brief.json: "+err.Error(), n.afresh(n.in.AbandonThenRerun()))
 	}
 	var b Brief
 	if err := json.Unmarshal(data, &b); err != nil {
 		return steps.Result{}, err
 	}
 	if problems := n.citations(b); len(problems) > 0 {
-		return steps.Result{}, fail("the drafter's brief "+file+" cites documents the profile doesn't give it: "+strings.Join(problems, "; "), n.in.AbandonThenRerun())
+		return steps.Result{}, fail("the drafter's brief "+file+" cites documents the profile doesn't give it: "+strings.Join(problems, "; "), n.afresh(n.in.AbandonThenRerun()))
 	}
 	if s.Slug == "" {
 		s.Slug = b.Slug
@@ -146,7 +146,7 @@ func (n *intake) brief() (steps.Result, error) {
 	if len(s.Research) >= budget {
 		reason := fmt.Sprintf("%s: %d of %d research passes ran, and the brief %s still recommends research first; open questions: %s",
 			ResearchBudgetExhausted, len(s.Research), budget, jsonRel, orNone(b.OpenQuestions))
-		next := exhaustedNext(n.in, s, jsonRel, mdRel)
+		next := n.exhaustedNext(s)
 		captures["research"] = "" // not false: the failure must not end the drafts as a success
 		return steps.Result{Outcome: steps.Failed(reason, next), Captures: captures,
 			Output: map[string]any{"unresolved": nonNil(b.OpenQuestions), "budget": budget, "research": s.Research}}, nil
@@ -232,14 +232,12 @@ func (n *intake) writeOwn(s *State, rel string, data []byte) error {
 }
 
 // exhaustedNext is the next action of a spent research budget, followed
-// as written in the same worktree: the files the run left, its brief and
-// research, are moved out of the worktree first, as a new run starts only
-// from a clean one (the preflight's worktree.clean) and replaces no brief it
-// didn't write; then the open questions are answered where the next run
-// reads them (the issue, which a rerun reads again, or a new goal, which a
-// rerun would not take), or the budget is raised, which a rerun takes from
-// the profile.
-func exhaustedNext(in steps.Input, s State, jsonRel, mdRel string) string {
+// as written in the same worktree (afresh): the open questions are answered
+// where the next run reads them (the issue, which a rerun reads again, or a
+// new goal, which a rerun would not take), or the budget is raised, which a
+// rerun takes from the profile.
+func (n *intake) exhaustedNext(s State) string {
+	in := n.in
 	answer := "answer the open questions in the goal: end the run with `prodcaptain abandon " + in.RunID() +
 		"`, then start `prodcaptain run feature-intake goal=\"<the goal, with the answers>\""
 	if s.Preset != PathAuto {
@@ -249,10 +247,7 @@ func exhaustedNext(in steps.Input, s State, jsonRel, mdRel string) string {
 	if s.Source.Kind == "issue" && s.Source.Ref != nil {
 		answer = "answer the open questions in issue " + *s.Source.Ref + ", then " + in.AbandonThenRerun()
 	}
-	left := append([]string{jsonRel, mdRel}, s.Research...)
-	return "first move " + strings.Join(left, ", ") + " out of the worktree, keeping them elsewhere to read: a new run starts only from a clean worktree, " +
-		"and doesn't replace a brief it didn't write. Then " + answer +
-		"; or raise budgets.research in the profile (at most " + strconv.Itoa(schema.Budgets["research"].Ceiling) + "), then " + in.AbandonThenRerun()
+	return n.afresh(answer + "; or raise budgets.research in the profile (at most " + strconv.Itoa(schema.Budgets["research"].Ceiling) + "), then " + in.AbandonThenRerun())
 }
 
 // budget is the run's pinned research budget (P17): its passes, from 0 to
@@ -265,7 +260,7 @@ func (n *intake) budget() (int, error) {
 	}
 	if b < 0 || b > limits.Ceiling {
 		return 0, fail(fmt.Sprintf("the research budget must be from 0 to %d, not %d", limits.Ceiling, b),
-			"set budgets.research from 0 to "+strconv.Itoa(limits.Ceiling)+", then "+n.in.AbandonThenRerun())
+			n.afresh("set budgets.research from 0 to "+strconv.Itoa(limits.Ceiling)+", then "+n.in.AbandonThenRerun()))
 	}
 	return b, nil
 }
@@ -329,7 +324,7 @@ func (n *intake) path() (steps.Result, error) {
 	}
 	b, data, err := n.readBrief(s.Brief)
 	if errors.Is(err, fs.ErrNotExist) {
-		return steps.Result{}, fail("the brief "+s.Brief+" is gone", n.in.AbandonThenRerun())
+		return steps.Result{}, fail("the brief "+s.Brief+" is gone", n.afresh(n.in.AbandonThenRerun()))
 	}
 	if err != nil {
 		return steps.Result{}, err
@@ -342,7 +337,7 @@ func (n *intake) path() (steps.Result, error) {
 		chosen = s.Preset
 	}
 	if chosen == PathResearchFirst {
-		return steps.Result{}, fail("the brief "+s.Brief+" still recommends research first", n.in.AbandonThenRerun())
+		return steps.Result{}, fail("the brief "+s.Brief+" still recommends research first", n.afresh(n.in.AbandonThenRerun()))
 	}
 	s.Path = chosen
 	if err := n.save(s); err != nil {

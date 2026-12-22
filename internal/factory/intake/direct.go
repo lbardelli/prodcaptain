@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"prodcaptain/internal/engine/stateio"
@@ -33,7 +34,7 @@ func (n *intake) briefToIssue() (steps.Result, error) {
 	}
 	b, data, err := n.readBrief(s.Brief)
 	if errors.Is(err, fs.ErrNotExist) {
-		return steps.Result{}, fail("the brief "+s.Brief+" is gone", n.in.AbandonThenRerun())
+		return steps.Result{}, fail("the brief "+s.Brief+" is gone", n.afresh(n.in.AbandonThenRerun()))
 	}
 	if err != nil {
 		return steps.Result{}, err
@@ -43,8 +44,7 @@ func (n *intake) briefToIssue() (steps.Result, error) {
 		return steps.Result{}, fail("the brief "+s.Brief+" changed after the run wrote it", n.resume("restore "+s.Brief))
 	}
 	if len(b.Acceptance) == 0 {
-		return steps.Result{}, fail("the brief "+s.Brief+" has no acceptance criteria, which the direct path's issue needs",
-			n.in.AbandonThenRerun()+" with a goal that says what done means, or preset another path")
+		return steps.Result{}, fail("the brief "+s.Brief+" has no acceptance criteria, which the direct path's issue needs", n.afresh(n.noAcceptanceNext(s)))
 	}
 	guide, err := n.guide()
 	if err != nil {
@@ -92,6 +92,21 @@ func (n *intake) briefToIssue() (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	return ok(map[string]string{"drafts": DraftsFile}, map[string]any{"drafts": DraftsFile, "item_id": "intake-" + short(sum), "title": oneLine(b.Goal)}), nil
+}
+
+// noAcceptanceNext is how a brief without acceptance criteria goes on,
+// from the run's source: a new run, as a rerun keeps the old goal and the
+// preset path, from a goal that says what done means or with another path;
+// or, for an issue, its acceptance criteria written in the issue, which a
+// rerun reads again.
+func (n *intake) noAcceptanceNext(s State) string {
+	abandon := "end the run with `prodcaptain abandon " + n.in.RunID() + "`, then start "
+	another := " path=<architecture, standard_design or stop>"
+	if s.Source.Kind == "issue" && s.Source.Ref != nil {
+		return "write the acceptance criteria in issue " + *s.Source.Ref + ", then " + n.in.AbandonThenRerun() +
+			"; or " + abandon + "`prodcaptain run feature-intake issue=" + strconv.Itoa(s.Source.Number) + another + "` to take another path"
+	}
+	return abandon + "`prodcaptain run feature-intake goal=\"<the goal, with what done means>\"`, or the same goal with" + another + " to take another path"
 }
 
 // guide is the user guide's path, for the guide-review criterion: the one
