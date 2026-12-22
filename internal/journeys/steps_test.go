@@ -535,7 +535,7 @@ func TestConversionKeepsRetiredIDs(t *testing.T) {
 	if res := f.render(t, 2, 0); res.Captures["ok"] != "false" {
 		t.Errorf("a proposal giving the retired J1: %+v; want a retry", res)
 	}
-	if res := f.render(t, 2, 1); res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "retired ID J1") {
+	if res := f.render(t, 2, 1); res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "the ID J1 is retired") {
 		t.Errorf("the retry giving J1 again: %+v; want the run failed, naming J1", res)
 	}
 
@@ -548,5 +548,76 @@ func TestConversionKeepsRetiredIDs(t *testing.T) {
 	}
 	if res := f.step(t, WriteName, "setup", "true"); res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "J1 is retired") {
 		t.Errorf("write of a draft holding retired J1: %+v; want it refused", res)
+	}
+}
+
+// R3-1 (J9.5): the documented recovery for a hand-edited document, removing
+// journeys.json so the builder converts the document again, gives no ID the
+// document lists as retired: the conversion keeps them retired, with the
+// counters past them, so the next goal is J3, not the retired J2, and the
+// next step of J1 is J1.4, not the retired J1.3.
+func TestReconversionKeepsRetiredIDs(t *testing.T) {
+	t.Parallel()
+	f := setup(t, nil)
+	persona := "P1"
+	written := New()
+	written.Personas = []Persona{{ID: "P1", Name: "Operator"}}
+	written.Journeys = []Journey{{ID: "J1", Title: "Install", Persona: &persona, Steps: []Step{{"J1.1", "Build"}, {"J1.2", "Install"}},
+		Decisions: []string{}, Failures: []string{}, NextStep: 4}}
+	written.NextPersona, written.NextJourney, written.Retired = 2, 3, []string{"J2", "J1.3"}
+	if err := written.Check(); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(f.worktree, "docs", "journeys.md"), written.Markdown()) // journeys.json removed
+
+	if in := f.turn(t, 0); in["slot"] != "convert" {
+		t.Fatalf("the first question is about %s; want the conversion", in["slot"])
+	}
+	if got := f.state(t).Draft.Retired; !slices.Contains(got, "J2") || !slices.Contains(got, "J1.3") {
+		t.Fatalf("retired = %v; want the document's J2 and J1.3, for the designer's input", got)
+	}
+	f.designer(t, 0, `{"question": "Right?", "suggestions": [], "draft": {"personas": [{"id": "P1", "name": "Operator", "description": null}],
+  "journeys": [{"id": "J1", "title": "Install", "persona": "P1", "trigger": null, "steps": [{"id": "J1.1", "text": "Build"}, {"id": "J1.2", "text": "Install"}],
+    "decisions": [], "failures": [], "success": null}], "open_questions": []}}`)
+	f.reply(t, f.render(t, 0, 0), form.ActionAnswer, OptionConfirm)
+	f.turn(t, 1)
+	d := f.state(t).Draft
+	if err := d.Fill(Slot{Kind: KindGoals, Persona: "P1"}, "Upgrade"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Fill(Slot{Kind: KindSteps, Journey: "J1"}, "Verify"); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.IDs(); !slices.Contains(got, "J3") || !slices.Contains(got, "J1.4") || slices.Contains(got, "J2") || slices.Contains(got, "J1.3") {
+		t.Errorf("IDs after a goal and a step = %v; want J3 and J1.4, never the retired J2 or J1.3", got)
+	}
+	if err := d.Check(); err != nil {
+		t.Errorf("the draft after re-conversion: %v", err)
+	}
+	// The re-converted draft would give J2 again had a proposal used it.
+	f2 := setup(t, nil)
+	writeFile(t, filepath.Join(f2.worktree, "docs", "journeys.md"), written.Markdown())
+	f2.turn(t, 0)
+	f2.designer(t, 0, `{"question": "Right?", "suggestions": [], "draft": {"personas": [], "journeys": [{"id": "J2", "title": "Upgrade", "persona": null,
+  "trigger": null, "steps": [], "decisions": [], "failures": [], "success": null}], "open_questions": []}}`)
+	if res := f2.render(t, 0, 0); res.Captures["ok"] != "false" {
+		t.Errorf("a proposal giving the document's retired J2: %+v; want a retry", res)
+	}
+}
+
+// R3-2 (J9.3): an answer saved by the next turn shows in graph.json even
+// when the designer's next turn is invalid twice and fails the run.
+func TestGraphShowsAnswerWhenNextTurnFails(t *testing.T) {
+	t.Parallel()
+	f := setup(t, nil)
+	f.asked(t, "Operator: runs the factory")
+	f.turn(t, 1)
+	f.designer(t, 1, `not json`)
+	f.render(t, 1, 0)
+	if res := f.render(t, 1, 1); res.Outcome.Status != steps.StatusFailed {
+		t.Fatalf("the second invalid turn: %+v; want the run failed", res)
+	}
+	if graph := string(mustRead(t, filepath.Join(f.runDir, Dir, "graph.json"))); !strings.Contains(graph, `"label":"P1 Operator: runs the factory"`) {
+		t.Errorf("graph.json = %s; want the saved answer, P1 Operator", graph)
 	}
 }

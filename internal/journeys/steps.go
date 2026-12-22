@@ -173,7 +173,7 @@ func turnInput(b *builder) (steps.Result, error) {
 		}
 	}
 	if s.Done {
-		if err := WriteState(in.RunDir, s); err != nil {
+		if err := saveTurn(in.RunDir, s); err != nil {
 			return steps.Result{}, err
 		}
 		captures := map[string]string{"done": "true", "n": strconv.Itoa(s.Asked), "slot": "", "input": ""}
@@ -184,13 +184,7 @@ func turnInput(b *builder) (steps.Result, error) {
 		return steps.Result{Outcome: *o}, nil
 	}
 	if turn >= budget {
-		if err := WriteState(in.RunDir, s); err != nil {
-			return steps.Result{}, err
-		}
-		// No render follows the last answer allowed: the graph shows it
-		// here (J9.3).
-		shown := s.Shown()
-		if err := stateio.WriteFileDurable(filepath.Join(in.RunDir, Dir, "graph.json"), mustJSON(shown.Graph())); err != nil {
+		if err := saveTurn(in.RunDir, s); err != nil {
 			return steps.Result{}, err
 		}
 		var unresolved []string
@@ -214,11 +208,22 @@ func turnInput(b *builder) (steps.Result, error) {
 	if s.Worktree, err = worktree(ctx, in.ProjectRoot); err != nil {
 		return steps.Result{}, err
 	}
-	if err := WriteState(in.RunDir, s); err != nil {
+	if err := saveTurn(in.RunDir, s); err != nil {
 		return steps.Result{}, err
 	}
 	captures := map[string]string{"done": "false", "n": strconv.Itoa(s.Asked), "slot": slot.Key(), "input": input}
 	return steps.Result{Outcome: steps.OK(), Output: captures, Captures: captures}, nil
+}
+
+// saveTurn saves the state with the answer it applied, and the graph of
+// the draft the operator now sees, so the graph shows every saved answer
+// whatever the designer's next turn does (J9.3).
+func saveTurn(runDir string, s State) error {
+	if err := WriteState(runDir, s); err != nil {
+		return err
+	}
+	shown := s.Shown()
+	return stateio.WriteFileDurable(filepath.Join(runDir, Dir, "graph.json"), mustJSON(shown.Graph()))
 }
 
 // start is the first turn's state. A journeys.json beside the document is
@@ -259,6 +264,11 @@ func (b *builder) start() (State, *steps.Outcome, error) {
 		return s, nil, err
 	case docErr == nil:
 		s.Conversion = &Conversion{Path: doc, SHA256: s.Found[doc], Notes: []string{}}
+		// A document the builder wrote lists its retired IDs: the designer
+		// gets them, and the conversion gives none of them again (J9.5).
+		// Converted moves the counters past them, once it knows which
+		// journeys the document keeps.
+		s.Draft.Retired = RetiredIn(string(text))
 	}
 	return s, nil, nil
 }
@@ -541,16 +551,12 @@ func (b *builder) readTurn(file string, s State) (t Turn, proposed *Draft, fault
 	case !converting:
 		return t, nil, ""
 	}
-	d, err := Converted(t.Draft.Personas, t.Draft.Journeys, t.Draft.OpenQuestions)
+	// The IDs retired so far, by the document or by Back after an earlier
+	// proposal was confirmed, are never given again (J9.5): Converted refuses
+	// a draft that gives one, and the designer's input lists them.
+	d, err := Converted(t.Draft.Personas, t.Draft.Journeys, t.Draft.OpenQuestions, s.Draft.Retired)
 	if err != nil {
 		return t, nil, "the converted draft: " + err.Error()
-	}
-	// An ID removed with Back, after an earlier proposal was confirmed, is
-	// never given again (J9.5): the designer's input lists them.
-	for _, id := range d.IDs() {
-		if slices.Contains(s.Draft.Retired, id) {
-			return t, nil, "the converted draft gives the retired ID " + id + ", which is never used again"
-		}
 	}
 	return t, &d, ""
 }

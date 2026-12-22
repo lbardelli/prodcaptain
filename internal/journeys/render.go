@@ -17,7 +17,7 @@ func (d *Draft) Markdown() string {
 	b.WriteString("# User journeys\n\n" + Generated + "\n\n")
 	b.WriteString("- **IDs.** A journey is `J<n>` and a step `J<n>.<m>`. An ID is never reused, even after its journey or step is removed.\n")
 	if len(d.Retired) > 0 {
-		b.WriteString("- **Retired IDs:** " + strings.Join(d.Retired, ", ") + ".\n")
+		b.WriteString(retiredLine + strings.Join(d.Retired, ", ") + ".\n")
 	}
 	b.WriteString("\n## Personas\n\n")
 	if len(d.Personas) == 0 {

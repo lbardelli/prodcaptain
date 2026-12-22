@@ -358,3 +358,21 @@ func TestPersonaAddedLaterClosesItsQuestion(t *testing.T) {
 		t.Errorf("personas = %+v; want Operator", a.s.Draft.Personas)
 	}
 }
+
+// R3-1: the retired IDs a document lists are read back, text that is no ID
+// left out, and a retired step of a journey that is gone retires it too.
+func TestRetiredIn(t *testing.T) {
+	t.Parallel()
+	doc := "# User journeys\n\n" + retiredLine + "P2, J1b, J3.2, J4.1, see notes, J0.\n"
+	if got := RetiredIn(doc); !slices.Equal(got, []string{"P2", "J1b", "J3.2", "J4.1"}) {
+		t.Errorf("RetiredIn = %v; want P2, J1b, J3.2 and J4.1", got)
+	}
+	d := New()
+	d.retire(RetiredIn(doc))
+	if !slices.Contains(d.Retired, "J3") || !slices.Contains(d.Retired, "J4") || d.NextJourney != 5 || d.NextPersona != 3 {
+		t.Errorf("retired %v, next journey %d and persona %d; want J3 and J4 retired with their steps, then J5 and P3", d.Retired, d.NextJourney, d.NextPersona)
+	}
+	if err := d.Check(); err != nil {
+		t.Errorf("the draft with the document's retired IDs: %v", err)
+	}
+}

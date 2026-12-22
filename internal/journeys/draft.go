@@ -356,8 +356,9 @@ func splitPersona(line string) (string, *string) {
 }
 
 // Restore is the draft prev, an earlier state of d, as Back returns to it,
-// with the IDs d has assigned kept assigned: every counter stays at d's when
-// that is higher, and each ID in d but not in prev is retired, so a later
+// or a confirmed conversion, with the IDs d has assigned kept assigned:
+// every counter stays at d's when that is higher, the IDs either retired
+// stay retired, and each ID in d but not in prev is retired, so a later
 // answer can't take it (J9.5).
 func (d *Draft) Restore(prev Draft) Draft {
 	prev.NextPersona = max(prev.NextPersona, d.NextPersona)
@@ -368,7 +369,13 @@ func (d *Draft) Restore(prev Draft) Draft {
 		}
 	}
 	kept := prev.IDs()
-	prev.Retired = slices.Clone(d.Retired)
+	retired := slices.Clone(d.Retired)
+	for _, id := range prev.Retired {
+		if !slices.Contains(retired, id) {
+			retired = append(retired, id)
+		}
+	}
+	prev.Retired = retired
 	for _, id := range d.IDs() {
 		if !slices.Contains(kept, id) && !slices.Contains(prev.Retired, id) {
 			prev.Retired = append(prev.Retired, id)
@@ -508,10 +515,66 @@ func number(id string) int {
 	return n
 }
 
+// retiredLine starts the document's line that lists the retired IDs.
+const retiredLine = "- **Retired IDs:** "
+
+// RetiredIn is the retired IDs a journeys document lists, as Markdown writes
+// them: a document the builder wrote keeps them, so converting it again
+// gives none of them (J9.5). Text on that line that is no ID is left out.
+func RetiredIn(doc string) []string {
+	var ids []string
+	for _, line := range strings.Split(doc, "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), retiredLine)
+		if !ok {
+			continue
+		}
+		for _, id := range strings.Split(strings.TrimSuffix(rest, "."), ",") {
+			id = strings.TrimSpace(id)
+			base, step, isStep := strings.Cut(id, ".")
+			valid := personaRe.MatchString(id) || journeyRe.MatchString(id) ||
+				isStep && journeyRe.MatchString(base) && stepRe.FindString("."+step) == "."+step
+			if valid && !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
+// retire adds ids to the draft's retired IDs, with each counter moved past
+// them. A retired step of a journey the draft doesn't hold retires that
+// journey too: the step was given, so its journey was.
+func (d *Draft) retire(ids []string) {
+	ids = slices.Clone(ids)
+	for i := 0; i < len(ids); i++ {
+		id := ids[i]
+		if slices.Contains(d.Retired, id) {
+			continue
+		}
+		d.Retired = append(d.Retired, id)
+		if base, step, ok := strings.Cut(id, "."); ok {
+			n, _ := strconv.Atoi(step)
+			if j := d.journey(base); j != nil {
+				j.NextStep = max(j.NextStep, n+1)
+			} else {
+				ids = append(ids, base)
+			}
+			continue
+		}
+		if personaRe.MatchString(id) {
+			d.NextPersona = max(d.NextPersona, number(id)+1)
+		} else {
+			d.NextJourney = max(d.NextJourney, number(id)+1)
+		}
+	}
+}
+
 // Converted is the draft of a converted hand-written document, as the
 // designer gave it, with Go's counters: each past the highest number the
-// document uses, so the document's own IDs are kept and none is given again.
-func Converted(personas []Persona, list []Journey, open []string) (Draft, error) {
+// document uses, active or among retired (the IDs the document lists as
+// retired, and those retired before in this run), so the document's own IDs
+// are kept and none is given again.
+func Converted(personas []Persona, list []Journey, open, retired []string) (Draft, error) {
 	d := New()
 	d.Personas, d.Journeys = append(d.Personas, personas...), append(d.Journeys, list...)
 	for _, p := range d.Personas {
@@ -539,6 +602,7 @@ func Converted(personas []Persona, list []Journey, open []string) (Draft, error)
 	for _, text := range open {
 		d.OpenQuestions = append(d.OpenQuestions, OpenQuestion{Slot: "", Text: text})
 	}
+	d.retire(retired)
 	return d, d.Check()
 }
 
