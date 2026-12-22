@@ -532,6 +532,31 @@ The comment is posted once: it carries the marker `<!-- factory:<run>:<step>:<at
 
 A reduced independence never stops a run: the readiness comment shows it in bold, with the reason. After a resume that names the reviewer or the challenger with `--role`, or runs one of their steps as another role, the run writes `independence.json` again (see [Stopping, resuming, re-running and abandoning](#stopping-resuming-re-running-and-abandoning)).
 
+## Writing the user journeys
+
+`journey-builder` writes the project's user journeys, one question at a time, at the profile's `user_journey` document, with `journeys.json` beside it.
+
+```sh
+prodcaptain run journey-builder
+```
+
+ProdCaptain decides the order of the questions: the personas first, then what each persona wants to achieve (each goal is a journey), then for each journey what starts it, its steps, the decisions along the way, what can go wrong and what success looks like. Each question is a new read-only session of the `designer`, with the `user-journeys` skill: it phrases the question and suggests answers from the draft so far, and writes nothing. A turn whose answer is invalid is tried once more; a turn that changed the worktree fails the run.
+
+The run parks as `form` at each question (see [Approving contracts and answering questions](#approving-contracts-and-answering-questions)). Answer with one of the suggestions or your own words, one item per line for a list, a persona as `name: description`. A suggestion enters the document only when you pick it. Besides the suggestions:
+
+- **Don't know** leaves the question open: it goes in the document's open questions.
+- **Done** ends the questions. Every question still unanswered becomes an open question.
+- **Back** undoes your last answer and asks that question again; **Skip** leaves it open.
+
+IDs are stable. Personas are `P1`, `P2`, journeys `J1`, `J2`, and steps `J1.1`, `J1.2`; an ID removed with Back is never given again. Each journey in the document has its steps' table and a Mermaid flowchart. While the run waits, `journeys/preview.md` in the run folder is the document as it would be written.
+
+- **A hand-written document.** When the document exists without `journeys.json`, the first question proposes its conversion, keeping the document's own IDs, such as `J1b` or `J3.2`. Read the proposal in `journeys/preview.md`: answer **Confirm** to keep it, or say what to change, and a new proposal follows. The questions then continue from the converted journeys.
+- **An edited document.** When the document no longer matches `journeys.json`, the run parks as `blocked` before asking anything: ProdCaptain doesn't overwrite your edit. Undo it with `git checkout`, or remove `journeys.json` to have the builder convert the edited document, then resume the run.
+- **Done.** The run writes the document and `journeys.json`, then opens the contracts gate on them. Once you approve it, the profile's checks run, the secret scan first, and the run commits the two documents and the contract manifest on the branch `docs/journeys-<run>` and opens a pull request, "Write the user journeys". A secret-scan finding stops the run before the commit.
+- **The budget.** `budgets.journey_turns` (default 200, ceiling 200) bounds the questions. The question after the last one fails the run with `journey_turn_budget_exhausted`, the questions left open and the next action; your answers stay in the run folder's `journeys/state.json`.
+
+Project setup runs the builder with `setup=true`: then it only writes the document and `journeys.json`, without a gate, claim, commit or pull request, and the setup's own gate approves them.
+
 ## Runs
 
 A run is one workflow executed on one project. Start it from the project's checkout:
@@ -614,7 +639,7 @@ prodcaptain approve <run> --sha256 <manifest-sha256> [--wait] [--foreground]
 prodcaptain answer <run> [--wait] [--foreground] [--] '{"action": "answer", "text": "operators"}'
 ```
 
-ProdCaptain has exactly one gate: the contracts gate, where you approve the contract documents a design run wrote. Everything else a run asks you is input, not approval. No workflow of this build reaches the gate or asks a question yet; the design workflows and the journey builder that use them come in a later stage.
+ProdCaptain has exactly one gate: the contracts gate, where you approve the contract documents a design run wrote. Everything else a run asks you is input, not approval. The journey builder asks questions and reaches the gate (see [Writing the user journeys](#writing-the-user-journeys)); the design workflows come in a later stage.
 
 - **The contracts gate.** The run parks as `approval` at its `gate.contracts` step unless an approval of its contract manifest already matches: the manifest at its current sha256, and HEAD as it is now. A run's own approval matches, and so does one recorded for the project by another run at the same sha256 and HEAD. While it waits, `status` gives the manifest, its sha256, HEAD, each document it lists and the diff of the changed ones since the design run started, and its next action is the `approve` command for that sha256.
 - **`approve`** approves exactly what the gate shows. It refuses, with the kind `approval_stale`, a sha256 other than the gate's, a manifest or a document it lists (or the feature brief) that changed since the gate opened, and a HEAD that moved since; with the kind `not_waiting`, a run that isn't at the gate. A refusal writes nothing. Otherwise it writes the approval to the run's `approvals/contracts.json` and to `~/.prodcaptain/approvals/<project>/<sha256>.contracts.json`, with a copy of the manifest beside it, then starts the run's driver, which passes the gate. Approving again once the run has passed the gate changes nothing.

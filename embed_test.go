@@ -8,8 +8,9 @@ import (
 	"testing"
 )
 
-// The imported content (docs/imports.md). A skill or schema added or removed
-// changes these lists.
+// The shipped content: the imported skills and schemas (docs/imports.md),
+// and ProdCaptain's own, the user-journeys skill and the journeys schema (J9). A
+// skill or schema added or removed changes these lists.
 var (
 	wantSkills = []string{
 		"audit-tests", "challenge-cr", "code-review", "contract-doc-update",
@@ -17,11 +18,12 @@ var (
 		"implementation-plan-review", "onboard-project", "plan-to-issues",
 		"project-intake", "project-shape", "project-status-doc-triage",
 		"research-codebase", "security-baseline", "solution-architecture",
+		"user-journeys",
 	}
 	wantSchemas = []string{
 		"approval.json", "backlog.json", "challenge.json", "check-result.json",
 		"contract-manifest.json", "feature-brief.json", "findings.json",
-		"handoff.json", "ledger.json", "onboarding-approval.json",
+		"handoff.json", "journeys.json", "ledger.json", "onboarding-approval.json",
 		"remediation.json", "summary.json", "test-audit.json", "verification.json",
 	}
 )
@@ -40,7 +42,7 @@ func names(t *testing.T, dir string) []string {
 	return got
 }
 
-// Content holds exactly the imported skills, each with its SKILL.md.
+// Content holds exactly the shipped skills, each with its SKILL.md.
 func TestContentSkills(t *testing.T) {
 	t.Parallel()
 	if got := names(t, "skills"); !slices.Equal(got, slices.Sorted(slices.Values(wantSkills))) {
@@ -54,7 +56,7 @@ func TestContentSkills(t *testing.T) {
 	}
 }
 
-// Content holds exactly the imported schemas, each one valid JSON.
+// Content holds exactly the shipped schemas, each one valid JSON.
 func TestContentSchemas(t *testing.T) {
 	t.Parallel()
 	if got := names(t, "schemas"); !slices.Equal(got, slices.Sorted(slices.Values(wantSchemas))) {

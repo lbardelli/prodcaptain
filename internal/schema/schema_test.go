@@ -33,6 +33,8 @@ var (
 		"findings.unbound",
 		"handoff",
 		"handoff.blocked",
+		"journeys",
+		"journeys.conversion",
 		"ledger",
 		"onboarding-approval",
 		"onboarding-approval.merged",
@@ -86,6 +88,13 @@ var (
 		"handoff.done-without-guide":                      "$.guide_disposition",
 		"handoff.no-assumptions":                          "$.assumptions",
 		"handoff.no-production-evidence":                  "$.production_evidence",
+		"journeys.blank-question":                         "$.question",
+		"journeys.duplicate-journey":                      "$.draft.journeys[1]",
+		"journeys.duplicate-suggestion":                   "$.suggestions[1]",
+		"journeys.extra-key":                              "$.personas",
+		"journeys.multiline-suggestion":                   "$.suggestions[0]",
+		"journeys.step-id":                                "$.draft.journeys[0].steps[0].id",
+		"journeys.unknown-persona":                        "$.draft.journeys[0].persona",
 		"ledger.created-without-url":                      "$.items[0].url",
 		"ledger.status":                                   "$.items[0].status",
 		"onboarding-approval":                             "$.docs[0].sha256",
@@ -415,24 +424,7 @@ func TestHandoffEvidenceFields(t *testing.T) {
 			t.Errorf("the handoff schema doesn't require %s", field)
 		}
 	}
-	var strict func(path string, s *Schema)
-	strict = func(path string, s *Schema) {
-		if s.properties != nil {
-			if !s.closed {
-				t.Errorf("%s: additionalProperties must be false", path)
-			}
-			for name, p := range s.properties {
-				if !slices.Contains(s.required, name) {
-					t.Errorf("%s.%s is not required", path, name)
-				}
-				strict(path+"."+name, p)
-			}
-		}
-		if s.items != nil {
-			strict(path+"[]", s.items)
-		}
-	}
-	strict("$", s)
+	codexStrict(t, "$", s)
 
 	valid := string(readFixture(t, "valid", "handoff"))
 	for _, tc := range []struct{ name, old, new, path string }{
@@ -478,6 +470,74 @@ func TestHandoffEvidenceFields(t *testing.T) {
 	if err := Validate(old, "handoff", []byte(doc)); err != nil {
 		t.Errorf("a handoff of a run started before the evidence fields is refused by its own schema: %v", err)
 	}
+}
+
+// codexStrict checks that s is Codex-strict: every object closed, with each
+// of its properties required, so a missing value is written as null.
+func codexStrict(t *testing.T, path string, s *Schema) {
+	t.Helper()
+	if s.properties != nil {
+		if !s.closed {
+			t.Errorf("%s: additionalProperties must be false", path)
+		}
+		for name, p := range s.properties {
+			if !slices.Contains(s.required, name) {
+				t.Errorf("%s.%s is not required", path, name)
+			}
+			codexStrict(t, path+"."+name, p)
+		}
+	}
+	if s.items != nil {
+		codexStrict(t, path+"[]", s.items)
+	}
+}
+
+// J9: a designer turn's answer is Codex-strict, as a read-only role's answer
+// must be for Codex's --output-schema. Its rules hold what the schema can't:
+// a suggestion is one line, a draft (only from a conversion) has well-formed,
+// distinct IDs, each step under its journey's ID and each persona one of the
+// draft's.
+func TestJourneysSchema(t *testing.T) {
+	t.Parallel()
+	data, err := fs.ReadFile(prodcaptain.Content, "schemas/journeys.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codexStrict(t, "$", s)
+
+	valid := string(readFixture(t, "valid", "journeys.conversion"))
+	for _, tc := range []struct{ name, old, new, path string }{
+		{"persona ID", `"id": "P2"`, `"id": "Q2"`, "$.draft.personas[1].id"},
+		{"duplicate persona", `"id": "P2"`, `"id": "P1"`, "$.draft.personas[1]"},
+		{"journey ID", `"id": "J1b",`, `"id": "J0",`, "$.draft.journeys[1].id"},
+		{"step of another journey", `{"id": "J1b.1"`, `{"id": "J1.1"`, "$.draft.journeys[1].steps[0].id"},
+		{"duplicate step", `{"id": "J1.3"`, `{"id": "J1.1"`, "$.draft.journeys[0].steps[1]"},
+		{"blank step", `"text": "Install it"`, `"text": ""`, "$.draft.journeys[0].steps[1].text"},
+		{"blank description", `"description": "Runs ProdCaptain on their projects."`, `"description": " "`, "$.draft.personas[0].description"},
+		{"blank trigger", `"trigger": "A new Mac"`, `"trigger": ""`, "$.draft.journeys[0].trigger"},
+		{"blank decision", `"Install the extension too?"`, `""`, "$.draft.journeys[0].decisions[0]"},
+		{"blank open question", `"Who merges the docs PR?"`, `"\t"`, "$.draft.open_questions[0]"},
+		{"two-line title", `"title": "Install ProdCaptain"`, `"title": "Install\nProdCaptain"`, "$.draft.journeys[0].title"},
+		{"missing success", `"success": null
+      }
+    ],`, `"done": null
+      }
+    ],`, "$.draft.journeys[1].success"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if !strings.Contains(valid, tc.old) {
+				t.Fatalf("valid/journeys.conversion.json does not hold %s", tc.old)
+			}
+			wantPath(t, Validate(prodcaptain.Content, "journeys", []byte(strings.Replace(valid, tc.old, tc.new, 1))), tc.path)
+		})
+	}
+	long := `{"question": "q", "suggestions": ["` + strings.Repeat("x", 201) + `"], "draft": null}`
+	wantPath(t, Validate(prodcaptain.Content, "journeys", []byte(long)), "$.suggestions[0]")
 }
 
 // projectShapeSetup has no required list, so each value's check must refuse a

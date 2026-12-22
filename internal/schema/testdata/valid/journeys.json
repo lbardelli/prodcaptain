@@ -1,0 +1,8 @@
+{
+  "question": "Who are the people who use the product?",
+  "suggestions": [
+    "Operator: runs the factory on their own projects",
+    "Reviewer: reads the pull requests it opens"
+  ],
+  "draft": null
+}

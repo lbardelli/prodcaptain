@@ -1,0 +1,36 @@
+{
+  "question": "Is this conversion of docs/journeys.md right?",
+  "suggestions": [],
+  "draft": {
+    "personas": [
+      {"id": "P1", "name": "Operator", "description": "Runs ProdCaptain on their projects."},
+      {"id": "P2", "name": "Reviewer", "description": null}
+    ],
+    "journeys": [
+      {
+        "id": "J1",
+        "title": "Install ProdCaptain",
+        "persona": "P1",
+        "trigger": "A new Mac",
+        "steps": [
+          {"id": "J1.1", "text": "Build the binary"},
+          {"id": "J1.3", "text": "Install it"}
+        ],
+        "decisions": ["Install the extension too?"],
+        "failures": ["The build fails"],
+        "success": "prodcaptain version answers"
+      },
+      {
+        "id": "J1b",
+        "title": "Onboard an existing project",
+        "persona": null,
+        "trigger": null,
+        "steps": [{"id": "J1b.1", "text": "Pick the project"}],
+        "decisions": [],
+        "failures": [],
+        "success": null
+      }
+    ],
+    "open_questions": ["Who merges the docs PR?"]
+  }
+}

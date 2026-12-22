@@ -30,8 +30,10 @@ var EditRoles = []string{"implementer", "designer"}
 
 // ReadOnlyRoles are the roles that only read: an agent step with read_only,
 // which may neither write nor read a credential, and answers with one JSON
-// document (architecture, Agents, roles and accounts).
-var ReadOnlyRoles = []string{"reviewer", "challenger", "verifier", "drafter"}
+// document (architecture, Agents, roles and accounts). The designer is one
+// too when it doesn't write: in the journey builder's turns, it answers with
+// the next question (J9).
+var ReadOnlyRoles = []string{"reviewer", "challenger", "verifier", "drafter", "designer"}
 
 // EditPermissionMode is the engine's permission mode for an edit role: the
 // conservative one, which gives the argument sets above, never yolo.

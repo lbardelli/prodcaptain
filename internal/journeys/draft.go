@@ -1,0 +1,532 @@
+// Package journeys is the journey builder's model (J9): the journeys draft,
+// its stable IDs, the fixed order of its questions, the journeys document
+// with a Mermaid flowchart per journey, the graph view model, and the
+// one-time conversion of a hand-written document. Go sets the order and fills
+// the draft from the operator's answers; the designer only phrases each
+// question and suggests answers, which enter the draft only when picked.
+package journeys
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// Version is the version of journeys.json this package writes.
+const Version = 1
+
+// Draft is journeys.json, the model of the journeys document. The counters
+// are the next number of each kind of ID, and Retired holds every ID once
+// assigned and since removed: an ID is never given again (J9.5).
+type Draft struct {
+	Version       int            `json:"version"`
+	Personas      []Persona      `json:"personas"`
+	Journeys      []Journey      `json:"journeys"`
+	OpenQuestions []OpenQuestion `json:"open_questions"`
+	NextPersona   int            `json:"next_persona"`
+	NextJourney   int            `json:"next_journey"`
+	Retired       []string       `json:"retired"`
+}
+
+// Persona is someone who uses the product, P<n>.
+type Persona struct {
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Description *string `json:"description"`
+}
+
+// Journey is one goal of a persona, J<n>, and how it goes: what starts it,
+// its steps J<n>.<m>, the decisions in it, what can go wrong and what success
+// looks like. NextStep is the next step number.
+type Journey struct {
+	ID        string   `json:"id"`
+	Title     string   `json:"title"`
+	Persona   *string  `json:"persona"`
+	Trigger   *string  `json:"trigger"`
+	Steps     []Step   `json:"steps"`
+	Decisions []string `json:"decisions"`
+	Failures  []string `json:"failures"`
+	Success   *string  `json:"success"`
+	NextStep  int      `json:"next_step"`
+}
+
+// Step is one step of a journey.
+type Step struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+}
+
+// OpenQuestion is a question the document leaves open: the slot it is about,
+// and the question. A slot answered "don't know", or still empty at Done,
+// becomes one (J9.4).
+type OpenQuestion struct {
+	Slot string `json:"slot"`
+	Text string `json:"text"`
+}
+
+// New is an empty draft.
+func New() Draft {
+	return Draft{Version: Version, Personas: []Persona{}, Journeys: []Journey{}, OpenQuestions: []OpenQuestion{},
+		NextPersona: 1, NextJourney: 1, Retired: []string{}}
+}
+
+// The kinds of slot, in the fixed question order: personas first, then each
+// persona's goals, then a journey for each goal, field by field (J9.2). More
+// asks for anything to add once every slot is resolved; convert asks the
+// operator to confirm the conversion of a hand-written document (J9.1).
+const (
+	KindConvert   = "convert"
+	KindPersonas  = "personas"
+	KindGoals     = "goals"
+	KindTrigger   = "trigger"
+	KindSteps     = "steps"
+	KindDecisions = "decisions"
+	KindFailures  = "failures"
+	KindSuccess   = "success"
+	KindMore      = "more"
+)
+
+// journeyFields are a journey's slots, in the order they are asked.
+var journeyFields = []string{KindTrigger, KindSteps, KindDecisions, KindFailures, KindSuccess}
+
+// Slot is one place in the draft a question fills: the kind, and the
+// persona or journey it belongs to.
+type Slot struct {
+	Kind    string `json:"kind"`
+	Persona string `json:"persona,omitempty"`
+	Journey string `json:"journey,omitempty"`
+}
+
+// Key names the slot, as in goals:P1 or steps:J2.
+func (s Slot) Key() string {
+	switch {
+	case s.Journey != "":
+		return s.Kind + ":" + s.Journey
+	case s.Persona != "":
+		return s.Kind + ":" + s.Persona
+	}
+	return s.Kind
+}
+
+// ParseSlot reads a slot's key.
+func ParseSlot(key string) (Slot, error) {
+	kind, id, _ := strings.Cut(key, ":")
+	switch {
+	case (kind == KindPersonas || kind == KindMore || kind == KindConvert) && id == "":
+		return Slot{Kind: kind}, nil
+	case kind == KindGoals && personaRe.MatchString(id):
+		return Slot{Kind: kind, Persona: id}, nil
+	case slices.Contains(journeyFields, kind) && journeyRe.MatchString(id):
+		return Slot{Kind: kind, Journey: id}, nil
+	}
+	return Slot{}, fmt.Errorf("%q is not a slot of the journeys draft", key)
+}
+
+// IsList reports whether the slot takes one item per line of the answer.
+func (s Slot) IsList() bool { return s.Kind != KindTrigger && s.Kind != KindSuccess }
+
+var (
+	personaRe = regexp.MustCompile(`^P[1-9][0-9]*$`)
+	journeyRe = regexp.MustCompile(`^J[1-9][0-9]*[a-z]?$`)
+	numberRe  = regexp.MustCompile(`^[A-Z]([1-9][0-9]*)`)
+	stepRe    = regexp.MustCompile(`\.([1-9][0-9]*)$`)
+)
+
+// Question is Go's own wording of the slot's question, which the designer
+// phrases for the operator, and the text of its open question.
+func (d *Draft) Question(s Slot) string {
+	switch s.Kind {
+	case KindConvert:
+		return "Is the conversion of the hand-written journeys document right?"
+	case KindPersonas:
+		return "Who uses the product? One persona per line, as name: description."
+	case KindMore:
+		return "Is there another persona to add? One per line, as name: description; or pick Done."
+	case KindGoals:
+		return "What does " + d.personaName(s.Persona) + " want to achieve with the product? One goal per line."
+	}
+	j := d.journey(s.Journey)
+	title := s.Journey
+	if j != nil {
+		title = s.Journey + " (" + j.Title + ")"
+	}
+	switch s.Kind {
+	case KindTrigger:
+		return title + ": what starts this journey?"
+	case KindSteps:
+		return title + ": what are its steps, in order? One step per line."
+	case KindDecisions:
+		return title + ": what decisions are made along the way? One per line."
+	case KindFailures:
+		return title + ": what can go wrong? One per line."
+	default:
+		return title + ": what does success look like?"
+	}
+}
+
+func (d *Draft) personaName(id string) string {
+	for _, p := range d.Personas {
+		if p.ID == id {
+			return p.Name
+		}
+	}
+	return id
+}
+
+func (d *Draft) journey(id string) *Journey {
+	for i := range d.Journeys {
+		if d.Journeys[i].ID == id {
+			return &d.Journeys[i]
+		}
+	}
+	return nil
+}
+
+// filled reports whether the slot holds an answer.
+func (d *Draft) filled(s Slot) bool {
+	switch s.Kind {
+	case KindPersonas:
+		return len(d.Personas) > 0
+	case KindGoals:
+		return slices.ContainsFunc(d.Journeys, func(j Journey) bool { return j.Persona != nil && *j.Persona == s.Persona })
+	}
+	j := d.journey(s.Journey)
+	if j == nil {
+		return false
+	}
+	switch s.Kind {
+	case KindTrigger:
+		return j.Trigger != nil
+	case KindSteps:
+		return len(j.Steps) > 0
+	case KindDecisions:
+		return len(j.Decisions) > 0
+	case KindFailures:
+		return len(j.Failures) > 0
+	case KindSuccess:
+		return j.Success != nil
+	}
+	return false
+}
+
+// Slots are the draft's slots in question order: the personas, each
+// persona's goals, then each journey's fields.
+func (d *Draft) Slots() []Slot {
+	out := []Slot{{Kind: KindPersonas}}
+	for _, p := range d.Personas {
+		out = append(out, Slot{Kind: KindGoals, Persona: p.ID})
+	}
+	for _, j := range d.Journeys {
+		for _, f := range journeyFields {
+			out = append(out, Slot{Kind: f, Journey: j.ID})
+		}
+	}
+	return out
+}
+
+// Next is the first slot, in question order, that is neither filled nor
+// resolved: resolved are the slots the operator skipped or didn't know this
+// run. When every slot is, it is More.
+func (d *Draft) Next(resolved []string) Slot {
+	for _, s := range d.Slots() {
+		if !d.filled(s) && !slices.Contains(resolved, s.Key()) {
+			return s
+		}
+	}
+	return Slot{Kind: KindMore}
+}
+
+// Empty are the slots with no answer, each but those an open question
+// already asks about.
+func (d *Draft) Empty() []Slot {
+	var out []Slot
+	for _, s := range d.Slots() {
+		if !d.filled(s) && !d.asks(s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (d *Draft) asks(s Slot) bool {
+	return slices.ContainsFunc(d.OpenQuestions, func(q OpenQuestion) bool { return q.Slot == s.Key() })
+}
+
+// Open adds the slot's open question, unless it has one.
+func (d *Draft) Open(s Slot) {
+	if !d.asks(s) {
+		d.OpenQuestions = append(d.OpenQuestions, OpenQuestion{Slot: s.Key(), Text: d.Question(s)})
+	}
+}
+
+// Close is Done (J9.4): each slot still empty becomes an open question.
+func (d *Draft) Close() {
+	for _, s := range d.Empty() {
+		d.Open(s)
+	}
+}
+
+// Fill puts the operator's answer text in the slot: one item per line for a
+// list, the whole text for one value. A new persona, journey or step gets
+// the next ID of its kind. An answer to a slot drops its open question.
+func (d *Draft) Fill(s Slot, text string) error {
+	items := lines(text)
+	if len(items) == 0 {
+		return fmt.Errorf("the answer to %s is empty", s.Key())
+	}
+	switch s.Kind {
+	case KindPersonas, KindMore:
+		for _, line := range items {
+			name, desc := splitPersona(line)
+			d.Personas = append(d.Personas, Persona{ID: "P" + strconv.Itoa(d.NextPersona), Name: name, Description: desc})
+			d.NextPersona++
+		}
+	case KindGoals:
+		if !slices.ContainsFunc(d.Personas, func(p Persona) bool { return p.ID == s.Persona }) {
+			return fmt.Errorf("the draft has no persona %s", s.Persona)
+		}
+		for _, goal := range items {
+			persona := s.Persona
+			d.Journeys = append(d.Journeys, Journey{ID: "J" + strconv.Itoa(d.NextJourney), Title: goal, Persona: &persona,
+				Steps: []Step{}, Decisions: []string{}, Failures: []string{}, NextStep: 1})
+			d.NextJourney++
+		}
+	default:
+		j := d.journey(s.Journey)
+		if j == nil {
+			return fmt.Errorf("the draft has no journey %s", s.Journey)
+		}
+		one := strings.Join(items, " ")
+		switch s.Kind {
+		case KindTrigger:
+			j.Trigger = &one
+		case KindSuccess:
+			j.Success = &one
+		case KindSteps:
+			for _, text := range items {
+				j.Steps = append(j.Steps, Step{ID: j.ID + "." + strconv.Itoa(j.NextStep), Text: text})
+				j.NextStep++
+			}
+		case KindDecisions:
+			j.Decisions = append(j.Decisions, items...)
+		case KindFailures:
+			j.Failures = append(j.Failures, items...)
+		default:
+			return fmt.Errorf("%s is not a slot an answer fills", s.Key())
+		}
+	}
+	d.OpenQuestions = slices.DeleteFunc(d.OpenQuestions, func(q OpenQuestion) bool { return q.Slot == s.Key() })
+	return nil
+}
+
+// bullet is a list marker an answer's line may start with.
+var bullet = regexp.MustCompile(`^(?:[-*•]|[0-9]+[.)])\s+`)
+
+// lines are the answer's non-blank lines, each trimmed and without a list
+// marker, and with its white space collapsed.
+func lines(text string) []string {
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.Join(strings.Fields(bullet.ReplaceAllString(strings.TrimSpace(line), "")), " ")
+		if line != "" {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// splitPersona reads "name: description" or "name — description".
+func splitPersona(line string) (string, *string) {
+	for _, sep := range []string{": ", " — ", " – "} {
+		if name, desc, ok := strings.Cut(line, sep); ok && strings.TrimSpace(name) != "" && strings.TrimSpace(desc) != "" {
+			desc = strings.TrimSpace(desc)
+			return strings.TrimSpace(name), &desc
+		}
+	}
+	return line, nil
+}
+
+// Restore is the draft prev, an earlier state of d, as Back returns to it,
+// with the IDs d has assigned kept assigned: every counter stays at d's when
+// that is higher, and each ID in d but not in prev is retired, so a later
+// answer can't take it (J9.5).
+func (d *Draft) Restore(prev Draft) Draft {
+	prev.NextPersona = max(prev.NextPersona, d.NextPersona)
+	prev.NextJourney = max(prev.NextJourney, d.NextJourney)
+	for i := range prev.Journeys {
+		if j := d.journey(prev.Journeys[i].ID); j != nil {
+			prev.Journeys[i].NextStep = max(prev.Journeys[i].NextStep, j.NextStep)
+		}
+	}
+	kept := prev.IDs()
+	prev.Retired = slices.Clone(d.Retired)
+	for _, id := range d.IDs() {
+		if !slices.Contains(kept, id) && !slices.Contains(prev.Retired, id) {
+			prev.Retired = append(prev.Retired, id)
+		}
+	}
+	return prev
+}
+
+// IDs are every persona, journey and step ID the draft holds.
+func (d *Draft) IDs() []string {
+	var ids []string
+	for _, p := range d.Personas {
+		ids = append(ids, p.ID)
+	}
+	for _, j := range d.Journeys {
+		ids = append(ids, j.ID)
+		for _, s := range j.Steps {
+			ids = append(ids, s.ID)
+		}
+	}
+	return ids
+}
+
+// Check checks a draft read from journeys.json or converted: IDs well formed
+// and distinct, none retired, each step under its journey, each persona
+// known, and every counter past each number it has given.
+func (d *Draft) Check() error {
+	if d.Version != Version {
+		return fmt.Errorf("version %d, not %d", d.Version, Version)
+	}
+	seen := map[string]bool{}
+	use := func(id string) error {
+		if seen[id] {
+			return fmt.Errorf("the ID %s is used twice", id)
+		}
+		if slices.Contains(d.Retired, id) {
+			return fmt.Errorf("the ID %s is retired, and is never used again", id)
+		}
+		seen[id] = true
+		return nil
+	}
+	for _, p := range d.Personas {
+		if !personaRe.MatchString(p.ID) || strings.TrimSpace(p.Name) == "" {
+			return fmt.Errorf("persona %q: a persona needs an ID P<n> and a name", p.ID)
+		}
+		if err := use(p.ID); err != nil {
+			return err
+		}
+		if number(p.ID) >= d.NextPersona {
+			return fmt.Errorf("persona %s: next_persona %d must be past it", p.ID, d.NextPersona)
+		}
+	}
+	for _, j := range d.Journeys {
+		if !journeyRe.MatchString(j.ID) || strings.TrimSpace(j.Title) == "" {
+			return fmt.Errorf("journey %q: a journey needs an ID J<n> and a title", j.ID)
+		}
+		if err := use(j.ID); err != nil {
+			return err
+		}
+		if number(j.ID) >= d.NextJourney {
+			return fmt.Errorf("journey %s: next_journey %d must be past it", j.ID, d.NextJourney)
+		}
+		if j.Persona != nil && !seen[*j.Persona] {
+			return fmt.Errorf("journey %s: no persona %s", j.ID, *j.Persona)
+		}
+		for _, s := range j.Steps {
+			m := stepRe.FindStringSubmatch(s.ID)
+			if m == nil || s.ID != j.ID+m[0] || strings.TrimSpace(s.Text) == "" {
+				return fmt.Errorf("step %q: a step of %s needs an ID %s.<m> and its text", s.ID, j.ID, j.ID)
+			}
+			if err := use(s.ID); err != nil {
+				return err
+			}
+			if n, _ := strconv.Atoi(m[1]); n >= j.NextStep {
+				return fmt.Errorf("step %s: next_step %d must be past it", s.ID, j.NextStep)
+			}
+		}
+	}
+	return nil
+}
+
+// number is an ID's number, as 3 in J3, J3b or P3.
+func number(id string) int {
+	m := numberRe.FindStringSubmatch(id)
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(m[1])
+	return n
+}
+
+// Converted is the draft of a converted hand-written document, as the
+// designer gave it, with Go's counters: each past the highest number the
+// document uses, so the document's own IDs are kept and none is given again.
+func Converted(personas []Persona, list []Journey, open []string) (Draft, error) {
+	d := New()
+	d.Personas, d.Journeys = append(d.Personas, personas...), append(d.Journeys, list...)
+	for _, p := range d.Personas {
+		d.NextPersona = max(d.NextPersona, number(p.ID)+1)
+	}
+	for i := range d.Journeys {
+		j := &d.Journeys[i]
+		d.NextJourney = max(d.NextJourney, number(j.ID)+1)
+		j.NextStep = 1
+		for _, s := range j.Steps {
+			if m := stepRe.FindStringSubmatch(s.ID); m != nil {
+				n, _ := strconv.Atoi(m[1])
+				j.NextStep = max(j.NextStep, n+1)
+			}
+		}
+		for _, list := range []*[]string{&j.Decisions, &j.Failures} {
+			if *list == nil {
+				*list = []string{}
+			}
+		}
+		if j.Steps == nil {
+			j.Steps = []Step{}
+		}
+	}
+	for _, text := range open {
+		d.OpenQuestions = append(d.OpenQuestions, OpenQuestion{Slot: "", Text: text})
+	}
+	return d, d.Check()
+}
+
+// Read reads journeys.json.
+func Read(data []byte) (Draft, error) {
+	var d Draft
+	dec := json.NewDecoder(strings.NewReader(string(data)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&d); err != nil {
+		return d, err
+	}
+	for _, list := range []*[]string{&d.Retired} {
+		if *list == nil {
+			*list = []string{}
+		}
+	}
+	if d.Personas == nil {
+		d.Personas = []Persona{}
+	}
+	if d.Journeys == nil {
+		d.Journeys = []Journey{}
+	}
+	if d.OpenQuestions == nil {
+		d.OpenQuestions = []OpenQuestion{}
+	}
+	return d, d.Check()
+}
+
+// JSON is journeys.json's text.
+func (d *Draft) JSON() []byte {
+	data, err := json.MarshalIndent(d, "", "  ")
+	if err != nil {
+		panic(err) // a draft always encodes
+	}
+	return append(data, '\n')
+}
+
+// clone is a deep copy of the draft.
+func (d *Draft) clone() Draft {
+	var c Draft
+	if err := json.Unmarshal(d.JSON(), &c); err != nil {
+		panic(err)
+	}
+	return c
+}
