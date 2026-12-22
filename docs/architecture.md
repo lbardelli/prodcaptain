@@ -94,7 +94,7 @@ Rules:
 
 - **Responsibility.** Every operation is a command. The CLI is the only way to change state.
 - **Interface.** Each command returns a JSON envelope `{"v":1, run_id?, result | error{kind, message, next?}}` (OldFactory `cli.go:184-337`). There is one Go function per command.
-- **The extension's only API.** The CLI also builds the view models for Home, the sidebar, the run graph, Config and doctor, the GitHub pickers and the terminal specs ([Extension interface](#extension-interface-cli-commands-and-watch)).
+- **The extension's only API.** The CLI also builds the view models for Home, the sidebar, the status bar, Start a run, the run graph, Settings and doctor, the GitHub pickers and the terminal specs ([Extension interface](#extension-interface-cli-commands-and-watch)).
 - **Platform guard.** It refuses to start unless `runtime.GOOS == "darwin"` and `runtime.GOARCH == "arm64"`.
 - **Failure.** Every input is validated before anything is written. A refusal names the next action.
 - **Recovery.** Commands are idempotent. A second `approve` is a no-op, and `stop` on a stopped run reports its state.
@@ -480,12 +480,19 @@ See [ADR-005](adr/ADR-005-schema-validation-in-go.md).
 See [ADR-006](adr/ADR-006-cli-json-api-and-watch.md). The extension reaches Go only through CLI commands, so every UI action is a CLI command by construction.
 
 - **Reads,** each returning a view model built in `internal/app`:
-  - `prodcaptain home --json`: the project, progress, journeys, workflows with prerequisites evaluated in Go, and the sidebar tree;
+  - `prodcaptain home --json`: the project, progress, journeys, workflows with prerequisites evaluated in Go, each workflow's Start a run readiness checklist, the sidebar's runs grouped by display status, and the count of runs waiting for the operator;
   - `prodcaptain runs --json`;
-  - `prodcaptain status <run> --json --graph`: the graph view model (nodes, edges, state, iteration against budget, badges) and the actions allowed now;
+  - `prodcaptain status <run> --json --graph`: the graph view model (nodes, edges, sub-workflow groups, state, iteration against budget, badges) and the actions allowed now;
   - `prodcaptain config get --json` and `prodcaptain doctor --json`;
   - `prodcaptain pick issues|prs|milestones --json`, which read GitHub through `gh`, with no cache.
-- **Actions:** `run`, `stop`, `resume`, `resume --from <node>`, `rerun`, `abandon`, `approve`, `answer`, `config set` and `account login`, each with `--json`.
+- **What the design system needs from Go** ([ADR-017](adr/ADR-017-extension-design-system.md)). Every run in these view models carries:
+  - its display status: Waiting for you, Running, Stopped, Failed, Completed or Abandoned;
+  - the next-step headline and its supporting line;
+  - its main action, the one blue button, chosen by Go from the run's state by the design's status table;
+  - at a contracts gate, the documents, each with its role (contract or reference) and its change (changed, new or no change).
+
+  A parked step carries its own main action. The extension never derives any of these.
+- **Actions:** `run`, `stop`, `resume`, `resume --from <node>`, `rerun`, `abandon`, `delete`, `approve`, `answer`, `config set` and `account login`, each with `--json`. `delete` removes the folder of an abandoned or completed run, and nothing in git or on GitHub. `runs --json` takes `--status` to filter by status.
   - `account login`, and `resume` when the next step is interactive, return a terminal spec.
 - **`prodcaptain watch --json`** writes one JSON object per line, `{"v":1, "type": …}`:
   - `runs_changed`: run folders are polled every 1 s;
@@ -498,22 +505,40 @@ See [ADR-006](adr/ADR-006-cli-json-api-and-watch.md). The extension reaches Go o
 
 ### VS Code extension (vscode/)
 
-See [ADR-007](adr/ADR-007-extension-stack.md). The extension is a TypeScript shim with a React webview. It holds no state and makes no decisions.
+See [ADR-007](adr/ADR-007-extension-stack.md) and, for the sidebar, the screens and the design system, [ADR-017](adr/ADR-017-extension-design-system.md). The extension is a TypeScript shim with a React webview. It holds no state and makes no decisions.
 
 The shim:
 
 1. **Finds `prodcaptain`:** the `prodcaptain.path` setting, then `PATH`, then `~/.local/bin`, and checks `prodcaptain version --json`. On a version mismatch or a missing binary, it shows a fix action instead of starting.
 2. **Runs commands** with `child_process.spawn(binary, argv)`, never through a shell, and parses the JSON envelope. `argv` is built only from a fixed command table, free text goes in as `--flag=value` or after `--`, and webview messages are validated against the table.
 3. **Starts one `prodcaptain watch --json`** per window, and on each event refreshes with `prodcaptain status <run> --json --graph` or `prodcaptain runs --json`.
-4. **Registers** the commands and the sidebar, a native TreeView fed by `prodcaptain home --json`.
-5. **Hosts one `WebviewPanel`,** with a serializer and an internal router for the four screens: Home, Config, Run and the journey builder.
-   - `retainContextWhenHidden` is off.
-   - The webview asks for a fresh snapshot whenever it becomes visible.
+4. **Registers** these, each fed by `prodcaptain home --json`:
+   - the commands, each under the "ProdCaptain" category in the command palette;
+   - the sidebar, a `WebviewView` built from the panel's bundle. It holds Refresh, **Start a run**, the navigation (Home, Workflows, Journeys, Settings), the runs grouped by display status with at most one worded action each, and the live-updates state. Several selected runs can be stopped, abandoned or deleted together. The shim makes one CLI call per run that allows the action, skips the others, and reports the totals;
+   - a status bar item, "ProdCaptain: *n* waiting for you", in amber when *n* > 0, which opens Home.
+5. **Hosts one `WebviewPanel`,** with a serializer and an internal router for five screens:
+   - Home;
+   - Start a run, which the navigation's Workflows also opens;
+   - Run;
+   - Journeys, the journey builder;
+   - Settings.
+
+   For both webviews:
+   - `retainContextWhenHidden` is off;
+   - each asks for a fresh snapshot whenever it becomes visible.
 6. **Opens terminals** only from Go-supplied `{name, shellPath, shellArgs, cwd, env}`, with `isTransient: true`. When a terminal closes, it refreshes the run; nothing is reported back, because an unfinished step stays parked as `terminal{step}`.
 
 The webview:
 
-- **Drawing.** Go computes the graph and the allowed actions. The webview only places and draws them, with `@xyflow/react` 12 and `@dagrejs/dagre`, and disables every action Go doesn't allow.
+- **Drawing.** Go computes the graph, the allowed actions and each run's main action. The webview only places and draws them, and disables every action Go doesn't allow.
+  - **The Run screen.** `@xyflow/react` 12 and `@dagrejs/dagre` draw the steps as cards, top to bottom, with sub-workflows as groups. The current step is selected on open.
+  - **The layout.** The header holds the status, Stop, Abandon… and More actions. The next-step bar sits below it, and the tabs This step, Output and Variables sit on the right.
+  - **Narrow panels.** In a narrow panel, the screen is one column, and Steps becomes a tab.
+- **The design system.** The source is `docs/design/ProdCaptain design system.html`, and the rules are in ADR-017:
+  - **Colours.** One token file. The neutral tokens map to the editor theme's `--vscode-*` colours. Only blue (ProdCaptain working), amber (the operator's turn) and danger are ProdCaptain's own.
+  - **Fonts.** The editor's own fonts. Nothing is loaded from the network.
+  - **Buttons.** Every button has a word label. An action that can't be undone asks for confirmation. An unavailable action says when it will become available.
+- **Host-neutral screens.** Screens reach VS Code only through one host interface: send a message, receive a snapshot, keep view state. Only the panel's and the sidebar's entry points bind it to the VS Code API, so another host could reuse the screens.
 - **Security.** It gets a nonce-based CSP, and `localResourceRoots` is limited to `dist/`.
 - **Requirements.** `engines.vscode` is `^1.100.0`.
 
@@ -903,9 +928,9 @@ The release holds the tarball, `checksums.txt`, `checksums.txt.sig` and the acce
 flowchart LR
   OP([Operator])
   subgraph VSC["VS Code"]
-    WV["Webview: Home, Config, Run canvas, Journey builder"]
+    WV["Webview panel: Home, Start a run, Run, Journeys, Settings"]
     EXT["Extension shim (TypeScript, no logic)"]
-    TREE["Sidebar tree"]
+    TREE["Sidebar webview and status bar item"]
     TERM["Transient terminal"]
   end
   subgraph BIN["prodcaptain (one Go binary)"]
@@ -1022,8 +1047,8 @@ Repository-wide tooling default: the Go toolchain (`go 1.27.0`, `toolchain go1.2
 | macOS Seatbelt (`/usr/bin/sandbox-exec`) | runtime (platform service) | the check sandbox: agent-run checks (`prodcaptain check`) and factory-run certification checks | `docs/adr/ADR-014-sandboxed-certification-checks.md` |
 | TypeScript 5 | language | `vscode/`: the extension shim and the webview UI | `docs/adr/ADR-007-extension-stack.md` |
 | Node.js 24 with npm | runtime and package toolchain | `vscode/` build, tests and packaging (development and checks only; the shim runs in VS Code's extension host) | `docs/adr/ADR-007-extension-stack.md` |
-| VS Code Extension API (`engines.vscode ^1.100.0`) | framework | the extension's commands, sidebar tree, webview panel and terminals | `docs/brief.md#goals` (Goal 6); `docs/adr/ADR-007-extension-stack.md` |
-| React 19 with `@xyflow/react` 12 (layout by `@dagrejs/dagre`, a library) | framework | the webview screens: Home, Config, Run canvas, Journey builder | `docs/adr/ADR-007-extension-stack.md` |
+| VS Code Extension API (`engines.vscode ^1.100.0`) | framework | the extension's commands, sidebar webview view, status bar item, webview panel and terminals | `docs/brief.md#goals` (Goal 6); `docs/adr/ADR-007-extension-stack.md`; `docs/adr/ADR-017-extension-design-system.md` |
+| React 19 with `@xyflow/react` 12 (layout by `@dagrejs/dagre`, a library) | framework | the webview screens: the sidebar, Home, Start a run, Run, Journeys, Settings | `docs/adr/ADR-007-extension-stack.md`; `docs/adr/ADR-017-extension-design-system.md` |
 | esbuild and `@vscode/vsce` | build and package toolchain | bundling the shim and webview; packaging the VSIX | `docs/adr/ADR-007-extension-stack.md` |
 | OpenSSH `ssh-keygen` (ships with macOS) | build and package toolchain | signing release tags and `checksums.txt`; verifying them at install and in `prodcaptain update` | `docs/adr/ADR-010-local-release-and-ssh-signing.md` |
 
