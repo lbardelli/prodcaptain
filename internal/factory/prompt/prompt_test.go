@@ -487,7 +487,7 @@ func TestPromptComposeAgreesWithTheShippedSkills(t *testing.T) {
 func TestPromptComposeInlinesTheSkillsReferences(t *testing.T) {
 	shipped := fstest.MapFS{}
 	files := map[string]string{}
-	for _, name := range []string{"SKILL.md", "references/issue-template.md", "references/closeout-issues.md"} {
+	for _, name := range []string{"SKILL.md", "references/issue-template.md", "references/closeout-issues.md", "references/release-readiness-issue.md"} {
 		data, err := fs.ReadFile(prodcaptain.Content, "skills/plan-to-issues/"+name)
 		if err != nil {
 			t.Fatal(err)
@@ -509,9 +509,10 @@ func TestPromptComposeInlinesTheSkillsReferences(t *testing.T) {
 	skill := strings.Index(text, files["SKILL.md"])
 	template := strings.Index(text, "Reference file `references/issue-template.md` of skill plan-to-issues (from the run's snapshot):\n\n"+files["references/issue-template.md"]+"\n\n---\n\n")
 	closeout := strings.Index(text, "Reference file `references/closeout-issues.md` of skill plan-to-issues (from the run's snapshot):\n\n"+files["references/closeout-issues.md"]+"\n\n---\n\n")
+	release := strings.Index(text, "Reference file `references/release-readiness-issue.md` of skill plan-to-issues (from the run's snapshot):\n\n"+files["references/release-readiness-issue.md"]+"\n\n---\n\n")
 	contract := strings.Index(text, "FACTORY CONTRACT\n")
-	if skill != 0 || template <= skill || closeout <= template || contract <= closeout {
-		t.Fatalf("want the skill, its two references in order, then the contract block; at %d, %d, %d, %d:\n%s", skill, template, closeout, contract, text)
+	if skill != 0 || template <= skill || closeout <= template || release <= closeout || contract <= release {
+		t.Fatalf("want the skill, its three references in order, then the contract block; at %d, %d, %d, %d, %d:\n%s", skill, template, closeout, release, contract, text)
 	}
 
 	// A required reference the snapshot lacks fails the step, naming it.

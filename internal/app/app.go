@@ -27,6 +27,7 @@ import (
 	"prodcaptain/internal/factory/guard"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/prompt"
+	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/journeys"
@@ -174,6 +175,7 @@ func RegisterBuiltins() {
 	handoff.Register()
 	journeys.Register()
 	prompt.Register()
+	publish.Register()
 	review.Register()
 	runs.Register()
 }

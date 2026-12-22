@@ -344,6 +344,24 @@ func ReadApproved(ctx context.Context, git gitx.Repo, schemas fs.FS, dir string)
 	return approved, nil
 }
 
+// ApprovedManifest is the manifest at the worktree path manifest, whose text
+// is data, when the project's contracts approval of that revision is on
+// record in dir (ApprovalsDir): a valid record of the contracts gate,
+// approving manifest at data's sha256. ok is false when there is none.
+// Whether the documents it lists are still at their approved sha256 is the
+// caller's to check.
+func ApprovedManifest(schemas fs.FS, dir, manifest string, data []byte) (m Manifest, ok bool, err error) {
+	sum := SHA256(data)
+	a, err := readApproval(schemas, filepath.Join(dir, sum+"."+Gate+".json"))
+	if err != nil || a.Gate != Gate || a.Decision != "approve" || a.SHA256 != sum || a.Artifact != manifest {
+		return Manifest{}, false, nil
+	}
+	if m, err = decodeManifest(schemas, data); err != nil {
+		return Manifest{}, false, fmt.Errorf("%s does not satisfy schemas/contract-manifest.json: %w", manifest, err)
+	}
+	return m, true, nil
+}
+
 // approvedText is the text a record approved: its git blob, else the copy
 // at copyPath, with the approved sha256.
 func approvedText(ctx context.Context, git gitx.Repo, a Approval, copyPath string) ([]byte, bool) {

@@ -85,9 +85,10 @@
       "changes": []
     },
     "snapshot": {
-      "workflows/README.md": "99c41f365cbd07fe6e3d2a6f596bb6c0b200a513bd46c6f03d91e78f9ed0d371",
+      "workflows/README.md": "f5323d09278933ad6be6baeb060c1ab6a9680389433d292bbb83470577bd421d",
       "workflows/develop-issue-v1.0.yaml": "5c1640f81816365d6ea5192919f52b969b95f380695a84e9e4d2c84cabc6b8e4",
       "workflows/journey-builder-v1.0.yaml": "e1e7e19379b04ae2a584b1e3db258a37c3c12950b89d52d01f03b992b8294eb0",
+      "workflows/plan-to-issues-v1.0.yaml": "71bda1fe57a2ea2e71f49aa6a179cc9c93098a0d44d225b30bdbfc2a62756e42",
       "workflows/review-cycle-v1.0.yaml": "0c3edec0cb0290203a384221f8d6d39e78ad363eec1c3587e543c0a3ea870f66",
       "workflows/review-pr-v1.0.yaml": "48dff406fce35b221f6fbf11900b6f2668d0841adfa798eba6b3ea5b63d5850d",
       "workflows/run-skill-v1.0.yaml": "3f9918615ed39475bf48473576845a7569850b8a26dedc95ed632bc6f435e283"

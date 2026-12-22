@@ -557,6 +557,48 @@ IDs are stable. Personas are `P1`, `P2`, journeys `J1`, `J2`, and steps `J1.1`, 
 
 Project setup runs the builder with `setup=true`: then it only writes the document and `journeys.json`, without a gate, commit or pull request, under the setup run's claim, and the setup's own gate approves them. A run started with `setup=true` on its own holds no claim, so it parks at Done and writes nothing: run the builder without `setup=true` instead.
 
+## Planning to backlog
+
+`plan-to-issues` turns a reviewed implementation plan into GitHub issues, each published once, in the profile's repositories and Project (J7).
+
+```sh
+prodcaptain run plan-to-issues plan=docs/plans/<plan>.md review=docs/plans/<plan>.review.md
+```
+
+`review` is the plan's `implementation-plan-review` record: its frontmatter names the `plan_sha256` it reviewed and its `verdict`. There is no approval of the plan: the review binds it.
+
+1. **The plan is checked.** It publishes only while its review names its current sha256 with `verdict: pass`. When the plan's frontmatter cites a contract manifest (`contract_manifest: <path>@<sha256>`), the manifest must be at that sha256, approved at the contracts gate, with every document it lists unchanged. Otherwise the run parks as `blocked`, before anything else runs. A plan edited after its review is stale: review it again, save the review, then resume. Every later write step checks the plan again.
+2. **GitHub is read.** ProdCaptain reads each profile repository's labels, milestones and issues (`github.repo`, then `github.repos[]`).
+3. **The issues are drafted.** A read-only `drafter` session runs the `plan-to-issues` skill on the plan and what GitHub has, and answers with the drafts.
+4. **The drafts are checked** (`publish.validate`), with nothing written to GitHub. It refuses, listing every problem at once:
+   - duplicate item IDs, or two items with one title in a repository, however the profile spells its name (`o/r` and `O/R` are one repository);
+   - an item ID that isn't letters, digits, `.`, `_` and `-`, starting with a letter or digit;
+   - a line break in any field of an item but its body: each criterion, evidence line, source and contract ref is one line of the issue;
+   - an item with the title of an issue already published from the same plan revision under another item ID: draft it under that ID, and its issue is reused;
+   - a dependency on an unknown item, and a dependency cycle;
+   - an item without acceptance criteria or source references, and a blank acceptance criterion;
+   - a factory marker (`<!-- factory-…: -->`) in any field of an item: ProdCaptain adds the markers;
+   - a body that leaves a code fence or an HTML comment (`<!--` without `-->`) open: it would hide the sections ProdCaptain adds after the body;
+   - two items that would be published with one marker: an item drafted with the ID of a completed closeout's follow-up, such as `closeout-phase-1-docs-2`, while the closeout is drafted too;
+   - two items that would be published with one title in a repository: titles are cut to GitHub's 256 characters, and a follow-up's ends with `(follow-up <n>)`;
+   - a body that, with its Dependencies section, would go over GitHub's 65536 characters;
+   - a repository not in the profile, and a label or milestone the repository doesn't have;
+   - a contract ref the approved manifest doesn't list;
+   - an item without the guide-review criterion for the guide the plan's `## User guide` section names;
+   - when the profile has a `user_journey` or `customer_journey` document, an item that cites no journey or step ID, such as `J7.2`;
+   - when the plan has production criteria, a delivery item that carries none (a closeout needs none), and a production criterion that names no `**P<n>` of the plan's Production criteria sections, or no value for its threshold, verification, owner or timing;
+   - anything but one release-readiness issue (see [Release readiness](#release-readiness)).
+
+   Fix the cause, then run the workflow again: `prodcaptain abandon <run>`, then `prodcaptain rerun <run>`.
+5. **The issues are published** (`publish.issues`), one at a time, at least a second apart, under the project's publish lock, `~/.prodcaptain/locks/<project>-publish.lock`: a second publication of the project at the same time fails, to be resumed once the first ends. Each issue starts with its marker, `<!-- factory-item: <plan sha7>/<item ID> -->`, then `Source: <plan path>`, and carries its acceptance criteria as checkboxes. Before it creates an issue, ProdCaptain looks for one with its marker in a fresh list of the repository's issues, and reuses it: a resumed run, or a new run after the run folder is lost, never creates an issue twice. An issue published from the same plan revision under another item ID, with the item's title, fails the step before the create. An edit that would take an issue over GitHub's limit fails the step, with nothing written: shorten that issue, then resume. Once each item has its issue, the "Dependencies" section of each issue lists the issues it is blocked by. The run's `publish/ledger.json` records each item's issue. On a GitHub rate limit the step waits and retries; when the limit lasts longer, the step fails, and `prodcaptain resume` continues from the ledger.
+6. **The issues are placed** (`publish.place`) in the profile's `github.project`, with an empty Status set to `github.project.status` (`Backlog` by default). It needs the `project` scope, which `prodcaptain doctor` checks. When placement fails, the issues stay published: fix the cause, such as `gh auth refresh -s project`, then resume. Without a `github.project`, nothing is placed.
+
+A phase's closeout issues and the release-readiness issue are reused across revisions of the same plan: a revised plan keeps them, and adds its work to them. An open one takes the published plan revision's acceptance criteria and contract refs each time, and keeps the tick of each criterion whose text is unchanged. One that was closed takes no new work: the revised plan files a follow-up, `(follow-up 2)`.
+
+### Release readiness
+
+Each plan is one release increment, with one release-readiness issue: "Verify release readiness for …", labelled `release`, blocked by every delivery and closeout issue of the plan. It is yours, not a delivery: no `develop-issue` run or pull request closes it. Its acceptance criteria list the release candidate, the evidence for the plan's production criteria, and a walk-through of this guide, at the release's version, by a representative user. Close it by hand, as the release owner, once you have recorded your approval of the verified candidate. The label must exist in the repository, or the drafts are refused.
+
 ## Runs
 
 A run is one workflow executed on one project. Start it from the project's checkout:

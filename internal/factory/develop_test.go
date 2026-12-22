@@ -295,8 +295,9 @@ func TestDevelopIssue(t *testing.T) {
 		t.Errorf("the completed run left the worktree claimed by %s", owner)
 	}
 	// P6: every git and gh write is made inside a deliver.* or comment.post
-	// built-in, never by another built-in or an agent. The check is not
-	// vacuous: each kind of write was seen, in its built-in.
+	// built-in, never by another built-in or an agent (no publish.* runs
+	// here). The check is not vacuous: each kind of write was seen, in its
+	// built-in.
 	writes, outside := d.writes(t, r)
 	if len(outside) > 0 {
 		t.Errorf("writes outside deliver.* and comment.post:\n%s", strings.Join(outside, "\n"))
@@ -437,6 +438,9 @@ func isWrite(program string, args []string) (string, bool) {
 		if len(args) > 1 && (args[0] == "pr" || args[0] == "issue" || args[0] == "repo" || args[0] == "label" || args[0] == "release") {
 			return text, !slices.Contains([]string{"view", "list", "status", "diff", "checks"}, args[1])
 		}
+		if len(args) > 1 && args[0] == "project" {
+			return text, !slices.Contains([]string{"view", "list", "field-list", "item-list"}, args[1])
+		}
 	}
 	return "", false
 }
@@ -467,6 +471,12 @@ func TestIsWrite(t *testing.T) {
 		{"gh api --paginate --slurp repos/o/r/issues?per_page=100", false},
 		{"gh pr create --title t", true},
 		{"gh pr view 1 --json body", false},
+		{"gh issue create --repo o/r --title t", true},
+		{"gh issue edit 1 --repo o/r --body-file -", true},
+		{"gh project item-add 3 --owner o --url u", true},
+		{"gh project item-edit --id i", true},
+		{"gh project item-list 3 --owner o", false},
+		{"gh project field-list 3 --owner o", false},
 	} {
 		fields := strings.Fields(tc.call)
 		if _, got := isWrite(fields[0], fields[1:]); got != tc.write {
@@ -510,9 +520,15 @@ func apiWrites(args []string) bool {
 	return body
 }
 
+// writeBuiltin reports whether step is a built-in that may write to git and
+// GitHub (P6): delivery's, and publication's issues and Project placement.
+func writeBuiltin(step string) bool {
+	return strings.HasPrefix(step, "deliver.") || step == "comment.post" || step == "publish.issues" || step == "publish.place"
+}
+
 // writes maps each git and gh write the run r made to the step that was open
 // in its event log then, as "<builtin>: <command>", and lists those made
-// outside deliver.* and comment.post.
+// outside writeBuiltin's.
 func (d delivery) writes(t *testing.T, r result) (writes, outside []string) {
 	t.Helper()
 	steps := openSteps(t, filepath.Join(r.Dir, audit.EventsFile))
@@ -537,7 +553,7 @@ func (d delivery) writes(t *testing.T, r result) (writes, outside []string) {
 		}
 		step := steps(offset)
 		writes = append(writes, step+": "+command)
-		if !strings.HasPrefix(step, "deliver.") && step != "comment.post" {
+		if !writeBuiltin(step) {
 			outside = append(outside, step+": "+command)
 		}
 	}

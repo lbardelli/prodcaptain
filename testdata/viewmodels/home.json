@@ -201,6 +201,68 @@
         ]
       },
       {
+        "name": "plan-to-issues",
+        "file": "workflows/plan-to-issues-v1.0.yaml",
+        "description": "Publish a reviewed plan's issues (J7). The plan publishes only at the revision its implementation-plan-review record passed: plan_sha256 is its current sha256 and the verdict is pass, and the contract manifest it cites is approved with every document unchanged; a plan edited after its review parks the run as stale. ProdCaptain reads the profile repositories' labels, milestones and issues, and a read-only drafter drafts the issues with the plan-to-issues skill. publish.validate refuses duplicates, unknown dependencies, missing acceptance criteria, repositories not in the profile, a missing guide-review criterion, an incomplete production criterion and a missing release-readiness issue, before any write. publish.issues then creates each issue not found by its marker, one at a time, under the publish lock, and links the dependencies; publish.place puts them in the profile's GitHub Project.",
+        "params": [
+          {
+            "name": "plan"
+          },
+          {
+            "name": "review"
+          }
+        ],
+        "prerequisites": [
+          "platform",
+          "tool.gh",
+          "profiles"
+        ],
+        "checks": [
+          {
+            "id": "platform",
+            "status": "ok",
+            "summary": "macOS on Apple silicon (darwin/arm64)",
+            "problems": []
+          },
+          {
+            "id": "tool.gh",
+            "status": "ok",
+            "summary": "gh version 2.107.0 at /fixture/bin/gh",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin/gh",
+              "version": "gh version 2.107.0"
+            }
+          },
+          {
+            "id": "profiles",
+            "status": "ok",
+            "summary": "1 valid, each worktree present",
+            "problems": []
+          }
+        ],
+        "ready": true,
+        "actions": [
+          {
+            "id": "run",
+            "argv": [
+              "run",
+              "plan-to-issues"
+            ],
+            "params": [
+              {
+                "name": "plan",
+                "required": true
+              },
+              {
+                "name": "review",
+                "required": true
+              }
+            ]
+          }
+        ]
+      },
+      {
         "name": "review-pr",
         "file": "workflows/review-pr-v1.0.yaml",
         "description": "Review an open pull request of the profile's repository (J4). The run claims the worktree, fetches the pull request and puts the worktree on its head branch at its head, where every contract the issues it closes cite must be approved at its current revision. The required checks run on that head, and their results go to the reviewer. The review cycle then reviews, challenges, remediates and verifies it, pushing each remediation to the pull request. The run ends with the readiness comment on the pull request and the summary.",
@@ -458,6 +520,30 @@
                     "name": "setup",
                     "required": false,
                     "default": "false"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "workflow:plan-to-issues",
+            "label": "plan-to-issues",
+            "kind": "workflow",
+            "actions": [
+              {
+                "id": "run",
+                "argv": [
+                  "run",
+                  "plan-to-issues"
+                ],
+                "params": [
+                  {
+                    "name": "plan",
+                    "required": true
+                  },
+                  {
+                    "name": "review",
+                    "required": true
                   }
                 ]
               }
