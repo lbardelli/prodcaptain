@@ -3,11 +3,11 @@
 // keeps no state of ProdCaptain's and decides nothing (ADR-006, P22). Each
 // action it can send is one a view model listed, or a config set of a key
 // the config view gave.
-import type { PanelMessage } from '../src/panel';
-import type { Route } from '../src/router';
+import type { Connection, PanelMessage } from '../src/panel';
+import type { BulkAction, HostCommand, Route } from '../src/router';
 import type { Envelope } from '../src/runner';
 
-export type { Envelope, PanelMessage, Route };
+export type { BulkAction, Connection, Envelope, HostCommand, PanelMessage, Route };
 
 /** What the webview posts to the shim, which checks it against its router. */
 export type WebviewMessage =
@@ -16,13 +16,30 @@ export type WebviewMessage =
   /** Asks for the list of the picker a view model's parameter names. */
   | { type: 'pick'; kind: string }
   /** id is this action's own number: its outcome comes back with it. */
-  | { type: 'action'; argv: string[]; params?: Record<string, string>; id: number };
+  | { type: 'action'; argv: string[]; params?: Record<string, string>; id: number }
+  /** Opens a document the contracts gate of a run lists, in the editor's diff view. */
+  | { type: 'open-doc'; runId: string; path: string }
+  /** One of the shim's own commands, which are not CLI commands. */
+  | { type: 'host'; command: HostCommand }
+  /** The sidebar's action on several selected runs (J5.9). */
+  | { type: 'bulk'; action: BulkAction; runs: string[] };
 
-/** The part of VS Code's webview API the webview uses. */
+/**
+ * The one interface screens reach their host through (ADR-017): send a
+ * message, keep the view state; snapshots arrive as window messages. Only
+ * main.tsx binds it to VS Code.
+ */
 export interface VsCodeApi {
   postMessage(message: WebviewMessage): void;
   setState(state: { route: Route }): void;
 }
+
+/** What the shim posts to the sidebar: the latest Home, or why there is none. */
+export type SidebarMessage =
+  | { type: 'home'; home?: HomeView; message?: string; live: Connection['live'] }
+  | { type: 'result'; envelope: Envelope; id?: number }
+  | { type: 'refused' | 'failed'; message: string }
+  | { type: 'route'; route: Route };
 
 /** An action a view model allows now: a CLI command, as its argv. */
 export interface Action {
@@ -38,6 +55,9 @@ export interface Param {
   default?: string;
   choices?: string[];
   pick?: string;
+  /** number: a whole number, else the field says hint. */
+  format?: string;
+  hint?: string;
 }
 
 /** One item of `prodcaptain pick issues|prs --json`. */
@@ -97,6 +117,56 @@ export interface Workflow {
   checks: CheckResult[];
   ready: boolean;
   actions: Action[];
+  title: string;
+  summary: string;
+  readiness: ReadinessItem[];
+  /** The start button's label: Start, or the fix it waits for. */
+  start: string;
+  not_ready?: string;
+}
+
+/** The one blue button Go chose: an allowed action's ID, or a place on the Run screen. */
+export interface MainAction {
+  id: string;
+  label: string;
+  short: string;
+  url?: string;
+}
+
+/** The next-step bar: one sentence, its line, its tone and the main action. */
+export interface NextStep {
+  headline: string;
+  line: string;
+  tone: 'attention' | 'working' | 'problem' | 'stopped' | 'done';
+  main?: MainAction;
+}
+
+/** The six display statuses (J5.1). */
+export type DisplayStatus = 'waiting' | 'running' | 'stopped' | 'failed' | 'completed' | 'abandoned';
+
+/** A run in the sidebar and on Home. */
+export interface RunRow {
+  run_id: string;
+  workflow: string;
+  title: string;
+  status: string;
+  display_status: DisplayStatus;
+  state: string;
+  next_step: NextStep;
+  /** The one action the sidebar's row shows. */
+  inline?: string;
+  /** The label of the button that opens the run. */
+  open: string;
+  actions: Action[];
+}
+
+/** One item of the Ready to start list. */
+export interface ReadinessItem {
+  id: string;
+  label: string;
+  status: string;
+  fix?: string;
+  action?: string[];
 }
 
 /** `prodcaptain home --json`. */
@@ -109,6 +179,11 @@ export interface HomeView {
   design_backlog: { design: Stage; backlog: Stage; issues: Record<string, number>; cards: string[] };
   workflows: Workflow[];
   newer_release: CheckResult;
+  sidebar: { groups: { id: string; label: string; tone: string; count: number; runs: RunRow[] }[] };
+  /** How many runs wait for the operator: the status bar's count. */
+  waiting: number;
+  runs: { waiting: RunRow[]; in_progress: RunRow[] };
+  journey_drift?: { headline: string; line: string; cited_by: number[] };
 }
 
 /** The journey graph Go draws from the draft: personas, journeys, and each journey's steps. */
@@ -133,12 +208,42 @@ export interface GraphNode {
   repair?: { attempts: number; budget: number; phase: string };
   badges: string[];
   actions: Action[];
+  number?: number;
+  card: { who?: string; status: string; tone: string; group?: string };
+  /** The parked step's own main action. */
+  main?: MainAction;
+}
+
+/** One document the contracts gate lists. */
+export interface GateDoc {
+  path: string;
+  name: string;
+  role: string;
+  kind: 'contract' | 'reference';
+  change: 'changed' | 'new' | 'unchanged';
+  file: string;
+  open: 'diff' | 'file';
+  base?: string;
+}
+
+/** The contracts gate a run waits at (J8.9). */
+export interface GateView {
+  title: string;
+  line: string;
+  manifest: string;
+  manifest_sha256: string;
+  git_sha: string;
+  base_git_sha?: string;
+  documents: GateDoc[];
+  approve?: Action;
+  footer: string;
 }
 
 /** `prodcaptain status <run> --json --graph`. */
 export interface RunView {
   run_id: string;
   workflow: string;
+  created_at: string;
   params?: Record<string, string>;
   project: string;
   worktree: string;
@@ -155,6 +260,13 @@ export interface RunView {
   variables: { name: string; value: string | string[] | Record<string, string> }[];
   /** A journey-builder run's journey graph, as its last answer left it. */
   journeys?: JourneyGraph;
+  /** The workflow's title, in plain words. */
+  title: string;
+  display_status: DisplayStatus;
+  next_step: NextStep;
+  /** When each run control the run doesn't allow becomes available. */
+  unavailable: Record<string, string>;
+  gate?: GateView;
   summary?: {
     /** The pull request the run opened, once its summary is written. */
     pr?: { number: number; url: string } | null;

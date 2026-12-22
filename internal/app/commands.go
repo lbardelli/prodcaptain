@@ -101,6 +101,10 @@ type actionParam struct {
 	// Pick is the picker that lists its values, each by its number:
 	// `prodcaptain pick <pick>`.
 	Pick string `json:"pick,omitempty"`
+	// Format is "number" for a value that must be a whole number, and Hint
+	// what a field with another value says to type.
+	Format string `json:"format,omitempty"`
+	Hint   string `json:"hint,omitempty"`
 }
 
 // runActions are the actions a run's status allows (runs.Info.Actions), each

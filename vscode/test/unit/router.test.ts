@@ -40,7 +40,35 @@ describe('router', () => {
     assert.deepEqual(pick.type === 'pick' && toArgv(pick.request), ['pick', 'issues', '--json']);
     assert.deepEqual(toArgv(snapshotRequest({ screen: 'run', runId: 'r1' })), ['status', 'r1', '--graph', '--json']);
     assert.deepEqual(toArgv(snapshotRequest({ screen: 'home' })), ['home', '--json']);
-    assert.deepEqual(toArgv(snapshotRequest({ screen: 'config' })), ['config', 'get', '--json']);
+    assert.deepEqual(toArgv(snapshotRequest({ screen: 'settings' })), ['config', 'get', '--json']);
+    assert.deepEqual(toArgv(snapshotRequest({ screen: 'start', workflow: 'develop-issue' })), ['home', '--json']);
+  });
+
+  it('takes Start a run on a workflow, a gate document to open, a shim command and a bulk action, and refuses any other shape', () => {
+    assert.deepEqual(parseMessage({ type: 'navigate', route: { screen: 'start', workflow: 'develop-issue' } }), {
+      type: 'navigate',
+      route: { screen: 'start', workflow: 'develop-issue' },
+    });
+    assert.deepEqual(parseMessage({ type: 'open-doc', runId: 'r1', path: 'docs/architecture.md' }), { type: 'open-doc', runId: 'r1', path: 'docs/architecture.md' });
+    assert.deepEqual(parseMessage({ type: 'host', command: 'restart-watch' }), { type: 'host', command: 'restart-watch' });
+    assert.deepEqual(parseMessage({ type: 'bulk', action: 'abandon', runs: ['r1', 'r2', 'r1'] }), { type: 'bulk', action: 'abandon', runs: ['r1', 'r2'] });
+    const refused = [
+      { type: 'navigate', route: { screen: 'config' } },
+      { type: 'navigate', route: { screen: 'start', workflow: '--json' } },
+      { type: 'navigate', route: { screen: 'start', workflow: 'a b' } },
+      { type: 'open-doc', runId: '--json', path: 'docs/a.md' },
+      { type: 'open-doc', runId: 'r1' },
+      { type: 'open-doc', runId: 'r1', path: '' },
+      { type: 'host', command: 'exec' },
+      { type: 'bulk', action: 'rerun', runs: ['r1'] },
+      { type: 'bulk', action: 'stop', runs: [] },
+      { type: 'bulk', action: 'stop', runs: ['--json'] },
+      { type: 'bulk', action: 'stop', runs: 'r1' },
+      { type: 'bulk', action: 'stop', runs: Array.from({ length: 201 }, (_, i) => `r${i}`) },
+    ];
+    for (const m of refused) {
+      assert.throws(() => parseMessage(m), Refusal, JSON.stringify(m).slice(0, 80));
+    }
   });
 
   it("reads the journeys from Home, and a journey-builder run's question and graph from its status", () => {

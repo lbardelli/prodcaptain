@@ -20,13 +20,25 @@
       "reason": "the contract documents in docs/plans/f.contracts.json wait for approval at the contracts gate",
       "next": "read the diff, then approve them with `prodcaptain approve run-approval --sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`",
       "data": {
-        "diff": "diff --git a/docs/architecture.md b/docs/architecture.md\n--- a/docs/architecture.md\n+++ b/docs/architecture.md\n@@ -1 +1 @@\n-v1\n+v2\n",
+        "diff": "diff --git a/docs/architecture.md b/docs/architecture.md\n--- a/docs/architecture.md\n+++ b/docs/architecture.md\n@@ -1 +1 @@\n-v1\n+v2\ndiff --git a/docs/adr/ADR-001-new.md b/docs/adr/ADR-001-new.md\nnew file\n--- /dev/null\n+++ b/docs/adr/ADR-001-new.md\n+new\n",
         "docs": [
           {
             "changed": true,
             "path": "docs/architecture.md",
             "role": "architecture",
             "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+          },
+          {
+            "changed": false,
+            "path": "docs/journeys.md",
+            "role": "user_journey",
+            "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+          },
+          {
+            "changed": true,
+            "path": "docs/adr/ADR-001-new.md",
+            "role": "adr_dir",
+            "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
           }
         ],
         "gate": "contracts",
@@ -188,7 +200,13 @@
           "badges": [
             "claim.take"
           ],
-          "actions": []
+          "actions": [],
+          "number": 1,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "preflight",
@@ -199,7 +217,13 @@
           "badges": [
             "preflight.run"
           ],
-          "actions": []
+          "actions": [],
+          "number": 2,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "pins",
@@ -210,7 +234,13 @@
           "badges": [
             "pin.verify"
           ],
-          "actions": []
+          "actions": [],
+          "number": 3,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "issue",
@@ -221,7 +251,13 @@
           "badges": [
             "fetch.issue"
           ],
-          "actions": []
+          "actions": [],
+          "number": 4,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "contract",
@@ -232,7 +268,13 @@
           "badges": [
             "contract.check"
           ],
-          "actions": []
+          "actions": [],
+          "number": 5,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "branch",
@@ -243,7 +285,13 @@
           "badges": [
             "deliver.branch"
           ],
-          "actions": []
+          "actions": [],
+          "number": 6,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "prompt",
@@ -254,7 +302,13 @@
           "badges": [
             "prompt.compose"
           ],
-          "actions": []
+          "actions": [],
+          "number": 7,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "guard-before",
@@ -265,7 +319,13 @@
           "badges": [
             "guard.no_git_moves"
           ],
-          "actions": []
+          "actions": [],
+          "number": 8,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "implement",
@@ -280,7 +340,13 @@
             "account": 1
           },
           "badges": [],
-          "actions": []
+          "actions": [],
+          "number": 9,
+          "card": {
+            "who": "Implementer · claude",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "checks",
@@ -289,7 +355,12 @@
           "label": "checks",
           "state": "done",
           "badges": [],
-          "actions": []
+          "actions": [],
+          "card": {
+            "status": "✓ Done",
+            "tone": "done",
+            "group": "checks loop"
+          }
         },
         {
           "id": "checks/run-checks",
@@ -305,7 +376,13 @@
           "badges": [
             "checks.run"
           ],
-          "actions": []
+          "actions": [],
+          "number": 10,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "checks/repair-gate",
@@ -321,7 +398,13 @@
           "badges": [
             "checks.repair"
           ],
-          "actions": []
+          "actions": [],
+          "number": 11,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "checks/repair",
@@ -331,7 +414,13 @@
           "label": "repair",
           "state": "skipped",
           "badges": [],
-          "actions": []
+          "actions": [],
+          "number": 12,
+          "card": {
+            "who": "Agent",
+            "status": "Skipped",
+            "tone": "skipped"
+          }
         },
         {
           "id": "guard-after",
@@ -342,7 +431,13 @@
           "badges": [
             "guard.no_git_moves"
           ],
-          "actions": []
+          "actions": [],
+          "number": 13,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "scope",
@@ -353,7 +448,13 @@
           "badges": [
             "guard.scope"
           ],
-          "actions": []
+          "actions": [],
+          "number": 14,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "handoff",
@@ -364,7 +465,13 @@
           "badges": [
             "handoff.validate"
           ],
-          "actions": []
+          "actions": [],
+          "number": 15,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "contract-implemented",
@@ -375,7 +482,13 @@
           "badges": [
             "contract.check"
           ],
-          "actions": []
+          "actions": [],
+          "number": 16,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "commit",
@@ -386,7 +499,13 @@
           "badges": [
             "deliver.commit"
           ],
-          "actions": []
+          "actions": [],
+          "number": 17,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "push",
@@ -397,7 +516,13 @@
           "badges": [
             "deliver.push"
           ],
-          "actions": []
+          "actions": [],
+          "number": 18,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "pr",
@@ -408,7 +533,13 @@
           "badges": [
             "deliver.pr"
           ],
-          "actions": []
+          "actions": [],
+          "number": 19,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "review",
@@ -417,7 +548,12 @@
           "label": "review",
           "state": "approval",
           "badges": [],
-          "actions": []
+          "actions": [],
+          "card": {
+            "status": "Waiting for you",
+            "tone": "waiting",
+            "group": "review sub-workflow"
+          }
         },
         {
           "id": "review/review-inputs",
@@ -429,7 +565,13 @@
           "badges": [
             "review.inputs"
           ],
-          "actions": []
+          "actions": [],
+          "number": 20,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "review/review-prompt",
@@ -441,7 +583,13 @@
           "badges": [
             "prompt.compose"
           ],
-          "actions": []
+          "actions": [],
+          "number": 21,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "review/review",
@@ -469,7 +617,13 @@
                 "review/review"
               ]
             }
-          ]
+          ],
+          "number": 22,
+          "card": {
+            "who": "Reviewer · codex",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "review/bind",
@@ -481,7 +635,13 @@
           "badges": [
             "review.bind"
           ],
-          "actions": []
+          "actions": [],
+          "number": 23,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "review/challenge-inputs",
@@ -493,7 +653,13 @@
           "badges": [
             "review.inputs"
           ],
-          "actions": []
+          "actions": [],
+          "number": 24,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "review/challenge-prompt",
@@ -505,7 +671,13 @@
           "badges": [
             "prompt.compose"
           ],
-          "actions": []
+          "actions": [],
+          "number": 25,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "review/challenge",
@@ -533,7 +705,13 @@
                 "review/challenge"
               ]
             }
-          ]
+          ],
+          "number": 26,
+          "card": {
+            "who": "Challenger · claude",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "review/select",
@@ -545,7 +723,18 @@
           "badges": [
             "review.select"
           ],
-          "actions": []
+          "actions": [],
+          "number": 27,
+          "card": {
+            "who": "You",
+            "status": "Waiting for you",
+            "tone": "waiting"
+          },
+          "main": {
+            "id": "approve",
+            "label": "Approve this version",
+            "short": "Approve"
+          }
         },
         {
           "id": "review/remediation",
@@ -555,7 +744,12 @@
           "label": "remediation",
           "state": "pending",
           "badges": [],
-          "actions": []
+          "actions": [],
+          "card": {
+            "status": "Not started",
+            "tone": "pending",
+            "group": "remediation loop"
+          }
         },
         {
           "id": "review/remediation/remediation-input",
@@ -567,7 +761,13 @@
           "badges": [
             "review.prompt"
           ],
-          "actions": []
+          "actions": [],
+          "number": 28,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "review/remediation/remediate-prompt",
@@ -579,7 +779,13 @@
           "badges": [
             "prompt.compose"
           ],
-          "actions": []
+          "actions": [],
+          "number": 29,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "review/remediation/guard-before",
@@ -591,7 +797,13 @@
           "badges": [
             "guard.no_git_moves"
           ],
-          "actions": []
+          "actions": [],
+          "number": 30,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "review/remediation/remediate",
@@ -607,7 +819,13 @@
             "account": 1
           },
           "badges": [],
-          "actions": []
+          "actions": [],
+          "number": 31,
+          "card": {
+            "who": "Implementer · claude",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "review/remediation/checks",
@@ -617,7 +835,12 @@
           "label": "checks",
           "state": "pending",
           "badges": [],
-          "actions": []
+          "actions": [],
+          "card": {
+            "status": "Not started",
+            "tone": "pending",
+            "group": "checks loop"
+          }
         },
         {
           "id": "review/remediation/checks/run-checks",
@@ -629,7 +852,13 @@
           "badges": [
             "checks.run"
           ],
-          "actions": []
+          "actions": [],
+          "number": 32,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "review/remediation/checks/repair-gate",
@@ -641,7 +870,13 @@
           "badges": [
             "checks.repair"
           ],
-          "actions": []
+          "actions": [],
+          "number": 33,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "review/remediation/checks/repair",
@@ -651,7 +886,13 @@
           "label": "repair",
           "state": "pending",
           "badges": [],
-          "actions": []
+          "actions": [],
+          "number": 34,
+          "card": {
+            "who": "Agent",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "review/remediation/guard-after",
@@ -663,7 +904,13 @@
           "badges": [
             "guard.no_git_moves"
           ],
-          "actions": []
+          "actions": [],
+          "number": 35,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "review/remediation/scope",
@@ -675,7 +922,13 @@
           "badges": [
             "guard.scope"
           ],
-          "actions": []
+          "actions": [],
+          "number": 36,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "review/remediation/handoff",
@@ -687,7 +940,13 @@
           "badges": [
             "handoff.validate"
           ],
-          "actions": []
+          "actions": [],
+          "number": 37,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "review/remediation/contract-implemented",
@@ -699,7 +958,13 @@
           "badges": [
             "contract.check"
           ],
-          "actions": []
+          "actions": [],
+          "number": 38,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "review/remediation/remediation-commit",
@@ -711,7 +976,13 @@
           "badges": [
             "deliver.commit"
           ],
-          "actions": []
+          "actions": [],
+          "number": 39,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "review/remediation/remediation-push",
@@ -723,7 +994,13 @@
           "badges": [
             "deliver.push"
           ],
-          "actions": []
+          "actions": [],
+          "number": 40,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "review/remediation/remediation-record",
@@ -735,7 +1012,13 @@
           "badges": [
             "review.remediation"
           ],
-          "actions": []
+          "actions": [],
+          "number": 41,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "review/remediation/remediation-comment",
@@ -747,7 +1030,13 @@
           "badges": [
             "comment.post"
           ],
-          "actions": []
+          "actions": [],
+          "number": 42,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "review/remediation/verify-inputs",
@@ -759,7 +1048,13 @@
           "badges": [
             "review.inputs"
           ],
-          "actions": []
+          "actions": [],
+          "number": 43,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "review/remediation/verify-prompt",
@@ -771,7 +1066,13 @@
           "badges": [
             "prompt.compose"
           ],
-          "actions": []
+          "actions": [],
+          "number": 44,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "review/remediation/verify",
@@ -789,7 +1090,13 @@
           "badges": [
             "read-only"
           ],
-          "actions": []
+          "actions": [],
+          "number": 45,
+          "card": {
+            "who": "Verifier · claude",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "review/remediation/next",
@@ -801,7 +1108,13 @@
           "badges": [
             "review.next"
           ],
-          "actions": []
+          "actions": [],
+          "number": 46,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "readiness",
@@ -812,7 +1125,13 @@
           "badges": [
             "review.readiness"
           ],
-          "actions": []
+          "actions": [],
+          "number": 47,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "ready-comment",
@@ -823,7 +1142,13 @@
           "badges": [
             "comment.post"
           ],
-          "actions": []
+          "actions": [],
+          "number": 48,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "summary",
@@ -834,7 +1159,13 @@
           "badges": [
             "review.summary"
           ],
-          "actions": []
+          "actions": [],
+          "number": 49,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "release",
@@ -845,7 +1176,13 @@
           "badges": [
             "claim.release"
           ],
-          "actions": []
+          "actions": [],
+          "number": 50,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         }
       ],
       "edges": [
@@ -1047,6 +1384,71 @@
         }
       ]
     },
-    "variables": []
+    "variables": [],
+    "title": "Develop an issue",
+    "display_status": "waiting",
+    "next_step": {
+      "headline": "This run needs you: approve the contracts",
+      "line": "Step 27 of 50. The run goes on once you approve them.",
+      "tone": "attention",
+      "main": {
+        "id": "review",
+        "label": "Review 3 documents",
+        "short": "Review"
+      }
+    },
+    "unavailable": {
+      "delete": "Delete becomes available once the run is completed or abandoned.",
+      "rerun": "Re-run becomes available when the run stops."
+    },
+    "gate": {
+      "title": "Approve the contracts",
+      "line": "Read what changed. You approve exactly this version.",
+      "manifest": "docs/plans/f.contracts.json",
+      "manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "git_sha": "1111111111111111111111111111111111111111",
+      "base_git_sha": "909621af087656fdd0e8de833592ba672264b004",
+      "documents": [
+        {
+          "path": "docs/architecture.md",
+          "name": "architecture.md",
+          "role": "architecture",
+          "kind": "contract",
+          "change": "changed",
+          "file": "/fixture/sample/docs/architecture.md",
+          "open": "diff",
+          "base": "v1\n"
+        },
+        {
+          "path": "docs/journeys.md",
+          "name": "journeys.md",
+          "role": "user_journey",
+          "kind": "reference",
+          "change": "unchanged",
+          "file": "/fixture/sample/docs/journeys.md",
+          "open": "file"
+        },
+        {
+          "path": "docs/adr/ADR-001-new.md",
+          "name": "ADR-001-new.md",
+          "role": "adr_dir",
+          "kind": "contract",
+          "change": "new",
+          "file": "/fixture/sample/docs/adr/ADR-001-new.md",
+          "open": "diff",
+          "base": ""
+        }
+      ],
+      "approve": {
+        "id": "approve",
+        "argv": [
+          "approve",
+          "run-approval",
+          "--sha256",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ]
+      },
+      "footer": "Not ready? Stop keeps this gate open for later. Abandon closes the run for good."
+    }
   }
 }

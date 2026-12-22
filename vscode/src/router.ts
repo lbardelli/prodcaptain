@@ -4,19 +4,35 @@
 // action one entry of the command table.
 import { match, Refusal, request, Request } from './commandTable';
 
-/** The panel's four screens (ADR-007). */
-export const SCREENS = ['home', 'config', 'run', 'journeys'] as const;
+/**
+ * The panel's screens (ADR-007, ADR-017): Home, Start a run, a run,
+ * Journeys and Settings. The sidebar is not a screen: it is its own view.
+ */
+export const SCREENS = ['home', 'start', 'run', 'journeys', 'settings'] as const;
 export type Screen = (typeof SCREENS)[number];
 
 /**
  * Where the panel is: a screen, and the run the run screen shows. The
  * journeys screen shows the journeys, or, with a run, that journey-builder
- * run's question beside its journey graph.
+ * run's question beside its journey graph. Start a run may name the
+ * workflow it opens on.
  */
 export interface Route {
   screen: Screen;
   runId?: string;
+  workflow?: string;
 }
+
+/** The shim's own commands a screen may ask for: they are not CLI commands. */
+export const HOST_COMMANDS = ['restart-watch', 'locate-binary', 'refresh'] as const;
+export type HostCommand = (typeof HOST_COMMANDS)[number];
+
+/** What the sidebar may do to several runs at once (J5.9). */
+export const BULK_ACTIONS = ['stop', 'abandon', 'delete'] as const;
+export type BulkAction = (typeof BULK_ACTIONS)[number];
+
+/** The most runs one bulk message may name. */
+export const BULK_MAX = 200;
 
 export type WebviewMessage =
   /** The webview loaded, or became visible again, and wants a fresh snapshot. */
@@ -28,7 +44,15 @@ export type WebviewMessage =
    * An action a view model offered, as its argv, with the operator's
    * parameter values; id, when given, comes back on the action's outcome.
    */
-  | { type: 'action'; request: Request; id?: number };
+  | { type: 'action'; request: Request; id?: number }
+  /**
+   * A document the run's contracts gate lists, to open in the editor: the
+   * shim reads the run again and opens only a document that gate lists.
+   */
+  | { type: 'open-doc'; runId: string; path: string }
+  | { type: 'host'; command: HostCommand }
+  /** The sidebar's action on selected runs: each must allow it in the latest Home. */
+  | { type: 'bulk'; action: BulkAction; runs: string[] };
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -44,12 +68,31 @@ function stringRecord(v: unknown, what: string): Record<string, string> {
   return v as Record<string, string>;
 }
 
+/** A workflow name as Start a run takes it: one word of the run command. */
+const WORKFLOW_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+/** A run ID the run commands take; refused otherwise. */
+function runIdOf(v: unknown): string {
+  const runId = typeof v === 'string' ? v : '';
+  request('status-graph', { run: runId });
+  return runId;
+}
+
 /** A route the router can show; refused otherwise. */
 export function parseRoute(v: unknown): Route {
   if (!isRecord(v) || !SCREENS.includes(v.screen as Screen)) {
     throw new Refusal(`a route names one of the screens ${SCREENS.join(', ')}`);
   }
   const screen = v.screen as Screen;
+  if (screen === 'start') {
+    if (v.workflow === undefined) {
+      return { screen };
+    }
+    if (typeof v.workflow !== 'string' || !WORKFLOW_NAME.test(v.workflow)) {
+      throw new Refusal('Start a run names a workflow by its name');
+    }
+    return { screen, workflow: v.workflow };
+  }
   if (screen === 'journeys' && v.runId === undefined) {
     return { screen };
   }
@@ -57,9 +100,7 @@ export function parseRoute(v: unknown): Route {
     return { screen };
   }
   // A run's screen reads `status <run> --graph`, so its run must fit the table.
-  const runId = typeof v.runId === 'string' ? v.runId : '';
-  request('status-graph', { run: runId });
-  return { screen, runId };
+  return { screen, runId: runIdOf(v.runId) };
 }
 
 /**
@@ -93,6 +134,29 @@ export function parseMessage(raw: unknown): WebviewMessage {
       const accepted = match(Array.isArray(raw.argv) ? raw.argv : [], stringRecord(raw.params, 'params'));
       return id === undefined ? { type: 'action', request: accepted } : { type: 'action', request: accepted, id };
     }
+    case 'open-doc': {
+      const runId = runIdOf(raw.runId);
+      if (typeof raw.path !== 'string' || raw.path === '' || raw.path.length > 4096) {
+        throw new Refusal('open-doc names a document of the run\'s gate by its path');
+      }
+      return { type: 'open-doc', runId, path: raw.path };
+    }
+    case 'host': {
+      if (!HOST_COMMANDS.includes(raw.command as HostCommand)) {
+        throw new Refusal(`a host command is one of ${HOST_COMMANDS.join(', ')}`);
+      }
+      return { type: 'host', command: raw.command as HostCommand };
+    }
+    case 'bulk': {
+      if (!BULK_ACTIONS.includes(raw.action as BulkAction)) {
+        throw new Refusal(`a bulk action is one of ${BULK_ACTIONS.join(', ')}`);
+      }
+      if (!Array.isArray(raw.runs) || raw.runs.length === 0 || raw.runs.length > BULK_MAX) {
+        throw new Refusal(`a bulk action names from 1 to ${BULK_MAX} runs`);
+      }
+      const runs = [...new Set(raw.runs.map((r) => runIdOf(r)))];
+      return { type: 'bulk', action: raw.action as BulkAction, runs };
+    }
     default:
       throw new Refusal(`"${raw.type}" is not a webview message`);
   }
@@ -102,10 +166,11 @@ export function parseMessage(raw: unknown): WebviewMessage {
 export function snapshotRequest(route: Route): Request {
   switch (route.screen) {
     case 'home':
+    case 'start':
       return request('home');
     case 'journeys':
       return route.runId === undefined ? request('home') : request('status-graph', { run: route.runId });
-    case 'config':
+    case 'settings':
       return request('config-get');
     case 'run':
       return request('status-graph', { run: route.runId ?? '' });

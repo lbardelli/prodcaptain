@@ -7,7 +7,9 @@ import { execFile } from 'node:child_process';
 import { realpathSync, rmSync, writeFileSync } from 'node:fs';
 import * as vscode from 'vscode';
 import { request, Request, toArgv } from '../../src/commandTable';
+import { BASE_SCHEME } from '../../src/extension';
 import type { Api, RunRefresh } from '../../src/extension';
+import type { RunRow } from '../../src/sidebar';
 import { PanelManager, PanelMessage } from '../../src/panel';
 import { Envelope, parseEnvelope } from '../../src/runner';
 import { api, until } from './support';
@@ -129,11 +131,20 @@ describe('extension against a real prodcaptain', function () {
     assert.equal(found.status === 'ok' && realpathSync(found.binary), realpathSync(binary));
   });
 
-  it('feeds the sidebar from home --json', async () => {
+  it('feeds the sidebar and the status bar from home --json', async () => {
     const a = await api();
     await a.ready();
-    const roots = await until(() => (a.sidebar.roots.length > 0 ? a.sidebar.roots : undefined));
-    assert.deepEqual(roots.map((r) => r.id), ['workflows', 'runs']);
+    const home = await until(() => a.sidebar.latest);
+    assert.ok(Array.isArray(home.sidebar?.groups), JSON.stringify(home).slice(0, 200));
+    assert.equal(typeof home.waiting, 'number');
+    const n = home.waiting ?? 0;
+    await until(() => a.statusBar.text.includes('ProdCaptain:'));
+    assert.equal(a.statusBar.text, n > 0 ? `$(bell-dot) ProdCaptain: ${n} waiting for you` : '$(check) ProdCaptain: nothing waiting');
+    assert.equal(a.statusBar.backgroundColor === undefined, n === 0, 'amber only when a run waits');
+    // A click runs its command, which opens Home.
+    await a.panel.handleMessage({ type: 'navigate', route: { screen: 'settings' } });
+    await vscode.commands.executeCommand(a.statusBar.command as string);
+    assert.deepEqual(a.panel.current, { screen: 'home' });
   });
 
   it('sends free text starting with -- to the binary as a value', async () => {
@@ -236,14 +247,14 @@ describe('extension against a real prodcaptain', function () {
       log: () => undefined,
     });
     const home = p.handleMessage({ type: 'navigate', route: { screen: 'home' } });
-    const config = p.handleMessage({ type: 'navigate', route: { screen: 'config' } });
+    const config = p.handleMessage({ type: 'navigate', route: { screen: 'settings' } });
     await until(() => pending.length === 2);
-    // The newer read, config, finishes first; the older, home, after it.
-    pending[1].resolve({ v: 1, result: { screen: 'config' } });
+    // The newer read, settings, finishes first; the older, home, after it.
+    pending[1].resolve({ v: 1, result: { screen: 'settings' } });
     pending[0].resolve({ v: 1, result: { screen: 'home' } });
     await Promise.all([home, config]);
     const posted = p.posted.filter((m) => m.type === 'snapshot');
-    assert.deepEqual(posted.map((m) => m.type === 'snapshot' && m.route.screen), ['config']);
+    assert.deepEqual(posted.map((m) => m.type === 'snapshot' && m.route.screen), ['settings']);
   });
 
   it("answers each action with the id it carried: its result, its failure, or the router's refusal", async () => {
@@ -266,155 +277,211 @@ describe('extension against a real prodcaptain', function () {
     );
   });
 
-  it("asks before the sidebar's Abandon closes a run, and abandons nothing when the operator keeps it", async () => {
-    const a = await api();
-    const { act, confirm } = a;
-    const asked: string[] = [];
+  /**
+   * Shows rows as the latest Home, once no read is running: the run
+   * commands act only on what the latest Home allows. Restores the real
+   * Home with the next read.
+   */
+  async function seed(a: Api, rows: RunRow[]): Promise<void> {
+    await idle(a);
+    a.sidebar.update({ sidebar: { groups: [{ id: 'seeded', label: 'Seeded', runs: rows }] }, waiting: 0 });
+  }
+
+  /** A run row whose Go-listed actions are allowed, each its own command. */
+  function row(id: string, ...allowed: string[]): RunRow {
+    return { run_id: id, workflow: 'develop-issue', title: 'Develop an issue', display_status: 'stopped', actions: allowed.map((x) => ({ id: x, argv: [x, id] })) };
+  }
+
+  /** Replaces act, confirm and pickRuns for fn, recording what is sent and asked. */
+  async function stubbed(a: Api, fn: (s: { sent: string[][]; asked: [string, string][]; answer: (yes: boolean) => void }) => Promise<void>, act?: (argv: string[]) => Promise<Envelope>): Promise<void> {
+    const saved = { act: a.act, confirm: a.confirm, pickRuns: a.pickRuns };
     const sent: string[][] = [];
-    let answer = false;
-    a.confirm = (message) => {
-      asked.push(message);
-      return Promise.resolve(answer);
-    };
-    a.act = (r) => {
-      sent.push(toArgv(r));
-      return Promise.resolve({ v: 1, result: {} });
-    };
-    try {
-      const item = { id: 'run:r1', label: 'run-skill r1', kind: 'run', run_id: 'r1', actions: [{ id: 'abandon', argv: ['abandon', 'r1'] }] };
-      await vscode.commands.executeCommand('prodcaptain.abandon', item);
-      assert.deepEqual(sent, [], 'kept: nothing is sent');
-      answer = true;
-      await vscode.commands.executeCommand('prodcaptain.abandon', item);
-      assert.deepEqual(sent, [['abandon', 'r1', '--json']]);
-      assert.equal(asked.length, 2);
-      assert.match(asked[0], /run-skill r1 for good/);
-      // Stop asks nothing.
-      await vscode.commands.executeCommand('prodcaptain.stop', { ...item, actions: [{ id: 'stop', argv: ['stop', 'r1'] }] });
-      assert.deepEqual(sent.at(-1), ['stop', 'r1', '--json']);
-      assert.equal(asked.length, 2);
-    } finally {
-      a.act = act;
-      a.confirm = confirm;
-    }
-  });
-
-  it('opens a journey-builder run started or re-run from the sidebar on its Journey builder screen (J9.1), and sends the screen of a run deleted there to Home', async () => {
-    const a = await api();
-    const { act, confirm } = a;
-    a.confirm = () => Promise.resolve(true);
-    a.act = (r) => {
-      const argv = toArgv(r);
-      const workflow = argv[0] === 'run' ? argv[1] : 'journey-builder';
-      if (argv[0] === 'delete') {
-        return Promise.resolve(argv[1] === 'kept' ? { v: 1, error: { kind: 'invalid_input', message: 'abandon it first' } } : { v: 1, result: { run_id: argv[1], deleted: true } });
-      }
-      return Promise.resolve({ v: 1, run_id: `new-${workflow}`, result: { run_id: `new-${workflow}`, workflow } });
-    };
-    const item = (kind: string, label: string, id: string, argv: string[]) => ({ id: `${kind}:${label}`, label, kind, run_id: kind === 'run' ? label : undefined, actions: [{ id, argv }] });
-    try {
-      await a.panel.handleMessage({ type: 'navigate', route: { screen: 'home' } });
-      await vscode.commands.executeCommand('prodcaptain.startWorkflow', item('workflow', 'run-skill', 'run', ['run', 'run-skill']));
-      assert.deepEqual(a.panel.current, { screen: 'home' }, "another workflow's start opens no screen");
-      await vscode.commands.executeCommand('prodcaptain.startWorkflow', item('workflow', 'journey-builder', 'run', ['run', 'journey-builder']));
-      assert.deepEqual(a.panel.current, { screen: 'journeys', runId: 'new-journey-builder' });
-      await a.panel.handleMessage({ type: 'navigate', route: { screen: 'home' } });
-      await vscode.commands.executeCommand('prodcaptain.rerun', item('run', 'jb0', 'rerun', ['rerun', 'jb0']));
-      assert.deepEqual(a.panel.current, { screen: 'journeys', runId: 'new-journey-builder' });
-
-      // A delete from the sidebar: of another run, or refused, the screen
-      // stays; of the run it shows, it goes back to Home.
-      await vscode.commands.executeCommand('prodcaptain.delete', item('run', 'other', 'delete', ['delete', 'other']));
-      await vscode.commands.executeCommand('prodcaptain.delete', item('run', 'kept', 'delete', ['delete', 'kept']));
-      assert.deepEqual(a.panel.current, { screen: 'journeys', runId: 'new-journey-builder' });
-      await vscode.commands.executeCommand('prodcaptain.delete', item('run', 'new-journey-builder', 'delete', ['delete', 'new-journey-builder']));
-      assert.deepEqual(a.panel.current, { screen: 'home' });
-    } finally {
-      a.act = act;
-      a.confirm = confirm;
-    }
-  });
-
-  it('acts on every run selected in the sidebar that allows it, asking once for abandon and delete, and skipping the others', async () => {
-    const a = await api();
-    const { act, confirm } = a;
-    const asked: string[] = [];
-    const sent: string[][] = [];
-    let answer = false;
-    a.confirm = (message) => {
-      asked.push(message);
-      return Promise.resolve(answer);
+    const asked: [string, string][] = [];
+    let yes = false;
+    a.confirm = (message, button) => {
+      asked.push([message, button]);
+      return Promise.resolve(yes);
     };
     a.act = (r) => {
       const argv = toArgv(r);
       sent.push(argv);
-      // The abandon of the first run fails, and the second one's throws: the
-      // run after them is still abandoned.
-      if (argv.join(' ') === 'abandon r2 --json') {
-        return Promise.reject(new Error('prodcaptain exited'));
-      }
-      return Promise.resolve(argv.join(' ') === 'abandon r1 --json' ? { v: 1, error: { kind: 'run_active', message: 'r1 runs', next: 'prodcaptain stop r1' } } : { v: 1, result: {} });
+      return act ? act(argv) : Promise.resolve({ v: 1, result: {} });
     };
-    const run = (id: string, ...allowed: string[]) => ({ id: `run:${id}`, label: `develop-issue ${id}`, kind: 'run', run_id: id, actions: allowed.map((x) => ({ id: x, argv: [x, id] })) });
-    const selected = [run('r1', 'rerun', 'delete', 'abandon'), run('r2', 'abandon'), run('r3', 'stop'), run('r4', 'abandon'), { id: 'runs:waiting', label: 'Waiting for you (1)', kind: 'group', actions: [] }];
     try {
-      // Kept: nothing is sent, once asked for them all.
-      await vscode.commands.executeCommand('prodcaptain.abandon', selected[0], selected);
-      assert.deepEqual(sent, []);
-      assert.deepEqual(asked, ["Abandon 3 runs for good? Abandon can't be undone. 2 selected items don't allow it and are skipped."]);
-      answer = true;
-      const outcome = await vscode.commands.executeCommand<{ done: string[]; skipped: number; failed: { run: string }[] }>('prodcaptain.abandon', selected[1], selected);
-      assert.deepEqual(sent, [['abandon', 'r1', '--json'], ['abandon', 'r2', '--json'], ['abandon', 'r4', '--json']]);
-      assert.deepEqual([outcome.done, outcome.skipped, outcome.failed.map((f) => f.run)], [['r4'], 2, ['r1', 'r2']]);
-      assert.equal(asked.length, 2);
-
-      // The screen of a run deleted among several goes back to Home.
-      sent.length = 0;
-      await a.panel.handleMessage({ type: 'navigate', route: { screen: 'run', runId: 'r1' } });
-      const deleted = await vscode.commands.executeCommand<{ done: string[]; skipped: number }>('prodcaptain.delete', selected[0], selected);
-      assert.deepEqual(sent, [['delete', 'r1', '--json']]);
-      assert.deepEqual([deleted.done, deleted.skipped], [['r1'], 4]);
-      assert.match(asked[2], /^Delete 1 runs' folders\? This can't be undone\./);
-      assert.deepEqual(a.panel.current, { screen: 'home' });
-
-      // Stop asks nothing.
-      sent.length = 0;
-      await vscode.commands.executeCommand('prodcaptain.stop', selected[2], selected);
-      assert.deepEqual(sent, [['stop', 'r3', '--json']]);
-      assert.equal(asked.length, 3);
-
-      // A click on an item outside the selection acts on that item alone, as one item does.
-      sent.length = 0;
-      await vscode.commands.executeCommand('prodcaptain.delete', run('r9', 'delete'), selected);
-      assert.deepEqual(sent, [['delete', 'r9', '--json']]);
-      assert.match(asked[3], /^Delete the folder of develop-issue r9\?/);
-
-      // None of them allows it: refused, nothing sent, nothing asked.
-      sent.length = 0;
-      await vscode.commands.executeCommand('prodcaptain.delete', selected[1], selected.slice(1));
-      assert.deepEqual(sent, []);
-      assert.equal(asked.length, 4);
+      await fn({ sent, asked, answer: (v) => (yes = v) });
     } finally {
-      a.act = act;
-      a.confirm = confirm;
+      Object.assign(a, saved);
+      void vscode.commands.executeCommand('prodcaptain.refresh');
     }
-  });
+  }
 
-  it("draws the sidebar's run groups, which open nothing, and lets several runs be selected", async () => {
+  it("asks before Abandon closes a run, in the design's words, and abandons nothing when the operator keeps it", async () => {
     const a = await api();
     await a.ready();
-    const runItem = { id: 'run:r1', label: 'develop-issue at review', kind: 'run', status: 'abandoned', run_id: 'r1', actions: [{ id: 'delete', argv: ['delete', 'r1'] }] };
-    const group = { id: 'runs:abandoned', label: 'Abandoned (1)', kind: 'group', actions: [], children: [runItem] };
-    const tree = a.sidebar.getTreeItem(group);
-    assert.equal(tree.label, 'Abandoned (1)');
-    assert.equal(tree.collapsibleState, vscode.TreeItemCollapsibleState.Expanded);
-    assert.equal(tree.command, undefined);
-    assert.deepEqual(a.sidebar.getChildren(group), [runItem]);
-    const item = a.sidebar.getTreeItem(runItem);
-    assert.equal(item.command?.command, 'prodcaptain.openRun');
-    assert.equal(item.contextValue, 'run|:delete:');
-    assert.equal(item.description, 'abandoned');
-    assert.ok(a.sidebar.view && a.sidebar.canSelectMany, 'the sidebar takes several runs at once');
+    await stubbed(a, async ({ sent, asked, answer }) => {
+      await seed(a, [row('r1', 'abandon', 'stop')]);
+      await vscode.commands.executeCommand('prodcaptain.abandon', 'r1');
+      assert.deepEqual(sent, [], 'kept: nothing is sent');
+      answer(true);
+      await vscode.commands.executeCommand('prodcaptain.abandon', 'r1');
+      assert.deepEqual(sent, [['abandon', 'r1', '--json']]);
+      assert.equal(asked.length, 2);
+      assert.match(asked[0][0], /^Abandon Develop an issue r1\? Abandon closes the run for good: it can't be resumed\..*Stop keeps it for later\.$/);
+      assert.equal(asked[0][1], 'Yes, abandon it');
+      // Stop asks nothing.
+      await vscode.commands.executeCommand('prodcaptain.stop', 'r1');
+      assert.deepEqual(sent.at(-1), ['stop', 'r1', '--json']);
+      assert.equal(asked.length, 2);
+      // A run the latest Home doesn't let do it is refused: nothing is sent.
+      await vscode.commands.executeCommand('prodcaptain.delete', 'r1');
+      await vscode.commands.executeCommand('prodcaptain.stop', 'r-unknown');
+      assert.equal(sent.length, 2);
+    });
+  });
+
+  it('picks the runs from those that allow the action when the command palette names none', async () => {
+    const a = await api();
+    await a.ready();
+    await stubbed(a, async ({ sent, answer }) => {
+      answer(true);
+      await seed(a, [row('r1', 'stop'), row('r2', 'rerun'), row('r3', 'stop')]);
+      const offered: string[][] = [];
+      a.pickRuns = (_title, runs, many) => {
+        offered.push([String(many), ...runs.map((r) => r.run_id)]);
+        return Promise.resolve(runs.map((r) => r.run_id));
+      };
+      await vscode.commands.executeCommand('prodcaptain.stop');
+      await vscode.commands.executeCommand('prodcaptain.rerun');
+      assert.deepEqual(offered, [
+        ['true', 'r1', 'r3'],
+        ['false', 'r2'],
+      ]);
+      assert.deepEqual(sent, [['stop', 'r1', '--json'], ['stop', 'r3', '--json'], ['rerun', 'r2', '--json']]);
+    });
+  });
+
+  it('opens a journey-builder run re-run outside the panel on its Journey builder screen (J9.1), and sends the screen of a run deleted there to Home', async () => {
+    const a = await api();
+    await a.ready();
+    await stubbed(
+      a,
+      async ({ answer }) => {
+        answer(true);
+        await seed(a, [row('jb0', 'rerun'), row('other', 'delete'), row('kept', 'delete'), row('new-journey-builder', 'delete')]);
+        await a.panel.handleMessage({ type: 'navigate', route: { screen: 'home' } });
+        await vscode.commands.executeCommand('prodcaptain.rerun', 'jb0');
+        assert.deepEqual(a.panel.current, { screen: 'journeys', runId: 'new-journey-builder' });
+        // A delete of another run, or a refused one, leaves the screen; of the run it shows, it goes back to Home.
+        await vscode.commands.executeCommand('prodcaptain.delete', 'other');
+        await vscode.commands.executeCommand('prodcaptain.delete', 'kept');
+        assert.deepEqual(a.panel.current, { screen: 'journeys', runId: 'new-journey-builder' });
+        await vscode.commands.executeCommand('prodcaptain.delete', 'new-journey-builder');
+        assert.deepEqual(a.panel.current, { screen: 'home' });
+      },
+      (argv) => {
+        if (argv[0] === 'delete') {
+          return Promise.resolve(argv[1] === 'kept' ? { v: 1, error: { kind: 'invalid_input', message: 'abandon it first' } } : { v: 1, result: { run_id: argv[1], deleted: true } });
+        }
+        return Promise.resolve({ v: 1, run_id: 'new-journey-builder', result: { run_id: 'new-journey-builder', workflow: 'journey-builder' } });
+      },
+    );
+  });
+
+  it('acts on every run the sidebar selected that allows it, asking once for abandon and delete, and skipping the others (J5.9)', async () => {
+    const a = await api();
+    await a.ready();
+    await stubbed(
+      a,
+      async ({ sent, asked, answer }) => {
+        await seed(a, [row('r1', 'rerun', 'delete', 'abandon'), row('r2', 'abandon'), row('r3', 'stop'), row('r4', 'abandon')]);
+        const all = ['r1', 'r2', 'r3', 'r4', 'r-gone'];
+        // Kept: nothing is sent, once asked for them all.
+        await a.sidebar.receive({ type: 'bulk', action: 'abandon', runs: all });
+        assert.deepEqual(sent, []);
+        assert.deepEqual(asked, [
+          [
+            "Abandon 3 runs? Abandon closes each run for good: it can't be resumed. Their files, commits and pull requests stay. 2 selected runs don't allow it and are skipped.",
+            'Yes, abandon them',
+          ],
+        ]);
+        answer(true);
+        const outcome = await vscode.commands.executeCommand<{ done: string[]; skipped: number; failed: { run: string }[] }>('prodcaptain.abandon', all);
+        assert.deepEqual(sent, [['abandon', 'r1', '--json'], ['abandon', 'r2', '--json'], ['abandon', 'r4', '--json']]);
+        assert.deepEqual([outcome.done, outcome.skipped, outcome.failed.map((f) => f.run)], [['r4'], 2, ['r1', 'r2']]);
+
+        // The screen of a run deleted among several goes back to Home.
+        sent.length = 0;
+        await a.panel.handleMessage({ type: 'navigate', route: { screen: 'run', runId: 'r1' } });
+        const deleted = await vscode.commands.executeCommand<{ done: string[]; skipped: number }>('prodcaptain.delete', all);
+        assert.deepEqual(sent, [['delete', 'r1', '--json']]);
+        assert.deepEqual([deleted.done, deleted.skipped], [['r1'], 4]);
+        assert.match(asked[2][0], /^Delete the folders of 1 runs\? This can't be undone\./);
+        assert.equal(asked[2][1], 'Yes, delete it');
+        assert.deepEqual(a.panel.current, { screen: 'home' });
+
+        // Stop asks nothing.
+        sent.length = 0;
+        await a.sidebar.receive({ type: 'bulk', action: 'stop', runs: all });
+        assert.deepEqual(sent, [['stop', 'r3', '--json']]);
+        assert.equal(asked.length, 3);
+
+        // None of them allows it: refused, nothing sent, nothing asked; the sidebar says why.
+        sent.length = 0;
+        await a.sidebar.receive({ type: 'bulk', action: 'delete', runs: ['r2', 'r3'] });
+        assert.deepEqual(sent, []);
+        assert.equal(asked.length, 3);
+        assert.deepEqual(a.sidebar.posted.at(-1), { type: 'failed', message: 'none of the 2 selected runs allows delete' });
+      },
+      (argv) => {
+        // The abandon of the first run fails, and the second one's throws: the run after them is still abandoned.
+        if (argv.join(' ') === 'abandon r2 --json') {
+          return Promise.reject(new Error('prodcaptain exited'));
+        }
+        return Promise.resolve(argv.join(' ') === 'abandon r1 --json' ? { v: 1, error: { kind: 'run_active', message: 'r1 runs', next: 'prodcaptain stop r1' } } : { v: 1, result: {} });
+      },
+    );
+  });
+
+  it('draws the sidebar webview from the same bundle, and opens the panel from its navigation', async () => {
+    const a = await api();
+    await a.ready();
+    await vscode.commands.executeCommand('workbench.view.extension.prodcaptain');
+    await until(() => a.sidebar.view, 30000, 'the sidebar view');
+    const home = await until(() => a.sidebar.posted.find((m) => (m as { type?: string }).type === 'home'), 30000, "the sidebar's Home");
+    assert.ok((home as { home?: unknown }).home, JSON.stringify(home).slice(0, 200));
+    assert.match(a.sidebar.view!.webview.html, /<body data-view="sidebar">/);
+    await a.sidebar.receive({ type: 'navigate', route: { screen: 'settings' } });
+    assert.deepEqual(a.panel.current, { screen: 'settings' });
+    // A message the router refuses runs nothing.
+    await a.sidebar.receive({ type: 'action', argv: ['internal', 'drive'] });
+    assert.equal((a.sidebar.posted.at(-1) as { type: string }).type, 'refused');
+  });
+
+  it("opens a gate document in the editor: a changed one as a diff against the manifest's base, and refuses a path the gate doesn't list", async () => {
+    const a = await api();
+    await a.ready();
+    const read = (a as unknown as { read: (r: Request) => Promise<Envelope> }).read;
+    const file = vscode.Uri.file(`${process.cwd()}/package.json`).fsPath;
+    const gate = {
+      documents: [
+        { path: 'docs/architecture.md', name: 'architecture.md', file, open: 'diff', base: 'the base text\n' },
+        { path: 'docs/journeys.md', name: 'journeys.md', file, open: 'file' },
+      ],
+    };
+    (a as unknown as { read: unknown }).read = () => Promise.resolve({ v: 1, result: { gate } });
+    try {
+      assert.equal(await a.openDoc('r1', 'docs/architecture.md'), 'diff');
+      const tab = await until(() => vscode.window.tabGroups.activeTabGroup.activeTab?.input as vscode.TabInputTextDiff | undefined);
+      assert.ok(tab instanceof vscode.TabInputTextDiff, 'a diff editor');
+      assert.equal(tab.original.scheme, BASE_SCHEME);
+      assert.equal((await vscode.workspace.openTextDocument(tab.original)).getText(), 'the base text\n');
+      assert.equal(tab.modified.fsPath, file);
+      assert.equal(await a.openDoc('r1', 'docs/journeys.md'), 'file');
+      await assert.rejects(a.openDoc('r1', 'docs/elsewhere.md'), /lists no document docs\/elsewhere\.md/);
+    } finally {
+      (a as unknown as { read: unknown }).read = read;
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    }
   });
 
   it("goes back to Home once the run its screen shows is deleted, and stays on another run's", async () => {
@@ -473,7 +540,7 @@ describe('extension against a real prodcaptain', function () {
       const start = (what: string, id: number) => p.handleMessage({ type: 'action', argv: [command, what], id });
       const refused = () => p.posted.flatMap((m) => (m.type === 'refused' ? [m.id] : []));
       const first = start(one, 1);
-      await p.handleMessage({ type: 'navigate', route: { screen: 'config' } });
+      await p.handleMessage({ type: 'navigate', route: { screen: 'settings' } });
       await p.handleMessage({ type: 'navigate', route: { screen: 'home' } });
       void start(one, 2);
       await until(() => refused().length === 1, 5000, 'start 2 to be refused');
@@ -507,8 +574,8 @@ describe('extension against a real prodcaptain', function () {
       act: () => Promise.reject(new Error('no actions here')),
       log: () => undefined,
     });
-    await p.handleMessage({ type: 'navigate', route: { screen: 'config' } });
-    assert.deepEqual(p.posted, [{ type: 'snapshot-failed', route: { screen: 'config' }, message: 'prodcaptain printed no JSON envelope' }]);
+    await p.handleMessage({ type: 'navigate', route: { screen: 'settings' } });
+    assert.deepEqual(p.posted, [{ type: 'snapshot-failed', route: { screen: 'settings' }, message: 'prodcaptain printed no JSON envelope' }]);
   });
 
   it('opens the terminal a real account login answers with, as transient', async () => {
@@ -555,7 +622,7 @@ describe('extension against a real prodcaptain', function () {
     const settings = vscode.workspace.getConfiguration('prodcaptain');
     try {
       await settings.update('path', process.env.PRODCAPTAIN_TEST_OLD_BINARY, vscode.ConfigurationTarget.Global);
-      const message = await until(() => (a.sidebar.view?.message?.includes('older than this extension') ? a.sidebar.view.message : undefined), 30000, 'the old binary to be reported');
+      const message = await until(() => (a.sidebar.message?.includes('older than this extension') ? a.sidebar.message : undefined), 30000, 'the old binary to be reported');
       assert.equal((await a.ready()).status, 'mismatch');
       assert.match(message, /Rebuild or update prodcaptain, then choose Find Again/);
       assert.doesNotMatch(message, /usage:/);
@@ -565,7 +632,7 @@ describe('extension against a real prodcaptain', function () {
       await settings.update('path', undefined, vscode.ConfigurationTarget.Global);
       await until(() => a.runner);
       assert.equal((await a.ready()).status, 'ok');
-      await until(() => (a.sidebar.roots.length > 0 ? true : undefined));
+      await until(() => a.sidebar.latest);
     }
   });
 
@@ -595,8 +662,8 @@ describe('extension against a real prodcaptain', function () {
         assert.match(m.type === 'snapshot-failed' ? m.message : '', /Rebuild or update prodcaptain, then choose Find Again/);
       }
       await vscode.commands.executeCommand('prodcaptain.refresh');
-      await until(() => a.sidebar.view?.message?.includes('older than this extension'), 30000, 'the sidebar to say so');
-      assert.deepEqual(a.sidebar.roots, []);
+      await until(() => a.sidebar.message?.includes('older than this extension'), 30000, 'the sidebar to say so');
+      assert.deepEqual(a.sidebar.runs, []);
     } finally {
       rmSync(fails, { force: true });
       // The fix: a current prodcaptain, the one on PATH, is found again, and
@@ -610,7 +677,7 @@ describe('extension against a real prodcaptain', function () {
         return l?.type === 'snapshot' && l.envelope.error === undefined ? l : undefined;
       }, 30000, 'Home to be drawn');
       assert.ok((drawn.type === 'snapshot' ? (drawn.envelope.result as { design_backlog?: unknown }) : {}).design_backlog);
-      await until(() => (a.sidebar.roots.length > 0 ? true : undefined));
+      await until(() => a.sidebar.latest);
     }
   });
 
@@ -630,18 +697,20 @@ describe('extension against a real prodcaptain', function () {
     try {
       // prodcaptain.path now names no binary: the sidebar says so.
       await settings.update('path', '/nonexistent/prodcaptain', vscode.ConfigurationTarget.Global);
-      await until(() => a.sidebar.view?.message?.includes('not an executable file'));
+      await until(() => a.sidebar.message?.includes('not an executable file'));
       const read = next(a.onDidReadHome, 'the overtaken Home read');
-      finish({ v: 1, result: { sidebar: [{ id: 'stale', label: 'stale', kind: 'section', actions: [] }] } });
+      const stale = { run_id: 'stale', workflow: 'run-skill', display_status: 'running', actions: [] };
+      const groups = [{ id: 'running', label: 'Running', runs: [stale] }];
+      finish({ v: 1, result: { sidebar: { groups }, runs: { waiting: [], in_progress: [stale] }, waiting: 0, journeys: { list: [] }, design_backlog: {} } });
       await read;
-      assert.deepEqual(a.sidebar.roots, []);
-      assert.match(a.sidebar.view?.message ?? '', /not an executable file/);
+      assert.deepEqual(a.sidebar.runs, []);
+      assert.match(a.sidebar.message ?? '', /not an executable file/);
     } finally {
       // The fix: clear the setting, and the binary on PATH is found again.
       await settings.update('path', undefined, vscode.ConfigurationTarget.Global);
       await until(() => a.runner);
       assert.equal((await a.ready()).status, 'ok');
-      await until(() => (a.sidebar.roots.length > 0 ? true : undefined));
+      await until(() => a.sidebar.latest);
     }
   });
 });

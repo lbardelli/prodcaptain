@@ -52,6 +52,16 @@ type graphView struct {
 	// left the draft: the Journey builder screen draws it beside the
 	// question (J9.3). Absent before the first question.
 	Journeys *journeys.Graph `json:"journeys,omitempty"`
+	// Title, DisplayStatus, NextStep and Unavailable are what the design
+	// system shows of the run (ADR-017): its workflow in plain words, its
+	// display status (J5.1), its next-step bar with its one main action, and
+	// when each run control it doesn't allow becomes available.
+	Title         string            `json:"title"`
+	DisplayStatus string            `json:"display_status"`
+	NextStep      nextStep          `json:"next_step"`
+	Unavailable   map[string]string `json:"unavailable"`
+	// Gate is the contracts gate the run waits at, with its documents (J8.9).
+	Gate *gateView `json:"gate,omitempty"`
 }
 
 // runVariable is one captured value: a string, a list, or a map of strings.
@@ -93,6 +103,12 @@ type graphNode struct {
 	Repair    *nodeRepair `json:"repair,omitempty"`
 	Badges    []string    `json:"badges"`
 	Actions   []action    `json:"actions"`
+	// Number is the step's place among the workflow's steps, from 1; a
+	// container has none. Card is how its step card reads, and Main the
+	// parked step's own main action.
+	Number int         `json:"number,omitempty"`
+	Card   nodeCard    `json:"card"`
+	Main   *mainAction `json:"main,omitempty"`
 }
 
 // nodeRepair is a check's repairs so far against its budget.
@@ -171,10 +187,60 @@ func (a *app) graphView(view runView, dir string, state model.RunState, journeyG
 	if slices.Contains(view.Actions, runs.ActionResume) && (err != nil || !ended) {
 		rerunActions(&g, dir, view, state)
 	}
+	describeGraph(&g)
 	for _, n := range g.Graph.Nodes {
 		a.text("  %-9s %s", n.State, n.ID)
 	}
 	return g, nil
+}
+
+// describeGraph adds what the design system shows of the run to its graph:
+// each step's number and card, the parked step's main action, the run's
+// display status and next step, and the gate it waits at.
+func describeGraph(g *graphView) {
+	containers := map[string]bool{}
+	for _, n := range g.Graph.Nodes {
+		if n.Parent != "" {
+			containers[n.Parent] = true
+		}
+	}
+	f := runFacts{stepLabel: g.Step, summary: g.Summary}
+	for i := range g.Graph.Nodes {
+		n := &g.Graph.Nodes[i]
+		if !containers[n.ID] {
+			f.steps++
+			n.Number = f.steps
+		}
+		n.Card = cardOf(*n, containers[n.ID])
+		if n.ID == g.Step {
+			f.stepLabel, f.stepN = n.Label, n.Number
+		}
+	}
+	allows := func(id string) bool { return slices.Contains(g.Actions, id) }
+	if p := g.Park; p != nil {
+		for i := range g.Graph.Nodes {
+			n := &g.Graph.Nodes[i]
+			if n.ID != p.Step || n.State != g.Status {
+				continue
+			}
+			switch {
+			case p.Kind == model.ParkApproval && allows(runs.ActionApprove):
+				n.Main = &mainAction{ID: runs.ActionApprove, Label: "Approve this version", Short: "Approve"}
+			case p.Kind == model.ParkForm && allows(runs.ActionAnswer):
+				n.Main = &mainAction{ID: runs.ActionAnswer, Label: "Answer", Short: "Answer"}
+			case p.Kind == model.ParkTerminal && allows(runs.ActionResume):
+				n.Main = &mainAction{ID: runs.ActionResume, Label: "Open terminal", Short: "Terminal"}
+			}
+		}
+	}
+	g.Gate = gateViewOf(g.Info, g.Allowed)
+	if g.Gate != nil {
+		f.gateDocs = len(g.Gate.Documents)
+	}
+	g.Title = workflowTitle(g.Workflow)
+	g.DisplayStatus = displayStatus(g.Status)
+	g.NextStep = nextStepOf(g.Info, f)
+	g.Unavailable = unavailable(g.Info)
 }
 
 // positionRole names the role the agent step at the run's position runs as

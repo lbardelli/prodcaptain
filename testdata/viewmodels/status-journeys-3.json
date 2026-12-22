@@ -189,7 +189,13 @@
           "badges": [
             "claim.take"
           ],
-          "actions": []
+          "actions": [],
+          "number": 1,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "preflight",
@@ -200,7 +206,13 @@
           "badges": [
             "preflight.run"
           ],
-          "actions": []
+          "actions": [],
+          "number": 2,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "pins",
@@ -211,7 +223,13 @@
           "badges": [
             "pin.verify"
           ],
-          "actions": []
+          "actions": [],
+          "number": 3,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "turns",
@@ -222,7 +240,12 @@
           "iteration": 3,
           "budget": 200,
           "badges": [],
-          "actions": []
+          "actions": [],
+          "card": {
+            "status": "Waiting for you",
+            "tone": "waiting",
+            "group": "turns loop"
+          }
         },
         {
           "id": "turns/input",
@@ -234,7 +257,13 @@
           "badges": [
             "journeys.turn_input"
           ],
-          "actions": []
+          "actions": [],
+          "number": 4,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "turns/prompt",
@@ -246,7 +275,13 @@
           "badges": [
             "prompt.compose"
           ],
-          "actions": []
+          "actions": [],
+          "number": 5,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "turns/attempts",
@@ -256,7 +291,12 @@
           "label": "attempts",
           "state": "done",
           "badges": [],
-          "actions": []
+          "actions": [],
+          "card": {
+            "status": "✓ Done",
+            "tone": "done",
+            "group": "attempts loop"
+          }
         },
         {
           "id": "turns/attempts/designer",
@@ -274,7 +314,13 @@
           "badges": [
             "read-only"
           ],
-          "actions": []
+          "actions": [],
+          "number": 6,
+          "card": {
+            "who": "Designer · claude",
+            "status": "Skipped",
+            "tone": "skipped"
+          }
         },
         {
           "id": "turns/attempts/render",
@@ -286,7 +332,13 @@
           "badges": [
             "journeys.render"
           ],
-          "actions": []
+          "actions": [],
+          "number": 7,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          }
         },
         {
           "id": "turns/ask",
@@ -298,7 +350,18 @@
           "badges": [
             "form.ask"
           ],
-          "actions": []
+          "actions": [],
+          "number": 8,
+          "card": {
+            "who": "You",
+            "status": "Waiting for you",
+            "tone": "waiting"
+          },
+          "main": {
+            "id": "answer",
+            "label": "Answer",
+            "short": "Answer"
+          }
         },
         {
           "id": "write",
@@ -309,7 +372,13 @@
           "badges": [
             "journeys.write"
           ],
-          "actions": []
+          "actions": [],
+          "number": 9,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "docs",
@@ -318,7 +387,12 @@
           "label": "docs",
           "state": "pending",
           "badges": [],
-          "actions": []
+          "actions": [],
+          "card": {
+            "status": "Not started",
+            "tone": "pending",
+            "group": "docs group"
+          }
         },
         {
           "id": "docs/manifest",
@@ -330,7 +404,13 @@
           "badges": [
             "contract.manifest"
           ],
-          "actions": []
+          "actions": [],
+          "number": 10,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "docs/gate",
@@ -342,7 +422,13 @@
           "badges": [
             "gate.contracts"
           ],
-          "actions": []
+          "actions": [],
+          "number": 11,
+          "card": {
+            "who": "You",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "docs/branch",
@@ -354,7 +440,13 @@
           "badges": [
             "deliver.branch"
           ],
-          "actions": []
+          "actions": [],
+          "number": 12,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "docs/checks",
@@ -366,7 +458,13 @@
           "badges": [
             "checks.run"
           ],
-          "actions": []
+          "actions": [],
+          "number": 13,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "docs/commit",
@@ -378,7 +476,13 @@
           "badges": [
             "deliver.commit"
           ],
-          "actions": []
+          "actions": [],
+          "number": 14,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "docs/push",
@@ -390,7 +494,13 @@
           "badges": [
             "deliver.push"
           ],
-          "actions": []
+          "actions": [],
+          "number": 15,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "docs/pr",
@@ -402,7 +512,13 @@
           "badges": [
             "deliver.pr"
           ],
-          "actions": []
+          "actions": [],
+          "number": 16,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "docs/summary",
@@ -414,7 +530,13 @@
           "badges": [
             "review.summary"
           ],
-          "actions": []
+          "actions": [],
+          "number": 17,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         },
         {
           "id": "docs/release",
@@ -426,7 +548,13 @@
           "badges": [
             "claim.release"
           ],
-          "actions": []
+          "actions": [],
+          "number": 18,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Not started",
+            "tone": "pending"
+          }
         }
       ],
       "edges": [
@@ -544,6 +672,22 @@
           "to": "J1_end"
         }
       ]
+    },
+    "title": "Map user journeys",
+    "display_status": "waiting",
+    "next_step": {
+      "headline": "Answer question 3",
+      "line": "1 other question is still open.",
+      "tone": "attention",
+      "main": {
+        "id": "question",
+        "label": "Answer question",
+        "short": "Answer"
+      }
+    },
+    "unavailable": {
+      "delete": "Delete becomes available once the run is completed or abandoned.",
+      "rerun": "Re-run becomes available when the run stops."
     }
   }
 }

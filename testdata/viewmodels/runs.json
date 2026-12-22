@@ -300,13 +300,25 @@
         "reason": "the contract documents in docs/plans/f.contracts.json wait for approval at the contracts gate",
         "next": "read the diff, then approve them with `prodcaptain approve run-approval --sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`",
         "data": {
-          "diff": "diff --git a/docs/architecture.md b/docs/architecture.md\n--- a/docs/architecture.md\n+++ b/docs/architecture.md\n@@ -1 +1 @@\n-v1\n+v2\n",
+          "diff": "diff --git a/docs/architecture.md b/docs/architecture.md\n--- a/docs/architecture.md\n+++ b/docs/architecture.md\n@@ -1 +1 @@\n-v1\n+v2\ndiff --git a/docs/adr/ADR-001-new.md b/docs/adr/ADR-001-new.md\nnew file\n--- /dev/null\n+++ b/docs/adr/ADR-001-new.md\n+new\n",
           "docs": [
             {
               "changed": true,
               "path": "docs/architecture.md",
               "role": "architecture",
               "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+            },
+            {
+              "changed": false,
+              "path": "docs/journeys.md",
+              "role": "user_journey",
+              "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+            },
+            {
+              "changed": true,
+              "path": "docs/adr/ADR-001-new.md",
+              "role": "adr_dir",
+              "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
             }
           ],
           "gate": "contracts",

@@ -18,6 +18,7 @@ import (
 	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/factory/intake"
 	"prodcaptain/internal/factory/prompt"
+	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 )
@@ -40,7 +41,44 @@ type homeView struct {
 	// when a vendor has published a newer agent CLI than the pinned one, or
 	// couldn't be asked. It never keeps a workflow from starting.
 	NewerRelease doctor.Result `json:"newer_release"`
-	Sidebar      []treeItem    `json:"sidebar"`
+	// Sidebar is the sidebar's runs, by group; Waiting the runs waiting for
+	// the operator, which the status bar counts (J5.7).
+	Sidebar homeSidebar `json:"sidebar"`
+	Waiting int         `json:"waiting"`
+	// Runs are Home's two lists: the runs waiting for the operator, and the
+	// runs in progress, running, stopped or failed.
+	Runs homeRuns `json:"runs"`
+	// JourneyDrift is the banner shown while the journeys document has
+	// changed since its approval.
+	JourneyDrift *journeyDrift `json:"journey_drift,omitempty"`
+}
+
+// homeSidebar is the sidebar's runs, grouped by display status (ADR-017).
+type homeSidebar struct {
+	Groups []runGroup `json:"groups"`
+}
+
+// runGroup is one group of the sidebar's runs, newest first; Tone colours its
+// heading.
+type runGroup struct {
+	ID    string   `json:"id"`
+	Label string   `json:"label"`
+	Tone  string   `json:"tone"`
+	Count int      `json:"count"`
+	Runs  []runRow `json:"runs"`
+}
+
+type homeRuns struct {
+	Waiting    []runRow `json:"waiting"`
+	InProgress []runRow `json:"in_progress"`
+}
+
+// journeyDrift says the journeys changed since their approval, and which open
+// issues cite them.
+type journeyDrift struct {
+	Headline string `json:"headline"`
+	Line     string `json:"line"`
+	CitedBy  []int  `json:"cited_by"`
 }
 
 type homeProject struct {
@@ -94,17 +132,25 @@ type homeWorkflow struct {
 	Checks  []doctor.Result `json:"checks"`
 	Ready   bool            `json:"ready"`
 	Actions []action        `json:"actions"`
+	// Title and Summary are the workflow in plain words; Readiness is the
+	// Start a run screen's Ready to start list (J3.1); Start is the label of
+	// the button that starts it, which names the fix while it can't start,
+	// and NotReady the short mark of that fix ("Needs GitHub").
+	Title     string          `json:"title"`
+	Summary   string          `json:"summary"`
+	Readiness []readinessItem `json:"readiness"`
+	Start     string          `json:"start"`
+	NotReady  string          `json:"not_ready,omitempty"`
 }
 
-// treeItem is one entry of the sidebar tree.
-type treeItem struct {
-	ID       string     `json:"id"`
-	Label    string     `json:"label"`
-	Kind     string     `json:"kind"` // section, group, workflow or run
-	Status   string     `json:"status,omitempty"`
-	RunID    string     `json:"run_id,omitempty"`
-	Actions  []action   `json:"actions"`
-	Children []treeItem `json:"children,omitempty"`
+// readinessItem is one item of the Ready to start list: ok, a problem with
+// its fix (and the command that fixes it, when there is one), or a warning.
+type readinessItem struct {
+	ID     string   `json:"id"`
+	Label  string   `json:"label"`
+	Status string   `json:"status"`
+	Fix    string   `json:"fix,omitempty"`
+	Action []string `json:"action,omitempty"`
 }
 
 // homeCommand runs `prodcaptain home`.
@@ -167,11 +213,19 @@ func (a *app) homeCommand(args []string) (any, error) {
 	if v.Workflows, v.NewerRelease, err = a.homeWorkflows(home, worktree, p != nil); err != nil {
 		return nil, err
 	}
-	v.Sidebar = sidebar(v.Workflows, projectRuns)
-	// Until the content ships feature intake, its card says so, and the
-	// sidebar, which lists what can run, leaves it out.
+	rows := make([]runRow, 0, len(projectRuns))
+	for _, r := range projectRuns {
+		rows = append(rows, rowOf(r, runSummary(r)))
+	}
+	v.Sidebar, v.Runs = sidebar(rows), homeRunsOf(rows)
+	v.Waiting = len(v.Runs.Waiting)
+	v.JourneyDrift = driftOf(v.Journeys)
+	// Until the content ships feature intake, its card says so.
 	if !slices.ContainsFunc(v.Workflows, func(w homeWorkflow) bool { return w.Name == featureIntake }) {
 		v.Workflows = append(v.Workflows, featureIntakeCard())
+	}
+	for i := range v.Workflows {
+		describeWorkflow(&v.Workflows[i], v.Setup)
 	}
 	a.homeText(v)
 	return v, nil
@@ -236,6 +290,9 @@ func (a *app) homeWorkflows(home, worktree string, hasProject bool) ([]homeWorkf
 			run := action{ID: "run", Argv: []string{"run", w.Name}}
 			for _, p := range w.Params {
 				param := actionParam{Name: p.Name, Required: p.IsRequired(), Default: p.Default, Pick: paramPickers[p.Name]}
+				if hint, ok := numberHints[param.Pick]; ok {
+					param.Format, param.Hint = "number", hint
+				}
 				switch p.Name {
 				case "skill":
 					param.Choices = skills
@@ -259,6 +316,9 @@ func (a *app) homeWorkflows(home, worktree string, hasProject bool) ([]homeWorkf
 // issue or pull request (J3.1, J4.1), by parameter.
 var paramPickers = map[string]string{"issue": "issues", "pr": "prs"}
 
+// numberHints say what to type in a field whose picker lists numbers.
+var numberHints = map[string]string{"issues": "Type an issue number, like 62.", "prs": "Type a pull request number, like 8."}
+
 // skillNames are the skills content ships, which run-skill runs (J10.1).
 func skillNames(content fs.FS) ([]string, error) {
 	files, err := fs.Glob(content, "skills/*/SKILL.md")
@@ -272,59 +332,150 @@ func skillNames(content fs.FS) ([]string, error) {
 	return names, nil
 }
 
-// sidebar is the tree the extension's TreeView shows: the workflows a run
-// can start, then the project's runs, grouped by what they need from the
-// operator (runGroups), newest first within each group. Each group's label
-// gives its count, and a group with no run is left out.
-func sidebar(workflows []homeWorkflow, projectRuns []runs.Info) []treeItem {
-	wf := treeItem{ID: "workflows", Label: "Workflows", Kind: "section", Actions: []action{}, Children: []treeItem{}}
-	for _, w := range workflows {
-		wf.Children = append(wf.Children, treeItem{ID: "workflow:" + w.Name, Label: w.Name, Kind: "workflow", Actions: w.Actions})
-	}
-	rs := treeItem{ID: "runs", Label: "Runs", Kind: "section", Actions: []action{}, Children: []treeItem{}}
+// sidebar is the sidebar's runs, grouped by display status, in the
+// design's order: Waiting for you, Running, Stopped or failed, Completed, and
+// Abandoned. A group with no run is left out.
+func sidebar(rows []runRow) homeSidebar {
+	out := homeSidebar{Groups: []runGroup{}}
 	for _, g := range runGroups {
-		group := treeItem{ID: "runs:" + g.id, Kind: "group", Actions: []action{}, Children: []treeItem{}}
-		for _, r := range projectRuns {
-			if g.id != groupOf(r.Status) {
-				continue
+		group := runGroup{ID: g.id, Label: g.label, Tone: g.tone, Runs: []runRow{}}
+		for _, r := range rows {
+			if slices.Contains(g.statuses, r.DisplayStatus) {
+				group.Runs = append(group.Runs, r)
 			}
-			label := r.Workflow
-			if r.Step != "" {
-				label += " at " + r.Step
-			}
-			group.Children = append(group.Children, treeItem{ID: "run:" + r.ID, Label: label, Kind: "run", Status: r.Status, RunID: r.ID, Actions: runActions(r)})
 		}
-		if len(group.Children) > 0 {
-			group.Label = fmt.Sprintf("%s (%d)", g.label, len(group.Children))
-			rs.Children = append(rs.Children, group)
+		if group.Count = len(group.Runs); group.Count > 0 {
+			out.Groups = append(out.Groups, group)
 		}
 	}
-	return []treeItem{wf, rs}
+	return out
 }
 
-// runGroups are the sidebar's groups of runs, in their order.
-var runGroups = []struct{ id, label string }{
-	{"waiting", "Waiting for you"},
-	{"running", "Running"},
-	{"stopped", "Stopped or failed"},
-	{"completed", "Completed"},
-	{"abandoned", "Abandoned"},
+// runGroups are the sidebar's groups of runs, in their order, each with the
+// display statuses it holds and the tone of its heading.
+var runGroups = []struct {
+	id, label, tone string
+	statuses        []string
+}{
+	{"waiting", "Waiting for you", toneAttention, []string{displayWaiting}},
+	{"running", "Running", toneWorking, []string{displayRunning}},
+	{"stopped", "Stopped or failed", toneProblem, []string{displayStopped, displayFailed}},
+	{"completed", "Completed", toneDone, []string{displayCompleted}},
+	{"abandoned", "Abandoned", toneStopped, []string{displayAbandoned}},
 }
 
-// groupOf is the sidebar group of a run's status: a parked run, at any park
-// kind (approval, form, terminal, blocked or quota), waits for the operator.
-func groupOf(status string) string {
-	switch status {
-	case runs.Running:
-		return "running"
-	case runs.Stopped, runs.Interrupted, runs.Failed:
-		return "stopped"
-	case runs.Completed:
-		return "completed"
-	case runs.Abandoned:
-		return "abandoned"
+// homeRunsOf are Home's two lists of runs.
+func homeRunsOf(rows []runRow) homeRuns {
+	out := homeRuns{Waiting: []runRow{}, InProgress: []runRow{}}
+	for _, r := range rows {
+		switch r.DisplayStatus {
+		case displayWaiting:
+			out.Waiting = append(out.Waiting, r)
+		case displayRunning, displayStopped, displayFailed:
+			out.InProgress = append(out.InProgress, r)
+		}
+	}
+	return out
+}
+
+// runSummary is the summary a run has written, or nil.
+func runSummary(r runs.Info) *review.Summary {
+	if r.Status != runs.Completed {
+		return nil
+	}
+	s, err := review.Read(r.Dir)
+	if err != nil {
+		return nil
+	}
+	return &s
+}
+
+// driftOf is the journey drift banner, while the journeys document has
+// changed since its approval: with the open issues that cite it.
+func driftOf(j homeJourneys) *journeyDrift {
+	if j.Approval == nil || j.Approval.State != approvalChanged {
+		return nil
+	}
+	d := &journeyDrift{Headline: "User journeys changed since you approved them.", CitedBy: []int{}}
+	for _, jr := range j.List {
+		for _, c := range jr.CitedBy {
+			if c.Kind == "issue" && c.State == "open" && !slices.Contains(d.CitedBy, c.Number) {
+				d.CitedBy = append(d.CitedBy, c.Number)
+			}
+		}
+	}
+	slices.Sort(d.CitedBy)
+	switch len(d.CitedBy) {
+	case 0:
+		d.Line = "No open issue cites them."
 	default:
-		return "waiting"
+		var refs []string
+		for _, n := range d.CitedBy {
+			refs = append(refs, fmt.Sprintf("#%d", n))
+		}
+		word := "issues"
+		if len(refs) == 1 {
+			word = "issue"
+		}
+		d.Line = "Cited by " + word + " " + joinAnd(refs) + "."
+	}
+	return d
+}
+
+// joinAnd is "a", "a and b" or "a, b and c".
+func joinAnd(items []string) string {
+	if len(items) <= 1 {
+		return strings.Join(items, "")
+	}
+	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
+}
+
+// readiness names each prerequisite in the Ready to start list, with the
+// short fix the start button names while it fails and the mark the list of
+// workflows shows.
+var readiness = map[string]struct{ label, start, mark string }{
+	"project":  {"Project profile found", "Open the project first", "Needs a project"},
+	"platform": {"This Mac can run ProdCaptain", "Needs an Apple silicon Mac", "Needs Apple silicon"},
+	"tool.git": {"git is installed", "Install git first", "Needs git"},
+	"tool.gh":  {"GitHub is connected", "Connect GitHub first", "Needs GitHub"},
+	"profiles": {"Project profiles are valid", "Fix the profiles first", "Needs setup"},
+	// The card of a workflow this build doesn't ship (featureIntakeCard).
+	"workflow.shipped": {"This build ships the workflow", "Not in this build", "Not in this build"},
+}
+
+// describeWorkflow adds a workflow card's plain words, its Ready to start
+// list and its start button's label. The project comes first: without one,
+// setup says why, and nothing can start.
+func describeWorkflow(w *homeWorkflow, setup *doctor.Problem) {
+	w.Title, w.Summary = workflowTitle(w.Name), workflowSummary(w.Name, w.Description)
+	w.Readiness = []readinessItem{}
+	project := readinessItem{ID: "project", Label: readiness["project"].label, Status: doctor.StatusOK}
+	if setup != nil {
+		project.Status, project.Fix, project.Action = doctor.StatusProblem, setup.Fix, setup.Action
+	}
+	w.Readiness = append(w.Readiness, project)
+	for _, c := range w.Checks {
+		item := readinessItem{ID: c.ID, Label: c.Summary, Status: c.Status}
+		if r, ok := readiness[c.ID]; ok {
+			item.Label = r.label
+		}
+		if len(c.Problems) > 0 {
+			item.Fix, item.Action = c.Problems[0].Fix, c.Problems[0].Action
+		}
+		w.Readiness = append(w.Readiness, item)
+	}
+	w.Start = "Start"
+	if w.Ready {
+		return
+	}
+	w.Start, w.NotReady = "Fix the setup first", "Needs setup"
+	for _, item := range w.Readiness {
+		if item.Status == doctor.StatusProblem {
+			if r, ok := readiness[item.ID]; ok {
+				w.Start, w.NotReady = r.start, r.mark
+			}
+			return
+		}
 	}
 }
 

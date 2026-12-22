@@ -53,21 +53,23 @@ describe('the Run screen against a real run', function () {
       return v.status === want && v;
     }, 30000, `run ${id} to be ${want}`);
     await until(
-      async () => (await page.locator('h1').textContent())?.includes(id) && (await page.locator('.top-bar .run-status').textContent()) === want,
+      async () =>
+        (await page.locator('.run-header .subtitle').textContent())?.includes(id) &&
+        (await page.locator('.run-header .pill').getAttribute('data-status')) === view.display_status,
       30000,
-      `the canvas to show run ${id} as ${want}`,
+      `the Run screen to show run ${id} as ${view.display_status}`,
     );
     return view;
   }
 
-  /** Starts a skill from Home's launch form; its canvas opens. */
+  /** Starts a skill from Start a run; its Run screen opens. */
   async function start(skill: string, permission: string): Promise<string> {
-    await vscode.commands.executeCommand('prodcaptain.openHome');
+    await vscode.commands.executeCommand('prodcaptain.startRun', 'run-skill');
     page = await webview(browser);
-    const card = page.locator('[data-workflow="run-skill"]');
+    const card = page.locator('.workflow-form[data-workflow="run-skill"]');
     await card.locator('select[name="skill"]').selectOption(skill);
     await card.locator('select[name="class"]').selectOption(permission);
-    await card.locator('button.run').click();
+    await card.locator('button.start-run-button').click();
     await page.locator('.run-screen').waitFor();
     return a.panel.current.runId ?? '';
   }
@@ -81,15 +83,33 @@ describe('the Run screen against a real run', function () {
     return id;
   }
 
-  /** Clicks an action in the top bar or the node panel, and waits for the agent when it starts one. */
-  async function click(place: string, action: string): Promise<void> {
+  /**
+   * Runs an action from the run's controls, or with the next-step bar's main
+   * action when it is that one, and waits for the agent when it starts one.
+   * Stop is beside More actions while the run allows it; the others are in
+   * the menu. Abandon asks first.
+   */
+  async function click(place: 'menu' | 'main', action: string): Promise<void> {
     const before = launches();
-    await page.locator(`${place} .run-controls [data-action="${action}"]`).click();
+    if (place === 'main') {
+      await page.locator(`.next-step .main-action[data-main="${action}"]`).click();
+    } else if (action === 'stop') {
+      await page.locator('.run-header button.action-stop[data-action="stop"]').click();
+    } else {
+      await openMenu();
+      await page.locator(`.run-header .menu [data-action="${action}"]`).click();
+    }
     if (action === 'abandon') {
-      await page.locator(`${place} .confirm-abandon`).click();
+      await page.locator('[role="dialog"] .confirm-abandon').click();
     }
     if (['resume', 'resume_from', 'rerun'].includes(action)) {
-      await until(() => launches() > before, 30000, `${action} from ${place} to start the agent`);
+      await until(() => launches() > before, 30000, `${action} from the ${place} to start the agent`);
+    }
+  }
+
+  async function openMenu(): Promise<void> {
+    if ((await page.locator('.run-header .menu').count()) === 0) {
+      await page.locator('.run-header button.more').click();
     }
   }
 
@@ -97,7 +117,7 @@ describe('the Run screen against a real run', function () {
   async function pick(step: string): Promise<void> {
     await page.locator('.react-flow__controls-fitview').click();
     await page.locator(`.react-flow__node[data-id="${step}"]`).click();
-    await page.locator(`.node-panel code:text-is("${step}")`).waitFor();
+    await page.locator(`.this-step[data-node="${step}"]`).waitFor();
   }
 
   /** How many times the run has composed the agent's prompt, which only a re-run of the node repeats. */
@@ -106,7 +126,7 @@ describe('the Run screen against a real run', function () {
       .split('\n')
       .filter((l) => l.includes('"step_end"') && l.includes('"path":["read-only","prompt"]')).length;
 
-  it('runControls: Stop, Resume, Re-run node and Abandon, from the top bar and the node panel', async () => {
+  it("runControls: Stop, Resume, Re-run the step, Abandon and Re-run, from the run's controls and the next-step bar", async () => {
     let id = await launch();
     // The real page draws the whole graph, styled: nodes placed, edges joined.
     const { graph } = await status(id);
@@ -114,9 +134,10 @@ describe('the Run screen against a real run', function () {
     await until(async () => (await page.locator('.react-flow__edge').count()) === graph.edges.length, 30000, 'every edge');
     assert.equal(await page.locator('.react-flow__node').first().evaluate((n) => getComputedStyle(n).position), 'absolute');
 
-    for (const place of ['.top-bar', '.node-panel']) {
+    // Each control from the menu, then the ones the next-step bar offers as its main action.
+    for (const place of ['menu', 'main'] as const) {
       await pick(DRAFT);
-      await click(place, 'stop');
+      await click('menu', 'stop');
       let view = await shows(id, 'stopped');
       assert.equal(view.step, DRAFT);
       const composed = prompts(view);
@@ -124,34 +145,44 @@ describe('the Run screen against a real run', function () {
       await click(place, 'resume');
       view = await shows(id, 'running');
       assert.equal(prompts(view), composed, 'resume runs only the incomplete step again');
-      await click(place, 'stop');
+      await click('menu', 'stop');
       await shows(id, 'stopped');
 
-      await click(place, 'resume_from');
+      await pick(DRAFT);
+      await click('menu', 'resume_from');
       view = await shows(id, 'running');
-      assert.equal(prompts(view), composed + 1, "re-running the node makes its inputs again");
-      await click(place, 'stop');
+      assert.equal(prompts(view), composed + 1, 're-running the step makes its inputs again');
+      await click('menu', 'stop');
       await shows(id, 'stopped');
 
-      await click(place, 'abandon');
+      await click('menu', 'abandon');
       await shows(id, 'abandoned');
-      assert.equal(await page.locator('.top-bar [data-action="resume"]').isDisabled(), true, 'an abandoned run is closed');
+      await openMenu();
+      assert.equal(await page.locator('.run-header .menu [data-action="resume"]').isDisabled(), true, 'an abandoned run is closed');
+      assert.equal(
+        await page.locator('.run-header .menu [data-action="resume"]').getAttribute('title'),
+        'An ended run can\'t resume. Re-run it instead.',
+        'it says why',
+      );
+      // Escape closes the menu, which no longer covers the next-step bar.
+      await page.locator('.run-header .menu').press('Escape');
+      await page.locator('.run-header .menu').waitFor({ state: 'detached' });
 
-      // Re-run (J5.5) starts a new run and opens its canvas.
+      // Re-run (J5.5) starts a new run and opens its screen.
       await click(place, 'rerun');
-      const next = await until(() => a.panel.current.runId !== id && a.panel.current.runId, 30000, "the new run's canvas");
+      const next = await until(() => a.panel.current.runId !== id && a.panel.current.runId, 30000, "the new run's screen");
       assert.equal((await shows(next, 'running')).parent, id);
       id = next;
     }
-    await click('.top-bar', 'stop');
+    await click('menu', 'stop');
     await shows(id, 'stopped');
   });
 
-  it("runControls: Resume with a role's model changed, from the node panel", async () => {
+  it("runControls: Resume with a role's model changed, from This step", async () => {
     // Long enough that the step on the canvas has no room for all of it.
     const model = 'claude-opus-5-5-with-a-long-name-20261221';
     const id = await launch();
-    await click('.top-bar', 'stop');
+    await click('menu', 'stop');
     await shows(id, 'stopped');
     await pick(DRAFT);
     await page.locator('.resume-with summary').click();
@@ -166,26 +197,26 @@ describe('the Run screen against a real run', function () {
     assert.ok(view.pins.changes.some((c) => c.key === 'roles.drafter.model' && c.to === model), JSON.stringify(view.pins.changes));
     const agent = view.graph.nodes.find((n) => n.id === DRAFT)?.agent;
     assert.deepEqual([agent?.role, agent?.model], ['drafter', model]);
-    await until(async () => (await page.locator('.node-panel [data-fact="Model"] dd').textContent()) === model, 30000, 'the panel to show the model');
-    // The step's other badges stay in view beside it.
-    const row = page.locator(`.step[data-step="${DRAFT}"] .step-badges`);
-    const outside = await row.evaluate((el) => {
+    await until(async () => (await page.locator('.this-step [data-fact="Model"] dd').textContent()) === model, 30000, 'This step to show the model');
+    // The card says who runs the step, and its status stays inside the card.
+    const card = page.locator(`.step[data-step="${DRAFT}"]`);
+    assert.match((await card.locator('.step-who').textContent()) ?? '', new RegExp(`${model}$`));
+    const outside = await card.evaluate((el) => {
       const right = el.getBoundingClientRect().right;
-      return [...el.children].filter((b) => b.getBoundingClientRect().right > right + 0.5).map((b) => b.textContent);
+      return [...el.querySelectorAll('.step-name, .step-who, .step-status')].filter((b) => b.getBoundingClientRect().right > right + 0.5).map((b) => b.textContent);
     });
-    assert.deepEqual(outside, [], 'badges cut off');
-    assert.ok((await row.locator('.badge').allTextContents()).includes('read-only'));
-    await click('.top-bar', 'stop');
+    assert.deepEqual(outside, [], 'text past the card');
+    await click('menu', 'stop');
     await shows(id, 'stopped');
-    await click('.top-bar', 'abandon');
+    await click('menu', 'abandon');
     await shows(id, 'abandoned');
   });
 
-  it("runControls: Resume at an interactive step opens the CLI's terminal, from the top bar and the node panel", async () => {
+  it("runControls: Open terminal at an interactive step opens the CLI's terminal, from the next-step bar and the menu", async () => {
     const step = 'interactive/implement';
     const id = await start('project-intake', 'interactive');
     await shows(id, 'terminal');
-    for (const place of ['.top-bar', '.node-panel']) {
+    for (const place of ['main', 'menu'] as const) {
       await pick(step);
       const before = launches();
       const opened = new Promise<vscode.Terminal>((resolve) => {
@@ -204,9 +235,9 @@ describe('the Run screen against a real run', function () {
       terminal.dispose();
       await until(async () => (await status(id)).allowed.some((x) => x.id === 'resume'), 30000, 'the run to offer resume again');
       assert.equal((await status(id)).step, step);
-      await until(async () => page.locator(`${place} .run-controls [data-action="resume"]`).isEnabled(), 30000, 'Resume to be enabled again');
+      await until(async () => page.locator('.next-step .main-action[data-main="resume"]').isEnabled(), 30000, 'Open terminal to be enabled again');
     }
-    await click('.top-bar', 'abandon');
+    await click('menu', 'abandon');
     await shows(id, 'abandoned');
   });
 
@@ -223,8 +254,9 @@ describe('the Run screen against a real run', function () {
     writeFileSync(join(work, 'finish'), '');
     try {
       await shows(id, 'completed');
+      await page.locator('[role="tab"]:text-is("Output")').click();
       assert.match((await page.locator('.run-output').textContent()) ?? '', /Read the code\./);
-      assert.equal(await page.locator(`.step[data-step="${DRAFT}"] .step-state`).textContent(), 'done');
+      assert.equal(await page.locator(`.step[data-step="${DRAFT}"] .step-status`).textContent(), '✓ Done');
     } finally {
       rmSync(join(work, 'finish'));
     }

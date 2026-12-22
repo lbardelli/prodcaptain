@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -340,8 +341,14 @@ func (w *viewWorld) setState(t *testing.T, name string, dir string, r runs.Run) 
 		pos, park = atSelect(), &model.Park{Kind: model.ParkApproval, Step: "review/select", Reason: "the contract documents in docs/plans/f.contracts.json wait for approval at the contracts gate",
 			Next: "read the diff, then approve them with `prodcaptain approve " + r.ID + " --sha256 " + gateSum + "`",
 			Data: map[string]any{"gate": "contracts", "manifest": "docs/plans/f.contracts.json", "manifest_sha256": gateSum, "git_sha": strings.Repeat("1", 40),
-				"docs": []any{map[string]any{"role": "architecture", "path": "docs/architecture.md", "sha256": strings.Repeat("2", 64), "changed": true}},
-				"diff": "diff --git a/docs/architecture.md b/docs/architecture.md\n--- a/docs/architecture.md\n+++ b/docs/architecture.md\n@@ -1 +1 @@\n-v1\n+v2\n"}}
+				"docs": []any{
+					map[string]any{"role": "architecture", "path": "docs/architecture.md", "sha256": strings.Repeat("2", 64), "changed": true},
+					map[string]any{"role": "user_journey", "path": "docs/journeys.md", "sha256": strings.Repeat("3", 64), "changed": false},
+					map[string]any{"role": "adr_dir", "path": "docs/adr/ADR-001-new.md", "sha256": strings.Repeat("4", 64), "changed": true},
+				},
+				"diff": "diff --git a/docs/architecture.md b/docs/architecture.md\n--- a/docs/architecture.md\n+++ b/docs/architecture.md\n@@ -1 +1 @@\n-v1\n+v2\n" +
+					"diff --git a/docs/adr/ADR-001-new.md b/docs/adr/ADR-001-new.md\nnew file\n--- /dev/null\n+++ b/docs/adr/ADR-001-new.md\n+new\n"}}
+		w.gateBase(t)
 	case "form":
 		park = &model.Park{Kind: model.ParkForm, Step: "implement", Reason: "question 1 waits for an answer: Who uses it?", Next: "answer it with `prodcaptain answer " + r.ID + " -- <answer>`",
 			Data: map[string]any{"n": 1, "question": "Who uses it?", "options": []any{"operators", "reviewers"}, "open_questions": []any{"billing?"}}}
@@ -400,6 +407,38 @@ func (w *viewWorld) setState(t *testing.T, name string, dir string, r runs.Run) 
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// gateBase gives the approval run's contracts gate its manifest and the
+// documents it lists: the manifest's base commit holds the architecture at
+// v1 and the journeys as they are, the worktree holds the architecture at v2,
+// and an ADR the base lacks. The base commit is written without moving HEAD,
+// at a fixed date, so its ID is the same in every recording.
+func (w *viewWorld) gateBase(t *testing.T) {
+	t.Helper()
+	index := filepath.Join(t.TempDir(), "index")
+	git := func(stdin string, args ...string) string {
+		t.Helper()
+		cmd := osexec.Command("git", args...)
+		cmd.Dir, cmd.Stdin = w.repo, strings.NewReader(stdin)
+		cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+index, "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t",
+			"GIT_COMMITTER_EMAIL=t@example.invalid", "GIT_AUTHOR_DATE=2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2026-01-01T00:00:00Z")
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	for path, text := range map[string]string{"docs/architecture.md": "v1\n", "docs/journeys.md": journeysDoc} {
+		blob := git(text, "hash-object", "-w", "--stdin")
+		git("", "update-index", "--add", "--cacheinfo", "100644,"+blob+","+path)
+	}
+	base := git("", "commit-tree", git("", "write-tree"), "-m", "base")
+	writeFiles(t, w.repo, map[string]string{
+		"docs/architecture.md":        "v2\n",
+		"docs/adr/ADR-001-new.md":     "new\n",
+		"docs/plans/f.contracts.json": `{"feature_slug": "f", "brief": {"path": "docs/plans/f.brief.md", "sha256": "` + strings.Repeat("5", 64) + `"}, "docs": [], "base_git_sha": "` + base + `", "created_at": "2026-01-01T00:00:00Z"}` + "\n",
+	})
 }
 
 // logEnd records in the event log of the run in dir that a step ended, as the

@@ -39,48 +39,86 @@
       "prodcaptain": [
         {
           "id": "prodcaptain.sidebar",
-          "name": "Workflows and runs"
+          "name": "Runs",
+          "type": "webview"
         }
       ]
     },
     "commands": [
-      { "command": "prodcaptain.openHome", "title": "Open Home", "category": "ProdCaptain" },
-      { "command": "prodcaptain.openConfig", "title": "Open Config", "category": "ProdCaptain" },
-      { "command": "prodcaptain.openJourneys", "title": "Open Journeys", "category": "ProdCaptain" },
-      { "command": "prodcaptain.refresh", "title": "Refresh", "category": "ProdCaptain", "icon": "$(refresh)" },
-      { "command": "prodcaptain.locateBinary", "title": "Find the prodcaptain Binary Again", "category": "ProdCaptain" },
-      { "command": "prodcaptain.restartWatch", "title": "Restart Live Updates", "category": "ProdCaptain" },
-      { "command": "prodcaptain.openRun", "title": "Open Run", "category": "ProdCaptain" },
-      { "command": "prodcaptain.startWorkflow", "title": "Run Workflow", "category": "ProdCaptain", "icon": "$(play)" },
-      { "command": "prodcaptain.stop", "title": "Stop", "category": "ProdCaptain", "icon": "$(debug-stop)" },
-      { "command": "prodcaptain.resume", "title": "Resume", "category": "ProdCaptain", "icon": "$(debug-continue)" },
-      { "command": "prodcaptain.rerun", "title": "Re-run", "category": "ProdCaptain", "icon": "$(debug-restart)" },
-      { "command": "prodcaptain.abandon", "title": "Abandon", "category": "ProdCaptain", "icon": "$(circle-slash)" },
-      { "command": "prodcaptain.delete", "title": "Delete", "category": "ProdCaptain", "icon": "$(trash)" }
+      {
+        "command": "prodcaptain.openHome",
+        "title": "Open Home",
+        "category": "ProdCaptain"
+      },
+      {
+        "command": "prodcaptain.startRun",
+        "title": "Start a Run",
+        "category": "ProdCaptain"
+      },
+      {
+        "command": "prodcaptain.openJourneys",
+        "title": "Open Journeys",
+        "category": "ProdCaptain"
+      },
+      {
+        "command": "prodcaptain.openSettings",
+        "title": "Open Settings",
+        "category": "ProdCaptain"
+      },
+      {
+        "command": "prodcaptain.openRun",
+        "title": "Open a Run",
+        "category": "ProdCaptain"
+      },
+      {
+        "command": "prodcaptain.stop",
+        "title": "Stop Runs",
+        "category": "ProdCaptain"
+      },
+      {
+        "command": "prodcaptain.resume",
+        "title": "Resume a Run",
+        "category": "ProdCaptain"
+      },
+      {
+        "command": "prodcaptain.rerun",
+        "title": "Re-run a Run",
+        "category": "ProdCaptain"
+      },
+      {
+        "command": "prodcaptain.abandon",
+        "title": "Abandon Runs…",
+        "category": "ProdCaptain"
+      },
+      {
+        "command": "prodcaptain.delete",
+        "title": "Delete Runs…",
+        "category": "ProdCaptain"
+      },
+      {
+        "command": "prodcaptain.refresh",
+        "title": "Refresh",
+        "category": "ProdCaptain",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "prodcaptain.locateBinary",
+        "title": "Find the prodcaptain Binary Again",
+        "category": "ProdCaptain"
+      },
+      {
+        "command": "prodcaptain.restartWatch",
+        "title": "Restart Live Updates",
+        "category": "ProdCaptain"
+      }
     ],
     "menus": {
-      "commandPalette": [
-        { "command": "prodcaptain.openRun", "when": "false" },
-        { "command": "prodcaptain.startWorkflow", "when": "false" },
-        { "command": "prodcaptain.stop", "when": "false" },
-        { "command": "prodcaptain.resume", "when": "false" },
-        { "command": "prodcaptain.rerun", "when": "false" },
-        { "command": "prodcaptain.abandon", "when": "false" },
-        { "command": "prodcaptain.delete", "when": "false" }
-      ],
       "view/title": [
-        { "command": "prodcaptain.refresh", "when": "view == prodcaptain.sidebar", "group": "navigation" }
-      ],
-      "view/item/context": [
-        { "command": "prodcaptain.startWorkflow", "when": "view == prodcaptain.sidebar && viewItem =~ /:run:/", "group": "inline" },
-        { "command": "prodcaptain.stop", "when": "view == prodcaptain.sidebar && viewItem =~ /:stop:/", "group": "inline" },
-        { "command": "prodcaptain.resume", "when": "view == prodcaptain.sidebar && viewItem =~ /:resume:/", "group": "inline" },
-        { "command": "prodcaptain.rerun", "when": "view == prodcaptain.sidebar && viewItem =~ /:rerun:/", "group": "inline" },
-        { "command": "prodcaptain.abandon", "when": "view == prodcaptain.sidebar && viewItem =~ /:abandon:/", "group": "inline" },
-        { "command": "prodcaptain.delete", "when": "view == prodcaptain.sidebar && viewItem =~ /:delete:/", "group": "inline" },
-        { "command": "prodcaptain.stop", "when": "view == prodcaptain.sidebar && viewItem =~ /:stop:/", "group": "runs@1" },
-        { "command": "prodcaptain.abandon", "when": "view == prodcaptain.sidebar && viewItem =~ /:abandon:/", "group": "runs@2" },
-        { "command": "prodcaptain.delete", "when": "view == prodcaptain.sidebar && viewItem =~ /:delete:/", "group": "runs@3" }
+        {
+          "command": "prodcaptain.refresh",
+          "when": "view == prodcaptain.sidebar",
+          "group": "navigation"
+        }
       ]
     }
   },

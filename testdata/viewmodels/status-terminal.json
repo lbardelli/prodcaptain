@@ -128,7 +128,13 @@
           "badges": [
             "claim.take"
           ],
-          "actions": []
+          "actions": [],
+          "number": 1,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "discuss",
@@ -145,7 +151,18 @@
           "badges": [
             "interactive"
           ],
-          "actions": []
+          "actions": [],
+          "number": 2,
+          "card": {
+            "who": "You, with Implementer",
+            "status": "Waiting for you",
+            "tone": "waiting"
+          },
+          "main": {
+            "id": "resume",
+            "label": "Open terminal",
+            "short": "Terminal"
+          }
         }
       ],
       "edges": [
@@ -155,6 +172,22 @@
         }
       ]
     },
-    "variables": []
+    "variables": [],
+    "title": "interactive-flow",
+    "display_status": "waiting",
+    "next_step": {
+      "headline": "This step runs in a terminal",
+      "line": "Step 2 of 2. Open the terminal to work on discuss with the agent.",
+      "tone": "attention",
+      "main": {
+        "id": "resume",
+        "label": "Open terminal",
+        "short": "Terminal"
+      }
+    },
+    "unavailable": {
+      "delete": "Delete becomes available once the run is completed or abandoned.",
+      "rerun": "Re-run becomes available when the run stops."
+    }
   }
 }

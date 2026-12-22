@@ -1,5 +1,5 @@
-// The journeys: Home's User journeys part, and the Journey builder screen
-// (J9). The part shows the journeys of the profile's user_journey document,
+// Journeys (ADR-017): the Journeys screen, and the Journey builder (J9). The
+// screen shows the journeys of the profile's user_journey document,
 // the issues and pull requests that cite each, and the document's approval,
 // as `prodcaptain home --json` gives them. The builder shows a journey-builder
 // run's question beside the journey graph, as `prodcaptain status <run> --json
@@ -11,10 +11,11 @@ import { Controls, Handle, Position, ReactFlow } from '@xyflow/react';
 import type { Node, NodeProps } from '@xyflow/react';
 import { FormPanel, FormPark } from './Form';
 import { place } from './layout';
-import { usePending } from './parts';
+import { NextStepBar, StatusPill, usePending } from './parts';
 import { ParkPanel, PullRequest, RunControls } from './Run';
 import type { Send } from './parts';
-import type { HomeJourneys, JourneyGraph, Route, RunView } from './protocol';
+import type { Host } from './App';
+import type { HomeJourneys, HomeView, JourneyGraph, Route, RunView } from './protocol';
 
 /** Shows another screen of the panel. */
 export type Navigate = (route: Route) => void;
@@ -29,11 +30,45 @@ const APPROVAL: Record<string, string> = {
   unknown: 'Approval unknown',
 };
 
-/** Home's User journeys part. */
+/** The Journeys screen: the journeys, what cites them, and the builder. */
+export function JourneysScreen({ view, navigate }: { view: HomeView; navigate: Navigate }) {
+  const builder = view.journeys.builder;
+  const start = view.workflows.find((w) => w.name === 'journey-builder');
+  return (
+    <div className="journeys-screen">
+      <header className="page-header">
+        <div>
+          <h1>Journeys</h1>
+          <p className="subtitle">The user journeys your contract promises, and the issues and pull requests that cite them.</p>
+        </div>
+        {builder ? (
+          <button className="primary open-builder" onClick={() => navigate({ screen: 'journeys', runId: builder.run_id })}>
+            Open the journey builder
+          </button>
+        ) : start ? (
+          <button className="primary start-builder" onClick={() => navigate({ screen: 'start', workflow: start.name })}>
+            Build journeys
+          </button>
+        ) : null}
+      </header>
+      <div className="page">
+        {view.journey_drift ? (
+          <section className="card setup-problem drift" role="status">
+            <h3>{view.journey_drift.headline}</h3>
+            <p className="quiet">{view.journey_drift.line}</p>
+          </section>
+        ) : null}
+        <JourneysPart journeys={view.journeys} navigate={navigate} />
+      </div>
+    </div>
+  );
+}
+
+/** The journeys of the user_journey document, with their citations and approval. */
 export function JourneysPart({ journeys, navigate }: { journeys: HomeJourneys; navigate: Navigate }) {
   const { approval, builder } = journeys;
   return (
-    <section className="journeys">
+    <section className="section journeys">
       <h2>User journeys</h2>
       {journeys.document ? (
         <p className="journeys-document">
@@ -98,24 +133,35 @@ export function JourneysPart({ journeys, navigate }: { journeys: HomeJourneys; n
  * to do. Otherwise it says what the run is doing and why. The run's
  * controls are below, Abandon asking first, as on the run's own screen.
  */
-export function JourneyBuilder({ view, send: post, navigate }: { view: RunView; send: Send; navigate: Navigate }) {
+export function JourneyBuilder({ view, send: post, host }: { view: RunView; send: Send; host: Host }) {
   const [pending, send] = usePending(post);
+  const navigate = host.navigate;
   const answer = view.allowed.find((a) => a.id === 'answer');
   const form = view.park?.kind === 'form' && answer && view.park.data ? (view.park.data as FormPark) : undefined;
-  const gate = view.park?.kind === 'approval' && view.allowed.some((a) => a.id === 'approve') && view.park.data !== undefined;
+  const gate = view.park?.kind === 'approval' && view.gate !== undefined;
+  const parked = view.graph.nodes.find((n) => n.id === view.park?.step);
   const { pr, handoff } = view.summary ?? {};
   return (
-    <div className="journey-builder">
+    <div className="journey-builder-screen">
+      <header className="run-header">
+        <div className="run-title">
+          <h1>Journey builder</h1>
+          <StatusPill status={view.display_status} />
+        </div>
+        <RunControls view={view} pending={pending} send={send} />
+      </header>
+      <NextStepBar next={view.next_step} />
+      <div className="journey-builder">
       <div className="builder-side">
         <div className="builder-question">
           {form && answer ? (
             // A new question starts with an empty answer.
             <FormPanel key={form.n} form={form} answer={answer} pending={pending} send={send} done={DONE} />
           ) : gate ? (
-            <ParkPanel view={view} pending={pending} send={send} />
+            <ParkPanel view={view} main={parked?.main} pending={pending} send={send} host={host} />
           ) : (
             <p className="builder-waiting">
-              The run is <span className={`run-status state-${view.status}`}>{view.status}</span>
+              The run is <span className="run-status">{view.status}</span>
               {view.step ? ` at ${view.step}` : ''}: there is no question to answer now.
               {view.park?.reason || view.reason ? ` ${view.park?.reason ?? view.reason}` : ''}
             </p>
@@ -132,11 +178,9 @@ export function JourneyBuilder({ view, send: post, navigate }: { view: RunView; 
             Open the run
           </button>
         </div>
-        <div className="builder-controls">
-          <RunControls view={view} pending={pending} send={send} />
-        </div>
       </div>
       <JourneyCanvas graph={view.journeys} />
+      </div>
     </div>
   );
 }

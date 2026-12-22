@@ -129,7 +129,13 @@
           "badges": [
             "claim.take"
           ],
-          "actions": []
+          "actions": [],
+          "number": 1,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          }
         },
         {
           "id": "discuss",
@@ -146,7 +152,18 @@
           "badges": [
             "interactive"
           ],
-          "actions": []
+          "actions": [],
+          "number": 2,
+          "card": {
+            "who": "You, with Implementer",
+            "status": "Stopped",
+            "tone": "stopped"
+          },
+          "main": {
+            "id": "resume",
+            "label": "Open terminal",
+            "short": "Terminal"
+          }
         }
       ],
       "edges": [
@@ -156,6 +173,22 @@
         }
       ]
     },
-    "variables": []
+    "variables": [],
+    "title": "interactive-flow",
+    "display_status": "stopped",
+    "next_step": {
+      "headline": "You stopped this run",
+      "line": "It can go on from discuss.",
+      "tone": "stopped",
+      "main": {
+        "id": "resume",
+        "label": "Resume",
+        "short": "Resume"
+      }
+    },
+    "unavailable": {
+      "delete": "Delete becomes available once the run is completed or abandoned.",
+      "stop": "Stop is available while the run is running or waiting for you."
+    }
   }
 }

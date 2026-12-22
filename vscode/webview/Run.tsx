@@ -1,155 +1,234 @@
-// Run: the canvas of a run's workflow, its top bar, the panel of the node
-// picked on it, and the run's variables, all as `prodcaptain status <run> --json
-// --graph` gives them. Go computes the graph, each node's state and the
-// actions the run allows now; this places and draws them, and enables exactly
-// those actions (J5.1, P22).
-import { useMemo, useState } from 'react';
-import { Controls, Handle, MiniMap, Position, ReactFlow } from '@xyflow/react';
+// Run (ADR-017): the run's header and controls, the next-step bar, its steps
+// top to bottom, and three tabs: This step, Output and Variables. All of it is
+// as `prodcaptain status <run> --json --graph` gives it. Go computes the graph,
+// each step's card, the display status, the next step and its main action,
+// and the actions the run allows now, with why the others wait; this places
+// and draws them, and enables exactly those actions (J5.1, P22). Below a
+// narrow width the screen is one column, with Steps as a fourth tab.
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Controls, Handle, Position, ReactFlow, ReactFlowProvider, useReactFlow } from '@xyflow/react';
 import type { Node, NodeChange, NodeProps } from '@xyflow/react';
 import { place } from './layout';
 import { FormPanel, FormPark } from './Form';
-import { ParamsForm, Send, usePending } from './parts';
-import type { Action, GraphNode, RunView } from './protocol';
+import { ConfirmDialog, GatedButton, NextStepBar, ParamsForm, Send, StatusPill, usePending } from './parts';
+import type { Action, GateView, GraphNode, MainAction, RunView } from './protocol';
+import type { Host } from './App';
 
-export function Run({ view, send: post }: { view: RunView; send: Send }) {
+/** The tabs of the right-hand side, and Steps, which is a tab when the panel is narrow. */
+type Tab = 'steps' | 'step' | 'output' | 'variables';
+const TAB_LABELS: Record<Tab, string> = { steps: 'Steps', step: 'This step', output: 'Output', variables: 'Variables' };
+
+/** The places a main action opens on this screen, and the tab each is on. */
+const PLACES: Record<string, Tab> = { review: 'step', question: 'step', output: 'output' };
+
+export function Run({ view, send: post, host, narrow }: { view: RunView; send: Send; host: Host; narrow: boolean }) {
   // The step the operator picked: none yet (undefined), a step, or none
-  // once they unpicked one (null).
+  // once they unpicked one (null). Until then it is the step the run is at.
   const [picked, setPicked] = useState<string | null>();
+  const [tab, setTab] = useState<Tab>('step');
   const [pending, send] = usePending(post);
-  // Until the operator picks a step, the panel shows the one the run waits
-  // at for an approval or an answer, with Approve or the question.
-  const waiting = waitingStep(view);
-  const selected = picked === undefined ? waiting : (picked ?? undefined);
+  const current = currentStep(view);
+  const selected = picked === undefined ? current : (picked ?? undefined);
   const node = view.graph.nodes.find((n) => n.id === selected);
-  const controls = <RunControls view={view} node={node} pending={pending} send={send} />;
+  const main = view.next_step.main;
+
+  // A narrow panel shows Steps as a tab; a wide one beside the tabs.
+  const shown: Tab = !narrow && tab === 'steps' ? 'step' : tab;
+  const goTo = (place: Tab) => {
+    setPicked(undefined);
+    setTab(place);
+  };
+  const onMain = () => {
+    if (!main) {
+      return;
+    }
+    const action = view.allowed.find((a) => a.id === main.id);
+    if (action) {
+      send(action.argv);
+    } else if (PLACES[main.id]) {
+      goTo(PLACES[main.id]);
+    }
+  };
+  const tabs: Tab[] = narrow ? ['steps', 'step', 'output', 'variables'] : ['step', 'output', 'variables'];
+  const canvas = (
+    <Steps view={view} selected={selected} current={current} onSelect={(id) => setPicked(id ?? null)} onShow={() => setTab('step')} />
+  );
   return (
-    <div className="run-screen">
-      <header className="top-bar">
-        <p>
-          <span className={`run-status state-${view.status}`}>{view.status}</span>
-          {view.step ? <span className="run-step"> at {view.step}</span> : null}
-        </p>
-        <Why reason={view.park?.reason} next={view.park?.next} />
-        <Why reason={view.reason} next={view.next} />
-        {controls}
+    <div className="run-screen" data-display={view.display_status}>
+      <header className="run-header">
+        <div>
+          <div className="run-title">
+            <h1>{view.title || view.workflow}</h1>
+            <StatusPill status={view.display_status} />
+          </div>
+          <p className="subtitle quiet">
+            <span className="mono">{view.run_id}</span> · started {view.created_at}
+          </p>
+        </div>
+        <div className="run-controls">
+          {view.journeys ? (
+            <button className="open-builder" onClick={() => host.navigate({ screen: 'journeys', runId: view.run_id })}>
+              Open the journey builder
+            </button>
+          ) : null}
+          <RunControls view={view} node={node} pending={pending} send={send} />
+        </div>
       </header>
-      {waiting && selected !== waiting ? (
-        <p className="run-waiting">
-          <button className="show-waiting" onClick={() => setPicked(waiting)}>
-            {view.park?.kind === 'approval' ? 'Show the documents to approve' : 'Show the question'}
-          </button>
-        </p>
-      ) : null}
+      <NextStepBar next={view.next_step} onMain={onMain} mainDisabled={pending && !!main && !PLACES[main.id]} short={narrow} />
       <div className="run-body">
-        <Canvas view={view} selected={selected} onSelect={(id) => setPicked(id ?? null)} />
-        <aside className="node-panel">
-          {node ? (
-            <NodePanel node={node} resume={view.allowed.find((a) => a.id === 'resume')} pending={pending} send={send}>
-              {node.id === view.park?.step ? <ParkPanel view={view} pending={pending} send={send} /> : null}
-              {controls}
-            </NodePanel>
-          ) : (
-            <p>Pick a step on the canvas to see it here.</p>
-          )}
-        </aside>
+        {narrow ? null : (
+          <section className="steps-side" aria-label="Steps">
+            {canvas}
+          </section>
+        )}
+        <section className="detail-side">
+          <div className="tabs" role="tablist">
+            {tabs.map((t) => (
+              <button key={t} role="tab" id={`tab-${t}`} aria-selected={shown === t} aria-controls={`panel-${t}`} onClick={() => setTab(t)}>
+                {TAB_LABELS[t]}
+              </button>
+            ))}
+          </div>
+          <div className="tab-panel" role="tabpanel" id={`panel-${shown}`} aria-labelledby={`tab-${shown}`}>
+            {shown === 'steps' ? canvas : null}
+            {shown === 'step' ? (
+              node ? (
+                <ThisStep view={view} node={node} pending={pending} send={send} host={host} />
+              ) : (
+                <p className="quiet">Pick a step to see it here.</p>
+              )
+            ) : null}
+            {shown === 'output' ? <Output summary={view.summary} /> : null}
+            {shown === 'variables' ? <Variables view={view} /> : null}
+          </div>
+        </section>
       </div>
-      <Output summary={view.summary} />
-      <Variables view={view} />
     </div>
   );
 }
 
-function Why({ reason, next }: { reason?: string; next?: string }) {
-  return reason || next ? (
-    <p className="run-reason">
-      {reason}
-      {next ? (
-        <>
-          {' '}
-          Next: <code>{next}</code>
-        </>
-      ) : null}
-    </p>
-  ) : null;
+/** The step the screen opens on: the one the run waits at, else the one it is at. */
+function currentStep(view: RunView): string | undefined {
+  const at = view.park?.step ?? view.step;
+  return at && view.graph.nodes.some((n) => n.id === at) ? at : undefined;
 }
 
-/** The run's controls, always drawn; any other action Go allows is added after them. */
-const RUN_ACTIONS: [string, string][] = [
-  ['stop', 'Stop'],
+/** The run's controls: Stop beside More actions, the others in the menu. */
+const MENU_ACTIONS: [string, string][] = [
   ['resume', 'Resume'],
   ['rerun', 'Re-run'],
-  ['abandon', 'Abandon'],
-  ['delete', 'Delete'],
+  ['abandon', 'Abandon…'],
+  ['delete', 'Delete…'],
 ];
 /** The actions that ask once more before they run: what each asks, and its yes. */
-const CONFIRMS: Record<string, [string, string]> = {
-  abandon: ['Close this run for good?', 'Yes, abandon it'],
-  delete: ["Delete this run's folder? This can't be undone.", 'Yes, delete it'],
+const CONFIRMS: Record<string, { title: string; body: string; yes: string }> = {
+  abandon: {
+    title: 'Abandon this run?',
+    body: "Abandon closes the run for good: it can't be resumed. Its files, commits and pull request stay. Stop keeps it for later.",
+    yes: 'Yes, abandon it',
+  },
+  delete: { title: "Delete this run's folder?", body: "This can't be undone. Git and GitHub keep what it delivered.", yes: 'Yes, delete it' },
 };
-const NODE_ACTIONS: [string, string][] = [['resume_from', 'Re-run node']];
-/** Actions only the parked step's panel offers, with what they need: the gate's diff, or the answer. */
+/** Actions only the step's own part offers: the gate's approval, the answer. */
 const PARK_ACTIONS = ['approve', 'answer'];
 
-/** The step the run waits at for an approval or an answer, when Go allows giving it; none otherwise. */
-function waitingStep(view: RunView): string | undefined {
-  const park = view.park;
-  const allowed = (id: string) => view.allowed.some((a) => a.id === id);
-  const waits = (park?.kind === 'approval' && allowed('approve')) || (park?.kind === 'form' && allowed('answer'));
-  return waits && view.graph.nodes.some((n) => n.id === park!.step) ? park!.step : undefined;
-}
-
 /**
- * The run's controls and the picked node's. A button is enabled only while Go
- * lists its action and no earlier one of this screen waits for its outcome,
- * and it sends exactly that action's argv.
+ * The run's controls and the picked step's. A button is enabled only while
+ * Go lists its action and no earlier one of this screen waits for its
+ * outcome, and it sends exactly that action's argv. One Go doesn't allow now
+ * is disabled, and says when it becomes available.
  */
 export function RunControls({ view, node, pending, send }: { view: RunView; node?: GraphNode; pending: boolean; send: Send }) {
-  // Abandon closes the run for good, and delete removes its folder, so each
-  // asks once more.
-  const [confirming, setConfirming] = useState<string>();
-  const button = ([id, label]: [string, string], allowed: Action[]) => {
-    const action = allowed.find((a) => a.id === id);
-    if (confirming === id && action) {
-      const [question, yes] = CONFIRMS[id];
-      return (
-        <span key={id} className="confirm">
-          {question}{' '}
-          <button
-            className={`confirm-${id}`}
-            data-action={id}
-            disabled={pending}
-            onClick={() => {
-              setConfirming(undefined);
-              send(action.argv);
-            }}
-          >
-            {yes}
-          </button>
-          <button className="keep" onClick={() => setConfirming(undefined)}>
-            Keep it
-          </button>
-        </span>
-      );
+  const [confirming, setConfirming] = useState<Action>();
+  const [open, setOpen] = useState(false);
+  const menu = useRef<HTMLDivElement>(null);
+  // The menu closes on Escape, and on a click anywhere outside it.
+  useEffect(() => {
+    if (!open) {
+      return;
     }
+    const outside = (e: MouseEvent) => {
+      if (!menu.current?.contains(e.target as globalThis.Node)) {
+        setOpen(false);
+      }
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('mousedown', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [open]);
+  const allowed = (id: string) => view.allowed.find((a) => a.id === id);
+  const run = (a: Action) => {
+    setOpen(false);
+    if (CONFIRMS[a.id]) {
+      setConfirming(a);
+    } else {
+      send(a.argv);
+    }
+  };
+  const item = ([id, label]: [string, string]) => {
+    const a = allowed(id);
     return (
-      <button
-        key={id}
-        className={`action-${id}`}
-        data-action={id}
-        disabled={!action || pending}
-        onClick={() => action && (CONFIRMS[id] ? setConfirming(id) : send(action.argv))}
-      >
-        {label}
-      </button>
+      <div key={id}>
+        <GatedButton id={id} label={label} allowed={!!a} why={view.unavailable?.[id]} disabled={pending} onClick={() => a && run(a)} />
+        {a ? null : <span className="unavailable">{view.unavailable?.[id]}</span>}
+      </div>
     );
   };
-  const others = (known: [string, string][], allowed: Action[]) =>
-    allowed.filter((a) => !known.some(([id]) => id === a.id) && !PARK_ACTIONS.includes(a.id)).map((a): [string, string] => [a.id, a.id]);
-  const nodeActions = node?.actions ?? [];
+  const known = ['stop', ...MENU_ACTIONS.map(([id]) => id), ...PARK_ACTIONS];
+  const others = view.allowed.filter((a) => !known.includes(a.id));
+  const rerunStep = node?.actions.find((a) => a.id === 'resume_from');
+  const stop = allowed('stop');
   return (
     <div className="run-controls">
-      {[...RUN_ACTIONS, ...others(RUN_ACTIONS, view.allowed)].map((a) => button(a, view.allowed))}
-      {[...NODE_ACTIONS, ...others(NODE_ACTIONS, nodeActions)].map((a) => button(a, nodeActions))}
+      {stop ? (
+        <button className="action-stop" data-action="stop" disabled={pending} onClick={() => send(stop.argv)}>
+          Stop
+        </button>
+      ) : null}
+      <div className="more-actions" ref={menu}>
+        <button className="more" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+          More actions ▾
+        </button>
+        {open ? (
+          <div className="menu" role="menu">
+            {stop ? null : item(['stop', 'Stop'])}
+            {MENU_ACTIONS.map(item)}
+            {others.map((a) => item([a.id, a.id]))}
+            {node ? (
+              <div>
+                <GatedButton
+                  id="resume_from"
+                  label={`Re-run ${node.label} from here`}
+                  allowed={!!rerunStep}
+                  why="Only a read-only step can be re-run."
+                  disabled={pending}
+                  onClick={() => rerunStep && run(rerunStep)}
+                />
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+      {confirming ? (
+        <ConfirmDialog
+          {...CONFIRMS[confirming.id]}
+          action={confirming.id}
+          disabled={pending}
+          onKeep={() => setConfirming(undefined)}
+          onYes={() => {
+            setConfirming(undefined);
+            send(confirming.argv);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -157,8 +236,18 @@ export function RunControls({ view, node, pending, send }: { view: RunView; node
 type StepNode = Node<{ node: GraphNode; container: boolean }, 'step'>;
 const NODE_TYPES = { step: Step };
 
-function Canvas({ view, selected, onSelect }: { view: RunView; selected?: string; onSelect: (id: string | undefined) => void }) {
+/** The steps, top to bottom, with Go to current step. */
+function Steps(props: { view: RunView; selected?: string; current?: string; onSelect: (id: string | undefined) => void; onShow: () => void }) {
+  return (
+    <ReactFlowProvider>
+      <StepsCanvas {...props} />
+    </ReactFlowProvider>
+  );
+}
+
+function StepsCanvas({ view, selected, current, onSelect, onShow }: { view: RunView; selected?: string; current?: string; onSelect: (id: string | undefined) => void; onShow: () => void }) {
   const { nodes: steps, edges: links } = view.graph;
+  const flow = useReactFlow();
   // The graph's shape stays the same through a run, so its layout does too.
   const shape = JSON.stringify([steps.map((n) => [n.id, n.parent]), links]);
   const boxes = useMemo(() => place(view.graph), [shape]);
@@ -173,66 +262,83 @@ function Canvas({ view, selected, onSelect }: { view: RunView; selected?: string
       width,
       height,
       selected: n.id === selected,
+      ariaLabel: `${n.number ? `Step ${n.number}: ` : ''}${n.label}, ${n.card.status}`,
       data: { node: n, container: containers.has(n.id) },
     };
   });
-  const edges = links.map((e) => ({ id: `${e.from} ${e.to}`, source: e.from, target: e.to, focusable: false }));
+  const edges = links.map((e) => ({ id: `${e.from} ${e.to}`, source: e.from, target: e.to, focusable: false, markerEnd: 'arrow' }));
   const onNodesChange = (changes: NodeChange<StepNode>[]) => {
     const picks = changes.filter((c) => c.type === 'select');
     const picked = picks.find((c) => c.selected);
     if (picked) {
       onSelect(picked.id);
+      onShow();
     } else if (picks.some((c) => c.id === selected)) {
       onSelect(undefined);
     }
   };
-  // It opens on the step the run is at; the controls' fit view shows it all.
-  const at = steps.some((n) => n.id === view.step) ? [{ id: view.step! }] : undefined;
+  // It opens on the step the run is at; Fit view shows them all.
+  const at = current ? [{ id: current }] : undefined;
+  const goToCurrent = () => {
+    onSelect(current);
+    if (current) {
+      void flow.fitView({ nodes: [{ id: current }], maxZoom: 1, duration: 200 });
+    }
+  };
   return (
-    <div className="canvas">
-      <ReactFlow
-        nodes={nodes}
-        edges={edges}
-        nodeTypes={NODE_TYPES}
-        onNodesChange={onNodesChange}
-        nodesDraggable={false}
-        nodesConnectable={false}
-        deleteKeyCode={null}
-        multiSelectionKeyCode={null}
-        selectionKeyCode={null}
-        minZoom={0.05}
-        maxZoom={1.5}
-        fitView
-        fitViewOptions={{ nodes: at, maxZoom: 1 }}
-      >
-        <Controls showInteractive={false} />
-        <MiniMap pannable zoomable nodeClassName={(n) => `state-${(n as StepNode).data.node.state}`} />
-      </ReactFlow>
-    </div>
+    <>
+      <div className="steps-head">
+        <h2>Steps</h2>
+        <button className="go-current" disabled={!current} onClick={goToCurrent}>
+          Go to current step
+        </button>
+      </div>
+      <div className="canvas">
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={NODE_TYPES}
+          onNodesChange={onNodesChange}
+          nodesDraggable={false}
+          nodesConnectable={false}
+          deleteKeyCode={null}
+          multiSelectionKeyCode={null}
+          selectionKeyCode={null}
+          minZoom={0.05}
+          maxZoom={1.5}
+          fitView
+          fitViewOptions={{ nodes: at, maxZoom: 1 }}
+        >
+          <Controls showInteractive={false} />
+        </ReactFlow>
+      </div>
+    </>
   );
 }
 
-/** One step on the canvas: its title, state, role, agent, pass and badges. */
+/** One step card: its number, name, who runs it and its status, as Go words them. */
 function Step({ data: { node, container } }: NodeProps<StepNode>) {
-  const badges = [passOf(node), repairOf(node), ...node.badges].filter((b) => b !== undefined);
-  return (
-    <div className={`step state-${node.state}${container ? ' container' : ''}`} data-step={node.id} title={node.id}>
-      <Handle type="target" position={Position.Top} isConnectable={false} />
-      <div className="step-title">
-        <strong>{node.label}</strong> <span className="step-state">{node.state}</span>
+  const card = node.card;
+  if (container) {
+    return (
+      <div className={`step group tone-${card.tone}`} data-step={node.id} title={node.id}>
+        <Handle type="target" position={Position.Top} isConnectable={false} />
+        <div className="step-text">
+          <span className="step-name">{card.group ?? node.label}</span>
+          <span className="step-status">{card.status}</span>
+        </div>
+        <Handle type="source" position={Position.Bottom} isConnectable={false} />
       </div>
-      {roleOf(node) ? <div className="step-role">{roleOf(node)}</div> : null}
-      <div className="step-badges">
-        {node.agent ? (
-          <span className="badge agent" title={agentName(node.agent)}>
-            {agentName(node.agent)}
-          </span>
-        ) : null}
-        {badges.map((b) => (
-          <span className="badge" key={b}>
-            {b}
-          </span>
-        ))}
+    );
+  }
+  return (
+    <div className={`step tone-${card.tone}`} data-step={node.id} data-state={node.state} title={node.id}>
+      <Handle type="target" position={Position.Top} isConnectable={false} />
+      {node.number ? <span className="icon step-number">{node.number}</span> : null}
+      <div className="step-text">
+        <span className="step-name">{node.label}</span>
+        {card.who ? <span className="step-who">{card.who}</span> : null}
+        <span className="step-status step-state">{card.status}</span>
       </div>
       <Handle type="source" position={Position.Bottom} isConnectable={false} />
     </div>
@@ -244,10 +350,6 @@ function roleOf(n: GraphNode): string | undefined {
   return n.agent?.role ?? n.role;
 }
 
-function agentName(a: NonNullable<GraphNode['agent']>): string {
-  return a.model ? `${a.provider} ${a.model}` : a.provider;
-}
-
 function passOf(n: GraphNode): string | undefined {
   if (n.iteration === undefined) {
     return n.budget === undefined ? undefined : `up to ${n.budget} passes`;
@@ -256,7 +358,7 @@ function passOf(n: GraphNode): string | undefined {
 }
 
 function repairOf(n: GraphNode): string | undefined {
-  return n.repair ? `repair ${n.repair.attempts} of ${n.repair.budget}` : undefined;
+  return n.repair ? `${n.repair.attempts} of ${n.repair.budget}` : undefined;
 }
 
 function duration(ms: number): string {
@@ -267,66 +369,18 @@ function duration(ms: number): string {
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
 }
 
-/** What gate.contracts parks with: the manifest, at its sha256 and HEAD, its documents and their diff. */
-interface GatePark {
-  manifest: string;
-  manifest_sha256: string;
-  git_sha: string;
-  docs: { role: string; path: string; sha256: string; changed: boolean }[];
-  diff: string;
-  diff_truncated?: boolean;
-}
-
 /**
- * The parked step's own part of the node panel. At the contracts gate: the
- * documents and their diff, with Approve, which approves exactly the revision
- * shown; Stop, with the run's controls, leaves the gate open, and there is no
- * Reject (SA, Human input). At a question: Answer, Back and Skip.
+ * This step: what the picked step is and how its last run went; at the step
+ * the run waits at, the documents to approve or the question to answer; and
+ * resuming on another role, provider, model or account.
  */
-export function ParkPanel({ view, pending, send }: { view: RunView; pending: boolean; send: Send }) {
-  const park = view.park!;
-  const approve = view.allowed.find((a) => a.id === 'approve');
-  const answer = view.allowed.find((a) => a.id === 'answer');
-  if (park.kind === 'approval' && approve && park.data) {
-    return <GatePanel gate={park.data as GatePark} approve={approve} pending={pending} send={send} />;
-  }
-  if (park.kind === 'form' && answer && park.data) {
-    const form = park.data as FormPark;
-    // A new question starts with an empty answer.
-    return <FormPanel key={form.n} form={form} answer={answer} pending={pending} send={send} />;
-  }
-  return null;
-}
-
-function GatePanel({ gate, approve, pending, send }: { gate: GatePark; approve: Action; pending: boolean; send: Send }) {
-  return (
-    <section className="gate-panel">
-      <h3>Contracts gate</h3>
-      <p>
-        <code>{gate.manifest}</code> at sha256 <code>{gate.manifest_sha256}</code>, HEAD <code>{gate.git_sha}</code>
-      </p>
-      <ul className="gate-docs">
-        {gate.docs.map((d) => (
-          <li key={d.path} data-doc={d.path}>
-            <code>{d.path}</code> ({d.role}){d.changed ? ', changed' : ''}
-          </li>
-        ))}
-      </ul>
-      <pre className="gate-diff">{gate.diff || 'No document changed.'}</pre>
-      {gate.diff_truncated ? <p className="gate-truncated">The diff is cut short here; read the rest with git diff in the worktree.</p> : null}
-      <button className="action-approve" data-action="approve" disabled={pending} onClick={() => send(approve.argv)}>
-        Approve
-      </button>
-    </section>
-  );
-}
-
-/** The picked node: what it runs on, how its last run ended, and the controls. */
-function NodePanel(props: { node: GraphNode; resume?: Action; pending: boolean; send: Send; children: React.ReactNode }) {
-  const { node, resume } = props;
+function ThisStep({ view, node, pending, send, host }: { view: RunView; node: GraphNode; pending: boolean; send: Send; host: Host }) {
   const { agent, last_run: last } = node;
+  const resume = view.allowed.find((a) => a.id === 'resume');
+  const parked = node.id === view.park?.step;
   const facts: [string, string | undefined][] = [
-    ['State', node.state],
+    ['Status', node.card.status],
+    ['Who', node.card.who],
     ['Kind', node.kind],
     ['Role', roleOf(node)],
     ['CLI', agent?.provider],
@@ -334,18 +388,21 @@ function NodePanel(props: { node: GraphNode; resume?: Action; pending: boolean; 
     ['Effort', agent && (agent.effort ?? "the CLI's default")],
     ['Account', agent?.account?.toString()],
     ['Pass', passOf(node)],
-    ['Repairs', node.repair && `${repairOf(node)!.slice('repair '.length)} (${node.repair.phase})`],
+    ['Repairs', node.repair && `${repairOf(node)} (${node.repair.phase})`],
     ['Badges', node.badges.join(', ') || undefined],
     ['Last run', last && `${last.outcome} in ${duration(last.duration_ms)}`],
     ['Tokens', last?.tokens && `${last.tokens.input} in, ${last.tokens.output} out`],
   ];
   return (
-    <>
-      <h2>{node.label}</h2>
-      <p>
-        <code>{node.id}</code>
-      </p>
-      <dl>
+    <div className="this-step" data-node={node.id}>
+      <h2>
+        {node.number ? `${node.number}. ` : ''}
+        {node.label}
+      </h2>
+      {parked ? <ParkPanel view={view} main={node.main} pending={pending} send={send} host={host} /> : null}
+      {parked && (view.park?.reason || view.park?.next) ? <Why reason={view.park?.reason} next={view.park?.next} /> : null}
+      {!parked && node.id === view.step && (view.reason || view.next) ? <Why reason={view.reason} next={view.next} /> : null}
+      <dl className="node-facts">
         {facts.map(([name, value]) =>
           value ? (
             <div key={name} data-fact={name}>
@@ -354,20 +411,111 @@ function NodePanel(props: { node: GraphNode; resume?: Action; pending: boolean; 
             </div>
           ) : null,
         )}
+        <div data-fact="ID">
+          <dt>ID</dt>
+          <dd>
+            <code>{node.id}</code>
+          </dd>
+        </div>
       </dl>
-      {props.children}
       {resume?.params ? (
         <details className="resume-with">
           <summary>Resume on another role, provider, model or account</summary>
-          <p>
+          <p className="helper">
             A role alone runs the step the run is at as that role. A provider or a model needs a role, and changes that role from the step the run is at on,
-            whichever role that step runs as. An account applies to that step and to its provider&apos;s later steps. Which step you picked on the canvas
-            makes no difference.
+            whichever role that step runs as. An account applies to that step and to its provider&apos;s later steps. Which step you picked makes no
+            difference.
           </p>
-          <ParamsForm params={resume.params} action={resume.id} label="Resume with these" disabled={props.pending} onSubmit={(values) => props.send(resume.argv, values)} />
+          <ParamsForm params={resume.params} action={resume.id} label="Resume with these" disabled={pending} onSubmit={(values) => send(resume.argv, values)} />
         </details>
       ) : null}
-    </>
+    </div>
+  );
+}
+
+function Why({ reason, next }: { reason?: string; next?: string }) {
+  return (
+    <p className="run-reason">
+      {reason}
+      {next ? (
+        <>
+          {' '}
+          Next: <code>{next}</code>
+        </>
+      ) : null}
+    </p>
+  );
+}
+
+/**
+ * The parked step's own part. At the contracts gate: the documents, each
+ * opened in the editor, and Approve this version, which approves exactly
+ * the revision shown; Stop and Abandon are in the run's controls, and there
+ * is no Reject (SA, Human input). At a question: Answer, Back and Skip.
+ */
+export function ParkPanel({ view, main, pending, send, host, done }: { view: RunView; main?: MainAction; pending: boolean; send: Send; host?: Host; done?: string }) {
+  const park = view.park!;
+  const answer = view.allowed.find((a) => a.id === 'answer');
+  if (park.kind === 'approval' && view.gate) {
+    return <GatePanel runId={view.run_id} gate={view.gate} main={main} pending={pending} send={send} host={host} diff={(park.data as { diff?: string } | undefined)?.diff} />;
+  }
+  if (park.kind === 'form' && answer && park.data) {
+    const form = park.data as FormPark;
+    // A new question starts with an empty answer.
+    return <FormPanel key={form.n} form={form} answer={answer} pending={pending} send={send} done={done} />;
+  }
+  return null;
+}
+
+/** What each document's change reads as. */
+const CHANGES: Record<string, string> = { changed: 'Changed', new: 'New', unchanged: 'Unchanged' };
+
+function GatePanel(props: { runId: string; gate: GateView; main?: MainAction; pending: boolean; send: Send; host?: Host; diff?: string }) {
+  const { gate, host } = props;
+  const contracts = gate.documents.filter((d) => d.kind === 'contract');
+  const references = gate.documents.filter((d) => d.kind === 'reference');
+  const list = (title: string, docs: GateView['documents']) =>
+    docs.length > 0 ? (
+      <>
+        <h4>{title}</h4>
+        <ul className="gate-docs">
+          {docs.map((d) => (
+            <li key={d.path} data-doc={d.path} data-change={d.change}>
+              <div className="row-main">
+                <strong>{d.name}</strong>
+                <span className="quiet mono">{d.path}</span>
+              </div>
+              <span className={`doc-change-${d.change}`}>{CHANGES[d.change] ?? d.change}</span>
+              {host ? (
+                <button className="open-doc" data-open={d.open} onClick={() => host.openDoc(props.runId, d.path)}>
+                  {d.open === 'diff' ? 'Open diff' : 'Open'}
+                </button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      </>
+    ) : null;
+  return (
+    <section className="gate-panel" aria-label={gate.title}>
+      <h3>{gate.title}</h3>
+      <p>{gate.line}</p>
+      {list('Contract documents', contracts)}
+      {list('For reference', references)}
+      <details className="gate-version">
+        <summary>The version you approve</summary>
+        <p className="helper">
+          <code>{gate.manifest}</code> at sha256 <code>{gate.manifest_sha256}</code>, HEAD <code>{gate.git_sha}</code>
+        </p>
+        {props.diff !== undefined ? <pre className="gate-diff">{props.diff || 'No document changed.'}</pre> : null}
+      </details>
+      {gate.approve ? (
+        <button className="primary wide action-approve" data-action="approve" disabled={props.pending} onClick={() => props.send(gate.approve!.argv)}>
+          {props.main?.label ?? 'Approve this version'}
+        </button>
+      ) : null}
+      <p className="helper gate-footer">{gate.footer}</p>
+    </section>
   );
 }
 
@@ -375,13 +523,13 @@ function NodePanel(props: { node: GraphNode; resume?: Action; pending: boolean; 
 function Output({ summary }: { summary: RunView['summary'] }) {
   const { handoff, answer, pr } = summary ?? {};
   if (!handoff && !answer && !pr) {
-    return null;
+    return <p className="quiet run-output-empty">The run has no output yet.</p>;
   }
   const list = (title: string, items: string[] | undefined) =>
     items && items.length > 0 ? (
       <>
         <h3>{title}</h3>
-        <ul>
+        <ul className="bullets">
           {items.map((s, i) => (
             <li key={i}>{s}</li>
           ))}
@@ -390,7 +538,6 @@ function Output({ summary }: { summary: RunView['summary'] }) {
     ) : null;
   return (
     <section className="run-output">
-      <h2>Output</h2>
       {pr ? <PullRequest pr={pr} /> : null}
       {handoff ? <p>{handoff.summary}</p> : null}
       {list('Database changes', handoff?.db_changes)}
@@ -418,16 +565,13 @@ export function PullRequest({ pr }: { pr: { number: number; url: string } }) {
 
 /** The run's parameters and the values its steps captured. */
 function Variables({ view }: { view: RunView }) {
-  const rows = [
-    ...Object.entries(view.params ?? {}).map(([name, value]) => ({ name, value })),
-    ...view.variables,
-  ];
+  const rows = [...Object.entries(view.params ?? {}).map(([name, value]) => ({ name, value })), ...view.variables];
   return (
-    <details className="variables">
-      <summary>Run variables ({rows.length})</summary>
-      <p>
+    <section className="variables">
+      <p className="helper">
         Run folder: <code>{view.dir}</code>
       </p>
+      {rows.length === 0 ? <p className="quiet">The run has no variables yet.</p> : null}
       <dl>
         {rows.map((v, i) => (
           <div key={i} data-variable={v.name}>
@@ -438,6 +582,6 @@ function Variables({ view }: { view: RunView }) {
           </div>
         ))}
       </dl>
-    </details>
+    </section>
   );
 }

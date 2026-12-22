@@ -1,6 +1,15 @@
-// The sidebar: a native TreeView of the tree `prodcaptain home --json` builds.
-// Go decides every item and the actions each allows; this only draws them.
+// The sidebar (ADR-017): a webview view that draws the runs `prodcaptain home
+// --json` groups, from the same bundle as the panel. Go decides every group,
+// each run's status, sentence and the actions it allows; this posts the
+// latest Home to the view and hands each message to the shim, after the
+// router checked it.
 import * as vscode from 'vscode';
+import { Refusal } from './commandTable';
+import type { Connection } from './panel';
+import { pageHtml, webviewOptions } from './page';
+import { parseMessage, Route, WebviewMessage } from './router';
+
+export const SIDEBAR_VIEW = 'prodcaptain.sidebar';
 
 /** An action a view model allows: its CLI command, as argv after the binary. */
 export interface ViewAction {
@@ -9,71 +18,127 @@ export interface ViewAction {
   params?: { name: string; required: boolean; default?: string }[];
 }
 
-/** One item of home's sidebar tree. */
-export interface SidebarItem {
-  id: string;
-  label: string;
-  kind: string;
-  status?: string;
-  run_id?: string;
+/** One run as Home lists it, with the parts the shim reads. */
+export interface RunRow {
+  run_id: string;
+  workflow: string;
+  title?: string;
+  display_status: string;
+  next_step?: { headline: string };
   actions: ViewAction[];
-  children?: SidebarItem[];
 }
 
-/** The parts of `prodcaptain home --json` the sidebar reads. */
+/** The parts of `prodcaptain home --json` the shim reads. */
 export interface HomeSnapshot {
-  sidebar?: SidebarItem[];
+  sidebar?: { groups: { id: string; label: string; runs: RunRow[] }[] };
+  waiting?: number;
+  workflows?: { name: string; title?: string; summary?: string }[];
   setup?: { message: string; fix: string };
 }
 
-/**
- * The item's context value: its kind, then each action ID between colons,
- * so a menu's when clause can show an action only where Go allows it.
- */
-export function contextValue(item: SidebarItem): string {
-  return `${item.kind}|:${item.actions.map((a) => a.id).join(':')}:`;
+/** What the sidebar's messages ask of the shim. */
+export interface SidebarHost {
+  handle(msg: WebviewMessage, post: (m: unknown) => Thenable<boolean>): Promise<void>;
+  log(message: string): void;
 }
 
-export class Sidebar implements vscode.TreeDataProvider<SidebarItem> {
-  private items: SidebarItem[] = [];
-  private readonly changed = new vscode.EventEmitter<SidebarItem | undefined>();
-  readonly onDidChangeTreeData = this.changed.event;
-  view: vscode.TreeView<SidebarItem> | undefined;
-  /** Several runs may be selected, so stop, abandon and delete act on them all. */
-  readonly canSelectMany = true;
+export class Sidebar implements vscode.WebviewViewProvider {
+  private home: HomeSnapshot | undefined;
+  private message_: string | undefined;
+  private route: Route | undefined;
+  private connection: Connection = { live: 'off' };
+  view: vscode.WebviewView | undefined;
+  /** Every message posted, for the tests' sake. */
+  readonly posted: unknown[] = [];
 
-  /** Shows a new snapshot, or a message when there is no tree to show. */
-  update(home: HomeSnapshot | undefined, message?: string): void {
-    this.items = home?.sidebar ?? [];
-    if (this.view) {
-      this.view.message = message ?? (home?.setup ? `${home.setup.message}. Fix: ${home.setup.fix}` : undefined);
+  constructor(
+    private readonly extensionUri: vscode.Uri,
+    private readonly host: SidebarHost,
+  ) {}
+
+  resolveWebviewView(view: vscode.WebviewView): void {
+    this.view = view;
+    view.webview.options = webviewOptions(this.extensionUri);
+    view.webview.html = pageHtml(view.webview, this.extensionUri, 'sidebar');
+    view.webview.onDidReceiveMessage((raw) => {
+      this.receive(raw).catch((e: Error) => this.host.log(`sidebar message failed: ${e.message}`));
+    });
+    view.onDidDispose(() => {
+      if (this.view === view) {
+        this.view = undefined;
+      }
+    });
+  }
+
+  /** The latest Home read, if the latest read succeeded. */
+  get latest(): HomeSnapshot | undefined {
+    return this.home;
+  }
+
+  /** What the sidebar says instead of runs: why there is no Home, or the setup problem. */
+  get message(): string | undefined {
+    return this.message_;
+  }
+
+  /** Every run of the latest Home, each once. */
+  get runs(): RunRow[] {
+    return (this.home?.sidebar?.groups ?? []).flatMap((g) => g.runs);
+  }
+
+  /** Shows a new Home, or a message when there is none to show, with the live updates' state. */
+  update(home: HomeSnapshot | undefined, message?: string, connection?: Connection): void {
+    this.home = home;
+    this.message_ = message ?? (home?.setup ? `${home.setup.message}. Fix: ${home.setup.fix}` : undefined);
+    if (connection) {
+      this.connection = connection;
     }
-    this.changed.fire(undefined);
+    void this.postHome();
   }
 
-  get roots(): readonly SidebarItem[] {
-    return this.items;
+  /** The live updates changed state: the sidebar's foot says so. */
+  connect(connection: Connection): void {
+    this.connection = connection;
+    void this.postHome();
   }
 
-  getChildren(item?: SidebarItem): SidebarItem[] {
-    return item ? (item.children ?? []) : this.items;
+  /** The panel shows route: the sidebar marks its screen or run. */
+  select(route: Route): void {
+    this.route = route;
+    void this.post({ type: 'route', route });
   }
 
-  getTreeItem(item: SidebarItem): vscode.TreeItem {
-    const collapsible = item.children !== undefined
-      ? vscode.TreeItemCollapsibleState.Expanded
-      : vscode.TreeItemCollapsibleState.None;
-    const t = new vscode.TreeItem(item.label, collapsible);
-    t.id = item.id;
-    t.description = item.status;
-    t.contextValue = contextValue(item);
-    if (item.kind === 'run' && item.run_id) {
-      t.command = { command: 'prodcaptain.openRun', title: 'Open Run', arguments: [item] };
+  private postHome(): Thenable<boolean> {
+    return this.post({ type: 'home', home: this.home, live: this.connection.live, ...(this.message_ ? { message: this.message_ } : {}) });
+  }
+
+  private post(m: unknown): Thenable<boolean> {
+    this.posted.push(m);
+    if (this.posted.length > 100) {
+      this.posted.shift();
     }
-    return t;
+    return this.view?.webview.postMessage(m) ?? Promise.resolve(false);
   }
 
-  dispose(): void {
-    this.changed.dispose();
+  /** Routes one message of the view; exported through the handler for the tests. */
+  async receive(raw: unknown): Promise<void> {
+    let msg: WebviewMessage;
+    try {
+      msg = parseMessage(raw);
+    } catch (e) {
+      if (e instanceof Refusal) {
+        this.host.log(`refused a sidebar message: ${e.message}`);
+        await this.post({ type: 'refused', message: e.message });
+        return;
+      }
+      throw e;
+    }
+    if (msg.type === 'ready') {
+      await this.postHome();
+      if (this.route) {
+        await this.post({ type: 'route', route: this.route });
+      }
+      return;
+    }
+    await this.host.handle(msg, (m) => this.post(m));
   }
 }
