@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"prodcaptain/internal/doctor"
+	"prodcaptain/internal/factory/intake"
 	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -240,6 +241,10 @@ func (a *app) homeWorkflows(home, worktree string, hasProject bool) ([]homeWorkf
 					param.Choices = skills
 				case "class":
 					param.Choices = []string{prompt.ClassEdit, prompt.ClassReadOnly, prompt.ClassInteractive}
+				case "path":
+					if w.Name == featureIntake {
+						param.Choices = intake.Presets
+					}
 				}
 				run.Params = append(run.Params, param)
 			}

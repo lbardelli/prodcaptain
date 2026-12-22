@@ -169,6 +169,69 @@
         "actions": []
       },
       {
+        "name": "feature-intake",
+        "file": "workflows/feature-intake-v1.0.yaml",
+        "description": "Design a capability, from a goal typed in the launch form or an open issue picked there (J2). A read-only drafter drafts a feature brief with the feature-intake skill, which recommends a path. While it recommends research first, a research pass writes one research document and the brief is drafted again, within budgets.research (default 3, ceiling 5); a budget spent with research still recommended fails the run, unless the launch form preset the path. The run then follows the path: the recommendation, or the preset. On the direct path, ProdCaptain drafts one issue from the brief, with the brief's acceptance criteria and the guide-review criterion, linking the source issue, and publishes it through publish.validate and publish.issues. The brief stays in the plans folder for the design paths.",
+        "params": [
+          {
+            "name": "goal",
+            "required": false
+          },
+          {
+            "name": "issue",
+            "required": false
+          },
+          {
+            "name": "path",
+            "required": false,
+            "default": "auto"
+          }
+        ],
+        "prerequisites": [
+          "platform",
+          "tool.git",
+          "tool.gh",
+          "profiles"
+        ],
+        "checks": [
+          {
+            "id": "platform",
+            "status": "ok",
+            "summary": "macOS on Apple silicon (darwin/arm64)",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "status": "ok",
+            "summary": "git version 2.50.1 at /fixture/bin-without-gh/git",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin-without-gh/git",
+              "version": "git version 2.50.1"
+            }
+          },
+          {
+            "id": "tool.gh",
+            "status": "problem",
+            "summary": "gh not found on PATH",
+            "problems": [
+              {
+                "message": "gh not found on PATH",
+                "fix": "install gh as its official instructions say: https://github.com/cli/cli#installation"
+              }
+            ]
+          },
+          {
+            "id": "profiles",
+            "status": "ok",
+            "summary": "1 valid, each worktree present",
+            "problems": []
+          }
+        ],
+        "ready": false,
+        "actions": []
+      },
+      {
         "name": "journey-builder",
         "file": "workflows/journey-builder-v1.0.yaml",
         "description": "Write the project's user journeys through guided questions (J9). Go sets the order: personas first, then each persona's goals, then a journey for each goal (what starts it, the steps, the decisions, what can go wrong, what success looks like). Each turn, a fresh read-only designer phrases the next question and suggests answers, ProdCaptain renders the journey graph, and the run asks the operator. A suggestion enters the document only when picked, and \"Don't know\", or a slot still empty at Done, becomes an open question. At Done, ProdCaptain writes the journeys document and journeys.json beside it; then the contracts gate opens, and its approval opens a docs pull request. With setup=true, from project inception or onboarding, Done only writes the document, and the setup's own gate approves it.",
@@ -427,28 +490,6 @@
             ]
           }
         ]
-      },
-      {
-        "name": "feature-intake",
-        "file": "",
-        "description": "Draft a feature brief from a goal or an issue, and follow its design path (J2).",
-        "params": [],
-        "prerequisites": [],
-        "checks": [
-          {
-            "id": "workflow.shipped",
-            "status": "problem",
-            "summary": "the feature-intake workflow is not in this build",
-            "problems": [
-              {
-                "message": "this build of ProdCaptain ships no feature-intake workflow",
-                "fix": "install a build of ProdCaptain that ships it"
-              }
-            ]
-          }
-        ],
-        "ready": false,
-        "actions": []
       }
     ],
     "newer_release": {
@@ -483,6 +524,12 @@
           {
             "id": "workflow:develop-issue",
             "label": "develop-issue",
+            "kind": "workflow",
+            "actions": []
+          },
+          {
+            "id": "workflow:feature-intake",
+            "label": "feature-intake",
             "kind": "workflow",
             "actions": []
           },

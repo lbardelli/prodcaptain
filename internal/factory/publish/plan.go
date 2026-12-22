@@ -66,13 +66,13 @@ func (p *publication) bind() (binding, error) {
 	if err != nil {
 		return binding{}, err
 	}
-	switch sum := frontmatter(string(reviewed), "plan_sha256"); {
+	switch sum := Frontmatter(string(reviewed), "plan_sha256"); {
 	case sum == "":
 		return binding{}, &parked{p.blocked("the review "+review+" names no plan_sha256 in its frontmatter", reviewAgain)}
 	case sum != b.SHA256:
 		return binding{}, &parked{p.blocked(fmt.Sprintf("the plan is stale: %s changed after its review (reviewed at sha256 %s, now %s)", plan, short(sum), short(b.SHA256)), reviewAgain)}
 	}
-	if v := frontmatter(string(reviewed), "verdict"); v != "pass" {
+	if v := Frontmatter(string(reviewed), "verdict"); v != "pass" {
 		return binding{}, &parked{p.blocked(fmt.Sprintf("the review %s has verdict %q, not pass: a plan with a Blocker is not published", review, v),
 			"fix the plan until no Blocker remains, then "+reviewAgain)}
 	}
@@ -86,7 +86,7 @@ func (p *publication) bind() (binding, error) {
 // bindManifest checks the manifest the plan's frontmatter cites as
 // `contract_manifest: <path>@<sha256>`; `none`, or no such line, cites none.
 func (p *publication) bindManifest(b *binding) error {
-	cited := frontmatter(b.text, "contract_manifest")
+	cited := Frontmatter(b.text, "contract_manifest")
 	if cited == "" || cited == "none" {
 		return nil
 	}
@@ -124,9 +124,9 @@ func (p *publication) bindManifest(b *binding) error {
 	return nil
 }
 
-// frontmatter is the value of key in the YAML frontmatter that opens text,
+// Frontmatter is the value of key in the YAML frontmatter that opens text,
 // without quotes.
-func frontmatter(text, key string) string {
+func Frontmatter(text, key string) string {
 	lines := strings.Split(text, "\n")
 	if len(lines) == 0 || strings.TrimRight(lines[0], "\r") != "---" {
 		return ""

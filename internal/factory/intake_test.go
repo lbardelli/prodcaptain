@@ -1,0 +1,121 @@
+package factory_test
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"prodcaptain/internal/ghx/ghtest"
+	"prodcaptain/internal/runs"
+)
+
+// Feature intake (J2) end to end: the stub drafter answers with
+// $stub/drafter.json, the research pass is the implement phase script, and
+// the direct path's issue goes to the recording gh.
+
+// intakeBrief is a drafter's brief recommending path, on one line without a
+// quote: the stub echoes it, and a script puts it in single quotes.
+func intakeBrief(path string) string {
+	questions := `[]`
+	if path == "research_first" {
+		questions = `["Which format do operators read?"]`
+	}
+	return `{"slug":"export-summary","goal":"Let operators export the summary of a run.","source":{"kind":"goal","ref":null},` +
+		`"personas":["experienced engineer"],"journey_changes":[],"architecture_areas":[],` +
+		`"acceptance":["The export holds every finding."],"non_goals":[],"open_questions":` + questions + `,"missing_roles":[],` +
+		`"recommendation":{"path":"` + path + `","rationale":"Rule 5: small, with no journey or architecture impact."}}`
+}
+
+// newIntake is a delivery project whose profile has a user guide and the
+// budgets given, whose drafter recommends research first, and whose
+// research pass writes the document its arguments name, then runs then.
+func newIntake(t *testing.T, budgets, then string) delivery {
+	t.Helper()
+	d := newDelivery(t)
+	w, _ := json.Marshal(d.worktree)
+	if budgets != "" {
+		budgets = `"budgets": ` + budgets + `, `
+	}
+	write(t, filepath.Join(d.envValue("PRODCAPTAIN_HOME"), "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active", `+budgets+`
+  "context": {"docs": [], "canonical_docs": ["docs/user-guide.md"], "plans_dir": "docs/plans", "research_dir": "docs/research"},
+  "github": {"repo": "o/r", "base_branch": "main"},
+  "checks": [{"id": "ok", "command": "true", "required": true, "timeout_s": 60}]}`, 0o600)
+	d.designer(t, intakeBrief("research_first"))
+	d.phase(t, "implement", `out=$(printf '%s\n' "$args" | sed -n 's/.*write the research document to \([^,]*\), and no other file.*/\1/p' | head -1)
+mkdir -p "$(dirname "$out")"
+echo '# Research: operators read JSON' > "$out"
+`+handoffDone("Wrote the research.", "[]")+then)
+	return d
+}
+
+// J2.1–J2.4: a goal's first brief recommends research first; one research
+// pass writes its document, and the next brief recommends the direct path,
+// which publishes one issue with the guide-review criterion. The drafter ran
+// read-only twice, and only publish.issues wrote to GitHub.
+func TestFeatureIntake(t *testing.T) {
+	t.Parallel()
+	// After the research pass, the next draft recommends the direct path.
+	d := newIntake(t, "", `printf '%s' '`+intakeBrief("direct")+`' > "$stub/drafter.json"
+`)
+	page := func(text string) ghtest.Reply { return ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: text} }
+	d.gh.On(t, "api --include --paginate repos/o/r/labels", page(`[{"name":"core"}]`))
+	d.gh.On(t, "api --include --paginate repos/o/r/milestones", page(`[]`))
+	d.gh.On(t, "api --include --paginate repos/o/r/issues", page(`[]`))
+	d.gh.Once(t, "issue create --repo o/r", ghtest.Reply{Stdout: "https://github.com/o/r/issues/21\n"})
+	d.gh.On(t, "issue view 21", ghtest.Reply{Stdout: `{"body":"","state":"OPEN"}`})
+
+	r := d.result(t, "run", "feature-intake", "goal=Let operators export the summary of a run", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, runs.Completed, "", "", "")
+
+	launches := d.recorded(t, "launches")
+	if strings.Count(launches, "--json-schema\n") != 2 || strings.Count(launches, "Skill: feature-intake") != 2 || strings.Count(launches, "Skill: research-codebase") != 1 {
+		t.Errorf("want two read-only feature-intake drafts and one research pass; launches:\n%s", launches)
+	}
+	research, _ := filepath.Glob(filepath.Join(d.worktree, "docs/research/*-export-summary-r1.md"))
+	if len(research) != 1 {
+		t.Errorf("research documents = %v; want the one pass's", research)
+	}
+	if _, err := os.Stat(filepath.Join(d.worktree, "docs/plans/export-summary.brief.json")); err != nil {
+		t.Errorf("no brief: %v", err)
+	}
+	var created []string
+	for _, c := range d.gh.Calls(t) {
+		if strings.HasPrefix(strings.Join(c.Args, " "), "issue create") {
+			created = append(created, c.Stdin)
+		}
+	}
+	if len(created) != 1 || !strings.Contains(created[0], "<!-- factory-intake: ") ||
+		!strings.Contains(created[0], "- [ ] `docs/user-guide.md` is updated for this change") {
+		t.Errorf("created %q; want one issue with its marker and the guide review", created)
+	}
+	writes, outside := d.writes(t, r)
+	if len(outside) > 0 {
+		t.Errorf("writes outside the write built-ins:\n%s", strings.Join(outside, "\n"))
+	}
+	if len(writes) == 0 || !strings.HasPrefix(writes[0], "publish.issues: gh issue create") {
+		t.Errorf("writes = %q; want publish.issues' create", writes)
+	}
+	if d.claimedBy(t) != "" {
+		t.Error("the run kept the worktree's claim")
+	}
+}
+
+// P17: a research budget spent while the brief still recommends research
+// first fails the run at the draft, with the open questions; the run never
+// goes on to a path, and nothing is published.
+func TestFeatureIntakeResearchBudgetExhausted(t *testing.T) {
+	t.Parallel()
+	d := newIntake(t, `{"research": 1}`, "")
+	r := d.result(t, "run", "feature-intake", "goal=Let operators export the summary of a run", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, runs.Failed, "drafts/brief", "research_budget_exhausted: 1 of 1 research passes", "budgets.research")
+	if launches := d.recorded(t, "launches"); strings.Count(launches, "Skill: research-codebase") != 1 {
+		t.Errorf("want one research pass; launches:\n%s", launches)
+	}
+	if writes, _ := d.writes(t, r); len(writes) > 0 {
+		t.Errorf("an exhausted intake wrote:\n%s", strings.Join(writes, "\n"))
+	}
+}
