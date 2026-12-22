@@ -75,6 +75,7 @@ if printf '%%s\n' "$args" | grep -qx -- --json-schema; then
     id=$(sed -n 's/.*"id": "\(F-[^"]*\)".*/\1/p' "$run/verify-$n/accepted.json" | head -1)
     shas=$(printf '%%s\n' "$args" | sed -n 's/.*Return baseline_sha \([0-9a-f]*\), head_sha \([0-9a-f]*\),.*/\1 \2/p' | head -1)
     answer='{"baseline_sha":"'${shas%% *}'","head_sha":"'${shas#* }'","results":[{"finding_id":"'$id'","verdict":"resolved","evidence":"a.txt holds on every path"}],"rejected_acted_on":[],"unexpected_changes":[],"new_risks":[],"assumptions":[],"follow_ups":[]}' ;;
+  *"Skill: implementation-plan-review"*) answer=$(cat "$stub/plan-review.json") ;;
   *) answer=$(cat "$stub/drafter.json") ;;
   esac
   echo '{"type":"system","subtype":"init","session_id":"ro","tools":["Read","Grep","Glob","StructuredOutput"]}'
@@ -83,6 +84,21 @@ if printf '%%s\n' "$args" | grep -qx -- --json-schema; then
 fi
 handoff=$(printf '%%s\n' "$args" | sed -n 's/^Output: write .\(.*\). as one JSON document.*/\1/p')
 [ -n "$handoff" ] || handoff=$(printf '%%s\n' "$args" | sed -n 's/.*handoff again at \([^,]*\), as.*/\1/p')
+if ! printf '%%s\n' "$args" | grep -qx -- -p; then
+  # An interactive session, which resume --attach starts: it runs
+  # $stub/<skill>.sh, saves its turn and ends the step as its prompt says.
+  skill=$(printf '%%s\n' "$args" | sed -n 's/^Skill: \([^ ]*\) (pinned.*/\1/p' | head -1)
+  echo "interactive $skill" >> "$stub/phases"
+  [ -e "$stub/$skill.sh" ] && . "$stub/$skill.sh"
+  session=$(printf '%%s\n' "$args" | sed -n '/^--session-id$/{n;p;}')
+  store=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/stub
+  mkdir -p "$store"
+  printf '%%s\n' '{"type":"user","promptId":"prompt","message":{"content":"work"}}' \
+    '{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"id":"m1","model":"opus","content":[],"usage":{"input_tokens":1,"output_tokens":1}}}' >> "$store/$session.jsonl"
+  complete=$(printf '%%s\n' "$args" | sed -n 's/.*You MUST run the absolute path command .\(.*\). with your shell tool.*/\1/p')
+  eval "$complete" && eval "${complete%% step complete} internal turn-committed"
+  exit
+fi
 case "$args" in
 *"Check repair"*) phase=repair ;;
 *"Skill: implement-cr"*) phase=remediate ;;

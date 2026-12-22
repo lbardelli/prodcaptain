@@ -38,6 +38,16 @@ If a profile in `~/.factory/projects/*.json` has `worktree` equal to `git rev-pa
 
 Architecture documents go in profile `context.architecture_dir`; without one, use `docs/`.
 
+## Factory Mode
+
+When a `FACTORY CONTRACT` block is present, it runs as an interactive step of a design run, on the architecture path, after the research and before the contract-doc update. The block overrides the rest of this skill:
+
+- Take the feature brief and the research document from the contract block and its input manifest. The contract documents arrive in the block.
+- Work with the operator in the session, as the steps say, and ask them what is open.
+- Write the architecture document at the path the arguments name, and no other file. Write no ADR file: list each ADR it proposes in the document, and the contract-doc update writes those the operator agrees to.
+- Run no `git` or `gh` writes.
+- Write the handoff the contract block names, per `schemas/handoff.json`: `done`, with the document's path in the `summary`, or `blocked` with the `reason` when the document can't be written.
+
 ## Contract documents
 
 - Before designing, read the `context.docs[]` entries with role `user_journey` or `customer_journey`, and those with role `architecture` or `system_design`. In factory mode they arrive in the contract block. The design must serve the journey steps; cite each one it supports as `path#section`.

@@ -39,6 +39,8 @@ var (
 		"onboarding-approval",
 		"onboarding-approval.merged",
 		"onboarding-approval.pre-merge",
+		"plan-review",
+		"plan-review.blocked",
 		"profile",
 		"profile-1",
 		"profile.inception",
@@ -95,6 +97,12 @@ var (
 		"journeys.multiline-suggestion":                   "$.suggestions[0]",
 		"journeys.step-id":                                "$.draft.journeys[0].steps[0].id",
 		"journeys.unknown-persona":                        "$.draft.journeys[0].persona",
+		"plan-review.blank-review":                        "$.review",
+		"plan-review.blocked-without-blockers":            "$.blockers",
+		"plan-review.extra-key":                           "$.plan_sha256",
+		"plan-review.multiline-blocker":                   "$.blockers[0]",
+		"plan-review.pass-with-blockers":                  "$.blockers",
+		"plan-review.verdict":                             "$.verdict",
 		"ledger.created-without-url":                      "$.items[0].url",
 		"ledger.status":                                   "$.items[0].status",
 		"onboarding-approval":                             "$.docs[0].sha256",
@@ -490,6 +498,21 @@ func codexStrict(t *testing.T, path string, s *Schema) {
 	if s.items != nil {
 		codexStrict(t, path+"[]", s.items)
 	}
+}
+
+// J2.7: the plan reviewer's answer is Codex-strict, as a read-only role's
+// answer must be for Codex's --output-schema.
+func TestPlanReviewSchema(t *testing.T) {
+	t.Parallel()
+	data, err := fs.ReadFile(prodcaptain.Content, "schemas/plan-review.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codexStrict(t, "$", s)
 }
 
 // J9: a designer turn's answer is Codex-strict, as a read-only role's answer

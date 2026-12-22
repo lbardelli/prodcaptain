@@ -4,7 +4,8 @@ description: >-
   revision its implementation-plan-review record passed: plan_sha256 is its
   current sha256 and the verdict is pass, and the contract manifest it cites
   is approved with every document unchanged; a plan edited after its review
-  parks the run as stale. ProdCaptain reads the profile repositories' labels,
+  parks the run as stale. A design's publication names its approved manifest,
+  and the plan must cite it. ProdCaptain reads the profile repositories' labels,
   milestones and issues, and a read-only drafter drafts the issues with the
   plan-to-issues skill. publish.validate refuses duplicates, unknown
   dependencies, missing acceptance criteria, repositories not in the profile,
@@ -20,6 +21,11 @@ params:
   # inside the worktree.
   - name: plan
   - name: review
+  # The approved contract manifest a design's plan must cite, a path inside
+  # the worktree; empty for a plan published on its own.
+  - name: approved_manifest
+    required: false
+    default: ""
 
 # Only built-ins write to GitHub: publish.issues and publish.place. The
 # drafter only reads, and answers with one JSON document.
@@ -42,6 +48,7 @@ steps:
     with:
       plan: "{{plan}}"
       review: "{{review}}"
+      manifest: "{{approved_manifest}}"
     capture: fetched
 
   - id: prompt
@@ -75,6 +82,7 @@ steps:
     with:
       plan: "{{plan}}"
       review: "{{review}}"
+      manifest: "{{approved_manifest}}"
       drafts: drafts.json
 
   - id: issues
@@ -82,9 +90,11 @@ steps:
     with:
       plan: "{{plan}}"
       review: "{{review}}"
+      manifest: "{{approved_manifest}}"
 
   - id: place
     builtin: publish.place
     with:
       plan: "{{plan}}"
       review: "{{review}}"
+      manifest: "{{approved_manifest}}"

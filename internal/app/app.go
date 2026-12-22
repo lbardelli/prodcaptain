@@ -22,6 +22,7 @@ import (
 	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/deliver"
+	"prodcaptain/internal/factory/design"
 	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/factory/form"
 	"prodcaptain/internal/factory/guard"
@@ -170,6 +171,7 @@ func RegisterBuiltins() {
 	claim.Register()
 	contract.Register()
 	deliver.Register()
+	design.Register()
 	form.Register()
 	fetch.Register()
 	guard.Register()

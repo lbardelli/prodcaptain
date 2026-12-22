@@ -10,8 +10,11 @@ description: >-
   recommendation, or the preset. On the direct path, ProdCaptain drafts one
   issue from the brief, with the brief's acceptance criteria and the
   guide-review criterion, linking the source issue, and publishes it through
-  publish.validate and publish.issues. The brief stays in the plans folder
-  for the design paths.
+  publish.validate and publish.issues. The architecture and standard design
+  paths run architecture-design or standard-design from the brief: research,
+  the contract-doc update (with solution-architecture first on the
+  architecture path), the contracts gate, then the plan and its independent
+  review, and plan-to-issues with no pause once the review passes.
 # Checked by run start from doctor's registry, before the run has a folder.
 prerequisites: [platform, tool.git, tool.gh, profiles]
 params:
@@ -30,8 +33,9 @@ params:
     required: false
     default: auto
 
-# Only built-ins write to GitHub: publish.issues. The drafter only reads, and
-# answers with one JSON document; the research pass writes only its document.
+# Only built-ins write to GitHub: publish.issues, and on a design path
+# plan-to-issues' publish.place. The drafter only reads, and answers with one
+# JSON document; the research pass writes only its document.
 steps:
   # The run writes the brief and the research into the worktree: one run
   # that edits it at a time.
@@ -170,6 +174,18 @@ steps:
         builtin: publish.issues
         with:
           kind: feature-brief
+
+  # J2.5–J2.8: the design paths, from the brief through the contracts gate
+  # and the plan reviews to plan-to-issues, under this run's claim.
+  - id: architecture
+    skip_if: "{{chosen.path}} != architecture"
+    workflow: architecture-design-v1.0.yaml
+
+  - id: standard
+    skip_if: "{{chosen.path}} != standard_design"
+    workflow: standard-design-v1.0.yaml
+    params:
+      entry: standard
 
   - id: release
     builtin: claim.release

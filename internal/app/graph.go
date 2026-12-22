@@ -21,6 +21,7 @@ import (
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/runner"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/design"
 	"prodcaptain/internal/factory/intake"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/journeys"
@@ -524,6 +525,12 @@ func (b *graphBuilder) loopPass(n *graphNode, s *model.Step, entry *model.Nested
 	// budgets.research, and there is one draft more than research passes.
 	if builtinAt(s.Steps, intake.BriefName) >= 0 {
 		budget := b.budget("research") + 1
+		n.Budget = &budget
+	}
+	// A design's plan reviews: design.review holds the pinned
+	// budgets.research, and allows at least one review.
+	if builtinAt(s.Steps, design.ReviewName) >= 0 {
+		budget := max(b.budget("research"), 1)
 		n.Budget = &budget
 	}
 	if n.Iteration != nil && n.Budget != nil && *n.Iteration > *n.Budget {

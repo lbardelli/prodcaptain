@@ -90,11 +90,25 @@ func (p *publication) bind() (binding, error) {
 
 // bindManifest checks the manifest the plan's frontmatter cites as
 // `contract_manifest: <path>@<sha256>`; `none`, or no such line, cites none.
+// With with.manifest, a design's publication, the plan must cite that
+// manifest: on every publish step, whatever happened to the plan since the
+// design checked it.
 func (p *publication) bindManifest(b *binding) error {
 	approve := "approve the contracts at the contracts gate, or cite the approved manifest in the plan and review it again"
 	cited, err := contract.Frontmatter(b.text, "contract_manifest")
 	if err != nil {
 		return &parked{p.blocked(fmt.Sprintf("the plan %s: %v", b.Plan, err), approve)}
+	}
+	if want := p.in.With["manifest"]; want != "" {
+		manifest, ok := localPath(want)
+		if !ok {
+			return p.again("with.manifest %q must be the contract manifest's path inside the worktree", want)
+		}
+		if path, _, _ := strings.Cut(cited, "@"); path != manifest {
+			return &parked{p.blocked(fmt.Sprintf("the plan %s cites contract_manifest %q, not the design's approved manifest %s", b.Plan, cited, manifest),
+				"write contract_manifest: "+manifest+"@<its sha256> in the frontmatter of "+b.Plan+
+					", then review it again with implementation-plan-review in a fresh session and save the review to "+b.Review)}
+		}
 	}
 	if cited == "" || cited == "none" {
 		return nil

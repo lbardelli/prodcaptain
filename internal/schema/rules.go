@@ -31,6 +31,7 @@ var kinds = map[string]kind{
 	"journeys":            {rules: journeys},
 	"ledger":              {rules: ledger},
 	"onboarding-approval": {rules: onboardingApproval},
+	"plan-review":         {rules: planReview},
 	"remediation":         {rules: remediation},
 	"summary":             {rules: summary},
 	"test-audit":          {rules: testAudit},
@@ -332,6 +333,26 @@ func journeys(c *checker, n node) {
 func (c *checker) oneLine(n node, most int) {
 	if s := n.text(); n.isBlank() || strings.ContainsAny(s, "\r\n") || len(s) > most {
 		c.fail(n, "must be one non-blank line of at most %d bytes", most)
+	}
+}
+
+// planReview checks a plan reviewer's answer (J2.7): blocked names each
+// Blocker on one line, and pass names none; the review is never blank.
+func planReview(c *checker, n node) {
+	c.nonblank(n.at("review"))
+	blockers := n.at("blockers").items()
+	for _, b := range blockers {
+		c.oneLine(b, 1000)
+	}
+	switch n.at("verdict").text() {
+	case "pass":
+		if len(blockers) > 0 {
+			c.fail(n.at("blockers"), "must be empty when the verdict is pass")
+		}
+	case "blocked":
+		if len(blockers) == 0 {
+			c.fail(n.at("blockers"), "must name each Blocker when the verdict is blocked")
+		}
 	}
 }
 

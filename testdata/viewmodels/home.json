@@ -216,7 +216,7 @@
       {
         "name": "feature-intake",
         "file": "workflows/feature-intake-v1.0.yaml",
-        "description": "Design a capability, from a goal typed in the launch form or an open issue picked there (J2). A read-only drafter drafts a feature brief with the feature-intake skill, which recommends a path. While it recommends research first, a research pass writes one research document and the brief is drafted again, within budgets.research (default 3, ceiling 5); a budget spent with research still recommended fails the run, whatever path the launch form preset. The run then follows the path: the recommendation, or the preset. On the direct path, ProdCaptain drafts one issue from the brief, with the brief's acceptance criteria and the guide-review criterion, linking the source issue, and publishes it through publish.validate and publish.issues. The brief stays in the plans folder for the design paths.",
+        "description": "Design a capability, from a goal typed in the launch form or an open issue picked there (J2). A read-only drafter drafts a feature brief with the feature-intake skill, which recommends a path. While it recommends research first, a research pass writes one research document and the brief is drafted again, within budgets.research (default 3, ceiling 5); a budget spent with research still recommended fails the run, whatever path the launch form preset. The run then follows the path: the recommendation, or the preset. On the direct path, ProdCaptain drafts one issue from the brief, with the brief's acceptance criteria and the guide-review criterion, linking the source issue, and publishes it through publish.validate and publish.issues. The architecture and standard design paths run architecture-design or standard-design from the brief: research, the contract-doc update (with solution-architecture first on the architecture path), the contracts gate, then the plan and its independent review, and plan-to-issues with no pause once the review passes.",
         "params": [
           {
             "name": "goal",
@@ -367,13 +367,17 @@
       {
         "name": "plan-to-issues",
         "file": "workflows/plan-to-issues-v1.0.yaml",
-        "description": "Publish a reviewed plan's issues (J7). The plan publishes only at the revision its implementation-plan-review record passed: plan_sha256 is its current sha256 and the verdict is pass, and the contract manifest it cites is approved with every document unchanged; a plan edited after its review parks the run as stale. ProdCaptain reads the profile repositories' labels, milestones and issues, and a read-only drafter drafts the issues with the plan-to-issues skill. publish.validate refuses duplicates, unknown dependencies, missing acceptance criteria, repositories not in the profile, a missing guide-review criterion, an incomplete production criterion and a missing release-readiness issue, before any write. publish.issues then creates each issue not found by its marker, one at a time, under the publish lock, and links the dependencies; publish.place puts them in the profile's GitHub Project.",
+        "description": "Publish a reviewed plan's issues (J7). The plan publishes only at the revision its implementation-plan-review record passed: plan_sha256 is its current sha256 and the verdict is pass, and the contract manifest it cites is approved with every document unchanged; a plan edited after its review parks the run as stale. A design's publication names its approved manifest, and the plan must cite it. ProdCaptain reads the profile repositories' labels, milestones and issues, and a read-only drafter drafts the issues with the plan-to-issues skill. publish.validate refuses duplicates, unknown dependencies, missing acceptance criteria, repositories not in the profile, a missing guide-review criterion, an incomplete production criterion and a missing release-readiness issue, before any write. publish.issues then creates each issue not found by its marker, one at a time, under the publish lock, and links the dependencies; publish.place puts them in the profile's GitHub Project.",
         "params": [
           {
             "name": "plan"
           },
           {
             "name": "review"
+          },
+          {
+            "name": "approved_manifest",
+            "required": false
           }
         ],
         "prerequisites": [
@@ -421,6 +425,10 @@
               {
                 "name": "review",
                 "required": true
+              },
+              {
+                "name": "approved_manifest",
+                "required": false
               }
             ]
           }
@@ -745,6 +753,10 @@
                   {
                     "name": "review",
                     "required": true
+                  },
+                  {
+                    "name": "approved_manifest",
+                    "required": false
                   }
                 ]
               }
