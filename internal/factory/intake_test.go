@@ -3,6 +3,7 @@ package factory_test
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -105,7 +106,8 @@ func TestFeatureIntake(t *testing.T) {
 
 // P17: a research budget spent while the brief still recommends research
 // first fails the run at the draft, with the open questions; the run never
-// goes on to a path, and nothing is published.
+// goes on to a path, and nothing is published. Its next action, followed as
+// written in the same worktree, starts a run that drafts.
 func TestFeatureIntakeResearchBudgetExhausted(t *testing.T) {
 	t.Parallel()
 	d := newIntake(t, `{"research": 1}`, "")
@@ -117,5 +119,35 @@ func TestFeatureIntakeResearchBudgetExhausted(t *testing.T) {
 	}
 	if writes, _ := d.writes(t, r); len(writes) > 0 {
 		t.Errorf("an exhausted intake wrote:\n%s", strings.Join(writes, "\n"))
+	}
+
+	// The next action followed as written, in the same worktree: every
+	// file the run left is one it names to move out of the worktree; once
+	// moved, a new run from the answered goal passes preflight, drafts, and
+	// writes its brief at the same slug.
+	left, err := exec.Command("git", "-C", d.worktree, "status", "--porcelain", "--untracked-files=all").Output()
+	if err != nil || len(left) == 0 {
+		t.Fatalf("git status: %v, %q; want the brief and the research left", err, left)
+	}
+	kept := t.TempDir()
+	var rels []string
+	for _, line := range strings.Split(strings.TrimSpace(string(left)), "\n") {
+		rels = append(rels, strings.TrimPrefix(line, "?? "))
+	}
+	if move := "move " + strings.Join(rels, ", ") + " out of the worktree"; !strings.Contains(r.Next, move) {
+		t.Errorf("next %q; want %q, every file the run left", r.Next, move)
+	}
+	for _, rel := range rels {
+		if err := os.Rename(filepath.Join(d.worktree, rel), filepath.Join(kept, filepath.Base(rel))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.prodcaptain(t, "abandon", r.ID)
+	d.designer(t, intakeBrief("stop"))
+	again := d.result(t, "run", "feature-intake", "goal=Let operators export the summary of a run as JSON", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", again.ID) })
+	want(t, again, runs.Completed, "", "", "")
+	if _, err := os.Stat(filepath.Join(d.worktree, "docs/plans/export-summary.brief.json")); err != nil {
+		t.Errorf("the new run wrote no brief at the same slug: %v", err)
 	}
 }

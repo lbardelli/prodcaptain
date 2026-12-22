@@ -281,9 +281,12 @@ func (r *run) requireManifest(_ context.Context) (steps.Result, error) {
 // Frontmatter is the value of key in the YAML frontmatter that opens text,
 // as the scalar text it holds, or "" when text opens no frontmatter or the
 // frontmatter doesn't name key. A frontmatter that is never closed by ---,
-// is not a YAML mapping, names a key more than once under any spelling
-// YAML allows ("verdict :", "'verdict'"), or gives key a value that is not
-// a scalar is malformed: its value is no answer, and the error says why.
+// is not a YAML mapping, has a key that is not a plain string (an alias,
+// such as *v for an anchored verdict, or the merge key <<, either of which
+// could name a key a second time), names a key more than once under any
+// spelling YAML allows ("verdict :", "'verdict'"), or gives key a value
+// that is not a scalar is malformed: its value is no answer, and the error
+// says why.
 func Frontmatter(text, key string) (string, error) {
 	lines := strings.Split(text, "\n")
 	if strings.TrimRight(lines[0], "\r") != "---" {
@@ -310,6 +313,9 @@ func Frontmatter(text, key string) (string, error) {
 		seen := map[string]bool{}
 		for k := 0; k+1 < len(m.Content); k += 2 {
 			name := m.Content[k].Value
+			if n := m.Content[k]; n.Kind != yaml.ScalarNode || n.ShortTag() != "!!str" {
+				return "", fmt.Errorf("malformed frontmatter: its key %q is not a plain name", name)
+			}
 			if seen[name] {
 				return "", fmt.Errorf("malformed frontmatter: it names %s more than once", name)
 			}

@@ -448,6 +448,9 @@ func TestRequireManifestAndOnBase(t *testing.T) {
 	x.write(t, plan, "---\ncontract_manifest: "+manifest+"@"+sum+"\ncontract_manifest : none\n---\n# Plan\n")
 	says(t, "plan cites twice, spaced", x.run(t, RequireManifestName, "manifest", manifest, "plan", plan), steps.StatusFailed,
 		"names contract_manifest more than once")
+	x.write(t, plan, "---\n? &m contract_manifest\n: "+manifest+"@"+sum+"\n? *m\n: none\n---\n# Plan\n")
+	says(t, "plan cites twice, by alias", x.run(t, RequireManifestName, "manifest", manifest, "plan", plan), steps.StatusFailed,
+		"is not a plain name")
 	x.write(t, plan, "---\ncontract_manifest: "+manifest+"@"+sum+"\n# Plan\n")
 	says(t, "plan frontmatter unclosed", x.run(t, RequireManifestName, "manifest", manifest, "plan", plan), steps.StatusFailed,
 		"no --- closes it")
@@ -509,6 +512,9 @@ func TestFrontmatter(t *testing.T) {
 		"twice":            {"---\nverdict: pass\nverdict: blocker\n---\n", "", "it names verdict more than once"},
 		"twice, spaced":    {"---\nverdict: pass\nverdict  : blocker\n---\n", "", "it names verdict more than once"},
 		"twice, quoted":    {"---\nverdict: pass\n'verdict': blocker\n---\n", "", "it names verdict more than once"},
+		"alias key":        {"---\n? &v verdict\n: pass\n? *v\n: blocker\n---\n", "", `its key "v" is not a plain name`},
+		"merge key":        {"---\nverdict: pass\n<<: {verdict: blocker}\n---\n", "", `its key "<<" is not a plain name`},
+		"number key":       {"---\nverdict: pass\n1: x\n---\n", "", `its key "1" is not a plain name`},
 		"another twice":    {"---\nverdict: pass\ntitle: a\ntitle: b\n---\n", "", "it names title more than once"},
 		"unclosed":         {"---\nverdict: pass\n", "", "no --- closes it"},
 		"not a mapping":    {"---\n- verdict\n---\n", "", "not a YAML mapping"},

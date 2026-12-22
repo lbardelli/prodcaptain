@@ -232,11 +232,13 @@ func (n *intake) writeOwn(s *State, rel string, data []byte) error {
 }
 
 // exhaustedNext is the next action of a spent research budget, followed
-// as written in the same worktree: the brief's files are moved first, as a
-// new run with the same slug replaces no file it didn't write; then the
-// open questions are answered where the next run reads them (the issue,
-// which a rerun reads again, or a new goal, which a rerun would not take),
-// or the budget is raised, which a rerun takes from the profile.
+// as written in the same worktree: the files the run left, its brief and
+// research, are moved out of the worktree first, as a new run starts only
+// from a clean one (the preflight's worktree.clean) and replaces no brief it
+// didn't write; then the open questions are answered where the next run
+// reads them (the issue, which a rerun reads again, or a new goal, which a
+// rerun would not take), or the budget is raised, which a rerun takes from
+// the profile.
 func exhaustedNext(in steps.Input, s State, jsonRel, mdRel string) string {
 	answer := "answer the open questions in the goal: end the run with `prodcaptain abandon " + in.RunID() +
 		"`, then start `prodcaptain run feature-intake goal=\"<the goal, with the answers>\""
@@ -247,8 +249,9 @@ func exhaustedNext(in steps.Input, s State, jsonRel, mdRel string) string {
 	if s.Source.Kind == "issue" && s.Source.Ref != nil {
 		answer = "answer the open questions in issue " + *s.Source.Ref + ", then " + in.AbandonThenRerun()
 	}
-	return "the research (" + orNone(s.Research) + ") stays in the worktree. First move " + jsonRel + " and " + mdRel +
-		" out of the plans folder, as a new run doesn't replace a brief it didn't write. Then " + answer +
+	left := append([]string{jsonRel, mdRel}, s.Research...)
+	return "first move " + strings.Join(left, ", ") + " out of the worktree, keeping them elsewhere to read: a new run starts only from a clean worktree, " +
+		"and doesn't replace a brief it didn't write. Then " + answer +
 		"; or raise budgets.research in the profile (at most " + strconv.Itoa(schema.Budgets["research"].Ceiling) + "), then " + in.AbandonThenRerun()
 }
 
