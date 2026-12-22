@@ -150,10 +150,10 @@ func TestHomeJourneysApproval(t *testing.T) {
 }
 
 // Home's Design and Backlog part counts the design and backlog runs and the
-// issues the backlog runs published, each item once, as its newest run
-// records it, and shows the Feature intake and Plan to issues cards: Feature
-// intake offers no run while this build ships no such workflow, and the
-// sidebar, which lists what can run, leaves it out.
+// backlog runs' plan items by publication status, each item once, as its
+// newest run records it, and shows the Feature intake and Plan to issues
+// cards: Feature intake offers no run while this build ships no such
+// workflow, and the sidebar, which lists what can run, leaves it out.
 func TestHomeDesignBacklog(t *testing.T) {
 	t.Parallel()
 	w := newHomeWorld(t)

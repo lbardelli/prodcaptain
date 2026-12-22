@@ -76,8 +76,8 @@ export function WorkflowCard({ workflow: w, send }: { workflow: Workflow; send: 
 
 /**
  * The Design and Backlog part: the design and backlog runs by status, the
- * issues the backlog runs published, and the cards of the workflows Go names
- * for it, Feature intake and Plan to issues.
+ * backlog runs' plan items by publication status, and the cards of the
+ * workflows Go names for it, Feature intake and Plan to issues.
  */
 function DesignBacklog({ view, send }: { view: HomeView; send: Send }) {
   const d = view.design_backlog;

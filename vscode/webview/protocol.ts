@@ -105,7 +105,7 @@ export interface HomeView {
   setup?: Problem;
   progress: { runs: number; by_status: Record<string, number>; by_workflow: Record<string, Record<string, number>> };
   journeys: HomeJourneys;
-  /** The Design and Backlog part: its runs, the issues published by ledger status, and the workflows whose cards it shows. */
+  /** The Design and Backlog part: its runs, the plan items by publication status in the ledger, and the workflows whose cards it shows. */
   design_backlog: { design: Stage; backlog: Stage; issues: Record<string, number>; cards: string[] };
   workflows: Workflow[];
   newer_release: CheckResult;

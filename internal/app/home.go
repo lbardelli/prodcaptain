@@ -31,8 +31,8 @@ type homeView struct {
 	Setup    *doctor.Problem `json:"setup,omitempty"`
 	Progress homeProgress    `json:"progress"`
 	Journeys homeJourneys    `json:"journeys"`
-	// DesignBacklog is the Design and Backlog part: its runs, the issues
-	// published, and the workflows whose cards it shows.
+	// DesignBacklog is the Design and Backlog part: its runs, the plan items
+	// by publication status, and the workflows whose cards it shows.
 	DesignBacklog homeDesignBacklog `json:"design_backlog"`
 	Workflows     []homeWorkflow    `json:"workflows"`
 	// NewerRelease is the newer-release check's result (SEC-2): a warning
