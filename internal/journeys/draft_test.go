@@ -141,37 +141,47 @@ func TestStableIDsNeverReused(t *testing.T) {
 	if back.NextJourney != 4 || back.Journeys[0].NextStep != 6 {
 		t.Errorf("read back with next_journey %d and next_step %d; want 4 and 6", back.NextJourney, back.Journeys[0].NextStep)
 	}
-	for name, edit := range map[string]func(*Draft){
-		"a retired ID":               func(d *Draft) { d.Journeys[0].ID, d.Journeys[0].Steps = "J1", nil },
-		"a step past its counter":    func(d *Draft) { d.Journeys[0].NextStep = 4 },
-		"a journey past its counter": func(d *Draft) { d.NextJourney = 3 },
-		"an ID twice":                func(d *Draft) { d.Journeys = append(d.Journeys, d.Journeys[0]) },
+	// Each case is valid but for what it names, and is refused for that:
+	// a refusal by another check would pass with this one gone (R5-2, R6-1).
+	for name, c := range map[string]struct {
+		edit func(*Draft)
+		want string
+	}{
+		"a retired ID": {func(d *Draft) { d.Journeys[0].ID, d.Journeys[0].Steps, d.Retired = "J1", nil, []string{"J1", "J2"} },
+			"the ID J1 is retired"},
+		"a step past its counter":    {func(d *Draft) { d.Journeys[0].NextStep = 4 }, "step J3.4: next_step 4 must be past it"},
+		"a journey past its counter": {func(d *Draft) { d.NextJourney = 3 }, "journey J3: next_journey 3 must be past it"},
+		"an ID twice":                {func(d *Draft) { d.Journeys = append(d.Journeys, d.Journeys[0]) }, "the ID J3 is used twice"},
 		// R1-7: a counter must be past the retired IDs too, which no active
 		// ID bounds, and at least 1.
-		// R5-2: valid but for the counter, which doesn't pass the retired J3.
-		"a journey counter at a retired journey": func(d *Draft) {
+		"a journey counter at a retired journey": {func(d *Draft) {
 			d.Journeys, d.Retired, d.NextJourney = []Journey{}, append(d.Retired, "J3"), 3
-		},
-		"a step counter at a retired step":       func(d *Draft) { d.Journeys[0].Steps, d.Journeys[0].NextStep = []Step{}, 2 },
-		"a persona counter at a retired persona": func(d *Draft) { d.Retired = append(d.Retired, "P2"); d.NextPersona = 2 },
-		"a persona counter of 0":                 func(d *Draft) { d.Personas, d.Journeys[0].Persona, d.NextPersona = []Persona{}, nil, 0 },
-		"a journey counter of 0":                 func(d *Draft) { d.Journeys, d.NextJourney = []Journey{}, 0 },
-		"a step counter of 0": func(d *Draft) {
+		}, "next_journey 3 must be past the retired journey J3"},
+		"a step counter at a retired step": {func(d *Draft) { d.Journeys[0].Steps, d.Journeys[0].NextStep = []Step{}, 2 },
+			"journey J3: next_step 2 must be past its retired step J3.2"},
+		"a persona counter at a retired persona": {func(d *Draft) { d.Retired = append(d.Retired, "P2"); d.NextPersona = 2 },
+			"next_persona 2 must be past the retired persona P2"},
+		"a persona counter of 0": {func(d *Draft) { d.Personas, d.Journeys[0].Persona, d.NextPersona = []Persona{}, nil, 0 },
+			"next_persona 0 and next_journey 4 must be at least 1"},
+		"a journey counter of 0": {func(d *Draft) { d.Journeys, d.Retired, d.NextJourney = []Journey{}, []string{}, 0 },
+			"next_persona 2 and next_journey 0 must be at least 1"},
+		"a step counter of 0": {func(d *Draft) {
 			d.Retired, d.Journeys[0].Steps, d.Journeys[0].NextStep = []string{"J1", "J2"}, []Step{}, 0
-		},
-		"a retired ID of no kind": func(d *Draft) { d.Retired = append(d.Retired, "X1") },
+		}, "journey J3: next_step 0 must be at least 1"},
+		"a retired ID of no kind": {func(d *Draft) { d.Retired = append(d.Retired, "X1") }, `the retired ID "X1" is no persona, journey or step ID`},
 		// R1-7: a retired step of a journey the draft no longer holds needs
 		// that journey retired, or the journey's ID, and the step's, could
 		// be given again.
-		"a retired step of a journey not retired": func(d *Draft) { d.Journeys, d.Retired = []Journey{}, append(d.Retired, "J9.1") },
+		"a retired step of a journey not retired": {func(d *Draft) { d.Journeys, d.Retired = []Journey{}, append(d.Retired, "J3", "J9.1") },
+			"the retired step J9.1 needs its journey J9 retired too"},
 		// R2-3: a persona reference names a persona, not a journey or step.
-		"a journey as a persona": func(d *Draft) { id := "J3"; d.Journeys[0].Persona = &id },
-		"a step as a persona":    func(d *Draft) { id := "J3.3"; d.Journeys[0].Persona = &id },
+		"a journey as a persona": {func(d *Draft) { id := "J3"; d.Journeys[0].Persona = &id }, "journey J3: no persona J3"},
+		"a step as a persona":    {func(d *Draft) { id := "J3.3"; d.Journeys[0].Persona = &id }, "journey J3: no persona J3.3"},
 	} {
 		bad := d.clone()
-		edit(&bad)
-		if _, err := Read(bad.JSON()); err == nil {
-			t.Errorf("journeys.json with %s is accepted", name)
+		c.edit(&bad)
+		if _, err := Read(bad.JSON()); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("journeys.json with %s: %v; want refused with %q", name, err, c.want)
 		}
 	}
 }
