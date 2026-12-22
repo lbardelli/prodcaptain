@@ -8,7 +8,7 @@ import * as vscode from 'vscode';
 import { match, Refusal, request, Request, toArgv } from './commandTable';
 import { homeLacksFields, locate, Located, tooOld } from './binary';
 import { coalesce } from './coalesce';
-import { PanelManager, VIEW_TYPE } from './panel';
+import { PanelManager, startedScreen, VIEW_TYPE } from './panel';
 import { parseRoute, Screen, TerminalSpec, terminalSpec } from './router';
 import { CommandFailure, Envelope, Runner } from './runner';
 import { HomeSnapshot, Sidebar, SidebarItem, ViewAction } from './sidebar';
@@ -438,6 +438,9 @@ class Shim implements Api {
           outcome.failed.push({ run, message: env.error.message });
         } else {
           outcome.done.push(run);
+          if (id === 'delete') {
+            this.panel.runDeleted(t.run_id);
+          }
         }
       } catch (e) {
         outcome.failed.push({ run, message: (e as Error).message });
@@ -476,7 +479,18 @@ class Shim implements Api {
         params[p.name] = value;
       }
     }
-    await this.act(match(a.argv, params));
+    const env = await this.act(match(a.argv, params));
+    if (env.error) {
+      return;
+    }
+    if (id === 'delete') {
+      this.panel.runDeleted(item?.run_id);
+    }
+    // A journey-builder run started here opens on its Journey builder screen,
+    // as one started from the panel does (J9.1).
+    if ((id === 'run' || id === 'rerun') && env.run_id && startedScreen(env) === 'journeys') {
+      this.panel.show({ screen: 'journeys', runId: env.run_id });
+    }
   }
 }
 

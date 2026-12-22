@@ -232,10 +232,21 @@ func List(home string) ([]Info, error) {
 	if err != nil {
 		return nil, err
 	}
+	return describeAll(matches)
+}
+
+// describeAll is the status of the run of each run.json found, the newest
+// first. A run deleted since it was found is left out: Delete removes its
+// run.json before any other file, so a read that fails once run.json is gone
+// read a run that no longer exists.
+func describeAll(runFiles []string) ([]Info, error) {
 	infos := []Info{}
-	for _, m := range matches {
+	for _, m := range runFiles {
 		info, err := Status(filepath.Dir(m))
 		if err != nil {
+			if _, statErr := os.Lstat(m); errors.Is(statErr, fs.ErrNotExist) {
+				continue
+			}
 			return nil, fmt.Errorf("run %s: %w", filepath.Dir(m), err)
 		}
 		infos = append(infos, info)

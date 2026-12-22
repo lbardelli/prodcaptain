@@ -202,3 +202,31 @@ func TestDeleteRefusesAPathForAnID(t *testing.T) {
 		t.Error("a delete of a path removed a folder")
 	}
 }
+
+// A run deleted after the listing found its run.json, whole or half-way, is
+// left out of the list rather than failing it; a run.json that is there but
+// can't be read still fails it.
+func TestListSkipsARunDeletedMeanwhile(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	gone := f.create(t, gateFlow("x"), nil)
+	half := f.create(t, gateFlow("y"), nil)
+	kept := f.create(t, gateFlow("z"), nil)
+	found := []string{filepath.Join(gone, RunFile), filepath.Join(half, RunFile), filepath.Join(kept, RunFile)}
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(half, RunFile)); err != nil {
+		t.Fatal(err)
+	}
+	infos, err := describeAll(found)
+	if err != nil || len(infos) != 1 || infos[0].Dir != kept {
+		t.Fatalf("list with two runs deleted meanwhile = %+v, %v; want only %s", infos, err, kept)
+	}
+	if err := os.WriteFile(filepath.Join(kept, RunFile), []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := describeAll(found); err == nil {
+		t.Error("a run.json that can't be read was left out of the list instead of failing it")
+	}
+}

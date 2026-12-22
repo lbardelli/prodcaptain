@@ -130,7 +130,7 @@ Provide comments as a list. Each comment must include:
 **Testing gaps rule:**
 
 - List every specific missing/incorrect test as an actionable comment in **§4**.
-- A test command that names tests must select them. Some runners pass when the filter matches nothing: for Go, `go test <pkg> -run <regex>` prints `[no tests to run]` and exits 0 when a named test lives in another package. Check each such command (for Go, `go test -list '<regex>' <pkg>` must list every named test); one that selects none is an incorrect test in **§4**.
+- A test command that names tests must select them. Some runners pass when the filter matches nothing: for Go, `go test <pkg> -run <regex>` prints `[no tests to run]` and exits 0 when a named test lives in another package. Check each such command (for Go, `go test -list '<regex>' <pkg>` must list every named test); one that misses any test it names is an incorrect test in **§4**.
 - In **§6**, provide a consolidated checklist that references those items **without repeating full explanations**.
 
 ### 5) Junior-dev readiness check
