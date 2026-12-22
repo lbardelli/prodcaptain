@@ -64,8 +64,10 @@ describe('the Journey builder on the real page', function () {
     const page = await builder();
     const edges = page.locator('.journey-canvas .react-flow__edge');
     await until(async () => (await edges.count()) === graph.edges.length, 30000, 'every edge');
-    const drawn = await edges.evaluateAll((es) => es.map((e) => e.getAttribute('data-id') ?? ''));
-    assert.deepEqual(drawn.sort(), graph.edges.map((e) => `${e.from} ${e.to}`).sort());
+    // Each edge joins the nodes Go joined, in its direction: React Flow names
+    // an edge's real ends in the label it gives it.
+    const drawn = await edges.evaluateAll((es) => es.map((e) => e.getAttribute('aria-label') ?? ''));
+    assert.deepEqual(drawn.sort(), graph.edges.map((e) => `Edge from ${e.from} to ${e.to}`).sort());
     const nodes = await page.locator('.journey-canvas [data-node]').evaluateAll((ns) => ns.map((n) => n.getAttribute('data-node') ?? ''));
     assert.deepEqual(nodes.sort(), graph.nodes.map((n) => n.id).sort());
   });
