@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -20,6 +21,7 @@ import (
 
 	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/form"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/prompt"
@@ -222,12 +224,19 @@ func (b *builder) start() (State, *steps.Outcome, error) {
 	if o != nil {
 		return State{}, o, nil
 	}
-	s := State{Draft: New()}
+	s := State{Draft: New(), Found: map[string]string{}}
 	text, docErr := os.ReadFile(b.abs(doc)) // #nosec G304 -- a worktree file
 	if docErr != nil && !errors.Is(docErr, fs.ErrNotExist) {
 		return s, nil, docErr
 	}
 	data, err := os.ReadFile(b.abs(draftPath)) // #nosec G304 -- a worktree file
+	found := func(data []byte, err error) string {
+		if err != nil {
+			return "" // absent: an error other than that is returned below
+		}
+		return sum(data)
+	}
+	s.Found[doc], s.Found[draftPath] = found(text, docErr), found(data, err)
 	switch {
 	case err == nil:
 		if s.Draft, err = Read(data); err != nil {
@@ -243,10 +252,65 @@ func (b *builder) start() (State, *steps.Outcome, error) {
 	case !errors.Is(err, fs.ErrNotExist):
 		return s, nil, err
 	case docErr == nil:
-		sum := sha256.Sum256(text)
-		s.Conversion = &Conversion{Path: doc, SHA256: hex.EncodeToString(sum[:]), Notes: []string{}}
+		s.Conversion = &Conversion{Path: doc, SHA256: s.Found[doc], Notes: []string{}}
 	}
 	return s, nil, nil
+}
+
+// holdsClaim parks the run when it doesn't hold the worktree's claim: only
+// one run that changes files holds a worktree at a time. A run on demand
+// takes it in its claim step; in setup mode, the setup run that runs the
+// builder holds it, under the same run ID.
+func (b *builder) holdsClaim() (*steps.Outcome, error) {
+	gitDir, err := claim.GitDir(b.in.ProjectRoot)
+	if err != nil {
+		return nil, err
+	}
+	owner, err := claim.Holder(gitDir)
+	switch {
+	case err == nil && owner.RunID == b.in.RunID():
+		return nil, nil
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return nil, err
+	}
+	holder := "no run holds the worktree's claim"
+	if err == nil {
+		holder = "the run " + owner.RunID + " holds the worktree's claim"
+	}
+	next := b.in.AbandonThenRerun()
+	if b.in.With["setup"] == "true" {
+		next = "setup=true is for the project setup run, which holds the claim; end this run with `prodcaptain abandon " + b.in.RunID() +
+			"`, then run `prodcaptain run journey-builder` without setup=true"
+	}
+	o := steps.Blocked(holder+", not this run, so the journeys are not written", next)
+	return &o, nil
+}
+
+func sum(data []byte) string {
+	h := sha256.Sum256(data)
+	return hex.EncodeToString(h[:])
+}
+
+// edited is the first of files, by path with the content Done writes, whose
+// content changed since the run found it, and isn't already that content: an
+// edit made while the run waited, which writing would lose. A file this
+// write wrote before a stop is the content it writes, so a resume goes on.
+func (b *builder) edited(s State, files map[string][]byte) (string, error) {
+	paths := slices.Sorted(maps.Keys(files))
+	for _, file := range paths {
+		data, err := os.ReadFile(b.abs(file)) // #nosec G304 -- a worktree file
+		now := ""
+		switch {
+		case err == nil:
+			now = sum(data)
+		case !errors.Is(err, fs.ErrNotExist):
+			return "", err
+		}
+		if found, ok := s.Found[file]; !ok || (now != found && now != sum(files[file])) {
+			return file, nil
+		}
+	}
+	return "", nil
 }
 
 // budget is the run's pinned journey-turn budget.
@@ -475,6 +539,13 @@ func (b *builder) readTurn(file string, s State) (t Turn, proposed *Draft, fault
 	if err != nil {
 		return t, nil, "the converted draft: " + err.Error()
 	}
+	// An ID removed with Back, after an earlier proposal was confirmed, is
+	// never given again (J9.5): the designer's input lists them.
+	for _, id := range d.IDs() {
+		if slices.Contains(s.Draft.Retired, id) {
+			return t, nil, "the converted draft gives the retired ID " + id + ", which is never used again"
+		}
+	}
 	return t, &d, ""
 }
 
@@ -513,7 +584,23 @@ func write(b *builder) (steps.Result, error) {
 	}
 	d := s.Draft.clone()
 	d.Close()
-	for file, data := range map[string][]byte{doc: []byte(d.Markdown()), draftPath: d.JSON()} {
+	if err := d.Check(); err != nil {
+		return steps.Result{Outcome: steps.Failed("the journeys draft is invalid, so nothing is written: "+err.Error(),
+			"see "+filepath.Join(in.RunDir, Dir, StateFile)+", then "+in.AbandonThenRerun())}, nil
+	}
+	if o, err := b.holdsClaim(); err != nil || o != nil {
+		return outcome(o), err
+	}
+	files := map[string][]byte{doc: []byte(d.Markdown()), draftPath: d.JSON()}
+	if file, err := b.edited(s, files); err != nil || file != "" {
+		if err != nil {
+			return steps.Result{}, err
+		}
+		return steps.Result{Outcome: steps.Blocked(file+" changed since the journey builder started, so writing the journeys would lose that edit; nothing is written",
+			"undo the edit with `git checkout -- "+file+"` (or remove "+file+" if the run found none), then `prodcaptain resume "+in.RunID()+
+				"`; to keep the edit, end the run with `prodcaptain abandon "+in.RunID()+"` and run the journey builder again, which starts from it")}, nil
+	}
+	for file, data := range files {
 		if err := os.MkdirAll(filepath.Dir(b.abs(file)), 0o755); err != nil { // #nosec G301 -- a folder of the project
 			return steps.Result{}, err
 		}

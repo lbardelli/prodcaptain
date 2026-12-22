@@ -48,6 +48,10 @@ type State struct {
 	// Worktree is HEAD and git status as the designer's turn starts, which
 	// the turn must leave as they are.
 	Worktree Worktree `json:"worktree"`
+	// Found is the sha256 of the document and of journeys.json as the run
+	// found them, by path, "" for one that was absent: Done writes neither
+	// over an edit made since.
+	Found map[string]string `json:"found"`
 }
 
 // Was is what an applied answer changed, as Back restores it.

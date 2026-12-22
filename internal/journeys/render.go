@@ -82,7 +82,8 @@ func inline(text string) string { return strings.Join(strings.Fields(text), " ")
 func cell(text string) string { return strings.ReplaceAll(inline(text), "|", `\|`) }
 
 // Mermaid is the journey's flowchart: from its trigger, through its steps in
-// order, to its success; each failure branches off the last step.
+// order, to its success; each decision and each failure branches off the
+// last step.
 func (j Journey) Mermaid() string {
 	g := j.Graph()
 	var b strings.Builder
@@ -93,6 +94,8 @@ func (j Journey) Mermaid() string {
 			open, end = `(["`, `"])`
 		} else if n.Kind == NodeFailure {
 			open, end = `{{"`, `"}}`
+		} else if n.Kind == NodeDecision {
+			open, end = `{"`, `"}`
 		}
 		fmt.Fprintf(&b, "  %s%s%s%s\n", n.ID, open, label(n.Label), end)
 	}
@@ -110,10 +113,13 @@ func label(text string) string {
 
 // The kinds of a graph node.
 const (
-	NodeTrigger = "trigger"
-	NodeStep    = "step"
-	NodeFailure = "failure"
-	NodeSuccess = "success"
+	NodePersona  = "persona"
+	NodeJourney  = "journey"
+	NodeTrigger  = "trigger"
+	NodeStep     = "step"
+	NodeDecision = "decision"
+	NodeFailure  = "failure"
+	NodeSuccess  = "success"
 )
 
 // Graph is the graph view model of the draft or of one journey (J9.3).
@@ -123,13 +129,15 @@ type Graph struct {
 }
 
 // Node is one node of the graph: a Mermaid-safe ID, what it is and its
-// text. Journey is the journey it belongs to, and Step the step's ID.
+// text. Journey is the journey it belongs to, Step the step's ID and Persona
+// the persona's.
 type Node struct {
 	ID      string `json:"id"`
 	Kind    string `json:"kind"`
 	Label   string `json:"label"`
 	Journey string `json:"journey"`
 	Step    string `json:"step,omitempty"`
+	Persona string `json:"persona,omitempty"`
 }
 
 // Edge leads from one node to the next.
@@ -139,7 +147,8 @@ type Edge struct {
 }
 
 // Graph is the journey's graph: its trigger, steps and success in order, and
-// a failure node for each thing that can go wrong.
+// a decision node for each decision and a failure node for each thing that
+// can go wrong.
 func (j Journey) Graph() Graph {
 	g := Graph{Nodes: []Node{}, Edges: []Edge{}}
 	base := strings.ReplaceAll(j.ID, ".", "_")
@@ -155,6 +164,11 @@ func (j Journey) Graph() Graph {
 		g.Edges = append(g.Edges, Edge{From: last, To: id})
 		last = id
 	}
+	for i, text := range j.Decisions {
+		id := fmt.Sprintf("%s_dec%d", base, i+1)
+		g.Nodes = append(g.Nodes, Node{ID: id, Kind: NodeDecision, Label: text, Journey: j.ID})
+		g.Edges = append(g.Edges, Edge{From: last, To: id})
+	}
 	for i, f := range j.Failures {
 		id := fmt.Sprintf("%s_fail%d", base, i+1)
 		g.Nodes = append(g.Nodes, Node{ID: id, Kind: NodeFailure, Label: f, Journey: j.ID})
@@ -169,10 +183,28 @@ func (j Journey) Graph() Graph {
 	return g
 }
 
-// Graph is every journey's graph together.
+// Graph is the draft's graph: a node for each persona, with its name and
+// description, leading to a node for each of its journeys, with the
+// journey's ID and title (its goal), which leads to the journey's own graph.
+// Every answer that fills the draft shows in it (J9.3).
 func (d *Draft) Graph() Graph {
 	g := Graph{Nodes: []Node{}, Edges: []Edge{}}
+	for _, p := range d.Personas {
+		text := p.ID + " " + p.Name
+		if p.Description != nil {
+			text += ": " + *p.Description
+		}
+		g.Nodes = append(g.Nodes, Node{ID: p.ID, Kind: NodePersona, Label: text, Persona: p.ID})
+	}
 	for _, j := range d.Journeys {
+		id := strings.ReplaceAll(j.ID, ".", "_")
+		node := Node{ID: id, Kind: NodeJourney, Label: j.ID + " " + j.Title, Journey: j.ID}
+		if j.Persona != nil {
+			node.Persona = *j.Persona
+			g.Edges = append(g.Edges, Edge{From: *j.Persona, To: id})
+		}
+		g.Nodes = append(g.Nodes, node)
+		g.Edges = append(g.Edges, Edge{From: id, To: id + "_start"})
 		one := j.Graph()
 		g.Nodes, g.Edges = append(g.Nodes, one.Nodes...), append(g.Edges, one.Edges...)
 	}

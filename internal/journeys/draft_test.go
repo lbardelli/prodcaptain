@@ -146,6 +146,17 @@ func TestStableIDsNeverReused(t *testing.T) {
 		"a step past its counter":    func(d *Draft) { d.Journeys[0].NextStep = 4 },
 		"a journey past its counter": func(d *Draft) { d.NextJourney = 3 },
 		"an ID twice":                func(d *Draft) { d.Journeys = append(d.Journeys, d.Journeys[0]) },
+		// R1-7: a counter must be past the retired IDs too, which no active
+		// ID bounds, and at least 1.
+		"a journey counter at a retired journey": func(d *Draft) { d.Journeys, d.NextJourney = []Journey{}, 2 },
+		"a step counter at a retired step":       func(d *Draft) { d.Journeys[0].Steps, d.Journeys[0].NextStep = []Step{}, 2 },
+		"a persona counter at a retired persona": func(d *Draft) { d.Retired = append(d.Retired, "P2"); d.NextPersona = 2 },
+		"a persona counter of 0":                 func(d *Draft) { d.Personas, d.Journeys[0].Persona, d.NextPersona = []Persona{}, nil, 0 },
+		"a journey counter of 0":                 func(d *Draft) { d.Journeys, d.NextJourney = []Journey{}, 0 },
+		"a step counter of 0": func(d *Draft) {
+			d.Retired, d.Journeys[0].Steps, d.Journeys[0].NextStep = []string{"J1", "J2"}, []Step{}, 0
+		},
+		"a retired ID of no kind": func(d *Draft) { d.Retired = append(d.Retired, "X1") },
 	} {
 		bad := d.clone()
 		edit(&bad)
@@ -227,17 +238,19 @@ func TestRenderMermaid(t *testing.T) {
 	d.Personas = []Persona{{ID: "P1", Name: "Operator"}}
 	d.Journeys = []Journey{{ID: "J1", Title: "Ship", Persona: &persona, Trigger: &trigger, Success: &success,
 		Steps:     []Step{{"J1.1", "Run `make` | tee"}, {"J1.2", "Tag"}},
-		Decisions: []string{}, Failures: []string{"CI is red"}, NextStep: 3}}
+		Decisions: []string{"Release now or wait?"}, Failures: []string{"CI is red"}, NextStep: 3}}
 	d.NextPersona, d.NextJourney = 2, 2
 
 	want := `flowchart TD
   J1_start(["A #quot;release#quot; is #lt;due#gt;"])
   J1_1["J1.1 Run #96;make#96; | tee"]
   J1_2["J1.2 Tag"]
+  J1_dec1{"Release now or wait?"}
   J1_fail1{{"CI is red"}}
   J1_end(["Users see v1 #35;1"])
   J1_start --> J1_1
   J1_1 --> J1_2
+  J1_2 --> J1_dec1
   J1_2 --> J1_fail1
   J1_2 --> J1_end
 `
@@ -251,7 +264,7 @@ func TestRenderMermaid(t *testing.T) {
 		"## J1 — Ship\n\n- **Persona:** P1 Operator\n- **Trigger:** A \"release\" is <due>\n- **Success:** Users see v1 #1\n",
 		"| J1.1 | Run `make` \\| tee |\n| J1.2 | Tag |\n",
 		"**What can go wrong:**\n\n- CI is red\n",
-		"**Decisions:**\n\n- None recorded.\n",
+		"**Decisions:**\n\n- Release now or wait?\n",
 		"```mermaid\n" + want + "```\n",
 		"## Open questions\n\nNone.\n",
 	} {
@@ -261,12 +274,51 @@ func TestRenderMermaid(t *testing.T) {
 	}
 
 	g := d.Graph()
-	if len(g.Nodes) != 5 || len(g.Edges) != 4 || g.Nodes[1].Step != "J1.1" || g.Nodes[3].Kind != NodeFailure {
-		t.Errorf("graph = %+v", g)
+	var kinds []string
+	for _, n := range g.Nodes {
+		kinds = append(kinds, n.Kind)
+	}
+	if want := []string{NodePersona, NodeJourney, NodeTrigger, NodeStep, NodeStep, NodeDecision, NodeFailure, NodeSuccess}; !slices.Equal(kinds, want) ||
+		g.Nodes[1].Label != "J1 Ship" || g.Nodes[3].Step != "J1.1" || !slices.Contains(g.Edges, Edge{From: "P1", To: "J1"}) || !slices.Contains(g.Edges, Edge{From: "J1", To: "J1_start"}) {
+		t.Errorf("graph = %+v; want the persona leading to its journey, then the journey's own graph", g)
 	}
 	// A journey with nothing yet still starts and ends.
 	empty := Journey{ID: "J2b", Title: "Later"}
 	if got := empty.Mermaid(); got != "flowchart TD\n  J2b_start([\"Start\"])\n  J2b_end([\"Done\"])\n  J2b_start --> J2b_end\n" {
 		t.Errorf("an empty journey's flowchart:\n%s", got)
+	}
+}
+
+// J9.3: every answer that fills the draft shows in the graph, whichever slot
+// it answers: a persona's name and description, a goal's title, a journey's
+// trigger, steps, decisions, failures and success, and a persona added at
+// the end.
+func TestGraphShowsEveryAnswer(t *testing.T) {
+	t.Parallel()
+	a := newAsker(t)
+	shows := func(text string) {
+		t.Helper()
+		for _, n := range a.s.Draft.Graph().Nodes {
+			if strings.Contains(n.Label, text) {
+				return
+			}
+		}
+		t.Errorf("the graph doesn't show %q after it was answered: %+v", text, a.s.Draft.Graph())
+	}
+	for _, step := range []struct{ kind, answer, shown string }{
+		{KindPersonas, "Operator: runs the factory", "P1 Operator: runs the factory"},
+		{KindGoals, "Ship a release", "J1 Ship a release"},
+		{KindTrigger, "A tag is due", "A tag is due"},
+		{KindSteps, "Build\nTag", "J1.2 Tag"},
+		{KindDecisions, "Release now or wait?", "Release now or wait?"},
+		{KindFailures, "CI is red", "CI is red"},
+		{KindSuccess, "Users see the release", "Users see the release"},
+		{KindMore, "Reviewer: checks the release", "P2 Reviewer: checks the release"},
+	} {
+		if a.s.Slot.Kind != step.kind {
+			t.Fatalf("asked %s; want %s", a.s.Slot.Key(), step.kind)
+		}
+		a.answer(step.answer)
+		shows(step.shown)
 	}
 }

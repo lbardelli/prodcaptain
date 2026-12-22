@@ -10,6 +10,7 @@ import (
 
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/checks"
+	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/journeys"
@@ -333,7 +334,8 @@ func TestJourneyTurnBudget(t *testing.T) {
 
 // Setup mode (J8.7, J1b.5): Done only writes the document and journeys.json.
 // No gate opens, no branch, commit or pull request is made, and the run
-// takes no claim, which the setup run that runs it holds.
+// takes no claim: the setup run that runs it holds it, under the same run
+// ID, as the test does here, and releases it.
 func TestJourneyBuilderSetupMode(t *testing.T) {
 	t.Parallel()
 	d := newJourneys(t, "")
@@ -343,6 +345,9 @@ func TestJourneyBuilderSetupMode(t *testing.T) {
 		t.Errorf("setup mode claimed the worktree for %s", owner)
 	}
 	question(t, r)
+	if err := claim.Take(filepath.Join(d.worktree, ".git"), r.ID); err != nil {
+		t.Fatal(err)
+	}
 	r = d.answer(t, r, "answer", "Operator")
 	r = d.answer(t, r, "answer", journeys.OptionDone)
 	want(t, r, runs.Completed, "", "", "")
@@ -360,5 +365,36 @@ func TestJourneyBuilderSetupMode(t *testing.T) {
 	}
 	if writes, _ := d.writes(t, r); len(writes) > 0 {
 		t.Errorf("setup mode wrote to git or GitHub:\n%s", strings.Join(writes, "\n"))
+	}
+	if owner := d.claimedBy(t); owner != r.ID {
+		t.Errorf("the claim is %q's; want it left to the setup run, %s", owner, r.ID)
+	}
+}
+
+// R1-2: a run started with setup=true on its own, which no setup run holds
+// the claim for, writes nothing: it parks at Done, and its next action, a
+// run without setup=true, writes the journeys under that run's own claim.
+func TestJourneyBuilderSetupModeNeedsTheClaim(t *testing.T) {
+	t.Parallel()
+	d := newJourneys(t, "")
+	r := d.result(t, "run", "journey-builder", "setup=true", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	question(t, r)
+	r = d.answer(t, r, "answer", journeys.OptionDone)
+	want(t, r, blocked, "write", "no run holds the worktree's claim", "without setup=true")
+	if _, err := os.Stat(filepath.Join(d.worktree, "docs", "journeys.md")); err == nil {
+		t.Error("the document was written without the claim")
+	}
+
+	d.result(t, "abandon", r.ID)
+	again := d.result(t, "run", "journey-builder", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", again.ID) })
+	question(t, again)
+	if owner := d.claimedBy(t); owner != again.ID {
+		t.Errorf("the run without setup=true has no claim: %q", owner)
+	}
+	again = d.answer(t, again, "answer", journeys.OptionDone)
+	if _, err := os.Stat(filepath.Join(d.worktree, "docs", "journeys.md")); err != nil {
+		t.Errorf("the run without setup=true wrote no document: %v (status %s at %s)", err, again.Status, again.Step)
 	}
 }

@@ -388,10 +388,19 @@ func (d *Draft) IDs() []string {
 
 // Check checks a draft read from journeys.json or converted: IDs well formed
 // and distinct, none retired, each step under its journey, each persona
-// known, and every counter past each number it has given.
+// known, and every counter at least 1 and past each number it has given,
+// active or retired, so the next ID it gives is new (J9.5).
 func (d *Draft) Check() error {
 	if d.Version != Version {
 		return fmt.Errorf("version %d, not %d", d.Version, Version)
+	}
+	if d.NextPersona < 1 || d.NextJourney < 1 {
+		return fmt.Errorf("next_persona %d and next_journey %d must be at least 1", d.NextPersona, d.NextJourney)
+	}
+	for _, id := range d.Retired {
+		if err := d.pastRetired(id); err != nil {
+			return err
+		}
 	}
 	seen := map[string]bool{}
 	use := func(id string) error {
@@ -428,6 +437,9 @@ func (d *Draft) Check() error {
 		if j.Persona != nil && !seen[*j.Persona] {
 			return fmt.Errorf("journey %s: no persona %s", j.ID, *j.Persona)
 		}
+		if j.NextStep < 1 {
+			return fmt.Errorf("journey %s: next_step %d must be at least 1", j.ID, j.NextStep)
+		}
 		for _, s := range j.Steps {
 			m := stepRe.FindStringSubmatch(s.ID)
 			if m == nil || s.ID != j.ID+m[0] || strings.TrimSpace(s.Text) == "" {
@@ -440,6 +452,37 @@ func (d *Draft) Check() error {
 				return fmt.Errorf("step %s: next_step %d must be past it", s.ID, j.NextStep)
 			}
 		}
+	}
+	return nil
+}
+
+// pastRetired checks that the counter that gave the retired ID id is past
+// it: next_persona for a persona, next_journey for a journey, and its
+// journey's next_step for a step of a journey the draft still holds. A step
+// of a removed journey can't be given again, as its journey's ID can't.
+func (d *Draft) pastRetired(id string) error {
+	if base, step, ok := strings.Cut(id, "."); ok {
+		m := stepRe.FindStringSubmatch("." + step)
+		if !journeyRe.MatchString(base) || m == nil || m[0] != "."+step {
+			return fmt.Errorf("the retired ID %q is no persona, journey or step ID", id)
+		}
+		n, _ := strconv.Atoi(m[1])
+		if j := d.journey(base); j != nil && n >= j.NextStep {
+			return fmt.Errorf("journey %s: next_step %d must be past its retired step %s", base, j.NextStep, id)
+		}
+		return nil
+	}
+	switch {
+	case personaRe.MatchString(id):
+		if number(id) >= d.NextPersona {
+			return fmt.Errorf("next_persona %d must be past the retired persona %s", d.NextPersona, id)
+		}
+	case journeyRe.MatchString(id):
+		if number(id) >= d.NextJourney {
+			return fmt.Errorf("next_journey %d must be past the retired journey %s", d.NextJourney, id)
+		}
+	default:
+		return fmt.Errorf("the retired ID %q is no persona, journey or step ID", id)
 	}
 	return nil
 }

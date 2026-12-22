@@ -13,6 +13,7 @@ import (
 
 	"prodcaptain"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/form"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/prompt"
@@ -52,6 +53,15 @@ func setup(t *testing.T, budgets map[string]int) *fixture {
 	writeFile(t, filepath.Join(f.runDir, runs.RunFile), string(run))
 	pins, _ := json.Marshal(profile.Pins{Budgets: budgets})
 	writeFile(t, filepath.Join(f.runDir, profile.PinsFile), string(pins))
+	// The run holds the worktree's claim, as its claim step, or in setup
+	// mode the setup run, takes it.
+	gitDir, err := claim.GitDir(worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := claim.Take(gitDir, "run-1"); err != nil {
+		t.Fatal(err)
+	}
 	f.fns = Builder{Getenv: func(name string) string {
 		if name == "PRODCAPTAIN_HOME" {
 			return home
@@ -180,8 +190,20 @@ func TestSuggestionCountsOnlyWhenPicked(t *testing.T) {
 	if got := f.state(t).Draft.Journeys; len(got) != 1 || got[0].Title != "Ship releases" {
 		t.Errorf("journeys = %+v; want only the picked suggestion", got)
 	}
-	if graph, err := os.ReadFile(filepath.Join(f.runDir, Dir, "graph.json")); err != nil || !strings.Contains(string(graph), `"nodes"`) {
-		t.Errorf("graph.json = %s (%v); want the graph view model", graph, err)
+	// J9.3: the next question's render shows the answers in the graph.
+	f.designer(t, 2, ask)
+	f.render(t, 2, 0)
+	var graph Graph
+	data, err = os.ReadFile(filepath.Join(f.runDir, Dir, "graph.json"))
+	if err == nil {
+		err = json.Unmarshal(data, &graph)
+	}
+	labels := map[string]string{}
+	for _, n := range graph.Nodes {
+		labels[n.ID] = n.Label
+	}
+	if err != nil || labels["P1"] != "P1 Maintainer: keeps it running" || labels["J1"] != "J1 Ship releases" || !slices.Contains(graph.Edges, Edge{From: "P1", To: "J1"}) {
+		t.Errorf("graph.json = %s (%v); want the persona and the picked goal, linked", data, err)
 	}
 }
 
@@ -363,5 +385,163 @@ func TestTurnBudgetEndsTheRun(t *testing.T) {
 	// The answer given is kept, for the record.
 	if got := f.state(t).Draft.Personas; len(got) != 1 {
 		t.Errorf("personas = %+v; want the answer kept", got)
+	}
+}
+
+// asked runs turns from turn 0 with the designer asking each time, replying
+// each answer in turn; it returns the next turn's index.
+func (f *fixture) asked(t *testing.T, answers ...string) int {
+	t.Helper()
+	for n, answer := range answers {
+		f.turn(t, n)
+		f.designer(t, n, ask)
+		f.reply(t, f.render(t, n, 0), form.ActionAnswer, answer)
+	}
+	return len(answers)
+}
+
+// R1-1 (J9.5): Done writes neither the document nor journeys.json over an
+// edit made while the run waited: the run parks, nothing is written and the
+// edit is kept. Undoing the edit, as the next action says, then resuming,
+// writes them. A write that a stop interrupted goes on when resumed.
+func TestDoneKeepsEditsMadeSinceStart(t *testing.T) {
+	t.Parallel()
+	f := setup(t, nil)
+	n := f.asked(t, "Operator", OptionDone)
+	f.step(t, TurnInputName, "turn", strconv.Itoa(n))
+	doc := filepath.Join(f.worktree, "docs", "journeys.md")
+	writeFile(t, doc, "# My own journeys\n")
+	res := f.step(t, WriteName, "setup", "false")
+	if res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "docs/journeys.md changed since the journey builder started") ||
+		!strings.Contains(res.Outcome.Next, "remove docs/journeys.md if the run found none") {
+		t.Fatalf("write after an edit: %+v; want blocked, naming the edited file", res)
+	}
+	if got := string(mustRead(t, doc)); got != "# My own journeys\n" {
+		t.Errorf("the edit was overwritten: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(f.worktree, "docs", "journeys.json")); err == nil {
+		t.Error("journeys.json was written although the run parked")
+	}
+	// The next action: the run found no document, so remove it, then resume.
+	if err := os.Remove(doc); err != nil {
+		t.Fatal(err)
+	}
+	if res := f.step(t, WriteName, "setup", "false"); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("write once the edit is undone: %+v", res)
+	}
+	// Written already, as by a write a stop interrupted: a resume goes on.
+	if res := f.step(t, WriteName, "setup", "false"); res.Outcome.Status != steps.StatusOK {
+		t.Errorf("write again over its own output: %+v", res)
+	}
+
+	// An edit to journeys.json, which the run started from, also parks it.
+	next := f.rerun(t, "run-2")
+	if err := claimFor(f.worktree, "run-2"); err != nil {
+		t.Fatal(err)
+	}
+	m := next.asked(t, OptionDone)
+	next.step(t, TurnInputName, "turn", strconv.Itoa(m))
+	jsonPath := filepath.Join(f.worktree, "docs", "journeys.json")
+	writeFile(t, jsonPath, string(mustRead(t, jsonPath))+" ")
+	if res := next.step(t, WriteName, "setup", "false"); res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "docs/journeys.json changed") {
+		t.Errorf("write after journeys.json was edited: %+v; want blocked", res)
+	}
+}
+
+// claimFor moves the worktree's claim to the run runID.
+func claimFor(worktree, runID string) error {
+	gitDir, err := claim.GitDir(worktree)
+	if err != nil {
+		return err
+	}
+	if owner, err := claim.Holder(gitDir); err == nil {
+		if _, err := claim.Release(gitDir, owner.RunID); err != nil {
+			return err
+		}
+	}
+	return claim.Take(gitDir, runID)
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// R1-2: journeys.write writes only while its run holds the worktree's claim,
+// in setup mode too: with no claim, or another run's, the run parks and
+// nothing is written.
+func TestWriteNeedsTheClaim(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, holder, setup, next string }{
+		{"setup mode with no claim", "", "true", "without setup=true"},
+		{"another run's claim", "other-run", "false", "prodcaptain rerun run-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t, nil)
+			n := f.asked(t, "Operator", OptionDone)
+			f.step(t, TurnInputName, "turn", strconv.Itoa(n))
+			gitDir, err := claim.GitDir(f.worktree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := claim.Release(gitDir, "run-1"); err != nil {
+				t.Fatal(err)
+			}
+			if tc.holder != "" {
+				if err := claim.Take(gitDir, tc.holder); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res := f.step(t, WriteName, "setup", tc.setup)
+			if res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "not this run") || !strings.Contains(res.Outcome.Next, tc.next) {
+				t.Errorf("write: %+v; want blocked, with %q in the next action", res, tc.next)
+			}
+			if _, err := os.Stat(filepath.Join(f.worktree, "docs", "journeys.md")); err == nil {
+				t.Error("the document was written without the claim")
+			}
+		})
+	}
+}
+
+// R1-3 (J9.5): an ID retired by Back after a confirmed conversion is never
+// given again: a new proposal that gives it is the designer's fault, tried
+// once more, and a draft that holds one is never written.
+func TestConversionKeepsRetiredIDs(t *testing.T) {
+	t.Parallel()
+	f := setup(t, nil)
+	writeFile(t, filepath.Join(f.worktree, "docs", "journeys.md"), "# Journeys\n\n## J1 — Install\n")
+	proposal := `{"question": "Right?", "suggestions": [], "draft": {"personas": [], "journeys": [{"id": "J1", "title": "Install", "persona": null, "trigger": null,
+  "steps": [], "decisions": [], "failures": [], "success": null}], "open_questions": []}}`
+	f.turn(t, 0)
+	f.designer(t, 0, proposal)
+	f.reply(t, f.render(t, 0, 0), form.ActionAnswer, OptionConfirm)
+	f.turn(t, 1)
+	f.designer(t, 1, ask)
+	f.reply(t, f.render(t, 1, 0), form.ActionBack, "")
+	if in := f.turn(t, 2); in["slot"] != "convert" || !slices.Contains(f.state(t).Draft.Retired, "J1") {
+		t.Fatalf("after Back: slot %s, retired %v; want the conversion asked again, J1 retired", in["slot"], f.state(t).Draft.Retired)
+	}
+	f.designer(t, 2, proposal)
+	if res := f.render(t, 2, 0); res.Captures["ok"] != "false" {
+		t.Errorf("a proposal giving the retired J1: %+v; want a retry", res)
+	}
+	if res := f.render(t, 2, 1); res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "retired ID J1") {
+		t.Errorf("the retry giving J1 again: %+v; want the run failed, naming J1", res)
+	}
+
+	// A draft holding a retired ID, however it got there, is never written.
+	s := f.state(t)
+	s.Draft.Journeys = []Journey{{ID: "J1", Title: "Install", Steps: []Step{}, Decisions: []string{}, Failures: []string{}, NextStep: 1}}
+	s.Conversion.Confirmed, s.Done = true, true
+	if err := WriteState(f.runDir, s); err != nil {
+		t.Fatal(err)
+	}
+	if res := f.step(t, WriteName, "setup", "true"); res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "J1 is retired") {
+		t.Errorf("write of a draft holding retired J1: %+v; want it refused", res)
 	}
 }
