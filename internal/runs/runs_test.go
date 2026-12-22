@@ -341,7 +341,7 @@ func TestParkAndResume(t *testing.T) {
 	info, err = Resume(dir, LaunchOptions{Wait: true})
 	wantStatus(t, info, err, Completed)
 	wantOut(t, f, "after\n")
-	if info.Park != nil || !slices.Equal(info.Actions, []string{ActionRerun}) {
+	if info.Park != nil || !slices.Equal(info.Actions, []string{ActionRerun, ActionDelete}) {
 		t.Errorf("completed run: park %+v, actions %v", info.Park, info.Actions)
 	}
 	if closed, err := runlock.IsClosed(dir); !closed || err != nil {
@@ -1669,8 +1669,8 @@ func TestAbandonReleasesClaim(t *testing.T) {
 	if _, err := os.Stat(claim.Dir(gitDir)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the claim folder is still there (%v)", err)
 	}
-	if !slices.Equal(result.Actions, []string{ActionRerun}) {
-		t.Errorf("abandoned run allows %v, want only rerun", result.Actions)
+	if !slices.Equal(result.Actions, []string{ActionRerun, ActionDelete}) {
+		t.Errorf("abandoned run allows %v, want only rerun and delete", result.Actions)
 	}
 	if _, err := Resume(dir, LaunchOptions{Wait: true}); !errors.Is(err, ErrClosed) {
 		t.Errorf("resume of an abandoned run = %v, want ErrClosed", err)

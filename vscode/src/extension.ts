@@ -8,7 +8,7 @@ import * as vscode from 'vscode';
 import { match, Refusal, request, Request, toArgv } from './commandTable';
 import { homeLacksFields, locate, Located, tooOld } from './binary';
 import { coalesce } from './coalesce';
-import { PanelManager, VIEW_TYPE } from './panel';
+import { PanelManager, startedScreen, VIEW_TYPE } from './panel';
 import { parseRoute, Screen, TerminalSpec, terminalSpec } from './router';
 import { CommandFailure, Envelope, Runner } from './runner';
 import { HomeSnapshot, Sidebar, SidebarItem, ViewAction } from './sidebar';
@@ -20,6 +20,24 @@ export interface RunRefresh {
   envelope?: Envelope;
   error?: string;
 }
+
+/** What a sidebar action on several runs did: each run it ran on, skipped or failed. */
+export interface BulkOutcome {
+  action: string;
+  done: string[];
+  skipped: number;
+  failed: { run: string; message: string }[];
+}
+
+/** The verb of each action that asks first, and what the question warns. */
+const ASKS: Record<string, { verb: string; one: (label: string) => string; many: (n: number) => string }> = {
+  abandon: { verb: 'Abandon', one: (l) => `Close ${l} for good? Abandon can't be undone.`, many: (n) => `Abandon ${n} runs for good? Abandon can't be undone.` },
+  delete: {
+    verb: 'Delete',
+    one: (l) => `Delete the folder of ${l}? This can't be undone. Git and GitHub keep what it delivered.`,
+    many: (n) => `Delete ${n} runs' folders? This can't be undone. Git and GitHub keep what they delivered.`,
+  },
+};
 
 /** What activate returns: the shim's parts, for the integration tests. */
 export interface Api {
@@ -40,6 +58,8 @@ export interface Api {
   readonly homeReadsFinished: number;
   /** Fires after each read of `home --json` for the sidebar, with its start number. */
   readonly onDidReadHome: vscode.Event<number>;
+  /** Asks the operator to confirm, answering whether they chose action; the tests replace it. */
+  confirm(message: string, action: string): Promise<boolean>;
 }
 
 class Shim implements Api {
@@ -81,13 +101,18 @@ class Shim implements Api {
     return this.located;
   }
 
+  /** A modal warning with action as its one choice: true only when the operator picks it. */
+  async confirm(message: string, action: string): Promise<boolean> {
+    return (await vscode.window.showWarningMessage(message, { modal: true }, action)) === action;
+  }
+
   log(message: string): void {
     this.output.appendLine(message);
   }
 
   activate(): void {
     const ctx = this.context;
-    this.sidebar.view = vscode.window.createTreeView('prodcaptain.sidebar', { treeDataProvider: this.sidebar });
+    this.sidebar.view = vscode.window.createTreeView('prodcaptain.sidebar', { treeDataProvider: this.sidebar, canSelectMany: this.sidebar.canSelectMany });
     ctx.subscriptions.push(
       this.output,
       this.sidebar.view,
@@ -110,10 +135,11 @@ class Shim implements Api {
       this.command('prodcaptain.restartWatch', () => this.watch?.restartNow()),
       this.command('prodcaptain.openRun', (item: SidebarItem) => this.panel.show(parseRoute({ screen: 'run', runId: item?.run_id }))),
       this.command('prodcaptain.startWorkflow', (item: SidebarItem) => this.itemAction(item, 'run')),
-      this.command('prodcaptain.stop', (item: SidebarItem) => this.itemAction(item, 'stop')),
+      this.command('prodcaptain.stop', (item: SidebarItem, selected?: SidebarItem[]) => this.runsAction(item, selected, 'stop')),
       this.command('prodcaptain.resume', (item: SidebarItem) => this.itemAction(item, 'resume')),
       this.command('prodcaptain.rerun', (item: SidebarItem) => this.itemAction(item, 'rerun')),
-      this.command('prodcaptain.abandon', (item: SidebarItem) => this.itemAction(item, 'abandon')),
+      this.command('prodcaptain.abandon', (item: SidebarItem, selected?: SidebarItem[]) => this.runsAction(item, selected, 'abandon')),
+      this.command('prodcaptain.delete', (item: SidebarItem, selected?: SidebarItem[]) => this.runsAction(item, selected, 'delete')),
       { dispose: () => this.watch?.dispose() },
     );
     void this.setUp();
@@ -377,11 +403,66 @@ class Shim implements Api {
     this.panel.show({ screen });
   }
 
+  /**
+   * Runs the action with this ID on the runs selected in the sidebar: VS Code
+   * gives the item clicked and, when it is one of several selected, all of
+   * them. One item is itemAction. For several, each run whose Go-listed
+   * actions allow it gets its own command, the others are skipped and
+   * counted, and abandon or delete asks once for them all. A run that fails
+   * doesn't stop the others.
+   */
+  private async runsAction(item: SidebarItem | undefined, selected: SidebarItem[] | undefined, id: string): Promise<BulkOutcome | undefined> {
+    const targets = item && selected && selected.length > 1 && selected.some((s) => s.id === item.id) ? selected : undefined;
+    if (!targets) {
+      await this.itemAction(item, id);
+      return undefined;
+    }
+    const allowed = targets.flatMap((t) => {
+      const a = t.kind === 'run' ? t.actions?.find((x) => x.id === id) : undefined;
+      return a ? [{ item: t, action: a }] : [];
+    });
+    const outcome: BulkOutcome = { action: id, done: [], skipped: targets.length - allowed.length, failed: [] };
+    if (allowed.length === 0) {
+      throw new Refusal(`none of the ${targets.length} selected items allows ${id}`);
+    }
+    const ask = ASKS[id];
+    const skipped = outcome.skipped ? ` ${outcome.skipped} selected ${outcome.skipped === 1 ? "item doesn't" : "items don't"} allow it and ${outcome.skipped === 1 ? 'is' : 'are'} skipped.` : '';
+    if (ask && !(await this.confirm(`${ask.many(allowed.length)}${skipped}`, ask.verb))) {
+      return outcome;
+    }
+    for (const { item: t, action } of allowed) {
+      const run = t.run_id ?? t.label;
+      try {
+        const env = await this.act(match(action.argv, {}));
+        if (env.error) {
+          outcome.failed.push({ run, message: env.error.message });
+        } else {
+          outcome.done.push(run);
+          if (id === 'delete') {
+            this.panel.runDeleted(t.run_id);
+          }
+        }
+      } catch (e) {
+        outcome.failed.push({ run, message: (e as Error).message });
+      }
+    }
+    const summary = `ProdCaptain: ${id} ran on ${outcome.done.length} of ${targets.length} selected runs${outcome.skipped ? `, ${outcome.skipped} skipped` : ''}${outcome.failed.length ? `, ${outcome.failed.length} failed` : ''}.`;
+    this.log(`${summary} ${outcome.failed.map((f) => `${f.run}: ${f.message}`).join('; ')}`);
+    void (outcome.failed.length ? vscode.window.showErrorMessage(summary) : vscode.window.showInformationMessage(summary));
+    return outcome;
+  }
+
   /** Runs the action with this ID that Go gave the item; it has none otherwise. */
   private async itemAction(item: SidebarItem | undefined, id: string): Promise<void> {
     const a: ViewAction | undefined = item?.actions?.find((x) => x.id === id);
     if (!a) {
       throw new Refusal(`this item allows no ${id}`);
+    }
+    // Abandon closes the run for good, and delete removes its folder, so
+    // each asks once more, as the Run screen does.
+    const ask = ASKS[id];
+    if (ask && !(await this.confirm(ask.one(item?.label ?? 'this run'), ask.verb))) {
+      return;
     }
     const params: Record<string, string> = {};
     for (const p of a.params ?? []) {
@@ -398,7 +479,18 @@ class Shim implements Api {
         params[p.name] = value;
       }
     }
-    await this.act(match(a.argv, params));
+    const env = await this.act(match(a.argv, params));
+    if (env.error) {
+      return;
+    }
+    if (id === 'delete') {
+      this.panel.runDeleted(item?.run_id);
+    }
+    // A journey-builder run started here opens on its Journey builder screen,
+    // as one started from the panel does (J9.1).
+    if ((id === 'run' || id === 'rerun') && env.run_id && startedScreen(env) === 'journeys') {
+      this.panel.show({ screen: 'journeys', runId: env.run_id });
+    }
   }
 }
 

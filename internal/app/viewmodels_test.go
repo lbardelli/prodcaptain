@@ -944,7 +944,7 @@ func checkGraphFixture(t *testing.T, state string) {
 		"blocked": {"resume", "stop", "abandon"}, "quota": {"resume", "stop", "abandon"},
 		"terminal": {"resume", "stop", "abandon"}, "stopped": {"resume", "rerun", "abandon"}, "stopped-terminal": {"resume", "rerun", "abandon"},
 		"failed": {"resume", "rerun", "abandon"}, "failed-terminal": {"resume", "rerun", "abandon"},
-		"completed": {"rerun"}, "abandoned": {"rerun"},
+		"completed": {"rerun", "delete"}, "abandoned": {"rerun", "delete"},
 	}[state]
 	if !slices.Equal(d.Result.Actions, wantActions) {
 		t.Errorf("status-%s.json allows %v, want %v", state, d.Result.Actions, wantActions)

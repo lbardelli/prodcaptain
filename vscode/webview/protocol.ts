@@ -156,6 +156,8 @@ export interface RunView {
   /** A journey-builder run's journey graph, as its last answer left it. */
   journeys?: JourneyGraph;
   summary?: {
+    /** The pull request the run opened, once its summary is written. */
+    pr?: { number: number; url: string } | null;
     handoff?: { summary: string; db_changes?: string[]; operator_actions?: string[] };
     answer?: { path: string; document: unknown };
   };

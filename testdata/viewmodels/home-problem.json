@@ -626,414 +626,468 @@
         "actions": [],
         "children": [
           {
-            "id": "run:run-journeys",
-            "label": "journey-builder at turns/ask",
-            "kind": "run",
-            "status": "form",
-            "run_id": "run-journeys",
-            "actions": [
+            "id": "runs:waiting",
+            "label": "Waiting for you (6)",
+            "kind": "group",
+            "actions": [],
+            "children": [
               {
-                "id": "answer",
-                "argv": [
-                  "answer",
-                  "run-journeys"
-                ],
-                "params": [
+                "id": "run:run-journeys",
+                "label": "journey-builder at turns/ask",
+                "kind": "run",
+                "status": "form",
+                "run_id": "run-journeys",
+                "actions": [
                   {
-                    "name": "answer",
-                    "required": true
+                    "id": "answer",
+                    "argv": [
+                      "answer",
+                      "run-journeys"
+                    ],
+                    "params": [
+                      {
+                        "name": "answer",
+                        "required": true
+                      }
+                    ]
+                  },
+                  {
+                    "id": "resume",
+                    "argv": [
+                      "resume",
+                      "run-journeys"
+                    ]
+                  },
+                  {
+                    "id": "stop",
+                    "argv": [
+                      "stop",
+                      "run-journeys"
+                    ]
+                  },
+                  {
+                    "id": "abandon",
+                    "argv": [
+                      "abandon",
+                      "run-journeys"
+                    ]
                   }
                 ]
               },
               {
-                "id": "resume",
-                "argv": [
-                  "resume",
-                  "run-journeys"
-                ]
-              },
-              {
-                "id": "stop",
-                "argv": [
-                  "stop",
-                  "run-journeys"
-                ]
-              },
-              {
-                "id": "abandon",
-                "argv": [
-                  "abandon",
-                  "run-journeys"
-                ]
-              }
-            ]
-          },
-          {
-            "id": "run:run-abandoned",
-            "label": "develop-issue at review/select",
-            "kind": "run",
-            "status": "abandoned",
-            "run_id": "run-abandoned",
-            "actions": [
-              {
-                "id": "rerun",
-                "argv": [
-                  "rerun",
-                  "run-abandoned"
-                ]
-              }
-            ]
-          },
-          {
-            "id": "run:run-completed",
-            "label": "develop-issue at implement",
-            "kind": "run",
-            "status": "completed",
-            "run_id": "run-completed",
-            "actions": [
-              {
-                "id": "rerun",
-                "argv": [
-                  "rerun",
-                  "run-completed"
-                ]
-              }
-            ]
-          },
-          {
-            "id": "run:run-failed-terminal",
-            "label": "interactive-flow at discuss",
-            "kind": "run",
-            "status": "failed",
-            "run_id": "run-failed-terminal",
-            "actions": [
-              {
-                "id": "resume",
-                "argv": [
-                  "resume",
-                  "run-failed-terminal"
-                ]
-              },
-              {
-                "id": "rerun",
-                "argv": [
-                  "rerun",
-                  "run-failed-terminal"
-                ]
-              },
-              {
-                "id": "abandon",
-                "argv": [
-                  "abandon",
-                  "run-failed-terminal"
-                ]
-              }
-            ]
-          },
-          {
-            "id": "run:run-failed",
-            "label": "develop-issue at review/select",
-            "kind": "run",
-            "status": "failed",
-            "run_id": "run-failed",
-            "actions": [
-              {
-                "id": "resume",
-                "argv": [
-                  "resume",
-                  "run-failed"
-                ]
-              },
-              {
-                "id": "rerun",
-                "argv": [
-                  "rerun",
-                  "run-failed"
-                ]
-              },
-              {
-                "id": "abandon",
-                "argv": [
-                  "abandon",
-                  "run-failed"
-                ]
-              }
-            ]
-          },
-          {
-            "id": "run:run-stopped-terminal",
-            "label": "interactive-flow at discuss",
-            "kind": "run",
-            "status": "stopped",
-            "run_id": "run-stopped-terminal",
-            "actions": [
-              {
-                "id": "resume",
-                "argv": [
-                  "resume",
-                  "run-stopped-terminal"
-                ]
-              },
-              {
-                "id": "rerun",
-                "argv": [
-                  "rerun",
-                  "run-stopped-terminal"
-                ]
-              },
-              {
-                "id": "abandon",
-                "argv": [
-                  "abandon",
-                  "run-stopped-terminal"
-                ]
-              }
-            ]
-          },
-          {
-            "id": "run:run-stopped",
-            "label": "develop-issue at review/select",
-            "kind": "run",
-            "status": "stopped",
-            "run_id": "run-stopped",
-            "actions": [
-              {
-                "id": "resume",
-                "argv": [
-                  "resume",
-                  "run-stopped"
-                ]
-              },
-              {
-                "id": "rerun",
-                "argv": [
-                  "rerun",
-                  "run-stopped"
-                ]
-              },
-              {
-                "id": "abandon",
-                "argv": [
-                  "abandon",
-                  "run-stopped"
-                ]
-              }
-            ]
-          },
-          {
-            "id": "run:run-quota",
-            "label": "develop-issue at implement",
-            "kind": "run",
-            "status": "quota",
-            "run_id": "run-quota",
-            "actions": [
-              {
-                "id": "resume",
-                "argv": [
-                  "resume",
-                  "run-quota"
-                ]
-              },
-              {
-                "id": "stop",
-                "argv": [
-                  "stop",
-                  "run-quota"
-                ]
-              },
-              {
-                "id": "abandon",
-                "argv": [
-                  "abandon",
-                  "run-quota"
-                ]
-              }
-            ]
-          },
-          {
-            "id": "run:run-blocked",
-            "label": "develop-issue at implement",
-            "kind": "run",
-            "status": "blocked",
-            "run_id": "run-blocked",
-            "actions": [
-              {
-                "id": "resume",
-                "argv": [
-                  "resume",
-                  "run-blocked"
-                ]
-              },
-              {
-                "id": "stop",
-                "argv": [
-                  "stop",
-                  "run-blocked"
-                ]
-              },
-              {
-                "id": "abandon",
-                "argv": [
-                  "abandon",
-                  "run-blocked"
-                ]
-              }
-            ]
-          },
-          {
-            "id": "run:run-terminal",
-            "label": "interactive-flow at discuss",
-            "kind": "run",
-            "status": "terminal",
-            "run_id": "run-terminal",
-            "actions": [
-              {
-                "id": "resume",
-                "argv": [
-                  "resume",
-                  "run-terminal"
-                ]
-              },
-              {
-                "id": "stop",
-                "argv": [
-                  "stop",
-                  "run-terminal"
-                ]
-              },
-              {
-                "id": "abandon",
-                "argv": [
-                  "abandon",
-                  "run-terminal"
-                ]
-              }
-            ]
-          },
-          {
-            "id": "run:run-form",
-            "label": "develop-issue at implement",
-            "kind": "run",
-            "status": "form",
-            "run_id": "run-form",
-            "actions": [
-              {
-                "id": "answer",
-                "argv": [
-                  "answer",
-                  "run-form"
-                ],
-                "params": [
+                "id": "run:run-quota",
+                "label": "develop-issue at implement",
+                "kind": "run",
+                "status": "quota",
+                "run_id": "run-quota",
+                "actions": [
                   {
-                    "name": "answer",
-                    "required": true
+                    "id": "resume",
+                    "argv": [
+                      "resume",
+                      "run-quota"
+                    ]
+                  },
+                  {
+                    "id": "stop",
+                    "argv": [
+                      "stop",
+                      "run-quota"
+                    ]
+                  },
+                  {
+                    "id": "abandon",
+                    "argv": [
+                      "abandon",
+                      "run-quota"
+                    ]
                   }
                 ]
               },
               {
-                "id": "resume",
-                "argv": [
-                  "resume",
-                  "run-form"
+                "id": "run:run-blocked",
+                "label": "develop-issue at implement",
+                "kind": "run",
+                "status": "blocked",
+                "run_id": "run-blocked",
+                "actions": [
+                  {
+                    "id": "resume",
+                    "argv": [
+                      "resume",
+                      "run-blocked"
+                    ]
+                  },
+                  {
+                    "id": "stop",
+                    "argv": [
+                      "stop",
+                      "run-blocked"
+                    ]
+                  },
+                  {
+                    "id": "abandon",
+                    "argv": [
+                      "abandon",
+                      "run-blocked"
+                    ]
+                  }
                 ]
               },
               {
-                "id": "stop",
-                "argv": [
-                  "stop",
-                  "run-form"
+                "id": "run:run-terminal",
+                "label": "interactive-flow at discuss",
+                "kind": "run",
+                "status": "terminal",
+                "run_id": "run-terminal",
+                "actions": [
+                  {
+                    "id": "resume",
+                    "argv": [
+                      "resume",
+                      "run-terminal"
+                    ]
+                  },
+                  {
+                    "id": "stop",
+                    "argv": [
+                      "stop",
+                      "run-terminal"
+                    ]
+                  },
+                  {
+                    "id": "abandon",
+                    "argv": [
+                      "abandon",
+                      "run-terminal"
+                    ]
+                  }
                 ]
               },
               {
-                "id": "abandon",
-                "argv": [
-                  "abandon",
-                  "run-form"
+                "id": "run:run-form",
+                "label": "develop-issue at implement",
+                "kind": "run",
+                "status": "form",
+                "run_id": "run-form",
+                "actions": [
+                  {
+                    "id": "answer",
+                    "argv": [
+                      "answer",
+                      "run-form"
+                    ],
+                    "params": [
+                      {
+                        "name": "answer",
+                        "required": true
+                      }
+                    ]
+                  },
+                  {
+                    "id": "resume",
+                    "argv": [
+                      "resume",
+                      "run-form"
+                    ]
+                  },
+                  {
+                    "id": "stop",
+                    "argv": [
+                      "stop",
+                      "run-form"
+                    ]
+                  },
+                  {
+                    "id": "abandon",
+                    "argv": [
+                      "abandon",
+                      "run-form"
+                    ]
+                  }
+                ]
+              },
+              {
+                "id": "run:run-approval",
+                "label": "develop-issue at review/select",
+                "kind": "run",
+                "status": "approval",
+                "run_id": "run-approval",
+                "actions": [
+                  {
+                    "id": "approve",
+                    "argv": [
+                      "approve",
+                      "run-approval",
+                      "--sha256",
+                      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    ]
+                  },
+                  {
+                    "id": "resume",
+                    "argv": [
+                      "resume",
+                      "run-approval"
+                    ]
+                  },
+                  {
+                    "id": "stop",
+                    "argv": [
+                      "stop",
+                      "run-approval"
+                    ]
+                  },
+                  {
+                    "id": "abandon",
+                    "argv": [
+                      "abandon",
+                      "run-approval"
+                    ]
+                  }
                 ]
               }
             ]
           },
           {
-            "id": "run:run-approval",
-            "label": "develop-issue at review/select",
-            "kind": "run",
-            "status": "approval",
-            "run_id": "run-approval",
-            "actions": [
+            "id": "runs:running",
+            "label": "Running (1)",
+            "kind": "group",
+            "actions": [],
+            "children": [
               {
-                "id": "approve",
-                "argv": [
-                  "approve",
-                  "run-approval",
-                  "--sha256",
-                  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                ]
-              },
-              {
-                "id": "resume",
-                "argv": [
-                  "resume",
-                  "run-approval"
-                ]
-              },
-              {
-                "id": "stop",
-                "argv": [
-                  "stop",
-                  "run-approval"
-                ]
-              },
-              {
-                "id": "abandon",
-                "argv": [
-                  "abandon",
-                  "run-approval"
+                "id": "run:run-running",
+                "label": "develop-issue at implement",
+                "kind": "run",
+                "status": "running",
+                "run_id": "run-running",
+                "actions": [
+                  {
+                    "id": "stop",
+                    "argv": [
+                      "stop",
+                      "run-running"
+                    ]
+                  }
                 ]
               }
             ]
           },
           {
-            "id": "run:run-interrupted",
-            "label": "develop-issue at checks/repair",
-            "kind": "run",
-            "status": "interrupted",
-            "run_id": "run-interrupted",
-            "actions": [
+            "id": "runs:stopped",
+            "label": "Stopped or failed (5)",
+            "kind": "group",
+            "actions": [],
+            "children": [
               {
-                "id": "resume",
-                "argv": [
-                  "resume",
-                  "run-interrupted"
+                "id": "run:run-failed-terminal",
+                "label": "interactive-flow at discuss",
+                "kind": "run",
+                "status": "failed",
+                "run_id": "run-failed-terminal",
+                "actions": [
+                  {
+                    "id": "resume",
+                    "argv": [
+                      "resume",
+                      "run-failed-terminal"
+                    ]
+                  },
+                  {
+                    "id": "rerun",
+                    "argv": [
+                      "rerun",
+                      "run-failed-terminal"
+                    ]
+                  },
+                  {
+                    "id": "abandon",
+                    "argv": [
+                      "abandon",
+                      "run-failed-terminal"
+                    ]
+                  }
                 ]
               },
               {
-                "id": "stop",
-                "argv": [
-                  "stop",
-                  "run-interrupted"
+                "id": "run:run-failed",
+                "label": "develop-issue at review/select",
+                "kind": "run",
+                "status": "failed",
+                "run_id": "run-failed",
+                "actions": [
+                  {
+                    "id": "resume",
+                    "argv": [
+                      "resume",
+                      "run-failed"
+                    ]
+                  },
+                  {
+                    "id": "rerun",
+                    "argv": [
+                      "rerun",
+                      "run-failed"
+                    ]
+                  },
+                  {
+                    "id": "abandon",
+                    "argv": [
+                      "abandon",
+                      "run-failed"
+                    ]
+                  }
                 ]
               },
               {
-                "id": "abandon",
-                "argv": [
-                  "abandon",
-                  "run-interrupted"
+                "id": "run:run-stopped-terminal",
+                "label": "interactive-flow at discuss",
+                "kind": "run",
+                "status": "stopped",
+                "run_id": "run-stopped-terminal",
+                "actions": [
+                  {
+                    "id": "resume",
+                    "argv": [
+                      "resume",
+                      "run-stopped-terminal"
+                    ]
+                  },
+                  {
+                    "id": "rerun",
+                    "argv": [
+                      "rerun",
+                      "run-stopped-terminal"
+                    ]
+                  },
+                  {
+                    "id": "abandon",
+                    "argv": [
+                      "abandon",
+                      "run-stopped-terminal"
+                    ]
+                  }
+                ]
+              },
+              {
+                "id": "run:run-stopped",
+                "label": "develop-issue at review/select",
+                "kind": "run",
+                "status": "stopped",
+                "run_id": "run-stopped",
+                "actions": [
+                  {
+                    "id": "resume",
+                    "argv": [
+                      "resume",
+                      "run-stopped"
+                    ]
+                  },
+                  {
+                    "id": "rerun",
+                    "argv": [
+                      "rerun",
+                      "run-stopped"
+                    ]
+                  },
+                  {
+                    "id": "abandon",
+                    "argv": [
+                      "abandon",
+                      "run-stopped"
+                    ]
+                  }
+                ]
+              },
+              {
+                "id": "run:run-interrupted",
+                "label": "develop-issue at checks/repair",
+                "kind": "run",
+                "status": "interrupted",
+                "run_id": "run-interrupted",
+                "actions": [
+                  {
+                    "id": "resume",
+                    "argv": [
+                      "resume",
+                      "run-interrupted"
+                    ]
+                  },
+                  {
+                    "id": "stop",
+                    "argv": [
+                      "stop",
+                      "run-interrupted"
+                    ]
+                  },
+                  {
+                    "id": "abandon",
+                    "argv": [
+                      "abandon",
+                      "run-interrupted"
+                    ]
+                  }
                 ]
               }
             ]
           },
           {
-            "id": "run:run-running",
-            "label": "develop-issue at implement",
-            "kind": "run",
-            "status": "running",
-            "run_id": "run-running",
-            "actions": [
+            "id": "runs:completed",
+            "label": "Completed (1)",
+            "kind": "group",
+            "actions": [],
+            "children": [
               {
-                "id": "stop",
-                "argv": [
-                  "stop",
-                  "run-running"
+                "id": "run:run-completed",
+                "label": "develop-issue at implement",
+                "kind": "run",
+                "status": "completed",
+                "run_id": "run-completed",
+                "actions": [
+                  {
+                    "id": "rerun",
+                    "argv": [
+                      "rerun",
+                      "run-completed"
+                    ]
+                  },
+                  {
+                    "id": "delete",
+                    "argv": [
+                      "delete",
+                      "run-completed"
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "runs:abandoned",
+            "label": "Abandoned (1)",
+            "kind": "group",
+            "actions": [],
+            "children": [
+              {
+                "id": "run:run-abandoned",
+                "label": "develop-issue at review/select",
+                "kind": "run",
+                "status": "abandoned",
+                "run_id": "run-abandoned",
+                "actions": [
+                  {
+                    "id": "rerun",
+                    "argv": [
+                      "rerun",
+                      "run-abandoned"
+                    ]
+                  },
+                  {
+                    "id": "delete",
+                    "argv": [
+                      "delete",
+                      "run-abandoned"
+                    ]
+                  }
                 ]
               }
             ]

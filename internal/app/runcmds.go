@@ -28,13 +28,14 @@ import (
 
 const runUsage = `usage:
   prodcaptain run <workflow> [<param>=<value>...] [--wait] [--foreground] [--json]
-  prodcaptain runs [--json]
+  prodcaptain runs [--status <status>[,<status>...]] [--json]
   prodcaptain status <run> [--follow] [--graph] [--json]
   prodcaptain stop <run> [--json]
   prodcaptain resume <run> [--from <node>] [--role <role> [--provider <claude|codex>] [--model <model>]] [--account <n>] [--wait] [--foreground] [--json]
   prodcaptain resume <run> --attach [--json]   (in a terminal: runs the interactive step the run waits at)
   prodcaptain rerun <run> [--wait] [--foreground] [--json]
-  prodcaptain abandon <run> [--json]`
+  prodcaptain abandon <run> [--json]
+  prodcaptain delete <run> [--json]   (removes the folder of an abandoned or completed run)`
 
 // runFlags are the arguments of a run command: its words and its options.
 type runFlags struct {
@@ -46,8 +47,8 @@ type runFlags struct {
 }
 
 // valueFlags are the run options that take a value, as --name <value> or
-// --name=<value>.
-var valueFlags = []string{"--from", "--role", "--provider", "--model", "--account"}
+// --name=<value>. Only runs takes --status.
+var valueFlags = []string{"--from", "--role", "--provider", "--model", "--account", "--status"}
 
 // parseRunFlags reads args, refusing an option the command doesn't take.
 func parseRunFlags(cmd string, args []string, allowed ...string) (runFlags, error) {
@@ -105,14 +106,33 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 		}
 		return a.runStart(home, f)
 	case "runs":
-		f, err := parseRunFlags(cmd, args)
+		f, err := parseRunFlags(cmd, args, "--status")
 		if err != nil {
 			return nil, err
 		}
 		if len(f.words) != 0 {
 			return nil, errf(KindInvalidInput, "runs takes no arguments")
 		}
-		return a.runList(home)
+		statuses, err := statusFilter(f.values["--status"])
+		if err != nil {
+			return nil, err
+		}
+		return a.runList(home, statuses)
+	case "delete":
+		f, err := parseRunFlags(cmd, args)
+		if err != nil {
+			return nil, err
+		}
+		if len(f.words) != 1 {
+			return nil, errf(KindInvalidInput, "delete needs one run ID\n%s", runUsage)
+		}
+		a.runID = f.words[0]
+		info, err := runs.Delete(home, a.runID)
+		if err != nil {
+			return nil, runError(err, a.runID)
+		}
+		a.text("run %s (%s, %s) is deleted: its folder %s is removed", info.ID, info.Workflow, info.Status, info.Dir)
+		return deletedRun{RunID: info.ID, Workflow: info.Workflow, Status: info.Status, Dir: info.Dir, Deleted: true}, nil
 	}
 
 	allowed := map[string][]string{
@@ -439,18 +459,59 @@ func (a *app) prerequisites(home string) func(string, string, []string) ([]runs.
 }
 
 // runList runs `prodcaptain runs`.
-func (a *app) runList(home string) (any, error) {
-	list, err := runs.List(home)
+func (a *app) runList(home string, statuses []string) (any, error) {
+	all, err := runs.List(home)
 	if err != nil {
 		return nil, err
 	}
-	if len(list) == 0 {
+	list := all
+	if statuses != nil {
+		list = []runs.Info{}
+		for _, i := range all {
+			if slices.Contains(statuses, i.Status) {
+				list = append(list, i)
+			}
+		}
+	}
+	switch {
+	case len(all) == 0:
 		a.text("no runs yet")
+	case len(list) == 0:
+		a.text("no run is %s", strings.Join(statuses, " or "))
 	}
 	for _, i := range list {
 		a.text("%s  %-11s %s (%s)%s", i.ID, i.Status, i.Workflow, i.Project, atStep(i))
 	}
 	return list, nil
+}
+
+// statusFilter reads runs' --status: statuses separated by commas, each one
+// a run shows. No --status is nil, every run.
+func statusFilter(value string) ([]string, error) {
+	if value == "" {
+		return nil, nil
+	}
+	valid := runs.Statuses()
+	var out []string
+	for _, s := range strings.Split(value, ",") {
+		s = strings.TrimSpace(s)
+		if !slices.Contains(valid, s) {
+			return nil, errf(KindInvalidInput, "runs --status takes %s, not %q", strings.Join(valid, ", "), s)
+		}
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+// deletedRun is what delete answers: the run it deleted, as it was.
+type deletedRun struct {
+	RunID    string `json:"run_id"`
+	Workflow string `json:"workflow"`
+	Status   string `json:"status"`
+	Dir      string `json:"dir"`
+	Deleted  bool   `json:"deleted"`
 }
 
 // runView is what status shows: the run, its pins, its snapshot's manifest
@@ -494,6 +555,9 @@ func (a *app) showRun(info runs.Info, dir string) (runView, error) {
 		return runView{}, err
 	}
 	view.Summary = &summary
+	if pr := summary.PR; pr != nil {
+		a.text("  pull request: #%d %s", pr.Number, pr.URL)
+	}
 	if h := summary.Handoff; h != nil {
 		a.text("  output: %s", h.Summary)
 		for _, c := range h.DBChanges {
@@ -557,8 +621,12 @@ func runError(err error, id string) error {
 	switch {
 	case errors.Is(err, runs.ErrNotFound):
 		return &Error{Kind: KindRunNotFound, Message: err.Error(), Next: "prodcaptain runs"}
-	case errors.Is(err, runs.ErrRunning), errors.Is(err, runs.ErrActive):
+	case errors.Is(err, runs.ErrRunning), errors.Is(err, runs.ErrActive), errors.Is(err, runs.ErrProcessesLeft):
 		return &Error{Kind: KindRunActive, Message: err.Error(), Next: "prodcaptain stop " + id}
+	case errors.Is(err, runs.ErrNotClosed):
+		return &Error{Kind: KindRunActive, Message: err.Error(), Next: "prodcaptain abandon " + id}
+	case errors.Is(err, runs.ErrClaimHeld):
+		return &Error{Kind: KindRunActive, Message: err.Error(), Next: "wait for those processes to end, or end them, then prodcaptain delete " + id}
 	case errors.Is(err, runs.ErrClosed):
 		return &Error{Kind: KindRunClosed, Message: err.Error(), Next: "prodcaptain rerun " + id}
 	case errors.Is(err, runs.ErrCompleted):

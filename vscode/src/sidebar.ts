@@ -39,6 +39,8 @@ export class Sidebar implements vscode.TreeDataProvider<SidebarItem> {
   private readonly changed = new vscode.EventEmitter<SidebarItem | undefined>();
   readonly onDidChangeTreeData = this.changed.event;
   view: vscode.TreeView<SidebarItem> | undefined;
+  /** Several runs may be selected, so stop, abandon and delete act on them all. */
+  readonly canSelectMany = true;
 
   /** Shows a new snapshot, or a message when there is no tree to show. */
   update(home: HomeSnapshot | undefined, message?: string): void {

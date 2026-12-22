@@ -55,7 +55,8 @@
       { "command": "prodcaptain.stop", "title": "Stop", "category": "ProdCaptain", "icon": "$(debug-stop)" },
       { "command": "prodcaptain.resume", "title": "Resume", "category": "ProdCaptain", "icon": "$(debug-continue)" },
       { "command": "prodcaptain.rerun", "title": "Re-run", "category": "ProdCaptain", "icon": "$(debug-restart)" },
-      { "command": "prodcaptain.abandon", "title": "Abandon", "category": "ProdCaptain", "icon": "$(trash)" }
+      { "command": "prodcaptain.abandon", "title": "Abandon", "category": "ProdCaptain", "icon": "$(circle-slash)" },
+      { "command": "prodcaptain.delete", "title": "Delete", "category": "ProdCaptain", "icon": "$(trash)" }
     ],
     "menus": {
       "commandPalette": [
@@ -64,7 +65,8 @@
         { "command": "prodcaptain.stop", "when": "false" },
         { "command": "prodcaptain.resume", "when": "false" },
         { "command": "prodcaptain.rerun", "when": "false" },
-        { "command": "prodcaptain.abandon", "when": "false" }
+        { "command": "prodcaptain.abandon", "when": "false" },
+        { "command": "prodcaptain.delete", "when": "false" }
       ],
       "view/title": [
         { "command": "prodcaptain.refresh", "when": "view == prodcaptain.sidebar", "group": "navigation" }
@@ -74,7 +76,11 @@
         { "command": "prodcaptain.stop", "when": "view == prodcaptain.sidebar && viewItem =~ /:stop:/", "group": "inline" },
         { "command": "prodcaptain.resume", "when": "view == prodcaptain.sidebar && viewItem =~ /:resume:/", "group": "inline" },
         { "command": "prodcaptain.rerun", "when": "view == prodcaptain.sidebar && viewItem =~ /:rerun:/", "group": "inline" },
-        { "command": "prodcaptain.abandon", "when": "view == prodcaptain.sidebar && viewItem =~ /:abandon:/", "group": "inline" }
+        { "command": "prodcaptain.abandon", "when": "view == prodcaptain.sidebar && viewItem =~ /:abandon:/", "group": "inline" },
+        { "command": "prodcaptain.delete", "when": "view == prodcaptain.sidebar && viewItem =~ /:delete:/", "group": "inline" },
+        { "command": "prodcaptain.stop", "when": "view == prodcaptain.sidebar && viewItem =~ /:stop:/", "group": "runs@1" },
+        { "command": "prodcaptain.abandon", "when": "view == prodcaptain.sidebar && viewItem =~ /:abandon:/", "group": "runs@2" },
+        { "command": "prodcaptain.delete", "when": "view == prodcaptain.sidebar && viewItem =~ /:delete:/", "group": "runs@3" }
       ]
     }
   },

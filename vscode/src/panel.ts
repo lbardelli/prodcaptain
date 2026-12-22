@@ -6,7 +6,7 @@
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import { Refusal } from './commandTable';
-import { messageId, parseMessage, parseRoute, Route, snapshotRequest } from './router';
+import { messageId, parseMessage, parseRoute, Route, Screen, snapshotRequest } from './router';
 import { Envelope } from './runner';
 import type { Request } from './commandTable';
 
@@ -46,6 +46,15 @@ function startOf(r: Request): string | undefined {
     default:
       return undefined;
   }
+}
+
+/**
+ * The screen a run started from the extension opens on: a journey-builder
+ * run on its Journey builder screen, where its first question shows beside
+ * the journey graph (J9.1), any other run on its canvas.
+ */
+export function startedScreen(envelope: Envelope): Screen {
+  return (envelope.result as { workflow?: unknown } | undefined)?.workflow === 'journey-builder' ? 'journeys' : 'run';
 }
 
 /** The id field of an outcome: the action's id, or nothing. */
@@ -122,6 +131,25 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     this.attach(panel);
   }
 
+  /**
+   * A run was deleted, from this panel or the sidebar: a screen on it has
+   * nothing left to show, so it goes back to Home.
+   */
+  runDeleted(runId: string | undefined): void {
+    if (this.leaveDeleted(runId)) {
+      void this.refresh();
+    }
+  }
+
+  /** Sends the route Home when it shows the deleted run, and says whether it did. */
+  private leaveDeleted(runId: string | undefined): boolean {
+    if (runId === undefined || this.route.runId !== runId) {
+      return false;
+    }
+    this.route = { screen: 'home' };
+    return true;
+  }
+
   /** Reads the current route again, when watch says something changed. */
   async refresh(): Promise<void> {
     if (this.panel) {
@@ -171,10 +199,14 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
           const from = this.route;
           const envelope = await this.host.act(msg.request).finally(() => this.starting.delete(start ?? ''));
           await this.post({ type: 'result', envelope, ...withId(msg.id) });
-          // A new run opens on its canvas, unless the operator has gone to
+          // A deleted run has no screen left: a screen on it goes back to Home.
+          if (msg.request.spec.id === 'delete' && !envelope.error) {
+            this.leaveDeleted(msg.request.values.run);
+          }
+          // A new run opens on its screen, unless the operator has gone to
           // another screen meanwhile.
           if (start !== undefined && !envelope.error && envelope.run_id && this.route === from) {
-            this.route = parseRoute({ screen: 'run', runId: envelope.run_id });
+            this.route = parseRoute({ screen: startedScreen(envelope), runId: envelope.run_id });
           }
         } catch (e) {
           await this.post({ type: 'failed', message: (e as Error).message, ...withId(msg.id) });
@@ -221,7 +253,16 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     const route = this.route;
     let m: PanelMessage;
     try {
-      m = { type: 'snapshot', route, envelope: await this.host.read(snapshotRequest(route)) };
+      const envelope = await this.host.read(snapshotRequest(route));
+      // A run that no longer exists, deleted from a terminal or gone any
+      // other way, has no screen left: its screen goes back to Home, unless
+      // a later read or the operator has moved on meanwhile.
+      if (route.runId !== undefined && envelope.error?.kind === 'run_not_found' && n === this.snapshots && this.route === route) {
+        this.answered++;
+        this.route = { screen: 'home' };
+        return this.sendSnapshot();
+      }
+      m = { type: 'snapshot', route, envelope };
     } catch (e) {
       m = { type: 'snapshot-failed', route, message: (e as Error).message };
     }

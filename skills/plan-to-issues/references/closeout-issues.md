@@ -32,6 +32,9 @@ Each body is self-contained and follows `issue-template.md`. It names:
 ## closeout-<group>-docs: reconcile code, issues and docs
 
 - Gather evidence with `project-status-doc-triage`'s Evidence Sources and Workflow steps 1–4 (status snapshot, GitHub against the code, gap classification, confirmation in the docs), limited to the group's merged code, tests, issues, PRs and the canonical docs in scope.
+- Run every executable check that the in-scope docs and plan sections cite, such as a documented import or setup check, and each verification command the plan gave the group's issues. A check that fails is a mismatch. So is a test command that passes without running the tests it names: confirm that each one selects them (for Go, `go test -list '<regex>' <pkg>`; a test in another package gives `[no tests to run]` and still passes).
+- Read the group's verification issue and its comments. The operator's findings there are evidence. A verification issue closed without the record its Verification asks for (run IDs, PR and issue links) is listed in the PR body as an operator item.
+- Work beyond documentation corrections, such as a code fix or a feature, is not this closeout's deliverable. When the operator directs it into the PR, the PR body lists it under "Deferred contract changes", with each contract location it contradicts and the `contract-doc-update` it needs. The overview closeout records it as unresolved drift until that update is approved.
 - Deliverable: the delivery PR applies each verified documentation correction. Its body lists each mismatch that needs a code fix or an approved contract change, with evidence (file and line, PR, issue, test).
 - Contract documents (`context.docs[]` roles) are not edited in this PR. A needed contract change goes through `contract-doc-update` and its approval. The PR records it as a mismatch.
 - Verification: every correction cites the evidence it rests on; the PR's checks pass.

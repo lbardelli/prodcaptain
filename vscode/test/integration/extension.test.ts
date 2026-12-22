@@ -6,7 +6,7 @@ import * as assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { realpathSync, rmSync, writeFileSync } from 'node:fs';
 import * as vscode from 'vscode';
-import { request, Request } from '../../src/commandTable';
+import { request, Request, toArgv } from '../../src/commandTable';
 import type { Api, RunRefresh } from '../../src/extension';
 import { PanelManager, PanelMessage } from '../../src/panel';
 import { Envelope, parseEnvelope } from '../../src/runner';
@@ -264,6 +264,198 @@ describe('extension against a real prodcaptain', function () {
         ['refused', 3],
       ],
     );
+  });
+
+  it("asks before the sidebar's Abandon closes a run, and abandons nothing when the operator keeps it", async () => {
+    const a = await api();
+    const { act, confirm } = a;
+    const asked: string[] = [];
+    const sent: string[][] = [];
+    let answer = false;
+    a.confirm = (message) => {
+      asked.push(message);
+      return Promise.resolve(answer);
+    };
+    a.act = (r) => {
+      sent.push(toArgv(r));
+      return Promise.resolve({ v: 1, result: {} });
+    };
+    try {
+      const item = { id: 'run:r1', label: 'run-skill r1', kind: 'run', run_id: 'r1', actions: [{ id: 'abandon', argv: ['abandon', 'r1'] }] };
+      await vscode.commands.executeCommand('prodcaptain.abandon', item);
+      assert.deepEqual(sent, [], 'kept: nothing is sent');
+      answer = true;
+      await vscode.commands.executeCommand('prodcaptain.abandon', item);
+      assert.deepEqual(sent, [['abandon', 'r1', '--json']]);
+      assert.equal(asked.length, 2);
+      assert.match(asked[0], /run-skill r1 for good/);
+      // Stop asks nothing.
+      await vscode.commands.executeCommand('prodcaptain.stop', { ...item, actions: [{ id: 'stop', argv: ['stop', 'r1'] }] });
+      assert.deepEqual(sent.at(-1), ['stop', 'r1', '--json']);
+      assert.equal(asked.length, 2);
+    } finally {
+      a.act = act;
+      a.confirm = confirm;
+    }
+  });
+
+  it('opens a journey-builder run started or re-run from the sidebar on its Journey builder screen (J9.1), and sends the screen of a run deleted there to Home', async () => {
+    const a = await api();
+    const { act, confirm } = a;
+    a.confirm = () => Promise.resolve(true);
+    a.act = (r) => {
+      const argv = toArgv(r);
+      const workflow = argv[0] === 'run' ? argv[1] : 'journey-builder';
+      if (argv[0] === 'delete') {
+        return Promise.resolve(argv[1] === 'kept' ? { v: 1, error: { kind: 'invalid_input', message: 'abandon it first' } } : { v: 1, result: { run_id: argv[1], deleted: true } });
+      }
+      return Promise.resolve({ v: 1, run_id: `new-${workflow}`, result: { run_id: `new-${workflow}`, workflow } });
+    };
+    const item = (kind: string, label: string, id: string, argv: string[]) => ({ id: `${kind}:${label}`, label, kind, run_id: kind === 'run' ? label : undefined, actions: [{ id, argv }] });
+    try {
+      await a.panel.handleMessage({ type: 'navigate', route: { screen: 'home' } });
+      await vscode.commands.executeCommand('prodcaptain.startWorkflow', item('workflow', 'run-skill', 'run', ['run', 'run-skill']));
+      assert.deepEqual(a.panel.current, { screen: 'home' }, "another workflow's start opens no screen");
+      await vscode.commands.executeCommand('prodcaptain.startWorkflow', item('workflow', 'journey-builder', 'run', ['run', 'journey-builder']));
+      assert.deepEqual(a.panel.current, { screen: 'journeys', runId: 'new-journey-builder' });
+      await a.panel.handleMessage({ type: 'navigate', route: { screen: 'home' } });
+      await vscode.commands.executeCommand('prodcaptain.rerun', item('run', 'jb0', 'rerun', ['rerun', 'jb0']));
+      assert.deepEqual(a.panel.current, { screen: 'journeys', runId: 'new-journey-builder' });
+
+      // A delete from the sidebar: of another run, or refused, the screen
+      // stays; of the run it shows, it goes back to Home.
+      await vscode.commands.executeCommand('prodcaptain.delete', item('run', 'other', 'delete', ['delete', 'other']));
+      await vscode.commands.executeCommand('prodcaptain.delete', item('run', 'kept', 'delete', ['delete', 'kept']));
+      assert.deepEqual(a.panel.current, { screen: 'journeys', runId: 'new-journey-builder' });
+      await vscode.commands.executeCommand('prodcaptain.delete', item('run', 'new-journey-builder', 'delete', ['delete', 'new-journey-builder']));
+      assert.deepEqual(a.panel.current, { screen: 'home' });
+    } finally {
+      a.act = act;
+      a.confirm = confirm;
+    }
+  });
+
+  it('acts on every run selected in the sidebar that allows it, asking once for abandon and delete, and skipping the others', async () => {
+    const a = await api();
+    const { act, confirm } = a;
+    const asked: string[] = [];
+    const sent: string[][] = [];
+    let answer = false;
+    a.confirm = (message) => {
+      asked.push(message);
+      return Promise.resolve(answer);
+    };
+    a.act = (r) => {
+      const argv = toArgv(r);
+      sent.push(argv);
+      // The abandon of the first run fails, and the second one's throws: the
+      // run after them is still abandoned.
+      if (argv.join(' ') === 'abandon r2 --json') {
+        return Promise.reject(new Error('prodcaptain exited'));
+      }
+      return Promise.resolve(argv.join(' ') === 'abandon r1 --json' ? { v: 1, error: { kind: 'run_active', message: 'r1 runs', next: 'prodcaptain stop r1' } } : { v: 1, result: {} });
+    };
+    const run = (id: string, ...allowed: string[]) => ({ id: `run:${id}`, label: `develop-issue ${id}`, kind: 'run', run_id: id, actions: allowed.map((x) => ({ id: x, argv: [x, id] })) });
+    const selected = [run('r1', 'rerun', 'delete', 'abandon'), run('r2', 'abandon'), run('r3', 'stop'), run('r4', 'abandon'), { id: 'runs:waiting', label: 'Waiting for you (1)', kind: 'group', actions: [] }];
+    try {
+      // Kept: nothing is sent, once asked for them all.
+      await vscode.commands.executeCommand('prodcaptain.abandon', selected[0], selected);
+      assert.deepEqual(sent, []);
+      assert.deepEqual(asked, ["Abandon 3 runs for good? Abandon can't be undone. 2 selected items don't allow it and are skipped."]);
+      answer = true;
+      const outcome = await vscode.commands.executeCommand<{ done: string[]; skipped: number; failed: { run: string }[] }>('prodcaptain.abandon', selected[1], selected);
+      assert.deepEqual(sent, [['abandon', 'r1', '--json'], ['abandon', 'r2', '--json'], ['abandon', 'r4', '--json']]);
+      assert.deepEqual([outcome.done, outcome.skipped, outcome.failed.map((f) => f.run)], [['r4'], 2, ['r1', 'r2']]);
+      assert.equal(asked.length, 2);
+
+      // The screen of a run deleted among several goes back to Home.
+      sent.length = 0;
+      await a.panel.handleMessage({ type: 'navigate', route: { screen: 'run', runId: 'r1' } });
+      const deleted = await vscode.commands.executeCommand<{ done: string[]; skipped: number }>('prodcaptain.delete', selected[0], selected);
+      assert.deepEqual(sent, [['delete', 'r1', '--json']]);
+      assert.deepEqual([deleted.done, deleted.skipped], [['r1'], 4]);
+      assert.match(asked[2], /^Delete 1 runs' folders\? This can't be undone\./);
+      assert.deepEqual(a.panel.current, { screen: 'home' });
+
+      // Stop asks nothing.
+      sent.length = 0;
+      await vscode.commands.executeCommand('prodcaptain.stop', selected[2], selected);
+      assert.deepEqual(sent, [['stop', 'r3', '--json']]);
+      assert.equal(asked.length, 3);
+
+      // A click on an item outside the selection acts on that item alone, as one item does.
+      sent.length = 0;
+      await vscode.commands.executeCommand('prodcaptain.delete', run('r9', 'delete'), selected);
+      assert.deepEqual(sent, [['delete', 'r9', '--json']]);
+      assert.match(asked[3], /^Delete the folder of develop-issue r9\?/);
+
+      // None of them allows it: refused, nothing sent, nothing asked.
+      sent.length = 0;
+      await vscode.commands.executeCommand('prodcaptain.delete', selected[1], selected.slice(1));
+      assert.deepEqual(sent, []);
+      assert.equal(asked.length, 4);
+    } finally {
+      a.act = act;
+      a.confirm = confirm;
+    }
+  });
+
+  it("draws the sidebar's run groups, which open nothing, and lets several runs be selected", async () => {
+    const a = await api();
+    await a.ready();
+    const runItem = { id: 'run:r1', label: 'develop-issue at review', kind: 'run', status: 'abandoned', run_id: 'r1', actions: [{ id: 'delete', argv: ['delete', 'r1'] }] };
+    const group = { id: 'runs:abandoned', label: 'Abandoned (1)', kind: 'group', actions: [], children: [runItem] };
+    const tree = a.sidebar.getTreeItem(group);
+    assert.equal(tree.label, 'Abandoned (1)');
+    assert.equal(tree.collapsibleState, vscode.TreeItemCollapsibleState.Expanded);
+    assert.equal(tree.command, undefined);
+    assert.deepEqual(a.sidebar.getChildren(group), [runItem]);
+    const item = a.sidebar.getTreeItem(runItem);
+    assert.equal(item.command?.command, 'prodcaptain.openRun');
+    assert.equal(item.contextValue, 'run|:delete:');
+    assert.equal(item.description, 'abandoned');
+    assert.ok(a.sidebar.view && a.sidebar.canSelectMany, 'the sidebar takes several runs at once');
+  });
+
+  it("goes back to Home once the run its screen shows is deleted, and stays on another run's", async () => {
+    const p = new PanelManager(vscode.Uri.file(process.cwd()), {
+      read: () => Promise.resolve({ v: 1, result: {} }),
+      act: (r) => Promise.resolve(r.values.run === 'kept' ? { v: 1, error: { kind: 'run_active', message: 'not closed' } } : { v: 1, result: { run_id: r.values.run, deleted: true } }),
+      log: () => undefined,
+    });
+    await p.handleMessage({ type: 'navigate', route: { screen: 'run', runId: 'r1' } });
+    await p.handleMessage({ type: 'action', argv: ['delete', 'r2'], id: 1 });
+    assert.deepEqual(p.current, { screen: 'run', runId: 'r1' });
+    await p.handleMessage({ type: 'navigate', route: { screen: 'run', runId: 'kept' } });
+    await p.handleMessage({ type: 'action', argv: ['delete', 'kept'], id: 2 });
+    assert.deepEqual(p.current, { screen: 'run', runId: 'kept' }, 'a refused delete stays');
+    await p.handleMessage({ type: 'navigate', route: { screen: 'run', runId: 'r1' } });
+    await p.handleMessage({ type: 'action', argv: ['delete', 'r1'], id: 3 });
+    assert.deepEqual(p.current, { screen: 'home' });
+  });
+
+  it('goes back to Home from the screen of a run prodcaptain no longer finds, deleted from a terminal or gone any other way', async () => {
+    const a = await api();
+    await a.ready();
+    for (const screen of ['run', 'journeys'] as const) {
+      await a.panel.handleMessage({ type: 'navigate', route: { screen, runId: '20990101-000000-abcdef' } });
+      assert.deepEqual(a.panel.current, { screen: 'home' }, `the ${screen} screen of a missing run`);
+      const last = a.panel.posted.at(-1);
+      assert.ok(last?.type === 'snapshot' && last.route.screen === 'home' && !last.envelope.error, JSON.stringify(last));
+    }
+  });
+
+  it('opens a started run on its canvas, and a started journey-builder run on its Journey builder screen (J9.1)', async () => {
+    const p = new PanelManager(vscode.Uri.file(process.cwd()), {
+      read: () => Promise.resolve({ v: 1, result: {} }),
+      act: (r) => Promise.resolve({ v: 1, run_id: `r-${r.values.workflow}`, result: { run_id: `r-${r.values.workflow}`, workflow: r.values.workflow } }),
+      log: () => undefined,
+    });
+    await p.handleMessage({ type: 'action', argv: ['run', 'run-skill'], id: 1 });
+    assert.deepEqual(p.current, { screen: 'run', runId: 'r-run-skill' });
+    await p.handleMessage({ type: 'navigate', route: { screen: 'home' } });
+    await p.handleMessage({ type: 'action', argv: ['run', 'journey-builder'], id: 2 });
+    assert.deepEqual(p.current, { screen: 'journeys', runId: 'r-journey-builder' });
   });
 
   for (const [command, one, another] of [

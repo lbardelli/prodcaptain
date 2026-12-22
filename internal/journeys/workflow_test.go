@@ -59,7 +59,8 @@ func ran(t *testing.T, list []model.Step, params map[string]string) []string {
 }
 
 // Setup mode (J8.7, J1b.5): Done runs only journeys.write. The contracts gate,
-// its manifest and the docs pull request's deliver.* run only on demand, and
+// its manifest, the docs pull request's deliver.* and the run's summary run
+// only on demand, and
 // the setup's own gate approves the document; the claim is the setup run's,
 // which takes and releases it. Decided by the engine's own condition
 // evaluator.
@@ -72,7 +73,7 @@ func TestSetupModeSkipsGateAndPR(t *testing.T) {
 	turns := []string{TurnInputName, "prompt.compose", "agent:designer", RenderName, "form.ask"}
 	onDemand := ran(t, w.Steps, map[string]string{"setup": "false"})
 	want := append(append([]string{"claim.take", "preflight.run", "pin.verify"}, turns...), WriteName,
-		"contract.manifest", "gate.contracts", "deliver.branch", "checks.run", "deliver.commit", "deliver.push", "deliver.pr", "claim.release")
+		"contract.manifest", "gate.contracts", "deliver.branch", "checks.run", "deliver.commit", "deliver.push", "deliver.pr", "review.summary", "claim.release")
 	if !slices.Equal(onDemand, want) {
 		t.Errorf("on demand, the steps are\n%v\nwant\n%v", onDemand, want)
 	}

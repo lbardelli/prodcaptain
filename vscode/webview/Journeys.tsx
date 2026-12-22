@@ -3,14 +3,16 @@
 // the issues and pull requests that cite each, and the document's approval,
 // as `prodcaptain home --json` gives them. The builder shows a journey-builder
 // run's question beside the journey graph, as `prodcaptain status <run> --json
-// --graph` gives them after each answer (J9.2, J9.3); its buttons send only
-// the answer action Go allows (J9.4, J9.5).
+// --graph` gives them after each answer (J9.2, J9.3); its question's buttons
+// send only the answer action Go allows (J9.4, J9.5). After Done it shows the
+// contracts gate, then the docs pull request (J9.5).
 import { useMemo } from 'react';
 import { Controls, Handle, Position, ReactFlow } from '@xyflow/react';
 import type { Node, NodeProps } from '@xyflow/react';
 import { FormPanel, FormPark } from './Form';
 import { place } from './layout';
 import { usePending } from './parts';
+import { ParkPanel, PullRequest, RunControls } from './Run';
 import type { Send } from './parts';
 import type { HomeJourneys, JourneyGraph, Route, RunView } from './protocol';
 
@@ -91,29 +93,48 @@ export function JourneysPart({ journeys, navigate }: { journeys: HomeJourneys; n
 
 /**
  * The Journey builder screen: the question the run waits at beside the
- * journey graph. Without a question to answer, it says what the run is doing
- * and why; the run's own screen has its controls.
+ * journey graph. After Done, the contracts gate's documents and diff, with
+ * Approve; once the run is over, the pull request it opened and what is left
+ * to do. Otherwise it says what the run is doing and why. The run's
+ * controls are below, Abandon asking first, as on the run's own screen.
  */
 export function JourneyBuilder({ view, send: post, navigate }: { view: RunView; send: Send; navigate: Navigate }) {
   const [pending, send] = usePending(post);
   const answer = view.allowed.find((a) => a.id === 'answer');
   const form = view.park?.kind === 'form' && answer && view.park.data ? (view.park.data as FormPark) : undefined;
+  const gate = view.park?.kind === 'approval' && view.allowed.some((a) => a.id === 'approve') && view.park.data !== undefined;
+  const { pr, handoff } = view.summary ?? {};
   return (
     <div className="journey-builder">
-      <div className="builder-question">
-        {form && answer ? (
-          // A new question starts with an empty answer.
-          <FormPanel key={form.n} form={form} answer={answer} pending={pending} send={send} done={DONE} />
-        ) : (
-          <p className="builder-waiting">
-            The run is <span className={`run-status state-${view.status}`}>{view.status}</span>
-            {view.step ? ` at ${view.step}` : ''}: there is no question to answer now.
-            {view.park?.reason || view.reason ? ` ${view.park?.reason ?? view.reason}` : ''}
-          </p>
-        )}
-        <button className="open-run" onClick={() => navigate({ screen: 'run', runId: view.run_id })}>
-          Open the run
-        </button>
+      <div className="builder-side">
+        <div className="builder-question">
+          {form && answer ? (
+            // A new question starts with an empty answer.
+            <FormPanel key={form.n} form={form} answer={answer} pending={pending} send={send} done={DONE} />
+          ) : gate ? (
+            <ParkPanel view={view} pending={pending} send={send} />
+          ) : (
+            <p className="builder-waiting">
+              The run is <span className={`run-status state-${view.status}`}>{view.status}</span>
+              {view.step ? ` at ${view.step}` : ''}: there is no question to answer now.
+              {view.park?.reason || view.reason ? ` ${view.park?.reason ?? view.reason}` : ''}
+            </p>
+          )}
+          {pr ? <PullRequest pr={pr} /> : null}
+          {handoff?.operator_actions?.length ? (
+            <ul className="builder-todo">
+              {handoff.operator_actions.map((s, i) => (
+                <li key={i}>{s}</li>
+              ))}
+            </ul>
+          ) : null}
+          <button className="open-run" onClick={() => navigate({ screen: 'run', runId: view.run_id })}>
+            Open the run
+          </button>
+        </div>
+        <div className="builder-controls">
+          <RunControls view={view} pending={pending} send={send} />
+        </div>
       </div>
       <JourneyCanvas graph={view.journeys} />
     </div>
