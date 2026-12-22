@@ -88,7 +88,7 @@ func (a *app) approve(args []string) (any, error) {
 		return out, runError(err, id)
 	}
 	a.text("approved %s at sha256 %s: %s", res.Approval.Artifact, res.Approval.SHA256, res.Record)
-	out.Run, err = runs.Resume(dir, launch)
+	out.Run, err = runs.ResumeAt(res.Seen, runs.Changes{}, launch)
 	if err != nil {
 		return nil, runError(err, id)
 	}
@@ -136,7 +136,7 @@ func (a *app) answer(args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	ans, path, err := form.Record(dir, []byte(words[1]))
+	ans, path, seen, err := form.Record(dir, []byte(words[1]))
 	switch {
 	case errors.Is(err, form.ErrNotWaiting):
 		return nil, &Error{Kind: KindNotWaiting, Message: err.Error(), Next: "prodcaptain status " + id}
@@ -146,7 +146,7 @@ func (a *app) answer(args []string) (any, error) {
 		return nil, errf(KindInvalidInput, "%v\n%s", err, humanInputUsage)
 	}
 	a.text("recorded %s to question %d: %s", ans.Action, ans.N, path)
-	info, err := runs.Resume(dir, launch)
+	info, err := runs.ResumeAt(seen, runs.Changes{}, launch)
 	if err != nil {
 		return nil, runError(err, id)
 	}

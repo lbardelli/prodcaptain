@@ -204,6 +204,8 @@ type Changes struct {
 	// recorded in the run's pins, and the provider's later steps run on it
 	// too.
 	Account int
+	// reopen is the contracts gate the run goes back to (Reopens).
+	reopen string
 	// CheckRewind, when set, refuses a From whose node, the agent step node
 	// of the run in runDir, can't run again on the worktree as it is now. It
 	// is called before anything changes.
@@ -224,20 +226,92 @@ func ResumeWith(dir string, c Changes, o LaunchOptions) (Info, error) {
 	if err != nil {
 		return info, err
 	}
+	return ResumeAt(info, c, o)
+}
+
+// ResumeAt is ResumeWith on the observation info of the run in info.Dir, as
+// Record returns it: the run continues only while it still has that state.
+//
+// A run past a contracts gate whose documents changed since their approval
+// goes back to the gate first (Reopens, J8.9), however it is resumed, so it
+// never continues on documents nobody approved.
+func ResumeAt(info Info, c Changes, o LaunchOptions) (Info, error) {
+	dir := info.Dir
 	if err := allow(info, ActionResume); err != nil {
 		return info, err
 	}
+	reopen, err := Reopens(dir)
+	if err != nil {
+		return info, err
+	}
+	if reopen != "" && c.From != "" {
+		return info, fmt.Errorf("%w: --from %s: the contract documents changed since their approval, so the run goes back to the contracts gate %s first; resume without --from", ErrInvalidChange, c.From, reopen)
+	}
 	// The interactive step runs in a terminal: the driver can't run it.
-	if info.Park != nil && info.Park.Kind == model.ParkTerminal {
+	if reopen == "" && info.Park != nil && info.Park.Kind == model.ParkTerminal {
 		return info, fmt.Errorf("%w: %s", ErrAttach, info.ID)
 	}
+	c.reopen = reopen
 	seen := info.stamp
-	if c.From != "" || c.Role != "" || c.Provider != "" || c.Model != "" || c.Account != 0 {
+	if c.From != "" || c.Role != "" || c.Provider != "" || c.Model != "" || c.Account != 0 || c.reopen != "" {
 		if seen, err = change(dir, info, c); err != nil {
 			return info, err
 		}
 	}
 	return launch(dir, seen, o)
+}
+
+// reopen is the contracts gate's check, which contract.Register installs
+// (SetReopen).
+var reopen func(dir string) (string, error)
+
+// SetReopen installs check as the step a run must go back to before it
+// continues: the contracts gate, once a document it approved changed. It is
+// called once, as the built-ins are registered.
+func SetReopen(check func(dir string) (string, error)) { reopen = check }
+
+// Reopens is the step ID the run in dir must go back to before it continues,
+// or "" when it may continue where it is.
+func Reopens(dir string) (string, error) {
+	if reopen == nil {
+		return "", nil
+	}
+	return reopen(dir)
+}
+
+// Record writes human input to the run info observed (SA Human input): an
+// answer to the question it waits at, or the approval of its contracts gate.
+// Under the run lock, while no driver holds the run and it still has the
+// state info names, it calls write, then writes the state again, so a command
+// that saw the state before, such as a second answer, is refused and writes
+// nothing. It returns info at the state it left, for ResumeAt: the driver
+// then runs from it. A run that changed is refused, and nothing is written.
+func Record(info Info, write func() error) (Info, error) {
+	dir := info.Dir
+	active, err := runlock.Acquire(dir)
+	if err != nil {
+		return info, fmt.Errorf("lock the run: %w", err)
+	}
+	if active > 0 {
+		return info, fmt.Errorf("%w (PID %d)", ErrRunning, active)
+	}
+	defer runlock.Delete(dir)
+	if now, err := stateStamp(dir); err != nil || now != info.stamp {
+		return info, errors.Join(err, fmt.Errorf("%w: the run %s changed since it was read; nothing was recorded: retry", errChanged, info.ID))
+	}
+	if err := finishResume(dir); err != nil {
+		return info, err
+	}
+	if err := write(); err != nil {
+		return info, err
+	}
+	if err := stateio.UpdateLifecycle(dir, func(*model.Lifecycle) {}); err != nil {
+		return info, err
+	}
+	if info.stamp, err = stateStamp(dir); err != nil {
+		return info, err
+	}
+	return info, nil
 }
 
 // change makes the changes c to the run info describes, which the run lock
@@ -287,6 +361,12 @@ func change(dir string, info Info, c Changes) (string, error) {
 			if err := c.CheckRewind(dir, info.Worktree, pos.Step); err != nil {
 				return "", fmt.Errorf("%w: --from %s: %w", ErrInvalidChange, c.From, err)
 			}
+		}
+		rewound = &state
+	} else if c.reopen != "" {
+		state, _, err := runner.RewindBuiltin(filepath.Join(dir, StateFile), c.reopen)
+		if err != nil {
+			return "", fmt.Errorf("the contract documents changed since their approval, and run %s can't go back to the contracts gate %s: %w; restore the approved documents, or end the run with prodcaptain abandon %s and run it again", info.ID, c.reopen, err, info.ID)
 		}
 		rewound = &state
 	}

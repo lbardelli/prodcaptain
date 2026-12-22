@@ -101,13 +101,17 @@ func violations(steps []flatStep) []string {
 		if isGate(s) && s.Builtin != contract.GateName {
 			bad = append(bad, f.file+": "+s.ID+" is a gate other than "+contract.GateName)
 		}
+		// A step that parks is checked whatever it names: only a step that
+		// doesn't park marks the plan review or publication.
 		switch {
+		case parks(s):
+			if review {
+				bad = append(bad, f.file+": "+s.ID+" parks between the plan review and publication")
+			}
 		case isPlanReview(s):
 			review = true
 		case isPublication(s):
 			review = false
-		case review && parks(s):
-			bad = append(bad, f.file+": "+s.ID+" parks between the plan review and publication")
 		}
 	}
 	return bad
@@ -156,6 +160,10 @@ func TestOnlyContractsGate(t *testing.T) {
 		"another gate": "steps:\n  - id: preview\n    builtin: gate.preview\n",
 		"a form after the plan review": "steps:\n  - id: plan-review\n    builtin: intake.check_review\n" +
 			"  - id: ask\n    builtin: form.ask\n  - id: publish\n    builtin: publish.issues\n",
+		"a form named for the plan review": "steps:\n  - id: plan-review\n    builtin: intake.check_review\n" +
+			"  - id: plan-review-question\n    builtin: form.ask\n  - id: publish\n    builtin: publish.issues\n",
+		"a form naming publication": "steps:\n  - id: plan-review\n    builtin: intake.check_review\n" +
+			"  - id: ask\n    builtin: form.ask\n    with:\n      question: run plan-to-issues now?\n  - id: publish\n    builtin: publish.issues\n",
 		"the contracts gate after the plan review": "steps:\n  - id: review\n    builtin: intake.check_review\n    with:\n      skill: implementation-plan-review\n" +
 			"  - id: gate\n    builtin: gate.contracts\n  - id: plan-to-issues\n    builtin: publish.validate\n",
 	} {

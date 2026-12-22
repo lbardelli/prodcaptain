@@ -63,7 +63,7 @@ func TestFormAsksUntilAnswered(t *testing.T) {
 		!slices.Equal(q.Options, []string{"operators", "reviewers"}) || !slices.Equal(q.OpenQuestions, []string{"billing?"}) {
 		t.Fatalf("form.ask: %+v, %+v; want a form park with the question", res.Outcome, res.Output)
 	}
-	if _, _, err := Record(dir, []byte(`{"action": "answer", "text": "operators"}`)); !errors.Is(err, ErrNotWaiting) {
+	if _, _, _, err := Record(dir, []byte(`{"action": "answer", "text": "operators"}`)); !errors.Is(err, ErrNotWaiting) {
 		t.Errorf("an answer before the run parked: %v; want ErrNotWaiting", err)
 	}
 	park(t, dir, res)
@@ -74,15 +74,17 @@ func TestFormAsksUntilAnswered(t *testing.T) {
 	for _, bad := range []string{
 		`{"action": "approve"}`, `{"action": "answer"}`, `{"action": "skip", "text": "x"}`,
 		`{"action": "answer", "text": "x", "extra": 1}`, `{"action": "back"} {}`, `not json`,
+		// Nothing may follow the one object.
+		`{"action": "skip"}]`, `{"action": "skip"}}`, `{"action": "skip"} {"action": "back"}`, `{"action": "skip"} trailing`,
 	} {
-		if _, _, err := Record(dir, []byte(bad)); err == nil {
+		if _, _, _, err := Record(dir, []byte(bad)); err == nil {
 			t.Errorf("the answer %s was recorded; want it refused", bad)
 		}
 	}
 	if _, err := os.Stat(File(dir, 3)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a refused answer wrote %s (%v)", File(dir, 3), err)
 	}
-	a, path, err := Record(dir, []byte(`{"action": "answer", "text": "operators"}`))
+	a, path, _, err := Record(dir, []byte(`{"action": "answer", "text": "operators"}`))
 	if err != nil || path != File(dir, 3) || a.N != 3 || a.Question != "Who uses it?" || a.Action != ActionAnswer || a.Text != "operators" {
 		t.Fatalf("answer: %+v at %s, %v; want answers/3.json", a, path, err)
 	}
@@ -108,7 +110,7 @@ func TestFormBackAndSkip(t *testing.T) {
 			t.Fatal(err)
 		}
 		park(t, dir, res)
-		if _, _, err := Record(dir, []byte(`{"action": "`+action+`"}`)); err != nil {
+		if _, _, _, err := Record(dir, []byte(`{"action": "`+action+`"}`)); err != nil {
 			t.Fatalf("%s: %v", action, err)
 		}
 		if res, err := askIn(dir, with); err != nil || res.Captures["action"] != action || res.Captures["text"] != "" {

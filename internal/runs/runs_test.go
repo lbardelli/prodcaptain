@@ -554,6 +554,49 @@ steps:
 	wantOut(t, f, "resumed\n")
 }
 
+// Record writes human input only while the run still has the state the
+// command read and no process holds it: a second reply from the same
+// observation, as two answers at once, is refused and writes nothing, and the
+// run resumes from the state the first one left.
+func TestRecordInputOnceOnTheStateRead(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	dir := f.create(t, gateFlow("after"), nil)
+	read, err := Launch(dir, LaunchOptions{Wait: true})
+	wantStatus(t, read, err, string(model.ParkBlocked))
+	var wrote []string
+	write := func(what string) func() error {
+		return func() error { wrote = append(wrote, what); return nil }
+	}
+	if _, err := runlock.Acquire(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Record(read, write("held")); !errors.Is(err, ErrRunning) {
+		t.Errorf("input to a run another process holds: %v, want ErrRunning", err)
+	}
+	runlock.Delete(dir)
+	first, err := Record(read, write("first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Record(read, write("second")); err == nil || !strings.Contains(err.Error(), "nothing was recorded") {
+		t.Errorf("a second input from the same observation: %v, want it refused", err)
+	}
+	if !slices.Equal(wrote, []string{"first"}) {
+		t.Fatalf("wrote %v, want only the first input", wrote)
+	}
+	// A resume from the observation before the input is refused too.
+	if _, err := ResumeAt(read, Changes{}, LaunchOptions{Wait: true}); err == nil {
+		t.Error("a resume from the state before the input ran")
+	}
+	if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := ResumeAt(first, Changes{}, LaunchOptions{Wait: true})
+	wantStatus(t, info, err, Completed)
+	wantOut(t, f, "after\n")
+}
+
 // An observation's state and event log are of one moment, even when a driver
 // writes both during it: here, while the state is being read. The state file
 // is a pipe, so the read waits until the driver's writes are done.

@@ -67,6 +67,10 @@ const (
 // gate.contracts writes it.
 var RunApproval = filepath.Join("approvals", Gate+".json")
 
+// GateStep names the gate.contracts step that passed in the run, relative to
+// its folder: the gate writes it with the run's approval, and Reopen reads it.
+var GateStep = filepath.Join("approvals", Gate+".step")
+
 var registerOnce sync.Once
 
 // Register adds this package's built-ins to the step registry, on the
@@ -76,6 +80,7 @@ func Register() {
 		for name, fn := range (Checker{}).builtins() {
 			steps.Register(name, fn)
 		}
+		runs.SetReopen(Reopen)
 	})
 }
 

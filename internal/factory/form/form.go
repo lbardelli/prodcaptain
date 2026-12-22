@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -161,39 +162,49 @@ func validate(action, text string) error {
 }
 
 // Record writes the operator's reply, given as the JSON of a Reply, to the
-// question the run in runDir waits at: answers/<n>.json. Starting the driver
-// is the caller's.
-func Record(runDir string, reply []byte) (Answer, string, error) {
+// question the run in runDir waits at: answers/<n>.json. It writes under the
+// run lock, only while the run still waits at that question as it was read
+// (runs.Record), so a second reply to it is refused. It returns the run at the
+// state the reply left; starting the driver from it (runs.ResumeAt) is the
+// caller's.
+func Record(runDir string, reply []byte) (Answer, string, runs.Info, error) {
 	var r Reply
 	dec := json.NewDecoder(strings.NewReader(string(reply)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&r); err != nil {
-		return Answer{}, "", fmt.Errorf(`the answer must be a JSON object {"action": "answer"|"back"|"skip", "text": …}: %w`, err)
+		return Answer{}, "", runs.Info{}, fmt.Errorf(`the answer must be a JSON object {"action": "answer"|"back"|"skip", "text": …}: %w`, err)
 	}
-	if dec.More() {
-		return Answer{}, "", errors.New("the answer must be one JSON object")
+	// Nothing but white space may follow the object.
+	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		return Answer{}, "", runs.Info{}, errors.New("the answer must be one JSON object, with nothing after it")
 	}
 	if err := validate(r.Action, r.Text); err != nil {
-		return Answer{}, "", err
+		return Answer{}, "", runs.Info{}, err
 	}
 	info, err := runs.Status(runDir)
 	if err != nil {
-		return Answer{}, "", err
+		return Answer{}, "", info, err
 	}
 	q, ok := waiting(info)
 	if !ok {
-		return Answer{}, "", fmt.Errorf("%w: run %s is %s", ErrNotWaiting, info.ID, info.Status)
+		return Answer{}, "", info, fmt.Errorf("%w: run %s is %s", ErrNotWaiting, info.ID, info.Status)
 	}
 	a := Answer{N: q.N, Question: q.Question, Action: r.Action, Text: r.Text, AnsweredAt: time.Now().UTC().Format(time.RFC3339)}
 	data, err := json.MarshalIndent(a, "", "  ")
 	if err != nil {
-		return Answer{}, "", err
+		return Answer{}, "", info, err
 	}
 	path := File(runDir, q.N)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return Answer{}, "", err
+	info, err = runs.Record(info, func() error {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+		return stateio.WriteFileDurable(path, append(data, '\n'))
+	})
+	if err != nil {
+		return Answer{}, "", info, err
 	}
-	return a, path, stateio.WriteFileDurable(path, append(data, '\n'))
+	return a, path, info, nil
 }
 
 // waiting is the question a run parked at a form waits on.

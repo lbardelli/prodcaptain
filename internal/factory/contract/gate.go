@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,7 +14,9 @@ import (
 	"time"
 
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/engine/runner"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
 )
@@ -94,6 +97,10 @@ func (r *run) gate(ctx context.Context) (steps.Result, error) {
 	}
 	if a, ok := r.matching(manifest, sum, head); ok {
 		if err := writeApproval(filepath.Join(r.in.RunDir, RunApproval), a); err != nil {
+			return steps.Result{}, err
+		}
+		// Which step passed, for Reopen.
+		if err := stateio.WriteFileDurable(filepath.Join(r.in.RunDir, GateStep), []byte(r.in.StepID+"\n")); err != nil {
 			return steps.Result{}, err
 		}
 		captures := map[string]string{"manifest": manifest, "sha256": sum, "git_sha": head}
@@ -249,6 +256,9 @@ type ApproveResult struct {
 	// Already is true when the run had passed the gate on this approval, so
 	// nothing changed (a second approve is a no-op).
 	Already bool `json:"already"`
+	// Seen is the run at the state the approval left, which runs.ResumeAt
+	// continues; it is the run as read when Already.
+	Seen runs.Info `json:"-"`
 }
 
 // Approve approves the contracts gate the run in runDir waits at, at the
@@ -259,8 +269,9 @@ type ApproveResult struct {
 // is the gate's. It then writes the project's record,
 // ~/.prodcaptain/approvals/<project>/<sum>.contracts.json, with a copy of the
 // manifest beside it, and the run's, <run>/approvals/contracts.json. It never
-// records a rejection: there is none (SA, No Reject button). Starting the
-// driver is the caller's.
+// records a rejection: there is none (SA, No Reject button). The records are
+// written under the run lock, only while the run still waits at the gate as
+// it was read (runs.Record). Starting the driver is the caller's, from Seen.
 func (c Checker) Approve(ctx context.Context, runDir, sum string) (ApproveResult, error) {
 	if !sha256Re.MatchString(sum) {
 		return ApproveResult{}, fmt.Errorf("--sha256 must be the 64-hex sha256 of the manifest the gate shows, not %q", sum)
@@ -277,7 +288,7 @@ func (c Checker) Approve(ctx context.Context, runDir, sum string) (ApproveResult
 	park, waiting := gateParkOf(info)
 	if !waiting {
 		if a, err := readApproval(r.schemas, own); err == nil && a.Gate == Gate && a.Decision == "approve" && a.SHA256 == sum {
-			return ApproveResult{Approval: a, Path: own, Record: filepath.Join(ApprovalsDir(r.home, r.profile.ID), sum+"."+Gate+".json"), Already: true}, nil
+			return ApproveResult{Approval: a, Path: own, Record: filepath.Join(ApprovalsDir(r.home, r.profile.ID), sum+"."+Gate+".json"), Already: true, Seen: info}, nil
 		}
 		return ApproveResult{}, fmt.Errorf("%w: run %s is %s", ErrNotWaiting, info.ID, info.Status)
 	}
@@ -323,25 +334,87 @@ func (c Checker) Approve(ctx context.Context, runDir, sum string) (ApproveResult
 	a := Approval{Gate: Gate, Artifact: manifest, SHA256: sum, GitBlob: strings.TrimSpace(blob), GitSHA: head,
 		Decision: "approve", DecidedAt: time.Now().UTC().Format(time.RFC3339), RunID: &id, Global: true}
 	dir := ApprovalsDir(r.home, r.profile.ID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return ApproveResult{}, err
-	}
-	// The copy first: ReadApproved counts a record only with the text it
-	// approved.
-	if err := stateio.WriteFileDurable(filepath.Join(dir, sum+"."+Gate+".artifact"), data); err != nil {
-		return ApproveResult{}, err
-	}
 	record := filepath.Join(dir, sum+"."+Gate+".json")
-	if err := writeApproval(record, a); err != nil {
+	info, err = runs.Record(info, func() error {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		// The copy first: ReadApproved counts a record only with the text it
+		// approved.
+		if err := stateio.WriteFileDurable(filepath.Join(dir, sum+"."+Gate+".artifact"), data); err != nil {
+			return err
+		}
+		if err := writeApproval(record, a); err != nil {
+			return err
+		}
+		if err := writeApproval(own, a); err != nil {
+			return err
+		}
+		_, err := readApproval(r.schemas, own)
+		return err
+	})
+	if err != nil {
 		return ApproveResult{}, err
 	}
-	if err := writeApproval(own, a); err != nil {
-		return ApproveResult{}, err
+	return ApproveResult{Approval: a, Path: own, Record: record, Seen: info}, nil
+}
+
+// Reopen is the step ID of the contracts gate the run in dir must go back to
+// before it continues (J8.9): the gate passed in this run, the run is past
+// it, and the manifest the run approved, a document it lists or its brief
+// changed since. It is "" otherwise. HEAD alone reopens nothing: the steps
+// after the gate commit. A gone document reopens the gate, which then fails
+// the run on it.
+func Reopen(dir string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(dir, GateStep)) // #nosec G304 -- the run's own folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
 	}
-	if _, err := readApproval(r.schemas, own); err != nil {
-		return ApproveResult{}, err
+	if err != nil {
+		return "", err
 	}
-	return ApproveResult{Approval: a, Path: own, Record: record}, nil
+	step := strings.TrimSpace(string(data))
+	stateFile := filepath.Join(dir, runs.StateFile)
+	state, err := stateio.ReadState(stateFile)
+	if err != nil || state.Completed {
+		return "", err
+	}
+	// A run at the gate runs it again anyway.
+	if pos, err := runner.IncompleteStep(stateFile, &state); err != nil {
+		return "", err
+	} else if pos.Step != nil && pos.Step.ID == step && !pos.Completed {
+		return "", nil
+	}
+	schemas, err := handoff.Content(dir)
+	if err != nil {
+		return "", err
+	}
+	a, err := readApproval(schemas, filepath.Join(dir, RunApproval))
+	if err != nil {
+		return "", fmt.Errorf("the contracts gate %s passed, but the run's approval can't be read: %w", step, err)
+	}
+	rec, err := runs.ReadRun(dir)
+	if err != nil {
+		return "", err
+	}
+	abs := func(p string) string { return filepath.Join(rec.Worktree, filepath.FromSlash(p)) }
+	if sum, err := fileSHA256(abs(a.Artifact)); err != nil || sum != a.SHA256 {
+		return step, err
+	}
+	text, err := os.ReadFile(abs(a.Artifact)) // #nosec G304 -- a worktree file
+	if err != nil {
+		return "", err
+	}
+	m, err := decodeManifest(schemas, text)
+	if err != nil {
+		return "", err
+	}
+	for _, d := range append(slices.Clone(m.Docs), ManifestDoc{Path: m.Brief.Path, SHA256: m.Brief.SHA256}) {
+		if sum, err := fileSHA256(abs(d.Path)); err != nil || sum != d.SHA256 {
+			return step, err
+		}
+	}
+	return "", nil
 }
 
 // gateParkOf is the contracts gate's park of a run parked at it.

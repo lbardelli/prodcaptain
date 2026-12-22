@@ -148,9 +148,62 @@ func TestApproveAndAnswer(t *testing.T) {
 		t.Errorf("a second approve: %+v, %s; want a no-op", d.Error, d.Result)
 	}
 
+	// The gate the run waits on now, from a command's result.
+	gateSum := func(what string, d doc) string {
+		t.Helper()
+		var r struct {
+			Park *struct {
+				Data contract.GatePark `json:"data"`
+			} `json:"park"`
+			Run *struct {
+				Park *struct {
+					Data contract.GatePark `json:"data"`
+				} `json:"park"`
+			} `json:"run"`
+		}
+		_ = json.Unmarshal(d.Result, &r)
+		if r.Run != nil {
+			r.Park = r.Run.Park
+		}
+		if s, _ := status(d); d.Error != nil || s != "approval" || r.Park == nil || r.Park.Data.ManifestSHA256 == "" {
+			t.Fatalf("%s: %+v, %s; want the run back at the contracts gate\n%s", what, d.Error, s, d.Result)
+		}
+		return r.Park.Data.ManifestSHA256
+	}
+	// HEAD alone moving reopens nothing: the steps after the gate commit.
+	writeFiles(t, repo, map[string]string{"other.txt": "x\n"})
+	gittest.Git(t, repo, "add", "other.txt")
+	gittest.Git(t, repo, "commit", "-q", "-m", "other")
+	d = call("resume", id, "--foreground")
+	if s, _ := status(d); d.Error != nil || s != "form" {
+		t.Fatalf("resume after a commit: %+v, %s; want the run still at the question", d.Error, s)
+	}
+	// An edit made after approval reopens the gate on resume (J8.9), with
+	// the edited document's sha256, and not past it from --from.
+	writeFiles(t, repo, map[string]string{"docs/architecture.md": "v3\n"})
+	d = call("resume", id, "--from", "ask")
+	if wantError("resume --from after an edit", d, KindInvalidInput); d.Error != nil && !strings.Contains(d.Error.Message, "contracts gate") {
+		t.Errorf("resume --from after an edit: %s; want it to name the contracts gate", d.Error.Message)
+	}
+	sum2 := gateSum("resume after an edit", call("resume", id, "--foreground"))
+	if sum2 == sum {
+		t.Fatalf("the reopened gate shows the approved sha256 %s", sum)
+	}
+	d = call("approve", id, "--sha256", sum2, "--foreground")
+	if s, _ := status(d); d.Error != nil || s != "form" {
+		t.Fatalf("approve of the edit: %+v, %s; want the run at the question", d.Error, s)
+	}
+
 	wantError("an invalid answer", call("answer", id, "--", `{"action": "reject"}`), KindInvalidInput)
 	wantError("an answer with no text", call("answer", id, "--", `{"action": "answer"}`), KindInvalidInput)
-	d = call("answer", id, "--foreground", "--", `{"action": "answer", "text": "operators"}`)
+	// An answer resumes the run too: an edit since sends it back to the gate,
+	// and it comes back to the question with the answer recorded.
+	writeFiles(t, repo, map[string]string{"docs/plans/f.brief.md": "brief v2\n"})
+	sum3 := gateSum("answer after an edit", call("answer", id, "--foreground", "--", `{"action": "answer", "text": "operators"}`))
+	if sum3 == sum2 {
+		t.Fatalf("the gate reopened on a brief edit shows the approved sha256 %s", sum2)
+	}
+	d = call("approve", id, "--sha256", sum3, "--foreground")
 	if s, _ := status(d); d.Error != nil || s != "completed" {
 		t.Fatalf("answer: %+v, %s; want the run completed", d.Error, s)
 	}

@@ -327,6 +327,25 @@ func Rewind(stateFilePath, from string) (model.RunState, string, error) {
 // not completed. It reads only the run's snapshot, and changes nothing state
 // points to, so a caller can try several nodes on one observation of the run.
 func RewindState(runDir string, state model.RunState, from string) (model.RunState, string, error) {
+	return rewindState(runDir, state, from, exec.RewindState)
+}
+
+// RewindBuiltin is Rewind to the built-in step from, which need not be
+// read-only (exec.RewindBuiltin).
+func RewindBuiltin(stateFilePath, from string) (model.RunState, string, error) {
+	state, err := stateio.ReadState(stateFilePath)
+	if err != nil {
+		return state, "", err
+	}
+	if resumeAlreadyCompleted(stateFilePath, &state) {
+		return state, "", ErrAlreadyCompleted
+	}
+	return rewindState(filepath.Dir(stateFilePath), state, from, exec.RewindBuiltin)
+}
+
+// rewindState is RewindState with the engine's rewind given.
+func rewindState(runDir string, state model.RunState, from string,
+	rewind func(*model.RunState, []model.Step, []string, exec.Children) ([]string, *model.Step, error)) (model.RunState, string, error) {
 	// exec.RewindState changes the entries of the position in place.
 	for entry := &state.CurrentStep.Nested; *entry != nil; entry = &(*entry).Child {
 		own := **entry
@@ -336,7 +355,7 @@ func RewindState(runDir string, state model.RunState, from string) (model.RunSta
 	if err != nil {
 		return state, "", err
 	}
-	path, _, err := exec.RewindState(&state, steps, strings.Split(from, "/"), children)
+	path, _, err := rewind(&state, steps, strings.Split(from, "/"), children)
 	if err != nil {
 		return state, "", err
 	}

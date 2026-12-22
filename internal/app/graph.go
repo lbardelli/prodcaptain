@@ -596,6 +596,11 @@ func (a *app) attachTerminal(dir string, f runFlags) (any, bool, error) {
 	if info.Park == nil || info.Park.Kind != model.ParkTerminal || !slices.Contains(info.Actions, runs.ActionResume) {
 		return nil, false, nil
 	}
+	// A run that goes back to the contracts gate first resumes in its
+	// driver, which opens the gate (runs.ResumeAt).
+	if gate, err := runs.Reopens(dir); err != nil || gate != "" {
+		return nil, false, runError(err, a.runID)
+	}
 	cwd := info.Worktree
 	spec, err := a.terminal("Run "+info.ID+": "+info.Park.Step, cwd, "resume", info.ID, "--attach")
 	return spec, err == nil, err
