@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -281,7 +282,7 @@ func (r *run) requireManifest(_ context.Context) (steps.Result, error) {
 // Frontmatter is the value of key in the YAML frontmatter that opens text,
 // as the scalar text it holds, or "" when text opens no frontmatter or the
 // frontmatter doesn't name key. A frontmatter that is never closed by ---,
-// is not a YAML mapping, has a key that is not a plain string (an alias,
+// holds more than one YAML document, is not a YAML mapping, has a key that is not a plain string (an alias,
 // such as *v for an anchored verdict, or the merge key <<, either of which
 // could name a key a second time), names a key more than once under any
 // spelling YAML allows ("verdict :", "'verdict'"), or gives key a value
@@ -298,9 +299,17 @@ func Frontmatter(text, key string) (string, error) {
 		}
 		// The node keeps each value's text as written, so a sha256 of
 		// digits stays text; keys compare as YAML reads them.
-		var doc yaml.Node
-		if err := yaml.Unmarshal([]byte(strings.Join(lines[1:i+1], "\n")), &doc); err != nil {
+		// One document, read whole: another after it, behind a "...", would
+		// leave its keys unread.
+		var doc, more yaml.Node
+		dec := yaml.NewDecoder(strings.NewReader(strings.Join(lines[1:i+1], "\n")))
+		if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+			return "", nil
+		} else if err != nil {
 			return "", fmt.Errorf("malformed frontmatter: %v", err)
+		}
+		if err := dec.Decode(&more); !errors.Is(err, io.EOF) {
+			return "", errors.New("malformed frontmatter: it holds more than one YAML document")
 		}
 		if len(doc.Content) == 0 {
 			return "", nil

@@ -455,20 +455,21 @@ func TestCheckReviewRequiresPass(t *testing.T) {
 		review string // "" writes none
 		says   string
 	}{
-		"pass":             {"---\nplan_sha256: " + sum + "\nverdict: pass\n---\n", ""},
-		"blocker":          {"---\nplan_sha256: " + sum + "\nverdict: blocked\n---\n", `verdict "blocked", not pass`},
-		"no verdict":       {"---\nplan_sha256: " + sum + "\n---\n", `verdict "", not pass`},
-		"another revision": {"---\nplan_sha256: " + strings.Repeat("0", 64) + "\nverdict: pass\n---\n", "the plan changed after its review"},
-		"no plan_sha256":   {"---\nverdict: pass\n---\n", "names no plan_sha256"},
-		"no frontmatter":   {"plan_sha256: " + sum + "\nverdict: pass\n", "names no plan_sha256"},
-		"unterminated":     {"---\nplan_sha256: " + sum + "\nverdict: pass\n", "malformed frontmatter: no --- closes it"},
-		"two verdicts":     {"---\nplan_sha256: " + sum + "\nverdict: pass\nverdict: blocker\n---\n", review + ": malformed frontmatter: it names verdict more than once"},
-		"spaced verdict":   {"---\nplan_sha256: " + sum + "\nverdict: pass\nverdict : blocked\n---\n", "it names verdict more than once"},
-		"quoted verdict":   {"---\nplan_sha256: " + sum + "\nverdict: pass\n\"verdict\": blocked\n---\n", "it names verdict more than once"},
-		"alias verdict":    {"---\nplan_sha256: " + sum + "\n? &v verdict\n: pass\n? *v\n: blocked\n---\n", "is not a plain name"},
-		"not a mapping":    {"---\n- verdict: pass\n---\n", "it is not a YAML mapping"},
-		"two plan_sha256":  {"---\nplan_sha256: " + sum + "\nplan_sha256: " + strings.Repeat("0", 64) + "\nverdict: pass\n---\n", "names plan_sha256 more than once"},
-		"no review at all": {"", "there is no review"},
+		"pass":              {"---\nplan_sha256: " + sum + "\nverdict: pass\n---\n", ""},
+		"blocker":           {"---\nplan_sha256: " + sum + "\nverdict: blocked\n---\n", `verdict "blocked", not pass`},
+		"no verdict":        {"---\nplan_sha256: " + sum + "\n---\n", `verdict "", not pass`},
+		"another revision":  {"---\nplan_sha256: " + strings.Repeat("0", 64) + "\nverdict: pass\n---\n", "the plan changed after its review"},
+		"no plan_sha256":    {"---\nverdict: pass\n---\n", "names no plan_sha256"},
+		"no frontmatter":    {"plan_sha256: " + sum + "\nverdict: pass\n", "names no plan_sha256"},
+		"unterminated":      {"---\nplan_sha256: " + sum + "\nverdict: pass\n", "malformed frontmatter: no --- closes it"},
+		"two verdicts":      {"---\nplan_sha256: " + sum + "\nverdict: pass\nverdict: blocker\n---\n", review + ": malformed frontmatter: it names verdict more than once"},
+		"spaced verdict":    {"---\nplan_sha256: " + sum + "\nverdict: pass\nverdict : blocked\n---\n", "it names verdict more than once"},
+		"quoted verdict":    {"---\nplan_sha256: " + sum + "\nverdict: pass\n\"verdict\": blocked\n---\n", "it names verdict more than once"},
+		"verdict after end": {"---\nplan_sha256: " + sum + "\nverdict: pass\n...\nverdict: blocker\n---\n", "more than one YAML document"},
+		"alias verdict":     {"---\nplan_sha256: " + sum + "\n? &v verdict\n: pass\n? *v\n: blocked\n---\n", "is not a plain name"},
+		"not a mapping":     {"---\n- verdict: pass\n---\n", "it is not a YAML mapping"},
+		"two plan_sha256":   {"---\nplan_sha256: " + sum + "\nplan_sha256: " + strings.Repeat("0", 64) + "\nverdict: pass\n---\n", "names plan_sha256 more than once"},
+		"no review at all":  {"", "there is no review"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

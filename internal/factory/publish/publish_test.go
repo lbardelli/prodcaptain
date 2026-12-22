@@ -381,6 +381,7 @@ func TestStalePlanRefused(t *testing.T) {
 		"---\nplan_sha256: " + contract.SHA256([]byte(plan)) + "\nverdict: pass\nverdict : blocker\n---\n":      reviewPath + ": malformed frontmatter: it names verdict more than once",
 		"---\nplan_sha256: " + contract.SHA256([]byte(plan)) + "\n'verdict': blocker\nverdict: pass\n---\n":     reviewPath + ": malformed frontmatter: it names verdict more than once",
 		"---\nplan_sha256: " + contract.SHA256([]byte(plan)) + "\n? &v verdict\n: pass\n? *v\n: blocker\n---\n": reviewPath + `: malformed frontmatter: its key "v" is not a plain name`,
+		"---\nplan_sha256: " + contract.SHA256([]byte(plan)) + "\nverdict: pass\n...\nverdict: blocker\n---\n":  reviewPath + ": malformed frontmatter: it holds more than one YAML document",
 		"---\nplan_sha256: " + contract.SHA256([]byte(plan)) + "\nverdict: pass\n":                              reviewPath + ": malformed frontmatter: no --- closes it",
 	} {
 		writeFile(t, filepath.Join(f.worktree, planPath), plan)
@@ -724,6 +725,8 @@ func TestPlanManifestBound(t *testing.T) {
 	f.stops(t, PrefetchName, steps.StatusBlocked, "it names contract_manifest more than once")
 	f.writePlan(t, "---\n? &m contract_manifest\n: none\n? *m\n: "+manifestPath+"@"+mSum+"\n---\n"+plan, "pass")
 	f.stops(t, PrefetchName, steps.StatusBlocked, planPath+`: malformed frontmatter: its key "m" is not a plain name`)
+	f.writePlan(t, "---\ncontract_manifest: none\n...\ncontract_manifest: "+manifestPath+"@"+mSum+"\n---\n"+plan, "pass")
+	f.stops(t, PrefetchName, steps.StatusBlocked, planPath+": malformed frontmatter: it holds more than one YAML document")
 	f.writePlan(t, "---\ncontract_manifest: none\n"+plan, "pass")
 	f.stops(t, PrefetchName, steps.StatusBlocked, "malformed frontmatter: no --- closes it")
 	f.writePlan(t, "---\ncontract_manifest: "+manifestPath+"@"+mSum+"\n---\n"+plan, "pass")
