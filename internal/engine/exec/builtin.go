@@ -24,6 +24,19 @@ import (
 //
 // Whatever the outcome, the built-in's typed result is written first, to
 // output.json in the step's folder of the run folder (ADR-004).
+// scopePath is the path of the step id in ctx's scope, from the top of the
+// workflow: the IDs of the containers it runs in, without the repair attempts
+// that replay steps in their own scope.
+func scopePath(ctx *model.ExecutionContext, id string) string {
+	var path []string
+	for _, seg := range ctx.NestingPath {
+		if seg.RepairAttempt == nil {
+			path = append(path, seg.StepID)
+		}
+	}
+	return strings.Join(append(path, id), "/")
+}
+
 func ExecuteBuiltinStep(step *model.Step, ctx *model.ExecutionContext, log Logger) (StepOutcome, error) {
 	prefix := audit.BuildPrefix(nestingToAudit(ctx), step.ID)
 	startTime := time.Now()
@@ -47,7 +60,7 @@ func ExecuteBuiltinStep(step *model.Step, ctx *model.ExecutionContext, log Logge
 	}
 
 	result, err := fn(ctx.Context(), steps.Input{
-		StepID: step.ID, With: with, WorkingDir: ctx.WorkingDir, ProjectRoot: ctx.ProjectRoot, RunDir: ctx.SessionDir,
+		StepID: step.ID, Path: scopePath(ctx, step.ID), With: with, WorkingDir: ctx.WorkingDir, ProjectRoot: ctx.ProjectRoot, RunDir: ctx.SessionDir,
 	})
 	if err != nil {
 		if ctx.Interrupted() {

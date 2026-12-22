@@ -50,13 +50,13 @@ func RewindState(state *model.RunState, steps []model.Step, path []string, child
 // ErrNotBuiltin is a rewind to a built-in that names a step of another kind.
 var ErrNotBuiltin = errors.New("not a built-in step")
 
-// RewindBuiltin is RewindState to the built-in step at path, which need not be
-// read-only: the caller names it because it must run again, as the contracts
-// gate must once a document it approved changed (J8.9). The checks on the
-// steps after it are RewindState's: none of them may have edited the
-// worktree.
-func RewindBuiltin(state *model.RunState, steps []model.Step, path []string, children Children) ([]string, *model.Step, error) {
-	return rewindState(state, steps, path, children, func(node *model.Step) bool { return node.Builtin != "" }, ErrNotBuiltin)
+// RewindBuiltin is RewindState to the step at path, which must be the
+// built-in name and need not be read-only: the caller names it because it
+// must run again, as the contracts gate must once a document it approved
+// changed (J8.9). The checks on the steps after it are RewindState's: none of
+// them may have edited the worktree.
+func RewindBuiltin(state *model.RunState, steps []model.Step, path []string, children Children, name string) ([]string, *model.Step, error) {
+	return rewindState(state, steps, path, children, func(node *model.Step) bool { return node.Builtin == name }, fmt.Errorf("%w %s", ErrNotBuiltin, name))
 }
 
 // rewindState is RewindState to a node that ok accepts; kind refuses another.

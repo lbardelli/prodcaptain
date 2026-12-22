@@ -67,8 +67,9 @@ const (
 // gate.contracts writes it.
 var RunApproval = filepath.Join("approvals", Gate+".json")
 
-// GateStep names the gate.contracts step that passed in the run, relative to
-// its folder: the gate writes it with the run's approval, and Reopen reads it.
+// GateStep names the gate.contracts step that passed in the run, by its full
+// path from the top of the workflow, relative to the run folder: the gate
+// writes it with the run's approval, and Reopen reads it.
 var GateStep = filepath.Join("approvals", Gate+".step")
 
 var registerOnce sync.Once
@@ -80,7 +81,7 @@ func Register() {
 		for name, fn := range (Checker{}).builtins() {
 			steps.Register(name, fn)
 		}
-		runs.SetReopen(Reopen)
+		runs.SetReopen(GateName, Reopen)
 	})
 }
 

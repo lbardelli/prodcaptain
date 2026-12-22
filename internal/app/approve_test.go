@@ -19,7 +19,8 @@ import (
 )
 
 // humanFlow parks at the contracts gate, then at a question, and writes the
-// answer it was given.
+// answer it was given. The question is a step of another scope with the
+// gate's own ID: a step ID is unique only in its scope.
 const humanFlow = `name: human
 params:
   - name: out
@@ -28,13 +29,15 @@ steps:
     builtin: gate.contracts
     with:
       manifest: docs/plans/f.contracts.json
-  - id: ask
-    builtin: form.ask
-    capture: asked
-    with:
-      n: "1"
-      question: Who uses it?
-      options: '["operators", "reviewers"]'
+  - id: turn
+    steps:
+      - id: gate
+        builtin: form.ask
+        capture: asked
+        with:
+          n: "1"
+          question: Who uses it?
+          options: '["operators", "reviewers"]'
   - id: write
     command: "echo {{asked.action}} {{asked.text}} >> {{out}}"
 `
@@ -181,7 +184,7 @@ func TestApproveAndAnswer(t *testing.T) {
 	// An edit made after approval reopens the gate on resume (J8.9), with
 	// the edited document's sha256, and not past it from --from.
 	writeFiles(t, repo, map[string]string{"docs/architecture.md": "v3\n"})
-	d = call("resume", id, "--from", "ask")
+	d = call("resume", id, "--from", "turn/gate")
 	if wantError("resume --from after an edit", d, KindInvalidInput); d.Error != nil && !strings.Contains(d.Error.Message, "contracts gate") {
 		t.Errorf("resume --from after an edit: %s; want it to name the contracts gate", d.Error.Message)
 	}

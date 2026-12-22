@@ -597,6 +597,53 @@ func TestRecordInputOnceOnTheStateRead(t *testing.T) {
 	wantOut(t, f, "after\n")
 }
 
+// Input to a run with a resume that stopped half-way (its ResumeFile written,
+// its state not yet) finishes that resume first. One that moves the run
+// leaves it in another state than the one the input was checked against:
+// the input is refused and writes nothing. One that leaves the run where it
+// was lets the input through.
+func TestRecordAfterAnUnfinishedResume(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	dir := f.create(t, gateFlow("after"), nil)
+	read, err := Launch(dir, LaunchOptions{Wait: true})
+	wantStatus(t, read, err, string(model.ParkBlocked))
+	state, err := stateio.ReadState(filepath.Join(dir, StateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := model.CurrentStep{StepID: "write"}
+	if state.CurrentStep.Nested != nil {
+		n := *state.CurrentStep.Nested
+		n.StepID = "write"
+		moved = model.CurrentStep{Nested: &n}
+	}
+	for _, c := range []struct {
+		name     string
+		pending  pendingResume
+		recorded bool
+	}{
+		{"a resume that moved the run", pendingResume{Position: &moved}, false},
+		{"a resume that left the run where it was", pendingResume{}, true},
+	} {
+		if err := stateio.WriteJSONDurable(filepath.Join(dir, ResumeFile), c.pending); err != nil {
+			t.Fatal(err)
+		}
+		wrote := false
+		_, err := Record(read, func() error { wrote = true; return nil })
+		if wrote != c.recorded || (err == nil) != c.recorded {
+			t.Errorf("%s: input recorded %v (%v); want %v", c.name, wrote, err, c.recorded)
+		}
+		if _, err := os.Stat(filepath.Join(dir, ResumeFile)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: the unfinished resume is left (%v); want it finished", c.name, err)
+		}
+		// The input is retried on the run as it is now.
+		if read, err = Status(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // An observation's state and event log are of one moment, even when a driver
 // writes both during it: here, while the state is being read. The state file
 // is a pipe, so the read waits until the driver's writes are done.

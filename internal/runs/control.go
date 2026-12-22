@@ -1,6 +1,7 @@
 package runs
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -261,22 +262,38 @@ func ResumeAt(info Info, c Changes, o LaunchOptions) (Info, error) {
 	return launch(dir, seen, o)
 }
 
-// reopen is the contracts gate's check, which contract.Register installs
-// (SetReopen).
-var reopen func(dir string) (string, error)
+// reopen is the contracts gate's check, and reopenBuiltin the gate's
+// built-in, which contract.Register installs (SetReopen).
+var (
+	reopen        func(dir string) (string, error)
+	reopenBuiltin string
+)
 
 // SetReopen installs check as the step a run must go back to before it
-// continues: the contracts gate, once a document it approved changed. It is
-// called once, as the built-ins are registered.
-func SetReopen(check func(dir string) (string, error)) { reopen = check }
+// continues, a step of the built-in builtin: the contracts gate, once a
+// document it approved changed. It is called once, as the built-ins are
+// registered.
+func SetReopen(builtin string, check func(dir string) (string, error)) {
+	reopen, reopenBuiltin = check, builtin
+}
 
-// Reopens is the step ID the run in dir must go back to before it continues,
-// or "" when it may continue where it is.
+// Reopens is the full path of the step the run in dir must go back to before
+// it continues, or "" when it may continue where it is.
 func Reopens(dir string) (string, error) {
 	if reopen == nil {
 		return "", nil
 	}
 	return reopen(dir)
+}
+
+// sameAt reports whether two states of a run are at the same step with the
+// same park.
+func sameAt(a, b model.RunState) bool {
+	pa, _ := json.Marshal(a.CurrentStep)
+	pb, _ := json.Marshal(b.CurrentStep)
+	ka, _ := json.Marshal(a.Lifecycle.Park)
+	kb, _ := json.Marshal(b.Lifecycle.Park)
+	return bytes.Equal(pa, pb) && bytes.Equal(ka, kb)
 }
 
 // Record writes human input to the run info observed (SA Human input): an
@@ -296,10 +313,28 @@ func Record(info Info, write func() error) (Info, error) {
 		return info, fmt.Errorf("%w (PID %d)", ErrRunning, active)
 	}
 	defer runlock.Delete(dir)
-	if now, err := stateStamp(dir); err != nil || now != info.stamp {
-		return info, errors.Join(err, fmt.Errorf("%w: the run %s changed since it was read; nothing was recorded: retry", errChanged, info.ID))
+	before, err := readSnapshot(dir)
+	if err != nil {
+		return info, err
 	}
-	if err := finishResume(dir); err != nil {
+	if before.stamp != info.stamp {
+		return info, fmt.Errorf("%w: the run %s changed since it was read; nothing was recorded: retry", errChanged, info.ID)
+	}
+	// A resume that stopped half-way is finished first (finishResume). One
+	// that moved the run's position, or its park, leaves it in another state
+	// than the one the input was checked against.
+	if _, err := os.Stat(filepath.Join(dir, ResumeFile)); err == nil {
+		if err := finishResume(dir); err != nil {
+			return info, err
+		}
+		after, err := readSnapshot(dir)
+		if err != nil {
+			return info, err
+		}
+		if !sameAt(before.state, after.state) {
+			return info, fmt.Errorf("%w: the run %s had an unfinished resume, which moved it; nothing was recorded: run prodcaptain status %s, then retry", errChanged, info.ID, info.ID)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return info, err
 	}
 	if err := write(); err != nil {
@@ -364,7 +399,7 @@ func change(dir string, info Info, c Changes) (string, error) {
 		}
 		rewound = &state
 	} else if c.reopen != "" {
-		state, _, err := runner.RewindBuiltin(filepath.Join(dir, StateFile), c.reopen)
+		state, _, err := runner.RewindBuiltin(filepath.Join(dir, StateFile), c.reopen, reopenBuiltin)
 		if err != nil {
 			return "", fmt.Errorf("the contract documents changed since their approval, and run %s can't go back to the contracts gate %s: %w; restore the approved documents, or end the run with prodcaptain abandon %s and run it again", info.ID, c.reopen, err, info.ID)
 		}

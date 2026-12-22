@@ -330,9 +330,9 @@ func RewindState(runDir string, state model.RunState, from string) (model.RunSta
 	return rewindState(runDir, state, from, exec.RewindState)
 }
 
-// RewindBuiltin is Rewind to the built-in step from, which need not be
-// read-only (exec.RewindBuiltin).
-func RewindBuiltin(stateFilePath, from string) (model.RunState, string, error) {
+// RewindBuiltin is Rewind to the step at the full path from, which must be
+// the built-in name and need not be read-only (exec.RewindBuiltin).
+func RewindBuiltin(stateFilePath, from, name string) (model.RunState, string, error) {
 	state, err := stateio.ReadState(stateFilePath)
 	if err != nil {
 		return state, "", err
@@ -340,7 +340,10 @@ func RewindBuiltin(stateFilePath, from string) (model.RunState, string, error) {
 	if resumeAlreadyCompleted(stateFilePath, &state) {
 		return state, "", ErrAlreadyCompleted
 	}
-	return rewindState(filepath.Dir(stateFilePath), state, from, exec.RewindBuiltin)
+	return rewindState(filepath.Dir(stateFilePath), state, from,
+		func(state *model.RunState, steps []model.Step, path []string, children exec.Children) ([]string, *model.Step, error) {
+			return exec.RewindBuiltin(state, steps, path, children, name)
+		})
 }
 
 // rewindState is RewindState with the engine's rewind given.

@@ -99,8 +99,8 @@ func (r *run) gate(ctx context.Context) (steps.Result, error) {
 		if err := writeApproval(filepath.Join(r.in.RunDir, RunApproval), a); err != nil {
 			return steps.Result{}, err
 		}
-		// Which step passed, for Reopen.
-		if err := stateio.WriteFileDurable(filepath.Join(r.in.RunDir, GateStep), []byte(r.in.StepID+"\n")); err != nil {
+		// Which step passed, by its full path, for Reopen.
+		if err := stateio.WriteFileDurable(filepath.Join(r.in.RunDir, GateStep), []byte(r.in.Path+"\n")); err != nil {
 			return steps.Result{}, err
 		}
 		captures := map[string]string{"manifest": manifest, "sha256": sum, "git_sha": head}
@@ -359,7 +359,7 @@ func (c Checker) Approve(ctx context.Context, runDir, sum string) (ApproveResult
 	return ApproveResult{Approval: a, Path: own, Record: record, Seen: info}, nil
 }
 
-// Reopen is the step ID of the contracts gate the run in dir must go back to
+// Reopen is the full path of the contracts gate the run in dir must go back to
 // before it continues (J8.9): the gate passed in this run, the run is past
 // it, and the manifest the run approved, a document it lists or its brief
 // changed since. It is "" otherwise. HEAD alone reopens nothing: the steps
@@ -374,15 +374,19 @@ func Reopen(dir string) (string, error) {
 		return "", err
 	}
 	step := strings.TrimSpace(string(data))
+	if step == "" {
+		return "", fmt.Errorf("%s names no step", filepath.Join(dir, GateStep))
+	}
 	stateFile := filepath.Join(dir, runs.StateFile)
 	state, err := stateio.ReadState(stateFile)
 	if err != nil || state.Completed {
 		return "", err
 	}
-	// A run at the gate runs it again anyway.
+	// A run at the gate runs it again anyway: the same step, by its full
+	// path, as a step ID is unique only in its scope.
 	if pos, err := runner.IncompleteStep(stateFile, &state); err != nil {
 		return "", err
-	} else if pos.Step != nil && pos.Step.ID == step && !pos.Completed {
+	} else if pos.Path == step && pos.Step != nil && pos.Step.Builtin == GateName && !pos.Completed {
 		return "", nil
 	}
 	schemas, err := handoff.Content(dir)

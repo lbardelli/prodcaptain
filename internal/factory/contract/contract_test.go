@@ -149,7 +149,7 @@ func (x fixture) approval(t *testing.T, byBlob bool, edit func(*Approval, *strin
 
 func (x fixture) run(t *testing.T, name string, with ...string) steps.Result {
 	t.Helper()
-	in := steps.Input{StepID: "contract", RunDir: x.runDir, ProjectRoot: x.worktree, WorkingDir: x.worktree, With: map[string]string{}}
+	in := steps.Input{StepID: "contract", Path: "contract", RunDir: x.runDir, ProjectRoot: x.worktree, WorkingDir: x.worktree, With: map[string]string{}}
 	for i := 0; i < len(with); i += 2 {
 		in.With[with[i]] = with[i+1]
 	}
