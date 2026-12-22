@@ -84,10 +84,12 @@ func isPlanReview(s *model.Step) bool {
 	return mentions(s, "plan-review") || mentions(s, "implementation-plan-review")
 }
 
-// isPublication is a step of publication: a publish.* built-in, or the
-// plan-to-issues skill's run.
+// isPublication is the step that publishes the issues: publish.issues, the
+// one issue write with GitHub write access (architecture, J7; plan, Phase 6).
+// publish.validate writes nothing to GitHub, and a step that only names
+// plan-to-issues publishes nothing.
 func isPublication(s *model.Step) bool {
-	return strings.HasPrefix(s.Builtin, "publish.") || mentions(s, "plan-to-issues")
+	return s.Builtin == "publish.issues"
 }
 
 // violations are the steps of one workflow that break P24: a gate other
@@ -164,6 +166,10 @@ func TestOnlyContractsGate(t *testing.T) {
 			"  - id: plan-review-question\n    builtin: form.ask\n  - id: publish\n    builtin: publish.issues\n",
 		"a form naming publication": "steps:\n  - id: plan-review\n    builtin: intake.check_review\n" +
 			"  - id: ask\n    builtin: form.ask\n    with:\n      question: run plan-to-issues now?\n  - id: publish\n    builtin: publish.issues\n",
+		"a form after publication's validation": "steps:\n  - id: plan-review\n    builtin: intake.check_review\n" +
+			"  - id: validate\n    builtin: publish.validate\n  - id: ask\n    builtin: form.ask\n  - id: publish\n    builtin: publish.issues\n",
+		"a form after a step named plan-to-issues": "steps:\n  - id: plan-review\n    builtin: intake.check_review\n" +
+			"  - id: plan-to-issues\n    command: \"true\"\n  - id: ask\n    builtin: form.ask\n  - id: publish\n    builtin: publish.issues\n",
 		"the contracts gate after the plan review": "steps:\n  - id: review\n    builtin: intake.check_review\n    with:\n      skill: implementation-plan-review\n" +
 			"  - id: gate\n    builtin: gate.contracts\n  - id: plan-to-issues\n    builtin: publish.validate\n",
 	} {

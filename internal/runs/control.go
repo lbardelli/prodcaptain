@@ -296,6 +296,10 @@ func sameAt(a, b model.RunState) bool {
 	return bytes.Equal(pa, pb) && bytes.Equal(ka, kb)
 }
 
+// ErrNotRecorded refuses human input to a run that no longer waits as the
+// command found it: nothing is written.
+var ErrNotRecorded = errors.New("nothing was recorded")
+
 // Record writes human input to the run info observed (SA Human input): an
 // answer to the question it waits at, or the approval of its contracts gate.
 // Under the run lock, while no driver holds the run and it still has the
@@ -318,7 +322,7 @@ func Record(info Info, write func() error) (Info, error) {
 		return info, err
 	}
 	if before.stamp != info.stamp {
-		return info, fmt.Errorf("%w: the run %s changed since it was read; nothing was recorded: retry", errChanged, info.ID)
+		return info, fmt.Errorf("%w: the run %s changed since it was read: retry", ErrNotRecorded, info.ID)
 	}
 	// A resume that stopped half-way is finished first (finishResume). One
 	// that moved the run's position, or its park, leaves it in another state
@@ -332,10 +336,14 @@ func Record(info Info, write func() error) (Info, error) {
 			return info, err
 		}
 		if !sameAt(before.state, after.state) {
-			return info, fmt.Errorf("%w: the run %s had an unfinished resume, which moved it; nothing was recorded: run prodcaptain status %s, then retry", errChanged, info.ID, info.ID)
+			return info, fmt.Errorf("%w: the run %s had an unfinished resume, which moved it: run prodcaptain status %s", ErrNotRecorded, info.ID, info.ID)
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return info, err
+	}
+	// The input answers the park the run waits at: one of the step it is at.
+	if p := before.state.Lifecycle.Park; p == nil || p.Step != currentStep(&before.state) {
+		return info, fmt.Errorf("%w: the run %s does not wait at the step it is at: run prodcaptain status %s", ErrNotRecorded, info.ID, info.ID)
 	}
 	if err := write(); err != nil {
 		return info, err
@@ -499,8 +507,21 @@ func finishResume(dir string) error {
 	if pending.Position != nil {
 		state, err := stateio.ReadState(filepath.Join(dir, StateFile))
 		if err == nil {
+			// The park belonged to the step the run was at: at the position
+			// it moves to, nothing waits yet, and a parked run is stopped
+			// there until its driver runs.
 			state.CurrentStep = *pending.Position
 			err = stateio.WriteState(&state, dir)
+		}
+		if err == nil {
+			err = stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
+				if l.Park != nil {
+					l.Park = nil
+					if l.Status == model.StatusParked {
+						l.Status = model.StatusStopped
+					}
+				}
+			})
 		}
 		if err != nil {
 			return err

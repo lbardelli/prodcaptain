@@ -579,7 +579,7 @@ func TestRecordInputOnceOnTheStateRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Record(read, write("second")); err == nil || !strings.Contains(err.Error(), "nothing was recorded") {
+	if _, err := Record(read, write("second")); !errors.Is(err, ErrNotRecorded) {
 		t.Errorf("a second input from the same observation: %v, want it refused", err)
 	}
 	if !slices.Equal(wrote, []string{"first"}) {
@@ -598,49 +598,56 @@ func TestRecordInputOnceOnTheStateRead(t *testing.T) {
 }
 
 // Input to a run with a resume that stopped half-way (its ResumeFile written,
-// its state not yet) finishes that resume first. One that moves the run
-// leaves it in another state than the one the input was checked against:
-// the input is refused and writes nothing. One that leaves the run where it
-// was lets the input through.
+// its state not yet) finishes that resume first. One that moved the run
+// leaves it in another state than the one the input was checked against: the
+// input is refused and writes nothing, and the park it answered is gone, so a
+// retry is refused too. One that leaves the run where it was lets the input
+// through.
 func TestRecordAfterAnUnfinishedResume(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	dir := f.create(t, gateFlow("after"), nil)
-	read, err := Launch(dir, LaunchOptions{Wait: true})
-	wantStatus(t, read, err, string(model.ParkBlocked))
-	state, err := stateio.ReadState(filepath.Join(dir, StateFile))
+	parked := func() (string, Info) {
+		t.Helper()
+		dir := f.create(t, gateFlow("after"), nil)
+		info, err := Launch(dir, LaunchOptions{Wait: true})
+		wantStatus(t, info, err, string(model.ParkBlocked))
+		return dir, info
+	}
+	pending := func(dir string, p pendingResume) {
+		t.Helper()
+		if err := stateio.WriteJSONDurable(filepath.Join(dir, ResumeFile), p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := func(info Info) (bool, error) {
+		wrote := false
+		_, err := Record(info, func() error { wrote = true; return nil })
+		return wrote, err
+	}
+
+	dir, read := parked()
+	pending(dir, pendingResume{Position: &model.CurrentStep{StepID: "write"}})
+	if wrote, err := record(read); wrote || !errors.Is(err, ErrNotRecorded) {
+		t.Errorf("input after a resume that moved the run: recorded %v (%v); want it refused", wrote, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ResumeFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the unfinished resume is left (%v); want it finished", err)
+	}
+	now, err := Status(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	moved := model.CurrentStep{StepID: "write"}
-	if state.CurrentStep.Nested != nil {
-		n := *state.CurrentStep.Nested
-		n.StepID = "write"
-		moved = model.CurrentStep{Nested: &n}
+	if now.Status != Stopped || now.Park != nil || now.Step != "write" {
+		t.Errorf("the moved run is %s at %q with the park %+v; want it stopped at write, with no park", now.Status, now.Step, now.Park)
 	}
-	for _, c := range []struct {
-		name     string
-		pending  pendingResume
-		recorded bool
-	}{
-		{"a resume that moved the run", pendingResume{Position: &moved}, false},
-		{"a resume that left the run where it was", pendingResume{}, true},
-	} {
-		if err := stateio.WriteJSONDurable(filepath.Join(dir, ResumeFile), c.pending); err != nil {
-			t.Fatal(err)
-		}
-		wrote := false
-		_, err := Record(read, func() error { wrote = true; return nil })
-		if wrote != c.recorded || (err == nil) != c.recorded {
-			t.Errorf("%s: input recorded %v (%v); want %v", c.name, wrote, err, c.recorded)
-		}
-		if _, err := os.Stat(filepath.Join(dir, ResumeFile)); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("%s: the unfinished resume is left (%v); want it finished", c.name, err)
-		}
-		// The input is retried on the run as it is now.
-		if read, err = Status(dir); err != nil {
-			t.Fatal(err)
-		}
+	if wrote, err := record(now); wrote || !errors.Is(err, ErrNotRecorded) {
+		t.Errorf("input retried on the moved run: recorded %v (%v); want it refused", wrote, err)
+	}
+
+	dir, read = parked()
+	pending(dir, pendingResume{})
+	if wrote, err := record(read); !wrote || err != nil {
+		t.Errorf("input after a resume that left the run where it was: recorded %v (%v); want it recorded", wrote, err)
 	}
 }
 

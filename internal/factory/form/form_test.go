@@ -33,7 +33,7 @@ func askIn(dir string, with map[string]string) (steps.Result, error) {
 }
 
 // park records a form.ask park as the driver does, with its data as the
-// run's state gives it back.
+// run's state gives it back: the run is at the step.
 func park(t *testing.T, dir string, res steps.Result) {
 	t.Helper()
 	var data any
@@ -41,8 +41,16 @@ func park(t *testing.T, dir string, res steps.Result) {
 	if err := json.Unmarshal(text, &data); err != nil {
 		t.Fatal(err)
 	}
-	p := &model.Park{Kind: model.ParkForm, Step: "turn/ask", Reason: res.Outcome.Reason, Next: res.Outcome.Next, Data: data}
+	p := &model.Park{Kind: model.ParkForm, Step: "ask", Reason: res.Outcome.Reason, Next: res.Outcome.Next, Data: data}
 	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status, l.Park = model.StatusParked, p }); err != nil {
+		t.Fatal(err)
+	}
+	state, err := stateio.ReadState(filepath.Join(dir, runs.StateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.CurrentStep = model.CurrentStep{StepID: p.Step}
+	if err := stateio.WriteState(&state, dir); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -63,9 +63,18 @@ func (x fixture) gate(t *testing.T) (steps.Result, GatePark) {
 	return res, p
 }
 
+// park records the park p as the driver does: the run is at its step.
 func (x fixture) park(t *testing.T, p *model.Park) {
 	t.Helper()
 	if err := stateio.UpdateLifecycle(x.runDir, func(l *model.Lifecycle) { l.Status, l.Park = model.StatusParked, p }); err != nil {
+		t.Fatal(err)
+	}
+	state, err := stateio.ReadState(filepath.Join(x.runDir, runs.StateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.CurrentStep = model.CurrentStep{StepID: p.Step}
+	if err := stateio.WriteState(&state, x.runDir); err != nil {
 		t.Fatal(err)
 	}
 }

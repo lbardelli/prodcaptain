@@ -42,6 +42,20 @@ steps:
     command: "echo {{asked.action}} {{asked.text}} >> {{out}}"
 `
 
+// attachFlow parks at an interactive step after the contracts gate.
+const attachFlow = `name: human-attach
+steps:
+  - id: gate
+    builtin: gate.contracts
+    with:
+      manifest: docs/plans/f.contracts.json
+  - id: talk
+    agent: implementer
+    mode: interactive
+    session: new
+    prompt: talk
+`
+
 // prodcaptain approve and answer continue a run parked at the contracts gate
 // and at a question (SA, Human input): approve only at the sha256 the gate
 // shows, answer only with a valid answer, each refused with its kind and
@@ -70,7 +84,7 @@ func TestApproveAndAnswer(t *testing.T) {
 	vars := map[string]string{"PRODCAPTAIN_HOME": filepath.Join(home, "prodcaptain")}
 	t.Setenv("PRODCAPTAIN_HOME", vars["PRODCAPTAIN_HOME"])
 	doctortest.CurrentReleases(t, vars["PRODCAPTAIN_HOME"])
-	content := fstest.MapFS{"workflows/human-v1.0.yaml": {Data: []byte(humanFlow)}}
+	content := fstest.MapFS{"workflows/human-v1.0.yaml": {Data: []byte(humanFlow)}, "workflows/human-attach-v1.0.yaml": {Data: []byte(attachFlow)}}
 	for _, name := range []string{"approval", "contract-manifest"} {
 		data, err := fs.ReadFile(prodcaptain.Content, "schemas/"+name+".json")
 		if err != nil {
@@ -218,4 +232,22 @@ func TestApproveAndAnswer(t *testing.T) {
 		t.Errorf("answers/1.json: %v", err)
 	}
 	wantError("an answer once the run completed", call("answer", id, "--", `{"action": "skip"}`), KindNotWaiting)
+
+	// A run that waits at an interactive step after the gate goes back to
+	// the gate too: resume --attach is refused, and resume, as the refusal
+	// says, opens the gate. This run passes the gate on the project's
+	// approval of the manifest as it is.
+	d = call("run", "human-attach", "--foreground")
+	attachID := d.RunID
+	if s, _ := status(d); d.Error != nil || s != "terminal" {
+		t.Fatalf("run human-attach: %+v, %s; want it past the gate, at the interactive step\n%s", d.Error, s, d.Result)
+	}
+	writeFiles(t, repo, map[string]string{"docs/architecture.md": "v4\n"})
+	d = call("resume", attachID, "--attach")
+	if wantError("resume --attach after an edit", d, KindInvalidInput); d.Error != nil && !strings.Contains(d.Error.Message, "prodcaptain resume "+attachID) {
+		t.Errorf("resume --attach after an edit: %s; want it to name prodcaptain resume %s", d.Error.Message, attachID)
+	}
+	if sum4 := gateSum("resume at the interactive step after an edit", call("resume", attachID, "--foreground")); sum4 == sum3 {
+		t.Errorf("the reopened gate shows the approved sha256 %s", sum3)
+	}
 }
