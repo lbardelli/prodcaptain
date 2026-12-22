@@ -374,6 +374,14 @@ func (r *run) newState(entry, want string) (State, error) {
 	s := State{V: 1, Entry: entry, Slug: is.Slug, Brief: is.Brief, BriefMD: strings.TrimSuffix(is.Brief, ".json") + ".md",
 		IntakeResearch: slices.Clone(is.Research), BaseGitSHA: strings.TrimSpace(head), Reviews: []Review{},
 		Contracts: plans + is.Slug + ".contracts.md", Manifest: plans + is.Slug + ".contracts.json"}
+	// The contract-doc update and contract.manifest write these two at the
+	// brief's fixed names, as the intake writes the brief: one already there
+	// is a document a person keeps, never written over.
+	for _, rel := range []string{s.Contracts, s.Manifest} {
+		if r.exists(rel) {
+			return State{}, fail("the design would write over "+rel, r.resume("move "+rel+" out of the way"))
+		}
+	}
 	if s.IntakeResearch == nil {
 		s.IntakeResearch = []string{}
 	}
@@ -504,17 +512,12 @@ func (r *run) plan() (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	ref, err := r.manifestRef(s)
+	ref, problem, err := r.citation(s, text)
 	if err != nil {
 		return steps.Result{}, err
 	}
-	cited, err := contract.Frontmatter(string(text), "contract_manifest")
-	if err != nil {
-		return steps.Result{}, fail("the plan "+s.Plan+": "+err.Error(), r.resume("fix the frontmatter of "+s.Plan))
-	}
-	if cited != ref {
-		return steps.Result{}, fail(fmt.Sprintf("the plan %s cites contract_manifest %q, not the approved manifest %s", s.Plan, cited, ref),
-			r.resume("write contract_manifest: "+ref+" in the frontmatter of "+s.Plan))
+	if problem != "" {
+		return steps.Result{}, fail(problem, r.resume("write contract_manifest: "+ref+" in the frontmatter of "+s.Plan))
 	}
 	sum := contract.SHA256(text)
 	for len(s.Reviews) <= turn {
@@ -527,6 +530,22 @@ func (r *run) plan() (steps.Result, error) {
 	inputs := []string{s.Plan, s.Manifest, s.Brief, s.Contracts}
 	captures := map[string]string{"inputs": strings.Join(inputs, ","), "plan_sha256": sum}
 	return steps.Result{Outcome: steps.OK(), Captures: captures, Output: captures}, nil
+}
+
+// citation is the approved manifest's citation, ref, and, when the plan text
+// doesn't carry it as contract_manifest in its frontmatter, why not.
+func (r *run) citation(s State, text []byte) (ref, problem string, err error) {
+	if ref, err = r.manifestRef(s); err != nil {
+		return "", "", err
+	}
+	cited, err := contract.Frontmatter(string(text), "contract_manifest")
+	switch {
+	case err != nil:
+		return ref, "the plan " + s.Plan + ": " + err.Error(), nil
+	case cited != ref:
+		return ref, fmt.Sprintf("the plan %s cites contract_manifest %q, not the approved manifest %s", s.Plan, cited, ref), nil
+	}
+	return ref, "", nil
 }
 
 // turn is with.turn, the plan reviews' index from 0.
@@ -589,6 +608,20 @@ func (r *run) review() (steps.Result, error) {
 		if reason, ok := r.passes(s); !ok {
 			return steps.Result{}, fail(reason, r.exhaustedNext(s))
 		}
+		// The plan was fixed outside the run, so design.plan's check of its
+		// citation is made again here, before plan-to-issues publishes it.
+		text, err := os.ReadFile(r.abs(s.Plan)) // #nosec G304 -- a worktree file
+		if err != nil {
+			return steps.Result{}, err
+		}
+		ref, problem, err := r.citation(s, text)
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if problem != "" {
+			return steps.Result{}, fail(ReviewBudgetExhausted+": "+problem, r.resume("write contract_manifest: "+ref+" in the frontmatter of "+s.Plan+
+				", run implementation-plan-review on it in a fresh session and save the review to "+s.Review+", its frontmatter naming the plan's plan_sha256 and verdict: pass"))
+		}
 		return passed(s, turn), nil
 	}
 	if turn >= len(s.Reviews) || s.Reviews[turn].PlanSHA256 == "" {
@@ -607,7 +640,13 @@ func (r *run) review() (steps.Result, error) {
 		return steps.Result{}, fail("the plan "+s.Plan+" changed during its review of sha256 "+short(reviewed),
 			r.resume("restore "+s.Plan+" as it was reviewed"))
 	}
-	doc := "---\nplan_sha256: " + reviewed + "\nverdict: " + a.Verdict + "\n---\n\n" + strings.TrimSpace(a.Review) + "\n"
+	doc := "---\nplan_sha256: " + reviewed + "\nverdict: " + a.Verdict + "\n---\n\n"
+	if len(a.Blockers) > 0 {
+		// The next turn revises the plan from this file alone, so it names
+		// every Blocker of the answer, whatever the review's prose says.
+		doc += "## Blockers\n\n- " + strings.Join(a.Blockers, "\n- ") + "\n\n## Review\n\n"
+	}
+	doc += strings.TrimSpace(a.Review) + "\n"
 	if err := stateio.WriteFileDurable(r.abs(s.Review), []byte(doc)); err != nil {
 		return steps.Result{}, err
 	}

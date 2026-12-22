@@ -215,12 +215,29 @@ func TestResearchRunsBeforeContractDocUpdate(t *testing.T) {
 }
 
 // J2.6: a brief edited after the intake wrote it stops the design before
-// anything runs.
+// anything runs, and so does a kept contracts summary or manifest at the
+// brief's names, which the design would write over; once moved out of the
+// way, the design starts.
 func TestStartRefusesAnEditedBrief(t *testing.T) {
 	t.Parallel()
 	f := setup(t, intake.PathStandardDesign)
 	writeFile(t, filepath.Join(f.worktree, "docs/plans/export-summary.brief.json"), "{}\n")
 	f.fails(t, StartName, []string{"entry", EntryStandard}, "changed after the intake wrote it", "restore docs/plans/export-summary.brief.json")
+
+	for _, rel := range []string{"docs/plans/export-summary.contracts.md", "docs/plans/export-summary.contracts.json"} {
+		g := setup(t, intake.PathStandardDesign)
+		g.write(t, rel, "kept\n")
+		g.fails(t, StartName, []string{"entry", EntryStandard}, "the design would write over "+rel, "move "+rel+" out of the way")
+		if _, found, _ := ReadState(g.runDir); found {
+			t.Errorf("a refused start over %s saved a design record", rel)
+		}
+		if err := os.Rename(filepath.Join(g.worktree, filepath.FromSlash(rel)), filepath.Join(g.worktree, filepath.FromSlash(rel))+".kept"); err != nil {
+			t.Fatal(err)
+		}
+		if c := g.ok(t, StartName, "entry", EntryStandard); c["contracts"] != "docs/plans/export-summary.contracts.md" {
+			t.Errorf("after the move: contracts %q", c["contracts"])
+		}
+	}
 }
 
 // J2.7, D5: each turn writes, then revises the plan, which must cite the
@@ -253,11 +270,17 @@ func TestPlanReviewLoop(t *testing.T) {
 	if planned["plan_sha256"] != contract.SHA256([]byte(first)) || !strings.HasPrefix(planned["inputs"], plan+",") {
 		t.Errorf("design.plan = %v", planned)
 	}
-	f.answer(t, "plan-review-0.json", `{"verdict": "blocked", "blockers": ["Phase 2 cites no journey step."], "review": "## Blockers\n\n- Phase 2 cites no journey step."}`)
+	// The review's prose need not repeat the Blockers: the file the next
+	// turn reads names each.
+	f.answer(t, "plan-review-0.json", `{"verdict": "blocked", "blockers": ["Phase 2 cites no journey step.", "No rollback."], "review": "Blocked."}`)
 	if got := f.ok(t, ReviewName, "turn", "0", "answer", "plan-review-0.json"); got["pass"] != "false" {
 		t.Errorf("a blocked review with one left: pass %q; want false", got["pass"])
 	}
 	f.wantReview(t, review, contract.SHA256([]byte(first)), "blocked")
+	if text, _ := os.ReadFile(filepath.Join(f.worktree, filepath.FromSlash(review))); !strings.Contains(string(text),
+		"\n## Blockers\n\n- Phase 2 cites no journey step.\n- No rollback.\n\n## Review\n\nBlocked.\n") {
+		t.Errorf("the review is %q; want it to list each Blocker, then the review", text)
+	}
 
 	in = f.ok(t, PlanInputName, "turn", "1")
 	if !strings.HasPrefix(in["args"], "Revise the implementation plan "+plan) || !strings.Contains(in["args"], "every Blocker of its review "+review) ||
@@ -311,9 +334,19 @@ func TestPlanReviewBudgetExhausted(t *testing.T) {
 	// The resume re-runs the step: still blocked, then a plan fixed but not
 	// reviewed, then the operator's fix and review.
 	f.fails(t, ReviewName, with, `has verdict "blocked"`, "fix the Blockers")
-	fixed := "---\ncontract_manifest: " + f.manifest(t, c["manifest"]) + "\n---\n# Plan\n\nRollback: revert.\n"
+	ref := f.manifest(t, c["manifest"])
+	fixed := "---\ncontract_manifest: " + ref + "\n---\n# Plan\n\nRollback: revert.\n"
 	f.write(t, plan, fixed)
 	f.fails(t, ReviewName, with, "is of sha256", "fix the Blockers")
+
+	// A plan fixed outside the run must still cite the approved manifest,
+	// whatever its saved review says, before plan-to-issues publishes it.
+	for _, wrong := range []string{"# Plan\n\nRollback: revert.\n", "---\ncontract_manifest: docs/plans/other.contracts.json@abc\n---\n# Plan\n"} {
+		f.write(t, plan, wrong)
+		f.write(t, review, "---\nplan_sha256: "+contract.SHA256([]byte(wrong))+"\nverdict: pass\n---\nNo Blocker.\n")
+		f.fails(t, ReviewName, with, ReviewBudgetExhausted+": the plan "+plan+" cites contract_manifest", "write contract_manifest: "+ref+" in the frontmatter of "+plan)
+	}
+	f.write(t, plan, fixed)
 	f.write(t, review, "---\nplan_sha256: "+contract.SHA256([]byte(fixed))+"\nverdict: pass\n---\nNo Blocker.\n")
 	if got := f.ok(t, ReviewName, with...); got["pass"] != "true" {
 		t.Errorf("after the fix: pass %q; want true", got["pass"])

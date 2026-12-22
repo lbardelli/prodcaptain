@@ -7,6 +7,7 @@ import (
 	"os"
 	osexec "os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -95,11 +96,12 @@ func designEndToEnd(t *testing.T, path, at, phases string) {
 	d := newDelivery(t)
 	w, _ := json.Marshal(d.worktree)
 	write(t, filepath.Join(d.envValue("PRODCAPTAIN_HOME"), "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
-  "context": {"docs": [{"role": "architecture", "path": "docs/architecture.md"}], "canonical_docs": ["docs/user-guide.md"], "plans_dir": "docs/plans", "research_dir": "docs/research"},
+  "context": {"docs": [{"role": "architecture", "path": "docs/architecture.md"}, {"role": "adr_dir", "path": "docs/adr/"}], "canonical_docs": ["docs/user-guide.md"], "plans_dir": "docs/plans", "research_dir": "docs/research"},
   "github": {"repo": "o/r", "base_branch": "main"}, "roles": {"reviewer": {"cli": "claude"}},
   "checks": [{"id": "ok", "command": "true", "required": true, "timeout_s": 60}]}`, 0o600)
 	write(t, filepath.Join(d.worktree, "docs", "architecture.md"), "# Architecture\n", 0o644)
-	d.git(t, "add", "docs/architecture.md")
+	write(t, filepath.Join(d.worktree, "docs", "adr", "ADR-001.md"), "# ADR-001\n", 0o644)
+	d.git(t, "add", "docs/architecture.md", "docs/adr/ADR-001.md")
 	d.git(t, "commit", "-q", "-m", "architecture")
 	base := strings.TrimSpace(d.git(t, "rev-parse", "HEAD"))
 	d.designer(t, intakeBrief("standard_design"))
@@ -113,10 +115,15 @@ echo '# Research: the summary is in the run folder' > "$out"
 	d.phase(t, "solution-architecture", `out=$(printf '%s\n' "$args" | sed -n 's/.*and write it to \([^,]*\), and no other file.*/\1/p' | head -1)
 echo '# Solution architecture: no new boundary, no ADR' > "$out"
 `+handoffDone("Wrote the architecture.", "[]"))
-	// The contract-doc update edits the architecture and writes its summary.
+	// The contract-doc update edits the architecture and writes its summary;
+	// on the architecture path, it also writes the ADR the operator agreed to.
+	adr := ""
+	if path == "architecture" {
+		adr = "echo '# ADR-002: export the summary' > docs/adr/ADR-002-export.md\n"
+	}
 	d.phase(t, "contract-doc-update", `out=$(printf '%s\n' "$args" | sed -n 's/.*write the summary of what changed and why to \([^ ]*\)\.$/\1/p' | head -1)
 echo 'Export writes the summary.' >> docs/architecture.md
-echo '# Contract changes: the architecture names the export' > "$out"
+`+adr+`echo '# Contract changes: the architecture names the export' > "$out"
 `+handoffDone("Updated the architecture.", "[]"))
 	// The plan cites the approved manifest and names the user guide; the
 	// drafter then drafts its issues, from its sha256, and the reviewer
@@ -156,10 +163,38 @@ sed -e "s|PLAN_PATH|$plan|g" -e "s|PLAN_SHA|$sha|" "$stub/backlog.json" > "$stub
 			Changed bool   `json:"changed"`
 		} `json:"docs"`
 	}
-	if err := json.Unmarshal(data, &park); err != nil || len(park.Docs) != 1 || park.Docs[0].Path != "docs/architecture.md" || !park.Docs[0].Changed {
-		t.Fatalf("the gate waits on %s (%v); want the architecture, changed", data, err)
+	// The gate lists the changed architecture and, on the architecture path,
+	// the new ADR; the unchanged ADR-001 is no contract change.
+	wantDocs := []string{"docs/architecture.md"}
+	if adr != "" {
+		wantDocs = append(wantDocs, "docs/adr/ADR-002-export.md")
+	}
+	if err := json.Unmarshal(data, &park); err != nil || len(park.Docs) != len(wantDocs) {
+		t.Fatalf("the gate waits on %s (%v); want %v, changed", data, err, wantDocs)
+	}
+	for i, doc := range park.Docs {
+		if doc.Path != wantDocs[i] || !doc.Changed {
+			t.Errorf("the gate lists %s (changed %v); want %s, changed", doc.Path, doc.Changed, wantDocs[i])
+		}
 	}
 	d.result(t, "approve", r.ID, "--sha256", park.ManifestSHA256, "--wait")
+	// The approved manifest records each of them at its sha256.
+	manifest, err := os.ReadFile(filepath.Join(d.worktree, "docs", "plans", "export-summary.contracts.json"))
+	if err != nil || contract.SHA256(manifest) != park.ManifestSHA256 {
+		t.Fatalf("the manifest (%v) is not the one approved, %s", err, park.ManifestSHA256)
+	}
+	var approved contract.Manifest
+	if err := json.Unmarshal(manifest, &approved); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range wantDocs {
+		text, _ := os.ReadFile(filepath.Join(d.worktree, filepath.FromSlash(p)))
+		if !slices.ContainsFunc(approved.Docs, func(m contract.ManifestDoc) bool {
+			return m.Path == p && m.SHA256 == contract.SHA256(text) && m.Changed
+		}) {
+			t.Errorf("the approved manifest %s doesn't record %s at its sha256, changed", manifest, p)
+		}
+	}
 	r = d.result(t, "status", r.ID)
 	want(t, r, string(model.ParkTerminal), at+"plans/plan", "is interactive", "--attach")
 	r = d.attach(t, r)
