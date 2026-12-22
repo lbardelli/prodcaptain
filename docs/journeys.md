@@ -14,6 +14,11 @@ Sources:
 - **Priority.** Every step is `must`. The brief puts every journey in the first release, and that release is the production release.
 - **The one gate.** The contracts gate is the only approval. All other human input is input, not approval. A run that needs a person parks: it records why and stops, and the operator's action continues it.
 - **CLI and UI.** Every action below is also a CLI command, so the VS Code GUI can do nothing the CLI cannot.
+- **The next action in the GUI** ([ADR-017](adr/ADR-017-extension-design-system.md)). These rules hold on every screen:
+  - every run screen opens with one sentence and one main button for what to do now;
+  - amber marks the operator's turn, and nothing else;
+  - each action has one place, the same on every screen, and every button carries a word label;
+  - an action that is not available says when it will be.
 
 ## J1 — Configure a project
 
@@ -44,7 +49,7 @@ Sources:
 | J8.6 | Security baseline (*security-baseline*, interactive) | The security report exists, with its `SEC-<n>` requirements | A hit in the secret scan stops the step until the operator resolves it. The report records each hit by `path:line` only, never by value. | must |
 | J8.7 | Write the journeys (J9, in setup mode) | The journeys document exists, with stable journey and step IDs | Its approval waits for J8.9, so there is one gate for all contract documents. | must |
 | J8.8 | Write the contract documents (*contract-doc-update*) | The journeys, architecture and ADR documents exist | — | must |
-| J8.9 | Approve the contract documents at the contracts gate | The approval record names each document's sha256 and HEAD | The gate shows the diff with **Approve**. There is no Reject: **Stop** leaves the gate open, and **Abandon** closes the run. An edit made after approval reopens the gate on resume. | must |
+| J8.9 | Approve the contract documents at the contracts gate | The approval record names each document's sha256 and HEAD | The gate lists each document with its role (contract or reference) and its change (changed, new or no change). **Open diff** shows the change in the editor's diff view, and **Approve this version** approves exactly the listed versions. There is no Reject: **Stop** leaves the gate open, and **Abandon** closes the run. An edit made after approval reopens the gate on resume. | must |
 | J8.10 | Write the plan and pass its independent review | The plan review has `verdict: pass` at the plan's current sha256 | The review runs read-only, in its own session. The review loop has a budget. When the budget is spent, the run fails with the unresolved findings and a next action. | must |
 | J8.11 | Set up the repository (`inception.apply`) | The project's labels and milestones exist on GitHub | It creates only what is missing and never deletes. | must |
 | J8.12 | Create the first backlog (J7), then activate the profile | The issues exist on GitHub, and the profile is `active` | As J7. | must |
@@ -76,9 +81,9 @@ Sources:
 
 | ID | Step | Success condition | Trust and edge states | Priority |
 | --- | --- | --- | --- | --- |
-| J2.1 | Start from a goal typed in the launch form, or an open issue picked there | The run starts. For an issue, the brief records its number. | The launch form may preset the path: architecture, standard design or direct. | must |
+| J2.1 | Start from a goal typed on the Start a run screen, or an open issue picked there | The run starts, and its Run screen opens. For an issue, the brief records its number. | The Start a run screen may preset the path: architecture, standard design or direct. | must |
 | J2.2 | Feature intake drafts a feature brief and recommends a path, after a research loop | The feature brief exists, with a recommended path and its rationale | The research loop has a budget (default 3, ceiling 5). | must |
-| J2.3 | Follow the path: the recommendation, unless the launch form preset one | The run shows the path it took | — | must |
+| J2.3 | Follow the path: the recommendation, unless the Start a run screen preset one | The run shows the path it took | — | must |
 | J2.4 | Direct path: publish one issue drafted from the brief | One issue exists, with the brief's acceptance and the guide-review criterion. When intake started from an issue, the new issue links to it. | Publication goes through J7's validation and markers, so it never creates a duplicate. | must |
 | J2.5 | Design: research (*research-codebase*), then *solution-architecture* on the architecture path only, then *contract-doc-update* | The contract documents are updated, with new ADRs on the architecture path | *solution-architecture* and *contract-doc-update* are interactive (as J8.3). | must |
 | J2.6 | Approve the contract documents at the contracts gate | The approval record names each document's sha256 and HEAD | As J8.9. | must |
@@ -107,7 +112,7 @@ Sources:
 
 | ID | Step | Success condition | Trust and edge states | Priority |
 | --- | --- | --- | --- | --- |
-| J3.1 | Pick an open issue, and pass preflight | The run starts | Preflight checks the profile, `gh` access and scope, billing for each role, the pinned CLIs and a clean worktree. It also needs at least one required check, and every contract the issue cites approved at its current revision. A failure refuses the run, with a next action. | must |
+| J3.1 | Pick an open issue, and pass preflight | The run starts | Preflight checks the profile, `gh` access and scope, billing for each role, the pinned CLIs and a clean worktree. It also needs at least one required check, and every contract the issue cites approved at its current revision. A failure refuses the run, with a next action. Before the run starts, the Start a run screen shows the checks Go can make in advance as a **Ready to start** list, each failing item with its fix. | must |
 | J3.2 | Claim the worktree, then fetch the issue and check its contracts | The run holds the worktree | A second run that edits files in the same worktree is refused, with the owner's run ID. A contract that changed parks the run as `blocked`. | must |
 | J3.3 | Branch | The branch exists, descending from `origin/<base>` | An existing branch for the issue is reused. | must |
 | J3.4 | Implement (the implementer role) | The worktree holds the change | The agent may run `prodcaptain check <id>` in the sandbox, but those results are not evidence. A timeout stops the agent's process group. On a quota signal, the account switches as [ADR-008](adr/ADR-008-accounts-and-quota.md) allows, or the run parks on `quota`. | must |
@@ -133,17 +138,20 @@ Sources:
 ## J5 — Recover
 
 - **Persona:** both personas.
-- **Trigger:** a run is stopped, failed or blocked, including a run stopped on quota.
+- **Trigger:** a run is stopped, failed or blocked, including a run stopped on quota; or the operator tidies finished runs.
 - **Outcome:** the run continues or closes, and no commit, push, PR, comment or issue is ever repeated.
 
 | ID | Step | Success condition | Trust and edge states | Priority |
 | --- | --- | --- | --- | --- |
-| J5.1 | See the run's state and the actions it allows | The run shows one state, with only its allowed actions enabled. The states are running, awaiting approval, awaiting input, blocked, stopped, interrupted, failed, completed and abandoned. | A run whose driver died shows as `interrupted`, with Resume enabled. | must |
+| J5.1 | See the run's state and the actions it allows | The run shows one state, with only its allowed actions enabled. The states are running, awaiting approval, awaiting input, blocked, stopped, interrupted, failed, completed and abandoned. The GUI shows them as six display statuses:<br>• **Waiting for you:** awaiting approval, awaiting input and blocked;<br>• **Running**;<br>• **Stopped:** stopped and interrupted;<br>• **Failed**;<br>• **Completed**;<br>• **Abandoned**.<br>Each run has a next-step bar with one main action, which Go chooses. | A run whose driver died shows as `interrupted`, with Resume enabled. A running run has no main action, and the bar says nothing is needed. Abandon and Delete, which can't be undone, ask for confirmation. The confirmation for Abandon names Stop as the way to keep the run. | must |
+| J5.7 | See which runs need the operator | Every run waiting for the operator is listed, with its reason and its main action. The list is in three places: the sidebar's **Waiting for you** group, Home's **Waiting for you** section, and the status bar's count. Choosing a run opens it on the step that waits. | With no run waiting, the status bar item shows no count in amber. A run parked on quota says when it can resume. | must |
 | J5.2 | Stop the run (`prodcaptain stop`) | The run shows `stopped`. Its files, commits and PR stay. | The agent's process group gets SIGTERM, then SIGKILL after 3 s. | must |
 | J5.3 | Resume the run (`prodcaptain resume`), optionally on another role, provider, model or account | The run continues from its incomplete step | A built-in step checks git and GitHub before writing. An agent step never reattaches to a conversation its interrupted attempt started, whatever its session strategy: a `session: new` step, or the first step of a named session, starts a new session, and a step that continues an earlier conversation (`resume`, `inherit` or a named session) continues the one the completed steps left. Completed steps keep their session records. Any change of role, provider, model or account is recorded in the run's pins. A run parked on `quota` resumes after its reset time. An orphaned agent process is killed only when its recorded start time matches. A run from a release whose snapshot is no longer supported says which version can finish it. | must |
 | J5.4 | Re-run one node (`prodcaptain resume --from <node>`) | That step, and the later steps that read its output, run again | Only a read-only node can be re-run. | must |
 | J5.5 | Re-run (`prodcaptain rerun`), including after the run folder is lost | A new run reuses the existing branch, PR and issues | The branch is found by name and descent, a commit by its step trailer, the PR by its head, and issues and comments by their markers. | must |
 | J5.6 | Abandon (`prodcaptain abandon`) | The run shows `abandoned`, and its claim is released | Nothing is rolled back. | must |
+| J5.8 | Delete a run (`prodcaptain delete`) | The run's folder is removed, and the run leaves every list | Only an abandoned or completed run can be deleted. Nothing in git or on GitHub is removed. The GUI asks for confirmation first. A run whose processes are still alive is refused, with a next action. | must |
+| J5.9 | Act on several runs at once: select them in the sidebar, then Stop, Abandon or Delete | The action runs on each selected run that allows it, one CLI call per run, and a summary says how many runs it ran on, how many were skipped and how many failed | A selected run that doesn't allow the action is skipped, and the confirmation says so before anything runs. When no selected run allows the action, it is refused. One failure doesn't stop the others. | must |
 
 ## J6 — Reconcile documentation
 

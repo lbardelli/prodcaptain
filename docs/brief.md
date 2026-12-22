@@ -29,11 +29,16 @@ In priority order (§2):
 3. **Only the Agent Runner features the factory runs.** Everything else is left out.
 4. **Go only.** All logic is Go, and the VS Code extension contains no business logic.
 5. **Maximum reuse.** Old Factory's skills, schemas, profile format, delivery logic and Go code, and Agent Runner's engine, adapters, state and locking.
-6. **A VS Code GUI with four screens:**
-   - **Home:** the project, its progress and journeys, and the workflows with their prerequisites.
-   - **Config:** accounts, models and loop budgets.
-   - **Run:** a canvas of the workflow graph with live status and a side panel per node.
-   - **Journey builder:** guided questions beside a live graph of the project's user journeys.
+6. **A VS Code GUI that follows the ProdCaptain design system** (`docs/design/`; *operator*, 2026-12-22). It has five screens, a sidebar and a status bar item:
+   - **Home:** what waits for the operator, the runs in progress, the workflows to start with their prerequisites, and the project's journeys.
+   - **Start a run:** pick a workflow, see whether it is ready to start, fill in its inputs.
+   - **Run:** a canvas of the workflow graph with live status, a next-step bar with the one action to take now, and a side panel per node.
+   - **Journeys:** the journey builder, guided questions beside a live graph of the project's user journeys.
+   - **Settings:** accounts, models and loop budgets.
+   - **The sidebar:** Start a run, the navigation, and the runs grouped by status.
+   - **The status bar item:** how many runs wait for the operator.
+
+   Blue means ProdCaptain is working, and amber means it is the operator's turn. The screens are host-neutral, so a later desktop version could reuse them.
 7. **As few gates as possible.** One approval gate, for contract documents. Everything else either runs or fails closed with a next action (§4).
 8. **Production from the start.** Every journey ships at production quality in the first release.
 
@@ -73,7 +78,7 @@ Journey IDs are kept from Old Factory. The journey builder is J9 and on-demand s
 ### J2 — Design a capability
 - Persona: both personas.
 - Trigger: a goal, or an open issue.
-- Steps: feature intake drafts a feature brief and recommends a path. The run follows the recommendation unless the launch form presets architecture, standard design or direct. Design updates the contract documents, which are approved at the contracts gate. Then comes the implementation plan, and its independent plan review must pass.
+- Steps: feature intake drafts a feature brief and recommends a path. The run follows the recommendation unless the Start a run screen presets architecture, standard design or direct. Design updates the contract documents, which are approved at the contracts gate. Then comes the implementation plan, and its independent plan review must pass.
 - Outcome: a feature brief, updated and approved contract documents, and an implementation plan that passed independent review (§3, §4).
 
 ### J7 — Plan to backlog
@@ -132,7 +137,7 @@ Every delivery increment is production-quality within its scope and advances the
 ProdCaptain is not an MVP. The first release is the production release: it includes everything below, ready for production use (§2, §9; *operator*).
 
 - Every journey above: J1, J1b, J2, J3, J3b and J4–J10.
-- The VS Code GUI: Home, Config, Run and the journey builder, plus the sidebar (§6).
+- The VS Code GUI: Home, Start a run, Run, Journeys and Settings, plus the sidebar and the status bar item (§6).
 - A CLI that works without VS Code. Every UI action is also a CLI command, so the UI can do nothing the CLI cannot (§5, §6.5).
 - Claude Code and Codex as agent CLIs. Roles can be reassigned per profile or per run. Each provider can have up to three accounts, and a run moves to the next one on quota (§3, §6.3). If a CLI can't keep each account's sign-in separate, or can't tell quota errors apart from other failures, that provider is limited to one account until it can (§9).
 - Interactive steps such as interviews, which take input but ask for no approval (§4, §6.6).
@@ -141,7 +146,7 @@ The work is done in this order, and nothing ships in between (§9): engine; core
 
 ### Later
 
-None. Run retention and pricing are not needed and are left out (*operator*).
+None. Pricing is not needed and is left out (*operator*). There is no automatic run retention. The operator deletes finished runs by hand, one or several at a time (*operator*, 2026-12-22, #60).
 
 ## Constraints
 
