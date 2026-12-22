@@ -1106,6 +1106,33 @@ func TestGraphNodeStates(t *testing.T) {
 	}
 }
 
+// A design's plan reviews show against the pinned research budget, and at
+// least one review (J2.7, P17).
+func TestGraphPlanReviewBudget(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join("..", "..", "workflows", "standard-design-v1.0.yaml")
+	workflow, err := loader.LoadWorkflow(file, loader.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ research, index, review, budget int }{{2, 1, 2, 2}, {0, 0, 1, 1}} {
+		pass := c.index
+		pos := &model.NestedStepState{StepID: "plans", Iteration: &pass, Child: &model.NestedStepState{StepID: "plan"}}
+		var g runGraph
+		b := graphBuilder{status: runs.Stopped, graph: &g, pins: profile.Pins{Budgets: map[string]int{"research": c.research}}}
+		if err := b.scope(workflow.Steps, file, nil, pos, active); err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(g.Nodes, func(n graphNode) bool { return n.ID == "plans" })
+		if i < 0 {
+			t.Fatal("the graph has no plans node")
+		}
+		if n := g.Nodes[i]; n.Budget == nil || *n.Budget != c.budget || n.Iteration == nil || *n.Iteration != c.review {
+			t.Errorf("with a research budget of %d, the plan reviews show review %v of %v; want %d of %d", c.research, n.Iteration, n.Budget, c.review, c.budget)
+		}
+	}
+}
+
 // The nodes a graph offers to run again come from the observation that gave
 // its status and node states: a resume that moves the run on meanwhile, even
 // to its end, changes none of them, and trying one node changes no other. The

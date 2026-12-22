@@ -17,6 +17,17 @@ If a profile in `~/.factory/projects/*.json` has `worktree` equal to `git rev-pa
 
 Plans go in profile `context.plans_dir`; without one, use `docs/plans/`.
 
+## Factory Mode
+
+When a `FACTORY CONTRACT` block is present, it runs as an interactive step of a design run, after the contracts gate approved the contract manifest. The block overrides the rest of this skill:
+
+- Take the feature brief, the approved manifest, the contract-doc update's summary, the research and, on the architecture path, the architecture document from the contract block and its input manifest.
+- Work with the operator in the session, as the steps say, and ask them what is open.
+- Write the plan at the path the arguments name, and no other file, with the `contract_manifest: <path>@<sha256>` the arguments give in its frontmatter.
+- When the arguments name a review of the plan, revise the plan to resolve every Blocker it lists, and keep the frontmatter. A fresh reviewer then reviews the new revision.
+- Run no `git` or `gh` writes. ProdCaptain reviews the plan and, once the review passes, publishes its issues with no pause.
+- Write the handoff the contract block names, per `schemas/handoff.json`: `done`, with the plan's path in the `summary`, or `blocked` with the `reason` when the plan can't be written.
+
 ## Contract inputs
 
 Read the `context.docs[]` entries with role `brief`, `user_journey`, `customer_journey`, `architecture` and `system_design`, and the ADRs under `adr_dir`. In factory mode they, the feature brief and the manifest arrive in the contract block. Report a missing role in the plan's "Current State Analysis"; never invent it.

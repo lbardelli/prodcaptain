@@ -31,7 +31,7 @@ When a `FACTORY CONTRACT` block is present, it overrides steps 8 and 9 and the f
 - Every item's `acceptance[]` also carries, as Completion Criteria below says: the journey steps it delivers, the guide-review criterion (every item but the release-readiness item) and the production criteria of its phase that its change touches.
 - Draft the plan's one release-readiness item, `release-<slug>`, labelled `release` and with every other item in its `depends_on[]` (see Release Readiness).
 - The factory refuses drafts that miss any of these, before it writes anything.
-- Make no `gh` writes. The factory validates, previews and publishes the drafts, and adds the source marker.
+- Make no `gh` writes. The factory validates and publishes the drafts, with no preview, and adds the source marker. On a design path it runs right after the plan review passes at the plan's sha256, with no pause (D5).
 
 ## Core Rules
 

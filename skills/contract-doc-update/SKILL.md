@@ -32,13 +32,15 @@ Without a profile, ask the user which document holds each role the brief needs, 
 
 ## Factory Mode
 
-When a `FACTORY CONTRACT` block is present, it runs as an interactive `manual-step`. The block overrides the rest of this skill:
+When a `FACTORY CONTRACT` block is present, it runs as an interactive step of a design run, after the research and, on the architecture path, the solution architecture. The block overrides the rest of this skill:
 
-- Take the brief, research document, documents and output path from the contract block and its input manifest.
-- Write the summary at the output path the block names.
+- Take the brief, research document, solution architecture (on the architecture path), documents and output path from the contract block and its input manifest.
+- On the architecture path, write each ADR the solution architecture proposes that the operator agrees to, under the `adr_dir` role, so the contract manifest records it.
+- Write the summary at the output path the arguments name.
 - The workflow applies the greenfield preflight before create mode.
 - Stopping and asking (step 2) still applies: ask the operator in the session.
-- Don't build or approve a contract manifest, and run no `git` or `gh` writes. The workflow runs `build-contract-manifest.sh` after this step.
+- Don't build or approve a contract manifest, and run no `git` or `gh` writes. ProdCaptain builds the manifest after this step, and the contracts gate shows it to the operator to approve.
+- Write the handoff the contract block names, per `schemas/handoff.json`: `done`, with the summary's path in the `summary`, or `blocked` with the `reason`.
 
 ## Rules
 

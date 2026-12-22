@@ -9,8 +9,9 @@ import (
 )
 
 // The shipped content: the imported skills and schemas (docs/imports.md),
-// and ProdCaptain's own, the user-journeys skill and the journeys schema (J9). A
-// skill or schema added or removed changes these lists.
+// and ProdCaptain's own: the user-journeys skill, the journeys schema (J9) and
+// the plan-review schema (J2.7). A skill or schema added or removed changes
+// these lists.
 var (
 	wantSkills = []string{
 		"audit-tests", "challenge-cr", "code-review", "contract-doc-update",
@@ -24,7 +25,7 @@ var (
 		"approval.json", "backlog.json", "challenge.json", "check-result.json",
 		"contract-manifest.json", "feature-brief.json", "findings.json",
 		"handoff.json", "journeys.json", "ledger.json", "onboarding-approval.json",
-		"remediation.json", "summary.json", "test-audit.json", "verification.json",
+		"plan-review.json", "remediation.json", "summary.json", "test-audit.json", "verification.json",
 	}
 )
 

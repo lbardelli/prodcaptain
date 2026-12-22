@@ -7,8 +7,9 @@ ProdCaptain's workflows, one `<name>-vX.Y.yaml` file each, embedded in the binar
 - `review-pr`: reviews and remediates an open pull request.
 - `journey-builder`: writes the user journeys from the operator's answers, one question at a time, and opens a docs pull request once the contracts gate is approved. With `setup=true`, project setup runs it to write the document only (J9).
 - `feature-intake`: drafts a feature brief from a goal or an open issue, with a research loop within `budgets.research`, and follows its recommended or preset path; the direct path publishes one issue from the brief (J2).
+- `architecture-design` and `standard-design`: the design paths `feature-intake` follows from the brief: research, `solution-architecture` on the architecture path, `contract-doc-update`, the contracts gate, then the plan and its independent review, within `budgets.research`, and `plan-to-issues` with no pause once the review passes (J2.5–J2.8). Both are `hidden: true`, sub-workflows of `feature-intake`; `architecture-design` runs `standard-design` with `entry=architecture`.
 - `plan-to-issues`: publishes a reviewed plan's issues once each, bound to the revision its review passed, and places them in the profile's GitHub Project (J7).
-- `review-cycle`: the review cycle both of them run, as a sub-workflow. It is `hidden: true`, as it is not started on its own.
+- `review-cycle`: the review cycle `develop-issue` and `review-pr` run, as a sub-workflow. It is `hidden: true`, as it is not started on its own.
 
 Only the `deliver.*`, `comment.post`, `publish.issues` and `publish.place` built-ins write to git and GitHub; an agent step that does fails the git-move guard.
 
