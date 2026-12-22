@@ -10,8 +10,8 @@
 //     within the pinned research budget (default 3, ceiling 5; P17). Each
 //     pass is research-codebase, run by the designer in the edit class,
 //     which writes one research document; the next draft reads it. A budget
-//     spent with research still recommended fails the run, unless the launch
-//     form preset the path.
+//     spent with research still recommended fails the run, whatever path the
+//     launch form preset.
 //   - ProdCaptain, not the drafter, records the brief's source: the goal, or
 //     the issue's number (J2.1).
 //   - The direct path drafts one issue from the brief, with the guide-review

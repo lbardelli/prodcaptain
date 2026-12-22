@@ -442,6 +442,12 @@ func TestRequireManifestAndOnBase(t *testing.T) {
 	x.write(t, plan, "---\ncontract_manifest: "+manifest+"@"+strings.Repeat("e", 64)+"\n---\n# Plan\n")
 	says(t, "plan cites another", x.run(t, RequireManifestName, "manifest", manifest, "plan", plan), steps.StatusFailed,
 		"cites a different manifest revision", "contract_manifest: "+manifest+"@"+sum)
+	x.write(t, plan, "---\ncontract_manifest: "+manifest+"@"+sum+"\ncontract_manifest: none\n---\n# Plan\n")
+	says(t, "plan cites twice", x.run(t, RequireManifestName, "manifest", manifest, "plan", plan), steps.StatusFailed,
+		"names contract_manifest more than once", "contract_manifest: "+manifest+"@"+sum)
+	x.write(t, plan, "---\ncontract_manifest: "+manifest+"@"+sum+"\n# Plan\n")
+	says(t, "plan frontmatter unclosed", x.run(t, RequireManifestName, "manifest", manifest, "plan", plan), steps.StatusFailed,
+		"no --- closes it")
 	x.write(t, plan, "---\ntitle: f\ncontract_manifest: "+manifest+"@"+sum+"\n---\n# Plan\n")
 	if res := x.run(t, RequireManifestName, "manifest", manifest, "plan", plan); res.Outcome.Status != steps.StatusOK {
 		t.Fatalf("plan cites it: %+v", res)

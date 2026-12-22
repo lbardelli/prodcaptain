@@ -3,6 +3,7 @@ package contract
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -263,7 +264,11 @@ func (r *run) requireManifest(_ context.Context) (steps.Result, error) {
 		if err != nil {
 			return steps.Result{}, r.refuse("write the plan first", "cannot read the plan %s: %v", plan, err)
 		}
-		if want := manifest + "@" + sum; frontmatter(string(text), "contract_manifest") != want {
+		cited, err := Frontmatter(string(text), "contract_manifest")
+		if err != nil {
+			return steps.Result{}, r.refuse("set contract_manifest: "+manifest+"@"+sum+" once in the plan's frontmatter, closed by ---", "the plan %s: %v", plan, err)
+		}
+		if want := manifest + "@" + sum; cited != want {
 			return steps.Result{}, r.refuse("set contract_manifest: "+want+" in the plan's frontmatter", "the plan %s cites a different manifest revision", plan)
 		}
 	}
@@ -271,22 +276,29 @@ func (r *run) requireManifest(_ context.Context) (steps.Result, error) {
 	return steps.Result{Outcome: steps.OK(), Output: captures, Captures: captures}, nil
 }
 
-// frontmatter is the value of key in the YAML frontmatter that opens text.
-func frontmatter(text, key string) string {
+// Frontmatter is the value of key in the YAML frontmatter that opens text,
+// or "" when text opens no frontmatter or the frontmatter doesn't name key.
+// A frontmatter that is never closed by ---, or that names key more than
+// once, is malformed: its value is no answer, and the error says why.
+func Frontmatter(text, key string) (string, error) {
 	lines := strings.Split(text, "\n")
-	if len(lines) == 0 || strings.TrimRight(lines[0], "\r") != "---" {
-		return ""
+	if strings.TrimRight(lines[0], "\r") != "---" {
+		return "", nil
 	}
+	value, found := "", false
 	for _, line := range lines[1:] {
 		line = strings.TrimRight(line, "\r")
 		if line == "---" {
-			break
+			return value, nil
 		}
 		if v, ok := strings.CutPrefix(line, key+":"); ok {
-			return strings.TrimSpace(v)
+			if found {
+				return "", fmt.Errorf("malformed frontmatter: it names %s more than once", key)
+			}
+			value, found = strings.TrimSpace(v), true
 		}
 	}
-	return ""
+	return "", errors.New("malformed frontmatter: no --- closes it")
 }
 
 func outcome(o *steps.Outcome) steps.Result {

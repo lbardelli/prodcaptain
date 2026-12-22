@@ -35,7 +35,7 @@ When a `FACTORY CONTRACT` block is present, it overrides the rest of this skill:
 - Write no files, run no `git` or `gh` writes, and ask no questions. Put anything you would have asked in `open_questions[]`.
 - Copy the contract block's missing roles into `missing_roles[]`.
 - Recommend a path, by step 4. Never choose it. ProdCaptain follows your recommendation, unless the launch form preset a path:
-  - `research_first` starts one research pass, which writes a research document; you then draft the brief again with it, within the run's research budget. Recommend it again only for questions the research left open that still block the classification.
+  - `research_first` starts one research pass, whatever path the launch form preset, which writes a research document; you then draft the brief again with it, within the run's research budget. When the budget is spent, the run fails with your `open_questions[]`. Recommend it again only for questions the research left open that still block the classification.
   - `direct` publishes one issue from the brief: its `acceptance[]` becomes the issue's acceptance criteria, so make each one observable and testable on its own line. ProdCaptain adds the guide-review criterion.
   - `architecture` and `standard_design` keep the brief for the design path; `stop` publishes nothing.
 

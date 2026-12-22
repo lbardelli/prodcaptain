@@ -66,13 +66,18 @@ func (p *publication) bind() (binding, error) {
 	if err != nil {
 		return binding{}, err
 	}
-	switch sum := Frontmatter(string(reviewed), "plan_sha256"); {
+	sum, err := Frontmatter(string(reviewed), "plan_sha256")
+	switch {
+	case err != nil:
+		return binding{}, &parked{p.blocked("the review "+review+" names no single plan_sha256: "+err.Error(), reviewAgain)}
 	case sum == "":
 		return binding{}, &parked{p.blocked("the review "+review+" names no plan_sha256 in its frontmatter", reviewAgain)}
 	case sum != b.SHA256:
 		return binding{}, &parked{p.blocked(fmt.Sprintf("the plan is stale: %s changed after its review (reviewed at sha256 %s, now %s)", plan, short(sum), short(b.SHA256)), reviewAgain)}
 	}
-	if v := Frontmatter(string(reviewed), "verdict"); v != "pass" {
+	if v, err := Frontmatter(string(reviewed), "verdict"); err != nil {
+		return binding{}, &parked{p.blocked("the review "+review+" names no single verdict: "+err.Error(), reviewAgain)}
+	} else if v != "pass" {
 		return binding{}, &parked{p.blocked(fmt.Sprintf("the review %s has verdict %q, not pass: a plan with a Blocker is not published", review, v),
 			"fix the plan until no Blocker remains, then "+reviewAgain)}
 	}
@@ -86,11 +91,14 @@ func (p *publication) bind() (binding, error) {
 // bindManifest checks the manifest the plan's frontmatter cites as
 // `contract_manifest: <path>@<sha256>`; `none`, or no such line, cites none.
 func (p *publication) bindManifest(b *binding) error {
-	cited := Frontmatter(b.text, "contract_manifest")
+	approve := "approve the contracts at the contracts gate, or cite the approved manifest in the plan and review it again"
+	cited, err := Frontmatter(b.text, "contract_manifest")
+	if err != nil {
+		return &parked{p.blocked(fmt.Sprintf("the plan %s names no single contract_manifest: %v", b.Plan, err), approve)}
+	}
 	if cited == "" || cited == "none" {
 		return nil
 	}
-	approve := "approve the contracts at the contracts gate, or cite the approved manifest in the plan and review it again"
 	path, sum, found := strings.Cut(cited, "@")
 	manifest, ok := localPath(path)
 	if !found || !ok {
@@ -124,23 +132,12 @@ func (p *publication) bindManifest(b *binding) error {
 	return nil
 }
 
-// Frontmatter is the value of key in the YAML frontmatter that opens text,
-// without quotes.
-func Frontmatter(text, key string) string {
-	lines := strings.Split(text, "\n")
-	if len(lines) == 0 || strings.TrimRight(lines[0], "\r") != "---" {
-		return ""
-	}
-	for _, line := range lines[1:] {
-		line = strings.TrimRight(line, "\r")
-		if line == "---" {
-			break
-		}
-		if v, ok := strings.CutPrefix(line, key+":"); ok {
-			return strings.Trim(strings.TrimSpace(v), `"'`)
-		}
-	}
-	return ""
+// Frontmatter is contract.Frontmatter without quotes: "" when the
+// frontmatter doesn't name key, and an error when it is malformed (never
+// closed, or key named more than once), which no caller reads as missing.
+func Frontmatter(text, key string) (string, error) {
+	v, err := contract.Frontmatter(text, key)
+	return strings.Trim(v, `"'`), err
 }
 
 // guideLine finds the guide's path on its line of the plan's ## User guide

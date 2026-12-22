@@ -378,6 +378,40 @@ func TestDirectPathPublishesOneIssue(t *testing.T) {
 	}
 }
 
+// J2.4: the issue carries the brief it was validated from. A brief edited
+// between publish.validate and publish.issues, as across a stop and a
+// resume, publishes nothing; the brief as validated publishes.
+func TestDirectPathRefusesEditedBrief(t *testing.T) {
+	t.Parallel()
+	f := setup(t, "")
+	f.draft(t, "", PathDirect)
+	f.ok(t, PathName)
+	f.stubPublication(t, `[]`)
+	drafts := f.ok(t, BriefToIssueName)["drafts"]
+	f.ok(t, "publish.prefetch", "kind", publish.KindFeatureBrief)
+	f.ok(t, "publish.validate", "kind", publish.KindFeatureBrief, "drafts", drafts)
+
+	path := filepath.Join(f.worktree, "docs/plans/export-summary.brief.json")
+	validated, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, strings.Replace(string(validated), "The export holds every finding.", "The export holds no finding.", 1))
+	f.fails(t, "publish.issues", []string{"kind", publish.KindFeatureBrief}, "the feature brief docs/plans/export-summary.brief.json changed after the publication was validated")
+	if n := len(f.created(t)); n != 0 {
+		t.Fatalf("an edited brief created %d issues; want none", n)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	f.fails(t, "publish.issues", []string{"kind", publish.KindFeatureBrief}, "changed after the publication was validated")
+
+	writeFile(t, path, string(validated))
+	if c := f.ok(t, "publish.issues", "kind", publish.KindFeatureBrief); c["created"] != "1" {
+		t.Errorf("the brief as validated: publish.issues = %v; want its issue created", c)
+	}
+}
+
 // J2.4: when intake started from an issue, the direct path's issue links to
 // it, in its body and its sources.
 func TestDirectIssueLinksSourceIssue(t *testing.T) {
@@ -427,6 +461,9 @@ func TestCheckReviewRequiresPass(t *testing.T) {
 		"another revision": {"---\nplan_sha256: " + strings.Repeat("0", 64) + "\nverdict: pass\n---\n", "the plan changed after its review"},
 		"no plan_sha256":   {"---\nverdict: pass\n---\n", "names no plan_sha256"},
 		"no frontmatter":   {"plan_sha256: " + sum + "\nverdict: pass\n", "names no plan_sha256"},
+		"unterminated":     {"---\nplan_sha256: " + sum + "\nverdict: pass\n", "malformed frontmatter: no --- closes it"},
+		"two verdicts":     {"---\nplan_sha256: " + sum + "\nverdict: pass\nverdict: blocker\n---\n", "names no single verdict: malformed frontmatter: it names verdict more than once"},
+		"two plan_sha256":  {"---\nplan_sha256: " + sum + "\nplan_sha256: " + strings.Repeat("0", 64) + "\nverdict: pass\n---\n", "names plan_sha256 more than once"},
 		"no review at all": {"", "there is no review"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -453,8 +490,8 @@ func TestCheckReviewRequiresPass(t *testing.T) {
 
 // P17: the research loop runs one pass per research_first draft, within the
 // pinned budgets.research. Once the budget is spent with research still
-// recommended, the run fails with the open questions, unless the launch
-// form preset the path, which it then follows.
+// recommended, the run fails with the open questions, whatever path the
+// launch form preset.
 func TestResearchBudgetExhausted(t *testing.T) {
 	t.Parallel()
 	f := setup(t, "")
@@ -488,14 +525,22 @@ func TestResearchBudgetExhausted(t *testing.T) {
 	zero.ok(t, RequestName, "goal", "Export it")
 	zero.fails(t, BriefName, []string{"answer", zero.answer(t, "0", brief(PathResearchFirst, nil))}, "0 of 0 research passes")
 
-	// A preset path is followed once the budget is spent.
-	preset := setup(t, "")
-	preset.budget(t, 0)
-	if c := preset.draft(t, PathStandardDesign, PathResearchFirst); c["research"] != "false" {
-		t.Fatalf("captures = %v; want no research", c)
-	}
-	if c := preset.ok(t, PathName); c["path"] != PathStandardDesign {
-		t.Errorf("path = %v; want the preset standard_design", c)
+	// A preset path doesn't lift the budget: the run still fails, and
+	// raising the budget, the next action, clears it.
+	for _, p := range []string{PathStandardDesign, PathDirect} {
+		preset := setup(t, "")
+		preset.budget(t, 0)
+		preset.ok(t, RequestName, "goal", "Export it", "path", p)
+		res := preset.fails(t, BriefName, []string{"answer", preset.answer(t, "0", brief(PathResearchFirst, nil))}, ResearchBudgetExhausted)
+		if res.Captures["research"] != "" || strings.Contains(res.Outcome.Next, "preset") {
+			t.Errorf("preset %s: result = %+v; want the failure, with no preset as a way out", p, res)
+		}
+		raised := setup(t, "")
+		raised.budget(t, 1)
+		raised.ok(t, RequestName, "goal", "Export it", "path", p)
+		if c := raised.ok(t, BriefName, "answer", raised.answer(t, "0", brief(PathResearchFirst, nil))); c["research"] != "true" {
+			t.Errorf("preset %s with budget 1: captures = %v; want a research pass", p, c)
+		}
 	}
 }
 

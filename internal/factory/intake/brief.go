@@ -78,8 +78,8 @@ func (n *intake) readBrief(rel string) (Brief, []byte, error) {
 //
 // Then the research loop: while the brief recommends research_first and
 // the pinned research budget has passes left, the next research document's
-// path is reserved and research is true. With the budget spent, a preset
-// path is followed; without one, the run fails with the open questions
+// path is reserved and research is true. With the budget spent, the run
+// fails with the open questions, whatever path the launch form preset
 // (P17). Captures: research (true, false, or "" when the step fails), brief,
 // recommended, research_path and args (the research pass's).
 func (n *intake) brief() (steps.Result, error) {
@@ -144,14 +144,10 @@ func (n *intake) brief() (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	if len(s.Research) >= budget {
-		if s.Preset != PathAuto {
-			return ok(captures, map[string]any{"brief": jsonRel, "recommended": PathResearchFirst, "research": s.Research,
-				"note": fmt.Sprintf("the research budget of %d is spent; the run follows the preset path %s", budget, s.Preset)}), nil
-		}
 		reason := fmt.Sprintf("%s: %d of %d research passes ran, and the brief %s still recommends research first; open questions: %s",
 			ResearchBudgetExhausted, len(s.Research), budget, jsonRel, orNone(b.OpenQuestions))
-		next := "the brief and the research (" + orNone(s.Research) + ") stay in the worktree; answer the open questions in the goal or the issue, raise budgets.research (at most " +
-			strconv.Itoa(schema.Budgets["research"].Ceiling) + "), or preset the path, then " + n.in.AbandonThenRerun()
+		next := "the brief and the research (" + orNone(s.Research) + ") stay in the worktree; answer the open questions in the goal or the issue, or raise budgets.research (at most " +
+			strconv.Itoa(schema.Budgets["research"].Ceiling) + "), then " + n.in.AbandonThenRerun()
 		captures["research"] = "" // not false: the failure must not end the drafts as a success
 		return steps.Result{Outcome: steps.Failed(reason, next), Captures: captures,
 			Output: map[string]any{"unresolved": nonNil(b.OpenQuestions), "budget": budget, "research": s.Research}}, nil
