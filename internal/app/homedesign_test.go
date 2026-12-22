@@ -49,7 +49,9 @@ func newHomeWorld(t *testing.T) homeWorld {
 func newHomeWorldWith(t *testing.T, doc string) homeWorld {
 	t.Helper()
 	w := homeWorld{repo: gitRepo(t, map[string]string{"docs/journeys.md": doc}), gh: ghtest.New(t)}
-	w.vars = map[string]string{"HOME": t.TempDir()}
+	// The gh stub needs mkdir and cat from the PATH it is given: without
+	// them, Home's tool.gh check waits out its 10 s --version timeout.
+	w.vars = map[string]string{"HOME": t.TempDir(), "PATH": "/usr/bin:/bin"}
 	w.vars["PRODCAPTAIN_GH"] = w.gh.Path
 	doctortest.CurrentReleases(t, filepath.Join(w.vars["HOME"], ".prodcaptain"))
 	writeFiles(t, w.vars["HOME"], map[string]string{"demo.json": `{"id": "demo", "worktree": "` + w.repo + `", "lifecycle": "active",
