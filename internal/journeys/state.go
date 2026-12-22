@@ -90,6 +90,15 @@ type Worktree struct {
 // confirmed.
 func (s *State) Converting() bool { return s.Conversion != nil && !s.Conversion.Confirmed }
 
+// Shown is the draft the operator now sees: the proposed conversion while
+// one waits to be confirmed, otherwise the draft.
+func (s *State) Shown() Draft {
+	if s.Converting() && s.Conversion.Proposed != nil {
+		return *s.Conversion.Proposed
+	}
+	return s.Draft
+}
+
 // Next is the slot of the next question.
 func (s *State) Next() Slot {
 	if s.Converting() {

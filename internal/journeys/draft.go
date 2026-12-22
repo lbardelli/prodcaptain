@@ -318,7 +318,13 @@ func (d *Draft) Fill(s Slot, text string) error {
 			return fmt.Errorf("%s is not a slot an answer fills", s.Key())
 		}
 	}
-	d.OpenQuestions = slices.DeleteFunc(d.OpenQuestions, func(q OpenQuestion) bool { return q.Slot == s.Key() })
+	// Personas added at more fill the personas slot too, so its open
+	// question goes as well.
+	filled := []string{s.Key()}
+	if s.Kind == KindMore {
+		filled = append(filled, Slot{Kind: KindPersonas}.Key())
+	}
+	d.OpenQuestions = slices.DeleteFunc(d.OpenQuestions, func(q OpenQuestion) bool { return slices.Contains(filled, q.Slot) })
 	return nil
 }
 
@@ -434,7 +440,7 @@ func (d *Draft) Check() error {
 		if number(j.ID) >= d.NextJourney {
 			return fmt.Errorf("journey %s: next_journey %d must be past it", j.ID, d.NextJourney)
 		}
-		if j.Persona != nil && !seen[*j.Persona] {
+		if j.Persona != nil && !slices.ContainsFunc(d.Personas, func(p Persona) bool { return p.ID == *j.Persona }) {
 			return fmt.Errorf("journey %s: no persona %s", j.ID, *j.Persona)
 		}
 		if j.NextStep < 1 {
@@ -459,7 +465,8 @@ func (d *Draft) Check() error {
 // pastRetired checks that the counter that gave the retired ID id is past
 // it: next_persona for a persona, next_journey for a journey, and its
 // journey's next_step for a step of a journey the draft still holds. A step
-// of a removed journey can't be given again, as its journey's ID can't.
+// of a removed journey needs that journey retired too, so its ID, and so the
+// step's, is never given again.
 func (d *Draft) pastRetired(id string) error {
 	if base, step, ok := strings.Cut(id, "."); ok {
 		m := stepRe.FindStringSubmatch("." + step)
@@ -467,7 +474,11 @@ func (d *Draft) pastRetired(id string) error {
 			return fmt.Errorf("the retired ID %q is no persona, journey or step ID", id)
 		}
 		n, _ := strconv.Atoi(m[1])
-		if j := d.journey(base); j != nil && n >= j.NextStep {
+		j := d.journey(base)
+		switch {
+		case j == nil && !slices.Contains(d.Retired, base):
+			return fmt.Errorf("the retired step %s needs its journey %s retired too, as the draft no longer holds it", id, base)
+		case j != nil && n >= j.NextStep:
 			return fmt.Errorf("journey %s: next_step %d must be past its retired step %s", base, j.NextStep, id)
 		}
 		return nil

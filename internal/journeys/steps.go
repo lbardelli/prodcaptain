@@ -187,6 +187,12 @@ func turnInput(b *builder) (steps.Result, error) {
 		if err := WriteState(in.RunDir, s); err != nil {
 			return steps.Result{}, err
 		}
+		// No render follows the last answer allowed: the graph shows it
+		// here (J9.3).
+		shown := s.Shown()
+		if err := stateio.WriteFileDurable(filepath.Join(in.RunDir, Dir, "graph.json"), mustJSON(shown.Graph())); err != nil {
+			return steps.Result{}, err
+		}
 		var unresolved []string
 		for _, slot := range s.Draft.Empty() {
 			unresolved = append(unresolved, slot.Key())
@@ -472,7 +478,7 @@ func render(b *builder) (steps.Result, error) {
 		return steps.Result{Outcome: steps.Failed("the designer's turn for question "+strconv.Itoa(s.Asked)+" was invalid twice, each in a new session: "+fault,
 			"see the designer's output in the run folder, then "+in.AbandonThenRerun())}, nil
 	}
-	preview := s.Draft
+	preview := s.Shown()
 	q := form.Question{N: s.Asked, Question: strings.TrimSpace(t.Question), Options: []string{}, OpenQuestions: []string{}}
 	if proposed != nil {
 		s.Conversion.Proposed, preview = proposed, *proposed
@@ -598,7 +604,7 @@ func write(b *builder) (steps.Result, error) {
 		}
 		return steps.Result{Outcome: steps.Blocked(file+" changed since the journey builder started, so writing the journeys would lose that edit; nothing is written",
 			"undo the edit with `git checkout -- "+file+"` (or remove "+file+" if the run found none), then `prodcaptain resume "+in.RunID()+
-				"`; to keep the edit, end the run with `prodcaptain abandon "+in.RunID()+"` and run the journey builder again, which starts from it")}, nil
+				"`; to keep the edit, commit it, then end the run with `prodcaptain abandon "+in.RunID()+"` and run the journey builder again, which starts from it")}, nil
 	}
 	for file, data := range files {
 		if err := os.MkdirAll(filepath.Dir(b.abs(file)), 0o755); err != nil { // #nosec G301 -- a folder of the project

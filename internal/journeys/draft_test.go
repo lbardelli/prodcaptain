@@ -157,12 +157,29 @@ func TestStableIDsNeverReused(t *testing.T) {
 			d.Retired, d.Journeys[0].Steps, d.Journeys[0].NextStep = []string{"J1", "J2"}, []Step{}, 0
 		},
 		"a retired ID of no kind": func(d *Draft) { d.Retired = append(d.Retired, "X1") },
+		// R1-7: a retired step of a journey the draft no longer holds needs
+		// that journey retired, or the journey's ID, and the step's, could
+		// be given again.
+		"a retired step of a journey not retired": func(d *Draft) { d.Journeys, d.Retired = []Journey{}, append(d.Retired, "J9.1") },
+		// R2-3: a persona reference names a persona, not a journey or step.
+		"a journey as a persona": func(d *Draft) { id := "J3"; d.Journeys[0].Persona = &id },
+		"a step as a persona":    func(d *Draft) { id := "J3.3"; d.Journeys[0].Persona = &id },
 	} {
 		bad := d.clone()
 		edit(&bad)
 		if _, err := Read(bad.JSON()); err == nil {
 			t.Errorf("journeys.json with %s is accepted", name)
 		}
+	}
+}
+
+// The same journey removed with its steps, both retired, is a valid draft.
+func TestRetiredJourneyWithItsSteps(t *testing.T) {
+	t.Parallel()
+	d := New()
+	d.Retired, d.NextJourney = []string{"J1", "J1.1", "J1.2"}, 2
+	if err := d.Check(); err != nil {
+		t.Errorf("a draft with J1 and its steps retired: %v", err)
 	}
 }
 
@@ -320,5 +337,24 @@ func TestGraphShowsEveryAnswer(t *testing.T) {
 		}
 		a.answer(step.answer)
 		shows(step.shown)
+	}
+}
+
+// R2-4 (J9.4): a persona added at the last question fills the personas slot
+// too, so the open question left by "Don't know" there goes.
+func TestPersonaAddedLaterClosesItsQuestion(t *testing.T) {
+	t.Parallel()
+	a := newAsker(t)
+	if got := a.answer(OptionDontKnow); got.Kind != KindMore {
+		t.Fatalf("after Don't know to the personas, the question is %s; want more", got.Key())
+	}
+	a.answer("Operator: runs the factory")
+	for _, q := range a.s.Draft.OpenQuestions {
+		if q.Slot == "personas" {
+			t.Errorf("open questions = %+v; want the personas question gone, as Operator was added", a.s.Draft.OpenQuestions)
+		}
+	}
+	if len(a.s.Draft.Personas) != 1 {
+		t.Errorf("personas = %+v; want Operator", a.s.Draft.Personas)
 	}
 }

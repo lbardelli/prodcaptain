@@ -382,9 +382,13 @@ func TestTurnBudgetEndsTheRun(t *testing.T) {
 		!strings.Contains(res.Outcome.Reason, "unresolved: goals:P1") || !strings.Contains(res.Outcome.Next, "budgets.journey_turns") {
 		t.Errorf("turn 1 of 1: %+v; want journey_turn_budget_exhausted with the empty slots and a next action", res)
 	}
-	// The answer given is kept, for the record.
+	// The answer given is kept, for the record, and the graph shows it,
+	// although no render follows it (R2-1, J9.3).
 	if got := f.state(t).Draft.Personas; len(got) != 1 {
 		t.Errorf("personas = %+v; want the answer kept", got)
+	}
+	if graph := string(mustRead(t, filepath.Join(f.runDir, Dir, "graph.json"))); !strings.Contains(graph, `"label":"P1 Operator"`) {
+		t.Errorf("graph.json = %s; want the last answer, P1 Operator", graph)
 	}
 }
 
@@ -413,7 +417,8 @@ func TestDoneKeepsEditsMadeSinceStart(t *testing.T) {
 	writeFile(t, doc, "# My own journeys\n")
 	res := f.step(t, WriteName, "setup", "false")
 	if res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "docs/journeys.md changed since the journey builder started") ||
-		!strings.Contains(res.Outcome.Next, "remove docs/journeys.md if the run found none") {
+		!strings.Contains(res.Outcome.Next, "remove docs/journeys.md if the run found none") ||
+		!strings.Contains(res.Outcome.Next, "to keep the edit, commit it, then end the run") {
 		t.Fatalf("write after an edit: %+v; want blocked, naming the edited file", res)
 	}
 	if got := string(mustRead(t, doc)); got != "# My own journeys\n" {
