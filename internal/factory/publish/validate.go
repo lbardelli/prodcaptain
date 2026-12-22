@@ -327,10 +327,13 @@ func (p *publication) check(d drafts, b *binding) ([]string, error) {
 		if len(it.SourceRefs) == 0 {
 			bad("%s: no source_refs", it.ItemID)
 		}
-		if found := forgedSections(it.Body); len(found) > 0 {
+		// The body is checked as render writes it: trimmed, so a first line's
+		// indentation can't hide a heading or a fence.
+		body := strings.TrimSpace(it.Body)
+		if found := forgedSections(body); len(found) > 0 {
 			bad("%s: the body carries a section or marker ProdCaptain renders (%s): move its lines into the item's fields", it.ItemID, strings.Join(found, ", "))
 		}
-		if _, open := fencedLines(strings.Split(it.Body, "\n")); open {
+		if _, open := fencedLines(strings.Split(body, "\n")); open {
 			bad("%s: the body leaves a code fence open", it.ItemID)
 		}
 		if b != nil && b.Manifest != nil {

@@ -417,14 +417,20 @@ func TestDuplicateRefused(t *testing.T) {
 	broken.Acceptance = append(broken.Acceptance, "It works\n## Sources")
 	broken.Evidence = []string{"line one\r\nline two"}
 	spaced := draft("delivery one")
-	f.drafts(t, draft("a"), dup, sameTitle, noCriteria, elsewhere, unlabelled, forged, blank, marked, broken, spaced,
-		release("a", "c", "d", "e", "f", "g", "h", "i", "j", "delivery one"))
+	// The body is published trimmed: a first line's indentation hides neither
+	// a heading nor a fence.
+	indented := draft("k")
+	indented.Body = " \t## Acceptance criteria\n- [ ] y"
+	fence := draft("l")
+	fence.Body = "\n    ```\nx"
+	f.drafts(t, draft("a"), dup, sameTitle, noCriteria, elsewhere, unlabelled, forged, blank, marked, broken, spaced, indented, fence,
+		release("a", "c", "d", "e", "f", "g", "h", "i", "j", "delivery one", "k", "l"))
 	f.stops(t, ValidateName, steps.StatusFailed, "duplicate item_id a", `duplicate title: a and c`, "d: unknown dependency ghost",
 		"d: no acceptance criteria", "e: repository x/y is not in the profile", `f: o/r has no label "nope"`, "g: the body carries a section",
 		"h: acceptance criterion 5 is blank", "h: acceptance criterion 6 is blank", "h: acceptance criterion 7 is blank",
 		"i: its acceptance carries a factory marker", "i: its evidence carries a factory marker", "i: its source_refs carries a factory marker",
 		"i: its contract_refs carries a factory marker", "j: its acceptance has a line break", "j: its evidence has a line break",
-		"delivery one: an item_id is letters, digits")
+		"delivery one: an item_id is letters, digits", "k: the body carries a section", "l: the body leaves a code fence open")
 	if _, err := os.Stat(filepath.Join(f.runDir, Dir, PublicationFile)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("refused drafts left a publication record: %v", err)
 	}
