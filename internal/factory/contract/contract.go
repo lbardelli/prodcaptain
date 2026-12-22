@@ -17,7 +17,9 @@
 //   - contract.require_manifest: the approved manifest still matches its
 //     documents;
 //   - contract.require_on_base: the plan, the manifest and its documents are
-//     on origin/<base> at their approved revisions.
+//     on origin/<base> at their approved revisions;
+//   - gate.contracts: the one gate, which parks the run until the manifest is
+//     approved at its sha256 and HEAD (`prodcaptain approve`, Approve).
 package contract
 
 import (
@@ -65,6 +67,11 @@ const (
 // gate.contracts writes it.
 var RunApproval = filepath.Join("approvals", Gate+".json")
 
+// GateStep names the gate.contracts step that passed in the run, by its full
+// path from the top of the workflow, relative to the run folder: the gate
+// writes it with the run's approval, and Reopen reads it.
+var GateStep = filepath.Join("approvals", Gate+".step")
+
 var registerOnce sync.Once
 
 // Register adds this package's built-ins to the step registry, on the
@@ -74,6 +81,7 @@ func Register() {
 		for name, fn := range (Checker{}).builtins() {
 			steps.Register(name, fn)
 		}
+		runs.SetReopen(GateName, Reopen)
 	})
 }
 
@@ -88,6 +96,7 @@ func (c Checker) builtins() map[string]steps.Func {
 		ManifestName:        c.step((*run).manifest),
 		RequireManifestName: c.step((*run).requireManifest),
 		RequireOnBaseName:   c.step((*run).requireOnBase),
+		GateName:            c.step((*run).gate),
 	}
 }
 

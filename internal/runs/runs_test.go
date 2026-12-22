@@ -554,6 +554,103 @@ steps:
 	wantOut(t, f, "resumed\n")
 }
 
+// Record writes human input only while the run still has the state the
+// command read and no process holds it: a second reply from the same
+// observation, as two answers at once, is refused and writes nothing, and the
+// run resumes from the state the first one left.
+func TestRecordInputOnceOnTheStateRead(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	dir := f.create(t, gateFlow("after"), nil)
+	read, err := Launch(dir, LaunchOptions{Wait: true})
+	wantStatus(t, read, err, string(model.ParkBlocked))
+	var wrote []string
+	write := func(what string) func() error {
+		return func() error { wrote = append(wrote, what); return nil }
+	}
+	if _, err := runlock.Acquire(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Record(read, write("held")); !errors.Is(err, ErrRunning) {
+		t.Errorf("input to a run another process holds: %v, want ErrRunning", err)
+	}
+	runlock.Delete(dir)
+	first, err := Record(read, write("first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Record(read, write("second")); !errors.Is(err, ErrNotRecorded) {
+		t.Errorf("a second input from the same observation: %v, want it refused", err)
+	}
+	if !slices.Equal(wrote, []string{"first"}) {
+		t.Fatalf("wrote %v, want only the first input", wrote)
+	}
+	// A resume from the observation before the input is refused too.
+	if _, err := ResumeAt(read, Changes{}, LaunchOptions{Wait: true}); err == nil {
+		t.Error("a resume from the state before the input ran")
+	}
+	if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := ResumeAt(first, Changes{}, LaunchOptions{Wait: true})
+	wantStatus(t, info, err, Completed)
+	wantOut(t, f, "after\n")
+}
+
+// Input to a run with a resume that stopped half-way (its ResumeFile written,
+// its state not yet) finishes that resume first. One that moved the run
+// leaves it in another state than the one the input was checked against: the
+// input is refused and writes nothing, and the park it answered is gone, so a
+// retry is refused too. One that leaves the run where it was lets the input
+// through.
+func TestRecordAfterAnUnfinishedResume(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	parked := func() (string, Info) {
+		t.Helper()
+		dir := f.create(t, gateFlow("after"), nil)
+		info, err := Launch(dir, LaunchOptions{Wait: true})
+		wantStatus(t, info, err, string(model.ParkBlocked))
+		return dir, info
+	}
+	pending := func(dir string, p pendingResume) {
+		t.Helper()
+		if err := stateio.WriteJSONDurable(filepath.Join(dir, ResumeFile), p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := func(info Info) (bool, error) {
+		wrote := false
+		_, err := Record(info, func() error { wrote = true; return nil })
+		return wrote, err
+	}
+
+	dir, read := parked()
+	pending(dir, pendingResume{Position: &model.CurrentStep{StepID: "write"}})
+	if wrote, err := record(read); wrote || !errors.Is(err, ErrNotRecorded) {
+		t.Errorf("input after a resume that moved the run: recorded %v (%v); want it refused", wrote, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ResumeFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the unfinished resume is left (%v); want it finished", err)
+	}
+	now, err := Status(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if now.Status != Stopped || now.Park != nil || now.Step != "write" {
+		t.Errorf("the moved run is %s at %q with the park %+v; want it stopped at write, with no park", now.Status, now.Step, now.Park)
+	}
+	if wrote, err := record(now); wrote || !errors.Is(err, ErrNotRecorded) {
+		t.Errorf("input retried on the moved run: recorded %v (%v); want it refused", wrote, err)
+	}
+
+	dir, read = parked()
+	pending(dir, pendingResume{})
+	if wrote, err := record(read); !wrote || err != nil {
+		t.Errorf("input after a resume that left the run where it was: recorded %v (%v); want it recorded", wrote, err)
+	}
+}
+
 // An observation's state and event log are of one moment, even when a driver
 // writes both during it: here, while the state is being read. The state file
 // is a pipe, so the read waits until the driver's writes are done.

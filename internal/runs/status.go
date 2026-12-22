@@ -36,6 +36,10 @@ const (
 	ActionResume  = "resume"
 	ActionRerun   = "rerun"
 	ActionAbandon = "abandon"
+	// ActionApprove approves the contracts gate a run waits at, and
+	// ActionAnswer answers the question it waits at (SA, Human input).
+	ActionApprove = "approve"
+	ActionAnswer  = "answer"
 )
 
 // Info is what a run shows: its run.json, its status and the actions that
@@ -177,9 +181,14 @@ func describe(run Run, dir string, s observation) Info {
 // actions are what a status allows (architecture, Run lifecycle). A run that
 // waits at an interactive step resumes too: in a terminal, through
 // resume --attach, which resume --json hands the extension as a terminal
-// spec (ADR-009). Approve and answer come in later stages.
+// spec (ADR-009). A run at the contracts gate is approved there, and one at a
+// question answered; neither has a Reject: Stop leaves the gate open.
 func actions(status string) []string {
 	switch status {
+	case string(model.ParkApproval):
+		return []string{ActionApprove, ActionResume, ActionStop, ActionAbandon}
+	case string(model.ParkForm):
+		return []string{ActionAnswer, ActionResume, ActionStop, ActionAbandon}
 	case Running:
 		return []string{ActionStop}
 	case Completed, Abandoned:

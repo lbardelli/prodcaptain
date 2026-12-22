@@ -1,6 +1,7 @@
 package runs
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -204,6 +205,8 @@ type Changes struct {
 	// recorded in the run's pins, and the provider's later steps run on it
 	// too.
 	Account int
+	// reopen is the contracts gate the run goes back to (Reopens).
+	reopen string
 	// CheckRewind, when set, refuses a From whose node, the agent step node
 	// of the run in runDir, can't run again on the worktree as it is now. It
 	// is called before anything changes.
@@ -224,20 +227,166 @@ func ResumeWith(dir string, c Changes, o LaunchOptions) (Info, error) {
 	if err != nil {
 		return info, err
 	}
+	return ResumeAt(info, c, o)
+}
+
+// ResumeAt is ResumeWith on the observation info of the run in info.Dir, as
+// Record returns it: the run continues only while it still has that state.
+//
+// A run past a contracts gate whose documents changed since their approval
+// goes back to the gate first (Reopens, J8.9), however it is resumed, so it
+// never continues on documents nobody approved.
+func ResumeAt(info Info, c Changes, o LaunchOptions) (Info, error) {
+	dir := info.Dir
+	// A resume that stopped half-way is finished first, so the park and the
+	// position this one decides on are the ones it left.
+	info, err := finishFirst(info)
+	if err != nil {
+		return info, err
+	}
 	if err := allow(info, ActionResume); err != nil {
 		return info, err
 	}
+	reopen, err := Reopens(dir)
+	if err != nil {
+		return info, err
+	}
+	if reopen != "" && c.From != "" {
+		return info, fmt.Errorf("%w: --from %s: the contract documents changed since their approval, so the run goes back to the contracts gate %s first; resume without --from", ErrInvalidChange, c.From, reopen)
+	}
 	// The interactive step runs in a terminal: the driver can't run it.
-	if info.Park != nil && info.Park.Kind == model.ParkTerminal {
+	if reopen == "" && info.Park != nil && info.Park.Kind == model.ParkTerminal {
 		return info, fmt.Errorf("%w: %s", ErrAttach, info.ID)
 	}
+	c.reopen = reopen
 	seen := info.stamp
-	if c.From != "" || c.Role != "" || c.Provider != "" || c.Model != "" || c.Account != 0 {
+	if c.From != "" || c.Role != "" || c.Provider != "" || c.Model != "" || c.Account != 0 || c.reopen != "" {
 		if seen, err = change(dir, info, c); err != nil {
 			return info, err
 		}
 	}
 	return launch(dir, seen, o)
+}
+
+// FinishResume is the status of the run in dir once a resume of it that
+// stopped half-way is finished (finishFirst): what a command that decides on
+// its park, as resume --json does on a terminal park, reads.
+func FinishResume(dir string) (Info, error) {
+	info, err := Status(dir)
+	if err != nil {
+		return info, err
+	}
+	return finishFirst(info)
+}
+
+// finishFirst finishes, under the run lock, a resume of the run info observed
+// that stopped half-way (finishResume), while the run still has that state,
+// and returns the run as it left it; with none, info as it is.
+func finishFirst(info Info) (Info, error) {
+	if _, err := os.Stat(filepath.Join(info.Dir, ResumeFile)); errors.Is(err, fs.ErrNotExist) {
+		return info, nil
+	} else if err != nil {
+		return info, err
+	}
+	if _, err := finishPending(info.Dir, info.stamp); err != nil {
+		return info, err
+	}
+	return Status(info.Dir)
+}
+
+// reopen is the contracts gate's check, and reopenBuiltin the gate's
+// built-in, which contract.Register installs (SetReopen).
+var (
+	reopen        func(dir string) (string, error)
+	reopenBuiltin string
+)
+
+// SetReopen installs check as the step a run must go back to before it
+// continues, a step of the built-in builtin: the contracts gate, once a
+// document it approved changed. It is called once, as the built-ins are
+// registered.
+func SetReopen(builtin string, check func(dir string) (string, error)) {
+	reopen, reopenBuiltin = check, builtin
+}
+
+// Reopens is the full path of the step the run in dir must go back to before
+// it continues, or "" when it may continue where it is.
+func Reopens(dir string) (string, error) {
+	if reopen == nil {
+		return "", nil
+	}
+	return reopen(dir)
+}
+
+// sameAt reports whether two states of a run are at the same step with the
+// same park.
+func sameAt(a, b model.RunState) bool {
+	pa, _ := json.Marshal(a.CurrentStep)
+	pb, _ := json.Marshal(b.CurrentStep)
+	ka, _ := json.Marshal(a.Lifecycle.Park)
+	kb, _ := json.Marshal(b.Lifecycle.Park)
+	return bytes.Equal(pa, pb) && bytes.Equal(ka, kb)
+}
+
+// ErrNotRecorded refuses human input to a run that no longer waits as the
+// command found it: nothing is written.
+var ErrNotRecorded = errors.New("nothing was recorded")
+
+// Record writes human input to the run info observed (SA Human input): an
+// answer to the question it waits at, or the approval of its contracts gate.
+// Under the run lock, while no driver holds the run and it still has the
+// state info names, it calls write, then writes the state again, so a command
+// that saw the state before, such as a second answer, is refused and writes
+// nothing. It returns info at the state it left, for ResumeAt: the driver
+// then runs from it. A run that changed is refused, and nothing is written.
+func Record(info Info, write func() error) (Info, error) {
+	dir := info.Dir
+	active, err := runlock.Acquire(dir)
+	if err != nil {
+		return info, fmt.Errorf("lock the run: %w", err)
+	}
+	if active > 0 {
+		return info, fmt.Errorf("%w (PID %d)", ErrRunning, active)
+	}
+	defer runlock.Delete(dir)
+	before, err := readSnapshot(dir)
+	if err != nil {
+		return info, err
+	}
+	if before.stamp != info.stamp {
+		return info, fmt.Errorf("%w: the run %s changed since it was read: retry", ErrNotRecorded, info.ID)
+	}
+	// A resume that stopped half-way is finished first (finishResume). One
+	// that moved the run's position, or its park, leaves it in another state
+	// than the one the input was checked against.
+	if _, err := os.Stat(filepath.Join(dir, ResumeFile)); err == nil {
+		if err := finishResume(dir); err != nil {
+			return info, err
+		}
+		after, err := readSnapshot(dir)
+		if err != nil {
+			return info, err
+		}
+		if !sameAt(before.state, after.state) {
+			return info, fmt.Errorf("%w: the run %s had an unfinished resume, which moved it: run prodcaptain status %s", ErrNotRecorded, info.ID, info.ID)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return info, err
+	}
+	// The input answers the park the run waits at: one of the step it is at.
+	if p := before.state.Lifecycle.Park; p == nil || p.Step != currentStep(&before.state) {
+		return info, fmt.Errorf("%w: the run %s does not wait at the step it is at: run prodcaptain status %s", ErrNotRecorded, info.ID, info.ID)
+	}
+	if err := write(); err != nil {
+		return info, err
+	}
+	if err := stateio.UpdateLifecycle(dir, func(*model.Lifecycle) {}); err != nil {
+		return info, err
+	}
+	if info.stamp, err = stateStamp(dir); err != nil {
+		return info, err
+	}
+	return info, nil
 }
 
 // change makes the changes c to the run info describes, which the run lock
@@ -287,6 +436,12 @@ func change(dir string, info Info, c Changes) (string, error) {
 			if err := c.CheckRewind(dir, info.Worktree, pos.Step); err != nil {
 				return "", fmt.Errorf("%w: --from %s: %w", ErrInvalidChange, c.From, err)
 			}
+		}
+		rewound = &state
+	} else if c.reopen != "" {
+		state, _, err := runner.RewindBuiltin(filepath.Join(dir, StateFile), c.reopen, reopenBuiltin)
+		if err != nil {
+			return "", fmt.Errorf("the contract documents changed since their approval, and run %s can't go back to the contracts gate %s: %w; restore the approved documents, or end the run with prodcaptain abandon %s and run it again", info.ID, c.reopen, err, info.ID)
 		}
 		rewound = &state
 	}
@@ -382,12 +537,19 @@ func finishResume(dir string) error {
 		return fmt.Errorf("finish the resume recorded in %s: %w", path, err)
 	}
 	if pending.Position != nil {
-		state, err := stateio.ReadState(filepath.Join(dir, StateFile))
-		if err == nil {
-			state.CurrentStep = *pending.Position
-			err = stateio.WriteState(&state, dir)
-		}
-		if err != nil {
+		// One write moves the run and drops the park of the step it left: at
+		// the position it moves to nothing waits yet, and a parked run is
+		// stopped there until its driver runs. No reader sees the one
+		// without the other.
+		if err := stateio.UpdateState(dir, func(s *model.RunState) {
+			s.CurrentStep = *pending.Position
+			if l := &s.Lifecycle; l.Park != nil {
+				l.Park = nil
+				if l.Status == model.StatusParked {
+					l.Status = model.StatusStopped
+				}
+			}
+		}); err != nil {
 			return err
 		}
 	} else if err := stateio.UpdateLifecycle(dir, func(*model.Lifecycle) {}); err != nil {

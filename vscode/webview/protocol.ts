@@ -105,7 +105,8 @@ export interface RunView {
   status: string;
   reason?: string;
   next?: string;
-  park?: { kind: string; step: string; reason: string; next?: string };
+  /** Data is the park's own: the contracts gate's manifest and diff, or a question. */
+  park?: { kind: string; step: string; reason: string; next?: string; data?: unknown };
   step?: string;
   allowed: Action[];
   graph: { nodes: GraphNode[]; edges: { from: string; to: string }[] };

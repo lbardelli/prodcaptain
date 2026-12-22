@@ -63,8 +63,19 @@ func Attach(dir string, out io.Writer) (Info, error) {
 	if err != nil {
 		return info, err
 	}
+	// A resume that stopped half-way is finished first: it may have moved
+	// the run off its interactive step.
+	if info, err = finishFirst(info); err != nil {
+		return info, err
+	}
 	if err := attachable(info); err != nil {
 		return info, err
+	}
+	// The run goes back to the contracts gate first, which a resume does.
+	if gate, err := Reopens(dir); err != nil {
+		return info, err
+	} else if gate != "" {
+		return info, fmt.Errorf("%w: the contract documents changed since their approval: run prodcaptain resume %s, which opens the contracts gate %s again", ErrInvalidChange, info.ID, gate)
 	}
 	if !stdinIsTerminal() {
 		return info, fmt.Errorf("%w: run prodcaptain resume %s --attach in a terminal", ErrNoTerminal, info.ID)
@@ -111,6 +122,15 @@ func Attach(dir string, out io.Writer) (Info, error) {
 	// attach left.
 	// The driver may end before launch sees it run: then it is not named, and
 	// the status the caller reports says how the run ended.
+	// A contract document the step edited sends the run back to the
+	// contracts gate first, as a resume does (J8.9).
+	if gate, err := Reopens(dir); err != nil {
+		return now, err
+	} else if gate != "" {
+		if now.stamp, err = change(dir, now, Changes{reopen: gate}); err != nil {
+			return now, err
+		}
+	}
 	now, err = launch(dir, now.stamp, LaunchOptions{})
 	if err == nil && now.Status == Running && now.PID > 0 {
 		fmt.Fprintf(out, "prodcaptain: run %s continues in its driver (PID %d)\n", info.ID, now.PID)

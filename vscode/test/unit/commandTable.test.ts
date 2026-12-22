@@ -74,6 +74,7 @@ describe('command table', () => {
       [['status', 'r1', '--graph'], ['status', 'r1', '--graph', '--json']],
       [['account', 'login', 'claude', '2'], ['account', 'login', 'claude', '2', '--json']],
       [['pick', 'prs'], ['pick', 'prs', '--json']],
+      [['approve', 'r1', '--sha256', 'a'.repeat(64)], ['approve', 'r1', `--sha256=${'a'.repeat(64)}`, '--json']],
     ];
     for (const [argv, want] of cases) {
       assert.deepEqual(toArgv(match(argv)), want, argv.join(' '));
@@ -116,6 +117,18 @@ describe('command table', () => {
     assert.deepEqual(toArgv(match(['run', 'w'], { note: '--foreground --wait' })), ['run', 'w', 'note=--foreground --wait', '--json']);
     // An ID can't be free text: one that would read as a flag is refused.
     assert.throws(() => request('stop', { run: '--json' }), Refusal);
+  });
+
+  it("sends a question's answer after --, with --json before it, and approve only with the gate's sha256", () => {
+    for (const answer of ['{"action":"skip"}', '--json', '']) {
+      assert.deepEqual(toArgv(match(['answer', 'r1'], { answer })), ['answer', 'r1', '--json', '--', answer]);
+    }
+    assert.throws(() => match(['answer', 'r1']), Refusal, 'an answer with no answer');
+    assert.throws(() => match(['answer', 'r1'], { answer: 'x', text: 'y' }), Refusal, 'an answer with another parameter');
+    assert.throws(() => match(['answer', 'r1', '--', 'x']), Refusal, 'an answer in the view model');
+    assert.throws(() => match(['approve', 'r1']), Refusal, 'approve with no sha256');
+    assert.throws(() => match(['approve', 'r1', '--sha256', 'a', '--wait']), Refusal, 'approve with another flag');
+    assert.throws(() => match(['approve', 'r1', '--sha256', 'a'], { sha256: 'b' }), Refusal, 'approve with a parameter');
   });
 
   it('sends a config value after --, with --json before it', () => {

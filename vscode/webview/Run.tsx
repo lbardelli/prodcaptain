@@ -31,6 +31,7 @@ export function Run({ view, send: post }: { view: RunView; send: Send }) {
         <aside className="node-panel">
           {node ? (
             <NodePanel node={node} resume={view.allowed.find((a) => a.id === 'resume')} pending={pending} send={send}>
+              {node.id === view.park?.step ? <ParkPanel view={view} pending={pending} send={send} /> : null}
               {controls}
             </NodePanel>
           ) : (
@@ -66,6 +67,8 @@ const RUN_ACTIONS: [string, string][] = [
   ['abandon', 'Abandon'],
 ];
 const NODE_ACTIONS: [string, string][] = [['resume_from', 'Re-run node']];
+/** Actions only the parked step's panel offers, with what they need: the gate's diff, or the answer. */
+const PARK_ACTIONS = ['approve', 'answer'];
 
 /**
  * The run's controls and the picked node's. A button is enabled only while Go
@@ -111,7 +114,7 @@ function RunControls({ view, node, pending, send }: { view: RunView; node?: Grap
     );
   };
   const others = (known: [string, string][], allowed: Action[]) =>
-    allowed.filter((a) => !known.some(([id]) => id === a.id)).map((a): [string, string] => [a.id, a.id]);
+    allowed.filter((a) => !known.some(([id]) => id === a.id) && !PARK_ACTIONS.includes(a.id)).map((a): [string, string] => [a.id, a.id]);
   const nodeActions = node?.actions ?? [];
   return (
     <div className="run-controls">
@@ -232,6 +235,110 @@ function duration(ms: number): string {
     return `${ms} ms`;
   }
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+}
+
+/** What gate.contracts parks with: the manifest, at its sha256 and HEAD, its documents and their diff. */
+interface GatePark {
+  manifest: string;
+  manifest_sha256: string;
+  git_sha: string;
+  docs: { role: string; path: string; sha256: string; changed: boolean }[];
+  diff: string;
+  diff_truncated?: boolean;
+}
+
+/** What form.ask parks with: the question, the suggestions to pick from, and the questions still open. */
+interface FormPark {
+  n: number;
+  question: string;
+  options: string[];
+  open_questions: string[];
+}
+
+/**
+ * The parked step's own part of the node panel. At the contracts gate: the
+ * documents and their diff, with Approve, which approves exactly the revision
+ * shown; Stop, with the run's controls, leaves the gate open, and there is no
+ * Reject (SA, Human input). At a question: Answer, Back and Skip.
+ */
+function ParkPanel({ view, pending, send }: { view: RunView; pending: boolean; send: Send }) {
+  const park = view.park!;
+  const approve = view.allowed.find((a) => a.id === 'approve');
+  const answer = view.allowed.find((a) => a.id === 'answer');
+  if (park.kind === 'approval' && approve && park.data) {
+    return <GatePanel gate={park.data as GatePark} approve={approve} pending={pending} send={send} />;
+  }
+  if (park.kind === 'form' && answer && park.data) {
+    const form = park.data as FormPark;
+    // A new question starts with an empty answer.
+    return <FormPanel key={form.n} form={form} answer={answer} pending={pending} send={send} />;
+  }
+  return null;
+}
+
+function GatePanel({ gate, approve, pending, send }: { gate: GatePark; approve: Action; pending: boolean; send: Send }) {
+  return (
+    <section className="gate-panel">
+      <h3>Contracts gate</h3>
+      <p>
+        <code>{gate.manifest}</code> at sha256 <code>{gate.manifest_sha256}</code>, HEAD <code>{gate.git_sha}</code>
+      </p>
+      <ul className="gate-docs">
+        {gate.docs.map((d) => (
+          <li key={d.path} data-doc={d.path}>
+            <code>{d.path}</code> ({d.role}){d.changed ? ', changed' : ''}
+          </li>
+        ))}
+      </ul>
+      <pre className="gate-diff">{gate.diff || 'No document changed.'}</pre>
+      {gate.diff_truncated ? <p className="gate-truncated">The diff is cut short here; read the rest with git diff in the worktree.</p> : null}
+      <button className="action-approve" data-action="approve" disabled={pending} onClick={() => send(approve.argv)}>
+        Approve
+      </button>
+    </section>
+  );
+}
+
+function FormPanel({ form, answer, pending, send }: { form: FormPark; answer: Action; pending: boolean; send: Send }) {
+  const [text, setText] = useState('');
+  const reply = (action: string, value?: string) => send(answer.argv, { answer: JSON.stringify(value === undefined ? { action } : { action, text: value }) });
+  return (
+    <section className="form-panel">
+      <h3>Question {form.n}</h3>
+      <p className="form-question">{form.question}</p>
+      {form.options.length > 0 ? (
+        <div className="form-options">
+          {form.options.map((o) => (
+            <label key={o}>
+              <input type="radio" name="form-option" value={o} checked={text === o} onChange={() => setText(o)} /> {o}
+            </label>
+          ))}
+        </div>
+      ) : null}
+      <textarea name="form-text" aria-label="Your answer" value={text} onChange={(e) => setText(e.target.value)} />
+      {form.open_questions.length > 0 ? (
+        <>
+          <h4>Still open</h4>
+          <ul className="form-open">
+            {form.open_questions.map((q, i) => (
+              <li key={i}>{q}</li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      <div className="form-actions">
+        <button data-action="answer" data-reply="answer" disabled={pending || text.trim() === ''} onClick={() => reply('answer', text)}>
+          Answer
+        </button>
+        <button data-action="answer" data-reply="back" disabled={pending} onClick={() => reply('back')}>
+          Back
+        </button>
+        <button data-action="answer" data-reply="skip" disabled={pending} onClick={() => reply('skip')}>
+          Skip
+        </button>
+      </div>
+    </section>
+  );
 }
 
 /** The picked node: what it runs on, how its last run ended, and the controls. */

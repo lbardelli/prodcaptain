@@ -18,7 +18,13 @@ export type Part =
   /** Free text for optional flags, each given one sent as one element: --<name>=<value>. */
   | { kind: 'options'; names: readonly string[] }
   /** Free text as the last argument, after --: it may be empty, or start with "-". */
-  | { kind: 'rest'; name: string };
+  | { kind: 'rest'; name: string }
+  /**
+   * Free text the operator gives, not the view model: sent as the last
+   * argument, after --, like rest. A view model's argv stops before it, and
+   * names it in the action's params.
+   */
+  | { kind: 'payload'; name: string };
 
 export interface CommandSpec {
   /** The table's own name for the entry. */
@@ -52,6 +58,9 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: 'resume-from', parts: [lit('resume'), word('run'), { kind: 'value', flag: '--from', name: 'node' }] },
   { id: 'rerun', parts: [lit('rerun'), word('run')] },
   { id: 'abandon', parts: [lit('abandon'), word('run')] },
+  // The contracts gate, bound to the manifest sha256 it shows, and a question's answer (SA, Human input).
+  { id: 'approve', parts: [lit('approve'), word('run'), { kind: 'value', flag: '--sha256', name: 'sha256' }] },
+  { id: 'answer', parts: [lit('answer'), word('run'), { kind: 'payload', name: 'answer' }] },
   { id: 'account-login', parts: [lit('account'), lit('login'), word('provider'), word('n')] },
   { id: 'config-set', parts: [lit('config'), lit('set'), word('key'), { kind: 'rest', name: 'value' }] },
 ];
@@ -124,6 +133,13 @@ function check(spec: CommandSpec, values: Record<string, string>, params: Record
       case 'options':
         takesParams = true;
         options = p.names;
+        break;
+      case 'payload':
+        takesParams = true;
+        options = [p.name];
+        if (!isText(params[p.name])) {
+          throw new Refusal(`${spec.id} needs a ${p.name}`);
+        }
         break;
     }
   }
@@ -204,6 +220,7 @@ function bind(spec: CommandSpec, argv: string[]): Record<string, string> | undef
         break;
       case 'params':
       case 'options':
+      case 'payload':
         // A view model's action carries no parameter values: the operator
         // gives them, apart from argv.
         break;
@@ -249,6 +266,9 @@ export function toArgv(r: Request): string[] {
         break;
       case 'rest':
         after.push('--', r.values[p.name]);
+        break;
+      case 'payload':
+        after.push('--', r.params[p.name]);
         break;
     }
   }

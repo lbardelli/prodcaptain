@@ -46,3 +46,7 @@
 .node-panel { overflow-wrap: anywhere; }
 .node-panel dl > div, .variables dl > div { display: contents; }
 .variables pre { margin: 0; max-height: 12em; overflow: auto; }
+.gate-panel, .form-panel { border-top: 1px solid var(--vscode-panel-border, #8884); margin-top: 0.75em; padding-top: 0.5em; }
+.gate-diff { max-height: 40vh; overflow: auto; white-space: pre; font-family: var(--vscode-editor-font-family, monospace); }
+.form-options label { display: block; }
+.form-panel textarea { width: 100%; min-height: 4em; box-sizing: border-box; }

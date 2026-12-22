@@ -23,6 +23,7 @@ import (
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/fetch"
+	"prodcaptain/internal/factory/form"
 	"prodcaptain/internal/factory/guard"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/prompt"
@@ -106,6 +107,8 @@ const usage = `usage:
   prodcaptain watch --json   (one JSON line per change: runs_changed, run_event, config_changed, after a first runs_changed once it has looked; until stdin closes or its parent dies)
   prodcaptain stop|resume|rerun|abandon <run> [--json]   (resume and rerun also take --wait and --foreground; resume also --from <node>, --role <role>, --provider <provider>, --model <model> and --account <n>)
   prodcaptain resume <run> --attach [--json]   (in a terminal: runs the interactive step the run waits at, then its driver continues the run)
+  prodcaptain approve <run> --sha256 <manifest-sha256> [--wait] [--foreground] [--json]   (approves the contracts gate the run waits at, then its driver continues the run)
+  prodcaptain answer <run> [--wait] [--foreground] [--json] [--] <answer>   (answers the question the run waits at: {"action": "answer"|"back"|"skip", "text": …}; then its driver continues the run)
   prodcaptain step complete [--json]   (run by the agent of an interactive step)
   prodcaptain check <id> [--json]   (run by an implementing agent: one check, in the sandbox; not delivery evidence)
   prodcaptain secret-scan [--json]   (exits 0 clean, 1 with secrets found, 2 when the scan fails, 3 with staged changes)`
@@ -156,19 +159,25 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	return run(args, stdout, stderr, env{goos: runtime.GOOS, goarch: runtime.GOARCH, getenv: os.Getenv})
 }
 
-func run(args []string, stdout, stderr io.Writer, e env) int {
-	// Each package that owns built-in steps registers them at start.
+// RegisterBuiltins registers every built-in step: each package that owns
+// built-ins registers its own. It is safe to call more than once.
+func RegisterBuiltins() {
 	doctor.Register()
 	checks.Register()
 	claim.Register()
 	contract.Register()
 	deliver.Register()
+	form.Register()
 	fetch.Register()
 	guard.Register()
 	handoff.Register()
 	prompt.Register()
 	review.Register()
 	runs.Register()
+}
+
+func run(args []string, stdout, stderr io.Writer, e env) int {
+	RegisterBuiltins()
 	if e.content == nil {
 		e.content = prodcaptain.Content
 	}
@@ -252,6 +261,10 @@ func (a *app) dispatch(args []string) (any, error) {
 			return a.watch(args[1:])
 		case "run", "runs", "status", "stop", "resume", "rerun", "abandon":
 			return a.runCommand(args[0], args[1:])
+		case "approve":
+			return a.approve(args[1:])
+		case "answer":
+			return a.answer(args[1:])
 		}
 	}
 	var cmd string

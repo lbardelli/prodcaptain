@@ -123,7 +123,7 @@ type graphEdge struct {
 // log is read as that observation found it, so the graph, the status and the
 // actions show one moment of the run.
 func (a *app) graphView(view runView, dir string, state model.RunState) (graphView, error) {
-	g := graphView{runView: view, Allowed: runActions(view.ID, view.Actions), Variables: variables(&state)}
+	g := graphView{runView: view, Allowed: runActions(view.Info), Variables: variables(&state)}
 	for i := range g.Allowed {
 		// An interactive step resumes in a terminal, which takes no change.
 		if g.Allowed[i].ID == runs.ActionResume && (view.Park == nil || view.Park.Kind != model.ParkTerminal) {
@@ -589,12 +589,19 @@ func (a *app) attachTerminal(dir string, f runFlags) (any, bool, error) {
 	if !a.json || len(f.values) > 0 {
 		return nil, false, nil
 	}
-	info, err := runs.Status(dir)
+	// The park a resume that stopped half-way left is gone once it is
+	// finished.
+	info, err := runs.FinishResume(dir)
 	if err != nil {
 		return nil, false, runError(err, a.runID)
 	}
 	if info.Park == nil || info.Park.Kind != model.ParkTerminal || !slices.Contains(info.Actions, runs.ActionResume) {
 		return nil, false, nil
+	}
+	// A run that goes back to the contracts gate first resumes in its
+	// driver, which opens the gate (runs.ResumeAt).
+	if gate, err := runs.Reopens(dir); err != nil || gate != "" {
+		return nil, false, runError(err, a.runID)
 	}
 	cwd := info.Worktree
 	spec, err := a.terminal("Run "+info.ID+": "+info.Park.Step, cwd, "resume", info.ID, "--attach")

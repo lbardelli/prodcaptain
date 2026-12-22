@@ -218,11 +218,23 @@
       "park": {
         "kind": "form",
         "step": "implement",
-        "reason": "the step asks a question",
-        "next": "prodcaptain resume run-form"
+        "reason": "question 1 waits for an answer: Who uses it?",
+        "next": "answer it with `prodcaptain answer run-form -- <answer>`",
+        "data": {
+          "n": 1,
+          "open_questions": [
+            "billing?"
+          ],
+          "options": [
+            "operators",
+            "reviewers"
+          ],
+          "question": "Who uses it?"
+        }
       },
       "step": "implement",
       "actions": [
+        "answer",
         "resume",
         "stop",
         "abandon"
@@ -244,11 +256,27 @@
       "park": {
         "kind": "approval",
         "step": "review/select",
-        "reason": "the contracts wait for the operator's approval",
-        "next": "prodcaptain resume run-approval"
+        "reason": "the contract documents in docs/plans/f.contracts.json wait for approval at the contracts gate",
+        "next": "read the diff, then approve them with `prodcaptain approve run-approval --sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`",
+        "data": {
+          "diff": "diff --git a/docs/architecture.md b/docs/architecture.md\n--- a/docs/architecture.md\n+++ b/docs/architecture.md\n@@ -1 +1 @@\n-v1\n+v2\n",
+          "docs": [
+            {
+              "changed": true,
+              "path": "docs/architecture.md",
+              "role": "architecture",
+              "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+            }
+          ],
+          "gate": "contracts",
+          "git_sha": "1111111111111111111111111111111111111111",
+          "manifest": "docs/plans/f.contracts.json",
+          "manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
       },
       "step": "review/select",
       "actions": [
+        "approve",
         "resume",
         "stop",
         "abandon"

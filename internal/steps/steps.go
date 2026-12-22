@@ -72,7 +72,11 @@ type Result struct {
 // and where the step runs. RunDir is the run folder, whose name is the run
 // ID; it is empty outside a run.
 type Input struct {
-	StepID      string
+	StepID string
+	// Path is the step's IDs from the top of the workflow, as the run's
+	// status names its step (review/challenge): a step ID is unique only in
+	// its own scope.
+	Path        string
 	With        map[string]string
 	WorkingDir  string
 	ProjectRoot string

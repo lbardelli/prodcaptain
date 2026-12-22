@@ -17,11 +17,23 @@
     "park": {
       "kind": "form",
       "step": "implement",
-      "reason": "the step asks a question",
-      "next": "prodcaptain resume run-form"
+      "reason": "question 1 waits for an answer: Who uses it?",
+      "next": "answer it with `prodcaptain answer run-form -- <answer>`",
+      "data": {
+        "n": 1,
+        "open_questions": [
+          "billing?"
+        ],
+        "options": [
+          "operators",
+          "reviewers"
+        ],
+        "question": "Who uses it?"
+      }
     },
     "step": "implement",
     "actions": [
+      "answer",
       "resume",
       "stop",
       "abandon"
@@ -92,6 +104,19 @@
       "workflows/run-skill-v1.0.yaml": "3f9918615ed39475bf48473576845a7569850b8a26dedc95ed632bc6f435e283"
     },
     "allowed": [
+      {
+        "id": "answer",
+        "argv": [
+          "answer",
+          "run-form"
+        ],
+        "params": [
+          {
+            "name": "answer",
+            "required": true
+          }
+        ]
+      },
       {
         "id": "resume",
         "argv": [

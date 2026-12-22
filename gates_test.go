@@ -1,0 +1,194 @@
+package prodcaptain_test
+
+import (
+	"io/fs"
+	"path"
+	"strings"
+	"testing"
+
+	"prodcaptain"
+	"prodcaptain/internal/app"
+	"prodcaptain/internal/engine/loader"
+	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/engine/workflowcatalog"
+	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/form"
+	"prodcaptain/internal/steps"
+)
+
+// flatStep is one step of a workflow in run order, sub-workflows inlined,
+// with the file it comes from.
+type flatStep struct {
+	file string
+	step *model.Step
+}
+
+// flatten lists steps in run order: each group's, loop's and sub-workflow's
+// steps after the step that holds them. A sub-workflow is read from the
+// shipped workflows; seen stops a cycle.
+func flatten(t *testing.T, content fs.FS, file string, list []model.Step, seen map[string]bool) []flatStep {
+	t.Helper()
+	var out []flatStep
+	for i := range list {
+		s := &list[i]
+		out = append(out, flatStep{file, s})
+		out = append(out, flatten(t, content, file, s.Steps, seen)...)
+		if s.Workflow != "" && !seen[s.Workflow] {
+			seen[s.Workflow] = true
+			sub := "workflows/" + s.Workflow
+			w := parse(t, content, sub)
+			out = append(out, flatten(t, content, sub, w.Steps, seen)...)
+			delete(seen, s.Workflow)
+		}
+	}
+	return out
+}
+
+func parse(t *testing.T, content fs.FS, file string) model.Workflow {
+	t.Helper()
+	data, err := fs.ReadFile(content, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := loader.ParseWorkflowSource(data, path.Base(file), loader.Options{})
+	if err != nil {
+		t.Fatalf("%s: %v", file, err)
+	}
+	return w
+}
+
+// isGate reports whether a step is a gate: a gate.* built-in, or an engine
+// UI step, which waits for a person's decision.
+func isGate(s *model.Step) bool {
+	return strings.HasPrefix(s.Builtin, "gate.") || s.Mode == model.ModeUI
+}
+
+// parks reports whether a step waits for a person: a gate, a form question
+// or an interactive step.
+func parks(s *model.Step) bool {
+	return isGate(s) || s.Builtin == form.AskName || s.Mode == model.ModeInteractive
+}
+
+// mentions reports whether the step names what in its ID, prompt or inputs.
+func mentions(s *model.Step, what string) bool {
+	text := s.ID + "\n" + s.Prompt
+	for _, v := range s.With {
+		text += "\n" + v
+	}
+	return strings.Contains(text, what)
+}
+
+// isPlanReview is a step of the plan review: the implementation-plan-review
+// skill's run, or a step named for it.
+func isPlanReview(s *model.Step) bool {
+	return mentions(s, "plan-review") || mentions(s, "implementation-plan-review")
+}
+
+// isPublication is the step that publishes the issues: publish.issues, the
+// one issue write with GitHub write access (architecture, J7; plan, Phase 6).
+// publish.validate writes nothing to GitHub, and a step that only names
+// plan-to-issues publishes nothing.
+func isPublication(s *model.Step) bool {
+	return s.Builtin == "publish.issues"
+}
+
+// violations are the steps of one workflow that break P24: a gate other
+// than the contracts gate, or a step that parks after a plan review and
+// before publication (D5).
+func violations(steps []flatStep) []string {
+	var bad []string
+	review := false
+	for _, f := range steps {
+		s := f.step
+		if isGate(s) && s.Builtin != contract.GateName {
+			bad = append(bad, f.file+": "+s.ID+" is a gate other than "+contract.GateName)
+		}
+		// A step that parks is checked whatever it names: only a step that
+		// doesn't park marks the plan review or publication.
+		switch {
+		case parks(s):
+			if review {
+				bad = append(bad, f.file+": "+s.ID+" parks between the plan review and publication")
+			}
+		case isPlanReview(s):
+			review = true
+		case isPublication(s):
+			review = false
+		}
+	}
+	return bad
+}
+
+// TestOnlyContractsGate: exactly one gate kind exists (P24). No built-in
+// gate.* other than gate.contracts is registered, no shipped workflow holds
+// another gate, and none parks for a form question, a gate or an interactive
+// step between its plan review and publication (D5).
+func TestOnlyContractsGate(t *testing.T) {
+	app.RegisterBuiltins()
+	gates := 0
+	for _, name := range steps.Names() {
+		if base, _, _ := strings.Cut(name, "@"); strings.HasPrefix(base, "gate.") {
+			gates++
+			if base != contract.GateName {
+				t.Errorf("built-in %s is a gate other than %s", name, contract.GateName)
+			}
+		}
+	}
+	if gates == 0 {
+		t.Errorf("%s is not registered", contract.GateName)
+	}
+	var files []string
+	err := fs.WalkDir(prodcaptain.Content, "workflows", func(file string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() && workflowcatalog.HasYAMLExtension(file) {
+			files = append(files, file)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) == 0 {
+		t.Fatal("no shipped workflow found")
+	}
+	for _, file := range files {
+		w := parse(t, prodcaptain.Content, file)
+		for _, v := range violations(flatten(t, prodcaptain.Content, file, w.Steps, map[string]bool{})) {
+			t.Error(v)
+		}
+	}
+
+	// The check finds each kind of violation.
+	for name, flow := range map[string]string{
+		"another gate": "steps:\n  - id: preview\n    builtin: gate.preview\n",
+		"a form after the plan review": "steps:\n  - id: plan-review\n    builtin: intake.check_review\n" +
+			"  - id: ask\n    builtin: form.ask\n  - id: publish\n    builtin: publish.issues\n",
+		"a form named for the plan review": "steps:\n  - id: plan-review\n    builtin: intake.check_review\n" +
+			"  - id: plan-review-question\n    builtin: form.ask\n  - id: publish\n    builtin: publish.issues\n",
+		"a form naming publication": "steps:\n  - id: plan-review\n    builtin: intake.check_review\n" +
+			"  - id: ask\n    builtin: form.ask\n    with:\n      question: run plan-to-issues now?\n  - id: publish\n    builtin: publish.issues\n",
+		"a form after publication's validation": "steps:\n  - id: plan-review\n    builtin: intake.check_review\n" +
+			"  - id: validate\n    builtin: publish.validate\n  - id: ask\n    builtin: form.ask\n  - id: publish\n    builtin: publish.issues\n",
+		"a form after a step named plan-to-issues": "steps:\n  - id: plan-review\n    builtin: intake.check_review\n" +
+			"  - id: plan-to-issues\n    command: \"true\"\n  - id: ask\n    builtin: form.ask\n  - id: publish\n    builtin: publish.issues\n",
+		"the contracts gate after the plan review": "steps:\n  - id: review\n    builtin: intake.check_review\n    with:\n      skill: implementation-plan-review\n" +
+			"  - id: gate\n    builtin: gate.contracts\n  - id: plan-to-issues\n    builtin: publish.validate\n",
+	} {
+		w, err := loader.ParseWorkflowSource([]byte("name: probe\n"+flow), "probe-v1.0.yaml", loader.Options{})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(violations(flatten(t, prodcaptain.Content, "probe-v1.0.yaml", w.Steps, map[string]bool{}))) == 0 {
+			t.Errorf("%s: no violation found", name)
+		}
+	}
+	// The contracts gate before the plan review is the design path's.
+	ok := "steps:\n  - id: gate\n    builtin: gate.contracts\n  - id: plan-review\n    builtin: intake.check_review\n" +
+		"  - id: publish\n    builtin: publish.issues\n  - id: ask\n    builtin: form.ask\n"
+	w, err := loader.ParseWorkflowSource([]byte("name: probe\n"+ok), "probe-v1.0.yaml", loader.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := violations(flatten(t, prodcaptain.Content, "probe-v1.0.yaml", w.Steps, map[string]bool{})); len(v) > 0 {
+		t.Errorf("the design path's order is refused: %v", v)
+	}
+}
