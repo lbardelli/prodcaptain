@@ -1175,11 +1175,6 @@ func TestGraphPlanReviewBudget(t *testing.T) {
 	}
 }
 
-// The nodes a graph offers to run again come from the observation that gave
-// its status and node states: a resume that moves the run on meanwhile, even
-// to its end, changes none of them, and trying one node changes no other. The
-// line a crash cut short, which that resume cuts off to write its own events
-// in its place, leaves room for none of them.
 // TestRerunFromOnceStopped: in a running run, a read-only step it has
 // reached says it can be re-run once the run stops, and one it hasn't
 // reached gives the engine's refusal, which stopping wouldn't change (J5.4).
@@ -1241,6 +1236,11 @@ func TestRerunFromOnceStopped(t *testing.T) {
 	}
 }
 
+// The nodes a graph offers to run again come from the observation that gave
+// its status and node states: a resume that moves the run on meanwhile, even
+// to its end, changes none of them, and trying one node changes no other. The
+// line a crash cut short, which that resume cuts off to write its own events
+// in its place, leaves room for none of them.
 func TestGraphFromOneObservation(t *testing.T) {
 	t.Parallel()
 	w := newViewWorld(t)
