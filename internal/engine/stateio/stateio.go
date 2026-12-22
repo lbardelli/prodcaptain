@@ -58,6 +58,24 @@ func UpdateLifecycle(dir string, change func(*model.Lifecycle)) error {
 	return nil
 }
 
+// UpdateState changes both parts of state.json in the given directory, the
+// engine's and the lifecycle, in one replacement of the file: a reader sees
+// both changes or neither. A file that can't be read is an error.
+func UpdateState(dir string, change func(*model.RunState)) error {
+	stateMu.Lock()
+	defer stateMu.Unlock()
+	path := filepath.Join(dir, stateFileName)
+	state, err := readStateFile(path)
+	if err != nil {
+		return fmt.Errorf("update state: %w", err)
+	}
+	change(&state)
+	if err := WriteJSONAtomic(path, &state); err != nil {
+		return fmt.Errorf("update state: %w", err)
+	}
+	return nil
+}
+
 // ReadLifecycle is the lifecycle part of state.json in dir; with no file, an
 // empty one.
 func ReadLifecycle(dir string) (model.Lifecycle, error) {

@@ -238,6 +238,12 @@ func ResumeWith(dir string, c Changes, o LaunchOptions) (Info, error) {
 // never continues on documents nobody approved.
 func ResumeAt(info Info, c Changes, o LaunchOptions) (Info, error) {
 	dir := info.Dir
+	// A resume that stopped half-way is finished first, so the park and the
+	// position this one decides on are the ones it left.
+	info, err := finishFirst(info)
+	if err != nil {
+		return info, err
+	}
 	if err := allow(info, ActionResume); err != nil {
 		return info, err
 	}
@@ -260,6 +266,32 @@ func ResumeAt(info Info, c Changes, o LaunchOptions) (Info, error) {
 		}
 	}
 	return launch(dir, seen, o)
+}
+
+// FinishResume is the status of the run in dir once a resume of it that
+// stopped half-way is finished (finishFirst): what a command that decides on
+// its park, as resume --json does on a terminal park, reads.
+func FinishResume(dir string) (Info, error) {
+	info, err := Status(dir)
+	if err != nil {
+		return info, err
+	}
+	return finishFirst(info)
+}
+
+// finishFirst finishes, under the run lock, a resume of the run info observed
+// that stopped half-way (finishResume), while the run still has that state,
+// and returns the run as it left it; with none, info as it is.
+func finishFirst(info Info) (Info, error) {
+	if _, err := os.Stat(filepath.Join(info.Dir, ResumeFile)); errors.Is(err, fs.ErrNotExist) {
+		return info, nil
+	} else if err != nil {
+		return info, err
+	}
+	if _, err := finishPending(info.Dir, info.stamp); err != nil {
+		return info, err
+	}
+	return Status(info.Dir)
 }
 
 // reopen is the contracts gate's check, and reopenBuiltin the gate's
@@ -505,25 +537,19 @@ func finishResume(dir string) error {
 		return fmt.Errorf("finish the resume recorded in %s: %w", path, err)
 	}
 	if pending.Position != nil {
-		state, err := stateio.ReadState(filepath.Join(dir, StateFile))
-		if err == nil {
-			// The park belonged to the step the run was at: at the position
-			// it moves to, nothing waits yet, and a parked run is stopped
-			// there until its driver runs.
-			state.CurrentStep = *pending.Position
-			err = stateio.WriteState(&state, dir)
-		}
-		if err == nil {
-			err = stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
-				if l.Park != nil {
-					l.Park = nil
-					if l.Status == model.StatusParked {
-						l.Status = model.StatusStopped
-					}
+		// One write moves the run and drops the park of the step it left: at
+		// the position it moves to nothing waits yet, and a parked run is
+		// stopped there until its driver runs. No reader sees the one
+		// without the other.
+		if err := stateio.UpdateState(dir, func(s *model.RunState) {
+			s.CurrentStep = *pending.Position
+			if l := &s.Lifecycle; l.Park != nil {
+				l.Park = nil
+				if l.Status == model.StatusParked {
+					l.Status = model.StatusStopped
 				}
-			})
-		}
-		if err != nil {
+			}
+		}); err != nil {
 			return err
 		}
 	} else if err := stateio.UpdateLifecycle(dir, func(*model.Lifecycle) {}); err != nil {

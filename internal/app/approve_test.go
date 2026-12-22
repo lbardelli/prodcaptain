@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,9 +14,12 @@ import (
 
 	"prodcaptain"
 	"prodcaptain/internal/doctor/doctortest"
+	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/form"
 	"prodcaptain/internal/gitx/gittest"
+	"prodcaptain/internal/runs"
 )
 
 // humanFlow parks at the contracts gate, then at a question, and writes the
@@ -247,7 +251,34 @@ func TestApproveAndAnswer(t *testing.T) {
 	if wantError("resume --attach after an edit", d, KindInvalidInput); d.Error != nil && !strings.Contains(d.Error.Message, "prodcaptain resume "+attachID) {
 		t.Errorf("resume --attach after an edit: %s; want it to name prodcaptain resume %s", d.Error.Message, attachID)
 	}
-	if sum4 := gateSum("resume at the interactive step after an edit", call("resume", attachID, "--foreground")); sum4 == sum3 {
+	sum4 := gateSum("resume at the interactive step after an edit", call("resume", attachID, "--foreground"))
+	if sum4 == sum3 {
 		t.Errorf("the reopened gate shows the approved sha256 %s", sum3)
+	}
+
+	// A rewind to the gate that stopped half-way, with the run moved to the
+	// gate but its resume.json left and its state still parked at the
+	// interactive step (as a resume that crashed in between would leave it,
+	// the position and the park being one write): resume finishes it, and
+	// the gate opens again.
+	if d := call("approve", attachID, "--sha256", sum4, "--foreground"); d.Error != nil {
+		t.Fatalf("approve: %+v", d.Error)
+	}
+	attachDir := filepath.Join(vars["PRODCAPTAIN_HOME"], "runs", "sample", attachID)
+	state, err := stateio.ReadState(filepath.Join(attachDir, runs.StateFile))
+	if err != nil || state.Lifecycle.Park == nil || state.Lifecycle.Park.Kind != model.ParkTerminal {
+		t.Fatalf("the approved run is not at its interactive step: %+v, %v", state.Lifecycle.Park, err)
+	}
+	writeFiles(t, repo, map[string]string{"docs/architecture.md": "v5\n"})
+	state.CurrentStep = model.CurrentStep{StepID: "gate"}
+	if err := stateio.WriteState(&state, attachDir); err != nil { // keeps the terminal park
+		t.Fatal(err)
+	}
+	writeFiles(t, attachDir, map[string]string{runs.ResumeFile: `{"changes": [], "position": "gate"}`})
+	if sum5 := gateSum("resume after a rewind that stopped half-way", call("resume", attachID, "--foreground")); sum5 == sum4 {
+		t.Errorf("the reopened gate shows the approved sha256 %s", sum4)
+	}
+	if _, err := os.Stat(filepath.Join(attachDir, runs.ResumeFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the half-way resume is left (%v)", err)
 	}
 }

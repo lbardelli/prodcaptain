@@ -589,7 +589,9 @@ func (a *app) attachTerminal(dir string, f runFlags) (any, bool, error) {
 	if !a.json || len(f.values) > 0 {
 		return nil, false, nil
 	}
-	info, err := runs.Status(dir)
+	// The park a resume that stopped half-way left is gone once it is
+	// finished.
+	info, err := runs.FinishResume(dir)
 	if err != nil {
 		return nil, false, runError(err, a.runID)
 	}

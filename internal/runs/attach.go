@@ -63,6 +63,11 @@ func Attach(dir string, out io.Writer) (Info, error) {
 	if err != nil {
 		return info, err
 	}
+	// A resume that stopped half-way is finished first: it may have moved
+	// the run off its interactive step.
+	if info, err = finishFirst(info); err != nil {
+		return info, err
+	}
 	if err := attachable(info); err != nil {
 		return info, err
 	}
