@@ -5,7 +5,7 @@ import * as assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { find, locate } from '../../src/binary';
-import { argvEcho, onlyVersion, tempDir } from './support';
+import { argvEcho, homeShape, onlyVersion, tempDir } from './support';
 
 describe('binary lookup', () => {
   const root = tempDir();
@@ -57,5 +57,22 @@ describe('binary lookup', () => {
     assert.doesNotMatch(message, /usage:/);
     const failing = onlyVersion(set, 'failing-prodcaptain', { kind: 'invalid_input', message: 'neither PRODCAPTAIN_HOME nor HOME is set' });
     assert.deepEqual(await locate(failing, '', root, home), { status: 'ok', binary: failing, version: 'test' });
+  });
+
+  it("reports a binary whose Home lacks the fields the webview reads, with the too-old fix, and takes one that has them", async () => {
+    // The base revision's Home: no design_backlog, and journeys without cited_by.
+    const before = { project: null, journeys: { list: [{ id: 'J1', title: 't', steps: [] }] }, workflows: [] };
+    for (const [name, result] of [
+      ['before-design', before],
+      ['before-citations', { ...before, design_backlog: { cards: [] } }],
+    ] as const) {
+      const old = homeShape(set, name, result);
+      const mismatch = await locate(old, '', root, home);
+      assert.equal(mismatch.status, 'mismatch', name);
+      assert.match(mismatch.status === 'mismatch' ? mismatch.message : '', /older than this extension.*Rebuild or update prodcaptain, then choose Find Again/, name);
+    }
+    // The recovery: a prodcaptain with the current Home is taken.
+    const current = homeShape(set, 'current', { ...before, journeys: { list: [{ id: 'J1', title: 't', steps: [], cited_by: [] }] }, design_backlog: { cards: [] } });
+    assert.deepEqual(await locate(current, '', root, home), { status: 'ok', binary: current, version: 'test' });
   });
 });

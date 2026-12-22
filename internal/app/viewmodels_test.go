@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -32,6 +33,7 @@ import (
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/ghx/ghtest"
+	"prodcaptain/internal/journeys"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 )
@@ -50,6 +52,12 @@ var runStates = []string{
 	"running", "interrupted", "approval", "form", "terminal", "blocked", "quota",
 	"stopped", "stopped-terminal", "failed", "failed-terminal", "completed", "abandoned",
 }
+
+// journeyQuestions is how many questions the world's one journey-builder
+// run is recorded at, in turn, each after the answer before it: the first,
+// with nothing drafted; the second, after a persona; the third, after that
+// persona's goal (J9.2, J9.3). Each is status-journeys-<n>.json.
+const journeyQuestions = 3
 
 // gateSum is the manifest sha256 the approval state's contracts gate shows.
 var gateSum = strings.Repeat("a", 64)
@@ -103,6 +111,9 @@ type viewWorld struct {
 	content fs.FS
 	ids     map[string]string // state -> run ID
 	paths   map[string]string // a folder of the test -> its placeholder
+	// journeys is the journey-builder run, ids["journeys"], in its folder.
+	journeys    runs.Run
+	journeysDir string
 }
 
 func (w *viewWorld) env(dir string) env {
@@ -196,7 +207,61 @@ func newViewWorld(t *testing.T) *viewWorld {
 		w.ids[name] = r.ID
 		w.setState(t, name, dir, r)
 	}
+	spec, err := a.runSpec(bfHome, "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Prerequisites, spec.Version, spec.Commit = nil, "v0.0.0-fixture", ""
+	spec.Workflow, spec.Params = "journey-builder", map[string]string{"setup": "false"}
+	if w.journeysDir, w.journeys, err = runs.Create(spec); err != nil {
+		t.Fatal(err)
+	}
+	w.ids["journeys"] = w.journeys.ID
+	setJourneyState(t, 1, w.journeysDir, w.journeys)
 	return w
+}
+
+// setJourneyState parks the journey-builder run in dir at question n, with
+// the journey graph the answers before it drew, as journeys.render and
+// form.ask leave it.
+func setJourneyState(t *testing.T, n int, dir string, r runs.Run) {
+	t.Helper()
+	runsBy, persona := "runs the factory", "P1"
+	draft := journeys.Draft{Personas: []journeys.Persona{}, Journeys: []journeys.Journey{}}
+	question := map[string]any{"n": n, "options": []any{}, "open_questions": []any{}}
+	switch n {
+	case 1:
+		question["question"] = "Who uses the product? Name each persona and what they do."
+		question["options"] = []any{"Operator: runs the factory", "Don't know", "Done"}
+	case 2:
+		draft.Personas = []journeys.Persona{{ID: "P1", Name: "Operator", Description: &runsBy}}
+		question["question"] = "What does the Operator want to achieve?"
+		question["options"] = []any{"Deliver an issue", "Don't know", "Done"}
+	default:
+		draft.Personas = []journeys.Persona{{ID: "P1", Name: "Operator", Description: &runsBy}}
+		draft.Journeys = []journeys.Journey{{ID: "J1", Title: "Deliver an issue", Persona: &persona, Steps: []journeys.Step{}, Decisions: []string{}, Failures: []string{}}}
+		question["question"] = "What starts J1, Deliver an issue?"
+		question["options"] = []any{"An issue is ready", "Don't know", "Done"}
+		question["open_questions"] = []any{"Who else uses the product?"}
+	}
+	graph, err := json.Marshal(draft.Graph())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, filepath.Join(dir, journeys.Dir), map[string]string{journeys.GraphFile: string(graph)})
+	turn, budget := n-1, 201
+	pos := &model.NestedStepState{StepID: "turns", Iteration: &turn, Budget: &budget, Child: &model.NestedStepState{StepID: "ask"}}
+	state := model.RunState{RunID: r.ID, WorkflowFile: filepath.Join(dir, stateio.SnapshotDir, filepath.FromSlash(r.WorkflowFile)),
+		WorkflowName: r.Workflow, CurrentStep: model.CurrentStep{Nested: pos}, Params: r.Params}
+	if err := stateio.WriteState(&state, dir); err != nil {
+		t.Fatal(err)
+	}
+	park := &model.Park{Kind: model.ParkForm, Step: "turns/ask", Reason: fmt.Sprintf("question %d waits for an answer: %s", n, question["question"]),
+		Next: "answer it with `prodcaptain answer " + r.ID + " -- <answer>`", Data: question}
+	err = stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status, l.Park = model.StatusParked, park })
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // toolsWithout is a folder of the world's tool stubs without the named one,
@@ -419,11 +484,32 @@ func TestViewModelFixtures(t *testing.T) {
 	for _, state := range runStates {
 		record("status-"+state, w.repo, "status", w.ids[state], "--graph")
 	}
+	// The journey-builder run at each question in turn; Home sees it at the
+	// last.
+	for n := 1; n <= journeyQuestions; n++ {
+		setJourneyState(t, n, w.journeysDir, w.journeys)
+		record(fmt.Sprintf("status-journeys-%d", n), w.repo, "status", w.ids["journeys"], "--graph")
+	}
 	record("runs", w.repo, "runs")
-	// Home on the content ProdCaptain ships, whose skills run-skill offers.
+	// Home on the content ProdCaptain ships, whose skills run-skill offers, with
+	// the issues and pull requests GitHub has: one citing a step of J1, a
+	// merged one citing J1 and J5.1, and one citing no journey of the
+	// document.
 	shipped := *w
 	shipped.content = prodcaptain.Content
-	got["home"] = w.normalize(t, shipped.call(t, w.repo, "home"))
+	issues := `[{"number": 7, "title": "Build the view models", "body": "Delivers J1.2.", "html_url": "https://github.com/example/sample/issues/7", "state": "open"},
+		{"number": 8, "title": "A pull request", "body": "Closes #7: J1 and J5.1", "html_url": "https://github.com/example/sample/pull/8", "state": "closed", "pull_request": {"merged_at": "2026-01-01T00:00:00Z"}},
+		{"number": 9, "title": "Elsewhere", "body": "J9.2", "html_url": "https://github.com/example/sample/issues/9", "state": "open"}]`
+	// The world's gh, which also answers the one read of every issue and pull
+	// request, with shell built-ins only: PATH holds only the stubs.
+	citing := "#!/bin/sh\ncase \"$1 $*\" in\n" +
+		"auth*) echo \"  - Token scopes: 'project', 'repo'\" ;;\n" +
+		"'api api --include --paginate repos/example/sample/issues?state=all&per_page=100') printf '%s' '" + ghtest.Head("200 OK") + strings.ReplaceAll(issues, "\n", " ") + "' ;;\n" +
+		"*) echo 'gh version 2.107.0' ;;\nesac\n"
+	cited := shipped
+	cited.vars = maps.Clone(w.vars)
+	cited.vars["PATH"] = w.toolsWith(t, "gh", citing)
+	got["home"] = w.normalize(t, cited.call(t, w.repo, "home"))
 	// Home on a Mac without gh: the workflows that need it show the problem
 	// and its fix, and offer no run.
 	noGH := *w
@@ -1054,7 +1140,7 @@ func TestGraphFromOneObservation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		g, err := a.graphView(view, dir, state)
+		g, err := a.graphView(view, dir, state, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1085,6 +1171,45 @@ func TestGraphFromOneObservation(t *testing.T) {
 	log.Close()
 	if got := graph(); got != want {
 		t.Errorf("the graph of one observation changed with the run:\n%s\nwant\n%s", got, want)
+	}
+}
+
+// A journey builder's graph comes from the observation that gave its
+// question: an answer applied after the observation began, which writes the
+// run's state and its graph, is observed again, so a snapshot never shows a
+// question beside the graph of a later answer (J9.3).
+func TestJourneyGraphFromOneObservation(t *testing.T) {
+	t.Parallel()
+	w := newViewWorld(t)
+	dir := w.journeysDir
+	reads := 0
+	var jg *journeys.Graph
+	info, state, err := runs.ObserveWith(dir, func() error {
+		reads++
+		if reads == 1 {
+			// The operator's answer to question 1 is applied between the
+			// observation and this read: question 2, and its graph.
+			setJourneyState(t, 2, dir, w.journeys)
+		}
+		var err error
+		jg, err = journeyGraph(dir)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &app{out: io.Discard, errOut: io.Discard, env: w.env(w.repo)}
+	view, err := a.showRun(info, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := a.graphView(view, dir, state, jg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := g.Park.Data.(map[string]any)
+	if g.Park == nil || fmt.Sprint(data["n"]) != "2" || g.Journeys == nil || len(g.Journeys.Nodes) != 1 {
+		t.Fatalf("question %v beside a graph of %v; want question 2 beside its graph, of the persona P1 (reads: %d)", data["n"], g.Journeys, reads)
 	}
 }
 

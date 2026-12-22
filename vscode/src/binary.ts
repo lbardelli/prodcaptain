@@ -75,10 +75,46 @@ async function lacksWatch(binary: string, cwd: string): Promise<boolean> {
   }
 }
 
+/** What the shim says of a prodcaptain older than this extension: the fix is the same wherever it is found. */
+export function tooOld(binary: string, version: string): string {
+  return `${binary} (${version}) is older than this extension and lacks commands it needs. Rebuild or update prodcaptain, then choose Find Again, or run "ProdCaptain: Find the prodcaptain Binary Again"`;
+}
+
+/**
+ * Whether a successful Home result lacks a field the webview reads: a
+ * prodcaptain from before Home's Design and Backlog part and the journeys'
+ * citations answers `home --json` without them.
+ */
+export function homeLacksFields(result: unknown): boolean {
+  const home = (result ?? {}) as { design_backlog?: unknown; journeys?: { list?: { cited_by?: unknown }[] } };
+  const list = Array.isArray(home.journeys?.list) ? home.journeys.list : [];
+  return typeof home.design_backlog !== 'object' || home.design_backlog === null || list.some((j) => !Array.isArray(j?.cited_by));
+}
+
+/**
+ * Whether the binary's Home lacks a field the webview reads. A Home that
+ * fails, or gives no single envelope, is not a mismatch here: the shim checks
+ * each Home it reads later as well, once that Home succeeds.
+ */
+async function lacksHomeFields(binary: string, cwd: string): Promise<boolean> {
+  const out = await execFile(binary, toArgv(request('home')), cwd);
+  let result: unknown;
+  try {
+    const env = parseEnvelope(out);
+    if (env.error) {
+      return false;
+    }
+    result = env.result;
+  } catch {
+    return false;
+  }
+  return homeLacksFields(result);
+}
+
 /**
  * Finds the binary and checks it with `prodcaptain version --json`, and that it
- * is not one from before the commands the extension reads: the envelope
- * version is the same in both.
+ * is not one from before the commands and the Home fields the extension
+ * reads: the envelope version is the same in both.
  */
 export async function locate(setting: string | undefined, pathEnv: string | undefined, cwd: string, home: string = homedir()): Promise<Located> {
   const f = find(setting, pathEnv, home);
@@ -91,12 +127,8 @@ export async function locate(setting: string | undefined, pathEnv: string | unde
     if (env.error || typeof version !== 'string' || version === '') {
       return { status: 'mismatch', binary: f.binary, message: `${f.binary} version --json reported no version${env.error ? `: ${env.error.message}` : ''}` };
     }
-    if (await lacksWatch(f.binary, cwd)) {
-      return {
-        status: 'mismatch',
-        binary: f.binary,
-        message: `${f.binary} (${version}) is older than this extension and lacks commands it needs. Rebuild or update prodcaptain, then choose Find Again, or run "ProdCaptain: Find the prodcaptain Binary Again"`,
-      };
+    if ((await lacksWatch(f.binary, cwd)) || (await lacksHomeFields(f.binary, cwd))) {
+      return { status: 'mismatch', binary: f.binary, message: tooOld(f.binary, version) };
     }
     return { status: 'ok', binary: f.binary, version };
   } catch (e) {

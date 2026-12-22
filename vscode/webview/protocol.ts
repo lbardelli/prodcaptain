@@ -60,19 +60,61 @@ export interface CheckResult {
   problems: Problem[];
 }
 
+/** An issue or pull request that cites a journey or its steps: ids are the IDs it cites. */
+export interface Citation {
+  kind: 'issue' | 'pr';
+  number: number;
+  title: string;
+  url: string;
+  state: string;
+  ids: string[];
+}
+
+/** The journeys of the project's user_journey document, as Home gives them. */
+export interface HomeJourneys {
+  document?: string;
+  /** Why there are no journeys to show. */
+  problem?: string;
+  list: { id: string; title: string; steps: { id: string; step: string; priority?: string }[]; cited_by: Citation[] }[];
+  /** The document's contract approval: approved, changed (since), not_approved or unknown. */
+  approval?: { state: string; sha256?: string; record?: string; problem?: string };
+  /** Why the issues and pull requests citing the journeys couldn't be read. */
+  citations_problem?: string;
+  /** The journey-builder run still open, which the Journey builder screen shows. */
+  builder?: { run_id: string; status: string };
+}
+
+/** One stage's runs, by status. */
+export interface Stage {
+  workflows: string[];
+  runs: number;
+  by_status: Record<string, number>;
+}
+
+export interface Workflow {
+  name: string;
+  description?: string;
+  checks: CheckResult[];
+  ready: boolean;
+  actions: Action[];
+}
+
 /** `prodcaptain home --json`. */
 export interface HomeView {
   project: { id: string; worktree: string; repo?: string; base_branch?: string } | null;
   setup?: Problem;
   progress: { runs: number; by_status: Record<string, number>; by_workflow: Record<string, Record<string, number>> };
-  workflows: {
-    name: string;
-    description?: string;
-    checks: CheckResult[];
-    ready: boolean;
-    actions: Action[];
-  }[];
+  journeys: HomeJourneys;
+  /** The Design and Backlog part: its runs, the plan items by publication status in the ledger, and the workflows whose cards it shows. */
+  design_backlog: { design: Stage; backlog: Stage; issues: Record<string, number>; cards: string[] };
+  workflows: Workflow[];
   newer_release: CheckResult;
+}
+
+/** The journey graph Go draws from the draft: personas, journeys, and each journey's steps. */
+export interface JourneyGraph {
+  nodes: { id: string; kind: string; label: string; journey?: string; step?: string; persona?: string }[];
+  edges: { from: string; to: string }[];
 }
 
 /** One step of a run's workflow, as Go computed it. */
@@ -111,6 +153,8 @@ export interface RunView {
   allowed: Action[];
   graph: { nodes: GraphNode[]; edges: { from: string; to: string }[] };
   variables: { name: string; value: string | string[] | Record<string, string> }[];
+  /** A journey-builder run's journey graph, as its last answer left it. */
+  journeys?: JourneyGraph;
   summary?: {
     handoff?: { summary: string; db_changes?: string[]; operator_actions?: string[] };
     answer?: { path: string; document: unknown };

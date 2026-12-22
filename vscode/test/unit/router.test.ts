@@ -19,6 +19,8 @@ describe('router', () => {
       { type: 'pick' },
       { type: 'navigate', route: { screen: 'run', runId: '--json' } },
       { type: 'navigate', route: { screen: 'run' } },
+      { type: 'navigate', route: { screen: 'journeys', runId: '--json' } },
+      { type: 'navigate', route: { screen: 'journeys', runId: 7 } },
       'stop r1',
       null,
     ];
@@ -39,6 +41,14 @@ describe('router', () => {
     assert.deepEqual(toArgv(snapshotRequest({ screen: 'run', runId: 'r1' })), ['status', 'r1', '--graph', '--json']);
     assert.deepEqual(toArgv(snapshotRequest({ screen: 'home' })), ['home', '--json']);
     assert.deepEqual(toArgv(snapshotRequest({ screen: 'config' })), ['config', 'get', '--json']);
+  });
+
+  it("reads the journeys from Home, and a journey-builder run's question and graph from its status", () => {
+    assert.deepEqual(parseMessage({ type: 'navigate', route: { screen: 'journeys' } }), { type: 'navigate', route: { screen: 'journeys' } });
+    const nav = parseMessage({ type: 'navigate', route: { screen: 'journeys', runId: 'r1' } });
+    assert.deepEqual(nav, { type: 'navigate', route: { screen: 'journeys', runId: 'r1' } });
+    assert.deepEqual(toArgv(snapshotRequest({ screen: 'journeys' })), ['home', '--json']);
+    assert.deepEqual(toArgv(snapshotRequest({ screen: 'journeys', runId: 'r1' })), ['status', 'r1', '--graph', '--json']);
   });
 
   it("keeps an action's id, so its outcome can be told apart, and refuses one that isn't a whole number", () => {

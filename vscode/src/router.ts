@@ -8,7 +8,11 @@ import { match, Refusal, request, Request } from './commandTable';
 export const SCREENS = ['home', 'config', 'run', 'journeys'] as const;
 export type Screen = (typeof SCREENS)[number];
 
-/** Where the panel is: a screen, and the run the run screen shows. */
+/**
+ * Where the panel is: a screen, and the run the run screen shows. The
+ * journeys screen shows the journeys, or, with a run, that journey-builder
+ * run's question beside its journey graph.
+ */
 export interface Route {
   screen: Screen;
   runId?: string;
@@ -46,10 +50,13 @@ export function parseRoute(v: unknown): Route {
     throw new Refusal(`a route names one of the screens ${SCREENS.join(', ')}`);
   }
   const screen = v.screen as Screen;
-  if (screen !== 'run') {
+  if (screen === 'journeys' && v.runId === undefined) {
     return { screen };
   }
-  // The run screen reads `status <run> --graph`, so its run must fit the table.
+  if (screen !== 'run' && screen !== 'journeys') {
+    return { screen };
+  }
+  // A run's screen reads `status <run> --graph`, so its run must fit the table.
   const runId = typeof v.runId === 'string' ? v.runId : '';
   request('status-graph', { run: runId });
   return { screen, runId };
@@ -95,8 +102,9 @@ export function parseMessage(raw: unknown): WebviewMessage {
 export function snapshotRequest(route: Route): Request {
   switch (route.screen) {
     case 'home':
-    case 'journeys':
       return request('home');
+    case 'journeys':
+      return route.runId === undefined ? request('home') : request('status-graph', { run: route.runId });
     case 'config':
       return request('config-get');
     case 'run':

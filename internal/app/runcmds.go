@@ -21,6 +21,7 @@ import (
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/review"
+	"prodcaptain/internal/journeys"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 )
@@ -149,13 +150,26 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 			})
 		}
 		// The status, its actions and the graph come from one observation
-		// of the run: a run that --follow saw end is observed once more.
+		// of the run, a journey builder's journey graph included: a run that
+		// --follow saw end is observed once more.
 		var state model.RunState
+		var journeyG *journeys.Graph
+		var journeyErr error
+		read := func() error { return nil }
+		if f.graph {
+			read = func() error {
+				journeyG, journeyErr = journeyGraph(dir)
+				return nil
+			}
+		}
 		if err == nil && (f.graph || !f.follow) {
-			info, state, err = runs.Observe(dir)
+			info, state, err = runs.ObserveWith(dir, read)
 		}
 		if err != nil {
 			return nil, runError(err, a.runID)
+		}
+		if journeyErr != nil {
+			return nil, journeyErr
 		}
 		view, err := a.showRun(info, dir)
 		switch {
@@ -164,7 +178,7 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 		case !f.graph:
 			return view, nil
 		}
-		return a.graphView(view, dir, state)
+		return a.graphView(view, dir, state, journeyG)
 	case "stop":
 		info, err = runs.Stop(dir)
 	case "resume":

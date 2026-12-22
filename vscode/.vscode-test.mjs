@@ -36,6 +36,36 @@ const oldVersion = JSON.stringify({ v: 1, result: { version: 'old' } });
 writeFileSync(oldBinary, `#!${process.execPath}\nprocess.stdout.write(process.argv[2] === 'version' ? ${JSON.stringify(oldVersion)} : ${JSON.stringify(unknown)});\n`);
 chmodSync(oldBinary, 0o755);
 
+// A prodcaptain whose Home has the base revision's shape, without the fields
+// Home's Design and Backlog part and the journeys' citations added, and
+// fails while the file homeFails exists, as on an invalid profile. Every
+// other command is the real binary's.
+const flakyHome = join(bin, 'prodcaptain-flaky-home');
+const homeFails = join(root, 'home-fails');
+writeFileSync(
+  flakyHome,
+  `#!${process.execPath}
+const { spawnSync } = require('node:child_process');
+const { existsSync } = require('node:fs');
+const real = ${JSON.stringify(join(bin, 'prodcaptain'))};
+const args = process.argv.slice(2);
+if (args[0] !== 'home') {
+  process.exitCode = spawnSync(real, args, { stdio: 'inherit' }).status ?? 1;
+} else if (existsSync(${JSON.stringify(homeFails)})) {
+  console.log(JSON.stringify({ v: 1, error: { kind: 'invalid_input', message: 'the project profile is invalid' } }));
+  process.exitCode = 1;
+} else {
+  const out = spawnSync(real, args, { encoding: 'utf8' });
+  const env = JSON.parse(out.stdout);
+  delete env.result.design_backlog;
+  for (const j of env.result.journeys?.list ?? []) delete j.cited_by;
+  process.stdout.write(JSON.stringify(env) + '\\n');
+  process.exitCode = out.status ?? 1;
+}
+`,
+);
+chmodSync(flakyHome, 0o755);
+
 writeFileSync(join(workspace, 'notes.md'), 'notes\n');
 const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd: workspace });
 git('init', '-q');
@@ -68,6 +98,8 @@ export default defineConfig({
     PRODCAPTAIN_HOME: home,
     PRODCAPTAIN_TEST_BINARY: join(bin, 'prodcaptain'),
     PRODCAPTAIN_TEST_OLD_BINARY: oldBinary,
+    PRODCAPTAIN_TEST_FLAKY_HOME_BINARY: flakyHome,
+    PRODCAPTAIN_TEST_HOME_FAILS: homeFails,
     PRODCAPTAIN_TEST_CLAUDE: work,
     PRODCAPTAIN_TEST_DEBUG_PORT: String(port),
     // The binary is found on PATH, as an installed one would be. PATH holds

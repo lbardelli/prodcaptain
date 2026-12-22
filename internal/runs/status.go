@@ -129,6 +129,32 @@ func Observe(dir string) (Info, model.RunState, error) {
 	return describe(run, dir, s), s.state, nil
 }
 
+// ObserveWith is Observe with read, which reads more of the run's folder, in
+// the same observation: while a driver writes the state between the
+// observation's start and read's end, it observes again, read included. So
+// what read found is what the run held beside that state, as a journey
+// builder's graph beside the question it parked (J9.3). If that never
+// settles, it fails.
+func ObserveWith(dir string, read func() error) (Info, model.RunState, error) {
+	for range 100 {
+		before, err := stateStamp(dir)
+		if err != nil {
+			return Info{}, model.RunState{}, err
+		}
+		info, state, err := Observe(dir)
+		if err != nil {
+			return Info{}, model.RunState{}, err
+		}
+		if err := read(); err != nil {
+			return Info{}, model.RunState{}, err
+		}
+		if after, err := stateStamp(dir); err != nil || after == before {
+			return info, state, err
+		}
+	}
+	return Info{}, model.RunState{}, errMoved
+}
+
 // observation is what a run's folder says at one moment: its state, its closed
 // marker, and whether a process holds its lock.
 type observation struct {

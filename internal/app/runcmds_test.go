@@ -457,7 +457,10 @@ func TestRunStartNewerRelease(t *testing.T) {
 		if v.NewerRelease.Status != doctor.StatusWarning || !strings.Contains(v.NewerRelease.Summary, message) {
 			t.Errorf("Home's newer_release = %+v; want a warning with %q", v.NewerRelease, message)
 		}
-		if len(v.Workflows) != 1 || !v.Workflows[0].Ready || len(v.Workflows[0].Actions) != 1 {
+		// Besides flow, Home has only the Feature intake card, which this
+		// content doesn't ship.
+		i := slices.IndexFunc(v.Workflows, func(w homeWorkflow) bool { return w.Name == "flow" })
+		if len(v.Workflows) != 2 || i < 0 || !v.Workflows[i].Ready || len(v.Workflows[i].Actions) != 1 {
 			t.Errorf("Home's workflows = %+v; want flow ready to run", v.Workflows)
 		}
 		if code, stdout, _ = call("home"); code != 0 || !strings.Contains(stdout, "warning  cli.newer_release: ") || !strings.Contains(stdout, message) {

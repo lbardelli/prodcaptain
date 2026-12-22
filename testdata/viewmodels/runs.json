@@ -2,6 +2,45 @@
   "v": 1,
   "result": [
     {
+      "run_id": "run-journeys",
+      "workflow": "journey-builder",
+      "workflow_file": "workflows/journey-builder-v1.0.yaml",
+      "params": {
+        "setup": "false"
+      },
+      "version": "v0.0.0-fixture",
+      "project": "sample",
+      "worktree": "/fixture/sample",
+      "created_at": "2026-01-01T00:00:00Z",
+      "dir": "/fixture/home/.prodcaptain/runs/sample/run-journeys",
+      "status": "form",
+      "park": {
+        "kind": "form",
+        "step": "turns/ask",
+        "reason": "question 3 waits for an answer: What starts J1, Deliver an issue?",
+        "next": "answer it with `prodcaptain answer run-journeys -- <answer>`",
+        "data": {
+          "n": 3,
+          "open_questions": [
+            "Who else uses the product?"
+          ],
+          "options": [
+            "An issue is ready",
+            "Don't know",
+            "Done"
+          ],
+          "question": "What starts J1, Deliver an issue?"
+        }
+      },
+      "step": "turns/ask",
+      "actions": [
+        "answer",
+        "resume",
+        "stop",
+        "abandon"
+      ]
+    },
+    {
       "run_id": "run-abandoned",
       "workflow": "develop-issue",
       "workflow_file": "workflows/develop-issue-v1.0.yaml",

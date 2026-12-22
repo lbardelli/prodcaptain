@@ -1,0 +1,488 @@
+{
+  "v": 1,
+  "run_id": "run-journeys",
+  "result": {
+    "run_id": "run-journeys",
+    "workflow": "journey-builder",
+    "workflow_file": "workflows/journey-builder-v1.0.yaml",
+    "params": {
+      "setup": "false"
+    },
+    "version": "v0.0.0-fixture",
+    "project": "sample",
+    "worktree": "/fixture/sample",
+    "created_at": "2026-01-01T00:00:00Z",
+    "dir": "/fixture/home/.prodcaptain/runs/sample/run-journeys",
+    "status": "form",
+    "park": {
+      "kind": "form",
+      "step": "turns/ask",
+      "reason": "question 1 waits for an answer: Who uses the product? Name each persona and what they do.",
+      "next": "answer it with `prodcaptain answer run-journeys -- <answer>`",
+      "data": {
+        "n": 1,
+        "open_questions": [],
+        "options": [
+          "Operator: runs the factory",
+          "Don't know",
+          "Done"
+        ],
+        "question": "Who uses the product? Name each persona and what they do."
+      }
+    },
+    "step": "turns/ask",
+    "actions": [
+      "answer",
+      "resume",
+      "stop",
+      "abandon"
+    ],
+    "pins": {
+      "roles": {
+        "challenger": {
+          "provider": "claude"
+        },
+        "designer": {
+          "provider": "claude"
+        },
+        "drafter": {
+          "provider": "claude"
+        },
+        "implementer": {
+          "provider": "claude"
+        },
+        "reviewer": {
+          "provider": "codex"
+        },
+        "verifier": {
+          "provider": "claude"
+        }
+      },
+      "budgets": {
+        "check_repair": 2,
+        "journey_turns": 200,
+        "milestone_issues": 100,
+        "quota_retries": 3,
+        "remediation": 2,
+        "research": 3
+      },
+      "profile_sha256": "<sha256>",
+      "clis": {
+        "claude": {
+          "path": "/fixture/bin/claude",
+          "version": "2.1.332",
+          "source": "path"
+        },
+        "codex": {
+          "path": "/fixture/bin/codex",
+          "version": "0.177.4",
+          "source": "path"
+        }
+      },
+      "accounts": {
+        "claude": [
+          {
+            "n": 1,
+            "billing": "subscription"
+          }
+        ],
+        "codex": [
+          {
+            "n": 1,
+            "billing": "subscription"
+          }
+        ]
+      },
+      "changes": []
+    },
+    "snapshot": {
+      "workflows/README.md": "f5323d09278933ad6be6baeb060c1ab6a9680389433d292bbb83470577bd421d",
+      "workflows/develop-issue-v1.0.yaml": "5c1640f81816365d6ea5192919f52b969b95f380695a84e9e4d2c84cabc6b8e4",
+      "workflows/journey-builder-v1.0.yaml": "e1e7e19379b04ae2a584b1e3db258a37c3c12950b89d52d01f03b992b8294eb0",
+      "workflows/plan-to-issues-v1.0.yaml": "71bda1fe57a2ea2e71f49aa6a179cc9c93098a0d44d225b30bdbfc2a62756e42",
+      "workflows/review-cycle-v1.0.yaml": "0c3edec0cb0290203a384221f8d6d39e78ad363eec1c3587e543c0a3ea870f66",
+      "workflows/review-pr-v1.0.yaml": "48dff406fce35b221f6fbf11900b6f2668d0841adfa798eba6b3ea5b63d5850d",
+      "workflows/run-skill-v1.0.yaml": "3f9918615ed39475bf48473576845a7569850b8a26dedc95ed632bc6f435e283"
+    },
+    "allowed": [
+      {
+        "id": "answer",
+        "argv": [
+          "answer",
+          "run-journeys"
+        ],
+        "params": [
+          {
+            "name": "answer",
+            "required": true
+          }
+        ]
+      },
+      {
+        "id": "resume",
+        "argv": [
+          "resume",
+          "run-journeys"
+        ],
+        "params": [
+          {
+            "name": "role",
+            "required": false,
+            "choices": [
+              "challenger",
+              "designer",
+              "drafter",
+              "implementer",
+              "reviewer",
+              "verifier"
+            ]
+          },
+          {
+            "name": "provider",
+            "required": false,
+            "choices": [
+              "claude",
+              "codex"
+            ]
+          },
+          {
+            "name": "model",
+            "required": false
+          },
+          {
+            "name": "account",
+            "required": false,
+            "choices": [
+              "1"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "stop",
+        "argv": [
+          "stop",
+          "run-journeys"
+        ]
+      },
+      {
+        "id": "abandon",
+        "argv": [
+          "abandon",
+          "run-journeys"
+        ]
+      }
+    ],
+    "graph": {
+      "nodes": [
+        {
+          "id": "claim",
+          "step": "claim",
+          "kind": "builtin",
+          "label": "claim",
+          "state": "done",
+          "badges": [
+            "claim.take"
+          ],
+          "actions": []
+        },
+        {
+          "id": "preflight",
+          "step": "preflight",
+          "kind": "builtin",
+          "label": "preflight",
+          "state": "done",
+          "badges": [
+            "preflight.run"
+          ],
+          "actions": []
+        },
+        {
+          "id": "pins",
+          "step": "pins",
+          "kind": "builtin",
+          "label": "pins",
+          "state": "done",
+          "badges": [
+            "pin.verify"
+          ],
+          "actions": []
+        },
+        {
+          "id": "turns",
+          "step": "turns",
+          "kind": "loop",
+          "label": "turns",
+          "state": "form",
+          "iteration": 1,
+          "budget": 200,
+          "badges": [],
+          "actions": []
+        },
+        {
+          "id": "turns/input",
+          "step": "input",
+          "parent": "turns",
+          "kind": "builtin",
+          "label": "input",
+          "state": "done",
+          "badges": [
+            "journeys.turn_input"
+          ],
+          "actions": []
+        },
+        {
+          "id": "turns/prompt",
+          "step": "prompt",
+          "parent": "turns",
+          "kind": "builtin",
+          "label": "prompt",
+          "state": "done",
+          "badges": [
+            "prompt.compose"
+          ],
+          "actions": []
+        },
+        {
+          "id": "turns/attempts",
+          "step": "attempts",
+          "parent": "turns",
+          "kind": "loop",
+          "label": "attempts",
+          "state": "done",
+          "badges": [],
+          "actions": []
+        },
+        {
+          "id": "turns/attempts/designer",
+          "step": "designer",
+          "parent": "turns/attempts",
+          "kind": "agent",
+          "label": "designer",
+          "state": "skipped",
+          "role": "designer",
+          "agent": {
+            "role": "designer",
+            "provider": "claude",
+            "account": 1
+          },
+          "badges": [
+            "read-only"
+          ],
+          "actions": []
+        },
+        {
+          "id": "turns/attempts/render",
+          "step": "render",
+          "parent": "turns/attempts",
+          "kind": "builtin",
+          "label": "render",
+          "state": "skipped",
+          "badges": [
+            "journeys.render"
+          ],
+          "actions": []
+        },
+        {
+          "id": "turns/ask",
+          "step": "ask",
+          "parent": "turns",
+          "kind": "builtin",
+          "label": "ask",
+          "state": "form",
+          "badges": [
+            "form.ask"
+          ],
+          "actions": []
+        },
+        {
+          "id": "write",
+          "step": "write",
+          "kind": "builtin",
+          "label": "write",
+          "state": "pending",
+          "badges": [
+            "journeys.write"
+          ],
+          "actions": []
+        },
+        {
+          "id": "docs",
+          "step": "docs",
+          "kind": "group",
+          "label": "docs",
+          "state": "pending",
+          "badges": [],
+          "actions": []
+        },
+        {
+          "id": "docs/manifest",
+          "step": "manifest",
+          "parent": "docs",
+          "kind": "builtin",
+          "label": "manifest",
+          "state": "pending",
+          "badges": [
+            "contract.manifest"
+          ],
+          "actions": []
+        },
+        {
+          "id": "docs/gate",
+          "step": "gate",
+          "parent": "docs",
+          "kind": "builtin",
+          "label": "gate",
+          "state": "pending",
+          "badges": [
+            "gate.contracts"
+          ],
+          "actions": []
+        },
+        {
+          "id": "docs/branch",
+          "step": "branch",
+          "parent": "docs",
+          "kind": "builtin",
+          "label": "branch",
+          "state": "pending",
+          "badges": [
+            "deliver.branch"
+          ],
+          "actions": []
+        },
+        {
+          "id": "docs/checks",
+          "step": "checks",
+          "parent": "docs",
+          "kind": "builtin",
+          "label": "checks",
+          "state": "pending",
+          "badges": [
+            "checks.run"
+          ],
+          "actions": []
+        },
+        {
+          "id": "docs/commit",
+          "step": "commit",
+          "parent": "docs",
+          "kind": "builtin",
+          "label": "commit",
+          "state": "pending",
+          "badges": [
+            "deliver.commit"
+          ],
+          "actions": []
+        },
+        {
+          "id": "docs/push",
+          "step": "push",
+          "parent": "docs",
+          "kind": "builtin",
+          "label": "push",
+          "state": "pending",
+          "badges": [
+            "deliver.push"
+          ],
+          "actions": []
+        },
+        {
+          "id": "docs/pr",
+          "step": "pr",
+          "parent": "docs",
+          "kind": "builtin",
+          "label": "pr",
+          "state": "pending",
+          "badges": [
+            "deliver.pr"
+          ],
+          "actions": []
+        },
+        {
+          "id": "docs/release",
+          "step": "release",
+          "parent": "docs",
+          "kind": "builtin",
+          "label": "release",
+          "state": "pending",
+          "badges": [
+            "claim.release"
+          ],
+          "actions": []
+        }
+      ],
+      "edges": [
+        {
+          "from": "claim",
+          "to": "preflight"
+        },
+        {
+          "from": "preflight",
+          "to": "pins"
+        },
+        {
+          "from": "pins",
+          "to": "turns"
+        },
+        {
+          "from": "turns/input",
+          "to": "turns/prompt"
+        },
+        {
+          "from": "turns/prompt",
+          "to": "turns/attempts"
+        },
+        {
+          "from": "turns/attempts/designer",
+          "to": "turns/attempts/render"
+        },
+        {
+          "from": "turns/attempts",
+          "to": "turns/ask"
+        },
+        {
+          "from": "turns",
+          "to": "write"
+        },
+        {
+          "from": "write",
+          "to": "docs"
+        },
+        {
+          "from": "docs/manifest",
+          "to": "docs/gate"
+        },
+        {
+          "from": "docs/gate",
+          "to": "docs/branch"
+        },
+        {
+          "from": "docs/branch",
+          "to": "docs/checks"
+        },
+        {
+          "from": "docs/checks",
+          "to": "docs/commit"
+        },
+        {
+          "from": "docs/commit",
+          "to": "docs/push"
+        },
+        {
+          "from": "docs/push",
+          "to": "docs/pr"
+        },
+        {
+          "from": "docs/pr",
+          "to": "docs/release"
+        }
+      ]
+    },
+    "variables": [],
+    "journeys": {
+      "nodes": [],
+      "edges": []
+    }
+  }
+}
