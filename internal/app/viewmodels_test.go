@@ -1140,7 +1140,7 @@ func TestGraphFromOneObservation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		g, err := a.graphView(view, dir, state)
+		g, err := a.graphView(view, dir, state, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1171,6 +1171,45 @@ func TestGraphFromOneObservation(t *testing.T) {
 	log.Close()
 	if got := graph(); got != want {
 		t.Errorf("the graph of one observation changed with the run:\n%s\nwant\n%s", got, want)
+	}
+}
+
+// A journey builder's graph comes from the observation that gave its
+// question: an answer applied after the observation began, which writes the
+// run's state and its graph, is observed again, so a snapshot never shows a
+// question beside the graph of a later answer (J9.3).
+func TestJourneyGraphFromOneObservation(t *testing.T) {
+	t.Parallel()
+	w := newViewWorld(t)
+	dir := w.journeysDir
+	reads := 0
+	var jg *journeys.Graph
+	info, state, err := runs.ObserveWith(dir, func() error {
+		reads++
+		if reads == 1 {
+			// The operator's answer to question 1 is applied between the
+			// observation and this read: question 2, and its graph.
+			setJourneyState(t, 2, dir, w.journeys)
+		}
+		var err error
+		jg, err = journeyGraph(dir)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &app{out: io.Discard, errOut: io.Discard, env: w.env(w.repo)}
+	view, err := a.showRun(info, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := a.graphView(view, dir, state, jg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := g.Park.Data.(map[string]any)
+	if g.Park == nil || fmt.Sprint(data["n"]) != "2" || g.Journeys == nil || len(g.Journeys.Nodes) != 1 {
+		t.Fatalf("question %v beside a graph of %v; want question 2 beside its graph, of the persona P1 (reads: %d)", data["n"], g.Journeys, reads)
 	}
 }
 

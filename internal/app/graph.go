@@ -128,17 +128,14 @@ type graphEdge struct {
 }
 
 // graphView adds the run's graph and allowed actions to what status shows.
-// state is the one the observation that gave view's status read, and the event
-// log is read as that observation found it, so the graph, the status and the
-// actions show one moment of the run.
-func (a *app) graphView(view runView, dir string, state model.RunState) (graphView, error) {
+// state is the one the observation that gave view's status read, the event
+// log is read as that observation found it, and journeyG is the journey graph
+// that same observation read, so the graph, the status, the actions and a
+// journey builder's graph show one moment of the run.
+func (a *app) graphView(view runView, dir string, state model.RunState, journeyG *journeys.Graph) (graphView, error) {
 	g := graphView{runView: view, Allowed: runActions(view.Info), Variables: variables(&state)}
 	if view.Workflow == journeyFlow {
-		jg, err := journeyGraph(dir)
-		if err != nil {
-			return g, err
-		}
-		g.Journeys = jg
+		g.Journeys = journeyG
 	}
 	for i := range g.Allowed {
 		// An interactive step resumes in a terminal, which takes no change.

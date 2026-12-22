@@ -90,7 +90,7 @@ function DesignBacklog({ view, send }: { view: HomeView; send: Send }) {
         <dd data-stage="design">{stageText(d.design)}</dd>
         <dt>Backlog</dt>
         <dd data-stage="backlog">{stageText(d.backlog)}</dd>
-        <dt>Issues published</dt>
+        <dt>Plan items, by publication status</dt>
         <dd data-stage="issues">{issues.length > 0 ? issues.map((s) => `${d.issues[s]} ${s}`).join(', ') : 'none yet'}</dd>
       </dl>
       {d.cards.map((name) => {

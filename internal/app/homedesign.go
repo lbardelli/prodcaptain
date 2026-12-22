@@ -42,10 +42,11 @@ const (
 const citationsTimeout = 30 * time.Second
 
 // homeDesignBacklog is Home's Design and Backlog part: the runs of the
-// design workflows and of the backlog workflow, by status; the issues the
-// plan-to-issues runs published, by their ledger status, each item counted
-// once, as its newest run records it; and the workflows whose cards the part
-// shows.
+// design workflows and of the backlog workflow, by status; the plan items of
+// the plan-to-issues runs, by their publication status in the ledger
+// (created and reused are published, pending and failed are not), each item
+// counted once, as its newest run records it; and the workflows whose cards
+// the part shows.
 type homeDesignBacklog struct {
 	Design  homeStage      `json:"design"`
 	Backlog homeStage      `json:"backlog"`

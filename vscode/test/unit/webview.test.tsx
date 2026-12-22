@@ -812,6 +812,9 @@ describe('webview', function () {
     const runs = view.design_backlog.design.runs;
     assert.ok(part.querySelector('[data-stage="design"]')?.textContent?.startsWith(`${runs} ${runs === 1 ? 'run' : 'runs'}`), 'the design runs');
     assert.ok(part.querySelector('[data-stage="backlog"]')?.textContent?.startsWith('0 runs'), 'the backlog runs');
+    // The ledger's items by status: pending and failed ones are not published.
+    assert.equal(part.querySelector('[data-stage="issues"]')?.previousElementSibling?.textContent, 'Plan items, by publication status');
+    assert.ok(!part.textContent?.includes('Issues published'), 'no row calls every item published');
     assert.deepEqual(all(m, '.design-backlog [data-workflow]').map((c) => c.getAttribute('data-workflow')), ['feature-intake', 'plan-to-issues']);
     // Each card is drawn once, in this part.
     for (const name of view.design_backlog.cards) {
