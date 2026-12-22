@@ -423,14 +423,18 @@ func TestDuplicateRefused(t *testing.T) {
 	indented.Body = " \t## Acceptance criteria\n- [ ] y"
 	fence := draft("l")
 	fence.Body = "\n    ```\nx"
-	f.drafts(t, draft("a"), dup, sameTitle, noCriteria, elsewhere, unlabelled, forged, blank, marked, broken, spaced, indented, fence,
-		release("a", "c", "d", "e", "f", "g", "h", "i", "j", "delivery one", "k", "l"))
+	// An open HTML comment would hide the sections ProdCaptain adds after it.
+	comment := draft("m")
+	comment.Body = "## Context\nx\n<!-- unfinished comment\ny"
+	f.drafts(t, draft("a"), dup, sameTitle, noCriteria, elsewhere, unlabelled, forged, blank, marked, broken, spaced, indented, fence, comment,
+		release("a", "c", "d", "e", "f", "g", "h", "i", "j", "delivery one", "k", "l", "m"))
 	f.stops(t, ValidateName, steps.StatusFailed, "duplicate item_id a", `duplicate title: a and c`, "d: unknown dependency ghost",
 		"d: no acceptance criteria", "e: repository x/y is not in the profile", `f: o/r has no label "nope"`, "g: the body carries a section",
 		"h: acceptance criterion 5 is blank", "h: acceptance criterion 6 is blank", "h: acceptance criterion 7 is blank",
 		"i: its acceptance carries a factory marker", "i: its evidence carries a factory marker", "i: its source_refs carries a factory marker",
 		"i: its contract_refs carries a factory marker", "j: its acceptance has a line break", "j: its evidence has a line break",
-		"delivery one: an item_id is letters, digits", "k: the body carries a section", "l: the body leaves a code fence open")
+		"delivery one: an item_id is letters, digits", "k: the body carries a section", "l: the body leaves a code fence open",
+		"m: the body leaves an HTML comment open")
 	if _, err := os.Stat(filepath.Join(f.runDir, Dir, PublicationFile)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("refused drafts left a publication record: %v", err)
 	}
@@ -438,8 +442,10 @@ func TestDuplicateRefused(t *testing.T) {
 	if w := f.writes(t); len(w) > 0 {
 		t.Errorf("refused drafts wrote to GitHub: %+v", w)
 	}
-	// Fixed as the refusal says, the drafts pass.
-	f.drafts(t, good()...)
+	// Fixed as the refusal says, the drafts pass: a closed comment stays.
+	closed := draft("a")
+	closed.Body = comment.Body + " -->\n```\n<!-- in a fence\n```"
+	f.drafts(t, closed, draft("b", "a"), release("a", "b"))
 	f.ok(t, ValidateName)
 }
 
@@ -888,6 +894,40 @@ func TestRenderedTitleUnique(t *testing.T) {
 		t.Errorf("refused drafts wrote to GitHub: %+v", w)
 	}
 	b.Title = "two " + long
+	f.drafts(t, a, b, release("a", "b"))
+	f.ok(t, ValidateName)
+}
+
+// J7.1: GitHub reads a repository's name in any case, so two items in the
+// profile's o/r and O/R, one repository, with one title are refused before
+// any write, as drafted or as published.
+func TestTitleUniqueAcrossRepoCase(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	w, _ := json.Marshal(f.worktree)
+	writeFile(t, filepath.Join(f.home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
+  "context": {"docs": []}, "github": {"repo": "o/r", "repos": [{"repo": "O/R"}], "base_branch": "main", "project": {"owner": "o", "number": 3}},
+  "checks": [{"id": "go-test", "command": "true", "required": true, "timeout_s": 60}]}`)
+	f.gh.On(t, "api --include --paginate repos/O/R/labels", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: `[{"name":"core"},{"name":"release"}]`})
+	f.gh.On(t, "api --include --paginate repos/O/R/milestones", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: `[{"title":"Stage 4"}]`})
+	f.gh.On(t, "api --include --paginate repos/O/R/issues", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: `[]`})
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	a, b := draft("a"), draft("b")
+	b.Repo, b.Title = "O/R", a.Title
+	f.drafts(t, a, b, release("a", "b"))
+	f.stops(t, ValidateName, steps.StatusFailed, "duplicate title: a and b")
+	long := strings.Repeat("word ", 60)
+	a.Title, b.Title = long+"one", long+"two"
+	f.drafts(t, a, b, release("a", "b"))
+	f.stops(t, ValidateName, steps.StatusFailed, "a and b would both be published in O/R as")
+	if _, err := os.Stat(filepath.Join(f.runDir, Dir, PublicationFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("refused drafts left a publication record: %v", err)
+	}
+	if w := f.writes(t); len(w) > 0 {
+		t.Errorf("refused drafts wrote to GitHub: %+v", w)
+	}
+	b.Title = "Do b"
 	f.drafts(t, a, b, release("a", "b"))
 	f.ok(t, ValidateName)
 }

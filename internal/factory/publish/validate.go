@@ -125,6 +125,8 @@ var (
 	productionID = regexp.MustCompile(`\*\*(P[0-9]+)\b`)
 	// closeoutID is a phase closeout item's ID, or its follow-up's.
 	closeoutID = regexp.MustCompile(`^closeout-[a-z0-9]+(?:-[a-z0-9]+)*-(?:docs|tests|overview)(?:-[0-9]+)?$`)
+	// htmlComment opens an HTML comment block, as Markdown reads one.
+	htmlComment = regexp.MustCompile(`^ {0,3}<!--`)
 	// itemID is an item ID, as its marker carries it.
 	itemID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	// journeyRef is a journey or step ID: J7, J1b, J7.2.
@@ -141,11 +143,14 @@ var (
 //   - duplicate item IDs, and two items with one title in one repository;
 //   - an unknown dependency, a dependency cycle, an item without acceptance
 //     criteria (any item of a plan) or source references, an item_id that
-//     isn't letters, digits, '.', '_' and '-', a value with a line break, a blank acceptance criterion, a body
-//     that carries a section or marker ProdCaptain renders from the item's
-//     fields, and a factory marker in any other field rendered into the body;
+//     isn't letters, digits, '.', '_' and '-', a value with a line break, a
+//     blank acceptance criterion, a body that carries a section or marker
+//     ProdCaptain renders from the item's fields or leaves a code fence or an
+//     HTML comment open, and a factory marker in any other field rendered
+//     into the body;
 //   - two items that would be published with one marker (a follow-up's), or
-//     with one title in a repository (cut to GitHub's limit, or a follow-up's);
+//     with one title in a repository (cut to GitHub's limit, or a follow-up's,
+//     the repository's name in any case);
 //   - a body over GitHub's limit once its Dependencies section is added;
 //   - an item with the title of an issue already published from the same
 //     plan revision under another item ID, which would duplicate it;
@@ -291,7 +296,7 @@ func (p *publication) check(d drafts, b *binding) ([]string, error) {
 		if !itemID.MatchString(it.ItemID) {
 			bad("%s: an item_id is letters, digits, '.', '_' and '-', starting with a letter or digit", it.ItemID)
 		}
-		key := it.Repo + "\n" + normalTitle(it.Title)
+		key := strings.ToLower(it.Repo) + "\n" + normalTitle(it.Title)
 		if other, dup := titles[key]; dup {
 			bad("duplicate title: %s and %s are both %q in %s", other, it.ItemID, it.Title, it.Repo)
 		}
@@ -335,6 +340,9 @@ func (p *publication) check(d drafts, b *binding) ([]string, error) {
 		}
 		if _, open := fencedLines(strings.Split(body, "\n")); open {
 			bad("%s: the body leaves a code fence open", it.ItemID)
+		}
+		if openComment(strings.Split(body, "\n")) {
+			bad("%s: the body leaves an HTML comment open: close it with -->", it.ItemID)
 		}
 		if b != nil && b.Manifest != nil {
 			for _, c := range it.ContractRefs {
@@ -660,7 +668,7 @@ func (p *publication) render(d drafts) ([]item, []string, error) {
 			problems = append(problems, fmt.Sprintf("%s and %s would both be published as %s: give the follow-up item another ID", other, it.ItemID, strings.TrimSuffix(strings.TrimPrefix(it.Marker, "<!-- "), " -->")))
 		}
 		byMarker[it.Marker] = it.ItemID
-		key := it.Repo + "\n" + normalTitle(it.Title)
+		key := strings.ToLower(it.Repo) + "\n" + normalTitle(it.Title)
 		if other, dup := byTitle[key]; dup {
 			problems = append(problems, fmt.Sprintf("%s and %s would both be published in %s as %q: give one of them a title that differs within its first 256 characters", other, it.ItemID, it.Repo, it.Title))
 		}
@@ -762,6 +770,26 @@ var (
 
 // fencedLines reports which lines lie in a fenced code block, fence lines
 // included, and whether the last fence is left open.
+// openComment reports whether lines open an HTML comment, outside code
+// fences, that no later "-->" closes: it would run on over the sections
+// render adds after them.
+func openComment(lines []string) bool {
+	fenced, _ := fencedLines(lines)
+	for i := 0; i < len(lines); i++ {
+		if fenced[i] || !htmlComment.MatchString(lines[i]) {
+			continue
+		}
+		rest := lines[i][strings.Index(lines[i], "<!--")+len("<!--"):]
+		for !strings.Contains(rest, "-->") {
+			if i++; i == len(lines) {
+				return true
+			}
+			rest = lines[i]
+		}
+	}
+	return false
+}
+
 func fencedLines(lines []string) ([]bool, bool) {
 	in := make([]bool, len(lines))
 	var fence string
