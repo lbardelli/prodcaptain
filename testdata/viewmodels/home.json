@@ -143,6 +143,64 @@
         ]
       },
       {
+        "name": "journey-builder",
+        "file": "workflows/journey-builder-v1.0.yaml",
+        "description": "Write the project's user journeys through guided questions (J9). Go sets the order: personas first, then each persona's goals, then a journey for each goal (what starts it, the steps, the decisions, what can go wrong, what success looks like). Each turn, a fresh read-only designer phrases the next question and suggests answers, ProdCaptain renders the journey graph, and the run asks the operator. A suggestion enters the document only when picked, and \"Don't know\", or a slot still empty at Done, becomes an open question. At Done, ProdCaptain writes the journeys document and journeys.json beside it; then the contracts gate opens, and its approval opens a docs pull request. With setup=true, from project inception or onboarding, Done only writes the document, and the setup's own gate approves it.",
+        "params": [
+          {
+            "name": "setup",
+            "required": false,
+            "default": "false"
+          }
+        ],
+        "prerequisites": [
+          "platform",
+          "tool.git",
+          "profiles"
+        ],
+        "checks": [
+          {
+            "id": "platform",
+            "status": "ok",
+            "summary": "macOS on Apple silicon (darwin/arm64)",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "status": "ok",
+            "summary": "git version 2.50.1 at /fixture/bin/git",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin/git",
+              "version": "git version 2.50.1"
+            }
+          },
+          {
+            "id": "profiles",
+            "status": "ok",
+            "summary": "1 valid, each worktree present",
+            "problems": []
+          }
+        ],
+        "ready": true,
+        "actions": [
+          {
+            "id": "run",
+            "argv": [
+              "run",
+              "journey-builder"
+            ],
+            "params": [
+              {
+                "name": "setup",
+                "required": false,
+                "default": "false"
+              }
+            ]
+          }
+        ]
+      },
+      {
         "name": "review-pr",
         "file": "workflows/review-pr-v1.0.yaml",
         "description": "Review an open pull request of the profile's repository (J4). The run claims the worktree, fetches the pull request and puts the worktree on its head branch at its head, where every contract the issues it closes cite must be approved at its current revision. The required checks run on that head, and their results go to the reviewer. The review cycle then reviews, challenges, remediates and verifies it, pushing each remediation to the pull request. The run ends with the readiness comment on the pull request and the summary.",
@@ -298,7 +356,8 @@
                   "project-status-doc-triage",
                   "research-codebase",
                   "security-baseline",
-                  "solution-architecture"
+                  "solution-architecture",
+                  "user-journeys"
                 ]
               },
               {
@@ -384,6 +443,27 @@
             ]
           },
           {
+            "id": "workflow:journey-builder",
+            "label": "journey-builder",
+            "kind": "workflow",
+            "actions": [
+              {
+                "id": "run",
+                "argv": [
+                  "run",
+                  "journey-builder"
+                ],
+                "params": [
+                  {
+                    "name": "setup",
+                    "required": false,
+                    "default": "false"
+                  }
+                ]
+              }
+            ]
+          },
+          {
             "id": "workflow:review-pr",
             "label": "review-pr",
             "kind": "workflow",
@@ -436,7 +516,8 @@
                       "project-status-doc-triage",
                       "research-codebase",
                       "security-baseline",
-                      "solution-architecture"
+                      "solution-architecture",
+                      "user-journeys"
                     ]
                   },
                   {

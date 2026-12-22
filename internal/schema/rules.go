@@ -28,6 +28,7 @@ var kinds = map[string]kind{
 	"feature-brief":       {rules: featureBrief},
 	"findings":            {rules: findings},
 	"handoff":             {rules: handoff},
+	"journeys":            {rules: journeys},
 	"ledger":              {rules: ledger},
 	"onboarding-approval": {rules: onboardingApproval},
 	"remediation":         {rules: remediation},
@@ -260,6 +261,77 @@ func (c *checker) evidence(n node, done bool) {
 	}
 	for _, e := range n.at("release_checks_due").items() {
 		c.nonblank(e.at("requirement"), e.at("verification"), e.at("timing"))
+	}
+}
+
+// The IDs of a journeys draft (J9): a persona's, and a journey's, stable once
+// assigned. A converted hand-written document may keep a journey ID with a
+// letter, such as J1b.
+var (
+	personaID = full("P and a number from 1, such as P2", `P[1-9][0-9]*`)
+	journeyID = full("J and a number from 1, such as J3, or with a lower-case letter, such as J1b", `J[1-9][0-9]*[a-z]?`)
+)
+
+// journeys checks a designer turn of the journey builder (J9): the question,
+// suggestions of one line each, none twice, and a draft only from a
+// conversion, whose IDs are well formed and distinct, each step's under its
+// journey's and each journey's persona one of the draft's.
+func journeys(c *checker, n node) {
+	c.nonblank(n.at("question"))
+	if q := n.at("question"); len(q.text()) > 2000 {
+		c.fail(q, "must be at most 2000 bytes")
+	}
+	suggestions := n.at("suggestions").items()
+	for _, s := range suggestions {
+		c.oneLine(s, 200)
+	}
+	c.distinct(suggestions)
+	draft := n.at("draft")
+	if draft.value == nil {
+		return
+	}
+	personas := draft.at("personas").items()
+	ids := map[string]bool{}
+	for _, p := range personas {
+		c.match(personaID, p.at("id"))
+		c.oneLine(p.at("name"), 200)
+		if d := p.at("description"); d.value != nil {
+			c.nonblank(d)
+		}
+		ids[p.at("id").text()] = true
+	}
+	c.distinct(personas, "id")
+	list := draft.at("journeys").items()
+	for _, j := range list {
+		id := j.at("id")
+		c.match(journeyID, id)
+		c.oneLine(j.at("title"), 200)
+		if p := j.at("persona"); p.value != nil && !ids[p.text()] {
+			c.fail(p, "must be the ID of one of the draft's personas")
+		}
+		for _, field := range []string{"trigger", "success"} {
+			if f := j.at(field); f.value != nil {
+				c.nonblank(f)
+			}
+		}
+		stepID := full("a step ID of journey "+id.text()+", such as "+id.text()+".1", regexp.QuoteMeta(id.text())+`\.[1-9][0-9]*`)
+		journeySteps := j.at("steps").items()
+		for _, s := range journeySteps {
+			c.match(stepID, s.at("id"))
+			c.nonblank(s.at("text"))
+		}
+		c.distinct(journeySteps, "id")
+		c.nonblank(j.at("decisions").items()...)
+		c.nonblank(j.at("failures").items()...)
+	}
+	c.distinct(list, "id")
+	c.nonblank(draft.at("open_questions").items()...)
+}
+
+// oneLine checks for a non-blank string of one line, of at most most bytes.
+func (c *checker) oneLine(n node, most int) {
+	if s := n.text(); n.isBlank() || strings.ContainsAny(s, "\r\n") || len(s) > most {
+		c.fail(n, "must be one non-blank line of at most %d bytes", most)
 	}
 }
 

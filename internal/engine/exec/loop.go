@@ -602,6 +602,11 @@ func executeIterationBody(
 		}
 
 		setBody(body, false)
+		// The body step's own nested position, if it has one, is written
+		// here, as a group member's is: an earlier body step's, such as a
+		// finished inner loop's, would otherwise be saved below this step,
+		// and the run's position would name a step it is not at.
+		iterCtx.LastSubWorkflowChild = nil
 
 		outcome, dispatchErr := DispatchStep(&steps[i], iterCtx, runner, glob, log)
 		if dispatchErr != nil {

@@ -18,6 +18,7 @@ import (
 	"prodcaptain/internal/engine/runner"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/review"
+	"prodcaptain/internal/journeys"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 	"prodcaptain/internal/schema"
@@ -475,7 +476,8 @@ func (b *graphBuilder) scope(steps []model.Step, file string, path []audit.PathS
 // loopPass sets a loop's pass and budget from the run's entry for it, or
 // from the entry of the step it is in, and returns the pass's index as the
 // engine records it. The budget is the loop's max, or in the remediation loop
-// the pinned budgets.remediation, which review.next holds: max only caps it.
+// the pinned budgets.remediation, which review.next holds, and in the journey
+// builder's the pinned budgets.journey_turns: max only caps it.
 func (b *graphBuilder) loopPass(n *graphNode, s *model.Step, entry *model.NestedStepState) int {
 	index := -1
 	for _, e := range []*model.NestedStepState{entry, entry.Child} {
@@ -496,6 +498,13 @@ func (b *graphBuilder) loopPass(n *graphNode, s *model.Step, entry *model.Nested
 	}
 	if builtinAt(s.Steps, review.NextName) >= 0 {
 		budget := b.budget("remediation")
+		n.Budget = &budget
+	}
+	// The journey builder's turns: journeys.turn_input holds the pinned
+	// budgets.journey_turns, and max is one more, for the turn that finds
+	// it spent.
+	if builtinAt(s.Steps, journeys.TurnInputName) >= 0 {
+		budget := b.budget("journey_turns")
 		n.Budget = &budget
 	}
 	if n.Iteration != nil && n.Budget != nil && *n.Iteration > *n.Budget {

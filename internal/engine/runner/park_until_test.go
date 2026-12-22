@@ -705,6 +705,48 @@ func TestParkResumeKeepsLevelsThatShareAnID(t *testing.T) {
 	}
 }
 
+// A step that parks in a loop body after a finished inner loop saves its own
+// position, not the inner loop's beneath it: the park names the step the run
+// is at, which is what `prodcaptain answer` and approve check (J9, #54). Resume
+// runs the parked step and what follows, not the inner loop again.
+func TestParkAfterInnerLoopSavesItsOwnPosition(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	gate := filepath.Join(t.TempDir(), "gate")
+	w, path := writeWorkflows(t, map[string]string{"flow-v1.0.yaml": "name: flow\nparams:\n  - name: gate\nsteps:\n  - id: turns\n    loop:\n      max: 1\n    steps:\n" +
+		"      - id: attempts\n        loop:\n          max: 1\n        steps:\n          - id: work\n            command: echo work\n" +
+		"      - id: ask\n        builtin: test_runner.gate_file\n        with:\n          path: \"{{gate}}\"\n" +
+		"      - id: after\n        command: echo after\n  - id: last\n    command: echo last\n"}, "flow-v1.0.yaml")
+	sessionDir := t.TempDir()
+	var summary PostFinalizationSummary
+	if result, err := RunWorkflow(&w, map[string]string{"gate": gate}, &Options{
+		WorkflowFile: path, SessionDir: sessionDir, ProcessRunner: &mockRunner{}, GlobExpander: &mockGlob{}, Log: &mockLog{},
+		PostFinalizationHook: func(s PostFinalizationSummary) error { summary = s; return nil },
+	}); err != nil || result != ResultStopped {
+		t.Fatalf("RunWorkflow() = (%q, %v), want stopped by the park", result, err)
+	}
+	statePath := filepath.Join(sessionDir, "state.json")
+	state, err := stateio.ReadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var at []string
+	for n := state.CurrentStep.Nested; n != nil; n = n.Child {
+		at = append(at, n.StepID)
+	}
+	if got := strings.Join(at, "/"); summary.Park == nil || got != "turns/ask" || summary.Park.Step != got {
+		t.Fatalf("saved position %s, park %+v; want both at turns/ask", got, summary.Park)
+	}
+
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resumed := &mockRunner{}
+	result, err := ResumeWorkflow(statePath, &Options{ProcessRunner: resumed, GlobExpander: &mockGlob{}, Log: &mockLog{}})
+	if got := strings.Join(commands(resumed), ","); err != nil || result != ResultSuccess || got != "echo after,echo last" {
+		t.Fatalf("ResumeWorkflow() = (%q, %v), commands %s; want success with echo after,echo last", result, err, got)
+	}
+}
+
 // J5.3: a loop in a loop body saves its own iteration and body position, and
 // resume hands that entry to the inner loop, so no completed step runs again.
 func TestResumeLoopInLoopKeepsInnerPosition(t *testing.T) {

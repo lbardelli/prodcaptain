@@ -236,6 +236,52 @@ func (f fixture) rerun(t *testing.T, id string) fixture {
 	return f
 }
 
+// J9.5: the journey builder writes its documents before its docs branch.
+// The branch takes the files with.carry names onto it, uncommitted, and a
+// change to any other file still refuses it, naming the file.
+func TestBranchCarriesNamedFiles(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	writeFile(t, filepath.Join(f.worktree, "docs", "journeys.md"), "# User journeys\n")
+	writeFile(t, filepath.Join(f.worktree, "docs", "journeys.json"), "{}\n")
+	writeFile(t, filepath.Join(f.worktree, "notes.txt"), "mine\n")
+	carry := "docs/journeys.md, docs/journeys.json,docs/plans/journeys.contracts.json"
+	f.refused(t, BranchName, f.input("branch", "branch", "docs/journeys-run-1", "carry", carry), "uncommitted changes: ?? notes.txt")
+	if got := git(t, f.worktree, "branch", "--show-current"); got != "main" {
+		t.Fatalf("the refused step moved the worktree to %s", got)
+	}
+	if err := os.Remove(filepath.Join(f.worktree, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+	f.refused(t, BranchName, f.input("branch", "branch", "docs/journeys-run-1"), "uncommitted changes: ?? docs/journeys.json, ?? docs/journeys.md")
+	f.ok(t, BranchName, f.input("branch", "branch", "docs/journeys-run-1", "carry", carry), "created")
+	if got := git(t, f.worktree, "branch", "--show-current"); got != "docs/journeys-run-1" {
+		t.Errorf("the worktree is on %s; want the docs branch", got)
+	}
+	if got := git(t, f.worktree, "status", "--porcelain", "--untracked-files=all"); got != "?? docs/journeys.json\n?? docs/journeys.md" {
+		t.Errorf("status %q; want both documents carried, uncommitted", got)
+	}
+}
+
+// A commit for neither an issue nor a pull request, such as the docs pull
+// request's, takes its subject and carries no target trailer; one with
+// neither and no subject is refused.
+func TestCommitOfNeitherIssueNorPR(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.ok(t, BranchName, f.input("branch", "branch", "docs/journeys-run-1"), "created")
+	writeFile(t, filepath.Join(f.worktree, "journeys.md"), "# User journeys\n")
+	f.certify(t)
+	if _, err := f.d.builtins()[CommitName](context.Background(), f.input("commit")); err == nil || !strings.Contains(err.Error(), "with.subject") {
+		t.Errorf("a commit of neither with no subject: %v; want it refused, naming with.subject", err)
+	}
+	f.ok(t, CommitName, f.input("commit", "subject", "docs: write the user journeys"), "committed")
+	want := "docs: write the user journeys\n\nFactory-Run: run-1\nFactory-Step: run-1/commit/1"
+	if msg := git(t, f.worktree, "log", "-1", "--format=%B"); msg != want {
+		t.Errorf("message %q; want %q", msg, want)
+	}
+}
+
 // The branch has Old Factory's name for the issue, so its branches are
 // found again.
 func TestIssueBranch(t *testing.T) {

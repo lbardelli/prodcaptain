@@ -139,7 +139,8 @@ func IssueBranch(issue int, title string) string {
 // with.branch, or the one IssueBranch names for with.issue and with.title. An
 // existing one, here or on origin, is reused when it descends from
 // origin/<base>; otherwise it is created from there. The base is fetched
-// first, and never checked out. Captures: branch, head, and result (created,
+// first, and never checked out. The worktree must be clean, but for the files
+// with.carry names (see clean). Captures: branch, head, and result (created,
 // reused or current).
 //
 // With with.pr, the branch is that pull request's head branch, as fetch.pr
@@ -175,12 +176,8 @@ func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
 	if err := d.deliverable(ctx, branch); err != nil {
 		return steps.Result{}, err
 	}
-	dirty, err := d.run(ctx, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all")
-	if err != nil {
+	if err := d.clean(ctx); err != nil {
 		return steps.Result{}, err
-	}
-	if dirty != "" {
-		return steps.Result{}, d.refuse("commit, stash or discard them", "the worktree has uncommitted changes")
 	}
 
 	origin, err := d.origin(ctx, branch)
@@ -282,6 +279,34 @@ func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
 	return d.done(map[string]string{"branch": branch, "head": head, "result": result})
 }
 
+// clean refuses a worktree with uncommitted changes, but for the files
+// with.carry names, separated by commas: what the run wrote before its
+// branch, such as the journey builder's documents, which the switch carries
+// onto the branch. Git refuses a switch that would overwrite one of them.
+func (d *delivery) clean(ctx context.Context) error {
+	var carry []string
+	for _, p := range strings.Split(d.in.With["carry"], ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			carry = append(carry, p)
+		}
+	}
+	dirty, err := d.run(ctx, "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
+	if err != nil {
+		return err
+	}
+	var others []string
+	for _, entry := range strings.Split(dirty, "\x00") {
+		// Each entry is "XY <path>".
+		if entry != "" && (len(entry) < 4 || !slices.Contains(carry, entry[3:])) {
+			others = append(others, strings.TrimSpace(entry))
+		}
+	}
+	if len(others) > 0 {
+		return d.refuse("commit, stash or discard them", "the worktree has uncommitted changes: %s", strings.Join(others, ", "))
+	}
+	return nil
+}
+
 // readPR reads pull request n as fetch.pr recorded it in the run folder.
 func readPR(runDir string, n int) (*fetch.PR, error) {
 	data, err := os.ReadFile(filepath.Join(runDir, fetch.PRFile)) // #nosec G304 -- the run's own folder
@@ -306,7 +331,8 @@ func readPR(runDir string, n int) (*fetch.PR, error) {
 // passed on it (D13). Its inputs:
 //
 //   - issue or pr: what the commit is for, its Factory-Issue or Factory-PR
-//     trailer;
+//     trailer; neither, with a subject, for a commit of neither, such as the
+//     journey builder's docs pull request's;
 //   - title, the issue's, for the subject "feat: implement #<issue> - <title>",
 //     or subject, which replaces it;
 //   - branch and attempt (optional): see onBranch and key.
@@ -457,22 +483,28 @@ func (d *delivery) message() (message [2]string, step string, err error) {
 	if err != nil {
 		return message, "", err
 	}
-	if (issue == 0) == (pr == 0) {
-		return message, "", errors.New("deliver.commit needs with.issue or with.pr, and not both")
-	}
-	target := fmt.Sprintf("Factory-Issue: #%d", issue)
-	if pr != 0 {
-		target = fmt.Sprintf("Factory-PR: #%d", pr)
-	}
 	// One line each: text with a newline could add a trailer.
 	subject, title := oneLine(d.in.With["subject"]), oneLine(d.in.With["title"])
+	switch {
+	case issue != 0 && pr != 0:
+		return message, "", errors.New("deliver.commit needs with.issue or with.pr, and not both")
+	case issue == 0 && pr == 0 && subject == "":
+		return message, "", errors.New("deliver.commit needs with.issue or with.pr, or with.subject for a commit of neither, such as a docs pull request's")
+	}
+	trailers := "Factory-Run: " + d.in.RunID() + "\nFactory-Step: " + step
+	switch {
+	case pr != 0:
+		trailers += fmt.Sprintf("\nFactory-PR: #%d", pr)
+	case issue != 0:
+		trailers += fmt.Sprintf("\nFactory-Issue: #%d", issue)
+	}
 	if subject == "" {
 		if issue == 0 || title == "" {
 			return message, "", errors.New("deliver.commit needs with.subject, or with.issue and with.title")
 		}
 		subject = fmt.Sprintf("feat: implement #%d - %s", issue, title)
 	}
-	return [2]string{subject, "Factory-Run: " + d.in.RunID() + "\nFactory-Step: " + step + "\n" + target}, step, nil
+	return [2]string{subject, trailers}, step, nil
 }
 
 func oneLine(text string) string { return strings.Join(strings.Fields(text), " ") }
