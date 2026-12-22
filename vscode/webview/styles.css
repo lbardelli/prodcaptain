@@ -13,6 +13,9 @@ h3 { font: var(--pc-item-title); }
 h4 { font: var(--pc-label); font-weight: 700; }
 small, .helper { font: var(--pc-helper); color: var(--pc-text-quiet); }
 code, pre, .mono { font: var(--pc-code); }
+/* A code chip reads in the text's colour on a sunken fill with a line, so it stays legible in every theme. */
+code { color: inherit; background: var(--pc-sunken); border: 1px solid var(--pc-line); border-radius: var(--pc-radius-button); padding: 0 var(--pc-space-1); }
+pre code { background: none; border: none; padding: 0; }
 pre { white-space: pre-wrap; word-break: break-word; margin: 0; }
 a { color: var(--pc-accent); }
 ul { margin: 0; padding: 0; list-style: none; }
@@ -212,6 +215,10 @@ input, select, textarea {
 .workflow-pick { justify-content: space-between; text-align: left; padding: var(--pc-space-4); border-radius: var(--pc-radius-card); background: var(--pc-surface); }
 .workflow-pick[aria-current="true"] { border: 2px solid var(--pc-accent); background: var(--pc-accent-soft); }
 .workflow-pick .row-main { align-items: flex-start; }
+/* A pick is a button, which keeps to one line: its summary wraps instead. */
+.workflow-pick { white-space: normal; align-items: flex-start; gap: var(--pc-space-3); }
+.workflow-pick .not-ready { flex-shrink: 0; }
+.workflow-card .row-main code { align-self: flex-start; max-width: 100%; overflow-wrap: anywhere; }
 .ready-list li { display: flex; gap: var(--pc-space-2); align-items: flex-start; margin-bottom: var(--pc-space-2); }
 .mark { flex: none; width: 1.2em; font-weight: 700; }
 .mark-ok { color: var(--pc-accent); }

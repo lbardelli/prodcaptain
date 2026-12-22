@@ -313,7 +313,6 @@
             "read-only"
           ],
           "actions": [],
-          "number": 6,
           "card": {
             "who": "Designer · claude",
             "status": "Skipped",
@@ -331,7 +330,6 @@
             "journeys.render"
           ],
           "actions": [],
-          "number": 7,
           "card": {
             "who": "ProdCaptain",
             "status": "Skipped",
@@ -349,7 +347,7 @@
             "form.ask"
           ],
           "actions": [],
-          "number": 8,
+          "number": 6,
           "card": {
             "who": "You",
             "status": "Waiting for you",
@@ -371,7 +369,7 @@
             "journeys.write"
           ],
           "actions": [],
-          "number": 9,
+          "number": 7,
           "card": {
             "who": "ProdCaptain",
             "status": "Not started",
@@ -403,7 +401,7 @@
             "contract.manifest"
           ],
           "actions": [],
-          "number": 10,
+          "number": 8,
           "card": {
             "who": "ProdCaptain",
             "status": "Not started",
@@ -421,7 +419,7 @@
             "gate.contracts"
           ],
           "actions": [],
-          "number": 11,
+          "number": 9,
           "card": {
             "who": "You",
             "status": "Not started",
@@ -439,7 +437,7 @@
             "deliver.branch"
           ],
           "actions": [],
-          "number": 12,
+          "number": 10,
           "card": {
             "who": "ProdCaptain",
             "status": "Not started",
@@ -457,7 +455,7 @@
             "checks.run"
           ],
           "actions": [],
-          "number": 13,
+          "number": 11,
           "card": {
             "who": "ProdCaptain",
             "status": "Not started",
@@ -475,7 +473,7 @@
             "deliver.commit"
           ],
           "actions": [],
-          "number": 14,
+          "number": 12,
           "card": {
             "who": "ProdCaptain",
             "status": "Not started",
@@ -493,7 +491,7 @@
             "deliver.push"
           ],
           "actions": [],
-          "number": 15,
+          "number": 13,
           "card": {
             "who": "ProdCaptain",
             "status": "Not started",
@@ -511,7 +509,7 @@
             "deliver.pr"
           ],
           "actions": [],
-          "number": 16,
+          "number": 14,
           "card": {
             "who": "ProdCaptain",
             "status": "Not started",
@@ -529,7 +527,7 @@
             "review.summary"
           ],
           "actions": [],
-          "number": 17,
+          "number": 15,
           "card": {
             "who": "ProdCaptain",
             "status": "Not started",
@@ -547,7 +545,7 @@
             "claim.release"
           ],
           "actions": [],
-          "number": 18,
+          "number": 16,
           "card": {
             "who": "ProdCaptain",
             "status": "Not started",

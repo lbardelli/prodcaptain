@@ -103,8 +103,9 @@ type graphNode struct {
 	Repair    *nodeRepair `json:"repair,omitempty"`
 	Badges    []string    `json:"badges"`
 	Actions   []action    `json:"actions"`
-	// Number is the step's place among the workflow's steps, from 1; a
-	// container has none. Card is how its step card reads, and Main the
+	// Number is the step's place among the steps the run takes or may
+	// still take, from 1: a container and a step the run skips, such as
+	// one in a branch it didn't take, have none. Card is how its step card reads, and Main the
 	// parked step's own main action.
 	Number int         `json:"number,omitempty"`
 	Card   nodeCard    `json:"card"`
@@ -207,7 +208,7 @@ func describeGraph(g *graphView) {
 	f := runFacts{stepLabel: g.Step, summary: g.Summary}
 	for i := range g.Graph.Nodes {
 		n := &g.Graph.Nodes[i]
-		if !containers[n.ID] {
+		if !containers[n.ID] && n.State != nodeSkipped {
 			f.steps++
 			n.Number = f.steps
 		}

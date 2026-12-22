@@ -115,7 +115,7 @@ function RunItem({ row, pending, send, navigate }: { row: RunRow; pending: boole
       <ToneIcon tone={row.next_step.tone} />
       <div className="row-main">
         <p>
-          <strong>{row.workflow}</strong> <span className="quiet mono">{row.run_id}</span>
+          <strong>{row.title}</strong> <span className="quiet mono">{row.run_id}</span>
         </p>
         <p className="quiet">{row.next_step.headline}. {row.next_step.line}</p>
       </div>

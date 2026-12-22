@@ -1365,4 +1365,17 @@ steps:
 	if !maps.Equal(got, want) {
 		t.Errorf("node states %v, want %v", got, want)
 	}
+	// Only the steps the run took are numbered, from 1 and in order: a
+	// skipped step, such as one in a branch it didn't take, and a box have
+	// none.
+	numbers := map[string]int{}
+	for _, n := range v.Graph.Nodes {
+		if n.Number != 0 {
+			numbers[n.ID] = n.Number
+		}
+	}
+	wantNumbers := map[string]int{"ran": 1, "group/ran": 2, "sub/ran": 3, "loop/second": 4, "loop/last": 5}
+	if !maps.Equal(numbers, wantNumbers) {
+		t.Errorf("step numbers %v, want %v", numbers, wantNumbers)
+	}
 }

@@ -250,6 +250,11 @@ describe('webview', function () {
           all(m, '.in-progress [data-run]').map((r) => r.getAttribute('data-run')),
           view.runs.in_progress.map((r) => r.run_id),
         );
+        // Each run by its workflow's plain name, as the sidebar and its screen name it.
+        for (const r of [...view.runs.waiting, ...view.runs.in_progress]) {
+          const name = m.container.querySelector(`[data-run="${r.run_id}"] strong`)?.textContent ?? null;
+          assert.ok(name === r.title, `${r.run_id}: named "${name}", want "${r.title}"`);
+        }
         // Each workflow, by its plain name, with Go's start label.
         for (const w of view.workflows) {
           const card = m.container.querySelector(`.start-something [data-workflow="${w.name}"]`)!;
