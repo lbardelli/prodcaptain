@@ -1180,6 +1180,67 @@ func TestGraphPlanReviewBudget(t *testing.T) {
 // to its end, changes none of them, and trying one node changes no other. The
 // line a crash cut short, which that resume cuts off to write its own events
 // in its place, leaves room for none of them.
+// TestRerunFromOnceStopped: in a running run, a read-only step it has
+// reached says it can be re-run once the run stops, and one it hasn't
+// reached gives the engine's refusal, which stopping wouldn't change (J5.4).
+func TestRerunFromOnceStopped(t *testing.T) {
+	t.Parallel()
+	w := newViewWorld(t)
+	// The failed run, past the review's review and challenge, running again.
+	dir, err := runs.Find(filepath.Join(w.vars["HOME"], ".prodcaptain"), w.ids["failed"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status = model.StatusRunning }); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.Create(filepath.Join(dir, "lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Close() })
+	if _, err := lock.WriteString("4242\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	info, state, err := runs.Observe(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Status != runs.Running || slices.Contains(info.Actions, runs.ActionResume) {
+		t.Fatalf("status %s, actions %v; want a running run that can't resume", info.Status, info.Actions)
+	}
+	a := &app{out: io.Discard, errOut: io.Discard, env: w.env(w.repo)}
+	view, err := a.showRun(info, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := a.graphView(view, dir, state, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"review/review":             "A step can be re-run from here once the run stops.",
+		"review/challenge":          "A step can be re-run from here once the run stops.",
+		"review/remediation/verify": "The run can't be rewound to that node: the run has not reached review/remediation.",
+	}
+	for _, n := range g.Graph.Nodes {
+		reason, ok := want[n.ID]
+		if !ok {
+			continue
+		}
+		delete(want, n.ID)
+		if len(n.Actions) != 0 || n.Unavailable[actionResumeFrom] != reason {
+			t.Errorf("%s: actions %v, reason %q; want no action and %q", n.ID, n.Actions, n.Unavailable[actionResumeFrom], reason)
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("no node %v in the graph", slices.Collect(maps.Keys(want)))
+	}
+}
+
 func TestGraphFromOneObservation(t *testing.T) {
 	t.Parallel()
 	w := newViewWorld(t)

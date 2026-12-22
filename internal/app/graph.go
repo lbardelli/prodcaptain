@@ -177,15 +177,9 @@ func (a *app) graphView(view runView, dir string, state model.RunState, journeyG
 	nodeAgents(&g.Graph, view.Pins, state.AgentRuns)
 	// A log that says the run completed, before its state could, leaves no
 	// position to go back to; one that can't be parsed says nothing.
-	ended, err := audit.LatestRunCompleted(bytes.NewReader(log))
-	why := ""
-	switch {
-	case view.Status == runs.Completed || view.Status == runs.Abandoned || err == nil && ended:
-		why = "An ended run can't go back to a step. Re-run it instead."
-	case !slices.Contains(view.Actions, runs.ActionResume):
-		why = "A step can be re-run from here once the run stops."
-	}
-	rerunActions(&g, dir, view, state, why)
+	completed, err := audit.LatestRunCompleted(bytes.NewReader(log))
+	ended := view.Status == runs.Completed || view.Status == runs.Abandoned || err == nil && completed
+	rerunActions(&g, dir, view, state, ended)
 	describeGraph(&g)
 	for _, n := range g.Graph.Nodes {
 		a.text("  %-9s %s", n.State, n.ID)
@@ -392,22 +386,27 @@ func nodeAgents(g *runGraph, pins profile.Pins, ran map[string]model.AgentRun) {
 // rerunActions offers resume --from on each read-only node the run can go
 // back to now (J5.4): the engine's own rewind is tried on state, the one the
 // graph shows, writing nothing. Every other node says why it can't, so its
-// disabled button is never silent or wrong (P22); why, when not empty, is
-// why the run can't go back to any of its steps now.
-func rerunActions(g *graphView, dir string, view runView, state model.RunState, why string) {
+// disabled button is never silent or wrong (P22): it isn't read-only, the run
+// has ended, the rewind refuses it, or the run can go back to it once it
+// stops.
+func rerunActions(g *graphView, dir string, view runView, state model.RunState, ended bool) {
+	resumes := slices.Contains(view.Actions, runs.ActionResume)
 	for i := range g.Graph.Nodes {
 		n := &g.Graph.Nodes[i]
 		var err error
 		switch {
 		case !slices.Contains(n.Badges, badgeReadOnly):
 			err = errors.New("only a read-only step can be re-run")
-		case why != "":
-			err = errors.New(why)
+		case ended:
+			err = errors.New("an ended run can't go back to a step. Re-run it instead")
 		default:
 			_, _, err = runner.RewindState(dir, state, n.ID)
 			if err == nil && n.Role == review.RoleChallenger {
 				step := &model.Step{ID: n.Step, Agent: n.Role}
 				err = review.CheckRewind(context.Background(), dir, view.Worktree, view.ID, step)
+			}
+			if err == nil && !resumes {
+				err = errors.New("a step can be re-run from here once the run stops")
 			}
 		}
 		if err != nil {

@@ -81,12 +81,14 @@ func TestNextStepByStatus(t *testing.T) {
 	}
 }
 
-// A read-only step the run can't go back to says when it can: a running run
-// once it stops, an ended run never.
+// A read-only step the run can't go back to says why: one a running run
+// hasn't reached gets the engine's own refusal, as it would once the run
+// stopped, and an ended run never goes back. A reached one in a running run
+// is TestRerunFromOnceStopped's.
 func TestRerunFromReason(t *testing.T) {
 	t.Parallel()
 	want := map[string]string{
-		"running":   "A step can be re-run from here once the run stops.",
+		"running":   "The run can't be rewound to that node: the run has not reached review.",
 		"completed": "An ended run can't go back to a step. Re-run it instead.",
 		"abandoned": "An ended run can't go back to a step. Re-run it instead.",
 	}

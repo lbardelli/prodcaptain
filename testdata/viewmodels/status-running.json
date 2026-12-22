@@ -585,7 +585,7 @@
             "tone": "pending"
           },
           "unavailable": {
-            "resume_from": "A step can be re-run from here once the run stops."
+            "resume_from": "The run can't be rewound to that node: the run has not reached review."
           }
         },
         {
@@ -675,7 +675,7 @@
             "tone": "pending"
           },
           "unavailable": {
-            "resume_from": "A step can be re-run from here once the run stops."
+            "resume_from": "The run can't be rewound to that node: the run has not reached review."
           }
         },
         {
@@ -1118,7 +1118,7 @@
             "tone": "pending"
           },
           "unavailable": {
-            "resume_from": "A step can be re-run from here once the run stops."
+            "resume_from": "The run can't be rewound to that node: the run has not reached review."
           }
         },
         {
