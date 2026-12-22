@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/engine/model"
@@ -65,6 +66,63 @@ func TestNextStepByStatus(t *testing.T) {
 				t.Errorf("%s: %s allowed %v, unavailable reason %v; want exactly one", state, id, slices.Contains(allowed, id), why)
 			}
 		}
+		// Every step's Re-run from here is offered or says why not, and a
+		// read-only step is never told it isn't one.
+		for _, n := range v.Graph.Nodes {
+			offered := slices.ContainsFunc(n.Actions, func(a action) bool { return a.ID == actionResumeFrom })
+			why := n.Unavailable[actionResumeFrom]
+			if offered == (why != "") {
+				t.Errorf("%s: step %s offers re-run %v with reason %q; want exactly one", state, n.ID, offered, why)
+			}
+			if slices.Contains(n.Badges, badgeReadOnly) && strings.Contains(why, "read-only") {
+				t.Errorf("%s: read-only step %s says %q", state, n.ID, why)
+			}
+		}
+	}
+}
+
+// A read-only step the run can't go back to says when it can: a running run
+// once it stops, an ended run never.
+func TestRerunFromReason(t *testing.T) {
+	t.Parallel()
+	want := map[string]string{
+		"running":   "A step can be re-run from here once the run stops.",
+		"completed": "An ended run can't go back to a step. Re-run it instead.",
+		"abandoned": "An ended run can't go back to a step. Re-run it instead.",
+	}
+	for state, reason := range want {
+		var v graphView
+		readFixture(t, "status-"+state, &struct{ Result *graphView }{&v})
+		found := false
+		for _, n := range v.Graph.Nodes {
+			if slices.Contains(n.Badges, badgeReadOnly) {
+				found = true
+				if got := n.Unavailable[actionResumeFrom]; got != reason {
+					t.Errorf("%s: read-only step %s says %q, want %q", state, n.ID, got, reason)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s: no read-only step", state)
+		}
+	}
+}
+
+// A quota-parked run's state line says when its account resets, whether
+// the park's data is the run's own or read back from its state.
+func TestQuotaStateLine(t *testing.T) {
+	t.Parallel()
+	at := "2026-03-04T05:06:00Z"
+	local := time.Date(2026, 3, 4, 5, 6, 0, 0, time.UTC).Local().Format("2006-01-02 15:04 MST")
+	for _, data := range []any{runs.QuotaPark{ResetsAt: at, Structured: true}, map[string]any{"resets_at": at, "structured": true}} {
+		info := runs.Info{Status: string(model.ParkQuota), Park: &model.Park{Kind: model.ParkQuota, Data: data}}
+		if got, want := stateLine(info, runFacts{stepLabel: "Implement"}), "Out of quota at Implement until "+local; got != want {
+			t.Errorf("data %T: state %q, want %q", data, got, want)
+		}
+	}
+	info := runs.Info{Status: string(model.ParkQuota), Park: &model.Park{Kind: model.ParkQuota, Data: runs.QuotaPark{}}}
+	if got := stateLine(info, runFacts{stepLabel: "Implement"}); got != "Out of quota at Implement" {
+		t.Errorf("no reset time: state %q", got)
 	}
 }
 
@@ -249,13 +307,31 @@ func TestRunsListLikeHome(t *testing.T) {
 		}
 		if row, ok := rows[r.ID]; ok {
 			matched++
-			if row.DisplayStatus != r.DisplayStatus || row.State != r.State || row.NextStep.Headline != r.NextStep.Headline {
-				t.Errorf("%s: runs gives %q %q %q, Home %q %q %q", r.ID, r.DisplayStatus, r.State, r.NextStep.Headline, row.DisplayStatus, row.State, row.NextStep.Headline)
+			if row.DisplayStatus != r.DisplayStatus || row.State != r.State || row.NextStep.Headline != r.NextStep.Headline || row.NextStep.Line != r.NextStep.Line {
+				t.Errorf("%s: runs gives %q %q %+v, Home %q %q %+v", r.ID, r.DisplayStatus, r.State, r.NextStep, row.DisplayStatus, row.State, row.NextStep)
 			}
 		}
 	}
 	if matched == 0 {
 		t.Error("no run of runs.json is on Home's sidebar")
+	}
+	// Each recorded run's next step reads the same in its row as on its own
+	// screen: the step's label and its place among the steps.
+	compared := 0
+	for _, state := range runStates {
+		var v graphView
+		readFixture(t, "status-"+state, &struct{ Result *graphView }{&v})
+		row, ok := rows["run-"+state]
+		if !ok {
+			continue
+		}
+		compared++
+		if row.NextStep.Headline != v.NextStep.Headline || row.NextStep.Line != v.NextStep.Line {
+			t.Errorf("%s: Home's row says %q / %q, its screen %q / %q", state, row.NextStep.Headline, row.NextStep.Line, v.NextStep.Headline, v.NextStep.Line)
+		}
+	}
+	if compared < len(runStates)/2 {
+		t.Errorf("compared %d of %d recorded runs with their rows", compared, len(runStates))
 	}
 }
 

@@ -1109,7 +1109,7 @@
               "state": "Open the terminal at discuss",
               "next_step": {
                 "headline": "This step runs in a terminal",
-                "line": "Open the terminal to work on discuss with the agent.",
+                "line": "Step 2 of 2. Open the terminal to work on discuss with the agent.",
                 "tone": "attention",
                 "main": {
                   "id": "resume",
@@ -1206,7 +1206,7 @@
               "state": "Approve the contracts",
               "next_step": {
                 "headline": "This run needs you: approve the contracts",
-                "line": "The run goes on once you approve them.",
+                "line": "Step 26 of 49. The run goes on once you approve them.",
                 "tone": "attention",
                 "main": {
                   "id": "review",
@@ -1265,7 +1265,7 @@
               "state": "Running implement",
               "next_step": {
                 "headline": "Working on implement",
-                "line": "Nothing for you to do.",
+                "line": "Step 9 of 50. Nothing for you to do.",
                 "tone": "working"
               },
               "inline": "stop",
@@ -1337,9 +1337,9 @@
               "title": "Develop an issue",
               "status": "failed",
               "display_status": "failed",
-              "state": "Failed at review/select",
+              "state": "Failed at select",
               "next_step": {
-                "headline": "This run failed at review/select",
+                "headline": "This run failed at select",
                 "line": "The review cycle's budget is spent with accepted findings open.",
                 "tone": "problem",
                 "main": {
@@ -1423,10 +1423,10 @@
               "title": "Develop an issue",
               "status": "stopped",
               "display_status": "stopped",
-              "state": "Stopped at review/select",
+              "state": "Stopped at select",
               "next_step": {
                 "headline": "You stopped this run",
-                "line": "It can go on from review/select.",
+                "line": "It can go on from select.",
                 "tone": "stopped",
                 "main": {
                   "id": "resume",
@@ -1466,10 +1466,10 @@
               "title": "Develop an issue",
               "status": "interrupted",
               "display_status": "stopped",
-              "state": "Interrupted at checks/repair",
+              "state": "Interrupted at repair",
               "next_step": {
                 "headline": "This run was interrupted",
-                "line": "It can go on from checks/repair.",
+                "line": "It can go on from repair.",
                 "tone": "stopped",
                 "main": {
                   "id": "resume",
@@ -1744,7 +1744,7 @@
           "state": "Open the terminal at discuss",
           "next_step": {
             "headline": "This step runs in a terminal",
-            "line": "Open the terminal to work on discuss with the agent.",
+            "line": "Step 2 of 2. Open the terminal to work on discuss with the agent.",
             "tone": "attention",
             "main": {
               "id": "resume",
@@ -1841,7 +1841,7 @@
           "state": "Approve the contracts",
           "next_step": {
             "headline": "This run needs you: approve the contracts",
-            "line": "The run goes on once you approve them.",
+            "line": "Step 26 of 49. The run goes on once you approve them.",
             "tone": "attention",
             "main": {
               "id": "review",
@@ -1934,9 +1934,9 @@
           "title": "Develop an issue",
           "status": "failed",
           "display_status": "failed",
-          "state": "Failed at review/select",
+          "state": "Failed at select",
           "next_step": {
-            "headline": "This run failed at review/select",
+            "headline": "This run failed at select",
             "line": "The review cycle's budget is spent with accepted findings open.",
             "tone": "problem",
             "main": {
@@ -2020,10 +2020,10 @@
           "title": "Develop an issue",
           "status": "stopped",
           "display_status": "stopped",
-          "state": "Stopped at review/select",
+          "state": "Stopped at select",
           "next_step": {
             "headline": "You stopped this run",
-            "line": "It can go on from review/select.",
+            "line": "It can go on from select.",
             "tone": "stopped",
             "main": {
               "id": "resume",
@@ -2063,10 +2063,10 @@
           "title": "Develop an issue",
           "status": "interrupted",
           "display_status": "stopped",
-          "state": "Interrupted at checks/repair",
+          "state": "Interrupted at repair",
           "next_step": {
             "headline": "This run was interrupted",
-            "line": "It can go on from checks/repair.",
+            "line": "It can go on from repair.",
             "tone": "stopped",
             "main": {
               "id": "resume",
@@ -2109,7 +2109,7 @@
           "state": "Running implement",
           "next_step": {
             "headline": "Working on implement",
-            "line": "Nothing for you to do.",
+            "line": "Step 9 of 50. Nothing for you to do.",
             "tone": "working"
           },
           "inline": "stop",

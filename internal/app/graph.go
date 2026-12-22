@@ -110,6 +110,10 @@ type graphNode struct {
 	Number int         `json:"number,omitempty"`
 	Card   nodeCard    `json:"card"`
 	Main   *mainAction `json:"main,omitempty"`
+	// Unavailable says, for each node action it doesn't offer now, why:
+	// Re-run from here on a step that isn't read-only, or that the run
+	// can't go back to now.
+	Unavailable map[string]string `json:"unavailable,omitempty"`
 }
 
 // nodeRepair is a check's repairs so far against its budget.
@@ -162,32 +166,26 @@ func (a *app) graphView(view runView, dir string, state model.RunState, journeyG
 			g.Allowed[i].Params = resumeParams(view.Pins)
 		}
 	}
-	file := state.WorkflowFile
-	if file == "" { // the run has not started
-		file = filepath.Join(dir, stateio.SnapshotDir, filepath.FromSlash(view.WorkflowFile))
-	}
-	workflow, err := loader.LoadWorkflow(file, loader.Options{})
-	if err != nil {
+	var log []byte
+	var err error
+	if g.Graph, log, err = buildGraph(view.Info, dir, state, view.Pins); err != nil {
 		return g, err
 	}
-	log, err := view.EventLog()
-	if err != nil {
-		return g, err
-	}
-	b := graphBuilder{status: view.Status, completed: view.Status == runs.Completed, graph: &g.Graph, pins: view.Pins.Effective(), ends: stepEndsOf(log)}
-	if err := b.scope(workflow.Steps, file, nil, positionOf(&state), active); err != nil {
-		return g, err
-	}
-	if err := positionRole(&g.Graph, dir, &state, b.completed); err != nil {
+	if err := positionRole(&g.Graph, dir, &state, view.Status == runs.Completed); err != nil {
 		return g, err
 	}
 	nodeAgents(&g.Graph, view.Pins, state.AgentRuns)
 	// A log that says the run completed, before its state could, leaves no
 	// position to go back to; one that can't be parsed says nothing.
 	ended, err := audit.LatestRunCompleted(bytes.NewReader(log))
-	if slices.Contains(view.Actions, runs.ActionResume) && (err != nil || !ended) {
-		rerunActions(&g, dir, view, state)
+	why := ""
+	switch {
+	case view.Status == runs.Completed || view.Status == runs.Abandoned || err == nil && ended:
+		why = "An ended run can't go back to a step. Re-run it instead."
+	case !slices.Contains(view.Actions, runs.ActionResume):
+		why = "A step can be re-run from here once the run stops."
 	}
+	rerunActions(&g, dir, view, state, why)
 	describeGraph(&g)
 	for _, n := range g.Graph.Nodes {
 		a.text("  %-9s %s", n.State, n.ID)
@@ -199,23 +197,11 @@ func (a *app) graphView(view runView, dir string, state model.RunState, journeyG
 // each step's number and card, the parked step's main action, the run's
 // display status and next step, and the gate it waits at.
 func describeGraph(g *graphView) {
-	containers := map[string]bool{}
-	for _, n := range g.Graph.Nodes {
-		if n.Parent != "" {
-			containers[n.Parent] = true
-		}
-	}
 	f := runFacts{stepLabel: g.Step, summary: g.Summary}
+	containers := stepFacts(&g.Graph, g.Step, &f)
 	for i := range g.Graph.Nodes {
 		n := &g.Graph.Nodes[i]
-		if !containers[n.ID] && n.State != nodeSkipped {
-			f.steps++
-			n.Number = f.steps
-		}
 		n.Card = cardOf(*n, containers[n.ID])
-		if n.ID == g.Step {
-			f.stepLabel, f.stepN = n.Label, n.Number
-		}
 	}
 	allows := func(id string) bool { return slices.Contains(g.Actions, id) }
 	if p := g.Park; p != nil {
@@ -242,6 +228,81 @@ func describeGraph(g *graphView) {
 	g.DisplayStatus = displayStatus(g.Status)
 	g.NextStep = nextStepOf(g.Info, f)
 	g.Unavailable = unavailable(g.Info)
+}
+
+// buildGraph is the run's workflow as a graph, each step in its state at
+// state, as the run's event log records how its steps ended; with that log.
+func buildGraph(info runs.Info, dir string, state model.RunState, pins profile.Pins) (runGraph, []byte, error) {
+	var g runGraph
+	file := state.WorkflowFile
+	if file == "" { // the run has not started
+		file = filepath.Join(dir, stateio.SnapshotDir, filepath.FromSlash(info.WorkflowFile))
+	}
+	workflow, err := loader.LoadWorkflow(file, loader.Options{})
+	if err != nil {
+		return g, nil, err
+	}
+	log, err := info.EventLog()
+	if err != nil {
+		return g, nil, err
+	}
+	b := graphBuilder{status: info.Status, completed: info.Status == runs.Completed, graph: &g, pins: pins.Effective(), ends: stepEndsOf(log)}
+	if err := b.scope(workflow.Steps, file, nil, positionOf(&state), active); err != nil {
+		return g, nil, err
+	}
+	return g, log, nil
+}
+
+// stepFacts numbers the steps the run takes or may still take, from 1, and
+// sets f's count of them and the label and number of the step at the run's
+// position. It returns the graph's containers, which have no number.
+func stepFacts(g *runGraph, step string, f *runFacts) map[string]bool {
+	containers := map[string]bool{}
+	for _, n := range g.Nodes {
+		if n.Parent != "" {
+			containers[n.Parent] = true
+		}
+	}
+	for i := range g.Nodes {
+		n := &g.Nodes[i]
+		if !containers[n.ID] && n.State != nodeSkipped {
+			f.steps++
+			n.Number = f.steps
+		}
+		if n.ID == step {
+			f.stepLabel, f.stepN = n.Label, n.Number
+		}
+	}
+	return containers
+}
+
+// rowFacts are what a run's row reads besides its status, read as the Run
+// screen reads them: the label and number of the step the run is at, among
+// the steps of its graph, so a run's next step says the same on Home, in the
+// sidebar, in runs and on its own screen. An ended run's row names no step;
+// one whose graph can't be read names its step by its path, as the CLI does.
+func rowFacts(info runs.Info) runFacts {
+	f := runFacts{stepLabel: info.Step, summary: runSummary(info)}
+	if info.Status == string(model.ParkApproval) {
+		f.gateDocs = len(gateParkDocs(info.Park))
+	}
+	if info.Status == runs.Completed || info.Status == runs.Abandoned || info.Dir == "" {
+		return f
+	}
+	observed, state, err := runs.Observe(info.Dir)
+	if err != nil {
+		return f
+	}
+	pins, err := profile.ReadPins(info.Dir)
+	if err != nil {
+		return f
+	}
+	g, _, err := buildGraph(observed, info.Dir, state, pins)
+	if err != nil {
+		return f
+	}
+	stepFacts(&g, info.Step, &f)
+	return f
 }
 
 // positionRole names the role the agent step at the run's position runs as
@@ -330,23 +391,35 @@ func nodeAgents(g *runGraph, pins profile.Pins, ran map[string]model.AgentRun) {
 
 // rerunActions offers resume --from on each read-only node the run can go
 // back to now (J5.4): the engine's own rewind is tried on state, the one the
-// graph shows, writing nothing.
-func rerunActions(g *graphView, dir string, view runView, state model.RunState) {
+// graph shows, writing nothing. Every other node says why it can't, so its
+// disabled button is never silent or wrong (P22); why, when not empty, is
+// why the run can't go back to any of its steps now.
+func rerunActions(g *graphView, dir string, view runView, state model.RunState, why string) {
 	for i := range g.Graph.Nodes {
 		n := &g.Graph.Nodes[i]
-		if !slices.Contains(n.Badges, badgeReadOnly) {
+		var err error
+		switch {
+		case !slices.Contains(n.Badges, badgeReadOnly):
+			err = errors.New("only a read-only step can be re-run")
+		case why != "":
+			err = errors.New(why)
+		default:
+			_, _, err = runner.RewindState(dir, state, n.ID)
+			if err == nil && n.Role == review.RoleChallenger {
+				step := &model.Step{ID: n.Step, Agent: n.Role}
+				err = review.CheckRewind(context.Background(), dir, view.Worktree, view.ID, step)
+			}
+		}
+		if err != nil {
+			n.Unavailable = map[string]string{actionResumeFrom: sentence(err.Error())}
 			continue
 		}
-		_, _, err := runner.RewindState(dir, state, n.ID)
-		if err == nil && n.Role == review.RoleChallenger {
-			step := &model.Step{ID: n.Step, Agent: n.Role}
-			err = review.CheckRewind(context.Background(), dir, view.Worktree, view.ID, step)
-		}
-		if err == nil {
-			n.Actions = append(n.Actions, action{ID: "resume_from", Argv: []string{"resume", view.ID, "--from", n.ID}})
-		}
+		n.Actions = append(n.Actions, action{ID: actionResumeFrom, Argv: []string{"resume", view.ID, "--from", n.ID}})
 	}
 }
+
+// actionResumeFrom is a node's action that resumes the run from it.
+const actionResumeFrom = "resume_from"
 
 // Node badges.
 const (

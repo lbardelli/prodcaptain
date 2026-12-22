@@ -181,7 +181,7 @@ func TestSidebarGroupsRuns(t *testing.T) {
 		t.Errorf("waiting %d, Home lists %d waiting and %d in progress; want 6, 6 and 6", v.Waiting, len(v.Runs.Waiting), len(v.Runs.InProgress))
 	}
 	// No run in a group: the group is left out.
-	if got := sidebar([]runRow{rowOf(runs.Info{Status: runs.Running, Run: runs.Run{ID: "r", Workflow: "w"}, Actions: []string{runs.ActionStop}}, nil)}); len(got.Groups) != 1 || got.Groups[0].ID != "running" {
+	if got := sidebar([]runRow{rowOf(runs.Info{Status: runs.Running, Run: runs.Run{ID: "r", Workflow: "w"}, Actions: []string{runs.ActionStop}}, runFacts{})}); len(got.Groups) != 1 || got.Groups[0].ID != "running" {
 		t.Errorf("one running run gives %+v, want only its group", got.Groups)
 	}
 }

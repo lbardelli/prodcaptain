@@ -212,6 +212,8 @@ export interface GraphNode {
   card: { who?: string; status: string; tone: string; group?: string };
   /** The parked step's own main action. */
   main?: MainAction;
+  /** Why each node action it doesn't offer now is unavailable, from Go. */
+  unavailable?: Record<string, string>;
 }
 
 /** One document the contracts gate lists. */

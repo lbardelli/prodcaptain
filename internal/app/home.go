@@ -230,7 +230,7 @@ func (a *app) homeCommand(args []string) (any, error) {
 	}
 	rows := make([]runRow, 0, len(projectRuns))
 	for _, r := range projectRuns {
-		rows = append(rows, rowOf(r, runSummary(r)))
+		rows = append(rows, rowOf(r, rowFacts(r)))
 	}
 	v.Sidebar, v.Runs = sidebar(rows), homeRunsOf(rows)
 	v.Waiting = len(v.Runs.Waiting)

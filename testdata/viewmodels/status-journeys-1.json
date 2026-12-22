@@ -193,6 +193,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -210,6 +213,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -227,6 +233,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -243,6 +252,9 @@
             "status": "Waiting for you",
             "tone": "waiting",
             "group": "turns loop"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -261,6 +273,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -279,6 +294,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -294,6 +312,9 @@
             "status": "✓ Done",
             "tone": "done",
             "group": "attempts loop"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -317,6 +338,9 @@
             "who": "Designer · claude",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "The run can't be rewound to that node: the run has left turns/attempts, so turns/attempts/designer can't run again on its own; rerun the run instead."
           }
         },
         {
@@ -334,6 +358,9 @@
             "who": "ProdCaptain",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -357,6 +384,9 @@
             "id": "answer",
             "label": "Answer",
             "short": "Answer"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -374,6 +404,9 @@
             "who": "ProdCaptain",
             "status": "Not started",
             "tone": "pending"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -388,6 +421,9 @@
             "status": "Not started",
             "tone": "pending",
             "group": "docs group"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -406,6 +442,9 @@
             "who": "ProdCaptain",
             "status": "Not started",
             "tone": "pending"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -424,6 +463,9 @@
             "who": "You",
             "status": "Not started",
             "tone": "pending"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -442,6 +484,9 @@
             "who": "ProdCaptain",
             "status": "Not started",
             "tone": "pending"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -460,6 +505,9 @@
             "who": "ProdCaptain",
             "status": "Not started",
             "tone": "pending"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -478,6 +526,9 @@
             "who": "ProdCaptain",
             "status": "Not started",
             "tone": "pending"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -496,6 +547,9 @@
             "who": "ProdCaptain",
             "status": "Not started",
             "tone": "pending"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -514,6 +568,9 @@
             "who": "ProdCaptain",
             "status": "Not started",
             "tone": "pending"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -532,6 +589,9 @@
             "who": "ProdCaptain",
             "status": "Not started",
             "tone": "pending"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -550,6 +610,9 @@
             "who": "ProdCaptain",
             "status": "Not started",
             "tone": "pending"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         }
       ],

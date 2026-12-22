@@ -459,7 +459,7 @@ function ThisStep({ view, node, pending, send, host }: { view: RunView; node: Gr
           id="resume_from"
           label={`Re-run ${node.label} from here`}
           allowed={!!rerunStep}
-          why="Only a read-only step can be re-run."
+          why={node.unavailable?.resume_from}
           disabled={pending}
           onClick={() => rerunStep && send(rerunStep.argv)}
         />

@@ -657,6 +657,13 @@ describe('webview', function () {
           assert.deepEqual(enabled(m, '.run-header').sort(), runIds.sort(), `${node?.id}: the run's controls`);
           // A step's own actions, such as re-running the run from it, are on This step.
           assert.deepEqual(enabled(m, '.this-step .step-actions').sort(), ids(node?.actions ?? []), `${node?.id}: the step's actions`);
+          // A step that can't be re-run from now is disabled with Go's reason.
+          const rerunWhy = node?.unavailable?.resume_from;
+          if (rerunWhy) {
+            const b = m.container.querySelector('.this-step .step-actions [data-action="resume_from"]') as HTMLButtonElement | null;
+            assert.equal(!!b?.disabled, true, `${state} ${node?.id}: re-run from here disabled`);
+            assert.equal(b?.getAttribute('title'), rerunWhy, `${state} ${node?.id}: why it can't be re-run from here`);
+          }
           // Stop and Abandon are in the header while the run allows them.
           for (const id of ['stop', 'abandon']) {
             assert.equal(

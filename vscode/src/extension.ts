@@ -41,7 +41,7 @@ const RUN_ACTIONS = ['stop', 'resume', 'rerun', 'abandon', 'delete'] as const;
 const ASKS: Record<string, { one: (label: string) => string; many: (n: number) => string; yes: string; yesMany: string }> = {
   abandon: {
     one: (l) => `Abandon ${l}? Abandon closes the run for good: it can't be resumed. Its files, commits and pull request stay. Stop keeps it for later.`,
-    many: (n) => `Abandon ${n} runs? Abandon closes each run for good: it can't be resumed. Their files, commits and pull requests stay.`,
+    many: (n) => `Abandon ${n} runs? Abandon closes each run for good: it can't be resumed. Their files, commits and pull requests stay. Stop keeps them for later.`,
     yes: 'Yes, abandon it',
     yesMany: 'Yes, abandon them',
   },
@@ -187,7 +187,7 @@ class Shim implements Api {
       this.homeRead,
       vscode.window.registerWebviewViewProvider(SIDEBAR_VIEW, this.sidebar),
       vscode.window.registerWebviewPanelSerializer(VIEW_TYPE, this.panel),
-      vscode.workspace.registerTextDocumentContentProvider(BASE_SCHEME, { provideTextDocumentContent: (uri) => this.bases.get(uri.toString()) ?? '' }),
+      vscode.workspace.registerTextDocumentContentProvider(BASE_SCHEME, { provideTextDocumentContent: (uri) => this.baseText(uri) }),
       vscode.window.onDidCloseTerminal((t) => this.terminalClosed(t)),
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration('prodcaptain.path')) {
@@ -285,6 +285,10 @@ class Shim implements Api {
   private async watchGaveUp(reason: string): Promise<void> {
     this.log(reason);
     this.sidebar.connect(this.connection);
+    // Settings' Connection section says live updates stopped, too.
+    if (this.panel.current.screen === 'settings') {
+      void this.refreshPanel();
+    }
     const restart = 'Restart Live Updates';
     if ((await vscode.window.showWarningMessage(`ProdCaptain: ${reason}`, restart)) === restart) {
       this.watch?.restartNow();
@@ -297,7 +301,11 @@ class Shim implements Api {
     switch (l.type) {
       case 'runs_changed':
         void this.refreshHome();
-        void this.refreshPanel();
+        // Start a run shows no run, and its read asks gh and each account's
+        // CLI: a change of runs doesn't read it again.
+        if (route.screen !== 'start') {
+          void this.refreshPanel();
+        }
         break;
       case 'run_event':
         if (route.runId === l.run_id) {
@@ -483,6 +491,27 @@ class Shim implements Api {
    * base text, which would show the whole document as new.
    */
   async openDoc(runId: string, path: string): Promise<'diff' | 'file'> {
+    const doc = await this.gateDoc(runId, path);
+    const file = vscode.Uri.file(doc.file);
+    if (doc.open !== 'diff') {
+      await vscode.window.showTextDocument(file, { preview: true });
+      return 'file';
+    }
+    const base = vscode.Uri.from({ scheme: BASE_SCHEME, path: `/${doc.path}`, query: `run=${runId}&n=${++this.baseCount}` });
+    this.bases.set(base.toString(), doc.base as string); // gateDoc refuses a diff without it
+    while (this.bases.size > 50) {
+      this.bases.delete(this.bases.keys().next().value as string);
+    }
+    await vscode.commands.executeCommand('vscode.diff', base, file, `${doc.name}: base ↔ this version`, { preview: true });
+    return 'diff';
+  }
+
+  /**
+   * A document the contracts gate of the run lists, as `status --graph`
+   * gives it now, refused unless the gate lists it; a diff, unless the gate
+   * gives its base text, which would show the whole document as new.
+   */
+  private async gateDoc(runId: string, path: string): Promise<GateDoc> {
     const env = await this.read(request('status-graph', { run: runId }));
     if (env.error) {
       throw new CommandFailure(env.error.message);
@@ -492,21 +521,32 @@ class Shim implements Api {
     if (!doc || typeof doc.file !== 'string' || !isAbsolute(doc.file)) {
       throw new Refusal(`the gate of run ${runId} lists no document ${path}`);
     }
-    const file = vscode.Uri.file(doc.file);
-    if (doc.open !== 'diff') {
-      await vscode.window.showTextDocument(file, { preview: true });
-      return 'file';
-    }
-    if (typeof doc.base !== 'string') {
+    if (doc.open === 'diff' && typeof doc.base !== 'string') {
       throw new Refusal(`the gate of run ${runId} gives no base text for ${path} to diff against`);
     }
-    const base = vscode.Uri.from({ scheme: BASE_SCHEME, path: `/${doc.path}`, query: `run=${runId}&n=${++this.baseCount}` });
-    this.bases.set(base.toString(), doc.base);
-    while (this.bases.size > 50) {
-      this.bases.delete(this.bases.keys().next().value as string);
+    return doc;
+  }
+
+  /**
+   * The base text a gate diff's left side shows: the one openDoc kept, or,
+   * once dropped or after a window reload, read again from the run's gate.
+   * A document the gate gives no base text for is refused, never shown empty.
+   */
+  async baseText(uri: vscode.Uri): Promise<string> {
+    const kept = this.bases.get(uri.toString());
+    if (kept !== undefined) {
+      return kept;
     }
-    await vscode.commands.executeCommand('vscode.diff', base, file, `${doc.name}: base ↔ this version`, { preview: true });
-    return 'diff';
+    const runId = new URLSearchParams(uri.query).get('run');
+    const path = uri.path.replace(/^\//, '');
+    if (!runId) {
+      throw new Refusal(`${uri.toString()} names no run`);
+    }
+    const doc = await this.gateDoc(runId, path);
+    if (doc.open !== 'diff' || typeof doc.base !== 'string') {
+      throw new Refusal(`the gate of run ${runId} gives no base text for ${path} to diff against`);
+    }
+    return doc.base;
   }
 
   /** The shim's own commands, from Settings → Connection or the sidebar. */

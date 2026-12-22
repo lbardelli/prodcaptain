@@ -493,7 +493,7 @@ func (a *app) runList(home string, statuses []string) (any, error) {
 	out := make([]listedRun, 0, len(list))
 	for _, i := range list {
 		a.text("%s  %-11s %s (%s)%s", i.ID, i.Status, i.Workflow, i.Project, atStep(i))
-		row := rowOf(i, runSummary(i))
+		row := rowOf(i, rowFacts(i))
 		out = append(out, listedRun{Info: i, Title: row.Title, DisplayStatus: row.DisplayStatus, State: row.State, NextStep: row.NextStep})
 	}
 	return out, nil

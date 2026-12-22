@@ -122,6 +122,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -139,6 +142,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -156,6 +162,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -173,6 +182,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -190,6 +202,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -207,6 +222,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -224,6 +242,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -241,6 +262,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -262,6 +286,9 @@
             "who": "Implementer · claude",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -276,6 +303,9 @@
             "status": "✓ Done",
             "tone": "done",
             "group": "checks loop"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -298,6 +328,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -320,6 +353,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -335,6 +371,9 @@
             "who": "Agent",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -352,6 +391,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -369,6 +411,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -386,6 +431,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -403,6 +451,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -420,6 +471,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -437,6 +491,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -454,6 +511,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -468,6 +528,9 @@
             "status": "✓ Done",
             "tone": "done",
             "group": "review sub-workflow"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -486,6 +549,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -504,6 +570,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -528,6 +597,9 @@
             "who": "Reviewer · codex",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "An ended run can't go back to a step. Re-run it instead."
           }
         },
         {
@@ -546,6 +618,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -564,6 +639,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -582,6 +660,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -606,6 +687,9 @@
             "who": "Challenger · claude",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "An ended run can't go back to a step. Re-run it instead."
           }
         },
         {
@@ -624,6 +708,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -639,6 +726,9 @@
             "status": "Skipped",
             "tone": "skipped",
             "group": "remediation loop"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -656,6 +746,9 @@
             "who": "ProdCaptain",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -673,6 +766,9 @@
             "who": "ProdCaptain",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -690,6 +786,9 @@
             "who": "ProdCaptain",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -711,6 +810,9 @@
             "who": "Implementer · claude",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -726,6 +828,9 @@
             "status": "Skipped",
             "tone": "skipped",
             "group": "checks loop"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -743,6 +848,9 @@
             "who": "ProdCaptain",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -760,6 +868,9 @@
             "who": "ProdCaptain",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -775,6 +886,9 @@
             "who": "Agent",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -792,6 +906,9 @@
             "who": "ProdCaptain",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -809,6 +926,9 @@
             "who": "ProdCaptain",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -826,6 +946,9 @@
             "who": "ProdCaptain",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -843,6 +966,9 @@
             "who": "ProdCaptain",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -860,6 +986,9 @@
             "who": "ProdCaptain",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -877,6 +1006,9 @@
             "who": "ProdCaptain",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -894,6 +1026,9 @@
             "who": "ProdCaptain",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -911,6 +1046,9 @@
             "who": "ProdCaptain",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -928,6 +1066,9 @@
             "who": "ProdCaptain",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -945,6 +1086,9 @@
             "who": "ProdCaptain",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -968,6 +1112,9 @@
             "who": "Verifier · claude",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "An ended run can't go back to a step. Re-run it instead."
           }
         },
         {
@@ -985,6 +1132,9 @@
             "who": "ProdCaptain",
             "status": "Skipped",
             "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -1002,6 +1152,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -1019,6 +1172,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -1036,6 +1192,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -1053,6 +1212,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         }
       ],

@@ -134,6 +134,9 @@
             "who": "ProdCaptain",
             "status": "✓ Done",
             "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         },
         {
@@ -162,6 +165,9 @@
             "id": "resume",
             "label": "Open terminal",
             "short": "Terminal"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
           }
         }
       ],

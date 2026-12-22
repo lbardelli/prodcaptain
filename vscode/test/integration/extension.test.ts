@@ -4,11 +4,13 @@
 // command table, and opens transient terminals from Go-supplied specs.
 import * as assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import * as vscode from 'vscode';
 import { request, Request, toArgv } from '../../src/commandTable';
 import { BASE_SCHEME } from '../../src/extension';
 import type { Api, RunRefresh } from '../../src/extension';
+import type { WatchLine } from '../../src/watch';
 import type { RunRow } from '../../src/sidebar';
 import { PanelManager, PanelMessage } from '../../src/panel';
 import { Envelope, parseEnvelope } from '../../src/runner';
@@ -141,6 +143,27 @@ describe('extension against a real prodcaptain', function () {
     await until(() => a.statusBar.text.includes('ProdCaptain:'));
     assert.equal(a.statusBar.text, n > 0 ? `$(bell-dot) ProdCaptain: ${n} waiting for you` : '$(check) ProdCaptain: nothing waiting');
     assert.equal(a.statusBar.backgroundColor === undefined, n === 0, 'amber only when a run waits');
+    // Both cases, whatever this workspace holds: Home's recorded answer with
+    // runs waiting, then with none, through the shim's own Home read.
+    const runner = a.runner!;
+    const run = runner.run.bind(runner);
+    const recorded = JSON.parse(readFileSync(join(__dirname, '..', '..', '..', '..', 'testdata', 'viewmodels', 'home.json'), 'utf8')) as Envelope & { result: { waiting: number } };
+    try {
+      for (const waiting of [2, 0]) {
+        runner.run = (r: Request) => (r.spec.id === 'home' ? Promise.resolve({ ...recorded, result: { ...recorded.result, waiting } }) : run(r));
+        await vscode.commands.executeCommand('prodcaptain.refresh');
+        await until(() => a.statusBar.text.includes(waiting > 0 ? `${waiting} waiting` : 'nothing waiting'));
+        assert.equal(a.statusBar.text, waiting > 0 ? `$(bell-dot) ProdCaptain: ${waiting} waiting for you` : '$(check) ProdCaptain: nothing waiting');
+        assert.equal(
+          (a.statusBar.backgroundColor as vscode.ThemeColor | undefined)?.id,
+          waiting > 0 ? 'statusBarItem.warningBackground' : undefined,
+          `${waiting} waiting: amber only when a run waits`,
+        );
+      }
+    } finally {
+      runner.run = run;
+      await vscode.commands.executeCommand('prodcaptain.refresh');
+    }
     // A click runs its command, which opens Home.
     await a.panel.handleMessage({ type: 'navigate', route: { screen: 'settings' } });
     await vscode.commands.executeCommand(a.statusBar.command as string);
@@ -185,6 +208,58 @@ describe('extension against a real prodcaptain', function () {
     assert.ok(snap.type === 'snapshot');
     assert.equal(snap.route.screen, 'home');
     assert.equal(snap.envelope.v, 1);
+  });
+
+  it('reads Start a run again on a change of settings, never on a change of runs', async () => {
+    const a = await api();
+    await a.ready();
+    await vscode.commands.executeCommand('prodcaptain.openHome');
+    await a.panel.handleMessage({ type: 'navigate', route: { screen: 'start' } });
+    await idle(a);
+    const runner = a.runner!;
+    const run = runner.run.bind(runner);
+    const read: string[] = [];
+    runner.run = (r: Request) => {
+      read.push(r.spec.id);
+      return run(r);
+    };
+    const line = (l: WatchLine) => (a as unknown as { watchLine(l: WatchLine): void }).watchLine(l);
+    try {
+      line({ v: 1, type: 'runs_changed' });
+      await until(() => read.includes('home'));
+      await idle(a);
+      assert.ok(!read.includes('home-readiness'), `a change of runs read ${read.join(', ')}`);
+      line({ v: 1, type: 'config_changed' });
+      await until(() => read.includes('home-readiness'));
+    } finally {
+      runner.run = run;
+      await idle(a);
+      await vscode.commands.executeCommand('prodcaptain.openHome');
+    }
+  });
+
+  it("shows on Settings that live updates stopped, when the watch gives up", async () => {
+    const a = await api();
+    await a.ready();
+    const w = a.watch!;
+    await vscode.commands.executeCommand('prodcaptain.openSettings');
+    await idle(a);
+    const since = postedSince(a);
+    // The watch gives up as after its last failed restart.
+    Object.defineProperty(w, 'givenUp', { value: true, configurable: true });
+    try {
+      // The give-up itself reads Settings again, before it asks anything: no
+      // later watch line is needed.
+      const before = a.panel.snapshotsStarted;
+      void (a as unknown as { watchGaveUp(reason: string): Promise<void> }).watchGaveUp('live updates stopped in a test');
+      assert.equal(a.panel.snapshotsStarted, before + 1, 'giving up reads Settings again');
+      const snap = await until(() => since().find((m) => m.type === 'snapshot' && m.route.screen === 'settings'));
+      assert.equal(snap.type === 'snapshot' && snap.connection?.live, 'stopped');
+    } finally {
+      delete (w as unknown as { givenUp?: boolean }).givenUp;
+      await idle(a);
+      await vscode.commands.executeCommand('prodcaptain.openHome');
+    }
   });
 
   it('keeps one watch running, restarts it when it dies, and reads Home and the panel at each start', async () => {
@@ -400,7 +475,7 @@ describe('extension against a real prodcaptain', function () {
         assert.deepEqual(sent, []);
         assert.deepEqual(asked, [
           [
-            "Abandon 3 runs? Abandon closes each run for good: it can't be resumed. Their files, commits and pull requests stay. 2 selected runs don't allow it and are skipped.",
+            "Abandon 3 runs? Abandon closes each run for good: it can't be resumed. Their files, commits and pull requests stay. Stop keeps them for later. 2 selected runs don't allow it and are skipped.",
             'Yes, abandon them',
           ],
         ]);
@@ -487,6 +562,12 @@ describe('extension against a real prodcaptain', function () {
       assert.equal(await a.openDoc('r1', 'docs/journeys.md'), 'file');
       await assert.rejects(a.openDoc('r1', 'docs/elsewhere.md'), /lists no document docs\/elsewhere\.md/);
       await assert.rejects(a.openDoc('r1', 'docs/nobase.md'), /gives no base text for docs\/nobase\.md/);
+      // A base the shim no longer holds, as after a window reload, is read
+      // again from the run's gate, never shown empty.
+      const lost = (path: string) => vscode.Uri.from({ scheme: BASE_SCHEME, path: `/${path}`, query: 'run=r1&n=999999' });
+      assert.equal((await vscode.workspace.openTextDocument(lost('docs/architecture.md'))).getText(), 'the base text\n');
+      await assert.rejects(Promise.resolve(vscode.workspace.openTextDocument(lost('docs/nobase.md'))));
+      await assert.rejects(Promise.resolve(vscode.workspace.openTextDocument(lost('docs/elsewhere.md'))));
     } finally {
       (a as unknown as { read: unknown }).read = read;
       await vscode.commands.executeCommand('workbench.action.closeAllEditors');

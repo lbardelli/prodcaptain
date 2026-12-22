@@ -5,6 +5,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/review"
@@ -225,6 +226,9 @@ func stateLine(info runs.Info, f runFacts) string {
 	case string(model.ParkBlocked):
 		return "Blocked at " + f.step()
 	case string(model.ParkQuota):
+		if at := quotaReset(info.Park); at != "" {
+			return "Out of quota at " + f.step() + " until " + at
+		}
 		return "Out of quota at " + f.step()
 	case runs.Running:
 		return "Running " + f.step()
@@ -243,6 +247,26 @@ func stateLine(info runs.Info, f runFacts) string {
 		return "Abandoned"
 	}
 	return info.Status
+}
+
+// quotaReset is when the account a quota park waits on resets, in local
+// time as the park's reason writes it, or "" when the park doesn't record it.
+func quotaReset(p *model.Park) string {
+	if p == nil {
+		return ""
+	}
+	var at string
+	switch d := p.Data.(type) {
+	case runs.QuotaPark:
+		at = d.ResetsAt
+	case map[string]any:
+		at, _ = d["resets_at"].(string)
+	}
+	t, err := time.Parse(time.RFC3339, at)
+	if err != nil {
+		return ""
+	}
+	return t.Local().Format("2006-01-02 15:04 MST")
 }
 
 // formFacts are the number of the question a form park asks, "" when it has
@@ -355,12 +379,8 @@ type runRow struct {
 	Actions []action `json:"actions"`
 }
 
-// rowOf is the row of a run, with its summary when it has one.
-func rowOf(info runs.Info, summary *review.Summary) runRow {
-	f := runFacts{stepLabel: info.Step, summary: summary}
-	if info.Status == string(model.ParkApproval) {
-		f.gateDocs = len(gateParkDocs(info.Park))
-	}
+// rowOf is the row of a run, from what rowFacts reads of it.
+func rowOf(info runs.Info, f runFacts) runRow {
 	r := runRow{RunID: info.ID, Workflow: info.Workflow, Title: workflowTitle(info.Workflow), Status: info.Status,
 		DisplayStatus: displayStatus(info.Status), State: stateLine(info, f), NextStep: nextStepOf(info, f),
 		Open: "Open", Actions: runActions(info)}
