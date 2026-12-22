@@ -377,8 +377,10 @@ func TestStalePlanRefused(t *testing.T) {
 	// A malformed review frontmatter is no pass, and a well-formed review
 	// of the plan clears it.
 	for review, says := range map[string]string{
-		"---\nplan_sha256: " + contract.SHA256([]byte(plan)) + "\nverdict: pass\nverdict: blocker\n---\n": "names no single verdict: malformed frontmatter: it names verdict more than once",
-		"---\nplan_sha256: " + contract.SHA256([]byte(plan)) + "\nverdict: pass\n":                        "names no single plan_sha256: malformed frontmatter: no --- closes it",
+		"---\nplan_sha256: " + contract.SHA256([]byte(plan)) + "\nverdict: pass\nverdict: blocker\n---\n":   reviewPath + ": malformed frontmatter: it names verdict more than once",
+		"---\nplan_sha256: " + contract.SHA256([]byte(plan)) + "\nverdict: pass\nverdict : blocker\n---\n":  reviewPath + ": malformed frontmatter: it names verdict more than once",
+		"---\nplan_sha256: " + contract.SHA256([]byte(plan)) + "\n'verdict': blocker\nverdict: pass\n---\n": reviewPath + ": malformed frontmatter: it names verdict more than once",
+		"---\nplan_sha256: " + contract.SHA256([]byte(plan)) + "\nverdict: pass\n":                          reviewPath + ": malformed frontmatter: no --- closes it",
 	} {
 		writeFile(t, filepath.Join(f.worktree, planPath), plan)
 		writeFile(t, filepath.Join(f.worktree, reviewPath), review)
@@ -716,7 +718,9 @@ func TestPlanManifestBound(t *testing.T) {
 	// cites none it may be read as: it is refused, not published as citing
 	// none.
 	f.writePlan(t, "---\ncontract_manifest: none\ncontract_manifest: "+manifestPath+"@"+mSum+"\n---\n"+plan, "pass")
-	f.stops(t, PrefetchName, steps.StatusBlocked, "names no single contract_manifest: malformed frontmatter: it names contract_manifest more than once")
+	f.stops(t, PrefetchName, steps.StatusBlocked, planPath+": malformed frontmatter: it names contract_manifest more than once")
+	f.writePlan(t, "---\ncontract_manifest: none\n'contract_manifest': "+manifestPath+"@"+mSum+"\n---\n"+plan, "pass")
+	f.stops(t, PrefetchName, steps.StatusBlocked, "it names contract_manifest more than once")
 	f.writePlan(t, "---\ncontract_manifest: none\n"+plan, "pass")
 	f.stops(t, PrefetchName, steps.StatusBlocked, "malformed frontmatter: no --- closes it")
 	f.writePlan(t, "---\ncontract_manifest: "+manifestPath+"@"+mSum+"\n---\n"+plan, "pass")

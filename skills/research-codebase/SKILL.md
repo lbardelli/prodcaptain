@@ -23,9 +23,9 @@ Research documents go in profile `context.research_dir`; without one, use `docs/
 
 When a `FACTORY CONTRACT` block is present, it overrides the rest of this skill:
 
-- The contract block's arguments are the research query, and name the one research document to write. Take the documents to start from from its input manifest. Skip Initial Setup, Onboarding mode and Greenfield mode.
+- The contract block's arguments are the research query, and may name the one research document to write. Take the documents to start from from its input manifest. Skip Initial Setup, Onboarding mode and Greenfield mode.
 - Research as steps 1 to 4 say, without web research. Read GitHub only through files in the input manifest.
-- Write the research document at the path the arguments name, in step 6's format, and write no other file. Run no `git` or `gh` writes, and ask no questions: put what stays open in the document's Open Questions.
+- Write the research document in step 6's format, at the path the arguments name or, when they name none, at step 5's path under `<research_dir>`, and write no other file. Run no `git` or `gh` writes, and ask no questions: put what stays open in the document's Open Questions.
 - Write the handoff the contract block names, per `schemas/handoff.json`: `done`, with the document's path in the `summary`, or `blocked` with the `reason` when the document can't be written.
 
 ## Primary reference documents

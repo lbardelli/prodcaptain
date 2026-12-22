@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 
 	"prodcaptain/internal/factory/contract"
-	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/steps"
 )
 
@@ -39,17 +38,17 @@ func (n *intake) checkReview() (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	at, err := publish.Frontmatter(string(reviewed), "plan_sha256")
+	at, err := contract.Frontmatter(string(reviewed), "plan_sha256")
 	switch {
 	case err != nil:
-		return steps.Result{}, fail("the review "+review+" names no single plan_sha256: "+err.Error(), n.resume(again))
+		return steps.Result{}, fail("the review "+review+": "+err.Error(), n.resume(again))
 	case at == "":
 		return steps.Result{}, fail("the review "+review+" names no plan_sha256 in its frontmatter", n.resume(again))
 	case at != sum:
 		return steps.Result{}, fail(fmt.Sprintf("the plan changed after its review: %s reviewed sha256 %s, now %s", plan, short(at), short(sum)), n.resume(again))
 	}
-	if v, err := publish.Frontmatter(string(reviewed), "verdict"); err != nil {
-		return steps.Result{}, fail("the review "+review+" names no single verdict: "+err.Error(), n.resume(again))
+	if v, err := contract.Frontmatter(string(reviewed), "verdict"); err != nil {
+		return steps.Result{}, fail("the review "+review+": "+err.Error(), n.resume(again))
 	} else if v != "pass" {
 		return steps.Result{}, fail(fmt.Sprintf("the review %s has verdict %q, not pass: a plan with a Blocker goes no further", review, v),
 			n.resume("fix the plan until no Blocker remains, then "+again))

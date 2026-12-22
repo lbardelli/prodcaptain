@@ -17,6 +17,8 @@ import (
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/steps"
+
+	"gopkg.in/yaml.v3"
 )
 
 var slugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
@@ -277,26 +279,52 @@ func (r *run) requireManifest(_ context.Context) (steps.Result, error) {
 }
 
 // Frontmatter is the value of key in the YAML frontmatter that opens text,
-// or "" when text opens no frontmatter or the frontmatter doesn't name key.
-// A frontmatter that is never closed by ---, or that names key more than
-// once, is malformed: its value is no answer, and the error says why.
+// as the scalar text it holds, or "" when text opens no frontmatter or the
+// frontmatter doesn't name key. A frontmatter that is never closed by ---,
+// is not a YAML mapping, names a key more than once under any spelling
+// YAML allows ("verdict :", "'verdict'"), or gives key a value that is not
+// a scalar is malformed: its value is no answer, and the error says why.
 func Frontmatter(text, key string) (string, error) {
 	lines := strings.Split(text, "\n")
 	if strings.TrimRight(lines[0], "\r") != "---" {
 		return "", nil
 	}
-	value, found := "", false
-	for _, line := range lines[1:] {
-		line = strings.TrimRight(line, "\r")
-		if line == "---" {
-			return value, nil
+	for i, line := range lines[1:] {
+		if strings.TrimRight(line, "\r") != "---" {
+			continue
 		}
-		if v, ok := strings.CutPrefix(line, key+":"); ok {
-			if found {
-				return "", fmt.Errorf("malformed frontmatter: it names %s more than once", key)
+		// The node keeps each value's text as written, so a sha256 of
+		// digits stays text; keys compare as YAML reads them.
+		var doc yaml.Node
+		if err := yaml.Unmarshal([]byte(strings.Join(lines[1:i+1], "\n")), &doc); err != nil {
+			return "", fmt.Errorf("malformed frontmatter: %v", err)
+		}
+		if len(doc.Content) == 0 {
+			return "", nil
+		}
+		m := doc.Content[0]
+		if m.Kind != yaml.MappingNode {
+			return "", errors.New("malformed frontmatter: it is not a YAML mapping")
+		}
+		var value *yaml.Node
+		seen := map[string]bool{}
+		for k := 0; k+1 < len(m.Content); k += 2 {
+			name := m.Content[k].Value
+			if seen[name] {
+				return "", fmt.Errorf("malformed frontmatter: it names %s more than once", name)
 			}
-			value, found = strings.TrimSpace(v), true
+			seen[name] = true
+			if name == key {
+				value = m.Content[k+1]
+			}
 		}
+		switch {
+		case value == nil:
+			return "", nil
+		case value.Kind != yaml.ScalarNode:
+			return "", fmt.Errorf("malformed frontmatter: %s is not a single value", key)
+		}
+		return value.Value, nil
 	}
 	return "", errors.New("malformed frontmatter: no --- closes it")
 }

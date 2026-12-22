@@ -44,7 +44,7 @@ func setup(t *testing.T, context string) fixture {
 	t.Helper()
 	worktree, _ := gittest.Clone(t)
 	home := filepath.Join(t.TempDir(), ".prodcaptain")
-	f := fixture{worktree: worktree, home: home, runDir: filepath.Join(home, "runs", "demo", "run-1"), gh: ghtest.New(t)}
+	f := fixture{worktree: worktree, home: home, gh: ghtest.New(t)}
 	if context == "" {
 		context = `{"docs": [{"role": "user_journey", "path": "` + journeys + `"}, {"role": "architecture", "path": "` + arch + `"}],
   "canonical_docs": ["README.md", "` + guide + `"], "plans_dir": "docs/plans", "research_dir": "docs/research"}`
@@ -53,6 +53,15 @@ func setup(t *testing.T, context string) fixture {
 	writeFile(t, filepath.Join(home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
   "context": `+context+`, "github": {"repo": "o/r", "base_branch": "main"},
   "checks": [{"id": "go-test", "command": "true", "required": true, "timeout_s": 60}]}`)
+	f.env = append(gittest.Env(os.Environ()), "PRODCAPTAIN_HOME="+home, f.gh.Env())
+	return f.newRun(t, "run-1")
+}
+
+// newRun is another run of feature intake on the same project and
+// worktree, with its own run folder.
+func (f fixture) newRun(t *testing.T, id string) fixture {
+	t.Helper()
+	f.runDir = filepath.Join(f.home, "runs", "demo", id)
 	schemas, err := fs.Glob(prodcaptain.Content, "schemas/*.json")
 	if err != nil {
 		t.Fatal(err)
@@ -64,9 +73,8 @@ func setup(t *testing.T, context string) fixture {
 		}
 		writeFile(t, filepath.Join(f.runDir, stateio.SnapshotDir, name), string(data))
 	}
-	run, _ := json.Marshal(runs.Run{ID: "run-1", Workflow: "feature-intake", Project: "demo", Worktree: worktree})
+	run, _ := json.Marshal(runs.Run{ID: id, Workflow: "feature-intake", Project: "demo", Worktree: f.worktree})
 	writeFile(t, filepath.Join(f.runDir, runs.RunFile), string(run))
-	f.env = append(gittest.Env(os.Environ()), "PRODCAPTAIN_HOME="+home, f.gh.Env())
 	return f
 }
 
@@ -462,7 +470,10 @@ func TestCheckReviewRequiresPass(t *testing.T) {
 		"no plan_sha256":   {"---\nverdict: pass\n---\n", "names no plan_sha256"},
 		"no frontmatter":   {"plan_sha256: " + sum + "\nverdict: pass\n", "names no plan_sha256"},
 		"unterminated":     {"---\nplan_sha256: " + sum + "\nverdict: pass\n", "malformed frontmatter: no --- closes it"},
-		"two verdicts":     {"---\nplan_sha256: " + sum + "\nverdict: pass\nverdict: blocker\n---\n", "names no single verdict: malformed frontmatter: it names verdict more than once"},
+		"two verdicts":     {"---\nplan_sha256: " + sum + "\nverdict: pass\nverdict: blocker\n---\n", review + ": malformed frontmatter: it names verdict more than once"},
+		"spaced verdict":   {"---\nplan_sha256: " + sum + "\nverdict: pass\nverdict : blocked\n---\n", "it names verdict more than once"},
+		"quoted verdict":   {"---\nplan_sha256: " + sum + "\nverdict: pass\n\"verdict\": blocked\n---\n", "it names verdict more than once"},
+		"not a mapping":    {"---\n- verdict: pass\n---\n", "it is not a YAML mapping"},
 		"two plan_sha256":  {"---\nplan_sha256: " + sum + "\nplan_sha256: " + strings.Repeat("0", 64) + "\nverdict: pass\n---\n", "names plan_sha256 more than once"},
 		"no review at all": {"", "there is no review"},
 	} {
@@ -515,8 +526,48 @@ func TestResearchBudgetExhausted(t *testing.T) {
 	if res.Captures["research"] != "" || !strings.Contains(res.Outcome.Next, "budgets.research") {
 		t.Errorf("result = %+v; want research empty, and raising the budget among the next actions", res)
 	}
+	// From a goal, the answers go in a new goal, as a rerun keeps the old
+	// one; the brief's files are moved first.
+	for _, want := range []string{"First move docs/plans/export-summary.brief.json and docs/plans/export-summary.brief.md out of the plans folder",
+		"`prodcaptain abandon run-1`, then start `prodcaptain run feature-intake goal=\"<the goal, with the answers>\"`",
+		"or raise budgets.research in the profile (at most 5), then end the run with `prodcaptain abandon run-1`, then run it again with `prodcaptain rerun run-1`"} {
+		if !strings.Contains(res.Outcome.Next, want) {
+			t.Errorf("next = %q; want %q", res.Outcome.Next, want)
+		}
+	}
+
+	// The next action followed in the same worktree: a new run drafting the
+	// same slug from the answered goal is refused while the brief stays,
+	// and writes its brief once it is moved.
+	again := f.newRun(t, "run-2")
+	again.budget(t, 1)
+	again.ok(t, RequestName, "goal", "Let operators export a run's summary as JSON")
+	answered := again.answer(t, "0", brief(PathDirect, func(b map[string]any) { b["goal"] = "Let operators export a run's summary as JSON." }))
+	again.fails(t, BriefName, []string{"answer", answered}, "docs/plans/export-summary.brief.json exists, and this run did not write it")
+	if err := os.MkdirAll(filepath.Join(f.worktree, "old"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, ext := range []string{".brief.json", ".brief.md"} {
+		if err := os.Rename(filepath.Join(f.worktree, "docs/plans/export-summary"+ext), filepath.Join(f.worktree, "old", "export-summary"+ext)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c := again.ok(t, BriefName, "answer", answered); c["brief"] != "docs/plans/export-summary.brief.json" || c["research"] != "false" {
+		t.Errorf("after the move: captures = %v; want the brief at the same slug", c)
+	}
 	if s := f.state(t); len(s.Research) != 1 || s.Pending != "" {
 		t.Errorf("record = %+v; want the one research document, none pending", s)
+	}
+
+	// From an issue, the answers go in the issue, which a rerun reads again.
+	fromIssue := setup(t, "")
+	fromIssue.budget(t, 0)
+	fromIssue.gh.On(t, "issue view 7 --repo o/r --json number,title,body,url,state,comments", ghtest.Reply{Stdout: issue7})
+	fromIssue.ok(t, RequestName, "issue", "7")
+	res = fromIssue.fails(t, BriefName, []string{"answer", fromIssue.answer(t, "0", brief(PathResearchFirst, nil))}, ResearchBudgetExhausted)
+	if want := "Then answer the open questions in issue o/r#7, then end the run with `prodcaptain abandon run-1`, then run it again with `prodcaptain rerun run-1`"; !strings.Contains(res.Outcome.Next, want) ||
+		strings.Contains(res.Outcome.Next, "goal=") {
+		t.Errorf("next = %q; want %q, and no new goal", res.Outcome.Next, want)
 	}
 
 	// A budget of 0 runs no research.
@@ -532,8 +583,8 @@ func TestResearchBudgetExhausted(t *testing.T) {
 		preset.budget(t, 0)
 		preset.ok(t, RequestName, "goal", "Export it", "path", p)
 		res := preset.fails(t, BriefName, []string{"answer", preset.answer(t, "0", brief(PathResearchFirst, nil))}, ResearchBudgetExhausted)
-		if res.Captures["research"] != "" || strings.Contains(res.Outcome.Next, "preset") {
-			t.Errorf("preset %s: result = %+v; want the failure, with no preset as a way out", p, res)
+		if res.Captures["research"] != "" || strings.Contains(res.Outcome.Next, "preset") || !strings.Contains(res.Outcome.Next, "<the goal, with the answers>\" path="+p+"`") {
+			t.Errorf("preset %s: result = %+v; want the failure, with no preset as a way out, and the path kept in the new run", p, res)
 		}
 		raised := setup(t, "")
 		raised.budget(t, 1)

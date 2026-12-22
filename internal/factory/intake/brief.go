@@ -146,8 +146,7 @@ func (n *intake) brief() (steps.Result, error) {
 	if len(s.Research) >= budget {
 		reason := fmt.Sprintf("%s: %d of %d research passes ran, and the brief %s still recommends research first; open questions: %s",
 			ResearchBudgetExhausted, len(s.Research), budget, jsonRel, orNone(b.OpenQuestions))
-		next := "the brief and the research (" + orNone(s.Research) + ") stay in the worktree; answer the open questions in the goal or the issue, or raise budgets.research (at most " +
-			strconv.Itoa(schema.Budgets["research"].Ceiling) + "), then " + n.in.AbandonThenRerun()
+		next := exhaustedNext(n.in, s, jsonRel, mdRel)
 		captures["research"] = "" // not false: the failure must not end the drafts as a success
 		return steps.Result{Outcome: steps.Failed(reason, next), Captures: captures,
 			Output: map[string]any{"unresolved": nonNil(b.OpenQuestions), "budget": budget, "research": s.Research}}, nil
@@ -230,6 +229,27 @@ func (n *intake) writeOwn(s *State, rel string, data []byte) error {
 	}
 	s.Written[rel] = sum
 	return nil
+}
+
+// exhaustedNext is the next action of a spent research budget, followed
+// as written in the same worktree: the brief's files are moved first, as a
+// new run with the same slug replaces no file it didn't write; then the
+// open questions are answered where the next run reads them (the issue,
+// which a rerun reads again, or a new goal, which a rerun would not take),
+// or the budget is raised, which a rerun takes from the profile.
+func exhaustedNext(in steps.Input, s State, jsonRel, mdRel string) string {
+	answer := "answer the open questions in the goal: end the run with `prodcaptain abandon " + in.RunID() +
+		"`, then start `prodcaptain run feature-intake goal=\"<the goal, with the answers>\""
+	if s.Preset != PathAuto {
+		answer += " path=" + s.Preset
+	}
+	answer += "`"
+	if s.Source.Kind == "issue" && s.Source.Ref != nil {
+		answer = "answer the open questions in issue " + *s.Source.Ref + ", then " + in.AbandonThenRerun()
+	}
+	return "the research (" + orNone(s.Research) + ") stays in the worktree. First move " + jsonRel + " and " + mdRel +
+		" out of the plans folder, as a new run doesn't replace a brief it didn't write. Then " + answer +
+		"; or raise budgets.research in the profile (at most " + strconv.Itoa(schema.Budgets["research"].Ceiling) + "), then " + in.AbandonThenRerun()
 }
 
 // budget is the run's pinned research budget (P17): its passes, from 0 to
