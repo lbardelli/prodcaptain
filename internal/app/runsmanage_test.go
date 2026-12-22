@@ -42,8 +42,9 @@ func TestRunsStatusFilter(t *testing.T) {
 		t.Errorf("runs --status abandoned,completed lists %v, want %v", got, want)
 	}
 	got, _ = runsWithStatus(t, w, "form")
-	if len(got) != 2 { // the develop-issue run at a question, and the journey builder's
-		t.Errorf("runs --status form lists %v, want the two runs at a question", got)
+	// The develop-issue run at a question, and the journey builder's.
+	if want := []string{"form", "form"}; !slices.Equal(got, want) {
+		t.Errorf("runs --status form lists %v, want %v: the two runs at a question", got, want)
 	}
 	d := decode(t, w.call(t, w.repo, "runs"))
 	var all []runs.Info

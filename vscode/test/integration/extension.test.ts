@@ -434,6 +434,17 @@ describe('extension against a real prodcaptain', function () {
     assert.deepEqual(p.current, { screen: 'home' });
   });
 
+  it('goes back to Home from the screen of a run prodcaptain no longer finds, deleted from a terminal or gone any other way', async () => {
+    const a = await api();
+    await a.ready();
+    for (const screen of ['run', 'journeys'] as const) {
+      await a.panel.handleMessage({ type: 'navigate', route: { screen, runId: '20990101-000000-abcdef' } });
+      assert.deepEqual(a.panel.current, { screen: 'home' }, `the ${screen} screen of a missing run`);
+      const last = a.panel.posted.at(-1);
+      assert.ok(last?.type === 'snapshot' && last.route.screen === 'home' && !last.envelope.error, JSON.stringify(last));
+    }
+  });
+
   it('opens a started run on its canvas, and a started journey-builder run on its Journey builder screen (J9.1)', async () => {
     const p = new PanelManager(vscode.Uri.file(process.cwd()), {
       read: () => Promise.resolve({ v: 1, result: {} }),

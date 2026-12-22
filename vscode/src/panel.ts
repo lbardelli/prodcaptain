@@ -253,7 +253,16 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     const route = this.route;
     let m: PanelMessage;
     try {
-      m = { type: 'snapshot', route, envelope: await this.host.read(snapshotRequest(route)) };
+      const envelope = await this.host.read(snapshotRequest(route));
+      // A run that no longer exists, deleted from a terminal or gone any
+      // other way, has no screen left: its screen goes back to Home, unless
+      // a later read or the operator has moved on meanwhile.
+      if (route.runId !== undefined && envelope.error?.kind === 'run_not_found' && n === this.snapshots && this.route === route) {
+        this.answered++;
+        this.route = { screen: 'home' };
+        return this.sendSnapshot();
+      }
+      m = { type: 'snapshot', route, envelope };
     } catch (e) {
       m = { type: 'snapshot-failed', route, message: (e as Error).message };
     }
