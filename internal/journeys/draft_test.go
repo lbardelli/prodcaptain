@@ -148,7 +148,10 @@ func TestStableIDsNeverReused(t *testing.T) {
 		"an ID twice":                func(d *Draft) { d.Journeys = append(d.Journeys, d.Journeys[0]) },
 		// R1-7: a counter must be past the retired IDs too, which no active
 		// ID bounds, and at least 1.
-		"a journey counter at a retired journey": func(d *Draft) { d.Journeys, d.NextJourney = []Journey{}, 2 },
+		// R5-2: valid but for the counter, which doesn't pass the retired J3.
+		"a journey counter at a retired journey": func(d *Draft) {
+			d.Journeys, d.Retired, d.NextJourney = []Journey{}, append(d.Retired, "J3"), 3
+		},
 		"a step counter at a retired step":       func(d *Draft) { d.Journeys[0].Steps, d.Journeys[0].NextStep = []Step{}, 2 },
 		"a persona counter at a retired persona": func(d *Draft) { d.Retired = append(d.Retired, "P2"); d.NextPersona = 2 },
 		"a persona counter of 0":                 func(d *Draft) { d.Personas, d.Journeys[0].Persona, d.NextPersona = []Persona{}, nil, 0 },

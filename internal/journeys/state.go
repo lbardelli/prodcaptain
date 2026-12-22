@@ -54,11 +54,13 @@ type State struct {
 	Found map[string]string `json:"found"`
 }
 
-// Was is what an applied answer changed, as Back restores it.
+// Was is what an applied answer changed, as Back restores it: with a
+// conversion, whether it was confirmed and the operator's notes.
 type Was struct {
 	Draft     Draft    `json:"draft"`
 	Resolved  []string `json:"resolved"`
 	Confirmed bool     `json:"confirmed"`
+	Notes     []string `json:"notes"`
 }
 
 // Entry is one answer the builder applied.
@@ -139,6 +141,7 @@ func (s *State) Apply(a form.Answer) error {
 			s.Resolved = was.Resolved
 			if s.Conversion != nil {
 				s.Conversion.Confirmed = was.Confirmed
+				s.Conversion.Notes = append([]string{}, was.Notes...)
 			}
 		}
 		return nil
@@ -164,7 +167,8 @@ func (s *State) Apply(a form.Answer) error {
 			s.Conversion.Confirmed = true
 		} else {
 			// Anything else is the operator's correction, for the next
-			// proposal.
+			// proposal; Back takes it back (J9.2).
+			s.remember()
 			s.Conversion.Notes = append(s.Conversion.Notes, a.Text)
 		}
 	case is(a.Text, OptionDontKnow):
@@ -188,6 +192,7 @@ func (s *State) remember() {
 	was := Was{Draft: s.Draft.clone(), Resolved: slices.Clone(s.Resolved)}
 	if s.Conversion != nil {
 		was.Confirmed = s.Conversion.Confirmed
+		was.Notes = slices.Clone(s.Conversion.Notes)
 	}
 	s.Undo = append(s.Undo, was)
 }

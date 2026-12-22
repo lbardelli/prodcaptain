@@ -207,6 +207,31 @@ func TestSuggestionCountsOnlyWhenPicked(t *testing.T) {
 	}
 }
 
+// R5-1 (J9.2): Back after a correction to a conversion takes the
+// correction back: the designer's next proposal is made without it.
+func TestBackUndoesConversionCorrection(t *testing.T) {
+	t.Parallel()
+	f := setup(t, nil)
+	writeFile(t, filepath.Join(f.worktree, "docs", "journeys.md"), "# Journeys\n\n## J1 — Install\nBuild it.\n")
+	proposal := `{"question": "Is this right?", "suggestions": [], "draft": {"personas": [], "journeys": [{"id": "J1", "title": "Install",
+  "persona": null, "trigger": null, "steps": [{"id": "J1.1", "text": "Build it"}], "decisions": [], "failures": [], "success": null}], "open_questions": []}}`
+	f.turn(t, 0)
+	f.designer(t, 0, proposal)
+	f.reply(t, f.render(t, 0, 0), form.ActionAnswer, "Call J1 Setup")
+	f.turn(t, 1)
+	f.designer(t, 1, proposal)
+	f.reply(t, f.render(t, 1, 0), form.ActionBack, "")
+	in := f.turn(t, 2)
+	if s := f.state(t); !s.Converting() || len(s.Conversion.Notes) != 0 {
+		t.Fatalf("after Back, converting %v with notes %v; want the conversion asked again, with no note", s.Converting(), s.Conversion.Notes)
+	}
+	var input Input
+	data, _ := os.ReadFile(filepath.Join(f.worktree, in["input"]))
+	if err := json.Unmarshal(data, &input); err != nil || input.Conversion == nil || len(input.Conversion.Notes) != 0 {
+		t.Errorf("the designer's input after Back: %s; want the document with no note", data)
+	}
+}
+
 // J9.1: a hand-written document, with no journeys.json beside it, is
 // converted once: the designer proposes a draft, the operator corrects it or
 // confirms it, and the confirmed draft keeps the document's IDs, with the
