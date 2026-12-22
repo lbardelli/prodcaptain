@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/runs"
 )
@@ -133,18 +134,13 @@ func TestFeatureIntakeResearchBudgetExhausted(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(d.worktree, "docs/plans/export-summary.brief.json")); err != nil {
 		t.Errorf("the new run wrote no brief at the same slug: %v", err)
 	}
-	request := filepath.Join(".prodcaptain", "runs", again.ID, "intake", "request.md")
-	if text, err := os.ReadFile(filepath.Join(d.worktree, request)); err != nil || !strings.Contains(string(text), "Let operators export the summary of a run as JSON") {
-		t.Errorf("the new run's request %s = %q, %v; want the answered goal", request, text, err)
-	}
-	if launches := d.recorded(t, "launches"); !strings.Contains(launches, filepath.ToSlash(request)) {
-		t.Errorf("the new run's drafter was not given its request %s; launches:\n%s", request, launches)
-	}
+	d.draftedFrom(t, again, "Let operators export the summary of a run as JSON")
 }
 
 // J2.4: a brief without acceptance criteria, a design path's with the
-// direct path preset, stops the direct path before anything is published; its next action, followed as written in the same
-// worktree, starts a run that passes preflight and drafts.
+// direct path preset, stops the direct path before anything is published;
+// its next action, followed as written in the same worktree, starts a run
+// that passes preflight and drafts from the revised goal.
 func TestFeatureIntakeDirectWithoutAcceptance(t *testing.T) {
 	t.Parallel()
 	d := newIntake(t, "", "")
@@ -160,6 +156,23 @@ func TestFeatureIntakeDirectWithoutAcceptance(t *testing.T) {
 	again := d.result(t, "run", "feature-intake", "goal=Let operators export the summary of a run, as a JSON file", "--wait")
 	t.Cleanup(func() { d.prodcaptain(t, "stop", again.ID) })
 	want(t, again, runs.Completed, "", "", "")
+	d.draftedFrom(t, again, "Let operators export the summary of a run, as a JSON file")
+}
+
+// draftedFrom checks that run r's drafter drafted from goal: the run's
+// request holds the whole goal on its line, and a drafter's input manifest
+// lists that request at its sha256. The prompt's note names the request's
+// path as well, so the path alone would prove nothing.
+func (d delivery) draftedFrom(t *testing.T, r result, goal string) {
+	t.Helper()
+	request := filepath.ToSlash(filepath.Join(".prodcaptain", "runs", r.ID, "intake", "request.md"))
+	text, err := os.ReadFile(filepath.Join(d.worktree, filepath.FromSlash(request)))
+	if err != nil || !strings.Contains(string(text), "\n"+goal+"\n") {
+		t.Errorf("run %s's request %s = %q, %v; want the goal %q on its line", r.ID, request, text, err, goal)
+	}
+	if line := "- `" + request + "` sha256:" + contract.SHA256(text); !strings.Contains(d.recorded(t, "launches"), line) {
+		t.Errorf("no drafter of run %s had its request in its input manifest: want the line %q", r.ID, line)
+	}
 }
 
 // moveLeft follows the first part of a failed intake's next action: every
