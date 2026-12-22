@@ -713,6 +713,8 @@ describe('webview', function () {
     if (nodes.length === 0) {
       assert.ok(builder.querySelector('.journey-canvas.empty'), 'an empty graph says so');
     }
+    // jsdom has no layout, so React Flow draws no edges here: the real page
+    // checks them (test/integration/journeys.test.ts).
   }
 
   it('updates the open Journey builder after each answer: the next question beside the graph it drew (J9.2, J9.3)', () => {

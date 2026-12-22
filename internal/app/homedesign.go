@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"slices"
 	"sort"
-	"strings"
 	"time"
 
 	"prodcaptain/internal/doctor"
@@ -240,9 +239,15 @@ func (a *app) cite(j *homeJourneys, worktree, repo string) {
 		j.CitationsProblem = "gh could not read " + endpoint + ": " + err.Error()
 		return
 	}
-	index := map[string]int{} // journey ID -> its index in j.List
+	// Each journey ID, and each of its step IDs, as the document has them ->
+	// that journey's index in j.List; a cited ID the document lacks, as a
+	// step its journey doesn't have, cites nothing.
+	index := map[string]int{}
 	for i, jr := range j.List {
 		index[jr.ID] = i
+		for _, st := range jr.Steps {
+			index[st.ID] = i
+		}
 	}
 	for _, page := range pages {
 		for _, it := range page {
@@ -252,8 +257,7 @@ func (a *app) cite(j *homeJourneys, worktree, repo string) {
 			}
 			ids := map[int][]string{} // journey index -> the IDs cited
 			for _, id := range citedID.FindAllString(text, -1) {
-				journey, _, _ := strings.Cut(id, ".")
-				i, ok := index[journey]
+				i, ok := index[id]
 				if ok && !slices.Contains(ids[i], id) {
 					ids[i] = append(ids[i], id)
 				}

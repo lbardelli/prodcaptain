@@ -69,11 +69,12 @@ func (w homeWorld) home(t *testing.T) homeView {
 
 // issuesPage is what GitHub's issues API gives for o/r: an issue citing a
 // step of J1, twice; a merged pull request citing J1 and J1b.1; a closed
-// issue citing only a journey the document doesn't have; and one with no
-// body.
+// issue citing only a journey the document doesn't have; one citing only
+// steps of J1 and J1b the document doesn't have; and one with no body.
 const issuesPage = `[{"number": 12, "title": "Check the setup (J1.2)", "body": "Delivers J1.2; see J1.2 again.", "html_url": "https://github.com/o/r/issues/12", "state": "open"},
 	{"number": 5, "title": "Configure", "body": "J1 and J1b.1", "html_url": "https://github.com/o/r/pull/5", "state": "closed", "pull_request": {"merged_at": "2026-12-01T00:00:00Z"}},
 	{"number": 7, "title": "Other", "body": "J9.2", "html_url": "https://github.com/o/r/issues/7", "state": "closed"},
+	{"number": 9, "title": "Unknown steps", "body": "J1.9 and J1b.2", "html_url": "https://github.com/o/r/issues/9", "state": "open"},
 	{"number": 8, "title": "No body", "body": null, "html_url": "https://github.com/o/r/issues/8", "state": "open"}]`
 
 // Home's User journeys part gives each journey the issues and pull requests,

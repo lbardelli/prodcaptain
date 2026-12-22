@@ -4,7 +4,7 @@
 // command table, and opens transient terminals from Go-supplied specs.
 import * as assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { realpathSync, rmSync, writeFileSync } from 'node:fs';
 import * as vscode from 'vscode';
 import { request, Request } from '../../src/commandTable';
 import type { Api, RunRefresh } from '../../src/extension';
@@ -373,6 +373,51 @@ describe('extension against a real prodcaptain', function () {
       await settings.update('path', undefined, vscode.ConfigurationTarget.Global);
       await until(() => a.runner);
       assert.equal((await a.ready()).status, 'ok');
+      await until(() => (a.sidebar.roots.length > 0 ? true : undefined));
+    }
+  });
+
+  it("refuses a Home without the webview's fields from a prodcaptain whose Home failed when it was looked for, and draws Home again after the fix", async () => {
+    const a = await api();
+    await a.ready();
+    const flaky = process.env.PRODCAPTAIN_TEST_FLAKY_HOME_BINARY ?? '';
+    const fails = process.env.PRODCAPTAIN_TEST_HOME_FAILS ?? '';
+    const settings = vscode.workspace.getConfiguration('prodcaptain');
+    /** The last message the panel posted for this screen. */
+    const last = (screen: string) => [...a.panel.posted].reverse().find((m) => (m.type === 'snapshot' || m.type === 'snapshot-failed') && m.route.screen === screen);
+    writeFileSync(fails, '');
+    try {
+      await settings.update('path', flaky, vscode.ConfigurationTarget.Global);
+      // Its Home fails when it is looked for, so it is taken.
+      await until(() => a.runner?.binary === flaky, 30000, 'the flaky-Home binary to be taken');
+      assert.equal((await a.ready()).status, 'ok');
+      await idle(a);
+      // The profile is repaired: its Home now succeeds, in the old shape.
+      rmSync(fails);
+      for (const screen of ['home', 'journeys'] as const) {
+        a.panel.show({ screen });
+        const m = await until(() => {
+          const l = last(screen);
+          return l?.type === 'snapshot-failed' && l.message.includes('older than this extension') ? l : undefined;
+        }, 30000, `${screen} to be refused`);
+        assert.match(m.type === 'snapshot-failed' ? m.message : '', /Rebuild or update prodcaptain, then choose Find Again/);
+      }
+      await vscode.commands.executeCommand('prodcaptain.refresh');
+      await until(() => a.sidebar.view?.message?.includes('older than this extension'), 30000, 'the sidebar to say so');
+      assert.deepEqual(a.sidebar.roots, []);
+    } finally {
+      rmSync(fails, { force: true });
+      // The fix: a current prodcaptain, the one on PATH, is found again, and
+      // Home is drawn from it.
+      await settings.update('path', undefined, vscode.ConfigurationTarget.Global);
+      await until(() => a.runner?.binary === binary, 30000, 'the binary on PATH');
+      assert.equal((await a.ready()).status, 'ok');
+      a.panel.show({ screen: 'home' });
+      const drawn = await until(() => {
+        const l = last('home');
+        return l?.type === 'snapshot' && l.envelope.error === undefined ? l : undefined;
+      }, 30000, 'Home to be drawn');
+      assert.ok((drawn.type === 'snapshot' ? (drawn.envelope.result as { design_backlog?: unknown }) : {}).design_backlog);
       await until(() => (a.sidebar.roots.length > 0 ? true : undefined));
     }
   });

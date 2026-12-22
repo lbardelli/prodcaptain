@@ -75,11 +75,26 @@ async function lacksWatch(binary: string, cwd: string): Promise<boolean> {
   }
 }
 
+/** What the shim says of a prodcaptain older than this extension: the fix is the same wherever it is found. */
+export function tooOld(binary: string, version: string): string {
+  return `${binary} (${version}) is older than this extension and lacks commands it needs. Rebuild or update prodcaptain, then choose Find Again, or run "ProdCaptain: Find the prodcaptain Binary Again"`;
+}
+
 /**
- * Whether the binary's Home lacks a field the webview reads: a prodcaptain from
- * before Home's Design and Backlog part and the journeys' citations answers
- * `home --json` without them. A Home that fails, or gives no single envelope,
- * is not a mismatch: the panel shows that failure itself.
+ * Whether a successful Home result lacks a field the webview reads: a
+ * prodcaptain from before Home's Design and Backlog part and the journeys'
+ * citations answers `home --json` without them.
+ */
+export function homeLacksFields(result: unknown): boolean {
+  const home = (result ?? {}) as { design_backlog?: unknown; journeys?: { list?: { cited_by?: unknown }[] } };
+  const list = Array.isArray(home.journeys?.list) ? home.journeys.list : [];
+  return typeof home.design_backlog !== 'object' || home.design_backlog === null || list.some((j) => !Array.isArray(j?.cited_by));
+}
+
+/**
+ * Whether the binary's Home lacks a field the webview reads. A Home that
+ * fails, or gives no single envelope, is not a mismatch here: the shim checks
+ * each Home it reads later as well, once that Home succeeds.
  */
 async function lacksHomeFields(binary: string, cwd: string): Promise<boolean> {
   const out = await execFile(binary, toArgv(request('home')), cwd);
@@ -93,9 +108,7 @@ async function lacksHomeFields(binary: string, cwd: string): Promise<boolean> {
   } catch {
     return false;
   }
-  const home = (result ?? {}) as { design_backlog?: unknown; journeys?: { list?: { cited_by?: unknown }[] } };
-  const list = Array.isArray(home.journeys?.list) ? home.journeys.list : [];
-  return typeof home.design_backlog !== 'object' || home.design_backlog === null || list.some((j) => !Array.isArray(j?.cited_by));
+  return homeLacksFields(result);
 }
 
 /**
@@ -115,11 +128,7 @@ export async function locate(setting: string | undefined, pathEnv: string | unde
       return { status: 'mismatch', binary: f.binary, message: `${f.binary} version --json reported no version${env.error ? `: ${env.error.message}` : ''}` };
     }
     if ((await lacksWatch(f.binary, cwd)) || (await lacksHomeFields(f.binary, cwd))) {
-      return {
-        status: 'mismatch',
-        binary: f.binary,
-        message: `${f.binary} (${version}) is older than this extension and lacks commands it needs. Rebuild or update prodcaptain, then choose Find Again, or run "ProdCaptain: Find the prodcaptain Binary Again"`,
-      };
+      return { status: 'mismatch', binary: f.binary, message: tooOld(f.binary, version) };
     }
     return { status: 'ok', binary: f.binary, version };
   } catch (e) {

@@ -6,7 +6,7 @@ import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import * as vscode from 'vscode';
 import { match, Refusal, request, Request, toArgv } from './commandTable';
-import { locate, Located } from './binary';
+import { homeLacksFields, locate, Located, tooOld } from './binary';
 import { coalesce } from './coalesce';
 import { PanelManager, VIEW_TYPE } from './panel';
 import { parseRoute, Screen, TerminalSpec, terminalSpec } from './router';
@@ -57,6 +57,10 @@ class Shim implements Api {
   private readonly homeRead = new vscode.EventEmitter<number>();
   private homeReads = 0;
   private homeReadsDone = 0;
+  /** The version of the binary in use, as `version --json` gave it. */
+  private version = '';
+  /** Whether the too-old fix is on screen, so a refused Home shows it once. */
+  private fixShown = false;
   readonly onDidRefreshRun = this.runRefreshed.event;
   readonly onWatchLine = this.watchLines.event;
   readonly onDidReadHome = this.homeRead.event;
@@ -150,6 +154,7 @@ class Shim implements Api {
         return found;
       }
       this.log(`using ${found.binary} (prodcaptain ${found.version})`);
+      this.version = found.version;
       this.runner = new Runner({ binary: found.binary, cwd: () => this.cwd() });
       this.watch = new WatchSupervisor({
         binary: found.binary,
@@ -224,8 +229,36 @@ class Shim implements Api {
     return this.runner;
   }
 
-  read(r: Request): Promise<Envelope> {
-    return this.requireRunner().run(r);
+  /**
+   * Reads r. A Home that lacks a field the webview reads is refused, never
+   * drawn: its prodcaptain is older than this extension, though its Home failed,
+   * and so passed, when it was looked for.
+   */
+  async read(r: Request): Promise<Envelope> {
+    const runner = this.requireRunner();
+    const env = await runner.run(r);
+    const old = r.spec.id === 'home' ? this.oldHome(runner, env) : undefined;
+    if (old) {
+      throw new CommandFailure(old);
+    }
+    return env;
+  }
+
+  /**
+   * The too-old message when env is a successful Home that lacks a field the
+   * webview reads; its fix is shown, once while it is on screen.
+   */
+  private oldHome(runner: Runner, env: Envelope): string | undefined {
+    if (env.error || !homeLacksFields(env.result)) {
+      return undefined;
+    }
+    const message = tooOld(runner.binary, this.version);
+    this.log(message);
+    if (!this.fixShown) {
+      this.fixShown = true;
+      void this.showFix(message).finally(() => (this.fixShown = false));
+    }
+    return message;
   }
 
   get homeReadsStarted(): number {
@@ -252,8 +285,8 @@ class Shim implements Api {
     let message: string | undefined;
     try {
       const env = await runner.run(request('home'));
-      home = env.result as HomeSnapshot | undefined;
-      message = env.error?.message;
+      message = env.error?.message ?? this.oldHome(runner, env);
+      home = message === undefined ? (env.result as HomeSnapshot | undefined) : undefined;
     } catch (e) {
       message = (e as Error).message;
       this.log(`home failed: ${message}`);
