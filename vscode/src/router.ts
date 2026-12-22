@@ -166,8 +166,9 @@ export function parseMessage(raw: unknown): WebviewMessage {
 export function snapshotRequest(route: Route): Request {
   switch (route.screen) {
     case 'home':
-    case 'start':
       return request('home');
+    case 'start':
+      return request('home-readiness');
     case 'journeys':
       return route.runId === undefined ? request('home') : request('status-graph', { run: route.runId });
     case 'settings':

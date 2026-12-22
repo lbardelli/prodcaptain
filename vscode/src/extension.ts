@@ -62,6 +62,7 @@ interface GateDoc {
   name: string;
   file: string;
   open: 'diff' | 'file';
+  /** The document's text at the manifest's base commit: '' for a new one; absent when Go can't read it. */
   base?: string;
 }
 
@@ -139,6 +140,7 @@ class Shim implements Api {
     this.sidebar = new Sidebar(context.extensionUri, {
       handle: (msg, post) => this.sidebarMessage(msg, post),
       log: (m) => this.log(m),
+      loaded: () => void this.refreshHome(),
     });
   }
 
@@ -326,7 +328,7 @@ class Shim implements Api {
   async read(r: Request): Promise<Envelope> {
     const runner = this.requireRunner();
     const env = await runner.run(r);
-    const old = r.spec.id === 'home' ? this.oldHome(runner, env) : undefined;
+    const old = r.spec.id === 'home' || r.spec.id === 'home-readiness' ? this.oldHome(runner, env) : undefined;
     if (old) {
       throw new CommandFailure(old);
     }
@@ -477,7 +479,8 @@ class Shim implements Api {
    * Opens a document the contracts gate of the run lists, as `status
    * --graph` gives it now: a changed or new document in the diff editor,
    * against its text at the manifest's base commit; any other in the editor.
-   * A path the gate doesn't list is refused.
+   * A path the gate doesn't list is refused, and so is a diff without the
+   * base text, which would show the whole document as new.
    */
   async openDoc(runId: string, path: string): Promise<'diff' | 'file'> {
     const env = await this.read(request('status-graph', { run: runId }));
@@ -494,8 +497,11 @@ class Shim implements Api {
       await vscode.window.showTextDocument(file, { preview: true });
       return 'file';
     }
+    if (typeof doc.base !== 'string') {
+      throw new Refusal(`the gate of run ${runId} gives no base text for ${path} to diff against`);
+    }
     const base = vscode.Uri.from({ scheme: BASE_SCHEME, path: `/${doc.path}`, query: `run=${runId}&n=${++this.baseCount}` });
-    this.bases.set(base.toString(), doc.base ?? '');
+    this.bases.set(base.toString(), doc.base);
     while (this.bases.size > 50) {
       this.bases.delete(this.bases.keys().next().value as string);
     }

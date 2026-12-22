@@ -45,6 +45,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: 'version', parts: [lit('version')] },
   { id: 'doctor', parts: [lit('doctor')] },
   { id: 'home', parts: [lit('home')] },
+  // Home with the whole Ready to start list, sign-ins included, for Start a run.
+  { id: 'home-readiness', parts: [lit('home'), lit('--readiness')] },
   { id: 'runs', parts: [lit('runs')] },
   { id: 'status-graph', parts: [lit('status'), word('run'), lit('--graph')] },
   { id: 'config-get', parts: [lit('config'), lit('get')] },

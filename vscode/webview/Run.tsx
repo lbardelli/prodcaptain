@@ -71,7 +71,7 @@ export function Run({ view, send: post, host, narrow }: { view: RunView; send: S
               Open the journey builder
             </button>
           ) : null}
-          <RunControls view={view} node={node} pending={pending} send={send} />
+          <RunControls view={view} pending={pending} send={send} />
         </div>
       </header>
       <NextStepBar next={view.next_step} onMain={onMain} mainDisabled={pending && !!main && !PLACES[main.id]} short={narrow} />
@@ -113,11 +113,18 @@ function currentStep(view: RunView): string | undefined {
   return at && view.graph.nodes.some((n) => n.id === at) ? at : undefined;
 }
 
-/** The run's controls: Stop beside More actions, the others in the menu. */
+/**
+ * The run's controls (architecture, The layout): Stop and Abandon in the
+ * header while the run allows them, beside More actions, which holds the
+ * others, and Stop and Abandon while the run doesn't allow them, with why.
+ */
+const HEADER_ACTIONS: [string, string][] = [
+  ['stop', 'Stop'],
+  ['abandon', 'Abandon…'],
+];
 const MENU_ACTIONS: [string, string][] = [
   ['resume', 'Resume'],
   ['rerun', 'Re-run'],
-  ['abandon', 'Abandon…'],
   ['delete', 'Delete…'],
 ];
 /** The actions that ask once more before they run: what each asks, and its yes. */
@@ -133,14 +140,16 @@ const CONFIRMS: Record<string, { title: string; body: string; yes: string }> = {
 const PARK_ACTIONS = ['approve', 'answer'];
 
 /**
- * The run's controls and the picked step's. A button is enabled only while
- * Go lists its action and no earlier one of this screen waits for its
- * outcome, and it sends exactly that action's argv. One Go doesn't allow now
- * is disabled, and says when it becomes available.
+ * The run's controls. A button is enabled only while Go lists its action and
+ * no earlier one of this screen waits for its outcome, and it sends exactly
+ * that action's argv. One Go doesn't allow now is disabled, and says when it
+ * becomes available. More actions also opens resuming on another role,
+ * provider, model or account.
  */
-export function RunControls({ view, node, pending, send }: { view: RunView; node?: GraphNode; pending: boolean; send: Send }) {
+export function RunControls({ view, pending, send }: { view: RunView; pending: boolean; send: Send }) {
   const [confirming, setConfirming] = useState<Action>();
   const [open, setOpen] = useState(false);
+  const [overrides, setOverrides] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
   // The menu closes on Escape, and on a click anywhere outside it.
   useEffect(() => {
@@ -182,41 +191,68 @@ export function RunControls({ view, node, pending, send }: { view: RunView; node
       </div>
     );
   };
-  const known = ['stop', ...MENU_ACTIONS.map(([id]) => id), ...PARK_ACTIONS];
+  const known = [...HEADER_ACTIONS, ...MENU_ACTIONS].map(([id]) => id).concat(PARK_ACTIONS);
   const others = view.allowed.filter((a) => !known.includes(a.id));
-  const rerunStep = node?.actions.find((a) => a.id === 'resume_from');
-  const stop = allowed('stop');
+  const resume = allowed('resume');
   return (
     <div className="run-controls">
-      {stop ? (
-        <button className="action-stop" data-action="stop" disabled={pending} onClick={() => send(stop.argv)}>
-          Stop
-        </button>
-      ) : null}
+      {HEADER_ACTIONS.map(([id, label]) => {
+        const a = allowed(id);
+        return a ? (
+          <button key={id} className={`action-${id}${id === 'abandon' ? ' danger' : ''}`} data-action={id} disabled={pending} onClick={() => run(a)}>
+            {label}
+          </button>
+        ) : null;
+      })}
       <div className="more-actions" ref={menu}>
         <button className="more" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
           More actions ▾
         </button>
         {open ? (
           <div className="menu" role="menu">
-            {stop ? null : item(['stop', 'Stop'])}
+            {HEADER_ACTIONS.filter(([id]) => !allowed(id)).map(item)}
             {MENU_ACTIONS.map(item)}
-            {others.map((a) => item([a.id, a.id]))}
-            {node ? (
+            {resume?.params ? (
               <div>
-                <GatedButton
-                  id="resume_from"
-                  label={`Re-run ${node.label} from here`}
-                  allowed={!!rerunStep}
-                  why="Only a read-only step can be re-run."
+                <button
+                  className="resume-overrides"
+                  data-action="resume-with"
                   disabled={pending}
-                  onClick={() => rerunStep && run(rerunStep)}
-                />
+                  onClick={() => {
+                    setOpen(false);
+                    setOverrides(true);
+                  }}
+                >
+                  Resume on another role, model or account…
+                </button>
               </div>
             ) : null}
+            {others.map((a) => item([a.id, a.id]))}
           </div>
         ) : null}
       </div>
+      {overrides && resume?.params ? (
+        <section className="resume-with" aria-label="Resume on another role, provider, model or account">
+          <h3>Resume on another role, provider, model or account</h3>
+          <p className="helper">
+            A role alone runs the step the run is at as that role. A provider or a model needs a role, and changes that role from the step the run is at on,
+            whichever role that step runs as. An account applies to that step and to its provider&apos;s later steps.
+          </p>
+          <ParamsForm
+            params={resume.params}
+            action={resume.id}
+            label="Resume with these"
+            disabled={pending}
+            onSubmit={(values) => {
+              setOverrides(false);
+              send(resume.argv, values);
+            }}
+          />
+          <button className="keep" onClick={() => setOverrides(false)}>
+            Cancel
+          </button>
+        </section>
+      ) : null}
       {confirming ? (
         <ConfirmDialog
           {...CONFIRMS[confirming.id]}
@@ -372,11 +408,11 @@ function duration(ms: number): string {
 /**
  * This step: what the picked step is and how its last run went; at the step
  * the run waits at, the documents to approve or the question to answer; and
- * resuming on another role, provider, model or account.
+ * re-running the run from it.
  */
 function ThisStep({ view, node, pending, send, host }: { view: RunView; node: GraphNode; pending: boolean; send: Send; host: Host }) {
   const { agent, last_run: last } = node;
-  const resume = view.allowed.find((a) => a.id === 'resume');
+  const rerunStep = node.actions.find((a) => a.id === 'resume_from');
   const parked = node.id === view.park?.step;
   const facts: [string, string | undefined][] = [
     ['Status', node.card.status],
@@ -418,17 +454,16 @@ function ThisStep({ view, node, pending, send, host }: { view: RunView; node: Gr
           </dd>
         </div>
       </dl>
-      {resume?.params ? (
-        <details className="resume-with">
-          <summary>Resume on another role, provider, model or account</summary>
-          <p className="helper">
-            A role alone runs the step the run is at as that role. A provider or a model needs a role, and changes that role from the step the run is at on,
-            whichever role that step runs as. An account applies to that step and to its provider&apos;s later steps. Which step you picked makes no
-            difference.
-          </p>
-          <ParamsForm params={resume.params} action={resume.id} label="Resume with these" disabled={pending} onSubmit={(values) => send(resume.argv, values)} />
-        </details>
-      ) : null}
+      <div className="step-actions">
+        <GatedButton
+          id="resume_from"
+          label={`Re-run ${node.label} from here`}
+          allowed={!!rerunStep}
+          why="Only a read-only step can be re-run."
+          disabled={pending}
+          onClick={() => rerunStep && send(rerunStep.argv)}
+        />
+      </div>
     </div>
   );
 }
@@ -484,6 +519,7 @@ function GatePanel(props: { runId: string; gate: GateView; main?: MainAction; pe
               <div className="row-main">
                 <strong>{d.name}</strong>
                 <span className="quiet mono">{d.path}</span>
+                {d.note ? <span className="doc-note quiet">{d.note}</span> : null}
               </div>
               <span className={`doc-change-${d.change}`}>{CHANGES[d.change] ?? d.change}</span>
               {host ? (

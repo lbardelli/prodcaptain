@@ -40,6 +40,12 @@ export interface HomeSnapshot {
 export interface SidebarHost {
   handle(msg: WebviewMessage, post: (m: unknown) => Thenable<boolean>): Promise<void>;
   log(message: string): void;
+  /**
+   * The webview has loaded, as it does each time the view becomes visible
+   * again: the host reads Home afresh, since a stopped watch may have left
+   * the last one old.
+   */
+  loaded(): void;
 }
 
 export class Sidebar implements vscode.WebviewViewProvider {
@@ -133,6 +139,7 @@ export class Sidebar implements vscode.WebviewViewProvider {
       throw e;
     }
     if (msg.type === 'ready') {
+      this.host.loaded();
       await this.postHome();
       if (this.route) {
         await this.post({ type: 'route', route: this.route });

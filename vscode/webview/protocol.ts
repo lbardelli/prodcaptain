@@ -165,8 +165,8 @@ export interface ReadinessItem {
   id: string;
   label: string;
   status: string;
-  fix?: string;
-  action?: string[];
+  /** Every problem the check found, each with its fix. */
+  problems: Problem[];
 }
 
 /** `prodcaptain home --json`. */
@@ -224,6 +224,8 @@ export interface GateDoc {
   file: string;
   open: 'diff' | 'file';
   base?: string;
+  /** Why a changed document opens without its diff. */
+  note?: string;
 }
 
 /** The contracts gate a run waits at (J8.9). */

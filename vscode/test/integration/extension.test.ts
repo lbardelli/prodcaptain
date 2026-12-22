@@ -450,6 +450,12 @@ describe('extension against a real prodcaptain', function () {
     const home = await until(() => a.sidebar.posted.find((m) => (m as { type?: string }).type === 'home'), 30000, "the sidebar's Home");
     assert.ok((home as { home?: unknown }).home, JSON.stringify(home).slice(0, 200));
     assert.match(a.sidebar.view!.webview.html, /<body data-view="sidebar">/);
+    // Each load of the webview, as when the view is shown again, reads Home
+    // afresh: a stopped watch may have left the last read old.
+    await idle(a);
+    const started = a.homeReadsStarted;
+    await a.sidebar.receive({ type: 'ready' });
+    await until(() => a.homeReadsFinished > started && a.homeReadsStarted > started, 30000, 'a Home read after the load');
     await a.sidebar.receive({ type: 'navigate', route: { screen: 'settings' } });
     assert.deepEqual(a.panel.current, { screen: 'settings' });
     // A message the router refuses runs nothing.
@@ -457,7 +463,7 @@ describe('extension against a real prodcaptain', function () {
     assert.equal((a.sidebar.posted.at(-1) as { type: string }).type, 'refused');
   });
 
-  it("opens a gate document in the editor: a changed one as a diff against the manifest's base, and refuses a path the gate doesn't list", async () => {
+  it("opens a gate document in the editor: a changed one as a diff against the manifest's base, and refuses a path the gate doesn't list or a diff without its base", async () => {
     const a = await api();
     await a.ready();
     const read = (a as unknown as { read: (r: Request) => Promise<Envelope> }).read;
@@ -466,6 +472,8 @@ describe('extension against a real prodcaptain', function () {
       documents: [
         { path: 'docs/architecture.md', name: 'architecture.md', file, open: 'diff', base: 'the base text\n' },
         { path: 'docs/journeys.md', name: 'journeys.md', file, open: 'file' },
+        // A diff Go gives no base text for would show the document as new.
+        { path: 'docs/nobase.md', name: 'nobase.md', file, open: 'diff' },
       ],
     };
     (a as unknown as { read: unknown }).read = () => Promise.resolve({ v: 1, result: { gate } });
@@ -478,6 +486,7 @@ describe('extension against a real prodcaptain', function () {
       assert.equal(tab.modified.fsPath, file);
       assert.equal(await a.openDoc('r1', 'docs/journeys.md'), 'file');
       await assert.rejects(a.openDoc('r1', 'docs/elsewhere.md'), /lists no document docs\/elsewhere\.md/);
+      await assert.rejects(a.openDoc('r1', 'docs/nobase.md'), /gives no base text for docs\/nobase\.md/);
     } finally {
       (a as unknown as { read: unknown }).read = read;
       await vscode.commands.executeCommand('workbench.action.closeAllEditors');

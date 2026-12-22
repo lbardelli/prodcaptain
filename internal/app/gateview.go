@@ -40,8 +40,9 @@ const (
 )
 
 // gateDoc is one document the gate lists. File is its path on disk, which
-// Open diff shows on the right; Open is "diff" when it has a change to show,
-// else "file".
+// Open diff shows on the right; Open is "diff" only when Base holds its real
+// text at the manifest's base commit (empty for a new one), else "file", and
+// Note then says why a changed one opens without its diff.
 type gateDoc struct {
 	Path   string  `json:"path"`
 	Name   string  `json:"name"`
@@ -51,7 +52,11 @@ type gateDoc struct {
 	File   string  `json:"file"`
 	Open   string  `json:"open"`
 	Base   *string `json:"base,omitempty"`
+	Note   string  `json:"note,omitempty"`
 }
+
+// noBase is the note of a changed document whose base text can't be read.
+const noBase = "Its version before this run can't be read, so this opens the current text, not a diff."
 
 // maxBase is the most of a document's base text the gate view carries.
 const maxBase = 1 << 20
@@ -59,7 +64,7 @@ const maxBase = 1 << 20
 // gateViewOf is the gate view of a run parked at the contracts gate; nil for
 // any other run. The base commit comes from the manifest the gate names; a
 // manifest or a base that can't be read leaves the documents without their
-// base text, and a changed one is then shown as changed.
+// base text, and a changed one then opens as a file, with the reason.
 func gateViewOf(info runs.Info, allowed []action) *gateView {
 	docs := gateParkDocs(info.Park)
 	if docs == nil {
@@ -103,9 +108,11 @@ func gateViewOf(info runs.Info, allowed []action) *gateView {
 		changed, _ := d["changed"].(bool)
 		doc := gateDoc{Path: p, Name: docName(p), Role: str(d, "role"), Kind: docReference, Change: docUnchanged, File: filepath.Join(worktree, filepath.FromSlash(p)), Open: "file"}
 		if changed {
-			doc.Kind, doc.Change, doc.Open = docContract, docChanged, "diff"
+			doc.Kind, doc.Change, doc.Note = docContract, docChanged, noBase
 			if g.BaseGitSHA != "" {
-				doc.Change, doc.Base = baseOf(ctx, git, g.BaseGitSHA, p)
+				if change, base, ok := baseOf(ctx, git, g.BaseGitSHA, p); ok {
+					doc.Change, doc.Base, doc.Open, doc.Note = change, base, "diff", ""
+				}
 			}
 		}
 		g.Documents = append(g.Documents, doc)
@@ -113,22 +120,27 @@ func gateViewOf(info runs.Info, allowed []action) *gateView {
 	return g
 }
 
-// baseOf is a changed document's change and its text at the commit base: new,
-// with an empty base, when base doesn't hold it; changed otherwise, with no
-// base when it is too long to carry or can't be read.
-func baseOf(ctx context.Context, git gitx.Repo, base, p string) (string, *string) {
-	object := base + ":" + p
-	if _, err := git.Run(ctx, "cat-file", "-e", object); err != nil {
-		empty := ""
-		return docNew, &empty
+// baseOf is a changed document's change and its text at the commit base:
+// new, with an empty base, only when git lists no such path in base; changed,
+// with its text, otherwise. ok is false when git can't tell, or the text is
+// too long to carry or can't be read.
+func baseOf(ctx context.Context, git gitx.Repo, base, p string) (change string, text *string, ok bool) {
+	listed, err := git.Run(ctx, "ls-tree", "--full-tree", base, "--", p)
+	if err != nil {
+		return "", nil, false
 	}
+	if strings.TrimSpace(listed) == "" {
+		empty := ""
+		return docNew, &empty, true
+	}
+	object := base + ":" + p
 	size, err := git.Run(ctx, "cat-file", "-s", object)
 	if err != nil || len(strings.TrimSpace(size)) > 7 { // over 9,999,999 bytes
-		return docChanged, nil
+		return "", nil, false
 	}
-	text, err := git.Run(ctx, "cat-file", "blob", object)
-	if err != nil || len(text) > maxBase {
-		return docChanged, nil
+	blob, err := git.Run(ctx, "cat-file", "blob", object)
+	if err != nil || len(blob) > maxBase {
+		return "", nil, false
 	}
-	return docChanged, &text
+	return docChanged, &blob, true
 }

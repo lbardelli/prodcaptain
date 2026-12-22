@@ -89,12 +89,20 @@ describe('the Run screen against a real run', function () {
    * Stop is beside More actions while the run allows it; the others are in
    * the menu. Abandon asks first.
    */
-  async function click(place: 'menu' | 'main', action: string): Promise<void> {
+  /**
+   * Runs action from the next-step bar, or from the run's controls where the
+   * layout puts it: Stop and Abandon in the header while the run allows them,
+   * re-running from a step on This step, the others under More actions.
+   */
+  async function click(place: 'controls' | 'main', action: string): Promise<void> {
     const before = launches();
+    const header = page.locator(`.run-header .run-controls > [data-action="${action}"]`);
     if (place === 'main') {
       await page.locator(`.next-step .main-action[data-main="${action}"]`).click();
-    } else if (action === 'stop') {
-      await page.locator('.run-header button.action-stop[data-action="stop"]').click();
+    } else if (action === 'resume_from') {
+      await page.locator('.this-step .step-actions [data-action="resume_from"]').click();
+    } else if (await header.count()) {
+      await header.click();
     } else {
       await openMenu();
       await page.locator(`.run-header .menu [data-action="${action}"]`).click();
@@ -135,9 +143,9 @@ describe('the Run screen against a real run', function () {
     assert.equal(await page.locator('.react-flow__node').first().evaluate((n) => getComputedStyle(n).position), 'absolute');
 
     // Each control from the menu, then the ones the next-step bar offers as its main action.
-    for (const place of ['menu', 'main'] as const) {
+    for (const place of ['controls', 'main'] as const) {
       await pick(DRAFT);
-      await click('menu', 'stop');
+      await click('controls', 'stop');
       let view = await shows(id, 'stopped');
       assert.equal(view.step, DRAFT);
       const composed = prompts(view);
@@ -145,17 +153,17 @@ describe('the Run screen against a real run', function () {
       await click(place, 'resume');
       view = await shows(id, 'running');
       assert.equal(prompts(view), composed, 'resume runs only the incomplete step again');
-      await click('menu', 'stop');
+      await click('controls', 'stop');
       await shows(id, 'stopped');
 
       await pick(DRAFT);
-      await click('menu', 'resume_from');
+      await click('controls', 'resume_from');
       view = await shows(id, 'running');
       assert.equal(prompts(view), composed + 1, 're-running the step makes its inputs again');
-      await click('menu', 'stop');
+      await click('controls', 'stop');
       await shows(id, 'stopped');
 
-      await click('menu', 'abandon');
+      await click('controls', 'abandon');
       await shows(id, 'abandoned');
       await openMenu();
       assert.equal(await page.locator('.run-header .menu [data-action="resume"]').isDisabled(), true, 'an abandoned run is closed');
@@ -174,19 +182,20 @@ describe('the Run screen against a real run', function () {
       assert.equal((await shows(next, 'running')).parent, id);
       id = next;
     }
-    await click('menu', 'stop');
+    await click('controls', 'stop');
     await shows(id, 'stopped');
   });
 
-  it("runControls: Resume with a role's model changed, from This step", async () => {
+  it("runControls: Resume with a role's model changed, from More actions", async () => {
     // Long enough that the step on the canvas has no room for all of it.
     const model = 'claude-opus-5-5-with-a-long-name-20261221';
     const id = await launch();
-    await click('menu', 'stop');
+    await click('controls', 'stop');
     await shows(id, 'stopped');
     await pick(DRAFT);
-    await page.locator('.resume-with summary').click();
-    const form = page.locator('.resume-with form');
+    await openMenu();
+    await page.locator('.run-header .menu [data-action="resume-with"]').click();
+    const form = page.locator('.run-header .resume-with form');
     await form.locator('select[name="role"]').selectOption('drafter');
     await form.locator('input[name="model"]').fill(model);
     const before = launches();
@@ -206,9 +215,9 @@ describe('the Run screen against a real run', function () {
       return [...el.querySelectorAll('.step-name, .step-who, .step-status')].filter((b) => b.getBoundingClientRect().right > right + 0.5).map((b) => b.textContent);
     });
     assert.deepEqual(outside, [], 'text past the card');
-    await click('menu', 'stop');
+    await click('controls', 'stop');
     await shows(id, 'stopped');
-    await click('menu', 'abandon');
+    await click('controls', 'abandon');
     await shows(id, 'abandoned');
   });
 
@@ -216,7 +225,7 @@ describe('the Run screen against a real run', function () {
     const step = 'interactive/implement';
     const id = await start('project-intake', 'interactive');
     await shows(id, 'terminal');
-    for (const place of ['main', 'menu'] as const) {
+    for (const place of ['main', 'controls'] as const) {
       await pick(step);
       const before = launches();
       const opened = new Promise<vscode.Terminal>((resolve) => {
@@ -237,7 +246,7 @@ describe('the Run screen against a real run', function () {
       assert.equal((await status(id)).step, step);
       await until(async () => page.locator('.next-step .main-action[data-main="resume"]').isEnabled(), 30000, 'Open terminal to be enabled again');
     }
-    await click('menu', 'abandon');
+    await click('controls', 'abandon');
     await shows(id, 'abandoned');
   });
 

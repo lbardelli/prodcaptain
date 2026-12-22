@@ -181,6 +181,10 @@ input, select, textarea {
 .gate-docs { border: 1px solid var(--pc-line); border-radius: var(--pc-radius-card); }
 .gate-docs > li { display: flex; align-items: center; gap: var(--pc-space-3); padding: var(--pc-space-3) var(--pc-space-4); }
 .gate-docs > li + li { border-top: 1px solid var(--pc-line); }
+.gate-docs .doc-note { font: var(--pc-helper); }
+.ready-problem { display: flex; align-items: center; gap: var(--pc-space-2); flex-wrap: wrap; }
+.run-header .resume-with { flex-basis: 100%; border: 1px solid var(--pc-line); border-radius: var(--pc-radius-card); padding: var(--pc-space-4); }
+.this-step .step-actions { margin-top: var(--pc-space-4); }
 .doc-change-changed, .doc-change-new { color: var(--pc-accent); }
 .doc-change-unchanged { color: var(--pc-text-quiet); }
 .gate-diff { max-height: 40vh; overflow: auto; white-space: pre; }

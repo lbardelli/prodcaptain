@@ -1,0 +1,2130 @@
+{
+  "v": 1,
+  "result": {
+    "project": {
+      "id": "sample",
+      "worktree": "/fixture/sample",
+      "repo": "example/sample",
+      "base_branch": "main"
+    },
+    "progress": {
+      "runs": 14,
+      "by_status": {
+        "abandoned": 1,
+        "approval": 1,
+        "blocked": 1,
+        "completed": 1,
+        "failed": 2,
+        "form": 2,
+        "interrupted": 1,
+        "quota": 1,
+        "running": 1,
+        "stopped": 2,
+        "terminal": 1
+      },
+      "by_workflow": {
+        "develop-issue": {
+          "abandoned": 1,
+          "approval": 1,
+          "blocked": 1,
+          "completed": 1,
+          "failed": 1,
+          "form": 1,
+          "interrupted": 1,
+          "quota": 1,
+          "running": 1,
+          "stopped": 1
+        },
+        "interactive-flow": {
+          "failed": 1,
+          "stopped": 1,
+          "terminal": 1
+        },
+        "journey-builder": {
+          "form": 1
+        }
+      }
+    },
+    "journeys": {
+      "document": "docs/journeys.md",
+      "list": [
+        {
+          "id": "J1",
+          "title": "Configure a project",
+          "steps": [
+            {
+              "id": "J1.1",
+              "step": "Create the profile",
+              "priority": "must"
+            },
+            {
+              "id": "J1.2",
+              "step": "Check the setup",
+              "priority": "must"
+            }
+          ],
+          "cited_by": []
+        },
+        {
+          "id": "J5",
+          "title": "Recover",
+          "steps": [
+            {
+              "id": "J5.1",
+              "step": "See the run's state and the actions it allows",
+              "priority": "must"
+            }
+          ],
+          "cited_by": []
+        }
+      ],
+      "approval": {
+        "state": "not_approved",
+        "sha256": "bd6ee7e43a8ec6a538910685d47b45b99cc7eb7adf42295558bb34eec782c00b"
+      },
+      "citations_problem": "gh could not read repos/example/sample/issues?state=all&per_page=100: invalid character 'g' looking for beginning of value",
+      "builder": {
+        "run_id": "run-journeys",
+        "status": "form"
+      }
+    },
+    "design_backlog": {
+      "design": {
+        "workflows": [
+          "journey-builder",
+          "feature-intake",
+          "standard-design",
+          "architecture-design"
+        ],
+        "runs": 1,
+        "by_status": {
+          "form": 1
+        }
+      },
+      "backlog": {
+        "workflows": [
+          "plan-to-issues"
+        ],
+        "runs": 0,
+        "by_status": {}
+      },
+      "issues": {},
+      "cards": [
+        "feature-intake",
+        "plan-to-issues"
+      ]
+    },
+    "workflows": [
+      {
+        "name": "develop-issue",
+        "file": "workflows/develop-issue-v1.0.yaml",
+        "description": "Deliver one GitHub issue (J3). The run claims the worktree, checks its prerequisites and the issue's contracts, and puts the worktree on the issue's branch. The implementer runs develop-gh between the git-move guards; the required checks then run, with up to budgets.check_repair repairs. ProdCaptain commits, pushes and opens the pull request, and the review cycle reviews, challenges, remediates and verifies it. The run ends with the readiness comment on the pull request and the summary.",
+        "params": [
+          {
+            "name": "issue"
+          }
+        ],
+        "prerequisites": [
+          "platform",
+          "tool.git",
+          "tool.gh",
+          "profiles"
+        ],
+        "checks": [
+          {
+            "id": "platform",
+            "status": "ok",
+            "summary": "macOS on Apple silicon (darwin/arm64)",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "status": "ok",
+            "summary": "git version 2.50.1 at /fixture/bin-with-claude/git",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin-with-claude/git",
+              "version": "git version 2.50.1"
+            }
+          },
+          {
+            "id": "tool.gh",
+            "status": "ok",
+            "summary": "gh version 2.107.0 at /fixture/bin-with-claude/gh",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin-with-claude/gh",
+              "version": "gh version 2.107.0"
+            }
+          },
+          {
+            "id": "profiles",
+            "status": "ok",
+            "summary": "1 valid, each worktree present",
+            "problems": []
+          }
+        ],
+        "ready": true,
+        "actions": [
+          {
+            "id": "run",
+            "argv": [
+              "run",
+              "develop-issue"
+            ],
+            "params": [
+              {
+                "name": "issue",
+                "required": true,
+                "pick": "issues",
+                "format": "number",
+                "hint": "Type an issue number, like 62."
+              }
+            ]
+          }
+        ],
+        "title": "Develop an issue",
+        "summary": "Implements one GitHub issue, checks it, has it reviewed and opens a pull request.",
+        "readiness": [
+          {
+            "id": "project",
+            "label": "Project profile found",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "platform",
+            "label": "This Mac can run ProdCaptain",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "label": "git is installed",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "tool.gh",
+            "label": "gh is installed",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "profiles",
+            "label": "Project profiles are valid",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "gh.auth",
+            "label": "GitHub is connected",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "accounts.signin",
+            "label": "Your agent accounts are signed in",
+            "status": "problem",
+            "problems": [
+              {
+                "message": "claude 1: Claude Code is not signed in with a Claude subscription (`claude auth status` exited 1, authMethod none)",
+                "fix": "prodcaptain account login claude 1",
+                "action": [
+                  "account",
+                  "login",
+                  "claude",
+                  "1"
+                ]
+              }
+            ]
+          }
+        ],
+        "start": "Start"
+      },
+      {
+        "name": "feature-intake",
+        "file": "workflows/feature-intake-v1.0.yaml",
+        "description": "Design a capability, from a goal typed in the launch form or an open issue picked there (J2). A read-only drafter drafts a feature brief with the feature-intake skill, which recommends a path. While it recommends research first, a research pass writes one research document and the brief is drafted again, within budgets.research (default 3, ceiling 5); a budget spent with research still recommended fails the run, whatever path the launch form preset. The run then follows the path: the recommendation, or the preset. On the direct path, ProdCaptain drafts one issue from the brief, with the brief's acceptance criteria and the guide-review criterion, linking the source issue, and publishes it through publish.validate and publish.issues. The architecture and standard design paths run architecture-design or standard-design from the brief: research, the contract-doc update (with solution-architecture first on the architecture path), the contracts gate, then the plan and its independent review, and plan-to-issues with no pause once the review passes.",
+        "params": [
+          {
+            "name": "goal",
+            "required": false
+          },
+          {
+            "name": "issue",
+            "required": false
+          },
+          {
+            "name": "path",
+            "required": false,
+            "default": "auto"
+          }
+        ],
+        "prerequisites": [
+          "platform",
+          "tool.git",
+          "tool.gh",
+          "profiles"
+        ],
+        "checks": [
+          {
+            "id": "platform",
+            "status": "ok",
+            "summary": "macOS on Apple silicon (darwin/arm64)",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "status": "ok",
+            "summary": "git version 2.50.1 at /fixture/bin-with-claude/git",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin-with-claude/git",
+              "version": "git version 2.50.1"
+            }
+          },
+          {
+            "id": "tool.gh",
+            "status": "ok",
+            "summary": "gh version 2.107.0 at /fixture/bin-with-claude/gh",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin-with-claude/gh",
+              "version": "gh version 2.107.0"
+            }
+          },
+          {
+            "id": "profiles",
+            "status": "ok",
+            "summary": "1 valid, each worktree present",
+            "problems": []
+          }
+        ],
+        "ready": true,
+        "actions": [
+          {
+            "id": "run",
+            "argv": [
+              "run",
+              "feature-intake"
+            ],
+            "params": [
+              {
+                "name": "goal",
+                "required": false
+              },
+              {
+                "name": "issue",
+                "required": false,
+                "pick": "issues",
+                "format": "number",
+                "hint": "Type an issue number, like 62."
+              },
+              {
+                "name": "path",
+                "required": false,
+                "default": "auto",
+                "choices": [
+                  "auto",
+                  "architecture",
+                  "standard_design",
+                  "direct",
+                  "stop"
+                ]
+              }
+            ]
+          }
+        ],
+        "title": "Plan a new feature",
+        "summary": "Drafts a feature brief from a goal or an issue, designs it, and gets its contracts approved.",
+        "readiness": [
+          {
+            "id": "project",
+            "label": "Project profile found",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "platform",
+            "label": "This Mac can run ProdCaptain",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "label": "git is installed",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "tool.gh",
+            "label": "gh is installed",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "profiles",
+            "label": "Project profiles are valid",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "gh.auth",
+            "label": "GitHub is connected",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "accounts.signin",
+            "label": "Your agent accounts are signed in",
+            "status": "problem",
+            "problems": [
+              {
+                "message": "claude 1: Claude Code is not signed in with a Claude subscription (`claude auth status` exited 1, authMethod none)",
+                "fix": "prodcaptain account login claude 1",
+                "action": [
+                  "account",
+                  "login",
+                  "claude",
+                  "1"
+                ]
+              }
+            ]
+          }
+        ],
+        "start": "Start"
+      },
+      {
+        "name": "journey-builder",
+        "file": "workflows/journey-builder-v1.0.yaml",
+        "description": "Write the project's user journeys through guided questions (J9). Go sets the order: personas first, then each persona's goals, then a journey for each goal (what starts it, the steps, the decisions, what can go wrong, what success looks like). Each turn, a fresh read-only designer phrases the next question and suggests answers, ProdCaptain renders the journey graph, and the run asks the operator. A suggestion enters the document only when picked, and \"Don't know\", or a slot still empty at Done, becomes an open question. At Done, ProdCaptain writes the journeys document and journeys.json beside it; then the contracts gate opens, and its approval opens a docs pull request. With setup=true, from project inception or onboarding, Done only writes the document, and the setup's own gate approves it.",
+        "params": [
+          {
+            "name": "setup",
+            "required": false,
+            "default": "false"
+          }
+        ],
+        "prerequisites": [
+          "platform",
+          "tool.git",
+          "profiles"
+        ],
+        "checks": [
+          {
+            "id": "platform",
+            "status": "ok",
+            "summary": "macOS on Apple silicon (darwin/arm64)",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "status": "ok",
+            "summary": "git version 2.50.1 at /fixture/bin-with-claude/git",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin-with-claude/git",
+              "version": "git version 2.50.1"
+            }
+          },
+          {
+            "id": "profiles",
+            "status": "ok",
+            "summary": "1 valid, each worktree present",
+            "problems": []
+          }
+        ],
+        "ready": true,
+        "actions": [
+          {
+            "id": "run",
+            "argv": [
+              "run",
+              "journey-builder"
+            ],
+            "params": [
+              {
+                "name": "setup",
+                "required": false,
+                "default": "false"
+              }
+            ]
+          }
+        ],
+        "title": "Map user journeys",
+        "summary": "Writes the project's user journeys through guided questions.",
+        "readiness": [
+          {
+            "id": "project",
+            "label": "Project profile found",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "platform",
+            "label": "This Mac can run ProdCaptain",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "label": "git is installed",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "profiles",
+            "label": "Project profiles are valid",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "gh.auth",
+            "label": "GitHub is connected",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "accounts.signin",
+            "label": "Your agent accounts are signed in",
+            "status": "problem",
+            "problems": [
+              {
+                "message": "claude 1: Claude Code is not signed in with a Claude subscription (`claude auth status` exited 1, authMethod none)",
+                "fix": "prodcaptain account login claude 1",
+                "action": [
+                  "account",
+                  "login",
+                  "claude",
+                  "1"
+                ]
+              }
+            ]
+          }
+        ],
+        "start": "Start"
+      },
+      {
+        "name": "plan-to-issues",
+        "file": "workflows/plan-to-issues-v1.0.yaml",
+        "description": "Publish a reviewed plan's issues (J7). The plan publishes only at the revision its implementation-plan-review record passed: plan_sha256 is its current sha256 and the verdict is pass, and the contract manifest it cites is approved with every document unchanged; a plan edited after its review parks the run as stale. A design's publication names its approved manifest, and the plan must cite it. ProdCaptain reads the profile repositories' labels, milestones and issues, and a read-only drafter drafts the issues with the plan-to-issues skill. publish.validate refuses duplicates, unknown dependencies, missing acceptance criteria, repositories not in the profile, a missing guide-review criterion, an incomplete production criterion and a missing release-readiness issue, before any write. publish.issues then creates each issue not found by its marker, one at a time, under the publish lock, and links the dependencies; publish.place puts them in the profile's GitHub Project.",
+        "params": [
+          {
+            "name": "plan"
+          },
+          {
+            "name": "review"
+          },
+          {
+            "name": "approved_manifest",
+            "required": false
+          }
+        ],
+        "prerequisites": [
+          "platform",
+          "tool.gh",
+          "profiles"
+        ],
+        "checks": [
+          {
+            "id": "platform",
+            "status": "ok",
+            "summary": "macOS on Apple silicon (darwin/arm64)",
+            "problems": []
+          },
+          {
+            "id": "tool.gh",
+            "status": "ok",
+            "summary": "gh version 2.107.0 at /fixture/bin-with-claude/gh",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin-with-claude/gh",
+              "version": "gh version 2.107.0"
+            }
+          },
+          {
+            "id": "profiles",
+            "status": "ok",
+            "summary": "1 valid, each worktree present",
+            "problems": []
+          }
+        ],
+        "ready": true,
+        "actions": [
+          {
+            "id": "run",
+            "argv": [
+              "run",
+              "plan-to-issues"
+            ],
+            "params": [
+              {
+                "name": "plan",
+                "required": true
+              },
+              {
+                "name": "review",
+                "required": true
+              },
+              {
+                "name": "approved_manifest",
+                "required": false
+              }
+            ]
+          }
+        ],
+        "title": "Turn a plan into issues",
+        "summary": "Publishes a reviewed plan's issues on GitHub.",
+        "readiness": [
+          {
+            "id": "project",
+            "label": "Project profile found",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "platform",
+            "label": "This Mac can run ProdCaptain",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "tool.gh",
+            "label": "gh is installed",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "profiles",
+            "label": "Project profiles are valid",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "gh.auth",
+            "label": "GitHub is connected",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "accounts.signin",
+            "label": "Your agent accounts are signed in",
+            "status": "problem",
+            "problems": [
+              {
+                "message": "claude 1: Claude Code is not signed in with a Claude subscription (`claude auth status` exited 1, authMethod none)",
+                "fix": "prodcaptain account login claude 1",
+                "action": [
+                  "account",
+                  "login",
+                  "claude",
+                  "1"
+                ]
+              }
+            ]
+          }
+        ],
+        "start": "Start"
+      },
+      {
+        "name": "review-pr",
+        "file": "workflows/review-pr-v1.0.yaml",
+        "description": "Review an open pull request of the profile's repository (J4). The run claims the worktree, fetches the pull request and puts the worktree on its head branch at its head, where every contract the issues it closes cite must be approved at its current revision. The required checks run on that head, and their results go to the reviewer. The review cycle then reviews, challenges, remediates and verifies it, pushing each remediation to the pull request. The run ends with the readiness comment on the pull request and the summary.",
+        "params": [
+          {
+            "name": "pr"
+          }
+        ],
+        "prerequisites": [
+          "platform",
+          "tool.git",
+          "tool.gh",
+          "profiles"
+        ],
+        "checks": [
+          {
+            "id": "platform",
+            "status": "ok",
+            "summary": "macOS on Apple silicon (darwin/arm64)",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "status": "ok",
+            "summary": "git version 2.50.1 at /fixture/bin-with-claude/git",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin-with-claude/git",
+              "version": "git version 2.50.1"
+            }
+          },
+          {
+            "id": "tool.gh",
+            "status": "ok",
+            "summary": "gh version 2.107.0 at /fixture/bin-with-claude/gh",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin-with-claude/gh",
+              "version": "gh version 2.107.0"
+            }
+          },
+          {
+            "id": "profiles",
+            "status": "ok",
+            "summary": "1 valid, each worktree present",
+            "problems": []
+          }
+        ],
+        "ready": true,
+        "actions": [
+          {
+            "id": "run",
+            "argv": [
+              "run",
+              "review-pr"
+            ],
+            "params": [
+              {
+                "name": "pr",
+                "required": true,
+                "pick": "prs",
+                "format": "number",
+                "hint": "Type a pull request number, like 8."
+              }
+            ]
+          }
+        ],
+        "title": "Review a pull request",
+        "summary": "Reviews an open pull request, challenges the findings and posts the review.",
+        "readiness": [
+          {
+            "id": "project",
+            "label": "Project profile found",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "platform",
+            "label": "This Mac can run ProdCaptain",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "label": "git is installed",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "tool.gh",
+            "label": "gh is installed",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "profiles",
+            "label": "Project profiles are valid",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "gh.auth",
+            "label": "GitHub is connected",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "accounts.signin",
+            "label": "Your agent accounts are signed in",
+            "status": "problem",
+            "problems": [
+              {
+                "message": "claude 1: Claude Code is not signed in with a Claude subscription (`claude auth status` exited 1, authMethod none)",
+                "fix": "prodcaptain account login claude 1",
+                "action": [
+                  "account",
+                  "login",
+                  "claude",
+                  "1"
+                ]
+              }
+            ]
+          }
+        ],
+        "start": "Start"
+      },
+      {
+        "name": "run-skill",
+        "file": "workflows/run-skill-v1.0.yaml",
+        "description": "Run one skill with the project's context (J10). The edit class claims the worktree, checks it is clean, and runs the skill as the implementer between the git-move guards; its edits stay uncommitted. The interactive class does the same for a skill whose capabilities include interactive, with the implementer in a terminal with the operator: the run parks at that step, and prodcaptain resume --attach runs it (ADR-009). The read-only class runs it as the drafter, which may read the worktree but neither write nor read a credential: it answers with one JSON document, which ProdCaptain saves in the run folder. Any other class is refused.",
+        "params": [
+          {
+            "name": "skill"
+          },
+          {
+            "name": "class",
+            "required": false,
+            "default": "edit"
+          },
+          {
+            "name": "args",
+            "required": false
+          },
+          {
+            "name": "inputs",
+            "required": false
+          },
+          {
+            "name": "schema",
+            "required": false,
+            "default": "handoff"
+          },
+          {
+            "name": "answer",
+            "required": false
+          }
+        ],
+        "prerequisites": [
+          "platform",
+          "tool.git",
+          "profiles"
+        ],
+        "checks": [
+          {
+            "id": "platform",
+            "status": "ok",
+            "summary": "macOS on Apple silicon (darwin/arm64)",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "status": "ok",
+            "summary": "git version 2.50.1 at /fixture/bin-with-claude/git",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin-with-claude/git",
+              "version": "git version 2.50.1"
+            }
+          },
+          {
+            "id": "profiles",
+            "status": "ok",
+            "summary": "1 valid, each worktree present",
+            "problems": []
+          }
+        ],
+        "ready": true,
+        "actions": [
+          {
+            "id": "run",
+            "argv": [
+              "run",
+              "run-skill"
+            ],
+            "params": [
+              {
+                "name": "skill",
+                "required": true,
+                "choices": [
+                  "audit-tests",
+                  "challenge-cr",
+                  "code-review",
+                  "contract-doc-update",
+                  "develop-gh",
+                  "feature-intake",
+                  "implement-cr",
+                  "implementation-plan",
+                  "implementation-plan-review",
+                  "onboard-project",
+                  "plan-to-issues",
+                  "project-intake",
+                  "project-shape",
+                  "project-status-doc-triage",
+                  "research-codebase",
+                  "security-baseline",
+                  "solution-architecture",
+                  "user-journeys"
+                ]
+              },
+              {
+                "name": "class",
+                "required": false,
+                "default": "edit",
+                "choices": [
+                  "edit",
+                  "read-only",
+                  "interactive"
+                ]
+              },
+              {
+                "name": "args",
+                "required": false
+              },
+              {
+                "name": "inputs",
+                "required": false
+              },
+              {
+                "name": "schema",
+                "required": false,
+                "default": "handoff"
+              },
+              {
+                "name": "answer",
+                "required": false
+              }
+            ]
+          }
+        ],
+        "title": "Run one skill",
+        "summary": "Runs one skill with the project's context.",
+        "readiness": [
+          {
+            "id": "project",
+            "label": "Project profile found",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "platform",
+            "label": "This Mac can run ProdCaptain",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "label": "git is installed",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "profiles",
+            "label": "Project profiles are valid",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "gh.auth",
+            "label": "GitHub is connected",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "accounts.signin",
+            "label": "Your agent accounts are signed in",
+            "status": "problem",
+            "problems": [
+              {
+                "message": "claude 1: Claude Code is not signed in with a Claude subscription (`claude auth status` exited 1, authMethod none)",
+                "fix": "prodcaptain account login claude 1",
+                "action": [
+                  "account",
+                  "login",
+                  "claude",
+                  "1"
+                ]
+              }
+            ]
+          }
+        ],
+        "start": "Start"
+      }
+    ],
+    "newer_release": {
+      "id": "cli.newer_release",
+      "status": "ok",
+      "summary": "no newer release than claude 2.1.332, codex 0.177.4",
+      "problems": [],
+      "detail": [
+        {
+          "provider": "claude",
+          "pinned": "2.1.332",
+          "newest": "2.1.332",
+          "checked_at": "2026-01-01T00:00:00Z",
+          "newer": false
+        },
+        {
+          "provider": "codex",
+          "pinned": "0.177.4",
+          "newest": "0.177.4",
+          "checked_at": "2026-01-01T00:00:00Z",
+          "newer": false
+        }
+      ]
+    },
+    "sidebar": {
+      "groups": [
+        {
+          "id": "waiting",
+          "label": "Waiting for you",
+          "tone": "attention",
+          "count": 6,
+          "runs": [
+            {
+              "run_id": "run-journeys",
+              "workflow": "journey-builder",
+              "title": "Map user journeys",
+              "status": "form",
+              "display_status": "waiting",
+              "state": "Answer question 3",
+              "next_step": {
+                "headline": "Answer question 3",
+                "line": "1 other question is still open.",
+                "tone": "attention",
+                "main": {
+                  "id": "question",
+                  "label": "Answer question",
+                  "short": "Answer"
+                }
+              },
+              "open": "Open",
+              "actions": [
+                {
+                  "id": "answer",
+                  "argv": [
+                    "answer",
+                    "run-journeys"
+                  ],
+                  "params": [
+                    {
+                      "name": "answer",
+                      "required": true
+                    }
+                  ]
+                },
+                {
+                  "id": "resume",
+                  "argv": [
+                    "resume",
+                    "run-journeys"
+                  ]
+                },
+                {
+                  "id": "stop",
+                  "argv": [
+                    "stop",
+                    "run-journeys"
+                  ]
+                },
+                {
+                  "id": "abandon",
+                  "argv": [
+                    "abandon",
+                    "run-journeys"
+                  ]
+                }
+              ]
+            },
+            {
+              "run_id": "run-quota",
+              "workflow": "develop-issue",
+              "title": "Develop an issue",
+              "status": "quota",
+              "display_status": "waiting",
+              "state": "Out of quota at implement",
+              "next_step": {
+                "headline": "This run is out of quota",
+                "line": "Claude account 1 is out of quota until 2026-01-01 12:00.",
+                "tone": "attention",
+                "main": {
+                  "id": "resume",
+                  "label": "Resume",
+                  "short": "Resume"
+                }
+              },
+              "open": "Open",
+              "actions": [
+                {
+                  "id": "resume",
+                  "argv": [
+                    "resume",
+                    "run-quota"
+                  ]
+                },
+                {
+                  "id": "stop",
+                  "argv": [
+                    "stop",
+                    "run-quota"
+                  ]
+                },
+                {
+                  "id": "abandon",
+                  "argv": [
+                    "abandon",
+                    "run-quota"
+                  ]
+                }
+              ]
+            },
+            {
+              "run_id": "run-blocked",
+              "workflow": "develop-issue",
+              "title": "Develop an issue",
+              "status": "blocked",
+              "display_status": "waiting",
+              "state": "Blocked at implement",
+              "next_step": {
+                "headline": "This run is blocked at implement",
+                "line": "The implementer is blocked: the issue's contract changed.",
+                "tone": "attention",
+                "main": {
+                  "id": "resume",
+                  "label": "Resume",
+                  "short": "Resume"
+                }
+              },
+              "open": "Open",
+              "actions": [
+                {
+                  "id": "resume",
+                  "argv": [
+                    "resume",
+                    "run-blocked"
+                  ]
+                },
+                {
+                  "id": "stop",
+                  "argv": [
+                    "stop",
+                    "run-blocked"
+                  ]
+                },
+                {
+                  "id": "abandon",
+                  "argv": [
+                    "abandon",
+                    "run-blocked"
+                  ]
+                }
+              ]
+            },
+            {
+              "run_id": "run-terminal",
+              "workflow": "interactive-flow",
+              "title": "interactive-flow",
+              "status": "terminal",
+              "display_status": "waiting",
+              "state": "Open the terminal at discuss",
+              "next_step": {
+                "headline": "This step runs in a terminal",
+                "line": "Open the terminal to work on discuss with the agent.",
+                "tone": "attention",
+                "main": {
+                  "id": "resume",
+                  "label": "Open terminal",
+                  "short": "Terminal"
+                }
+              },
+              "open": "Open",
+              "actions": [
+                {
+                  "id": "resume",
+                  "argv": [
+                    "resume",
+                    "run-terminal"
+                  ]
+                },
+                {
+                  "id": "stop",
+                  "argv": [
+                    "stop",
+                    "run-terminal"
+                  ]
+                },
+                {
+                  "id": "abandon",
+                  "argv": [
+                    "abandon",
+                    "run-terminal"
+                  ]
+                }
+              ]
+            },
+            {
+              "run_id": "run-form",
+              "workflow": "develop-issue",
+              "title": "Develop an issue",
+              "status": "form",
+              "display_status": "waiting",
+              "state": "Answer question 1",
+              "next_step": {
+                "headline": "Answer question 1",
+                "line": "1 other question is still open.",
+                "tone": "attention",
+                "main": {
+                  "id": "question",
+                  "label": "Answer question",
+                  "short": "Answer"
+                }
+              },
+              "open": "Open",
+              "actions": [
+                {
+                  "id": "answer",
+                  "argv": [
+                    "answer",
+                    "run-form"
+                  ],
+                  "params": [
+                    {
+                      "name": "answer",
+                      "required": true
+                    }
+                  ]
+                },
+                {
+                  "id": "resume",
+                  "argv": [
+                    "resume",
+                    "run-form"
+                  ]
+                },
+                {
+                  "id": "stop",
+                  "argv": [
+                    "stop",
+                    "run-form"
+                  ]
+                },
+                {
+                  "id": "abandon",
+                  "argv": [
+                    "abandon",
+                    "run-form"
+                  ]
+                }
+              ]
+            },
+            {
+              "run_id": "run-approval",
+              "workflow": "develop-issue",
+              "title": "Develop an issue",
+              "status": "approval",
+              "display_status": "waiting",
+              "state": "Approve the contracts",
+              "next_step": {
+                "headline": "This run needs you: approve the contracts",
+                "line": "The run goes on once you approve them.",
+                "tone": "attention",
+                "main": {
+                  "id": "review",
+                  "label": "Review 3 documents",
+                  "short": "Review"
+                }
+              },
+              "open": "Open",
+              "actions": [
+                {
+                  "id": "approve",
+                  "argv": [
+                    "approve",
+                    "run-approval",
+                    "--sha256",
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  ]
+                },
+                {
+                  "id": "resume",
+                  "argv": [
+                    "resume",
+                    "run-approval"
+                  ]
+                },
+                {
+                  "id": "stop",
+                  "argv": [
+                    "stop",
+                    "run-approval"
+                  ]
+                },
+                {
+                  "id": "abandon",
+                  "argv": [
+                    "abandon",
+                    "run-approval"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "running",
+          "label": "Running",
+          "tone": "working",
+          "count": 1,
+          "runs": [
+            {
+              "run_id": "run-running",
+              "workflow": "develop-issue",
+              "title": "Develop an issue",
+              "status": "running",
+              "display_status": "running",
+              "state": "Running implement",
+              "next_step": {
+                "headline": "Working on implement",
+                "line": "Nothing for you to do.",
+                "tone": "working"
+              },
+              "inline": "stop",
+              "open": "Open",
+              "actions": [
+                {
+                  "id": "stop",
+                  "argv": [
+                    "stop",
+                    "run-running"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "stopped",
+          "label": "Stopped or failed",
+          "tone": "problem",
+          "count": 5,
+          "runs": [
+            {
+              "run_id": "run-failed-terminal",
+              "workflow": "interactive-flow",
+              "title": "interactive-flow",
+              "status": "failed",
+              "display_status": "failed",
+              "state": "Failed at discuss",
+              "next_step": {
+                "headline": "This run failed at discuss",
+                "line": "The review cycle's budget is spent with accepted findings open.",
+                "tone": "problem",
+                "main": {
+                  "id": "rerun",
+                  "label": "Re-run",
+                  "short": "Re-run"
+                }
+              },
+              "inline": "rerun",
+              "open": "See what failed",
+              "actions": [
+                {
+                  "id": "resume",
+                  "argv": [
+                    "resume",
+                    "run-failed-terminal"
+                  ]
+                },
+                {
+                  "id": "rerun",
+                  "argv": [
+                    "rerun",
+                    "run-failed-terminal"
+                  ]
+                },
+                {
+                  "id": "abandon",
+                  "argv": [
+                    "abandon",
+                    "run-failed-terminal"
+                  ]
+                }
+              ]
+            },
+            {
+              "run_id": "run-failed",
+              "workflow": "develop-issue",
+              "title": "Develop an issue",
+              "status": "failed",
+              "display_status": "failed",
+              "state": "Failed at review/select",
+              "next_step": {
+                "headline": "This run failed at review/select",
+                "line": "The review cycle's budget is spent with accepted findings open.",
+                "tone": "problem",
+                "main": {
+                  "id": "rerun",
+                  "label": "Re-run",
+                  "short": "Re-run"
+                }
+              },
+              "inline": "rerun",
+              "open": "See what failed",
+              "actions": [
+                {
+                  "id": "resume",
+                  "argv": [
+                    "resume",
+                    "run-failed"
+                  ]
+                },
+                {
+                  "id": "rerun",
+                  "argv": [
+                    "rerun",
+                    "run-failed"
+                  ]
+                },
+                {
+                  "id": "abandon",
+                  "argv": [
+                    "abandon",
+                    "run-failed"
+                  ]
+                }
+              ]
+            },
+            {
+              "run_id": "run-stopped-terminal",
+              "workflow": "interactive-flow",
+              "title": "interactive-flow",
+              "status": "stopped",
+              "display_status": "stopped",
+              "state": "Stopped at discuss",
+              "next_step": {
+                "headline": "You stopped this run",
+                "line": "It can go on from discuss.",
+                "tone": "stopped",
+                "main": {
+                  "id": "resume",
+                  "label": "Resume",
+                  "short": "Resume"
+                }
+              },
+              "inline": "resume",
+              "open": "Open",
+              "actions": [
+                {
+                  "id": "resume",
+                  "argv": [
+                    "resume",
+                    "run-stopped-terminal"
+                  ]
+                },
+                {
+                  "id": "rerun",
+                  "argv": [
+                    "rerun",
+                    "run-stopped-terminal"
+                  ]
+                },
+                {
+                  "id": "abandon",
+                  "argv": [
+                    "abandon",
+                    "run-stopped-terminal"
+                  ]
+                }
+              ]
+            },
+            {
+              "run_id": "run-stopped",
+              "workflow": "develop-issue",
+              "title": "Develop an issue",
+              "status": "stopped",
+              "display_status": "stopped",
+              "state": "Stopped at review/select",
+              "next_step": {
+                "headline": "You stopped this run",
+                "line": "It can go on from review/select.",
+                "tone": "stopped",
+                "main": {
+                  "id": "resume",
+                  "label": "Resume",
+                  "short": "Resume"
+                }
+              },
+              "inline": "resume",
+              "open": "Open",
+              "actions": [
+                {
+                  "id": "resume",
+                  "argv": [
+                    "resume",
+                    "run-stopped"
+                  ]
+                },
+                {
+                  "id": "rerun",
+                  "argv": [
+                    "rerun",
+                    "run-stopped"
+                  ]
+                },
+                {
+                  "id": "abandon",
+                  "argv": [
+                    "abandon",
+                    "run-stopped"
+                  ]
+                }
+              ]
+            },
+            {
+              "run_id": "run-interrupted",
+              "workflow": "develop-issue",
+              "title": "Develop an issue",
+              "status": "interrupted",
+              "display_status": "stopped",
+              "state": "Interrupted at checks/repair",
+              "next_step": {
+                "headline": "This run was interrupted",
+                "line": "It can go on from checks/repair.",
+                "tone": "stopped",
+                "main": {
+                  "id": "resume",
+                  "label": "Resume",
+                  "short": "Resume"
+                }
+              },
+              "inline": "resume",
+              "open": "Open",
+              "actions": [
+                {
+                  "id": "resume",
+                  "argv": [
+                    "resume",
+                    "run-interrupted"
+                  ]
+                },
+                {
+                  "id": "stop",
+                  "argv": [
+                    "stop",
+                    "run-interrupted"
+                  ]
+                },
+                {
+                  "id": "abandon",
+                  "argv": [
+                    "abandon",
+                    "run-interrupted"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "completed",
+          "label": "Completed",
+          "tone": "done",
+          "count": 1,
+          "runs": [
+            {
+              "run_id": "run-completed",
+              "workflow": "develop-issue",
+              "title": "Develop an issue",
+              "status": "completed",
+              "display_status": "completed",
+              "state": "Completed",
+              "next_step": {
+                "headline": "Done",
+                "line": "Nothing is left for you to do.",
+                "tone": "done",
+                "main": {
+                  "id": "output",
+                  "label": "Open output",
+                  "short": "Output"
+                }
+              },
+              "open": "Open",
+              "actions": [
+                {
+                  "id": "rerun",
+                  "argv": [
+                    "rerun",
+                    "run-completed"
+                  ]
+                },
+                {
+                  "id": "delete",
+                  "argv": [
+                    "delete",
+                    "run-completed"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "abandoned",
+          "label": "Abandoned",
+          "tone": "stopped",
+          "count": 1,
+          "runs": [
+            {
+              "run_id": "run-abandoned",
+              "workflow": "develop-issue",
+              "title": "Develop an issue",
+              "status": "abandoned",
+              "display_status": "abandoned",
+              "state": "Abandoned",
+              "next_step": {
+                "headline": "This run was abandoned",
+                "line": "Re-run it to start again from the beginning.",
+                "tone": "stopped",
+                "main": {
+                  "id": "rerun",
+                  "label": "Re-run",
+                  "short": "Re-run"
+                }
+              },
+              "open": "Open",
+              "actions": [
+                {
+                  "id": "rerun",
+                  "argv": [
+                    "rerun",
+                    "run-abandoned"
+                  ]
+                },
+                {
+                  "id": "delete",
+                  "argv": [
+                    "delete",
+                    "run-abandoned"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "waiting": 6,
+    "runs": {
+      "waiting": [
+        {
+          "run_id": "run-journeys",
+          "workflow": "journey-builder",
+          "title": "Map user journeys",
+          "status": "form",
+          "display_status": "waiting",
+          "state": "Answer question 3",
+          "next_step": {
+            "headline": "Answer question 3",
+            "line": "1 other question is still open.",
+            "tone": "attention",
+            "main": {
+              "id": "question",
+              "label": "Answer question",
+              "short": "Answer"
+            }
+          },
+          "open": "Open",
+          "actions": [
+            {
+              "id": "answer",
+              "argv": [
+                "answer",
+                "run-journeys"
+              ],
+              "params": [
+                {
+                  "name": "answer",
+                  "required": true
+                }
+              ]
+            },
+            {
+              "id": "resume",
+              "argv": [
+                "resume",
+                "run-journeys"
+              ]
+            },
+            {
+              "id": "stop",
+              "argv": [
+                "stop",
+                "run-journeys"
+              ]
+            },
+            {
+              "id": "abandon",
+              "argv": [
+                "abandon",
+                "run-journeys"
+              ]
+            }
+          ]
+        },
+        {
+          "run_id": "run-quota",
+          "workflow": "develop-issue",
+          "title": "Develop an issue",
+          "status": "quota",
+          "display_status": "waiting",
+          "state": "Out of quota at implement",
+          "next_step": {
+            "headline": "This run is out of quota",
+            "line": "Claude account 1 is out of quota until 2026-01-01 12:00.",
+            "tone": "attention",
+            "main": {
+              "id": "resume",
+              "label": "Resume",
+              "short": "Resume"
+            }
+          },
+          "open": "Open",
+          "actions": [
+            {
+              "id": "resume",
+              "argv": [
+                "resume",
+                "run-quota"
+              ]
+            },
+            {
+              "id": "stop",
+              "argv": [
+                "stop",
+                "run-quota"
+              ]
+            },
+            {
+              "id": "abandon",
+              "argv": [
+                "abandon",
+                "run-quota"
+              ]
+            }
+          ]
+        },
+        {
+          "run_id": "run-blocked",
+          "workflow": "develop-issue",
+          "title": "Develop an issue",
+          "status": "blocked",
+          "display_status": "waiting",
+          "state": "Blocked at implement",
+          "next_step": {
+            "headline": "This run is blocked at implement",
+            "line": "The implementer is blocked: the issue's contract changed.",
+            "tone": "attention",
+            "main": {
+              "id": "resume",
+              "label": "Resume",
+              "short": "Resume"
+            }
+          },
+          "open": "Open",
+          "actions": [
+            {
+              "id": "resume",
+              "argv": [
+                "resume",
+                "run-blocked"
+              ]
+            },
+            {
+              "id": "stop",
+              "argv": [
+                "stop",
+                "run-blocked"
+              ]
+            },
+            {
+              "id": "abandon",
+              "argv": [
+                "abandon",
+                "run-blocked"
+              ]
+            }
+          ]
+        },
+        {
+          "run_id": "run-terminal",
+          "workflow": "interactive-flow",
+          "title": "interactive-flow",
+          "status": "terminal",
+          "display_status": "waiting",
+          "state": "Open the terminal at discuss",
+          "next_step": {
+            "headline": "This step runs in a terminal",
+            "line": "Open the terminal to work on discuss with the agent.",
+            "tone": "attention",
+            "main": {
+              "id": "resume",
+              "label": "Open terminal",
+              "short": "Terminal"
+            }
+          },
+          "open": "Open",
+          "actions": [
+            {
+              "id": "resume",
+              "argv": [
+                "resume",
+                "run-terminal"
+              ]
+            },
+            {
+              "id": "stop",
+              "argv": [
+                "stop",
+                "run-terminal"
+              ]
+            },
+            {
+              "id": "abandon",
+              "argv": [
+                "abandon",
+                "run-terminal"
+              ]
+            }
+          ]
+        },
+        {
+          "run_id": "run-form",
+          "workflow": "develop-issue",
+          "title": "Develop an issue",
+          "status": "form",
+          "display_status": "waiting",
+          "state": "Answer question 1",
+          "next_step": {
+            "headline": "Answer question 1",
+            "line": "1 other question is still open.",
+            "tone": "attention",
+            "main": {
+              "id": "question",
+              "label": "Answer question",
+              "short": "Answer"
+            }
+          },
+          "open": "Open",
+          "actions": [
+            {
+              "id": "answer",
+              "argv": [
+                "answer",
+                "run-form"
+              ],
+              "params": [
+                {
+                  "name": "answer",
+                  "required": true
+                }
+              ]
+            },
+            {
+              "id": "resume",
+              "argv": [
+                "resume",
+                "run-form"
+              ]
+            },
+            {
+              "id": "stop",
+              "argv": [
+                "stop",
+                "run-form"
+              ]
+            },
+            {
+              "id": "abandon",
+              "argv": [
+                "abandon",
+                "run-form"
+              ]
+            }
+          ]
+        },
+        {
+          "run_id": "run-approval",
+          "workflow": "develop-issue",
+          "title": "Develop an issue",
+          "status": "approval",
+          "display_status": "waiting",
+          "state": "Approve the contracts",
+          "next_step": {
+            "headline": "This run needs you: approve the contracts",
+            "line": "The run goes on once you approve them.",
+            "tone": "attention",
+            "main": {
+              "id": "review",
+              "label": "Review 3 documents",
+              "short": "Review"
+            }
+          },
+          "open": "Open",
+          "actions": [
+            {
+              "id": "approve",
+              "argv": [
+                "approve",
+                "run-approval",
+                "--sha256",
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            },
+            {
+              "id": "resume",
+              "argv": [
+                "resume",
+                "run-approval"
+              ]
+            },
+            {
+              "id": "stop",
+              "argv": [
+                "stop",
+                "run-approval"
+              ]
+            },
+            {
+              "id": "abandon",
+              "argv": [
+                "abandon",
+                "run-approval"
+              ]
+            }
+          ]
+        }
+      ],
+      "in_progress": [
+        {
+          "run_id": "run-failed-terminal",
+          "workflow": "interactive-flow",
+          "title": "interactive-flow",
+          "status": "failed",
+          "display_status": "failed",
+          "state": "Failed at discuss",
+          "next_step": {
+            "headline": "This run failed at discuss",
+            "line": "The review cycle's budget is spent with accepted findings open.",
+            "tone": "problem",
+            "main": {
+              "id": "rerun",
+              "label": "Re-run",
+              "short": "Re-run"
+            }
+          },
+          "inline": "rerun",
+          "open": "See what failed",
+          "actions": [
+            {
+              "id": "resume",
+              "argv": [
+                "resume",
+                "run-failed-terminal"
+              ]
+            },
+            {
+              "id": "rerun",
+              "argv": [
+                "rerun",
+                "run-failed-terminal"
+              ]
+            },
+            {
+              "id": "abandon",
+              "argv": [
+                "abandon",
+                "run-failed-terminal"
+              ]
+            }
+          ]
+        },
+        {
+          "run_id": "run-failed",
+          "workflow": "develop-issue",
+          "title": "Develop an issue",
+          "status": "failed",
+          "display_status": "failed",
+          "state": "Failed at review/select",
+          "next_step": {
+            "headline": "This run failed at review/select",
+            "line": "The review cycle's budget is spent with accepted findings open.",
+            "tone": "problem",
+            "main": {
+              "id": "rerun",
+              "label": "Re-run",
+              "short": "Re-run"
+            }
+          },
+          "inline": "rerun",
+          "open": "See what failed",
+          "actions": [
+            {
+              "id": "resume",
+              "argv": [
+                "resume",
+                "run-failed"
+              ]
+            },
+            {
+              "id": "rerun",
+              "argv": [
+                "rerun",
+                "run-failed"
+              ]
+            },
+            {
+              "id": "abandon",
+              "argv": [
+                "abandon",
+                "run-failed"
+              ]
+            }
+          ]
+        },
+        {
+          "run_id": "run-stopped-terminal",
+          "workflow": "interactive-flow",
+          "title": "interactive-flow",
+          "status": "stopped",
+          "display_status": "stopped",
+          "state": "Stopped at discuss",
+          "next_step": {
+            "headline": "You stopped this run",
+            "line": "It can go on from discuss.",
+            "tone": "stopped",
+            "main": {
+              "id": "resume",
+              "label": "Resume",
+              "short": "Resume"
+            }
+          },
+          "inline": "resume",
+          "open": "Open",
+          "actions": [
+            {
+              "id": "resume",
+              "argv": [
+                "resume",
+                "run-stopped-terminal"
+              ]
+            },
+            {
+              "id": "rerun",
+              "argv": [
+                "rerun",
+                "run-stopped-terminal"
+              ]
+            },
+            {
+              "id": "abandon",
+              "argv": [
+                "abandon",
+                "run-stopped-terminal"
+              ]
+            }
+          ]
+        },
+        {
+          "run_id": "run-stopped",
+          "workflow": "develop-issue",
+          "title": "Develop an issue",
+          "status": "stopped",
+          "display_status": "stopped",
+          "state": "Stopped at review/select",
+          "next_step": {
+            "headline": "You stopped this run",
+            "line": "It can go on from review/select.",
+            "tone": "stopped",
+            "main": {
+              "id": "resume",
+              "label": "Resume",
+              "short": "Resume"
+            }
+          },
+          "inline": "resume",
+          "open": "Open",
+          "actions": [
+            {
+              "id": "resume",
+              "argv": [
+                "resume",
+                "run-stopped"
+              ]
+            },
+            {
+              "id": "rerun",
+              "argv": [
+                "rerun",
+                "run-stopped"
+              ]
+            },
+            {
+              "id": "abandon",
+              "argv": [
+                "abandon",
+                "run-stopped"
+              ]
+            }
+          ]
+        },
+        {
+          "run_id": "run-interrupted",
+          "workflow": "develop-issue",
+          "title": "Develop an issue",
+          "status": "interrupted",
+          "display_status": "stopped",
+          "state": "Interrupted at checks/repair",
+          "next_step": {
+            "headline": "This run was interrupted",
+            "line": "It can go on from checks/repair.",
+            "tone": "stopped",
+            "main": {
+              "id": "resume",
+              "label": "Resume",
+              "short": "Resume"
+            }
+          },
+          "inline": "resume",
+          "open": "Open",
+          "actions": [
+            {
+              "id": "resume",
+              "argv": [
+                "resume",
+                "run-interrupted"
+              ]
+            },
+            {
+              "id": "stop",
+              "argv": [
+                "stop",
+                "run-interrupted"
+              ]
+            },
+            {
+              "id": "abandon",
+              "argv": [
+                "abandon",
+                "run-interrupted"
+              ]
+            }
+          ]
+        },
+        {
+          "run_id": "run-running",
+          "workflow": "develop-issue",
+          "title": "Develop an issue",
+          "status": "running",
+          "display_status": "running",
+          "state": "Running implement",
+          "next_step": {
+            "headline": "Working on implement",
+            "line": "Nothing for you to do.",
+            "tone": "working"
+          },
+          "inline": "stop",
+          "open": "Open",
+          "actions": [
+            {
+              "id": "stop",
+              "argv": [
+                "stop",
+                "run-running"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

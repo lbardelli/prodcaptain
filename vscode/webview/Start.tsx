@@ -101,13 +101,21 @@ function Readiness({ items, send, pending }: { items: ReadinessItem[]; send: Sen
             <Mark status={r.status} />
             <span className="row-main">
               <span>{r.label}</span>
-              {r.fix ? <span className="helper">{r.fix}</span> : null}
+              {r.status === 'ok'
+                ? null
+                : r.problems.map((p, i) => (
+                    <span key={i} className="ready-problem">
+                      <span className="helper">
+                        {p.message}. Fix: {p.fix}
+                      </span>
+                      {p.action ? (
+                        <button className="fix-action" disabled={pending} onClick={() => send(p.action!)}>
+                          Fix it
+                        </button>
+                      ) : null}
+                    </span>
+                  ))}
             </span>
-            {r.action && r.status !== 'ok' ? (
-              <button className="fix-action" disabled={pending} onClick={() => send(r.action!)}>
-                Fix it
-              </button>
-            ) : null}
           </li>
         ))}
       </ul>

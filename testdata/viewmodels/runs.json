@@ -38,7 +38,20 @@
         "resume",
         "stop",
         "abandon"
-      ]
+      ],
+      "title": "Map user journeys",
+      "display_status": "waiting",
+      "state": "Answer question 3",
+      "next_step": {
+        "headline": "Answer question 3",
+        "line": "1 other question is still open.",
+        "tone": "attention",
+        "main": {
+          "id": "question",
+          "label": "Answer question",
+          "short": "Answer"
+        }
+      }
     },
     {
       "run_id": "run-abandoned",
@@ -57,7 +70,20 @@
       "actions": [
         "rerun",
         "delete"
-      ]
+      ],
+      "title": "Develop an issue",
+      "display_status": "abandoned",
+      "state": "Abandoned",
+      "next_step": {
+        "headline": "This run was abandoned",
+        "line": "Re-run it to start again from the beginning.",
+        "tone": "stopped",
+        "main": {
+          "id": "rerun",
+          "label": "Re-run",
+          "short": "Re-run"
+        }
+      }
     },
     {
       "run_id": "run-completed",
@@ -76,7 +102,20 @@
       "actions": [
         "rerun",
         "delete"
-      ]
+      ],
+      "title": "Develop an issue",
+      "display_status": "completed",
+      "state": "Completed",
+      "next_step": {
+        "headline": "Done",
+        "line": "Nothing is left for you to do.",
+        "tone": "done",
+        "main": {
+          "id": "output",
+          "label": "Open output",
+          "short": "Output"
+        }
+      }
     },
     {
       "run_id": "run-failed-terminal",
@@ -100,7 +139,20 @@
         "resume",
         "rerun",
         "abandon"
-      ]
+      ],
+      "title": "interactive-flow",
+      "display_status": "failed",
+      "state": "Failed at discuss",
+      "next_step": {
+        "headline": "This run failed at discuss",
+        "line": "The review cycle's budget is spent with accepted findings open.",
+        "tone": "problem",
+        "main": {
+          "id": "rerun",
+          "label": "Re-run",
+          "short": "Re-run"
+        }
+      }
     },
     {
       "run_id": "run-failed",
@@ -121,7 +173,20 @@
         "resume",
         "rerun",
         "abandon"
-      ]
+      ],
+      "title": "Develop an issue",
+      "display_status": "failed",
+      "state": "Failed at review/select",
+      "next_step": {
+        "headline": "This run failed at review/select",
+        "line": "The review cycle's budget is spent with accepted findings open.",
+        "tone": "problem",
+        "main": {
+          "id": "rerun",
+          "label": "Re-run",
+          "short": "Re-run"
+        }
+      }
     },
     {
       "run_id": "run-stopped-terminal",
@@ -145,7 +210,20 @@
         "resume",
         "rerun",
         "abandon"
-      ]
+      ],
+      "title": "interactive-flow",
+      "display_status": "stopped",
+      "state": "Stopped at discuss",
+      "next_step": {
+        "headline": "You stopped this run",
+        "line": "It can go on from discuss.",
+        "tone": "stopped",
+        "main": {
+          "id": "resume",
+          "label": "Resume",
+          "short": "Resume"
+        }
+      }
     },
     {
       "run_id": "run-stopped",
@@ -166,7 +244,20 @@
         "resume",
         "rerun",
         "abandon"
-      ]
+      ],
+      "title": "Develop an issue",
+      "display_status": "stopped",
+      "state": "Stopped at review/select",
+      "next_step": {
+        "headline": "You stopped this run",
+        "line": "It can go on from review/select.",
+        "tone": "stopped",
+        "main": {
+          "id": "resume",
+          "label": "Resume",
+          "short": "Resume"
+        }
+      }
     },
     {
       "run_id": "run-quota",
@@ -192,7 +283,20 @@
         "resume",
         "stop",
         "abandon"
-      ]
+      ],
+      "title": "Develop an issue",
+      "display_status": "waiting",
+      "state": "Out of quota at implement",
+      "next_step": {
+        "headline": "This run is out of quota",
+        "line": "Claude account 1 is out of quota until 2026-01-01 12:00.",
+        "tone": "attention",
+        "main": {
+          "id": "resume",
+          "label": "Resume",
+          "short": "Resume"
+        }
+      }
     },
     {
       "run_id": "run-blocked",
@@ -218,7 +322,20 @@
         "resume",
         "stop",
         "abandon"
-      ]
+      ],
+      "title": "Develop an issue",
+      "display_status": "waiting",
+      "state": "Blocked at implement",
+      "next_step": {
+        "headline": "This run is blocked at implement",
+        "line": "The implementer is blocked: the issue's contract changed.",
+        "tone": "attention",
+        "main": {
+          "id": "resume",
+          "label": "Resume",
+          "short": "Resume"
+        }
+      }
     },
     {
       "run_id": "run-terminal",
@@ -241,7 +358,20 @@
         "resume",
         "stop",
         "abandon"
-      ]
+      ],
+      "title": "interactive-flow",
+      "display_status": "waiting",
+      "state": "Open the terminal at discuss",
+      "next_step": {
+        "headline": "This step runs in a terminal",
+        "line": "Open the terminal to work on discuss with the agent.",
+        "tone": "attention",
+        "main": {
+          "id": "resume",
+          "label": "Open terminal",
+          "short": "Terminal"
+        }
+      }
     },
     {
       "run_id": "run-form",
@@ -279,7 +409,20 @@
         "resume",
         "stop",
         "abandon"
-      ]
+      ],
+      "title": "Develop an issue",
+      "display_status": "waiting",
+      "state": "Answer question 1",
+      "next_step": {
+        "headline": "Answer question 1",
+        "line": "1 other question is still open.",
+        "tone": "attention",
+        "main": {
+          "id": "question",
+          "label": "Answer question",
+          "short": "Answer"
+        }
+      }
     },
     {
       "run_id": "run-approval",
@@ -333,7 +476,20 @@
         "resume",
         "stop",
         "abandon"
-      ]
+      ],
+      "title": "Develop an issue",
+      "display_status": "waiting",
+      "state": "Approve the contracts",
+      "next_step": {
+        "headline": "This run needs you: approve the contracts",
+        "line": "The run goes on once you approve them.",
+        "tone": "attention",
+        "main": {
+          "id": "review",
+          "label": "Review 3 documents",
+          "short": "Review"
+        }
+      }
     },
     {
       "run_id": "run-interrupted",
@@ -353,7 +509,20 @@
         "resume",
         "stop",
         "abandon"
-      ]
+      ],
+      "title": "Develop an issue",
+      "display_status": "stopped",
+      "state": "Interrupted at checks/repair",
+      "next_step": {
+        "headline": "This run was interrupted",
+        "line": "It can go on from checks/repair.",
+        "tone": "stopped",
+        "main": {
+          "id": "resume",
+          "label": "Resume",
+          "short": "Resume"
+        }
+      }
     },
     {
       "run_id": "run-running",
@@ -372,7 +541,15 @@
       "pid": 4242,
       "actions": [
         "stop"
-      ]
+      ],
+      "title": "Develop an issue",
+      "display_status": "running",
+      "state": "Running implement",
+      "next_step": {
+        "headline": "Working on implement",
+        "line": "Nothing for you to do.",
+        "tone": "working"
+      }
     }
   ]
 }

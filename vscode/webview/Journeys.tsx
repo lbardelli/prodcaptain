@@ -6,7 +6,7 @@
 // --graph` gives them after each answer (J9.2, J9.3); its question's buttons
 // send only the answer action Go allows (J9.4, J9.5). After Done it shows the
 // contracts gate, then the docs pull request (J9.5).
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { Controls, Handle, Position, ReactFlow } from '@xyflow/react';
 import type { Node, NodeProps } from '@xyflow/react';
 import { FormPanel, FormPark } from './Form';
@@ -141,6 +141,19 @@ export function JourneyBuilder({ view, send: post, host }: { view: RunView; send
   const gate = view.park?.kind === 'approval' && view.gate !== undefined;
   const parked = view.graph.nodes.find((n) => n.id === view.park?.step);
   const { pr, handoff } = view.summary ?? {};
+  // The main action Go chose: an allowed action runs; a place (the question,
+  // the gate or the output) is this screen's question side, which shows it.
+  const side = useRef<HTMLDivElement>(null);
+  const main = view.next_step.main;
+  const mainAction = main ? view.allowed.find((a) => a.id === main.id) : undefined;
+  const onMain = () => {
+    if (mainAction) {
+      send(mainAction.argv);
+    } else if (main) {
+      side.current?.scrollIntoView?.({ block: 'nearest' });
+      side.current?.focus();
+    }
+  };
   return (
     <div className="journey-builder-screen">
       <header className="run-header">
@@ -150,10 +163,10 @@ export function JourneyBuilder({ view, send: post, host }: { view: RunView; send
         </div>
         <RunControls view={view} pending={pending} send={send} />
       </header>
-      <NextStepBar next={view.next_step} />
+      <NextStepBar next={view.next_step} onMain={onMain} mainDisabled={pending && !!mainAction} />
       <div className="journey-builder">
       <div className="builder-side">
-        <div className="builder-question">
+        <div className="builder-question" ref={side} tabIndex={-1}>
           {form && answer ? (
             // A new question starts with an empty answer.
             <FormPanel key={form.n} form={form} answer={answer} pending={pending} send={send} done={DONE} />

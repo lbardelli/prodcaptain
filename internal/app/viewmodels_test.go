@@ -580,6 +580,9 @@ func TestViewModelFixtures(t *testing.T) {
 	signedOut.vars = maps.Clone(w.vars)
 	signedOut.vars["PATH"] = w.toolsWith(t, "claude", "#!/bin/sh\ncase \"$*\" in *\"auth status\"*) echo '{\"loggedIn\":false,\"authMethod\":\"none\"}'; exit 1;; esac\necho '2.1.332 (Claude Code)'\n")
 	got["doctor-signed-out"] = w.normalize(t, signedOut.call(t, w.repo, "doctor"))
+	// Home's whole Ready to start list, as the Start a run screen reads it:
+	// gh signed in, and the claude account not.
+	got["home-readiness"] = w.normalize(t, signedOut.call(t, w.repo, "home", "--readiness"))
 
 	// Resume on a run at an interactive step answers with the terminal that
 	// resumes it attached (ADR-009).

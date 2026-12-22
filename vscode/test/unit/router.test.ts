@@ -41,7 +41,7 @@ describe('router', () => {
     assert.deepEqual(toArgv(snapshotRequest({ screen: 'run', runId: 'r1' })), ['status', 'r1', '--graph', '--json']);
     assert.deepEqual(toArgv(snapshotRequest({ screen: 'home' })), ['home', '--json']);
     assert.deepEqual(toArgv(snapshotRequest({ screen: 'settings' })), ['config', 'get', '--json']);
-    assert.deepEqual(toArgv(snapshotRequest({ screen: 'start', workflow: 'develop-issue' })), ['home', '--json']);
+    assert.deepEqual(toArgv(snapshotRequest({ screen: 'start', workflow: 'develop-issue' })), ['home', '--readiness', '--json']);
   });
 
   it('takes Start a run on a workflow, a gate document to open, a shim command and a bulk action, and refuses any other shape', () => {

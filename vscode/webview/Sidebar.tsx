@@ -119,6 +119,11 @@ export function Sidebar({ api }: { api: VsCodeApi }) {
     setMenu({ x, y, runs });
   };
   const key = (e: KeyboardEvent<HTMLLIElement>, r: RunRow) => {
+    // A key on a control in the row, such as its action's Enter or Space, is
+    // the control's own.
+    if (e.target !== e.currentTarget) {
+      return;
+    }
     const items = [...document.querySelectorAll<HTMLLIElement>('.run-row')];
     const at = items.indexOf(e.currentTarget);
     switch (e.key) {

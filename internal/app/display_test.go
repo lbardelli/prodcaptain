@@ -1,6 +1,9 @@
 package app
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -102,25 +105,45 @@ func TestReadiness(t *testing.T) {
 	w := homeWorkflow{Workflow: runs.Workflow{Name: "develop-issue"}, Ready: false, Checks: []doctor.Result{
 		{ID: "platform", Status: doctor.StatusOK},
 		{ID: "tool.gh", Status: doctor.StatusProblem, Problems: []doctor.Problem{{Message: "no gh", Fix: "install gh"}}},
+		// A check with two problems shows both fixes.
+		{ID: "profiles", Status: doctor.StatusProblem, Problems: []doctor.Problem{{Message: "a", Fix: "fix a"}, {Message: "b", Fix: "fix b"}}},
 	}}
-	describeWorkflow(&w, nil)
-	var labels []string
-	for _, r := range w.Readiness {
-		labels = append(labels, r.Label+":"+r.Status+":"+r.Fix)
+	describeWorkflow(&w, nil, nil)
+	labels := func(w homeWorkflow) []string {
+		var out []string
+		for _, r := range w.Readiness {
+			var fixes []string
+			for _, p := range r.Problems {
+				fixes = append(fixes, p.Fix)
+			}
+			out = append(out, r.Label+":"+r.Status+":"+strings.Join(fixes, "|"))
+		}
+		return out
 	}
-	if want := []string{"Project profile found:ok:", "This Mac can run ProdCaptain:ok:", "GitHub is connected:problem:install gh"}; !slices.Equal(labels, want) {
-		t.Errorf("readiness %v, want %v", labels, want)
+	want := []string{"Project profile found:ok:", "This Mac can run ProdCaptain:ok:", "gh is installed:problem:install gh", "Project profiles are valid:problem:fix a|fix b"}
+	if got := labels(w); !slices.Equal(got, want) {
+		t.Errorf("readiness %v, want %v", got, want)
 	}
-	if w.Title != "Develop an issue" || w.Start != "Connect GitHub first" || w.NotReady != "Needs GitHub" {
+	if w.Title != "Develop an issue" || w.Start != "Install gh first" || w.NotReady != "Needs gh" {
 		t.Errorf("title %q, start %q, mark %q", w.Title, w.Start, w.NotReady)
 	}
 	noProject := homeWorkflow{Workflow: runs.Workflow{Name: "x"}}
-	describeWorkflow(&noProject, &doctor.Problem{Message: "no profile", Fix: "prodcaptain profile import <oldfactory-profile.json>"})
-	if noProject.Start != "Open the project first" || noProject.Readiness[0].Fix != "prodcaptain profile import <oldfactory-profile.json>" || noProject.Title != "x" {
+	describeWorkflow(&noProject, &doctor.Problem{Message: "no profile", Fix: "prodcaptain profile import <oldfactory-profile.json>"}, nil)
+	if noProject.Start != "Open the project first" || noProject.Readiness[0].Problems[0].Fix != "prodcaptain profile import <oldfactory-profile.json>" || noProject.Title != "x" {
 		t.Errorf("without a project: %+v", noProject)
 	}
+	// The sign-in checks, when read, come last, under the names of what they
+	// check; a failed one shows its fix, and leaves starting as it was.
 	ready := homeWorkflow{Workflow: runs.Workflow{Name: "run-skill"}, Ready: true}
-	if describeWorkflow(&ready, nil); ready.Start != "Start" || ready.NotReady != "" {
+	signIns := []doctor.Result{
+		{ID: doctor.GHAuthCheck, Status: doctor.StatusOK},
+		{ID: doctor.SignInCheck, Status: doctor.StatusProblem, Problems: []doctor.Problem{{Message: "claude 1: signed out", Fix: "prodcaptain account login claude 1", Action: []string{"account", "login", "claude", "1"}}}},
+	}
+	describeWorkflow(&ready, nil, signIns)
+	if got, want := labels(ready), []string{"Project profile found:ok:", "GitHub is connected:ok:", "Your agent accounts are signed in:problem:prodcaptain account login claude 1"}; !slices.Equal(got, want) {
+		t.Errorf("readiness %v, want %v", got, want)
+	}
+	if ready.Start != "Start" || ready.NotReady != "" {
 		t.Errorf("a ready workflow: start %q, mark %q", ready.Start, ready.NotReady)
 	}
 }
@@ -178,5 +201,89 @@ func TestJourneyDrift(t *testing.T) {
 	j.Approval.State = approvalApproved
 	if driftOf(j) != nil {
 		t.Error("an approved document shows the drift banner")
+	}
+}
+
+// A changed document whose text before the run git can't give opens as a
+// file, saying why, never as a diff against an empty text that would show it
+// as new: here the manifest names a base commit the checkout doesn't have.
+func TestGateWithoutItsBase(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", dir).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	manifest := `{"base_git_sha": "` + strings.Repeat("1", 40) + `"}`
+	if err := os.WriteFile(filepath.Join(dir, "m.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	park := &model.Park{Kind: model.ParkApproval, Data: map[string]any{
+		"manifest": "m.json",
+		"docs":     []any{map[string]any{"path": "docs/architecture.md", "changed": true}},
+	}}
+	g := gateViewOf(runs.Info{Worktree: dir, Park: park}, nil)
+	d := g.Documents[0]
+	if d.Open != "file" || d.Base != nil || d.Note != noBase || d.Change != docChanged || g.BaseGitSHA != "" {
+		t.Errorf("document %+v, base %q; want a changed one that opens as a file with the reason", d, g.BaseGitSHA)
+	}
+}
+
+// runs --json lists each run with the display status, the sentence and the
+// next step Home's rows give it: the one shared function decides them.
+func TestRunsListLikeHome(t *testing.T) {
+	t.Parallel()
+	var list []listedRun
+	readFixture(t, "runs", &struct{ Result *[]listedRun }{&list})
+	var home homeView
+	readFixture(t, "home", &struct{ Result *homeView }{&home})
+	rows := map[string]runRow{}
+	for _, g := range home.Sidebar.Groups {
+		for _, r := range g.Runs {
+			rows[r.RunID] = r
+		}
+	}
+	matched := 0
+	for _, r := range list {
+		if r.DisplayStatus == "" || r.NextStep.Headline == "" || r.Title == "" {
+			t.Errorf("%s: display %q, next step %+v, title %q", r.ID, r.DisplayStatus, r.NextStep, r.Title)
+		}
+		if row, ok := rows[r.ID]; ok {
+			matched++
+			if row.DisplayStatus != r.DisplayStatus || row.State != r.State || row.NextStep.Headline != r.NextStep.Headline {
+				t.Errorf("%s: runs gives %q %q %q, Home %q %q %q", r.ID, r.DisplayStatus, r.State, r.NextStep.Headline, row.DisplayStatus, row.State, row.NextStep.Headline)
+			}
+		}
+	}
+	if matched == 0 {
+		t.Error("no run of runs.json is on Home's sidebar")
+	}
+}
+
+// The readiness read adds the sign-in checks to every workflow's list, last;
+// the plain Home read, which every watch line asks for, doesn't run them.
+func TestReadinessRead(t *testing.T) {
+	t.Parallel()
+	ids := func(name string) [][]string {
+		var home homeView
+		readFixture(t, name, &struct{ Result *homeView }{&home})
+		var out [][]string
+		for _, w := range home.Workflows {
+			var l []string
+			for _, r := range w.Readiness {
+				l = append(l, r.ID)
+			}
+			out = append(out, l)
+		}
+		return out
+	}
+	for i, l := range ids("home-readiness") {
+		if n := len(l); n < 2 || l[n-2] != doctor.GHAuthCheck || l[n-1] != doctor.SignInCheck {
+			t.Errorf("home-readiness workflow %d: readiness %v; want the sign-in checks last", i, l)
+		}
+	}
+	for i, l := range ids("home") {
+		if slices.Contains(l, doctor.GHAuthCheck) || slices.Contains(l, doctor.SignInCheck) {
+			t.Errorf("home workflow %d: readiness %v runs a sign-in check", i, l)
+		}
 	}
 }

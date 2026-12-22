@@ -143,21 +143,35 @@ type homeWorkflow struct {
 	NotReady  string          `json:"not_ready,omitempty"`
 }
 
-// readinessItem is one item of the Ready to start list: ok, a problem with
-// its fix (and the command that fixes it, when there is one), or a warning.
+// readinessItem is one item of the Ready to start list: ok, a problem or a
+// warning, with every problem its check found, each with its fix (and the
+// command that fixes it, when there is one).
 type readinessItem struct {
-	ID     string   `json:"id"`
-	Label  string   `json:"label"`
-	Status string   `json:"status"`
-	Fix    string   `json:"fix,omitempty"`
-	Action []string `json:"action,omitempty"`
+	ID       string           `json:"id"`
+	Label    string           `json:"label"`
+	Status   string           `json:"status"`
+	Problems []doctor.Problem `json:"problems"`
 }
 
-// homeCommand runs `prodcaptain home`.
+// readinessFlag asks home for the Start a run screen's whole Ready to start
+// list: also whether gh and the agent accounts are signed in, which asks gh
+// and each account's CLI, too slow for the Home every watch line reads.
+const readinessFlag = "--readiness"
+
+// signInChecks are the checks only the readiness read runs. They show in the
+// list, and keep no workflow from starting: a run's preflight checks them.
+var signInChecks = []string{doctor.GHAuthCheck, doctor.SignInCheck}
+
+// homeCommand runs `prodcaptain home [--readiness]`.
 func (a *app) homeCommand(args []string) (any, error) {
+	withSignIns := false
 	for _, s := range args {
-		if s != "--json" {
-			return nil, errf(KindInvalidInput, "home takes no arguments")
+		switch s {
+		case "--json":
+		case readinessFlag:
+			withSignIns = true
+		default:
+			return nil, errf(KindInvalidInput, "home takes no arguments but "+readinessFlag)
 		}
 	}
 	home, err := a.home()
@@ -210,7 +224,8 @@ func (a *app) homeCommand(args []string) (any, error) {
 		}
 		v.Progress.ByWorkflow[r.Workflow][r.Status]++
 	}
-	if v.Workflows, v.NewerRelease, err = a.homeWorkflows(home, worktree, p != nil); err != nil {
+	var signIns []doctor.Result
+	if v.Workflows, v.NewerRelease, signIns, err = a.homeWorkflows(home, worktree, p != nil, withSignIns); err != nil {
 		return nil, err
 	}
 	rows := make([]runRow, 0, len(projectRuns))
@@ -225,7 +240,7 @@ func (a *app) homeCommand(args []string) (any, error) {
 		v.Workflows = append(v.Workflows, featureIntakeCard())
 	}
 	for i := range v.Workflows {
-		describeWorkflow(&v.Workflows[i], v.Setup)
+		describeWorkflow(&v.Workflows[i], v.Setup, signIns)
 	}
 	a.homeText(v)
 	return v, nil
@@ -250,13 +265,17 @@ func (a *app) checkoutProfile(home string) (*profile.Profile, *doctor.Problem, e
 
 // homeWorkflows evaluates every workflow's prerequisites once, through the
 // registry run start uses, in the project's worktree, and with them the
-// newer-release check, which every run start runs too (SEC-2).
-func (a *app) homeWorkflows(home, worktree string, hasProject bool) ([]homeWorkflow, doctor.Result, error) {
+// newer-release check, which every run start runs too (SEC-2); with
+// withSignIns, the sign-in checks too, whose results it returns apart.
+func (a *app) homeWorkflows(home, worktree string, hasProject, withSignIns bool) ([]homeWorkflow, doctor.Result, []doctor.Result, error) {
 	list, err := runs.Workflows(a.env.content)
 	if err != nil {
-		return nil, doctor.Result{}, err
+		return nil, doctor.Result{}, nil, err
 	}
 	ids := []string{doctor.NewerReleaseCheck}
+	if withSignIns {
+		ids = append(ids, signInChecks...)
+	}
 	for _, w := range list {
 		for _, id := range w.Prerequisites {
 			if !slices.Contains(ids, id) {
@@ -266,7 +285,7 @@ func (a *app) homeWorkflows(home, worktree string, hasProject bool) ([]homeWorkf
 	}
 	rep, err := doctor.Default.Prerequisites(context.Background(), a.doctorEnv(home, worktree), ids)
 	if err != nil {
-		return nil, doctor.Result{}, errf(KindInvalidInput, "%v", err)
+		return nil, doctor.Result{}, nil, errf(KindInvalidInput, "%v", err)
 	}
 	results := map[string]doctor.Result{}
 	for _, r := range rep.Checks {
@@ -274,7 +293,7 @@ func (a *app) homeWorkflows(home, worktree string, hasProject bool) ([]homeWorkf
 	}
 	skills, err := skillNames(a.env.content)
 	if err != nil {
-		return nil, doctor.Result{}, err
+		return nil, doctor.Result{}, nil, err
 	}
 	out := make([]homeWorkflow, 0, len(list))
 	for _, w := range list {
@@ -309,7 +328,13 @@ func (a *app) homeWorkflows(home, worktree string, hasProject bool) ([]homeWorkf
 		}
 		out = append(out, hw)
 	}
-	return out, results[doctor.NewerReleaseCheck], nil
+	var signIns []doctor.Result
+	if withSignIns {
+		for _, id := range signInChecks {
+			signIns = append(signIns, results[id])
+		}
+	}
+	return out, results[doctor.NewerReleaseCheck], signIns, nil
 }
 
 // paramPickers are the pickers of the workflow parameters that name an open
@@ -437,30 +462,35 @@ var readiness = map[string]struct{ label, start, mark string }{
 	"project":  {"Project profile found", "Open the project first", "Needs a project"},
 	"platform": {"This Mac can run ProdCaptain", "Needs an Apple silicon Mac", "Needs Apple silicon"},
 	"tool.git": {"git is installed", "Install git first", "Needs git"},
-	"tool.gh":  {"GitHub is connected", "Connect GitHub first", "Needs GitHub"},
-	"profiles": {"Project profiles are valid", "Fix the profiles first", "Needs setup"},
+	"tool.gh":  {"gh is installed", "Install gh first", "Needs gh"},
+	// The sign-in checks, which only the readiness read runs (signInChecks).
+	doctor.GHAuthCheck: {"GitHub is connected", "Connect GitHub first", "Needs GitHub"},
+	doctor.SignInCheck: {"Your agent accounts are signed in", "Sign in first", "Needs a sign-in"},
+	"profiles":         {"Project profiles are valid", "Fix the profiles first", "Needs setup"},
 	// The card of a workflow this build doesn't ship (featureIntakeCard).
 	"workflow.shipped": {"This build ships the workflow", "Not in this build", "Not in this build"},
 }
 
 // describeWorkflow adds a workflow card's plain words, its Ready to start
 // list and its start button's label. The project comes first: without one,
-// setup says why, and nothing can start.
-func describeWorkflow(w *homeWorkflow, setup *doctor.Problem) {
+// setup says why, and nothing can start. The sign-in checks, when read, come
+// last, with their fixes; they don't change whether the workflow can start,
+// or the start button's label: a run's preflight checks them.
+func describeWorkflow(w *homeWorkflow, setup *doctor.Problem, signIns []doctor.Result) {
 	w.Title, w.Summary = workflowTitle(w.Name), workflowSummary(w.Name, w.Description)
 	w.Readiness = []readinessItem{}
-	project := readinessItem{ID: "project", Label: readiness["project"].label, Status: doctor.StatusOK}
+	project := readinessItem{ID: "project", Label: readiness["project"].label, Status: doctor.StatusOK, Problems: []doctor.Problem{}}
 	if setup != nil {
-		project.Status, project.Fix, project.Action = doctor.StatusProblem, setup.Fix, setup.Action
+		project.Status, project.Problems = doctor.StatusProblem, []doctor.Problem{*setup}
 	}
 	w.Readiness = append(w.Readiness, project)
-	for _, c := range w.Checks {
-		item := readinessItem{ID: c.ID, Label: c.Summary, Status: c.Status}
+	for _, c := range append(slices.Clone(w.Checks), signIns...) {
+		item := readinessItem{ID: c.ID, Label: c.Summary, Status: c.Status, Problems: c.Problems}
 		if r, ok := readiness[c.ID]; ok {
 			item.Label = r.label
 		}
-		if len(c.Problems) > 0 {
-			item.Fix, item.Action = c.Problems[0].Fix, c.Problems[0].Action
+		if item.Problems == nil {
+			item.Problems = []doctor.Problem{}
 		}
 		w.Readiness = append(w.Readiness, item)
 	}

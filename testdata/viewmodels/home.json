@@ -220,27 +220,32 @@
           {
             "id": "project",
             "label": "Project profile found",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "platform",
             "label": "This Mac can run ProdCaptain",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "tool.git",
             "label": "git is installed",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "tool.gh",
-            "label": "GitHub is connected",
-            "status": "ok"
+            "label": "gh is installed",
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "profiles",
             "label": "Project profiles are valid",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           }
         ],
         "start": "Start"
@@ -345,27 +350,32 @@
           {
             "id": "project",
             "label": "Project profile found",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "platform",
             "label": "This Mac can run ProdCaptain",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "tool.git",
             "label": "git is installed",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "tool.gh",
-            "label": "GitHub is connected",
-            "status": "ok"
+            "label": "gh is installed",
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "profiles",
             "label": "Project profiles are valid",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           }
         ],
         "start": "Start"
@@ -433,22 +443,26 @@
           {
             "id": "project",
             "label": "Project profile found",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "platform",
             "label": "This Mac can run ProdCaptain",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "tool.git",
             "label": "git is installed",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "profiles",
             "label": "Project profiles are valid",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           }
         ],
         "start": "Start"
@@ -528,22 +542,26 @@
           {
             "id": "project",
             "label": "Project profile found",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "platform",
             "label": "This Mac can run ProdCaptain",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "tool.gh",
-            "label": "GitHub is connected",
-            "status": "ok"
+            "label": "gh is installed",
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "profiles",
             "label": "Project profiles are valid",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           }
         ],
         "start": "Start"
@@ -622,27 +640,32 @@
           {
             "id": "project",
             "label": "Project profile found",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "platform",
             "label": "This Mac can run ProdCaptain",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "tool.git",
             "label": "git is installed",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "tool.gh",
-            "label": "GitHub is connected",
-            "status": "ok"
+            "label": "gh is installed",
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "profiles",
             "label": "Project profiles are valid",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           }
         ],
         "start": "Start"
@@ -776,22 +799,26 @@
           {
             "id": "project",
             "label": "Project profile found",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "platform",
             "label": "This Mac can run ProdCaptain",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "tool.git",
             "label": "git is installed",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "profiles",
             "label": "Project profiles are valid",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           }
         ],
         "start": "Start"

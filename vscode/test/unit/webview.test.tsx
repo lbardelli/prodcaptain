@@ -15,7 +15,7 @@ import { parseMessage } from '../../src/router';
 import { App } from '../../webview/App';
 import { Sidebar } from '../../webview/Sidebar';
 import { place } from '../../webview/layout';
-import type { Action, CheckResult, ConfigView, Envelope, HomeView, PanelMessage, Route, RunView, SidebarMessage, WebviewMessage } from '../../webview/protocol';
+import type { Action, ConfigView, Envelope, HomeView, PanelMessage, Route, RunView, SidebarMessage, WebviewMessage } from '../../webview/protocol';
 
 // The recorded view models, from out/test/unit.
 const viewModels = join(__dirname, '..', '..', '..', '..', 'testdata', 'viewmodels');
@@ -368,7 +368,7 @@ describe('webview', function () {
       assert.equal(issue.getAttribute('aria-invalid'), 'true');
       assert.deepEqual(actions(m), [], 'nothing is sent');
       type(issue, '47');
-      assert.equal(form.querySelector('.field-error'), null, 'the error goes once the value changes');
+      assert.ok(form.querySelector('.field-error') === null, 'the error goes once the value changes');
       submit(form);
       const sent = actions(m);
       assert.deepEqual(sent, [{ type: 'action', argv: ['run', 'develop-issue'], params: { issue: '47' } }]);
@@ -376,26 +376,40 @@ describe('webview', function () {
     });
 
     it("runs each prerequisite's fix action as exactly its listed CLI command, and nothing for a fix that is text", () => {
-      // No shipped workflow's prerequisite has a fix that is a command yet, so
-      // a readiness item is given the fix doctor recorded with Claude signed
-      // out, `prodcaptain account login claude 1`.
-      const signedOut = fixture('doctor-signed-out').error!.detail as { checks: CheckResult[] };
-      const signIn = signedOut.checks.find((c) => c.id === 'accounts.signin')!;
-      const env = fixture('home-problem');
+      // The readiness read, with the claude account signed out: its fix is
+      // `prodcaptain account login claude 1`.
+      const env = fixture('home-readiness');
       const view = env.result as HomeView;
-      view.workflows[0].readiness.push({ id: signIn.id, label: 'Claude is signed in', status: 'problem', fix: signIn.problems[0].fix, action: signIn.problems[0].action });
+      const w = view.workflows[0];
+      const signIn = w.readiness.find((r) => r.id === 'accounts.signin')!;
+      assert.equal(signIn.status, 'problem');
       const m = mount();
-      deliver({ type: 'snapshot', route: { screen: 'start', workflow: view.workflows[0].name }, envelope: env });
-      const items = all(m, '.ready-list [data-check]');
-      for (const li of items) {
-        const r = view.workflows[0].readiness.find((x) => x.id === li.getAttribute('data-check'))!;
+      deliver({ type: 'snapshot', route: { screen: 'start', workflow: w.name }, envelope: env });
+      for (const li of all(m, '.ready-list [data-check]')) {
+        const r = w.readiness.find((x) => x.id === li.getAttribute('data-check'))!;
         const buttons = [...li.querySelectorAll('button')];
-        assert.equal(buttons.length, r.action ? 1 : 0, `${r.id}: a button only for a fix that is a command`);
+        assert.equal(buttons.length, r.problems.filter((p) => p.action).length, `${r.id}: a button only for a fix that is a command`);
       }
-      click(m.container.querySelector(`[data-check="${signIn.id}"] button.fix-action`)!);
+      assert.ok(m.container.querySelector('[data-check="gh.auth"]')?.textContent?.includes('GitHub is connected'));
+      click(m.container.querySelector('[data-check="accounts.signin"] button.fix-action')!);
       const sent = actions(m);
       assert.deepEqual(sent, [{ type: 'action', argv: ['account', 'login', 'claude', '1'] }]);
       assert.equal(['prodcaptain', ...spawned(sent[0]).filter((a) => a !== '--json')].join(' '), signIn.problems[0].fix);
+    });
+
+    it('shows every problem of a prerequisite, each with its fix', () => {
+      const env = fixture('home-problem');
+      const view = env.result as HomeView;
+      const w = view.workflows.find((x) => x.readiness.some((r) => r.status === 'problem'))!;
+      const item = w.readiness.find((r) => r.status === 'problem')!;
+      item.problems = [...item.problems, { message: 'a second problem', fix: 'the second fix' }];
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'start', workflow: w.name }, envelope: env });
+      const shown = all(m, `[data-check="${item.id}"] .ready-problem`).map((p) => p.textContent);
+      assert.deepEqual(
+        shown,
+        item.problems.map((p) => `${p.message}. Fix: ${p.fix}`),
+      );
     });
 
     it("launches a workflow on an issue picked from GitHub's open ones, once", () => {
@@ -627,12 +641,25 @@ describe('webview', function () {
         const { m, view } = showRun(state);
         const ids = (actions: Action[]) => actions.map((a) => a.id).sort();
         // Approve and answer are the parked step's own: This step shows what
-        // they act on, the gate's documents or the question.
+        // they act on, the gate's documents or the question. Resume with its
+        // values also opens resuming on another role, model or account.
         const runIds = ids(view.allowed.filter((a) => !['approve', 'answer'].includes(a.id)));
+        if (view.allowed.some((a) => a.id === 'resume' && a.params)) {
+          runIds.push('resume-with');
+        }
         const check = (node: RunView['graph']['nodes'][number] | undefined) => {
           more(m);
-          const want = [...runIds, ...ids(node?.actions ?? [])].sort();
-          assert.deepEqual(enabled(m, '.run-header').sort(), want, `${node?.id}: the run's controls`);
+          assert.deepEqual(enabled(m, '.run-header').sort(), runIds.sort(), `${node?.id}: the run's controls`);
+          // A step's own actions, such as re-running the run from it, are on This step.
+          assert.deepEqual(enabled(m, '.this-step .step-actions').sort(), ids(node?.actions ?? []), `${node?.id}: the step's actions`);
+          // Stop and Abandon are in the header while the run allows them.
+          for (const id of ['stop', 'abandon']) {
+            assert.equal(
+              !!m.container.querySelector(`.run-header .run-controls > [data-action="${id}"]`),
+              view.allowed.some((a) => a.id === id),
+              `${state}: ${id} in the header`,
+            );
+          }
           // Each run control Go doesn't allow is disabled with its reason.
           for (const [id, why] of Object.entries(view.unavailable)) {
             const b = m.container.querySelector(`.run-header [data-action="${id}"]`);
@@ -656,10 +683,11 @@ describe('webview', function () {
         if (node) {
           pick(m, node.id);
         }
+        const button = (id: string) => m.container.querySelector(`.run-header [data-action="${id}"], .this-step [data-action="${id}"]`)!;
         for (const a of [...view.allowed, ...(node?.actions ?? [])]) {
           more(m);
           const before = actions(m).length;
-          click(m.container.querySelector(`.run-header [data-action="${a.id}"]`)!);
+          click(button(a.id));
           if (a.id === 'abandon' || a.id === 'delete') {
             // Abandon and delete ask first: nothing is sent until it is confirmed.
             assert.equal(actions(m).length, before);
@@ -667,13 +695,14 @@ describe('webview', function () {
             click(m.container.querySelector('[role="dialog"] button.keep')!);
             assert.equal(actions(m).length, before);
             more(m);
-            click(m.container.querySelector(`.run-header [data-action="${a.id}"]`)!);
+            click(button(a.id));
             click(m.container.querySelector(`[role="dialog"] button.confirm-${a.id}`)!);
           }
           assert.deepEqual(actions(m).slice(before), [{ type: 'action', argv: a.argv }], `${state} ${a.id}`);
           // Until its outcome comes, no other action can be sent.
           more(m);
           assert.deepEqual(enabled(m, '.run-header'), [], `${state} ${a.id}: waiting`);
+          assert.deepEqual(enabled(m, '.this-step .step-actions'), [], `${state} ${a.id}: waiting`);
           deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
         }
       }
@@ -685,12 +714,12 @@ describe('webview', function () {
       act(() => {
         dom.window.document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       });
-      assert.equal(m.container.querySelector('.run-header .menu'), null, 'Escape');
+      assert.ok(m.container.querySelector('.run-header .menu') === null, 'Escape');
       more(m);
       act(() => {
         m.container.querySelector('.next-step')!.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true }));
       });
-      assert.equal(m.container.querySelector('.run-header .menu'), null, 'a click outside');
+      assert.ok(m.container.querySelector('.run-header .menu') === null, 'a click outside');
       more(m);
       act(() => {
         m.container.querySelector('.run-header .menu')!.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true }));
@@ -776,7 +805,7 @@ describe('webview', function () {
       assert.deepEqual(JSON.parse(value('opened')!), { number: '8' });
       assert.equal(value('scope'), "the review's");
       tab(m, 'Output');
-      assert.equal(m.container.querySelector('.run-output'), null, 'no output yet');
+      assert.ok(m.container.querySelector('.run-output') === null, 'no output yet');
       assert.ok(m.container.querySelector('.run-output-empty'));
       const done = fixture('status-completed');
       (done.result as RunView).summary = { handoff: { summary: 'Read the code.', operator_actions: ['read it'] } };
@@ -800,7 +829,7 @@ describe('webview', function () {
         const other = view.graph.nodes.find((n) => n.id !== view.park!.step && !view.graph.nodes.some((c) => c.parent === n.id))!;
         pick(m, other.id);
         tab(m, 'Variables');
-        assert.equal(m.container.querySelector(panel), null, `${state}: elsewhere`);
+        assert.ok(m.container.querySelector(panel) === null, `${state}: elsewhere`);
         click(m.container.querySelector('.next-step .main-action')!);
         assert.ok(m.container.querySelector(`.this-step ${panel}`), `${state}: the main action goes back to it`);
         assert.deepEqual(actions(m), [], `${state}: nothing sent`);
@@ -841,6 +870,19 @@ describe('webview', function () {
       assert.deepEqual(spawned(sent[0]), ['approve', 'run-approval', `--sha256=${'a'.repeat(64)}`, '--json']);
     });
 
+    it("opens a changed gate document whose base Go can't read as a file, saying why", () => {
+      const envelope = fixture('status-approval');
+      const view = envelope.result as RunView;
+      const note = "Its version before this run can't be read, so this opens the current text, not a diff.";
+      view.gate!.documents = view.gate!.documents.map((d) => (d.change === 'changed' ? { ...d, open: 'file', base: undefined, note } : d));
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope });
+      const row = m.container.querySelector('[data-doc="docs/architecture.md"]')!;
+      assert.equal(row.getAttribute('data-change'), 'changed');
+      assert.equal(row.querySelector('.doc-note')?.textContent, note);
+      assert.equal(row.querySelector('button.open-doc')?.textContent, 'Open');
+    });
+
     it('answers a question with the option picked, or goes back or skips it', () => {
       const { m } = showRun('form');
       const panel = () => m.container.querySelector('.this-step .form-panel')!;
@@ -862,19 +904,23 @@ describe('webview', function () {
       }
     });
 
-    it('resumes on another role, provider, model or account with only the values given', () => {
+    it('resumes on another role, provider, model or account with only the values given, from More actions', () => {
       const { m } = showRun('stopped');
-      pick(m, 'review/review');
-      const form = m.container.querySelector('.resume-with form')!;
+      assert.ok(m.container.querySelector('.resume-with') === null, 'closed until asked for');
+      more(m);
+      click(m.container.querySelector('.run-header [data-action="resume-with"]')!);
+      assert.ok(m.container.querySelector('.run-header .menu') === null, 'the menu closes');
+      const form = m.container.querySelector('.run-header .resume-with form')!;
       choose(form.querySelector('select[name="role"]') as HTMLSelectElement, 'reviewer');
       type(form.querySelector('input[name="model"]') as HTMLInputElement, 'opus');
       submit(form);
       const sent = actions(m);
       assert.deepEqual(sent, [{ type: 'action', argv: ['resume', 'run-stopped'], params: { role: 'reviewer', model: 'opus' } }]);
       assert.deepEqual(spawned(sent[0]), ['resume', 'run-stopped', '--role=reviewer', '--model=opus', '--json']);
+      assert.ok(m.container.querySelector('.resume-with') === null, 'it closes once sent');
       const terminal = showRun('terminal');
-      pick(terminal.m, 'discuss');
-      assert.equal(terminal.m.container.querySelector('.resume-with'), null, 'an interactive step takes no change');
+      more(terminal.m);
+      assert.ok(terminal.m.container.querySelector('[data-action="resume-with"]') === null, 'an interactive step takes no change');
     });
 
     it('becomes one column below 600px, with Steps as a tab and the short main action', () => {
@@ -882,7 +928,7 @@ describe('webview', function () {
       const { m, view } = showRun('approval');
       assert.ok(m.container.querySelector('main.narrow'));
       assert.deepEqual(all(m, '[role="tab"]').map((t) => t.textContent), ['Steps', 'This step', 'Output', 'Variables']);
-      assert.equal(m.container.querySelector('.steps-side'), null);
+      assert.ok(m.container.querySelector('.steps-side') === null);
       assert.equal(m.container.querySelector('.next-step .main-action')?.textContent, view.next_step.main!.short);
       tab(m, 'Steps');
       assert.equal(all(m, '.step').length, view.graph.nodes.length);
@@ -986,12 +1032,12 @@ describe('webview', function () {
       deliver({ type: 'snapshot', route, envelope: { ...builder, result: atGate } });
       const panel = m.container.querySelector('.builder-question .gate-panel')!;
       assert.ok(panel, 'the gate shows on the Journey builder screen');
-      assert.equal(m.container.querySelector('.builder-waiting'), null);
+      assert.ok(m.container.querySelector('.builder-waiting') === null);
       click(panel.querySelector('[data-action="approve"]')!);
       assert.deepEqual(spawned(actions(m).pop()), ['approve', view.run_id, `--sha256=${'a'.repeat(64)}`, '--json']);
       deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
       more(m);
-      assert.deepEqual(enabled(m, '.run-header').sort(), ['abandon', 'resume', 'stop']);
+      assert.deepEqual(enabled(m, '.run-header').sort(), ['abandon', 'resume', 'resume-with', 'stop']);
       click(m.container.querySelector('.run-header [data-action="stop"]')!);
       assert.deepEqual(spawned(actions(m).pop()), ['stop', view.run_id, '--json']);
       deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
@@ -1017,12 +1063,39 @@ describe('webview', function () {
       assert.deepEqual(all(m, '.builder-todo li').map((l) => l.textContent), ['read the journeys document in the pull request, then merge it']);
     });
 
+    for (const state of runStates) {
+      it(`does on the Journey builder what status-${state}.json's main action names: its action, or the place that shows it`, () => {
+        const envelope = fixture(`status-${state}`);
+        const view = envelope.result as RunView;
+        const m = mount();
+        deliver({ type: 'snapshot', route: { screen: 'journeys', runId: view.run_id }, envelope });
+        const main = view.next_step.main;
+        const button = m.container.querySelector('.next-step .main-action') as HTMLElement | null;
+        assert.equal(button?.getAttribute('data-main') ?? undefined, main?.id, `${state}: the main action`);
+        if (!main || !button) {
+          return;
+        }
+        const action = view.allowed.find((a) => a.id === main.id);
+        if (main.url) {
+          assert.equal(button.getAttribute('href'), main.url, `${state}: a link`);
+          return;
+        }
+        click(button);
+        if (action) {
+          assert.deepEqual(actions(m).pop()?.argv, action.argv, `${state}: runs ${main.id}`);
+        } else {
+          assert.deepEqual(actions(m), [], `${state}: ${main.id} is a place`);
+          assert.ok(dom.window.document.activeElement === m.container.querySelector('.builder-question'), `${state}: shows ${main.id}`);
+        }
+      });
+    }
+
     it("opens a journey-builder run's builder from its run screen", () => {
       const { m } = showRun('journeys-1');
       click(m.container.querySelector('button.open-builder')!);
       assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'journeys', runId: 'run-journeys' } });
       const { m: other } = showRun('form');
-      assert.equal(other.container.querySelector('button.open-builder'), null, 'only a journey-builder run has a builder');
+      assert.ok(other.container.querySelector('button.open-builder') === null, 'only a journey-builder run has a builder');
     });
 
     it('draws the Journeys screen from home.json: the issues and pull requests citing each, the approval, and the builder', () => {
@@ -1139,7 +1212,7 @@ describe('webview', function () {
       assert.deepEqual([...menu.querySelectorAll('button')].map((b) => b.textContent), ['Stop (1 of 3)', 'Abandon… (1 of 3)', 'Delete… (1 of 3)']);
       click(menu.querySelector('[data-action="abandon"]')!);
       assert.deepEqual(m.posted[m.posted.length - 1], { type: 'bulk', action: 'abandon', runs: ['run-running', 'run-stopped', 'run-abandoned'] });
-      assert.equal(m.container.querySelector('.context-menu'), null, 'the menu closes');
+      assert.ok(m.container.querySelector('.context-menu') === null, 'the menu closes');
       // On a row outside the selection, the menu is for that row alone.
       act(() => {
         m.container.querySelector('[data-run="run-completed"]')!.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
@@ -1162,7 +1235,7 @@ describe('webview', function () {
       act(() => first.focus());
       key(first, 'ArrowDown');
       const second = all(m, '.run-row')[1];
-      assert.equal(dom.window.document.activeElement, second);
+      assert.ok(dom.window.document.activeElement === second, 'focus');
       key(second, ' ');
       assert.equal(second.getAttribute('aria-selected'), 'true');
       key(second, 'Enter');
@@ -1170,7 +1243,23 @@ describe('webview', function () {
       key(row('run-running'), 'F10', { shiftKey: true });
       assert.ok(m.container.querySelector('.context-menu'));
       key(row('run-running'), 'Escape');
-      assert.equal(m.container.querySelector('.context-menu'), null);
+      assert.ok(m.container.querySelector('.context-menu') === null);
+      // Enter or Space on a row's action is the action's own: the row
+      // neither opens nor selects, and the button's click goes ahead.
+      const running = row('run-running');
+      const stop = running.querySelector('.inline-action') as HTMLButtonElement;
+      const before = m.posted.length;
+      for (const k of ['Enter', ' ']) {
+        const e = new dom.window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true });
+        act(() => {
+          stop.dispatchEvent(e);
+        });
+        assert.equal(e.defaultPrevented, false, `${JSON.stringify(k)} still clicks the button`);
+      }
+      assert.equal(m.posted.length, before, 'the row did not open');
+      assert.equal(running.getAttribute('aria-selected'), 'false', 'the row was not selected');
+      click(stop);
+      assert.deepEqual((m.posted[m.posted.length - 1] as { argv?: string[] }).argv, ['stop', 'run-running']);
     });
 
     it("shows why there is no Home, an action's failure, and the live updates' state with Restart", () => {

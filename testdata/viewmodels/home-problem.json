@@ -173,32 +173,41 @@
           {
             "id": "project",
             "label": "Project profile found",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "platform",
             "label": "This Mac can run ProdCaptain",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "tool.git",
             "label": "git is installed",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "tool.gh",
-            "label": "GitHub is connected",
+            "label": "gh is installed",
             "status": "problem",
-            "fix": "install gh as its official instructions say: https://github.com/cli/cli#installation"
+            "problems": [
+              {
+                "message": "gh not found on PATH",
+                "fix": "install gh as its official instructions say: https://github.com/cli/cli#installation"
+              }
+            ]
           },
           {
             "id": "profiles",
             "label": "Project profiles are valid",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           }
         ],
-        "start": "Connect GitHub first",
-        "not_ready": "Needs GitHub"
+        "start": "Install gh first",
+        "not_ready": "Needs gh"
       },
       {
         "name": "feature-intake",
@@ -268,32 +277,41 @@
           {
             "id": "project",
             "label": "Project profile found",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "platform",
             "label": "This Mac can run ProdCaptain",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "tool.git",
             "label": "git is installed",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "tool.gh",
-            "label": "GitHub is connected",
+            "label": "gh is installed",
             "status": "problem",
-            "fix": "install gh as its official instructions say: https://github.com/cli/cli#installation"
+            "problems": [
+              {
+                "message": "gh not found on PATH",
+                "fix": "install gh as its official instructions say: https://github.com/cli/cli#installation"
+              }
+            ]
           },
           {
             "id": "profiles",
             "label": "Project profiles are valid",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           }
         ],
-        "start": "Connect GitHub first",
-        "not_ready": "Needs GitHub"
+        "start": "Install gh first",
+        "not_ready": "Needs gh"
       },
       {
         "name": "journey-builder",
@@ -358,22 +376,26 @@
           {
             "id": "project",
             "label": "Project profile found",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "platform",
             "label": "This Mac can run ProdCaptain",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "tool.git",
             "label": "git is installed",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "profiles",
             "label": "Project profiles are valid",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           }
         ],
         "start": "Start"
@@ -432,27 +454,35 @@
           {
             "id": "project",
             "label": "Project profile found",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "platform",
             "label": "This Mac can run ProdCaptain",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "tool.gh",
-            "label": "GitHub is connected",
+            "label": "gh is installed",
             "status": "problem",
-            "fix": "install gh as its official instructions say: https://github.com/cli/cli#installation"
+            "problems": [
+              {
+                "message": "gh not found on PATH",
+                "fix": "install gh as its official instructions say: https://github.com/cli/cli#installation"
+              }
+            ]
           },
           {
             "id": "profiles",
             "label": "Project profiles are valid",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           }
         ],
-        "start": "Connect GitHub first",
-        "not_ready": "Needs GitHub"
+        "start": "Install gh first",
+        "not_ready": "Needs gh"
       },
       {
         "name": "review-pr",
@@ -512,32 +542,41 @@
           {
             "id": "project",
             "label": "Project profile found",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "platform",
             "label": "This Mac can run ProdCaptain",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "tool.git",
             "label": "git is installed",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "tool.gh",
-            "label": "GitHub is connected",
+            "label": "gh is installed",
             "status": "problem",
-            "fix": "install gh as its official instructions say: https://github.com/cli/cli#installation"
+            "problems": [
+              {
+                "message": "gh not found on PATH",
+                "fix": "install gh as its official instructions say: https://github.com/cli/cli#installation"
+              }
+            ]
           },
           {
             "id": "profiles",
             "label": "Project profiles are valid",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           }
         ],
-        "start": "Connect GitHub first",
-        "not_ready": "Needs GitHub"
+        "start": "Install gh first",
+        "not_ready": "Needs gh"
       },
       {
         "name": "run-skill",
@@ -648,22 +687,26 @@
           {
             "id": "project",
             "label": "Project profile found",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "platform",
             "label": "This Mac can run ProdCaptain",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "tool.git",
             "label": "git is installed",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           },
           {
             "id": "profiles",
             "label": "Project profiles are valid",
-            "status": "ok"
+            "status": "ok",
+            "problems": []
           }
         ],
         "start": "Start"
