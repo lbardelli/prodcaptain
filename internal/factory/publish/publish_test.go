@@ -88,10 +88,39 @@ func setup(t *testing.T) fixture {
   "checks": [{"id": "go-test", "command": "true", "required": true, "timeout_s": 60}]}`)
 	f = f.newRun(t, "run-1")
 	f.writePlan(t, plan, "pass")
+	f.stubDefaults(t)
+	f.p = Publisher{Env: append(gittest.Env(os.Environ()), "PRODCAPTAIN_HOME="+home, f.gh.Env()), Pacer: &ghx.Pacer{Clock: ghtest.NewClock()}}
+	return f
+}
+
+// stubDefaults are the stub's labels and milestones of o/r, and an empty
+// open issue for every issue view.
+func (f fixture) stubDefaults(t *testing.T) {
+	t.Helper()
 	f.gh.On(t, "api --include --paginate repos/o/r/labels", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: `[{"name":"core"},{"name":"release"}]`})
 	f.gh.On(t, "api --include --paginate repos/o/r/milestones", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: `[{"title":"Stage 4"}]`})
 	f.gh.On(t, "issue view", ghtest.Reply{Stdout: `{"body":"","state":"OPEN"}`})
-	f.p = Publisher{Env: append(gittest.Env(os.Environ()), "PRODCAPTAIN_HOME="+home, f.gh.Env()), Pacer: &ghx.Pacer{Clock: ghtest.NewClock()}}
+}
+
+// view is a stub reply to gh issue view of an open issue with body.
+func view(t *testing.T, body string) ghtest.Reply {
+	t.Helper()
+	data, err := json.Marshal(map[string]string{"body": body, "state": "OPEN"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ghtest.Reply{Stdout: string(data)}
+}
+
+// withViews is the fixture with a new stub, whose rules first are those
+// rules adds, then the defaults: the stub answers with the first rule that
+// matches, so a test's own issue views go first.
+func (f fixture) withViews(t *testing.T, rules func(gh *ghtest.Stub)) fixture {
+	t.Helper()
+	f.gh = ghtest.New(t)
+	rules(f.gh)
+	f.stubDefaults(t)
+	f.p.Env = append(gittest.Env(os.Environ()), "PRODCAPTAIN_HOME="+f.home, f.gh.Env())
 	return f
 }
 
@@ -179,7 +208,7 @@ func draft(id string, deps ...string) draftItem {
 	ms := "Stage 4"
 	return draftItem{ItemID: id, Kind: "issue", Repo: "o/r", Title: "Do " + id, Body: "## Context\nWork " + id + ".",
 		Labels: []string{"core"}, Milestone: &ms, DependsOn: nonNil(deps), SourceRefs: []string{planPath + "#phase-1"},
-		Acceptance: []string{"It works.", GuideCriterion(guide) + ".",
+		Acceptance: []string{"It works.", GuideCriterion(guide) + ".", "Delivers journey steps J7.1 (`docs/journeys.md`).",
 			"**P15 (no repeated writes).** Threshold: exactly one issue per marker. Verification: `TestCrash`. Owner: operator. Timing: PR checks."},
 		Evidence: []string{}, ContractRefs: []contractRef{}}
 }
@@ -400,11 +429,25 @@ func TestGuideCriterionRequired(t *testing.T) {
 	f.stops(t, ValidateName, steps.StatusFailed, "b: no guide-review criterion", "c: no guide-review criterion",
 		"d: production criterion", "names no verification, timing")
 
-	// The release-readiness item needs no guide criterion, and an item may
-	// carry no production criterion, as long as one item does.
+	// Each delivery item carries a production criterion the plan lists, with
+	// a value for each of its parts; the release-readiness item and a
+	// closeout need none.
 	plain := draft("b")
 	plain.Acceptance = []string{GuideCriterion(guide)}
-	f.drafts(t, draft("a"), plain, release("a", "b"))
+	unknown := draft("c")
+	unknown.Acceptance = []string{GuideCriterion(guide), "**P99 (made up).** Threshold: one. Verification: a test. Owner: operator. Timing: PR checks."}
+	empty := draft("d")
+	empty.Acceptance = []string{GuideCriterion(guide), "**P15 (no repeated writes).** Threshold: . Verification: a test. Owner:. Timing: PR checks."}
+	closeout := draft("closeout-phase-1-docs")
+	closeout.Acceptance = []string{GuideCriterion(guide)}
+	f.drafts(t, draft("a"), plain, unknown, empty, closeout, release("a", "b", "c", "d", "closeout-phase-1-docs"))
+	f.stops(t, ValidateName, steps.StatusFailed, "b: no production criterion, and the plan has production criteria",
+		"names P99, which no Production criteria section of the plan lists", "names no threshold, owner")
+	if _, err := os.Stat(filepath.Join(f.runDir, Dir, PublicationFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("refused drafts left a publication record: %v", err)
+	}
+	// As the refusal says: each carries the criteria of its phase.
+	f.drafts(t, draft("a"), draft("b"), closeout, release("a", "b", "closeout-phase-1-docs"))
 	f.ok(t, ValidateName)
 
 	// When no item carries one, the plan's production criteria are lost.
@@ -634,6 +677,180 @@ func TestPlanManifestBound(t *testing.T) {
 
 	writeFile(t, filepath.Join(f.worktree, journeys), "# Journeys, edited\n")
 	f.stops(t, ValidateName, steps.StatusBlocked, "contract document changed after approval: "+journeys)
+}
+
+// J7.2: with a journey document in the profile, every item but the
+// release-readiness one cites the journey or step IDs it delivers.
+func TestJourneyRefsRequired(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	w, _ := json.Marshal(f.worktree)
+	writeFile(t, filepath.Join(f.home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
+  "context": {"docs": [{"role": "user_journey", "path": "docs/journeys.md"}]}, "github": {"repo": "o/r", "base_branch": "main"},
+  "checks": [{"id": "go-test", "command": "true", "required": true, "timeout_s": 60}]}`)
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	noJourney := draft("b")
+	noJourney.Acceptance = slices.DeleteFunc(slices.Clone(noJourney.Acceptance), func(a string) bool { return strings.Contains(a, "J7.1") })
+	f.drafts(t, draft("a"), noJourney, release("a", "b"))
+	f.stops(t, ValidateName, steps.StatusFailed, "b: no acceptance criterion cites the journey or step IDs it delivers")
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
+}
+
+// J7.1: a dependency cycle, such as a delivery item that depends on the
+// release-readiness item, is refused before any write, naming its items.
+func TestDependencyCycleRefused(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, draft("a", "b"), draft("b", "a"), release("a", "b"))
+	f.stops(t, ValidateName, steps.StatusFailed, "dependency cycle: a -> b -> a")
+	f.drafts(t, draft("a", "release-1-0"), draft("b"), release("a", "b"))
+	f.stops(t, ValidateName, steps.StatusFailed, "dependency cycle: a -> release-1-0 -> a")
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
+	if w := f.writes(t); len(w) > 0 {
+		t.Errorf("validation wrote to GitHub: %+v", w)
+	}
+}
+
+// J7.2: an item drafted again under another ID, with the title of an issue
+// already published from the same plan revision, is refused at validation
+// and, when that issue appears after validation, at publish.issues, with
+// nothing created; drafted under the issue's own ID, it is reused.
+func TestRedraftedItemRefused(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.published(t)
+	var existing []issue
+	for _, c := range f.writes(t) {
+		if c.Args[1] == "create" {
+			n := 101 + len(existing)
+			title := c.Args[slices.Index(c.Args, "--title")+1]
+			existing = append(existing, issue{Number: n, Title: title, URL: fmt.Sprintf("https://github.com/o/r/issues/%d", n), State: "OPEN", Body: c.Stdin})
+		}
+	}
+	renamed := draft("a2")
+	renamed.Title = "Do a"
+	redrafted := []draftItem{renamed, draft("b", "a2"), release("a2", "b")}
+
+	g := f.newRun(t, "run-2")
+	g.issues(t, existing...)
+	g.ok(t, PrefetchName)
+	g.drafts(t, redrafted...)
+	g.stops(t, ValidateName, steps.StatusFailed, "a2: #101 in o/r, published from this plan revision as a, has its title", "draft it as a")
+	g.drafts(t, good()...)
+	g.ok(t, ValidateName)
+	g.issues(t, existing...)
+	if got := g.ok(t, IssuesName); got["created"] != "0" || got["reused"] != "3" {
+		t.Errorf("captures = %v; want all three reused", got)
+	}
+
+	// The issue appears after validation: publish.issues refuses.
+	before := len(f.created(t))
+	h := f.newRun(t, "run-3")
+	h.issues(t)
+	h.ok(t, PrefetchName)
+	h.drafts(t, redrafted...)
+	h.ok(t, ValidateName)
+	h.issues(t, existing...)
+	h.stops(t, IssuesName, steps.StatusFailed, "#101 in o/r, published from this plan revision as a, has the title of a2", "would duplicate it")
+	if after := len(f.created(t)); after != before {
+		t.Errorf("publish.issues created %d issues; want none", after-before)
+	}
+}
+
+// J7.2: an open revision-stable issue reused for a new plan revision takes
+// that revision's acceptance criteria and contract refs, keeping the tick of
+// an unchanged criterion, with its Dependencies section and covers line.
+func TestStableIssueTakesRevision(t *testing.T) {
+	t.Parallel()
+	zero, two := strings.Repeat("0", 64), strings.Repeat("2", 64)
+	old := "<!-- factory-item: aaaaaaa/release-1-0 -->\nSource: " + planPath + "\n\nClosed by hand by the release owner.\n\n" +
+		"## Acceptance criteria\n- [x] The release owner approved the candidate\n- [ ] An old criterion\n\n## Sources\n- " + planPath + "\n\n" +
+		"## Contract refs\n- user_journey `docs/journeys.md` sha256:" + zero + "\n"
+	f := setup(t).withViews(t, func(gh *ghtest.Stub) { gh.On(t, "issue view 50 ", view(t, old)) })
+	existing := issue{Number: 50, Title: "Verify release readiness", URL: "https://github.com/o/r/issues/50", State: "OPEN", Body: old}
+	f.issues(t, existing)
+	f.ok(t, PrefetchName)
+	rel := release("a", "b")
+	rel.Acceptance = []string{"The release owner approved the candidate.", "A new criterion."}
+	rel.ContractRefs = []contractRef{{Role: "user_journey", Path: "docs/journeys.md", SHA256: two}}
+	f.drafts(t, draft("a"), draft("b", "a"), rel)
+	f.ok(t, ValidateName)
+	f.issues(t, existing)
+	f.creates(t, 101, 2)
+	if got := f.ok(t, IssuesName); got["created"] != "2" || got["reused"] != "1" {
+		t.Fatalf("captures = %v; want a and b created, the release reused", got)
+	}
+	var edit string
+	for _, c := range f.writes(t) {
+		if c.Args[1] == "edit" && c.Args[2] == "50" {
+			edit = c.Stdin
+		}
+	}
+	sha := short(f.record(t).Source.SHA256)
+	for _, want := range []string{
+		"<!-- factory-covers: " + sha + "/release-1-0 -->\n",
+		"## Acceptance criteria\n- [x] The release owner approved the candidate\n- [ ] A new criterion\n",
+		"## Dependencies\n- Blocked by #101\n- Blocked by #102\n",
+	} {
+		if !strings.Contains(edit, want) {
+			t.Errorf("the reused issue lacks %q:\n%s", want, edit)
+		}
+	}
+	if strings.Contains(edit, "An old criterion") || strings.Contains(edit, zero) || !strings.HasSuffix(edit, "## Contract refs\n- user_journey `docs/journeys.md` sha256:"+two+"\n") {
+		t.Errorf("the reused issue keeps the earlier revision's criteria or contract refs:\n%s", edit)
+	}
+}
+
+// No issue body over GitHub's limit is sent: one that fits only without its
+// Dependencies section is refused at validation, and an edit that would go
+// over it is refused with nothing written, and goes through once the issue
+// is shortened, as the refusal says.
+func TestBodyLimit(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	b := draft("b", "a")
+	f.drafts(t, draft("a"), b, release("a", "b"))
+	f.ok(t, ValidateName)
+	rest := len([]rune(f.record(t).Items[1].Body)) - len([]rune(strings.TrimSpace(b.Body)))
+	b.Body = strings.Repeat("x", maxBody-10-rest)
+	f.drafts(t, draft("a"), b, release("a", "b"))
+	f.stops(t, ValidateName, steps.StatusFailed, "b: the body would be up to", "with its Dependencies section, over GitHub's 65536")
+	b.Body = strings.Repeat("x", maxBody-100-rest)
+	f.drafts(t, draft("a"), b, release("a", "b"))
+	f.ok(t, ValidateName)
+
+	// A reused release-readiness issue that grew near the limit by hand.
+	long := "<!-- factory-item: aaaaaaa/release-1-0 -->\nSource: " + planPath + "\n\n" + strings.Repeat("y", maxBody-80) + "\n"
+	short := "<!-- factory-item: aaaaaaa/release-1-0 -->\nSource: " + planPath + "\n\nShortened.\n"
+	g := f.withViews(t, func(gh *ghtest.Stub) {
+		gh.Once(t, "issue view 50 ", view(t, long))
+		gh.On(t, "issue view 50 ", view(t, short))
+	})
+	existing := issue{Number: 50, Title: "Verify release readiness", URL: "https://github.com/o/r/issues/50", State: "OPEN", Body: long}
+	g.issues(t, existing)
+	g.ok(t, PrefetchName)
+	g.drafts(t, good()...)
+	g.ok(t, ValidateName)
+	g.issues(t, existing)
+	g.creates(t, 101, 2)
+	g.stops(t, IssuesName, steps.StatusFailed, "#50, the issue of release-1-0, would be", "over GitHub's 65536")
+	edited := func() bool {
+		return slices.ContainsFunc(g.writes(t), func(c ghtest.Call) bool { return c.Args[1] == "edit" && c.Args[2] == "50" })
+	}
+	if edited() {
+		t.Error("an edit over the limit was sent")
+	}
+	g.ok(t, IssuesName)
+	if !edited() {
+		t.Error("the shortened issue was not linked on resume")
+	}
 }
 
 // One publication per project at a time: a second one is refused while the

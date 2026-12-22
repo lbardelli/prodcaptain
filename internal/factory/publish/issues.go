@@ -195,6 +195,10 @@ func (p *publication) issues(ctx context.Context) (steps.Result, error) {
 		if found != nil {
 			li.Status, li.URL = StatusReused, &found.URL
 		} else {
+			if is, other := sameWork(listed[it.Repo], it); is != nil {
+				return steps.Result{}, p.again("#%d in %s, published from this plan revision as %s, has the title of %s, %q: publishing %s would duplicate it",
+					is.Number, it.Repo, other, it.ItemID, it.Title, it.ItemID)
+			}
 			url, err := p.create(ctx, it)
 			if err != nil {
 				li.Status = StatusFailed
@@ -249,7 +253,38 @@ func (p *publication) find(listed []issue, it item, source string) (*issue, erro
 	return nil, nil
 }
 
-var issueURL = regexp.MustCompile(`https?://\S+/issues/([0-9]+)`)
+var (
+	issueURL   = regexp.MustCompile(`https?://\S+/issues/([0-9]+)`)
+	itemMarker = regexp.MustCompile(`<!-- factory-item: ([0-9a-f]+)/(\S+) -->`)
+)
+
+// sameWork is the issue of listed, and its item ID, published from the
+// same plan revision as it, under another item's marker, with its title:
+// the same work, drafted again under another ID. nil when there is none.
+func sameWork(listed []issue, it item) (*issue, string) {
+	m := itemMarker.FindStringSubmatch(it.Marker)
+	if m == nil {
+		return nil, ""
+	}
+	title := normalTitle(it.Title)
+	for i, is := range listed {
+		if normalTitle(is.Title) != title || strings.Contains(is.Body, it.Marker) {
+			continue
+		}
+		for _, o := range itemMarker.FindAllStringSubmatch(is.Body, -1) {
+			if o[1] == m[1] && o[2] != m[2] {
+				return &listed[i], o[2]
+			}
+		}
+	}
+	return nil, ""
+}
+
+// normalTitle is a title as two titles are compared: lowercase, with its
+// spaces collapsed.
+func normalTitle(title string) string {
+	return strings.ToLower(strings.Join(strings.Fields(title), " "))
+}
 
 // create creates the item's issue, and returns its URL.
 func (p *publication) create(ctx context.Context, it item) (string, error) {
@@ -273,9 +308,13 @@ func (p *publication) create(ctx context.Context, it item) (string, error) {
 	return url, nil
 }
 
-// link writes each issue's "## Dependencies" section, and a reused
-// revision-stable issue's covers line, where they differ from what the issue
-// has (ports OldFactory publish.go:1338-1440). It returns how many it changed.
+// link writes each issue's "## Dependencies" section, where it differs from
+// what the issue has (ports OldFactory publish.go:1338-1440). An open
+// revision-stable issue reused for a revision it doesn't cover yet also
+// takes that revision's acceptance criteria and contract refs, keeping
+// the ticks of the criteria that are unchanged, and its covers line. An
+// edit over GitHub's body limit is refused, with nothing written. It returns
+// how many issues it changed.
 func (p *publication) link(ctx context.Context, rec record, led *Ledger) (int, error) {
 	byID := map[string]int{}
 	for i, it := range rec.Items {
@@ -309,6 +348,11 @@ func (p *publication) link(ctx context.Context, rec record, led *Ledger) (int, e
 		}
 		next := setDependencies(cur.Body, section)
 		id := stableID(it.Marker)
+		if id != "" && !cur.closed() && !covers(cur.Body, it.Marker) {
+			for _, heading := range []string{"Acceptance criteria", "Contract refs"} {
+				next = setSection(next, heading, ticked(cur.Body, sectionOf(it.Body, heading)))
+			}
+		}
 		if id != "" && !strings.Contains(next, it.Marker) {
 			next = addCovers(next, coversLine(it.Marker))
 		}
@@ -330,6 +374,9 @@ func (p *publication) link(ctx context.Context, rec record, led *Ledger) (int, e
 				return linked, p.refuse("reopen #"+n+" in "+it.Repo, "#%s, the issue of %s, was closed while its blockers are open", n, id)
 			}
 			return linked, p.again("#%s, the issue of %s, was closed after publication: its dependencies would change", n, id)
+		}
+		if size := len([]rune(next)); size > maxBody {
+			return linked, p.refuse("shorten the body of #"+n+" in "+it.Repo, "#%s, the issue of %s, would be %d characters, over GitHub's %d", n, it.ItemID, size, maxBody)
 		}
 		if _, err := p.gh.Do(ctx, ghx.Request{Args: []string{"issue", "edit", n, "--repo", it.Repo, "--body-file", "-"}, Stdin: []byte(next), Write: true}); err != nil {
 			return linked, err
@@ -412,6 +459,87 @@ func setDependencies(body, section string) string {
 		}
 	}
 	return strings.Join(parts, "\n\n") + "\n"
+}
+
+// sectionOf is body's "## <heading>" section, heading line included, up to
+// the next level-2 heading outside code fences; "" when it has none.
+func sectionOf(body, heading string) string {
+	lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
+	start, end := sectionBounds(lines, heading)
+	if start < 0 {
+		return ""
+	}
+	return strings.Join(lines[start:end], "\n") + "\n"
+}
+
+// sectionBounds are the lines [start, end) of the "## <heading>" section,
+// outside code fences; start is -1 when there is none.
+func sectionBounds(lines []string, heading string) (start, end int) {
+	fenced, _ := fencedLines(lines)
+	start, end = -1, len(lines)
+	for i, line := range lines {
+		if fenced[i] || !strings.HasPrefix(line, "## ") {
+			continue
+		}
+		switch {
+		case start < 0 && strings.TrimRight(line, " \t\r") == "## "+heading:
+			start = i
+		case start >= 0:
+			return start, i
+		}
+	}
+	return start, end
+}
+
+// setSection sets body's "## <heading>" section to section: it replaces the
+// one body has, or, without one, puts it before the sections ProdCaptain
+// renders after it (Contract refs stays last); an empty section removes it.
+func setSection(body, heading, section string) string {
+	lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
+	start, end := sectionBounds(lines, heading)
+	if start < 0 {
+		if section == "" {
+			return body
+		}
+		start = len(lines)
+		after := []string{"Evidence", "Sources", "Dependencies", "Contract refs"}
+		if heading == "Contract refs" {
+			after = nil
+		}
+		for _, h := range after {
+			if s, _ := sectionBounds(lines, h); s >= 0 && s < start {
+				start = s
+			}
+		}
+		end = start
+	}
+	var parts []string
+	for _, part := range []string{strings.Join(lines[:start], "\n"), section, strings.Join(lines[end:], "\n")} {
+		if part = strings.Trim(part, "\n"); part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return strings.Join(parts, "\n\n") + "\n"
+}
+
+var checked = regexp.MustCompile(`^- \[[xX]\] `)
+
+// ticked is section with each criterion ticked that body's Acceptance
+// criteria section ticks with the same text.
+func ticked(body, section string) string {
+	done := map[string]bool{}
+	for _, l := range strings.Split(sectionOf(body, "Acceptance criteria"), "\n") {
+		if checked.MatchString(l) {
+			done[listText(l)] = true
+		}
+	}
+	lines := strings.Split(section, "\n")
+	for i, l := range lines {
+		if strings.HasPrefix(l, "- [ ] ") && done[listText(l)] {
+			lines[i] = "- [x] " + strings.TrimPrefix(l, "- [ ] ")
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // stableMarker is the marker of a revision-stable item of a plan: a phase

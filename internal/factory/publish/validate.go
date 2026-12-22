@@ -119,6 +119,13 @@ var (
 	}
 	productionHeading = regexp.MustCompile(`(?i)^#{2,6}\s+production criteria:?\s*$`)
 	anyHeading        = regexp.MustCompile(`^#{1,6}\s`)
+	// productionID is a production criterion's P-number, in bold, as the
+	// plan's Production criteria sections and the items write it.
+	productionID = regexp.MustCompile(`\*\*(P[0-9]+)\b`)
+	// closeoutID is a phase closeout item's ID, or its follow-up's.
+	closeoutID = regexp.MustCompile(`^closeout-[a-z0-9]+(?:-[a-z0-9]+)*-(?:docs|tests|overview)(?:-[0-9]+)?$`)
+	// journeyRef is a journey or step ID: J7, J1b, J7.2.
+	journeyRef = regexp.MustCompile(`\bJ[0-9]+[a-z]?(?:\.[0-9]+)?\b`)
 )
 
 // validate is publish.validate (J7.1; ports OldFactory publish.go:633-841): it reads
@@ -129,17 +136,22 @@ var (
 //   - drafts that are not schemas/backlog.json, or of another kind of source;
 //   - for a plan, drafts of another revision than the reviewed one (bind);
 //   - duplicate item IDs, and two items with one title in one repository;
-//   - an unknown dependency, an item without acceptance criteria or source
-//     references, and a body that carries a section or marker ProdCaptain
-//     renders from the item's fields;
+//   - an unknown dependency, a dependency cycle, an item without acceptance
+//     criteria or source references, and a body that carries a section or
+//     marker ProdCaptain renders from the item's fields;
+//   - a body over GitHub's limit once its Dependencies section is added;
+//   - an item with the title of an issue already published from the same
+//     plan revision under another item ID, which would duplicate it;
 //   - a repository not in the profile, and a label or milestone the
 //     repository lacks;
 //   - a contract ref that the plan's approved manifest doesn't list;
-//   - for a plan: an item without the guide-review criterion; a production
-//     criterion without its threshold, verification, owner and timing; a plan
-//     with production criteria whose items carry none; and anything but one
-//     release-readiness item, labelled release, that every other item
-//     blocks (OldFactory #124 and #128).
+//   - for a plan: an item without the guide-review criterion; in a plan with
+//     production criteria, a delivery item that carries none; a production
+//     criterion that names no P-number of the plan, or no value for its
+//     threshold, verification, owner or timing; when the profile has a
+//     journey document, an item that cites no journey or step ID; and
+//     anything but one release-readiness item, labelled release, that every
+//     other item blocks (OldFactory #124 and #128).
 //
 // With: kind (plan by default), plan and review for a plan, and drafts.
 // Captures: items, and publication, the record's path.
@@ -182,6 +194,18 @@ func (p *publication) validate(context.Context) (steps.Result, error) {
 		rec.Items, problems, err = p.render(d)
 		if err != nil {
 			return steps.Result{}, err
+		}
+	}
+	if len(problems) == 0 {
+		for _, it := range rec.Items {
+			g, err := p.prefetched(it.Repo)
+			if err != nil {
+				return steps.Result{}, err
+			}
+			if is, other := sameWork(g.Issues, it); is != nil {
+				problems = append(problems, fmt.Sprintf("%s: #%d in %s, published from this plan revision as %s, has its title %q: draft it as %s, or give it another title",
+					it.ItemID, is.Number, it.Repo, other, it.Title, other))
+			}
 		}
 	}
 	if len(problems) > 0 {
@@ -257,7 +281,7 @@ func (p *publication) check(d drafts, b *binding) ([]string, error) {
 			bad("duplicate item_id %s", it.ItemID)
 		}
 		ids[it.ItemID] = true
-		key := it.Repo + "\n" + strings.ToLower(strings.Join(strings.Fields(it.Title), " "))
+		key := it.Repo + "\n" + normalTitle(it.Title)
 		if other, dup := titles[key]; dup {
 			bad("duplicate title: %s and %s are both %q in %s", other, it.ItemID, it.Title, it.Repo)
 		}
@@ -319,14 +343,65 @@ func (p *publication) check(d drafts, b *binding) ([]string, error) {
 			bad("%s: %s has no milestone %q", it.ItemID, it.Repo, *it.Milestone)
 		}
 	}
+	for _, c := range cycles(d.Items) {
+		bad("dependency cycle: %s", strings.Join(c, " -> "))
+	}
 	if d.Source.Kind == KindPlan && b != nil {
-		problems = append(problems, planProblems(d, *b)...)
+		pr, err := p.profile.Project()
+		if err != nil {
+			return nil, err
+		}
+		_, user := pr.Doc("user_journey")
+		_, customer := pr.Doc("customer_journey")
+		problems = append(problems, planProblems(d, *b, user || customer)...)
 	}
 	return problems, nil
 }
 
+// cycles are the dependency cycles among items, each as the IDs along it,
+// back to its first. Unknown and self dependencies are left to check.
+func cycles(items []draftItem) [][]string {
+	deps := map[string][]string{}
+	for _, it := range items {
+		deps[it.ItemID] = append(deps[it.ItemID], it.DependsOn...)
+	}
+	const (
+		open = 1
+		seen = 2
+	)
+	state := map[string]int{}
+	var path []string
+	var found [][]string
+	var visit func(id string)
+	visit = func(id string) {
+		state[id] = open
+		path = append(path, id)
+		for _, d := range deps[id] {
+			if _, known := deps[d]; !known || d == id {
+				continue
+			}
+			switch state[d] {
+			case 0:
+				visit(d)
+			case open:
+				found = append(found, append(slices.Clone(path[slices.Index(path, d):]), d))
+			}
+		}
+		path = path[:len(path)-1]
+		state[id] = seen
+	}
+	for _, it := range items {
+		if state[it.ItemID] == 0 {
+			visit(it.ItemID)
+		}
+	}
+	return found
+}
+
 // planProblems are the rules a plan's publication adds (OldFactory #124 and #128).
-func planProblems(d drafts, b binding) []string {
+// journeys says whether the profile has a journey document, which every item
+// but the release-readiness one cites.
+func planProblems(d drafts, b binding, journeys bool) []string {
 	var problems []string
 	bad := func(format string, a ...any) { problems = append(problems, fmt.Sprintf(format, a...)) }
 	var release []draftItem
@@ -338,9 +413,13 @@ func planProblems(d drafts, b binding) []string {
 	if len(release) != 1 {
 		bad("a plan publishes one release-readiness item, labelled %s and blocked by every other item; the drafts have %d", ReleaseLabel, len(release))
 	}
+	planIDs, hasProduction := productionCriteria(b.text)
 	carried := false
 	for _, it := range d.Items {
 		isRelease := slices.Contains(it.Labels, ReleaseLabel)
+		if journeys && !isRelease && !slices.ContainsFunc(it.Acceptance, journeyRef.MatchString) {
+			bad("%s: no acceptance criterion cites the journey or step IDs it delivers, such as J7.2", it.ItemID)
+		}
 		if isRelease {
 			if !releaseID.MatchString(it.ItemID) {
 				bad("%s: a release-readiness item's ID is release-<slug>", it.ItemID)
@@ -357,15 +436,22 @@ func planProblems(d drafts, b binding) []string {
 		} else if b.Guide != "" && !slices.ContainsFunc(it.Acceptance, func(a string) bool { return listText(a) == GuideCriterion(b.Guide) }) {
 			bad("%s: no guide-review criterion %q", it.ItemID, GuideCriterion(b.Guide))
 		}
+		own := false
 		for _, a := range it.Acceptance {
 			text := listText(a)
 			if !productionLine.MatchString(text) {
 				continue
 			}
-			carried = true
+			carried, own = true, true
+			if m := productionID.FindStringSubmatch(text); m == nil {
+				bad("%s: production criterion %q names no **P<n> of the plan", it.ItemID, cut(text, 60))
+			} else if !planIDs[m[1]] {
+				bad("%s: production criterion %q names %s, which no Production criteria section of the plan lists", it.ItemID, cut(text, 60), m[1])
+			}
 			var missing []string
+			values := productionValues(text)
 			for _, part := range []string{"threshold", "verification", "owner", "timing"} {
-				if !productionPart[part].MatchString(text) {
+				if values[part] == "" {
 					missing = append(missing, part)
 				}
 			}
@@ -373,19 +459,24 @@ func planProblems(d drafts, b binding) []string {
 				bad("%s: production criterion %q names no %s", it.ItemID, cut(text, 60), strings.Join(missing, ", "))
 			}
 		}
+		if hasProduction && !own && !isRelease && !closeoutID.MatchString(it.ItemID) {
+			bad("%s: no production criterion, and the plan has production criteria: carry those of its phase that its change touches", it.ItemID)
+		}
 	}
 	if b.Guide == "" {
 		bad("the plan names no user guide path in its ## User guide section, so no item can carry the guide-review criterion")
 	}
-	if !carried && hasProductionCriteria(b.text) {
+	if !carried && hasProduction {
 		bad("the plan has production criteria, and no item carries one")
 	}
 	return problems
 }
 
-// hasProductionCriteria reports whether a section of the plan headed
-// "Production criteria" names a threshold: one that says none apply has none.
-func hasProductionCriteria(plan string) bool {
+// productionCriteria are the P-numbers the plan's sections headed
+// "Production criteria" list, and whether one names a threshold: a section
+// that says none apply has none.
+func productionCriteria(plan string) (ids map[string]bool, has bool) {
+	ids = map[string]bool{}
 	in := false
 	for _, line := range strings.Split(plan, "\n") {
 		switch {
@@ -393,11 +484,40 @@ func hasProductionCriteria(plan string) bool {
 			in = true
 		case anyHeading.MatchString(line):
 			in = false
-		case in && productionPart["threshold"].MatchString(line):
-			return true
+		case in:
+			for _, m := range productionID.FindAllStringSubmatch(line, -1) {
+				ids[m[1]] = true
+			}
+			has = has || productionPart["threshold"].MatchString(line)
 		}
 	}
-	return false
+	return ids, has
+}
+
+// productionValues are the values a production criterion gives after each
+// of its labels, up to the next label: "" for a label it lacks, or one with
+// nothing but punctuation after it.
+func productionValues(text string) map[string]string {
+	type label struct {
+		part       string
+		start, end int
+	}
+	var labels []label
+	for part, re := range productionPart {
+		if at := re.FindStringIndex(text); at != nil {
+			labels = append(labels, label{part, at[0], at[1]})
+		}
+	}
+	slices.SortFunc(labels, func(a, b label) int { return a.start - b.start })
+	values := map[string]string{}
+	for i, l := range labels {
+		end := len(text)
+		if i+1 < len(labels) {
+			end = labels[i+1].start
+		}
+		values[l.part] = strings.Trim(text[l.end:end], " \t.,;:*_-—")
+	}
+	return values
 }
 
 // labels are the labels an item is published with: a docs item of doc triage
@@ -417,6 +537,10 @@ func (p *publication) labels(kind string, it draftItem) []string {
 func (p *publication) render(d drafts) ([]item, []string, error) {
 	var items []item
 	var problems []string
+	repoOf := map[string]string{}
+	for _, it := range d.Items {
+		repoOf[it.ItemID] = it.Repo
+	}
 	for _, it := range d.Items {
 		out := item{ItemID: it.ItemID, Repo: it.Repo, Marker: marker(d.Source, it), Title: issueTitle(it.Title, ""),
 			Labels: p.labels(d.Source.Kind, it), DependsOn: nonNil(it.DependsOn)}
@@ -468,8 +592,8 @@ func (p *publication) render(d drafts) ([]item, []string, error) {
 			}
 		}
 		out.Body = body.String()
-		if n := len([]rune(out.Body)); n > maxBody {
-			problems = append(problems, fmt.Sprintf("%s: the body is %d characters, over GitHub's %d", it.ItemID, n, maxBody))
+		if n := len([]rune(out.Body)) + linkedLength(out, repoOf); n > maxBody {
+			problems = append(problems, fmt.Sprintf("%s: the body would be up to %d characters with its Dependencies section, over GitHub's %d", it.ItemID, n, maxBody))
 		}
 		items = append(items, out)
 	}
@@ -478,6 +602,23 @@ func (p *publication) render(d drafts) ([]item, []string, error) {
 
 // maxBody is the most characters GitHub takes in an issue's body.
 const maxBody = 65536
+
+// linkedLength is the most characters publish.issues adds to the item's
+// body: its Dependencies section, with a repository and a ten-digit number
+// on each line, and, for a revision-stable item, a covers line.
+func linkedLength(it item, repoOf map[string]string) int {
+	n := 0
+	if len(it.DependsOn) > 0 {
+		n += len("\n\n## Dependencies\n")
+		for _, d := range it.DependsOn {
+			n += len([]rune("- Blocked by "+repoOf[d]+"#")) + 10 + 1
+		}
+	}
+	if stableID(it.Marker) != "" {
+		n += len([]rune(coversLine(it.Marker))) + 1
+	}
+	return n
+}
 
 // docTriageMaxItems is the profile's doc_triage_max_items, or
 // DefaultDocTriageMaxItems.
