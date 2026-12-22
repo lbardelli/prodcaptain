@@ -1,11 +1,14 @@
-// Home: the project, its runs' progress, the newer-release warning, and one
-// card per workflow with its prerequisites, all as `prodcaptain home --json`
-// gives them. Go evaluates every prerequisite and decides whether a workflow
-// can run: a card offers Run only when its view model lists the run action.
-import type { Action, HomeView } from './protocol';
+// Home: the project, its runs' progress, the newer-release warning, the user
+// journeys, the Design and Backlog part, and one card per workflow with its
+// prerequisites, all as `prodcaptain home --json` gives them. Go evaluates every
+// prerequisite and decides whether a workflow can run: a card offers Run only
+// when its view model lists the run action.
+import { JourneysPart, Navigate } from './Journeys';
+import type { Action, HomeView, Stage, Workflow } from './protocol';
 import { Check, ParamsForm, ProblemItem, Send, usePending } from './parts';
 
-export function Home({ view, send }: { view: HomeView; send: Send }) {
+export function Home({ view, send, navigate }: { view: HomeView; send: Send; navigate: Navigate }) {
+  const cards = view.design_backlog.cards;
   return (
     <div className="home">
       <section className="project">
@@ -41,23 +44,67 @@ export function Home({ view, send }: { view: HomeView; send: Send }) {
         </section>
       ) : null}
       <Progress progress={view.progress} />
+      <JourneysPart journeys={view.journeys} navigate={navigate} />
+      <DesignBacklog view={view} send={send} />
       <section className="workflows">
         <h2>Workflows</h2>
-        {view.workflows.map((w) => (
-          <div className={`workflow ${w.ready ? 'ready' : 'not-ready'}`} key={w.name} data-workflow={w.name}>
-            <h3>{w.name}</h3>
-            {w.description ? <p>{w.description}</p> : null}
-            <ul className="checks">
-              {w.checks.map((c) => (
-                <Check key={c.id} check={c} send={send} />
-              ))}
-            </ul>
-            <RunForm name={w.name} run={w.actions.find((a) => a.id === 'run')} send={send} />
-          </div>
-        ))}
+        {view.workflows
+          .filter((w) => !cards.includes(w.name))
+          .map((w) => (
+            <WorkflowCard key={w.name} workflow={w} send={send} />
+          ))}
       </section>
     </div>
   );
+}
+
+/** A workflow's card: its prerequisites, and its launch form. */
+export function WorkflowCard({ workflow: w, send }: { workflow: Workflow; send: Send }) {
+  return (
+    <div className={`workflow ${w.ready ? 'ready' : 'not-ready'}`} data-workflow={w.name}>
+      <h3>{w.name}</h3>
+      {w.description ? <p>{w.description}</p> : null}
+      <ul className="checks">
+        {w.checks.map((c) => (
+          <Check key={c.id} check={c} send={send} />
+        ))}
+      </ul>
+      <RunForm name={w.name} run={w.actions.find((a) => a.id === 'run')} send={send} />
+    </div>
+  );
+}
+
+/**
+ * The Design and Backlog part: the design and backlog runs by status, the
+ * issues the backlog runs published, and the cards of the workflows Go names
+ * for it, Feature intake and Plan to issues.
+ */
+function DesignBacklog({ view, send }: { view: HomeView; send: Send }) {
+  const d = view.design_backlog;
+  const issues = Object.keys(d.issues).sort();
+  return (
+    <section className="design-backlog">
+      <h2>Design and backlog</h2>
+      <dl>
+        <dt>Design</dt>
+        <dd data-stage="design">{stageText(d.design)}</dd>
+        <dt>Backlog</dt>
+        <dd data-stage="backlog">{stageText(d.backlog)}</dd>
+        <dt>Issues published</dt>
+        <dd data-stage="issues">{issues.length > 0 ? issues.map((s) => `${d.issues[s]} ${s}`).join(', ') : 'none yet'}</dd>
+      </dl>
+      {d.cards.map((name) => {
+        const w = view.workflows.find((x) => x.name === name);
+        return w ? <WorkflowCard key={name} workflow={w} send={send} /> : null;
+      })}
+    </section>
+  );
+}
+
+function stageText(s: Stage): string {
+  const statuses = Object.keys(s.by_status).sort();
+  const runs = `${s.runs} ${s.runs === 1 ? 'run' : 'runs'}`;
+  return (statuses.length > 0 ? `${runs}: ${statuses.map((x) => `${s.by_status[x]} ${x}`).join(', ')}` : runs) + ` of ${s.workflows.join(', ')}`;
 }
 
 /** The project's runs, by status and by workflow, as Go counts them. */

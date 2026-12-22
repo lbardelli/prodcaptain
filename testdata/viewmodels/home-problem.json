@@ -8,14 +8,14 @@
       "base_branch": "main"
     },
     "progress": {
-      "runs": 13,
+      "runs": 16,
       "by_status": {
         "abandoned": 1,
         "approval": 1,
         "blocked": 1,
         "completed": 1,
         "failed": 2,
-        "form": 1,
+        "form": 4,
         "interrupted": 1,
         "quota": 1,
         "running": 1,
@@ -39,6 +39,9 @@
           "failed": 1,
           "stopped": 1,
           "terminal": 1
+        },
+        "journey-builder": {
+          "form": 3
         }
       }
     },
@@ -59,7 +62,8 @@
               "step": "Check the setup",
               "priority": "must"
             }
-          ]
+          ],
+          "cited_by": []
         },
         {
           "id": "J5",
@@ -70,8 +74,44 @@
               "step": "See the run's state and the actions it allows",
               "priority": "must"
             }
-          ]
+          ],
+          "cited_by": []
         }
+      ],
+      "approval": {
+        "state": "not_approved",
+        "sha256": "bd6ee7e43a8ec6a538910685d47b45b99cc7eb7adf42295558bb34eec782c00b"
+      },
+      "citations_problem": "gh not found on PATH: install GitHub's CLI to see the issues and pull requests citing the journeys",
+      "builder": {
+        "run_id": "run-journeys-3",
+        "status": "form"
+      }
+    },
+    "design_backlog": {
+      "design": {
+        "workflows": [
+          "journey-builder",
+          "feature-intake",
+          "standard-design",
+          "architecture-design"
+        ],
+        "runs": 3,
+        "by_status": {
+          "form": 3
+        }
+      },
+      "backlog": {
+        "workflows": [
+          "plan-to-issues"
+        ],
+        "runs": 0,
+        "by_status": {}
+      },
+      "issues": {},
+      "cards": [
+        "feature-intake",
+        "plan-to-issues"
       ]
     },
     "workflows": [
@@ -387,6 +427,28 @@
             ]
           }
         ]
+      },
+      {
+        "name": "feature-intake",
+        "file": "",
+        "description": "Draft a feature brief from a goal or an issue, and follow its design path (J2).",
+        "params": [],
+        "prerequisites": [],
+        "checks": [
+          {
+            "id": "workflow.shipped",
+            "status": "problem",
+            "summary": "the feature-intake workflow is not in this build",
+            "problems": [
+              {
+                "message": "this build of ProdCaptain ships no feature-intake workflow",
+                "fix": "install a build of ProdCaptain that ships it"
+              }
+            ]
+          }
+        ],
+        "ready": false,
+        "actions": []
       }
     ],
     "newer_release": {
@@ -512,6 +574,135 @@
         "kind": "section",
         "actions": [],
         "children": [
+          {
+            "id": "run:run-journeys-3",
+            "label": "journey-builder at turns/ask",
+            "kind": "run",
+            "status": "form",
+            "run_id": "run-journeys-3",
+            "actions": [
+              {
+                "id": "answer",
+                "argv": [
+                  "answer",
+                  "run-journeys-3"
+                ],
+                "params": [
+                  {
+                    "name": "answer",
+                    "required": true
+                  }
+                ]
+              },
+              {
+                "id": "resume",
+                "argv": [
+                  "resume",
+                  "run-journeys-3"
+                ]
+              },
+              {
+                "id": "stop",
+                "argv": [
+                  "stop",
+                  "run-journeys-3"
+                ]
+              },
+              {
+                "id": "abandon",
+                "argv": [
+                  "abandon",
+                  "run-journeys-3"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "run:run-journeys-2",
+            "label": "journey-builder at turns/ask",
+            "kind": "run",
+            "status": "form",
+            "run_id": "run-journeys-2",
+            "actions": [
+              {
+                "id": "answer",
+                "argv": [
+                  "answer",
+                  "run-journeys-2"
+                ],
+                "params": [
+                  {
+                    "name": "answer",
+                    "required": true
+                  }
+                ]
+              },
+              {
+                "id": "resume",
+                "argv": [
+                  "resume",
+                  "run-journeys-2"
+                ]
+              },
+              {
+                "id": "stop",
+                "argv": [
+                  "stop",
+                  "run-journeys-2"
+                ]
+              },
+              {
+                "id": "abandon",
+                "argv": [
+                  "abandon",
+                  "run-journeys-2"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "run:run-journeys-1",
+            "label": "journey-builder at turns/ask",
+            "kind": "run",
+            "status": "form",
+            "run_id": "run-journeys-1",
+            "actions": [
+              {
+                "id": "answer",
+                "argv": [
+                  "answer",
+                  "run-journeys-1"
+                ],
+                "params": [
+                  {
+                    "name": "answer",
+                    "required": true
+                  }
+                ]
+              },
+              {
+                "id": "resume",
+                "argv": [
+                  "resume",
+                  "run-journeys-1"
+                ]
+              },
+              {
+                "id": "stop",
+                "argv": [
+                  "stop",
+                  "run-journeys-1"
+                ]
+              },
+              {
+                "id": "abandon",
+                "argv": [
+                  "abandon",
+                  "run-journeys-1"
+                ]
+              }
+            ]
+          },
           {
             "id": "run:run-abandoned",
             "label": "develop-issue at review/select",

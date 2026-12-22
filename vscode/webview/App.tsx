@@ -5,7 +5,8 @@
 // latest snapshot's.
 import { useEffect, useRef, useState } from 'react';
 import { Config } from './Config';
-import { Home } from './Home';
+import { Home, WorkflowCard } from './Home';
+import { JourneyBuilder, JourneysPart, Navigate } from './Journeys';
 import { Run } from './Run';
 import type { ConfigView, Envelope, HomeView, PanelMessage, Picked, Route, RunView, VsCodeApi } from './protocol';
 import { ActionOutcomes, PickerList, Pickers, Send } from './parts';
@@ -92,6 +93,7 @@ export function App({ api }: { api: VsCodeApi }) {
     setLists((l) => new Map(l).set(kind, 'reading'));
     api.postMessage({ type: 'pick', kind });
   };
+  const navigate: Navigate = (route) => api.postMessage({ type: 'navigate', route });
   const route = snapshot?.route;
 
   return (
@@ -101,7 +103,7 @@ export function App({ api }: { api: VsCodeApi }) {
           <button
             key={s.screen}
             aria-current={route?.screen === s.screen ? 'page' : undefined}
-            onClick={() => api.postMessage({ type: 'navigate', route: { screen: s.screen } })}
+            onClick={() => navigate({ screen: s.screen })}
           >
             {s.title}
           </button>
@@ -122,7 +124,7 @@ export function App({ api }: { api: VsCodeApi }) {
       ) : (
         <ActionOutcomes.Provider value={outcomes}>
           <Pickers.Provider value={{ lists, ask }}>
-            <Screen route={snapshot.route} envelope={snapshot.envelope} send={send} />
+            <Screen route={snapshot.route} envelope={snapshot.envelope} send={send} navigate={navigate} />
           </Pickers.Provider>
         </ActionOutcomes.Provider>
       )}
@@ -137,7 +139,7 @@ function errorText(env: Envelope): string {
   return env.error.next ? `${env.error.message} Next: ${env.error.next}` : env.error.message;
 }
 
-function Screen({ route, envelope, send }: { route: Route; envelope: Envelope; send: Send }) {
+function Screen({ route, envelope, send, navigate }: { route: Route; envelope: Envelope; send: Send; navigate: Navigate }) {
   if (envelope.error) {
     return (
       <section className="error">
@@ -151,7 +153,7 @@ function Screen({ route, envelope, send }: { route: Route; envelope: Envelope; s
       return (
         <>
           <h1>Home</h1>
-          <Home view={envelope.result as HomeView} send={send} />
+          <Home view={envelope.result as HomeView} send={send} navigate={navigate} />
         </>
       );
     case 'config':
@@ -168,22 +170,45 @@ function Screen({ route, envelope, send }: { route: Route; envelope: Envelope; s
           <h1>
             {view.workflow} <small>{title(route)}</small>
           </h1>
+          {view.journeys ? (
+            <button className="open-builder" onClick={() => navigate({ screen: 'journeys', runId: view.run_id })}>
+              Open the journey builder
+            </button>
+          ) : null}
           <Run key={view.run_id} view={view} send={send} />
         </>
       );
     }
-    default:
-      // The journey builder comes later; until then the snapshot is shown as
-      // it is.
+    case 'journeys': {
+      if (route.runId !== undefined) {
+        const view = envelope.result as RunView;
+        return (
+          <>
+            <h1>{title(route)}</h1>
+            <JourneyBuilder key={view.run_id} view={view} send={send} navigate={navigate} />
+          </>
+        );
+      }
+      // The journeys, and the card that starts the journey builder.
+      const view = envelope.result as HomeView;
+      const builder = view.workflows.find((w) => w.name === 'journey-builder');
       return (
         <>
           <h1>{title(route)}</h1>
-          <pre>{JSON.stringify(envelope.result ?? null, null, 2)}</pre>
+          <JourneysPart journeys={view.journeys} navigate={navigate} />
+          {builder ? <WorkflowCard workflow={builder} send={send} /> : null}
         </>
       );
+    }
   }
 }
 
 function title(route: Route): string {
-  return route.screen === 'run' ? `Run ${route.runId}` : SCREENS.find((s) => s.screen === route.screen)?.title ?? route.screen;
+  if (route.screen === 'run') {
+    return `Run ${route.runId}`;
+  }
+  if (route.screen === 'journeys' && route.runId !== undefined) {
+    return `Journey builder ${route.runId}`;
+  }
+  return SCREENS.find((s) => s.screen === route.screen)?.title ?? route.screen;
 }

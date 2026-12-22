@@ -4,7 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -42,6 +46,10 @@ type graphView struct {
 	// Variables are the values the run's steps captured, as the steps at its
 	// position read them, by name.
 	Variables []runVariable `json:"variables"`
+	// Journeys is a journey-builder run's journey graph, as its last answer
+	// left the draft: the Journey builder screen draws it beside the
+	// question (J9.3). Absent before the first question.
+	Journeys *journeys.Graph `json:"journeys,omitempty"`
 }
 
 // runVariable is one captured value: a string, a list, or a map of strings.
@@ -125,6 +133,13 @@ type graphEdge struct {
 // actions show one moment of the run.
 func (a *app) graphView(view runView, dir string, state model.RunState) (graphView, error) {
 	g := graphView{runView: view, Allowed: runActions(view.Info), Variables: variables(&state)}
+	if view.Workflow == journeyFlow {
+		jg, err := journeyGraph(dir)
+		if err != nil {
+			return g, err
+		}
+		g.Journeys = jg
+	}
 	for i := range g.Allowed {
 		// An interactive step resumes in a terminal, which takes no change.
 		if g.Allowed[i].ID == runs.ActionResume && (view.Park == nil || view.Park.Kind != model.ParkTerminal) {
@@ -615,4 +630,21 @@ func (a *app) attachTerminal(dir string, f runFlags) (any, bool, error) {
 	cwd := info.Worktree
 	spec, err := a.terminal("Run "+info.ID+": "+info.Park.Step, cwd, "resume", info.ID, "--attach")
 	return spec, err == nil, err
+}
+
+// journeyGraph is the journey graph the journey builder last wrote in the run
+// folder dir, or nil before it has written one.
+func journeyGraph(dir string) (*journeys.Graph, error) {
+	data, err := os.ReadFile(filepath.Join(dir, journeys.Dir, journeys.GraphFile)) // #nosec G304 -- the run's own folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var g journeys.Graph
+	if err := json.Unmarshal(data, &g); err != nil {
+		return nil, fmt.Errorf("the journey graph %s: %w", filepath.Join(dir, journeys.Dir, journeys.GraphFile), err)
+	}
+	return &g, nil
 }

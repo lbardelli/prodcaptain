@@ -1,8 +1,14 @@
-// Places a run's graph (ADR-007): dagre lays out each container's steps on
-// their own, innermost first, so a loop or a sub-workflow is drawn as a box
-// around its steps. It depends only on the graph's shape, never on its state.
+// Places a graph (ADR-007): a run's, or the journey graph. dagre lays out
+// each container's nodes on their own, innermost first, so a loop or a
+// sub-workflow is drawn as a box around its steps. It depends only on the
+// graph's shape, never on its state.
 import { Graph, layout } from '@dagrejs/dagre';
-import type { RunView } from './protocol';
+
+/** A graph's shape: its nodes, each in its parent container or at the top, and its edges. */
+export interface Shape {
+  nodes: { id: string; parent?: string }[];
+  edges: { from: string; to: string }[];
+}
 
 export interface Box {
   /** The top-left corner, inside the parent's box. */
@@ -18,7 +24,7 @@ const PADDING = 20;
 const HEADER = 68;
 
 /** Each node's box, by its ID. */
-export function place(graph: RunView['graph']): Map<string, Box> {
+export function place(graph: Shape): Map<string, Box> {
   const children = new Map<string, string[]>();
   for (const n of graph.nodes) {
     const parent = n.parent ?? '';

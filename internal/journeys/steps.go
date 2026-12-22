@@ -223,7 +223,7 @@ func saveTurn(runDir string, s State) error {
 		return err
 	}
 	shown := s.Shown()
-	return stateio.WriteFileDurable(filepath.Join(runDir, Dir, "graph.json"), mustJSON(shown.Graph()))
+	return stateio.WriteFileDurable(filepath.Join(runDir, Dir, GraphFile), mustJSON(shown.Graph()))
 }
 
 // start is the first turn's state. A journeys.json beside the document is
@@ -506,7 +506,7 @@ func render(b *builder) (steps.Result, error) {
 		q.OpenQuestions = append(q.OpenQuestions, open.Text)
 	}
 	graph := preview.Graph()
-	for file, data := range map[string][]byte{"preview.md": []byte(preview.Markdown()), "graph.json": mustJSON(graph)} {
+	for file, data := range map[string][]byte{"preview.md": []byte(preview.Markdown()), GraphFile: mustJSON(graph)} {
 		if err := stateio.WriteFileDurable(filepath.Join(in.RunDir, Dir, file), data); err != nil {
 			return steps.Result{}, err
 		}

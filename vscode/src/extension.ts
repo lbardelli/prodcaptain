@@ -204,13 +204,13 @@ class Shim implements Api {
         void this.refreshPanel();
         break;
       case 'run_event':
-        if (route.screen === 'run' && route.runId === l.run_id) {
+        if (route.runId === l.run_id) {
           void this.refreshPanel();
         }
         break;
       case 'config_changed':
         void this.refreshHome();
-        if (route.screen !== 'run') {
+        if (route.runId === undefined) {
           void this.refreshPanel();
         }
         break;
@@ -325,7 +325,7 @@ class Shim implements Api {
     try {
       refresh.envelope = await this.read(request('status-graph', { run: runId }));
       const route = this.panel.current;
-      if (route.screen === 'run' && route.runId === runId) {
+      if (route.runId === runId) {
         await this.refreshPanel();
       }
     } catch (e) {

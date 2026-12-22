@@ -2,6 +2,119 @@
   "v": 1,
   "result": [
     {
+      "run_id": "run-journeys-3",
+      "workflow": "journey-builder",
+      "workflow_file": "workflows/journey-builder-v1.0.yaml",
+      "params": {
+        "setup": "false"
+      },
+      "version": "v0.0.0-fixture",
+      "project": "sample",
+      "worktree": "/fixture/sample",
+      "created_at": "2026-01-01T00:00:00Z",
+      "dir": "/fixture/home/.prodcaptain/runs/sample/run-journeys-3",
+      "status": "form",
+      "park": {
+        "kind": "form",
+        "step": "turns/ask",
+        "reason": "question 3 waits for an answer: What starts J1, Deliver an issue?",
+        "next": "answer it with `prodcaptain answer run-journeys-3 -- <answer>`",
+        "data": {
+          "n": 3,
+          "open_questions": [
+            "Who else uses the product?"
+          ],
+          "options": [
+            "An issue is ready",
+            "Don't know",
+            "Done"
+          ],
+          "question": "What starts J1, Deliver an issue?"
+        }
+      },
+      "step": "turns/ask",
+      "actions": [
+        "answer",
+        "resume",
+        "stop",
+        "abandon"
+      ]
+    },
+    {
+      "run_id": "run-journeys-2",
+      "workflow": "journey-builder",
+      "workflow_file": "workflows/journey-builder-v1.0.yaml",
+      "params": {
+        "setup": "false"
+      },
+      "version": "v0.0.0-fixture",
+      "project": "sample",
+      "worktree": "/fixture/sample",
+      "created_at": "2026-01-01T00:00:00Z",
+      "dir": "/fixture/home/.prodcaptain/runs/sample/run-journeys-2",
+      "status": "form",
+      "park": {
+        "kind": "form",
+        "step": "turns/ask",
+        "reason": "question 2 waits for an answer: What does the Operator want to achieve?",
+        "next": "answer it with `prodcaptain answer run-journeys-2 -- <answer>`",
+        "data": {
+          "n": 2,
+          "open_questions": [],
+          "options": [
+            "Deliver an issue",
+            "Don't know",
+            "Done"
+          ],
+          "question": "What does the Operator want to achieve?"
+        }
+      },
+      "step": "turns/ask",
+      "actions": [
+        "answer",
+        "resume",
+        "stop",
+        "abandon"
+      ]
+    },
+    {
+      "run_id": "run-journeys-1",
+      "workflow": "journey-builder",
+      "workflow_file": "workflows/journey-builder-v1.0.yaml",
+      "params": {
+        "setup": "false"
+      },
+      "version": "v0.0.0-fixture",
+      "project": "sample",
+      "worktree": "/fixture/sample",
+      "created_at": "2026-01-01T00:00:00Z",
+      "dir": "/fixture/home/.prodcaptain/runs/sample/run-journeys-1",
+      "status": "form",
+      "park": {
+        "kind": "form",
+        "step": "turns/ask",
+        "reason": "question 1 waits for an answer: Who uses the product? Name each persona and what they do.",
+        "next": "answer it with `prodcaptain answer run-journeys-1 -- <answer>`",
+        "data": {
+          "n": 1,
+          "open_questions": [],
+          "options": [
+            "Operator: runs the factory",
+            "Don't know",
+            "Done"
+          ],
+          "question": "Who uses the product? Name each persona and what they do."
+        }
+      },
+      "step": "turns/ask",
+      "actions": [
+        "answer",
+        "resume",
+        "stop",
+        "abandon"
+      ]
+    },
+    {
       "run_id": "run-abandoned",
       "workflow": "develop-issue",
       "workflow_file": "workflows/develop-issue-v1.0.yaml",

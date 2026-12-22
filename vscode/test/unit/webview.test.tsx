@@ -678,4 +678,123 @@ describe('webview', function () {
     submit(form);
     assert.deepEqual(actions(m), [{ type: 'action', argv: ['run', 'run-skill'], params: { skill: 'code-review', class: 'read-only', schema: 'handoff' } }]);
   });
+
+  /** Shows the recorded journey-builder run journeys-<n> on the Journey builder screen. */
+  function showBuilder(n: number): { m: Mounted; view: RunView } {
+    const m = mount();
+    const envelope = fixture(`status-journeys-${n}`);
+    const view = envelope.result as RunView;
+    deliver({ type: 'snapshot', route: { screen: 'journeys', runId: view.run_id }, envelope });
+    return { m, view };
+  }
+
+  for (const n of [1, 2, 3]) {
+    it(`draws the Journey builder after answer ${n - 1}: question ${n} beside the journey graph (J9.2, J9.3)`, () => {
+      const { m, view } = showBuilder(n);
+      const form = view.park!.data as { question: string; options: string[]; open_questions: string[] };
+      const builder = m.container.querySelector('.journey-builder')!;
+      assert.equal(builder.querySelector('.builder-question .form-question')?.textContent, form.question);
+      // Done is its own button; every other option is a suggestion to pick (J9.4).
+      assert.deepEqual(
+        all(m, '.builder-question .form-options input').map((i) => i.getAttribute('value')),
+        form.options.filter((o) => o !== 'Done'),
+      );
+      assert.ok(builder.querySelector('[data-reply="done"]'), 'Done');
+      assert.deepEqual(all(m, '.builder-question .form-open li').map((l) => l.textContent), form.open_questions);
+      // The graph is the one Go drew from the answers so far.
+      const nodes = view.journeys?.nodes ?? [];
+      assert.deepEqual(all(m, '.journey-canvas [data-node]').map((d) => d.getAttribute('data-node')).sort(), nodes.map((d) => d.id).sort());
+      for (const node of nodes) {
+        assert.ok(builder.querySelector(`[data-node="${node.id}"]`)?.textContent?.includes(node.label), `${node.id} shows ${node.label}`);
+      }
+      if (nodes.length === 0) {
+        assert.ok(builder.querySelector('.journey-canvas.empty'), 'an empty graph says so');
+      }
+      assert.deepEqual(actions(m), []);
+    });
+  }
+
+  it("answers in the Journey builder only with prodcaptain answer: Answer, Back, Skip and Done (J9.2, J9.5)", () => {
+    const { m, view } = showBuilder(2);
+    const answer = view.allowed.find((a) => a.id === 'answer')!;
+    const button = (reply: string) => m.container.querySelector(`.builder-question [data-reply="${reply}"]`) as HTMLButtonElement;
+    // Every enabled button of the question but Open the run, which only
+    // navigates, sends the answer action; the graph's are its zoom controls,
+    // which send nothing.
+    const sending = all(m, '.builder-question button:not(:disabled):not(.open-run)').map((b) => b.getAttribute('data-action'));
+    assert.deepEqual(sending, ['answer', 'answer', 'answer'], 'Back, Skip and Done; Answer waits for an answer');
+    assert.equal(all(m, '.journey-canvas button[data-action]').length, 0, 'the graph sends no action');
+    click(m.container.querySelector('.builder-question input[value="Deliver an issue"]')!);
+    const replies: [string, string][] = [
+      ['answer', '{"action":"answer","text":"Deliver an issue"}'],
+      ['back', '{"action":"back"}'],
+      ['skip', '{"action":"skip"}'],
+      ['done', '{"action":"answer","text":"Done"}'],
+    ];
+    for (const [reply, json] of replies) {
+      click(button(reply));
+      const last = actions(m).pop()!;
+      assert.deepEqual(last, { type: 'action', argv: answer.argv, params: { answer: json } }, reply);
+      assert.deepEqual(spawned(last), ['answer', 'run-journeys-2', '--json', '--', json], reply);
+      deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
+    }
+    assert.ok(actions(m).every((a) => a.argv[0] === 'answer'), 'only answer was sent');
+    click(m.container.querySelector('.open-run')!);
+    assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'run', runId: 'run-journeys-2' } });
+  });
+
+  it("opens a journey-builder run's builder from its run screen", () => {
+    const { m } = showRun('journeys-1');
+    click(m.container.querySelector('button.open-builder')!);
+    assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'journeys', runId: 'run-journeys-1' } });
+    const { m: other } = showRun('form');
+    assert.equal(other.container.querySelector('button.open-builder'), null, 'only a journey-builder run has a builder');
+  });
+
+  it("draws Home's User journeys from home.json: the issues and pull requests citing each, and the document's approval", () => {
+    const view = fixture('home').result as HomeView;
+    const m = show('home', 'home');
+    const part = m.container.querySelector('.journeys')!;
+    assert.ok(part.querySelector('.journeys-document')?.textContent?.includes('Not approved'), 'the approval state');
+    for (const j of view.journeys.list) {
+      const li = part.querySelector(`[data-journey="${j.id}"]`)!;
+      assert.ok(li.textContent?.includes(`${j.id} — ${j.title}`), `${j.id}'s title`);
+      assert.deepEqual(
+        [...li.querySelectorAll('[data-citation]')].map((c) => c.getAttribute('data-citation')),
+        j.cited_by.map((c) => String(c.number)),
+        `${j.id}'s citations`,
+      );
+    }
+    const pr = part.querySelector('[data-journey="J1"] [data-citation="8"]')!;
+    assert.equal(pr.querySelector('a')?.getAttribute('href'), 'https://github.com/example/sample/pull/8');
+    assert.ok(pr.textContent?.includes('(pull request, merged) cites J1'), pr.textContent ?? '');
+    // The open journey-builder run's builder.
+    click(part.querySelector('button.open-builder')!);
+    assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'journeys', runId: view.journeys.builder!.run_id } });
+    assert.deepEqual(actions(m), []);
+  });
+
+  it("draws Home's Design and Backlog part, with the Feature intake and Plan to issues cards", () => {
+    const view = fixture('home').result as HomeView;
+    const m = show('home', 'home');
+    const part = m.container.querySelector('.design-backlog')!;
+    assert.ok(part.querySelector('[data-stage="design"]')?.textContent?.startsWith(`${view.design_backlog.design.runs} runs`), 'the design runs');
+    assert.ok(part.querySelector('[data-stage="backlog"]')?.textContent?.startsWith('0 runs'), 'the backlog runs');
+    assert.deepEqual(all(m, '.design-backlog [data-workflow]').map((c) => c.getAttribute('data-workflow')), ['feature-intake', 'plan-to-issues']);
+    // Each card is drawn once, in this part.
+    for (const name of view.design_backlog.cards) {
+      assert.equal(all(m, `[data-workflow="${name}"]`).length, 1, name);
+    }
+    const intake = part.querySelector('[data-workflow="feature-intake"]')!;
+    assert.ok((intake.querySelector('button.run') as HTMLButtonElement).disabled, 'feature intake offers no run in this build');
+    assert.equal(intake.querySelector('[data-check="workflow.shipped"] .mark')?.textContent, '✗');
+    assert.ok(!(part.querySelector('[data-workflow="plan-to-issues"] button.run') as HTMLButtonElement).disabled, 'plan-to-issues runs');
+  });
+
+  it('draws the Journeys screen from Home: the journeys, and the journey-builder card', () => {
+    const m = show('journeys', 'home');
+    assert.ok(m.container.querySelector('.journeys [data-journey="J1"]'), 'the journeys');
+    assert.ok(m.container.querySelector('[data-workflow="journey-builder"] button.run'), "the journey builder's launch form");
+    assert.deepEqual(actions(m), []);
+  });
 });

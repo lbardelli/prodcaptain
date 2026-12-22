@@ -28,6 +28,10 @@ const Dir = "journeys"
 // StateFile is the builder's state in the run folder.
 const StateFile = "state.json"
 
+// GraphFile is the journey graph of the draft as shown, in Dir of the run
+// folder: rewritten after each answer, and read by the run's status.
+const GraphFile = "graph.json"
+
 // State is the journey builder's state across its turns, in the run folder:
 // the draft, the slots resolved with no answer this run, the slot of the
 // last question asked and the last answer applied, what Back returns to, and

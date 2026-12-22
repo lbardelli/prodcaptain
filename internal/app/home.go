@@ -27,11 +27,14 @@ import (
 type homeView struct {
 	// Project is the checkout's project; null when it has none, and Setup
 	// then says why, with its fix.
-	Project   *homeProject    `json:"project"`
-	Setup     *doctor.Problem `json:"setup,omitempty"`
-	Progress  homeProgress    `json:"progress"`
-	Journeys  homeJourneys    `json:"journeys"`
-	Workflows []homeWorkflow  `json:"workflows"`
+	Project  *homeProject    `json:"project"`
+	Setup    *doctor.Problem `json:"setup,omitempty"`
+	Progress homeProgress    `json:"progress"`
+	Journeys homeJourneys    `json:"journeys"`
+	// DesignBacklog is the Design and Backlog part: its runs, the issues
+	// published, and the workflows whose cards it shows.
+	DesignBacklog homeDesignBacklog `json:"design_backlog"`
+	Workflows     []homeWorkflow    `json:"workflows"`
 	// NewerRelease is the newer-release check's result (SEC-2): a warning
 	// when a vendor has published a newer agent CLI than the pinned one, or
 	// couldn't be asked. It never keeps a workflow from starting.
@@ -56,18 +59,25 @@ type homeProgress struct {
 
 // homeJourneys are the journeys of the project's user_journey document.
 // Problem says why there are none to show: no such role in the profile, or a
-// document that can't be read.
+// document that can't be read. Approval is the document's contract approval,
+// and Builder the journey-builder run still open. CitationsProblem says why
+// the issues and pull requests citing the journeys couldn't be read.
 type homeJourneys struct {
-	Document string    `json:"document,omitempty"`
-	Problem  string    `json:"problem,omitempty"`
-	List     []journey `json:"list"`
+	Document         string           `json:"document,omitempty"`
+	Problem          string           `json:"problem,omitempty"`
+	List             []journey        `json:"list"`
+	Approval         *journeyApproval `json:"approval,omitempty"`
+	CitationsProblem string           `json:"citations_problem,omitempty"`
+	Builder          *journeyBuilder  `json:"builder,omitempty"`
 }
 
-// journey is one `## J<n> — <title>` section, with the steps of its table.
+// journey is one `## J<n> — <title>` section, with the steps of its table,
+// and the issues and pull requests that cite it or its steps.
 type journey struct {
-	ID    string        `json:"id"`
-	Title string        `json:"title"`
-	Steps []journeyStep `json:"steps"`
+	ID      string        `json:"id"`
+	Title   string        `json:"title"`
+	Steps   []journeyStep `json:"steps"`
+	CitedBy []citation    `json:"cited_by"`
 }
 
 type journeyStep struct {
@@ -123,6 +133,10 @@ func (a *app) homeCommand(args []string) (any, error) {
 		v.Project = &homeProject{ID: p.ID, Worktree: p.Worktree, Repo: repo, BaseBranch: base}
 		worktree = p.Worktree
 		v.Journeys = readJourneys(p)
+		if v.Journeys.Problem == "" {
+			v.Journeys.Approval = a.journeyApprovalOf(home, p, v.Journeys.Document)
+			a.cite(&v.Journeys, p.Worktree, repo)
+		}
 		all, err := runs.List(home)
 		if err != nil {
 			return nil, err
@@ -132,7 +146,9 @@ func (a *app) homeCommand(args []string) (any, error) {
 				projectRuns = append(projectRuns, r)
 			}
 		}
+		v.Journeys.Builder = builderRun(projectRuns)
 	}
+	v.DesignBacklog = designBacklog(projectRuns)
 	for _, r := range projectRuns {
 		v.Progress.Runs++
 		v.Progress.ByStatus[r.Status]++
@@ -145,6 +161,11 @@ func (a *app) homeCommand(args []string) (any, error) {
 		return nil, err
 	}
 	v.Sidebar = sidebar(v.Workflows, projectRuns)
+	// Until the content ships feature intake, its card says so, and the
+	// sidebar, which lists what can run, leaves it out.
+	if !slices.ContainsFunc(v.Workflows, func(w homeWorkflow) bool { return w.Name == featureIntake }) {
+		v.Workflows = append(v.Workflows, featureIntakeCard())
+	}
 	a.homeText(v)
 	return v, nil
 }
@@ -328,7 +349,7 @@ func readJourneys(p *profile.Profile) homeJourneys {
 			// Any other section ends the journey before it.
 			m := journeyHeading.FindStringSubmatch(line)
 			if in = m != nil; in {
-				j.List = append(j.List, journey{ID: m[1], Title: m[2], Steps: []journeyStep{}})
+				j.List = append(j.List, journey{ID: m[1], Title: m[2], Steps: []journeyStep{}, CitedBy: []citation{}})
 			}
 			continue
 		}
