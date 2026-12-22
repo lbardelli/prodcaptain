@@ -376,3 +376,33 @@ func TestRetiredIn(t *testing.T) {
 		t.Errorf("the draft with the document's retired IDs: %v", err)
 	}
 }
+
+// R4-1 (J9.1): an answer that reads like the retired-IDs line, in a
+// decision, a failure or an open question, is content: the conversion
+// reads the list only from the document's header, so J1 stays active and
+// the conversion is accepted, while the header's own line is still read.
+func TestRetiredInReadsOnlyTheHeader(t *testing.T) {
+	t.Parallel()
+	lookalike := "**Retired IDs:** J1."
+	persona := "P1"
+	d := New()
+	d.Personas = []Persona{{ID: "P1", Name: "Operator"}}
+	d.Journeys = []Journey{{ID: "J1", Title: "Install", Persona: &persona, Steps: []Step{{"J1.1", "Build"}},
+		Decisions: []string{lookalike}, Failures: []string{lookalike}, NextStep: 2}}
+	d.OpenQuestions = []OpenQuestion{{Slot: "", Text: lookalike}}
+	d.NextPersona, d.NextJourney = 2, 2
+	if err := d.Check(); err != nil {
+		t.Fatal(err)
+	}
+	doc := d.Markdown()
+	if got := RetiredIn(doc); len(got) != 0 {
+		t.Fatalf("RetiredIn = %v; want none: the lookalike lines are answers, not the header's list", got)
+	}
+	if _, err := Converted(d.Personas, d.Journeys, []string{lookalike}, RetiredIn(doc)); err != nil {
+		t.Errorf("converting the document with J1 active: %v; want it accepted", err)
+	}
+	d.Retired, d.NextJourney = []string{"J2"}, 3
+	if got := RetiredIn(d.Markdown()); !slices.Equal(got, []string{"J2"}) {
+		t.Errorf("RetiredIn with a header line = %v; want only J2", got)
+	}
+}

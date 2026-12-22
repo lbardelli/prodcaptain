@@ -520,10 +520,16 @@ const retiredLine = "- **Retired IDs:** "
 
 // RetiredIn is the retired IDs a journeys document lists, as Markdown writes
 // them: a document the builder wrote keeps them, so converting it again
-// gives none of them (J9.5). Text on that line that is no ID is left out.
+// gives none of them (J9.5). Only the document's header, before its first
+// "## " section, is read: Markdown writes the line there, and an answer in
+// the sections below is content, never the list (J9.1). Text on that line
+// that is no ID is left out.
 func RetiredIn(doc string) []string {
 	var ids []string
 	for _, line := range strings.Split(doc, "\n") {
+		if strings.HasPrefix(line, "## ") {
+			break
+		}
 		rest, ok := strings.CutPrefix(strings.TrimSpace(line), retiredLine)
 		if !ok {
 			continue
