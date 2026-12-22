@@ -2,6 +2,8 @@
 
 Every delivery group gets three closeout items, drafted with the group's delivery items. A delivery group is one plan phase or milestone; a phase and the milestone it maps to are one group, with one set. Each closeout runs through `develop-issue` like any other issue: a delivery PR, review, challenge, approval and merge. Closeouts never change merge policy.
 
+The plan's release-readiness issue (`release-readiness-issue.md`) is not a closeout: it is operator-owned, closed by hand, and blocked by every closeout.
+
 ## Item IDs, milestone and dependencies
 
 | Item ID | Title | `depends_on` |

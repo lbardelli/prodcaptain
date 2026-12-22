@@ -6,6 +6,7 @@ capabilities: [read-repo, github-read, github-write]
 requires:
   - { path: references/issue-template.md, optional: false }
   - { path: references/closeout-issues.md, optional: false }
+  - { path: references/release-readiness-issue.md, optional: false }
 ---
 
 # Plan To Issues
@@ -27,6 +28,9 @@ When a `FACTORY CONTRACT` block is present, it overrides steps 8 and 9 and the f
 - `body` follows `references/issue-template.md` without its "Dependencies / blockers", "Acceptance criteria", "Source references" and "Contract refs" sections, and without the marker line: put their content in `depends_on[]`, `acceptance[]`, `source_refs[]` and `contract_refs[]`, and evidence in `evidence[]`. The factory renders those sections from the fields. Never write a `## Dependencies`, `## Acceptance criteria`, `## Sources`, `## Evidence` or `## Contract refs` heading in `body`.
 - `acceptance[]`: copy each plan `- Acceptance:` line for the item verbatim (strip the leading `- Acceptance: ` prefix only). Every criterion in the plan must appear unchanged in `acceptance[]`. Use the plan's exact wording.
 - `milestone`: the milestone name from the plan's group/phase header (e.g., `M1`). For closeout items, use the group's milestone name. Set to `null` only when the plan names no milestone for the group.
+- Every item's `acceptance[]` also carries, as Completion Criteria below says: the journey steps it delivers, the guide-review criterion (every item but the release-readiness item) and the production criteria of its phase that its change touches.
+- Draft the plan's one release-readiness item, `release-<slug>`, labelled `release` and with every other item in its `depends_on[]` (see Release Readiness).
+- The factory refuses drafts that miss any of these, before it writes anything.
 - Make no `gh` writes. The factory validates, previews and publishes the drafts, and adds the source marker.
 
 ## Core Rules
@@ -41,6 +45,8 @@ When a `FACTORY CONTRACT` block is present, it overrides steps 8 and 9 and the f
 - Include concrete acceptance criteria in every issue.
 - Do not create speculative issues for out-of-scope or later-phase work unless the plan explicitly asks for its setup.
 - Give every delivery group (phase or milestone) its three closeout issues (see Phase Closeout).
+- Give the plan's release increment its one release-readiness issue (see Release Readiness).
+- Carry the plan's completion criteria into every issue (see Completion Criteria).
 
 ## Read First
 
@@ -116,6 +122,19 @@ Bad splits:
 ### 4. Phase Closeout
 
 For every delivery group in the plan, add the three closeout items in `references/closeout-issues.md`: reconcile code, issues and docs; audit and improve tests; write the phase overview. A phase and its corresponding milestone are one group, with one set. A plan with two groups gets six closeout items. Use that file's item IDs, dependencies, milestone and body contents. The closeouts are ordinary items, in native and factory mode alike: in factory mode, they validate against `schemas/backlog.json` and go through the same preview and publication.
+
+### 4b. Release Readiness
+
+Add the plan's one release-readiness item, as `references/release-readiness-issue.md` describes: item ID `release-<slug>`, the `release` label, blocked by every delivery and closeout item of the plan. It is operator-owned and is not a closeout. A plan is one release increment, so it has exactly one.
+
+### 4c. Completion Criteria
+
+Each item's acceptance criteria carry, besides its own:
+
+- **Journey steps.** The journey and step IDs it delivers, from the profile's `user_journey` (and `customer_journey`) documents, as one criterion: `Delivers journey steps J7.1, J7.2 (<journeys path>).` Use the phase's "Journey steps" line. An item that delivers no step, such as a closeout, says which journeys its group delivered instead.
+- **Guide review.** Every item but the release-readiness item carries, word for word: `` `<guide path>` is updated for this change, or the PR body says why it needs no change. `` The guide path is the one the plan's `## User guide` section names.
+- **Production criteria.** Each of its phase's production criteria that its change touches, copied from the plan's "Production criteria" with its threshold, verification method, owner and timing, as one criterion: `**P<n> (<name>).** Threshold: <value>. Verification: <test, check, drill or manual step>. Owner: <role>. Timing: <PR checks, end of the phase or before release>.` Copy the verification steps and ADR references the plan gives for them.
+- **OldFactory requirement links.** An item that carries a requirement of another tracker's issue links back to that issue.
 
 ### 5. Assign Labels
 

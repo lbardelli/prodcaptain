@@ -1,0 +1,181 @@
+package publish
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"prodcaptain/internal/factory/contract"
+)
+
+// binding is the plan revision a publication is bound to: the plan at its
+// sha256, which the review at Review passed, and the approved contract
+// manifest it cites, if any (OldFactory publication.go:150-277, with the plan review
+// in place of OldFactory's plan approval).
+type binding struct {
+	Plan     string  `json:"plan"`
+	SHA256   string  `json:"sha256"`
+	Review   string  `json:"review"`
+	Manifest *string `json:"manifest"`
+	// Guide is the user guide's path, from the plan's ## User guide section.
+	Guide string `json:"guide"`
+
+	docs []contract.ManifestDoc // the manifest's documents
+	text string                 // the plan
+}
+
+// localPath is a worktree-relative path in slash form; it refuses one outside
+// the worktree.
+func localPath(p string) (string, bool) {
+	clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(p)))
+	return clean, p != "" && filepath.IsLocal(clean)
+}
+
+// bind checks that with.plan publishes at its current revision: its review,
+// with.review, names that sha256 with verdict pass, and the contract
+// manifest its frontmatter cites is approved at the contracts gate, with
+// every document it lists, and its brief, unchanged. Anything else parks the
+// run: J7.1's plan edited after its review is blocked as stale.
+func (p *publication) bind() (binding, error) {
+	plan, ok := localPath(p.in.With["plan"])
+	if !ok {
+		return binding{}, p.again("with.plan %q must be the plan's path inside the worktree", p.in.With["plan"])
+	}
+	review, ok := localPath(p.in.With["review"])
+	if !ok {
+		return binding{}, p.again("with.review %q must be the path of the plan's review inside the worktree", p.in.With["review"])
+	}
+	text, err := os.ReadFile(p.abs(plan)) // #nosec G304 -- a worktree file
+	if errors.Is(err, fs.ErrNotExist) {
+		return binding{}, p.again("there is no plan %s", plan)
+	}
+	if err != nil {
+		return binding{}, err
+	}
+	b := binding{Plan: plan, SHA256: contract.SHA256(text), Review: review, text: string(text)}
+	reviewAgain := "review " + plan + " again with implementation-plan-review in a fresh session and save the review to " + review
+	reviewed, err := os.ReadFile(p.abs(review)) // #nosec G304 -- a worktree file
+	if errors.Is(err, fs.ErrNotExist) {
+		return binding{}, &parked{p.blocked("there is no review of "+plan+" at "+review, reviewAgain)}
+	}
+	if err != nil {
+		return binding{}, err
+	}
+	switch sum := frontmatter(string(reviewed), "plan_sha256"); {
+	case sum == "":
+		return binding{}, &parked{p.blocked("the review "+review+" names no plan_sha256 in its frontmatter", reviewAgain)}
+	case sum != b.SHA256:
+		return binding{}, &parked{p.blocked(fmt.Sprintf("the plan is stale: %s changed after its review (reviewed at sha256 %s, now %s)", plan, short(sum), short(b.SHA256)), reviewAgain)}
+	}
+	if v := frontmatter(string(reviewed), "verdict"); v != "pass" {
+		return binding{}, &parked{p.blocked(fmt.Sprintf("the review %s has verdict %q, not pass: a plan with a Blocker is not published", review, v),
+			"fix the plan until no Blocker remains, then "+reviewAgain)}
+	}
+	if err := p.bindManifest(&b); err != nil {
+		return binding{}, err
+	}
+	b.Guide = guidePath(b.text)
+	return b, nil
+}
+
+// bindManifest checks the manifest the plan's frontmatter cites as
+// `contract_manifest: <path>@<sha256>`; `none`, or no such line, cites none.
+func (p *publication) bindManifest(b *binding) error {
+	cited := frontmatter(b.text, "contract_manifest")
+	if cited == "" || cited == "none" {
+		return nil
+	}
+	approve := "approve the contracts at the contracts gate, or cite the approved manifest in the plan and review it again"
+	path, sum, found := strings.Cut(cited, "@")
+	manifest, ok := localPath(path)
+	if !found || !ok {
+		return &parked{p.blocked(fmt.Sprintf("the plan's contract_manifest %q is not <path>@<sha256> or none", cited), approve)}
+	}
+	data, err := os.ReadFile(p.abs(manifest)) // #nosec G304 -- a worktree file
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err != nil || contract.SHA256(data) != sum {
+		return &parked{p.blocked("the plan cites "+manifest+" at sha256 "+short(sum)+", which it no longer is", approve)}
+	}
+	m, ok, err := contract.ApprovedManifest(p.schemas, contract.ApprovalsDir(p.home, p.profile.ID), manifest, data)
+	if err != nil {
+		return &parked{p.blocked(err.Error(), approve)}
+	}
+	if !ok {
+		return &parked{p.blocked("the contract manifest "+manifest+" has no contracts approval at sha256 "+short(sum), approve)}
+	}
+	for _, d := range append(slices.Clone(m.Docs), contract.ManifestDoc{Path: m.Brief.Path, SHA256: m.Brief.SHA256}) {
+		data, err := os.ReadFile(p.abs(d.Path)) // #nosec G304 -- a contract document of the worktree
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err != nil || contract.SHA256(data) != d.SHA256 {
+			return &parked{p.blocked("contract document changed after approval: "+d.Path,
+				"restore the approved "+d.Path+", or approve the change at the contracts gate and cite the new manifest in the plan")}
+		}
+	}
+	b.Manifest, b.docs = &manifest, m.Docs
+	return nil
+}
+
+// frontmatter is the value of key in the YAML frontmatter that opens text,
+// without quotes.
+func frontmatter(text, key string) string {
+	lines := strings.Split(text, "\n")
+	if len(lines) == 0 || strings.TrimRight(lines[0], "\r") != "---" {
+		return ""
+	}
+	for _, line := range lines[1:] {
+		line = strings.TrimRight(line, "\r")
+		if line == "---" {
+			break
+		}
+		if v, ok := strings.CutPrefix(line, key+":"); ok {
+			return strings.Trim(strings.TrimSpace(v), `"'`)
+		}
+	}
+	return ""
+}
+
+// guideLine finds the guide's path on its line of the plan's ## User guide
+// section, as implementation-plan writes it: "- Path: `<path>`", or
+// "- **Path:** `<path>`".
+var guideLine = regexp.MustCompile("^\\s*[-*]\\s+(?:\\*\\*)?Path:?(?:\\*\\*)?:?\\s+`([^`]+)`")
+
+// guidePath is the user guide's path that the plan's ## User guide section
+// names, or "" when it names none.
+func guidePath(plan string) string {
+	for _, line := range section(plan, "User guide") {
+		if m := guideLine.FindStringSubmatch(line); m != nil {
+			return strings.TrimSpace(m[1])
+		}
+	}
+	return ""
+}
+
+// section is the lines of text's "## <title>" section, up to the next
+// heading of the same level or above, outside code fences.
+func section(text, title string) []string {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	fenced, _ := fencedLines(lines)
+	var out []string
+	in := false
+	for i, line := range lines {
+		if !fenced[i] && (strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "## ")) {
+			in = strings.TrimSpace(strings.TrimPrefix(line, "##")) == title
+			continue
+		}
+		if in {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func short(sum string) string { return sum[:min(len(sum), 7)] }

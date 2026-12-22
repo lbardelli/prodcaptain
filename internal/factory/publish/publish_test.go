@@ -1,0 +1,769 @@
+package publish
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"prodcaptain"
+	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/prompt"
+	"prodcaptain/internal/ghx"
+	"prodcaptain/internal/ghx/ghtest"
+	"prodcaptain/internal/gitx/gittest"
+	"prodcaptain/internal/runs"
+	"prodcaptain/internal/steps"
+)
+
+// crashEnv makes the test binary a driver that runs the built-in it names, on
+// the input on stdin, and is killed right after the built-in's first external
+// write.
+const crashEnv = "PRODCAPTAIN_TEST_PUBLISH_CRASH"
+
+func TestMain(m *testing.M) {
+	if name := os.Getenv(crashEnv); name != "" {
+		var in steps.Input
+		if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
+			panic(err)
+		}
+		p := Publisher{Pacer: &ghx.Pacer{Clock: ghtest.NewClock()}, wrote: func() {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+			select {}
+		}}
+		res, err := p.builtins()[name](context.Background(), in)
+		fmt.Printf("%s was not killed: %+v, %v\n", name, res, err)
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
+const (
+	planPath   = "docs/plans/plan.md"
+	reviewPath = "docs/plans/plan.review.md"
+	guide      = "docs/user-guide.md"
+)
+
+// plan is a plan with a user guide and production criteria.
+const plan = `# A plan
+
+## User guide
+
+- **Path:** ` + "`docs/user-guide.md`" + `.
+
+## Phase 1
+
+#### Production criteria:
+- [ ] **P15 (no repeated writes).**
+  - Threshold: exactly one issue per marker.
+`
+
+// fixture is a run of the project demo, whose profile publishes to o/r and
+// its Project 3, and whose gh is the recording stub.
+type fixture struct {
+	worktree, home, runDir string
+	gh                     *ghtest.Stub
+	p                      Publisher
+}
+
+func setup(t *testing.T) fixture {
+	t.Helper()
+	worktree, _ := gittest.Clone(t)
+	home := filepath.Join(t.TempDir(), ".prodcaptain")
+	f := fixture{worktree: worktree, home: home, runDir: filepath.Join(home, "runs", "demo", "run-1"), gh: ghtest.New(t)}
+	w, _ := json.Marshal(worktree)
+	writeFile(t, filepath.Join(home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
+  "context": {"docs": []}, "github": {"repo": "o/r", "base_branch": "main", "project": {"owner": "o", "number": 3}},
+  "checks": [{"id": "go-test", "command": "true", "required": true, "timeout_s": 60}]}`)
+	f = f.newRun(t, "run-1")
+	f.writePlan(t, plan, "pass")
+	f.gh.On(t, "api --include --paginate repos/o/r/labels", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: `[{"name":"core"},{"name":"release"}]`})
+	f.gh.On(t, "api --include --paginate repos/o/r/milestones", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: `[{"title":"Stage 4"}]`})
+	f.gh.On(t, "issue view", ghtest.Reply{Stdout: `{"body":"","state":"OPEN"}`})
+	f.p = Publisher{Env: append(gittest.Env(os.Environ()), "PRODCAPTAIN_HOME="+home, f.gh.Env()), Pacer: &ghx.Pacer{Clock: ghtest.NewClock()}}
+	return f
+}
+
+func writeFile(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writePlan writes the plan and a review of it at its sha256, with verdict.
+func (f fixture) writePlan(t *testing.T, text, verdict string) string {
+	t.Helper()
+	writeFile(t, filepath.Join(f.worktree, planPath), text)
+	sum := contract.SHA256([]byte(text))
+	writeFile(t, filepath.Join(f.worktree, reviewPath), "---\nplan_sha256: "+sum+"\nverdict: "+verdict+"\n---\n\n# Review\n")
+	return sum
+}
+
+// issues makes the stub list these issues of o/r, from now on.
+func (f fixture) issues(t *testing.T, list ...issue) {
+	t.Helper()
+	data, err := json.Marshal(nonNil(list))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.gh.Once(t, "api --include --paginate repos/o/r/issues", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: string(data)})
+}
+
+// creates makes the stub create issues numbered from first, one per call.
+func (f fixture) creates(t *testing.T, first, n int) {
+	t.Helper()
+	for i := range n {
+		f.gh.Once(t, "issue create --repo o/r", ghtest.Reply{Stdout: fmt.Sprintf("https://github.com/o/r/issues/%d\n", first+i)})
+	}
+}
+
+func (f fixture) input(with ...string) steps.Input {
+	in := steps.Input{StepID: "step", RunDir: f.runDir, ProjectRoot: f.worktree, WorkingDir: f.worktree,
+		With: map[string]string{"plan": planPath, "review": reviewPath}}
+	for i := 0; i < len(with); i += 2 {
+		in.With[with[i]] = with[i+1]
+	}
+	return in
+}
+
+func (f fixture) run(t *testing.T, name string, with ...string) steps.Result {
+	t.Helper()
+	res, err := f.p.builtins()[name](context.Background(), f.input(with...))
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return res
+}
+
+func (f fixture) ok(t *testing.T, name string, with ...string) map[string]string {
+	t.Helper()
+	res := f.run(t, name, with...)
+	if res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("%s: %+v; want ok", name, res.Outcome)
+	}
+	return res.Captures
+}
+
+// stops runs a built-in that must end with status, a reason that holds each
+// of says, and a next action.
+func (f fixture) stops(t *testing.T, name string, status steps.Status, says ...string) {
+	t.Helper()
+	res := f.run(t, name)
+	if res.Outcome.Status != status || res.Outcome.Next == "" {
+		t.Fatalf("%s: %+v; want %s with a next action", name, res.Outcome, status)
+	}
+	for _, s := range says {
+		if !strings.Contains(res.Outcome.Reason, s) {
+			t.Errorf("%s: reason %q lacks %q", name, res.Outcome.Reason, s)
+		}
+	}
+}
+
+// draft is a delivery item of the plan.
+func draft(id string, deps ...string) draftItem {
+	ms := "Stage 4"
+	return draftItem{ItemID: id, Kind: "issue", Repo: "o/r", Title: "Do " + id, Body: "## Context\nWork " + id + ".",
+		Labels: []string{"core"}, Milestone: &ms, DependsOn: nonNil(deps), SourceRefs: []string{planPath + "#phase-1"},
+		Acceptance: []string{"It works.", GuideCriterion(guide) + ".",
+			"**P15 (no repeated writes).** Threshold: exactly one issue per marker. Verification: `TestCrash`. Owner: operator. Timing: PR checks."},
+		Evidence: []string{}, ContractRefs: []contractRef{}}
+}
+
+// release is the plan's release-readiness item, blocked by deps.
+func release(deps ...string) draftItem {
+	ms := "Stage 4"
+	return draftItem{ItemID: "release-1-0", Kind: "issue", Repo: "o/r", Title: "Verify release readiness",
+		Body: "## Context\nClosed by hand by the release owner.", Labels: []string{"release"}, Milestone: &ms,
+		DependsOn: nonNil(deps), SourceRefs: []string{planPath}, Acceptance: []string{"The release owner approved the candidate."},
+		Evidence: []string{}, ContractRefs: []contractRef{}}
+}
+
+// drafts writes the drafter's answer: these items, from the plan at its
+// current revision.
+func (f fixture) drafts(t *testing.T, items ...draftItem) {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Join(f.worktree, planPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(drafts{Source: source{Kind: KindPlan, Path: planPath, SHA256: contract.SHA256(text)}, Items: items})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(f.runDir, prompt.AnswersDir, DraftsFile), string(data))
+}
+
+// good is a publication the checks accept: a, b blocked by a, and the
+// release-readiness item blocked by both.
+func good() []draftItem {
+	return []draftItem{draft("a"), draft("b", "a"), release("a", "b")}
+}
+
+// writes are the stub's calls that write to GitHub.
+func (f fixture) writes(t *testing.T) []ghtest.Call {
+	t.Helper()
+	var out []ghtest.Call
+	for _, c := range f.gh.Calls(t) {
+		if len(c.Args) > 1 && (c.Args[1] == "create" || c.Args[1] == "edit" || c.Args[1] == "item-add" || c.Args[1] == "item-edit") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// created are the markers of the issues the stub was asked to create.
+func (f fixture) created(t *testing.T) []string {
+	t.Helper()
+	var markers []string
+	for _, c := range f.writes(t) {
+		if c.Args[1] == "create" {
+			markers = append(markers, strings.SplitN(c.Stdin, "\n", 2)[0])
+		}
+	}
+	return markers
+}
+
+// published validates and publishes good() with a first listing of list,
+// and creates numbered from 101.
+func (f fixture) published(t *testing.T, list ...issue) map[string]string {
+	t.Helper()
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
+	f.issues(t, list...)
+	f.creates(t, 101, 3)
+	return f.ok(t, IssuesName)
+}
+
+func (f fixture) ledger(t *testing.T) Ledger {
+	t.Helper()
+	l, err := ReadLedger(f.runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func (f fixture) record(t *testing.T) record {
+	t.Helper()
+	var r record
+	if err := readJSON(filepath.Join(f.runDir, Dir, PublicationFile), &r); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// J7.2: each item is created once, with its marker, Source line, labels,
+// milestone and checkbox criteria, and the dependencies are linked after.
+func TestPublishIssues(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	clock := ghtest.NewClock()
+	f.p.Pacer = &ghx.Pacer{Gap: ghx.WriteGap, Clock: clock}
+	got := f.published(t)
+	// One write at a time, at least 1 s apart: three creates and two edits
+	// wait out the gap four times.
+	if slept := clock.Slept(); len(slept) != 4 || slices.ContainsFunc(slept, func(d time.Duration) bool { return d != ghx.WriteGap }) {
+		t.Errorf("the writes waited %v; want four gaps of %v", slept, ghx.WriteGap)
+	}
+	if got["created"] != "3" || got["reused"] != "0" || got["linked"] != "2" {
+		t.Errorf("captures = %v; want 3 created, none reused, 2 linked", got)
+	}
+	sha := short(f.record(t).Source.SHA256)
+	if want := []string{"<!-- factory-item: " + sha + "/a -->", "<!-- factory-item: " + sha + "/b -->", "<!-- factory-item: " + sha + "/release-1-0 -->"}; !slices.Equal(f.created(t), want) {
+		t.Errorf("created %q; want %q", f.created(t), want)
+	}
+	var creates, edits []ghtest.Call
+	for _, c := range f.writes(t) {
+		if c.Args[1] == "create" {
+			creates = append(creates, c)
+		} else {
+			edits = append(edits, c)
+		}
+	}
+	args := strings.Join(creates[0].Args, " ")
+	if !strings.Contains(args, "--title Do a") || !strings.Contains(args, "--label core") || !strings.Contains(args, "--milestone Stage 4") {
+		t.Errorf("create args = %q; want the title, label and milestone", args)
+	}
+	body := creates[0].Stdin
+	for _, want := range []string{"\nSource: " + planPath + "\n", "\n## Acceptance criteria\n- [ ] It works\n", "- [ ] " + GuideCriterion(guide) + "\n", "\n## Sources\n- " + planPath + "#phase-1\n"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body of a lacks %q:\n%s", want, body)
+		}
+	}
+	if len(edits) != 2 || !strings.Contains(edits[0].Stdin, "## Dependencies\n- Blocked by #101\n") ||
+		!strings.Contains(edits[1].Stdin, "- Blocked by #101\n- Blocked by #102\n") || edits[1].Args[2] != "103" {
+		t.Errorf("edits = %+v; want b blocked by #101, and the release #103 by #101 and #102", edits)
+	}
+	l := f.ledger(t)
+	if l.Partial || len(l.Items) != 3 || l.Items[2].Status != StatusCreated || *l.Items[2].URL != "https://github.com/o/r/issues/103" {
+		t.Errorf("ledger = %+v; want three created items, complete", l)
+	}
+}
+
+// J7.1: a plan edited after its review is blocked as stale, at validation
+// and at every write, and so is one whose review did not pass; nothing is
+// written to GitHub.
+func TestStalePlanRefused(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
+
+	writeFile(t, filepath.Join(f.worktree, planPath), plan+"\nAn edit after the review.\n")
+	f.stops(t, ValidateName, steps.StatusBlocked, "stale", planPath, "changed after its review")
+	f.stops(t, IssuesName, steps.StatusBlocked, "stale")
+	f.stops(t, PrefetchName, steps.StatusBlocked, "stale")
+
+	// A new review of the edit passes the binding, but the publication was
+	// validated from the earlier revision: it is refused, not published.
+	f.writePlan(t, plan+"\nAn edit after the review.\n", "pass")
+	f.stops(t, IssuesName, steps.StatusFailed, "stale", "validated from")
+
+	f.writePlan(t, plan, "blocked")
+	f.stops(t, ValidateName, steps.StatusBlocked, `verdict "blocked"`)
+	if err := os.Remove(filepath.Join(f.worktree, reviewPath)); err != nil {
+		t.Fatal(err)
+	}
+	f.stops(t, ValidateName, steps.StatusBlocked, "no review")
+	if w := f.writes(t); len(w) > 0 {
+		t.Errorf("a stale plan wrote to GitHub: %+v", w)
+	}
+}
+
+// J7.1: duplicates, unknown dependencies, missing acceptance criteria,
+// repositories not in the profile and unknown labels are refused together,
+// before any write, and no publication record is written.
+func TestDuplicateRefused(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	dup := draft("a")
+	dup.Title = "Another a"
+	sameTitle := draft("c")
+	sameTitle.Title = "do  A"
+	noCriteria := draft("d", "ghost")
+	noCriteria.Acceptance = []string{}
+	elsewhere := draft("e")
+	elsewhere.Repo = "x/y"
+	unlabelled := draft("f")
+	unlabelled.Labels = []string{"core", "nope"}
+	forged := draft("g")
+	forged.Body = "## Context\nx\n\n## Acceptance criteria\n- [ ] y"
+	f.drafts(t, draft("a"), dup, sameTitle, noCriteria, elsewhere, unlabelled, forged, release("a", "c", "d", "e", "f", "g"))
+	f.stops(t, ValidateName, steps.StatusFailed, "duplicate item_id a", `duplicate title: a and c`, "d: unknown dependency ghost",
+		"d: no acceptance criteria", "e: repository x/y is not in the profile", `f: o/r has no label "nope"`, "g: the body carries a section")
+	if _, err := os.Stat(filepath.Join(f.runDir, Dir, PublicationFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("refused drafts left a publication record: %v", err)
+	}
+	f.stops(t, IssuesName, steps.StatusFailed, "no publication record")
+	if w := f.writes(t); len(w) > 0 {
+		t.Errorf("refused drafts wrote to GitHub: %+v", w)
+	}
+}
+
+// P28 (OldFactory #124): every item but the release-readiness one carries the
+// guide-review criterion for the plan's guide, every production criterion
+// names its threshold, verification, owner and timing, and a plan with
+// production criteria has them carried.
+func TestGuideCriterionRequired(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	noGuide := draft("b")
+	noGuide.Acceptance = []string{"It works.", "**P15.** Threshold: one. Verification: a test. Owner: operator. Timing: PR checks."}
+	otherGuide := draft("c")
+	otherGuide.Acceptance = []string{"`README.md` is updated for this change, or the PR body says why it needs no change."}
+	partial := draft("d")
+	partial.Acceptance = []string{GuideCriterion(guide), "**P19 (lost run state).** Threshold: not applicable. Owner: operator."}
+	f.drafts(t, draft("a"), noGuide, otherGuide, partial, release("a", "b", "c", "d"))
+	f.stops(t, ValidateName, steps.StatusFailed, "b: no guide-review criterion", "c: no guide-review criterion",
+		"d: production criterion", "names no verification, timing")
+
+	// The release-readiness item needs no guide criterion, and an item may
+	// carry no production criterion, as long as one item does.
+	plain := draft("b")
+	plain.Acceptance = []string{GuideCriterion(guide)}
+	f.drafts(t, draft("a"), plain, release("a", "b"))
+	f.ok(t, ValidateName)
+
+	// When no item carries one, the plan's production criteria are lost.
+	a := draft("a")
+	a.Acceptance = []string{GuideCriterion(guide)}
+	f.drafts(t, a, plain, release("a", "b"))
+	f.stops(t, ValidateName, steps.StatusFailed, "the plan has production criteria, and no item carries one")
+
+	// A plan whose ## User guide section names no path can't be published.
+	f.writePlan(t, "# A plan\n\n## User guide\n\nNone yet.\n", "pass")
+	f.drafts(t, draft("a"), release("a"))
+	f.stops(t, ValidateName, steps.StatusFailed, "the plan names no user guide path")
+}
+
+// P28 (OldFactory #128): a plan publishes exactly one release-readiness item,
+// labelled release and blocked by every other item; it is published with
+// the label, and its issue lists every other issue as a blocker. The shipped
+// skill drafts it.
+func TestReleaseReadinessDrafted(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, draft("a"), draft("b"))
+	f.stops(t, ValidateName, steps.StatusFailed, "one release-readiness item", "the drafts have 0")
+	second := release("a", "b", "release-1-0")
+	second.ItemID, second.Title = "release-2-0", "Verify the second release"
+	f.drafts(t, draft("a"), draft("b"), release("a", "b"), second)
+	f.stops(t, ValidateName, steps.StatusFailed, "the drafts have 2")
+	f.drafts(t, draft("a"), draft("b"), release("a"))
+	f.stops(t, ValidateName, steps.StatusFailed, "release-1-0: the release-readiness item is not blocked by b")
+	badID := release("a", "b")
+	badID.ItemID = "readiness"
+	f.drafts(t, draft("a"), draft("b"), badID)
+	f.stops(t, ValidateName, steps.StatusFailed, "readiness: a release-readiness item's ID is release-<slug>")
+
+	f.published(t)
+	var create, edit ghtest.Call
+	for _, c := range f.writes(t) {
+		switch {
+		case c.Args[1] == "create" && strings.Contains(c.Stdin, "/release-1-0 -->"):
+			create = c
+		case c.Args[1] == "edit" && c.Args[2] == "103":
+			edit = c
+		}
+	}
+	if !slices.Contains(create.Args, "release") || !strings.Contains(create.Stdin, "Closed by hand") {
+		t.Errorf("the release-readiness issue was created with %q:\n%s", create.Args, create.Stdin)
+	}
+	if !strings.Contains(edit.Stdin, "## Dependencies\n- Blocked by #101\n- Blocked by #102\n") {
+		t.Errorf("the release-readiness issue's dependencies are:\n%s", edit.Stdin)
+	}
+
+	skill, err := fs.ReadFile(prodcaptain.Content, "skills/plan-to-issues/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := fs.ReadFile(prodcaptain.Content, "skills/plan-to-issues/references/release-readiness-issue.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"references/release-readiness-issue.md", "`release-<slug>`", "`" + ReleaseLabel + "`"} {
+		if !strings.Contains(string(skill), want) {
+			t.Errorf("the plan-to-issues skill does not name %s", want)
+		}
+	}
+	if !strings.Contains(string(ref), "closed by hand") || !strings.Contains(string(ref), "every delivery and closeout item") {
+		t.Errorf("the release-readiness reference does not say who closes it and what blocks it:\n%s", ref)
+	}
+}
+
+// P15: a driver killed right after an issue is created, before the ledger
+// records it, never creates it again: the resumed step finds it by its
+// marker, and creates only the rest.
+func TestCrashAfterIssueCreate(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
+	f.issues(t)
+	f.creates(t, 101, 1)
+	f.crash(t, IssuesName)
+	if l := f.ledger(t); l.Items[0].Status != StatusPending || !l.Partial {
+		t.Fatalf("the ledger recorded %+v before the kill; want a, pending", l)
+	}
+	first := f.created(t)
+	if len(first) != 1 {
+		t.Fatalf("the killed driver created %q; want a only", first)
+	}
+	// GitHub now has a's issue.
+	f.issues(t, issue{Number: 101, URL: "https://github.com/o/r/issues/101", State: "OPEN", Body: first[0] + "\nSource: " + planPath + "\n"})
+	f.creates(t, 102, 2)
+	got := f.ok(t, IssuesName)
+	if got["created"] != "2" || got["reused"] != "1" {
+		t.Errorf("captures = %v; want a reused, and b and the release created", got)
+	}
+	markers := f.created(t)
+	for _, m := range markers {
+		if n := strings.Count(strings.Join(markers, "\n"), m); n != 1 {
+			t.Errorf("%s was created %d times; want once", m, n)
+		}
+	}
+	if len(markers) != 3 {
+		t.Errorf("created %q; want three issues in all", markers)
+	}
+	if l := f.ledger(t); l.Partial || l.Items[0].Status != StatusReused || *l.Items[0].URL != "https://github.com/o/r/issues/101" {
+		t.Errorf("ledger = %+v; want a reused as #101, complete", l)
+	}
+}
+
+// crash runs a built-in in a driver that is killed after its first write.
+func (f fixture) crash(t *testing.T, name string) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(f.input())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self)
+	cmd.Env, cmd.Stdin = append(slices.Clone(f.p.Env), crashEnv+"="+name), bytes.NewReader(data)
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+		t.Fatalf("the driver ended with %v, %s; want it killed after the write", err, out)
+	}
+}
+
+// P19: a new run, without the first one's folder, finds every issue by its
+// marker, and creates none.
+func TestNewRunFindsIssuesByMarker(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.published(t)
+	var existing []issue
+	for _, c := range f.writes(t) {
+		if c.Args[1] == "create" {
+			n := 101 + len(existing)
+			existing = append(existing, issue{Number: n, URL: fmt.Sprintf("https://github.com/o/r/issues/%d", n), State: "OPEN", Body: c.Stdin})
+		}
+	}
+	before := len(f.created(t))
+	if err := os.RemoveAll(f.runDir); err != nil {
+		t.Fatal(err)
+	}
+	g := f.newRun(t, "run-2")
+	g.issues(t, existing...)
+	g.ok(t, PrefetchName)
+	g.drafts(t, good()...)
+	g.ok(t, ValidateName)
+	g.issues(t, existing...)
+	got := g.ok(t, IssuesName)
+	if got["created"] != "0" || got["reused"] != "3" {
+		t.Errorf("captures = %v; want all three reused", got)
+	}
+	if after := len(f.created(t)); after != before {
+		t.Errorf("the new run created %d issues; want none", after-before)
+	}
+	for _, li := range g.ledger(t).Items {
+		if li.Status != StatusReused || li.URL == nil {
+			t.Errorf("ledger item %+v; want reused, with its issue", li)
+		}
+	}
+}
+
+// newRun is a new run of the same project, worktree and GitHub.
+func (f fixture) newRun(t *testing.T, id string) fixture {
+	t.Helper()
+	f.runDir = filepath.Join(f.home, "runs", "demo", id)
+	for _, name := range []string{"backlog", "ledger", "approval", "contract-manifest"} {
+		data, err := fs.ReadFile(prodcaptain.Content, "schemas/"+name+".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(f.runDir, stateio.SnapshotDir, "schemas", name+".json"), string(data))
+	}
+	run, _ := json.Marshal(runs.Run{ID: id, Workflow: "plan-to-issues", Project: "demo", Worktree: f.worktree})
+	writeFile(t, filepath.Join(f.runDir, runs.RunFile), string(run))
+	return f
+}
+
+// A plan that cites a contract manifest publishes only while the manifest is
+// approved at the cited sha256 with its documents unchanged, and each
+// item's contract refs are refs the manifest lists.
+func TestPlanManifestBound(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	const journeys = "docs/journeys.md"
+	writeFile(t, filepath.Join(f.worktree, journeys), "# Journeys\n")
+	writeFile(t, filepath.Join(f.worktree, "docs/brief.md"), "# Brief\n")
+	docSum := contract.SHA256([]byte("# Journeys\n"))
+	zero := strings.Repeat("0", 40)
+	manifest := `{"feature_slug": "x", "brief": {"path": "docs/brief.md", "sha256": "` + contract.SHA256([]byte("# Brief\n")) + `"},
+  "docs": [{"role": "user_journey", "path": "` + journeys + `", "section": null, "sha256": "` + docSum + `", "git_sha": "` + zero + `", "changed": true}],
+  "base_git_sha": "` + zero + `", "created_at": "2026-12-01T00:00:00Z"}`
+	const manifestPath = "docs/plans/x.contracts.json"
+	writeFile(t, filepath.Join(f.worktree, manifestPath), manifest)
+	mSum := contract.SHA256([]byte(manifest))
+	f.writePlan(t, "---\ncontract_manifest: "+manifestPath+"@"+mSum+"\n---\n"+plan, "pass")
+
+	f.issues(t)
+	f.stops(t, PrefetchName, steps.StatusBlocked, "has no contracts approval")
+	run := "run-0"
+	writeFile(t, filepath.Join(contract.ApprovalsDir(f.home, "demo"), mSum+".contracts.json"), `{"gate": "contracts", "artifact": "`+manifestPath+`",
+  "sha256": "`+mSum+`", "git_blob": "`+zero+`", "git_sha": "`+zero+`", "decision": "approve", "decided_at": "2026-12-01T00:00:00Z",
+  "run_id": "`+run+`", "choice": null, "global": true}`)
+	f.ok(t, PrefetchName)
+
+	ref := contractRef{Role: "user_journey", Path: journeys, SHA256: docSum}
+	a, b := draft("a"), draft("b")
+	a.ContractRefs = []contractRef{ref}
+	b.ContractRefs = []contractRef{{Role: "user_journey", Path: journeys, SHA256: strings.Repeat("1", 64)}}
+	rel := release("a", "b")
+	rel.ContractRefs = []contractRef{ref}
+	f.drafts(t, a, b, rel)
+	f.stops(t, ValidateName, steps.StatusFailed, "b: contract ref user_journey `docs/journeys.md` sha256:1111111111111111111111111111111111111111111111111111111111111111 is not in the approved manifest")
+	b.ContractRefs = []contractRef{ref}
+	f.drafts(t, a, b, rel)
+	f.ok(t, ValidateName)
+	if body := f.record(t).Items[0].Body; !strings.HasSuffix(body, "\n## Contract refs\n- user_journey `"+journeys+"` sha256:"+docSum+"\n") {
+		t.Errorf("the body does not end with its contract refs:\n%s", body)
+	}
+
+	writeFile(t, filepath.Join(f.worktree, journeys), "# Journeys, edited\n")
+	f.stops(t, ValidateName, steps.StatusBlocked, "contract document changed after approval: "+journeys)
+}
+
+// One publication per project at a time: a second one is refused while the
+// lock is held.
+func TestPublishLock(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	pb, err := f.p.open(f.input())
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := pb.lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.stops(t, IssuesName, steps.StatusFailed, "another run is publishing to project demo")
+	unlock()
+	f.stops(t, IssuesName, steps.StatusFailed, "no publication record")
+}
+
+// J7.3: every published issue is added to the Project with its Status set,
+// once; a ledger that isn't complete places nothing, and a profile without
+// a Project skips placement.
+func TestPlace(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, good()...)
+	f.ok(t, ValidateName)
+	f.stops(t, PlaceName, steps.StatusFailed, "the ledger is partial")
+	f.issues(t)
+	f.creates(t, 101, 3)
+	f.ok(t, IssuesName)
+
+	f.gh.On(t, "project item-list 3 --owner o", ghtest.Reply{Stdout: `{"items":[{"id":"I1","status":"Todo","content":{"url":"https://github.com/o/r/issues/101"}}]}`})
+	f.gh.On(t, "project item-add 3 --owner o", ghtest.Reply{Stdout: `{"id":"I2"}`})
+	f.gh.On(t, "project view 3 --owner o", ghtest.Reply{Stdout: `{"id":"P1"}`})
+	f.gh.On(t, "project field-list 3 --owner o", ghtest.Reply{Stdout: `{"fields":[{"id":"F1","name":"Status","options":[{"id":"O1","name":"Backlog"}]}]}`})
+	got := f.ok(t, PlaceName)
+	if got["added"] != "2" || got["status_set"] != "2" || got["result"] != "placed" {
+		t.Errorf("captures = %v; want two added and their Status set", got)
+	}
+	var adds, sets int
+	for _, c := range f.writes(t) {
+		switch c.Args[1] {
+		case "item-add":
+			adds++
+		case "item-edit":
+			sets++
+			if !slices.Contains(c.Args, "O1") {
+				t.Errorf("item-edit %q; want the Backlog option", c.Args)
+			}
+		}
+	}
+	if adds != 2 || sets != 2 {
+		t.Errorf("%d adds and %d Status edits; want 2 and 2, the issue in the Project kept", adds, sets)
+	}
+
+	writeFile(t, filepath.Join(f.home, "projects", "demo.json"), strings.Replace(mustRead(t, filepath.Join(f.home, "projects", "demo.json")),
+		`, "project": {"owner": "o", "number": 3}`, "", 1))
+	if got := f.ok(t, PlaceName); got["result"] != "skipped" {
+		t.Errorf("without a Project, captures = %v; want skipped", got)
+	}
+}
+
+func mustRead(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// A revision-stable item (a closeout or the release-readiness item) is
+// reused at another revision of the same plan, filed as a follow-up once
+// its issue is completed, and never matched to another plan's.
+func TestStableItems(t *testing.T) {
+	t.Parallel()
+	body := func(sha, id, src string) string {
+		return "<!-- factory-item: " + sha + "/" + id + " -->\nSource: " + src + "\n"
+	}
+	for _, tc := range []struct {
+		name         string
+		issues       []issue
+		n, closedNum int
+	}{
+		{"new", nil, 1, 0},
+		{"open at an earlier revision", []issue{{Number: 5, State: "OPEN", Body: body("aaaaaaa", "release-1-0", planPath)}}, 1, 0},
+		{"another plan's", []issue{{Number: 5, State: "CLOSED", Body: body("aaaaaaa", "release-1-0", "docs/plans/other.md")}}, 1, 0},
+		{"completed", []issue{{Number: 5, State: "CLOSED", Body: body("aaaaaaa", "release-1-0", planPath)}}, 2, 5},
+		{"completed after taking this revision", []issue{{Number: 5, State: "CLOSED", Body: body("bbbbbbb", "release-1-0", planPath)}}, 1, 0},
+	} {
+		n, closed := followUp(tc.issues, "release-1-0", planPath, "bbbbbbb")
+		if n != tc.n || closed != tc.closedNum {
+			t.Errorf("%s: follow-up %d of #%d; want %d of #%d", tc.name, n, closed, tc.n, tc.closedNum)
+		}
+	}
+	for marker, want := range map[string]string{
+		"<!-- factory-item: abcdef0/closeout-stage-4-docs -->":    "closeout-stage-4-docs",
+		"<!-- factory-item: abcdef0/closeout-stage-4-tests-2 -->": "closeout-stage-4-tests-2",
+		"<!-- factory-item: abcdef0/release-1-0 -->":              "release-1-0",
+		"<!-- factory-item: abcdef0/core-a -->":                   "",
+		"<!-- factory-doc: abcdef0 -->":                           "",
+	} {
+		if got := stableID(marker); got != want {
+			t.Errorf("stableID(%s) = %q; want %q", marker, got, want)
+		}
+	}
+}
+
+// The Dependencies section is set in place, before Contract refs, outside
+// code fences, keeping the prose around it; setting it again changes nothing.
+func TestSetDependencies(t *testing.T) {
+	t.Parallel()
+	body := "<!-- m -->\n\n## Context\nx\n\n## Contract refs\n- a `b` sha256:c\n"
+	once := setDependencies(body, "## Dependencies\n- Blocked by #1\n")
+	want := "<!-- m -->\n\n## Context\nx\n\n## Dependencies\n- Blocked by #1\n\n## Contract refs\n- a `b` sha256:c\n"
+	if once != want {
+		t.Errorf("set:\n%s\nwant:\n%s", once, want)
+	}
+	if twice := setDependencies(once, "## Dependencies\n- Blocked by #1\n"); twice != once {
+		t.Errorf("set again:\n%s", twice)
+	}
+	if moved := setDependencies(once, "## Dependencies\n- Blocked by o/x#2\n"); !strings.Contains(moved, "- Blocked by o/x#2\n") || strings.Contains(moved, "#1\n") {
+		t.Errorf("replaced:\n%s", moved)
+	}
+	fenced := "x\n```\n## Dependencies\n- Blocked by #9\n```\n"
+	if got := setDependencies(fenced, "## Dependencies\n- Blocked by #1\n"); !strings.Contains(got, "- Blocked by #9\n```\n\n## Dependencies\n- Blocked by #1\n") {
+		t.Errorf("a fenced section was taken for the generated one:\n%s", got)
+	}
+}

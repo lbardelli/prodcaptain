@@ -1,0 +1,500 @@
+package publish
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/ghx"
+	"prodcaptain/internal/schema"
+	"prodcaptain/internal/steps"
+)
+
+// The statuses of a ledger item, per schemas/ledger.json.
+const (
+	StatusCreated = "created"
+	StatusReused  = "reused"
+	StatusFailed  = "failed"
+	StatusPending = "pending"
+)
+
+// LedgerItem is one item of the ledger.
+type LedgerItem struct {
+	ItemID  string   `json:"item_id"`
+	Marker  string   `json:"marker"`
+	Status  string   `json:"status"`
+	URL     *string  `json:"url"`
+	Missing []string `json:"missing"`
+}
+
+// Ledger is the run's publication ledger, LedgerFile, per
+// schemas/ledger.json: each item's status and issue. It is a record, not the
+// source of truth: publish.issues looks for each item's marker on GitHub
+// before it writes.
+type Ledger struct {
+	Items    []LedgerItem `json:"items"`
+	Partial  bool         `json:"partial"`
+	Warnings []string     `json:"warnings"`
+}
+
+func done(status string) bool { return status == StatusCreated || status == StatusReused }
+
+// ReadLedger reads the ledger of a run folder.
+func ReadLedger(runDir string) (Ledger, error) {
+	var l Ledger
+	err := readJSON(filepath.Join(runDir, Dir, LedgerFile), &l)
+	return l, err
+}
+
+func (p *publication) saveLedger(l *Ledger) error {
+	l.Items, l.Warnings = nonNil(l.Items), nonNil(l.Warnings)
+	for i := range l.Items {
+		l.Items[i].Missing = nonNil(l.Items[i].Missing)
+	}
+	data, err := json.Marshal(l)
+	if err != nil {
+		return err
+	}
+	if err := schema.Validate(p.schemas, "ledger", data); err != nil {
+		return fmt.Errorf("the ledger: %w", err)
+	}
+	return stateio.WriteJSONDurable(p.path(LedgerFile), l)
+}
+
+// matches says whether a ledger entry is the record's item as it stands
+// now: the same ID and marker, and a done entry's issue in the item's
+// repository.
+func matches(it item, li LedgerItem) bool {
+	if li.ItemID != it.ItemID || li.Marker != it.Marker {
+		return false
+	}
+	if li.URL == nil {
+		return !done(li.Status)
+	}
+	return done(li.Status) && strings.Contains(strings.ToLower(*li.URL), "/"+strings.ToLower(it.Repo)+"/issues/")
+}
+
+// approved is the publication record a write may follow: the one
+// publish.validate wrote, from a source that is still current. For a plan,
+// the plan is bound again (bind): one edited, or whose review changed, since
+// validation stops the write.
+func (p *publication) approved() (record, error) {
+	kind, err := p.kind()
+	if err != nil {
+		return record{}, err
+	}
+	var rec record
+	if err := readJSON(p.path(PublicationFile), &rec); err != nil {
+		return record{}, p.again("there is no publication record %s: run publish.validate first", p.path(PublicationFile))
+	}
+	if rec.Source.Kind != kind {
+		return record{}, p.again("the publication record is of a %s, and this run publishes from a %s", rec.Source.Kind, kind)
+	}
+	if kind == KindPlan {
+		b, err := p.bind()
+		if err != nil {
+			return record{}, err
+		}
+		if rec.Binding == nil || b.Plan != rec.Binding.Plan || b.SHA256 != rec.Binding.SHA256 {
+			return record{}, p.again("the plan is stale: the publication was validated from %s at sha256 %s, and the reviewed plan is now %s at sha256 %s",
+				rec.Source.Path, short(rec.Source.SHA256), b.Plan, short(b.SHA256))
+		}
+	}
+	return rec, nil
+}
+
+// lock takes the project's publish lock, ~/.prodcaptain/locks/<project>-publish.lock,
+// for the step: one publication per project at a time. Another one holding
+// it fails the step, to be resumed once that one ends. The lock ends with
+// the process, however it ends.
+func (p *publication) lock() (func(), error) {
+	path := filepath.Join(p.home, "locks", p.profile.ID+"-publish.lock")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600) // #nosec G304 -- ProdCaptain's own lock file
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { // #nosec G115 -- live file descriptor
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, p.refuse("wait for the other publication to end", "another run is publishing to project %s (%s is held)", p.profile.ID, path)
+		}
+		return nil, err
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) // #nosec G115 -- live file descriptor
+		_ = f.Close()
+	}, nil
+}
+
+// issues is publish.issues (J7.2; ports OldFactory publish.go:1122-1338): under the
+// publish lock, it publishes the record's items one at a time. Each item's
+// issue is first looked for by its marker, in a fresh list of the
+// repository's issues: one found is reused, and only an item with none is
+// created, so a crash after a create, a resume or a new run never creates it
+// again (P15, P19). The ledger records each item as it goes. Once every
+// item has its issue, each issue's "## Dependencies" section lists the
+// issues of the items it depends on, written only when it differs. Every
+// write goes through ghx, one at a time and at least 1 s apart, and waits
+// out a rate limit; a limit that outlasts the wait fails the step with the
+// ledger partial, and a resume continues from it.
+// With: kind, and plan and review for a plan. Captures: created, reused and
+// linked.
+func (p *publication) issues(ctx context.Context) (steps.Result, error) {
+	unlock, err := p.lock()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	defer unlock()
+	rec, err := p.approved()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	var old Ledger
+	_ = readJSON(p.path(LedgerFile), &old)
+	led := &Ledger{Partial: true, Warnings: old.Warnings}
+	for _, it := range rec.Items {
+		li := LedgerItem{ItemID: it.ItemID, Marker: it.Marker, Status: StatusPending}
+		for _, o := range old.Items {
+			if done(o.Status) && matches(it, o) {
+				li.Status, li.URL = o.Status, o.URL
+			}
+		}
+		led.Items = append(led.Items, li)
+	}
+	if err := p.saveLedger(led); err != nil {
+		return steps.Result{}, err
+	}
+	listed := map[string][]issue{}
+	counts := map[string]int{}
+	for i, it := range rec.Items {
+		li := &led.Items[i]
+		if done(li.Status) {
+			continue
+		}
+		if _, ok := listed[it.Repo]; !ok {
+			if listed[it.Repo], err = p.issuesOf(ctx, it.Repo); err != nil {
+				return steps.Result{}, err
+			}
+		}
+		found, err := p.find(listed[it.Repo], it, rec.Source.Path)
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if found != nil {
+			li.Status, li.URL = StatusReused, &found.URL
+		} else {
+			url, err := p.create(ctx, it)
+			if err != nil {
+				li.Status = StatusFailed
+				var limited *ghx.RateLimitError
+				if errors.As(err, &limited) {
+					li.Status = StatusPending
+				}
+				if serr := p.saveLedger(led); serr != nil {
+					return steps.Result{}, serr
+				}
+				return steps.Result{}, err
+			}
+			li.Status, li.URL = StatusCreated, &url
+		}
+		counts[li.Status]++
+		if err := p.saveLedger(led); err != nil {
+			return steps.Result{}, err
+		}
+	}
+	linked, err := p.link(ctx, rec, led)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	led.Partial = false
+	if err := p.saveLedger(led); err != nil {
+		return steps.Result{}, err
+	}
+	captures := map[string]string{"created": strconv.Itoa(counts[StatusCreated]), "reused": strconv.Itoa(counts[StatusReused]),
+		"linked": strconv.Itoa(linked), "ledger": p.path(LedgerFile)}
+	return ok(captures, map[string]any{"created": counts[StatusCreated], "reused": counts[StatusReused], "linked": linked, "items": led.Items}), nil
+}
+
+// find is the issue of listed that is the item's, by its marker: for a
+// revision-stable item, its issue at any revision of the plan at source. One
+// completed since validation is refused: the publication would add new work
+// to it, unless it already took this revision's.
+func (p *publication) find(listed []issue, it item, source string) (*issue, error) {
+	id := stableID(it.Marker)
+	for i, is := range listed {
+		switch {
+		case id == "":
+			if strings.Contains(is.Body, it.Marker) {
+				return &listed[i], nil
+			}
+		case isStable(is.Body, id, source):
+			if is.closed() && !covers(is.Body, it.Marker) {
+				return nil, p.again("#%d, the issue of %s, was closed after validation, so it takes no new work", is.Number, id)
+			}
+			return &listed[i], nil
+		}
+	}
+	return nil, nil
+}
+
+var issueURL = regexp.MustCompile(`https?://\S+/issues/([0-9]+)`)
+
+// create creates the item's issue, and returns its URL.
+func (p *publication) create(ctx context.Context, it item) (string, error) {
+	args := []string{"issue", "create", "--repo", it.Repo, "--title", it.Title, "--body-file", "-"}
+	for _, l := range it.Labels {
+		args = append(args, "--label", l)
+	}
+	if it.Milestone != nil {
+		args = append(args, "--milestone", *it.Milestone)
+	}
+	out, err := p.gh.Do(ctx, ghx.Request{Args: args, Stdin: []byte(it.Body), Write: true})
+	if err != nil {
+		return "", err
+	}
+	p.written()
+	url := issueURL.FindString(string(out))
+	if url == "" {
+		return "", p.refuse("check the issues of "+it.Repo+" for its marker "+it.Marker,
+			"gh created the issue of %s but printed no issue URL", it.ItemID)
+	}
+	return url, nil
+}
+
+// link writes each issue's "## Dependencies" section, and a reused
+// revision-stable issue's covers line, where they differ from what the issue
+// has (ports OldFactory publish.go:1338-1440). It returns how many it changed.
+func (p *publication) link(ctx context.Context, rec record, led *Ledger) (int, error) {
+	byID := map[string]int{}
+	for i, it := range rec.Items {
+		byID[it.ItemID] = i
+	}
+	linked := 0
+	for i, it := range rec.Items {
+		section := ""
+		var deps [][2]string // repository, number
+		for _, d := range it.DependsOn {
+			j := byID[d]
+			n := number(*led.Items[j].URL)
+			deps = append(deps, [2]string{rec.Items[j].Repo, n})
+			ref := "#" + n
+			if rec.Items[j].Repo != it.Repo {
+				ref = rec.Items[j].Repo + ref
+			}
+			section += "- Blocked by " + ref + "\n"
+		}
+		if section != "" {
+			section = "## Dependencies\n" + section
+		}
+		n := number(*led.Items[i].URL)
+		out, err := p.gh.Read(ctx, "issue", "view", n, "--repo", it.Repo, "--json", "body,state")
+		if err != nil {
+			return linked, err
+		}
+		var cur issue
+		if err := json.Unmarshal(out, &cur); err != nil {
+			return linked, p.refuse("check `gh issue view "+n+" --repo "+it.Repo+"`", "gh printed no issue #%s", n)
+		}
+		next := setDependencies(cur.Body, section)
+		id := stableID(it.Marker)
+		if id != "" && !strings.Contains(next, it.Marker) {
+			next = addCovers(next, coversLine(it.Marker))
+		}
+		if strings.TrimRight(next, "\n") == strings.TrimRight(cur.Body, "\n") {
+			continue
+		}
+		// A completed revision-stable issue never takes new work. One that
+		// already took this revision's, and whose blockers here are all
+		// closed, has none left: it is reused as it is.
+		if id != "" && cur.closed() {
+			if covers(cur.Body, it.Marker) {
+				closed, err := p.allClosed(ctx, deps)
+				if err != nil {
+					return linked, err
+				}
+				if closed {
+					continue
+				}
+				return linked, p.refuse("reopen #"+n+" in "+it.Repo, "#%s, the issue of %s, was closed while its blockers are open", n, id)
+			}
+			return linked, p.again("#%s, the issue of %s, was closed after publication: its dependencies would change", n, id)
+		}
+		if _, err := p.gh.Do(ctx, ghx.Request{Args: []string{"issue", "edit", n, "--repo", it.Repo, "--body-file", "-"}, Stdin: []byte(next), Write: true}); err != nil {
+			return linked, err
+		}
+		p.written()
+		linked++
+	}
+	return linked, nil
+}
+
+// allClosed reports whether every issue of deps ({repository, number}) is
+// closed.
+func (p *publication) allClosed(ctx context.Context, deps [][2]string) (bool, error) {
+	for _, d := range deps {
+		out, err := p.gh.Read(ctx, "issue", "view", d[1], "--repo", d[0], "--json", "state")
+		if err != nil {
+			return false, err
+		}
+		var i issue
+		if err := json.Unmarshal(out, &i); err != nil || i.State == "" {
+			return false, p.refuse("check `gh issue view "+d[1]+" --repo "+d[0]+"`", "gh printed no state of #%s", d[1])
+		}
+		if !i.closed() {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func number(url string) string {
+	if m := issueURL.FindStringSubmatch(url); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+var generatedBlocker = regexp.MustCompile(`^- Blocked by (?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+[ \t\r]*$`)
+
+// setDependencies sets the generated "## Dependencies" section of body to
+// section, outside code fences: it replaces the heading and its "Blocked by"
+// lines, keeps any prose after them, and keeps Contract refs last. An empty
+// section removes the generated lines.
+func setDependencies(body, section string) string {
+	lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
+	fenced, open := fencedLines(lines)
+	start, end, insertAt := len(lines), len(lines), len(lines)
+	// A fence left open runs to the end: nothing goes inside it.
+	fenceStart := len(lines)
+	for open && fenceStart > 0 && fenced[fenceStart-1] {
+		fenceStart--
+	}
+	for i, line := range lines {
+		if fenced[i] {
+			continue
+		}
+		switch strings.TrimRight(line, " \t\r") {
+		case "## Contract refs":
+			insertAt = i
+		case "## Dependencies":
+			next := i + 1
+			for next < len(lines) && generatedBlocker.MatchString(lines[next]) {
+				next++
+			}
+			if next > i+1 {
+				start, end = i, next
+			}
+		}
+	}
+	if start == len(lines) {
+		if section == "" {
+			return body
+		}
+		insertAt = min(insertAt, fenceStart)
+		start, end = insertAt, insertAt
+	}
+	var parts []string
+	for _, part := range []string{strings.Join(lines[:start], "\n"), section, strings.Join(lines[end:], "\n")} {
+		if part = strings.Trim(part, "\n"); part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return strings.Join(parts, "\n\n") + "\n"
+}
+
+// stableMarker is the marker of a revision-stable item of a plan: a phase
+// closeout, closeout-<group>-<docs|tests|overview>, or the release-readiness
+// item, release-<slug>, each with -<n> on a follow-up. Its issue is reused
+// at any revision of the same plan.
+var stableMarker = regexp.MustCompile(`^<!-- factory-item: [0-9a-f]+/((?:closeout-[a-z0-9]+(?:-[a-z0-9]+)*-(?:docs|tests|overview)|release-[a-z0-9]+(?:-[a-z0-9]+)*)(?:-[0-9]+)?) -->$`)
+
+// stableID is the revision-stable item ID the marker names, or "".
+func stableID(marker string) string {
+	if m := stableMarker.FindStringSubmatch(marker); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// isStable reports whether body is the revision-stable item id's issue of
+// the plan at source: it carries id's marker at any revision, and the plan's
+// Source line, so another plan's item of the same ID is never reused.
+func isStable(body, id, source string) bool {
+	return regexp.MustCompile(`<!-- factory-item: [0-9a-f]{7,64}/`+regexp.QuoteMeta(id)+` -->`).MatchString(body) &&
+		regexp.MustCompile(`(?m)^Source: `+regexp.QuoteMeta(source)+`\r?$`).MatchString(body)
+}
+
+var coversPattern = regexp.MustCompile(`^<!-- factory-covers: [0-9a-f]+/[a-z0-9-]+ -->\r?$`)
+
+// coversLine records, on a revision-stable issue reused from an earlier
+// revision, that it took the work of the revision the marker names.
+func coversLine(marker string) string {
+	return strings.Replace(marker, "<!-- factory-item: ", "<!-- factory-covers: ", 1)
+}
+
+// covers reports whether body already took the work of the marker's
+// revision: it was filed from it, or reused and linked for it.
+func covers(body, marker string) bool {
+	return strings.Contains(body, marker) || strings.Contains(body, coversLine(marker))
+}
+
+// addCovers adds line after body's marker, Source and earlier covers lines,
+// unless body has it.
+func addCovers(body, line string) string {
+	lines := strings.Split(body, "\n")
+	if slices.ContainsFunc(lines, func(l string) bool { return strings.TrimRight(l, "\r") == line }) {
+		return body
+	}
+	at := 0
+	for i, l := range lines {
+		switch {
+		case at == 0 && strings.HasPrefix(l, "<!-- factory-item: "),
+			at == i && (strings.HasPrefix(l, "Source: ") || coversPattern.MatchString(l)):
+			at = i + 1
+		}
+	}
+	return strings.Join(slices.Insert(lines, at, line), "\n")
+}
+
+// followUp picks, from the prefetched issues, what to publish the
+// revision-stable item id as: n is 1 for the id itself, or the first
+// follow-up, <id>-<n>, that already covers this revision (sha7) or is not
+// closed. A completed issue never takes new work, and one that already took
+// this revision's is the item itself, so publishing the revision again never
+// files it again. closed is the number of the last completed one.
+func followUp(issues []issue, id, source, sha7 string) (n, closed int) {
+	for n = 1; ; n++ {
+		cur := id
+		if n > 1 {
+			cur = fmt.Sprintf("%s-%d", id, n)
+		}
+		marker := "<!-- factory-item: " + sha7 + "/" + cur + " -->"
+		for _, i := range issues {
+			if isStable(i.Body, cur, source) && covers(i.Body, marker) {
+				return n, closed
+			}
+		}
+		found := false
+		for _, i := range issues {
+			if isStable(i.Body, cur, source) && i.closed() {
+				closed, found = i.Number, true
+				break
+			}
+		}
+		if !found {
+			return n, closed
+		}
+	}
+}

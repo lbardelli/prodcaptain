@@ -17,6 +17,9 @@
 
 ## Acceptance criteria
 - [ ] <observable, testable result>
+- [ ] Delivers journey steps <J<n>.<m>, ...> (`<journeys path>`).
+- [ ] `<guide path>` is updated for this change, or the PR body says why it needs no change.
+- [ ] **P<n> (<name>).** Threshold: <value>. Verification: <test, check, drill or manual step>. Owner: <role>. Timing: <PR checks, end of the phase or before release>.
 
 ## Verification
 <commands or manual steps>
