@@ -90,11 +90,11 @@
       "workflows/develop-issue-v1.0.yaml": "5c1640f81816365d6ea5192919f52b969b95f380695a84e9e4d2c84cabc6b8e4",
       "workflows/feature-intake-v1.0.yaml": "d65ee50b613f8fb31ed19232c8b142b66d098a7ae0fb0b65cd5a3670d9cc4906",
       "workflows/journey-builder-v1.0.yaml": "e1e7e19379b04ae2a584b1e3db258a37c3c12950b89d52d01f03b992b8294eb0",
-      "workflows/plan-to-issues-v1.0.yaml": "71bda1fe57a2ea2e71f49aa6a179cc9c93098a0d44d225b30bdbfc2a62756e42",
+      "workflows/plan-to-issues-v1.0.yaml": "f47421c6fbf772a4c1c6a4e3b0c7611577978723ac21d3d65ed081b7ec57e775",
       "workflows/review-cycle-v1.0.yaml": "0c3edec0cb0290203a384221f8d6d39e78ad363eec1c3587e543c0a3ea870f66",
       "workflows/review-pr-v1.0.yaml": "48dff406fce35b221f6fbf11900b6f2668d0841adfa798eba6b3ea5b63d5850d",
       "workflows/run-skill-v1.0.yaml": "3f9918615ed39475bf48473576845a7569850b8a26dedc95ed632bc6f435e283",
-      "workflows/standard-design-v1.0.yaml": "3c9df92276f79d2eca73d505faac2ba8fd90656eac5a2850cb5819bb54a0631d"
+      "workflows/standard-design-v1.0.yaml": "1974d0db206b95ff9c73994850290278373620675f8e5fce8d9a518566c65300"
     },
     "allowed": [
       {

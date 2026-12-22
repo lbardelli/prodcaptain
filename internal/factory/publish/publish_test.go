@@ -763,6 +763,26 @@ func TestPlanManifestBound(t *testing.T) {
 		t.Errorf("an item without contract refs has a Contract refs section:\n%s", body)
 	}
 
+	// A design's publication, with.manifest, takes only a plan citing that
+	// manifest, at every publish step: one that cites none, or another
+	// manifest, after its design review is refused, and publishes once it
+	// cites the manifest again and is reviewed again.
+	other := "docs/plans/y.contracts.json"
+	writeFile(t, filepath.Join(f.worktree, other), manifest)
+	for _, front := range []string{"", "---\ncontract_manifest: none\n---\n", "---\ncontract_manifest: " + other + "@" + mSum + "\n---\n"} {
+		f.writePlan(t, front+plan, "pass")
+		for _, step := range []string{PrefetchName, ValidateName, IssuesName, PlaceName} {
+			res := f.run(t, step, "manifest", manifestPath)
+			if res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "not the design's approved manifest "+manifestPath) ||
+				!strings.Contains(res.Outcome.Next, "write contract_manifest: "+manifestPath+"@<its sha256> in the frontmatter of "+planPath) ||
+				!strings.Contains(res.Outcome.Next, "save the review to "+reviewPath) {
+				t.Errorf("%s of a plan beginning %q: %+v; want blocked as not citing %s", step, front, res.Outcome, manifestPath)
+			}
+		}
+	}
+	f.writePlan(t, "---\ncontract_manifest: "+manifestPath+"@"+mSum+"\n---\n"+plan, "pass")
+	f.ok(t, ValidateName, "manifest", manifestPath)
+
 	writeFile(t, filepath.Join(f.worktree, journeys), "# Journeys, edited\n")
 	f.stops(t, ValidateName, steps.StatusBlocked, "contract document changed after approval: "+journeys)
 }

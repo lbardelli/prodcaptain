@@ -264,3 +264,4 @@ steps:
     params:
       plan: "{{design.plan}}"
       review: "{{design.review}}"
+      approved_manifest: "{{design.manifest}}"

@@ -353,6 +353,33 @@ func TestPlanReviewBudgetExhausted(t *testing.T) {
 	}
 }
 
+// J2.6–J2.8: the design publishes its plan only against the manifest the
+// gate approved. It gives plan-to-issues that manifest, which hands it to
+// every publish step, and each binds the plan to it (publish's
+// TestPlanManifestBound), however the plan changed since design.review.
+func TestDesignPublishesAgainstItsManifest(t *testing.T) {
+	t.Parallel()
+	i := slices.IndexFunc(workflow(t, "standard-design-v1.0.yaml").Steps, func(s model.Step) bool { return s.Workflow == "plan-to-issues-v1.0.yaml" })
+	if i < 0 {
+		t.Fatal("standard-design runs no plan-to-issues")
+	}
+	if got := workflow(t, "standard-design-v1.0.yaml").Steps[i].Params["approved_manifest"]; got != "{{design.manifest}}" {
+		t.Errorf("plan-to-issues gets approved_manifest %q; want the design's, {{design.manifest}}", got)
+	}
+	var publish []string
+	for _, s := range workflow(t, "plan-to-issues-v1.0.yaml").Steps {
+		if strings.HasPrefix(s.Builtin, "publish.") {
+			publish = append(publish, s.Builtin)
+			if s.With["manifest"] != "{{approved_manifest}}" {
+				t.Errorf("%s gets manifest %q; want {{approved_manifest}}", s.ID, s.With["manifest"])
+			}
+		}
+	}
+	if want := []string{"publish.prefetch", "publish.validate", "publish.issues", "publish.place"}; !slices.Equal(publish, want) {
+		t.Errorf("plan-to-issues' publish steps are %v; want %v", publish, want)
+	}
+}
+
 // --- the fixture
 
 // fixture is a run of feature-intake for the project demo whose intake
