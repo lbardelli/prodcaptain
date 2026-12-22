@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"prodcaptain"
-	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/doctor/doctortest"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/ghx/ghtest"
@@ -175,8 +174,7 @@ func TestHomeJourneysApproval(t *testing.T) {
 // Home's Design and Backlog part counts the design and backlog runs and the
 // backlog runs' plan items by publication status, each item once, as its
 // newest run records it, and shows the Feature intake and Plan to issues
-// cards: Feature intake offers no run while this build ships no such
-// workflow, and the sidebar, which lists what can run, leaves it out.
+// cards: Feature intake's is the shipped workflow's.
 func TestHomeDesignBacklog(t *testing.T) {
 	t.Parallel()
 	w := newHomeWorld(t)
@@ -213,13 +211,8 @@ func TestHomeDesignBacklog(t *testing.T) {
 	if i < 0 {
 		t.Fatalf("workflows = %+v; want a feature-intake card", v.Workflows)
 	}
-	if fi := v.Workflows[i]; fi.Ready || len(fi.Actions) != 0 || len(fi.Checks) != 1 || fi.Checks[0].Status != doctor.StatusProblem {
-		t.Errorf("feature-intake card = %+v; want no run, with the problem that says why", fi)
-	}
-	for _, item := range v.Sidebar[0].Children {
-		if item.Label == "feature-intake" {
-			t.Errorf("the sidebar lists feature-intake, which can't run: %+v", item)
-		}
+	if fi := v.Workflows[i]; fi.File != "workflows/feature-intake-v1.0.yaml" || len(fi.Checks) != len(fi.Prerequisites) {
+		t.Errorf("feature-intake card = %+v; want the shipped workflow, with its prerequisites checked", fi)
 	}
 }
 

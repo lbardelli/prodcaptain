@@ -3,7 +3,9 @@ package contract
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -16,6 +18,8 @@ import (
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/steps"
+
+	"gopkg.in/yaml.v3"
 )
 
 var slugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
@@ -263,7 +267,11 @@ func (r *run) requireManifest(_ context.Context) (steps.Result, error) {
 		if err != nil {
 			return steps.Result{}, r.refuse("write the plan first", "cannot read the plan %s: %v", plan, err)
 		}
-		if want := manifest + "@" + sum; frontmatter(string(text), "contract_manifest") != want {
+		cited, err := Frontmatter(string(text), "contract_manifest")
+		if err != nil {
+			return steps.Result{}, r.refuse("set contract_manifest: "+manifest+"@"+sum+" once in the plan's frontmatter, closed by ---", "the plan %s: %v", plan, err)
+		}
+		if want := manifest + "@" + sum; cited != want {
 			return steps.Result{}, r.refuse("set contract_manifest: "+want+" in the plan's frontmatter", "the plan %s cites a different manifest revision", plan)
 		}
 	}
@@ -271,22 +279,69 @@ func (r *run) requireManifest(_ context.Context) (steps.Result, error) {
 	return steps.Result{Outcome: steps.OK(), Output: captures, Captures: captures}, nil
 }
 
-// frontmatter is the value of key in the YAML frontmatter that opens text.
-func frontmatter(text, key string) string {
+// Frontmatter is the value of key in the YAML frontmatter that opens text,
+// as the scalar text it holds, or "" when text opens no frontmatter or the
+// frontmatter doesn't name key. A frontmatter that is never closed by ---,
+// holds more than one YAML document, is not a YAML mapping, has a key that is not a plain string (an alias,
+// such as *v for an anchored verdict, or the merge key <<, either of which
+// could name a key a second time), names a key more than once under any
+// spelling YAML allows ("verdict :", "'verdict'"), or gives key a value
+// that is not a scalar is malformed: its value is no answer, and the error
+// says why.
+func Frontmatter(text, key string) (string, error) {
 	lines := strings.Split(text, "\n")
-	if len(lines) == 0 || strings.TrimRight(lines[0], "\r") != "---" {
-		return ""
+	if strings.TrimRight(lines[0], "\r") != "---" {
+		return "", nil
 	}
-	for _, line := range lines[1:] {
-		line = strings.TrimRight(line, "\r")
-		if line == "---" {
-			break
+	for i, line := range lines[1:] {
+		if strings.TrimRight(line, "\r") != "---" {
+			continue
 		}
-		if v, ok := strings.CutPrefix(line, key+":"); ok {
-			return strings.TrimSpace(v)
+		// The node keeps each value's text as written, so a sha256 of
+		// digits stays text; keys compare as YAML reads them.
+		// One document, read whole: another after it, behind a "...", would
+		// leave its keys unread.
+		var doc, more yaml.Node
+		dec := yaml.NewDecoder(strings.NewReader(strings.Join(lines[1:i+1], "\n")))
+		if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+			return "", nil
+		} else if err != nil {
+			return "", fmt.Errorf("malformed frontmatter: %v", err)
 		}
+		if err := dec.Decode(&more); !errors.Is(err, io.EOF) {
+			return "", errors.New("malformed frontmatter: it holds more than one YAML document")
+		}
+		if len(doc.Content) == 0 {
+			return "", nil
+		}
+		m := doc.Content[0]
+		if m.Kind != yaml.MappingNode {
+			return "", errors.New("malformed frontmatter: it is not a YAML mapping")
+		}
+		var value *yaml.Node
+		seen := map[string]bool{}
+		for k := 0; k+1 < len(m.Content); k += 2 {
+			name := m.Content[k].Value
+			if n := m.Content[k]; n.Kind != yaml.ScalarNode || n.ShortTag() != "!!str" {
+				return "", fmt.Errorf("malformed frontmatter: its key %q is not a plain name", name)
+			}
+			if seen[name] {
+				return "", fmt.Errorf("malformed frontmatter: it names %s more than once", name)
+			}
+			seen[name] = true
+			if name == key {
+				value = m.Content[k+1]
+			}
+		}
+		switch {
+		case value == nil:
+			return "", nil
+		case value.Kind != yaml.ScalarNode:
+			return "", fmt.Errorf("malformed frontmatter: %s is not a single value", key)
+		}
+		return value.Value, nil
 	}
-	return ""
+	return "", errors.New("malformed frontmatter: no --- closes it")
 }
 
 func outcome(o *steps.Outcome) steps.Result {

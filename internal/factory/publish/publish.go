@@ -102,6 +102,10 @@ type Publisher struct {
 	wrote func()
 }
 
+// Builtin is the built-in name, run by this Publisher, or nil when it is not
+// one of this package's: feature intake's tests publish through it.
+func (p Publisher) Builtin(name string) steps.Func { return p.builtins()[name] }
+
 func (p Publisher) builtins() map[string]steps.Func {
 	return map[string]steps.Func{
 		PrefetchName: p.step((*publication).prefetch),

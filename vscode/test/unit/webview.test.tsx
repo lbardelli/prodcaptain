@@ -820,9 +820,15 @@ describe('webview', function () {
     for (const name of view.design_backlog.cards) {
       assert.equal(all(m, `[data-workflow="${name}"]`).length, 1, name);
     }
+    // Feature intake's launch form: a goal, an issue from the picker, and
+    // the paths it presets, automatic first (J2.1).
     const intake = part.querySelector('[data-workflow="feature-intake"]')!;
-    assert.ok((intake.querySelector('button.run') as HTMLButtonElement).disabled, 'feature intake offers no run in this build');
-    assert.equal(intake.querySelector('[data-check="workflow.shipped"] .mark')?.textContent, '✗');
+    assert.ok(!(intake.querySelector('button.run') as HTMLButtonElement).disabled, 'feature intake runs');
+    assert.ok(intake.querySelector('input[name="goal"]'), 'a goal');
+    assert.equal(intake.querySelector('input[name="issue"]')?.closest('.param')?.querySelector('button.pick')?.textContent, 'List open issues');
+    const path = intake.querySelector('select[name="path"]') as HTMLSelectElement;
+    assert.deepEqual(Array.from(path.options).map((o) => o.textContent), ['auto', 'architecture', 'standard_design', 'direct', 'stop']);
+    assert.equal(path.value, 'auto');
     assert.ok(!(part.querySelector('[data-workflow="plan-to-issues"] button.run') as HTMLButtonElement).disabled, 'plan-to-issues runs');
   });
 

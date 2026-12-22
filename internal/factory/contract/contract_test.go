@@ -442,6 +442,21 @@ func TestRequireManifestAndOnBase(t *testing.T) {
 	x.write(t, plan, "---\ncontract_manifest: "+manifest+"@"+strings.Repeat("e", 64)+"\n---\n# Plan\n")
 	says(t, "plan cites another", x.run(t, RequireManifestName, "manifest", manifest, "plan", plan), steps.StatusFailed,
 		"cites a different manifest revision", "contract_manifest: "+manifest+"@"+sum)
+	x.write(t, plan, "---\ncontract_manifest: "+manifest+"@"+sum+"\ncontract_manifest: none\n---\n# Plan\n")
+	says(t, "plan cites twice", x.run(t, RequireManifestName, "manifest", manifest, "plan", plan), steps.StatusFailed,
+		"names contract_manifest more than once", "contract_manifest: "+manifest+"@"+sum)
+	x.write(t, plan, "---\ncontract_manifest: "+manifest+"@"+sum+"\ncontract_manifest : none\n---\n# Plan\n")
+	says(t, "plan cites twice, spaced", x.run(t, RequireManifestName, "manifest", manifest, "plan", plan), steps.StatusFailed,
+		"names contract_manifest more than once")
+	x.write(t, plan, "---\n? &m contract_manifest\n: "+manifest+"@"+sum+"\n? *m\n: none\n---\n# Plan\n")
+	says(t, "plan cites twice, by alias", x.run(t, RequireManifestName, "manifest", manifest, "plan", plan), steps.StatusFailed,
+		"is not a plain name")
+	x.write(t, plan, "---\ncontract_manifest: "+manifest+"@"+sum+"\n...\ncontract_manifest: none\n---\n# Plan\n")
+	says(t, "plan cites again after its end", x.run(t, RequireManifestName, "manifest", manifest, "plan", plan), steps.StatusFailed,
+		"more than one YAML document")
+	x.write(t, plan, "---\ncontract_manifest: "+manifest+"@"+sum+"\n# Plan\n")
+	says(t, "plan frontmatter unclosed", x.run(t, RequireManifestName, "manifest", manifest, "plan", plan), steps.StatusFailed,
+		"no --- closes it")
 	x.write(t, plan, "---\ntitle: f\ncontract_manifest: "+manifest+"@"+sum+"\n---\n# Plan\n")
 	if res := x.run(t, RequireManifestName, "manifest", manifest, "plan", plan); res.Outcome.Status != steps.StatusOK {
 		t.Fatalf("plan cites it: %+v", res)
@@ -481,5 +496,42 @@ func TestRefs(t *testing.T) {
 	if len(refs) != 2 || refs[0].Role != "user_journey" || refs[0].Path != "docs/j.md" || refs[0].Section == nil || *refs[0].Section != "J3" ||
 		refs[1].Path != "docs/a.md" || refs[1].Section != nil || refs[1].Cited != sum {
 		t.Errorf("Refs: %+v; want docs/j.md#J3 and docs/a.md", refs)
+	}
+}
+
+// Frontmatter reads a key as YAML does: a key named twice under any
+// spelling, a frontmatter never closed or not a mapping, and a value that
+// is not a scalar are malformed; a value keeps its text.
+func TestFrontmatter(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ text, want, err string }{
+		"value":            {"---\nverdict: pass\n---\n# R\n", "pass", ""},
+		"quoted, comment":  {"---\nverdict: \"pass\" # ok\n---\n", "pass", ""},
+		"digits stay text": {"---\nverdict: 0012e3\n---\n", "0012e3", ""},
+		"missing":          {"---\ntitle: r\n---\n", "", ""},
+		"no frontmatter":   {"verdict: pass\n", "", ""},
+		"empty":            {"---\n---\n", "", ""},
+		"nested is no key": {"---\nmeta:\n  verdict: blocker\nverdict: pass\n---\n", "pass", ""},
+		"twice":            {"---\nverdict: pass\nverdict: blocker\n---\n", "", "it names verdict more than once"},
+		"twice, spaced":    {"---\nverdict: pass\nverdict  : blocker\n---\n", "", "it names verdict more than once"},
+		"twice, quoted":    {"---\nverdict: pass\n'verdict': blocker\n---\n", "", "it names verdict more than once"},
+		"alias key":        {"---\n? &v verdict\n: pass\n? *v\n: blocker\n---\n", "", `its key "v" is not a plain name`},
+		"merge key":        {"---\nverdict: pass\n<<: {verdict: blocker}\n---\n", "", `its key "<<" is not a plain name`},
+		"number key":       {"---\nverdict: pass\n1: x\n---\n", "", `its key "1" is not a plain name`},
+		"after its end":    {"---\nverdict: pass\n...\nverdict: blocker\n---\n", "", "more than one YAML document"},
+		"end, then empty":  {"---\nverdict: pass\n...\n---\n", "pass", ""},
+		"another twice":    {"---\nverdict: pass\ntitle: a\ntitle: b\n---\n", "", "it names title more than once"},
+		"unclosed":         {"---\nverdict: pass\n", "", "no --- closes it"},
+		"not a mapping":    {"---\n- verdict\n---\n", "", "not a YAML mapping"},
+		"not a scalar":     {"---\nverdict: [pass]\n---\n", "", "verdict is not a single value"},
+		"not YAML":         {"---\nverdict: [pass\n---\n", "", "malformed frontmatter"},
+	} {
+		got, err := Frontmatter(tc.text, "verdict")
+		if tc.err == "" && (err != nil || got != tc.want) {
+			t.Errorf("%s: %q, %v; want %q", name, got, err, tc.want)
+		}
+		if tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err) || got != "") {
+			t.Errorf("%s: %q, %v; want an error saying %q", name, got, err, tc.err)
+		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 	"syscall"
 
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/schema"
 	"prodcaptain/internal/steps"
@@ -86,7 +88,8 @@ func matches(it item, li LedgerItem) bool {
 // approved is the publication record a write may follow: the one
 // publish.validate wrote, from a source that is still current. For a plan,
 // the plan is bound again (bind): one edited, or whose review changed, since
-// validation stops the write.
+// validation stops the write. For a feature brief, the brief must still be
+// at the sha256 it was validated from.
 func (p *publication) approved() (record, error) {
 	kind, err := p.kind()
 	if err != nil {
@@ -107,6 +110,16 @@ func (p *publication) approved() (record, error) {
 		if rec.Binding == nil || b.Plan != rec.Binding.Plan || b.SHA256 != rec.Binding.SHA256 {
 			return record{}, p.again("the plan is stale: the publication was validated from %s at sha256 %s, and the reviewed plan is now %s at sha256 %s",
 				rec.Source.Path, short(rec.Source.SHA256), b.Plan, short(b.SHA256))
+		}
+	}
+	if kind == KindFeatureBrief {
+		brief, ok := localPath(rec.Source.Path)
+		data, err := os.ReadFile(p.abs(brief)) // #nosec G304 -- a worktree file
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return record{}, err
+		}
+		if !ok || err != nil || contract.SHA256(data) != rec.Source.SHA256 {
+			return record{}, p.again("the feature brief %s changed after the publication was validated from it at sha256 %s", rec.Source.Path, short(rec.Source.SHA256))
 		}
 	}
 	return rec, nil

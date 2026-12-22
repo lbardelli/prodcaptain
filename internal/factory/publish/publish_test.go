@@ -374,6 +374,23 @@ func TestStalePlanRefused(t *testing.T) {
 	f.writePlan(t, plan+"\nAn edit after the review.\n", "pass")
 	f.stops(t, IssuesName, steps.StatusFailed, "stale", "validated from")
 
+	// A malformed review frontmatter is no pass, and a well-formed review
+	// of the plan clears it.
+	for review, says := range map[string]string{
+		"---\nplan_sha256: " + contract.SHA256([]byte(plan)) + "\nverdict: pass\nverdict: blocker\n---\n":       reviewPath + ": malformed frontmatter: it names verdict more than once",
+		"---\nplan_sha256: " + contract.SHA256([]byte(plan)) + "\nverdict: pass\nverdict : blocker\n---\n":      reviewPath + ": malformed frontmatter: it names verdict more than once",
+		"---\nplan_sha256: " + contract.SHA256([]byte(plan)) + "\n'verdict': blocker\nverdict: pass\n---\n":     reviewPath + ": malformed frontmatter: it names verdict more than once",
+		"---\nplan_sha256: " + contract.SHA256([]byte(plan)) + "\n? &v verdict\n: pass\n? *v\n: blocker\n---\n": reviewPath + `: malformed frontmatter: its key "v" is not a plain name`,
+		"---\nplan_sha256: " + contract.SHA256([]byte(plan)) + "\nverdict: pass\n...\nverdict: blocker\n---\n":  reviewPath + ": malformed frontmatter: it holds more than one YAML document",
+		"---\nplan_sha256: " + contract.SHA256([]byte(plan)) + "\nverdict: pass\n":                              reviewPath + ": malformed frontmatter: no --- closes it",
+	} {
+		writeFile(t, filepath.Join(f.worktree, planPath), plan)
+		writeFile(t, filepath.Join(f.worktree, reviewPath), review)
+		f.stops(t, ValidateName, steps.StatusBlocked, says)
+		f.writePlan(t, plan, "pass")
+		f.ok(t, ValidateName)
+	}
+
 	f.writePlan(t, plan, "blocked")
 	f.stops(t, ValidateName, steps.StatusBlocked, `verdict "blocked"`)
 	if err := os.Remove(filepath.Join(f.worktree, reviewPath)); err != nil {
@@ -699,6 +716,19 @@ func TestPlanManifestBound(t *testing.T) {
 	const manifestPath = "docs/plans/x.contracts.json"
 	writeFile(t, filepath.Join(f.worktree, manifestPath), manifest)
 	mSum := contract.SHA256([]byte(manifest))
+	// A plan citing the manifest twice, or never closing its frontmatter,
+	// cites none it may be read as: it is refused, not published as citing
+	// none.
+	f.writePlan(t, "---\ncontract_manifest: none\ncontract_manifest: "+manifestPath+"@"+mSum+"\n---\n"+plan, "pass")
+	f.stops(t, PrefetchName, steps.StatusBlocked, planPath+": malformed frontmatter: it names contract_manifest more than once")
+	f.writePlan(t, "---\ncontract_manifest: none\n'contract_manifest': "+manifestPath+"@"+mSum+"\n---\n"+plan, "pass")
+	f.stops(t, PrefetchName, steps.StatusBlocked, "it names contract_manifest more than once")
+	f.writePlan(t, "---\n? &m contract_manifest\n: none\n? *m\n: "+manifestPath+"@"+mSum+"\n---\n"+plan, "pass")
+	f.stops(t, PrefetchName, steps.StatusBlocked, planPath+`: malformed frontmatter: its key "m" is not a plain name`)
+	f.writePlan(t, "---\ncontract_manifest: none\n...\ncontract_manifest: "+manifestPath+"@"+mSum+"\n---\n"+plan, "pass")
+	f.stops(t, PrefetchName, steps.StatusBlocked, planPath+": malformed frontmatter: it holds more than one YAML document")
+	f.writePlan(t, "---\ncontract_manifest: none\n"+plan, "pass")
+	f.stops(t, PrefetchName, steps.StatusBlocked, "malformed frontmatter: no --- closes it")
 	f.writePlan(t, "---\ncontract_manifest: "+manifestPath+"@"+mSum+"\n---\n"+plan, "pass")
 
 	f.issues(t)

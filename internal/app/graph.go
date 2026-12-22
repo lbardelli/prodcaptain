@@ -21,6 +21,7 @@ import (
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/runner"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/intake"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/journeys"
 	"prodcaptain/internal/profile"
@@ -517,6 +518,12 @@ func (b *graphBuilder) loopPass(n *graphNode, s *model.Step, entry *model.Nested
 	// it spent.
 	if builtinAt(s.Steps, journeys.TurnInputName) >= 0 {
 		budget := b.budget("journey_turns")
+		n.Budget = &budget
+	}
+	// Feature intake's drafts: intake.brief holds the pinned
+	// budgets.research, and there is one draft more than research passes.
+	if builtinAt(s.Steps, intake.BriefName) >= 0 {
+		budget := b.budget("research") + 1
 		n.Budget = &budget
 	}
 	if n.Iteration != nil && n.Budget != nil && *n.Iteration > *n.Budget {

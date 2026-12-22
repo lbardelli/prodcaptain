@@ -29,11 +29,15 @@ Without a profile, ask the user which documents hold each role this skill reads 
 
 When a `FACTORY CONTRACT` block is present, it overrides the rest of this skill:
 
-- Take the goal or issue, the documents and any research documents from the contract block and its input manifest.
-- Output only one JSON object that conforms to `schemas/feature-brief.json` and passes `schemas/validate/feature-brief.jq`. No prose, no code fences.
+- Take the request (the goal, or the issue with its comments), the documents, any research documents and the brief drafted before from the contract block and its input manifest. Read no issue through `gh`: the request holds it.
+- Output only one JSON object that conforms to `schemas/feature-brief.json` and follows the consistency rules of step 4. No prose, no code fences.
+- `source` and `slug`: ProdCaptain records the request's source and keeps the first draft's slug, whatever you give.
 - Write no files, run no `git` or `gh` writes, and ask no questions. Put anything you would have asked in `open_questions[]`.
 - Copy the contract block's missing roles into `missing_roles[]`.
-- Recommend a path. Never choose it: the path gate belongs to the operator.
+- Recommend a path, by step 4. Never choose it. ProdCaptain follows your recommendation, unless the launch form preset a path:
+  - `research_first` starts one research pass, whatever path the launch form preset, which writes a research document; you then draft the brief again with it, within the run's research budget. When the budget is spent, the run fails with your `open_questions[]`. Recommend it again only for questions the research left open that still block the classification.
+  - `direct` publishes one issue from the brief: its `acceptance[]` becomes the issue's acceptance criteria, so make each one observable and testable on its own line. ProdCaptain adds the guide-review criterion.
+  - `architecture` and `standard_design` keep the brief for the design path; `stop` publishes nothing.
 
 ## Rules
 
