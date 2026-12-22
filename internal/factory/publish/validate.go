@@ -138,10 +138,11 @@ var (
 //   - for a plan, drafts of another revision than the reviewed one (bind);
 //   - duplicate item IDs, and two items with one title in one repository;
 //   - an unknown dependency, a dependency cycle, an item without acceptance
-//     criteria or source references, a blank acceptance criterion, a body
+//     criteria (any item of a plan) or source references, a blank acceptance criterion, a body
 //     that carries a section or marker ProdCaptain renders from the item's
 //     fields, and a factory marker in any other field rendered into the body;
-//   - two items that would be published with one marker (a follow-up's);
+//   - two items that would be published with one marker (a follow-up's), or
+//     with one title in a repository (cut to GitHub's limit, or a follow-up's);
 //   - a body over GitHub's limit once its Dependencies section is added;
 //   - an item with the title of an issue already published from the same
 //     plan revision under another item ID, which would duplicate it;
@@ -298,7 +299,7 @@ func (p *publication) check(d drafts, b *binding) ([]string, error) {
 				bad("%s: unknown dependency %s", it.ItemID, dep)
 			}
 		}
-		if it.Kind != KindDocs && len(it.Acceptance) == 0 {
+		if (it.Kind != KindDocs || d.Source.Kind == KindPlan) && len(it.Acceptance) == 0 {
 			bad("%s: no acceptance criteria", it.ItemID)
 		}
 		for i, a := range it.Acceptance {
@@ -324,9 +325,6 @@ func (p *publication) check(d drafts, b *binding) ([]string, error) {
 			bad("%s: the body leaves a code fence open", it.ItemID)
 		}
 		if b != nil && b.Manifest != nil {
-			if len(it.ContractRefs) == 0 {
-				bad("%s: no contract_refs, and the plan cites the manifest %s", it.ItemID, *b.Manifest)
-			}
 			for _, c := range it.ContractRefs {
 				if !slices.ContainsFunc(b.docs, func(m contract.ManifestDoc) bool {
 					return m.Role == c.Role && m.Path == c.Path && m.SHA256 == c.SHA256 && sameSection(m.Section, c.Section)
@@ -640,14 +638,20 @@ func (p *publication) render(d drafts) ([]item, []string, error) {
 		}
 		items = append(items, out)
 	}
-	// A follow-up's marker is rendered, so two items of different IDs can
-	// get one marker: their issue would be one.
-	byMarker := map[string]string{}
+	// A follow-up's marker and every title are rendered, so two items of
+	// different IDs and titles can get one marker, or one title in a
+	// repository: their issue would be one, or a duplicate.
+	byMarker, byTitle := map[string]string{}, map[string]string{}
 	for _, it := range items {
 		if other, dup := byMarker[it.Marker]; dup {
 			problems = append(problems, fmt.Sprintf("%s and %s would both be published as %s: give the follow-up item another ID", other, it.ItemID, strings.TrimSuffix(strings.TrimPrefix(it.Marker, "<!-- "), " -->")))
 		}
 		byMarker[it.Marker] = it.ItemID
+		key := it.Repo + "\n" + normalTitle(it.Title)
+		if other, dup := byTitle[key]; dup {
+			problems = append(problems, fmt.Sprintf("%s and %s would both be published in %s as %q: give one of them a title that differs within its first 256 characters", other, it.ItemID, it.Repo, it.Title))
+		}
+		byTitle[key] = it.ItemID
 	}
 	return items, problems, nil
 }

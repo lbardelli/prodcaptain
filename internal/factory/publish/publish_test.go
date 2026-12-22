@@ -506,6 +506,11 @@ func TestReleaseReadinessDrafted(t *testing.T) {
 	badID.ItemID = "readiness"
 	f.drafts(t, draft("a"), draft("b"), badID)
 	f.stops(t, ValidateName, steps.StatusFailed, "readiness: a release-readiness item's ID is release-<slug>")
+	// Every item of a plan has acceptance criteria, whatever its kind.
+	docs := release("a", "b")
+	docs.Kind, docs.Acceptance, docs.Evidence = KindDocs, []string{}, []string{"The release has no criteria."}
+	f.drafts(t, draft("a"), draft("b"), docs)
+	f.stops(t, ValidateName, steps.StatusFailed, "release-1-0: no acceptance criteria")
 
 	f.published(t)
 	var create, edit ghtest.Call
@@ -692,10 +697,19 @@ func TestPlanManifestBound(t *testing.T) {
 	f.drafts(t, a, b, rel)
 	f.stops(t, ValidateName, steps.StatusFailed, "b: contract ref user_journey `docs/journeys.md` sha256:1111111111111111111111111111111111111111111111111111111111111111 is not in the approved manifest")
 	b.ContractRefs = []contractRef{ref}
-	f.drafts(t, a, b, rel)
+	// An item with no relevant manifest entry has no contract refs, as the
+	// skill drafts it.
+	c := draft("c")
+	rel = release("a", "b", "c")
+	rel.ContractRefs = []contractRef{ref}
+	f.drafts(t, a, b, c, rel)
 	f.ok(t, ValidateName)
-	if body := f.record(t).Items[0].Body; !strings.HasSuffix(body, "\n## Contract refs\n- user_journey `"+journeys+"` sha256:"+docSum+"\n") {
+	items := f.record(t).Items
+	if body := items[0].Body; !strings.HasSuffix(body, "\n## Contract refs\n- user_journey `"+journeys+"` sha256:"+docSum+"\n") {
 		t.Errorf("the body does not end with its contract refs:\n%s", body)
+	}
+	if body := items[2].Body; strings.Contains(body, "## Contract refs") {
+		t.Errorf("an item without contract refs has a Contract refs section:\n%s", body)
 	}
 
 	writeFile(t, filepath.Join(f.worktree, journeys), "# Journeys, edited\n")
@@ -822,6 +836,30 @@ func TestFollowUpMarkerUnique(t *testing.T) {
 	f.stops(t, ValidateName, steps.StatusFailed, "closeout-phase-1-docs and closeout-phase-1-docs-2 would both be published as factory-item: "+sha+"/closeout-phase-1-docs-2")
 	second = draft("closeout-phase-1-tests")
 	f.drafts(t, draft("a"), first, second, release("a", "closeout-phase-1-docs", "closeout-phase-1-tests"))
+	f.ok(t, ValidateName)
+}
+
+// J7.1: two items whose titles differ only past GitHub's 256-character limit
+// would publish one title: they are refused before any write, and pass once
+// they differ within it.
+func TestRenderedTitleUnique(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	long := strings.Repeat("word ", 60)
+	a, b := draft("a"), draft("b")
+	a.Title, b.Title = long+"one", long+"two"
+	f.drafts(t, a, b, release("a", "b"))
+	f.stops(t, ValidateName, steps.StatusFailed, "a and b would both be published in o/r as", "differs within its first 256 characters")
+	if _, err := os.Stat(filepath.Join(f.runDir, Dir, PublicationFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("refused drafts left a publication record: %v", err)
+	}
+	if w := f.writes(t); len(w) > 0 {
+		t.Errorf("refused drafts wrote to GitHub: %+v", w)
+	}
+	b.Title = "two " + long
+	f.drafts(t, a, b, release("a", "b"))
 	f.ok(t, ValidateName)
 }
 
