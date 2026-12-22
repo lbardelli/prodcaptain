@@ -490,21 +490,35 @@ describe('extension against a real prodcaptain', function () {
         const deleted = await vscode.commands.executeCommand<{ done: string[]; skipped: number }>('prodcaptain.delete', all);
         assert.deepEqual(sent, [['delete', 'r1', '--json']]);
         assert.deepEqual([deleted.done, deleted.skipped], [['r1'], 4]);
-        assert.match(asked[2][0], /^Delete the folders of 1 runs\? This can't be undone\./);
-        assert.equal(asked[2][1], 'Yes, delete it');
+        // One run left to act on is asked about as one run, by its name.
+        assert.deepEqual(asked[2], [
+          "Delete the folder of Develop an issue r1? This can't be undone. Git and GitHub keep what it delivered. 4 selected runs don't allow it and are skipped.",
+          'Yes, delete it',
+        ]);
         assert.deepEqual(a.panel.current, { screen: 'home' });
+
+        // So is Abandon, with Stop as the way to keep it.
+        sent.length = 0;
+        answer(false);
+        await a.sidebar.receive({ type: 'bulk', action: 'abandon', runs: ['r2', 'r3'] });
+        assert.deepEqual(sent, []);
+        assert.deepEqual(asked.at(-1), [
+          "Abandon Develop an issue r2? Abandon closes the run for good: it can't be resumed. Its files, commits and pull request stay. Stop keeps it for later. 1 selected run doesn't allow it and is skipped.",
+          'Yes, abandon it',
+        ]);
+        answer(true);
 
         // Stop asks nothing.
         sent.length = 0;
         await a.sidebar.receive({ type: 'bulk', action: 'stop', runs: all });
         assert.deepEqual(sent, [['stop', 'r3', '--json']]);
-        assert.equal(asked.length, 3);
+        assert.equal(asked.length, 4);
 
         // None of them allows it: refused, nothing sent, nothing asked; the sidebar says why.
         sent.length = 0;
         await a.sidebar.receive({ type: 'bulk', action: 'delete', runs: ['r2', 'r3'] });
         assert.deepEqual(sent, []);
-        assert.equal(asked.length, 3);
+        assert.equal(asked.length, 4);
         assert.deepEqual(a.sidebar.posted.at(-1), { type: 'failed', message: 'none of the 2 selected runs allows delete' });
       },
       (argv) => {

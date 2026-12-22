@@ -698,7 +698,10 @@ class Shim implements Api {
     const ask = ASKS[id];
     const n = outcome.skipped;
     const skipped = n ? ` ${n} selected ${n === 1 ? "run doesn't" : "runs don't"} allow it and ${n === 1 ? 'is' : 'are'} skipped.` : '';
-    if (ask && !(await this.confirm(`${ask.many(allowed.length)}${skipped}`, allowed.length === 1 ? ask.yes : ask.yesMany))) {
+    // One run left to act on is asked about as one run, by its name.
+    const one = allowed.length === 1 ? allowed[0].row : undefined;
+    const question = one ? ask?.one(`${one.title ?? one.workflow} ${one.run_id}`) : ask?.many(allowed.length);
+    if (ask && !(await this.confirm(`${question}${skipped}`, one ? ask.yes : ask.yesMany))) {
       return outcome;
     }
     for (const { row, action } of allowed) {
