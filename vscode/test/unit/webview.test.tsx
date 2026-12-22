@@ -481,19 +481,29 @@ describe('webview', function () {
         // they act on, the gate's diff or the question.
         const parkIds = ['approve', 'answer'];
         const runIds = ids(view.allowed.filter((a) => !parkIds.includes(a.id)));
-        // With no node picked, only the run's own actions.
-        assert.deepEqual(enabled(m, '.top-bar').sort(), runIds);
-        assert.deepEqual(enabled(m, '.node-panel'), []);
-        for (const node of view.graph.nodes) {
-          pick(m, node.id);
+        // The panel also resumes with changes, when Go's resume takes any.
+        const withChanges = view.allowed.filter((a) => a.id === 'resume' && a.params).map((a) => a.id);
+        // With a node picked: the run's actions and the node's, in the top
+        // bar and the panel. At the parked step: Approve at the gate; Back
+        // and Skip at a question, whose Answer waits for the answer's text.
+        const check = (node: RunView['graph']['nodes'][number]) => {
           const want = [...runIds, ...ids(node.actions)].sort();
           assert.deepEqual(enabled(m, '.top-bar').sort(), want, `${node.id}: the top bar`);
-          // The panel also resumes with changes, when Go's resume takes any.
-          const withChanges = view.allowed.filter((a) => a.id === 'resume' && a.params).map((a) => a.id);
-          // At the parked step: Approve at the gate; Back and Skip at a
-          // question, whose Answer waits for the answer's text.
           const parked = node.id !== view.park?.step ? [] : view.park.kind === 'approval' ? ['approve'] : view.park.kind === 'form' ? ['answer', 'answer'] : [];
           assert.deepEqual(enabled(m, '.node-panel').sort(), [...want, ...withChanges, ...parked].sort(), `${node.id}: the node panel`);
+        };
+        const waiting = view.park && parkIds.some((id) => view.allowed.some((a) => a.id === id)) ? view.park.step : undefined;
+        if (waiting) {
+          // Before any pick, the panel shows the step waiting for an approval or an answer.
+          check(view.graph.nodes.find((n) => n.id === waiting)!);
+        } else {
+          // With no node picked, only the run's own actions.
+          assert.deepEqual(enabled(m, '.top-bar').sort(), runIds);
+          assert.deepEqual(enabled(m, '.node-panel'), []);
+        }
+        for (const node of view.graph.nodes) {
+          pick(m, node.id);
+          check(node);
         }
         assert.deepEqual(actions(m), []);
       });
@@ -501,7 +511,7 @@ describe('webview', function () {
   });
 
   it("runs each allowed action as exactly its argv, from the top bar and the node panel, one at a time", () => {
-    for (const state of ['running', 'stopped', 'completed']) {
+    for (const state of ['running', 'stopped', 'completed', 'abandoned']) {
       const { m, view } = showRun(state);
       const node = view.graph.nodes.find((n) => n.actions.length > 0) ?? view.graph.nodes[0];
       pick(m, node.id);
@@ -509,13 +519,13 @@ describe('webview', function () {
         for (const a of [...view.allowed, ...node.actions]) {
           const before = actions(m).length;
           click(m.container.querySelector(`${place} [data-action="${a.id}"]`)!);
-          if (a.id === 'abandon') {
-            // Abandon asks first: nothing is sent until it is confirmed.
+          if (a.id === 'abandon' || a.id === 'delete') {
+            // Abandon and delete ask first: nothing is sent until it is confirmed.
             assert.equal(actions(m).length, before);
             click(m.container.querySelector(`${place} button.keep`)!);
             assert.equal(actions(m).length, before);
-            click(m.container.querySelector(`${place} [data-action="abandon"]`)!);
-            click(m.container.querySelector(`${place} button.confirm-abandon`)!);
+            click(m.container.querySelector(`${place} [data-action="${a.id}"]`)!);
+            click(m.container.querySelector(`${place} button.confirm-${a.id}`)!);
           }
           assert.deepEqual(actions(m).slice(before), [{ type: 'action', argv: a.argv }], `${state} ${place} ${a.id}`);
           // Until its outcome comes, no other action can be sent.
@@ -532,6 +542,21 @@ describe('webview', function () {
     click(m.container.querySelector('.node-panel [data-action="stop"]')!);
     assert.equal(all(m, '.confirm-abandon:disabled, .resume-with button[type="submit"]:disabled').length, 2);
     assert.deepEqual([...enabled(m, '.top-bar'), ...enabled(m, '.node-panel')], []);
+  });
+
+  it("deletes only a closed run, and only once its own question is answered", () => {
+    for (const state of runStates) {
+      const { m, view } = showRun(state);
+      const closed = view.status === 'completed' || view.status === 'abandoned';
+      assert.equal(enabled(m, '.top-bar').includes('delete'), closed, `${state}: Delete enabled`);
+    }
+    const { m, view } = showRun('abandoned');
+    click(m.container.querySelector('.top-bar [data-action="delete"]')!);
+    assert.match(m.container.querySelector('.top-bar .confirm')?.textContent ?? '', /Delete this run's folder\? This can't be undone\./);
+    assert.equal(m.container.querySelector('.top-bar button.confirm-abandon'), null, 'only the delete question is open');
+    assert.deepEqual(actions(m), []);
+    click(m.container.querySelector('.top-bar button.confirm-delete')!);
+    assert.deepEqual(actions(m), [{ type: 'action', argv: ['delete', view.run_id] }]);
   });
 
   for (const state of runStates) {
@@ -595,11 +620,44 @@ describe('webview', function () {
     (done.result as RunView).summary = { handoff: { summary: 'Read the code.', operator_actions: ['read it'] } };
     deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: done });
     assert.match(m.container.querySelector('.run-output')?.textContent ?? '', /Read the code\..*read it/);
+    // The pull request the run opened, from its summary.
+    (done.result as RunView).summary = { pr: { number: 8, url: 'https://github.com/example/sample/pull/8' } };
+    deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: done });
+    assert.equal(m.container.querySelector('.run-output .run-pr a')?.getAttribute('href'), 'https://github.com/example/sample/pull/8');
+  });
+
+  it('opens on the step waiting for an approval or an answer, and lets a pick of another step win until asked back', () => {
+    for (const [state, panel, label] of [
+      ['approval', '.gate-panel', 'Show the documents to approve'],
+      ['form', '.form-panel', 'Show the question'],
+    ]) {
+      const { m, view } = showRun(state);
+      // No click: the parked step is picked, and its panel shows what it waits for.
+      assert.ok(m.container.querySelector(`.node-panel ${panel}`), `${state}: the parked step's panel shows at once`);
+      assert.equal(m.container.querySelector('.node-panel code')?.textContent, view.park!.step, state);
+      assert.equal(m.container.querySelector('button.show-waiting'), null, `${state}: nothing to go back to`);
+      // The operator's pick wins.
+      const other = view.graph.nodes.find((n) => n.id !== view.park!.step && !view.graph.nodes.some((c) => c.parent === n.id))!;
+      pick(m, other.id);
+      assert.equal(m.container.querySelector(`.node-panel ${panel}`), null, `${state}: another step's panel`);
+      assert.equal(m.container.querySelector('.node-panel code')?.textContent, other.id, state);
+      // A snapshot keeps the pick.
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: fixture(`status-${state}`) });
+      assert.equal(m.container.querySelector('.node-panel code')?.textContent, other.id, `${state}: after a snapshot`);
+      const back = m.container.querySelector('button.show-waiting')!;
+      assert.equal(back.textContent, label, state);
+      click(back);
+      assert.ok(m.container.querySelector(`.node-panel ${panel}`), `${state}: back at the parked step`);
+      assert.deepEqual(actions(m), [], `${state}: nothing sent`);
+    }
+    // A run that waits for neither picks nothing.
+    const { m } = showRun('blocked');
+    assert.equal(m.container.querySelector('.node-panel h2'), null);
+    assert.equal(m.container.querySelector('button.show-waiting'), null);
   });
 
   it('approves the contracts gate at the revision it shows, with no Reject', () => {
     const { m, view } = showRun('approval');
-    pick(m, view.park!.step);
     const panel = m.container.querySelector('.node-panel .gate-panel')!;
     assert.match(panel.querySelector('.gate-diff')?.textContent ?? '', /\+v2/);
     assert.deepEqual(all(m, '.gate-docs [data-doc]').map((d) => d.getAttribute('data-doc')), ['docs/architecture.md']);
@@ -615,8 +673,7 @@ describe('webview', function () {
   });
 
   it('answers a question with the option picked, or goes back or skips it', () => {
-    const { m, view } = showRun('form');
-    pick(m, view.park!.step);
+    const { m } = showRun('form');
     const panel = () => m.container.querySelector('.node-panel .form-panel')!;
     assert.equal(panel().querySelector('.form-question')?.textContent, 'Who uses it?');
     assert.deepEqual(all(m, '.form-open li').map((l) => l.textContent), ['billing?']);
@@ -763,6 +820,55 @@ describe('webview', function () {
     assert.equal(actions(m).length, replies.length, 'one action per press, and nothing else');
     click(m.container.querySelector('.open-run')!);
     assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'run', runId: 'run-journeys' } });
+  });
+
+  it('approves at the gate from the Journey builder, stops or abandons the run there, and shows its pull request once done (J9.5)', () => {
+    // The journey-builder run past Done, parked at its contracts gate.
+    const builder = fixture('status-journeys-3');
+    const gate = fixture('status-approval').result as RunView;
+    const view = builder.result as RunView;
+    const atGate: RunView = {
+      ...view,
+      status: 'approval',
+      step: 'docs/gate',
+      park: { ...gate.park!, step: 'docs/gate' },
+      allowed: gate.allowed.map((a) => ({ ...a, argv: a.argv.map((w) => (w === gate.run_id ? view.run_id : w)) })),
+    };
+    const m = mount();
+    const route = { screen: 'journeys' as const, runId: view.run_id };
+    deliver({ type: 'snapshot', route, envelope: { ...builder, result: atGate } });
+    const panel = m.container.querySelector('.builder-question .gate-panel')!;
+    assert.ok(panel, 'the gate panel shows on the Journey builder screen');
+    assert.match(panel.querySelector('.gate-diff')?.textContent ?? '', /\+v2/);
+    assert.equal(m.container.querySelector('.builder-waiting'), null);
+    click(panel.querySelector('[data-action="approve"]')!);
+    assert.deepEqual(spawned(actions(m).pop()), ['approve', view.run_id, `--sha256=${'a'.repeat(64)}`, '--json']);
+    deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
+    // Stop and Abandon are there too; Abandon asks first.
+    assert.deepEqual(enabled(m, '.builder-controls').sort(), ['abandon', 'resume', 'stop']);
+    click(m.container.querySelector('.builder-controls [data-action="stop"]')!);
+    assert.deepEqual(spawned(actions(m).pop()), ['stop', view.run_id, '--json']);
+    deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
+    const before = actions(m).length;
+    click(m.container.querySelector('.builder-controls [data-action="abandon"]')!);
+    assert.equal(actions(m).length, before, 'Abandon asks first');
+    click(m.container.querySelector('.builder-controls button.confirm-abandon')!);
+    assert.deepEqual(spawned(actions(m).pop()), ['abandon', view.run_id, '--json']);
+    deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
+    // Once done: the pull request, and what is left to do.
+    const done: RunView = {
+      ...view,
+      status: 'completed',
+      step: 'docs/release',
+      park: undefined,
+      allowed: [],
+      summary: { pr: { number: 12, url: 'https://github.com/example/sample/pull/12' }, handoff: { summary: 'wrote', operator_actions: ['read the journeys document in the pull request, then merge it'] } },
+    };
+    deliver({ type: 'snapshot', route, envelope: { ...builder, result: done } });
+    const link = m.container.querySelector('.builder-question .run-pr a')!;
+    assert.equal(link.getAttribute('href'), 'https://github.com/example/sample/pull/12');
+    assert.equal(link.textContent, '#12');
+    assert.deepEqual(all(m, '.builder-todo li').map((l) => l.textContent), ['read the journeys document in the pull request, then merge it']);
   });
 
   it("opens a journey-builder run's builder from its run screen", () => {

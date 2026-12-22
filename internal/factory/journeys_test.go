@@ -185,6 +185,17 @@ func TestJourneyBuilder(t *testing.T) {
 	if !strings.Contains(body, "The journey builder wrote docs/journeys.md and docs/journeys.json: 1 personas, 1 journeys, 2 steps") {
 		t.Errorf("the pull request's body is %q; want the journey builder's summary", body)
 	}
+	// The run's status shows the pull request and what is left to do: read
+	// the document in it, then merge it (J9.5).
+	s := d.result(t, "status", r.ID).Summary
+	if s == nil || s.PR == nil || s.PR.Number != 12 || s.Handoff == nil ||
+		!slices.Equal(s.Handoff.OperatorActions, []string{"read the journeys document in the pull request, then merge it"}) {
+		t.Errorf("status's summary = %+v; want PR #12 and the action to merge it", s)
+	}
+	if text := d.prodcaptain(t, "status", r.ID); !strings.Contains(text, "  pull request: #12 ") ||
+		!strings.Contains(text, "  for you to do: read the journeys document in the pull request, then merge it") {
+		t.Errorf("status prints:\n%s\nwant the pull request and what is left to do", text)
+	}
 	if owner := d.claimedBy(t); owner != "" {
 		t.Errorf("the completed run left the worktree claimed by %s", owner)
 	}

@@ -100,7 +100,7 @@ type homeWorkflow struct {
 type treeItem struct {
 	ID       string     `json:"id"`
 	Label    string     `json:"label"`
-	Kind     string     `json:"kind"` // section, workflow or run
+	Kind     string     `json:"kind"` // section, group, workflow or run
 	Status   string     `json:"status,omitempty"`
 	RunID    string     `json:"run_id,omitempty"`
 	Actions  []action   `json:"actions"`
@@ -273,21 +273,59 @@ func skillNames(content fs.FS) ([]string, error) {
 }
 
 // sidebar is the tree the extension's TreeView shows: the workflows a run
-// can start, then the project's runs, newest first.
+// can start, then the project's runs, grouped by what they need from the
+// operator (runGroups), newest first within each group. Each group's label
+// gives its count, and a group with no run is left out.
 func sidebar(workflows []homeWorkflow, projectRuns []runs.Info) []treeItem {
 	wf := treeItem{ID: "workflows", Label: "Workflows", Kind: "section", Actions: []action{}, Children: []treeItem{}}
 	for _, w := range workflows {
 		wf.Children = append(wf.Children, treeItem{ID: "workflow:" + w.Name, Label: w.Name, Kind: "workflow", Actions: w.Actions})
 	}
 	rs := treeItem{ID: "runs", Label: "Runs", Kind: "section", Actions: []action{}, Children: []treeItem{}}
-	for _, r := range projectRuns {
-		label := r.Workflow
-		if r.Step != "" {
-			label += " at " + r.Step
+	for _, g := range runGroups {
+		group := treeItem{ID: "runs:" + g.id, Kind: "group", Actions: []action{}, Children: []treeItem{}}
+		for _, r := range projectRuns {
+			if g.id != groupOf(r.Status) {
+				continue
+			}
+			label := r.Workflow
+			if r.Step != "" {
+				label += " at " + r.Step
+			}
+			group.Children = append(group.Children, treeItem{ID: "run:" + r.ID, Label: label, Kind: "run", Status: r.Status, RunID: r.ID, Actions: runActions(r)})
 		}
-		rs.Children = append(rs.Children, treeItem{ID: "run:" + r.ID, Label: label, Kind: "run", Status: r.Status, RunID: r.ID, Actions: runActions(r)})
+		if len(group.Children) > 0 {
+			group.Label = fmt.Sprintf("%s (%d)", g.label, len(group.Children))
+			rs.Children = append(rs.Children, group)
+		}
 	}
 	return []treeItem{wf, rs}
+}
+
+// runGroups are the sidebar's groups of runs, in their order.
+var runGroups = []struct{ id, label string }{
+	{"waiting", "Waiting for you"},
+	{"running", "Running"},
+	{"stopped", "Stopped or failed"},
+	{"completed", "Completed"},
+	{"abandoned", "Abandoned"},
+}
+
+// groupOf is the sidebar group of a run's status: a parked run, at any park
+// kind (approval, form, terminal, blocked or quota), waits for the operator.
+func groupOf(status string) string {
+	switch status {
+	case runs.Running:
+		return "running"
+	case runs.Stopped, runs.Interrupted, runs.Failed:
+		return "stopped"
+	case runs.Completed:
+		return "completed"
+	case runs.Abandoned:
+		return "abandoned"
+	default:
+		return "waiting"
+	}
 }
 
 func (a *app) homeText(v homeView) {

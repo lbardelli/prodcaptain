@@ -218,7 +218,7 @@ func actions(status string) []string {
 	case Running:
 		return []string{ActionStop}
 	case Completed, Abandoned:
-		return []string{ActionRerun}
+		return []string{ActionRerun, ActionDelete}
 	case Stopped, Failed:
 		return []string{ActionResume, ActionRerun, ActionAbandon}
 	default: // interrupted, or parked

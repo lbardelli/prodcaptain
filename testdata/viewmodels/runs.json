@@ -55,7 +55,8 @@
       "status": "abandoned",
       "step": "review/select",
       "actions": [
-        "rerun"
+        "rerun",
+        "delete"
       ]
     },
     {
@@ -73,7 +74,8 @@
       "status": "completed",
       "step": "implement",
       "actions": [
-        "rerun"
+        "rerun",
+        "delete"
       ]
     },
     {

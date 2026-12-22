@@ -156,5 +156,11 @@ steps:
           title: "Write the user journeys"
         capture: opened
 
+      # The run's summary: the pull request and the handoff's next action,
+      # to read the document in it and merge it, for the run's Output and
+      # the Journey builder screen.
+      - id: summary
+        builtin: review.summary
+
       - id: release
         builtin: claim.release

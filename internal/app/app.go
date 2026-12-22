@@ -106,9 +106,10 @@ const usage = `usage:
   prodcaptain config get [<key>] [--json]
   prodcaptain config set <key> [--] <value> [--json]   (an empty value removes the setting; after --, the value is taken as given)
   prodcaptain run <workflow> [<param>=<value>...] [--wait] [--foreground] [--json]
-  prodcaptain runs [--json]
+  prodcaptain runs [--status <status>[,<status>...]] [--json]   (every run, the newest first; --status keeps those that show one of them)
   prodcaptain status <run> [--follow] [--graph] [--json]
   prodcaptain watch --json   (one JSON line per change: runs_changed, run_event, config_changed, after a first runs_changed once it has looked; until stdin closes or its parent dies)
+  prodcaptain delete <run> [--json]   (removes the folder of an abandoned or completed run; nothing in git or on GitHub)
   prodcaptain stop|resume|rerun|abandon <run> [--json]   (resume and rerun also take --wait and --foreground; resume also --from <node>, --role <role>, --provider <provider>, --model <model> and --account <n>)
   prodcaptain resume <run> --attach [--json]   (in a terminal: runs the interactive step the run waits at, then its driver continues the run)
   prodcaptain approve <run> --sha256 <manifest-sha256> [--wait] [--foreground] [--json]   (approves the contracts gate the run waits at, then its driver continues the run)
@@ -267,7 +268,7 @@ func (a *app) dispatch(args []string) (any, error) {
 			return a.config(args[1:])
 		case "watch":
 			return a.watch(args[1:])
-		case "run", "runs", "status", "stop", "resume", "rerun", "abandon":
+		case "run", "runs", "status", "stop", "resume", "rerun", "abandon", "delete":
 			return a.runCommand(args[0], args[1:])
 		case "approve":
 			return a.approve(args[1:])

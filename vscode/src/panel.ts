@@ -172,9 +172,16 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
           const envelope = await this.host.act(msg.request).finally(() => this.starting.delete(start ?? ''));
           await this.post({ type: 'result', envelope, ...withId(msg.id) });
           // A new run opens on its canvas, unless the operator has gone to
-          // another screen meanwhile.
+          // another screen meanwhile. A journey-builder run opens on its
+          // Journey builder screen, where its first question shows beside
+          // the journey graph (J9.1).
+          // A deleted run has no screen left: its screen goes back to Home.
+          if (msg.request.spec.id === 'delete' && !envelope.error && this.route === from && from.runId === msg.request.values.run) {
+            this.route = { screen: 'home' };
+          }
           if (start !== undefined && !envelope.error && envelope.run_id && this.route === from) {
-            this.route = parseRoute({ screen: 'run', runId: envelope.run_id });
+            const screen = (envelope.result as { workflow?: unknown } | undefined)?.workflow === 'journey-builder' ? 'journeys' : 'run';
+            this.route = parseRoute({ screen, runId: envelope.run_id });
           }
         } catch (e) {
           await this.post({ type: 'failed', message: (e as Error).message, ...withId(msg.id) });

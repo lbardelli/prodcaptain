@@ -12,8 +12,14 @@ import { ParamsForm, Send, usePending } from './parts';
 import type { Action, GraphNode, RunView } from './protocol';
 
 export function Run({ view, send: post }: { view: RunView; send: Send }) {
-  const [selected, setSelected] = useState<string>();
+  // The step the operator picked: none yet (undefined), a step, or none
+  // once they unpicked one (null).
+  const [picked, setPicked] = useState<string | null>();
   const [pending, send] = usePending(post);
+  // Until the operator picks a step, the panel shows the one the run waits
+  // at for an approval or an answer, with Approve or the question.
+  const waiting = waitingStep(view);
+  const selected = picked === undefined ? waiting : (picked ?? undefined);
   const node = view.graph.nodes.find((n) => n.id === selected);
   const controls = <RunControls view={view} node={node} pending={pending} send={send} />;
   return (
@@ -27,8 +33,15 @@ export function Run({ view, send: post }: { view: RunView; send: Send }) {
         <Why reason={view.reason} next={view.next} />
         {controls}
       </header>
+      {waiting && selected !== waiting ? (
+        <p className="run-waiting">
+          <button className="show-waiting" onClick={() => setPicked(waiting)}>
+            {view.park?.kind === 'approval' ? 'Show the documents to approve' : 'Show the question'}
+          </button>
+        </p>
+      ) : null}
       <div className="run-body">
-        <Canvas view={view} selected={selected} onSelect={setSelected} />
+        <Canvas view={view} selected={selected} onSelect={(id) => setPicked(id ?? null)} />
         <aside className="node-panel">
           {node ? (
             <NodePanel node={node} resume={view.allowed.find((a) => a.id === 'resume')} pending={pending} send={send}>
@@ -66,37 +79,53 @@ const RUN_ACTIONS: [string, string][] = [
   ['resume', 'Resume'],
   ['rerun', 'Re-run'],
   ['abandon', 'Abandon'],
+  ['delete', 'Delete'],
 ];
+/** The actions that ask once more before they run: what each asks, and its yes. */
+const CONFIRMS: Record<string, [string, string]> = {
+  abandon: ['Close this run for good?', 'Yes, abandon it'],
+  delete: ["Delete this run's folder? This can't be undone.", 'Yes, delete it'],
+};
 const NODE_ACTIONS: [string, string][] = [['resume_from', 'Re-run node']];
 /** Actions only the parked step's panel offers, with what they need: the gate's diff, or the answer. */
 const PARK_ACTIONS = ['approve', 'answer'];
+
+/** The step the run waits at for an approval or an answer, when Go allows giving it; none otherwise. */
+function waitingStep(view: RunView): string | undefined {
+  const park = view.park;
+  const allowed = (id: string) => view.allowed.some((a) => a.id === id);
+  const waits = (park?.kind === 'approval' && allowed('approve')) || (park?.kind === 'form' && allowed('answer'));
+  return waits && view.graph.nodes.some((n) => n.id === park!.step) ? park!.step : undefined;
+}
 
 /**
  * The run's controls and the picked node's. A button is enabled only while Go
  * lists its action and no earlier one of this screen waits for its outcome,
  * and it sends exactly that action's argv.
  */
-function RunControls({ view, node, pending, send }: { view: RunView; node?: GraphNode; pending: boolean; send: Send }) {
-  // Abandon closes the run for good, so it asks once more.
-  const [confirming, setConfirming] = useState(false);
+export function RunControls({ view, node, pending, send }: { view: RunView; node?: GraphNode; pending: boolean; send: Send }) {
+  // Abandon closes the run for good, and delete removes its folder, so each
+  // asks once more.
+  const [confirming, setConfirming] = useState<string>();
   const button = ([id, label]: [string, string], allowed: Action[]) => {
     const action = allowed.find((a) => a.id === id);
-    if (id === 'abandon' && confirming && action) {
+    if (confirming === id && action) {
+      const [question, yes] = CONFIRMS[id];
       return (
         <span key={id} className="confirm">
-          Close this run for good?{' '}
+          {question}{' '}
           <button
-            className="confirm-abandon"
+            className={`confirm-${id}`}
             data-action={id}
             disabled={pending}
             onClick={() => {
-              setConfirming(false);
+              setConfirming(undefined);
               send(action.argv);
             }}
           >
-            Yes, abandon it
+            {yes}
           </button>
-          <button className="keep" onClick={() => setConfirming(false)}>
+          <button className="keep" onClick={() => setConfirming(undefined)}>
             Keep it
           </button>
         </span>
@@ -108,7 +137,7 @@ function RunControls({ view, node, pending, send }: { view: RunView; node?: Grap
         className={`action-${id}`}
         data-action={id}
         disabled={!action || pending}
-        onClick={() => action && (id === 'abandon' ? setConfirming(true) : send(action.argv))}
+        onClick={() => action && (CONFIRMS[id] ? setConfirming(id) : send(action.argv))}
       >
         {label}
       </button>
@@ -254,7 +283,7 @@ interface GatePark {
  * shown; Stop, with the run's controls, leaves the gate open, and there is no
  * Reject (SA, Human input). At a question: Answer, Back and Skip.
  */
-function ParkPanel({ view, pending, send }: { view: RunView; pending: boolean; send: Send }) {
+export function ParkPanel({ view, pending, send }: { view: RunView; pending: boolean; send: Send }) {
   const park = view.park!;
   const approve = view.allowed.find((a) => a.id === 'approve');
   const answer = view.allowed.find((a) => a.id === 'answer');
@@ -344,8 +373,8 @@ function NodePanel(props: { node: GraphNode; resume?: Action; pending: boolean; 
 
 /** What the run's skill produced, from the run's summary (J10.3). */
 function Output({ summary }: { summary: RunView['summary'] }) {
-  const { handoff, answer } = summary ?? {};
-  if (!handoff && !answer) {
+  const { handoff, answer, pr } = summary ?? {};
+  if (!handoff && !answer && !pr) {
     return null;
   }
   const list = (title: string, items: string[] | undefined) =>
@@ -362,6 +391,7 @@ function Output({ summary }: { summary: RunView['summary'] }) {
   return (
     <section className="run-output">
       <h2>Output</h2>
+      {pr ? <PullRequest pr={pr} /> : null}
       {handoff ? <p>{handoff.summary}</p> : null}
       {list('Database changes', handoff?.db_changes)}
       {list('For you to do', handoff?.operator_actions)}
@@ -374,6 +404,15 @@ function Output({ summary }: { summary: RunView['summary'] }) {
         </>
       ) : null}
     </section>
+  );
+}
+
+/** The pull request the run opened, as its summary names it. */
+export function PullRequest({ pr }: { pr: { number: number; url: string } }) {
+  return (
+    <p className="run-pr">
+      Pull request: <a href={pr.url}>#{pr.number}</a>
+    </p>
   );
 }
 

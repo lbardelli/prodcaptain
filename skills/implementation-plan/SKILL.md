@@ -425,6 +425,7 @@ contract_manifest: [<manifest path>@<sha256>, or none]
    - Specific files that should exist
    - Code compilation/type checking
    - Automated test suites
+   - A command that names tests runs them where they live: give each the package or path that holds its tests, never one default for every command, and check that it selects them (for Go, `go test -list '<regex>' <pkg>` lists each named test; a test in another package gives `[no tests to run]` and still passes)
 
 2. **Manual Verification** (requires human testing):
    - UI/UX functionality
