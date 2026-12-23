@@ -33,7 +33,7 @@ In priority order (§2):
    - **Home:** what waits for the operator, the runs in progress, the workflows to start with their prerequisites, and the project's journeys.
    - **Start a run:** pick a workflow, see whether it is ready to start, fill in its inputs.
    - **Run:** a canvas of the workflow graph with live status, a next-step bar with the one action to take now, and a side panel per node.
-   - **Journeys:** the journey builder, guided questions beside a live graph of the project's user journeys.
+   - **Journeys:** the project's user journeys, each drawn with its steps' details and the issues and pull requests that cite them, and the journeys document's approval (*operator*, 2026-12-23, #169). The journey builder opens from here: guided questions beside a live graph of the journeys.
    - **Settings:** accounts, models and loop budgets.
    - **The sidebar:** Start a run, the navigation, and the runs grouped by status.
    - **The status bar item:** how many runs wait for the operator.
@@ -119,8 +119,8 @@ Journey IDs are kept from Old Factory. The journey builder is J9 and on-demand s
 
 ### J9 — Write user journeys
 - Persona: both personas.
-- Trigger: on demand; or an active project has no journeys document; or New project or Onboard existing project needs one (§6.7).
-- Steps: guided questions, one at a time. Personas come first, then each persona's goals, then a journey for each goal: what starts it, the steps, the decisions, what can go wrong and what success looks like. The journey graph updates after each answer. A suggestion counts only when the operator picks it, and anything unknown becomes an open question. **Done** opens the contracts gate, and approval opens a docs PR. During setup, the document goes into the setup's own contract approval instead.
+- Trigger: on demand, to read, approve or write the journeys; or an active project has no journeys document; or New project or Onboard existing project needs one (§6.7).
+- Steps: guided questions, one at a time. Personas come first, then each persona's goals, then a journey for each goal: what starts it, the steps, the decisions, what can go wrong and what success looks like. The journey graph updates after each answer. A suggestion counts only when the operator picks it, and anything unknown becomes an open question. **Done** opens the contracts gate, and approval opens a docs PR. During setup, the document goes into the setup's own contract approval instead. An active project's existing document can also be read and approved from the Journeys screen, at the same contracts gate, without the questions (*operator*, 2026-12-23, #169).
 - Outcome: the project's journeys document, with stable journey and step IDs, merged by the operator (§6.7).
 
 ### J10 — On demand
