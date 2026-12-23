@@ -29,11 +29,12 @@ In priority order (§2):
 3. **Only the Agent Runner features the factory runs.** Everything else is left out.
 4. **Go only.** All logic is Go, and the VS Code extension contains no business logic.
 5. **Maximum reuse.** Old Factory's skills, schemas, profile format, delivery logic and Go code, and Agent Runner's engine, adapters, state and locking.
-6. **A VS Code GUI that follows the ProdCaptain design system** (`docs/design/`; *operator*, 2026-12-22). It has five screens, a sidebar and a status bar item:
+6. **A VS Code GUI that follows the ProdCaptain design system** (`docs/design/`; *operator*, 2026-12-22). It has six screens, a sidebar and a status bar item:
    - **Home:** what waits for the operator, the runs in progress, the workflows to start with their prerequisites, and the project's journeys.
    - **Start a run:** pick a workflow, see whether it is ready to start, fill in its inputs.
    - **Run:** a canvas of the workflow graph with live status, a next-step bar with the one action to take now, and a side panel per node.
    - **Journeys:** the project's user journeys, each drawn with its steps' details and the issues and pull requests that cite them, and the journeys document's approval (*operator*, 2026-12-23, #169). The journey builder opens from here: guided questions beside a live graph of the journeys.
+   - **Contracts:** every contract document, decision records included, with its approval state and what changed, and the review and approval of one, several or all of them (*operator*, 2026-12-23, #177).
    - **Settings:** accounts, models and loop budgets.
    - **The sidebar:** Start a run, the navigation, and the runs grouped by status.
    - **The status bar item:** how many runs wait for the operator.
@@ -55,7 +56,7 @@ From §2:
 
 ## Journeys
 
-Journey IDs are kept from Old Factory. The journey builder is J9 and on-demand skills are J10 (*operator*). Both personas take every journey. The first-time operator starts with J1, then J8 or J1b.
+Journey IDs are kept from Old Factory. The journey builder is J9, on-demand skills are J10 and approving contract documents is J11 (*operator*). Both personas take every journey. The first-time operator starts with J1, then J8 or J1b.
 
 ### J1 — Configure a project
 - Persona: both personas. The first-time operator starts here.
@@ -72,7 +73,7 @@ Journey IDs are kept from Old Factory. The journey builder is J9 and on-demand s
 ### J1b — Onboard an existing project
 - Persona: both personas.
 - Trigger: the operator picks Onboard existing project for a repository on GitHub that has existing software, history or a backlog, or to reassess an active project.
-- Steps: configure the project (J1), then make an assessment pinned to a base revision and set the security baseline. Draft the contract documents, with the journeys from the journey builder (J9), and approve them. Verify the profile, then hand off to one goal or issue.
+- Steps: configure the project (J1), then make an assessment pinned to a base revision and set the security baseline. Draft the contract documents, with the journeys from the journey builder (J9), and approve them. Verify the profile, then hand off to one goal or issue. An issue is offered only once the contract documents it cites are approved (*operator*, 2026-12-23, #177).
 - Outcome: a verified profile with approved contract documents, handed off to one goal or issue. Old Factory did this by hand; in ProdCaptain it is a workflow (§3).
 
 ### J2 — Design a capability
@@ -129,6 +130,12 @@ Journey IDs are kept from Old Factory. The journey builder is J9 and on-demand s
 - Steps: run the chosen skill, or the test audit, with the project's context.
 - Outcome: the skill's output for the project (§3).
 
+### J11 — Approve contract documents
+- Persona: both personas.
+- Trigger: a run is blocked because a contract document it needs isn't approved; or on demand, from the Contracts screen (*operator*, 2026-12-23, #177).
+- Steps: see every contract document and its approval state, review one, several or all of those that need approval, and approve them at the contracts gate. A run that was blocked on them then continues.
+- Outcome: the documents are approved at their current revision, with nothing committed.
+
 ## Release scope
 Every delivery increment is production-quality within its scope and advances the intended final product.
 
@@ -136,8 +143,8 @@ Every delivery increment is production-quality within its scope and advances the
 
 ProdCaptain is not an MVP. The first release is the production release: it includes everything below, ready for production use (§2, §9; *operator*).
 
-- Every journey above: J1, J1b, J2, J3, J3b and J4–J10.
-- The VS Code GUI: Home, Start a run, Run, Journeys and Settings, plus the sidebar and the status bar item (§6).
+- Every journey above: J1, J1b, J2, J3, J3b and J4–J11.
+- The VS Code GUI: Home, Start a run, Run, Journeys, Contracts and Settings, plus the sidebar and the status bar item (§6).
 - A CLI that works without VS Code. Every UI action is also a CLI command, so the UI can do nothing the CLI cannot (§5, §6.5).
 - Claude Code and Codex as agent CLIs. Roles can be reassigned per profile or per run. Each provider can have up to three accounts, and a run moves to the next one on quota (§3, §6.3). If a CLI can't keep each account's sign-in separate, or can't tell quota errors apart from other failures, that provider is limited to one account until it can (§9).
 - Interactive steps such as interviews, which take input but ask for no approval (§4, §6.6).

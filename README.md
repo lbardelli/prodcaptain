@@ -24,6 +24,7 @@ This is Release 1's scope, what v1.0.0 will do. The status above says which part
 | J5 — Recover | Stop, resume, re-run one node, re-run or abandon a run, without repeating a commit, push, PR or issue |
 | J6 — Reconcile documentation | Stale documentation found with evidence and filed as `docs` issues |
 | J10 — On demand | One skill, or the test audit, run with the project's context |
+| J11 — Approve contract documents | Every contract document with its approval state, approved in the app, and the run that was blocked on them continues |
 
 The steps of each journey are in [docs/journeys.md](docs/journeys.md).
 

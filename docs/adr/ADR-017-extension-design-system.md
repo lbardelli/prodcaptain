@@ -50,17 +50,18 @@ It replaces two parts of [ADR-007](ADR-007-extension-stack.md): the native TreeV
 - **A webview sidebar.** The `prodcaptain.sidebar` view is a `WebviewView` built from the same bundle and components as the panel. From top to bottom it holds:
   - Refresh;
   - a full-width **Start a run**;
-  - navigation: Home, Workflows, Journeys, Settings;
+  - navigation: Home, Workflows, Journeys, Contracts, Settings;
   - the setup problem, when there is one. When Go gives its fix as a command, such as importing OldFactory's profile, a full-width button runs it;
   - runs grouped as Waiting for you, Running, Stopped or failed, Completed, and Abandoned, each row with at most one worded action. A group with no run isn't shown. Abandoned has its own group because an abandoned run can still be deleted (J5.9);
   - the live-updates state.
 
   Several selected runs can be stopped, abandoned or deleted together (J5.9), inside the webview.
-- **Five screens in the panel.** The `WebviewPanel` router has five screens:
+- **Six screens in the panel.** The `WebviewPanel` router has six screens:
   - **Home.**
   - **Start a run.** It replaces the launch form. **Workflows** in the navigation opens it.
   - **Run.**
   - **Journeys.** The project's journeys, with their drawings, step details, citations and the document's approval, and the journey builder. The first version of this ADR had only the journey builder here; the operator extended the screen on 2026-12-23 (#169), as the list it showed gave no way to understand a journey or approve the document.
+  - **Contracts.** Every contract document and ADR with its approval state, and their review and approval. The first version of this ADR had no such screen; the operator added it on 2026-12-23 (#177), as a run blocked on an unapproved document had no way out in the app.
   - **Settings.** Formerly Config.
 - **The Run screen's steps.** `@xyflow/react` draws the graph top to bottom with dagre. Nodes are step cards, sub-workflows are group nodes, and the current step is selected on open. A right-hand side holds three tabs: This step, Output and Variables. Below a narrow panel width, the screen becomes one column, with Steps as a fourth tab.
 - **A status bar item.** It shows "ProdCaptain: *n* waiting for you" from `prodcaptain home --json`, in amber when *n* > 0. A click opens Home.
