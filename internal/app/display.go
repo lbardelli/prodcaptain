@@ -173,10 +173,13 @@ type runFacts struct {
 	// handoff is the invalid handoff a blocked run waits at, if it is one.
 	handoff *handoffFacts
 	// approve are the contract documents whose approval would unblock a
-	// blocked run (J11.3), and lead the run that already approves one of
-	// them, whose gate the run leads to in place of a second approval.
-	approve []string
-	lead    *runs.Info
+	// blocked run (J11.3), only the ones that still need it; approved tells
+	// that the ones it was blocked on were all approved since, elsewhere.
+	// lead is the run that already approves one of them, whose gate the run
+	// leads to in place of a second approval.
+	approve  []string
+	approved bool
+	lead     *runs.Info
 }
 
 // handoffFacts are what the next step says of an invalid handoff a run is
@@ -263,6 +266,13 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 		if len(f.approve) > 0 {
 			return approveStep(info, f, reason)
 		}
+		if f.approved {
+			line := "The contract documents it was blocked on are approved now. Resume checks its contracts again."
+			if other := otherActions(info); len(other) > 0 {
+				line += " It still needs you to " + strings.Join(other, "; ") + "."
+			}
+			return nextStep{Headline: "This run is blocked at " + f.step(), Line: line, Tone: toneAttention, Main: main(runs.ActionResume, "Resume", "Resume")}
+		}
 		if h := f.handoff; h != nil {
 			// The agent step writes its handoff again; a handoff fixed in
 			// place is checked again by Resume. Never the whole run's Re-run.
@@ -328,6 +338,21 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 	return nextStep{Headline: info.Status, Tone: toneStopped}
 }
 
+// otherActions are the actions of a blocked run's other blockers, the ones
+// an approval can't fix, which its park's next action gives after the
+// approval's.
+func otherActions(info runs.Info) []string {
+	var other []string
+	if info.Park != nil {
+		for _, a := range strings.Split(info.Park.Next, "; ") {
+			if a != "" && a != contract.ApproveNext(info.ID) {
+				other = append(other, a)
+			}
+		}
+	}
+	return other
+}
+
 // approveStep is the next step of a run blocked on contract documents an
 // approval resolves (J11.3): Review and approve n documents, which starts an
 // approve-contracts run for it, in place of Resume; or the gate of the run
@@ -341,22 +366,27 @@ func approveStep(info runs.Info, f runFacts, reason string) nextStep {
 		docs = fmt.Sprintf("%d contract documents aren't", n)
 		label = fmt.Sprintf("Review and approve %d documents", n)
 	}
-	// The other blockers' actions, which the park's next action gives after
-	// the approval's.
-	var other []string
-	if info.Park != nil {
-		for _, a := range strings.Split(info.Park.Next, "; ") {
-			if a != "" && a != contract.ApproveNext(info.ID) {
-				other = append(other, a)
-			}
-		}
+	other := otherActions(info)
+	// Only a review for this run continues it: after any other, Resume
+	// checks again. A run that waits for that review names it in its next
+	// action, which the line gives in place of the other blockers'.
+	lead := f.lead
+	continues := lead == nil || lead.Workflow == approveContracts && lead.Params["for"] == info.ID
+	if lead != nil {
+		other = slices.DeleteFunc(other, func(a string) bool { return strings.Contains(a, "`prodcaptain status "+lead.ID+"`") })
 	}
 	after := " Once you approve them, the run continues on its own."
-	if len(other) > 0 {
+	switch {
+	case continues && len(other) > 0:
 		after = " Once you approve them, the run continues and checks again; it then still needs you to " + strings.Join(other, "; ") + "."
+	case !continues:
+		after = fmt.Sprintf(" Run %s (%s) already reviews them: approve them there, then resume this run, which checks its contracts again.", lead.ID, workflowTitle(lead.Workflow))
+		if len(other) > 0 {
+			after += " It still needs you to " + strings.Join(other, "; ") + "."
+		}
 	}
 	step := nextStep{Headline: "This run is blocked: " + docs + " approved", Tone: toneAttention, Line: strings.TrimSpace(reason + after)}
-	if lead := f.lead; lead != nil {
+	if lead != nil {
 		screen := "run"
 		switch lead.Workflow {
 		case approveContracts:
@@ -369,7 +399,9 @@ func approveStep(info runs.Info, f runFacts, reason string) nextStep {
 			m.Label, m.Short = "Open the review", "Review"
 		}
 		step.Main = m
-		step.Line += fmt.Sprintf(" Run %s (%s) already reviews them: approve them there.", lead.ID, workflowTitle(lead.Workflow))
+		if continues {
+			step.Line += fmt.Sprintf(" Run %s (%s) already reviews them: approve them there.", lead.ID, workflowTitle(lead.Workflow))
+		}
 		return step
 	}
 	step.Main = &mainAction{ID: mainApprove, Label: label, Short: "Approve", Argv: []string{"run", approveContracts}, Params: map[string]string{"for": info.ID}}

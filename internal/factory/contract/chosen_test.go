@@ -3,6 +3,7 @@ package contract
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -364,6 +365,27 @@ func TestApproveForBlockedRun(t *testing.T) {
 		t.Fatalf("manifest for=run-1: %+v; want the ADR and the architecture", m)
 	}
 	says(t, "documents and for", y.run(t, ManifestName, "chosen", "true", "for", "run-1", "documents", adr), steps.StatusFailed)
+
+	// Approved since at another gate, a document leaves the manifest for
+	// run-1; with none left, for=run-1 is refused, with Resume next (J11.3).
+	for i, doc := range []string{adr, arch} {
+		z := x.other(t, fmt.Sprintf("run-%d", 3+i), ApproveWorkflow)
+		m := z.run(t, ManifestName, "chosen", "true", "documents", doc)
+		g := z.run(t, GateName, "manifest", m.Captures["manifest"], "since", SinceApproved)
+		p, ok := g.Output.(GatePark)
+		if !ok {
+			t.Fatalf("the gate for %s alone: %+v", doc, g)
+		}
+		z.park(t, &model.Park{Kind: model.ParkApproval, Step: "gate", Data: p})
+		if _, err := z.approve(t, p.ManifestSHA256); err != nil {
+			t.Fatalf("approve %s alone: %v", doc, err)
+		}
+		if m := y.run(t, ManifestName, "chosen", "true", "for", "run-1"); i == 0 && (m.Outcome.Status != steps.StatusOK || m.Captures["documents"] != arch) {
+			t.Errorf("manifest for=run-1 with the ADR approved: %+v; want the architecture alone", m)
+		}
+	}
+	says(t, "for=run-1 once its documents are approved", y.run(t, ManifestName, "chosen", "true", "for", "run-1"), steps.StatusFailed,
+		"approved at their current revision", "`prodcaptain resume run-1`")
 
 	// contract.continue with no run, and for a run no longer blocked on
 	// approvals, does nothing and says so.

@@ -15,16 +15,6 @@ import (
 	"prodcaptain/internal/factory/contract"
 )
 
-// approvalCheckers are the built-ins that check that contracts are approved
-// at their current revision and park the run blocked when one isn't. Each
-// records the documents an approval resolves in its park's data, which
-// Go's next step reads (contract.Approvable) to make Review and approve n
-// documents the run's main action (J11.3). Each is tested by the test named.
-var approvalCheckers = map[string]string{
-	contract.CheckName:   "internal/factory/contract TestApproveForBlockedRun, TestCheckImplementedDrift",
-	doctor.PreflightName: "internal/doctor TestPreflightRunChecks; internal/factory TestDevelopIssueContinuesAfterApproval",
-}
-
 // approvalSteps are the shipped steps that check contract approvals, as
 // "<file> <step>", each with the test that shows its park leads to Review and
 // approve: a step added to a workflow fails TestEveryApprovalCheckLeadsToApproval
@@ -33,17 +23,22 @@ var approvalSteps = map[string]string{
 	"workflows/develop-issue-v1.0.yaml preflight":            "internal/factory TestDevelopIssueContinuesAfterApproval",
 	"workflows/develop-issue-v1.0.yaml contract":             "internal/factory/contract TestApproveForBlockedRun",
 	"workflows/develop-issue-v1.0.yaml contract-implemented": "internal/factory/contract TestCheckImplementedDrift",
+	"workflows/onboard-project-v1.0.yaml check":              "internal/factory TestOnboardingHandoffApprovesCitedContracts",
 	"workflows/review-pr-v1.0.yaml contract":                 "internal/factory/contract TestApproveForBlockedRun",
 	"workflows/review-cycle-v1.0.yaml contract-implemented":  "internal/factory/contract TestCheckImplementedDrift",
 }
 
 // checksApprovals reports whether a step checks contract approvals and parks
-// on them: contract.check, unless approvable (the onboarding hand-off's,
-// which never parks), or preflight with contracts.approved among its checks.
+// on them. It knows two built-ins, the ones that record what an approval
+// resolves in their park's data (contract.Approvable): contract.check, the
+// onboarding hand-off's approvable one included, which parks when another
+// run already approves a document it needs; and preflight with
+// contracts.approved among its checks. A new built-in that checks
+// approvals must be added here, or this test can't see its steps.
 func checksApprovals(s *model.Step) bool {
 	switch s.Builtin {
 	case contract.CheckName:
-		return s.With["approvable"] != "true"
+		return true
 	case doctor.PreflightName:
 		for c := range strings.SplitSeq(s.With["checks"], ",") {
 			if strings.TrimSpace(c) == doctor.ContractsCheck {
@@ -54,10 +49,10 @@ func checksApprovals(s *model.Step) bool {
 	return false
 }
 
-// J11.3: every shipped workflow step that checks contract approvals is one
-// of the built-ins that record what an approval resolves, and is listed with
-// the test that covers it, so none ships whose blocked run offers only
-// Resume.
+// J11.3: every shipped workflow step that checks contract approvals with
+// one of the built-ins checksApprovals knows is listed with the test that
+// covers it, so none ships whose blocked run offers only Resume; and every
+// step listed is shipped.
 func TestEveryApprovalCheckLeadsToApproval(t *testing.T) {
 	t.Parallel()
 	found := map[string]bool{}
@@ -68,9 +63,6 @@ func TestEveryApprovalCheckLeadsToApproval(t *testing.T) {
 		for _, f := range flatten(t, prodcaptain.Content, file, parse(t, prodcaptain.Content, file).Steps, map[string]bool{}) {
 			if checksApprovals(f.step) {
 				found[f.file+" "+f.step.ID] = true
-				if _, ok := approvalCheckers[f.step.Builtin]; !ok {
-					t.Errorf("%s: %s checks contract approvals with %s, which records no approvable documents", f.file, f.step.ID, f.step.Builtin)
-				}
 			}
 		}
 		return nil
@@ -89,8 +81,9 @@ func TestEveryApprovalCheckLeadsToApproval(t *testing.T) {
 		}
 	}
 
-	// The walk finds each kind of step that checks approvals, and leaves the
-	// hand-off's approvable check out.
+	// The walk finds each kind of step that checks approvals, the hand-off's
+	// approvable check included, and leaves a preflight without
+	// contracts.approved out.
 	probe := "name: probe\nsteps:\n  - id: pre\n    builtin: preflight.run\n    with:\n      checks: gh.auth, contracts.approved\n" +
 		"  - id: check\n    builtin: contract.check\n" +
 		"  - id: handoff\n    builtin: contract.check\n    with:\n      approvable: \"true\"\n" +
@@ -105,7 +98,7 @@ func TestEveryApprovalCheckLeadsToApproval(t *testing.T) {
 			got = append(got, f.step.ID)
 		}
 	}
-	if !slices.Equal(got, []string{"pre", "check"}) {
-		t.Errorf("the probe's steps that check approvals: %v; want pre and check", got)
+	if !slices.Equal(got, []string{"pre", "check", "handoff"}) {
+		t.Errorf("the probe's steps that check approvals: %v; want pre, check and handoff", got)
 	}
 }

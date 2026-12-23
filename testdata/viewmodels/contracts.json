@@ -8,7 +8,7 @@
       "base_branch": "main"
     },
     "lifecycle": "active",
-    "line": "1 contract document needs approval. A run whose issue cites it stops until you approve it. Run run-approval (Develop an issue) already reviews some of them: approve them there.",
+    "line": "4 contract documents need approval. A run whose issue gives one in its Contract refs, with its sha256, stops until you approve it. Run run-approval (Develop an issue) already reviews some of them: approve them there.",
     "documents": [
       {
         "role": "user_journey",
@@ -38,14 +38,91 @@
         ],
         "selectable": false,
         "open": true
+      },
+      {
+        "role": "adr_dir",
+        "path": "docs/adr/ADR-001-new.md",
+        "sha256": "7aa7a5359173d05b63cfd682e3c38487f3cb4f7f1d60659fe59fab1505977d4c",
+        "state": "not_approved",
+        "approval": {
+          "state": "not_approved",
+          "sha256": "7aa7a5359173d05b63cfd682e3c38487f3cb4f7f1d60659fe59fab1505977d4c",
+          "line": "Run run-approval (Develop an issue) waits at its contracts gate, which approves this document with the others it lists: approve it there.",
+          "main": {
+            "id": "open_gate",
+            "label": "Open its gate",
+            "run_id": "run-approval",
+            "screen": "run"
+          }
+        },
+        "cited_by": [],
+        "selectable": false,
+        "open": true
+      },
+      {
+        "role": "adr_dir",
+        "path": "docs/adr/ADR-001-old.md",
+        "sha256": "299cbd540b0529113ec89ecaa0b873ffdb2c65599319712e0fd4c119fbabbc17",
+        "state": "not_approved",
+        "approval": {
+          "state": "not_approved",
+          "sha256": "299cbd540b0529113ec89ecaa0b873ffdb2c65599319712e0fd4c119fbabbc17",
+          "line": "Not approved: no contracts gate has approved this document, so a run whose issue gives it in its Contract refs, with its sha256, stops at its contract check. Review it, then approve it.",
+          "main": {
+            "id": "review",
+            "label": "Review and approve",
+            "argv": [
+              "run",
+              "approve-contracts"
+            ],
+            "params": {
+              "documents": "docs/adr/ADR-001-old.md"
+            }
+          }
+        },
+        "cited_by": [],
+        "selectable": true,
+        "open": true
+      },
+      {
+        "role": "adr_dir",
+        "path": "docs/adr/ADR-002-old.md",
+        "sha256": "ee1ea1564135c97747bc9ea7be959b3f999abbc32b01c7c9ebd4e42657de507d",
+        "state": "not_approved",
+        "approval": {
+          "state": "not_approved",
+          "sha256": "ee1ea1564135c97747bc9ea7be959b3f999abbc32b01c7c9ebd4e42657de507d",
+          "line": "Not approved: no contracts gate has approved this document, so a run whose issue gives it in its Contract refs, with its sha256, stops at its contract check. Review it, then approve it.",
+          "main": {
+            "id": "review",
+            "label": "Review and approve",
+            "argv": [
+              "run",
+              "approve-contracts"
+            ],
+            "params": {
+              "documents": "docs/adr/ADR-002-old.md"
+            }
+          }
+        },
+        "cited_by": [],
+        "selectable": true,
+        "open": true
       }
     ],
-    "need": 1,
+    "need": 4,
     "main": {
       "id": "open_gate",
       "label": "Open its gate",
       "run_id": "run-approval",
       "screen": "run"
+    },
+    "review": {
+      "argv": [
+        "run",
+        "approve-contracts"
+      ],
+      "param": "documents"
     }
   }
 }

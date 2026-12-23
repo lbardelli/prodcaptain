@@ -140,7 +140,7 @@ func (r *run) chosen(ctx context.Context) ([]string, error) {
 			}
 		}
 	case blocked != "":
-		docs, err := r.blocking(blocked)
+		docs, err := r.blocking(ctx, blocked)
 		if err != nil {
 			return nil, err
 		}
@@ -163,9 +163,10 @@ func (r *run) chosen(ctx context.Context) ([]string, error) {
 }
 
 // blocking are the documents whose approval would unblock the run id of
-// this project (Approvable). It refuses a run of another project, or one not
-// blocked on approvals.
-func (r *run) blocking(id string) ([]string, error) {
+// this project (Approvable) and that still need it (Pending). It refuses a
+// run of another project, one not blocked on approvals, and one whose
+// documents were all approved since, which resuming checks again.
+func (r *run) blocking(ctx context.Context, id string) ([]string, error) {
 	dir, err := runs.Find(r.home, id)
 	if err != nil {
 		return nil, r.refuse("name a run of this project with for=<run>", "%v", err)
@@ -181,7 +182,84 @@ func (r *run) blocking(id string) ([]string, error) {
 	if info.Status != string(model.ParkBlocked) || len(docs) == 0 {
 		return nil, r.refuse("check it with `prodcaptain status "+id+"`", "run %s is %s, not blocked on contract approvals: nothing to approve for it", id, info.Status)
 	}
+	docs = Pending(docs, ReadDocuments(ctx, r.git, r.schemas, ApprovalsDir(r.home, r.profile.ID), r.in.ProjectRoot, r.project))
+	if len(docs) == 0 {
+		return nil, r.refuse("resume it with `prodcaptain resume "+id+"`, which checks its contracts again", "the contract documents run %s is blocked on are approved at their current revision", id)
+	}
 	return docs, nil
+}
+
+// approves tells whether the approve-contracts run r, not yet at its gate,
+// approves doc: the documents its params name; for a blocked run, the ones
+// that run is blocked on; with neither, every document that needs it.
+func approves(r runs.Info, projectRuns []runs.Info, doc string) bool {
+	switch docs, blocked := r.Params["documents"], r.Params["for"]; {
+	case docs != "":
+		for _, d := range strings.Split(docs, ",") {
+			if strings.TrimSpace(d) == doc {
+				return true
+			}
+		}
+		return false
+	case blocked != "":
+		i := slices.IndexFunc(projectRuns, func(x runs.Info) bool { return x.ID == blocked })
+		return i >= 0 && slices.Contains(Approvable(projectRuns[i].Park), doc)
+	}
+	return true
+}
+
+// ApprovalRunFor is the newest of the project's runs already under way to
+// approve the document doc, or nil: an approve-contracts run that hasn't
+// ended (running, interrupted, stopped or parked, at its gate or before it)
+// and approves doc, or a run of another workflow that waits at a contracts
+// gate listing doc. A completed, failed or abandoned approve-contracts run
+// approves nothing more.
+func ApprovalRunFor(projectRuns []runs.Info, doc string) *runs.Info {
+	for i, r := range projectRuns {
+		if r.Workflow == ApproveWorkflow && runEnded(r) {
+			continue
+		}
+		if r.Status == string(model.ParkApproval) {
+			if slices.Contains(gateDocPaths(r.Park), doc) {
+				return &projectRuns[i]
+			}
+			continue
+		}
+		if r.Workflow == ApproveWorkflow && approves(r, projectRuns, doc) {
+			return &projectRuns[i]
+		}
+	}
+	return nil
+}
+
+// runEnded tells whether the run r ended: completed, failed or abandoned.
+func runEnded(r runs.Info) bool {
+	return r.Status == runs.Completed || r.Status == runs.Failed || r.Status == runs.Abandoned
+}
+
+// gateDocPaths are the paths of the documents the contracts gate the park p
+// waits at lists, or nil for any other park.
+func gateDocPaths(p *model.Park) []string {
+	if p == nil || p.Kind != model.ParkApproval {
+		return nil
+	}
+	data, err := json.Marshal(p.Data)
+	if err != nil {
+		return nil
+	}
+	var d struct {
+		Docs []struct {
+			Path string `json:"path"`
+		} `json:"docs"`
+	}
+	if json.Unmarshal(data, &d) != nil {
+		return nil
+	}
+	out := make([]string, 0, len(d.Docs))
+	for _, doc := range d.Docs {
+		out = append(out, doc.Path)
+	}
+	return out
 }
 
 // lastApproved is the last approved revision of the document at path, and

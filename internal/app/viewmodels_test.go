@@ -174,7 +174,10 @@ func newViewWorld(t *testing.T) *viewWorld {
 	home := t.TempDir()
 	w.vars = map[string]string{"HOME": home, "PATH": bin}
 	doctortest.CurrentReleases(t, filepath.Join(home, ".prodcaptain"))
-	w.repo = gitRepo(t, map[string]string{"go.mod": "module sample\n", "docs/journeys.md": journeysDoc})
+	// The ADRs the blocked-approvals run is blocked on are the project's,
+	// committed and never approved.
+	w.repo = gitRepo(t, map[string]string{"go.mod": "module sample\n", "docs/journeys.md": journeysDoc,
+		"docs/adr/ADR-001-old.md": "# ADR-001\n", "docs/adr/ADR-002-old.md": "# ADR-002\n"})
 	// A project's checkout has a commit, as every real one does: Home's
 	// setup cards depend on it (project.new).
 	gittest.Git(t, w.repo, "commit", "-q", "-m", "first")
@@ -185,7 +188,7 @@ func newViewWorld(t *testing.T) *viewWorld {
 
 	profileFile := filepath.Join(t.TempDir(), "sample.json")
 	writeFiles(t, filepath.Dir(profileFile), map[string]string{"sample.json": `{"id": "sample", "worktree": "` + w.repo + `", "lifecycle": "active",
-		"context": {"docs": [{"role": "user_journey", "path": "docs/journeys.md"}]}, "agent_runner_profile": "default",
+		"context": {"docs": [{"role": "user_journey", "path": "docs/journeys.md"}, {"role": "adr_dir", "path": "docs/adr"}]}, "agent_runner_profile": "default",
 		"github": {"repo": "example/sample", "base_branch": "main"},
 		"checks": [{"id": "go-test", "command": "go test ./...", "required": true, "timeout_s": 600}]}`})
 	if out := w.call(t, home, "profile", "import", profileFile); strings.Contains(out, `"error"`) {

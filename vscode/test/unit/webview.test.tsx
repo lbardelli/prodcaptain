@@ -1569,7 +1569,7 @@ describe('webview', function () {
       click(h.container.querySelector('.waiting [data-run="run-blocked-approvals"] .main-action')!);
       assert.deepEqual(actions(h), [approveFor]);
       // Home shows how many documents need approval, and opens Contracts.
-      assert.equal(h.container.querySelector('.contracts-need strong')?.textContent, '1 contract document needs approval');
+      assert.equal(h.container.querySelector('.contracts-need strong')?.textContent, '4 contract documents need approval');
       click(h.container.querySelector('button.open-contracts')!);
       assert.deepEqual(h.posted[h.posted.length - 1], { type: 'navigate', route: { screen: 'contracts' } });
       unmount(h);
@@ -1580,7 +1580,7 @@ describe('webview', function () {
       click(s.container.querySelector('[data-run="run-blocked-approvals"] .inline-action')!);
       assert.deepEqual(actions(s), [approveFor]);
       const nav = all(s, 'nav button').find((b) => b.textContent?.startsWith('Contracts'))!;
-      assert.equal(nav.querySelector('.pill-count')?.textContent, '1');
+      assert.equal(nav.querySelector('.pill-count')?.textContent, '4');
       assert.equal(nav.querySelector('.pill-waiting') === null, true, 'not amber');
       click(nav);
       assert.deepEqual(s.posted[s.posted.length - 1], { type: 'navigate', route: { screen: 'contracts' } });

@@ -573,7 +573,7 @@ func (a *app) runList(home string, statuses []string) (any, error) {
 	out := make([]listedRun, 0, len(list))
 	for _, i := range list {
 		a.text("%s  %-11s %s (%s)%s", i.ID, i.Status, i.Workflow, i.Project, atStep(i))
-		f := rowFacts(i)
+		f := withPending(rowFacts(i), a.pendingApprovals(i))
 		f.lead = leadOf(i, f.approve, all)
 		row := rowOf(i, f)
 		out = append(out, listedRun{Info: i, Title: row.Title, DisplayStatus: row.DisplayStatus, State: row.State, NextStep: row.NextStep})
@@ -699,8 +699,8 @@ func (a *app) report(i runs.Info) {
 	a.text("run %s: %s%s", i.ID, i.Status, atStep(i))
 	if i.Park != nil {
 		a.text("  parked: %s", i.Park.Reason)
-		if i.Park.Next != "" {
-			a.text("  next: %s", i.Park.Next)
+		if next := a.parkNext(i); next != "" {
+			a.text("  next: %s", next)
 		}
 	}
 	if i.Reason != "" {
@@ -715,6 +715,21 @@ func (a *app) report(i runs.Info) {
 	if len(i.Actions) > 0 {
 		a.text("  allowed: %s", strings.Join(i.Actions, ", "))
 	}
+}
+
+// parkNext is the next action a parked run prints. For a run blocked on
+// contract documents that were all approved since, at another gate, it is
+// Resume in place of their approval, which would now be refused (J11.3).
+func (a *app) parkNext(i runs.Info) string {
+	next := i.Park.Next
+	if len(approvable(i)) == 0 || len(a.pendingApprovals(i)) > 0 {
+		return next
+	}
+	resume := "resume it with `prodcaptain resume " + i.ID + "`, which checks its contracts again"
+	if other := otherActions(i); len(other) > 0 {
+		return strings.Join(append(other, resume), "; ")
+	}
+	return resume
 }
 
 func atStep(i runs.Info) string {

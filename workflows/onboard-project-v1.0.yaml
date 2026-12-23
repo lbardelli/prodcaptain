@@ -444,11 +444,13 @@ steps:
       path: "{{handoffp.handoff}}"
 
   # J1b.8: Develop issue is offered only once every contract document the
-  # chosen issue cites is approved at its current revision. The check parks
-  # on nothing: the documents an approval resolves go to the one contracts
-  # gate, skipped when there are none, as after a first onboarding, whose
-  # gate approved them all. Nothing is written to git: the manifest is in
-  # the run's folder git ignores.
+  # chosen issue cites is approved at its current revision. The documents
+  # an approval resolves go to the one contracts gate, skipped when there
+  # are none, as after a first onboarding, whose gate approved them all.
+  # The check parks only when another run already approves one of them
+  # (J11.2): blocked, leading to that run, with no second gate; a resume
+  # checks again. Nothing is written to git: the manifest is in the run's
+  # folder git ignores.
   - id: choice
     builtin: onboarding.choice
     capture: choice

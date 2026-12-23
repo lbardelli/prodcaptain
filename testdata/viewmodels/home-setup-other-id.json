@@ -2309,8 +2309,8 @@
       ]
     },
     "contracts": {
-      "need": 1,
-      "line": "1 contract document needs approval. A run whose issue cites it stops until you approve it."
+      "need": 4,
+      "line": "4 contract documents need approval. A run whose issue gives one in its Contract refs, with its sha256, stops until you approve it."
     }
   }
 }

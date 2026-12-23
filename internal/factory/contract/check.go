@@ -17,6 +17,7 @@ import (
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/profile"
+	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
 )
 
@@ -78,6 +79,23 @@ func Approvable(p *model.Park) []string {
 		return nil
 	}
 	return d.Approve
+}
+
+// Pending are the documents of approve that still need approval, by docs
+// (ReadDocuments), in order: a blocked run's park keeps the documents it was
+// blocked on, and one may have been approved since, at another gate (J11.3).
+// A document approved at its current revision, gone, or no longer one of the
+// project's is left out; one whose state can't be told stays, so the
+// approval says why.
+func Pending(approve []string, docs []Doc) []string {
+	var out []string
+	for _, path := range approve {
+		i := slices.IndexFunc(docs, func(d Doc) bool { return d.Path == path })
+		if i >= 0 && (docs[i].NeedsApproval() || docs[i].State == StateUnknown) {
+			out = append(out, path)
+		}
+	}
+	return out
 }
 
 // Approvals are the documents blockers name for approval, each once, in order.
@@ -182,10 +200,13 @@ type CheckOutput struct {
 // it); a later revision blocks even when it is approved, and so does a
 // contract only one of the two checks has.
 //
-// With approvable "true" (the onboarding hand-off's check, J1b.8), it never
-// parks: it captures approve, the number of documents an approval resolves,
-// and documents, their paths separated by commas, for the gate that
-// follows. The other blockers are left to the run that delivers the issue.
+// With approvable "true" (the onboarding hand-off's check, J1b.8), it
+// captures approve, the number of documents an approval resolves, and
+// documents, their paths separated by commas, for the gate that follows.
+// The other blockers are left to the run that delivers the issue. It parks
+// only when another run of the project already approves one of those
+// documents (ApprovalRunFor): blocked, with that run as the next action, so
+// no second gate lists it (J11.2); a resume checks again.
 //
 // It writes <run>/contract.json (CheckOutput). Captures: refs, the number of
 // contracts the issue cites.
@@ -267,8 +288,22 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 	out.Approve = Approvals(blockers)
 	res := steps.Result{Outcome: steps.OK(), Output: &out, Captures: map[string]string{"refs": strconv.Itoa(len(refs))}}
 	if r.in.With["approvable"] == "true" {
-		// The hand-off's check (J1b.8): it parks on nothing, and names the
-		// documents an approval resolves, for the gate that follows.
+		// The hand-off's check (J1b.8): it names the documents an approval
+		// resolves, for the gate that follows, unless another run already
+		// approves one of them.
+		lead, doc, err := r.underWay(out.Approve)
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if lead != nil {
+			reason := fmt.Sprintf("run %s already waits at a contracts gate that lists %s", lead.ID, doc)
+			if lead.Workflow == ApproveWorkflow && lead.Status != string(model.ParkApproval) {
+				reason = fmt.Sprintf("run %s, which approves %s, is %s", lead.ID, doc, lead.Status)
+			}
+			res.Outcome = r.blocked([]string{reason}, []string{"approve it there (`prodcaptain status " + lead.ID + "`)"})
+			out.Blocked = &Blocker{Reason: res.Outcome.Reason, Next: res.Outcome.Next}
+			return res, stateio.WriteJSONDurable(filepath.Join(r.in.RunDir, CheckFile), out)
+		}
 		res.Captures["approve"] = strconv.Itoa(len(out.Approve))
 		res.Captures["documents"] = strings.Join(out.Approve, ",")
 		return res, stateio.WriteJSONDurable(filepath.Join(r.in.RunDir, CheckFile), out)
@@ -287,6 +322,31 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 		}
 	}
 	return res, nil
+}
+
+// underWay is the newest run of the project, this one aside, that already
+// approves one of docs (ApprovalRunFor), with that document; nil when none
+// does.
+func (r *run) underWay(docs []string) (*runs.Info, string, error) {
+	if len(docs) == 0 {
+		return nil, "", nil
+	}
+	all, err := runs.List(r.home)
+	if err != nil {
+		return nil, "", err
+	}
+	var mine []runs.Info
+	for _, x := range all {
+		if x.Project == r.profile.ID && x.ID != r.in.RunID() {
+			mine = append(mine, x)
+		}
+	}
+	for _, d := range docs {
+		if lead := ApprovalRunFor(mine, d); lead != nil {
+			return lead, d, nil
+		}
+	}
+	return nil, "", nil
 }
 
 // blockedOn is the outcome that parks the run on blockers: each reason, and

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"prodcaptain/internal/doctor"
+	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/inception"
 	"prodcaptain/internal/factory/intake"
 	"prodcaptain/internal/factory/prompt"
@@ -242,7 +243,7 @@ func (a *app) homeCommand(args []string) (any, error) {
 			if pr, err := p.Project(); err == nil {
 				lifecycle = pr.Lifecycle
 			}
-			offerJourneys(v.Journeys.Approval, lifecycle, approvalRunFor(projectRuns, v.Journeys.Document), v.Journeys.Document)
+			offerJourneys(v.Journeys.Approval, lifecycle, contract.ApprovalRunFor(projectRuns, v.Journeys.Document), v.Journeys.Document)
 		}
 	}
 	v.DesignBacklog = designBacklog(projectRuns)
@@ -271,7 +272,7 @@ func (a *app) homeCommand(args []string) (any, error) {
 	}
 	rows := make([]runRow, 0, len(projectRuns))
 	for _, r := range projectRuns {
-		f := rowFacts(r)
+		f := withPending(rowFacts(r), a.pendingApprovals(r))
 		f.lead = leadOf(r, f.approve, projectRuns)
 		rows = append(rows, rowOf(r, f))
 	}

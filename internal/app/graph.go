@@ -192,7 +192,7 @@ func (a *app) graphView(view runView, dir string, state model.RunState, journeyG
 	if home, err := a.home(); err == nil {
 		all, _ = runs.List(home)
 	}
-	describeGraph(&g, all)
+	describeGraph(&g, all, a.pendingApprovals(g.Info))
 	for _, n := range g.Graph.Nodes {
 		a.text("  %-9s %s", n.State, n.ID)
 	}
@@ -200,7 +200,7 @@ func (a *app) graphView(view runView, dir string, state model.RunState, journeyG
 }
 
 // approvable are the contract documents whose approval would unblock the
-// run, while it is blocked on them (J11.3).
+// run, as it recorded them when it blocked on them (J11.3).
 func approvable(info runs.Info) []string {
 	if info.Status != string(model.ParkBlocked) {
 		return nil
@@ -208,13 +208,47 @@ func approvable(info runs.Info) []string {
 	return contract.Approvable(info.Park)
 }
 
+// pendingApprovals are the documents a blocked run is blocked on (approvable)
+// that still need approval at their current revision: one approved since, at
+// another gate, needs none (J11.3). When the project's documents can't be
+// read, they are all kept.
+func (a *app) pendingApprovals(info runs.Info) []string {
+	docs := approvable(info)
+	if len(docs) == 0 {
+		return nil
+	}
+	home, err := a.home()
+	if err != nil {
+		return docs
+	}
+	p, err := profile.Load(home, info.Project)
+	if err != nil {
+		return docs
+	}
+	pr, err := p.Project()
+	if err != nil {
+		return docs
+	}
+	return contract.Pending(docs, a.contractDocs(home, p, pr))
+}
+
+// withPending sets f's approve to pending, the documents that still need
+// approval (pendingApprovals), and approved when the run was blocked on
+// documents that are all approved now.
+func withPending(f runFacts, pending []string) runFacts {
+	f.approved = len(f.approve) > 0 && len(pending) == 0
+	f.approve = pending
+	return f
+}
+
 // describeGraph adds what the design system shows of the run to its graph:
 // each step's number and card, the parked step's main action, the run's
 // display status and next step, and the gate it waits at. all are the runs
 // ProdCaptain knows, among which a run blocked on approvals finds the one that
-// already approves them.
-func describeGraph(g *graphView, all []runs.Info) {
-	f := runFacts{stepLabel: g.Step, summary: g.Summary, next: runNext(g.Info), approve: approvable(g.Info)}
+// already approves them; pending are the documents that still need approval
+// (pendingApprovals).
+func describeGraph(g *graphView, all []runs.Info, pending []string) {
+	f := withPending(runFacts{stepLabel: g.Step, summary: g.Summary, next: runNext(g.Info), approve: approvable(g.Info)}, pending)
 	f.lead = leadOf(g.Info, f.approve, all)
 	if g.Workflow == approveContracts && g.Dir != "" {
 		if c, ok, err := contract.ReadContinued(g.Dir); err == nil && ok {

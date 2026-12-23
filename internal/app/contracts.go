@@ -73,9 +73,9 @@ func needLine(n int) string {
 	case 0:
 		return "Every contract document is approved at its current revision."
 	case 1:
-		return "1 contract document needs approval. A run whose issue cites it stops until you approve it."
+		return "1 contract document needs approval. A run whose issue gives it in its Contract refs, with its sha256, stops until you approve it."
 	}
-	return fmt.Sprintf("%d contract documents need approval. A run whose issue cites one stops until you approve it.", n)
+	return fmt.Sprintf("%d contract documents need approval. A run whose issue gives one in its Contract refs, with its sha256, stops until you approve it.", n)
 }
 
 // homeContractsOf is Home's count for the project p.
@@ -135,7 +135,7 @@ func (a *app) contractsCommand(args []string) (any, error) {
 			c.CitedBy = []citation{}
 		}
 		c.Approval = journeyApproval{State: d.State, SHA256: d.SHA256, Problem: d.Problem}
-		gate := approvalRunFor(projectRuns, d.Path)
+		gate := contract.ApprovalRunFor(projectRuns, d.Path)
 		offerApproval(&c.Approval, pr.Lifecycle, gate, d.Path, "contracts")
 		if d.NeedsApproval() {
 			need = append(need, d.Path)

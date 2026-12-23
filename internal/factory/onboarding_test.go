@@ -343,8 +343,9 @@ func TestOnboardingReassessesActiveProject(t *testing.T) {
 }
 
 // J1b.8, J11.2: a reassessment whose chosen issue cites an ADR never
-// approved, unchanged since the base branch, opens the contracts gate with
-// that ADR alone before it ends, and offers Develop issue only once it is
+// approved, unchanged since the base branch, waits for a review of it
+// already at its gate, with no second gate, then opens the contracts gate
+// with that ADR alone before it ends, and offers Develop issue only once it is
 // approved; it edits no contract document. develop-issue then passes its
 // preflight. A second reassessment, everything it cites approved, opens no
 // gate.
@@ -379,7 +380,19 @@ func TestOnboardingHandoffApprovesCitedContracts(t *testing.T) {
 		}
 		return r
 	}
+	// A review of the cited ADR already waits at its gate: the hand-off
+	// opens no second gate, and waits blocked, leading there; once that
+	// review is gone, a resume checks again and opens the gate (J11.2).
+	review := d.result(t, "run", "approve-contracts", "documents=docs/adr/ADR-001-go.md", "--wait")
+	want(t, review, string(model.ParkApproval), "gate", "", "prodcaptain approve")
 	r := reassess()
+	want(t, r, string(model.ParkBlocked), "cited/check", "run "+review.ID+" already waits at a contracts gate that lists docs/adr/ADR-001-go.md",
+		"`prodcaptain status "+review.ID+"`")
+	if _, ok, _ := onboarding.ReadNext(r.Dir); ok {
+		t.Error("the run offered its next actions while another run approves the cited ADR")
+	}
+	d.prodcaptain(t, "abandon", review.ID)
+	r = d.result(t, "resume", r.ID, "--wait")
 	want(t, r, string(model.ParkApproval), "cited/approval/gate", "", "prodcaptain approve")
 	listed, sum := gateDocs(t, r)
 	if !slices.Equal(listed, []string{"docs/adr/ADR-001-go.md"}) {

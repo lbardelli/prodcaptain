@@ -98,9 +98,9 @@ func TestApprovalRunFor(t *testing.T) {
 		{"builder running", journeyFlow, runs.Running, nil, false},
 		{"builder stopped", journeyFlow, runs.Stopped, nil, false},
 	} {
-		got := approvalRunFor([]runs.Info{{Run: runs.Run{ID: "r-1", Workflow: c.workflow}, Status: c.status, Park: c.park}}, doc)
+		got := contract.ApprovalRunFor([]runs.Info{{Run: runs.Run{ID: "r-1", Workflow: c.workflow}, Status: c.status, Park: c.park}}, doc)
 		if (got != nil) != c.counts {
-			t.Errorf("%s: approvalRunFor found a run: %t; want %t", c.name, got != nil, c.counts)
+			t.Errorf("%s: ApprovalRunFor found a run: %t; want %t", c.name, got != nil, c.counts)
 		}
 	}
 }
@@ -479,5 +479,150 @@ func TestContractsScreen(t *testing.T) {
 	}
 	if after := w.gitState(t); after != before {
 		t.Errorf("git after approving:\n%s\nwant as before:\n%s", after, before)
+	}
+}
+
+// text is one command's text output, as the terminal shows it.
+func (w approveWorld) text(t *testing.T, args ...string) string {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	run(args, &stdout, &stderr, env{goos: "darwin", goarch: "arm64", getenv: func(k string) string { return w.vars[k] }, dir: w.repo})
+	return stdout.String() + stderr.String()
+}
+
+// blockedOn makes a develop-issue run of the project blocked at its contract
+// check on docs, which an approval resolves, as contract.check parks it.
+func (w approveWorld) blockedOn(t *testing.T, docs ...string) string {
+	t.Helper()
+	a := &app{env: env{goos: "darwin", goarch: "arm64", getenv: func(k string) string { return w.vars[k] }, dir: w.repo, content: prodcaptain.Content}}
+	spec, err := a.runSpec(w.vars["PRODCAPTAIN_HOME"], "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Prerequisites, spec.Workflow, spec.Params = nil, "develop-issue", map[string]string{"issue": "7"}
+	dir, r, err := runs.Create(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := model.RunState{RunID: r.ID, WorkflowFile: filepath.Join(dir, stateio.SnapshotDir, filepath.FromSlash(r.WorkflowFile)),
+		WorkflowName: r.Workflow, CurrentStep: model.CurrentStep{Nested: &model.NestedStepState{StepID: "contract"}}, Params: r.Params}
+	if err := stateio.WriteState(&state, dir); err != nil {
+		t.Fatal(err)
+	}
+	approve := make([]any, len(docs))
+	for i, d := range docs {
+		approve[i] = d
+	}
+	park := &model.Park{Kind: model.ParkBlocked, Step: "contract", Reason: "the cited contracts are not approved at their current revision",
+		Next: contract.ApproveNext(r.ID), Data: map[string]any{"v": 1, "approve": approve}}
+	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status, l.Park = model.StatusParked, park }); err != nil {
+		t.Fatal(err)
+	}
+	return r.ID
+}
+
+// stepOf is the run id's next step on its own screen.
+func (w approveWorld) stepOf(t *testing.T, id string) nextStep {
+	t.Helper()
+	var g graphView
+	if d := w.call(t, "status", id, "--graph"); d.Error != nil || json.Unmarshal(d.Result, &g) != nil {
+		t.Fatalf("status %s --graph: %+v", id, d.Error)
+	}
+	return g.NextStep
+}
+
+// mainOf is the main action of the run id's next step on its own screen.
+func (w approveWorld) mainOf(t *testing.T, id string) *mainAction {
+	t.Helper()
+	return w.stepOf(t, id).Main
+}
+
+// approveAlone approves doc alone with approve-contracts documents=doc, as
+// the Contracts screen's row does. waiting, when given, is called while
+// that review waits at its gate, with its run.
+func (w approveWorld) approveAlone(t *testing.T, doc string, waiting ...func(review string)) {
+	t.Helper()
+	d := w.call(t, "run", approveContracts, "documents="+doc, "--foreground")
+	var started struct {
+		Park *struct {
+			Data contract.GatePark `json:"data"`
+		} `json:"park"`
+	}
+	if err := json.Unmarshal(d.Result, &started); d.Error != nil || err != nil || started.Park == nil {
+		t.Fatalf("approve-contracts documents=%s: %+v", doc, d.Error)
+	}
+	for _, f := range waiting {
+		f(d.RunID)
+	}
+	if a := w.call(t, "approve", d.RunID, "--sha256", started.Park.Data.ManifestSHA256, "--foreground"); a.Error != nil {
+		t.Fatalf("approve: %+v", a.Error)
+	}
+}
+
+// J11.3 (R1-1): a blocked run's approval names only the documents it is
+// blocked on that still need approval. Approved elsewhere, one at a time,
+// they leave Review and approve 1 document, whose gate lists that one
+// alone, and then Resume, in the CLI's next action too; its approval is
+// then refused with Resume as the next action.
+//
+// Not parallel: the run's driver runs in this process (--foreground), and its
+// built-ins read ProdCaptain's home from the process's own environment.
+func TestBlockedRunAfterApprovalElsewhere(t *testing.T) {
+	w := newApproveWorld(t, profile.LifecycleActive)
+	t.Setenv("PRODCAPTAIN_HOME", w.vars["PRODCAPTAIN_HOME"])
+	id := w.blockedOn(t, oldADR, "docs/architecture.md")
+	forRun := []string{"run", approveContracts, "for=" + id}
+	if m := w.mainOf(t, id); m == nil || m.ID != mainApprove || m.Label != "Review and approve 2 documents" {
+		t.Fatalf("blocked on two documents: main %+v; want Review and approve 2 documents", m)
+	}
+
+	// While that review waits, the run leads to it, and says to resume
+	// after it: only a review for this run continues it.
+	w.approveAlone(t, oldADR, func(review string) {
+		s := w.stepOf(t, id)
+		if s.Main == nil || s.Main.ID != mainOpenGate || s.Main.RunID != review || !strings.Contains(s.Line, "then resume this run") || strings.Contains(s.Line, "continues on its own") {
+			t.Errorf("while %s reviews the ADR: %+v; want Open the review, and Resume after it", review, s)
+		}
+	})
+	if m := w.mainOf(t, id); m == nil || m.ID != mainApprove || m.Label != "Review and approve 1 document" {
+		t.Errorf("with the ADR approved elsewhere: main %+v; want Review and approve 1 document", m)
+	}
+	d := w.call(t, append(forRun, "--foreground")...)
+	var started struct {
+		Park *struct {
+			Data contract.GatePark `json:"data"`
+		} `json:"park"`
+	}
+	if err := json.Unmarshal(d.Result, &started); d.Error != nil || err != nil || started.Park == nil {
+		t.Fatalf("%v: %+v", forRun, d.Error)
+	}
+	var gate []string
+	for _, doc := range started.Park.Data.Docs {
+		gate = append(gate, doc.Path)
+	}
+	if !slices.Equal(gate, []string{"docs/architecture.md"}) {
+		t.Errorf("the gate for %s lists %v; want only the document that still needs approval", id, gate)
+	}
+	if a := w.call(t, "abandon", d.RunID); a.Error != nil {
+		t.Fatalf("abandon %s: %+v", d.RunID, a.Error)
+	}
+
+	w.approveAlone(t, "docs/architecture.md")
+	if m := w.mainOf(t, id); m == nil || m.ID != runs.ActionResume {
+		t.Errorf("with every document approved elsewhere: main %+v; want Resume", m)
+	}
+	var home homeView
+	if h := w.call(t, "home"); json.Unmarshal(h.Result, &home) != nil {
+		t.Fatalf("home: %+v", h.Error)
+	}
+	i := slices.IndexFunc(home.Runs.Waiting, func(r runRow) bool { return r.RunID == id })
+	if i < 0 || home.Runs.Waiting[i].NextStep.Main == nil || home.Runs.Waiting[i].NextStep.Main.ID != runs.ActionResume {
+		t.Errorf("Home's waiting runs %+v; want %s with Resume", home.Runs.Waiting, id)
+	}
+	if out := w.text(t, "status", id); !strings.Contains(out, "next: resume it with `prodcaptain resume "+id+"`") || strings.Contains(out, "for="+id) {
+		t.Errorf("prodcaptain status %s:\n%s\nwant Resume as the next action, not the approval", id, out)
+	}
+	if r := w.call(t, forRun...); r.Error == nil || r.Error.Next != "prodcaptain resume "+id || r.RunID != "" {
+		t.Errorf("%v once approved: %+v (run %q); want it refused, with Resume next", forRun, r.Error, r.RunID)
 	}
 }

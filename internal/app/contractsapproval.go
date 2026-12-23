@@ -41,56 +41,6 @@ func reviewOf(label string, docs ...string) *journeyMain {
 	return &journeyMain{ID: journeyReview, Label: label, Argv: []string{"run", approveContracts}, Params: map[string]string{"documents": strings.Join(docs, ",")}}
 }
 
-// ended tells whether a run has ended: it approves nothing more.
-func ended(r runs.Info) bool {
-	return r.Status == runs.Completed || r.Status == runs.Failed || r.Status == runs.Abandoned
-}
-
-// approves tells whether the approve-contracts run r, not yet at its gate,
-// approves doc: the documents its params name; for a blocked run, the ones
-// that run is blocked on; with neither, every document that needs it.
-func approves(r runs.Info, projectRuns []runs.Info, doc string) bool {
-	switch docs, blocked := r.Params["documents"], r.Params["for"]; {
-	case docs != "":
-		for _, d := range strings.Split(docs, ",") {
-			if strings.TrimSpace(d) == doc {
-				return true
-			}
-		}
-		return false
-	case blocked != "":
-		i := slices.IndexFunc(projectRuns, func(x runs.Info) bool { return x.ID == blocked })
-		return i >= 0 && slices.Contains(contract.Approvable(projectRuns[i].Park), doc)
-	}
-	return true
-}
-
-// approvalRunFor is the newest of the project's runs already under way to
-// approve the document doc, or nil: an approve-contracts run that hasn't
-// ended (running, interrupted, stopped or parked, at its gate or before it)
-// and approves doc, or a run of another workflow that waits at a contracts
-// gate listing doc. A completed, failed or abandoned approve-contracts run
-// approves nothing more.
-func approvalRunFor(projectRuns []runs.Info, doc string) *runs.Info {
-	for i, r := range projectRuns {
-		if r.Workflow == approveContracts && ended(r) {
-			continue
-		}
-		if r.Status == string(model.ParkApproval) {
-			for _, d := range gateParkDocs(r.Park) {
-				if p, _ := d["path"].(string); p == doc {
-					return &projectRuns[i]
-				}
-			}
-			continue
-		}
-		if r.Workflow == approveContracts && approves(r, projectRuns, doc) {
-			return &projectRuns[i]
-		}
-	}
-	return nil
-}
-
 // gateScreen is the screen where run r's contracts gate shows: an
 // approve-contracts run's on the screen it serves, a journey builder's on
 // Journeys, and any other on its Run screen.
@@ -130,10 +80,10 @@ func offerApproval(a *journeyApproval, lifecycle string, gate *runs.Info, doc, s
 	case lifecycle != profile.LifecycleActive:
 		a.Line = "The project is being set up: the setup's contracts gate approves this document with the other contract documents."
 	case a.State == approvalChanged:
-		a.Line = "Changed since you approved it: a run whose issue cites it stops at its contract check until you approve this revision."
+		a.Line = "Changed since you approved it: a run whose issue gives it in its Contract refs, with its sha256, stops at its contract check until you approve this revision."
 		a.Main = reviewOf("Review and approve", doc)
 	default:
-		a.Line = "Not approved: no contracts gate has approved this document, so a run whose issue cites it stops at its contract check. Review it, then approve it."
+		a.Line = "Not approved: no contracts gate has approved this document, so a run whose issue gives it in its Contract refs, with its sha256, stops at its contract check. Review it, then approve it."
 		a.Main = reviewOf("Review and approve", doc)
 	}
 }
@@ -158,7 +108,7 @@ func leadOf(info runs.Info, docs []string, all []runs.Info) *runs.Info {
 		}
 	}
 	for _, d := range docs {
-		if lead := approvalRunFor(mine, d); lead != nil {
+		if lead := contract.ApprovalRunFor(mine, d); lead != nil {
 			return lead
 		}
 	}
@@ -170,7 +120,7 @@ func leadOf(info runs.Info, docs []string, all []runs.Info) *runs.Info {
 // project being set up; both documents= and for=; a document that isn't one
 // of the project's contract documents; for= a run that isn't this project's
 // or isn't blocked on approvals; a document a run already approves
-// (approvalRunFor, among the runs Home lists, whatever the lifecycle); and
+// (contract.ApprovalRunFor, among the runs Home lists, whatever the lifecycle); and
 // documents approved at their current revision, or whose approval can't be
 // read. replaces is the run a rerun replaces, which the rerun abandons, so it
 // doesn't count as a review under way; "" for a new run.
@@ -223,9 +173,15 @@ func (a *app) refuseApproveContracts(home string, p *profile.Profile, params map
 			return refuse("prodcaptain runs", "run %s is not a run of this project", blocked)
 		}
 		r := mine[i]
-		chosen = contract.Approvable(r.Park)
-		if r.Status != string(model.ParkBlocked) || len(chosen) == 0 {
+		recorded := contract.Approvable(r.Park)
+		if r.Status != string(model.ParkBlocked) || len(recorded) == 0 {
 			return refuse("prodcaptain status "+blocked, "run %s is %s, not blocked on contract approvals", blocked, r.Status)
+		}
+		// Only the ones that still need it: one approved since, at another
+		// gate, is neither approved again nor looked for in other gates.
+		chosen = contract.Pending(recorded, docs)
+		if len(chosen) == 0 {
+			return refuse("prodcaptain resume "+blocked, "the contract documents run %s is blocked on are approved at their current revision", blocked)
 		}
 	default:
 		for _, d := range docs {
@@ -238,7 +194,7 @@ func (a *app) refuseApproveContracts(home string, p *profile.Profile, params map
 		}
 	}
 	for _, d := range chosen {
-		if gate := approvalRunFor(mine, d); gate != nil {
+		if gate := contract.ApprovalRunFor(mine, d); gate != nil {
 			msg := "run %s already waits at a contracts gate that lists %s"
 			if gate.Workflow == approveContracts && gate.Status != string(model.ParkApproval) {
 				msg = "run %s, which approves %s, is " + gate.Status
