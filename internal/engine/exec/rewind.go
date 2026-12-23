@@ -44,7 +44,7 @@ type Children func(step *model.Step) ([]model.Step, error)
 // The node must be at or before the run's position in its scope. It returns
 // the node's full path and the node.
 func RewindState(state *model.RunState, steps []model.Step, path []string, children Children) ([]string, *model.Step, error) {
-	return rewindState(state, steps, path, children, func(node *model.Step) bool { return node.ReadOnly != nil }, ErrNotReadOnly, true)
+	return rewindState(state, steps, path, children, func(node *model.Step) bool { return node.ReadOnly != nil }, ErrNotReadOnly, InputsStart, true)
 }
 
 // ErrNotBuiltin is a rewind to a built-in that names a step of another kind.
@@ -56,7 +56,7 @@ var ErrNotBuiltin = errors.New("not a built-in step")
 // changed (J8.9). The checks on the steps after it are RewindState's: none of
 // them may have edited the worktree.
 func RewindBuiltin(state *model.RunState, steps []model.Step, path []string, children Children, name string) ([]string, *model.Step, error) {
-	return rewindState(state, steps, path, children, func(node *model.Step) bool { return node.Builtin == name }, fmt.Errorf("%w %s", ErrNotBuiltin, name), true)
+	return rewindState(state, steps, path, children, func(node *model.Step) bool { return node.Builtin == name }, fmt.Errorf("%w %s", ErrNotBuiltin, name), InputsStart, true)
 }
 
 // ErrNotAgent is a rewind to an agent step that names a step of another kind.
@@ -68,14 +68,17 @@ var ErrNotAgent = errors.New("not an agent step")
 // (#175). Unlike RewindState it lets the step and those after it have edited
 // the worktree: the caller holds that none of them has delivered anything,
 // as nothing delivers before the handoff is checked, and the new session
-// works on the worktree as they left it.
+// works on the worktree as they left it. Before the step, only the steps
+// that make its prompt run again (PromptStart): never a delivery or another
+// agent step.
 func RewindAgent(state *model.RunState, steps []model.Step, path []string, children Children) ([]string, *model.Step, error) {
-	return rewindState(state, steps, path, children, func(node *model.Step) bool { return node.StepType() == "agent" }, ErrNotAgent, false)
+	return rewindState(state, steps, path, children, func(node *model.Step) bool { return node.StepType() == "agent" }, ErrNotAgent, PromptStart, false)
 }
 
 // rewindState is RewindState to a node that ok accepts; kind refuses another.
-// checkEdits refuses a node that an edit has run at or after.
-func rewindState(state *model.RunState, steps []model.Step, path []string, children Children, ok func(*model.Step) bool, kind error, checkEdits bool) ([]string, *model.Step, error) {
+// start is the first step that runs again with the node. checkEdits refuses
+// a node that an edit has run at or after.
+func rewindState(state *model.RunState, steps []model.Step, path []string, children Children, ok func(*model.Step) bool, kind error, start func([]model.Step, int) int, checkEdits bool) ([]string, *model.Step, error) {
 	if len(path) == 0 || slices.Contains(path, "") {
 		return nil, nil, fmt.Errorf("%w: name the node by its step IDs, as review/challenge", ErrRewindRefused)
 	}
@@ -115,7 +118,7 @@ func rewindState(state *model.RunState, steps []model.Step, path []string, child
 			// The state keeps the outcome of the step the run was at, not of
 			// the one before the first re-run step: a skip_if reading it
 			// would decide on the wrong step's outcome, as in a repair replay.
-			first := &scope[InputsStart(scope, target)]
+			first := &scope[start(scope, target)]
 			if first.SkipIf == "previous_success" {
 				return nil, nil, fmt.Errorf(`%w: %s runs again from %s, whose skip_if "previous_success" reads the outcome of the step before it, which the run no longer records; rerun the run instead`,
 					ErrRewindRefused, strings.Join(path, "/"), first.ID)
@@ -174,10 +177,28 @@ func rewindEntry(entry *model.NestedStepState, id string) {
 // step or a container, which only a rerun runs again: the captures made
 // before them, such as a loop pass's number, stay.
 func InputsStart(scope []model.Step, target int) int {
+	return inputsStart(scope, target, func(step *model.Step) bool { return isContainer(step) || isEdit(step) })
+}
+
+// PromptStart is InputsStart for an agent step that runs again for its
+// handoff (RewindAgent): the search also stops at any other agent step, a
+// read-only one too, and at a delivery built-in (deliver.*). Those ran on
+// the run's way to the step and hold what it was given, as the branch it
+// works on or the brief it researches; run again, they would refuse its
+// uncommitted edits or decide on a new answer (#175).
+func PromptStart(scope []model.Step, target int) int {
+	return inputsStart(scope, target, func(step *model.Step) bool {
+		return isContainer(step) || isEdit(step) || step.StepType() == "agent" || strings.HasPrefix(step.Builtin, "deliver.")
+	})
+}
+
+// inputsStart is InputsStart with the search stopping at a step stop
+// accepts.
+func inputsStart(scope []model.Step, target int, stop func(*model.Step) bool) int {
 	first, reads := target, captureRefs(&scope[target])
 	for i := target - 1; i >= 0; i-- {
 		step := &scope[i]
-		if isContainer(step) || isEdit(step) {
+		if stop(step) {
 			break
 		}
 		if (step.Capture != "" && reads[step.Capture]) || (step.OutcomeCapture != "" && reads[step.OutcomeCapture]) {
