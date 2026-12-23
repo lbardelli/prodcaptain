@@ -240,6 +240,28 @@ func TestNewProjectRunNeedsConfirmation(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(d.worktree, ".factory", "inception")); err == nil {
 		t.Error("the refused start recorded a greenfield selection")
 	}
+
+	// The run above failed before profile.init; another checkout's profile
+	// has taken its id since. A re-run is refused before it exists, and
+	// starting again with another id, as its words say, clears the refusal.
+	write(t, filepath.Join(home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(elsewhere)+`, "lifecycle": "active",
+  "context": {"docs": [{"role": "brief", "path": "docs/brief.md"}]}, "github": {"repo": "o/x", "base_branch": "main"}, "checks": []}`, 0o600)
+	out = d.prodcaptainFails(t, "rerun", r.ID, "--json")
+	if !strings.Contains(out, `the project id \"demo\" is now the profile of the checkout`) || !strings.Contains(out, "id=<project id>") {
+		t.Errorf("re-run of a New project run whose id another checkout took: %s; want refused, asking for another id", out)
+	}
+	entries, err := os.ReadDir(filepath.Join(home, "runs", "demo"))
+	var demoRuns []string
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), ".") { // .staging holds no run
+			demoRuns = append(demoRuns, e.Name())
+		}
+	}
+	if err != nil || !slices.Equal(demoRuns, []string{filepath.Base(r.Dir)}) {
+		t.Errorf("runs under demo: %v (%v); want only the first run, %s", demoRuns, err, filepath.Base(r.Dir))
+	}
+	again := d.result(t, "run", "project-inception", "nothing_built_yet=no", "id=demo-two", "--wait")
+	want(t, again, runs.Failed, "prerequisites", "confirmation", "nothing_built_yet=confirmed")
 }
 
 // journeyItem is item with an acceptance criterion that cites the journey it

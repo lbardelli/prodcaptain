@@ -222,6 +222,39 @@ func newViewWorld(t *testing.T) *viewWorld {
 	return w
 }
 
+// setupRun creates the named New project run under the project id in
+// worktree, as a run started there before profile.init, and stops it at its
+// prerequisites step: parked, or failed with the reason.
+func (w *viewWorld) setupRun(t *testing.T, name, worktree, id string, park *model.Park, failure string) {
+	t.Helper()
+	bfHome := filepath.Join(w.vars["HOME"], ".prodcaptain")
+	spec, err := (&app{out: io.Discard, errOut: io.Discard, env: w.env(worktree)}).setupSpec(bfHome, worktree, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Prerequisites, spec.Version, spec.Commit = nil, "v0.0.0-fixture", ""
+	spec.Workflow, spec.Params = "project-inception", map[string]string{"nothing_built_yet": "confirmed", "id": id}
+	dir, r, err := runs.Create(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.ids[name] = r.ID
+	state := model.RunState{RunID: r.ID, WorkflowFile: filepath.Join(dir, stateio.SnapshotDir, filepath.FromSlash(r.WorkflowFile)),
+		WorkflowName: r.Workflow, CurrentStep: model.CurrentStep{Nested: &model.NestedStepState{StepID: "prerequisites"}}, Params: r.Params, FailureReason: failure}
+	if err := stateio.WriteState(&state, dir); err != nil {
+		t.Fatal(err)
+	}
+	status := model.StatusParked
+	if park == nil {
+		status = model.StatusFailed
+	} else {
+		park.Next = "prodcaptain resume " + r.ID + " once fixed: " + park.Next
+	}
+	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status, l.Park = status, park }); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // setJourneyState parks the journey-builder run in dir at question n, with
 // the journey graph the answers before it drew, as journeys.render and
 // form.ask leave it.
@@ -559,6 +592,12 @@ func TestViewModelFixtures(t *testing.T) {
 	bare := gitRepo(t, map[string]string{"README.md": "new\n"})
 	w.note(t, bare, "/fixture/new")
 	got["home-no-profile"] = w.normalize(t, shipped.call(t, bare, "home"))
+	// Home in a checkout no profile names, with the New project run started
+	// there that failed before profile.init: Home lists it (J8.1, J5.7).
+	fresh := gitRepo(t, map[string]string{"README.md": "new\n"})
+	w.note(t, fresh, "/fixture/fresh")
+	w.setupRun(t, "setup", fresh, "fresh", nil, "the operator didn't confirm that nothing is built yet: start the run again with nothing_built_yet=confirmed")
+	got["home-setup-run"] = w.normalize(t, shipped.call(t, fresh, "home"))
 	// Config with a listed model, and a role that runs it.
 	for _, set := range [][]string{{"models.codex.gpt-6.2-sol.efforts", "low,medium,high"}, {"models.codex.gpt-6.2-sol.label", "GPT-6.2 Sol"}, {"roles.reviewer.model", "gpt-6.2-sol"}} {
 		if out := w.call(t, w.repo, "config", "set", set[0], set[1]); strings.Contains(out, `"error"`) {
@@ -587,6 +626,11 @@ func TestViewModelFixtures(t *testing.T) {
 	// Home's whole Ready to start list, as the Start a run screen reads it:
 	// gh signed in, and the claude account not.
 	got["home-readiness"] = w.normalize(t, signedOut.call(t, w.repo, "home", "--readiness"))
+	// Home in a checkout whose profile has another id than the setup run
+	// started there, which project.new blocked: Home lists it too.
+	w.setupRun(t, "setup-other-id", w.repo, "other", &model.Park{Kind: model.ParkBlocked, Step: "prerequisites",
+		Reason: "project.new: the profile sample names this checkout", Next: "pick Onboard existing project"}, "")
+	got["home-setup-other-id"] = w.normalize(t, shipped.call(t, w.repo, "home"))
 
 	// Resume on a run at an interactive step answers with the terminal that
 	// resumes it attached (ADR-009).

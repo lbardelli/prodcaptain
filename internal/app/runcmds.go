@@ -348,6 +348,11 @@ func (a *app) rerun(home, dir string, launch runs.LaunchOptions) (runs.Info, err
 	if err != nil {
 		return runs.Info{}, err
 	}
+	if isSetup(old.Workflow) && !profile.SameFolder(spec.Worktree, old.Worktree) {
+		// Another checkout's profile took the id since: the new run would be
+		// that project's, on its Home, in this run's checkout.
+		return runs.Info{}, errf(KindInvalidInput, "the project id %q is now the profile of the checkout %s, not of this run's checkout %s: start %s again in %s with another id=<project id>", old.Project, spec.Worktree, old.Worktree, old.Workflow, old.Worktree)
+	}
 	info, err := runs.Rerun(dir, spec, launch)
 	if info.ID != "" {
 		a.runID = info.ID

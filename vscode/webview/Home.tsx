@@ -53,7 +53,7 @@ export function Home({ view, send: post, navigate }: { view: HomeView; send: Sen
             </ul>
           </section>
         ) : null}
-        {project ? <ProjectHome view={view} pending={pending} send={send} navigate={navigate} /> : <SetUp view={view} navigate={navigate} />}
+        {project ? <ProjectHome view={view} pending={pending} send={send} navigate={navigate} /> : <SetUp view={view} pending={pending} send={send} navigate={navigate} />}
       </div>
     </div>
   );
@@ -63,30 +63,7 @@ export function Home({ view, send: post, navigate }: { view: HomeView; send: Sen
 function ProjectHome({ view, pending, send, navigate }: { view: HomeView; pending: boolean; send: Send; navigate: Navigate }) {
   return (
     <>
-      <section className="section waiting">
-        <h2>Waiting for you</h2>
-        {view.runs.waiting.length > 0 ? (
-          <ul className="list-card">
-            {view.runs.waiting.map((r) => (
-              <RunItem key={r.run_id} row={r} pending={pending} send={send} navigate={navigate} />
-            ))}
-          </ul>
-        ) : (
-          <p className="quiet nothing-waiting">Nothing is waiting for you.</p>
-        )}
-      </section>
-      <section className="section in-progress">
-        <h2>In progress</h2>
-        {view.runs.in_progress.length > 0 ? (
-          <ul className="list-card">
-            {view.runs.in_progress.map((r) => (
-              <RunItem key={r.run_id} row={r} pending={pending} send={send} navigate={navigate} />
-            ))}
-          </ul>
-        ) : (
-          <p className="quiet">No run is in progress.</p>
-        )}
-      </section>
+      <RunSections view={view} pending={pending} send={send} navigate={navigate} />
       <section className="section start-something">
         <h2>Start something</h2>
         <div className="workflow-grid">
@@ -113,20 +90,60 @@ function ProjectHome({ view, pending, send, navigate }: { view: HomeView; pendin
   );
 }
 
-/** Home's setup cards while no profile names the folder: each opens its form on Start a run (J1.1). */
-function SetUp({ view, navigate }: { view: HomeView; navigate: Navigate }) {
+/** The runs Home lists: those waiting for the operator, and those in progress. */
+function RunSections({ view, pending, send, navigate }: { view: HomeView; pending: boolean; send: Send; navigate: Navigate }) {
   return (
-    <section className="section set-up">
-      <h2>Set up this folder</h2>
-      <p className="quiet">Start a new project here, or bring in the project this folder already holds.</p>
-      <div className="workflow-grid">
-        {view.workflows
-          .filter((w) => w.setup)
-          .map((w) => (
-            <WorkflowCard key={w.name} flow={w} navigate={navigate} />
-          ))}
-      </div>
-    </section>
+    <>
+      <section className="section waiting">
+        <h2>Waiting for you</h2>
+        {view.runs.waiting.length > 0 ? (
+          <ul className="list-card">
+            {view.runs.waiting.map((r) => (
+              <RunItem key={r.run_id} row={r} pending={pending} send={send} navigate={navigate} />
+            ))}
+          </ul>
+        ) : (
+          <p className="quiet nothing-waiting">Nothing is waiting for you.</p>
+        )}
+      </section>
+      <section className="section in-progress">
+        <h2>In progress</h2>
+        {view.runs.in_progress.length > 0 ? (
+          <ul className="list-card">
+            {view.runs.in_progress.map((r) => (
+              <RunItem key={r.run_id} row={r} pending={pending} send={send} navigate={navigate} />
+            ))}
+          </ul>
+        ) : (
+          <p className="quiet">No run is in progress.</p>
+        )}
+      </section>
+    </>
+  );
+}
+
+/**
+ * Home's setup cards while no profile names the folder: each opens its form on
+ * Start a run (J1.1). A setup run started here that stopped before its profile
+ * was written is listed above them, with its actions (J8.1, J5.7).
+ */
+function SetUp({ view, pending, send, navigate }: { view: HomeView; pending: boolean; send: Send; navigate: Navigate }) {
+  const hasRuns = view.runs.waiting.length + view.runs.in_progress.length > 0;
+  return (
+    <>
+      {hasRuns ? <RunSections view={view} pending={pending} send={send} navigate={navigate} /> : null}
+      <section className="section set-up">
+        <h2>Set up this folder</h2>
+        <p className="quiet">Start a new project here, or bring in the project this folder already holds.</p>
+        <div className="workflow-grid">
+          {view.workflows
+            .filter((w) => w.setup)
+            .map((w) => (
+              <WorkflowCard key={w.name} flow={w} navigate={navigate} />
+            ))}
+        </div>
+      </section>
+    </>
   );
 }
 

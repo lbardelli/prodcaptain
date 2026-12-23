@@ -378,6 +378,18 @@ describe('webview', function () {
       assert.deepEqual(actions(m), []);
     });
 
+    it('lists a setup run that stopped before its profile was written, above the setup cards, with its actions (J8.1, J5.7)', () => {
+      const view = fixture('home-setup-run').result as HomeView;
+      const m = show('home', 'home-setup-run');
+      const row = view.runs.in_progress[0];
+      assert.equal(view.project === null || view.project === undefined, true, 'no profile names the folder');
+      assert.deepEqual(all(m, '.in-progress [data-run]').map((r) => r.getAttribute('data-run')), [row.run_id]);
+      assert.deepEqual(all(m, '.set-up [data-workflow]').map((c) => c.getAttribute('data-workflow')), ['project-inception', 'onboard-project']);
+      assert.equal(m.container.querySelector('.start-something') === null, true, 'still no part of a project Home');
+      click(m.container.querySelector(`.in-progress [data-run="${row.run_id}"] [data-action="rerun"]`)!);
+      assert.deepEqual(spawned(m.posted[m.posted.length - 1]), ['rerun', row.run_id, '--json']);
+    });
+
     it('draws the newer-release warning on Home with no profile, beside the setup cards (SEC-2)', () => {
       const env = fixture('home-no-profile');
       const view = env.result as HomeView;

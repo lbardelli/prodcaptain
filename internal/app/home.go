@@ -197,7 +197,10 @@ func (a *app) homeCommand(args []string) (any, error) {
 	}
 	v.Setup = setup
 	worktree := ""
-	var projectRuns []runs.Info
+	all, err := runs.List(home)
+	if err != nil {
+		return nil, err
+	}
 	if p != nil {
 		repo, base, err := p.GitHub()
 		if err != nil {
@@ -216,15 +219,9 @@ func (a *app) homeCommand(args []string) (any, error) {
 			// uncited without a read.
 			v.Journeys.CitationsProblem = "the citations were not read, as the user_journey document was read only in part: " + v.Journeys.Problem
 		}
-		all, err := runs.List(home)
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range all {
-			if r.Project == p.ID {
-				projectRuns = append(projectRuns, r)
-			}
-		}
+	}
+	projectRuns := checkoutRuns(all, p, a.env.dir)
+	if p != nil {
 		v.Journeys.Builder = builderRun(projectRuns)
 	}
 	v.DesignBacklog = designBacklog(projectRuns)
@@ -274,6 +271,21 @@ func (a *app) homeCommand(args []string) (any, error) {
 
 // checkoutProfile is the profile of the checkout the command runs in; with
 // none, the problem that says why, and its fix.
+// checkoutRuns are the runs this checkout's Home lists: its profile's, and
+// every setup run started in the checkout, which may stop before its
+// profile.init writes the profile, or name another id than the profile's
+// (J8.1, J5.7).
+func checkoutRuns(all []runs.Info, p *profile.Profile, dir string) []runs.Info {
+	top, err := profile.Toplevel(dir)
+	var out []runs.Info
+	for _, r := range all {
+		if (p != nil && r.Project == p.ID) || (err == nil && isSetup(r.Workflow) && profile.SameFolder(r.Worktree, top)) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 func (a *app) checkoutProfile(home string) (*profile.Profile, *doctor.Problem, error) {
 	top, err := profile.Toplevel(a.env.dir)
 	if err != nil {
