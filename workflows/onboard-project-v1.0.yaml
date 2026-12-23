@@ -75,6 +75,11 @@ steps:
       checks_after: "false"
     capture: researchp
 
+  # J1b.3: a move made while the run was stopped fails here, before
+  # the guard records HEAD, so switching back and resuming works.
+  - id: research-pinned-before
+    builtin: onboarding.check_base
+
   - id: research-guard-before
     builtin: guard.no_git_moves
     with:
@@ -82,9 +87,12 @@ steps:
       key: research
 
   # J1b.3: the agent reads the pinned base commit, which the guard
-  # records, so it fails a move while the agent works.
+  # records, so it fails a move while the agent works. A move here, after
+  # the guard recorded it, can only be fixed by abandoning and rerunning.
   - id: research-pinned
     builtin: onboarding.check_base
+    with:
+      guarded: "true"
 
   - id: research
     agent: designer
@@ -128,6 +136,11 @@ steps:
       checks_after: "false"
     capture: assessp
 
+  # J1b.3: a move made while the run was stopped fails here, before
+  # the guard records HEAD, so switching back and resuming works.
+  - id: assess-pinned-before
+    builtin: onboarding.check_base
+
   - id: assess-guard-before
     builtin: guard.no_git_moves
     with:
@@ -135,9 +148,12 @@ steps:
       key: assess
 
   # J1b.3: the agent reads the pinned base commit, which the guard
-  # records, so it fails a move while the agent works.
+  # records, so it fails a move while the agent works. A move here, after
+  # the guard recorded it, can only be fixed by abandoning and rerunning.
   - id: assess-pinned
     builtin: onboarding.check_base
+    with:
+      guarded: "true"
 
   - id: assess
     agent: designer
@@ -172,6 +188,11 @@ steps:
       checks_after: "false"
     capture: securityp
 
+  # J1b.3: a move made while the run was stopped fails here, before
+  # the guard records HEAD, so switching back and resuming works.
+  - id: security-pinned-before
+    builtin: onboarding.check_base
+
   - id: security-guard-before
     builtin: guard.no_git_moves
     with:
@@ -179,9 +200,12 @@ steps:
       key: security
 
   # J1b.3: the agent reads the pinned base commit, which the guard
-  # records, so it fails a move while the agent works.
+  # records, so it fails a move while the agent works. A move here, after
+  # the guard recorded it, can only be fixed by abandoning and rerunning.
   - id: security-pinned
     builtin: onboarding.check_base
+    with:
+      guarded: "true"
 
   - id: security
     agent: designer
@@ -230,6 +254,11 @@ steps:
           checks_after: "false"
         capture: briefp
 
+      # J1b.3: a move made while the run was stopped fails here, before
+      # the guard records HEAD, so switching back and resuming works.
+      - id: pinned-before
+        builtin: onboarding.check_base
+
       - id: guard-before
         builtin: guard.no_git_moves
         with:
@@ -237,9 +266,12 @@ steps:
           key: brief
 
       # J1b.3: the agent reads the pinned base commit, which the guard
-      # records, so it fails a move while the agent works.
+      # records, so it fails a move while the agent works. A move here, after
+      # the guard recorded it, can only be fixed by abandoning and rerunning.
       - id: pinned
         builtin: onboarding.check_base
+        with:
+          guarded: "true"
 
       - id: intake
         agent: designer
@@ -277,6 +309,11 @@ steps:
           checks_after: "false"
         capture: contractsp
 
+      # J1b.3: a move made while the run was stopped fails here, before
+      # the guard records HEAD, so switching back and resuming works.
+      - id: pinned-before
+        builtin: onboarding.check_base
+
       - id: guard-before
         builtin: guard.no_git_moves
         with:
@@ -284,9 +321,12 @@ steps:
           key: contracts
 
       # J1b.3: the agent reads the pinned base commit, which the guard
-      # records, so it fails a move while the agent works.
+      # records, so it fails a move while the agent works. A move here, after
+      # the guard recorded it, can only be fixed by abandoning and rerunning.
       - id: pinned
         builtin: onboarding.check_base
+        with:
+          guarded: "true"
 
       - id: contracts
         agent: designer
@@ -351,6 +391,11 @@ steps:
       checks_after: "false"
     capture: handoffp
 
+  # J1b.3: a move made while the run was stopped fails here, before
+  # the guard records HEAD, so switching back and resuming works.
+  - id: handoff-pinned-before
+    builtin: onboarding.check_base
+
   - id: handoff-guard-before
     builtin: guard.no_git_moves
     with:
@@ -358,9 +403,12 @@ steps:
       key: handoff
 
   # J1b.3: the agent reads the pinned base commit, which the guard
-  # records, so it fails a move while the agent works.
+  # records, so it fails a move while the agent works. A move here, after
+  # the guard recorded it, can only be fixed by abandoning and rerunning.
   - id: handoff-pinned
     builtin: onboarding.check_base
+    with:
+      guarded: "true"
 
   - id: handoff
     agent: designer

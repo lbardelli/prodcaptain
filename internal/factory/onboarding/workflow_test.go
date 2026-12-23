@@ -87,8 +87,22 @@ func readFile(t *testing.T, path string) string {
 
 func (f fixture) call(t *testing.T, name string) steps.Result {
 	t.Helper()
-	in := steps.Input{StepID: "s", WorkingDir: f.worktree, ProjectRoot: f.worktree, RunDir: f.runDir}
-	res, err := f.o.Builtins()[name](context.Background(), in)
+	return f.callWith(t, name, nil)
+}
+
+// callWith runs a built-in with the step's with: values. A name the
+// onboarding package doesn't have is looked up in the registry, as for
+// guard.no_git_moves.
+func (f fixture) callWith(t *testing.T, name string, with map[string]string) steps.Result {
+	t.Helper()
+	in := steps.Input{StepID: "s", WorkingDir: f.worktree, ProjectRoot: f.worktree, RunDir: f.runDir, With: with}
+	fn, ok := f.o.Builtins()[name]
+	if !ok {
+		if fn, ok = steps.Lookup(name); !ok {
+			t.Fatalf("no built-in %s", name)
+		}
+	}
+	res, err := fn(context.Background(), in)
 	if err != nil {
 		t.Fatalf("%s: %v", name, err)
 	}
@@ -414,11 +428,70 @@ func TestOnboardingStartPinsBase(t *testing.T) {
 	f.ok(t, UnchangedName)
 }
 
+// J1b.3: around an agent step, the check before its guard-before catches a
+// move made while the run was stopped, and its fix, switching back and
+// resuming, then passes the guard, the check after it and the agent's
+// guard-after. A move the guard already recorded is refused by the guarded
+// check after it with abandon and rerun, as switching back would trip the
+// guard.
+func TestOnboardingPinAroundTheAgentGuard(t *testing.T) {
+	t.Parallel()
+	guard.Register()
+	f := newFixture(t, "inception", nil)
+	pin := f.head(t)
+	f.ok(t, StartName)
+	before := map[string]string{"phase": "before", "key": "agent"}
+	after := map[string]string{"phase": "after", "key": "agent"}
+	guarded := map[string]string{"guarded": "true"}
+	pass := func(name string, with map[string]string) {
+		t.Helper()
+		if o := f.callWith(t, name, with).Outcome; o.Status != steps.StatusOK {
+			t.Fatalf("%s %v: %s: %s (next: %s)", name, with, o.Status, o.Reason, o.Next)
+		}
+	}
+	moveOrigin := func() {
+		t.Helper()
+		other := t.TempDir()
+		gittest.Git(t, other, "clone", "-q", f.remote, ".")
+		writeFile(t, filepath.Join(other, "n.txt"), f.head(t)+"\n")
+		gittest.Git(t, other, "add", "n.txt")
+		gittest.Git(t, other, "commit", "-q", "-m", "n")
+		gittest.Git(t, other, "push", "-q", "origin", "HEAD:main")
+		gittest.Git(t, f.worktree, "pull", "-q", "--ff-only")
+	}
+
+	// A pull while the run was stopped: the check before the guard fails,
+	// and its fix lets every step around the agent pass.
+	moveOrigin()
+	o := f.callWith(t, PinnedName, nil).Outcome
+	if o.Status != steps.StatusFailed || !strings.Contains(o.Next, "git switch --detach "+pin) || !strings.Contains(o.Next, "prodcaptain resume run-1") || strings.Contains(o.Next, "abandon") {
+		t.Fatalf("the check before the guard: %s: %s (next: %s); want it to fail with switch back and resume", o.Status, o.Reason, o.Next)
+	}
+	gittest.Git(t, f.worktree, "switch", "-q", "--detach", pin)
+	pass(PinnedName, nil)
+	pass(guard.NoGitMovesName, before)
+	pass(PinnedName, guarded)
+	pass(guard.NoGitMovesName, after)
+
+	// A move the guard recorded: switching back would trip the guard, so
+	// the guarded check names abandon and rerun.
+	gittest.Git(t, f.worktree, "switch", "-q", "main")
+	moveOrigin()
+	pass(guard.NoGitMovesName, before)
+	o = f.callWith(t, PinnedName, guarded).Outcome
+	if o.Status != steps.StatusFailed || !strings.Contains(o.Next, "git switch --detach "+pin) || !strings.Contains(o.Next, "prodcaptain abandon run-1") ||
+		!strings.Contains(o.Next, "prodcaptain rerun run-1") || strings.Contains(o.Next, "prodcaptain resume") {
+		t.Errorf("the check after the guard: %s: %s (next: %s); want it to fail with switch back, abandon and rerun", o.Status, o.Reason, o.Next)
+	}
+}
+
 // J1b.3: in the shipped workflow, every agent step, top-level or in a
-// group, starts right after onboarding.check_base, which comes right after
-// the agent's guard-before: the guard then records the pinned commit and
-// fails a move while the agent works. The journey builder is followed by
-// the check too, so the brief and the drafts start at the pin.
+// group, starts after onboarding.check_base, the agent's guard-before, then
+// onboarding.check_base with guarded: "true". The first check catches a move
+// made while the run was stopped, where switching back and resuming works;
+// the guard then records the pinned commit and fails a move while the agent
+// works. The journey builder is followed by the check too, so the brief and
+// the drafts start at the pin.
 func TestShippedAgentsStartAtThePin(t *testing.T) {
 	t.Parallel()
 	w := shipped(t)
@@ -430,12 +503,14 @@ func TestShippedAgentsStartAtThePin(t *testing.T) {
 			switch {
 			case s.Agent != "":
 				agents++
-				if i < 2 || list[i-1].Builtin != PinnedName || list[i-2].Builtin != guard.NoGitMovesName || list[i-2].With["phase"] != "before" {
-					t.Errorf("the agent step %s%s doesn't start right after %s, right after its guard-before", where, s.ID, PinnedName)
+				if i < 3 || list[i-1].Builtin != PinnedName || list[i-1].With["guarded"] != "true" ||
+					list[i-2].Builtin != guard.NoGitMovesName || list[i-2].With["phase"] != "before" ||
+					list[i-3].Builtin != PinnedName || list[i-3].With != nil {
+					t.Errorf("the agent step %s%s doesn't follow %s, its guard-before, then %s with guarded: \"true\"", where, s.ID, PinnedName, PinnedName)
 				}
 			case s.Workflow == "journey-builder-v1.0.yaml":
-				if i+1 >= len(list) || list[i+1].Builtin != PinnedName {
-					t.Errorf("the journey builder %s%s isn't followed by %s", where, s.ID, PinnedName)
+				if i+1 >= len(list) || list[i+1].Builtin != PinnedName || list[i+1].With != nil {
+					t.Errorf("the journey builder %s%s isn't followed by %s, unguarded", where, s.ID, PinnedName)
 				}
 			}
 		}

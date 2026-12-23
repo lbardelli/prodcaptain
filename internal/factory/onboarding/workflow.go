@@ -405,11 +405,32 @@ func (r *run) state() (State, error) {
 }
 
 // checkBase is onboarding.check_base (J1b.3): it fails unless the checkout
-// is still at the pinned base commit. The workflow runs it right after each
-// agent step's guard-before, so the guard records the pin and fails any move
-// while the agent works, and right after the journey builder.
+// is still at the pinned base commit. The workflow runs it right before each
+// agent step's guard-before, where a move made while the run was stopped is
+// fixed by switching back and resuming; right after that guard-before, with
+// guarded: "true", so the guard records the pin and fails any move while
+// the agent works; and right after the journey builder. After the guard
+// recorded a moved checkout, switching back trips the guard, so the guarded
+// check's fix is to abandon the run and run it again.
 func (r *run) checkBase() (steps.Result, error) {
-	if _, err := r.state(); err != nil {
+	guarded := r.in.With["guarded"]
+	if guarded != "" && guarded != "true" {
+		return steps.Result{}, fmt.Errorf("%s: guarded is %q, not \"true\" or empty", PinnedName, guarded)
+	}
+	if guarded == "" {
+		if _, err := r.state(); err != nil {
+			return steps.Result{}, err
+		}
+		return steps.Result{Outcome: steps.OK()}, nil
+	}
+	s, ok, err := ReadState(r.in.RunDir)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if !ok {
+		return steps.Result{}, fmt.Errorf("there is no onboarding record at %s: %s writes it first", r.statePath(), StartName)
+	}
+	if err := r.pinned(s, "bring the checkout back with `git switch --detach "+s.BaseGitSHA+"`; the agent's guard recorded the moved checkout, so "+r.in.AbandonThenRerun()); err != nil {
 		return steps.Result{}, err
 	}
 	return steps.Result{Outcome: steps.OK()}, nil
@@ -417,15 +438,20 @@ func (r *run) checkBase() (steps.Result, error) {
 
 // atBase fails unless the checkout's HEAD is at the base commit the record
 // pins: every agent of the run reads that revision, and the assessment and
-// the next actions name it (J1b.3).
+// the next actions name it (J1b.3). Its fix is to switch back and resume.
 func (r *run) atBase(s State) error {
+	return r.pinned(s, r.resume("bring the checkout back with `git switch --detach "+s.BaseGitSHA+"`"))
+}
+
+// pinned fails with the fix next unless the checkout's HEAD is at the base
+// commit the record s pins.
+func (r *run) pinned(s State, next string) error {
 	head, err := r.git().Run(r.ctx, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return err
 	}
 	if head = strings.TrimSpace(head); head != s.BaseGitSHA {
-		return fail(fmt.Sprintf("the checkout moved to %s since the run pinned the base commit %s: the assessment reads that revision", head, s.BaseGitSHA),
-			r.resume("bring the checkout back with `git switch --detach "+s.BaseGitSHA+"`"))
+		return fail(fmt.Sprintf("the checkout moved to %s since the run pinned the base commit %s: the assessment reads that revision", head, s.BaseGitSHA), next)
 	}
 	return nil
 }
