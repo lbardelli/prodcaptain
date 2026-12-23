@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,9 +15,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"prodcaptain/internal/doctor/doctortest"
 	"prodcaptain/internal/engine/audit"
+	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/factory/sandbox"
@@ -323,6 +328,68 @@ func TestDevelopIssue(t *testing.T) {
 		if !slices.ContainsFunc(writes, func(s string) bool { return strings.HasPrefix(s, w) }) {
 			t.Errorf("no write %q was recorded; writes:\n%s", w, strings.Join(writes, "\n"))
 		}
+	}
+}
+
+// J11.3: a develop-issue run blocked at its preflight on a cited ADR that
+// was never approved shows Review and approve 1 document as its main
+// action. That command approves the ADR at the contracts gate while the run
+// keeps its claim, and the run then continues on its own, to completion.
+func TestDevelopIssueContinuesAfterApproval(t *testing.T) {
+	t.Parallel()
+	d := newDelivery(t)
+	file := filepath.Join(d.envValue("PRODCAPTAIN_HOME"), "projects", "demo.json")
+	profileDoc, _ := os.ReadFile(file)
+	write(t, file, strings.Replace(string(profileDoc), `"docs": []`, `"docs": [{"role": "adr_dir", "path": "docs/adr/"}]`, 1), 0o600)
+	const adr = "docs/adr/ADR-001-old.md"
+	write(t, filepath.Join(d.worktree, adr), "# ADR-001: an old decision\n", 0o644)
+	d.git(t, "add", "docs")
+	d.git(t, "commit", "-q", "-m", "an old ADR")
+	d.git(t, "push", "-q", "origin", "main")
+	sum := sha256.Sum256([]byte("# ADR-001: an old decision\n"))
+	issue, _ := json.Marshal(map[string]any{"number": 8, "title": "Add a thing", "url": "https://github.com/o/r/issues/8", "labels": []any{},
+		"body": "Make a.txt say fixed.\n\n## Contract refs\n- adr_dir `" + adr + "` sha256:" + hex.EncodeToString(sum[:]) + "\n"})
+	d.gh.On(t, "issue view 8 --repo o/r --json", ghtest.Reply{Stdout: string(issue)})
+	d.phase(t, "implement", implementBroken+handoffDone("Made a.txt say it.", "[]"))
+	d.phase(t, "repair", repairFixed+handoffDone("Repaired the check.", "[]"))
+	d.phase(t, "remediate", remediate)
+
+	r := d.result(t, "run", "develop-issue", "issue=8", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, blocked, "preflight", adr+" is not approved", "prodcaptain run approve-contracts for="+r.ID)
+	n := d.nextStep(t, r.ID)
+	if n.Main == nil || n.Main.ID != "approve_contracts" || n.Main.Label != "Review and approve 1 document" {
+		t.Fatalf("next step %+v; want Review and approve 1 document", n)
+	}
+
+	a := d.result(t, "run", "approve-contracts", "for="+r.ID, "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", a.ID) })
+	want(t, a, string(model.ParkApproval), "gate", "", "prodcaptain approve")
+	listed, manifest := gateDocs(t, a)
+	if !slices.Equal(listed, []string{adr}) {
+		t.Errorf("the gate lists %v; want the blocking ADR alone", listed)
+	}
+	if owner := d.claimedBy(t); owner != r.ID {
+		t.Errorf("the worktree is claimed by %q while the approval waits; want the blocked run %s", owner, r.ID)
+	}
+	d.result(t, "approve", a.ID, "--sha256", manifest, "--wait")
+	want(t, d.result(t, "status", a.ID), runs.Completed, "", "", "")
+	c, ok, err := contract.ReadContinued(a.Dir)
+	if err != nil || !ok || !c.Continued || c.For != r.ID {
+		t.Fatalf("contract.continue recorded %+v (%v, %v); want run %s continued", c, ok, err, r.ID)
+	}
+
+	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(100 * time.Millisecond) {
+		if r = d.result(t, "status", r.ID); r.Status != runs.Running && r.Status != runs.Interrupted && r.Status != blocked {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run %s is still %s at %s after 2 minutes", r.ID, r.Status, r.Step)
+		}
+	}
+	want(t, r, runs.Completed, "", "", "")
+	if got := d.recorded(t, "phases"); got != "implement\nrepair\nremediate\n" {
+		t.Errorf("agent phases = %q; want the whole delivery after the approval", got)
 	}
 }
 

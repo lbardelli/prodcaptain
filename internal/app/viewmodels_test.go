@@ -52,7 +52,7 @@ const viewModels = "../../testdata/viewmodels"
 // names, each park kind, and a stopped and a failed run at an interactive
 // step, whose actions differ.
 var runStates = []string{
-	"running", "interrupted", "approval", "form", "terminal", "blocked", "quota",
+	"running", "interrupted", "approval", "form", "terminal", "blocked", "blocked-approvals", "quota",
 	"stopped", "stopped-terminal", "failed", "failed-terminal", "completed", "abandoned",
 }
 
@@ -394,6 +394,13 @@ func (w *viewWorld) setState(t *testing.T, name string, dir string, r runs.Run) 
 		park = &model.Park{Kind: model.ParkTerminal, Step: "discuss", Reason: "the step is interactive"}
 	case "blocked":
 		park = &model.Park{Kind: model.ParkBlocked, Step: "implement", Reason: "the implementer is blocked: the issue's contract changed", Next: "prodcaptain resume " + r.ID}
+	case "blocked-approvals":
+		// J11.3: blocked at the contract check on two documents an approval
+		// resolves, and on a cited file that is gone, which it doesn't.
+		park = &model.Park{Kind: model.ParkBlocked, Step: "contract",
+			Reason: "the cited contract docs/adr/ADR-001-old.md is not approved at its current revision; the cited contract docs/adr/ADR-002-old.md is not approved at its current revision; the cited contract docs/gone.md no longer exists",
+			Next:   "review and approve them with `prodcaptain run approve-contracts for=" + r.ID + "`, which then continues this run; restore docs/gone.md, then `prodcaptain resume " + r.ID + "`",
+			Data:   map[string]any{"v": 1, "approve": []any{"docs/adr/ADR-001-old.md", "docs/adr/ADR-002-old.md"}}}
 	case "quota":
 		park = &model.Park{Kind: model.ParkQuota, Step: "implement", Reason: "claude account 1 is out of quota until 2026-01-01 12:00", Next: "prodcaptain resume " + r.ID}
 	case "stopped":
@@ -587,6 +594,17 @@ func TestViewModelFixtures(t *testing.T) {
 	cited.vars = maps.Clone(w.vars)
 	cited.vars["PATH"] = w.toolsWith(t, "gh", citing)
 	got["home"] = w.normalize(t, cited.call(t, w.repo, "home"))
+	// The Contracts screen (J11.1), with an open issue citing the journeys
+	// document in its Contract refs, and one that cites none.
+	contractIssues := `[{"number": 7, "title": "Build the view models", "body": "## Contract refs\n- ` + "`docs/journeys.md`" + ` (J1.2)\n", "html_url": "https://github.com/example/sample/issues/7", "state": "open"},
+		{"number": 9, "title": "Elsewhere", "body": "J9.2", "html_url": "https://github.com/example/sample/issues/9", "state": "open"}]`
+	contractsGH := "#!/bin/sh\ncase \"$1 $*\" in\n" +
+		"'api api --include --paginate repos/example/sample/issues?state=open&per_page=100') printf '%s' '" + ghtest.Head("200 OK") + strings.ReplaceAll(contractIssues, "\n\t\t", " ") + "' ;;\n" +
+		"*) echo 'gh version 2.107.0' ;;\nesac\n"
+	contracts := shipped
+	contracts.vars = maps.Clone(w.vars)
+	contracts.vars["PATH"] = w.toolsWith(t, "gh", contractsGH)
+	got["contracts"] = w.normalize(t, contracts.call(t, w.repo, "contracts"))
 	// Home on a Mac without gh: the workflows that need it show the problem
 	// and its fix, and offer no run.
 	noGH := *w
@@ -1234,7 +1252,7 @@ func checkGraphFixture(t *testing.T, state string) {
 		} `json:"result"`
 	}
 	readFixture(t, "status-"+state, &d)
-	want := strings.TrimSuffix(state, "-terminal")
+	want := strings.TrimSuffix(strings.TrimSuffix(state, "-terminal"), "-approvals")
 	if d.V != Version || d.Error != nil || d.Result == nil || d.Result.Status != want || len(d.Result.Graph.Nodes) == 0 || len(d.Result.Graph.Edges) == 0 {
 		t.Errorf("status-%s.json is not a graph of a %s run: %+v", state, want, d)
 		return
@@ -1244,7 +1262,7 @@ func checkGraphFixture(t *testing.T, state string) {
 	wantActions := map[string][]string{
 		"running": {"stop"}, "interrupted": {"resume", "stop", "abandon"},
 		"approval": {"approve", "resume", "stop", "abandon"}, "form": {"answer", "resume", "stop", "abandon"},
-		"blocked": {"resume", "stop", "abandon"}, "quota": {"resume", "stop", "abandon"},
+		"blocked": {"resume", "stop", "abandon"}, "blocked-approvals": {"resume", "stop", "abandon"}, "quota": {"resume", "stop", "abandon"},
 		"terminal": {"resume", "stop", "abandon"}, "stopped": {"resume", "rerun", "abandon"}, "stopped-terminal": {"resume", "rerun", "abandon"},
 		"failed": {"resume", "rerun", "abandon"}, "failed-terminal": {"resume", "rerun", "abandon"},
 		"completed": {"rerun", "delete"}, "abandoned": {"rerun", "delete"},

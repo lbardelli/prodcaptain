@@ -88,6 +88,8 @@ export interface Api {
   openDoc(runId: string, path: string): Promise<'diff' | 'file'>;
   /** Opens the profile's user_journey document, as Home names it, and returns its path (J9.6). */
   openJourneysDocument(): Promise<string>;
+  /** Opens a contract document `contracts` lists as one to open, and returns its path (J11.1). */
+  openContract(path: string): Promise<string>;
   readonly onDidRefreshRun: vscode.Event<RunRefresh>;
   readonly onWatchLine: vscode.Event<WatchLine>;
   /** How many reads of `home --json` for the sidebar have started, and finished. */
@@ -139,6 +141,7 @@ class Shim implements Api {
       act: (r, folder) => this.act(r, folder),
       log: (m) => this.log(m),
       openDoc: async (runId, path) => void (await this.openDoc(runId, path)),
+      openContract: async (path) => void (await this.openContract(path)),
       hostCommand: (c) => this.hostCommand(c),
       bulk: (action, runs) => this.runsAction(action, runs),
       routed: (route) => this.sidebar.select(route),
@@ -205,6 +208,7 @@ class Shim implements Api {
       this.command('prodcaptain.openHome', () => this.open({ screen: 'home' })),
       this.command('prodcaptain.startRun', (workflow?: unknown) => this.startRun(workflow)),
       this.command('prodcaptain.openJourneys', () => this.open({ screen: 'journeys' })),
+      this.command('prodcaptain.openContracts', () => this.open({ screen: 'contracts' })),
       this.command('prodcaptain.openSettings', () => this.open({ screen: 'settings' })),
       this.command('prodcaptain.openRun', (runId?: unknown) => this.openRun(runId)),
       this.command('prodcaptain.refresh', () => this.hostCommand('refresh')),
@@ -612,6 +616,30 @@ class Shim implements Api {
   }
 
   /**
+   * Opens a contract document in the editor (J11.1): one that `contracts`
+   * lists now as one to open, inside the project's worktree, and no other.
+   */
+  async openContract(path: string): Promise<string> {
+    const env = await this.read(request('contracts'));
+    if (env.error) {
+      throw new CommandFailure(env.error.message);
+    }
+    const view = env.result as { project?: { worktree?: unknown }; documents?: { path?: unknown; open?: unknown }[] } | undefined;
+    const worktree = view?.project?.worktree;
+    const doc = view?.documents?.find((d) => d.path === path && d.open === true);
+    if (typeof worktree !== 'string' || !isAbsolute(worktree) || !doc) {
+      throw new Refusal(`the Contracts screen lists no document ${path} to open`);
+    }
+    const file = resolve(worktree, path);
+    const rel = relative(worktree, file);
+    if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
+      throw new Refusal(`the contract document ${path} is not inside the project's worktree`);
+    }
+    await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: false });
+    return file;
+  }
+
+  /**
    * A message of the sidebar, which the router checked: its navigation opens
    * the panel, its run actions run as the panel's do.
    */
@@ -638,6 +666,9 @@ class Shim implements Api {
         case 'open-doc':
           await this.openDoc(msg.runId, msg.path);
           return;
+        case 'open-contract':
+          await this.openContract(msg.path);
+          return;
         default:
           await post({ type: 'refused', message: `the sidebar sends no ${msg.type}` });
       }
@@ -648,13 +679,19 @@ class Shim implements Api {
     }
   }
 
-  /** After a run action from outside the panel: a deleted run's screen goes Home, a new journey-builder run opens (J9.1). */
+  /**
+   * After a run action from outside the panel: a deleted run's screen goes
+   * Home; a new journey-builder run opens on its screen (J9.1), and a new
+   * approve-contracts run, such as a blocked run's Review and approve, on the
+   * Contracts screen with its gate (J11.3).
+   */
   private afterRunAction(id: string, runId: string | undefined, env: Envelope): void {
     if (id === 'delete') {
       this.panel.runDeleted(runId);
     }
-    if ((id === 'run' || id === 'rerun') && env.run_id && startedScreen(env) === 'journeys') {
-      this.panel.show({ screen: 'journeys', runId: env.run_id });
+    const screen = startedScreen(env);
+    if ((id === 'run' || id === 'rerun') && env.run_id && screen !== 'run') {
+      this.panel.show({ screen, runId: env.run_id });
     }
   }
 

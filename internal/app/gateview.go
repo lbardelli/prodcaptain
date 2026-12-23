@@ -99,7 +99,7 @@ func gateViewOf(info runs.Info, allowed []action) *gateView {
 	}
 	ctx := context.Background()
 	if str(data, "since") == contract.SinceApproved {
-		// approve-journeys (J9.7): each changed document against its last
+		// approve-contracts (J9.7, J11.2): each changed document against its last
 		// approved revision, from its blob in git, not the manifest's base.
 		g.Line = "Read what changed since you last approved it. You approve exactly this version."
 		g.BaseGitSHA = ""

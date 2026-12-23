@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent } from 'react';
 import type { BulkAction, Envelope, Route, RunRow, SidebarMessage, VsCodeApi } from './protocol';
-import { ToneIcon } from './parts';
+import { contractsMain, ToneIcon } from './parts';
 import { errorText } from './App';
 
 /** The navigation: each item and the route it opens. Workflows opens Start a run. */
@@ -16,6 +16,7 @@ const NAV: [string, Route][] = [
   ['Home', { screen: 'home' }],
   ['Workflows', { screen: 'start' }],
   ['Journeys', { screen: 'journeys' }],
+  ['Contracts', { screen: 'contracts' }],
   ['Settings', { screen: 'settings' }],
 ];
 
@@ -73,9 +74,9 @@ export function Sidebar({ api }: { api: VsCodeApi }) {
   const chosen = [...selected].filter((id) => rows.some((r) => r.run_id === id));
   const navigate = (r: Route) => api.postMessage({ type: 'navigate', route: r });
   const open = (r: RunRow) => navigate({ screen: r.workflow === 'journey-builder' && r.display_status === 'waiting' ? 'journeys' : 'run', runId: r.run_id });
-  const act = (argv: string[]) => {
+  const act = (argv: string[], params?: Record<string, string>) => {
     setNotice('');
-    api.postMessage({ type: 'action', argv, id: nextId.current++ });
+    api.postMessage({ type: 'action', argv, ...(params ? { params } : {}), id: nextId.current++ });
   };
   const bulk = (action: BulkAction, runs: string[]) => {
     setMenu(undefined);
@@ -179,6 +180,12 @@ export function Sidebar({ api }: { api: VsCodeApi }) {
           <button key={label} aria-current={route?.screen === r.screen && route.runId === undefined ? 'page' : undefined} onClick={() => navigate(r)}>
             {label}
             {label === 'Home' && view && view.waiting > 0 ? <span className="pill pill-waiting">{view.waiting}</span> : null}
+            {label === 'Contracts' && view?.contracts && view.contracts.need > 0 ? (
+              // Not amber: nothing waits for the operator until a run needs the approval (J11.1).
+              <span className="pill pill-count" title={view.contracts.line}>
+                {view.contracts.need}
+              </span>
+            ) : null}
           </button>
         ))}
       </nav>
@@ -233,7 +240,7 @@ export function Sidebar({ api }: { api: VsCodeApi }) {
                     </span>
                     <span className="state">{r.state}</span>
                   </span>
-                  <Inline row={r} act={act} open={() => open(r)} />
+                  <Inline row={r} act={act} open={() => open(r)} navigate={navigate} />
                 </li>
               ))}
             </ul>
@@ -261,7 +268,7 @@ export function Sidebar({ api }: { api: VsCodeApi }) {
  * when that is the same action; a place (the documents, the question) opens
  * the run there.
  */
-function Inline({ row, act, open }: { row: RunRow; act: (argv: string[]) => void; open: () => void }) {
+function Inline({ row, act, open, navigate }: { row: RunRow; act: (argv: string[], params?: Record<string, string>) => void; open: () => void; navigate: (r: Route) => void }) {
   const main = row.next_step.main;
   if (row.display_status === 'waiting' && main) {
     const action = row.actions.find((a) => a.id === main.id);
@@ -271,6 +278,9 @@ function Inline({ row, act, open }: { row: RunRow; act: (argv: string[]) => void
         data-action={main.id}
         onClick={(e) => {
           e.stopPropagation();
+          if (contractsMain(main, act, navigate)) {
+            return;
+          }
           if (action) {
             act(action.argv);
           } else {

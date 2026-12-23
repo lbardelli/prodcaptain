@@ -74,13 +74,16 @@ func (r *run) changedSince(ctx context.Context, base string) ([]string, error) {
 // <run>/contract-manifest.json. In inception, the slug is the profile's ID,
 // the brief is the brief role's document, and every document must exist.
 //
-// With.only=user_journey writes the manifest of the journeys document alone
-// instead (manifestOnly, J9.7).
+// In inception, a setup's one gate approves the project's earlier ADRs too
+// (J1b.6), so the manifest lists every file under adr_dir, changed or not.
+//
+// With.chosen=true writes the manifest of chosen documents of an active
+// project instead (manifestChosen, J9.7, J11).
 //
 // Captures: manifest (its path), sha256, changed and unchanged.
 func (r *run) manifest(ctx context.Context) (steps.Result, error) {
-	if only := r.in.With["only"]; only != "" {
-		return r.manifestOnly(ctx, only)
+	if r.in.With["chosen"] == "true" {
+		return r.manifestChosen(ctx)
 	}
 	base := r.in.With["base_git_sha"]
 	if base == "" {
@@ -182,11 +185,27 @@ func (r *run) manifest(ctx context.Context) (steps.Result, error) {
 			return steps.Result{}, err
 		}
 	}
+	adrs := []string{}
 	for _, p := range changed {
 		if adr != "" && strings.HasPrefix(p, adr) {
-			if err := entry("adr_dir", p, nil, true); err != nil {
-				return steps.Result{}, err
+			adrs = append(adrs, p)
+		}
+	}
+	if adr != "" && r.project.Lifecycle == profile.LifecycleInception {
+		files, err := adrFiles(r.in.ProjectRoot, adr)
+		if err != nil {
+			return steps.Result{}, err
+		}
+		for _, p := range files {
+			if !slices.Contains(adrs, p) {
+				adrs = append(adrs, p)
 			}
+		}
+		slices.Sort(adrs)
+	}
+	for _, p := range adrs {
+		if err := entry("adr_dir", p, nil, slices.Contains(changed, p)); err != nil {
+			return steps.Result{}, err
 		}
 	}
 	data, err := json.MarshalIndent(m, "", "  ")

@@ -4,8 +4,9 @@
 // read-only, the selected step's details and the issues and pull requests
 // that cite it, open ones first and the closed and merged ones collapsed;
 // and the document's approval, with what it means and the main action Go
-// chose (J9.7). Review and approve starts an approve-journeys run, whose
-// contracts gate then shows here in place (JourneyReview). The builder shows
+// chose (J9.7). Review and approve starts an approve-contracts run on the
+// journeys document, whose contracts gate then shows here in place
+// (JourneyReview). The builder shows
 // a journey-builder run's question beside the journey graph, as `prodcaptain
 // status <run> --json --graph` gives them after each answer (J9.2, J9.3);
 // its question's buttons send only the answer action Go allows (J9.4,
@@ -16,7 +17,8 @@ import { Controls, Handle, Position, ReactFlow } from '@xyflow/react';
 import type { Node, NodeProps } from '@xyflow/react';
 import { FormPanel, FormPark } from './Form';
 import { place } from './layout';
-import { NextStepBar, StatusPill, usePending } from './parts';
+import { contractsMain, NextStepBar, StatusPill, usePending } from './parts';
+import { ApprovalReview } from './Contracts';
 import { ParkPanel, PullRequest, RunControls } from './Run';
 import type { Send } from './parts';
 import type { Host } from './App';
@@ -86,8 +88,8 @@ export function JourneysScreen({ view, send: post, host }: { view: HomeView; sen
 
 /**
  * The document's approval: its state, the sentence Go wrote for it, and the
- * one main action Go chose. Review and approve starts an approve-journeys
- * run, which then opens here; a run already waiting at a gate opens on the
+ * one main action Go chose. Review and approve starts an approve-contracts
+ * run on the journeys document, which then opens here; a run already waiting at a gate opens on the
  * screen Go names. Amber only when it is the operator's turn: a main action.
  */
 function ApprovalBar({ journeys, pending, send, navigate }: { journeys: HomeJourneys; pending: boolean; send: Send; navigate: Navigate }) {
@@ -99,13 +101,7 @@ function ApprovalBar({ journeys, pending, send, navigate }: { journeys: HomeJour
     tone: main ? 'attention' : approval.state === 'approved' ? 'done' : 'stopped',
     ...(main ? { main: { id: main.id, label: main.label, short: main.label } } : {}),
   };
-  const onMain = () => {
-    if (main?.argv) {
-      send(main.argv);
-    } else if (main?.run_id) {
-      navigate({ screen: main.screen === 'journeys' ? 'journeys' : 'run', runId: main.run_id });
-    }
-  };
+  const onMain = () => contractsMain(main, send, navigate);
   return (
     <div className={`journeys-approval approval-${approval.state}`} data-approval={approval.state}>
       <NextStepBar next={next} onMain={onMain} mainDisabled={pending && !!main?.argv} />
@@ -289,56 +285,23 @@ function CitationList({ list }: { list: Citation[] }) {
 }
 
 /**
- * An approve-journeys run on the Journeys screen (J9.7): its contracts gate
- * in place, with the journeys document alone, its diff and Approve; once it
- * passed, that the document is approved. The run's controls are above, as on
- * its own screen.
+ * An approve-contracts run started from the Journeys screen (J9.7): its
+ * contracts gate in place, with the journeys document alone, its diff and
+ * Approve; once it passed, that the document is approved.
  */
-export function JourneyReview({ view, send: post, host }: { view: RunView; send: Send; host: Host }) {
-  const [pending, send] = usePending(post);
-  const side = useRef<HTMLDivElement>(null);
-  const gate = view.park?.kind === 'approval' && view.gate !== undefined;
-  const parked = view.graph.nodes.find((n) => n.id === view.park?.step);
-  const main = view.next_step.main;
-  const mainAction = main ? view.allowed.find((a) => a.id === main.id) : undefined;
-  const onMain = () => {
-    if (mainAction) {
-      send(mainAction.argv);
-    } else if (main) {
-      side.current?.scrollIntoView?.({ block: 'nearest' });
-      side.current?.focus();
-    }
-  };
+export function JourneyReview({ view, send, host }: { view: RunView; send: Send; host: Host }) {
   return (
-    <div className="journey-review-screen">
-      <header className="run-header">
-        <div className="run-title">
-          <h1>Review the journeys</h1>
-          <StatusPill status={view.display_status} />
-        </div>
-        <RunControls view={view} pending={pending} send={send} />
-      </header>
-      <NextStepBar next={view.next_step} onMain={onMain} mainDisabled={pending && !!mainAction} />
-      <div className="page journey-review" ref={side} tabIndex={-1}>
-        {gate ? (
-          <ParkPanel view={view} main={parked?.main} pending={pending} send={send} host={host} />
-        ) : (
-          <p className="review-state">
-            {view.status === 'completed'
-              ? 'Approved: the journeys document is approved at this revision.'
-              : `The review is ${view.status}${view.reason ? `: ${view.reason}` : '.'}`}
-          </p>
-        )}
-        <p>
-          <button className="back-to-journeys" onClick={() => host.navigate({ screen: 'journeys' })}>
-            Back to the journeys
-          </button>{' '}
-          <button className="open-run" onClick={() => host.navigate({ screen: 'run', runId: view.run_id })}>
-            Open the run
-          </button>
-        </p>
-      </div>
-    </div>
+    <ApprovalReview
+      view={view}
+      send={send}
+      host={host}
+      title="Review the journeys"
+      className="journey-review"
+      back={{ screen: 'journeys' }}
+      backLabel="Back to the journeys"
+      backClass="back-to-journeys"
+      approved="Approved: the journeys document is approved at this revision."
+    />
   );
 }
 

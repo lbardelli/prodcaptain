@@ -19,7 +19,9 @@
 //   - contract.require_on_base: the plan, the manifest and its documents are
 //     on origin/<base> at their approved revisions;
 //   - gate.contracts: the one gate, which parks the run until the manifest is
-//     approved at its sha256 and HEAD (`prodcaptain approve`, Approve).
+//     approved at its sha256 and HEAD (`prodcaptain approve`, Approve);
+//   - contract.continue: after an approve-contracts run's gate, continues the
+//     run the approval unblocked (J11.3).
 package contract
 
 import (
@@ -97,6 +99,7 @@ func (c Checker) builtins() map[string]steps.Func {
 		RequireManifestName: c.step((*run).requireManifest),
 		RequireOnBaseName:   c.step((*run).requireOnBase),
 		GateName:            c.step((*run).gate),
+		ContinueName:        c.step((*run).continueRun),
 	}
 }
 
@@ -450,4 +453,36 @@ func Refs(body string) []Ref {
 		}
 	}
 	return refs
+}
+
+// citedRe is the first path in backticks of a Contract refs line.
+var citedRe = regexp.MustCompile("^\\s*[-*] .*?`([^`#]+)(#[^`]*)?`")
+
+// CitedPaths are the worktree paths an issue body's "## Contract refs"
+// section cites, each once, in order: the first path in backticks on each
+// list line, with or without a role, a section or a sha256, as planners and
+// people write them (J11.1). It reads more than Refs, which the contract
+// check needs exact; a path outside the worktree is left out.
+func CitedPaths(body string) []string {
+	var out []string
+	in := false
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		switch {
+		case strings.TrimRight(line, " \t") == "## Contract refs":
+			in = true
+			continue
+		case strings.HasPrefix(line, "## "):
+			in = false
+		}
+		if !in {
+			continue
+		}
+		if m := citedRe.FindStringSubmatch(line); m != nil {
+			if p, ok := localPath(strings.TrimSpace(m[1])); ok && !slices.Contains(out, p) {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
 }

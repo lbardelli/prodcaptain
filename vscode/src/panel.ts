@@ -31,6 +31,8 @@ export interface PanelHost {
   log(message: string): void;
   /** Opens a document the run's contracts gate lists, read again from prodcaptain. */
   openDoc?(runId: string, path: string): Promise<void>;
+  /** Opens a contract document the Contracts screen lists (J11.1). */
+  openContract?(path: string): Promise<void>;
   /** Carries out one of the shim's own commands. */
   hostCommand?(c: HostCommand): Promise<void>;
   /** An action on several selected runs. */
@@ -71,18 +73,23 @@ function startOf(r: Request): string | undefined {
   }
 }
 
-/** The workflows whose runs open on the Journeys screen. */
-const JOURNEYS_WORKFLOWS: readonly unknown[] = ['journey-builder', 'approve-journeys'];
-
 /**
  * The screen a run started from the extension opens on: a journey-builder
  * run on its Journey builder screen, where its first question shows beside
- * the journey graph (J9.1), and an approve-journeys run on the Journeys
- * screen, where its contracts gate shows in place (J9.7); any other run on
- * its canvas.
+ * the journey graph (J9.1); an approve-contracts run where its contracts
+ * gate shows in place, on the Journeys screen when it was started there
+ * (J9.7), else on the Contracts screen (J11.2, J11.3); any other run on its
+ * canvas.
  */
-export function startedScreen(envelope: Envelope): Screen {
-  return JOURNEYS_WORKFLOWS.includes((envelope.result as { workflow?: unknown } | undefined)?.workflow) ? 'journeys' : 'run';
+export function startedScreen(envelope: Envelope, from?: Route): Screen {
+  switch ((envelope.result as { workflow?: unknown } | undefined)?.workflow) {
+    case 'journey-builder':
+      return 'journeys';
+    case 'approve-contracts':
+      return from?.screen === 'journeys' ? 'journeys' : 'contracts';
+    default:
+      return 'run';
+  }
 }
 
 /** The id field of an outcome: the action's id, or nothing. */
@@ -207,12 +214,19 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
         await this.sendSnapshot();
         return;
       case 'open-doc':
+      case 'open-contract':
       case 'host':
       case 'bulk':
         try {
           const h = this.host;
           const done =
-            msg.type === 'open-doc' ? h.openDoc?.(msg.runId, msg.path) : msg.type === 'host' ? h.hostCommand?.(msg.command) : h.bulk?.(msg.action, msg.runs);
+            msg.type === 'open-doc'
+              ? h.openDoc?.(msg.runId, msg.path)
+              : msg.type === 'open-contract'
+                ? h.openContract?.(msg.path)
+                : msg.type === 'host'
+                  ? h.hostCommand?.(msg.command)
+                  : h.bulk?.(msg.action, msg.runs);
           if (done === undefined) {
             throw new Refusal(`this panel has no ${msg.type}`);
           }
@@ -249,7 +263,7 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
           // A new run opens on its screen, unless the operator has gone to
           // another screen meanwhile.
           if (start !== undefined && !envelope.error && envelope.run_id && this.route === from) {
-            this.route = parseRoute({ screen: startedScreen(envelope), runId: envelope.run_id });
+            this.route = parseRoute({ screen: startedScreen(envelope, from), runId: envelope.run_id });
           }
         } catch (e) {
           await this.post({ type: 'failed', message: (e as Error).message, ...withId(msg.id) });

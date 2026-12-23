@@ -333,19 +333,19 @@ func (a *app) runStart(home string, f runFlags) (any, error) {
 }
 
 // refuseWorkflow refuses to start a run of spec's workflow that its state
-// rules out before anything is written: approve-journeys, in the cases the
-// Journeys screen doesn't offer it (J9.7). replaces is the run a rerun
-// replaces, which runs.Rerun abandons, so it is no other run under way; ""
-// for a new run.
+// rules out before anything is written: approve-contracts, in the cases the
+// app doesn't offer it (J9.7, J11). replaces is the run a rerun replaces,
+// which runs.Rerun abandons, so it is no other run under way; "" for a new
+// run.
 func (a *app) refuseWorkflow(home string, spec runs.Spec, replaces string) error {
-	if spec.Workflow != approveJourneys {
+	if spec.Workflow != approveContracts {
 		return nil
 	}
 	p, err := profile.Load(home, spec.Project)
 	if err != nil {
 		return profileError(err)
 	}
-	return a.refuseApproveJourneys(home, p, replaces)
+	return a.refuseApproveContracts(home, p, spec.Params, replaces)
 }
 
 // startedRun is the result of run and rerun: the new run, and the warnings
@@ -380,7 +380,7 @@ func (a *app) rerun(home, dir string, launch runs.LaunchOptions) (runs.Info, err
 		// that project's, on its Home, in this run's checkout.
 		return runs.Info{}, errf(KindInvalidInput, "the project id %q is now the profile of the checkout %s, not of this run's checkout %s: start %s again in %s with another id=<project id>", old.Project, spec.Worktree, old.Worktree, old.Workflow, old.Worktree)
 	}
-	spec.Workflow = old.Workflow
+	spec.Workflow, spec.Params = old.Workflow, old.Params
 	if err := a.refuseWorkflow(home, spec, old.ID); err != nil {
 		return runs.Info{}, err
 	}
@@ -573,7 +573,9 @@ func (a *app) runList(home string, statuses []string) (any, error) {
 	out := make([]listedRun, 0, len(list))
 	for _, i := range list {
 		a.text("%s  %-11s %s (%s)%s", i.ID, i.Status, i.Workflow, i.Project, atStep(i))
-		row := rowOf(i, rowFacts(i))
+		f := rowFacts(i)
+		f.lead = leadOf(i, f.approve, all)
+		row := rowOf(i, f)
 		out = append(out, listedRun{Info: i, Title: row.Title, DisplayStatus: row.DisplayStatus, State: row.State, NextStep: row.NextStep})
 	}
 	return out, nil

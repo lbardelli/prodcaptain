@@ -21,6 +21,7 @@ import (
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/runner"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/design"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/intake"
@@ -66,6 +67,9 @@ type graphView struct {
 	// NextActions are the actions a completed onboarding hands off to, the
 	// next-step bar's main action first (J1b.6, J1b.8).
 	NextActions []nextAction `json:"next_actions,omitempty"`
+	// Continued is what an approve-contracts run's contract.continue did for
+	// the blocked run it named (J11.3).
+	Continued *contract.Continued `json:"continued,omitempty"`
 }
 
 // runVariable is one captured value: a string, a list, or a map of strings.
@@ -184,18 +188,39 @@ func (a *app) graphView(view runView, dir string, state model.RunState, journeyG
 	completed, err := audit.LatestRunCompleted(bytes.NewReader(log))
 	ended := view.Status == runs.Completed || view.Status == runs.Abandoned || err == nil && completed
 	rerunActions(&g, dir, view, state, ended)
-	describeGraph(&g)
+	var all []runs.Info
+	if home, err := a.home(); err == nil {
+		all, _ = runs.List(home)
+	}
+	describeGraph(&g, all)
 	for _, n := range g.Graph.Nodes {
 		a.text("  %-9s %s", n.State, n.ID)
 	}
 	return g, nil
 }
 
+// approvable are the contract documents whose approval would unblock the
+// run, while it is blocked on them (J11.3).
+func approvable(info runs.Info) []string {
+	if info.Status != string(model.ParkBlocked) {
+		return nil
+	}
+	return contract.Approvable(info.Park)
+}
+
 // describeGraph adds what the design system shows of the run to its graph:
 // each step's number and card, the parked step's main action, the run's
-// display status and next step, and the gate it waits at.
-func describeGraph(g *graphView) {
-	f := runFacts{stepLabel: g.Step, summary: g.Summary, next: runNext(g.Info)}
+// display status and next step, and the gate it waits at. all are the runs
+// ProdCaptain knows, among which a run blocked on approvals finds the one that
+// already approves them.
+func describeGraph(g *graphView, all []runs.Info) {
+	f := runFacts{stepLabel: g.Step, summary: g.Summary, next: runNext(g.Info), approve: approvable(g.Info)}
+	f.lead = leadOf(g.Info, f.approve, all)
+	if g.Workflow == approveContracts && g.Dir != "" {
+		if c, ok, err := contract.ReadContinued(g.Dir); err == nil && ok {
+			g.Continued = &c
+		}
+	}
 	g.NextActions = f.next
 	containers := stepFacts(&g.Graph, g.Step, &f)
 	f.handoff = handoffFactsOf(g.Info, &g.Graph)
@@ -282,7 +307,7 @@ func stepFacts(g *runGraph, step string, f *runFacts) map[string]bool {
 // sidebar, in runs and on its own screen. An ended run's row names no step;
 // one whose graph can't be read names its step by its path, as the CLI does.
 func rowFacts(info runs.Info) runFacts {
-	f := runFacts{stepLabel: info.Step, summary: runSummary(info), next: runNext(info)}
+	f := runFacts{stepLabel: info.Step, summary: runSummary(info), next: runNext(info), approve: approvable(info)}
 	if info.Status == string(model.ParkApproval) {
 		f.gateDocs = len(gateParkDocs(info.Park))
 	}

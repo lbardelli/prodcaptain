@@ -99,6 +99,8 @@ input, select, textarea {
 .pill-completed { background: var(--pc-accent-soft); color: var(--pc-accent); }
 .pill-failed { background: var(--pc-danger-soft); color: var(--pc-danger); border-color: var(--pc-danger); }
 .pill-stopped, .pill-abandoned { color: var(--pc-text-quiet); border-color: var(--pc-line); }
+/* A count that waits for no one, as the Contracts navigation's (J11.1): never amber. */
+.pill-count { color: var(--pc-text-quiet); border-color: var(--pc-line); }
 
 /* Status icons. */
 .icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; font-weight: 700; }
@@ -230,6 +232,15 @@ input, select, textarea {
 .mark-skipped { color: var(--pc-text-quiet); }
 .problem-message, .problem-fix { display: block; }
 .drift { display: flex; align-items: center; gap: var(--pc-space-3); }
+.contracts-need { display: flex; align-items: center; gap: var(--pc-space-3); }
+
+/* Contracts (J11.1, J11.2): each document's state pill is quiet, as nothing waits for the operator here. */
+.contract-doc .pill { color: var(--pc-text-quiet); border-color: var(--pc-line); }
+.contract-doc .pill.approval-approved { background: var(--pc-accent-soft); color: var(--pc-accent); border-color: transparent; }
+.contract-doc .row-main strong { overflow-wrap: anywhere; }
+.contract-doc .checkbox-space { flex: none; width: 13px; }
+.contracts-selection { margin-bottom: var(--pc-space-3); }
+.citations-problem, .continued { margin-bottom: var(--pc-space-3); }
 
 /* Settings. */
 .setting { display: flex; gap: var(--pc-space-2); align-items: center; margin: var(--pc-space-1) 0; }

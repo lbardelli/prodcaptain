@@ -144,13 +144,27 @@ func TestPreflightRunChecks(t *testing.T) {
 		WorkingDir: root, ProjectRoot: root, RunDir: runDir}
 
 	// The cited revision, unchanged, still needs its approval, though the
-	// profile does not set require_contract_approval (J3.1).
+	// profile does not set require_contract_approval (J3.1). A file the
+	// profile doesn't list is no document approve-contracts approves: its fix
+	// is a design run's gate.
 	profileDoc(`{"id": "t", "command": "true", "required": true, "timeout_s": 60}`)
 	res, err := pre(context.Background(), in)
 	if err != nil || res.Outcome.Status != steps.StatusBlocked ||
 		!strings.Contains(res.Outcome.Reason, "contracts.approved: the cited contract docs/arch.md is not approved at its current revision") ||
 		!strings.Contains(res.Outcome.Next, "contracts gate") || strings.Contains(res.Outcome.Reason, RequiredChecksCheck) {
 		t.Fatalf("an unchanged, unapproved contract: %+v, %v; want blocked by contracts.approved alone, with the approval as its fix", res, err)
+	}
+	if rep, _ := res.Output.(Report); len(rep.Approve) != 0 {
+		t.Errorf("approvable %v; want none for a file the profile doesn't list", rep.Approve)
+	}
+	// Listed as the architecture, it is: the report records it apart from
+	// other problems, and the fix is the command that approves it (J11.3).
+	write(t, e.Home, map[string]string{"projects/demo.json": `{"version": 1, "id": "demo", "worktree": ` + strconv.Quote(root) +
+		`, "context": {"docs": [{"role": "architecture", "path": "docs/arch.md"}]}, "github": {"repo": "o/r", "base_branch": "main"}, "checks": [{"id": "t", "command": "true", "required": true, "timeout_s": 60}]}`})
+	res, err = pre(context.Background(), in)
+	if rep, _ := res.Output.(Report); err != nil || res.Outcome.Status != steps.StatusBlocked || !slices.Equal(rep.Approve, []string{"docs/arch.md"}) ||
+		!strings.Contains(res.Outcome.Next, "`prodcaptain run approve-contracts for=run-1`") || strings.Count(res.Outcome.Next, "approve-contracts") != 1 {
+		t.Fatalf("an unapproved architecture: %+v (output %+v), %v; want it approvable, with approve-contracts as the fix", res.Outcome, res.Output, err)
 	}
 	approve(t, e.Home, root, "docs/arch.md")
 

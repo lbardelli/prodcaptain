@@ -629,7 +629,7 @@ describe('extension against a real prodcaptain', function () {
   it('goes back to Home from the screen of a run prodcaptain no longer finds, deleted from a terminal or gone any other way', async () => {
     const a = await api();
     await a.ready();
-    for (const screen of ['run', 'journeys'] as const) {
+    for (const screen of ['run', 'journeys', 'contracts'] as const) {
       await a.panel.handleMessage({ type: 'navigate', route: { screen, runId: '20990101-000000-abcdef' } });
       assert.deepEqual(a.panel.current, { screen: 'home' }, `the ${screen} screen of a missing run`);
       const last = a.panel.posted.at(-1);
@@ -637,7 +637,7 @@ describe('extension against a real prodcaptain', function () {
     }
   });
 
-  it("opens a started run on its canvas, a started journey-builder run on its Journey builder screen (J9.1), and an approve-journeys run on the Journeys screen, where its gate shows in place (J9.7)", async () => {
+  it("opens a started run on its canvas, a started journey-builder run on its Journey builder screen (J9.1), and an approve-contracts run where its gate shows in place: on Journeys when started there (J9.7), else on Contracts (J11.2, J11.3)", async () => {
     const p = new PanelManager(vscode.Uri.file(process.cwd()), {
       read: () => Promise.resolve({ v: 1, result: {} }),
       act: (r) => Promise.resolve({ v: 1, run_id: `r-${r.values.workflow}`, result: { run_id: `r-${r.values.workflow}`, workflow: r.values.workflow } }),
@@ -650,8 +650,39 @@ describe('extension against a real prodcaptain', function () {
     assert.deepEqual(p.current, { screen: 'journeys', runId: 'r-journey-builder' });
     // Review and approve, the Journeys screen's main action.
     await p.handleMessage({ type: 'navigate', route: { screen: 'journeys' } });
-    await p.handleMessage({ type: 'action', argv: ['run', 'approve-journeys'], id: 3 });
-    assert.deepEqual(p.current, { screen: 'journeys', runId: 'r-approve-journeys' });
+    await p.handleMessage({ type: 'action', argv: ['run', 'approve-contracts'], params: { documents: 'docs/journeys.md' }, id: 3 });
+    assert.deepEqual(p.current, { screen: 'journeys', runId: 'r-approve-contracts' });
+    // Review and approve on the Contracts screen, and a blocked run's on its own screen.
+    for (const [from, params] of [
+      [{ screen: 'contracts' }, { documents: 'docs/adr/ADR-001.md' }],
+      [{ screen: 'run', runId: 'r-blocked' }, { for: 'r-blocked' }],
+    ] as const) {
+      await p.handleMessage({ type: 'navigate', route: from });
+      await p.handleMessage({ type: 'action', argv: ['run', 'approve-contracts'], params, id: 4 });
+      assert.deepEqual(p.current, { screen: 'contracts', runId: 'r-approve-contracts' }, JSON.stringify(from));
+    }
+  });
+
+  it('opens Contracts from the command palette, and a contract document it lists to open, and nothing else (J11.1)', async () => {
+    const a = await api();
+    await a.ready();
+    await vscode.commands.executeCommand('prodcaptain.openContracts');
+    assert.deepEqual(a.panel.current, { screen: 'contracts' });
+    const read = (a as unknown as { read: (r: Request) => Promise<Envelope> }).read;
+    const contracts = (documents: unknown[]) => () => Promise.resolve({ v: 1, result: { project: { worktree: process.cwd() }, documents } });
+    try {
+      (a as unknown as { read: unknown }).read = contracts([{ path: 'package.json', open: true }, { path: 'README.md', open: false }, { path: '../outside.md', open: true }]);
+      const file = vscode.Uri.file(`${process.cwd()}/package.json`).fsPath;
+      assert.equal(await a.openContract('package.json'), file);
+      const tab = await until(() => vscode.window.tabGroups.activeTabGroup.activeTab?.input as vscode.TabInputText | undefined);
+      assert.equal(tab instanceof vscode.TabInputText && tab.uri.fsPath === file, true, 'the document in the editor');
+      await assert.rejects(a.openContract('README.md'), /lists no document README.md to open/);
+      await assert.rejects(a.openContract('tsconfig.json'), /lists no document tsconfig.json/);
+      await assert.rejects(a.openContract('../outside.md'), /not inside the project's worktree/);
+    } finally {
+      (a as unknown as { read: unknown }).read = read;
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    }
   });
 
   for (const [command, one, another] of [

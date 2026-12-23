@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -66,6 +67,9 @@ type Problem struct {
 	// Label is the words of Action's button, when a plain Fix it would not
 	// say what it does.
 	Label string `json:"label,omitempty"`
+	// Approve is the contract document whose approval at its current
+	// revision fixes the problem (J11.3), as contracts.approved finds it.
+	Approve string `json:"approve,omitempty"`
 }
 
 // commandProblem is a problem whose fix is the prodcaptain command args, which
@@ -174,6 +178,10 @@ type Report struct {
 	Checks   []Result `json:"checks"`
 	Problems int      `json:"problems"`
 	Warnings int      `json:"warnings"`
+	// Approve are the contract documents whose approval fixes a problem,
+	// each once: a blocked run's park carries them, apart from the other
+	// problems (J11.3).
+	Approve []string `json:"approve,omitempty"`
 }
 
 // Prerequisites runs a workflow's prerequisites at run start, before the run
@@ -250,6 +258,11 @@ func newReport(results []Result) Report {
 		switch res.Status {
 		case StatusProblem:
 			rep.Problems += len(res.Problems)
+			for _, p := range res.Problems {
+				if p.Approve != "" && !slices.Contains(rep.Approve, p.Approve) {
+					rep.Approve = append(rep.Approve, p.Approve)
+				}
+			}
 		case StatusWarning:
 			rep.Warnings += len(res.Problems)
 		}

@@ -61,6 +61,11 @@
         "category": "ProdCaptain"
       },
       {
+        "command": "prodcaptain.openContracts",
+        "title": "Open Contracts",
+        "category": "ProdCaptain"
+      },
+      {
         "command": "prodcaptain.openSettings",
         "title": "Open Settings",
         "category": "ProdCaptain"

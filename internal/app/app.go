@@ -98,6 +98,7 @@ const usage = `usage:
   prodcaptain version [--json]
   prodcaptain doctor [--leak-check] [--json]
   prodcaptain home [--readiness] [--json]   (the project of this checkout: its progress, journeys, workflows and sidebar; --readiness adds the sign-in checks)
+  prodcaptain contracts [--json]   (the contract documents and ADRs of this checkout's project, each with its approval state and the open issues citing it)
   prodcaptain pick issues|prs|milestones [--json]   (the open ones of this checkout's repository, through gh)
   prodcaptain install-cli [claude|codex] [--prune] [--json]   (installs the pinned agent CLIs into ~/.prodcaptain/cli)
   prodcaptain account status [<provider> [<n>]] [--json]   (each account's sign-in, as its CLI reports it)
@@ -265,6 +266,8 @@ func (a *app) dispatch(args []string) (any, error) {
 		switch args[0] {
 		case "home":
 			return a.homeCommand(args[1:])
+		case "contracts":
+			return a.contractsCommand(args[1:])
 		case "pick":
 			return a.pick(args[1:])
 		case "step":

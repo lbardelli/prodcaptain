@@ -1,0 +1,51 @@
+{
+  "v": 1,
+  "result": {
+    "project": {
+      "id": "sample",
+      "worktree": "/fixture/sample",
+      "repo": "example/sample",
+      "base_branch": "main"
+    },
+    "lifecycle": "active",
+    "line": "1 contract document needs approval. A run whose issue cites it stops until you approve it. Run run-approval (Develop an issue) already reviews some of them: approve them there.",
+    "documents": [
+      {
+        "role": "user_journey",
+        "path": "docs/journeys.md",
+        "sha256": "bd6ee7e43a8ec6a538910685d47b45b99cc7eb7adf42295558bb34eec782c00b",
+        "state": "not_approved",
+        "approval": {
+          "state": "not_approved",
+          "sha256": "bd6ee7e43a8ec6a538910685d47b45b99cc7eb7adf42295558bb34eec782c00b",
+          "line": "Run run-approval (Develop an issue) waits at its contracts gate, which approves this document with the others it lists: approve it there.",
+          "main": {
+            "id": "open_gate",
+            "label": "Open its gate",
+            "run_id": "run-approval",
+            "screen": "run"
+          }
+        },
+        "cited_by": [
+          {
+            "kind": "issue",
+            "number": 7,
+            "title": "Build the view models",
+            "url": "https://github.com/example/sample/issues/7",
+            "state": "open",
+            "ids": []
+          }
+        ],
+        "selectable": false,
+        "open": true
+      }
+    ],
+    "need": 1,
+    "main": {
+      "id": "open_gate",
+      "label": "Open its gate",
+      "run_id": "run-approval",
+      "screen": "run"
+    }
+  }
+}

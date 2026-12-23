@@ -1,6 +1,8 @@
 package factory_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -78,7 +80,59 @@ echo '# ADR-001: one CLI' > docs/adr/ADR-001-one-cli.md
 echo '# Contract changes: drafted' > "$out"
 `+handoffFromPrompt)
 	d.designer(t, `{"question": "Who uses the product?", "suggestions": ["Operator: runs the tool"], "draft": null}`)
-	d.gh.On(t, "issue view 9 --repo o/r", ghtest.Reply{Stdout: `{"number":9,"title":"Export as CSV","state":"OPEN"}`})
+	d.citing(t)
+}
+
+// citing makes issue 9 cite paths, each at its current revision, in its
+// Contract refs section, as contract.check reads it. The first call wins:
+// call it before onboardingPhases to cite something.
+func (d delivery) citing(t *testing.T, paths ...string) {
+	t.Helper()
+	body := "Export the list as CSV.\n"
+	if len(paths) > 0 {
+		body += "\n## Contract refs\n"
+		for _, p := range paths {
+			data, err := os.ReadFile(filepath.Join(d.worktree, p))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sum := sha256.Sum256(data)
+			body += "- adr_dir `" + p + "` sha256:" + hex.EncodeToString(sum[:]) + "\n"
+		}
+	}
+	issue, _ := json.Marshal(map[string]any{"number": 9, "title": "Export as CSV", "state": "OPEN", "body": body, "url": "https://github.com/o/r/issues/9", "labels": []any{}})
+	d.gh.On(t, "issue view 9 --repo o/r", ghtest.Reply{Stdout: string(issue)})
+}
+
+// approvals are the project's recorded approvals of the contracts gate.
+func (d delivery) approvals(t *testing.T) []string {
+	t.Helper()
+	records, err := filepath.Glob(filepath.Join(d.envValue("PRODCAPTAIN_HOME"), "approvals", "demo", "*.contracts.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return records
+}
+
+// gateDocs are the paths the contracts gate run r waits at lists, and its
+// manifest's sha256.
+func gateDocs(t *testing.T, r result) ([]string, string) {
+	t.Helper()
+	data, _ := json.Marshal(r.Park.Data)
+	var park struct {
+		ManifestSHA256 string `json:"manifest_sha256"`
+		Docs           []struct {
+			Path string `json:"path"`
+		} `json:"docs"`
+	}
+	if err := json.Unmarshal(data, &park); err != nil {
+		t.Fatal(err)
+	}
+	var listed []string
+	for _, doc := range park.Docs {
+		listed = append(listed, doc.Path)
+	}
+	return listed, park.ManifestSHA256
 }
 
 // handoffsFromPrompts checks that n agents wrote their handoff from their
@@ -125,7 +179,14 @@ func TestOnboarding(t *testing.T) {
 	}
 	home := d.envValue("PRODCAPTAIN_HOME")
 	write(t, filepath.Join(home, "config.json"), `{"roles": {"reviewer": {"cli": "claude"}}}`, 0o600)
+	// An ADR the project already had, which no draft changes, and which the
+	// chosen issue cites (J1b.6, J1b.8).
+	write(t, filepath.Join(d.worktree, "docs/adr/ADR-000-old.md"), "# ADR-000: an old decision\n", 0o644)
+	d.git(t, "add", "docs")
+	d.git(t, "commit", "-q", "-m", "an old ADR")
+	d.git(t, "push", "-q", d.remote, "main")
 	base := strings.TrimSpace(d.git(t, "rev-parse", "HEAD"))
+	d.citing(t, "docs/adr/ADR-000-old.md")
 	d.onboardingPhases(t)
 
 	r := d.result(t, "run", "onboard-project", "id=demo", "--wait")
@@ -155,32 +216,25 @@ func TestOnboarding(t *testing.T) {
 	want(t, r, string(model.ParkTerminal), "drafts/contracts", "is interactive", "--attach")
 	r = d.attach(t, r)
 
-	// The one gate lists the contract documents, the journeys included.
+	// The one gate lists the contract documents, the journeys and the old
+	// ADR included.
 	want(t, r, string(model.ParkApproval), "approval/gate", "", "prodcaptain approve")
-	data, _ := json.Marshal(r.Park.Data)
-	var park struct {
-		ManifestSHA256 string `json:"manifest_sha256"`
-		Docs           []struct {
-			Path string `json:"path"`
-		} `json:"docs"`
-	}
-	if err := json.Unmarshal(data, &park); err != nil {
-		t.Fatal(err)
-	}
-	var listed []string
-	for _, doc := range park.Docs {
-		listed = append(listed, doc.Path)
-	}
-	for _, p := range []string{"docs/brief.md", "docs/journeys.md", "docs/architecture.md", "docs/adr/ADR-001-one-cli.md"} {
+	listed, sum := gateDocs(t, r)
+	for _, p := range []string{"docs/brief.md", "docs/journeys.md", "docs/architecture.md", "docs/adr/ADR-001-one-cli.md", "docs/adr/ADR-000-old.md"} {
 		if !slices.Contains(listed, p) {
 			t.Errorf("the gate lists %v; want %s among them", listed, p)
 		}
 	}
-	d.result(t, "approve", r.ID, "--sha256", park.ManifestSHA256, "--wait")
+	d.result(t, "approve", r.ID, "--sha256", sum, "--wait")
 	r = d.result(t, "status", r.ID)
 	want(t, r, string(model.ParkTerminal), "handoff", "is interactive", "--attach")
+	// The issue cites the old ADR, which the setup's gate approved: the
+	// hand-off opens no second gate, and the setup has one approval.
 	r = d.attach(t, r)
 	want(t, r, runs.Completed, "", "", "")
+	if got := d.approvals(t); len(got) != 1 {
+		t.Errorf("the setup recorded %d approvals (%v); want one", len(got), got)
+	}
 
 	const phases = "implement\ninteractive onboard-project\ninteractive security-baseline\ninteractive project-intake\ninteractive contract-doc-update\ninteractive onboard-project\n"
 	if got := d.recorded(t, "phases"); got != phases {
@@ -285,5 +339,83 @@ func TestOnboardingReassessesActiveProject(t *testing.T) {
 	}
 	if writes, _ := d.writes(t, r); len(writes) > 0 {
 		t.Errorf("the reassessment wrote to git or GitHub:\n%s", strings.Join(writes, "\n"))
+	}
+}
+
+// J1b.8, J11.2: a reassessment whose chosen issue cites an ADR never
+// approved, unchanged since the base branch, opens the contracts gate with
+// that ADR alone before it ends, and offers Develop issue only once it is
+// approved; it edits no contract document. develop-issue then passes its
+// preflight. A second reassessment, everything it cites approved, opens no
+// gate.
+func TestOnboardingHandoffApprovesCitedContracts(t *testing.T) {
+	t.Parallel()
+	d := newOnboarding(t)
+	home := d.envValue("PRODCAPTAIN_HOME")
+	w, _ := json.Marshal(d.worktree)
+	write(t, filepath.Join(home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
+  "context": {"docs": [{"role": "brief", "path": "docs/brief.md"}, {"role": "user_journey", "path": "docs/journeys.md"},
+    {"role": "architecture", "path": "docs/architecture.md"}, {"role": "adr_dir", "path": "docs/adr/"}]},
+  "github": {"repo": "o/r", "base_branch": "main"},
+  "checks": [{"id": "says-fixed", "command": "grep -q fixed a.txt", "required": true, "timeout_s": 60}]}`, 0o600)
+	for p, text := range map[string]string{"docs/brief.md": "# Brief\n", "docs/journeys.md": "# Journeys\n", "docs/architecture.md": "# Architecture\n",
+		"docs/adr/ADR-001-go.md": "# ADR-001\n", "docs/adr/ADR-002-cli.md": "# ADR-002\n"} {
+		write(t, filepath.Join(d.worktree, p), text, 0o644)
+	}
+	d.git(t, "add", "-A")
+	d.git(t, "commit", "-q", "-m", "docs")
+	d.git(t, "push", "-q", d.remote, "main")
+	base := strings.TrimSpace(d.git(t, "rev-parse", "HEAD"))
+	d.citing(t, "docs/adr/ADR-001-go.md")
+	d.onboardingPhases(t)
+
+	reassess := func() result {
+		t.Helper()
+		r := d.result(t, "run", "onboard-project", "--wait")
+		t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+		for _, step := range []string{"assess", "security", "handoff"} {
+			want(t, r, string(model.ParkTerminal), step, "is interactive", "--attach")
+			r = d.attach(t, r)
+		}
+		return r
+	}
+	r := reassess()
+	want(t, r, string(model.ParkApproval), "cited/approval/gate", "", "prodcaptain approve")
+	listed, sum := gateDocs(t, r)
+	if !slices.Equal(listed, []string{"docs/adr/ADR-001-go.md"}) {
+		t.Errorf("the hand-off's gate lists %v; want the cited ADR alone", listed)
+	}
+	if _, ok, _ := onboarding.ReadNext(r.Dir); ok {
+		t.Error("the run offered its next actions before the cited ADR was approved")
+	}
+	d.result(t, "approve", r.ID, "--sha256", sum, "--wait")
+	r = d.result(t, "status", r.ID)
+	want(t, r, runs.Completed, "", "", "")
+	if got := nextActions(t, r); len(got) == 0 || got[0] != `develop-issue {"issue":"9"}` {
+		t.Errorf("next actions %v; want Develop issue #9 first", got)
+	}
+	if out := d.git(t, "status", "--porcelain"); out != "" {
+		t.Errorf("the reassessment changed the worktree:\n%s", out)
+	}
+	if head := strings.TrimSpace(d.git(t, "rev-parse", "HEAD")); head != base {
+		t.Errorf("HEAD moved from %s to %s", base, head)
+	}
+
+	// develop-issue passes its preflight, and its contract check, on the
+	// approval: the run goes on to its branch, which this origin's URL
+	// can't reach.
+	dev := d.result(t, "run", "develop-issue", "issue=9", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", dev.ID) })
+	if dev.Step != "branch" {
+		t.Errorf("develop-issue stopped at %s (%s: %s); want it past its preflight and contract check, at its branch", dev.Step, dev.Status, dev.Reason)
+	}
+	d.prodcaptain(t, "abandon", dev.ID)
+
+	// Everything the issue cites approved: no gate.
+	if r = reassess(); r.Status != runs.Completed {
+		want(t, r, runs.Completed, "", "", "")
+	}
+	if got := d.approvals(t); len(got) != 1 {
+		t.Errorf("%d approvals (%v); want the hand-off's one", len(got), got)
 	}
 }

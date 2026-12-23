@@ -203,7 +203,18 @@ var setupFlows = []string{"workflows/project-inception-v1.0.yaml", "workflows/on
 // flatten does, but without the steps a skip_if of the form
 // "{{<param>}} == <value>" skips for those params: each sub-workflow gets the
 // params its step passes, and its own defaults for the rest.
+//
+// It also leaves out an approval that runs only for the documents an
+// approvable contract.check finds unapproved (approvalAfterCheck), once a
+// contracts gate ran before it: that gate approved every contract document
+// at its current revision, and nothing between changes one.
 func runSteps(t *testing.T, content fs.FS, file string, w model.Workflow, params map[string]string) []flatStep {
+	t.Helper()
+	gated := false
+	return runStepsFrom(t, content, file, w, params, &gated)
+}
+
+func runStepsFrom(t *testing.T, content fs.FS, file string, w model.Workflow, params map[string]string, gated *bool) []flatStep {
 	t.Helper()
 	values := map[string]string{}
 	for _, p := range w.Params {
@@ -212,6 +223,7 @@ func runSteps(t *testing.T, content fs.FS, file string, w model.Workflow, params
 	for k, v := range params {
 		values[k] = v
 	}
+	approvable := map[string]bool{} // the captures of approvable contract.check steps
 	var walk func(list []model.Step) []flatStep
 	walk = func(list []model.Step) []flatStep {
 		var out []flatStep
@@ -221,16 +233,33 @@ func runSteps(t *testing.T, content fs.FS, file string, w model.Workflow, params
 				values[strings.TrimSuffix(strings.TrimPrefix(name, "{{"), "}}")] == value {
 				continue
 			}
+			if *gated && approvalAfterCheck(s, approvable) {
+				continue
+			}
+			if s.Builtin == contract.CheckName && s.With["approvable"] == "true" && s.Capture != "" {
+				approvable[s.Capture] = true
+			}
+			if s.Builtin == contract.GateName {
+				*gated = true
+			}
 			out = append(out, flatStep{file, s})
 			out = append(out, walk(s.Steps)...)
 			if s.Workflow != "" {
 				sub := "workflows/" + s.Workflow
-				out = append(out, runSteps(t, content, sub, parse(t, content, sub), s.Params)...)
+				out = append(out, runStepsFrom(t, content, sub, parse(t, content, sub), s.Params, gated)...)
 			}
 		}
 		return out
 	}
 	return walk(w.Steps)
+}
+
+// approvalAfterCheck reports whether a step runs only when the approvable
+// contract.check whose capture is in approvable found a document to
+// approve: its skip_if is "{{<capture>.approve}} == 0".
+func approvalAfterCheck(s *model.Step, approvable map[string]bool) bool {
+	name, ok := strings.CutSuffix(s.SkipIf, ".approve}} == 0")
+	return ok && strings.HasPrefix(name, "{{") && approvable[strings.TrimPrefix(name, "{{")]
 }
 
 // TestSetupRunsGateOnce (P24, J8.7, J8.9, J1b.6): each setup workflow runs
@@ -274,9 +303,49 @@ func TestSetupRunsGateOnce(t *testing.T) {
 		t.Fatal("no setup workflow ships")
 	}
 
+	// J1b.8: onboarding's hand-off approves what the chosen issue cites at the
+	// one gate, after the hand-off and before the run ends, and only what an
+	// approvable contract.check found unapproved. After the setup's gate it
+	// finds nothing, so a first onboarding still has one approval.
+	w := parse(t, prodcaptain.Content, onboardingFlow)
+	all := flatten(t, prodcaptain.Content, onboardingFlow, w.Steps, map[string]bool{})
+	handoffAt, checkAt, approvalAt, finishAt := -1, -1, -1, -1
+	approvable := map[string]bool{}
+	for i, f := range all {
+		s := f.step
+		switch {
+		case s.ID == "finish":
+			finishAt = i
+		case s.ID == "handoff":
+			handoffAt = i
+		case s.Builtin == contract.CheckName && s.With["approvable"] == "true":
+			checkAt = i
+			approvable[s.Capture] = true
+		case approvalAfterCheck(s, approvable):
+			approvalAt = i
+			if !slices.ContainsFunc(all[i:], func(f flatStep) bool { return f.step.Builtin == contract.GateName }) {
+				t.Errorf("%s: the hand-off's approval %s runs no %s", onboardingFlow, s.ID, contract.GateName)
+			}
+		}
+	}
+	if handoffAt < 0 || checkAt < handoffAt || approvalAt < checkAt || finishAt < approvalAt {
+		t.Errorf("%s: hand-off at %d, its contract check at %d, its approval at %d, finish at %d; want them in that order",
+			onboardingFlow, handoffAt, checkAt, approvalAt, finishAt)
+	}
+	// A gate after an approvable check, with no gate before it, counts.
+	probe := "name: probe\nsteps:\n  - id: check\n    builtin: contract.check\n    with:\n      approvable: \"true\"\n    capture: c\n" +
+		"  - id: approval\n    skip_if: \"{{c.approve}} == 0\"\n    steps:\n      - id: gate\n        builtin: gate.contracts\n"
+	pw, err := loader.ParseWorkflowSource([]byte(probe), "probe-v1.0.yaml", loader.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runSteps(t, prodcaptain.Content, "probe-v1.0.yaml", pw, nil); !slices.ContainsFunc(got, func(f flatStep) bool { return isGate(f.step) }) {
+		t.Error("an approval after an approvable check, with no gate before it, is left out; want it counted")
+	}
+
 	// The check counts the journey builder's own gate when setup is not true.
-	probe := "name: probe\nsteps:\n  - id: journeys\n    workflow: journey-builder-v1.0.yaml\n  - id: gate\n    builtin: gate.contracts\n"
-	w, err := loader.ParseWorkflowSource([]byte(probe), "probe-v1.0.yaml", loader.Options{})
+	probe = "name: probe\nsteps:\n  - id: journeys\n    workflow: journey-builder-v1.0.yaml\n  - id: gate\n    builtin: gate.contracts\n"
+	w, err = loader.ParseWorkflowSource([]byte(probe), "probe-v1.0.yaml", loader.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

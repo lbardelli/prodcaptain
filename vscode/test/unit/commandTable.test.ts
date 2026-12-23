@@ -77,6 +77,7 @@ describe('command table', () => {
       [['profile', 'import', '/Users/me/.factory/projects/a b.json'], ['profile', 'import', '/Users/me/.factory/projects/a b.json', '--json']],
       [['dismiss', 'newer-release', '0123456789abcdef'], ['dismiss', 'newer-release', '0123456789abcdef', '--json']],
       [['pick', 'prs'], ['pick', 'prs', '--json']],
+      [['contracts'], ['contracts', '--json']],
       [['approve', 'r1', '--sha256', 'a'.repeat(64)], ['approve', 'r1', `--sha256=${'a'.repeat(64)}`, '--json']],
     ];
     for (const [argv, want] of cases) {

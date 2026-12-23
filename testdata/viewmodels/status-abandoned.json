@@ -78,13 +78,13 @@
       "changes": []
     },
     "snapshot": {
-      "workflows/README.md": "40ac86c83a03112ea41c8ae4ffb2b404cdfdf190079009abacb5a25be98efb88",
-      "workflows/approve-journeys-v1.0.yaml": "f4cfa238dc7755c8efd3b044c3d43081abf54d8b10c2ac80ed17defea774a53d",
+      "workflows/README.md": "e0fb514c566d613de27681f4b70550b237f17256cb9903cecf4d01a5a5e26e47",
+      "workflows/approve-contracts-v1.0.yaml": "9dc61e0e6e892f88f6a07880c57e25a8b9f25b46369d890947dcf76dee11faa6",
       "workflows/architecture-design-v1.0.yaml": "5ba9165c909e7f84f11dc8c88b7f5573d43426eb297ae5739c6357cd499824ad",
       "workflows/develop-issue-v1.0.yaml": "95f656f2e54ab4b1dbc063e7f0d1e977954d140172dcd160f9006b47e7d2bccd",
       "workflows/feature-intake-v1.0.yaml": "007d95b76544ac8370a3a1f1bbed817410340fd29d7411ba399d1803ecea983e",
       "workflows/journey-builder-v1.0.yaml": "e04f1db55c2ee97da4c8ba719304ee13bec18a5cd1fadffac6b3de0066d2a8b6",
-      "workflows/onboard-project-v1.0.yaml": "aa6956d5557b41ee030cde34254e667bb241ecfdd985293c66aee54ae7f9b979",
+      "workflows/onboard-project-v1.0.yaml": "5dad398609eafa3083d1ea2577b519e32e8bf096798048fcafa59b7726339689",
       "workflows/plan-to-issues-v1.0.yaml": "f47421c6fbf772a4c1c6a4e3b0c7611577978723ac21d3d65ed081b7ec57e775",
       "workflows/project-inception-v1.0.yaml": "9fd5ab688212ea06fe79e4e1e8e2b8ddca4a3450850a7b2373f1bfb98a9367ff",
       "workflows/review-cycle-v1.0.yaml": "7795e78d7325a0ec0bd051369f5bfc8f51d7a0ac6d03d9e2ab91ff677e743cba",

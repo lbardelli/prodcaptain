@@ -10,7 +10,7 @@
 // existing project (J1.1).
 import type { Navigate } from './Journeys';
 import type { HomeView, RunRow, Stage, Workflow } from './protocol';
-import { Check, ProblemItem, SetupProblem, Send, ToneIcon, usePending } from './parts';
+import { Check, contractsMain, ProblemItem, SetupProblem, Send, ToneIcon, usePending } from './parts';
 
 export function Home({ view, send: post, navigate }: { view: HomeView; send: Send; navigate: Navigate }) {
   const [pending, send] = usePending(post);
@@ -72,6 +72,21 @@ function ProjectHome({ view, pending, send, navigate }: { view: HomeView; pendin
           ))}
         </div>
       </section>
+      {view.contracts && view.contracts.need > 0 ? (
+        <section className="section card contracts-need">
+          <p className="row-main">
+            <span>
+              <strong>
+                {view.contracts.need} contract {view.contracts.need === 1 ? 'document needs' : 'documents need'} approval
+              </strong>{' '}
+              <span className="quiet">{view.contracts.line}</span>
+            </span>
+          </p>
+          <button className="open-contracts" onClick={() => navigate({ screen: 'contracts' })}>
+            Open Contracts
+          </button>
+        </section>
+      ) : null}
       {view.journey_drift ? (
         <section className="section card drift">
           <p className="row-main">
@@ -180,7 +195,7 @@ function RunItem({ row, pending, send, navigate }: { row: RunRow; pending: boole
         <p className="quiet">{row.next_step.headline}. {row.next_step.line}</p>
       </div>
       <div className="row-actions">
-        {row.display_status === 'waiting' && main ? <MainButton row={row} pending={pending} send={send} open={open} /> : null}
+        {row.display_status === 'waiting' && main ? <MainButton row={row} pending={pending} send={send} open={open} navigate={navigate} /> : null}
         {row.display_status !== 'waiting' && inline ? (
           <button className={`action-${inline.id}`} data-action={inline.id} disabled={pending} onClick={() => send(inline.argv)}>
             {inline.id === 'stop' ? 'Stop' : main?.id === inline.id ? main.label : inline.id}
@@ -199,9 +214,18 @@ function RunItem({ row, pending, send, navigate }: { row: RunRow; pending: boole
  * place on the Run screen (the documents, the question, the output) opens
  * the run there.
  */
-export function MainButton({ row, pending, send, open }: { row: RunRow; pending: boolean; send: Send; open: () => void }) {
+export function MainButton({ row, pending, send, open, navigate }: { row: RunRow; pending: boolean; send: Send; open: () => void; navigate: Navigate }) {
   const main = row.next_step.main!;
   const action = row.actions.find((a) => a.id === main.id);
+  // A run blocked on contract approvals: Review and approve n documents, or
+  // the gate of the run that already approves them (J11.3).
+  if (main.argv || main.id === 'open_gate') {
+    return (
+      <button className="primary main-action" data-main={main.id} disabled={!!main.argv && pending} onClick={() => contractsMain(main, send, navigate)}>
+        {main.label}
+      </button>
+    );
+  }
   if (main.url) {
     return (
       <a className="button primary main-action" data-main={main.id} href={main.url}>

@@ -15,7 +15,7 @@ import { parseMessage } from '../../src/router';
 import { App } from '../../webview/App';
 import { Sidebar } from '../../webview/Sidebar';
 import { place } from '../../webview/layout';
-import type { Action, ConfigView, Envelope, HomeView, NextAction, PanelMessage, Route, RunView, SidebarMessage, WebviewMessage } from '../../webview/protocol';
+import type { Action, ConfigView, ContractsView, Envelope, HomeView, JourneyMain, NextAction, PanelMessage, Route, RunRow, RunView, SidebarMessage, WebviewMessage } from '../../webview/protocol';
 
 // The recorded view models, from out/test/unit.
 const viewModels = join(__dirname, '..', '..', '..', '..', 'testdata', 'viewmodels');
@@ -275,8 +275,13 @@ describe('webview', function () {
         const before = m.posted.length;
         click(m.container.querySelector(`.waiting [data-run="${r.run_id}"] .main-action`)!);
         const sent = m.posted.slice(before);
-        const action = r.actions.find((a) => a.id === r.next_step.main!.id);
-        if (action) {
+        const main = r.next_step.main!;
+        const action = r.actions.find((a) => a.id === main.id);
+        if (main.argv) {
+          // Review and approve n documents: its own command, with its params (J11.3).
+          assert.deepEqual(sent.map((p) => p.type === 'action' && [p.argv, p.params]), [[main.argv, main.params]], r.run_id);
+          deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
+        } else if (action) {
           assert.equal(sent[0].type, 'action', r.run_id);
           assert.deepEqual(sent[0].type === 'action' && sent[0].argv, action.argv, r.run_id);
           deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
@@ -1326,9 +1331,10 @@ describe('webview', function () {
     });
 
     it('says what each approval state means, with the main action Go chose', () => {
-      const states: { state: string; line: string; main?: { id: 'review' | 'open_gate'; label: string; argv?: string[]; run_id?: string; screen?: 'journeys' | 'run' } }[] = [
-        { state: 'not_approved', line: 'Not approved: review it.', main: { id: 'review', label: 'Review and approve', argv: ['run', 'approve-journeys'] } },
-        { state: 'changed', line: 'Changed since you approved it.', main: { id: 'review', label: 'Review and approve', argv: ['run', 'approve-journeys'] } },
+      const review = { argv: ['run', 'approve-contracts'], params: { documents: 'docs/journeys.md' } };
+      const states: { state: string; line: string; main?: JourneyMain }[] = [
+        { state: 'not_approved', line: 'Not approved: review it.', main: { id: 'review', label: 'Review and approve', ...review } },
+        { state: 'changed', line: 'Changed since you approved it.', main: { id: 'review', label: 'Review and approve', ...review } },
         { state: 'approved', line: 'Approved. Nothing to do.' },
         { state: 'unknown', line: "ProdCaptain couldn't tell. Fix that, then refresh." },
       ];
@@ -1344,7 +1350,8 @@ describe('webview', function () {
         assert.equal(bar.querySelector('.tone-attention') !== null, c.main !== undefined, `${c.state}: amber only for the operator's turn`);
         if (c.main) {
           click(bar.querySelector('.main-action')!);
-          assert.deepEqual(actions(m), [{ type: 'action', argv: ['run', 'approve-journeys'] }], `${c.state}: Review and approve runs approve-journeys`);
+          assert.deepEqual(actions(m), [{ type: 'action', ...review }], `${c.state}: Review and approve runs approve-contracts on the journeys document`);
+          assert.deepEqual(spawned(m.posted[m.posted.length - 1]), ['run', 'approve-contracts', 'documents=docs/journeys.md', '--json']);
         }
         unmount(m);
       }
@@ -1399,10 +1406,10 @@ describe('webview', function () {
       width(1200);
     });
 
-    it("shows an approve-journeys run's contracts gate in place, with Approve, and leads back", () => {
+    it("shows an approve-contracts run's contracts gate in place, with Approve, and leads back", () => {
       const env = fixture('status-approval');
       const view = env.result as RunView;
-      view.workflow = 'approve-journeys';
+      view.workflow = 'approve-contracts';
       const m = mount();
       deliver({ type: 'snapshot', route: { screen: 'journeys', runId: view.run_id }, envelope: env });
       assert.equal(m.container.querySelector('.journey-review-screen h1')?.textContent, 'Review the journeys');
@@ -1436,6 +1443,169 @@ describe('webview', function () {
     });
   });
 
+  describe('Contracts', () => {
+    /** The recorded Contracts screen, with its documents selectable and reviewed together, as when no run approves them. */
+    function reviewable(): Envelope {
+      const env = fixture('contracts');
+      const view = env.result as ContractsView;
+      view.documents = [
+        { ...view.documents[0] },
+        { ...view.documents[0], role: 'adr_dir', path: 'docs/adr/ADR-001-old.md', cited_by: [] },
+        { ...view.documents[0], role: 'architecture', path: 'docs/architecture.md', state: 'approved', cited_by: [] },
+      ];
+      for (const d of view.documents) {
+        const needs = d.state !== 'approved';
+        d.selectable = needs;
+        d.approval = needs
+          ? { state: d.state, line: 'Not approved at its current revision.', main: { id: 'review', label: 'Review and approve', argv: ['run', 'approve-contracts'], params: { documents: d.path } } }
+          : { state: d.state, line: 'Approved.' };
+      }
+      view.need = 2;
+      view.main = { id: 'review', label: 'Review and approve all 2 documents', argv: ['run', 'approve-contracts'], params: { documents: 'docs/journeys.md,docs/adr/ADR-001-old.md' } };
+      view.review = { argv: ['run', 'approve-contracts'], param: 'documents' };
+      return env;
+    }
+
+    it('lists every contract document with its role, state, meaning and citing issues, never in amber (contracts.json)', () => {
+      const view = fixture('contracts').result as ContractsView;
+      const m = show('contracts', 'contracts');
+      assert.equal(m.container.querySelector('.contracts-screen h1')?.textContent, 'Contracts');
+      assert.deepEqual(all(m, '.contract-doc').map((d) => d.getAttribute('data-path')), view.documents.map((d) => d.path));
+      const row = m.container.querySelector(`.contract-doc[data-path="${view.documents[0].path}"]`)!;
+      assert.equal(row.getAttribute('data-state'), view.documents[0].state);
+      assert.equal(row.querySelector('.approval-line')?.textContent, view.documents[0].approval.line);
+      assert.equal(row.querySelector('.cited-by a')?.textContent, `#${view.documents[0].cited_by[0].number} ${view.documents[0].cited_by[0].title}`);
+      assert.equal(m.container.querySelector('.next-step.tone-attention') === null, true, 'not amber');
+      assert.equal(m.container.querySelector('.next-step-line')?.textContent, view.line);
+      // Open document asks the shim to open that document, which it checks against contracts.
+      click(row.querySelector('button.open-document')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-contract', path: view.documents[0].path });
+      // A run already waits at a gate that lists it: its gate opens, and no second approval is offered.
+      assert.equal(view.main?.id, 'open_gate');
+      click(m.container.querySelector('.next-step .main-action')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: view.main!.screen!, runId: view.main!.run_id! } });
+      assert.equal(row.querySelector('input[type="checkbox"]') === null, true, 'not selectable while a gate lists it');
+      assert.deepEqual(actions(m), []);
+    });
+
+    it('reviews one document, a selection or all of them, each as approve-contracts with the documents (J11.2)', () => {
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'contracts' }, envelope: reviewable() });
+      assert.equal(all(m, '.contract-doc input[type="checkbox"]').length, 2, 'only the documents that need approval are selectable');
+      // Each action waits for the one before it to be answered.
+      const answered = () => deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
+      // All of them.
+      click(m.container.querySelector('.next-step .main-action')!);
+      answered();
+      // One.
+      click(m.container.querySelector('.contract-doc[data-path="docs/adr/ADR-001-old.md"] button.doc-main')!);
+      answered();
+      // A selection.
+      assert.equal(m.container.querySelector('button.review-selected') === null, true, 'nothing selected yet');
+      for (const path of ['docs/adr/ADR-001-old.md', 'docs/journeys.md']) {
+        click(m.container.querySelector(`.contract-doc[data-path="${path}"] input[type="checkbox"]`)!);
+      }
+      assert.equal(m.container.querySelector('button.review-selected')?.textContent, 'Review and approve 2 selected documents');
+      click(m.container.querySelector('button.review-selected')!);
+      const argv = ['run', 'approve-contracts'];
+      assert.deepEqual(actions(m), [
+        { type: 'action', argv, params: { documents: 'docs/journeys.md,docs/adr/ADR-001-old.md' } },
+        { type: 'action', argv, params: { documents: 'docs/adr/ADR-001-old.md' } },
+        { type: 'action', argv, params: { documents: 'docs/journeys.md,docs/adr/ADR-001-old.md' } },
+      ]);
+      assert.deepEqual(spawned(m.posted[m.posted.length - 1]), ['run', 'approve-contracts', 'documents=docs/journeys.md,docs/adr/ADR-001-old.md', '--json']);
+    });
+
+    it("shows an approve-contracts run's gate in place, and whether the blocked run continued (J11.3)", () => {
+      const env = fixture('status-approval');
+      const view = env.result as RunView;
+      view.workflow = 'approve-contracts';
+      let m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'contracts', runId: view.run_id }, envelope: env });
+      assert.equal(m.container.querySelector('.contracts-review-screen h1')?.textContent, 'Review contract documents');
+      assert.equal(m.container.querySelector('.contracts-review .gate-docs') === null, false, 'the gate in place');
+      click(m.container.querySelector('.contracts-review button[data-action="approve"]')!);
+      assert.deepEqual(actions(m), [{ type: 'action', argv: view.allowed.find((a) => a.id === 'approve')!.argv }]);
+      click(m.container.querySelector('button.back-to-contracts')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'contracts' } });
+      unmount(m);
+
+      const done = fixture('status-completed');
+      const finished = done.result as RunView;
+      finished.workflow = 'approve-contracts';
+      finished.continued = { for: 'run-blocked', continued: true, status: 'running', line: 'The documents are approved, and run run-blocked continues: it checks its contracts again.' };
+      m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'contracts', runId: finished.run_id }, envelope: done });
+      assert.equal(m.container.querySelector('.review-state')?.textContent, 'Approved: the documents are approved at this revision.');
+      assert.equal(m.container.querySelector('.continued')?.textContent?.startsWith(finished.continued.line), true);
+      click(m.container.querySelector('button.open-continued')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'run', runId: 'run-blocked' } });
+    });
+
+    /** The recorded run blocked on contract approvals, as Home and the sidebar list it. */
+    function blockedRow(view: HomeView): RunRow {
+      const row = view.sidebar.groups.flatMap((g) => g.runs).find((r) => r.run_id === 'run-blocked-approvals');
+      assert.ok(row, 'the recorded Home lists the run blocked on approvals');
+      return row!;
+    }
+    const approveFor = { type: 'action', argv: ['run', 'approve-contracts'], params: { for: 'run-blocked-approvals' } };
+
+    it('makes Review and approve n documents the main action of a run blocked on approvals, on its screen, Home and the sidebar (J11.3)', () => {
+      // The Run screen.
+      const { m, view } = showRun('blocked-approvals');
+      assert.equal(view.next_step.main?.label, 'Review and approve 2 documents');
+      assert.equal(m.container.querySelector('.next-step .main-action')?.textContent, 'Review and approve 2 documents');
+      click(m.container.querySelector('.next-step .main-action')!);
+      assert.deepEqual(actions(m), [approveFor]);
+      assert.deepEqual(spawned(m.posted[m.posted.length - 1]), ['run', 'approve-contracts', 'for=run-blocked-approvals', '--json']);
+      unmount(m);
+
+      // Home.
+      const home = fixture('home');
+      const h = mount();
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: home });
+      const row = blockedRow(home.result as HomeView);
+      assert.equal(row.next_step.main?.id, 'approve_contracts');
+      click(h.container.querySelector('.waiting [data-run="run-blocked-approvals"] .main-action')!);
+      assert.deepEqual(actions(h), [approveFor]);
+      // Home shows how many documents need approval, and opens Contracts.
+      assert.equal(h.container.querySelector('.contracts-need strong')?.textContent, '1 contract document needs approval');
+      click(h.container.querySelector('button.open-contracts')!);
+      assert.deepEqual(h.posted[h.posted.length - 1], { type: 'navigate', route: { screen: 'contracts' } });
+      unmount(h);
+
+      // The sidebar: the row's action, and the navigation's count, which is not amber.
+      const s = mount('sidebar');
+      deliver({ type: 'home', home: home.result as HomeView, live: 'on' });
+      click(s.container.querySelector('[data-run="run-blocked-approvals"] .inline-action')!);
+      assert.deepEqual(actions(s), [approveFor]);
+      const nav = all(s, 'nav button').find((b) => b.textContent?.startsWith('Contracts'))!;
+      assert.equal(nav.querySelector('.pill-count')?.textContent, '1');
+      assert.equal(nav.querySelector('.pill-waiting') === null, true, 'not amber');
+      click(nav);
+      assert.deepEqual(s.posted[s.posted.length - 1], { type: 'navigate', route: { screen: 'contracts' } });
+    });
+
+    it('keeps the main action of a run blocked for another reason, and opens the gate of a run that already approves the documents', () => {
+      const { m, view } = showRun('blocked');
+      assert.equal(view.next_step.main?.id, 'resume');
+      click(m.container.querySelector('.next-step .main-action')!);
+      assert.deepEqual(
+        actions(m).map((a) => a.argv),
+        [view.allowed.find((a) => a.id === 'resume')!.argv],
+      );
+      unmount(m);
+
+      const env = fixture('status-blocked-approvals');
+      (env.result as RunView).next_step.main = { id: 'open_gate', label: 'Open its gate', short: 'Gate', run_id: 'run-approval', screen: 'contracts' };
+      const g = mount();
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: 'run-blocked-approvals' }, envelope: env });
+      click(g.container.querySelector('.next-step .main-action')!);
+      assert.deepEqual(g.posted[g.posted.length - 1], { type: 'navigate', route: { screen: 'contracts', runId: 'run-approval' } });
+      assert.deepEqual(actions(g), [], 'no second approval');
+    });
+  });
+
   describe('Sidebar', () => {
     /** Mounts the sidebar with the recorded Home. */
     function sidebar(name = 'home', live: 'on' | 'stopped' = 'on'): { m: Mounted; view: HomeView } {
@@ -1459,7 +1629,7 @@ describe('webview', function () {
           g.id,
         );
       }
-      assert.deepEqual(all(m, 'nav button').map((b) => b.textContent?.replace(/\d+$/, '')), ['Home', 'Workflows', 'Journeys', 'Settings']);
+      assert.deepEqual(all(m, 'nav button').map((b) => b.textContent?.replace(/\d+$/, '')), ['Home', 'Workflows', 'Journeys', 'Contracts', 'Settings']);
       // Workflows opens Start a run.
       click(all(m, 'nav button').find((b) => b.textContent === 'Workflows')!);
       assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'start' } });
