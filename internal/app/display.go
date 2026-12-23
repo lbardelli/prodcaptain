@@ -2,12 +2,14 @@ package app
 
 import (
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"strings"
 	"time"
 
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/runs"
 )
@@ -57,25 +59,84 @@ const (
 	toneDone      = "done"
 )
 
-// The main actions that are places on the Run screen, not CLI commands: the
-// contracts gate's documents, the question, the run's output, and the pull
-// request it opened. Every other main action is the ID of an action the run
-// allows.
+// The main actions that are places, not CLI commands: on the Run screen, the
+// contracts gate's documents, the question and the run's output; the pull
+// request it opened; and Start a run on the workflow the run hands off to.
+// Every other main action is the ID of an action the run allows.
 const (
 	mainReview   = "review"
 	mainQuestion = "question"
 	mainOutput   = "output"
 	mainPR       = "pull_request"
+	mainStart    = "start"
 )
 
 // mainAction is the one blue button: an allowed action's ID, or a place
-// (mainReview, mainQuestion, mainOutput, mainPR). Short is its label in a
-// narrow panel, and URL the pull request mainPR opens.
+// (mainReview, mainQuestion, mainOutput, mainPR, mainStart). Short is its
+// label in a narrow panel, URL the pull request mainPR opens, and Workflow
+// and Values the workflow mainStart opens on Start a run, and the values its
+// form is prefilled with.
 type mainAction struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-	Short string `json:"short"`
-	URL   string `json:"url,omitempty"`
+	ID       string            `json:"id"`
+	Label    string            `json:"label"`
+	Short    string            `json:"short"`
+	URL      string            `json:"url,omitempty"`
+	Workflow string            `json:"workflow,omitempty"`
+	Values   map[string]string `json:"values,omitempty"`
+}
+
+// nextAction is one action a completed run hands off to (J1b.8): Start a run
+// on Workflow, its form prefilled with Values, and why.
+type nextAction struct {
+	ID       string            `json:"id"`
+	Label    string            `json:"label"`
+	Workflow string            `json:"workflow"`
+	Values   map[string]string `json:"values"`
+	Why      string            `json:"why"`
+}
+
+// command is the CLI command that starts the next action's run, its values
+// as the form would give them, each word quoted for the shell when it needs
+// it.
+func (n nextAction) command() string {
+	words := []string{"prodcaptain", "run", n.Workflow}
+	for _, k := range slices.Sorted(maps.Keys(n.Values)) {
+		words = append(words, shellWord(k+"="+n.Values[k]))
+	}
+	return strings.Join(words, " ")
+}
+
+// shellWord is s as one shell word: as it is when the shell reads it so,
+// else in single quotes.
+func shellWord(s string) string {
+	if s != "" && strings.IndexFunc(s, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_-.,/:=@+", r))
+	}) < 0 {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// runNext are the next actions a completed onboard-project run recorded:
+// the chosen goal or issue first, then what the assessment found (J1b.6,
+// J1b.8). Any other run has none.
+func runNext(info runs.Info) []nextAction {
+	if info.Status != runs.Completed || info.Workflow != onboardProject || info.Dir == "" {
+		return nil
+	}
+	n, ok, err := onboarding.ReadNext(info.Dir)
+	if err != nil || !ok {
+		return nil
+	}
+	out := make([]nextAction, 0, len(n.Actions))
+	for _, a := range n.Actions {
+		values := a.Values
+		if values == nil {
+			values = map[string]string{}
+		}
+		out = append(out, nextAction{ID: a.ID, Label: a.Label, Workflow: a.Workflow, Values: values, Why: a.Why})
+	}
+	return out
 }
 
 // nextStep is the next-step bar: one sentence, its supporting line, its tone
@@ -96,6 +157,8 @@ type runFacts struct {
 	steps     int
 	gateDocs  int
 	summary   *review.Summary
+	// next are the actions a completed run hands off to.
+	next []nextAction
 }
 
 // position is "Step n of m. ", or "" when unknown.
@@ -131,7 +194,7 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 	allows := func(id string) bool { return slices.Contains(info.Actions, id) }
 	main := func(id, label, short string) *mainAction {
 		switch id {
-		case mainReview, mainQuestion, mainOutput, mainPR:
+		case mainReview, mainQuestion, mainOutput, mainPR, mainStart:
 		default:
 			if !allows(id) {
 				return nil
@@ -197,6 +260,19 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 			left = "1 thing is left for you to do."
 		case todo > 1:
 			left = fmt.Sprintf("%d things are left for you to do.", todo)
+		}
+		if len(f.next) > 0 {
+			// The hand-off: Start a run on the chosen goal or issue, prefilled.
+			first := f.next[0]
+			m := main(mainStart, first.Label, "Start")
+			m.Workflow, m.Values = first.Workflow, first.Values
+			line := first.Why
+			if more := len(f.next) - 1; more == 1 {
+				line += " 1 more next action is in the output."
+			} else if more > 1 {
+				line += fmt.Sprintf(" %d more next actions are in the output.", more)
+			}
+			return nextStep{Headline: "Done. Next: " + first.Label, Line: line, Tone: toneDone, Main: m}
 		}
 		if f.summary != nil && f.summary.PR != nil && f.summary.PR.URL != "" {
 			m := main(mainPR, "Open pull request", "Pull request")

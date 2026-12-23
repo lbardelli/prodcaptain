@@ -1,0 +1,263 @@
+package factory_test
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/factory/onboarding"
+	"prodcaptain/internal/ghx"
+	"prodcaptain/internal/ghx/ghtest"
+	"prodcaptain/internal/journeys"
+	"prodcaptain/internal/profile"
+	"prodcaptain/internal/runs"
+)
+
+// newOnboarding is a delivery project whose origin is github.com/o/r, with
+// main as its default branch, as profile.init and profile.verify read it.
+// Its git wrapper fetches from the bare repository in its place, as the
+// network is not the test's: only a fetch gets the URL rewrite, so every
+// other git command sees origin's own URL.
+func newOnboarding(t *testing.T) delivery {
+	t.Helper()
+	d := newDelivery(t)
+	bin := filepath.Dir(d.envValue(ghx.EnvGH))
+	if err := os.Rename(filepath.Join(bin, "git"), filepath.Join(bin, "git-recorded")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(bin, "git"), `#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = fetch ]; then exec `+quote(filepath.Join(bin, "git-recorded"))+` -c `+quote("url."+d.remote+".insteadOf=https://github.com/o/r.git")+` "$@"; fi
+done
+exec `+quote(filepath.Join(bin, "git-recorded"))+` "$@"
+`, 0o755)
+	d.git(t, "remote", "set-url", "origin", "https://github.com/o/r.git")
+	d.git(t, "remote", "set-head", "origin", "main")
+	return d
+}
+
+// The onboard-project skill's two steps: the assessment, which names the
+// repository and the base commit, and the hand-off, here issue 9 with one
+// stale document and one contract change.
+const onboardStub = `case "$args" in
+*"Arguments: assess:"*)
+  out=$(printf '%s\n' "$args" | sed -n 's/.*Write the assessment to \([^,]*\), and no other file.*/\1/p' | head -1)
+  printf '# Onboarding assessment — demo\n\nRepository: o/r\nBase: main @ %s\n' "$(git rev-parse HEAD)" > "$out" ;;
+*"Arguments: handoff:"*)
+  out=$(printf '%s\n' "$args" | sed -n 's/.*write the hand-off to \([^,]*\), and no other file.*/\1/p' | head -1)
+  printf '%s' '{"choice":{"kind":"issue","issue":9},"stale_documents":[{"path":"README.md","reason":"old install steps"}],"contract_changes":[{"summary":"Approve the technology set","technology_set":true}]}' > "$out" ;;
+esac
+`
+
+// onboardingPhases makes the agents of an onboarding do their work: the
+// research headless, then the interactive steps.
+func (d delivery) onboardingPhases(t *testing.T) {
+	t.Helper()
+	d.phase(t, "implement", writeTo("Write the research document to", "# Research: the existing CLI")+handoffDone("Wrote the research.", "[]"))
+	d.phase(t, "onboard-project", onboardStub+handoffDone("Done.", "[]"))
+	d.phase(t, "security-baseline", writeTo("write the report to", "# Security baseline\n\nscanned_sha: base")+handoffDone("Wrote the report.", "[]"))
+	d.phase(t, "project-intake", writeTo("to", "# Brief: the existing CLI")+handoffDone("Wrote the brief.", "[]"))
+	d.phase(t, "contract-doc-update", `out=$(printf '%s\n' "$args" | sed -n 's/.*Write the summary of what changed and why to \([^ ]*\)\.$/\1/p' | head -1)
+mkdir -p docs/adr "$(dirname "$out")"
+echo '# Architecture: the existing CLI' > docs/architecture.md
+echo '# ADR-001: one CLI' > docs/adr/ADR-001-one-cli.md
+echo '# Contract changes: drafted' > "$out"
+`+handoffDone("Drafted the contracts.", "[]"))
+	d.designer(t, `{"question": "Who uses the product?", "suggestions": ["Operator: runs the tool"], "draft": null}`)
+	d.gh.On(t, "issue view 9 --repo o/r", ghtest.Reply{Stdout: `{"number":9,"title":"Export as CSV","state":"OPEN"}`})
+}
+
+// nextActions are the next actions run r ended with, each as
+// "<workflow> <values>".
+func nextActions(t *testing.T, r result) []string {
+	t.Helper()
+	n, ok, err := onboarding.ReadNext(r.Dir)
+	if err != nil || !ok {
+		t.Fatalf("the run recorded no next actions: %v", err)
+	}
+	var out []string
+	for _, a := range n.Actions {
+		values, _ := json.Marshal(a.Values)
+		out = append(out, a.Workflow+" "+string(values))
+	}
+	return out
+}
+
+// J1b, D4, P6: onboarding end to end, from a checkout of an existing
+// project with no profile to a verified, active profile, approved contract
+// documents and a hand-off to one issue. The operator works through each
+// interactive step with resume --attach, answers the journey builder and
+// approves the contracts gate once, which lists the journeys too. Nothing is
+// written to git or GitHub, and the evidence stays in the folder git ignores.
+func TestOnboarding(t *testing.T) {
+	t.Parallel()
+	d := newOnboarding(t)
+	if err := os.Remove(filepath.Join(d.envValue("PRODCAPTAIN_HOME"), "projects", "demo.json")); err != nil {
+		t.Fatal(err)
+	}
+	home := d.envValue("PRODCAPTAIN_HOME")
+	write(t, filepath.Join(home, "config.json"), `{"roles": {"reviewer": {"cli": "claude"}}}`, 0o600)
+	base := strings.TrimSpace(d.git(t, "rev-parse", "HEAD"))
+	d.onboardingPhases(t)
+
+	r := d.result(t, "run", "onboard-project", "id=demo", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, string(model.ParkTerminal), "assess", "is interactive", "--attach")
+	p, err := profile.Load(home, "demo")
+	if err != nil {
+		t.Fatalf("profile.init wrote no profile demo: %v", err)
+	}
+	if pr, _ := p.Project(); pr.Lifecycle != profile.LifecycleInception {
+		t.Errorf("the new profile is %s; want inception (J1b.2)", pr.Lifecycle)
+	}
+	folder := filepath.Join(d.worktree, ".prodcaptain", "runs", filepath.Base(r.Dir), onboarding.Dir)
+	for _, f := range []string{"research.md", "github.md", "scan.txt"} {
+		if _, err := os.Stat(filepath.Join(folder, f)); err != nil {
+			t.Errorf("the run's evidence lacks %s: %v", f, err)
+		}
+	}
+	r = d.attach(t, r)
+	want(t, r, string(model.ParkTerminal), "security", "is interactive", "--attach")
+	r = d.attach(t, r)
+	question(t, r)
+	r = d.answer(t, r, "answer", "Operator: runs the tool")
+	r = d.answer(t, r, "answer", journeys.OptionDone)
+	want(t, r, string(model.ParkTerminal), "brief/intake", "is interactive", "--attach")
+	r = d.attach(t, r)
+	want(t, r, string(model.ParkTerminal), "drafts/contracts", "is interactive", "--attach")
+	r = d.attach(t, r)
+
+	// The one gate lists the contract documents, the journeys included.
+	want(t, r, string(model.ParkApproval), "approval/gate", "", "prodcaptain approve")
+	data, _ := json.Marshal(r.Park.Data)
+	var park struct {
+		ManifestSHA256 string `json:"manifest_sha256"`
+		Docs           []struct {
+			Path string `json:"path"`
+		} `json:"docs"`
+	}
+	if err := json.Unmarshal(data, &park); err != nil {
+		t.Fatal(err)
+	}
+	var listed []string
+	for _, doc := range park.Docs {
+		listed = append(listed, doc.Path)
+	}
+	for _, p := range []string{"docs/brief.md", "docs/journeys.md", "docs/architecture.md", "docs/adr/ADR-001-one-cli.md"} {
+		if !slices.Contains(listed, p) {
+			t.Errorf("the gate lists %v; want %s among them", listed, p)
+		}
+	}
+	d.result(t, "approve", r.ID, "--sha256", park.ManifestSHA256, "--wait")
+	r = d.result(t, "status", r.ID)
+	want(t, r, string(model.ParkTerminal), "handoff", "is interactive", "--attach")
+	r = d.attach(t, r)
+	want(t, r, runs.Completed, "", "", "")
+
+	const phases = "implement\ninteractive onboard-project\ninteractive security-baseline\ninteractive project-intake\ninteractive contract-doc-update\ninteractive onboard-project\n"
+	if got := d.recorded(t, "phases"); got != phases {
+		t.Errorf("phases:\n%s\nwant:\n%s", got, phases)
+	}
+	if got, want := nextActions(t, r), []string{`develop-issue {"issue":"9"}`, `doc-triage {}`, `feature-intake {"goal":"Approve the technology set"}`}; !slices.Equal(got, want) {
+		t.Errorf("next actions %v; want %v", got, want)
+	}
+	if writes, _ := d.writes(t, r); len(writes) > 0 {
+		t.Errorf("onboarding wrote to git or GitHub:\n%s", strings.Join(writes, "\n"))
+	}
+	if p, err = profile.Load(home, "demo"); err != nil {
+		t.Fatal(err)
+	}
+	if pr, _ := p.Project(); pr.Lifecycle != profile.LifecycleActive {
+		t.Errorf("the onboarded profile is %s; want it verified and active", pr.Lifecycle)
+	}
+	if head := strings.TrimSpace(d.git(t, "rev-parse", "HEAD")); head != base {
+		t.Errorf("HEAD moved from %s to %s; want nothing committed", base, head)
+	}
+	if out := d.git(t, "status", "--porcelain", "--ignored", "--", ".prodcaptain"); !strings.HasPrefix(out, "!! ") {
+		t.Errorf("git status of the run's folder:\n%s\nwant it ignored", out)
+	}
+	if d.claimedBy(t) != "" {
+		t.Error("the run kept the worktree's claim")
+	}
+}
+
+// J1b.2, J1b.6, J1b.8: Onboard existing project on an active profile with
+// every contract document reassesses it: no profile.init, no journey
+// builder, no drafts and no gate; the profile and the contract documents stay
+// as they were, and the run ends with the hand-off, Doc triage and Feature
+// intake as next actions.
+func TestOnboardingReassessesActiveProject(t *testing.T) {
+	t.Parallel()
+	d := newOnboarding(t)
+	home := d.envValue("PRODCAPTAIN_HOME")
+	file := filepath.Join(home, "projects", "demo.json")
+	w, _ := json.Marshal(d.worktree)
+	write(t, file, `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
+  "context": {"docs": [{"role": "brief", "path": "docs/brief.md"}, {"role": "user_journey", "path": "docs/journeys.md"},
+    {"role": "architecture", "path": "docs/architecture.md"}, {"role": "adr_dir", "path": "docs/adr/"}]},
+  "github": {"repo": "o/r", "base_branch": "main", "milestones": ["Stage 1"]},
+  "checks": [{"id": "says-fixed", "command": "grep -q fixed a.txt", "required": true, "timeout_s": 60}]}`, 0o600)
+	docs := map[string]string{"docs/brief.md": "# Brief\n", "docs/journeys.md": "# Journeys\n", "docs/architecture.md": "# Architecture\n", "docs/adr/ADR-001-go.md": "# ADR-001\n"}
+	for p, text := range docs {
+		write(t, filepath.Join(d.worktree, p), text, 0o644)
+	}
+	d.git(t, "add", "-A")
+	d.git(t, "commit", "-q", "-m", "docs")
+	d.git(t, "push", "-q", d.remote, "main")
+	before, _ := os.ReadFile(file)
+	base := strings.TrimSpace(d.git(t, "rev-parse", "HEAD"))
+	d.onboardingPhases(t)
+
+	r := d.result(t, "run", "onboard-project", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, string(model.ParkTerminal), "assess", "is interactive", "--attach")
+	r = d.attach(t, r)
+	want(t, r, string(model.ParkTerminal), "security", "is interactive", "--attach")
+	r = d.attach(t, r)
+	want(t, r, string(model.ParkTerminal), "handoff", "is interactive", "--attach")
+	r = d.attach(t, r)
+	want(t, r, runs.Completed, "", "", "")
+
+	const phases = "implement\ninteractive onboard-project\ninteractive security-baseline\ninteractive onboard-project\n"
+	if got := d.recorded(t, "phases"); got != phases {
+		t.Errorf("phases:\n%s\nwant:\n%s", got, phases)
+	}
+	if after, _ := os.ReadFile(file); string(after) != string(before) {
+		t.Errorf("the reassessment changed the profile:\n%s\nwant:\n%s", after, before)
+	}
+	if out := d.git(t, "status", "--porcelain"); out != "" {
+		t.Errorf("the reassessment changed the worktree:\n%s", out)
+	}
+	if head := strings.TrimSpace(d.git(t, "rev-parse", "HEAD")); head != base {
+		t.Errorf("HEAD moved from %s to %s", base, head)
+	}
+	if got, want := nextActions(t, r), []string{`develop-issue {"issue":"9"}`, `doc-triage {}`, `feature-intake {"goal":"Approve the technology set"}`}; !slices.Equal(got, want) {
+		t.Errorf("next actions %v; want %v", got, want)
+	}
+	n, _, _ := onboarding.ReadNext(r.Dir)
+	if !n.Reassess || n.BaseGitSHA != base {
+		t.Errorf("next = %+v; want a reassessment pinned to %s", n, base)
+	}
+	// prodcaptain status gives the command of each next action this build can
+	// run, and no command for Doc triage, which it doesn't ship.
+	status := d.prodcaptain(t, "status", r.ID)
+	for _, line := range []string{
+		"next: Develop issue #9, with `prodcaptain run develop-issue issue=9`.",
+		"next: Doc triage, which this build of prodcaptain doesn't ship: no doc-triage workflow.",
+		"next: Feature intake, with `prodcaptain run feature-intake 'goal=Approve the technology set'`.",
+	} {
+		if !strings.Contains(status, line) {
+			t.Errorf("prodcaptain status:\n%s\nwant the line %q", status, line)
+		}
+	}
+	if strings.Contains(status, "prodcaptain run doc-triage") {
+		t.Errorf("prodcaptain status:\n%s\nwant no command for a workflow this build doesn't ship", status)
+	}
+	if writes, _ := d.writes(t, r); len(writes) > 0 {
+		t.Errorf("the reassessment wrote to git or GitHub:\n%s", strings.Join(writes, "\n"))
+	}
+}

@@ -16,12 +16,14 @@ export type Screen = (typeof SCREENS)[number];
  * journeys screen shows the journeys, or, with a run, that journey-builder
  * run's question beside its journey graph, or that approve-journeys run's
  * contracts gate. Start a run may name the
- * workflow it opens on.
+ * workflow it opens on, and the values its form is prefilled with, as a
+ * run's hand-off gives them (J1b.8).
  */
 export interface Route {
   screen: Screen;
   runId?: string;
   workflow?: string;
+  values?: Record<string, string>;
 }
 
 /**
@@ -76,6 +78,23 @@ function stringRecord(v: unknown, what: string): Record<string, string> {
 /** A workflow name as Start a run takes it: one word of the run command. */
 const WORKFLOW_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
+/** A parameter name of a workflow, as a prefilled value names it. */
+const PARAM_NAME = /^[a-z][a-z0-9_]{0,63}$/;
+
+/** The most values one route prefills, and the longest value. */
+const MAX_VALUES = 32;
+const MAX_VALUE = 8192;
+
+/** The values a route prefills Start a run's form with; refused otherwise. */
+function routeValues(v: unknown): Record<string, string> {
+  const values = stringRecord(v, 'the values Start a run is prefilled with');
+  const names = Object.keys(values);
+  if (names.length > MAX_VALUES || !names.every((n) => PARAM_NAME.test(n)) || !Object.values(values).every((x) => x.length <= MAX_VALUE)) {
+    throw new Refusal(`Start a run is prefilled with at most ${MAX_VALUES} values, each named as a workflow parameter and at most ${MAX_VALUE} characters`);
+  }
+  return values;
+}
+
 /** A run ID the run commands take; refused otherwise. */
 function runIdOf(v: unknown): string {
   const runId = typeof v === 'string' ? v : '';
@@ -91,12 +110,15 @@ export function parseRoute(v: unknown): Route {
   const screen = v.screen as Screen;
   if (screen === 'start') {
     if (v.workflow === undefined) {
+      if (v.values !== undefined) {
+        throw new Refusal('Start a run is prefilled only for the workflow it names');
+      }
       return { screen };
     }
     if (typeof v.workflow !== 'string' || !WORKFLOW_NAME.test(v.workflow)) {
       throw new Refusal('Start a run names a workflow by its name');
     }
-    return { screen, workflow: v.workflow };
+    return v.values === undefined ? { screen, workflow: v.workflow } : { screen, workflow: v.workflow, values: routeValues(v.values) };
   }
   if (screen === 'journeys' && v.runId === undefined) {
     return { screen };

@@ -29,6 +29,7 @@ import (
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/inception"
 	"prodcaptain/internal/factory/intake"
+	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/factory/review"
@@ -191,6 +192,7 @@ func RegisterBuiltins() {
 	inception.Register()
 	intake.Register()
 	journeys.Register()
+	onboarding.Register()
 	profile.Register()
 	prompt.Register()
 	publish.Register()

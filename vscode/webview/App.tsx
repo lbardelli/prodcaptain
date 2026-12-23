@@ -170,7 +170,7 @@ function Screen(props: { route: Route; envelope: Envelope; connection?: Connecti
     case 'home':
       return <Home view={envelope.result as HomeView} send={send} navigate={host.navigate} />;
     case 'start':
-      return <StartRun key={route.workflow ?? ''} view={envelope.result as HomeView} route={route} folders={props.folders ?? []} send={send} navigate={host.navigate} />;
+      return <StartRun key={`${route.workflow ?? ''}:${JSON.stringify(route.values ?? {})}`} view={envelope.result as HomeView} route={route} folders={props.folders ?? []} send={send} navigate={host.navigate} />;
     case 'settings':
       return <Settings view={envelope.result as ConfigView} send={send} host={host} connection={props.connection} />;
     case 'run': {

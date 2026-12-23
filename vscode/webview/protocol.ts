@@ -174,6 +174,18 @@ export interface MainAction {
   label: string;
   short: string;
   url?: string;
+  /** For start: the workflow Start a run opens on, and the values its form is prefilled with. */
+  workflow?: string;
+  values?: Record<string, string>;
+}
+
+/** An action a completed run hands off to: Start a run on its workflow, prefilled, and why (J1b.8). */
+export interface NextAction {
+  id: string;
+  label: string;
+  workflow: string;
+  values: Record<string, string>;
+  why: string;
 }
 
 /** The next-step bar: one sentence, its line, its tone and the main action. */
@@ -318,6 +330,8 @@ export interface RunView {
   /** When each run control the run doesn't allow becomes available. */
   unavailable: Record<string, string>;
   gate?: GateView;
+  /** The actions a completed onboarding hands off to, the main action's first. */
+  next_actions?: NextAction[];
   summary?: {
     /** The pull request the run opened, once its summary is written. */
     pr?: { number: number; url: string } | null;

@@ -164,6 +164,63 @@ func TestGuardNoGitMovesFindsStagedEdits(t *testing.T) {
 	}
 }
 
+// With rerun_at, a move's fix brings the checkout to the ref the new run
+// starts from, never back to the recorded position, which that run would
+// refuse; a staged edit's fix is unchanged.
+func TestGuardNoGitMovesRerunsAt(t *testing.T) {
+	dir, runDir := repo(t, "files"), filepath.Join(t.TempDir(), "run-1")
+	call := func(phase string) steps.Result {
+		t.Helper()
+		return rerunAt(t, dir, runDir, phase, "origin/main")
+	}
+	before := call("before")
+	commit(t, dir, "agent")
+	after := call("after")
+	want := "bring the checkout to origin/main, where the new run starts: on main, `git pull --ff-only`, or `git switch --detach origin/main`, then end the run with `prodcaptain abandon run-1`, then run it again with `prodcaptain rerun run-1`"
+	if next := after.Outcome.Next; after.Outcome.Status != steps.StatusFailed || !strings.Contains(next, want) || strings.Contains(next, before.Captures["head"]) {
+		t.Fatalf("after = %+v; want failed with %q, and not the recorded HEAD %s", after.Outcome, want, before.Captures["head"])
+	}
+	run(t, dir, "reset", "-q", "HEAD~1")
+	call("before")
+	write(t, dir)
+	run(t, dir, "add", "new")
+	if next := call("after").Outcome.Next; !strings.Contains(next, "`git restore --staged .`") || !strings.Contains(next, "`prodcaptain resume run-1`") {
+		t.Fatalf("next = %q, want the index put back, then resume", next)
+	}
+}
+
+// rerun_at takes any base branch that git takes, as onboarding.start does,
+// beyond the plain names: with no move the guard passes, and a move's fix
+// names that branch.
+func TestGuardNoGitMovesRerunsAtAnyBranchName(t *testing.T) {
+	for _, base := range []string{"release+1", "dev@team", "développement"} {
+		t.Run(base, func(t *testing.T) {
+			dir, runDir, ref := repo(t, "files"), filepath.Join(t.TempDir(), "run-1"), "origin/"+base
+			rerunAt(t, dir, runDir, "before", ref)
+			write(t, dir)
+			if o := rerunAt(t, dir, runDir, "after", ref).Outcome; o.Status != steps.StatusOK {
+				t.Fatalf("after with no move = %+v, want ok", o)
+			}
+			rerunAt(t, dir, runDir, "before", ref)
+			commit(t, dir, "agent")
+			want := "bring the checkout to " + ref + ", where the new run starts: on " + base + ", `git pull --ff-only`, or `git switch --detach " + ref + "`"
+			if o := rerunAt(t, dir, runDir, "after", ref).Outcome; o.Status != steps.StatusFailed || !strings.Contains(o.Next, want) {
+				t.Fatalf("after a move = %+v, want failed with %q", o, want)
+			}
+		})
+	}
+}
+
+func rerunAt(t *testing.T, dir, runDir, phase, ref string) steps.Result {
+	t.Helper()
+	res, err := noGitMoves(context.Background(), steps.Input{StepID: "guard", RunDir: runDir, ProjectRoot: dir, WorkingDir: dir,
+		With: map[string]string{"phase": phase, "rerun_at": ref}})
+	if err != nil {
+		t.Fatalf("guard.no_git_moves %s with rerun_at %s: %v", phase, ref, err)
+	}
+	return res
+}
+
 // A worktree whose HEAD has no reflog is refused before the edit step, as a
 // commit and a reset would leave no trace. Following the next action gives it
 // one, and the guard then finds that move.
@@ -204,6 +261,9 @@ func TestGuardNoGitMovesRefusesBadInput(t *testing.T) {
 		"unknown phase":        {With: map[string]string{"phase": "during"}, ProjectRoot: dir, RunDir: t.TempDir()},
 		"after with no record": {With: map[string]string{"phase": "after"}, ProjectRoot: dir, RunDir: t.TempDir()},
 		"key with a slash":     {With: map[string]string{"phase": "before", "key": "../x"}, ProjectRoot: dir, RunDir: t.TempDir()},
+		"rerun_at in quotes":   {With: map[string]string{"phase": "after", "rerun_at": "main`; rm -rf ."}, ProjectRoot: dir, RunDir: t.TempDir()},
+		"rerun_at with ..":     {With: map[string]string{"phase": "after", "rerun_at": "origin/../main"}, ProjectRoot: dir, RunDir: t.TempDir()},
+		"rerun_at with a line": {With: map[string]string{"phase": "after", "rerun_at": "origin/main\nrm"}, ProjectRoot: dir, RunDir: t.TempDir()},
 		"no run folder":        {With: map[string]string{"phase": "before"}, ProjectRoot: dir},
 		"not a repository":     {With: map[string]string{"phase": "before"}, ProjectRoot: t.TempDir(), RunDir: t.TempDir()},
 	} {

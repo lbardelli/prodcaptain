@@ -28,7 +28,32 @@ This skill uses `github.repo`, `github.base_branch`, `github.labels`, `github.mi
 
 ## Factory Mode
 
-Native only. There is no onboarding workflow yet: under a `FACTORY CONTRACT` block, report that and stop.
+When a `FACTORY CONTRACT` block is present, it runs as an interactive step of ProdCaptain's `onboard-project` workflow. The block overrides the rest of this skill. The first word of its arguments names the step:
+
+- **`assess`:** the assessment and the interview (steps 2 and 3), for the repository and the base commit the arguments name.
+  - Skip step 1. The workflow pinned the base commit, and the checkout's HEAD is at it.
+  - Read the research and the GitHub evidence from the input manifest. ProdCaptain ran step 2's reads into that file, so an unverified read stays unverified.
+  - Write the assessment in step 2's format at the path the arguments name, with its `Repository: <owner/name>` and `Base: <branch> @ <sha>` lines, which ProdCaptain checks.
+  - Review the readiness table with the operator, and interview them as step 3 says. Record each disposition, the technology-set decisions and the repository-wide tooling default in the table.
+  - Leave `## Approvals` empty: the setup's contracts gate is its one approval.
+  - On a reassessment, list every stale document and every proposed contract change, technology-set changes included, under `## Next step`.
+- **`handoff`:** the hand-off (step 5), after the contracts gate and the profile's verification. Propose the goals, and have the operator choose one goal or one open issue of the repository. Write the hand-off at the path the arguments name, as one JSON document:
+
+  ```json
+  {"choice": {"kind": "issue", "issue": 12},
+   "stale_documents": [{"path": "docs/architecture.md", "reason": "<why it is stale>"}],
+   "contract_changes": [{"summary": "<the change>", "technology_set": true}]}
+  ```
+
+  - For a goal, `choice` is `{"kind": "goal", "goal": "<the goal>"}`.
+  - Both lists come from the assessment, and are `[]` when it found none.
+  - ProdCaptain reads the issue on GitHub, then ends the run with next actions: Develop issue or Feature intake, prefilled with the choice, then Doc triage for the stale documents and Feature intake for each contract change.
+
+In both steps:
+
+- ProdCaptain runs everything else as its own step: the profile (`profile.init`, `profile.verify` and `profile.activate`), the secret scan, the security baseline, the journeys, the brief, the contract drafts and the contracts gate. Run none of them, and write no profile.
+- Write only the file the arguments name, and the handoff the contract block names, per `schemas/handoff.json`.
+- Run no `git` or `gh` command. The evidence is in the input manifest.
 
 ## Rules
 

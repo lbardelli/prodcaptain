@@ -32,6 +32,7 @@ When a `FACTORY CONTRACT` block is present, it runs as an interactive `manual-st
 - Take the brief path (the output path) and any notes files from the contract block, its input manifest and its arguments.
 - Interview the operator in the session, as natively.
 - Run no `git` or `gh` writes.
+- **Onboarding.** The notes file is the onboarding assessment in the input manifest, in a run folder git ignores. Follow Onboarding notes, and cite it as local evidence of the onboarding run the arguments name. Record no `brief:` approval line: the setup's contracts gate approves the brief.
 
 ## Rules
 

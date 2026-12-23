@@ -11,8 +11,9 @@ import type { Node, NodeChange, NodeProps } from '@xyflow/react';
 import { place } from './layout';
 import { FormPanel, FormPark } from './Form';
 import { ConfirmDialog, GatedButton, NextStepBar, ParamsForm, Send, StatusPill, usePending } from './parts';
-import type { Action, GateView, GraphNode, MainAction, RunView } from './protocol';
+import type { Action, GateView, GraphNode, MainAction, NextAction, RunView } from './protocol';
 import type { Host } from './App';
+import type { Navigate } from './Journeys';
 
 /** The tabs of the right-hand side, and Steps, which is a tab when the panel is narrow. */
 type Tab = 'steps' | 'step' | 'output' | 'variables';
@@ -40,6 +41,10 @@ export function Run({ view, send: post, host, narrow }: { view: RunView; send: S
   };
   const onMain = () => {
     if (!main) {
+      return;
+    }
+    if (main.id === 'start' && main.workflow) {
+      host.navigate({ screen: 'start', workflow: main.workflow, values: main.values });
       return;
     }
     const action = view.allowed.find((a) => a.id === main.id);
@@ -98,7 +103,7 @@ export function Run({ view, send: post, host, narrow }: { view: RunView; send: S
                 <p className="quiet">Pick a step to see it here.</p>
               )
             ) : null}
-            {shown === 'output' ? <Output summary={view.summary} /> : null}
+            {shown === 'output' ? <Output summary={view.summary} next={view.next_actions} navigate={host.navigate} /> : null}
             {shown === 'variables' ? <Variables view={view} /> : null}
           </div>
         </section>
@@ -556,9 +561,9 @@ function GatePanel(props: { runId: string; gate: GateView; main?: MainAction; pe
 }
 
 /** What the run's skill produced, from the run's summary (J10.3). */
-function Output({ summary }: { summary: RunView['summary'] }) {
+function Output({ summary, next, navigate }: { summary: RunView['summary']; next?: NextAction[]; navigate: Navigate }) {
   const { handoff, answer, pr } = summary ?? {};
-  if (!handoff && !answer && !pr) {
+  if (!handoff && !answer && !pr && !next?.length) {
     return <p className="quiet run-output-empty">The run has no output yet.</p>;
   }
   const list = (title: string, items: string[] | undefined) =>
@@ -584,6 +589,22 @@ function Output({ summary }: { summary: RunView['summary'] }) {
             <code>{answer.path}</code>
           </p>
           <pre>{JSON.stringify(answer.document, null, 2)}</pre>
+        </>
+      ) : null}
+      {next?.length ? (
+        <>
+          <h3>Next actions</h3>
+          <ul className="next-actions">
+            {next.map((a) => (
+              <li key={a.id} data-next={a.id}>
+                <span className="row-main">
+                  <strong>{a.label}</strong>
+                  <span className="quiet">{a.why}</span>
+                </span>
+                <button onClick={() => navigate({ screen: 'start', workflow: a.workflow, values: a.values })}>Open in Start a run</button>
+              </li>
+            ))}
+          </ul>
         </>
       ) : null}
     </section>

@@ -1,8 +1,10 @@
 package prodcaptain_test
 
 import (
+	"fmt"
 	"io/fs"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 
@@ -286,5 +288,104 @@ func TestSetupRunsGateOnce(t *testing.T) {
 	}
 	if gates != 2 {
 		t.Errorf("a journey builder without setup=true and a gate run %d gates; want 2", gates)
+	}
+}
+
+// onboardingFlow is the onboarding workflow (J1b).
+const onboardingFlow = "workflows/onboard-project-v1.0.yaml"
+
+// onboardingProblems are the ways the steps an onboarding runs, in run order,
+// break D4: its contracts approval is the one contracts gate, on the manifest
+// contract.manifest builds, after the journeys and the contract drafts and
+// before profile.verify, with no docs pull request and none of OldFactory's
+// docs-PR approval checks.
+func onboardingProblems(list []flatStep) []string {
+	var bad []string
+	manifests := map[string]bool{} // the captures of contract.manifest steps so far
+	gates, journeysAt, draftsAt, gateAt, verifyAt := 0, -1, -1, -1, -1
+	for i, f := range list {
+		s := f.step
+		switch {
+		case s.Builtin == "contract.manifest" && s.Capture != "":
+			manifests[s.Capture] = true
+		case s.Builtin == contract.GateName:
+			gates++
+			gateAt = i
+			ref := strings.TrimSuffix(strings.TrimPrefix(s.With["manifest"], "{{"), ".manifest}}")
+			if !manifests[ref] {
+				bad = append(bad, f.file+": "+s.ID+" approves "+s.With["manifest"]+", not the manifest a contract.manifest step built before it")
+			}
+		case s.Workflow == "journey-builder-v1.0.yaml":
+			journeysAt = i
+		case mentions(s, "contract-doc-update"):
+			draftsAt = i
+		case s.Builtin == "profile.verify":
+			verifyAt = i
+		}
+		switch {
+		case strings.HasPrefix(s.Builtin, "deliver.") || s.Builtin == "comment.post":
+			bad = append(bad, f.file+": "+s.ID+" runs "+s.Builtin+": onboarding opens no docs pull request (D4)")
+		case mentions(s, "verify-approval") || mentions(s, "check-citations"):
+			bad = append(bad, f.file+": "+s.ID+" runs OldFactory's docs-PR approval check (D4)")
+		}
+	}
+	switch {
+	case gates != 1:
+		bad = append(bad, fmt.Sprintf("%d contracts gates; want exactly one", gates))
+	case journeysAt < 0 || journeysAt > gateAt:
+		bad = append(bad, "the journey builder doesn't run before the contracts gate")
+	case draftsAt < 0 || draftsAt > gateAt:
+		bad = append(bad, "the contract drafts don't run before the contracts gate")
+	case verifyAt < gateAt:
+		bad = append(bad, "profile.verify doesn't run after the contracts gate")
+	}
+	return bad
+}
+
+// TestOnboardingUsesContractsGate (D4, P24, J1b.6): onboarding approves its
+// contract documents, the journeys included, at the one contracts gate, on
+// the manifest ProdCaptain builds, between the drafts and profile.verify. There
+// is no docs-PR approval: no delivery step, no comment, and none of OldFactory's
+// verify-approval or check-citations.
+func TestOnboardingUsesContractsGate(t *testing.T) {
+	app.RegisterBuiltins()
+	w := parse(t, prodcaptain.Content, onboardingFlow)
+	for _, p := range onboardingProblems(runSteps(t, prodcaptain.Content, onboardingFlow, w, nil)) {
+		t.Error(p)
+	}
+	// Each step the workflow names is registered, so none fails at run time
+	// as unknown.
+	for _, f := range flatten(t, prodcaptain.Content, onboardingFlow, w.Steps, map[string]bool{}) {
+		if b := f.step.Builtin; b != "" && !slices.Contains(steps.Names(), b) {
+			t.Errorf("%s: %s runs %s, which is not registered", f.file, f.step.ID, b)
+		}
+	}
+
+	// The check passes an onboarding with the steps D4 asks for, and finds
+	// each way to break it, by name.
+	const (
+		journeysStep = "  - id: journeys\n    workflow: journey-builder-v1.0.yaml\n    params:\n      setup: \"true\"\n"
+		draftsStep   = "  - id: drafts\n    builtin: prompt.compose\n    with:\n      skill: contract-doc-update\n"
+		gateSteps    = "  - id: manifest\n    builtin: contract.manifest\n    capture: m\n" +
+			"  - id: gate\n    builtin: gate.contracts\n    with:\n      manifest: \"{{m.manifest}}\"\n"
+		verifyStep = "  - id: verify\n    builtin: profile.verify\n"
+	)
+	for name, tc := range map[string]struct{ flow, want string }{
+		"D4's order":                   {journeysStep + draftsStep + gateSteps + verifyStep, ""},
+		"a docs pull request":          {journeysStep + draftsStep + gateSteps + "  - id: pr\n    builtin: deliver.pr\n" + verifyStep, "no docs pull request"},
+		"OldFactory's approval check":          {journeysStep + draftsStep + gateSteps + "  - id: verify-approval\n    command: \"true\"\n" + verifyStep, "approval check"},
+		"a gate on another manifest":   {journeysStep + draftsStep + strings.Replace(gateSteps, "{{m.manifest}}", "{{other.manifest}}", 1) + verifyStep, "not the manifest"},
+		"verification before the gate": {journeysStep + draftsStep + verifyStep + gateSteps, "profile.verify"},
+		"no gate":                      {journeysStep + draftsStep + verifyStep, "0 contracts gates"},
+		"drafts after the gate":        {journeysStep + gateSteps + draftsStep + verifyStep, "contract drafts"},
+	} {
+		probe, err := loader.ParseWorkflowSource([]byte("name: probe\nsteps:\n"+tc.flow), "probe-v1.0.yaml", loader.Options{})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got := strings.Join(onboardingProblems(runSteps(t, prodcaptain.Content, "probe-v1.0.yaml", probe, nil)), "; ")
+		if tc.want == "" && got != "" || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: problems %q; want one naming %q", name, got, tc.want)
+		}
 	}
 }

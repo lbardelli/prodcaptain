@@ -1123,8 +1123,14 @@ func TestHomeWithoutProfile(t *testing.T) {
 			if !slices.Equal(items, []string{"platform", "tool.git", "tool.gh", doctor.NewProjectCheck}) || w.Start == "Not in this build" {
 				t.Errorf("New project = %+v; want it shipped, waiting for its prerequisites", w)
 			}
-		case w.Ready || len(w.Actions) != 0 || w.Start != "Not in this build" || !slices.Equal(items, []string{"workflow.shipped"}):
-			t.Errorf("setup card %s = %+v; want a setup card that says it is not in this build", w.Name, w)
+		case w.Name == "onboard-project":
+			// Onboard existing project ships (J1b.1): it waits only for its
+			// prerequisites.
+			if !slices.Equal(items, []string{"platform", "tool.git", "tool.gh"}) || w.Start == "Not in this build" {
+				t.Errorf("Onboard existing project = %+v; want it shipped, waiting for its prerequisites", w)
+			}
+		default:
+			t.Errorf("setup card %s = %+v; want only New project and Onboard existing project", w.Name, w)
 		}
 	}
 	if want := []string{"project-inception:New project", "onboard-project:Onboard existing project"}; !slices.Equal(cards, want) {

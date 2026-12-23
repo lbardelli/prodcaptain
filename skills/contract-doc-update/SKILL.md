@@ -39,6 +39,11 @@ When a `FACTORY CONTRACT` block is present, it runs as an interactive step of a 
 - Stopping and asking (step 2) still applies: ask the operator in the session.
 - Don't build or approve a contract manifest, and run no `git` or `gh` writes. ProdCaptain builds the manifest after this step, and the contracts gate shows it to the operator to approve.
 - Write the handoff the contract block names, per `schemas/handoff.json`: `done`, with the summary's path in the `summary`, or `blocked` with the `reason`.
+- **Onboarding.** When the arguments ask for onboarding mode, follow Onboarding mode, with these changes:
+  - The assessment, brief, research and security report come from the arguments and the input manifest.
+  - The setup's contracts gate replaces the `brief:` and `security:` approval lines, so skip those two checks.
+  - In `## Security`, cite the report as `local evidence, not committed: onboarding run <run-id>, security.md sha256 <its sha256 in the input manifest>`.
+  - On a reassessment, ProdCaptain stubs each missing role first: fill only the documents the arguments name.
 
 ## Rules
 

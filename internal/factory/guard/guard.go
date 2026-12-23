@@ -68,7 +68,13 @@ var keyRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 //   - phase: before, which records where git is, or after, which checks that
 //     it is still there;
 //   - key (optional, "edit" by default): which record, when a workflow
-//     guards more than one edit step.
+//     guards more than one edit step;
+//   - rerun_at (optional): the ref a new run of the workflow starts from,
+//     such as origin/main, when that run refuses the position recorded here.
+//     A move's fix then brings the checkout there before the rerun, rather
+//     than back to the recorded position. It is refused only when git's own
+//     rule refuses refs/remotes/<rerun_at>, so any base branch git takes
+//     passes.
 //
 // The record is <run>/guards/no_git_moves-<key>.json: where git is, HEAD's
 // reflog and the index. Before an edit step it is written again on each run of
@@ -83,6 +89,12 @@ func noGitMoves(ctx context.Context, in steps.Input) (steps.Result, error) {
 	}
 	if !keyRe.MatchString(key) {
 		return steps.Result{}, fmt.Errorf("with.key %q must be a plain name", key)
+	}
+	rerunAt := in.With["rerun_at"]
+	if rerunAt != "" {
+		if _, err := git(ctx, in.ProjectRoot, "check-ref-format", "refs/remotes/"+rerunAt); err != nil {
+			return steps.Result{}, fmt.Errorf("with.rerun_at %q is not a git ref name", rerunAt)
+		}
 	}
 	if in.RunDir == "" {
 		return steps.Result{}, errors.New("guard.no_git_moves needs a run folder for its record")
@@ -134,10 +146,14 @@ func noGitMoves(ctx context.Context, in steps.Input) (steps.Result, error) {
 		if len(moves) > 0 {
 			// The step's record of HEAD's reflog can't be restored, so running
 			// this step again would fail again: the run starts over, once the
-			// worktree is back.
+			// worktree is back, or at rerun_at, where the new run starts.
+			back := "put the worktree back at " + describe(was.Position)
+			if rerunAt != "" {
+				back = "bring the checkout to " + rerunAt + ", where the new run starts: " + toRef(rerunAt)
+			}
 			return steps.Result{
 				Outcome: steps.Failed("the agent moved git: "+strings.Join(moves, "; "),
-					"agents leave their edits uncommitted: put the worktree back at "+describe(was.Position)+", then "+in.AbandonThenRerun()),
+					"agents leave their edits uncommitted: "+back+", then "+in.AbandonThenRerun()),
 				Output: out, Captures: captures,
 			}, nil
 		}
@@ -154,6 +170,16 @@ func noGitMoves(ctx context.Context, in steps.Input) (steps.Result, error) {
 	default:
 		return steps.Result{}, fmt.Errorf("with.phase must be before or after, not %q", phase)
 	}
+}
+
+// toRef is how the checkout gets to ref: for a branch of origin, a
+// fast-forward pull on that branch too.
+func toRef(ref string) string {
+	cmd := "`git switch --detach " + ref + "`"
+	if branch, ok := strings.CutPrefix(ref, "origin/"); ok {
+		return "on " + branch + ", `git pull --ff-only`, or " + cmd
+	}
+	return cmd
 }
 
 // Moves lists how git moved from was to now; none is no move.

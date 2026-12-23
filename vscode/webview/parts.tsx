@@ -279,8 +279,12 @@ export function ParamsForm(props: {
   onSubmit: (values: Record<string, string>) => void;
   /** A line under the button. */
   helper?: string;
+  /** Values the form starts with in place of the defaults, as a run's hand-off gives them. */
+  initial?: Record<string, string>;
 }) {
-  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(props.params.map((p) => [p.name, p.default ?? ''])));
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(props.params.map((p) => [p.name, props.initial?.[p.name] ?? p.default ?? ''])),
+  );
   const [errors, setErrors] = useState<Record<string, string>>({});
   return (
     <form

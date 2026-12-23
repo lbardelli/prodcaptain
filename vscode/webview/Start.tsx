@@ -17,6 +17,8 @@ export function StartRun(props: { view: HomeView; route: Route; folders: string[
   const flows = view.workflows;
   const [chosen, setChosen] = useState(() => (flows.some((w) => w.name === route.workflow) ? route.workflow : flows[0]?.name));
   const flow = flows.find((w) => w.name === chosen);
+  // A hand-off to a workflow this build doesn't ship says so, and prefills nothing.
+  const missing = route.workflow !== undefined && !flows.some((w) => w.name === route.workflow) ? route.workflow : undefined;
   return (
     <div className="start">
       <header className="page-header">
@@ -30,27 +32,41 @@ export function StartRun(props: { view: HomeView; route: Route; folders: string[
         {flows.length === 0 ? (
           <SetupProblem title="No workflow to start" line="This build of prodcaptain ships no workflow you can start here." />
         ) : (
-          <div className="start-run">
-            <div className="workflow-list" role="list" aria-label="Workflows">
-              {flows.map((w) => (
-                <button
-                  key={w.name}
-                  role="listitem"
-                  className="workflow-pick"
-                  data-workflow={w.name}
-                  aria-current={w.name === chosen}
-                  onClick={() => setChosen(w.name)}
-                >
-                  <span className="row-main">
-                    <strong>{w.title}</strong>
-                    <span className="quiet">{w.summary}</span>
-                  </span>
-                  {w.ready ? null : <span className="pill pill-stopped not-ready">{w.not_ready}</span>}
-                </button>
-              ))}
+          <>
+            {missing ? (
+              <SetupProblem title={`No ${missing} workflow`} line={`This build of prodcaptain ships no ${missing} workflow. Install a build that ships it, or choose another workflow.`} />
+            ) : null}
+            <div className="start-run">
+              <div className="workflow-list" role="list" aria-label="Workflows">
+                {flows.map((w) => (
+                  <button
+                    key={w.name}
+                    role="listitem"
+                    className="workflow-pick"
+                    data-workflow={w.name}
+                    aria-current={w.name === chosen}
+                    onClick={() => setChosen(w.name)}
+                  >
+                    <span className="row-main">
+                      <strong>{w.title}</strong>
+                      <span className="quiet">{w.summary}</span>
+                    </span>
+                    {w.ready ? null : <span className="pill pill-stopped not-ready">{w.not_ready}</span>}
+                  </button>
+                ))}
+              </div>
+              {flow ? (
+                <WorkflowForm
+                  key={flow.name}
+                  flow={flow}
+                  folders={folders}
+                  pending={pending}
+                  send={send}
+                  initial={flow.name === route.workflow ? route.values : undefined}
+                />
+              ) : null}
             </div>
-            {flow ? <WorkflowForm key={flow.name} flow={flow} folders={folders} pending={pending} send={send} /> : null}
-          </div>
+          </>
         )}
       </div>
     </div>
@@ -63,7 +79,19 @@ export function StartRun(props: { view: HomeView; route: Route; folders: string[
  * the run action; otherwise it names the first fix, which its item's own
  * button, when Go lists one, carries out.
  */
-function WorkflowForm({ flow, folders, pending, send }: { flow: Workflow; folders: string[]; pending: boolean; send: Send }) {
+function WorkflowForm({
+  flow,
+  folders,
+  pending,
+  send,
+  initial,
+}: {
+  flow: Workflow;
+  folders: string[];
+  pending: boolean;
+  send: Send;
+  initial?: Record<string, string>;
+}) {
   const run = flow.actions.find((a) => a.id === 'run');
   const ready = flow.ready && !!run;
   const asksFolder = !!flow.setup && folders.length > 1;
@@ -101,6 +129,7 @@ function WorkflowForm({ flow, folders, pending, send }: { flow: Workflow; folder
           label={flow.start}
           disabled={!ready || pending}
           helper={ready ? 'The run opens on its own screen as soon as it starts.' : undefined}
+          initial={initial}
           onSubmit={(values) => send(run.argv, values, asksFolder ? folder : undefined)}
         />
       ) : (

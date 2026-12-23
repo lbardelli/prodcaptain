@@ -1,7 +1,9 @@
-// Package onboarding holds the native onboarding checks of the onboard-project
-// skill, the port of its verify-approval.sh and check-citations.sh (ADR-013):
-// `prodcaptain onboarding verify-approval` and `prodcaptain onboarding
-// check-citations`. Both only read.
+// Package onboarding is onboarding (J1b). It holds the native onboarding
+// checks of the onboard-project skill, the port of its verify-approval.sh and
+// check-citations.sh (ADR-013): `prodcaptain onboarding verify-approval` and
+// `prodcaptain onboarding check-citations`, which both only read; and the
+// built-ins of the onboard-project workflow around its agent steps
+// (workflow.go).
 package onboarding
 
 import (

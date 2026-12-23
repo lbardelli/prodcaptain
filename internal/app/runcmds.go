@@ -633,6 +633,19 @@ func (a *app) showRun(info runs.Info, dir string) (runView, error) {
 	}
 	a.text("  snapshot: %d files, listed in %s", len(manifest.Files), dir+"/snapshot/"+runs.ManifestFile)
 	view := runView{Info: info, Pins: pins, Snapshot: manifest.Files}
+	if next := runNext(info); len(next) > 0 {
+		shipped, err := runs.Workflows(a.env.content)
+		if err != nil {
+			return runView{}, err
+		}
+		for _, n := range next {
+			if slices.ContainsFunc(shipped, func(w runs.Workflow) bool { return w.Name == n.Workflow }) {
+				a.text("  next: %s, with `%s`. %s", n.Label, n.command(), n.Why)
+			} else {
+				a.text("  next: %s, which this build of prodcaptain doesn't ship: no %s workflow. %s", n.Label, n.Workflow, n.Why)
+			}
+		}
+	}
 	summary, err := review.Read(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return view, nil
