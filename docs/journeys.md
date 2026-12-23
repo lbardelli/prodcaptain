@@ -9,7 +9,7 @@ Sources:
 
 ## How to read this document
 
-- **IDs.** Journey IDs come from Old Factory (OldFactory). The journey builder is J9, and on-demand skills are J10. A step ID has the form `J<n>.<m>`. IDs are stable: an ID is never reused, even after its step is removed. Issues and plans cite steps by these IDs.
+- **IDs.** Journey IDs come from Old Factory (OldFactory). The journey builder is J9, on-demand skills are J10, and approving contract documents is J11. A step ID has the form `J<n>.<m>`. IDs are stable: an ID is never reused, even after its step is removed. Issues and plans cite steps by these IDs.
 - **Personas.** The brief has two: the *experienced engineer* and the *first-time operator*. Both take every journey. A first-time operator starts with J1, then J8 or J1b.
 - **Priority.** Every step is `must`. The brief puts every journey in the first release, and that release is the production release.
 - **The one gate.** The contracts gate is the only approval, whichever screen or run opens it. All other human input is input, not approval. A run that needs a person parks: it records why and stops, and the operator's action continues it.
@@ -68,9 +68,9 @@ Sources:
 | J1b.3 | Assess the project, pinned to a base revision (*research*) | The assessment names the repository and its base commit | A reassessment pins the current base revision. | must |
 | J1b.4 | Set the security baseline (*security-baseline*) | The security report exists | As J8.6. | must |
 | J1b.5 | Write the journeys (J9, in setup mode) | The journeys document exists, with stable IDs | On a reassessment, this runs only when the journeys document is missing. | must |
-| J1b.6 | Draft the contract documents and approve them at the contracts gate (D4) | The approval record names each document's sha256 and HEAD, the journeys document included | This is the setup's only approval. There is no docs-PR approval (D4). On a reassessment, no existing contract document is edited, and drafting and the gate run only for a missing role. The report lists stale documents, with a next action that opens Doc triage (J6). It lists proposed contract changes, technology-set changes included, with a next action that opens Feature intake (J2). | must |
+| J1b.6 | Draft the contract documents and approve them at the contracts gate (D4) | The approval record names each document's sha256 and HEAD, the journeys document included | This is the setup's only approval, so it also lists the ADRs the project already has, changed or not. There is no docs-PR approval (D4). On a reassessment, no existing contract document is edited, and drafting and this gate run only for a missing role. The report lists stale documents, with a next action that opens Doc triage (J6). It lists proposed contract changes, technology-set changes included, with a next action that opens Feature intake (J2). | must |
 | J1b.7 | Verify the profile (`profile.verify`) | The profile verifies | A failed check names what failed and its fix. | must |
-| J1b.8 | Hand off to one goal or issue | The run ends with a next action that opens Feature intake (for a goal) or Develop issue (for an issue), prefilled | — | must |
+| J1b.8 | Hand off to one goal or issue | The run ends with a next action that opens Feature intake (for a goal) or Develop issue (for an issue), prefilled. Every contract document the chosen issue cites is approved at its current revision. | When one isn't, the run opens the contracts gate for those documents before it ends, and offers Develop issue only once they are approved. This happens on a reassessment, or when a document changed after J1b.6; otherwise J1b.6 has approved them all, and no gate opens. | must |
 
 ## J2 — Design a capability
 
@@ -112,7 +112,7 @@ Sources:
 
 | ID | Step | Success condition | Trust and edge states | Priority |
 | --- | --- | --- | --- | --- |
-| J3.1 | Pick an open issue, and pass preflight | The run starts | Preflight checks the profile, `gh` access and scope, billing for each role, the pinned CLIs and a clean worktree. It also needs at least one required check, and every contract the issue cites approved at its current revision. A failure refuses the run, with a next action. Before the run starts, the Start a run screen shows the checks Go can make in advance as a **Ready to start** list, each failing item with its fix. | must |
+| J3.1 | Pick an open issue, and pass preflight | The run starts | Preflight checks the profile, `gh` access and scope, billing for each role, the pinned CLIs and a clean worktree. It also needs at least one required check, and every contract the issue cites approved at its current revision. A failure refuses the run, with a next action. For contracts that aren't approved, that action is J11.3. Before the run starts, the Start a run screen shows the checks Go can make in advance as a **Ready to start** list, each failing item with its fix. | must |
 | J3.2 | Claim the worktree, then fetch the issue and check its contracts | The run holds the worktree | A second run that edits files in the same worktree is refused, with the owner's run ID. A contract that changed parks the run as `blocked`. | must |
 | J3.3 | Branch | The branch exists, descending from `origin/<base>` | An existing branch for the issue is reused. | must |
 | J3.4 | Implement (the implementer role) | The worktree holds the change | The agent may run `prodcaptain check <id>` in the sandbox, but those results are not evidence. A timeout stops the agent's process group. On a quota signal, the account switches as [ADR-008](adr/ADR-008-accounts-and-quota.md) allows, or the run parks on `quota`. | must |
@@ -185,7 +185,7 @@ Sources:
 - **Persona:** both personas.
 - **Trigger:** on demand, to read, approve or write the journeys; or an active project has no journeys document; or New project or Onboard existing project needs one.
 - **Outcome:** the project's journeys document, with stable journey and step IDs, approved at the contracts gate. A document the builder writes is merged by the operator.
-- **Workflows:** `journey-builder` (J9.1–J9.5) and `approve-journeys` (J9.7). J9.6 needs no run.
+- **Workflows:** `journey-builder` (J9.1–J9.5) and `approve-contracts` (J9.7). J9.6 needs no run.
 
 | ID | Step | Success condition | Trust and edge states | Priority |
 | --- | --- | --- | --- | --- |
@@ -209,6 +209,19 @@ Sources:
 | J10.1 | Pick a skill, or the test audit, and its inputs | The run starts | A skill that edits files claims the worktree and needs it clean. | must |
 | J10.2 | Run it with the project's context | The skill's handoff validates | An edit-class skill is guarded against git moves before and after. A read-only one runs with read-only access. | must |
 | J10.3 | Read the output | The run's summary shows the skill's output | — | must |
+
+## J11 — Approve contract documents
+
+- **Persona:** both personas.
+- **Trigger:** a run is blocked because a contract document it needs isn't approved at its current revision; or on demand, from the Contracts screen.
+- **Outcome:** the documents are approved at the contracts gate, at their current revision.
+- **Workflow:** `approve-contracts`. J11.1 needs no run.
+
+| ID | Step | Success condition | Trust and edge states | Priority |
+| --- | --- | --- | --- | --- |
+| J11.1 | See the contract documents on the Contracts screen | Every contract document of the profile is listed, and each ADR, changed or not. Each has its role, its approval state and what that state means, and the open issues that cite it. **Open document** opens it in the editor. Home and the navigation say how many need approval. | The count isn't in amber: nothing waits for the operator until a run needs the approval. A document that is missing or can't be read, and citations that can't be read, each say so. | must |
+| J11.2 | Review and approve one, several or all of the documents that need it | The contracts gate opens on the screen with exactly those documents. Each shows its diff since its last approved revision, or the whole document when git no longer has that revision. Approving records each one's sha256 and HEAD, and the screen shows them as approved. | A document that a waiting gate already lists leads to that gate instead. An approval is refused when a listed document or HEAD changed since the review, and nothing is recorded. Nothing is committed and no pull request opens. During setup, the documents wait for the setup's own gate (J8.9, J1b.6). | must |
+| J11.3 | Approve what a blocked run needs | The run's main action is **Review and approve *n* documents**, the same on Home, in the sidebar and on its Run screen. It opens the gate with exactly the documents that block the run. After the approval, the blocked run continues with no other action. | This holds for every workflow that checks contract approvals. A blocker that approval can't fix keeps its own next action, and a run with both kinds shows both. When the blocked run can't continue, the approval stays recorded and the operator sees why. Stopping or abandoning the review leaves the blocked run as it was. | must |
 
 ## Open questions
 
