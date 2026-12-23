@@ -386,7 +386,8 @@ func (r *run) statePath() string { return filepath.Join(r.in.RunDir, Dir, StateF
 
 func (r *run) save(s State) error { return stateio.WriteJSONDurable(r.statePath(), s) }
 
-// state is the run's onboarding record, which onboarding.start writes.
+// state is the run's onboarding record, which onboarding.start writes, with
+// the checkout still at the base commit it pins (J1b.3).
 func (r *run) state() (State, error) {
 	s, ok, err := ReadState(r.in.RunDir)
 	if err != nil {
@@ -395,7 +396,25 @@ func (r *run) state() (State, error) {
 	if !ok {
 		return State{}, fmt.Errorf("there is no onboarding record at %s: %s writes it first", r.statePath(), StartName)
 	}
+	if err := r.atBase(s); err != nil {
+		return State{}, err
+	}
 	return s, nil
+}
+
+// atBase fails unless the checkout's HEAD is at the base commit the record
+// pins: every agent of the run reads that revision, and the assessment and
+// the next actions name it (J1b.3).
+func (r *run) atBase(s State) error {
+	head, err := r.git().Run(r.ctx, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return err
+	}
+	if head = strings.TrimSpace(head); head != s.BaseGitSHA {
+		return fail(fmt.Sprintf("the checkout moved to %s since the run pinned the base commit %s: the assessment reads that revision", head, s.BaseGitSHA),
+			r.resume("bring the checkout back with `git switch --detach "+s.BaseGitSHA+"`"))
+	}
+	return nil
 }
 
 // folder makes the agents' onboarding folder in the worktree, ignored by git
@@ -415,7 +434,9 @@ func (r *run) folder() error {
 // It pins the assessment to origin's base branch, which it fetches: the
 // checkout's HEAD must be at that commit, so the agents read the base
 // revision. It records each contract document as it is, and names the
-// outputs in the agents' onboarding folder. A resume reuses the record.
+// outputs in the agents' onboarding folder. A resume reuses the record, with
+// the checkout still at its base commit, as every later onboarding.* step
+// checks too.
 //
 // Captures: reassess, base_git_sha, repo, base, folder, each output's path,
 // the steps a reassessment runs only for a missing role (brief_step,
@@ -434,6 +455,8 @@ func (r *run) start() (steps.Result, error) {
 		if err := r.save(s); err != nil {
 			return steps.Result{}, err
 		}
+	} else if err := r.atBase(s); err != nil {
+		return steps.Result{}, err
 	}
 	if err := r.folder(); err != nil {
 		return steps.Result{}, err

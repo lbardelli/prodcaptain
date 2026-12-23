@@ -13,8 +13,11 @@ import (
 	"prodcaptain/internal/factory/guard"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/gitx/gittest"
+	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
+
+	"gopkg.in/yaml.v3"
 )
 
 // fixture is a run of onboard-project for the project demo, whose checkout
@@ -125,6 +128,35 @@ func (f fixture) handoff(t *testing.T, h string) {
 	writeFile(t, filepath.Join(f.worktree, ".prodcaptain", "runs", "run-1", Dir, HandoffFile), h)
 }
 
+// shippedSkip is the skip_if of the shipped onboard-project workflow's step
+// that runs the built-in name; it fails the test unless one step runs it.
+func shippedSkip(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "workflows", "onboard-project-v1.0.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w struct {
+		Steps []struct {
+			Builtin string `yaml:"builtin"`
+			SkipIf  string `yaml:"skip_if"`
+		} `yaml:"steps"`
+	}
+	if err := yaml.Unmarshal(data, &w); err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for _, s := range w.Steps {
+		if s.Builtin == name {
+			found = append(found, s.SkipIf)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("the workflow runs %s in %d top-level steps; want 1", name, len(found))
+	}
+	return found[0]
+}
+
 func (f fixture) head(t *testing.T) string {
 	t.Helper()
 	return strings.TrimSpace(gittest.Git(t, f.worktree, "rev-parse", "HEAD"))
@@ -133,7 +165,10 @@ func (f fixture) head(t *testing.T) string {
 // J1b.2, J1b.6, J1b.8: a reassessment of an active profile keeps the profile
 // as it was, drafts only the missing role from a stub, and ends with the
 // chosen issue first, then Doc triage for the stale documents and Feature
-// intake for each contract change, the technology set's included.
+// intake for each contract change, the technology set's included. The two
+// profile steps of the shipped workflow keep it as it was too: profile.init
+// is skipped on a reassessment, and profile.activate leaves an active
+// profile unchanged.
 func TestOnboardReassessActiveProfile(t *testing.T) {
 	t.Parallel()
 	docs := map[string]string{}
@@ -203,6 +238,21 @@ func TestOnboardReassessActiveProfile(t *testing.T) {
 	}
 	if after := readFile(t, profileFile); after != before {
 		t.Errorf("the reassessment changed the profile:\n%s\nwant it kept as it was:\n%s", after, before)
+	}
+
+	// The shipped workflow skips profile.init on the reassessment check
+	// captured, and its profile.activate leaves the verified active profile
+	// as it was, byte for byte.
+	if skip := shippedSkip(t, profile.InitName); skip != "{{check.reassess}} == true" {
+		t.Errorf("the workflow's profile.init step has skip_if %q; want it skipped on a reassessment", skip)
+	}
+	gittest.Git(t, f.worktree, "remote", "set-url", "origin", "https://github.com/o/r.git")
+	a, problems, err := profile.Activate(context.Background(), f.home, f.worktree)
+	if err != nil || len(problems) > 0 || a.Changed || a.Lifecycle != profile.LifecycleActive {
+		t.Fatalf("profile.activate = %+v, %v, %v; want the active profile verified and left as it was", a, problems, err)
+	}
+	if after := readFile(t, profileFile); after != before {
+		t.Errorf("profile.activate changed the active profile:\n%s\nwant it kept as it was:\n%s", after, before)
 	}
 	for _, call := range f.gh.Calls(t) {
 		if !slices.Contains([]string{"view", "list"}, call.Args[1]) {
@@ -326,6 +376,25 @@ func TestOnboardingStartPinsBase(t *testing.T) {
 	if again := f.ok(t, StartName); again["base_git_sha"] != moved {
 		t.Errorf("a resumed start pinned %s; want %s still", again["base_git_sha"], moved)
 	}
+
+	// A checkout moved off the pin since then fails the resumed start and
+	// every later step, and finish records no next action; the fix brings
+	// the checkout back, and the run goes on.
+	gittest.Git(t, f.worktree, "pull", "-q", "--ff-only")
+	if f.head(t) == moved {
+		t.Fatal("the checkout did not move")
+	}
+	f.handoff(t, `{"choice":{"kind":"goal","goal":"Export as CSV"},"stale_documents":[],"contract_changes":[]}`)
+	fix := "git switch --detach " + moved
+	for _, name := range []string{StartName, EvidenceName, ScanName, AssessedName, StubName, UnchangedName, FinishName} {
+		f.failed(t, name, "since the run pinned the base commit "+moved, fix)
+	}
+	if _, ok, _ := ReadNext(f.runDir); ok {
+		t.Error("finish recorded next actions from a checkout off the pin")
+	}
+	gittest.Git(t, f.worktree, "switch", "-q", "--detach", moved)
+	f.ok(t, StartName)
+	f.ok(t, UnchangedName)
 }
 
 // J1b.4: the secret scan reads the base commit's tree: a hit there is

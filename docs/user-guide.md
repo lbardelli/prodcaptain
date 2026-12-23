@@ -408,7 +408,7 @@ Run it in the project's checkout, whose `origin` is the project's GitHub reposit
 The run holds the worktree's claim, and its steps follow one another:
 
 1. **`profile.init`** writes the profile at `lifecycle: inception` (see [Setting up a project](#setting-up-a-project)). It needs a GitHub repository and a base branch, from `origin` or the profile.
-2. **The pinned base.** ProdCaptain fetches the base branch from `origin` and records its commit. The checkout must be at that commit: otherwise the run fails with the fix, `git pull --ff-only` on the base branch, or `git switch --detach origin/<base branch>`, then resume. It also records each contract document there is, by its sha256.
+2. **The pinned base.** ProdCaptain fetches the base branch from `origin` and records its commit. The checkout must be at that commit: otherwise the run fails with the fix, `git pull --ff-only` on the base branch, or `git switch --detach origin/<base branch>`, then resume. It also records each contract document there is, by its sha256. Every later onboarding step checks that the checkout is still at that commit: if it moved, as after a pull while the run was stopped, the step fails with the fix, `git switch --detach <commit>`, then resume.
 3. **The research** runs headless, as the `designer`, and describes the codebase at the base commit.
 4. **The GitHub evidence.** ProdCaptain reads the repository's releases, deployments, recent workflow runs, open and merged pull requests, open issues, labels and milestones with gh. A read that fails is recorded as unverified, and a list that reached its limit as truncated, never as empty.
 5. **The secret scan** of the base commit's tree, with [the secret scan](#the-secret-scan)'s patterns. A hit doesn't stop the run: the security baseline reports it.
@@ -423,7 +423,7 @@ The run holds the worktree's claim, and its steps follow one another:
 
 The run's evidence, the research, the GitHub reads, the scan, the assessment, the security report and the hand-off, stays in the run's folder, `.prodcaptain/runs/<run>/onboarding/`, which git ignores. No agent reads GitHub or writes to git: ProdCaptain makes the reads, and nothing is committed or opened as a pull request. The brief, the journeys and the contract documents stay in the worktree for you to commit.
 
-The completed run ends with its next actions. Its next step on the Run screen opens Start a run on the one you chose, prefilled: **Feature intake** with your goal, or **Develop issue** with your issue. The Output tab lists every next action, each with **Open in Start a run**, and `prodcaptain status <run>` prints each one with the command that starts it. Nothing starts until you start it.
+The completed run ends with its next actions. Its next step on the Run screen opens Start a run on the one you chose, prefilled: **Feature intake** with your goal, or **Develop issue** with your issue. The Output tab lists every next action, each with **Open in Start a run**, and `prodcaptain status <run>` prints each one with the command that starts it, or says the build doesn't ship its workflow. Nothing starts until you start it.
 
 ### Reassess a project
 

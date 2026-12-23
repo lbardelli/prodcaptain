@@ -242,6 +242,21 @@ func TestOnboardingReassessesActiveProject(t *testing.T) {
 	if !n.Reassess || n.BaseGitSHA != base {
 		t.Errorf("next = %+v; want a reassessment pinned to %s", n, base)
 	}
+	// prodcaptain status gives the command of each next action this build can
+	// run, and no command for Doc triage, which it doesn't ship.
+	status := d.prodcaptain(t, "status", r.ID)
+	for _, line := range []string{
+		"next: Develop issue #9, with `prodcaptain run develop-issue issue=9`.",
+		"next: Doc triage, which this build of prodcaptain doesn't ship: no doc-triage workflow.",
+		"next: Feature intake, with `prodcaptain run feature-intake 'goal=Approve the technology set'`.",
+	} {
+		if !strings.Contains(status, line) {
+			t.Errorf("prodcaptain status:\n%s\nwant the line %q", status, line)
+		}
+	}
+	if strings.Contains(status, "prodcaptain run doc-triage") {
+		t.Errorf("prodcaptain status:\n%s\nwant no command for a workflow this build doesn't ship", status)
+	}
 	if writes, _ := d.writes(t, r); len(writes) > 0 {
 		t.Errorf("the reassessment wrote to git or GitHub:\n%s", strings.Join(writes, "\n"))
 	}
