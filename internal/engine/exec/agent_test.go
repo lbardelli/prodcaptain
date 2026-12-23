@@ -2372,8 +2372,9 @@ func TestBuildStepInvocationHeadlessDoesNotRequireCompletionExecutable(t *testin
 	}
 }
 
-// A headless step with the check tool grants its agent `prodcaptain check <id>`,
-// and nothing else of the runner's; one without it grants nothing.
+// A headless edit step with the check tool grants its agent `prodcaptain check
+// <id>`, one without it doesn't, and each grants `prodcaptain handoff validate`,
+// which checks its handoff (#175); a read-only step grants neither.
 func TestBuildStepInvocationGrantsTheCheckCommand(t *testing.T) {
 	executable := filepath.Join(t.TempDir(), "prodcaptain")
 	if err := os.WriteFile(executable, []byte("#!/bin/sh\n"), 0o700); err != nil {
@@ -2392,12 +2393,22 @@ func TestBuildStepInvocationGrantsTheCheckCommand(t *testing.T) {
 				granted = append(granted, args[i+1])
 			}
 		}
-		want := []string(nil)
+		want := []string{"Bash(" + executable + " handoff validate:*)"}
 		if tools != nil {
-			want = []string{"Bash(" + executable + " check:*)"}
+			want = []string{"Bash(" + executable + " check:*)", "Bash(" + executable + " handoff validate:*)"}
 		}
 		if !slices.Equal(granted, want) {
 			t.Errorf("tools %v: granted %q; want %q", tools, granted, want)
+		}
+	}
+	readOnly := &model.Step{ID: "review", ReadOnly: &model.ReadOnly{}}
+	adapter := &spawnEnvAdapter{}
+	if _, _, _, err := buildStepInvocation(readOnly, &model.ExecutionContext{}, &config.ResolvedAgent{}, adapter, "prompt", "", false, agentcli.ContextAutonomousHeadless); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range adapter.input.RunnerCommands {
+		if c.Kind == agentcli.RunnerCommandHandoffValidate {
+			t.Errorf("a read-only step is granted %v", c.Args())
 		}
 	}
 }

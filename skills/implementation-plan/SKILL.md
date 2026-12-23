@@ -26,7 +26,7 @@ When a `FACTORY CONTRACT` block is present, it runs as an interactive step of a 
 - Write the plan at the path the arguments name, and no other file, with the `contract_manifest: <path>@<sha256>` the arguments give in its frontmatter.
 - When the arguments name a review of the plan, revise the plan to resolve every Blocker it lists, and keep the frontmatter. A fresh reviewer then reviews the new revision.
 - Run no `git` or `gh` writes. ProdCaptain reviews the plan and, once the review passes, publishes its issues with no pause.
-- Write the handoff the contract block names, per `schemas/handoff.json`: `done`, with the plan's path in the `summary`, or `blocked` with the `reason` when the plan can't be written.
+- Write the handoff the contract block names, per the handoff schema the contract block shows, with every key it requires, and check it as the block says: `done`, with `reason` null, the plan's path in the `summary` and the `guide_disposition`; or `blocked` with the `reason` when the plan can't be written.
 
 ## Contract inputs
 

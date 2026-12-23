@@ -21,6 +21,7 @@ import (
 	"prodcaptain/internal/engine/runner"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/selection"
 	"prodcaptain/internal/profile"
 )
@@ -205,6 +206,10 @@ type Changes struct {
 	// recorded in the run's pins, and the provider's later steps run on it
 	// too.
 	Account int
+	// FixHandoff sends the invalid handoff the run is blocked at back to the
+	// agent step that wrote it (#175): the run goes back to that step, whose
+	// new session is told what was wrong. Its output files stay.
+	FixHandoff bool
 	// reopen is the contracts gate the run goes back to (Reopens).
 	reopen string
 	// CheckRewind, when set, refuses a From whose node, the agent step node
@@ -237,35 +242,56 @@ func ResumeWith(dir string, c Changes, o LaunchOptions) (Info, error) {
 // goes back to the gate first (Reopens, J8.9), however it is resumed, so it
 // never continues on documents nobody approved.
 func ResumeAt(info Info, c Changes, o LaunchOptions) (Info, error) {
+	info, seen, err := prepareResume(info, c)
+	if err != nil {
+		return info, err
+	}
+	return launch(info.Dir, seen, o)
+}
+
+// prepareResume is ResumeAt up to the launch: it checks the resume, makes its
+// changes and returns the stamp of the state the driver then runs from.
+func prepareResume(info Info, c Changes) (Info, string, error) {
 	dir := info.Dir
 	// A resume that stopped half-way is finished first, so the park and the
 	// position this one decides on are the ones it left.
 	info, err := finishFirst(info)
 	if err != nil {
-		return info, err
+		return info, "", err
 	}
 	if err := allow(info, ActionResume); err != nil {
-		return info, err
+		return info, "", err
+	}
+	if c.FixHandoff {
+		if c.From != "" {
+			return info, "", fmt.Errorf("%w: --fix-handoff and --from each name the step the run goes back to; give one", ErrInvalidChange)
+		}
+		if !slices.Contains(info.Actions, ActionFixHandoff) {
+			return info, "", fmt.Errorf("%w: --fix-handoff: the run %s is not blocked at an invalid handoff; resume it without --fix-handoff", ErrInvalidChange, info.ID)
+		}
 	}
 	reopen, err := Reopens(dir)
 	if err != nil {
-		return info, err
+		return info, "", err
 	}
 	if reopen != "" && c.From != "" {
-		return info, fmt.Errorf("%w: --from %s: the contract documents changed since their approval, so the run goes back to the contracts gate %s first; resume without --from", ErrInvalidChange, c.From, reopen)
+		return info, "", fmt.Errorf("%w: --from %s: the contract documents changed since their approval, so the run goes back to the contracts gate %s first; resume without --from", ErrInvalidChange, c.From, reopen)
+	}
+	if reopen != "" && c.FixHandoff {
+		return info, "", fmt.Errorf("%w: --fix-handoff: the contract documents changed since their approval, so the run goes back to the contracts gate %s first; resume without --fix-handoff", ErrInvalidChange, reopen)
 	}
 	// The interactive step runs in a terminal: the driver can't run it.
 	if reopen == "" && info.Park != nil && info.Park.Kind == model.ParkTerminal {
-		return info, fmt.Errorf("%w: %s", ErrAttach, info.ID)
+		return info, "", fmt.Errorf("%w: %s", ErrAttach, info.ID)
 	}
 	c.reopen = reopen
 	seen := info.stamp
-	if c.From != "" || c.Role != "" || c.Provider != "" || c.Model != "" || c.Account != 0 || c.reopen != "" {
+	if c.From != "" || c.FixHandoff || c.Role != "" || c.Provider != "" || c.Model != "" || c.Account != 0 || c.reopen != "" {
 		if seen, err = change(dir, info, c); err != nil {
-			return info, err
+			return info, "", err
 		}
 	}
-	return launch(dir, seen, o)
+	return info, seen, nil
 }
 
 // FinishResume is the status of the run in dir once a resume of it that
@@ -438,6 +464,17 @@ func change(dir string, info Info, c Changes) (string, error) {
 			}
 		}
 		rewound = &state
+	} else if c.FixHandoff {
+		r, ok := handoff.Pending(info.Park)
+		if !ok {
+			return "", fmt.Errorf("%w: --fix-handoff: the run %s is not blocked at an invalid handoff", ErrInvalidChange, info.ID)
+		}
+		state, _, err := runner.RewindAgent(filepath.Join(dir, StateFile), r.Agent)
+		if err != nil {
+			return "", fmt.Errorf("%w: --fix-handoff: step %s can't run again: %w; end the run with prodcaptain abandon %s and run it again with prodcaptain rerun %s",
+				ErrInvalidChange, r.Agent, err, info.ID, info.ID)
+		}
+		rewound = &state
 	} else if c.reopen != "" {
 		state, _, err := runner.RewindBuiltin(filepath.Join(dir, StateFile), c.reopen, reopenBuiltin)
 		if err != nil {
@@ -479,6 +516,13 @@ func change(dir string, info Info, c Changes) (string, error) {
 	now := time.Now().UTC()
 	for i := range pins {
 		pins[i].At = now // what a later finishResume finds them recorded by
+	}
+	// Counted before the run moves: a resume that fails after it leaves the
+	// run blocked where it was, and only the automatic send-back is lost.
+	if c.FixHandoff {
+		if _, err := handoff.SendBack(dir); err != nil {
+			return "", err
+		}
 	}
 	pending := pendingResume{Changes: pins}
 	if rewound != nil {

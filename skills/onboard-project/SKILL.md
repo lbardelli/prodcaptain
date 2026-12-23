@@ -52,7 +52,7 @@ When a `FACTORY CONTRACT` block is present, it runs as an interactive step of Pr
 In both steps:
 
 - ProdCaptain runs everything else as its own step: the profile (`profile.init`, `profile.verify` and `profile.activate`), the secret scan, the security baseline, the journeys, the brief, the contract drafts and the contracts gate. Run none of them, and write no profile.
-- Write only the file the arguments name, and the handoff the contract block names, per `schemas/handoff.json`.
+- Write only the file the arguments name, and the handoff the contract block names, per the handoff schema the contract block shows, with every key it requires; check it as the block says.
 - Run no `git` or `gh` command. The evidence is in the input manifest.
 
 ## Rules

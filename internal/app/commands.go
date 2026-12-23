@@ -38,6 +38,7 @@ var commands = map[string][]string{
 	"answer":      nil,
 	"step":        {"complete"},
 	"check":       nil,
+	"handoff":     {"validate"},
 	"secret-scan": nil,
 	"guard":       {"greenfield"},
 	"onboarding":  {"verify-approval", "check-citations"},
@@ -126,6 +127,8 @@ func runActions(info runs.Info) []action {
 			}
 		case runs.ActionAnswer:
 			act.Params = []actionParam{{Name: "answer", Required: true}}
+		case runs.ActionFixHandoff:
+			act.Argv = []string{runs.ActionResume, info.ID, "--fix-handoff"}
 		}
 		out = append(out, act)
 	}

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -386,7 +387,10 @@ fi
 
 	// A session that ends after it wrote its handoff, but before its step
 	// did, leaves that handoff in the worktree. The next session's step must
-	// not pass on it; the operator's own handoff, written after, must.
+	// not pass on it: with no handoff of its own, it goes back to its agent
+	// once, then the run is blocked there (#175). The operator's own
+	// handoff, written after, passes on a plain resume, which starts no
+	// agent.
 	for _, tc := range []struct{ name, end, status string }{
 		{"stopped", "sleep 600", runs.Stopped},
 		{"failed", "exit 1", runs.Failed},
@@ -405,23 +409,42 @@ fi
 			}
 			want(t, p.result(t, "status", r.ID, "--follow"), tc.status, "edit/implement", "", "")
 
-			want(t, p.result(t, "resume", r.ID, "--wait"), runs.Failed, "edit/handoff", "wrote no handoff", "write a valid handoff")
+			blocked := p.result(t, "resume", r.ID, "--wait")
+			want(t, blocked, string(model.ParkBlocked), "edit/handoff", "the handoff of step edit/implement is invalid: the agent wrote no handoff", "prodcaptain resume "+r.ID+" --fix-handoff")
+			if !slices.Contains(blocked.Actions, runs.ActionFixHandoff) {
+				t.Errorf("actions = %v, want %s", blocked.Actions, runs.ActionFixHandoff)
+			}
+			if launches := strings.Split(p.recorded(t, "launches"), "--session-id\n"); len(launches) != 4 || strings.Contains(launches[2], "Handoff to write again") ||
+				!strings.Contains(launches[3], "Handoff to write again:\nYour handoff from this step's earlier session was invalid:\nthe agent wrote no handoff") {
+				t.Errorf("want three launches, the third told its handoff was missing:\n%s", p.recorded(t, "launches"))
+			}
 			if owner := p.claimedBy(t); owner != r.ID {
 				t.Errorf("the worktree is claimed by %q, want %s until the run ends", owner, r.ID)
 			}
 
+			if main := p.nextStep(t, r.ID).Main; main == nil || main.ID != runs.ActionFixHandoff {
+				t.Errorf("the next step's main action = %+v, want %s", main, runs.ActionFixHandoff)
+			}
 			write(t, filepath.Join(p.worktree, handoff.Rel(r.ID)),
 				`{"status":"done","reason":null,"summary":"Written by hand.","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],`+evidence+`}`, 0o600)
+			// Fixed by hand: Resume checks it again.
+			if main := p.nextStep(t, r.ID).Main; main == nil || main.ID != runs.ActionResume {
+				t.Errorf("the next step's main action once the handoff is valid = %+v, want %s", main, runs.ActionResume)
+			}
 			want(t, p.result(t, "resume", r.ID, "--wait"), runs.Completed, "", "", "")
 			if s := p.result(t, "status", r.ID).Summary; s == nil || s.Handoff == nil || s.Handoff.Summary != "Written by hand." {
 				t.Errorf("summary = %+v, want the operator's handoff", s)
 			}
-			if n := strings.Count(p.recorded(t, "launches"), "--session-id\n"); n != 2 {
-				t.Errorf("%d agent launches, want 2: resuming validation starts none", n)
+			if n := strings.Count(p.recorded(t, "launches"), "--session-id\n"); n != 3 {
+				t.Errorf("%d agent launches, want 3: resuming validation starts none", n)
 			}
-			// The launch check that cleans the environment runs on a resume too.
-			if got := p.recorded(t, "gh_token"); got != "no\nno\n" {
-				t.Errorf("the sessions got GH_TOKEN: %q, want no for both", got)
+			// The launch check that cleans the environment runs on a resume
+			// and a send-back too.
+			if got := p.recorded(t, "gh_token"); got != "no\nno\nno\n" {
+				t.Errorf("the sessions got GH_TOKEN: %q, want no for each", got)
+			}
+			if _, err := os.Stat(filepath.Join(r.Dir, handoff.RetryFile)); !os.IsNotExist(err) {
+				t.Errorf("the valid handoff left the record of the invalid one: %v", err)
 			}
 		})
 	}
@@ -431,8 +454,8 @@ fi
 	}{
 		{"fails when the agent commits", research + "git add -A && git commit -q -m moved\n",
 			runs.Failed, "edit/guard-after", "HEAD moved from", "prodcaptain abandon "},
-		{"fails without a handoff", "echo x > x.md\n",
-			runs.Failed, "edit/handoff", "wrote no handoff", "write a valid handoff"},
+		{"is blocked without a handoff", "echo x > x.md\n",
+			blocked, "edit/handoff", "wrote no handoff", "--fix-handoff"},
 		{"parks on a blocked handoff", `echo '{"status":"blocked","reason":"no brief","summary":"Stopped.","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],"guide_disposition":null,"production_evidence":[],"release_checks_due":[]}' > "$handoff"` + "\n",
 			blocked, "edit/handoff", "the agent is blocked: no brief", "resolve the blocker"},
 	} {
@@ -447,11 +470,146 @@ fi
 			if owner := p.claimedBy(t); owner != r.ID {
 				t.Errorf("the worktree is claimed by %q, want %s until the run ends", owner, r.ID)
 			}
+			// --fix-handoff only at an invalid handoff: a blocked one is the
+			// agent's answer, which a plain resume reads again.
+			if tc.status == blocked && !strings.Contains(tc.reason, "wrote no handoff") {
+				if out, err := p.prodcaptainErr(t, "resume", r.ID, "--fix-handoff", "--json"); err == nil || !strings.Contains(out, "is not blocked at an invalid handoff; resume it without --fix-handoff") {
+					t.Errorf("resume --fix-handoff at a blocked handoff = %v\n%s; want it refused", err, out)
+				}
+			}
 			if a := p.result(t, "abandon", r.ID); !a.ClaimReleased || p.claimedBy(t) != "" {
 				t.Errorf("abandon left the worktree claimed (released %v)", a.ClaimReleased)
 			}
 		})
 	}
+}
+
+// prodcaptainErr runs one command in the worktree, as prodcaptain does, and gives
+// its output and how it ended, for a command that may fail.
+func (p project) prodcaptainErr(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, args...)
+	cmd.Dir, cmd.Env = p.worktree, p.env
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// nextStep is the next-step bar of run id, as the run's screen shows it, and
+// the actions the run allows, each as its command.
+func (p project) nextStep(t *testing.T, id string) graphNext {
+	t.Helper()
+	out := p.prodcaptain(t, "status", id, "--graph", "--json")
+	var doc struct {
+		Result struct {
+			NextStep graphNext `json:"next_step"`
+			Allowed  []struct {
+				ID   string   `json:"id"`
+				Argv []string `json:"argv"`
+			} `json:"allowed"`
+		}
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("status --graph: %v\n%s", err, out)
+	}
+	n := doc.Result.NextStep
+	for _, a := range doc.Result.Allowed {
+		n.Allowed = append(n.Allowed, strings.Join(a.Argv, " "))
+	}
+	return n
+}
+
+// graphNext is a run's next-step bar, with its allowed actions' commands.
+type graphNext struct {
+	Headline string `json:"headline"`
+	Line     string `json:"line"`
+	Main     *struct {
+		ID    string `json:"id"`
+		Label string `json:"label"`
+	} `json:"main"`
+	Allowed []string `json:"-"`
+}
+
+// #175: an invalid handoff goes back to the agent step that wrote it once,
+// in a new session told what was wrong, which keeps the step's other files.
+// A second invalid handoff parks the run as blocked at that step, whose main
+// action, Ask the agent to fix its handoff, sends it back again: never the
+// whole run's Re-run.
+func TestRunSkillSendsAnInvalidHandoffBack(t *testing.T) {
+	t.Parallel()
+	// assumptions as strings: the third failure of #67.
+	const invalid = `echo '{"status":"done","reason":null,"summary":"Wrote it.","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":["the CLI is the entry point"],"follow_ups":[],` + evidence + `}' > "$handoff"
+`
+	// The first launch writes the document and an invalid handoff; a later
+	// one only a valid handoff, when $stub/fixes says so.
+	work := `n=$(cat "$stub/n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$stub/n"
+if [ $n = 1 ]; then mkdir -p docs/research; echo '# Topic' > docs/research/topic.md; fi
+if [ -e "$stub/fixes" ]; then
+` + done + `else
+` + invalid + `fi
+`
+	t.Run("the agent fixes it the first time", func(t *testing.T) {
+		t.Parallel()
+		p := newProject(t, `n=$(cat "$stub/n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$stub/n"
+if [ $n = 1 ]; then mkdir -p docs/research; echo '# Topic' > docs/research/topic.md
+`+invalid+`else
+`+done+`fi
+`)
+		r := p.run(t, "--wait")
+		want(t, r, runs.Completed, "", "", "")
+		launches := strings.Split(p.recorded(t, "launches"), "--session-id\n")
+		if len(launches) != 3 {
+			t.Fatalf("want two launches:\n%s", p.recorded(t, "launches"))
+		}
+		note := launches[2]
+		for _, part := range []string{"Handoff to write again:", "$.assumptions[0]", "the CLI is the entry point", "The worktree keeps that session's other"} {
+			if !strings.Contains(note, part) {
+				t.Errorf("the second launch's prompt lacks %q:\n%s", part, note)
+			}
+		}
+		if got, err := os.ReadFile(filepath.Join(p.worktree, "docs", "research", "topic.md")); err != nil || string(got) != "# Topic\n" {
+			t.Errorf("the first session's document = %q (%v), want it kept", got, err)
+		}
+		if _, err := os.Stat(filepath.Join(r.Dir, handoff.RetryFile)); !os.IsNotExist(err) {
+			t.Errorf("the valid handoff left the record of the invalid one: %v", err)
+		}
+	})
+
+	t.Run("still invalid, then sent back by the operator", func(t *testing.T) {
+		t.Parallel()
+		p := newProject(t, work)
+		r := p.run(t, "--wait")
+		want(t, r, blocked, "edit/handoff", "$.assumptions[0]: must be object", "prodcaptain resume "+r.ID+" --fix-handoff")
+		if n := strings.Count(p.recorded(t, "launches"), "--session-id\n"); n != 2 {
+			t.Fatalf("%d agent launches, want 2: the handoff goes back on its own once", n)
+		}
+		next := p.nextStep(t, r.ID)
+		if next.Main == nil || next.Main.ID != runs.ActionFixHandoff || next.Main.Label != "Ask the agent to fix its handoff" ||
+			!strings.Contains(next.Headline, "blocked at implement: its handoff is invalid") {
+			t.Errorf("next step = %+v, want Ask the agent to fix its handoff, at the agent step", next)
+		}
+		if !slices.Contains(next.Allowed, "resume "+r.ID+" --fix-handoff") {
+			t.Errorf("allowed = %q, want resume --fix-handoff", next.Allowed)
+		}
+		if text := p.prodcaptain(t, "status", r.ID); !strings.Contains(text, "--fix-handoff") || strings.Contains(text, "rerun") {
+			t.Errorf("status = %q, want the --fix-handoff next action and no rerun", text)
+		}
+
+		// --fix-handoff names the step the run goes back to: --from can't
+		// name another. The refusal changes nothing, and its next action,
+		// resuming without --from, clears it.
+		if out, err := p.prodcaptainErr(t, "resume", r.ID, "--fix-handoff", "--from", "edit/implement", "--json"); err == nil || !strings.Contains(out, "resume --fix-handoff takes no --from") {
+			t.Errorf("resume --fix-handoff --from = %v\n%s; want it refused", err, out)
+		}
+		write(t, filepath.Join(p.stub, "fixes"), "", 0o644)
+		want(t, p.result(t, "resume", r.ID, "--fix-handoff", "--wait"), runs.Completed, "", "", "")
+		if n := strings.Count(p.recorded(t, "launches"), "--session-id\n"); n != 3 {
+			t.Errorf("%d agent launches, want 3", n)
+		}
+	})
 }
 
 // Every class but edit and read-only is refused, an empty one too, before

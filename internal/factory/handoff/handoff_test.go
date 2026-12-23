@@ -2,6 +2,7 @@ package handoff
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"prodcaptain"
+	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/steps"
 )
@@ -236,5 +238,112 @@ func remove(t *testing.T, path string) {
 	t.Helper()
 	if err := os.RemoveAll(path); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// #175: what the contract block shows of the handoff holds the snapshot's
+// schema, and the done and blocked examples, each valid by that schema.
+func TestHandoffInstructions(t *testing.T) {
+	in := setup(t, "")
+	schemas, err := Content(in.RunDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := Instructions(schemas)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ex := range []string{ExampleDone, ExampleBlocked} {
+		if _, fault, err := Check(schemas, []byte(ex)); err != nil || fault != nil {
+			t.Errorf("the example %s is invalid: %v %v", ex, fault, err)
+		}
+		if !strings.Contains(text, ex) {
+			t.Errorf("the instructions lack the example %s", ex)
+		}
+	}
+	for _, part := range []string{`"required":[`, `"guide_disposition"`, "never a string"} {
+		if !strings.Contains(text, part) {
+			t.Errorf("the instructions lack %q:\n%s", part, text)
+		}
+	}
+}
+
+// #175: with the agent step that wrote it, a missing or invalid handoff
+// parks the run as blocked, records what was wrong for that step's next
+// session, and keeps the count of its sendings across another invalid one;
+// a valid handoff clears the record.
+func TestHandoffValidateSendsAnInvalidHandoffBack(t *testing.T) {
+	// assumptions as strings: the third failure of #67.
+	stringAssumptions := strings.Replace(done, `"assumptions":[]`, `"assumptions":["the CLI is the entry point"]`, 1)
+	for _, tc := range []struct{ name, doc, problem, held string }{
+		{"missing", "", "the agent wrote no handoff at " + Rel("run-1"), ""},
+		{"invalid", stringAssumptions, "$.assumptions[0]", stringAssumptions},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := setup(t, tc.doc)
+			in.Path = "onboarding/research-handoff"
+			in.With = map[string]string{"agent": "research"}
+			res, err := validate(context.Background(), in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "the handoff of step onboarding/research is invalid: ") ||
+				!strings.Contains(res.Outcome.Reason, tc.problem) || res.Outcome.Next != "ask its agent to fix it: `prodcaptain resume run-1 --fix-handoff`" {
+				t.Fatalf("outcome = %+v, want blocked, sent back to onboarding/research", res.Outcome)
+			}
+			data, _ := json.Marshal(res.Output)
+			var park map[string]any
+			if err := json.Unmarshal(data, &park); err != nil {
+				t.Fatal(err)
+			}
+			pending, ok := Pending(&model.Park{Kind: model.ParkBlocked, Data: park})
+			if !ok || pending.Agent != "onboarding/research" || pending.Path != Rel("run-1") || pending.Handoff != tc.held {
+				t.Fatalf("Pending = %+v, %v; want the agent step, path and what the handoff held", pending, ok)
+			}
+			if _, ok := Pending(&model.Park{Kind: model.ParkApproval, Data: park}); ok {
+				t.Error("an approval park is pending an invalid handoff")
+			}
+
+			r, err := SendBack(in.RunDir)
+			if err != nil || r.Sent != 1 {
+				t.Fatalf("SendBack = %+v, %v; want it sent once", r, err)
+			}
+			note := r.Note(false)
+			if !strings.Contains(note, tc.problem) || !strings.Contains(note, "Write the handoff again at "+Rel("run-1")) {
+				t.Errorf("the note:\n%s\nwant the problem and where to write it", note)
+			}
+			if ro := r.Note(true); !strings.Contains(ro, "Answer again") || strings.Contains(ro, "Write the handoff again") {
+				t.Errorf("a read-only role's note:\n%s\nwant it to answer again, writing no file", ro)
+			}
+			// Still invalid: the count stays, so the driver doesn't send it
+			// back on its own again.
+			if _, err := validate(context.Background(), in); err != nil {
+				t.Fatal(err)
+			}
+			if again, ok, err := ReadRetry(in.RunDir); err != nil || !ok || again.Sent != 1 {
+				t.Fatalf("the record after another invalid handoff = %+v, %v, %v; want it sent once", again, ok, err)
+			}
+
+			// A valid handoff, from the agent or the operator, passes and
+			// clears the record.
+			path := filepath.Join(in.ProjectRoot, Rel("run-1"))
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(done), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if res, err := validate(context.Background(), in); err != nil || res.Outcome.Status != steps.StatusOK {
+				t.Fatalf("handoff.validate of a valid handoff = %+v, %v", res.Outcome, err)
+			}
+			if _, ok, err := ReadRetry(in.RunDir); ok || err != nil {
+				t.Errorf("a valid handoff left the record (%v)", err)
+			}
+		})
+	}
+	in := setup(t, done)
+	in.With = map[string]string{"agent": "a/b"}
+	if _, err := validate(context.Background(), in); err == nil {
+		t.Error("with.agent a/b is accepted, a path of another scope")
 	}
 }

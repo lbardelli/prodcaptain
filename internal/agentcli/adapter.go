@@ -129,6 +129,10 @@ const (
 	// RunnerCommandCheck is `prodcaptain check <id>`: its grant covers the
 	// command followed by one check ID. Headless sessions get it too.
 	RunnerCommandCheck
+	// RunnerCommandHandoffValidate is `prodcaptain handoff validate <path>`,
+	// which checks the handoff an edit role wrote (#175): its grant covers
+	// the command followed by its arguments. Headless sessions get it too.
+	RunnerCommandHandoffValidate
 )
 
 // RunnerCommand describes one exact runner executable invocation.
@@ -143,15 +147,18 @@ func (c RunnerCommand) Args() []string {
 		return []string{"step", "complete"}
 	case RunnerCommandCheck:
 		return []string{"check"}
+	case RunnerCommandHandoffValidate:
+		return []string{"handoff", "validate"}
 	default:
 		return nil
 	}
 }
 
 // claudeRule is the Claude Code permission rule that grants the command: the
-// exact command, or, for a check, the command followed by its ID.
+// exact command, or, for a check or a handoff check, the command followed by
+// its arguments.
 func (c RunnerCommand) claudeRule() string {
-	if c.Kind == RunnerCommandCheck {
+	if c.Kind == RunnerCommandCheck || c.Kind == RunnerCommandHandoffValidate {
 		return "Bash(" + c.ShellCommand() + ":*)"
 	}
 	return "Bash(" + c.ShellCommand() + ")"

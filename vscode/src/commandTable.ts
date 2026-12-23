@@ -58,6 +58,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: 'stop', parts: [lit('stop'), word('run')] },
   { id: 'resume', parts: [lit('resume'), word('run'), { kind: 'options', names: ['role', 'provider', 'model', 'account'] }] },
   { id: 'resume-from', parts: [lit('resume'), word('run'), { kind: 'value', flag: '--from', name: 'node' }] },
+  // An invalid handoff the run is blocked at goes back to the agent step that wrote it (#175).
+  { id: 'resume-fix-handoff', parts: [lit('resume'), word('run'), lit('--fix-handoff')] },
   { id: 'rerun', parts: [lit('rerun'), word('run')] },
   { id: 'abandon', parts: [lit('abandon'), word('run')] },
   { id: 'delete', parts: [lit('delete'), word('run')] },

@@ -32,6 +32,7 @@ const runUsage = `usage:
   prodcaptain status <run> [--follow] [--graph] [--json]
   prodcaptain stop <run> [--json]
   prodcaptain resume <run> [--from <node>] [--role <role> [--provider <claude|codex>] [--model <model>]] [--account <n>] [--wait] [--foreground] [--json]
+  prodcaptain resume <run> --fix-handoff [--wait] [--foreground] [--json]   (sends the invalid handoff the run is blocked at back to its agent step)
   prodcaptain resume <run> --attach [--json]   (in a terminal: runs the interactive step the run waits at)
   prodcaptain rerun <run> [--wait] [--foreground] [--json]
   prodcaptain abandon <run> [--json]
@@ -41,6 +42,7 @@ const runUsage = `usage:
 type runFlags struct {
 	words                                   []string
 	wait, foreground, follow, graph, attach bool
+	fixHandoff                              bool
 	// values are the options that take a value, by name: --from, --role,
 	// --provider, --model and --account.
 	values map[string]string
@@ -85,6 +87,8 @@ func parseRunFlags(cmd string, args []string, allowed ...string) (runFlags, erro
 			f.graph = true
 		case s == "--attach":
 			f.attach = true
+		case s == "--fix-handoff":
+			f.fixHandoff = true
 		default:
 			f.words = append(f.words, s)
 		}
@@ -137,7 +141,7 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 
 	allowed := map[string][]string{
 		"status": {"--follow", "--graph"}, "stop": nil, "abandon": nil,
-		"resume": {"--wait", "--foreground", "--attach", "--from", "--role", "--provider", "--model", "--account"}, "rerun": {"--wait", "--foreground"},
+		"resume": {"--wait", "--foreground", "--attach", "--fix-handoff", "--from", "--role", "--provider", "--model", "--account"}, "rerun": {"--wait", "--foreground"},
 	}[cmd]
 	f, err := parseRunFlags(cmd, args, allowed...)
 	if err != nil {
@@ -205,11 +209,14 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 		if f.attach {
 			// The interactive step runs in this terminal: it changes nothing
 			// else, and waits for nothing but its step.
-			if f.wait || f.foreground || len(f.values) > 0 {
+			if f.wait || f.foreground || f.fixHandoff || len(f.values) > 0 {
 				return nil, errf(KindInvalidInput, "resume --attach takes no other option\n%s", runUsage)
 			}
 			info, err = runs.Attach(dir, a.errOut)
 			break
+		}
+		if f.fixHandoff && len(f.values) > 0 {
+			return nil, errf(KindInvalidInput, "resume --fix-handoff takes no --from, --role, --provider, --model or --account\n%s", runUsage)
 		}
 		if spec, ok, err := a.attachTerminal(dir, f); ok || err != nil {
 			return spec, err
@@ -222,6 +229,7 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 		}
 		info, err = runs.ResumeWith(dir, runs.Changes{
 			From: f.values["--from"], Role: f.values["--role"], Provider: f.values["--provider"], Model: f.values["--model"], Account: account,
+			FixHandoff: f.fixHandoff,
 			CheckRewind: func(runDir, worktree string, node *model.Step) error {
 				return review.CheckRewind(context.Background(), runDir, worktree, a.runID, node)
 			},

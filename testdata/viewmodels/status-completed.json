@@ -81,16 +81,16 @@
       "workflows/README.md": "40ac86c83a03112ea41c8ae4ffb2b404cdfdf190079009abacb5a25be98efb88",
       "workflows/approve-journeys-v1.0.yaml": "f4cfa238dc7755c8efd3b044c3d43081abf54d8b10c2ac80ed17defea774a53d",
       "workflows/architecture-design-v1.0.yaml": "5ba9165c909e7f84f11dc8c88b7f5573d43426eb297ae5739c6357cd499824ad",
-      "workflows/develop-issue-v1.0.yaml": "5c1640f81816365d6ea5192919f52b969b95f380695a84e9e4d2c84cabc6b8e4",
-      "workflows/feature-intake-v1.0.yaml": "d65ee50b613f8fb31ed19232c8b142b66d098a7ae0fb0b65cd5a3670d9cc4906",
+      "workflows/develop-issue-v1.0.yaml": "95f656f2e54ab4b1dbc063e7f0d1e977954d140172dcd160f9006b47e7d2bccd",
+      "workflows/feature-intake-v1.0.yaml": "007d95b76544ac8370a3a1f1bbed817410340fd29d7411ba399d1803ecea983e",
       "workflows/journey-builder-v1.0.yaml": "e04f1db55c2ee97da4c8ba719304ee13bec18a5cd1fadffac6b3de0066d2a8b6",
-      "workflows/onboard-project-v1.0.yaml": "4cd1e4784aefdb3dbd365f6333faa2efa479d37cfbc9ff4c7a8e39828b7809ee",
+      "workflows/onboard-project-v1.0.yaml": "aa6956d5557b41ee030cde34254e667bb241ecfdd985293c66aee54ae7f9b979",
       "workflows/plan-to-issues-v1.0.yaml": "f47421c6fbf772a4c1c6a4e3b0c7611577978723ac21d3d65ed081b7ec57e775",
-      "workflows/project-inception-v1.0.yaml": "d9107b3f7d11bbec540b3f41b98d091bc6e8f7d01f39a6e29095e7a9c7513882",
-      "workflows/review-cycle-v1.0.yaml": "0c3edec0cb0290203a384221f8d6d39e78ad363eec1c3587e543c0a3ea870f66",
+      "workflows/project-inception-v1.0.yaml": "9fd5ab688212ea06fe79e4e1e8e2b8ddca4a3450850a7b2373f1bfb98a9367ff",
+      "workflows/review-cycle-v1.0.yaml": "7795e78d7325a0ec0bd051369f5bfc8f51d7a0ac6d03d9e2ab91ff677e743cba",
       "workflows/review-pr-v1.0.yaml": "48dff406fce35b221f6fbf11900b6f2668d0841adfa798eba6b3ea5b63d5850d",
-      "workflows/run-skill-v1.0.yaml": "3f9918615ed39475bf48473576845a7569850b8a26dedc95ed632bc6f435e283",
-      "workflows/standard-design-v1.0.yaml": "1974d0db206b95ff9c73994850290278373620675f8e5fce8d9a518566c65300"
+      "workflows/run-skill-v1.0.yaml": "59d0e38e95993bc93a73fa8b268627224ed9dcc92e5d5a12f477ebc4bd81cf08",
+      "workflows/standard-design-v1.0.yaml": "405d392dd754cee35ea8ba9311c6186beabcef73a27c3c89f4e59d73eb473903"
     },
     "allowed": [
       {

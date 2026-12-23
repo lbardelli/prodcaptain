@@ -106,6 +106,7 @@ steps:
       - id: handoff
         builtin: handoff.validate
         with:
+          agent: implement
           path: "{{composed.handoff}}"
 
       - id: summary
@@ -167,6 +168,7 @@ steps:
       - id: handoff
         builtin: handoff.validate
         with:
+          agent: implement
           path: "{{composed.handoff}}"
 
       - id: summary
@@ -218,6 +220,7 @@ steps:
         skip_if: "{{composed.kind}} != handoff"
         builtin: handoff.validate
         with:
+          agent: draft
           path: "{{composed.handoff}}"
 
       # J10.3: an answer other than a handoff is shown in the summary.

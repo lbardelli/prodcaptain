@@ -22,6 +22,8 @@ import (
 
 	"prodcaptain"
 	"prodcaptain/internal/engine/config"
+	"prodcaptain/internal/engine/loader"
+	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/profile"
@@ -180,7 +182,9 @@ func TestPromptComposeWritesTheFactoryContract(t *testing.T) {
 
 // A role outside delivery gets no decision rules, and still blocks on an
 // ambiguity. So does a delivery role resumed on a snapshot from before #103,
-// whose handoff schema refuses the notes the rules ask for.
+// whose handoff schema refuses the notes the rules ask for: its prompt names
+// no notes at all, as its handoff schema has none. A role outside delivery
+// still sees the notes its handoff schema requires (#175).
 func TestPromptComposeWithoutDecisionRules(t *testing.T) {
 	for _, tc := range []struct {
 		name, role string
@@ -201,9 +205,12 @@ func TestPromptComposeWithoutDecisionRules(t *testing.T) {
 				t.Fatalf("prompt.compose = %+v, %v", res.Outcome, err)
 			}
 			text := res.Captures["prompt"]
-			if strings.Contains(text, "Decision rules") || strings.Contains(text, "follow_ups") ||
+			if strings.Contains(text, "Decision rules") || strings.Contains(text, "Record them in the output") ||
 				!strings.Contains(text, "Blocked protocol: when the work cannot be completed (ambiguous requirements,") {
-				t.Errorf("want no decision rules, no notes, and a blocked protocol that names ambiguity:\n%s", text)
+				t.Errorf("want no decision rules and a blocked protocol that names ambiguity:\n%s", text)
+			}
+			if notes := tc.snapshot == nil; strings.Contains(text, "follow_ups") != notes {
+				t.Errorf("the prompt names follow_ups: %v, want %v, as the run's handoff schema declares them:\n%s", !notes, notes, text)
 			}
 		})
 	}
@@ -444,8 +451,9 @@ var handoffPathRe = regexp.MustCompile("[^\\s`]*runs/[^\\s`]*handoff\\.json")
 var bfCheck = regexp.MustCompile(`(^|[^b])factory check`)
 
 // With the shipped skills that edit code, a prompt names one handoff path, the
-// one handoff.validate reads, and no check command this build lacks or check
-// run the workflow doesn't have.
+// one handoff.validate reads, in its output line and in the handoff check
+// command, and no check command this build lacks or check run the workflow
+// doesn't have.
 func TestPromptComposeAgreesWithTheShippedSkills(t *testing.T) {
 	for _, skill := range []string{"develop-gh", "implement-cr"} {
 		t.Run(skill, func(t *testing.T) {
@@ -465,7 +473,7 @@ func TestPromptComposeAgreesWithTheShippedSkills(t *testing.T) {
 			}
 			text := res.Captures["prompt"]
 			want := handoff.Rel(filepath.Base(in.RunDir))
-			if got := handoffPathRe.FindAllString(text, -1); len(got) != 1 || got[0] != want {
+			if got := slices.Compact(handoffPathRe.FindAllString(text, -1)); len(got) != 1 || got[0] != want {
 				t.Errorf("the prompt names the handoff paths %q, want only %s", got, want)
 			}
 			// OldFactory's `factory check`, not prodcaptain's own `prodcaptain check`, which
@@ -793,6 +801,93 @@ func TestFrontMatterClosesOnlyAtDashes(t *testing.T) {
 		reqs, err := Requires([]byte(c.text))
 		if ok != c.ok || err != nil || !slices.Equal(reqs, c.requires) {
 			t.Errorf("%s: closed %v, requires %+v, %v; want closed %v, requires %+v", c.name, ok, reqs, err, c.ok, c.requires)
+		}
+	}
+}
+
+// #175: every step of onboard-project, project-inception and develop-issue
+// whose agent writes a handoff gets a prompt that shows the handoff schema,
+// its rules and a valid done and blocked example, for each agent CLI, in a
+// worktree with no schemas/ folder: the agent never has to find the schema
+// in the project, as it had to on the projects #67 onboarded.
+func TestPromptComposeShowsTheHandoffSchemaInEveryShippedStep(t *testing.T) {
+	shipped := fstest.MapFS{}
+	err := fs.WalkDir(prodcaptain.Content, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !(strings.HasPrefix(p, "skills/") || strings.HasPrefix(p, "schemas/")) {
+			return err
+		}
+		data, err := fs.ReadFile(prodcaptain.Content, p)
+		shipped[p] = &fstest.MapFile{Data: data}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, workflow := range []string{"onboard-project", "project-inception", "develop-issue"} {
+		data, err := fs.ReadFile(prodcaptain.Content, "workflows/"+workflow+"-v1.0.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, err := loader.ParseWorkflowSource(data, workflow+"-v1.0.yaml", loader.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var composes []*model.Step
+		var walk func([]model.Step)
+		walk = func(scope []model.Step) {
+			for i := range scope {
+				if s := &scope[i]; s.Builtin == ComposeName && (s.With["schema"] == "" || s.With["schema"] == "handoff") {
+					composes = append(composes, s)
+				}
+				walk(scope[i].Steps)
+			}
+		}
+		walk(w.Steps)
+		if len(composes) == 0 {
+			t.Fatalf("%s composes no prompt", workflow)
+		}
+		for _, s := range composes {
+			for _, provider := range []string{"claude", "codex"} {
+				t.Run(workflow+"/"+s.ID+"/"+provider, func(t *testing.T) {
+					worktree := t.TempDir()
+					if out, err := exec.Command("git", "init", "-q", worktree).CombinedOutput(); err != nil {
+						t.Fatalf("git init: %v: %s", err, out)
+					}
+					in := setupIn(t, provider, worktree, shipped)
+					in.With = map[string]string{}
+					for k, v := range s.With {
+						if strings.Contains(v, "{{") { // the run's own values: none needed here
+							v = ""
+						}
+						in.With[k] = v
+					}
+					res, err := compose(context.Background(), in)
+					if err != nil || res.Outcome.Status != steps.StatusOK {
+						t.Fatalf("prompt.compose = %+v, %v", res.Outcome, err)
+					}
+					if _, err := os.Stat(filepath.Join(worktree, "schemas")); !os.IsNotExist(err) {
+						t.Fatalf("the worktree has a schemas/ folder: %v", err)
+					}
+					text := res.Captures["prompt"]
+					for _, part := range []string{
+						"The handoff schema, `handoff`, as this run's snapshot holds it",
+						`"guide_disposition"`,
+						"Rules the schema alone doesn't state:",
+						handoff.ExampleDone,
+						handoff.ExampleBlocked,
+					} {
+						if !strings.Contains(text, part) {
+							t.Errorf("the prompt lacks %q", part)
+						}
+					}
+					if strings.Contains(text, "schemas/handoff.json") {
+						t.Error("the prompt names schemas/handoff.json, a file of ProdCaptain's repository, not of the worktree")
+					}
+					if s.With["class"] != ClassReadOnly && !strings.Contains(text, " handoff validate "+handoff.Rel(filepath.Base(in.RunDir))+" --run ") {
+						t.Error("the prompt doesn't give the handoff check command")
+					}
+				})
+			}
 		}
 	}
 }

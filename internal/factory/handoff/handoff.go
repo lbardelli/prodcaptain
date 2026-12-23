@@ -177,7 +177,11 @@ func Content(runDir string) (fs.FS, error) {
 //   - done is ok;
 //   - blocked parks the run as blocked, with the agent's reason: an
 //     out-of-set technology among others, with no gate to pass it;
-//   - a missing or invalid handoff fails the step.
+//   - a missing or invalid handoff parks the run as blocked too, with the
+//     agent step that wrote it, agent (a step ID of this step's scope), in
+//     the park's data (Park) and in the run folder's RetryFile: the driver
+//     sends it back to that step once on its own, and resume --fix-handoff
+//     again (#175). Without agent, it fails the step.
 func validate(_ context.Context, in steps.Input) (steps.Result, error) {
 	if in.RunDir == "" {
 		return steps.Result{}, errors.New("handoff.validate needs a run folder")
@@ -196,40 +200,58 @@ func validate(_ context.Context, in steps.Input) (steps.Result, error) {
 	if !filepath.IsLocal(record) {
 		return steps.Result{}, fmt.Errorf("with.record %q must be a path inside the run folder", record)
 	}
+	agent := in.With["agent"]
+	if agent != "" && (strings.Contains(agent, "/") || strings.TrimSpace(agent) != agent) {
+		return steps.Result{}, fmt.Errorf("with.agent %q must be the ID of the agent step, in this step's scope, that writes the handoff", agent)
+	}
 	path := filepath.Join(in.ProjectRoot, rel)
 	again := in.AbandonThenRerun()
-	fix := "write a valid handoff at " + rel + ", then `prodcaptain resume " + in.RunID() + "`; or " + again
 
 	data, err := os.ReadFile(path) // #nosec G304 -- a file in the run's worktree
-	if errors.Is(err, fs.ErrNotExist) {
-		return steps.Result{Outcome: steps.Failed("the agent wrote no handoff at "+rel, fix)}, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return steps.Result{}, fmt.Errorf("read the handoff: %w", err)
 	}
-	invalid := func(fault error) (steps.Result, error) {
-		return steps.Result{Outcome: steps.Failed("the handoff at "+rel+" is invalid: "+fault.Error(), fix)}, nil
+	invalid := func(problem string, written []byte) (steps.Result, error) {
+		if agent == "" {
+			fix := "write a valid handoff at " + rel + ", then `prodcaptain resume " + in.RunID() + "`; or " + again
+			return steps.Result{Outcome: steps.Failed(problem, fix)}, nil
+		}
+		r := Retry{Agent: agentPath(in.Path, agent), Path: rel, Errors: problem, Handoff: shown(written)}
+		// A handoff the step's agent was sent back for once already is not
+		// sent again on its own.
+		if prev, ok, err := ReadRetry(in.RunDir); err != nil {
+			return steps.Result{}, err
+		} else if ok && prev.Agent == r.Agent {
+			r.Sent = prev.Sent
+		}
+		if err := writeRetry(in.RunDir, r); err != nil {
+			return steps.Result{}, err
+		}
+		o := steps.Blocked("the handoff of step "+r.Agent+" is invalid: "+problem,
+			"ask its agent to fix it: `prodcaptain resume "+in.RunID()+" --fix-handoff`")
+		return steps.Result{Outcome: o, Output: Park{InvalidHandoff: &r}}, nil
 	}
-	// Parsed here first: to the validator, a document that is not JSON is an
-	// error like an unreadable schema, which no new handoff fixes.
-	var doc any
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return invalid(fmt.Errorf("not a JSON document: %w", err))
+	if err != nil {
+		return invalid("the agent wrote no handoff at "+rel, nil)
 	}
 	schemas, err := Content(in.RunDir)
 	if err != nil {
+		// Unless the document isn't JSON, which no schema reads.
+		var doc any
+		if json.Unmarshal(data, &doc) != nil {
+			return invalid("the handoff at "+rel+" is invalid: not a JSON document", data)
+		}
 		return steps.Result{}, err
 	}
-	if err := schema.Validate(schemas, "handoff", data); err != nil {
-		var faults schema.Errors
-		if !errors.As(err, &faults) {
-			return steps.Result{}, err
-		}
-		return invalid(faults)
+	h, fault, err := Check(schemas, data)
+	if err != nil {
+		return steps.Result{}, err
 	}
-	var h Handoff
-	if err := json.Unmarshal(data, &h); err != nil {
-		return invalid(err) // a repeated key, say, whose first value has the wrong type
+	if fault != nil {
+		return invalid("the handoff at "+rel+" is invalid: "+fault.Error(), data)
+	}
+	if err := ClearRetry(in.RunDir); err != nil {
+		return steps.Result{}, err
 	}
 	if err := os.MkdirAll(filepath.Dir(filepath.Join(in.RunDir, record)), 0o700); err != nil {
 		return steps.Result{}, err

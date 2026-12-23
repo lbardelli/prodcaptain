@@ -111,6 +111,7 @@ steps:
   - id: research-handoff
     builtin: handoff.validate
     with:
+      agent: research
       path: "{{researchp.handoff}}"
 
   # The releases, deployments, CI runs, pull requests, issues, labels and
@@ -172,6 +173,7 @@ steps:
   - id: assess-handoff
     builtin: handoff.validate
     with:
+      agent: assess
       path: "{{assessp.handoff}}"
 
   - id: assessed
@@ -225,6 +227,7 @@ steps:
   - id: security-handoff
     builtin: handoff.validate
     with:
+      agent: security
       path: "{{securityp.handoff}}"
 
   # J1b.5: the journeys, in setup mode: Done only writes the document, and
@@ -292,6 +295,7 @@ steps:
       - id: handoff
         builtin: handoff.validate
         with:
+          agent: intake
           path: "{{briefp.handoff}}"
 
   # J1b.6: the contract drafts. A reassessment drafts only a missing role,
@@ -348,6 +352,7 @@ steps:
       - id: handoff
         builtin: handoff.validate
         with:
+          agent: contracts
           path: "{{contractsp.handoff}}"
 
   # A reassessment edits no contract document that existed when it started.
@@ -431,6 +436,7 @@ steps:
   - id: handoff-check
     builtin: handoff.validate
     with:
+      agent: handoff
       path: "{{handoffp.handoff}}"
 
   # The next actions: the chosen goal or issue, then Doc triage and Feature

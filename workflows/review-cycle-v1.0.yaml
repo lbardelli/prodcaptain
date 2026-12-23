@@ -169,6 +169,7 @@ steps:
       - id: handoff
         builtin: handoff.validate
         with:
+          agent: remediate
           path: "{{remediatep.handoff}}"
           record: "remediate-{{cycle.cycle}}/handoff.json"
 

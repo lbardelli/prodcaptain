@@ -71,6 +71,7 @@ steps:
   - id: research-handoff
     builtin: handoff.validate
     with:
+      agent: research
       path: "{{researchp.handoff}}"
 
   # The architecture path only: the solution architecture, which proposes
@@ -111,6 +112,7 @@ steps:
       - id: handoff
         builtin: handoff.validate
         with:
+          agent: architect
           path: "{{architecturep.handoff}}"
 
   - id: contracts-prompt
@@ -145,6 +147,7 @@ steps:
   - id: contracts-handoff
     builtin: handoff.validate
     with:
+      agent: contracts
       path: "{{contractsp.handoff}}"
 
   # J2.6: every contract document with its sha256, and each new ADR; any
@@ -210,6 +213,7 @@ steps:
       - id: handoff
         builtin: handoff.validate
         with:
+          agent: plan
           path: "{{planp.handoff}}"
 
       - id: planned
