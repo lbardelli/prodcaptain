@@ -12,6 +12,7 @@
       "by_workflow": {}
     },
     "journeys": {
+      "structured": false,
       "list": []
     },
     "design_backlog": {

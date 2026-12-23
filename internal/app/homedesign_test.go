@@ -96,10 +96,16 @@ func TestHomeJourneysCitations(t *testing.T) {
 	if v.Journeys.CitationsProblem != "" {
 		t.Fatalf("citations_problem = %q; want none", v.Journeys.CitationsProblem)
 	}
+	// Open ones first, which the Journeys screen shows, then the closed and
+	// merged ones it collapses.
+	open12 := citation{Kind: "issue", Number: 12, Title: "Check the setup (J1.2)", URL: "https://github.com/o/r/issues/12", State: "open", IDs: []string{"J1.2"}}
 	want := map[string][]citation{
-		"J1": {{Kind: "pr", Number: 5, Title: "Configure", URL: "https://github.com/o/r/pull/5", State: "merged", IDs: []string{"J1"}},
-			{Kind: "issue", Number: 12, Title: "Check the setup (J1.2)", URL: "https://github.com/o/r/issues/12", State: "open", IDs: []string{"J1.2"}}},
+		"J1":  {open12, {Kind: "pr", Number: 5, Title: "Configure", URL: "https://github.com/o/r/pull/5", State: "merged", IDs: []string{"J1"}}},
 		"J1b": {{Kind: "pr", Number: 5, Title: "Configure", URL: "https://github.com/o/r/pull/5", State: "merged", IDs: []string{"J1b.1"}}},
+		// Each step, only what cites that step: #5 cites J1, not J1.1.
+		"J1.1":  {},
+		"J1.2":  {open12},
+		"J1b.1": {{Kind: "pr", Number: 5, Title: "Configure", URL: "https://github.com/o/r/pull/5", State: "merged", IDs: []string{"J1b.1"}}},
 	}
 	if len(v.Journeys.List) != 2 {
 		t.Fatalf("journeys = %+v; want J1 and J1b", v.Journeys.List)
@@ -109,6 +115,13 @@ func TestHomeJourneysCitations(t *testing.T) {
 		exp, _ := json.Marshal(want[j.ID])
 		if string(got) != string(exp) {
 			t.Errorf("%s cited by %s; want %s", j.ID, got, exp)
+		}
+		for _, s := range j.Steps {
+			got, _ := json.Marshal(s.CitedBy)
+			exp, _ := json.Marshal(want[s.ID])
+			if string(got) != string(exp) {
+				t.Errorf("step %s cited by %s; want %s", s.ID, got, exp)
+			}
 		}
 	}
 	// Home's other gh run is the tool.gh check's --version.
@@ -148,6 +161,31 @@ func TestHomeJourneysCitations(t *testing.T) {
 	for _, c := range partly.gh.Calls(t) {
 		if len(c.Args) > 0 && c.Args[0] == "api" {
 			t.Errorf("gh %v ran; want no citation read of a document read in part", c.Args)
+		}
+	}
+}
+
+// Each journey of a hand-written document comes with every step's text,
+// success condition, edge states and priority, and its graph: its steps in
+// order, with nothing invented (J9.6).
+func TestHomeJourneysSteps(t *testing.T) {
+	t.Parallel()
+	w := newHomeWorld(t)
+	w.gh.On(t, "api", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: "[]"})
+	v := w.home(t)
+	if v.Journeys.Structured || len(v.Journeys.List) != 2 {
+		t.Fatalf("journeys %+v; want J1 and J1b, hand-written", v.Journeys)
+	}
+	j := v.Journeys.List[0]
+	if len(j.Steps) != 2 || j.Steps[0].Step != "Create the profile" || j.Steps[0].Success != "It exists" || j.Steps[0].EdgeStates != "" || j.Steps[0].Priority != "must" {
+		t.Errorf("J1 steps %+v; want each step's text, success condition and priority, and no edge states for a dash", j.Steps)
+	}
+	if len(j.Graph.Nodes) != 2 || len(j.Graph.Edges) != 1 || j.Graph.Edges[0].From != "J1_1" || j.Graph.Edges[0].To != "J1_2" {
+		t.Errorf("J1 graph %+v; want its two steps, in order", j.Graph)
+	}
+	for _, n := range j.Graph.Nodes {
+		if n.Kind != "step" {
+			t.Errorf("node %+v; want steps only", n)
 		}
 	}
 }

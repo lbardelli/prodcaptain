@@ -14,7 +14,8 @@ export type Screen = (typeof SCREENS)[number];
 /**
  * Where the panel is: a screen, and the run the run screen shows. The
  * journeys screen shows the journeys, or, with a run, that journey-builder
- * run's question beside its journey graph. Start a run may name the
+ * run's question beside its journey graph, or that approve-journeys run's
+ * contracts gate. Start a run may name the
  * workflow it opens on.
  */
 export interface Route {
@@ -23,8 +24,12 @@ export interface Route {
   workflow?: string;
 }
 
-/** The shim's own commands a screen may ask for: they are not CLI commands. */
-export const HOST_COMMANDS = ['restart-watch', 'locate-binary', 'refresh'] as const;
+/**
+ * The shim's own commands a screen may ask for: they are not CLI commands.
+ * open-journeys-document opens the profile's user_journey document, which the
+ * shim reads from Home, never a path the webview names (J9.6).
+ */
+export const HOST_COMMANDS = ['restart-watch', 'locate-binary', 'refresh', 'open-journeys-document'] as const;
 export type HostCommand = (typeof HOST_COMMANDS)[number];
 
 /** What the sidebar may do to several runs at once (J5.9). */

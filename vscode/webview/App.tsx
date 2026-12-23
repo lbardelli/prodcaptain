@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Settings } from './Settings';
 import { Home } from './Home';
-import { JourneyBuilder, JourneysScreen, Navigate } from './Journeys';
+import { JourneyBuilder, JourneyReview, JourneysScreen, Navigate } from './Journeys';
 import { Run } from './Run';
 import { StartRun } from './Start';
 import type { ConfigView, Connection, Envelope, HomeView, HostCommand, PanelMessage, Picked, Route, RunView, VsCodeApi } from './protocol';
@@ -180,9 +180,12 @@ function Screen(props: { route: Route; envelope: Envelope; connection?: Connecti
     case 'journeys': {
       if (route.runId !== undefined) {
         const view = envelope.result as RunView;
+        if (view.workflow === 'approve-journeys') {
+          return <JourneyReview key={view.run_id} view={view} send={send} host={host} />;
+        }
         return <JourneyBuilder key={view.run_id} view={view} send={send} host={host} />;
       }
-      return <JourneysScreen view={envelope.result as HomeView} navigate={host.navigate} />;
+      return <JourneysScreen view={envelope.result as HomeView} send={send} host={host} />;
     }
   }
 }
@@ -199,6 +202,6 @@ function title(route: Route): string {
     case 'run':
       return `Run ${route.runId}`;
     case 'journeys':
-      return route.runId === undefined ? 'Journeys' : `Journey builder ${route.runId}`;
+      return route.runId === undefined ? 'Journeys' : `Journeys: run ${route.runId}`;
   }
 }

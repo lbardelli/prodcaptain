@@ -588,6 +588,27 @@ describe('extension against a real prodcaptain', function () {
     }
   });
 
+  it("opens the profile's user_journey document as Home names it, and nothing outside the project's worktree (J9.6)", async () => {
+    const a = await api();
+    await a.ready();
+    const read = (a as unknown as { read: (r: Request) => Promise<Envelope> }).read;
+    const home = (document: unknown) => () => Promise.resolve({ v: 1, result: { project: { worktree: process.cwd() }, journeys: { document } } });
+    try {
+      (a as unknown as { read: unknown }).read = home('package.json');
+      const file = vscode.Uri.file(`${process.cwd()}/package.json`).fsPath;
+      assert.equal(await a.openJourneysDocument(), file);
+      const tab = await until(() => vscode.window.tabGroups.activeTabGroup.activeTab?.input as vscode.TabInputText | undefined);
+      assert.equal(tab instanceof vscode.TabInputText && tab.uri.fsPath === file, true, 'the document in the editor');
+      (a as unknown as { read: unknown }).read = home('../outside.md');
+      await assert.rejects(a.openJourneysDocument(), /not inside the project's worktree/);
+      (a as unknown as { read: unknown }).read = home(undefined);
+      await assert.rejects(a.openJourneysDocument(), /names no user_journey document/);
+    } finally {
+      (a as unknown as { read: unknown }).read = read;
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    }
+  });
+
   it("goes back to Home once the run its screen shows is deleted, and stays on another run's", async () => {
     const p = new PanelManager(vscode.Uri.file(process.cwd()), {
       read: () => Promise.resolve({ v: 1, result: {} }),

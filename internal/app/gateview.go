@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/runs"
 )
@@ -97,6 +98,16 @@ func gateViewOf(info runs.Info, allowed []action) *gateView {
 		}
 	}
 	ctx := context.Background()
+	if str(data, "since") == contract.SinceApproved {
+		// approve-journeys (J9.7): each changed document against its last
+		// approved revision, from its blob in git, not the manifest's base.
+		g.Line = "Read what changed since you last approved it. You approve exactly this version."
+		g.BaseGitSHA = ""
+		for _, d := range docs {
+			g.Documents = append(g.Documents, sinceApprovedDoc(ctx, git, worktree, d))
+		}
+		return g
+	}
 	// A base commit this checkout doesn't have tells nothing of any document.
 	if g.BaseGitSHA != "" {
 		if _, err := git.Run(ctx, "cat-file", "-e", g.BaseGitSHA+"^{commit}"); err != nil {
@@ -118,6 +129,29 @@ func gateViewOf(info runs.Info, allowed []action) *gateView {
 		g.Documents = append(g.Documents, doc)
 	}
 	return g
+}
+
+// noApproved is the note of a changed document no approved revision of
+// which is in git.
+const noApproved = "No approved version of it is in git, so this opens the whole document."
+
+// sinceApprovedDoc is a document of a gate that shows each changed one since
+// its last approved revision: against that revision's blob, when the park
+// names one git has, else opened whole, with the reason.
+func sinceApprovedDoc(ctx context.Context, git gitx.Repo, worktree string, d map[string]any) gateDoc {
+	str := func(k string) string { s, _ := d[k].(string); return s }
+	p := str("path")
+	doc := gateDoc{Path: p, Name: docName(p), Role: str("role"), Kind: docReference, Change: docUnchanged, File: filepath.Join(worktree, filepath.FromSlash(p)), Open: "file"}
+	if changed, _ := d["changed"].(bool); !changed {
+		return doc
+	}
+	doc.Kind, doc.Change, doc.Note = docContract, docChanged, noApproved
+	if blob := str("base_blob"); blob != "" {
+		if text, err := git.Run(ctx, "cat-file", "blob", blob); err == nil && len(text) <= maxBase {
+			doc.Base, doc.Open, doc.Note = &text, "diff", ""
+		}
+	}
+	return doc
 }
 
 // baseOf is a changed document's change and its text at the commit base:

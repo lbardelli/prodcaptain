@@ -43,26 +43,35 @@ var sha256Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // GatePark is what gate.contracts parks with, as the approval park's data:
 // the manifest it waits on, at its sha256 and HEAD, each document it lists
-// and the diff of the changed ones since the manifest's base.
+// and the diff of the changed ones since the manifest's base, or, with Since
+// "approved", since each one's last approved revision.
 type GatePark struct {
 	Gate           string    `json:"gate"`
 	Manifest       string    `json:"manifest"`
 	ManifestSHA256 string    `json:"manifest_sha256"`
 	GitSHA         string    `json:"git_sha"`
+	Since          string    `json:"since,omitempty"`
 	Docs           []GateDoc `json:"docs"`
 	Diff           string    `json:"diff"`
 	DiffTruncated  bool      `json:"diff_truncated,omitempty"`
 }
 
-// GateDoc is one document the gate approves.
+// GateDoc is one document the gate approves. BaseBlob, with Since
+// "approved", is the git blob of its last approved revision the diff starts
+// from; empty when git doesn't have it, and the diff then is the whole
+// document.
 type GateDoc struct {
-	Role    string `json:"role"`
-	Path    string `json:"path"`
-	SHA256  string `json:"sha256"`
-	Changed bool   `json:"changed"`
+	Role     string `json:"role"`
+	Path     string `json:"path"`
+	SHA256   string `json:"sha256"`
+	Changed  bool   `json:"changed"`
+	BaseBlob string `json:"base_blob,omitempty"`
 }
 
-// gate is gate.contracts, with.manifest the manifest contract.manifest wrote.
+// gate is gate.contracts, with.manifest the manifest contract.manifest wrote,
+// and with.since (optional) "approved" to show each changed document's diff
+// since its last approved revision rather than since the manifest's base
+// (J9.7).
 //
 // The manifest is first brought up to the documents as they are: a listed
 // document edited since gets its new sha256 (and the manifest a new one), so
@@ -83,11 +92,15 @@ func (r *run) gate(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, r.refuse("write the manifest with contract.manifest first", "cannot read the manifest %s: %v", manifest, err)
 	}
+	since := r.in.With["since"]
+	if since != "" && since != SinceApproved {
+		return steps.Result{}, fmt.Errorf("with.since must be %q or empty, not %q", SinceApproved, since)
+	}
 	m, err := decodeManifest(r.schemas, data)
 	if err != nil {
 		return steps.Result{}, r.refuse("rebuild the manifest with contract.manifest", "%s does not satisfy schemas/contract-manifest.json: %v", manifest, err)
 	}
-	if data, err = r.refresh(ctx, manifest, &m, data); err != nil {
+	if data, err = r.refresh(ctx, manifest, &m, data, since); err != nil {
 		return steps.Result{}, err
 	}
 	sum := SHA256(data)
@@ -106,7 +119,7 @@ func (r *run) gate(ctx context.Context) (steps.Result, error) {
 		captures := map[string]string{"manifest": manifest, "sha256": sum, "git_sha": head}
 		return steps.Result{Outcome: steps.OK(), Output: captures, Captures: captures}, nil
 	}
-	park := GatePark{Gate: Gate, Manifest: manifest, ManifestSHA256: sum, GitSHA: head, Docs: []GateDoc{}}
+	park := GatePark{Gate: Gate, Manifest: manifest, ManifestSHA256: sum, GitSHA: head, Since: since, Docs: []GateDoc{}}
 	var changed []string
 	for _, d := range m.Docs {
 		park.Docs = append(park.Docs, GateDoc{Role: d.Role, Path: d.Path, SHA256: d.SHA256, Changed: d.Changed})
@@ -114,7 +127,15 @@ func (r *run) gate(ctx context.Context) (steps.Result, error) {
 			changed = append(changed, d.Path)
 		}
 	}
-	if park.Diff, err = r.diff(ctx, m.BaseGitSHA, changed); err != nil {
+	if since == SinceApproved {
+		var bases map[string]string
+		if park.Diff, bases, err = r.diffSinceApproved(ctx, m.Docs); err != nil {
+			return steps.Result{}, err
+		}
+		for i := range park.Docs {
+			park.Docs[i].BaseBlob = bases[park.Docs[i].Path]
+		}
+	} else if park.Diff, err = r.diff(ctx, m.BaseGitSHA, changed); err != nil {
 		return steps.Result{}, err
 	}
 	if len(park.Diff) > maxDiff {
@@ -129,10 +150,11 @@ func (r *run) gate(ctx context.Context) (steps.Result, error) {
 // refresh brings the manifest m, whose text is data, up to its documents as
 // the worktree holds them: each listed document whose sha256 changed gets
 // its new sha256 and git blob, and whether it differs from the manifest's
-// base. A changed manifest is written back, with the run's copy, and its new
-// text returned. A listed document that is gone parks nothing: it fails the
-// step, as the manifest can't be approved without it.
-func (r *run) refresh(ctx context.Context, manifest string, m *Manifest, data []byte) ([]byte, error) {
+// base, or, with mode "approved", from its last approved revision. A changed
+// manifest is written back, with the run's copy, and its new text returned. A
+// listed document that is gone parks nothing: it fails the step, as the
+// manifest can't be approved without it.
+func (r *run) refresh(ctx context.Context, manifest string, m *Manifest, data []byte, mode string) ([]byte, error) {
 	var since []string
 	edited := false
 	for i := range m.Docs {
@@ -145,6 +167,17 @@ func (r *run) refresh(ctx context.Context, manifest string, m *Manifest, data []
 		case sum == "":
 			return nil, r.refuse("restore "+d.Path+", or rebuild the manifest with contract.manifest", "the contract document %s that %s lists is gone", d.Path, manifest)
 		case sum == d.SHA256:
+			continue
+		case mode == SinceApproved:
+			blob, err := r.git.Run(ctx, "hash-object", "--", d.Path)
+			if err != nil {
+				return nil, err
+			}
+			_, differs, err := r.lastApproved(ctx, d.Path, sum)
+			if err != nil {
+				return nil, err
+			}
+			d.SHA256, d.GitSHA, d.Changed, edited = sum, strings.TrimSpace(blob), differs, true
 			continue
 		}
 		if since == nil {

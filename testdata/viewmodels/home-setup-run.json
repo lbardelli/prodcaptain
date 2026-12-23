@@ -18,6 +18,7 @@
       }
     },
     "journeys": {
+      "structured": false,
       "list": []
     },
     "design_backlog": {

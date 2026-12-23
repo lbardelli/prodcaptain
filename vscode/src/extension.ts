@@ -4,7 +4,7 @@
 // returns, and runs only the commands of its table.
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, relative, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import { match, Refusal, request, Request, toArgv } from './commandTable';
 import { homeLacksFields, locate, Located, tooOld } from './binary';
@@ -86,6 +86,8 @@ export interface Api {
   openTerminal(spec: TerminalSpec, runId?: string): vscode.Terminal;
   /** Opens a document the run's contracts gate lists: its diff against the base, or the file. */
   openDoc(runId: string, path: string): Promise<'diff' | 'file'>;
+  /** Opens the profile's user_journey document, as Home names it, and returns its path (J9.6). */
+  openJourneysDocument(): Promise<string>;
   readonly onDidRefreshRun: vscode.Event<RunRefresh>;
   readonly onWatchLine: vscode.Event<WatchLine>;
   /** How many reads of `home --json` for the sidebar have started, and finished. */
@@ -579,7 +581,34 @@ class Shim implements Api {
         await this.setUp();
         await this.refreshPanel();
         return;
+      case 'open-journeys-document':
+        await this.openJourneysDocument();
+        return;
     }
+  }
+
+  /**
+   * Opens the profile's user_journey document in the editor (J9.6): the path
+   * Home gives now, inside the project's worktree, and no other.
+   */
+  async openJourneysDocument(): Promise<string> {
+    const env = await this.read(request('home'));
+    if (env.error) {
+      throw new CommandFailure(env.error.message);
+    }
+    const home = env.result as { project?: { worktree?: unknown } | null; journeys?: { document?: unknown } } | undefined;
+    const worktree = home?.project?.worktree;
+    const doc = home?.journeys?.document;
+    if (typeof worktree !== 'string' || !isAbsolute(worktree) || typeof doc !== 'string' || doc === '') {
+      throw new Refusal('the profile names no user_journey document to open');
+    }
+    const file = resolve(worktree, doc);
+    const rel = relative(worktree, file);
+    if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
+      throw new Refusal(`the user_journey document ${doc} is not inside the project's worktree`);
+    }
+    await vscode.window.showTextDocument(vscode.Uri.file(file), { preview: false });
+    return file;
   }
 
   /**

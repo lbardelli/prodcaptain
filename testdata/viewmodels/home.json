@@ -47,6 +47,7 @@
     },
     "journeys": {
       "document": "docs/journeys.md",
+      "structured": false,
       "list": [
         {
           "id": "J1",
@@ -55,14 +56,54 @@
             {
               "id": "J1.1",
               "step": "Create the profile",
-              "priority": "must"
+              "success": "The profile exists",
+              "edge_states": "An invalid one is refused",
+              "priority": "must",
+              "cited_by": []
             },
             {
               "id": "J1.2",
               "step": "Check the setup",
-              "priority": "must"
+              "success": "doctor lists every problem",
+              "priority": "must",
+              "cited_by": [
+                {
+                  "kind": "issue",
+                  "number": 7,
+                  "title": "Build the view models",
+                  "url": "https://github.com/example/sample/issues/7",
+                  "state": "open",
+                  "ids": [
+                    "J1.2"
+                  ]
+                }
+              ]
             }
           ],
+          "graph": {
+            "nodes": [
+              {
+                "id": "J1_1",
+                "kind": "step",
+                "label": "J1.1 Create the profile",
+                "journey": "J1",
+                "step": "J1.1"
+              },
+              {
+                "id": "J1_2",
+                "kind": "step",
+                "label": "J1.2 Check the setup",
+                "journey": "J1",
+                "step": "J1.2"
+              }
+            ],
+            "edges": [
+              {
+                "from": "J1_1",
+                "to": "J1_2"
+              }
+            ]
+          },
           "cited_by": [
             {
               "kind": "issue",
@@ -93,9 +134,34 @@
             {
               "id": "J5.1",
               "step": "See the run's state and the actions it allows",
-              "priority": "must"
+              "success": "One state, its actions enabled",
+              "priority": "must",
+              "cited_by": [
+                {
+                  "kind": "pr",
+                  "number": 8,
+                  "title": "A pull request",
+                  "url": "https://github.com/example/sample/pull/8",
+                  "state": "merged",
+                  "ids": [
+                    "J5.1"
+                  ]
+                }
+              ]
             }
           ],
+          "graph": {
+            "nodes": [
+              {
+                "id": "J5_1",
+                "kind": "step",
+                "label": "J5.1 See the run's state and the actions it allows",
+                "journey": "J5",
+                "step": "J5.1"
+              }
+            ],
+            "edges": []
+          },
           "cited_by": [
             {
               "kind": "pr",
@@ -112,7 +178,14 @@
       ],
       "approval": {
         "state": "not_approved",
-        "sha256": "bd6ee7e43a8ec6a538910685d47b45b99cc7eb7adf42295558bb34eec782c00b"
+        "sha256": "bd6ee7e43a8ec6a538910685d47b45b99cc7eb7adf42295558bb34eec782c00b",
+        "line": "Run run-approval (Develop an issue) waits at its contracts gate, which approves this document with the others it lists: approve it there.",
+        "main": {
+          "id": "open_gate",
+          "label": "Open its gate",
+          "run_id": "run-approval",
+          "screen": "run"
+        }
       },
       "builder": {
         "run_id": "run-journeys",

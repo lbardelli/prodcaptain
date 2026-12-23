@@ -93,14 +93,52 @@ export interface Citation {
   ids: string[];
 }
 
-/** The journeys of the project's user_journey document, as Home gives them. */
+/** One step of a journey, with what the document gives of it, and what cites this step, open ones first. */
+export interface JourneyStep {
+  id: string;
+  step: string;
+  success?: string;
+  edge_states?: string;
+  priority?: string;
+  cited_by: Citation[];
+}
+
+/** One journey of the user_journey document: its steps, its graph as Go drew it, and what cites it or its steps, open ones first. */
+export interface Journey {
+  id: string;
+  title: string;
+  steps: JourneyStep[];
+  graph: JourneyGraph;
+  cited_by: Citation[];
+}
+
+/**
+ * The Journeys screen's main action for the document's approval, which Go
+ * chose: review starts an approve-journeys run with argv; open_gate opens the
+ * gate run_id already waits at, on screen.
+ */
+export interface JourneyMain {
+  id: 'review' | 'open_gate';
+  label: string;
+  argv?: string[];
+  run_id?: string;
+  screen?: 'journeys' | 'run';
+}
+
+/** The journeys of the project's user_journey document, as Home gives them (J9.6, J9.7). */
 export interface HomeJourneys {
   document?: string;
-  /** Why there are no journeys to show. */
+  /** Why there are no journeys to show, or why the document was read only in part. */
   problem?: string;
-  list: { id: string; title: string; steps: { id: string; step: string; priority?: string }[]; cited_by: Citation[] }[];
-  /** The document's contract approval: approved, changed (since), not_approved or unknown. */
-  approval?: { state: string; sha256?: string; record?: string; problem?: string };
+  /** True when journeys.json renders to exactly the document: the graphs then have triggers, decisions, failures and success. */
+  structured?: boolean;
+  list: Journey[];
+  /**
+   * The document's contract approval: approved, changed (since), not_approved
+   * or unknown, with the sentence that says what it means and what to do, and
+   * the main action, when there is one.
+   */
+  approval?: { state: string; sha256?: string; record?: string; problem?: string; line?: string; main?: JourneyMain };
   /** Why the issues and pull requests citing the journeys couldn't be read. */
   citations_problem?: string;
   /** The journey-builder run still open, which the Journey builder screen shows. */
