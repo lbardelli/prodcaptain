@@ -968,6 +968,37 @@ func TestCommandTable(t *testing.T) {
 // agent CLI release (SEC-2), which the operator can dismiss there until its
 // words change. When OldFactory's profile names the checkout, the fix is
 // a button that imports it, and after it Home shows the project (J1.1).
+// A setup run is listed on the Home of the checkout it started in, and on
+// no other's: also when another checkout's profile took its id after it
+// stopped (J5.7, J8.1).
+func TestCheckoutRunsListSetupRunsByCheckout(t *testing.T) {
+	t.Parallel()
+	a := gitRepo(t, map[string]string{"a.txt": "a\n"})
+	b := gitRepo(t, map[string]string{"b.txt": "b\n"})
+	run := func(id, workflow, project, worktree string) runs.Info {
+		return runs.Info{Run: runs.Run{ID: id, Workflow: workflow, Project: project, Worktree: worktree}}
+	}
+	all := []runs.Info{
+		run("setup-a", "project-inception", "demo", a), // stopped before profile.init; b's profile took demo since
+		run("setup-b", "project-inception", "demo", b),
+		run("develop-b", "develop-issue", "demo", b),
+		run("develop-other", "develop-issue", "other", a),
+	}
+	ids := func(list []runs.Info) []string {
+		out := []string{}
+		for _, r := range list {
+			out = append(out, r.ID)
+		}
+		return out
+	}
+	if got, want := ids(checkoutRuns(all, &profile.Profile{ID: "demo", Worktree: b}, b)), []string{"setup-b", "develop-b"}; !slices.Equal(got, want) {
+		t.Errorf("runs on the Home of b, whose profile is demo: %v; want %v", got, want)
+	}
+	if got, want := ids(checkoutRuns(all, nil, a)), []string{"setup-a"}; !slices.Equal(got, want) {
+		t.Errorf("runs on the Home of a, with no profile: %v; want %v", got, want)
+	}
+}
+
 func TestHomeWithoutProfile(t *testing.T) {
 	t.Parallel()
 	repo := gitRepo(t, map[string]string{"a.txt": "a\n"})

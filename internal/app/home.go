@@ -269,23 +269,28 @@ func (a *app) homeCommand(args []string) (any, error) {
 	return v, nil
 }
 
-// checkoutProfile is the profile of the checkout the command runs in; with
-// none, the problem that says why, and its fix.
 // checkoutRuns are the runs this checkout's Home lists: its profile's, and
 // every setup run started in the checkout, which may stop before its
 // profile.init writes the profile, or name another id than the profile's
-// (J8.1, J5.7).
+// (J8.1, J5.7). A setup run is listed by its checkout alone: one started
+// elsewhere under an id this profile took since is that checkout's.
 func checkoutRuns(all []runs.Info, p *profile.Profile, dir string) []runs.Info {
 	top, err := profile.Toplevel(dir)
 	var out []runs.Info
 	for _, r := range all {
-		if (p != nil && r.Project == p.ID) || (err == nil && isSetup(r.Workflow) && profile.SameFolder(r.Worktree, top)) {
+		mine := p != nil && r.Project == p.ID
+		if isSetup(r.Workflow) {
+			mine = err == nil && profile.SameFolder(r.Worktree, top)
+		}
+		if mine {
 			out = append(out, r)
 		}
 	}
 	return out
 }
 
+// checkoutProfile is the profile of the checkout the command runs in; with
+// none, the problem that says why, and its fix.
 func (a *app) checkoutProfile(home string) (*profile.Profile, *doctor.Problem, error) {
 	top, err := profile.Toplevel(a.env.dir)
 	if err != nil {
