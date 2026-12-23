@@ -537,9 +537,11 @@ func apiWrites(args []string) bool {
 }
 
 // writeBuiltin reports whether step is a built-in that may write to git and
-// GitHub (P6): delivery's, and publication's issues and Project placement.
+// GitHub (P6): delivery's, publication's issues and Project placement, and
+// project inception's repository setup, its labels and milestones.
 func writeBuiltin(step string) bool {
-	return strings.HasPrefix(step, "deliver.") || step == "comment.post" || step == "publish.issues" || step == "publish.place"
+	return strings.HasPrefix(step, "deliver.") || step == "comment.post" || step == "publish.issues" || step == "publish.place" ||
+		step == "inception.apply"
 }
 
 // writes maps each git and gh write the run r made to the step that was open

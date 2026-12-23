@@ -27,6 +27,7 @@ import (
 	"prodcaptain/internal/factory/form"
 	"prodcaptain/internal/factory/guard"
 	"prodcaptain/internal/factory/handoff"
+	"prodcaptain/internal/factory/inception"
 	"prodcaptain/internal/factory/intake"
 	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/factory/publish"
@@ -187,6 +188,7 @@ func RegisterBuiltins() {
 	fetch.Register()
 	guard.Register()
 	handoff.Register()
+	inception.Register()
 	intake.Register()
 	journeys.Register()
 	profile.Register()

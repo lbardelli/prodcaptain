@@ -2,7 +2,7 @@
 name: project-shape
 description: Understand a product or codebase as it exists today, trace the important components and their connections, and recommend a practical git repository structure plus GitHub project/task structure for a small team. Use when asked to map the system first and then rationalize whether the work should live in one repo, multiple repos, an initiative repo with delivery repos, or another lightweight setup.
 version: 1.2.0
-capabilities: [read-repo]
+capabilities: [read-repo, edit-repo]
 ---
 
 # Project Shape
@@ -12,6 +12,18 @@ Map the project first. Recommend structure second.
 ## Project context
 
 If a profile in `~/.factory/projects/*.json` has `worktree` equal to `git rev-parse --show-toplevel`, use its values. In factory mode, the values arrive in the contract block. Otherwise, ask the user for repository, base branch, labels and milestones. Never assume them. Ask only for the values this skill uses. Contract documents are looked up by `context.docs[]` role, never by path.
+
+## Factory Mode
+
+When a `FACTORY CONTRACT` block is present, it runs as a headless edit step of project inception (J8). The block overrides the rest of this skill:
+
+- The workflow made the greenfield selection before this step: don't run the guard.
+- Take the brief, the research and the output path from the contract block, its input manifest and its arguments. Follow Inception mode, except that nobody can be asked:
+  - the setup block's `owner`, `name` and `base_branch` are the repository and base branch the arguments name, which exists on GitHub;
+  - its `visibility` is the one the brief states; without one, write `private` and record it in the handoff's `assumptions`;
+  - include a `release` label: every plan's release-readiness issue carries it.
+- Don't run `jq`: ProdCaptain checks the setup block after this step, and a block that fails stops the run with the problems to fix.
+- Write only the output and the handoff. Run no `git` or `gh` writes.
 
 ## Goal
 

@@ -181,6 +181,7 @@ type newGitHub struct {
 
 var (
 	notSlug  = regexp.MustCompile(`[^a-z0-9]+`)
+	idRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 	repoName = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
 )
 
@@ -217,10 +218,7 @@ func Init(ctx context.Context, home, dir string, opt InitOptions) (*Initialized,
 	np := newProfile{Version: Version, ID: opt.ID, Worktree: top, Lifecycle: LifecycleInception, Checks: []any{}}
 	np.Context.Docs = newDocs
 	if np.ID == "" {
-		np.ID = strings.Trim(notSlug.ReplaceAllString(strings.ToLower(filepath.Base(top)), "-"), "-")
-		if len(np.ID) > 63 {
-			np.ID = strings.TrimRight(np.ID[:63], "-")
-		}
+		np.ID = DefaultID(top)
 	}
 	gh := newGitHub{Repo: opt.Repo, BaseBranch: opt.BaseBranch}
 	if gh.Repo == "" {
@@ -254,6 +252,22 @@ func Init(ctx context.Context, home, dir string, opt InitOptions) (*Initialized,
 	}
 	return initialized(&p, true)
 }
+
+// DefaultID is the id profile.init gives the profile of the checkout at top
+// when the launch form names none: the checkout folder's name, in lower case,
+// with each run of other characters than letters and digits made one hyphen.
+// A setup run that starts before the profile exists is that project's.
+func DefaultID(top string) string {
+	id := strings.Trim(notSlug.ReplaceAllString(strings.ToLower(filepath.Base(top)), "-"), "-")
+	if len(id) > 63 {
+		id = strings.TrimRight(id[:63], "-")
+	}
+	return id
+}
+
+// ValidID reports whether id is a profile id format 1 takes: 1 to 63
+// lower-case letters, digits and hyphens, not starting with a hyphen.
+func ValidID(id string) bool { return idRe.MatchString(id) }
 
 func initialized(p *Profile, created bool) (*Initialized, []Problem, error) {
 	pr, err := p.Project()
@@ -400,6 +414,37 @@ func Activate(ctx context.Context, home, dir string) (*Activated, []Problem, err
 	}
 	r.Changed = true
 	return r, nil, nil
+}
+
+// SetGitHub records in the profile p the labels by family, the docs label and
+// the milestones its repository has (J8.11), as inception.apply found them on
+// GitHub, and keeps every other field. The profile must stay valid.
+func SetGitHub(home string, p *Profile, labels map[string][]string, docsLabel string, milestones []string) error {
+	return update(p.Path, filepath.Join(projectsDir(home), ".lock"), func(old []byte) ([]byte, error) {
+		if old == nil {
+			return nil, fmt.Errorf("profile %s: %w", p.Path, fs.ErrNotExist)
+		}
+		dec := json.NewDecoder(strings.NewReader(string(old)))
+		dec.UseNumber()
+		var doc map[string]any
+		if err := dec.Decode(&doc); err != nil {
+			return nil, fmt.Errorf("profile %s: %w", p.Path, err)
+		}
+		gh, _ := doc["github"].(map[string]any)
+		if gh == nil {
+			gh = map[string]any{}
+		}
+		gh["labels"], gh["docs_label"], gh["milestones"] = labels, docsLabel, milestones
+		doc["github"] = gh
+		out, err := encode(doc)
+		if err != nil {
+			return nil, err
+		}
+		if err := schema.Validate(nil, "profile-1", out); err != nil {
+			return nil, fmt.Errorf("profile %s: %w", p.Path, err)
+		}
+		return out, nil
+	})
 }
 
 // checkoutRoot is the root of the git checkout that holds dir.

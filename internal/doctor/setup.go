@@ -16,6 +16,7 @@ import (
 	"prodcaptain"
 	"prodcaptain/internal/accounts"
 	"prodcaptain/internal/agentcli"
+	"prodcaptain/internal/factory/guard"
 	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/factory/selection"
 	"prodcaptain/internal/install"
@@ -32,6 +33,9 @@ const (
 	APIKeysCheck     = "api_keys"
 	SkillsCheck      = "skills"
 	ProfileDocsCheck = "profiles.documents"
+	// NewProjectCheck is New project's prerequisite (J8.1), which only a
+	// workflow's prerequisites run.
+	NewProjectCheck = "project.new"
 )
 
 // PruneFix deletes the copies no pin and no unfinished run uses.
@@ -346,6 +350,30 @@ func checkProfileDocs(_ context.Context, e Env) Result {
 		res.Summary = fmt.Sprintf("%d of %d contract documents are missing", len(res.Problems), docs)
 	} else {
 		res.Summary = fmt.Sprintf("%d contract documents in %d profiles, each present", docs, len(ps))
+	}
+	return res
+}
+
+// checkNewProject is New project's prerequisite (J8.1): the checkout the
+// workflow starts in, or the folder doctor runs in, is a git checkout with a
+// commit that no profile names (guard.NewProject). Missing contract documents
+// never decide it. A problem disables New project, naming the prerequisite
+// that failed and its fix.
+func checkNewProject(ctx context.Context, e Env) Result {
+	dir := e.Worktree
+	if dir == "" {
+		dir = e.Dir
+	}
+	if dir == "" {
+		dir = "."
+	}
+	top, problems := guard.NewProject(ctx, e.Home, dir)
+	if len(problems) == 0 {
+		return Result{Status: StatusOK, Summary: top + " is a git checkout with a commit, which no profile names", Problems: []Problem{}}
+	}
+	res := Result{Status: StatusProblem, Summary: problems[0].Message}
+	for _, p := range problems {
+		res.Problems = append(res.Problems, Problem{Message: p.Message, Fix: p.Fix})
 	}
 	return res
 }

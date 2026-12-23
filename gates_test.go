@@ -192,3 +192,99 @@ func TestOnlyContractsGate(t *testing.T) {
 		t.Errorf("the design path's order is refused: %v", v)
 	}
 }
+
+// setupFlows are the setup workflows (J8, J1b): New project and Onboard
+// existing project. Each one this build ships is checked; New project ships.
+var setupFlows = []string{"workflows/project-inception-v1.0.yaml", "workflows/onboard-project-v1.0.yaml"}
+
+// runSteps lists the steps a workflow runs with params, in run order, as
+// flatten does, but without the steps a skip_if of the form
+// "{{<param>}} == <value>" skips for those params: each sub-workflow gets the
+// params its step passes, and its own defaults for the rest.
+func runSteps(t *testing.T, content fs.FS, file string, w model.Workflow, params map[string]string) []flatStep {
+	t.Helper()
+	values := map[string]string{}
+	for _, p := range w.Params {
+		values[p.Name] = p.Default
+	}
+	for k, v := range params {
+		values[k] = v
+	}
+	var walk func(list []model.Step) []flatStep
+	walk = func(list []model.Step) []flatStep {
+		var out []flatStep
+		for i := range list {
+			s := &list[i]
+			if name, value, ok := strings.Cut(s.SkipIf, " == "); ok && strings.HasPrefix(name, "{{") && strings.HasSuffix(name, "}}") &&
+				values[strings.TrimSuffix(strings.TrimPrefix(name, "{{"), "}}")] == value {
+				continue
+			}
+			out = append(out, flatStep{file, s})
+			out = append(out, walk(s.Steps)...)
+			if s.Workflow != "" {
+				sub := "workflows/" + s.Workflow
+				out = append(out, runSteps(t, content, sub, parse(t, content, sub), s.Params)...)
+			}
+		}
+		return out
+	}
+	return walk(w.Steps)
+}
+
+// TestSetupRunsGateOnce (P24, J8.7, J8.9, J1b.6): each setup workflow runs
+// exactly one contracts gate, after the journey builder, which it runs with
+// setup=true so that the setup's gate approves the journeys document too.
+func TestSetupRunsGateOnce(t *testing.T) {
+	app.RegisterBuiltins()
+	shipped := 0
+	for _, file := range setupFlows {
+		if _, err := fs.Stat(prodcaptain.Content, file); err != nil {
+			continue // not in this build yet
+		}
+		shipped++
+		w := parse(t, prodcaptain.Content, file)
+		gates, builders, builderAt, gateAt := 0, 0, -1, -1
+		for i, f := range runSteps(t, prodcaptain.Content, file, w, nil) {
+			s := f.step
+			if isGate(s) {
+				gates++
+				gateAt = i
+				if s.Builtin != contract.GateName {
+					t.Errorf("%s: %s: %s is a gate other than %s", file, f.file, s.ID, contract.GateName)
+				}
+			}
+			if s.Workflow == "journey-builder-v1.0.yaml" {
+				builders++
+				builderAt = i
+				if s.Params["setup"] != "true" {
+					t.Errorf("%s: %s runs the journey builder with setup %q; want true", file, s.ID, s.Params["setup"])
+				}
+			}
+		}
+		if gates != 1 {
+			t.Errorf("%s runs %d gates; want exactly one, %s", file, gates, contract.GateName)
+		}
+		if builders != 1 || builderAt > gateAt {
+			t.Errorf("%s runs the journey builder %d times, at %d, and the gate at %d; want it once, before the gate", file, builders, builderAt, gateAt)
+		}
+	}
+	if shipped == 0 {
+		t.Fatal("no setup workflow ships")
+	}
+
+	// The check counts the journey builder's own gate when setup is not true.
+	probe := "name: probe\nsteps:\n  - id: journeys\n    workflow: journey-builder-v1.0.yaml\n  - id: gate\n    builtin: gate.contracts\n"
+	w, err := loader.ParseWorkflowSource([]byte(probe), "probe-v1.0.yaml", loader.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gates := 0
+	for _, f := range runSteps(t, prodcaptain.Content, "probe-v1.0.yaml", w, nil) {
+		if isGate(f.step) {
+			gates++
+		}
+	}
+	if gates != 2 {
+		t.Errorf("a journey builder without setup=true and a gate run %d gates; want 2", gates)
+	}
+}

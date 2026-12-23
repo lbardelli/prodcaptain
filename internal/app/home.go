@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"prodcaptain/internal/doctor"
+	"prodcaptain/internal/factory/inception"
 	"prodcaptain/internal/factory/intake"
 	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/factory/review"
@@ -196,7 +197,10 @@ func (a *app) homeCommand(args []string) (any, error) {
 	}
 	v.Setup = setup
 	worktree := ""
-	var projectRuns []runs.Info
+	all, err := runs.List(home)
+	if err != nil {
+		return nil, err
+	}
 	if p != nil {
 		repo, base, err := p.GitHub()
 		if err != nil {
@@ -215,15 +219,9 @@ func (a *app) homeCommand(args []string) (any, error) {
 			// uncited without a read.
 			v.Journeys.CitationsProblem = "the citations were not read, as the user_journey document was read only in part: " + v.Journeys.Problem
 		}
-		all, err := runs.List(home)
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range all {
-			if r.Project == p.ID {
-				projectRuns = append(projectRuns, r)
-			}
-		}
+	}
+	projectRuns := checkoutRuns(all, p, a.env.dir)
+	if p != nil {
 		v.Journeys.Builder = builderRun(projectRuns)
 	}
 	v.DesignBacklog = designBacklog(projectRuns)
@@ -254,6 +252,12 @@ func (a *app) homeCommand(args []string) (any, error) {
 	v.Sidebar, v.Runs = sidebar(rows), homeRunsOf(rows)
 	v.Waiting = len(v.Runs.Waiting)
 	v.JourneyDrift = driftOf(v.Journeys)
+	if v.Project != nil {
+		// A checkout a profile names lists a setup workflow only while
+		// project.new allows it there, as for an inception under way: New
+		// project is for a checkout no profile names (J8).
+		v.Workflows = slices.DeleteFunc(v.Workflows, ruledOutHere)
+	}
 	switch {
 	case v.Project == nil:
 		// With no profile, only setup can start (J1): profile.init is its
@@ -269,6 +273,34 @@ func (a *app) homeCommand(args []string) (any, error) {
 	}
 	a.homeText(v)
 	return v, nil
+}
+
+// ruledOutHere tells whether w is a setup workflow that project.new rules out
+// for this checkout.
+func ruledOutHere(w homeWorkflow) bool {
+	return isSetup(w.Name) && slices.ContainsFunc(w.Checks, func(r doctor.Result) bool {
+		return r.ID == doctor.NewProjectCheck && r.Status == doctor.StatusProblem
+	})
+}
+
+// checkoutRuns are the runs this checkout's Home lists: its profile's, and
+// every setup run started in the checkout, which may stop before its
+// profile.init writes the profile, or name another id than the profile's
+// (J8.1, J5.7). A setup run is listed by its checkout alone: one started
+// elsewhere under an id this profile took since is that checkout's.
+func checkoutRuns(all []runs.Info, p *profile.Profile, dir string) []runs.Info {
+	top, err := profile.Toplevel(dir)
+	var out []runs.Info
+	for _, r := range all {
+		mine := p != nil && r.Project == p.ID
+		if isSetup(r.Workflow) {
+			mine = err == nil && profile.SameFolder(r.Worktree, top)
+		}
+		if mine {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // checkoutProfile is the profile of the checkout the command runs in; with
@@ -323,7 +355,8 @@ func (a *app) homeWorkflows(home, worktree string, hasProject, withSignIns bool)
 	}
 	out := make([]homeWorkflow, 0, len(list))
 	for _, w := range list {
-		hw := homeWorkflow{Workflow: w, Checks: []doctor.Result{}, Ready: hasProject, Actions: []action{}}
+		// A setup workflow makes the profile, so it needs none to start.
+		hw := homeWorkflow{Workflow: w, Checks: []doctor.Result{}, Ready: hasProject || isSetup(w.Name), Actions: []action{}}
 		for _, id := range w.Prerequisites {
 			r := results[id]
 			hw.Checks = append(hw.Checks, r)
@@ -346,6 +379,12 @@ func (a *app) homeWorkflows(home, worktree string, hasProject, withSignIns bool)
 				case "path":
 					if w.Name == featureIntake {
 						param.Choices = intake.Presets
+					}
+				case "nothing_built_yet":
+					// The operator's confirmation that no product is built and
+					// there is no delivery history (J8.1).
+					if w.Name == projectInception {
+						param.Choices = []string{inception.Confirmed}
 					}
 				}
 				run.Params = append(run.Params, param)
@@ -493,6 +532,9 @@ var readiness = map[string]struct{ label, start, mark string }{
 	doctor.GHAuthCheck: {"GitHub is connected", "Connect GitHub first", "Needs GitHub"},
 	doctor.SignInCheck: {"Your agent accounts are signed in", "Sign in first", "Needs a sign-in"},
 	"profiles":         {"Project profiles are valid", "Fix the profiles first", "Needs setup"},
+	// New project's prerequisite (J8.1): a checkout with a commit and no
+	// profile.
+	doctor.NewProjectCheck: {"This checkout is a new project", "Fix the checkout first", "Checkout not ready"},
 	// Every card of a workflow this build doesn't ship (unshippedCard): Feature
 	// intake's and the setup cards.
 	"workflow.shipped": {"This build ships the workflow", "Not in this build", "Not in this build"},

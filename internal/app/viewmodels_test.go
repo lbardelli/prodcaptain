@@ -32,8 +32,10 @@ import (
 	"prodcaptain/internal/engine/loader"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/guard"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/ghx/ghtest"
+	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/journeys"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -173,6 +175,9 @@ func newViewWorld(t *testing.T) *viewWorld {
 	w.vars = map[string]string{"HOME": home, "PATH": bin}
 	doctortest.CurrentReleases(t, filepath.Join(home, ".prodcaptain"))
 	w.repo = gitRepo(t, map[string]string{"go.mod": "module sample\n", "docs/journeys.md": journeysDoc})
+	// A project's checkout has a commit, as every real one does: Home's
+	// setup cards depend on it (project.new).
+	gittest.Git(t, w.repo, "commit", "-q", "-m", "first")
 	w.bin = bin
 	w.note(t, bin, "/fixture/bin")
 	w.note(t, home, "/fixture/home")
@@ -220,6 +225,39 @@ func newViewWorld(t *testing.T) *viewWorld {
 	w.ids["journeys"] = w.journeys.ID
 	setJourneyState(t, 1, w.journeysDir, w.journeys)
 	return w
+}
+
+// setupRun creates the named New project run under the project id in
+// worktree, as a run started there before profile.init, and stops it at its
+// prerequisites step: parked, or failed with the reason.
+func (w *viewWorld) setupRun(t *testing.T, name, worktree, id string, park *model.Park, failure string) {
+	t.Helper()
+	bfHome := filepath.Join(w.vars["HOME"], ".prodcaptain")
+	spec, err := (&app{out: io.Discard, errOut: io.Discard, env: w.env(worktree)}).setupSpec(bfHome, worktree, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Prerequisites, spec.Version, spec.Commit = nil, "v0.0.0-fixture", ""
+	spec.Workflow, spec.Params = "project-inception", map[string]string{"nothing_built_yet": "confirmed", "id": id}
+	dir, r, err := runs.Create(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.ids[name] = r.ID
+	state := model.RunState{RunID: r.ID, WorkflowFile: filepath.Join(dir, stateio.SnapshotDir, filepath.FromSlash(r.WorkflowFile)),
+		WorkflowName: r.Workflow, CurrentStep: model.CurrentStep{Nested: &model.NestedStepState{StepID: "prerequisites"}}, Params: r.Params, FailureReason: failure}
+	if err := stateio.WriteState(&state, dir); err != nil {
+		t.Fatal(err)
+	}
+	status := model.StatusParked
+	if park == nil {
+		status = model.StatusFailed
+	} else {
+		park.Next = "prodcaptain resume " + r.ID + " once fixed: " + park.Next
+	}
+	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status, l.Park = status, park }); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // setJourneyState parks the journey-builder run in dir at question n, with
@@ -556,9 +594,18 @@ func TestViewModelFixtures(t *testing.T) {
 	noGH.vars["PATH"] = w.toolsWithout(t, "gh")
 	got["home-problem"] = w.normalize(t, noGH.call(t, w.repo, "home"))
 	// Home in a checkout no profile names: only the setup cards (J1.1).
+	// The checkout has a commit, so New project can start (J8.1).
 	bare := gitRepo(t, map[string]string{"README.md": "new\n"})
+	gittest.Git(t, bare, "commit", "-q", "-m", "first")
 	w.note(t, bare, "/fixture/new")
 	got["home-no-profile"] = w.normalize(t, shipped.call(t, bare, "home"))
+	// Home in a checkout no profile names, with the New project run started
+	// there that failed before profile.init: Home lists it (J8.1, J5.7).
+	fresh := gitRepo(t, map[string]string{"README.md": "new\n"})
+	gittest.Git(t, fresh, "commit", "-q", "-m", "first")
+	w.note(t, fresh, "/fixture/fresh")
+	w.setupRun(t, "setup", fresh, "fresh", nil, "the operator didn't confirm that nothing is built yet: start the run again with nothing_built_yet=confirmed")
+	got["home-setup-run"] = w.normalize(t, shipped.call(t, fresh, "home"))
 	// Config with a listed model, and a role that runs it.
 	for _, set := range [][]string{{"models.codex.gpt-6.2-sol.efforts", "low,medium,high"}, {"models.codex.gpt-6.2-sol.label", "GPT-6.2 Sol"}, {"roles.reviewer.model", "gpt-6.2-sol"}} {
 		if out := w.call(t, w.repo, "config", "set", set[0], set[1]); strings.Contains(out, `"error"`) {
@@ -587,6 +634,11 @@ func TestViewModelFixtures(t *testing.T) {
 	// Home's whole Ready to start list, as the Start a run screen reads it:
 	// gh signed in, and the claude account not.
 	got["home-readiness"] = w.normalize(t, signedOut.call(t, w.repo, "home", "--readiness"))
+	// Home in a checkout whose profile has another id than the setup run
+	// started there, which project.new blocked: Home lists it too.
+	w.setupRun(t, "setup-other-id", w.repo, "other", &model.Park{Kind: model.ParkBlocked, Step: "prerequisites",
+		Reason: "project.new: the profile sample names this checkout", Next: "pick Onboard existing project"}, "")
+	got["home-setup-other-id"] = w.normalize(t, shipped.call(t, w.repo, "home"))
 
 	// Resume on a run at an interactive step answers with the terminal that
 	// resumes it attached (ADR-009).
@@ -757,6 +809,47 @@ func TestActionParams(t *testing.T) {
 	if p := params["run-skill class"]; !slices.Equal(p.Choices, []string{"edit", "read-only", "interactive"}) || p.Default != "edit" {
 		t.Errorf("run-skill's class = %+v; want the three classes, edit by default", p)
 	}
+	// An active project's checkout offers no New project: project.new rules
+	// it out there (J8 trigger).
+	for _, w := range home.Result.Workflows {
+		if w.Name == projectInception {
+			t.Errorf("home.json lists New project on an active project's Home: %+v", w)
+		}
+	}
+	// In a checkout with a commit that no profile names, New project starts
+	// from its card, whose form takes only the operator's confirmation
+	// (J8.1).
+	for _, name := range []string{"home-no-profile", "home-setup-run"} {
+		var setup struct {
+			Result homeView `json:"result"`
+		}
+		readFixture(t, name, &setup)
+		i := slices.IndexFunc(setup.Result.Workflows, func(w homeWorkflow) bool { return w.Name == projectInception })
+		if i < 0 {
+			t.Errorf("%s.json lists no New project", name)
+			continue
+		}
+		w := setup.Result.Workflows[i]
+		var run *action
+		for j := range w.Actions {
+			if w.Actions[j].ID == "run" {
+				run = &w.Actions[j]
+			}
+		}
+		if !w.Ready || run == nil {
+			t.Errorf("%s.json: New project ready %v, actions %+v; want it ready, with its run action", name, w.Ready, w.Actions)
+			continue
+		}
+		confirmed := false
+		for _, p := range run.Params {
+			if p.Name == "nothing_built_yet" {
+				confirmed = slices.Equal(p.Choices, []string{"confirmed"}) && p.Required
+			}
+		}
+		if !confirmed {
+			t.Errorf("%s.json: New project's run takes %+v; want nothing_built_yet, required, with the one choice confirmed", name, run.Params)
+		}
+	}
 	for _, state := range runStates {
 		var d struct {
 			Result struct {
@@ -917,6 +1010,74 @@ func TestCommandTable(t *testing.T) {
 	}
 }
 
+// A setup run is listed on the Home of the checkout it started in, and on
+// no other's: also when another checkout's profile took its id after it
+// stopped (J5.7, J8.1).
+func TestCheckoutRunsListSetupRunsByCheckout(t *testing.T) {
+	t.Parallel()
+	a := gitRepo(t, map[string]string{"a.txt": "a\n"})
+	b := gitRepo(t, map[string]string{"b.txt": "b\n"})
+	run := func(id, workflow, project, worktree string) runs.Info {
+		return runs.Info{Run: runs.Run{ID: id, Workflow: workflow, Project: project, Worktree: worktree}}
+	}
+	all := []runs.Info{
+		run("setup-a", "project-inception", "demo", a), // stopped before profile.init; b's profile took demo since
+		run("setup-b", "project-inception", "demo", b),
+		run("develop-b", "develop-issue", "demo", b),
+		run("develop-other", "develop-issue", "other", a),
+	}
+	ids := func(list []runs.Info) []string {
+		out := []string{}
+		for _, r := range list {
+			out = append(out, r.ID)
+		}
+		return out
+	}
+	if got, want := ids(checkoutRuns(all, &profile.Profile{ID: "demo", Worktree: b}, b)), []string{"setup-b", "develop-b"}; !slices.Equal(got, want) {
+		t.Errorf("runs on the Home of b, whose profile is demo: %v; want %v", got, want)
+	}
+	if got, want := ids(checkoutRuns(all, nil, a)), []string{"setup-a"}; !slices.Equal(got, want) {
+		t.Errorf("runs on the Home of a, with no profile: %v; want %v", got, want)
+	}
+}
+
+// In a checkout a profile names, Home lists New project only while
+// project.new allows it there: for an inception under way, whose greenfield
+// selection is in place, and not once the selection is gone (J8 trigger,
+// J8.1).
+func TestHomeListsNewProjectWhileItCanStart(t *testing.T) {
+	t.Parallel()
+	repo, _ := gittest.Clone(t)
+	vars := map[string]string{"HOME": t.TempDir()}
+	bfHome := filepath.Join(vars["HOME"], ".prodcaptain")
+	doctortest.CurrentReleases(t, bfHome) // the newer-release check asks no vendor
+	made, _, err := profile.Init(context.Background(), bfHome, repo, profile.InitOptions{ID: "demo", Repo: "example/demo", BaseBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := strings.TrimSpace(gittest.Git(t, repo, "rev-parse", "HEAD"))
+	writeFiles(t, repo, map[string]string{guard.SelectionRecord: `{"profile_id": "demo", "worktree": "` + repo + `", "starting_commit": "` + head +
+		`", "mode": "greenfield", "approver": "operator", "decided_at": "2026-01-01T00:00:00Z"}`})
+	listed := func() bool {
+		t.Helper()
+		code, stdout, _ := invoke(t, "darwin", "arm64", vars, repo, "home", "--json")
+		var v homeView
+		if err := json.Unmarshal(decode(t, stdout).Result, &v); code != 0 || err != nil || v.Project == nil || v.Project.ID != made.ID {
+			t.Fatalf("home: exit %d, %s (%v); want the demo project", code, stdout, err)
+		}
+		return slices.ContainsFunc(v.Workflows, func(w homeWorkflow) bool { return w.Name == projectInception })
+	}
+	if !listed() {
+		t.Errorf("an inception under way, with its selection: Home lists no New project; want it listed")
+	}
+	if err := os.Remove(filepath.Join(repo, filepath.FromSlash(guard.SelectionRecord))); err != nil {
+		t.Fatal(err)
+	}
+	if listed() {
+		t.Errorf("a profile with no greenfield selection: Home lists New project; want it left out")
+	}
+}
+
 // In a checkout no profile names, Home shows no project, the fix that makes
 // one, only the two setup cards, New project and Onboard existing project
 // (J1.1), which say they are not in this build until it ships their
@@ -948,12 +1109,22 @@ func TestHomeWithoutProfile(t *testing.T) {
 	var cards []string
 	for _, w := range v.Workflows {
 		cards = append(cards, w.Name+":"+w.Title)
-		if w.Ready || len(w.Actions) != 0 || !w.Setup || w.Start != "Not in this build" {
-			t.Errorf("setup card %s = %+v; want a setup card that says it is not in this build", w.Name, w)
+		var items []string
+		for _, r := range w.Readiness {
+			items = append(items, r.ID)
 		}
 		// A setup workflow makes the profile, so it doesn't wait for one.
-		if len(w.Readiness) == 0 || w.Readiness[0].ID != "workflow.shipped" {
-			t.Errorf("setup card %s readiness = %+v; want only whether the build ships it", w.Name, w.Readiness)
+		switch {
+		case !w.Setup || slices.Contains(items, "project"):
+			t.Errorf("setup card %s = %+v; want a setup card that needs no profile", w.Name, w)
+		case w.Name == "project-inception":
+			// New project ships: it waits only for its prerequisites, this
+			// checkout's being a new project with a commit among them (J8.1).
+			if !slices.Equal(items, []string{"platform", "tool.git", "tool.gh", doctor.NewProjectCheck}) || w.Start == "Not in this build" {
+				t.Errorf("New project = %+v; want it shipped, waiting for its prerequisites", w)
+			}
+		case w.Ready || len(w.Actions) != 0 || w.Start != "Not in this build" || !slices.Equal(items, []string{"workflow.shipped"}):
+			t.Errorf("setup card %s = %+v; want a setup card that says it is not in this build", w.Name, w)
 		}
 	}
 	if want := []string{"project-inception:New project", "onboard-project:Onboard existing project"}; !slices.Equal(cards, want) {

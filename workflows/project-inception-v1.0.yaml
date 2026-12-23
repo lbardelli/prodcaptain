@@ -1,0 +1,419 @@
+name: project-inception
+description: >-
+  Start a project from scratch (J8), in a git checkout with at least one
+  commit that no profile names, once the operator confirms that no product
+  is built and there is no delivery history. profile.init writes the
+  profile at lifecycle inception. Then, in SA order: the product brief
+  (project-intake, interactive); the research and the project shape
+  (headless, as the designer); the solution architecture and the security
+  baseline (interactive); the journeys (journey-builder with setup=true);
+  the contract documents (contract-doc-update, interactive), approved at the
+  contracts gate, the setup's one approval; the plan and its independent
+  review, within budgets.research; then inception.apply creates the
+  labels and milestones the project shape names that the repository lacks,
+  plan-to-issues publishes the first backlog with no pause, and
+  profile.activate makes the profile active.
+# Checked by run start from doctor's registry, before the run has a folder:
+# project.new refuses a checkout with no commit, or one a profile names.
+prerequisites: [platform, tool.git, tool.gh, project.new]
+params:
+  # The operator's confirmation that no product is built yet and there is
+  # no delivery history (J8.1): confirmed, and nothing else, starts it.
+  - name: nothing_built_yet
+  # The profile's id; by default the checkout folder's name.
+  - name: id
+    required: false
+    default: ""
+
+# Only built-ins write to GitHub: inception.apply (labels and milestones,
+# create only) and plan-to-issues' publish.issues and publish.place. The
+# agents edit only the worktree, between the git-move guards, and the
+# reviewer and the drafters only read.
+steps:
+  # J8.1: New project's prerequisites, and the operator's confirmation.
+  # Once both hold, the greenfield selection is recorded here, before
+  # profile.init writes the profile, so a run that stops after it can run
+  # again.
+  - id: prerequisites
+    builtin: inception.check
+    with:
+      confirmed: "{{nothing_built_yet}}"
+      id: "{{id}}"
+
+  # J8.2: the profile, at lifecycle inception (J1).
+  - id: profile
+    builtin: profile.init
+    with:
+      id: "{{id}}"
+
+  # The run writes the contract documents into the worktree: one run that
+  # edits it at a time.
+  - id: claim
+    builtin: claim.take
+
+  - id: preflight
+    builtin: preflight.run
+    with:
+      class: edit
+      roles: designer,reviewer,drafter
+      checks: gh.auth
+
+  - id: pins
+    builtin: pin.verify
+
+  # HEAD as the inception's base, and the outputs' paths. The greenfield
+  # selection is written again only when its guard doesn't pass.
+  - id: start
+    builtin: inception.start
+    capture: inception
+
+  # J8.3: the product brief, from the operator's answers.
+  - id: intake-prompt
+    builtin: prompt.compose
+    with:
+      skill: project-intake
+      role: designer
+      class: interactive
+      args: "{{inception.intake_args}}"
+      checks_after: "false"
+    capture: intakep
+
+  - id: intake-guard-before
+    builtin: guard.no_git_moves
+    with:
+      phase: before
+      key: intake
+
+  - id: intake
+    agent: designer
+    mode: interactive
+    session: new
+    prompt: "{{intakep.prompt}}"
+
+  - id: intake-guard-after
+    builtin: guard.no_git_moves
+    with:
+      phase: after
+      key: intake
+
+  - id: intake-handoff
+    builtin: handoff.validate
+    with:
+      path: "{{intakep.handoff}}"
+
+  # J8.4: the greenfield research, then the project shape, headless.
+  - id: research-prompt
+    builtin: prompt.compose
+    with:
+      skill: research-codebase
+      role: designer
+      class: edit
+      args: "{{inception.research_args}}"
+      inputs: "{{inception.research_inputs}}"
+      checks_after: "false"
+    capture: researchp
+
+  - id: research-guard-before
+    builtin: guard.no_git_moves
+    with:
+      phase: before
+      key: research
+
+  - id: research
+    agent: designer
+    mode: autonomous
+    autonomous_backend: headless
+    session: new
+    prompt: "{{researchp.prompt}}"
+
+  - id: research-guard-after
+    builtin: guard.no_git_moves
+    with:
+      phase: after
+      key: research
+
+  - id: research-handoff
+    builtin: handoff.validate
+    with:
+      path: "{{researchp.handoff}}"
+
+  - id: shape-prompt
+    builtin: prompt.compose
+    with:
+      skill: project-shape
+      role: designer
+      class: edit
+      args: "{{inception.shape_args}}"
+      inputs: "{{inception.shape_inputs}}"
+      checks_after: "false"
+    capture: shapep
+
+  - id: shape-guard-before
+    builtin: guard.no_git_moves
+    with:
+      phase: before
+      key: shape
+
+  - id: shape
+    agent: designer
+    mode: autonomous
+    autonomous_backend: headless
+    session: new
+    prompt: "{{shapep.prompt}}"
+
+  - id: shape-guard-after
+    builtin: guard.no_git_moves
+    with:
+      phase: after
+      key: shape
+
+  - id: shape-handoff
+    builtin: handoff.validate
+    with:
+      path: "{{shapep.handoff}}"
+
+  # The setup block repository setup applies, checked now and recorded by
+  # its sha256: inception.apply applies that revision and no other.
+  - id: shape-check
+    builtin: inception.check_shape
+
+  # J8.5: the solution architecture, which proposes the ADRs.
+  - id: architecture-prompt
+    builtin: prompt.compose
+    with:
+      skill: solution-architecture
+      role: designer
+      class: interactive
+      args: "{{inception.architecture_args}}"
+      inputs: "{{inception.architecture_inputs}}"
+      checks_after: "false"
+    capture: architecturep
+
+  - id: architecture-guard-before
+    builtin: guard.no_git_moves
+    with:
+      phase: before
+      key: architecture
+
+  - id: architecture
+    agent: designer
+    mode: interactive
+    session: new
+    prompt: "{{architecturep.prompt}}"
+
+  - id: architecture-guard-after
+    builtin: guard.no_git_moves
+    with:
+      phase: after
+      key: architecture
+
+  - id: architecture-handoff
+    builtin: handoff.validate
+    with:
+      path: "{{architecturep.handoff}}"
+
+  # J8.6: the security baseline. A secret-scan hit stops the step until the
+  # operator resolves it.
+  - id: security-prompt
+    builtin: prompt.compose
+    with:
+      skill: security-baseline
+      role: designer
+      class: interactive
+      args: "{{inception.security_args}}"
+      inputs: "{{inception.security_inputs}}"
+      checks_after: "false"
+    capture: securityp
+
+  - id: security-guard-before
+    builtin: guard.no_git_moves
+    with:
+      phase: before
+      key: security
+
+  - id: security
+    agent: designer
+    mode: interactive
+    session: new
+    prompt: "{{securityp.prompt}}"
+
+  - id: security-guard-after
+    builtin: guard.no_git_moves
+    with:
+      phase: after
+      key: security
+
+  - id: security-handoff
+    builtin: handoff.validate
+    with:
+      path: "{{securityp.handoff}}"
+
+  # J8.7: the journeys, in setup mode: Done only writes the document, and
+  # the contracts gate below approves it with the others.
+  - id: journeys
+    workflow: journey-builder-v1.0.yaml
+    params:
+      setup: "true"
+
+  # J8.8: the contract documents, created from the brief and the design.
+  - id: contracts-prompt
+    builtin: prompt.compose
+    with:
+      skill: contract-doc-update
+      role: designer
+      class: interactive
+      args: "{{inception.contracts_args}}"
+      inputs: "{{inception.contracts_inputs}}"
+      checks_after: "false"
+    capture: contractsp
+
+  - id: contracts-guard-before
+    builtin: guard.no_git_moves
+    with:
+      phase: before
+      key: contracts
+
+  - id: contracts
+    agent: designer
+    mode: interactive
+    session: new
+    prompt: "{{contractsp.prompt}}"
+
+  - id: contracts-guard-after
+    builtin: guard.no_git_moves
+    with:
+      phase: after
+      key: contracts
+
+  - id: contracts-handoff
+    builtin: handoff.validate
+    with:
+      path: "{{contractsp.handoff}}"
+
+  # J8.9: every contract document, the brief and the journeys included,
+  # with its sha256; any other file changed since the inception's base,
+  # beyond the outputs above, fails it. The setup's only approval (P24).
+  - id: manifest
+    builtin: contract.manifest
+    with:
+      base_git_sha: "{{inception.base_git_sha}}"
+      prior_outputs: "{{inception.prior_outputs}}"
+    capture: manifest
+
+  - id: gate
+    builtin: gate.contracts
+    with:
+      manifest: "{{manifest.manifest}}"
+
+  # J8.10: each turn writes the plan, or revises it to resolve the last
+  # review's Blockers, then a fresh read-only reviewer reviews it, within
+  # the pinned budgets.research (at least one review); 5 is its ceiling.
+  - id: plans
+    loop:
+      max: 5
+      as_index: turn
+    steps:
+      - id: input
+        builtin: design.plan_input
+        with:
+          turn: "{{turn}}"
+        capture: planin
+
+      - id: plan-prompt
+        builtin: prompt.compose
+        with:
+          skill: implementation-plan
+          role: designer
+          class: interactive
+          args: "{{planin.args}}"
+          inputs: "{{planin.inputs}}"
+          checks_after: "false"
+        capture: planp
+
+      - id: guard-before
+        builtin: guard.no_git_moves
+        with:
+          phase: before
+          key: plan
+
+      - id: plan
+        agent: designer
+        mode: interactive
+        session: new
+        prompt: "{{planp.prompt}}"
+
+      - id: guard-after
+        builtin: guard.no_git_moves
+        with:
+          phase: after
+          key: plan
+
+      - id: handoff
+        builtin: handoff.validate
+        with:
+          path: "{{planp.handoff}}"
+
+      - id: planned
+        builtin: design.plan
+        with:
+          turn: "{{turn}}"
+        capture: planned
+
+      - id: review-prompt
+        builtin: prompt.compose
+        with:
+          skill: implementation-plan-review
+          role: reviewer
+          class: read-only
+          schema: plan-review
+          answer: "plan-review-{{turn}}.json"
+          inputs: "{{planned.inputs}}"
+          note: >-
+            Review the plan {{inception.plan}} at sha256 {{planned.plan_sha256}}.
+            ProdCaptain writes your review to {{inception.review}}, with that
+            plan_sha256 and your verdict in its frontmatter.
+        capture: reviewp
+
+      - id: reviewer
+        agent: reviewer
+        mode: autonomous
+        autonomous_backend: headless
+        session: new
+        prompt: "{{reviewp.prompt}}"
+        read_only:
+          schema: "{{reviewp.schema}}"
+          answer: "{{reviewp.answer}}"
+
+      - id: review
+        builtin: design.review
+        with:
+          turn: "{{turn}}"
+          answer: "plan-review-{{turn}}.json"
+        capture: reviewed
+        break_if: "{{reviewed.pass}} == true"
+
+  # The plan's binding: the review passed at its current sha256.
+  - id: check-review
+    builtin: intake.check_review
+    with:
+      plan: "{{inception.plan}}"
+      review: "{{inception.review}}"
+
+  # J8.11: the labels and milestones the repository lacks, created once
+  # each and never deleted, then recorded in the profile.
+  - id: apply
+    builtin: inception.apply
+
+  # J8.12: the first backlog, with no pause after the passing review (D5).
+  - id: plan-to-issues
+    workflow: plan-to-issues-v1.0.yaml
+    params:
+      plan: "{{inception.plan}}"
+      review: "{{inception.review}}"
+      approved_manifest: "{{inception.manifest}}"
+
+  - id: activate
+    builtin: profile.activate
+
+  - id: release
+    builtin: claim.release

@@ -30,7 +30,7 @@ Inputs the operator may also pass: the solution-architecture output and the proj
 
 When a `FACTORY CONTRACT` block is present, it runs as an interactive `manual-step`. The block overrides the rest of this skill:
 
-- Take the brief, the architecture, the solution-architecture and project-shape outputs, and the report path from the contract block and its input manifest.
+- Take the brief, the architecture, the solution-architecture and project-shape outputs, the report path and the repository from the contract block, its input manifest and its arguments.
 - Ask the questions (step 1) and stop on scan hits (step 2) in the session, as natively.
 - Run no `git` or `gh` writes.
 
