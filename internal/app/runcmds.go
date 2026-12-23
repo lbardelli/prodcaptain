@@ -301,7 +301,7 @@ func (a *app) runStart(home string, f runFlags) (any, error) {
 		return nil, err
 	}
 	spec.Workflow, spec.Params = f.words[0], params
-	if err := a.refuseWorkflow(home, spec); err != nil {
+	if err := a.refuseWorkflow(home, spec, ""); err != nil {
 		return nil, err
 	}
 	dir, run, err := runs.Create(spec)
@@ -326,8 +326,10 @@ func (a *app) runStart(home string, f runFlags) (any, error) {
 
 // refuseWorkflow refuses to start a run of spec's workflow that its state
 // rules out before anything is written: approve-journeys, in the cases the
-// Journeys screen doesn't offer it (J9.7).
-func (a *app) refuseWorkflow(home string, spec runs.Spec) error {
+// Journeys screen doesn't offer it (J9.7). replaces is the run a rerun
+// replaces, which runs.Rerun abandons, so it is no other run under way; ""
+// for a new run.
+func (a *app) refuseWorkflow(home string, spec runs.Spec, replaces string) error {
 	if spec.Workflow != approveJourneys {
 		return nil
 	}
@@ -335,7 +337,7 @@ func (a *app) refuseWorkflow(home string, spec runs.Spec) error {
 	if err != nil {
 		return profileError(err)
 	}
-	return a.refuseApproveJourneys(home, p)
+	return a.refuseApproveJourneys(home, p, replaces)
 }
 
 // startedRun is the result of run and rerun: the new run, and the warnings
@@ -371,7 +373,7 @@ func (a *app) rerun(home, dir string, launch runs.LaunchOptions) (runs.Info, err
 		return runs.Info{}, errf(KindInvalidInput, "the project id %q is now the profile of the checkout %s, not of this run's checkout %s: start %s again in %s with another id=<project id>", old.Project, spec.Worktree, old.Worktree, old.Workflow, old.Worktree)
 	}
 	spec.Workflow = old.Workflow
-	if err := a.refuseWorkflow(home, spec); err != nil {
+	if err := a.refuseWorkflow(home, spec, old.ID); err != nil {
 		return runs.Info{}, err
 	}
 	info, err := runs.Rerun(dir, spec, launch)

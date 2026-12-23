@@ -264,7 +264,43 @@ func TestApproveJourneysUnderWay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.refuseApproveJourneys(w.vars["PRODCAPTAIN_HOME"], p); err != nil {
+	if err := a.refuseApproveJourneys(w.vars["PRODCAPTAIN_HOME"], p, ""); err != nil {
 		t.Errorf("approve-journeys once the review is abandoned: %v; want it allowed", err)
+	}
+}
+
+// Re-running a stopped review is never refused because of the run it
+// replaces, which the rerun abandons; it is refused while another review is
+// under way, with that one as the next action. Abandoning that other one, as
+// the refusal leads to, lets the rerun start the replacement, which reaches
+// its gate.
+//
+// Not parallel: the rerun's driver runs in this process (--foreground), and
+// its built-ins read ProdCaptain's home from the process's own environment.
+func TestRerunStoppedApproveJourneys(t *testing.T) {
+	w := newApproveWorld(t, profile.LifecycleActive)
+	t.Setenv("PRODCAPTAIN_HOME", w.vars["PRODCAPTAIN_HOME"])
+	a := &app{env: env{goos: "darwin", goarch: "arm64", getenv: func(k string) string { return w.vars[k] }, dir: w.repo, content: prodcaptain.Content}}
+	stopped := filepath.Base(createRun(t, a, w.vars["PRODCAPTAIN_HOME"], approveJourneys, map[string]string{}))
+	if d := w.call(t, "stop", stopped); d.Error != nil {
+		t.Fatalf("stop %s: %+v", stopped, d.Error)
+	}
+	other := filepath.Base(createRun(t, a, w.vars["PRODCAPTAIN_HOME"], approveJourneys, map[string]string{}))
+
+	if d := w.call(t, "rerun", stopped); d.Error == nil || d.Error.Next != "prodcaptain status "+other || strings.Contains(d.Error.Message, stopped) || d.RunID != stopped {
+		t.Errorf("rerun %s while %s is under way: %+v (run %q); want it refused, leading to %s, with no new run", stopped, other, d.Error, d.RunID, other)
+	}
+	if d := w.call(t, "abandon", other); d.Error != nil {
+		t.Fatalf("abandon %s: %+v", other, d.Error)
+	}
+	d := w.call(t, "rerun", stopped, "--foreground")
+	var started struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(d.Result, &started); d.Error != nil || err != nil || d.RunID == "" || d.RunID == stopped || started.Status != string(model.ParkApproval) {
+		t.Fatalf("rerun %s once it is the only review: %+v (run %q, %s); want its replacement at the contracts gate", stopped, d.Error, d.RunID, d.Result)
+	}
+	if got := w.approval(t); got.Main == nil || got.Main.RunID != d.RunID {
+		t.Errorf("approval after the rerun %+v; want Open the review of %s", got, d.RunID)
 	}
 }
