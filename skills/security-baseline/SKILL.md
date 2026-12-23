@@ -97,10 +97,10 @@ prodcaptain secret-scan
 
 - Only exit 0 with no output is a clean scan. Exit 1 means hits. Exit 2 means it ran outside a git repository or a `git` command failed: the scan failed, never treat it as clean. Exit 3 means something is staged: unstage with `git reset -q` (it keeps the files, and also works before the first commit), then rerun.
 - A refused or incomplete run, or any other exit, is not a clean scan either: stop and report it. Never replace the command with your own search.
-- Output is `path:line` for a match and a bare path for a tracked env file (`.env`, `.env.local`; not `.env.example`, `.env.sample` or `.env.template`).
+- With exit 1, each line on stdout is a hit: `path:line` for a match and a bare path for a tracked env file (`.env`, `.env.local`; not `.env.example`, `.env.sample` or `.env.template`). The `prodcaptain: … (secret_found)` line on stderr is not a hit.
 - Values that start with `$`, `{`, `<` or `(` are references or placeholders and don't match; neither do code expressions such as `process.env.X`.
 
-**Any hit stops the skill.** For each `path:line`, the operator either removes the secret or calls it a false positive with a one-line reason. To remove one, suggest an environment variable or the platform's secret store, then rerun the scan. A hit in a tracked file is already in git history, so removal is not enough: the operator also rotates the secret, and the report records "rotated". Write the report only when every hit is resolved. Commit a removal only after a clean rerun.
+**Any hit stops the skill.** For each hit on stdout, the operator either removes the secret or calls it a false positive with a one-line reason. To remove one, suggest an environment variable or the platform's secret store, then rerun the scan. A hit in a tracked file is already in git history, so removal is not enough: the operator also rotates the secret, and the report records "rotated". Write the report only when every hit is resolved. Commit a removal only after a clean rerun.
 
 Then record:
 - each tracked env file: `gap`, High

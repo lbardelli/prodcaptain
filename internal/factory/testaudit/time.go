@@ -90,7 +90,11 @@ func Time(ctx context.Context, dir, out string, timeout time.Duration, checks []
 func runCheck(ctx context.Context, dir, command string, timeout time.Duration) int {
 	cmd := exec.Command("sh", "-c", command) // #nosec G204 -- the operator's configured check, as the skill gives it.
 	cmd.Dir = dir
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if timeout > 0 {
+		// Without a timeout the check stays in the caller's group, so a
+		// terminal's interrupt reaches it, as audit.sh time ran it.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
 	if err := cmd.Start(); err != nil {
 		return 127
 	}
@@ -108,15 +112,18 @@ func runCheck(ctx context.Context, dir, command string, timeout time.Duration) i
 	case <-ctx.Done():
 	case <-expired:
 	}
-	// The whole group: a check's children too.
-	pgid := cmd.Process.Pid
-	_ = syscall.Kill(-pgid, syscall.SIGTERM)
+	// The whole group when the check has one: its children too.
+	target := cmd.Process.Pid
+	if timeout > 0 {
+		target = -target
+	}
+	_ = syscall.Kill(target, syscall.SIGTERM)
 	select {
 	case <-done:
 		// The group's other processes may outlive its leader.
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		_ = syscall.Kill(target, syscall.SIGKILL)
 	case <-time.After(500 * time.Millisecond):
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		_ = syscall.Kill(target, syscall.SIGKILL)
 		<-done
 	}
 	return 124

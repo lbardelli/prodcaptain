@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -487,18 +488,35 @@ func TestAuditTime(t *testing.T) {
 		t.Errorf("bounded rank: %+v", a.Evidence)
 	}
 
+	// Without a timeout a check runs in prodcaptain's own process group, so a
+	// terminal's interrupt reaches it.
+	pgid := w.path("pgid")
+	if code, _, stderr := w.run(t, "time", "pgid.json", "pgid=ps -o pgid= -p $$ >'"+pgid+"'"); code != 0 {
+		t.Fatalf("time without a timeout: exit %d, %s", code, stderr)
+	}
+	if got, err := os.ReadFile(pgid); err != nil || strings.TrimSpace(string(got)) != strconv.Itoa(syscall.Getpgrp()) {
+		t.Errorf("a check without a timeout ran in group %q (%v); want prodcaptain's, %d", got, err, syscall.Getpgrp())
+	}
+
 	// A timed-out check is stopped with every process it started.
-	late := w.path("late")
+	pidFile := w.path("child.pid")
 	start := time.Now()
-	if code, _, stderr := w.run(t, "time", "--timeout", "1", "hang.json", "hang=(sleep 1.5; touch '"+late+"') & sleep 5"); code != 0 || !strings.Contains(stderr, "(exit 124)") {
+	if code, _, stderr := w.run(t, "time", "--timeout", "1", "hang.json", "hang=sleep 30 & echo $! >'"+pidFile+"'; wait"); code != 0 || !strings.Contains(stderr, "(exit 124)") {
 		t.Fatalf("time with a timeout: exit %d, %s", code, stderr)
 	}
 	if took := time.Since(start); took > 4*time.Second {
 		t.Errorf("time with a timeout took %v; want about 1s", took)
 	}
-	time.Sleep(time.Second) // past the child's 1.5 s
-	if _, err := os.Stat(late); err == nil {
-		t.Errorf("a timed-out check's child kept running")
+	data, err = os.ReadFile(pidFile)
+	child, perr := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || perr != nil {
+		t.Fatalf("the check's child pid: %q, %v, %v", data, err, perr)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	for deadline := time.Now().Add(5 * time.Second); syscall.Kill(child, 0) == nil; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("a timed-out check's child, pid %d, is still running", child)
+		}
 	}
 	for _, args := range [][]string{
 		{"time", "out.json"},

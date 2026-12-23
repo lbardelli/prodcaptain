@@ -214,7 +214,7 @@ prodcaptain secret-scan
 - `NOT RUN` means only that `prodcaptain` is not installed. A refused, failed or incomplete scan blocks the commit.
   - Not installed: `command -v prodcaptain` finds nothing. Confirm it before reporting `NOT RUN — prodcaptain not installed`; if that can't be confirmed, the scan is incomplete.
   - Refused (a denied or rejected command), failed (any output, or an exit other than 0) or incomplete (no exit status): don't stage, commit or push. Never work around it with your own search or a copy of its patterns, and never report it as `NOT RUN`. Report `secret scan: FAIL — <reason>` and stop.
-- Report each hit as `path:line` only; never open the hit's line or print its value. The operator removes the secret (and rotates it if it was ever committed), then reruns the scan.
+- With exit 1, each line on stdout is a hit; the `prodcaptain: … (secret_found)` line on stderr is not one. Report each hit as `path:line` only; never open the hit's line or print its value. The operator removes the secret (and rotates it if it was ever committed), then reruns the scan.
 - `NOT RUN` is never a pass. Report it in the PR body and the final output.
 
 ### 8. Commit
