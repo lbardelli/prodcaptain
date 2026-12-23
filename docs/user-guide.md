@@ -963,8 +963,8 @@ prodcaptain watch --json                            # a line each time a run or 
 - Run your profile's checks after `run-skill`.
 - Resume by itself when a quota resets.
 - Qualify Claude Code or Codex for several accounts: until a pinned version is, runs use account 1 only, and never switch.
-- Commit a design run's documents, or open a pull request for them: commit them yourself (see [Designing a capability](#designing-a-capability)). Only the journey builder opens a pull request.
-- Run the Milestone Runner (J3b), or run doc triage (J6). These come in Stages 5 and 6.
+- Commit a design or setup run's documents, or open a pull request for them: commit them yourself (see [Designing a capability](#designing-a-capability), [Starting a new project](#starting-a-new-project) and [Onboard an existing project](#onboard-an-existing-project)). Only the journey builder opens a pull request, and not when a setup run runs it.
+- Run the Milestone Runner (J3b), or run doc triage (J6). These come in Stage 6.
 
 ## Commands you don't run yourself
 
