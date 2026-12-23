@@ -106,6 +106,7 @@ steps:
     with:
       phase: after
       key: research
+      rerun_at: "origin/{{onboarding.base}}"
 
   - id: research-handoff
     builtin: handoff.validate
@@ -166,6 +167,7 @@ steps:
     with:
       phase: after
       key: assess
+      rerun_at: "origin/{{onboarding.base}}"
 
   - id: assess-handoff
     builtin: handoff.validate
@@ -218,6 +220,7 @@ steps:
     with:
       phase: after
       key: security
+      rerun_at: "origin/{{onboarding.base}}"
 
   - id: security-handoff
     builtin: handoff.validate
@@ -284,6 +287,7 @@ steps:
         with:
           phase: after
           key: brief
+          rerun_at: "origin/{{onboarding.base}}"
 
       - id: handoff
         builtin: handoff.validate
@@ -339,6 +343,7 @@ steps:
         with:
           phase: after
           key: contracts
+          rerun_at: "origin/{{onboarding.base}}"
 
       - id: handoff
         builtin: handoff.validate
@@ -421,6 +426,7 @@ steps:
     with:
       phase: after
       key: handoff
+      rerun_at: "origin/{{onboarding.base}}"
 
   - id: handoff-check
     builtin: handoff.validate

@@ -474,6 +474,20 @@ func TestOnboardingPinAroundTheAgentGuard(t *testing.T) {
 	pass(PinnedName, guarded)
 	pass(guard.NoGitMovesName, after)
 
+	// A pull while the agent works, as the workflow's guard-after has it:
+	// its fix brings the checkout to origin/main, where the rerun starts,
+	// never back to the pin, which the rerun refuses.
+	rerunAt := map[string]string{"phase": "after", "key": "agent", "rerun_at": "origin/main"}
+	pass(guard.NoGitMovesName, before)
+	gittest.Git(t, f.worktree, "switch", "-q", "main")
+	moveOrigin()
+	o = f.callWith(t, guard.NoGitMovesName, rerunAt).Outcome
+	if o.Status != steps.StatusFailed || !strings.Contains(o.Next, "origin/main") || !strings.Contains(o.Next, "`git pull --ff-only`") ||
+		!strings.Contains(o.Next, "prodcaptain abandon run-1") || !strings.Contains(o.Next, "prodcaptain rerun run-1") ||
+		strings.Contains(o.Next, pin) || strings.Contains(o.Next, "prodcaptain resume") {
+		t.Errorf("the agent's guard-after: %s: %s (next: %s); want abandon and rerun at origin/main, never resume or the pin", o.Status, o.Reason, o.Next)
+	}
+
 	// A move the guard recorded: switching back would trip the guard, so
 	// the guarded check names abandon and rerun at origin's base branch,
 	// never the old pin.
@@ -528,6 +542,25 @@ func TestShippedAgentsStartAtThePin(t *testing.T) {
 		}
 	}
 	check(w.Steps, "")
+	// A move while an agent works fails its guard-after, whose fix brings
+	// the checkout to origin's base branch, where the rerun starts.
+	guardsAfter := 0
+	var afters func(list []shippedStep, where string)
+	afters = func(list []shippedStep, where string) {
+		for _, s := range list {
+			afters(s.Steps, where+s.ID+"/")
+			if s.Builtin == guard.NoGitMovesName && s.With["phase"] == "after" {
+				guardsAfter++
+				if s.With["rerun_at"] != "origin/{{onboarding.base}}" {
+					t.Errorf("the guard-after %s%s has rerun_at %v; want origin/{{onboarding.base}}", where, s.ID, s.With["rerun_at"])
+				}
+			}
+		}
+	}
+	afters(w.Steps, "")
+	if guardsAfter != 6 {
+		t.Errorf("the workflow has %d guard-after steps; want one per agent step", guardsAfter)
+	}
 	if agents != 6 {
 		t.Errorf("the workflow has %d agent steps; want the research, assessment, security, brief, drafts and hand-off", agents)
 	}
