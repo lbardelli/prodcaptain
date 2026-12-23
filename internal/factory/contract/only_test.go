@@ -154,6 +154,18 @@ func TestApproveJourneysSinceApproved(t *testing.T) {
 	if _, err := x.approve(t, p.ManifestSHA256); !errors.Is(err, ErrStale) {
 		t.Errorf("approve after an edit: %v; want ErrStale", err)
 	}
+	// The gate, run again, opens on the edited revision, still diffed from
+	// the approved one.
+	_, edited := x.gateOnly(t)
+	if len(edited.Docs) != 1 {
+		t.Fatalf("park docs after the edit %+v; want the journeys document", edited.Docs)
+	}
+	if d := edited.Docs[0]; d.SHA256 != x.sha(t, journeys) || !d.Changed || d.BaseBlob != approved {
+		t.Errorf("park doc after the edit: sha256 %s, changed %t, base %s; want %s, true, the approved blob %s", d.SHA256, d.Changed, d.BaseBlob, x.sha(t, journeys), approved)
+	}
+	if !strings.Contains(edited.Diff, " "+journeys+" v1\n+J1.2 a new step, edited\n") || edited.ManifestSHA256 == p.ManifestSHA256 {
+		t.Errorf("gate after the edit: manifest %s, diff:\n%s\nwant a new manifest sha256, and the edit diffed from the approved revision", edited.ManifestSHA256, edited.Diff)
+	}
 	gittest.Git(t, x.worktree, "checkout", "-q", "--", journeys)
 	// HEAD moved after the review.
 	x.write(t, "other.txt", "other\n")

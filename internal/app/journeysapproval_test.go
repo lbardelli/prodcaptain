@@ -222,6 +222,26 @@ func TestApproveJourneysFromScreen(t *testing.T) {
 	if d := w.call(t, "run", approveJourneys); d.Error == nil || !strings.Contains(d.Error.Message, "already approved") || d.RunID != "" {
 		t.Errorf("approve-journeys once approved: %+v (run %q); want it refused", d.Error, d.RunID)
 	}
+
+	// The journeys change and are committed: the next review opens the
+	// document as a diff against the approved text, which git has.
+	writeFiles(t, w.repo, map[string]string{"docs/journeys.md": homeJourneysDoc + "\nA new line.\n"})
+	gittest.Git(t, w.repo, "commit", "-q", "-m", "journeys changed", "--", "docs/journeys.md")
+	d = w.call(t, "run", approveJourneys, "--foreground")
+	if d.Error != nil || d.RunID == "" || d.RunID == id {
+		t.Fatalf("the second approve-journeys: %+v (run %q); want a new review", d.Error, d.RunID)
+	}
+	status.Gate = nil
+	if d := w.call(t, "status", d.RunID, "--graph"); d.Error != nil || json.Unmarshal(d.Result, &status) != nil || status.Gate == nil || len(status.Gate.Documents) != 1 {
+		t.Fatalf("status --graph of the second review: %+v, %+v; want its gate with the journeys document", d.Error, status.Gate)
+	}
+	doc := status.Gate.Documents[0]
+	if doc.Open != "diff" || doc.Note != "" || doc.Change != docChanged {
+		t.Errorf("the second review's document opens %q, change %q, note %q; want a changed document as a diff, with no note", doc.Open, doc.Change, doc.Note)
+	}
+	if got := doc.Base != nil && *doc.Base == homeJourneysDoc; !got {
+		t.Errorf("the second review's diff base is the approved text: %t; want true", got)
+	}
 }
 
 // During setup, the setup's own gate approves the journeys document:

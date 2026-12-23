@@ -98,8 +98,9 @@ func offerJourneys(a *journeyApproval, lifecycle string, gate *runs.Info) {
 // the Journeys screen doesn't offer it, each with the next action (J9.7):
 // a profile with no journeys document, a project being set up, a document
 // a run already approves (approvalRunFor), and one approved at its
-// current revision, or whose approval can't be read. The run replaces, which
-// a rerun replaces, is not one already under way: the rerun abandons it.
+// current revision, or whose approval can't be read. replaces is the run a
+// rerun replaces, which the rerun abandons, so it doesn't count as a review
+// under way; "" for a new run.
 func (a *app) refuseApproveJourneys(home string, p *profile.Profile, replaces string) error {
 	pr, err := p.Project()
 	if err != nil {
