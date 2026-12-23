@@ -58,7 +58,7 @@ describe('command table', () => {
 
   it('holds none of the commands an agent or the driver runs', () => {
     const names = COMMANDS.map((c) => (c.parts[0].kind === 'literal' ? c.parts[0].value : ''));
-    for (const c of ['internal', 'step', 'check', 'secret-scan', 'install-cli', 'profile']) {
+    for (const c of ['internal', 'step', 'check', 'secret-scan', 'install-cli']) {
       assert.ok(!names.includes(c), `the table holds ${c}`);
     }
   });
@@ -73,6 +73,7 @@ describe('command table', () => {
       [['resume', 'r1', '--from', 'review/challenge'], ['resume', 'r1', '--from=review/challenge', '--json']],
       [['status', 'r1', '--graph'], ['status', 'r1', '--graph', '--json']],
       [['account', 'login', 'claude', '2'], ['account', 'login', 'claude', '2', '--json']],
+      [['profile', 'import', '/Users/me/.factory/projects/a b.json'], ['profile', 'import', '/Users/me/.factory/projects/a b.json', '--json']],
       [['pick', 'prs'], ['pick', 'prs', '--json']],
       [['approve', 'r1', '--sha256', 'a'.repeat(64)], ['approve', 'r1', `--sha256=${'a'.repeat(64)}`, '--json']],
     ];
@@ -94,6 +95,10 @@ describe('command table', () => {
       ['resume', 'r1', '--attach'],
       ['pick', 'repos'],
       ['config', 'set', 'k', 'v'],
+      ['profile', 'show'],
+      ['profile', 'import'],
+      ['profile', 'import', '--network', 'deps'],
+      ['profile', 'import', 'oldfactory.json', '--network=deps'],
       ['stop', 1],
       [],
     ];

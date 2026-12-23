@@ -313,9 +313,27 @@ describe('webview', function () {
       const card = m.container.querySelector('.setup-problem')!;
       assert.equal(card.querySelector('h3')?.textContent, 'ProdCaptain has no project for this folder');
       assert.equal(card.querySelector('.problem-fix code')?.textContent, view.setup.fix);
+      assert.equal(card.textContent?.split(view.setup.message).length, 2, 'the card says what is wrong once');
+      assert.equal(card.querySelector('button.fix-action') === null, true, 'a fix that is text has no button');
       assert.ok(m.container.querySelector('.drift')?.textContent?.includes('Cited by issue #62.'));
       click(m.container.querySelector('.drift button.open-journeys')!);
       assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'journeys' } });
+    });
+
+    it("offers Go's import of OldFactory's profile as a worded button, and runs exactly its argv", () => {
+      const env = fixture('home-problem');
+      const view = env.result as HomeView;
+      const argv = ['profile', 'import', '/Users/me/.factory/projects/demo.json'];
+      view.project = null;
+      view.setup = { message: 'no profile names the checkout /w', fix: `prodcaptain ${argv.join(' ')}`, action: argv, label: "Import OldFactory's profile" };
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: env });
+      const button = m.container.querySelector('.setup-problem button.fix-action')!;
+      assert.equal(button.textContent, "Import OldFactory's profile");
+      click(button);
+      const sent = actions(m);
+      assert.deepEqual(sent, [{ type: 'action', argv }]);
+      assert.deepEqual(spawned(sent[0]), [...argv, '--json']);
     });
 
     it("draws Home's Design and Backlog part, with its workflows opening Start a run", () => {

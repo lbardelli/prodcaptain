@@ -110,7 +110,7 @@ function Readiness({ items, send, pending }: { items: ReadinessItem[]; send: Sen
                       </span>
                       {p.action ? (
                         <button className="fix-action" disabled={pending} onClick={() => send(p.action!)}>
-                          Fix it
+                          {p.label ?? 'Fix it'}
                         </button>
                       ) : null}
                     </span>

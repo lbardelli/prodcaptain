@@ -915,7 +915,8 @@ func TestCommandTable(t *testing.T) {
 
 // In a checkout no profile names, Home shows no project, the fix that makes
 // one, every workflow without its run action, and the warning of a newer
-// agent CLI release (SEC-2).
+// agent CLI release (SEC-2). When OldFactory's profile names the checkout, the fix is
+// a button that imports it, and after it Home shows the project (J1.1).
 func TestHomeWithoutProfile(t *testing.T) {
 	t.Parallel()
 	repo := gitRepo(t, map[string]string{"a.txt": "a\n"})
@@ -941,6 +942,35 @@ func TestHomeWithoutProfile(t *testing.T) {
 		if w.Ready || len(w.Actions) != 0 {
 			t.Errorf("workflow %s is offered without a project: %+v", w.Name, w)
 		}
+	}
+	if v.Setup.Action != nil {
+		t.Errorf("setup action = %v with no OldFactory profile; want the fix as text only", v.Setup.Action)
+	}
+
+	oldfactory := filepath.Join(vars["HOME"], ".factory", "projects", "sample.json")
+	writeFiles(t, filepath.Dir(oldfactory), map[string]string{"sample.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
+		"context": {"docs": []}, "agent_runner_profile": "default",
+		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60}]}`})
+	code, stdout, _ = invoke(t, "darwin", "arm64", vars, repo, "home", "--json")
+	v = homeView{}
+	if err := json.Unmarshal(decode(t, stdout).Result, &v); code != 0 || err != nil || v.Setup == nil {
+		t.Fatalf("home with OldFactory's profile: exit %d, %s (%v)", code, stdout, err)
+	}
+	want := []string{"profile", "import", oldfactory}
+	if !slices.Equal(v.Setup.Action, want) || v.Setup.Fix != "prodcaptain "+strings.Join(want, " ") || v.Setup.Label != "Import OldFactory's profile" {
+		t.Fatalf("setup = %+v; want the button that imports %s", *v.Setup, oldfactory)
+	}
+	if p := v.Workflows[0].Readiness[0]; p.ID != "project" || len(p.Problems) != 1 || !slices.Equal(p.Problems[0].Action, want) {
+		t.Errorf("Start a run's project item = %+v; want the same import button", p)
+	}
+	// The operator presses it: the extension runs the action's argv.
+	if code, stdout, _ := invoke(t, "darwin", "arm64", vars, repo, append(want, "--json")...); code != 0 {
+		t.Fatalf("%v: exit %d, %s", want, code, stdout)
+	}
+	code, stdout, _ = invoke(t, "darwin", "arm64", vars, repo, "home", "--json")
+	v = homeView{}
+	if err := json.Unmarshal(decode(t, stdout).Result, &v); code != 0 || err != nil || v.Project == nil || v.Setup != nil {
+		t.Errorf("home after the import: exit %d, %s (%v); want the project and no setup problem", code, stdout, err)
 	}
 }
 

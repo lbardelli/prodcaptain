@@ -492,7 +492,7 @@ See [ADR-006](adr/ADR-006-cli-json-api-and-watch.md). The extension reaches Go o
   - at a contracts gate, the documents, each with its role (contract or reference) and its change (changed, new or no change).
 
   A parked step carries its own main action. The extension never derives any of these.
-- **Actions:** `run`, `stop`, `resume`, `resume --from <node>`, `rerun`, `abandon`, `delete`, `approve`, `answer`, `config set` and `account login`, each with `--json`. `delete` removes the folder of an abandoned or completed run, and nothing in git or on GitHub. `runs --json` takes `--status` to filter by status.
+- **Actions:** `run`, `stop`, `resume`, `resume --from <node>`, `rerun`, `abandon`, `delete`, `approve`, `answer`, `config set`, `account login` and `profile import <file>`, each with `--json`. `delete` removes the folder of an abandoned or completed run, and nothing in git or on GitHub. `runs --json` takes `--status` to filter by status. `profile import` is offered only as the fix of a checkout no profile names, with the one OldFactory profile in `~/.factory/projects/` that names it as the file (D7); the extension never chooses the file.
   - `account login`, and `resume` when the next step is interactive, return a terminal spec.
 - **`prodcaptain watch --json`** writes one JSON object per line, `{"v":1, "type": …}`:
   - `runs_changed`: run folders are polled every 1 s;
@@ -653,7 +653,7 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 
 | Journey | Workflow | Shape |
 | --- | --- | --- |
-| J1 | `doctor`; `profile.init` inside J8 and J1b | `profile.init` → `doctor` checks (CLIs, sign-ins, `gh` access); `install-cli` and `account login` as fix actions |
+| J1 | `doctor`; `profile.init` inside J8 and J1b | `profile.init` → `doctor` checks (CLIs, sign-ins, `gh` access); `install-cli`, `account login` and `profile import` as fix actions |
 | J8 | `project-inception` | `profile.init` → *project-intake* (interactive) → *research* → *project-shape* → *solution-architecture* (interactive) → *security-baseline* (interactive) → `journey-builder` (setup mode) → *contract-doc-update* → `gate.contracts` → *implementation-plan* (interactive) → plan-review loop (*reviewer*, research budget) → `inception.apply` (labels and milestones, create only) → `plan-to-issues` → `profile.activate` |
 | J1b | `onboard-project` | `profile.init` → assessment pinned to a base revision (*research*) → *security-baseline* → `journey-builder` (setup mode) → contract drafts → `gate.contracts` (D4) → `profile.verify` → hand-off to one goal or issue. On an active profile, it reassesses: `profile.init` is skipped, no existing contract document is edited, and drafts and the gate run only for a missing role. |
 | J2 | `feature-intake`, then `architecture-design`, `standard-design` or direct | *feature-intake* → research loop (research budget) → path (automatic, or preset) → *research-codebase* → *solution-architecture* (interactive, architecture path only) → *contract-doc-update* (interactive) → `gate.contracts` → *implementation-plan* (interactive) → plan-review loop → `plan-to-issues`, with no pause before publication (D5). Direct path: `intake.briefToIssue` → `publish.validate` → `publish.issues`, linking the source issue when there is one. |

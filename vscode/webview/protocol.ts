@@ -71,6 +71,8 @@ export interface Problem {
   message: string;
   fix: string;
   action?: string[];
+  /** The words of action's button, when Go gives them; else Fix it. */
+  label?: string;
 }
 
 export interface CheckResult {

@@ -63,6 +63,9 @@ type Problem struct {
 	// that command is one the extension runs as a button (ADR-006): Home
 	// offers it, and every other fix is shown as its text.
 	Action []string `json:"action,omitempty"`
+	// Label is the words of Action's button, when a plain Fix it would not
+	// say what it does.
+	Label string `json:"label,omitempty"`
 }
 
 // commandProblem is a problem whose fix is the prodcaptain command args, which

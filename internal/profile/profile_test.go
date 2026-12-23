@@ -569,6 +569,33 @@ func TestForWorktree(t *testing.T) {
 	}
 }
 
+// BFProfile finds the one OldFactory profile that names a checkout, also through a
+// link, and none when no profile or two of them name it.
+func TestBFProfile(t *testing.T) {
+	t.Parallel()
+	oldfactory, worktree := t.TempDir(), checkout(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(worktree, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := BFProfile(oldfactory, worktree); got != "" {
+		t.Errorf("with no OldFactory folder: %q; want none", got)
+	}
+	writeProfile(t, oldfactory, "other", string(bfProfile(checkout(t), "")))
+	writeProfile(t, oldfactory, "broken", "{bad")
+	if got := BFProfile(oldfactory, worktree); got != "" {
+		t.Errorf("with no OldFactory profile of the checkout: %q; want none", got)
+	}
+	writeProfile(t, oldfactory, "sample", string(bfProfile(link, "")))
+	if got, want := BFProfile(oldfactory, worktree), filepath.Join(oldfactory, "projects", "sample.json"); got != want {
+		t.Errorf("with one OldFactory profile of the checkout: %q; want %q", got, want)
+	}
+	writeProfile(t, oldfactory, "twin", string(bfProfile(worktree, "")))
+	if got := BFProfile(oldfactory, worktree); got != "" {
+		t.Errorf("with two OldFactory profiles of the checkout: %q; want none, as neither is the one", got)
+	}
+}
+
 // Of several imports for one checkout, also at once, one is written. The others
 // are refused until the file the refusal names is deleted.
 func TestImportOneProfilePerCheckout(t *testing.T) {

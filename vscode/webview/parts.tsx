@@ -165,7 +165,7 @@ export function ProblemItem({ problem, send }: { problem: Problem; send: Send })
         Fix: <code>{problem.fix}</code>
         {problem.action && problem.action.length > 0 ? (
           <button className="fix-action" onClick={() => send(problem.action!)}>
-            Fix it
+            {problem.label ?? 'Fix it'}
           </button>
         ) : null}
       </span>

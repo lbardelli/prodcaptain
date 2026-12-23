@@ -255,7 +255,8 @@ func (a *app) checkoutProfile(home string) (*profile.Profile, *doctor.Problem, e
 	}
 	p, err := profile.ForWorktree(home, top)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, &doctor.Problem{Message: "no profile names the checkout " + top, Fix: "prodcaptain profile import <oldfactory-profile.json>"}, nil
+		p := doctor.ImportProblem("no profile names the checkout "+top, "prodcaptain profile import <oldfactory-profile.json>", top, a.env.getenv)
+		return nil, &p, nil
 	}
 	if err != nil {
 		return nil, nil, profileError(err)

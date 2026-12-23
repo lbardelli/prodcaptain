@@ -43,9 +43,29 @@ const LeakFix = "remove or reword each term in the working copy; each path is re
 func LeakHomes(home, userHome string) []string {
 	homes := []string{home}
 	if userHome != "" {
-		homes = append(homes, filepath.Join(userHome, ".factory"))
+		homes = append(homes, BFHome(userHome))
 	}
 	return homes
+}
+
+// BFHome is the earlier factory's folder, ~/.factory, whose profiles
+// `prodcaptain profile import` converts (D7).
+func BFHome(userHome string) string {
+	return filepath.Join(userHome, ".factory")
+}
+
+// ImportProblem is the problem of a checkout no profile names, with fix as
+// its fix. When one OldFactory profile names the checkout, the fix imports that file
+// instead, as a button the extension runs (J1.1, D7).
+func ImportProblem(message, fix, worktree string, getenv func(string) string) Problem {
+	if getenv != nil && getenv("HOME") != "" {
+		if file := profile.BFProfile(BFHome(getenv("HOME")), worktree); file != "" {
+			p := commandProblem(message, "profile", "import", file)
+			p.Label = "Import OldFactory's profile"
+			return p
+		}
+	}
+	return Problem{Message: message, Fix: fix}
 }
 
 // LeakNotRunFix is the fix for a leak check that has no terms.
@@ -237,7 +257,7 @@ func checkProfiles(_ context.Context, e Env) Result {
 	if e.Worktree != "" {
 		p, err := profile.ForWorktree(e.Home, e.Worktree)
 		if errors.Is(err, fs.ErrNotExist) {
-			return problem(StatusProblem, err.Error(), importFix+" for this checkout")
+			return Result{Status: StatusProblem, Summary: err.Error(), Problems: []Problem{ImportProblem(err.Error(), importFix+" for this checkout", e.Worktree, e.Getenv)}}
 		}
 		if err != nil {
 			return problem(StatusProblem, err.Error(), "correct or remove the profile the error names")

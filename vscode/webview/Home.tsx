@@ -29,7 +29,7 @@ export function Home({ view, send: post, navigate }: { view: HomeView; send: Sen
       </header>
       <div className="page">
         {!project && view.setup ? (
-          <SetupProblem title="ProdCaptain has no project for this folder" line={view.setup.message}>
+          <SetupProblem title="ProdCaptain has no project for this folder">
             <ul className="problems">
               <ProblemItem problem={view.setup} send={send} />
             </ul>

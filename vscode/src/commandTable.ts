@@ -65,6 +65,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: 'approve', parts: [lit('approve'), word('run'), { kind: 'value', flag: '--sha256', name: 'sha256' }] },
   { id: 'answer', parts: [lit('answer'), word('run'), { kind: 'payload', name: 'answer' }] },
   { id: 'account-login', parts: [lit('account'), lit('login'), word('provider'), word('n')] },
+  // A checkout no profile names: import the OldFactory profile Go found for it (J1.1).
+  { id: 'profile-import', parts: [lit('profile'), lit('import'), word('file')] },
   { id: 'config-set', parts: [lit('config'), lit('set'), word('key'), { kind: 'rest', name: 'value' }] },
 ];
 
