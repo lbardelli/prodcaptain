@@ -131,8 +131,13 @@ func VerifyApproval(ctx context.Context, content fs.FS, dir, recordPath, profile
 	if !fullSHA.MatchString(base) {
 		return v.stop("base must be a full commit ID, got %s", base)
 	}
-	for _, c := range []string{rec.Assessed, rec.Reviewed, merge, base} {
-		if c != "" && !isCommit(ctx, dir, c) {
+	// Only the merge may be blank. The record's rules already refuse another
+	// blank revision; one would be a missing commit here, as in the script.
+	for i, c := range []string{rec.Assessed, rec.Reviewed, merge, base} {
+		if c == "" && i == 2 {
+			continue
+		}
+		if !isCommit(ctx, dir, c) {
 			return v.stop("missing commit %s: fetch it", c)
 		}
 	}

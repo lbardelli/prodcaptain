@@ -65,6 +65,10 @@ func CheckCitations(ctx context.Context, dir, base, head string) ([]Hit, error) 
 	var hits []Hit
 	for _, f := range files {
 		found, err := grepFile(ctx, dir, head, f)
+		if err != nil && isSubmodule(ctx, dir, head, f) {
+			// A submodule's commit, which git grep, unrecursed, passes over.
+			continue
+		}
 		if err != nil {
 			return nil, &CheckError{fmt.Sprintf("cannot search %s at %s", f, head)}
 		}
@@ -112,6 +116,11 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 }
 
 // isCommit reports whether rev names a commit in the repository of dir.
+// isSubmodule says whether path at rev is a submodule's commit (a gitlink).
+func isSubmodule(ctx context.Context, dir, rev, path string) bool {
+	return isCommit(ctx, dir, rev+":"+path)
+}
+
 func isCommit(ctx context.Context, dir, rev string) bool {
 	t, err := git(ctx, dir, "cat-file", "-t", rev)
 	return err == nil && strings.TrimSpace(t) == "commit"

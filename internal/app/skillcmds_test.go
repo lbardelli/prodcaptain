@@ -264,6 +264,10 @@ func TestVerifyApproval(t *testing.T) {
 	a.fails(t, assessed, "a mapped role missing from docs[]", "does not cover exactly")
 	a.writeRecord(t, assessed, set("decision", "reject"))
 	a.fails(t, assessed, "a reject record", "invalid approval record")
+	// Only merge_sha may be blank: the record's rules refuse a blank reviewed
+	// revision before any commit is looked up.
+	a.writeRecord(t, assessed, set("reviewed_sha", ""))
+	a.fails(t, assessed, "a blank reviewed_sha", "$.reviewed_sha: must be a full git object ID")
 	a.writeRecord(t, assessed, doc(0, "sha256", strings.Repeat("0", 64)))
 	// Reviewed and base are one commit here: one line for the one failure.
 	if stderr := a.fails(t, assessed, "a wrong hash", "hash differs"); strings.Count(stderr, "hash differs") != 1 {
@@ -463,5 +467,11 @@ func TestCheckCitations(t *testing.T) {
 	}
 	if code, _, _ := invoke(t, "darwin", "arm64", vars, w, "onboarding", "check-citations", before); code != 2 {
 		t.Errorf("one argument: exit %d; want 2", code)
+	}
+	// A submodule the PR adds is passed over, as git grep does, unrecursed.
+	gittest.Git(t, w, "update-index", "--add", "--cacheinfo", "160000,"+before+",vendor/sub")
+	gittest.Git(t, w, "commit", "-q", "-m", "submodule")
+	if code, stdout, stderr := cites(before, head(t, w)); code != 0 || stdout != "" {
+		t.Errorf("a changed submodule: exit %d, %q, %q; want exit 0 and no output", code, stdout, stderr)
 	}
 }
