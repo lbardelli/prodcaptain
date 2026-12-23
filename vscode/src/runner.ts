@@ -86,8 +86,8 @@ export class Runner {
     return this.opts.binary;
   }
 
-  /** Runs a request of the command table and returns its envelope, error or not. */
-  async run(r: Request): Promise<Envelope> {
-    return parseEnvelope(await execFile(this.opts.binary, toArgv(r), this.opts.cwd(), this.opts.env));
+  /** Runs a request of the command table, in cwd or else the runner's folder, and returns its envelope, error or not. */
+  async run(r: Request, cwd?: string): Promise<Envelope> {
+    return parseEnvelope(await execFile(this.opts.binary, toArgv(r), cwd ?? this.opts.cwd(), this.opts.env));
   }
 }

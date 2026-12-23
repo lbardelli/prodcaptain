@@ -555,6 +555,10 @@ func TestViewModelFixtures(t *testing.T) {
 	noGH.vars = maps.Clone(w.vars)
 	noGH.vars["PATH"] = w.toolsWithout(t, "gh")
 	got["home-problem"] = w.normalize(t, noGH.call(t, w.repo, "home"))
+	// Home in a checkout no profile names: only the setup cards (J1.1).
+	bare := gitRepo(t, map[string]string{"README.md": "new\n"})
+	w.note(t, bare, "/fixture/new")
+	got["home-no-profile"] = w.normalize(t, shipped.call(t, bare, "home"))
 	// Config with a listed model, and a role that runs it.
 	for _, set := range [][]string{{"models.codex.gpt-6.2-sol.efforts", "low,medium,high"}, {"models.codex.gpt-6.2-sol.label", "GPT-6.2 Sol"}, {"roles.reviewer.model", "gpt-6.2-sol"}} {
 		if out := w.call(t, w.repo, "config", "set", set[0], set[1]); strings.Contains(out, `"error"`) {
@@ -914,7 +918,9 @@ func TestCommandTable(t *testing.T) {
 }
 
 // In a checkout no profile names, Home shows no project, the fix that makes
-// one, every workflow without its run action, and the warning of a newer
+// one, only the two setup cards, New project and Onboard existing project
+// (J1.1), which say they are not in this build until it ships their
+// workflows, and the warning of a newer
 // agent CLI release (SEC-2), which the operator can dismiss there until its
 // words change. When OldFactory's profile names the checkout, the fix is
 // a button that imports it, and after it Home shows the project (J1.1).
@@ -939,10 +945,19 @@ func TestHomeWithoutProfile(t *testing.T) {
 	if r := v.NewerRelease; r.Status != doctor.StatusWarning || !strings.Contains(r.Summary, "claude 99.0.1 (pinned "+agentcli.Pins["claude"].Version+")") {
 		t.Errorf("newer_release = %+v; want the warning naming both versions", r)
 	}
+	var cards []string
 	for _, w := range v.Workflows {
-		if w.Ready || len(w.Actions) != 0 {
-			t.Errorf("workflow %s is offered without a project: %+v", w.Name, w)
+		cards = append(cards, w.Name+":"+w.Title)
+		if w.Ready || len(w.Actions) != 0 || !w.Setup || w.Start != "Not in this build" {
+			t.Errorf("setup card %s = %+v; want a setup card that says it is not in this build", w.Name, w)
 		}
+		// A setup workflow makes the profile, so it doesn't wait for one.
+		if len(w.Readiness) == 0 || w.Readiness[0].ID != "workflow.shipped" {
+			t.Errorf("setup card %s readiness = %+v; want only whether the build ships it", w.Name, w.Readiness)
+		}
+	}
+	if want := []string{"project-inception:New project", "onboard-project:Onboard existing project"}; !slices.Equal(cards, want) {
+		t.Errorf("Home without a profile offers %v; want only %v", cards, want)
 	}
 	if v.Setup.Action != nil {
 		t.Errorf("setup action = %v with no OldFactory profile; want the fix as text only", v.Setup.Action)
@@ -995,8 +1010,12 @@ func TestHomeWithoutProfile(t *testing.T) {
 	if !slices.Equal(v.Setup.Action, want) || v.Setup.Fix != "prodcaptain "+strings.Join(want, " ") || v.Setup.Label != "Import OldFactory's profile" {
 		t.Fatalf("setup = %+v; want the button that imports %s", *v.Setup, oldfactory)
 	}
-	if p := v.Workflows[0].Readiness[0]; p.ID != "project" || len(p.Problems) != 1 || !slices.Equal(p.Problems[0].Action, want) {
-		t.Errorf("Start a run's project item = %+v; want the same import button", p)
+	// Start a run offers it on each setup card too, without keeping the card
+	// from starting.
+	for _, w := range v.Workflows {
+		if p := w.Readiness[0]; p.ID != "project" || p.Status != doctor.StatusWarning || len(p.Problems) != 1 || !slices.Equal(p.Problems[0].Action, want) {
+			t.Errorf("Start a run's project item of %s = %+v; want the same import button, as a warning", w.Name, p)
+		}
 	}
 	// The operator presses it: the extension runs the action's argv.
 	if code, stdout, _ := invoke(t, "darwin", "arm64", vars, repo, append(want, "--json")...); code != 0 {

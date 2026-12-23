@@ -75,8 +75,13 @@ export interface Api {
   readonly panel: PanelManager;
   readonly sidebar: Sidebar;
   readonly statusBar: vscode.StatusBarItem;
-  /** Runs an action the table accepted, and opens the terminal it asks for. */
-  act(r: Request): Promise<Envelope>;
+  /**
+   * Runs an action the table accepted, and opens the terminal it asks for: in
+   * folder, which must be one of the workspace's, else the first.
+   */
+  act(r: Request, folder?: string): Promise<Envelope>;
+  /** The workspace folders' paths, in the workspace's order. */
+  folders(): string[];
   /** Opens a Go-supplied terminal; refused unless it runs this binary. */
   openTerminal(spec: TerminalSpec, runId?: string): vscode.Terminal;
   /** Opens a document the run's contracts gate lists: its diff against the base, or the file. */
@@ -129,13 +134,14 @@ class Shim implements Api {
   constructor(private readonly context: vscode.ExtensionContext) {
     this.panel = new PanelManager(context.extensionUri, {
       read: (r) => this.read(r),
-      act: (r) => this.act(r),
+      act: (r, folder) => this.act(r, folder),
       log: (m) => this.log(m),
       openDoc: async (runId, path) => void (await this.openDoc(runId, path)),
       hostCommand: (c) => this.hostCommand(c),
       bulk: (action, runs) => this.runsAction(action, runs),
       routed: (route) => this.sidebar.select(route),
       connection: () => this.connection,
+      folders: () => this.folders(),
     });
     this.sidebar = new Sidebar(context.extensionUri, {
       handle: (msg, post) => this.sidebarMessage(msg, post),
@@ -415,8 +421,17 @@ class Shim implements Api {
     s.show();
   }
 
-  async act(r: Request): Promise<Envelope> {
-    const env = await this.requireRunner().run(r);
+  /** The workspace folders' paths, in the workspace's order. */
+  folders(): string[] {
+    return (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+  }
+
+  async act(r: Request, folder?: string): Promise<Envelope> {
+    // A folder from the webview is run in only if it is one of the workspace's.
+    if (folder !== undefined && !this.folders().includes(folder)) {
+      throw new Refusal(`${folder} is not a folder of this workspace`);
+    }
+    const env = await this.requireRunner().run(r, folder);
     this.log(`ran prodcaptain ${toArgv(r).join(' ')}: ${env.error ? `${env.error.kind}: ${env.error.message}` : 'ok'}`);
     if (env.error) {
       const next = env.error.next ? ` Next: ${env.error.next}` : '';

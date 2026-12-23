@@ -148,6 +148,10 @@ type homeWorkflow struct {
 	Readiness []readinessItem `json:"readiness"`
 	Start     string          `json:"start"`
 	NotReady  string          `json:"not_ready,omitempty"`
+	// Setup marks a setup workflow, New project or Onboard existing
+	// project: it makes the profile, so it doesn't need one, and its form
+	// asks which folder in a multi-root workspace.
+	Setup bool `json:"setup,omitempty"`
 }
 
 // readinessItem is one item of the Ready to start list: ok, a problem or a
@@ -250,11 +254,17 @@ func (a *app) homeCommand(args []string) (any, error) {
 	v.Sidebar, v.Runs = sidebar(rows), homeRunsOf(rows)
 	v.Waiting = len(v.Runs.Waiting)
 	v.JourneyDrift = driftOf(v.Journeys)
-	// Until the content ships feature intake, its card says so.
-	if !slices.ContainsFunc(v.Workflows, func(w homeWorkflow) bool { return w.Name == featureIntake }) {
+	switch {
+	case v.Project == nil:
+		// With no profile, only setup can start (J1): profile.init is its
+		// first step.
+		v.Workflows = setupCards(v.Workflows)
+	case !slices.ContainsFunc(v.Workflows, func(w homeWorkflow) bool { return w.Name == featureIntake }):
+		// Until the content ships feature intake, its card says so.
 		v.Workflows = append(v.Workflows, featureIntakeCard())
 	}
 	for i := range v.Workflows {
+		v.Workflows[i].Setup = isSetup(v.Workflows[i].Name)
 		describeWorkflow(&v.Workflows[i], v.Setup, signIns)
 	}
 	a.homeText(v)
@@ -483,13 +493,16 @@ var readiness = map[string]struct{ label, start, mark string }{
 	doctor.GHAuthCheck: {"GitHub is connected", "Connect GitHub first", "Needs GitHub"},
 	doctor.SignInCheck: {"Your agent accounts are signed in", "Sign in first", "Needs a sign-in"},
 	"profiles":         {"Project profiles are valid", "Fix the profiles first", "Needs setup"},
-	// The card of a workflow this build doesn't ship (featureIntakeCard).
+	// Every card of a workflow this build doesn't ship (unshippedCard): Feature
+	// intake's and the setup cards.
 	"workflow.shipped": {"This build ships the workflow", "Not in this build", "Not in this build"},
 }
 
 // describeWorkflow adds a workflow card's plain words, its Ready to start
 // list and its start button's label. The project comes first: without one,
-// setup says why, and nothing can start. The sign-in checks, when read, come
+// setup says why, and nothing can start. A setup workflow, which makes the
+// profile, has no project item, except to offer OldFactory's profile for import as a
+// warning. The sign-in checks, when read, come
 // last, with their fixes; they don't change whether the workflow can start,
 // or the start button's label: a run's preflight checks them.
 func describeWorkflow(w *homeWorkflow, setup *doctor.Problem, signIns []doctor.Result) {
@@ -499,7 +512,16 @@ func describeWorkflow(w *homeWorkflow, setup *doctor.Problem, signIns []doctor.R
 	if setup != nil {
 		project.Status, project.Problems = doctor.StatusProblem, []doctor.Problem{*setup}
 	}
-	w.Readiness = append(w.Readiness, project)
+	switch {
+	case !w.Setup:
+		w.Readiness = append(w.Readiness, project)
+	case setup != nil && len(setup.Action) > 0:
+		// A setup workflow makes the profile, so it doesn't wait for one; but
+		// when OldFactory's profile names the checkout, importing it is offered too
+		// (J1.1), as a warning that keeps nothing from starting.
+		project.Status = doctor.StatusWarning
+		w.Readiness = append(w.Readiness, project)
+	}
 	for _, c := range append(slices.Clone(w.Checks), signIns...) {
 		item := readinessItem{ID: c.ID, Label: c.Summary, Status: c.Status, Problems: c.Problems}
 		if r, ok := readiness[c.ID]; ok {

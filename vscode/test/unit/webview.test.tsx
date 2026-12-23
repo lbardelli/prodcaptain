@@ -303,18 +303,18 @@ describe('webview', function () {
     });
 
     it('shows a setup problem card with its fix, and the journeys drift banner', () => {
-      const env = fixture('home-problem');
+      const env = fixture('home-no-profile');
       const view = env.result as HomeView;
-      view.project = null;
-      view.setup = { message: 'no project profile for this folder', fix: 'prodcaptain profile import <oldfactory-profile.json>' };
-      view.journey_drift = { headline: 'The journeys changed since their approval.', line: 'Cited by issue #62.', cited_by: [62] };
       const m = mount();
       deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: env });
       const card = m.container.querySelector('.setup-problem')!;
       assert.equal(card.querySelector('h3')?.textContent, 'ProdCaptain has no project for this folder');
-      assert.equal(card.querySelector('.problem-fix code')?.textContent, view.setup.fix);
-      assert.equal(card.textContent?.split(view.setup.message).length, 2, 'the card says what is wrong once');
+      assert.equal(card.querySelector('.problem-fix code')?.textContent, view.setup!.fix);
+      assert.equal(card.textContent?.split(view.setup!.message).length, 2, 'the card says what is wrong once');
       assert.equal(card.querySelector('button.fix-action') === null, true, 'a fix that is text has no button');
+      const drifted = fixture('home-problem');
+      (drifted.result as HomeView).journey_drift = { headline: 'The journeys changed since their approval.', line: 'Cited by issue #62.', cited_by: [62] };
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: drifted });
       assert.ok(m.container.querySelector('.drift')?.textContent?.includes('Cited by issue #62.'));
       click(m.container.querySelector('.drift button.open-journeys')!);
       assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'journeys' } });
@@ -356,6 +356,37 @@ describe('webview', function () {
       const sent = actions(m);
       assert.deepEqual(sent, [{ type: 'action', argv }]);
       assert.deepEqual(spawned(sent[0]), [...argv, '--json']);
+    });
+
+    it('offers only the two setup cards, New project and Onboard existing project, in a folder no profile names (J1.1)', () => {
+      const view = fixture('home-no-profile').result as HomeView;
+      const m = show('home', 'home-no-profile');
+      assert.deepEqual(
+        all(m, '.set-up [data-workflow]').map((c) => `${c.getAttribute('data-workflow')}: ${c.querySelector('h3')?.textContent}`),
+        ['project-inception: New project', 'onboard-project: Onboard existing project'],
+      );
+      // Nothing else to start, and no part of a project's Home.
+      for (const part of ['.waiting', '.in-progress', '.start-something', '.progress', '.design-backlog', '.drift']) {
+        assert.ok(m.container.querySelector(part) === null, `no ${part} without a project`);
+      }
+      assert.equal(all(m, '[data-workflow]').length, 2, 'no other workflow card');
+      for (const w of view.workflows) {
+        assert.equal(m.container.querySelector(`.set-up [data-workflow="${w.name}"] button.start`)?.textContent, w.start, w.name);
+      }
+      click(m.container.querySelector('.set-up [data-workflow="onboard-project"] button.start')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'start', workflow: 'onboard-project' } });
+      assert.deepEqual(actions(m), []);
+    });
+
+    it('draws the newer-release warning on Home with no profile, beside the setup cards (SEC-2)', () => {
+      const env = fixture('home-no-profile');
+      const view = env.result as HomeView;
+      const summary = 'a newer release than the pin: claude 2.2.0 (pinned 2.1.332)';
+      view.newer_release = { ...view.newer_release, status: 'warning', summary, problems: [{ message: summary, fix: 'wait for a ProdCaptain release that pins it' }] };
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: env });
+      assert.equal(m.container.querySelector('.newer-release')?.textContent?.includes(summary), true, 'the newer-release warning is drawn');
+      assert.equal(all(m, '.set-up [data-workflow]').length, 2, 'beside the two setup cards');
     });
 
     it("draws Home's Design and Backlog part, with its workflows opening Start a run", () => {
@@ -489,6 +520,50 @@ describe('webview', function () {
       const path = intake.querySelector('select[name="path"]') as HTMLSelectElement;
       assert.deepEqual(Array.from(path.options).map((o) => o.textContent), ['auto', 'architecture', 'standard_design', 'direct', 'stop']);
       assert.equal(path.value, 'auto');
+    });
+
+    it('asks which folder a setup workflow sets up in a multi-root workspace, and runs it in the one chosen', () => {
+      const env = fixture('home-no-profile');
+      const view = env.result as HomeView;
+      assert.deepEqual(
+        view.workflows.map((w) => w.name),
+        ['project-inception', 'onboard-project'],
+      );
+      // Until the build ships the setup workflows, their forms start nothing.
+      let m = mount();
+      const folders = ['/work/app', '/work/site'];
+      deliver({ type: 'snapshot', route: { screen: 'start', workflow: 'onboard-project' }, envelope: env, folders });
+      let form = m.container.querySelector('.workflow-form[data-workflow="onboard-project"]')!;
+      assert.deepEqual(
+        Array.from((form.querySelector('select[name="folder"]') as HTMLSelectElement).options).map((o) => o.value),
+        folders,
+      );
+      assert.equal((form.querySelector('.start-run-button') as HTMLButtonElement).disabled, true);
+      assert.equal(form.querySelector('.start-run-button')?.textContent, 'Not in this build');
+
+      // Once one ships, its run goes to the folder chosen.
+      const onboard = view.workflows[1];
+      onboard.ready = true;
+      onboard.actions = [{ id: 'run', argv: ['run', 'onboard-project'], params: [] }];
+      onboard.start = 'Start';
+      unmount(m);
+      m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'start', workflow: 'onboard-project' }, envelope: env, folders });
+      form = m.container.querySelector('.workflow-form[data-workflow="onboard-project"]')!;
+      choose(form.querySelector('select[name="folder"]') as HTMLSelectElement, '/work/site');
+      submit(form.querySelector('form')!);
+      const sent = actions(m);
+      assert.deepEqual(sent, [{ type: 'action', argv: ['run', 'onboard-project'], params: {}, folder: '/work/site' }]);
+      assert.deepEqual(spawned(sent[0]), ['run', 'onboard-project', '--json']);
+
+      // One folder: no field, and the run goes where every command does.
+      unmount(m);
+      m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'start', workflow: 'onboard-project' }, envelope: env });
+      form = m.container.querySelector('.workflow-form[data-workflow="onboard-project"]')!;
+      assert.ok(form.querySelector('select[name="folder"]') === null, 'no folder field in a one-folder workspace');
+      submit(form.querySelector('form')!);
+      assert.deepEqual(actions(m), [{ type: 'action', argv: ['run', 'onboard-project'], params: {} }]);
     });
   });
 

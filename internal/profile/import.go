@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -59,26 +58,14 @@ func Import(home string, data []byte, network []string) (*Imported, error) {
 	if err := checkRoot(p.Worktree); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(projectsDir(home), p.ID+".json")
-	// One lock for the folder, so two imports can't both add the same checkout.
-	err = update(path, filepath.Join(projectsDir(home), ".lock"), func(old []byte) ([]byte, error) {
-		if old != nil {
-			return nil, fmt.Errorf("profile %s: %w; an import never replaces a profile, so delete that file first to import it again", path, fs.ErrExist)
-		}
-		ids, _, err := naming(home, p.Worktree)
-		if err != nil {
-			return nil, err
-		}
-		if len(ids) > 0 {
-			other := filepath.Join(projectsDir(home), ids[0]+".json")
-			return nil, fmt.Errorf("profile %s: %w for the worktree %s; a checkout has one profile, so delete that file first to import this one", other, fs.ErrExist, p.Worktree)
-		}
-		return out, nil
-	})
+	p.Path = filepath.Join(projectsDir(home), p.ID+".json")
+	err = add(home, &p, out,
+		"an import never replaces a profile, so delete that file first to import it again",
+		"a checkout has one profile, so delete that file first to import this one")
 	if err != nil {
 		return nil, err
 	}
-	return &Imported{ID: p.ID, Path: path, Changes: changes, Network: append([]string{}, network...)}, nil
+	return &Imported{ID: p.ID, Path: p.Path, Changes: changes, Network: append([]string{}, network...)}, nil
 }
 
 // convert turns the earlier factory's profile into format 1 and lists the keys
