@@ -3,8 +3,6 @@ name: security-baseline
 description: Set a project's security baseline at inception. Learn the project type from up to five short questions, then check for hardcoded secrets, check the repository's visibility, and check the architecture against a short per-type OWASP checklist, and write one Markdown report with numbered SEC-<n> requirements. Use after solution architecture and before the contract documents are written, or with --onboarding for an existing project. Its secret scan is also reused by the development skills. It writes only its report.
 version: 1.0.0
 capabilities: [read-repo, edit-repo, github-read, interactive]
-requires:
-  - { path: scripts/secret-scan.sh, optional: false }
 ---
 
 # Security Baseline
@@ -91,14 +89,14 @@ First read the `brief` role, the `architecture` role if it exists, and the solut
 
 ### 2. Check 1: hardcoded secrets
 
-Run exactly this command from the worktree root. The script, `scripts/secret-scan.sh`, is the only source of the patterns; other skills run it as "the secret scan".
+Run exactly this command from the worktree root. `prodcaptain secret-scan` is the only source of the patterns; other skills run it as "the secret scan".
 
 ```bash
-sh "<this skill's directory>/scripts/secret-scan.sh"
+prodcaptain secret-scan
 ```
 
 - Only exit 0 with no output is a clean scan. Exit 1 means hits. Exit 2 means it ran outside a git repository or a `git` command failed: the scan failed, never treat it as clean. Exit 3 means something is staged: unstage with `git reset -q` (it keeps the files, and also works before the first commit), then rerun.
-- A refused or incomplete run, or any other exit, is not a clean scan either: stop and report it. Never replace the script with your own search.
+- A refused or incomplete run, or any other exit, is not a clean scan either: stop and report it. Never replace the command with your own search.
 - Output is `path:line` for a match and a bare path for a tracked env file (`.env`, `.env.local`; not `.env.example`, `.env.sample` or `.env.template`).
 - Values that start with `$`, `{`, `<` or `(` are references or placeholders and don't match; neither do code expressions such as `process.env.X`.
 

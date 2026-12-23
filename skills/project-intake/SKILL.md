@@ -3,8 +3,6 @@ name: project-intake
 description: Interview the operator about a new project and write its product brief (problem, personas, goals and non-goals, high-level journeys, MVP scope, constraints, success measures, open questions) at the profile's brief role. Use first in project inception, before research and design, after the operator selects it with --greenfield, or from existing-project onboarding with the assessment as notes. It invents nothing, turns unknowns into open questions, asks before overwriting and writes no other file except the greenfield selection record.
 version: 1.0.0
 capabilities: [read-repo, edit-repo, interactive]
-requires:
-  - { path: scripts/greenfield-guard.sh, optional: false }
 ---
 
 # Project Intake
@@ -55,10 +53,10 @@ Decide the route before reading or writing anything else:
 | Bare, profile `lifecycle` is `inception` | Run the guard. A refused or failed run blocks: show its message and stop. |
 | Bare, any other case | Continue. |
 
-The guard is `scripts/greenfield-guard.sh`, run from the worktree root as one command:
+The guard is `prodcaptain guard greenfield`, run from the worktree root as one command:
 
 ```sh
-sh "<this skill's directory>/scripts/greenfield-guard.sh" <profile-path>
+prodcaptain guard greenfield <profile-path>
 ```
 
 Its stop message is `no greenfield selection for <id>: run /project-intake --greenfield for a new project, or /onboard-project for an existing one`.

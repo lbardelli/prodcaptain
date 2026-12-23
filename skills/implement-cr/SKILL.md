@@ -5,7 +5,6 @@ version: 1.8.0
 capabilities: [read-repo, edit-repo, git-write, github-read, github-write]
 requires:
   - { path: .claude/templates.md, optional: true }
-  - { path: ../security-baseline/scripts/secret-scan.sh, optional: true }
 ---
 
 # Implement CR
@@ -153,16 +152,16 @@ fi
 
 If tests fail, stop and report `FAIL`.
 
-**Secret scan.** When the `architecture` role document has a `## Security` section, run the secret scan before staging anything. It is the script of the installed `security-baseline` skill (the `requires` entry); never copy its patterns. Run it from the worktree root, as one command on its own:
+**Secret scan.** When the `architecture` role document has a `## Security` section, run the secret scan before staging anything. It is `prodcaptain secret-scan`, the scan of the `security-baseline` skill; never copy its patterns. Run it from the worktree root, as one command on its own:
 
 ```bash
-sh "<this skill's directory>/../security-baseline/scripts/secret-scan.sh"
+prodcaptain secret-scan
 ```
 
 - `PASS` is only a completed run that exits 0 and prints nothing.
-- `NOT RUN` means only that the scanner is not installed. A refused, failed or incomplete scan blocks the commit.
-  - Not installed: no file exists at that path. Confirm it with `ls` on the path before reporting `NOT RUN — security-baseline not installed`; if that can't be confirmed, the scan is incomplete.
-  - Refused (a denied or rejected command), failed (any output, or an exit other than 0) or incomplete (no exit status): don't stage, commit or push. Never work around it with your own search or a copy of the script, and never report it as `NOT RUN`. Report `secret scan: FAIL — <reason>` and stop.
+- `NOT RUN` means only that `prodcaptain` is not installed. A refused, failed or incomplete scan blocks the commit.
+  - Not installed: `command -v prodcaptain` finds nothing. Confirm it before reporting `NOT RUN — prodcaptain not installed`; if that can't be confirmed, the scan is incomplete.
+  - Refused (a denied or rejected command), failed (any output, or an exit other than 0) or incomplete (no exit status): don't stage, commit or push. Never work around it with your own search or a copy of its patterns, and never report it as `NOT RUN`. Report `secret scan: FAIL — <reason>` and stop.
 - Report each hit as `path:line` only; never open the hit's line or print its value. The operator removes the secret (and rotates it if it was ever committed), then reruns the scan.
 - `NOT RUN` is never a pass. Report it in the PR update and the final output's `Security` line.
 
@@ -239,7 +238,7 @@ Tests:
 - <command run> — <one-line result>
 - <test notes, or: no test changes>
 
-Secret scan: <PASS | NOT RUN — security-baseline not installed | not applicable: no Security section>
+Secret scan: <PASS | NOT RUN — prodcaptain not installed | not applicable: no Security section>
 EOF
 )"
 fi
@@ -262,7 +261,7 @@ Return only the block below. **Always include the `SQL to run` line**, even when
 - Commit: <sha>
 - PR: <url>
 - Test: PASS/FAIL — <one line>
-- Security: secret scan PASS | FAIL — <reason> | NOT RUN — security-baseline not installed | not applicable: no Security section
+- Security: secret scan PASS | FAIL — <reason> | NOT RUN — prodcaptain not installed | not applicable: no Security section
 - SQL to run: none | <path/to/migration.sql> — apply with <command>
 - Note: <optional one-line rollback hint>
 ```

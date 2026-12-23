@@ -4,12 +4,9 @@ description: Bring an existing GitHub project into the factory from an evidence-
 version: 1.0.0
 capabilities: [read-repo, edit-repo, github-read, interactive]
 requires:
-  - { path: scripts/verify-approval.sh, optional: false }
-  - { path: scripts/check-citations.sh, optional: false }
   - { path: ../research-codebase/SKILL.md, optional: false }
   - { path: ../project-intake/SKILL.md, optional: false }
   - { path: ../security-baseline/SKILL.md, optional: false }
-  - { path: ../security-baseline/scripts/secret-scan.sh, optional: false }
   - { path: ../contract-doc-update/SKILL.md, optional: false }
 ---
 
@@ -65,10 +62,10 @@ Native only. There is no onboarding workflow yet: under a `FACTORY CONTRACT` blo
    `/research-codebase --onboarding --repo <owner/name> --base-sha <sha> --worktree <research-worktree> --profile <profile-path> --output <local_onboarding_dir>/research.md <research-question>`
 
    The question covers the primary journeys, components, interfaces and data flows, and where documents contradict the code.
-8. Before the checkout is removed, run the secret scan with the checkout root as the working directory. The script comes from the installed skill, never from the checkout. Run it as one command and keep its output, exit status and the base SHA:
+8. Before the checkout is removed, run the secret scan with the checkout root as the working directory. The command is the installed `prodcaptain`, never anything from the checkout. Run it as one command and keep its output, exit status and the base SHA:
 
    ```sh
-   (cd "$research_worktree" && sh "<this skill's directory>/../security-baseline/scripts/secret-scan.sh") >"$local_onboarding_dir/scan.txt"; echo "$?" >"$local_onboarding_dir/scan.status"
+   (cd "$research_worktree" && prodcaptain secret-scan) >"$local_onboarding_dir/scan.txt"; echo "$?" >"$local_onboarding_dir/scan.status"
    ```
 
    A refused or incomplete run is not a result: record it and stop before security approval.
@@ -196,7 +193,7 @@ Then, in order:
    Pin the head (`headRefOid`) and the confirmed base, fetched, and check the docs PR for references into the run directory:
 
    ```sh
-   sh "$factory_checkout/skills/onboard-project/scripts/check-citations.sh" "$base_sha" "$head_sha"
+   prodcaptain onboarding check-citations "$base_sha" "$head_sha"
    ```
 
    Only exit 0 allows approval. Exit 1 lists each `path:line`: rewrite it in the form the Rules give, and review the new head. Any other result blocks.
@@ -219,7 +216,7 @@ Then, in order:
 3. **Verify.** The operator fetches the confirmed base and, for a PR, the reviewed commit, which also works after a squash merge: `git fetch "$remote" "refs/pull/<n>/head"`. Confirm from `gh pr view` that the PR is merged into the intended base with the recorded head and merge SHA. Pin the fresh `base_sha`, then run from the consumer repository:
 
    ```sh
-   sh "$factory_checkout/skills/onboard-project/scripts/verify-approval.sh" "$approval_record" "$profile" "$base_sha"
+   prodcaptain onboarding verify-approval "$approval_record" "$profile" "$base_sha"
    ```
 
    An `approval:` failure means the evidence doesn't hold: a changed document reopens its approval, and an unsupported or ambiguous section needs a mapping correction. A `checkout:` failure is fixed in the local checkout. If the base was rolled back or rewritten, re-run the assessment.

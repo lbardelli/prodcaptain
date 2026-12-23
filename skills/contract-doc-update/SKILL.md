@@ -3,8 +3,6 @@ name: contract-doc-update
 description: Update a project's contract documents (journeys, system design, architecture, ADRs, roadmap) from an approved feature brief and its research, before planning starts, and write a summary of what changed and why. Use on a design path after feature intake. In project inception it creates the missing contract documents from the approved product brief and the design outputs, and given a security report it writes the architecture's Security section. With --onboarding it drafts an existing project's contracts from an approved brief and operator decisions. It edits only the profile's contract documents and new ADRs, and stops on a missing role or a contradicted ADR.
 version: 1.0.0
 capabilities: [read-repo, edit-repo, interactive]
-requires:
-  - { path: ../project-intake/scripts/greenfield-guard.sh, optional: false }
 ---
 
 # Contract Doc Update
@@ -57,7 +55,7 @@ When a `FACTORY CONTRACT` block is present, it runs as an interactive step of a 
 When the profile `lifecycle` is `inception` and this isn't onboarding mode, run the greenfield guard from the worktree root first:
 
 ```sh
-sh "<this skill's directory>/../project-intake/scripts/greenfield-guard.sh" <profile-path>
+prodcaptain guard greenfield <profile-path>
 ```
 
 A refused or failed run blocks: show its message and stop. After it passes, the contract documents don't exist yet, and this skill creates them:
@@ -220,7 +218,7 @@ One section per changed or created document, in the order edited. End with a `##
 
 ### 6. Hand off
 
-Don't build a contract manifest; `build-contract-manifest.sh` builds it from the profile's documents. End with:
+Don't build a contract manifest; ProdCaptain builds it from the profile's documents. End with:
 
 ```md
 - Contracts: <the summary path>
