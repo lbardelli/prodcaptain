@@ -364,10 +364,10 @@ In a folder no profile names, Home offers only the problem, with its fix (**Impo
 Both workflows start with the built-in step `profile.init`, and use two more:
 
 - **`profile.init`** writes `~/.prodcaptain/projects/<id>.json` for the checkout, at `lifecycle: inception`. The checkout needs at least one commit. The id is the form's, or else the checkout folder's name, in lower case with hyphens. The repository and base branch are the form's, or else what `origin` gives: its GitHub repository, and the branch `origin/HEAD` names. With no `origin`, the profile names no repository yet. It maps the contract documents to `docs/brief.md`, `docs/journeys.md`, `docs/architecture.md` and `docs/adr/`, and has no checks yet. A profile that already names the checkout is kept as it is, so an active project keeps its settings.
-- **`profile.verify`** checks that the profile is valid, that each contract document it maps exists (a folder for `adr_dir`), that `github.repo` is set and is the repository `origin` points at, and that `origin` has the `github.base_branch`. Each failure is named with its fix.
+- **`profile.verify`** checks that the profile is valid, that each contract document it maps exists (a folder for `adr_dir`), that `github.repo` is set and is the github.com repository `origin` points at (with no `origin`, or one elsewhere, it fails), and that `origin` has the `github.base_branch`. Each failure is named with its fix.
 - **`profile.activate`** sets `lifecycle: active` once the profile verifies. An active profile is left as it is.
 
-When one of them finds a problem, the run parks as `blocked`, with every problem and its fix. Fix them, then resume the run.
+When one of them finds a problem, the run parks as `blocked`, with every problem and its fix. Fix them, then resume the run. A value from the form that `profile.init` refuses (a repository that isn't owner/name, or an id that is invalid or another profile's) would come back on a resume, so for that one the next action is to abandon the run and start the workflow again with another value.
 
 ## Settings and budgets
 

@@ -493,13 +493,16 @@ var readiness = map[string]struct{ label, start, mark string }{
 	doctor.GHAuthCheck: {"GitHub is connected", "Connect GitHub first", "Needs GitHub"},
 	doctor.SignInCheck: {"Your agent accounts are signed in", "Sign in first", "Needs a sign-in"},
 	"profiles":         {"Project profiles are valid", "Fix the profiles first", "Needs setup"},
-	// The card of a workflow this build doesn't ship (featureIntakeCard).
+	// Every card of a workflow this build doesn't ship (unshippedCard): Feature
+	// intake's and the setup cards.
 	"workflow.shipped": {"This build ships the workflow", "Not in this build", "Not in this build"},
 }
 
 // describeWorkflow adds a workflow card's plain words, its Ready to start
 // list and its start button's label. The project comes first: without one,
-// setup says why, and nothing can start. The sign-in checks, when read, come
+// setup says why, and nothing can start. A setup workflow, which makes the
+// profile, has no project item, except to offer OldFactory's profile for import as a
+// warning. The sign-in checks, when read, come
 // last, with their fixes; they don't change whether the workflow can start,
 // or the start button's label: a run's preflight checks them.
 func describeWorkflow(w *homeWorkflow, setup *doctor.Problem, signIns []doctor.Result) {

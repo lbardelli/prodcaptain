@@ -378,6 +378,17 @@ describe('webview', function () {
       assert.deepEqual(actions(m), []);
     });
 
+    it('draws the newer-release warning on Home with no profile, beside the setup cards (SEC-2)', () => {
+      const env = fixture('home-no-profile');
+      const view = env.result as HomeView;
+      const summary = 'a newer release than the pin: claude 2.2.0 (pinned 2.1.332)';
+      view.newer_release = { ...view.newer_release, status: 'warning', summary, problems: [{ message: summary, fix: 'wait for a ProdCaptain release that pins it' }] };
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: env });
+      assert.equal(m.container.querySelector('.newer-release')?.textContent?.includes(summary), true, 'the newer-release warning is drawn');
+      assert.equal(all(m, '.set-up [data-workflow]').length, 2, 'beside the two setup cards');
+    });
+
     it("draws Home's Design and Backlog part, with its workflows opening Start a run", () => {
       const view = fixture('home').result as HomeView;
       const m = show('home', 'home');

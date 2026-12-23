@@ -118,6 +118,34 @@ func TestInitFromOrigin(t *testing.T) {
 	}
 }
 
+// OriginRepo reads every form of a github.com remote, as delivery does, and
+// nothing else.
+func TestOriginRepoForms(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := project(t, "o", "https://github.com/acme/widgets", "main")
+	for url, want := range map[string]string{
+		"https://github.com/acme/widgets":              "acme/widgets",
+		"https://user:secret@GitHub.com/acme/widgets/": "acme/widgets",
+		"http://github.com:80/acme/widgets.git":        "acme/widgets",
+		"ssh://github.com/acme/widgets":                "acme/widgets",
+		"ssh://git@github.com:22/acme/widgets.git":     "acme/widgets",
+		"git+ssh://me@github.com/acme/widgets.git":     "acme/widgets",
+		"git@github.com:acme/widgets.git":              "acme/widgets",
+		"org-1@GITHUB.COM:acme/widgets":                "acme/widgets",
+		"ssh://git@github.com:2222/acme/widgets.git":   "",
+		"https://gitlab.com/acme/widgets.git":          "",
+		"git@example.com:acme/widgets.git":             "",
+		"https://github.com/acme":                      "",
+		"/srv/git/widgets.git":                         "",
+	} {
+		gitIn(t, root, "remote", "set-url", "origin", url)
+		if got := OriginRepo(ctx, root); got != want {
+			t.Errorf("OriginRepo with origin %s = %q; want %q", url, got, want)
+		}
+	}
+}
+
 // The launch form's values win over origin's; with no origin, the profile
 // names no repository, as a new project may not have one yet.
 func TestInitFromForm(t *testing.T) {
@@ -251,6 +279,40 @@ func TestVerifyFailures(t *testing.T) {
 			t.Errorf("problems (-want +got):\n%s", diff)
 		}
 	})
+	// An origin that doesn't resolve to a github.com repository fails, as
+	// delivery would refuse it; one in another form GitHub gives verifies.
+	for _, tc := range []struct {
+		name, origin string
+		want         []Problem
+	}{
+		{"no origin", "", []Problem{
+			{Message: "the checkout has no origin remote", Fix: "add it with `git remote add origin https://github.com/acme/p.git`"},
+			{Message: "origin has no branch main in this checkout", Fix: "run `git fetch origin` there, or set github.base_branch in {path} to origin's default branch"},
+		}},
+		{"origin not on GitHub", "https://gitlab.com/acme/p.git", []Problem{
+			{Message: "origin is not a github.com repository, so it can't be compared with github.repo acme/p", Fix: "point origin at github.com/acme/p with `git remote set-url origin https://github.com/acme/p.git`"},
+		}},
+		{"origin with ssh's port", "ssh://git@github.com:22/acme/p.git", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			home, root := t.TempDir(), project(t, "p", tc.origin, "main")
+			if _, problems, err := Init(ctx, home, root, InitOptions{Repo: "acme/p", BaseBranch: "main"}); err != nil || problems != nil {
+				t.Fatalf("Init: %v %v", problems, err)
+			}
+			writeDocs(t, root)
+			_, problems, err := Verify(ctx, home, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range tc.want {
+				tc.want[i].Fix = strings.ReplaceAll(tc.want[i].Fix, "{path}", filepath.Join(home, "projects", "p.json"))
+			}
+			if diff := cmp.Diff(tc.want, problems); diff != "" {
+				t.Errorf("problems (-want +got):\n%s", diff)
+			}
+		})
+	}
 	t.Run("no repository or base", func(t *testing.T) {
 		t.Parallel()
 		home, root := t.TempDir(), project(t, "p", "", "")
@@ -355,5 +417,22 @@ func TestProfileBuiltins(t *testing.T) {
 		!strings.Contains(res.Outcome.Reason, "the brief document docs/brief.md is missing") ||
 		!strings.HasSuffix(res.Outcome.Next, ", then `prodcaptain resume run-1`") {
 		t.Errorf("profile.verify with no documents = %+v; want blocked, naming each and the resume", res.Outcome)
+	}
+
+	// A bad launch-form value comes back on a resume, so the run ends for a
+	// new one with another value; following that clears it.
+	other := project(t, "shop", "", "")
+	bad := steps.Input{StepID: "init", ProjectRoot: other, RunDir: filepath.Join(t.TempDir(), "run-2"), With: map[string]string{"repo": "not a repo"}}
+	res, err = initStep(context.Background(), bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome.Status != steps.StatusBlocked || strings.Contains(res.Outcome.Next, "prodcaptain resume") ||
+		!strings.HasSuffix(res.Outcome.Next, "choose another value in the form, then end this run with `prodcaptain abandon run-2` and start the workflow again with the new value") {
+		t.Errorf("profile.init with a bad repository = %+v; want blocked, ending the run instead of resuming it", res.Outcome)
+	}
+	again := steps.Input{StepID: "init", ProjectRoot: other, RunDir: filepath.Join(t.TempDir(), "run-3"), With: map[string]string{"repo": "acme/shop"}}
+	if res, err = initStep(context.Background(), again); err != nil || res.Outcome.Status != steps.StatusOK {
+		t.Errorf("profile.init in a new run with another value = %+v, %v; want ok", res, err)
 	}
 }

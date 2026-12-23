@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -66,10 +67,22 @@ func Register() {
 type Problem struct {
 	Message string `json:"message"`
 	Fix     string `json:"fix"`
+	// NewRun marks a problem in a launch-form value. A resume runs the step
+	// again with the same values, so only a new run can clear it.
+	NewRun bool `json:"-"`
+}
+
+// newRun marks each problem as one only a new run can clear.
+func newRun(problems []Problem) []Problem {
+	for i := range problems {
+		problems[i].NewRun = true
+	}
+	return problems
 }
 
 // step runs a profile built-in in the run's worktree. Problems park the run as
-// blocked, each named with its fix, so a resume after the fix re-runs the step.
+// blocked, each named with its fix, so a resume after the fix re-runs the step,
+// or, for a launch-form value, a new run with another value replaces it.
 func step(in steps.Input, getenv func(string) string, do func(home, dir string) (any, map[string]string, []Problem, error)) (steps.Result, error) {
 	dir := in.ProjectRoot
 	if dir == "" {
@@ -93,14 +106,25 @@ func step(in steps.Input, getenv func(string) string, do func(home, dir string) 
 }
 
 // blocked names every problem in the reason and every fix in the next action.
+// The next action resumes the run only when a resume, with the run's
+// unchanged launch-form values, can pass once the fixes are made; otherwise
+// it ends the run, for a new one with another value.
 func blocked(in steps.Input, problems []Problem) steps.Outcome {
 	var reasons, fixes []string
+	again := false
 	for _, p := range problems {
 		reasons = append(reasons, p.Message)
 		fixes = append(fixes, p.Fix)
+		again = again || p.NewRun
 	}
 	next := strings.Join(fixes, "; ")
-	if id := in.RunID(); id != "" {
+	id := in.RunID()
+	switch {
+	case again && id != "":
+		next += ", then end this run with `prodcaptain abandon " + id + "` and start the workflow again with the new value"
+	case again:
+		next += ", then start the workflow again with the new value"
+	case id != "":
 		next += ", then `prodcaptain resume " + id + "`"
 	}
 	return steps.Blocked(strings.Join(reasons, "; "), next)
@@ -211,7 +235,7 @@ func Init(ctx context.Context, home, dir string, opt InitOptions) (*Initialized,
 	// Format 1 checks the repository only on an active profile; profile.init
 	// checks the form's value now, so activation can't fail on it later.
 	if gh.Repo != "" && !repoName.MatchString(gh.Repo) {
-		return nil, []Problem{{Message: fmt.Sprintf("$.github.repo: must be owner/name, not %q", gh.Repo), Fix: "choose another value in the form"}}, nil
+		return nil, []Problem{{Message: fmt.Sprintf("$.github.repo: must be owner/name, not %q", gh.Repo), Fix: "choose another value in the form", NewRun: true}}, nil
 	}
 	out, err := encode(np)
 	if err != nil {
@@ -219,12 +243,12 @@ func Init(ctx context.Context, home, dir string, opt InitOptions) (*Initialized,
 	}
 	var p Profile
 	if err := decode("profile-1", out, &p); err != nil {
-		return nil, faultProblems(err, "choose another value in the form"), nil
+		return nil, newRun(faultProblems(err, "choose another value in the form")), nil
 	}
 	p.Path, p.Doc = filepath.Join(projectsDir(home), p.ID+".json"), out
 	if err := add(home, &p, out, "profile.init never replaces a profile", "a checkout has one profile"); err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			return nil, []Problem{{Message: err.Error(), Fix: "choose another project id"}}, nil
+			return nil, []Problem{{Message: err.Error(), Fix: "choose another project id", NewRun: true}}, nil
 		}
 		return nil, nil, err
 	}
@@ -266,8 +290,8 @@ func add(home string, p *Profile, out []byte, replaceNote, secondNote string) er
 
 // Verify checks the profile of the git checkout that holds dir (J1b.7): that
 // it is valid, that every contract document it maps exists, and that it names
-// the repository origin points at and a base branch origin has. Each problem
-// comes with its fix.
+// the github.com repository origin points at and a base branch origin has.
+// Each problem comes with its fix.
 func Verify(ctx context.Context, home, dir string) (*Profile, []Problem, error) {
 	top, problem := checkoutRoot(dir)
 	if problem != nil {
@@ -309,7 +333,16 @@ func Verify(ctx context.Context, home, dir string) (*Profile, []Problem, error) 
 			fix = fmt.Sprintf("set github.repo to %q, origin's repository, in %s", origin, p.Path)
 		}
 		problems = append(problems, Problem{Message: "the profile names no GitHub repository", Fix: fix})
-	case origin != "" && !strings.EqualFold(origin, repo):
+	case origin == "":
+		// Without origin's repository, nothing shows that github.repo is the
+		// one the checkout delivers to, as delivery requires.
+		msg, fix := "the checkout has no origin remote", fmt.Sprintf("add it with `git remote add origin https://github.com/%s.git`", repo)
+		if git(ctx, top, "remote", "get-url", "origin") != "" {
+			// The URL is not shown: it can hold a credential.
+			msg, fix = "origin is not a github.com repository, so it can't be compared with github.repo "+repo, fmt.Sprintf("point origin at github.com/%s with `git remote set-url origin https://github.com/%s.git`", repo, repo)
+		}
+		problems = append(problems, Problem{Message: msg, Fix: fix})
+	case !strings.EqualFold(origin, repo):
 		problems = append(problems, Problem{Message: fmt.Sprintf("the profile names the repository %s, but origin is %s", repo, origin), Fix: fmt.Sprintf("set github.repo to %q in %s, or point origin at %s", origin, p.Path, repo)})
 	}
 	switch {
@@ -392,17 +425,44 @@ func faultProblems(err error, fix string) []Problem {
 	return out
 }
 
-// originURL matches a GitHub remote: https, ssh or scp-like.
-var originURL = regexp.MustCompile(`^(?:https://(?:[^@/]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)([A-Za-z0-9._-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?$`)
+// githubPorts are the URL schemes a GitHub remote can use, each with its
+// default port.
+var githubPorts = map[string]string{"https": "443", "http": "80", "ssh": "22", "git+ssh": "22"}
 
 // OriginRepo is the GitHub repository, as owner/name, that the checkout's
 // origin remote points at; "" when it has no origin or one elsewhere.
 func OriginRepo(ctx context.Context, top string) string {
-	m := originURL.FindStringSubmatch(git(ctx, top, "remote", "get-url", "origin"))
-	if m == nil {
+	return githubRepo(git(ctx, top, "remote", "get-url", "origin"))
+}
+
+// githubRepo is the owner/name of a github.com remote URL, in any of the forms
+// delivery reads (deliver.remoteID): a URL with any user and the scheme's own
+// port, or the scp-like [user@]host:path, the host's case ignored. It is ""
+// for any other remote.
+func githubRepo(remote string) string {
+	var host, path string
+	colon := strings.Index(remote, ":")
+	switch {
+	case strings.Contains(remote, "://"):
+		u, err := url.Parse(remote)
+		if err != nil {
+			return ""
+		}
+		port, ok := githubPorts[u.Scheme]
+		if !ok || u.Port() != "" && u.Port() != port {
+			return ""
+		}
+		host, path = u.Hostname(), u.Path
+	case colon > 0 && !strings.Contains(remote[:colon], "/"):
+		host, path = remote[strings.LastIndex(remote[:colon], "@")+1:colon], remote[colon+1:]
+	default:
 		return ""
 	}
-	return m[1]
+	repo := strings.TrimSuffix(strings.Trim(path, "/"), ".git")
+	if !strings.EqualFold(host, "github.com") || !repoName.MatchString(repo) {
+		return ""
+	}
+	return repo
 }
 
 // git runs a read-only git command in dir, and gives its output without the
