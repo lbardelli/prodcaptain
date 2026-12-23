@@ -1303,5 +1303,23 @@ describe('webview', function () {
       deliver({ type: 'failed', message: 'none of the 2 selected runs allows stop' });
       assert.equal(m.container.querySelector('.notice')?.textContent, 'none of the 2 selected runs allows stop');
     });
+
+    it("runs the setup problem's fix from a worded button, only when Go gives it as a command", () => {
+      const m = mount('sidebar');
+      const view = fixture('home-problem').result as HomeView;
+      view.project = null;
+      view.setup = { message: 'no profile names the checkout /w', fix: 'prodcaptain profile import <oldfactory-profile.json>' };
+      deliver({ type: 'home', home: view, message: `${view.setup.message}. Fix: ${view.setup.fix}`, live: 'on' });
+      assert.equal(m.container.querySelector('.sidebar-fix') === null, true, 'a fix that is text has no button');
+      const argv = ['profile', 'import', '/Users/me/.factory/projects/demo.json'];
+      view.setup = { message: 'no profile names the checkout /w', fix: `prodcaptain ${argv.join(' ')}`, action: argv, label: "Import OldFactory's profile" };
+      deliver({ type: 'home', home: view, message: `${view.setup.message}. Fix: ${view.setup.fix}`, live: 'on' });
+      const button = m.container.querySelector('.sidebar-fix button.fix-action')!;
+      assert.equal(button.textContent, "Import OldFactory's profile");
+      click(button);
+      const sent = actions(m);
+      assert.deepEqual(sent, [{ type: 'action', argv }]);
+      assert.deepEqual(spawned(sent[0]), [...argv, '--json']);
+    });
   });
 });

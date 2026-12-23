@@ -1,6 +1,7 @@
 // The sidebar (ADR-017): Refresh, Start a run, the navigation, the runs
 // grouped as `prodcaptain home --json` groups them, and the live updates'
-// state. Each row shows Go's sentence and at most one worded action, the one
+// state. A setup problem whose fix Go gives as a command, such as importing
+// OldFactory's profile, has that command's button under it. Each row shows Go's sentence and at most one worded action, the one
 // Go chose. Several runs can be selected, with the keyboard or the mouse,
 // and stopped, abandoned or deleted together (J5.9): the shim checks each
 // against the latest Home, asks first, and runs one command per run.
@@ -185,6 +186,13 @@ export function Sidebar({ api }: { api: VsCodeApi }) {
         <p className="notice" role="alert">
           {home.message}
         </p>
+      ) : null}
+      {view?.setup?.action ? (
+        <div className="sidebar-fix">
+          <button className="primary wide fix-action" onClick={() => act(view.setup!.action!)}>
+            {view.setup.label ?? 'Fix it'}
+          </button>
+        </div>
       ) : null}
       {notice ? (
         <p className="notice" role="alert">

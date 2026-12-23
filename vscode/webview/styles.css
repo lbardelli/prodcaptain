@@ -270,6 +270,7 @@ input, select, textarea {
 .context-menu { position: fixed; z-index: 30; }
 .sidebar-foot { padding: var(--pc-space-3) var(--pc-space-4); border-top: 1px solid var(--pc-line); font: var(--pc-helper); color: var(--pc-text-quiet); }
 .sidebar .notice { margin: var(--pc-space-2) var(--pc-space-4); }
+.sidebar-fix { padding: 0 var(--pc-space-4) var(--pc-space-3); }
 
 /* A narrow panel: one column. */
 .narrow .run-body { grid-template-columns: minmax(0, 1fr); }
