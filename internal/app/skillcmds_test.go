@@ -468,8 +468,9 @@ func TestCheckCitations(t *testing.T) {
 	if code, _, _ := invoke(t, "darwin", "arm64", vars, w, "onboarding", "check-citations", before); code != 2 {
 		t.Errorf("one argument: exit %d; want 2", code)
 	}
-	// A submodule the PR adds is passed over, as git grep does, unrecursed.
-	gittest.Git(t, w, "update-index", "--add", "--cacheinfo", "160000,"+before+",vendor/sub")
+	// A submodule the PR adds is passed over, as git grep does, unrecursed:
+	// its commit is in the submodule's own repository, not this one.
+	gittest.Git(t, w, "update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat("1", 40)+",vendor/sub")
 	gittest.Git(t, w, "commit", "-q", "-m", "submodule")
 	if code, stdout, stderr := cites(before, head(t, w)); code != 0 || stdout != "" {
 		t.Errorf("a changed submodule: exit %d, %q, %q; want exit 0 and no output", code, stdout, stderr)

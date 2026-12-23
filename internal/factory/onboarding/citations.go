@@ -39,6 +39,9 @@ func (h Hit) String() string {
 	return path + ":" + strconv.Itoa(h.Line)
 }
 
+// gitlinkMode is a tree entry's mode for a submodule's commit.
+const gitlinkMode = "160000"
+
 // CheckError is a citation check that could not run.
 type CheckError struct{ Message string }
 
@@ -54,21 +57,27 @@ func CheckCitations(ctx context.Context, dir, base, head string) ([]Hit, error) 
 			return nil, &CheckError{"missing commit " + c + ": fetch it"}
 		}
 	}
-	out, err := git(ctx, dir, "diff", "-z", "--name-only", "--no-renames", "--diff-filter=d", base+"..."+head, "--")
+	out, err := git(ctx, dir, "diff", "-z", "--raw", "--no-renames", "--diff-filter=d", base+"..."+head, "--")
 	if err != nil {
 		return nil, &CheckError{fmt.Sprintf("cannot list the changes in %s...%s", base, head)}
 	}
-	files := splitZ(out)
-	if len(files) == 0 {
+	if out == "" {
 		return nil, &CheckError{fmt.Sprintf("no changed files in %s...%s", base, head)}
 	}
+	// Each change is ":<old mode> <new mode> <old> <new> <status>", then its
+	// path.
+	fields := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
+	if len(fields)%2 != 0 {
+		return nil, &CheckError{fmt.Sprintf("cannot list the changes in %s...%s", base, head)}
+	}
 	var hits []Hit
-	for _, f := range files {
-		found, err := grepFile(ctx, dir, head, f)
-		if err != nil && isSubmodule(ctx, dir, head, f) {
+	for i := 0; i < len(fields); i += 2 {
+		meta, f := strings.Fields(fields[i]), fields[i+1]
+		if len(meta) > 1 && meta[1] == gitlinkMode {
 			// A submodule's commit, which git grep, unrecursed, passes over.
 			continue
 		}
+		found, err := grepFile(ctx, dir, head, f)
 		if err != nil {
 			return nil, &CheckError{fmt.Sprintf("cannot search %s at %s", f, head)}
 		}
@@ -116,11 +125,6 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 }
 
 // isCommit reports whether rev names a commit in the repository of dir.
-// isSubmodule says whether path at rev is a submodule's commit (a gitlink).
-func isSubmodule(ctx context.Context, dir, rev, path string) bool {
-	return isCommit(ctx, dir, rev+":"+path)
-}
-
 func isCommit(ctx context.Context, dir, rev string) bool {
 	t, err := git(ctx, dir, "cat-file", "-t", rev)
 	return err == nil && strings.TrimSpace(t) == "commit"
