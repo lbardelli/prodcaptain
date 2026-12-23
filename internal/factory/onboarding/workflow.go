@@ -55,6 +55,7 @@ const (
 	StubName      = "onboarding.stub"
 	UnchangedName = "onboarding.check_unchanged"
 	FinishName    = "onboarding.finish"
+	PinnedName    = "onboarding.check_base"
 )
 
 // Dir is this package's folder, both in the run folder, which holds its
@@ -110,6 +111,7 @@ func (o Onboarding) Builtins() map[string]steps.Func {
 		StubName:      o.step((*run).stub),
 		UnchangedName: o.step((*run).checkUnchanged),
 		FinishName:    o.step((*run).finish),
+		PinnedName:    o.step((*run).checkBase),
 	}
 }
 
@@ -400,6 +402,17 @@ func (r *run) state() (State, error) {
 		return State{}, err
 	}
 	return s, nil
+}
+
+// checkBase is onboarding.check_base (J1b.3): it fails unless the checkout
+// is still at the pinned base commit. The workflow runs it right after each
+// agent step's guard-before, so the guard records the pin and fails any move
+// while the agent works, and right after the journey builder.
+func (r *run) checkBase() (steps.Result, error) {
+	if _, err := r.state(); err != nil {
+		return steps.Result{}, err
+	}
+	return steps.Result{Outcome: steps.OK()}, nil
 }
 
 // atBase fails unless the checkout's HEAD is at the base commit the record

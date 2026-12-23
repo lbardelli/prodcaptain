@@ -81,6 +81,11 @@ steps:
       phase: before
       key: research
 
+  # J1b.3: the agent reads the pinned base commit, which the guard
+  # records, so it fails a move while the agent works.
+  - id: research-pinned
+    builtin: onboarding.check_base
+
   - id: research
     agent: designer
     mode: autonomous
@@ -129,6 +134,11 @@ steps:
       phase: before
       key: assess
 
+  # J1b.3: the agent reads the pinned base commit, which the guard
+  # records, so it fails a move while the agent works.
+  - id: assess-pinned
+    builtin: onboarding.check_base
+
   - id: assess
     agent: designer
     mode: interactive
@@ -168,6 +178,11 @@ steps:
       phase: before
       key: security
 
+  # J1b.3: the agent reads the pinned base commit, which the guard
+  # records, so it fails a move while the agent works.
+  - id: security-pinned
+    builtin: onboarding.check_base
+
   - id: security
     agent: designer
     mode: interactive
@@ -194,6 +209,11 @@ steps:
     params:
       setup: "true"
 
+  # J1b.3: the brief and the drafts start at the pinned base commit, also
+  # after the journey builder's pauses.
+  - id: journeys-pinned
+    builtin: onboarding.check_base
+
   # J1b.6: the brief, from the assessment. A reassessment writes it only
   # when it is missing.
   - id: brief
@@ -215,6 +235,11 @@ steps:
         with:
           phase: before
           key: brief
+
+      # J1b.3: the agent reads the pinned base commit, which the guard
+      # records, so it fails a move while the agent works.
+      - id: pinned
+        builtin: onboarding.check_base
 
       - id: intake
         agent: designer
@@ -257,6 +282,11 @@ steps:
         with:
           phase: before
           key: contracts
+
+      # J1b.3: the agent reads the pinned base commit, which the guard
+      # records, so it fails a move while the agent works.
+      - id: pinned
+        builtin: onboarding.check_base
 
       - id: contracts
         agent: designer
@@ -326,6 +356,11 @@ steps:
     with:
       phase: before
       key: handoff
+
+  # J1b.3: the agent reads the pinned base commit, which the guard
+  # records, so it fails a move while the agent works.
+  - id: handoff-pinned
+    builtin: onboarding.check_base
 
   - id: handoff
     agent: designer

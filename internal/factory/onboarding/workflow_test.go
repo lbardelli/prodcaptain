@@ -128,23 +128,39 @@ func (f fixture) handoff(t *testing.T, h string) {
 	writeFile(t, filepath.Join(f.worktree, ".prodcaptain", "runs", "run-1", Dir, HandoffFile), h)
 }
 
-// shippedSkip is the skip_if of the shipped onboard-project workflow's step
-// that runs the built-in name; it fails the test unless one step runs it.
-func shippedSkip(t *testing.T, name string) string {
+// shippedStep is a step of the shipped onboard-project workflow, as far as
+// the tests read it.
+type shippedStep struct {
+	ID       string         `yaml:"id"`
+	Builtin  string         `yaml:"builtin"`
+	Agent    string         `yaml:"agent"`
+	Workflow string         `yaml:"workflow"`
+	SkipIf   string         `yaml:"skip_if"`
+	With     map[string]any `yaml:"with"`
+	Steps    []shippedStep  `yaml:"steps"`
+}
+
+// shipped is the shipped onboard-project workflow.
+func shipped(t *testing.T) struct{ Steps []shippedStep } {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "workflows", "onboard-project-v1.0.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var w struct {
-		Steps []struct {
-			Builtin string `yaml:"builtin"`
-			SkipIf  string `yaml:"skip_if"`
-		} `yaml:"steps"`
+		Steps []shippedStep `yaml:"steps"`
 	}
 	if err := yaml.Unmarshal(data, &w); err != nil {
 		t.Fatal(err)
 	}
+	return struct{ Steps []shippedStep }{w.Steps}
+}
+
+// shippedSkip is the skip_if of the shipped onboard-project workflow's step
+// that runs the built-in name; it fails the test unless one step runs it.
+func shippedSkip(t *testing.T, name string) string {
+	t.Helper()
+	w := shipped(t)
 	var found []string
 	for _, s := range w.Steps {
 		if s.Builtin == name {
@@ -386,7 +402,7 @@ func TestOnboardingStartPinsBase(t *testing.T) {
 	}
 	f.handoff(t, `{"choice":{"kind":"goal","goal":"Export as CSV"},"stale_documents":[],"contract_changes":[]}`)
 	fix := "git switch --detach " + moved
-	for _, name := range []string{StartName, EvidenceName, ScanName, AssessedName, StubName, UnchangedName, FinishName} {
+	for _, name := range []string{StartName, EvidenceName, ScanName, AssessedName, PinnedName, StubName, UnchangedName, FinishName} {
 		f.failed(t, name, "since the run pinned the base commit "+moved, fix)
 	}
 	if _, ok, _ := ReadNext(f.runDir); ok {
@@ -394,7 +410,40 @@ func TestOnboardingStartPinsBase(t *testing.T) {
 	}
 	gittest.Git(t, f.worktree, "switch", "-q", "--detach", moved)
 	f.ok(t, StartName)
+	f.ok(t, PinnedName)
 	f.ok(t, UnchangedName)
+}
+
+// J1b.3: in the shipped workflow, every agent step, top-level or in a
+// group, starts right after onboarding.check_base, which comes right after
+// the agent's guard-before: the guard then records the pinned commit and
+// fails a move while the agent works. The journey builder is followed by
+// the check too, so the brief and the drafts start at the pin.
+func TestShippedAgentsStartAtThePin(t *testing.T) {
+	t.Parallel()
+	w := shipped(t)
+	agents := 0
+	var check func(list []shippedStep, where string)
+	check = func(list []shippedStep, where string) {
+		for i, s := range list {
+			check(s.Steps, where+s.ID+"/")
+			switch {
+			case s.Agent != "":
+				agents++
+				if i < 2 || list[i-1].Builtin != PinnedName || list[i-2].Builtin != guard.NoGitMovesName || list[i-2].With["phase"] != "before" {
+					t.Errorf("the agent step %s%s doesn't start right after %s, right after its guard-before", where, s.ID, PinnedName)
+				}
+			case s.Workflow == "journey-builder-v1.0.yaml":
+				if i+1 >= len(list) || list[i+1].Builtin != PinnedName {
+					t.Errorf("the journey builder %s%s isn't followed by %s", where, s.ID, PinnedName)
+				}
+			}
+		}
+	}
+	check(w.Steps, "")
+	if agents != 6 {
+		t.Errorf("the workflow has %d agent steps; want the research, assessment, security, brief, drafts and hand-off", agents)
+	}
 }
 
 // J1b.4: the secret scan reads the base commit's tree: a hit there is
