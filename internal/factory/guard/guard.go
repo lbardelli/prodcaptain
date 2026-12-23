@@ -63,10 +63,6 @@ type record struct {
 // keyRe is a record's key: a plain name, as it becomes part of a file name.
 var keyRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
-// refRe is rerun_at: a plain git ref, such as origin/main, as it is quoted in
-// a command.
-var refRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_./-]*$`)
-
 // noGitMoves is guard.no_git_moves. Its inputs:
 //
 //   - phase: before, which records where git is, or after, which checks that
@@ -76,7 +72,9 @@ var refRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_./-]*$`)
 //   - rerun_at (optional): the ref a new run of the workflow starts from,
 //     such as origin/main, when that run refuses the position recorded here.
 //     A move's fix then brings the checkout there before the rerun, rather
-//     than back to the recorded position.
+//     than back to the recorded position. It is refused only when git's own
+//     rule refuses refs/remotes/<rerun_at>, so any base branch git takes
+//     passes.
 //
 // The record is <run>/guards/no_git_moves-<key>.json: where git is, HEAD's
 // reflog and the index. Before an edit step it is written again on each run of
@@ -93,8 +91,10 @@ func noGitMoves(ctx context.Context, in steps.Input) (steps.Result, error) {
 		return steps.Result{}, fmt.Errorf("with.key %q must be a plain name", key)
 	}
 	rerunAt := in.With["rerun_at"]
-	if rerunAt != "" && (!refRe.MatchString(rerunAt) || strings.Contains(rerunAt, "..")) {
-		return steps.Result{}, fmt.Errorf("with.rerun_at %q must be a plain git ref", rerunAt)
+	if rerunAt != "" {
+		if _, err := git(ctx, in.ProjectRoot, "check-ref-format", "refs/remotes/"+rerunAt); err != nil {
+			return steps.Result{}, fmt.Errorf("with.rerun_at %q is not a git ref name", rerunAt)
+		}
 	}
 	if in.RunDir == "" {
 		return steps.Result{}, errors.New("guard.no_git_moves needs a run folder for its record")
