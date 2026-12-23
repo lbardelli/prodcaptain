@@ -961,13 +961,6 @@ func TestCommandTable(t *testing.T) {
 	}
 }
 
-// In a checkout no profile names, Home shows no project, the fix that makes
-// one, only the two setup cards, New project and Onboard existing project
-// (J1.1), which say they are not in this build until it ships their
-// workflows, and the warning of a newer
-// agent CLI release (SEC-2), which the operator can dismiss there until its
-// words change. When OldFactory's profile names the checkout, the fix is
-// a button that imports it, and after it Home shows the project (J1.1).
 // A setup run is listed on the Home of the checkout it started in, and on
 // no other's: also when another checkout's profile took its id after it
 // stopped (J5.7, J8.1).
@@ -999,6 +992,13 @@ func TestCheckoutRunsListSetupRunsByCheckout(t *testing.T) {
 	}
 }
 
+// In a checkout no profile names, Home shows no project, the fix that makes
+// one, only the two setup cards, New project and Onboard existing project
+// (J1.1), which say they are not in this build until it ships their
+// workflows, and the warning of a newer
+// agent CLI release (SEC-2), which the operator can dismiss there until its
+// words change. When OldFactory's profile names the checkout, the fix is
+// a button that imports it, and after it Home shows the project (J1.1).
 func TestHomeWithoutProfile(t *testing.T) {
 	t.Parallel()
 	repo := gitRepo(t, map[string]string{"a.txt": "a\n"})
