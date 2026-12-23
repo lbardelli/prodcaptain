@@ -60,7 +60,7 @@ It replaces two parts of [ADR-007](ADR-007-extension-stack.md): the native TreeV
   - **Home.**
   - **Start a run.** It replaces the launch form. **Workflows** in the navigation opens it.
   - **Run.**
-  - **Journeys.** The journey builder.
+  - **Journeys.** The project's journeys, with their drawings, step details, citations and the document's approval, and the journey builder. The first version of this ADR had only the journey builder here; the operator extended the screen on 2026-12-23 (#169), as the list it showed gave no way to understand a journey or approve the document.
   - **Settings.** Formerly Config.
 - **The Run screen's steps.** `@xyflow/react` draws the graph top to bottom with dagre. Nodes are step cards, sub-workflows are group nodes, and the current step is selected on open. A right-hand side holds three tabs: This step, Output and Variables. Below a narrow panel width, the screen becomes one column, with Steps as a fourth tab.
 - **A status bar item.** It shows "ProdCaptain: *n* waiting for you" from `prodcaptain home --json`, in amber when *n* > 0. A click opens Home.

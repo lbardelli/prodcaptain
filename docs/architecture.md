@@ -398,7 +398,7 @@ Exactly one gate exists. All other human input is input, not approval.
 
 | Kind | Step | What parks | How it continues | CLI |
 | --- | --- | --- | --- | --- |
-| Contracts gate | `gate.contracts` | `approval{manifest, manifest_sha256, git_sha}`, when no approval matches | The operator reads the diff in the node panel and presses **Approve**. Go then: (1) recomputes every document's sha256 and HEAD; (2) writes `<run>/approvals/contracts.json` and `~/.prodcaptain/approvals/<project>/<manifest-sha>.contracts.json`; (3) starts the driver. A later edit changes a sha256, so the gate opens again on resume. | `prodcaptain approve <run> --sha256 <manifest-sha>` |
+| Contracts gate | `gate.contracts` | `approval{manifest, manifest_sha256, git_sha}`, when no approval matches | The operator reads the diff in the node panel, or on the Journeys screen (J9.5, J9.7), and presses **Approve**. Go then: (1) recomputes every document's sha256 and HEAD; (2) writes `<run>/approvals/contracts.json` and `~/.prodcaptain/approvals/<project>/<manifest-sha>.contracts.json`; (3) starts the driver. A later edit changes a sha256, so the gate opens again on resume. | `prodcaptain approve <run> --sha256 <manifest-sha>` |
 | Form question | `form.ask` (journey builder) | `form{question, options[], open_questions[]}` | **Answer**, **Back** or **Skip** writes `<run>/answers/<n>.json`, then starts the driver | `prodcaptain answer <run> --json …` |
 | Interactive step | an agent step with `mode: interactive` | `terminal{step}`. The driver never has a TTY, so it always parks here. | The extension opens a transient terminal running `prodcaptain resume <run> --attach` ([ADR-009](adr/ADR-009-interactive-steps-attach.md)). The step ends when the agent calls `prodcaptain step complete` over the control socket. The attach process then validates the output, stops after that step (E3), starts the detached driver and exits. | `prodcaptain resume <run> --attach`, in any terminal |
 | Blocked | any built-in | `blocked{reason, next}` | The operator fixes the cause and runs Resume, which re-runs the step | `prodcaptain resume <run>` |
@@ -409,6 +409,12 @@ Exactly one gate exists. All other human input is input, not approval.
   - every sha256 equals its file;
   - HEAD equals the gate's `git_sha`.
 - **Setup.** In J8 and J1b, the setup's one `gate.contracts` approves every contract document at once, the journeys document included (D4).
+- **The journeys document alone** (J9.7; *operator*, 2026-12-23, #169). The Journeys screen can open the same gate for an active project's existing journeys document. It is a second way to reach the one gate, not a second gate:
+  - **Review and approve** runs `prodcaptain run approve-journeys`, and the screen shows that run's gate in place. **Approve** is `prodcaptain approve <run> --sha256 <manifest-sha>`, with the checks and the record above.
+  - The run's manifest lists only the `user_journey` document, whether or not it changed since the base branch. It goes in `<worktree>/.prodcaptain/runs/<run-id>/`, which git ignores, so approving leaves no change in the worktree. The project's approval record keeps its copy.
+  - The gate shows the document's diff since its last approved revision when git still has that revision, and otherwise the whole document.
+  - The run edits no project file, so it takes no worktree claim and doesn't need a clean worktree. It commits nothing and opens no pull request.
+  - Go offers it only when the profile is `active`, the document isn't approved at its current sha256, and no run of the project waits at a contracts gate that lists the document. When one does, Go names that run as the next action. `run approve-journeys` refuses in the same cases, with the next action.
 
 ### Factory core (internal/factory)
 
@@ -466,9 +472,12 @@ See [ADR-005](adr/ADR-005-schema-validation-in-go.md).
   - stable IDs (`J<n>`, `J<n>.<m>`), never reused;
   - the question order: personas first, then each persona's goals, then one journey for each goal;
   - rendering the journeys document: a section per journey, with step text and a Mermaid flowchart;
-  - the graph view model;
+  - the graph view model, of a draft and of the project's journeys document;
   - a one-time conversion of a hand-written document, which the operator confirms.
 - **Inputs and outputs.** It takes the validated `journeys` JSON. It writes the document at the profile's `user_journey` path, with `journeys.json` beside it.
+- **Reading a document** (J9.6). Go parses the `user_journey` document into journeys, with each step's text, success condition, edge states and priority, and draws one graph per journey:
+  - when `journeys.json` renders to exactly the document as it stands, the graph has its trigger, steps, decisions, failures and success;
+  - otherwise, as for a hand-written or since edited document, the graph has only the steps, in order. Go never infers a decision or a failure from prose.
 - **The loop.** The journey builder runs at most 200 turns. Each turn is:
   1. a headless designer turn, in a fresh session given the full state, returning JSON validated against the `journeys` schema;
   2. `journeys.render`;
@@ -482,6 +491,7 @@ See [ADR-006](adr/ADR-006-cli-json-api-and-watch.md). The extension reaches Go o
 
 - **Reads,** each returning a view model built in `internal/app`:
   - `prodcaptain home --json`: the project, progress, journeys, workflows with prerequisites evaluated in Go, each workflow's Start a run readiness checklist, the sidebar's runs grouped by display status, and the count of runs waiting for the operator;
+    - its journeys part carries, for J9.6 and J9.7: each journey's graph and step details, what cites each step, and the document's approval state, with a sentence that says what it means and the main action;
   - `prodcaptain runs --json`;
   - `prodcaptain status <run> --json --graph`: the graph view model (nodes, edges, sub-workflow groups, state, iteration against budget, badges) and the actions allowed now;
   - `prodcaptain config get --json` and `prodcaptain doctor --json`;
@@ -521,7 +531,9 @@ The shim:
    - Home;
    - Start a run, which the navigation's Workflows also opens;
    - Run;
-   - Journeys, the journey builder;
+   - Journeys, which has two views:
+     - the project's journeys: the list, the selected journey's drawing, the selected step's details and citations (open ones first, closed and merged ones collapsed), and the document's approval with its main action, the contracts gate included (J9.6, J9.7). **Open document** has the shim open the profile's `user_journey` document, and no other path;
+     - the journey builder of a run (J9.1–J9.5);
    - Settings.
 
    For both webviews:
@@ -534,7 +546,8 @@ The webview:
 - **Drawing.** Go computes the graph, the allowed actions and each run's main action. The webview only places and draws them, and disables every action Go doesn't allow.
   - **The Run screen.** `@xyflow/react` 12 and `@dagrejs/dagre` draw the steps as cards, top to bottom, with sub-workflows as groups. The current step is selected on open.
   - **The layout.** The header holds the status, Stop, Abandon… and More actions. The next-step bar sits below it, and the tabs This step, Output and Variables sit on the right.
-  - **Narrow panels.** In a narrow panel, the screen is one column, and Steps becomes a tab.
+  - **The Journeys screen.** It draws a journey's graph on the same canvas as the journey builder, read-only.
+  - **Narrow panels.** In a narrow panel, each screen is one column, and the Run screen's Steps becomes a tab.
 - **The design system.** The source is `docs/design/ProdCaptain design system.html`, and the rules are in ADR-017:
   - **Colours.** One token file. The neutral tokens map to the editor theme's `--vscode-*` colours. Only blue (ProdCaptain working), amber (the operator's turn) and danger are ProdCaptain's own.
   - **Fonts.** The editor's own fonts. Nothing is loaded from the network.
@@ -664,7 +677,9 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | J5 | (commands) | `stop`, `resume [--from <node>] [--role/--provider/--model/--account]`, `rerun`, `abandon` |
 | J6 | `doc-triage` | on demand only, with nothing scheduling it (D2) → *doc triage* (read-only) → `publish.issues` with `factory-doc:` markers, at most `doc_triage_max_items`. Home shows the date of the last run. |
 | J3b | `deliver-milestone` | loop (at most 100 issues) { `milestone.next` → `milestone.deliver` (child `develop-issue`) → `milestone.merge` when auto-merge is on } |
-| J9 | `journey-builder` | loop (at most 200 turns) { *designer* turn → `journeys.render` → `form.ask` } → `journeys.write` → `gate.contracts` → `deliver.branch`, `deliver.commit`, `deliver.push`, `deliver.pr` (docs PR). In setup mode (`setup: true`, from J8 and J1b), **Done** runs only `journeys.write`, and the setup's gate approves the document. |
+| J9.1–J9.5 | `journey-builder` | loop (at most 200 turns) { *designer* turn → `journeys.render` → `form.ask` } → `journeys.write` → `gate.contracts` → `deliver.branch`, `deliver.commit`, `deliver.push`, `deliver.pr` (docs PR). In setup mode (`setup: true`, from J8 and J1b), **Done** runs only `journeys.write`, and the setup's gate approves the document. |
+| J9.6 | (command) | `home --json`, which reads the document and draws each journey; no run |
+| J9.7 | `approve-journeys` | `contract.manifest` (the journeys document only) → `gate.contracts`. No agent, no worktree claim, and no write to git or GitHub. |
 | J10 | `run-skill`, `audit-tests` | `prompt.compose` → the chosen skill's role (edit class under the claim, with `guard.no_git_moves` around it; or read-only) → `handoff.validate` → `review.summary` |
 
 ### Generic run
@@ -1108,7 +1123,7 @@ Nothing ships between stages, so every row ships in release 1.0. The owner of ev
 | Reliability: every run uses the pinned CLI build, whatever the operator's own installs do | Stage 3 | Not applicable: no numeric target (brief) | [Agents, roles and accounts](#agents-roles-and-accounts): the executable order, the update-disabling settings, and `pins.json` | Go tests: with ProdCaptain's copy present and another version on `PATH`, the adapter launches the copy and records it; on an off-pin version a structured quota signal stops the run without switching; `doctor` warns when no pinned build is found |
 | Recovery: no backup; if run state is lost, a new run reuses the existing branch, PR and issues | Stage 2 | Not applicable: no backup, data-loss or restore target (brief) | [Restart and recovery](#restart-and-recovery): reconciliation reads git and GitHub, never run state | Drill (Go test and acceptance): delete a run folder after its PR opens, re-run; the same branch and PR are reused and no comment is duplicated |
 | Recovery: stop, resume, re-run, re-run node and abandon (J5) | Stage 1 (CLI), Stage 3 (UI) | Not applicable: no numeric target (brief) | [Run lifecycle and driver](#run-lifecycle-and-driver-internalruns); the allowed actions computed in Go | Go tests for each transition of the run lifecycle; acceptance J5 |
-| Gates: exactly one approval gate; an approval names each document's sha256 and HEAD, and a later edit reopens the gate | Stage 4 | Not applicable: no numeric target (brief) | [Human input](#human-input) | Test: no embedded workflow holds a gate other than `gate.contracts`. Go tests: an approval with a wrong sha256 or HEAD is refused; an edited document reopens the gate on resume. |
+| Gates: exactly one approval gate; an approval names each document's sha256 and HEAD, and a later edit reopens the gate | Stage 4 | Not applicable: no numeric target (brief) | [Human input](#human-input) | Test: no embedded workflow holds a gate other than `gate.contracts`. Go tests: an approval with a wrong sha256 or HEAD is refused; an edited document reopens the gate on resume; an approval from `approve-journeys` satisfies `contract.check` for the journeys document and no other, and leaves the worktree unchanged. |
 | Support: best effort by the operator; a user guide for first-time operators, kept current by doc triage on ProdCaptain itself | Stage 7 | Not applicable: no response-time target (brief) | `docs/user-guide.md`; `doctor` fix actions; a ProdCaptain profile for ProdCaptain, made possible by ADR-012 | Stage 7 guide walkthrough; one `doc-triage` run on ProdCaptain at the release commit |
 | Support: installation help for the first-time operator (D3) | Stage 3 (`doctor`, `install-cli`), Stage 7 (guide) | Not applicable: no numeric target (brief) | [Doctor and leak check](#doctor-and-leak-check-internaldoctor): one fix action per missing or off-pin CLI; [CLI installer](#cli-installer-internalinstall) | Go tests: every CLI problem has a fix action. Stage 3 walkthrough: a first-time operator, on a Mac with only `gh` installed and signed in, sets up from the guide. |
 | Support: doc triage (J6) runs on demand only, and Home shows the date of the last run (D2) | Stage 6 | Not applicable: no numeric target (brief) | [Journey workflows](#journey-workflows), J6 | Test: no embedded workflow starts `doc-triage` from a hook, a timer or another workflow. Test: Home shows the date of the last doc-triage run. |

@@ -12,7 +12,7 @@ Sources:
 - **IDs.** Journey IDs come from Old Factory (OldFactory). The journey builder is J9, and on-demand skills are J10. A step ID has the form `J<n>.<m>`. IDs are stable: an ID is never reused, even after its step is removed. Issues and plans cite steps by these IDs.
 - **Personas.** The brief has two: the *experienced engineer* and the *first-time operator*. Both take every journey. A first-time operator starts with J1, then J8 or J1b.
 - **Priority.** Every step is `must`. The brief puts every journey in the first release, and that release is the production release.
-- **The one gate.** The contracts gate is the only approval. All other human input is input, not approval. A run that needs a person parks: it records why and stops, and the operator's action continues it.
+- **The one gate.** The contracts gate is the only approval, whichever screen or run opens it. All other human input is input, not approval. A run that needs a person parks: it records why and stops, and the operator's action continues it.
 - **CLI and UI.** Every action below is also a CLI command, so the VS Code GUI can do nothing the CLI cannot.
 - **The next action in the GUI** ([ADR-017](adr/ADR-017-extension-design-system.md)). These rules hold on every screen:
   - every run screen opens with one sentence and one main button for what to do now;
@@ -183,9 +183,9 @@ Sources:
 ## J9 — Write user journeys
 
 - **Persona:** both personas.
-- **Trigger:** on demand; or an active project has no journeys document; or New project or Onboard existing project needs one.
-- **Outcome:** the project's journeys document, with stable journey and step IDs, merged by the operator.
-- **Workflow:** `journey-builder`.
+- **Trigger:** on demand, to read, approve or write the journeys; or an active project has no journeys document; or New project or Onboard existing project needs one.
+- **Outcome:** the project's journeys document, with stable journey and step IDs, approved at the contracts gate. A document the builder writes is merged by the operator.
+- **Workflows:** `journey-builder` (J9.1–J9.5) and `approve-journeys` (J9.7). J9.6 needs no run.
 
 | ID | Step | Success condition | Trust and edge states | Priority |
 | --- | --- | --- | --- | --- |
@@ -194,6 +194,8 @@ Sources:
 | J9.3 | See the journey graph update after each answer | The graph shows the answer | — | must |
 | J9.4 | Pick suggestions; leave unknowns open | A suggestion enters the document only when the operator picks it | An answer of "don't know", or a slot still empty at **Done**, becomes an open question in the document. | must |
 | J9.5 | Press **Done** | The journeys document and `journeys.json` exist, with stable IDs. On demand, the contracts gate opens, and approval opens a docs PR for the operator to merge. | IDs are never reused once assigned. In setup mode (J8.7, J1b.5), **Done** only writes the document, and the setup's contracts gate approves it with the other contract documents. | must |
+| J9.6 | Read the journeys on the Journeys screen | With no run open, picking a journey shows its drawing, and picking a step shows its text, success condition, edge states and priority, with the issues and pull requests that cite it. The screen says what the document's approval state means and what to do next. **Open document** opens the document in the editor. | A hand-written document draws as its steps in order: no decision or failure is invented. A missing or unreadable document, a journey with no steps, and citations that can't be read each say so, with a next action where there is one. | must |
+| J9.7 | Approve the existing journeys document from the Journeys screen | **Review and approve** opens the contracts gate on the screen, with the journeys document alone. Approving records its sha256 and HEAD, and the screen shows it as approved. | Offered only when the document isn't approved at its current revision. When a run already waits at a contracts gate that lists the document, the screen leads to that gate instead. An approval is refused when the document or HEAD changed since the review. Nothing is committed and no pull request opens. During setup, the document waits for the setup's own gate (J8.9, J1b.6). | must |
 
 ## J10 — On demand
 
