@@ -221,6 +221,8 @@ input, select, textarea {
 .workflow-pick .not-ready { flex-shrink: 0; }
 .workflow-card .row-main code { align-self: flex-start; max-width: 100%; overflow-wrap: anywhere; }
 .ready-list li { display: flex; gap: var(--pc-space-2); align-items: flex-start; margin-bottom: var(--pc-space-2); }
+.next-actions { list-style: none; padding: 0; }
+.next-actions li { display: flex; gap: var(--pc-space-2); align-items: flex-start; margin-bottom: var(--pc-space-2); }
 .mark { flex: none; width: 1.2em; font-weight: 700; }
 .mark-ok { color: var(--pc-accent); }
 .mark-problem { color: var(--pc-danger); }

@@ -633,6 +633,9 @@ func (a *app) showRun(info runs.Info, dir string) (runView, error) {
 	}
 	a.text("  snapshot: %d files, listed in %s", len(manifest.Files), dir+"/snapshot/"+runs.ManifestFile)
 	view := runView{Info: info, Pins: pins, Snapshot: manifest.Files}
+	for _, n := range runNext(info) {
+		a.text("  next: %s, with `%s`. %s", n.Label, n.command(), n.Why)
+	}
 	summary, err := review.Read(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return view, nil

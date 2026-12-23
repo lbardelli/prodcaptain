@@ -557,6 +557,113 @@
         "start": "Start"
       },
       {
+        "name": "onboard-project",
+        "file": "workflows/onboard-project-v1.0.yaml",
+        "description": "Bring an existing GitHub project in (J1b), or reassess an active one. On a checkout no profile names, profile.init writes the profile at lifecycle inception. Then: the assessment, pinned to origin's base branch, which the checkout must be at: the research (headless, as the designer), the GitHub evidence ProdCaptain reads, the secret scan of the base commit, and the operator's assessment (onboard-project, interactive); the security baseline (interactive); the journeys (journey-builder with setup=true); the brief (project-intake) and the contract drafts (contract-doc-update), both interactive, approved at the contracts gate, the setup's one approval, with no docs pull request (D4); profile.verify and profile.activate; and the hand-off (onboard-project, interactive), which ends the run with a next action that opens Feature intake for a goal or Develop issue for an issue, prefilled. On an active profile it reassesses: profile.init is skipped and the profile keeps its settings, no existing contract document is edited, the drafts and the gate run only for a missing role and the journey builder only when the journeys document is missing, and the stale documents and proposed contract changes become next actions that open Doc triage and Feature intake.",
+        "params": [
+          {
+            "name": "id",
+            "required": false
+          }
+        ],
+        "prerequisites": [
+          "platform",
+          "tool.git",
+          "tool.gh"
+        ],
+        "checks": [
+          {
+            "id": "platform",
+            "status": "ok",
+            "summary": "macOS on Apple silicon (darwin/arm64)",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "status": "ok",
+            "summary": "git version 2.50.1 at /fixture/bin-with-claude/git",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin-with-claude/git",
+              "version": "git version 2.50.1"
+            }
+          },
+          {
+            "id": "tool.gh",
+            "status": "ok",
+            "summary": "gh version 2.107.0 at /fixture/bin-with-claude/gh",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin-with-claude/gh",
+              "version": "gh version 2.107.0"
+            }
+          }
+        ],
+        "ready": true,
+        "actions": [
+          {
+            "id": "run",
+            "argv": [
+              "run",
+              "onboard-project"
+            ],
+            "params": [
+              {
+                "name": "id",
+                "required": false
+              }
+            ]
+          }
+        ],
+        "title": "Onboard existing project",
+        "summary": "Brings in a GitHub project that has software, history or a backlog, and hands it off to one goal or issue.",
+        "readiness": [
+          {
+            "id": "platform",
+            "label": "This Mac can run ProdCaptain",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "label": "git is installed",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "tool.gh",
+            "label": "gh is installed",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "gh.auth",
+            "label": "GitHub is connected",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "accounts.signin",
+            "label": "Your agent accounts are signed in",
+            "status": "problem",
+            "problems": [
+              {
+                "message": "claude 1: Claude Code is not signed in with a Claude subscription (`claude auth status` exited 1, authMethod none)",
+                "fix": "prodcaptain account login claude 1",
+                "action": [
+                  "account",
+                  "login",
+                  "claude",
+                  "1"
+                ]
+              }
+            ]
+          }
+        ],
+        "start": "Start",
+        "setup": true
+      },
+      {
         "name": "plan-to-issues",
         "file": "workflows/plan-to-issues-v1.0.yaml",
         "description": "Publish a reviewed plan's issues (J7). The plan publishes only at the revision its implementation-plan-review record passed: plan_sha256 is its current sha256 and the verdict is pass, and the contract manifest it cites is approved with every document unchanged; a plan edited after its review parks the run as stale. A design's publication names its approved manifest, and the plan must cite it. ProdCaptain reads the profile repositories' labels, milestones and issues, and a read-only drafter drafts the issues with the plan-to-issues skill. publish.validate refuses duplicates, unknown dependencies, missing acceptance criteria, repositories not in the profile, a missing guide-review criterion, an incomplete production criterion and a missing release-readiness issue, before any write. publish.issues then creates each issue not found by its marker, one at a time, under the publish lock, and links the dependencies; publish.place puts them in the profile's GitHub Project.",

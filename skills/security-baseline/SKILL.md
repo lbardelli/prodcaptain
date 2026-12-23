@@ -33,6 +33,10 @@ When a `FACTORY CONTRACT` block is present, it runs as an interactive `manual-st
 - Take the brief, the architecture, the solution-architecture and project-shape outputs, the report path and the repository from the contract block, its input manifest and its arguments.
 - Ask the questions (step 1) and stop on scan hits (step 2) in the session, as natively.
 - Run no `git` or `gh` writes.
+- **Onboarding.** When the arguments ask for onboarding mode, follow Onboarding mode, with ProdCaptain's secret scan of the base commit:
+  - The arguments and the input manifest give the scan file, its exit status and its `scan_sha`. They replace `--scan-output`, `--scan-status` and `--scan-sha`.
+  - The input manifest gives the research and the assessment.
+  - Record no `security:` approval line: the setup's contracts gate approves the documents that carry the report's requirements.
 
 ## Rules
 

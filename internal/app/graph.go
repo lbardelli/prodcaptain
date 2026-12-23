@@ -62,6 +62,9 @@ type graphView struct {
 	Unavailable   map[string]string `json:"unavailable"`
 	// Gate is the contracts gate the run waits at, with its documents (J8.9).
 	Gate *gateView `json:"gate,omitempty"`
+	// NextActions are the actions a completed onboarding hands off to, the
+	// next-step bar's main action first (J1b.6, J1b.8).
+	NextActions []nextAction `json:"next_actions,omitempty"`
 }
 
 // runVariable is one captured value: a string, a list, or a map of strings.
@@ -191,7 +194,8 @@ func (a *app) graphView(view runView, dir string, state model.RunState, journeyG
 // each step's number and card, the parked step's main action, the run's
 // display status and next step, and the gate it waits at.
 func describeGraph(g *graphView) {
-	f := runFacts{stepLabel: g.Step, summary: g.Summary}
+	f := runFacts{stepLabel: g.Step, summary: g.Summary, next: runNext(g.Info)}
+	g.NextActions = f.next
 	containers := stepFacts(&g.Graph, g.Step, &f)
 	for i := range g.Graph.Nodes {
 		n := &g.Graph.Nodes[i]
@@ -276,7 +280,7 @@ func stepFacts(g *runGraph, step string, f *runFacts) map[string]bool {
 // sidebar, in runs and on its own screen. An ended run's row names no step;
 // one whose graph can't be read names its step by its path, as the CLI does.
 func rowFacts(info runs.Info) runFacts {
-	f := runFacts{stepLabel: info.Step, summary: runSummary(info)}
+	f := runFacts{stepLabel: info.Step, summary: runSummary(info), next: runNext(info)}
 	if info.Status == string(model.ParkApproval) {
 		f.gateDocs = len(gateParkDocs(info.Park))
 	}

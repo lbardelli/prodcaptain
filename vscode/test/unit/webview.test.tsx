@@ -15,7 +15,7 @@ import { parseMessage } from '../../src/router';
 import { App } from '../../webview/App';
 import { Sidebar } from '../../webview/Sidebar';
 import { place } from '../../webview/layout';
-import type { Action, ConfigView, Envelope, HomeView, PanelMessage, Route, RunView, SidebarMessage, WebviewMessage } from '../../webview/protocol';
+import type { Action, ConfigView, Envelope, HomeView, NextAction, PanelMessage, Route, RunView, SidebarMessage, WebviewMessage } from '../../webview/protocol';
 
 // The recorded view models, from out/test/unit.
 const viewModels = join(__dirname, '..', '..', '..', '..', 'testdata', 'viewmodels');
@@ -541,7 +541,7 @@ describe('webview', function () {
         view.workflows.map((w) => w.name),
         ['project-inception', 'onboard-project'],
       );
-      // Until the build ships the setup workflows, their forms start nothing.
+      // Onboard existing project ships (J1b.1): its run goes to the folder chosen.
       let m = mount();
       const folders = ['/work/app', '/work/site'];
       deliver({ type: 'snapshot', route: { screen: 'start', workflow: 'onboard-project' }, envelope: env, folders });
@@ -550,18 +550,8 @@ describe('webview', function () {
         Array.from((form.querySelector('select[name="folder"]') as HTMLSelectElement).options).map((o) => o.value),
         folders,
       );
-      assert.equal((form.querySelector('.start-run-button') as HTMLButtonElement).disabled, true);
-      assert.equal(form.querySelector('.start-run-button')?.textContent, 'Not in this build');
-
-      // Once one ships, its run goes to the folder chosen.
-      const onboard = view.workflows[1];
-      onboard.ready = true;
-      onboard.actions = [{ id: 'run', argv: ['run', 'onboard-project'], params: [] }];
-      onboard.start = 'Start';
-      unmount(m);
-      m = mount();
-      deliver({ type: 'snapshot', route: { screen: 'start', workflow: 'onboard-project' }, envelope: env, folders });
-      form = m.container.querySelector('.workflow-form[data-workflow="onboard-project"]')!;
+      assert.equal((form.querySelector('.start-run-button') as HTMLButtonElement).disabled, false);
+      assert.equal(form.querySelector('.start-run-button')?.textContent, 'Start');
       choose(form.querySelector('select[name="folder"]') as HTMLSelectElement, '/work/site');
       submit(form.querySelector('form')!);
       const sent = actions(m);
@@ -976,6 +966,38 @@ describe('webview', function () {
       const { m } = showRun('completed');
       click(m.container.querySelector('.next-step .main-action')!);
       assert.equal(m.container.querySelector('[role="tab"][aria-selected="true"]')?.textContent, 'Output');
+    });
+
+    it("opens Start a run prefilled from a completed onboarding's hand-off, and lists every next action in its output (J1b.8)", () => {
+      const m = mount();
+      const envelope = fixture('status-completed');
+      const view = structuredClone(envelope.result as RunView);
+      const next: NextAction[] = [
+        { id: 'handoff', label: 'Develop issue #9', workflow: 'develop-issue', values: { issue: '9' }, why: 'The issue you chose.' },
+        { id: 'doc-triage', label: 'Doc triage', workflow: 'doc-triage', values: {}, why: '1 stale document.' },
+      ];
+      view.next_actions = next;
+      view.next_step = { headline: 'Done. Next: Develop issue #9', line: 'The issue you chose.', tone: 'done', main: { id: 'start', label: 'Develop issue #9', short: 'Start', workflow: 'develop-issue', values: { issue: '9' } } };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+      click(m.container.querySelector('.next-step .main-action')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'start', workflow: 'develop-issue', values: { issue: '9' } } });
+      tab(m, 'Output');
+      assert.deepEqual(
+        all(m, '.next-actions [data-next]').map((li) => li.getAttribute('data-next')),
+        next.map((a) => a.id),
+      );
+      click(m.container.querySelector('.next-actions [data-next="doc-triage"] button')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'start', workflow: 'doc-triage', values: {} } });
+      assert.deepEqual(actions(m), [], 'nothing runs until the operator starts it');
+
+      // Start a run fills the form with the hand-off's values, and starts nothing on its own.
+      const start = show('start', 'home', { workflow: 'feature-intake', values: { goal: "Approve Bob's set" } });
+      const goal = start.container.querySelector('.workflow-form[data-workflow="feature-intake"] [name="goal"]') as HTMLInputElement | null;
+      assert.equal(goal?.value, "Approve Bob's set");
+      assert.deepEqual(actions(start), []);
+      // A hand-off to a workflow this build doesn't ship says so.
+      const missing = show('start', 'home', { workflow: 'doc-triage', values: {} });
+      assert.equal(missing.container.querySelector('.setup-problem')?.textContent?.includes('ships no doc-triage workflow'), true);
     });
 
     it('lists the gate\'s documents, opens each in the editor, and approves exactly the version shown, with no Reject', () => {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/runs"
 )
@@ -141,6 +143,56 @@ func TestNextStepCompletedWithPR(t *testing.T) {
 	}
 	if got := stateLine(info, runFacts{summary: s}); got != "Pull request opened" {
 		t.Errorf("state line %q", got)
+	}
+}
+
+// J1b.8: a completed onboarding hands off: its main action opens Start a run
+// on the chosen issue's Develop issue, prefilled, and the line says more
+// next actions are in the output, each with the command that starts it. Only
+// a completed onboard-project run has next actions.
+func TestNextStepHandsOff(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	n := onboarding.Next{V: 1, Actions: []onboarding.Action{
+		{ID: "handoff", Label: "Develop issue #9", Workflow: onboarding.DevelopIssue, Values: map[string]string{"issue": "9"}, Why: "The issue you chose."},
+		{ID: "doc-triage", Label: "Doc triage", Workflow: onboarding.DocTriage, Why: "1 stale document."},
+		{ID: "contract-change-1", Label: "Feature intake", Workflow: onboarding.FeatureIntake, Values: map[string]string{"goal": "Approve Bob's set"}, Why: "A change."},
+	}}
+	data, _ := json.Marshal(n)
+	if err := os.MkdirAll(filepath.Join(dir, onboarding.Dir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, onboarding.Dir, onboarding.NextFile), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info := runs.Info{Status: runs.Completed, Actions: []string{runs.ActionRerun, runs.ActionDelete}}
+	info.Workflow, info.Dir = onboardProject, dir
+	next := runNext(info)
+	step := nextStepOf(info, runFacts{next: next})
+	if m := step.Main; m == nil || m.ID != mainStart || m.Workflow != onboarding.DevelopIssue || m.Values["issue"] != "9" || m.Label != "Develop issue #9" {
+		t.Errorf("main action %+v; want Start a run on develop-issue, prefilled with issue 9", step.Main)
+	}
+	if step.Headline != "Done. Next: Develop issue #9" || step.Line != "The issue you chose. 2 more next actions are in the output." {
+		t.Errorf("next step %q / %q", step.Headline, step.Line)
+	}
+	var commands []string
+	for _, a := range next {
+		commands = append(commands, a.command())
+	}
+	if want := []string{"prodcaptain run develop-issue issue=9", "prodcaptain run doc-triage", `prodcaptain run feature-intake 'goal=Approve Bob'\''s set'`}; !slices.Equal(commands, want) {
+		t.Errorf("commands %q; want %q", commands, want)
+	}
+	if next[1].Values == nil {
+		t.Error("an action with no values has nil values; want an empty map, as the view model's JSON object")
+	}
+	for _, other := range []runs.Info{{Status: runs.Failed}, {Status: runs.Completed}} {
+		other.Workflow, other.Dir = onboardProject, dir
+		if other.Status == runs.Completed {
+			other.Workflow = "develop-issue"
+		}
+		if got := runNext(other); got != nil {
+			t.Errorf("%s %s has next actions %v; want none", other.Status, other.Workflow, got)
+		}
 	}
 }
 

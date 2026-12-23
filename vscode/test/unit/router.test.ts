@@ -49,6 +49,11 @@ describe('router', () => {
       type: 'navigate',
       route: { screen: 'start', workflow: 'develop-issue' },
     });
+    // A run's hand-off (J1b.8) opens Start a run on its workflow, prefilled.
+    assert.deepEqual(parseMessage({ type: 'navigate', route: { screen: 'start', workflow: 'feature-intake', values: { goal: "Approve Bob's set" } } }), {
+      type: 'navigate',
+      route: { screen: 'start', workflow: 'feature-intake', values: { goal: "Approve Bob's set" } },
+    });
     assert.deepEqual(parseMessage({ type: 'open-doc', runId: 'r1', path: 'docs/architecture.md' }), { type: 'open-doc', runId: 'r1', path: 'docs/architecture.md' });
     assert.deepEqual(parseMessage({ type: 'host', command: 'restart-watch' }), { type: 'host', command: 'restart-watch' });
     // Open document names no path: the shim opens the profile's user_journey document, and only it.
@@ -58,6 +63,12 @@ describe('router', () => {
       { type: 'navigate', route: { screen: 'config' } },
       { type: 'navigate', route: { screen: 'start', workflow: '--json' } },
       { type: 'navigate', route: { screen: 'start', workflow: 'a b' } },
+      { type: 'navigate', route: { screen: 'start', values: { issue: '9' } } },
+      { type: 'navigate', route: { screen: 'start', workflow: 'develop-issue', values: { issue: 9 } } },
+      { type: 'navigate', route: { screen: 'start', workflow: 'develop-issue', values: { '--json': '9' } } },
+      { type: 'navigate', route: { screen: 'start', workflow: 'develop-issue', values: ['9'] } },
+      { type: 'navigate', route: { screen: 'start', workflow: 'develop-issue', values: { goal: 'x'.repeat(8193) } } },
+      { type: 'navigate', route: { screen: 'start', workflow: 'develop-issue', values: Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`v${i}`, 'x'])) } },
       { type: 'open-doc', runId: '--json', path: 'docs/a.md' },
       { type: 'open-doc', runId: 'r1' },
       { type: 'open-doc', runId: 'r1', path: '' },
