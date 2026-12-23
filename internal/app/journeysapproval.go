@@ -96,9 +96,10 @@ func offerJourneys(a *journeyApproval, lifecycle string, gate *runs.Info) {
 
 // refuseApproveJourneys refuses `prodcaptain run approve-journeys` in the cases
 // the Journeys screen doesn't offer it, each with the next action (J9.7):
-// a profile with no journeys document, a project being set up, a document
-// a run already approves (approvalRunFor), and one approved at its
-// current revision, or whose approval can't be read. replaces is the run a
+// a profile with no journeys document, a document a run already approves
+// (approvalRunFor, among the runs Home lists, whatever the lifecycle), a
+// project being set up, and a document approved at its current revision,
+// or whose approval can't be read. replaces is the run a
 // rerun replaces, which the rerun abandons, so it doesn't count as a review
 // under way; "" for a new run.
 func (a *app) refuseApproveJourneys(home string, p *profile.Profile, replaces string) error {
@@ -111,17 +112,15 @@ func (a *app) refuseApproveJourneys(home string, p *profile.Profile, replaces st
 		return &Error{Kind: KindInvalidInput, Message: "approve-journeys did not start: the profile names no user_journey document",
 			Next: `add {"role": "user_journey", "path": "docs/journeys.md"} to the profile's context.docs`}
 	}
-	if pr.Lifecycle != profile.LifecycleActive {
-		return &Error{Kind: KindInvalidInput, Message: "approve-journeys did not start: the project is being set up, and the setup's contracts gate approves " + doc.Path,
-			Next: "approve it at the setup run's contracts gate"}
-	}
 	all, err := runs.List(home)
 	if err != nil {
 		return err
 	}
+	// The runs Home lists, setup runs by the project's checkout: so a setup
+	// run waiting at its gate is found whatever id it names.
 	var mine []runs.Info
-	for _, r := range all {
-		if r.Project == p.ID && r.ID != replaces {
+	for _, r := range checkoutRuns(all, p, p.Worktree) {
+		if r.ID != replaces {
 			mine = append(mine, r)
 		}
 	}
@@ -131,6 +130,10 @@ func (a *app) refuseApproveJourneys(home string, p *profile.Profile, replaces st
 			msg = fmt.Sprintf("approve-journeys did not start: run %s, which approves %s, is %s", gate.ID, doc.Path, gate.Status)
 		}
 		return &Error{Kind: KindInvalidInput, Message: msg, Next: "prodcaptain status " + gate.ID}
+	}
+	if pr.Lifecycle != profile.LifecycleActive {
+		return &Error{Kind: KindInvalidInput, Message: "approve-journeys did not start: the project is being set up, and the setup's contracts gate approves " + doc.Path,
+			Next: "approve it at the setup run's contracts gate"}
 	}
 	switch appr := a.journeyApprovalOf(home, p, doc.Path); appr.State {
 	case approvalApproved:

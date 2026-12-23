@@ -11,7 +11,9 @@ import (
 	"prodcaptain"
 	"prodcaptain/internal/doctor/doctortest"
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -322,5 +324,74 @@ func TestRerunStoppedApproveJourneys(t *testing.T) {
 	}
 	if got := w.approval(t); got.Main == nil || got.Main.RunID != d.RunID {
 		t.Errorf("approval after the rerun %+v; want Open the review of %s", got, d.RunID)
+	}
+}
+
+// During setup, a setup run waiting at its contracts gate, which lists the
+// journeys document, is the next action of a refused approve-journeys, as
+// Home leads to it: found by the checkout, whatever id the setup run names.
+// Once it no longer waits there, the refusal is the setup's own.
+func TestApproveJourneysRefusedAtSetupGate(t *testing.T) {
+	t.Parallel()
+	w := newApproveWorld(t, profile.LifecycleInception)
+	bfHome := w.vars["PRODCAPTAIN_HOME"]
+	a := &app{env: env{goos: "darwin", goarch: "arm64", getenv: func(k string) string { return w.vars[k] }, dir: w.repo, content: prodcaptain.Content}}
+	spec, err := a.setupSpec(bfHome, w.repo, "other-id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Prerequisites, spec.Workflow, spec.Params = nil, projectInception, map[string]string{"nothing_built_yet": "confirmed", "id": "other-id"}
+	dir, r, err := runs.Create(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := model.RunState{RunID: r.ID, WorkflowFile: filepath.Join(dir, stateio.SnapshotDir, filepath.FromSlash(r.WorkflowFile)),
+		WorkflowName: r.Workflow, CurrentStep: model.CurrentStep{Nested: &model.NestedStepState{StepID: "prerequisites"}}, Params: r.Params}
+	if err := stateio.WriteState(&state, dir); err != nil {
+		t.Fatal(err)
+	}
+	park := &model.Park{Kind: model.ParkApproval, Step: "prerequisites", Data: map[string]any{"docs": []any{map[string]any{"path": "docs/journeys.md"}}}}
+	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status, l.Park = model.StatusParked, park }); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := w.approval(t); got.Main == nil || got.Main.RunID != r.ID {
+		t.Errorf("Home during setup %+v; want it to lead to the setup run %s at its gate", got, r.ID)
+	}
+	if d := w.call(t, "run", approveJourneys); d.Error == nil || d.Error.Next != "prodcaptain status "+r.ID || !strings.Contains(d.Error.Message, r.ID) || d.RunID != "" {
+		t.Errorf("approve-journeys while the setup run waits at its gate: %+v (run %q); want it refused, leading to %s", d.Error, d.RunID, r.ID)
+	}
+	if d := w.call(t, "abandon", r.ID); d.Error != nil {
+		t.Fatalf("abandon %s: %+v", r.ID, d.Error)
+	}
+	if d := w.call(t, "run", approveJourneys); d.Error == nil || !strings.Contains(d.Error.Message, "being set up") || d.RunID != "" {
+		t.Errorf("approve-journeys during setup, with no run at a gate: %+v (run %q); want the setup's refusal", d.Error, d.RunID)
+	}
+}
+
+// A changed document at a since-approved gate opens whole with the true
+// reason: no approved revision in git when the park names none, and its
+// text unreadable or too long to carry when it names one.
+func TestSinceApprovedDocNotes(t *testing.T) {
+	t.Parallel()
+	repo, _ := gittest.Clone(t)
+	big := filepath.Join(t.TempDir(), "big.md")
+	writeFiles(t, filepath.Dir(big), map[string]string{"big.md": strings.Repeat("x", maxBase+1)})
+	bigBlob := strings.TrimSpace(gittest.Git(t, repo, "hash-object", "-w", big))
+	for _, c := range []struct {
+		name, blob, note string
+	}{
+		{"no approved revision", "", noApproved},
+		{"approved revision git can't read", strings.Repeat("0", 40), noApprovedText},
+		{"approved revision too long", bigBlob, noApprovedText},
+	} {
+		d := map[string]any{"path": "docs/journeys.md", "role": "user_journey", "changed": true}
+		if c.blob != "" {
+			d["base_blob"] = c.blob
+		}
+		doc := sinceApprovedDoc(t.Context(), gitx.Repo{Dir: repo}, repo, d)
+		if doc.Open != "file" || doc.Note != c.note || doc.Base != nil {
+			t.Errorf("%s: opens %q, note %q, base given %t; want the whole file, note %q, no base", c.name, doc.Open, doc.Note, doc.Base != nil, c.note)
+		}
 	}
 }

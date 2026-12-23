@@ -135,6 +135,10 @@ func gateViewOf(info runs.Info, allowed []action) *gateView {
 // which is in git.
 const noApproved = "No approved version of it is in git, so this opens the whole document."
 
+// noApprovedText is the note of a changed document whose approved revision
+// the park names, but whose text can't be read now or is too long to carry.
+const noApprovedText = "Its approved version can't be read, or is too long to show, so this opens the whole document."
+
 // sinceApprovedDoc is a document of a gate that shows each changed one since
 // its last approved revision: against that revision's blob, when the park
 // names one git has, else opened whole, with the reason.
@@ -147,6 +151,7 @@ func sinceApprovedDoc(ctx context.Context, git gitx.Repo, worktree string, d map
 	}
 	doc.Kind, doc.Change, doc.Note = docContract, docChanged, noApproved
 	if blob := str("base_blob"); blob != "" {
+		doc.Note = noApprovedText
 		if text, err := git.Run(ctx, "cat-file", "blob", blob); err == nil && len(text) <= maxBase {
 			doc.Base, doc.Open, doc.Note = &text, "diff", ""
 		}
