@@ -4,6 +4,15 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+/**
+ * The time limit of a test that spawns node processes one after another, as
+ * each locate (up to three) and each watch restart does. On a loaded machine,
+ * as when the profile's checks run together, one spawn can take most of a
+ * second, past mocha's 2 s default. A process that hangs still fails the test
+ * at this limit.
+ */
+export const SPAWNING_MS = 15_000;
+
 /** A new temporary folder, removed after the current test file. */
 export function tempDir(): string {
   const d = mkdtempSync(join(tmpdir(), 'prodcaptain-vscode-unit-'));

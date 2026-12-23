@@ -3,6 +3,7 @@
 // are real processes; only the clock is the test's.
 import * as assert from 'node:assert/strict';
 import { MAX_RESTARTS, RESTART_WINDOW_MS, WatchLine, WatchSupervisor } from '../../src/watch';
+import { SPAWNING_MS } from './support';
 
 /** A watch stand-in: node running code, which reads stdin like watch does. */
 function supervisor(code: string, now: () => number, events: { lines: WatchLine[]; logs: string[]; gaveUp: string[]; spawns?: number }): WatchSupervisor {
@@ -54,7 +55,7 @@ describe('watch supervisor', () => {
     // restartNow's start and its own restarts were reported too.
     assert.equal(ev.spawns, 2 * (MAX_RESTARTS + 1));
     w.dispose();
-  });
+  }).timeout(SPAWNING_MS);
 
   it('keeps restarting when the exits are more than 3 minutes apart', async () => {
     let clock = 0;
@@ -66,7 +67,7 @@ describe('watch supervisor', () => {
     await until(() => ev.lines.length >= 8);
     w.dispose();
     assert.equal(ev.gaveUp.length, 0);
-  });
+  }).timeout(SPAWNING_MS);
 
   it('stops watch by closing its stdin, and does not restart it', async () => {
     const ev = { lines: [] as WatchLine[], logs: [] as string[], gaveUp: [] as string[] };
