@@ -58,7 +58,7 @@ describe('command table', () => {
 
   it('holds none of the commands an agent or the driver runs', () => {
     const names = COMMANDS.map((c) => (c.parts[0].kind === 'literal' ? c.parts[0].value : ''));
-    for (const c of ['internal', 'step', 'check', 'secret-scan', 'install-cli']) {
+    for (const c of ['internal', 'step', 'check', 'handoff', 'secret-scan', 'install-cli']) {
       assert.ok(!names.includes(c), `the table holds ${c}`);
     }
   });
@@ -71,6 +71,7 @@ describe('command table', () => {
       [['rerun', 'r1'], ['rerun', 'r1', '--json']],
       [['abandon', 'r1'], ['abandon', 'r1', '--json']],
       [['resume', 'r1', '--from', 'review/challenge'], ['resume', 'r1', '--from=review/challenge', '--json']],
+      [['resume', 'r1', '--fix-handoff'], ['resume', 'r1', '--fix-handoff', '--json']],
       [['status', 'r1', '--graph'], ['status', 'r1', '--graph', '--json']],
       [['account', 'login', 'claude', '2'], ['account', 'login', 'claude', '2', '--json']],
       [['profile', 'import', '/Users/me/.factory/projects/a b.json'], ['profile', 'import', '/Users/me/.factory/projects/a b.json', '--json']],
@@ -94,6 +95,7 @@ describe('command table', () => {
       ['run', 'develop-issue', '--wait'],
       ['run', '--wait'],
       ['resume', 'r1', '--attach'],
+      ['resume', 'r1', '--fix-handoff', '--from', 'n'],
       ['pick', 'repos'],
       ['config', 'set', 'k', 'v'],
       ['profile', 'show'],

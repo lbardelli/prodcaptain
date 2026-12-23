@@ -46,7 +46,7 @@ When a `FACTORY CONTRACT` block is present, it runs as an interactive step of a 
 - Work with the operator in the session, as the steps say, and ask them what is open.
 - Write the architecture document at the path the arguments name, and no other file. Write no ADR file: list each ADR it proposes in the document, and the contract-doc update writes those the operator agrees to.
 - Run no `git` or `gh` writes.
-- Write the handoff the contract block names, per `schemas/handoff.json`: `done`, with the document's path in the `summary`, or `blocked` with the `reason` when the document can't be written.
+- Write the handoff the contract block names, per the handoff schema the contract block shows, with every key it requires, and check it as the block says: `done`, with `reason` null, the document's path in the `summary` and the `guide_disposition`; or `blocked` with the `reason` when the document can't be written.
 
 ## Contract documents
 

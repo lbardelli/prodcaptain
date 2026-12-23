@@ -234,6 +234,33 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 	if len(b.checks) > 0 && !readOnly {
 		b.checkCommand = CheckCommand(ctx, pin.Provider)
 	}
+	if kind == "handoff" {
+		// The agent is shown the schema itself: schemas/ is a folder of
+		// ProdCaptain's own repository, never of the project's worktree (#175).
+		schemas, err := handoff.Content(in.RunDir)
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if b.handoffSchema, err = handoff.Instructions(schemas); err != nil {
+			return steps.Result{}, err
+		}
+	}
+	if !readOnly {
+		if b.handoffCheck, err = HandoffCommand(run.ID, handoffRel); err != nil {
+			return steps.Result{}, err
+		}
+	}
+	if kind == "handoff" {
+		// The agent step that wrote an invalid handoff runs again: its new
+		// session is told what was wrong.
+		retry, ok, err := handoff.ReadRetry(in.RunDir)
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if ok && retry.Path == handoffRel {
+			b.retry = retry.Note(readOnly)
+		}
+	}
 	var body strings.Builder
 	body.WriteString(strings.TrimRight(string(skillText), "\n"))
 	for _, r := range refs {
@@ -278,6 +305,17 @@ func CheckCommand(ctx context.Context, provider string) string {
 		return ""
 	}
 	return agentcli.RunnerCommand{Kind: agentcli.RunnerCommandCheck, Executable: exe}.ShellCommand()
+}
+
+// HandoffCommand is the command an edit role checks its handoff at rel
+// with, against the handoff schema of the run runID's snapshot: `prodcaptain
+// handoff validate`, as the agent step's grant names it (#175).
+func HandoffCommand(runID, rel string) (string, error) {
+	exe, err := engexec.ProdCaptainExecutable()
+	if err != nil {
+		return "", fmt.Errorf("resolve the handoff check command's executable: %w", err)
+	}
+	return agentcli.RunnerCommand{Kind: agentcli.RunnerCommandHandoffValidate, Executable: exe}.ShellCommand() + " " + rel + " --run " + runID, nil
 }
 
 // reference is one file of a skill's references/ folder, inlined in its
@@ -622,6 +660,13 @@ type block struct {
 	// checkCommand is the command the agent runs a check with, before its
 	// ID; "" when it runs none.
 	checkCommand string
+	// handoffSchema is what the block says of the handoff schema, when the
+	// output is a handoff; handoffCheck, the command an edit role checks its
+	// handoff with; retry, what was wrong with the handoff this agent step's
+	// earlier session wrote, when it runs again for it.
+	handoffSchema string
+	handoffCheck  string
+	retry         string
 }
 
 func (b block) String() string {
@@ -669,6 +714,10 @@ func (b block) String() string {
 		p("Output: answer with one JSON document per schema `%s`, as your final answer.", b.schema)
 		p("ProdCaptain saves it. Write no file.")
 		p("")
+		if b.handoffSchema != "" {
+			p("%s", b.handoffSchema)
+			p("")
+		}
 		p("Tool and output rules:")
 		p("- Use the available file-reading tools only. This role is read-only: it")
 		p("  edits no file, runs no command, project code or check, and uses no network.")
@@ -677,9 +726,16 @@ func (b block) String() string {
 		p("  step's work: a workflow that delivers the change does them itself.")
 		p("- Do not truncate findings, criteria or paths.")
 		b.blocked(p)
+		b.retryNote(p)
 		return s.String()
 	}
 	p("Output: write `%s` as one JSON document per schema `handoff`.", b.handoff)
+	p("")
+	p("%s", b.handoffSchema)
+	p("")
+	p("Before you end, check the handoff with exactly `%s` from", b.handoffCheck)
+	p("the worktree. It reads the file and changes nothing. Fix the file and run it again")
+	p("until it passes: after this step, ProdCaptain validates the handoff the same way.")
 	p("")
 	p("Tool and output rules:")
 	p("- Use the available file-reading tools first. If your adapter exposes a shell")
@@ -721,7 +777,19 @@ func (b block) String() string {
 	p("- Do not truncate findings, criteria or paths.")
 	p("- Use editing tools for changes, only inside allowed_paths and outside deny_paths.")
 	b.blocked(p)
+	b.retryNote(p)
 	return s.String()
+}
+
+// retryNote ends the block of an agent step that runs again for its invalid
+// handoff with what was wrong with it.
+func (b block) retryNote(p func(string, ...any)) {
+	if b.retry == "" {
+		return
+	}
+	p("")
+	p("Handoff to write again:")
+	p("%s", b.retry)
 }
 
 // blocked ends the block: the decision rules, for a delivery role, and what

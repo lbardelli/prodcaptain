@@ -22,6 +22,7 @@ import (
 	"prodcaptain/internal/engine/runner"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/design"
+	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/intake"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/journeys"
@@ -197,6 +198,7 @@ func describeGraph(g *graphView) {
 	f := runFacts{stepLabel: g.Step, summary: g.Summary, next: runNext(g.Info)}
 	g.NextActions = f.next
 	containers := stepFacts(&g.Graph, g.Step, &f)
+	f.handoff = handoffFactsOf(g.Info, &g.Graph)
 	for i := range g.Graph.Nodes {
 		n := &g.Graph.Nodes[i]
 		n.Card = cardOf(*n, containers[n.ID])
@@ -300,7 +302,33 @@ func rowFacts(info runs.Info) runFacts {
 		return f
 	}
 	stepFacts(&g, info.Step, &f)
+	f.handoff = handoffFactsOf(info, &g)
 	return f
+}
+
+// handoffFactsOf is what the next step says of the invalid handoff the run
+// info is blocked at, the agent step by its label in g; nil at any other
+// park. The handoff counts as fixed only when it is valid against the run's
+// own schema now.
+func handoffFactsOf(info runs.Info, g *runGraph) *handoffFacts {
+	r, ok := handoff.Pending(info.Park)
+	if !ok || info.Status != string(model.ParkBlocked) {
+		return nil
+	}
+	h := &handoffFacts{agent: r.Agent}
+	for _, n := range g.Nodes {
+		if n.ID == r.Agent {
+			h.agent = n.Label
+		}
+	}
+	if schemas, err := handoff.Content(info.Dir); err == nil {
+		data, err := os.ReadFile(filepath.Join(info.Worktree, r.Path)) // #nosec G304 -- the run's handoff, in its worktree
+		if err == nil {
+			_, fault, err := handoff.Check(schemas, data)
+			h.fixed = err == nil && fault == nil
+		}
+	}
+	return h
 }
 
 // positionRole names the role the agent step at the run's position runs as
@@ -764,7 +792,7 @@ func badges(s *model.Step) []string {
 // (ADR-009): `prodcaptain resume <run> --attach`, in the run's worktree. ok says
 // whether it answered.
 func (a *app) attachTerminal(dir string, f runFlags) (any, bool, error) {
-	if !a.json || len(f.values) > 0 {
+	if !a.json || len(f.values) > 0 || f.fixHandoff {
 		return nil, false, nil
 	}
 	// The park a resume that stopped half-way left is gone once it is

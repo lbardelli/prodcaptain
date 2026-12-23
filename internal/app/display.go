@@ -159,6 +159,16 @@ type runFacts struct {
 	summary   *review.Summary
 	// next are the actions a completed run hands off to.
 	next []nextAction
+	// handoff is the invalid handoff a blocked run waits at, if it is one.
+	handoff *handoffFacts
+}
+
+// handoffFacts are what the next step says of an invalid handoff a run is
+// blocked at (#175): the agent step that wrote it, by its label, and whether
+// the file in the worktree is valid now, as when the operator fixed it.
+type handoffFacts struct {
+	agent string
+	fixed bool
 }
 
 // position is "Step n of m. ", or "" when unknown.
@@ -233,6 +243,17 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 		return nextStep{Headline: "This step runs in a terminal", Line: f.position() + "Open the terminal to work on " + f.step() + " with the agent.",
 			Tone: toneAttention, Main: main(runs.ActionResume, "Open terminal", "Terminal")}
 	case string(model.ParkBlocked):
+		if h := f.handoff; h != nil {
+			// The agent step writes its handoff again; a handoff fixed in
+			// place is checked again by Resume. Never the whole run's Re-run.
+			if h.fixed {
+				return nextStep{Headline: "This run is blocked at " + h.agent + ": its handoff was invalid",
+					Line: "The handoff is valid now. Resume checks it again and goes on.", Tone: toneAttention, Main: main(runs.ActionResume, "Resume", "Resume")}
+			}
+			return nextStep{Headline: "This run is blocked at " + h.agent + ": its handoff is invalid",
+				Line: orText(reason, "The agent wrote an invalid handoff.") + " The agent writes it again in a new session; the step's other files stay.",
+				Tone: toneAttention, Main: main(runs.ActionFixHandoff, "Ask the agent to fix its handoff", "Fix handoff")}
+		}
 		return nextStep{Headline: "This run is blocked at " + f.step(), Line: orText(reason, "Resume it once the cause is fixed."),
 			Tone: toneAttention, Main: main(runs.ActionResume, "Resume", "Resume")}
 	case string(model.ParkQuota):
@@ -300,6 +321,9 @@ func stateLine(info runs.Info, f runFacts) string {
 	case string(model.ParkTerminal):
 		return "Open the terminal at " + f.step()
 	case string(model.ParkBlocked):
+		if f.handoff != nil {
+			return "Blocked at " + f.handoff.agent + ": invalid handoff"
+		}
 		return "Blocked at " + f.step()
 	case string(model.ParkQuota):
 		if at := quotaReset(info.Park); at != "" {

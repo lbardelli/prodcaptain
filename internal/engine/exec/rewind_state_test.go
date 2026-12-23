@@ -278,3 +278,46 @@ func TestRewindRefreshesReviewCycleInputs(t *testing.T) {
 		}
 	}
 }
+
+// #175: RewindAgent goes back to the agent step whose handoff the step at
+// the run's position found invalid, though that agent step edited the
+// worktree, which RewindState refuses: nothing has delivered before the
+// handoff check. The step runs again with the steps that make its prompt;
+// the loop's pass and the scopes above stay. A step of another kind is
+// refused, and leaves the run where it was.
+func TestRewindAgent(t *testing.T) {
+	t.Parallel()
+	top, children := rewindWorkflow()
+	zero := 0
+	atCommit := func() model.RunState {
+		return model.RunState{CurrentStep: model.CurrentStep{Nested: &model.NestedStepState{
+			StepID: "review", CapturedVariables: map[string]model.CapturedValue{"opened": {}},
+			Child: &model.NestedStepState{StepID: "remediation", Iteration: &zero,
+				CapturedVariables: map[string]model.CapturedValue{"cycle": {}},
+				Child:             &model.NestedStepState{StepID: "remediation-commit"}},
+		}}}
+	}
+	s := atCommit()
+	if _, _, err := RewindState(&s, top, []string{"review", "remediation", "verify-prompt"}, children); err == nil {
+		t.Fatal("the fixture's remediate didn't count as an edit: RewindState would allow it")
+	}
+	full, node, err := RewindAgent(&s, top, []string{"review", "remediation", "remediate"}, children)
+	if err != nil || node == nil || node.ID != "remediate" || strings.Join(full, "/") != "review/remediation/remediate" {
+		t.Fatalf("RewindAgent = %v, %v, %v; want review/remediation/remediate", full, node, err)
+	}
+	pass := s.CurrentStep.Nested.Child
+	if pass.StepID != "remediation" || pass.Iteration == nil || *pass.Iteration != 0 || pass.Child == nil || pass.Child.StepID != "remediate" {
+		t.Errorf("the run is at %+v; want remediate, in pass 0 of remediation", pass)
+	}
+	if _, ok := s.CurrentStep.Nested.CapturedVariables["opened"]; !ok {
+		t.Error("the review scope lost its captures")
+	}
+
+	s = atCommit()
+	if _, _, err := RewindAgent(&s, top, []string{"review", "bind"}, children); !errors.Is(err, ErrNotAgent) {
+		t.Errorf("RewindAgent to a built-in = %v; want %v", err, ErrNotAgent)
+	}
+	if got := s.CurrentStep.Nested.Child.Child.StepID; got != "remediation-commit" {
+		t.Errorf("a refused rewind moved the run to %s", got)
+	}
+}

@@ -69,8 +69,45 @@ func Drive(ctx context.Context, dir, seen string, out io.Writer) error {
 // driveRun is Drive. beforeLock, when set, is called once the driver has
 // chosen to start or resume the run, before it takes the run lock.
 func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock func()) error {
-	_, err := execute(ctx, dir, seen, out, beforeLock, nil)
-	return err
+	for {
+		if _, err := execute(ctx, dir, seen, out, beforeLock, nil); err != nil {
+			return err
+		}
+		beforeLock = nil
+		next, ok := sendBack(ctx, dir, out)
+		if !ok {
+			return nil
+		}
+		seen = next
+	}
+}
+
+// sendBack sends an invalid handoff the run in dir is now blocked at back to
+// the agent step that wrote it, when that handoff has not gone back yet: the
+// first invalid handoff of an agent step is the agent's to fix, and only a
+// second one waits for a person (#175). ok is whether the driver goes on,
+// from the state with the stamp next. A send-back that can't be made leaves
+// the run blocked as it is, with the reason in the driver's log.
+func sendBack(ctx context.Context, dir string, out io.Writer) (next string, ok bool) {
+	if ctx.Err() != nil {
+		return "", false
+	}
+	info, err := Status(dir)
+	if err != nil {
+		fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
+		return "", false
+	}
+	r, pending := handoff.Pending(info.Park)
+	if !pending || r.Sent > 0 || info.Status != string(model.ParkBlocked) {
+		return "", false
+	}
+	fmt.Fprintf(out, "prodcaptain: the handoff of step %s is invalid; sending it back to its agent once\n", r.Agent)
+	_, next, err = prepareResume(info, Changes{FixHandoff: true})
+	if err != nil {
+		fmt.Fprintf(out, "prodcaptain: the handoff could not go back to its agent: %v\n", err)
+		return "", false
+	}
+	return next, true
 }
 
 // attachment is what makes an execution an attach (ADR-009): it runs only

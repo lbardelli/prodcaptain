@@ -143,6 +143,8 @@ const CONFIRMS: Record<string, { title: string; body: string; yes: string }> = {
 };
 /** Actions only the step's own part offers: the gate's approval, the answer. */
 const PARK_ACTIONS = ['approve', 'answer'];
+/** The labels of the actions More actions holds only while Go lists them. */
+const OTHER_LABELS: Record<string, string> = { fix_handoff: 'Ask the agent to fix its handoff' };
 
 /**
  * The run's controls. A button is enabled only while Go lists its action and
@@ -232,7 +234,7 @@ export function RunControls({ view, pending, send }: { view: RunView; pending: b
                 </button>
               </div>
             ) : null}
-            {others.map((a) => item([a.id, a.id]))}
+            {others.map((a) => item([a.id, OTHER_LABELS[a.id] ?? a.id]))}
           </div>
         ) : null}
       </div>

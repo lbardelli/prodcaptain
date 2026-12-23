@@ -44,7 +44,7 @@ type Children func(step *model.Step) ([]model.Step, error)
 // The node must be at or before the run's position in its scope. It returns
 // the node's full path and the node.
 func RewindState(state *model.RunState, steps []model.Step, path []string, children Children) ([]string, *model.Step, error) {
-	return rewindState(state, steps, path, children, func(node *model.Step) bool { return node.ReadOnly != nil }, ErrNotReadOnly)
+	return rewindState(state, steps, path, children, func(node *model.Step) bool { return node.ReadOnly != nil }, ErrNotReadOnly, true)
 }
 
 // ErrNotBuiltin is a rewind to a built-in that names a step of another kind.
@@ -56,11 +56,26 @@ var ErrNotBuiltin = errors.New("not a built-in step")
 // changed (J8.9). The checks on the steps after it are RewindState's: none of
 // them may have edited the worktree.
 func RewindBuiltin(state *model.RunState, steps []model.Step, path []string, children Children, name string) ([]string, *model.Step, error) {
-	return rewindState(state, steps, path, children, func(node *model.Step) bool { return node.Builtin == name }, fmt.Errorf("%w %s", ErrNotBuiltin, name))
+	return rewindState(state, steps, path, children, func(node *model.Step) bool { return node.Builtin == name }, fmt.Errorf("%w %s", ErrNotBuiltin, name), true)
+}
+
+// ErrNotAgent is a rewind to an agent step that names a step of another kind.
+var ErrNotAgent = errors.New("not an agent step")
+
+// RewindAgent is RewindState to the agent step at path, which need not be
+// read-only: the caller names it because its handoff, which the step at the
+// run's position checks, is invalid, and only its agent can write it again
+// (#175). Unlike RewindState it lets the step and those after it have edited
+// the worktree: the caller holds that none of them has delivered anything,
+// as nothing delivers before the handoff is checked, and the new session
+// works on the worktree as they left it.
+func RewindAgent(state *model.RunState, steps []model.Step, path []string, children Children) ([]string, *model.Step, error) {
+	return rewindState(state, steps, path, children, func(node *model.Step) bool { return node.StepType() == "agent" }, ErrNotAgent, false)
 }
 
 // rewindState is RewindState to a node that ok accepts; kind refuses another.
-func rewindState(state *model.RunState, steps []model.Step, path []string, children Children, ok func(*model.Step) bool, kind error) ([]string, *model.Step, error) {
+// checkEdits refuses a node that an edit has run at or after.
+func rewindState(state *model.RunState, steps []model.Step, path []string, children Children, ok func(*model.Step) bool, kind error, checkEdits bool) ([]string, *model.Step, error) {
 	if len(path) == 0 || slices.Contains(path, "") {
 		return nil, nil, fmt.Errorf("%w: name the node by its step IDs, as review/challenge", ErrRewindRefused)
 	}
@@ -110,9 +125,12 @@ func rewindState(state *model.RunState, steps []model.Step, path []string, child
 			// its step's keys, as a remediation pass its commit and comment:
 			// run again, as a loop's first pass again, it would deliver other
 			// edits under the same keys (J5).
-			edited, err := editRan(scope[target:at+1], entry, children)
-			if err != nil {
-				return nil, nil, err
+			edited := ""
+			if checkEdits {
+				var err error
+				if edited, err = editRan(scope[target:at+1], entry, children); err != nil {
+					return nil, nil, err
+				}
 			}
 			if edited != "" {
 				return nil, nil, fmt.Errorf("%w: %s has edited the worktree since %s ran, and running it again could deliver other edits under the keys it used; rerun the run instead",

@@ -116,10 +116,12 @@ const usage = `usage:
   prodcaptain delete <run> [--json]   (removes the folder of an abandoned or completed run; nothing in git or on GitHub)
   prodcaptain stop|resume|rerun|abandon <run> [--json]   (resume and rerun also take --wait and --foreground; resume also --from <node>, --role <role>, --provider <provider>, --model <model> and --account <n>)
   prodcaptain resume <run> --attach [--json]   (in a terminal: runs the interactive step the run waits at, then its driver continues the run)
+  prodcaptain resume <run> --fix-handoff [--wait] [--foreground] [--json]   (sends the invalid handoff the run is blocked at back to the agent step that wrote it)
   prodcaptain approve <run> --sha256 <manifest-sha256> [--wait] [--foreground] [--json]   (approves the contracts gate the run waits at, then its driver continues the run)
   prodcaptain answer <run> [--wait] [--foreground] [--json] [--] <answer>   (answers the question the run waits at: {"action": "answer"|"back"|"skip", "text": …}; then its driver continues the run)
   prodcaptain step complete [--json]   (run by the agent of an interactive step)
   prodcaptain check <id> [--json]   (run by an implementing agent: one check, in the sandbox; not delivery evidence)
+  prodcaptain handoff validate <path> [--run <run>] [--json]   (run by an agent: checks the handoff it wrote against the run's handoff schema; changes nothing)
   prodcaptain secret-scan [--json]   (exits 0 clean, 1 with secrets found, 2 when the scan fails, 3 with staged changes)
   prodcaptain guard greenfield <profile-path> [--json]   (from the worktree root: exits 0 only when the greenfield selection record holds)
   prodcaptain onboarding verify-approval <approval-record> <profile> <base-sha> [--json]   (exits 0 verified, 1 not verified, 2 on a usage error)
@@ -269,6 +271,8 @@ func (a *app) dispatch(args []string) (any, error) {
 			return a.step(args[1:])
 		case "check":
 			return a.check(args[1:])
+		case "handoff":
+			return a.handoffCommand(args[1:])
 		case "secret-scan":
 			return a.secretScan(args[1:])
 		case "guard":

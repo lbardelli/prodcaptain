@@ -346,6 +346,20 @@ func RewindBuiltin(stateFilePath, from, name string) (model.RunState, string, er
 		})
 }
 
+// RewindAgent is Rewind to the agent step at the full path from, which need
+// not be read-only (exec.RewindAgent): its handoff is invalid, and its agent
+// writes it again in a new session.
+func RewindAgent(stateFilePath, from string) (model.RunState, string, error) {
+	state, err := stateio.ReadState(stateFilePath)
+	if err != nil {
+		return state, "", err
+	}
+	if resumeAlreadyCompleted(stateFilePath, &state) {
+		return state, "", ErrAlreadyCompleted
+	}
+	return rewindState(filepath.Dir(stateFilePath), state, from, exec.RewindAgent)
+}
+
 // rewindState is RewindState with the engine's rewind given.
 func rewindState(runDir string, state model.RunState, from string,
 	rewind func(*model.RunState, []model.Step, []string, exec.Children) ([]string, *model.Step, error)) (model.RunState, string, error) {

@@ -99,6 +99,7 @@ steps:
   - id: intake-handoff
     builtin: handoff.validate
     with:
+      agent: intake
       path: "{{intakep.handoff}}"
 
   # J8.4: the greenfield research, then the project shape, headless.
@@ -135,6 +136,7 @@ steps:
   - id: research-handoff
     builtin: handoff.validate
     with:
+      agent: research
       path: "{{researchp.handoff}}"
 
   - id: shape-prompt
@@ -170,6 +172,7 @@ steps:
   - id: shape-handoff
     builtin: handoff.validate
     with:
+      agent: shape
       path: "{{shapep.handoff}}"
 
   # The setup block repository setup applies, checked now and recorded by
@@ -210,6 +213,7 @@ steps:
   - id: architecture-handoff
     builtin: handoff.validate
     with:
+      agent: architecture
       path: "{{architecturep.handoff}}"
 
   # J8.6: the security baseline. A secret-scan hit stops the step until the
@@ -246,6 +250,7 @@ steps:
   - id: security-handoff
     builtin: handoff.validate
     with:
+      agent: security
       path: "{{securityp.handoff}}"
 
   # J8.7: the journeys, in setup mode: Done only writes the document, and
@@ -288,6 +293,7 @@ steps:
   - id: contracts-handoff
     builtin: handoff.validate
     with:
+      agent: contracts
       path: "{{contractsp.handoff}}"
 
   # J8.9: every contract document, the brief and the journeys included,
@@ -351,6 +357,7 @@ steps:
       - id: handoff
         builtin: handoff.validate
         with:
+          agent: plan
           path: "{{planp.handoff}}"
 
       - id: planned

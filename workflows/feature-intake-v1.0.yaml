@@ -141,6 +141,7 @@ steps:
       - id: handoff
         builtin: handoff.validate
         with:
+          agent: research
           path: "{{researchp.handoff}}"
 
       - id: research-done

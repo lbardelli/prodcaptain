@@ -17,6 +17,7 @@ import (
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/runlock"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/handoff"
 )
 
 // The statuses a run shows (journey J5.1). A parked run shows its park's
@@ -40,6 +41,9 @@ const (
 	// ActionAnswer answers the question it waits at (SA, Human input).
 	ActionApprove = "approve"
 	ActionAnswer  = "answer"
+	// ActionFixHandoff sends an invalid handoff a run is blocked at back to
+	// the agent step that wrote it (resume --fix-handoff, #175).
+	ActionFixHandoff = "fix_handoff"
 )
 
 // Info is what a run shows: its run.json, its status and the actions that
@@ -201,6 +205,9 @@ func describe(run Run, dir string, s observation) Info {
 		info.Status = Interrupted
 	}
 	info.Actions = actions(info.Status)
+	if _, ok := handoff.Pending(info.Park); ok && info.Status == string(model.ParkBlocked) {
+		info.Actions = append([]string{ActionFixHandoff}, info.Actions...)
+	}
 	return info
 }
 

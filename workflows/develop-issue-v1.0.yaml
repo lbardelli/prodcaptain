@@ -118,6 +118,7 @@ steps:
   - id: handoff
     builtin: handoff.validate
     with:
+      agent: implement
       path: "{{composed.handoff}}"
 
   - id: contract-implemented

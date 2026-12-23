@@ -53,22 +53,46 @@ const onboardStub = `case "$args" in
 esac
 `
 
+// handoffFromPrompt is an agent that knows the handoff only from its prompt
+// (#175), as on a project that isn't ProdCaptain: it writes the done example the
+// prompt shows, then checks it with the command the prompt gives, and records
+// that command's exit status in $stub/handoff-checks.
+const handoffFromPrompt = `printf '%s\n' "$args" | awk '/^A minimal valid done handoff:$/ {f=1; next} f && /^` + "```" + `json$/ {g=1; next} g && /^` + "```" + `$/ {exit} g' > "$handoff"
+check=$(printf '%s\n' "$args" | sed -n 's/^Before you end, check the handoff with exactly .\(.*\). from$/\1/p' | head -1)
+if [ -z "$check" ]; then echo none >> "$stub/handoff-checks"; else eval "$check" >> "$stub/handoff-check.log" 2>&1; echo $? >> "$stub/handoff-checks"; fi
+`
+
 // onboardingPhases makes the agents of an onboarding do their work: the
-// research headless, then the interactive steps.
+// research headless, then the interactive steps. Each writes the handoff its
+// prompt shows, with no schemas/ folder in the worktree.
 func (d delivery) onboardingPhases(t *testing.T) {
 	t.Helper()
-	d.phase(t, "implement", writeTo("Write the research document to", "# Research: the existing CLI")+handoffDone("Wrote the research.", "[]"))
-	d.phase(t, "onboard-project", onboardStub+handoffDone("Done.", "[]"))
-	d.phase(t, "security-baseline", writeTo("write the report to", "# Security baseline\n\nscanned_sha: base")+handoffDone("Wrote the report.", "[]"))
-	d.phase(t, "project-intake", writeTo("to", "# Brief: the existing CLI")+handoffDone("Wrote the brief.", "[]"))
+	d.phase(t, "implement", writeTo("Write the research document to", "# Research: the existing CLI")+handoffFromPrompt)
+	d.phase(t, "onboard-project", onboardStub+handoffFromPrompt)
+	d.phase(t, "security-baseline", writeTo("write the report to", "# Security baseline\n\nscanned_sha: base")+handoffFromPrompt)
+	d.phase(t, "project-intake", writeTo("to", "# Brief: the existing CLI")+handoffFromPrompt)
 	d.phase(t, "contract-doc-update", `out=$(printf '%s\n' "$args" | sed -n 's/.*Write the summary of what changed and why to \([^ ]*\)\.$/\1/p' | head -1)
 mkdir -p docs/adr "$(dirname "$out")"
 echo '# Architecture: the existing CLI' > docs/architecture.md
 echo '# ADR-001: one CLI' > docs/adr/ADR-001-one-cli.md
 echo '# Contract changes: drafted' > "$out"
-`+handoffDone("Drafted the contracts.", "[]"))
+`+handoffFromPrompt)
 	d.designer(t, `{"question": "Who uses the product?", "suggestions": ["Operator: runs the tool"], "draft": null}`)
 	d.gh.On(t, "issue view 9 --repo o/r", ghtest.Reply{Stdout: `{"number":9,"title":"Export as CSV","state":"OPEN"}`})
+}
+
+// handoffsFromPrompts checks that n agents wrote their handoff from their
+// prompt alone, each checked with the prompt's command, which passed, and
+// that every one passed the run's own check, on a worktree with no schemas/.
+func (d delivery) handoffsFromPrompts(t *testing.T, n int) {
+	t.Helper()
+	if got, want := d.recorded(t, "handoff-checks"), strings.Repeat("0\n", n); got != want {
+		log, _ := os.ReadFile(filepath.Join(d.stub, "handoff-check.log"))
+		t.Errorf("the agents' handoff checks exited %q; want %q\n%s", got, want, log)
+	}
+	if _, err := os.Stat(filepath.Join(d.worktree, "schemas")); !os.IsNotExist(err) {
+		t.Errorf("the worktree has a schemas/ folder: %v", err)
+	}
 }
 
 // nextActions are the next actions run r ended with, each as
@@ -162,6 +186,7 @@ func TestOnboarding(t *testing.T) {
 	if got := d.recorded(t, "phases"); got != phases {
 		t.Errorf("phases:\n%s\nwant:\n%s", got, phases)
 	}
+	d.handoffsFromPrompts(t, 6)
 	if got, want := nextActions(t, r), []string{`develop-issue {"issue":"9"}`, `doc-triage {}`, `feature-intake {"goal":"Approve the technology set"}`}; !slices.Equal(got, want) {
 		t.Errorf("next actions %v; want %v", got, want)
 	}
@@ -226,6 +251,7 @@ func TestOnboardingReassessesActiveProject(t *testing.T) {
 	if got := d.recorded(t, "phases"); got != phases {
 		t.Errorf("phases:\n%s\nwant:\n%s", got, phases)
 	}
+	d.handoffsFromPrompts(t, 4)
 	if after, _ := os.ReadFile(file); string(after) != string(before) {
 		t.Errorf("the reassessment changed the profile:\n%s\nwant:\n%s", after, before)
 	}
