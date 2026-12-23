@@ -240,7 +240,8 @@ func TestGateAndHomeFixtures(t *testing.T) {
 		t.Errorf("home waits on %d, and lists %d waiting", home.Waiting, len(home.Runs.Waiting))
 	}
 	for _, w := range home.Workflows {
-		if w.Title == "" || w.Start == "" || len(w.Readiness) == 0 || w.Readiness[0].ID != "project" {
+		// A setup workflow makes the profile, so its list has no project item.
+		if w.Title == "" || w.Start == "" || len(w.Readiness) == 0 || (w.Readiness[0].ID == "project") == w.Setup {
 			t.Errorf("workflow %s: title %q, start %q, readiness %+v", w.Name, w.Title, w.Start, w.Readiness)
 		}
 	}

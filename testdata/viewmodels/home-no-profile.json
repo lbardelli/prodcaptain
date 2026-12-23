@@ -41,19 +41,58 @@
     "workflows": [
       {
         "name": "project-inception",
-        "file": "",
-        "description": "Set up a project from scratch, from its brief to its first backlog (J8).",
-        "params": [],
-        "prerequisites": [],
+        "file": "workflows/project-inception-v1.0.yaml",
+        "description": "Start a project from scratch (J8), in a git checkout with at least one commit that no profile names, once the operator confirms that no product is built and there is no delivery history. profile.init writes the profile at lifecycle inception. Then, in SA order: the product brief (project-intake, interactive); the research and the project shape (headless, as the designer); the solution architecture and the security baseline (interactive); the journeys (journey-builder with setup=true); the contract documents (contract-doc-update, interactive), approved at the contracts gate, the setup's one approval; the plan and its independent review, within budgets.research; then inception.apply creates the labels and milestones the project shape names that the repository lacks, plan-to-issues publishes the first backlog with no pause, and profile.activate makes the profile active.",
+        "params": [
+          {
+            "name": "nothing_built_yet"
+          },
+          {
+            "name": "id",
+            "required": false
+          }
+        ],
+        "prerequisites": [
+          "platform",
+          "tool.git",
+          "tool.gh",
+          "project.new"
+        ],
         "checks": [
           {
-            "id": "workflow.shipped",
+            "id": "platform",
+            "status": "ok",
+            "summary": "macOS on Apple silicon (darwin/arm64)",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "status": "ok",
+            "summary": "git version 2.50.1 at /fixture/bin/git",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin/git",
+              "version": "git version 2.50.1"
+            }
+          },
+          {
+            "id": "tool.gh",
+            "status": "ok",
+            "summary": "gh version 2.107.0 at /fixture/bin/gh",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin/gh",
+              "version": "gh version 2.107.0"
+            }
+          },
+          {
+            "id": "project.new",
             "status": "problem",
-            "summary": "the project-inception workflow is not in this build",
+            "summary": "the checkout /fixture/new has no commit",
             "problems": [
               {
-                "message": "this build of ProdCaptain ships no project-inception workflow",
-                "fix": "install a build of ProdCaptain that ships it"
+                "message": "the checkout /fixture/new has no commit",
+                "fix": "commit once there, as with `git commit --allow-empty -m init`"
               }
             ]
           }
@@ -64,19 +103,37 @@
         "summary": "Sets up a project with nothing built yet: its brief, design and contracts, then its first backlog.",
         "readiness": [
           {
-            "id": "workflow.shipped",
-            "label": "This build ships the workflow",
+            "id": "platform",
+            "label": "This Mac can run ProdCaptain",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "label": "git is installed",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "tool.gh",
+            "label": "gh is installed",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "project.new",
+            "label": "This checkout is a new project",
             "status": "problem",
             "problems": [
               {
-                "message": "this build of ProdCaptain ships no project-inception workflow",
-                "fix": "install a build of ProdCaptain that ships it"
+                "message": "the checkout /fixture/new has no commit",
+                "fix": "commit once there, as with `git commit --allow-empty -m init`"
               }
             ]
           }
         ],
-        "start": "Not in this build",
-        "not_ready": "Not in this build",
+        "start": "Fix the checkout first",
+        "not_ready": "Checkout not ready",
         "setup": true
       },
       {

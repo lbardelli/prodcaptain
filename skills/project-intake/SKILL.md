@@ -28,8 +28,8 @@ Without a profile, or with no `brief` role, ask the user for the brief's path. N
 
 When a `FACTORY CONTRACT` block is present, it runs as an interactive `manual-step`. The block overrides the rest of this skill:
 
-- The workflow applies the greenfield preflight before this step; don't repeat the selection.
-- Take the brief path (the output path) and any notes files from the contract block and its input manifest.
+- The workflow applies the greenfield preflight before this step; don't repeat the selection or run the guard. In project inception, the operator confirmed it in the New project launch form, and ProdCaptain recorded it.
+- Take the brief path (the output path) and any notes files from the contract block, its input manifest and its arguments.
 - Interview the operator in the session, as natively.
 - Run no `git` or `gh` writes.
 

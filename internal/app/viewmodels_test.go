@@ -948,12 +948,22 @@ func TestHomeWithoutProfile(t *testing.T) {
 	var cards []string
 	for _, w := range v.Workflows {
 		cards = append(cards, w.Name+":"+w.Title)
-		if w.Ready || len(w.Actions) != 0 || !w.Setup || w.Start != "Not in this build" {
-			t.Errorf("setup card %s = %+v; want a setup card that says it is not in this build", w.Name, w)
+		var items []string
+		for _, r := range w.Readiness {
+			items = append(items, r.ID)
 		}
 		// A setup workflow makes the profile, so it doesn't wait for one.
-		if len(w.Readiness) == 0 || w.Readiness[0].ID != "workflow.shipped" {
-			t.Errorf("setup card %s readiness = %+v; want only whether the build ships it", w.Name, w.Readiness)
+		switch {
+		case !w.Setup || slices.Contains(items, "project"):
+			t.Errorf("setup card %s = %+v; want a setup card that needs no profile", w.Name, w)
+		case w.Name == "project-inception":
+			// New project ships: it waits only for its prerequisites, this
+			// checkout's being a new project with a commit among them (J8.1).
+			if !slices.Equal(items, []string{"platform", "tool.git", "tool.gh", doctor.NewProjectCheck}) || w.Start == "Not in this build" {
+				t.Errorf("New project = %+v; want it shipped, waiting for its prerequisites", w)
+			}
+		case w.Ready || len(w.Actions) != 0 || w.Start != "Not in this build" || !slices.Equal(items, []string{"workflow.shipped"}):
+			t.Errorf("setup card %s = %+v; want a setup card that says it is not in this build", w.Name, w)
 		}
 	}
 	if want := []string{"project-inception:New project", "onboard-project:Onboard existing project"}; !slices.Equal(cards, want) {

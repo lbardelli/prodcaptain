@@ -90,6 +90,10 @@ type Check struct {
 	// RunOnly marks a check that only a run needs, such as a clean worktree:
 	// preflight.run runs it when asked, and doctor never does.
 	RunOnly bool
+	// PrerequisiteOnly marks a check that only a workflow's prerequisites
+	// run, such as New project's: doctor never does, as its finding says
+	// nothing about the machine or the project's health.
+	PrerequisiteOnly bool
 	// UsesHome marks a check that reads or writes under ProdCaptain's home.
 	// When the home check finds a problem, doctor doesn't run it (P5).
 	UsesHome bool
@@ -126,12 +130,12 @@ func (r *Registry) Lookup(id string) (Check, bool) {
 	return Check{}, false
 }
 
-// IDs lists the registered check IDs, in order. Run-only checks are listed
-// only when withRunOnly is set.
+// IDs lists the registered check IDs, in order. Without withRunOnly, it
+// lists the checks doctor runs: neither run-only nor prerequisite-only ones.
 func (r *Registry) IDs(withRunOnly bool) []string {
 	var ids []string
 	for _, c := range r.checks {
-		if withRunOnly || !c.RunOnly {
+		if withRunOnly || (!c.RunOnly && !c.PrerequisiteOnly) {
 			ids = append(ids, c.ID)
 		}
 	}
@@ -192,7 +196,13 @@ func (r *Registry) CheckPrerequisites(ids []string) error {
 		c, ok := r.Lookup(id)
 		switch {
 		case !ok:
-			return fmt.Errorf("prerequisites: there is no check %q; a prerequisite is one of %s", id, strings.Join(r.IDs(false), ", "))
+			var can []string
+			for _, c := range r.checks {
+				if !c.RunOnly {
+					can = append(can, c.ID)
+				}
+			}
+			return fmt.Errorf("prerequisites: there is no check %q; a prerequisite is one of %s", id, strings.Join(can, ", "))
 		case c.RunOnly:
 			return fmt.Errorf("prerequisites: only a run can run the check %q: list it in the workflow's %s step instead", id, PreflightName)
 		}
@@ -213,7 +223,7 @@ func (r *Registry) Doctor(ctx context.Context, e Env) Report {
 	var results []Result
 	for _, c := range r.checks {
 		switch {
-		case c.RunOnly:
+		case c.RunOnly || c.PrerequisiteOnly:
 		case c.ID == HomeCheck:
 			results = append(results, *home)
 		case c.UsesHome && home != nil && home.Status == StatusProblem:
@@ -270,6 +280,7 @@ func newDefault() *Registry {
 	r.Add(Check{ID: NewerReleaseCheck, UsesHome: true, NotRun: newerReleaseNotRun, Run: checkNewerRelease})
 	r.Add(Check{ID: AccountsCheck, UsesHome: true, Run: checkAccounts})
 	r.Add(Check{ID: SignInCheck, UsesHome: true, Run: checkSignIns})
+	r.Add(Check{ID: NewProjectCheck, UsesHome: true, PrerequisiteOnly: true, Run: checkNewProject})
 	r.Add(Check{ID: "worktree.clean", RunOnly: true, Run: checkCleanWorktree})
 	r.Add(Check{ID: RequiredChecksCheck, RunOnly: true, Run: checkRequiredChecks})
 	r.Add(Check{ID: ContractsCheck, RunOnly: true, Run: checkContracts})

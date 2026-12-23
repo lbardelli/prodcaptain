@@ -59,6 +59,11 @@ const (
 	EntryArchitecture = "architecture"
 )
 
+// EntryInception marks the design record project inception writes with
+// Save (J8.10): its plan reviews run design.plan_input, design.plan and
+// design.review from the product brief, never design.start.
+const EntryInception = "inception"
+
 // paths are the intake paths each entry designs.
 var paths = map[string]string{EntryStandard: intake.PathStandardDesign, EntryArchitecture: intake.PathArchitecture}
 
@@ -136,6 +141,15 @@ type State struct {
 	Reviews []Review `json:"reviews"`
 	// Exhausted is set once every review the budget allows found Blockers.
 	Exhausted bool `json:"exhausted"`
+	// PlanInputs are the other documents every plan turn works from, such as
+	// inception's project shape and security report.
+	PlanInputs []string `json:"plan_inputs,omitempty"`
+}
+
+// Save writes the run's design record, which the plan reviews read: project
+// inception writes one for its product brief (EntryInception).
+func Save(runDir string, s State) error {
+	return stateio.WriteJSONDurable(filepath.Join(runDir, Dir, StateFile), s)
 }
 
 // Review is one turn's plan review: the plan's sha256 it reviewed, and its
@@ -267,7 +281,7 @@ func folder(dir, def string) string {
 
 func (r *run) statePath() string { return filepath.Join(r.in.RunDir, Dir, StateFile) }
 
-func (r *run) save(s State) error { return stateio.WriteJSONDurable(r.statePath(), s) }
+func (r *run) save(s State) error { return Save(r.in.RunDir, s) }
 
 // state is the run's design record, which design.start writes.
 func (r *run) state() (State, error) {
@@ -455,14 +469,23 @@ func (r *run) manifestRef(s State) (string, error) {
 // planBase are the files every plan turn works from.
 func (r *run) planBase(s State) []string {
 	list := []string{s.Brief}
-	if r.exists(s.BriefMD) {
+	if s.BriefMD != "" && r.exists(s.BriefMD) {
 		list = append(list, s.BriefMD)
 	}
 	list = append(list, s.Manifest, s.Contracts, s.Research)
 	if s.Architecture != "" {
 		list = append(list, s.Architecture)
 	}
-	return list
+	return append(list, s.PlanInputs...)
+}
+
+// briefKind names the brief the plan is written for: inception's product
+// brief, or feature intake's feature brief.
+func briefKind(s State) string {
+	if s.Entry == EntryInception {
+		return "product brief"
+	}
+	return "feature brief"
 }
 
 // planInput is design.plan_input (J2.7), at the turn of the plan reviews.
@@ -482,7 +505,7 @@ func (r *run) planInput() (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	inputs := r.planBase(s)
-	args := "Write the implementation plan for the feature brief " + s.Brief + " to " + s.Plan + ", and no other file. Its frontmatter cites the approved contract manifest: contract_manifest: " + ref + "."
+	args := "Write the implementation plan for the " + briefKind(s) + " " + s.Brief + " to " + s.Plan + ", and no other file. Its frontmatter cites the approved contract manifest: contract_manifest: " + ref + "."
 	if turn > 0 && r.exists(s.Plan) && r.exists(s.Review) {
 		inputs = append(inputs, s.Plan, s.Review)
 		args = "Revise the implementation plan " + s.Plan + ", and no other file, to resolve every Blocker of its review " + s.Review +

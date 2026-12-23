@@ -293,6 +293,10 @@ func (a *app) runStart(home string, f runFlags) (any, error) {
 		params[name] = value
 	}
 	spec, err := a.runSpec(home, "")
+	if missing := (*Error)(nil); errors.As(err, &missing) && missing.Kind == KindProfileNotFound && isSetup(f.words[0]) {
+		// A setup workflow makes the profile: profile.init is its first step.
+		spec, err = a.setupSpec(home, "", params["id"])
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -337,6 +341,10 @@ func (a *app) rerun(home, dir string, launch runs.LaunchOptions) (runs.Info, err
 		return runs.Info{}, err
 	}
 	spec, err := a.runSpec(home, old.Project)
+	if missing := (*Error)(nil); errors.As(err, &missing) && missing.Kind == KindProfileNotFound && isSetup(old.Workflow) {
+		// The setup run it re-runs stopped before its profile.init.
+		spec, err = a.setupSpec(home, old.Worktree, old.Project)
+	}
 	if err != nil {
 		return runs.Info{}, err
 	}
@@ -365,21 +373,48 @@ func (a *app) runSpec(home, id string) (runs.Spec, error) {
 	if err != nil {
 		return runs.Spec{}, profileError(err)
 	}
+	return a.specFor(home, p.ID, p.Worktree, p.Layer, p.Doc)
+}
+
+// setupSpec is what a setup run starts from in a checkout no profile names
+// yet (J8.2, J1b.2): the checkout at worktree, else the current one, as the
+// project id, else profile.DefaultID's, and the settings alone as its pins.
+// profile.init then writes the profile under that id.
+func (a *app) setupSpec(home, worktree, id string) (runs.Spec, error) {
+	if worktree == "" {
+		top, err := profile.Toplevel(a.env.dir)
+		if err != nil {
+			return runs.Spec{}, errf(KindInvalidInput, "the current folder is not in a git checkout: run prodcaptain run in the project's checkout")
+		}
+		worktree = top
+	}
+	if id == "" {
+		id = profile.DefaultID(worktree)
+	}
+	if !profile.ValidID(id) {
+		return runs.Spec{}, errf(KindInvalidInput, "the project id %q is not 1 to 63 lower-case letters, digits and hyphens: give one with id=<project id>", id)
+	}
+	return a.specFor(home, id, worktree, profile.Layer{}, nil)
+}
+
+// specFor is a new run's spec for the project id in worktree, its profile's
+// layer and document merged with the settings into the run's pins.
+func (a *app) specFor(home, id, worktree string, layer profile.Layer, doc []byte) (runs.Spec, error) {
 	settings, err := profile.LoadSettings(home)
 	if err != nil {
 		return runs.Spec{}, profileError(err)
 	}
-	resolved, err := profile.Resolve(profile.Layer{}, p.Layer, settings)
+	resolved, err := profile.Resolve(profile.Layer{}, layer, settings)
 	if err != nil {
 		return runs.Spec{}, profileError(err)
 	}
-	pins := profile.NewPins(resolved, p.Doc)
+	pins := profile.NewPins(resolved, doc)
 	pins.CLIs = a.resolveCLIs()
 	if pins.Accounts, err = a.accountPins(home, pins.CLIs); err != nil {
 		return runs.Spec{}, profileError(err)
 	}
 	return runs.Spec{
-		Home: home, Content: a.env.content, Project: p.ID, Worktree: p.Worktree,
+		Home: home, Content: a.env.content, Project: id, Worktree: worktree,
 		Pins: pins, Version: binaryVersion(), Commit: binaryCommit(),
 		Prerequisites: a.prerequisites(home),
 	}, nil

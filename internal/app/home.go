@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"prodcaptain/internal/doctor"
+	"prodcaptain/internal/factory/inception"
 	"prodcaptain/internal/factory/intake"
 	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/factory/review"
@@ -323,7 +324,8 @@ func (a *app) homeWorkflows(home, worktree string, hasProject, withSignIns bool)
 	}
 	out := make([]homeWorkflow, 0, len(list))
 	for _, w := range list {
-		hw := homeWorkflow{Workflow: w, Checks: []doctor.Result{}, Ready: hasProject, Actions: []action{}}
+		// A setup workflow makes the profile, so it needs none to start.
+		hw := homeWorkflow{Workflow: w, Checks: []doctor.Result{}, Ready: hasProject || isSetup(w.Name), Actions: []action{}}
 		for _, id := range w.Prerequisites {
 			r := results[id]
 			hw.Checks = append(hw.Checks, r)
@@ -346,6 +348,12 @@ func (a *app) homeWorkflows(home, worktree string, hasProject, withSignIns bool)
 				case "path":
 					if w.Name == featureIntake {
 						param.Choices = intake.Presets
+					}
+				case "nothing_built_yet":
+					// The operator's confirmation that no product is built and
+					// there is no delivery history (J8.1).
+					if w.Name == projectInception {
+						param.Choices = []string{inception.Confirmed}
 					}
 				}
 				run.Params = append(run.Params, param)
@@ -493,6 +501,9 @@ var readiness = map[string]struct{ label, start, mark string }{
 	doctor.GHAuthCheck: {"GitHub is connected", "Connect GitHub first", "Needs GitHub"},
 	doctor.SignInCheck: {"Your agent accounts are signed in", "Sign in first", "Needs a sign-in"},
 	"profiles":         {"Project profiles are valid", "Fix the profiles first", "Needs setup"},
+	// New project's prerequisite (J8.1): a checkout with a commit and no
+	// profile.
+	doctor.NewProjectCheck: {"This checkout is a new project", "Fix the checkout first", "Checkout not ready"},
 	// Every card of a workflow this build doesn't ship (unshippedCard): Feature
 	// intake's and the setup cards.
 	"workflow.shipped": {"This build ships the workflow", "Not in this build", "Not in this build"},
