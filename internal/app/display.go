@@ -267,7 +267,7 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 			return approveStep(info, f, reason)
 		}
 		if f.approved {
-			line := "The contract documents it was blocked on are approved now. Resume checks its contracts again."
+			line := "None of the contract documents it was blocked on needs approval any more: each is approved, gone, or no longer a contract document. Resume checks its contracts again."
 			if other := otherActions(info); len(other) > 0 {
 				line += " It still needs you to " + strings.Join(other, "; ") + "."
 			}
@@ -353,6 +353,20 @@ func otherActions(info runs.Info) []string {
 	return other
 }
 
+// continuesRun tells whether approving at the gate of lead, the run that
+// already approves documents the run info is blocked on, continues info by
+// itself: only an approve-contracts run for info does (contract.continue).
+// With no lead, the approval Go offers is that run.
+func continuesRun(info runs.Info, lead *runs.Info) bool {
+	return lead == nil || lead.Workflow == approveContracts && lead.Params["for"] == info.ID
+}
+
+// withoutLead are the actions other, less any that names lead's status:
+// the run's next action names lead itself.
+func withoutLead(other []string, lead *runs.Info) []string {
+	return slices.DeleteFunc(other, func(a string) bool { return strings.Contains(a, "`prodcaptain status "+lead.ID+"`") })
+}
+
 // approveStep is the next step of a run blocked on contract documents an
 // approval resolves (J11.3): Review and approve n documents, which starts an
 // approve-contracts run for it, in place of Resume; or the gate of the run
@@ -371,9 +385,9 @@ func approveStep(info runs.Info, f runFacts, reason string) nextStep {
 	// checks again. A run that waits for that review names it in its next
 	// action, which the line gives in place of the other blockers'.
 	lead := f.lead
-	continues := lead == nil || lead.Workflow == approveContracts && lead.Params["for"] == info.ID
+	continues := continuesRun(info, lead)
 	if lead != nil {
-		other = slices.DeleteFunc(other, func(a string) bool { return strings.Contains(a, "`prodcaptain status "+lead.ID+"`") })
+		other = withoutLead(other, lead)
 	}
 	after := " Once you approve them, the run continues on its own."
 	switch {

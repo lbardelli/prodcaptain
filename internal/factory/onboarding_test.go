@@ -386,12 +386,33 @@ func TestOnboardingHandoffApprovesCitedContracts(t *testing.T) {
 	review := d.result(t, "run", "approve-contracts", "documents=docs/adr/ADR-001-go.md", "--wait")
 	want(t, review, string(model.ParkApproval), "gate", "", "prodcaptain approve")
 	r := reassess()
-	want(t, r, string(model.ParkBlocked), "cited/check", "run "+review.ID+" already waits at a contracts gate that lists docs/adr/ADR-001-go.md",
-		"`prodcaptain status "+review.ID+"`")
+	want(t, r, string(model.ParkBlocked), "cited/check", "docs/adr/ADR-001-go.md is not approved at its current revision", "")
 	if _, ok, _ := onboarding.ReadNext(r.Dir); ok {
 		t.Error("the run offered its next actions while another run approves the cited ADR")
 	}
+	// The next action follows that review while it waits, and not after
+	// (R2-1).
+	if out := d.prodcaptain(t, "status", r.ID); !strings.Contains(out, "`prodcaptain status "+review.ID+"`") || strings.Contains(out, "for="+r.ID) {
+		t.Errorf("prodcaptain status %s while %s waits:\n%s\nwant that review as the next action", r.ID, review.ID, out)
+	}
 	d.prodcaptain(t, "abandon", review.ID)
+	if out := d.prodcaptain(t, "status", r.ID); strings.Contains(out, review.ID) || !strings.Contains(out, "`prodcaptain run approve-contracts for="+r.ID+"`") {
+		t.Errorf("prodcaptain status %s once %s is abandoned:\n%s\nwant this run's approval as the next action, and no abandoned run", r.ID, review.ID, out)
+	}
+	var screen struct {
+		Result struct {
+			NextStep struct {
+				Line string `json:"line"`
+				Main struct {
+					ID string `json:"id"`
+				} `json:"main"`
+			} `json:"next_step"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(d.prodcaptain(t, "status", r.ID, "--graph", "--json")), &screen); err != nil || screen.Result.NextStep.Main.ID != "approve_contracts" ||
+		strings.Contains(screen.Result.NextStep.Line, review.ID) {
+		t.Errorf("the Run screen's next step once %s is abandoned: %+v (%v); want Review and approve, naming no abandoned run", review.ID, screen.Result.NextStep, err)
+	}
 	r = d.result(t, "resume", r.ID, "--wait")
 	want(t, r, string(model.ParkApproval), "cited/approval/gate", "", "prodcaptain approve")
 	listed, sum := gateDocs(t, r)

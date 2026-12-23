@@ -385,7 +385,7 @@ func TestApproveForBlockedRun(t *testing.T) {
 		}
 	}
 	says(t, "for=run-1 once its documents are approved", y.run(t, ManifestName, "chosen", "true", "for", "run-1"), steps.StatusFailed,
-		"approved at their current revision", "`prodcaptain resume run-1`")
+		"needs approval any more", "`prodcaptain resume run-1`")
 
 	// contract.continue with no run, and for a run no longer blocked on
 	// approvals, does nothing and says so.

@@ -181,7 +181,7 @@ func (a *app) refuseApproveContracts(home string, p *profile.Profile, params map
 		// gate, is neither approved again nor looked for in other gates.
 		chosen = contract.Pending(recorded, docs)
 		if len(chosen) == 0 {
-			return refuse("prodcaptain resume "+blocked, "the contract documents run %s is blocked on are approved at their current revision", blocked)
+			return refuse("prodcaptain resume "+blocked, "none of the contract documents run %s is blocked on needs approval any more: each is approved, gone, or no longer a contract document", blocked)
 		}
 	default:
 		for _, d := range docs {

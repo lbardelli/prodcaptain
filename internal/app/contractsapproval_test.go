@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -583,6 +584,10 @@ func TestBlockedRunAfterApprovalElsewhere(t *testing.T) {
 		if s.Main == nil || s.Main.ID != mainOpenGate || s.Main.RunID != review || !strings.Contains(s.Line, "then resume this run") || strings.Contains(s.Line, "continues on its own") {
 			t.Errorf("while %s reviews the ADR: %+v; want Open the review, and Resume after it", review, s)
 		}
+		// The CLI's next action says the same (R2-1).
+		if out := w.text(t, "status", id); !strings.Contains(out, "`prodcaptain status "+review+"`), then `prodcaptain resume "+id+"`") || strings.Contains(out, "for="+id) {
+			t.Errorf("prodcaptain status %s while %s reviews the ADR:\n%s\nwant that review, then Resume, as the next action", id, review, out)
+		}
 	})
 	if m := w.mainOf(t, id); m == nil || m.ID != mainApprove || m.Label != "Review and approve 1 document" {
 		t.Errorf("with the ADR approved elsewhere: main %+v; want Review and approve 1 document", m)
@@ -624,5 +629,25 @@ func TestBlockedRunAfterApprovalElsewhere(t *testing.T) {
 	}
 	if r := w.call(t, forRun...); r.Error == nil || r.Error.Next != "prodcaptain resume "+id || r.RunID != "" {
 		t.Errorf("%v once approved: %+v (run %q); want it refused, with Resume next", forRun, r.Error, r.RunID)
+	}
+}
+
+// R2-2: a run blocked on an ADR deleted since needs no approval of it, and
+// says so truly: Resume, with no claim that the ADR is approved, on its
+// screen and in the refusal of its approval.
+//
+// Not parallel, as TestBlockedRunAfterApprovalElsewhere.
+func TestBlockedRunOnDeletedDocument(t *testing.T) {
+	w := newApproveWorld(t, profile.LifecycleActive)
+	t.Setenv("PRODCAPTAIN_HOME", w.vars["PRODCAPTAIN_HOME"])
+	id := w.blockedOn(t, oldADR)
+	if err := os.Remove(filepath.Join(w.repo, filepath.FromSlash(oldADR))); err != nil {
+		t.Fatal(err)
+	}
+	if s := w.stepOf(t, id); s.Main == nil || s.Main.ID != runs.ActionResume || strings.Contains(s.Line, "approved now") || !strings.Contains(s.Line, "gone") {
+		t.Errorf("blocked on a deleted ADR: %+v; want Resume, saying it may be gone, not that it is approved", s)
+	}
+	if r := w.call(t, "run", approveContracts, "for="+id); r.Error == nil || r.Error.Next != "prodcaptain resume "+id || strings.Contains(r.Error.Message, "are approved") || !strings.Contains(r.Error.Message, "gone") {
+		t.Errorf("approve-contracts for=%s: %+v; want it refused with Resume next, saying it may be gone, not that it is approved", id, r.Error)
 	}
 }

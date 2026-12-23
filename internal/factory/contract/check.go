@@ -205,8 +205,9 @@ type CheckOutput struct {
 // documents, their paths separated by commas, for the gate that follows.
 // The other blockers are left to the run that delivers the issue. It parks
 // only when another run of the project already approves one of those
-// documents (ApprovalRunFor): blocked, with that run as the next action, so
-// no second gate lists it (J11.2); a resume checks again.
+// documents (ApprovalRunFor): blocked on them, with no second gate listing
+// them (J11.2), so that Go leads to that run while it approves them; a
+// resume checks again.
 //
 // It writes <run>/contract.json (CheckOutput). Captures: refs, the number of
 // contracts the issue cites.
@@ -291,16 +292,22 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 		// The hand-off's check (J1b.8): it names the documents an approval
 		// resolves, for the gate that follows, unless another run already
 		// approves one of them.
-		lead, doc, err := r.underWay(out.Approve)
+		under, err := r.underWay(out.Approve)
 		if err != nil {
 			return steps.Result{}, err
 		}
-		if lead != nil {
-			reason := fmt.Sprintf("run %s already waits at a contracts gate that lists %s", lead.ID, doc)
-			if lead.Workflow == ApproveWorkflow && lead.Status != string(model.ParkApproval) {
-				reason = fmt.Sprintf("run %s, which approves %s, is %s", lead.ID, doc, lead.Status)
+		if under {
+			// Parked as on any blocker an approval resolves, with no run
+			// named in it: Go names the run that already approves a
+			// document while it does (J11.2), and this run's approval once
+			// it doesn't.
+			var reasons []string
+			for _, b := range blockers {
+				if b.Approve != "" {
+					reasons = append(reasons, b.Reason)
+				}
 			}
-			res.Outcome = r.blocked([]string{reason}, []string{"approve it there (`prodcaptain status " + lead.ID + "`)"})
+			res.Outcome = steps.Blocked(strings.Join(reasons, "; "), ApproveNext(r.in.RunID()))
 			out.Blocked = &Blocker{Reason: res.Outcome.Reason, Next: res.Outcome.Next}
 			return res, stateio.WriteJSONDurable(filepath.Join(r.in.RunDir, CheckFile), out)
 		}
@@ -324,16 +331,15 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 	return res, nil
 }
 
-// underWay is the newest run of the project, this one aside, that already
-// approves one of docs (ApprovalRunFor), with that document; nil when none
-// does.
-func (r *run) underWay(docs []string) (*runs.Info, string, error) {
+// underWay tells whether a run of the project, this one aside, already
+// approves one of docs (ApprovalRunFor).
+func (r *run) underWay(docs []string) (bool, error) {
 	if len(docs) == 0 {
-		return nil, "", nil
+		return false, nil
 	}
 	all, err := runs.List(r.home)
 	if err != nil {
-		return nil, "", err
+		return false, err
 	}
 	var mine []runs.Info
 	for _, x := range all {
@@ -342,11 +348,11 @@ func (r *run) underWay(docs []string) (*runs.Info, string, error) {
 		}
 	}
 	for _, d := range docs {
-		if lead := ApprovalRunFor(mine, d); lead != nil {
-			return lead, d, nil
+		if ApprovalRunFor(mine, d) != nil {
+			return true, nil
 		}
 	}
-	return nil, "", nil
+	return false, nil
 }
 
 // blockedOn is the outcome that parks the run on blockers: each reason, and

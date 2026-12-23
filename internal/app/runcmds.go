@@ -717,19 +717,37 @@ func (a *app) report(i runs.Info) {
 	}
 }
 
-// parkNext is the next action a parked run prints. For a run blocked on
-// contract documents that were all approved since, at another gate, it is
-// Resume in place of their approval, which would now be refused (J11.3).
+// parkNext is the next action a parked run prints, as its main action in
+// the app gives it (J11.2, J11.3). For a run blocked on contract documents:
+// with none that still needs approval, Resume, in place of an approval that
+// would now be refused; while another run already approves one of them,
+// that run's gate, then a resume unless that run continues this one; else
+// the approval for this run.
 func (a *app) parkNext(i runs.Info) string {
 	next := i.Park.Next
-	if len(approvable(i)) == 0 || len(a.pendingApprovals(i)) > 0 {
+	if len(approvable(i)) == 0 {
 		return next
 	}
-	resume := "resume it with `prodcaptain resume " + i.ID + "`, which checks its contracts again"
-	if other := otherActions(i); len(other) > 0 {
-		return strings.Join(append(other, resume), "; ")
+	other := otherActions(i)
+	pending := a.pendingApprovals(i)
+	if len(pending) == 0 {
+		return strings.Join(append(other, "resume it with `prodcaptain resume "+i.ID+"`, which checks its contracts again"), "; ")
 	}
-	return resume
+	var all []runs.Info
+	if home, err := a.home(); err == nil {
+		all, _ = runs.List(home)
+	}
+	lead := leadOf(i, pending, all)
+	if lead == nil {
+		return next
+	}
+	there := "approve them at the gate of run " + lead.ID + " (`prodcaptain status " + lead.ID + "`)"
+	if continuesRun(i, lead) {
+		there += ", which then continues this run"
+	} else {
+		there += ", then `prodcaptain resume " + i.ID + "`"
+	}
+	return strings.Join(append([]string{there}, withoutLead(other, lead)...), "; ")
 }
 
 func atStep(i runs.Info) string {

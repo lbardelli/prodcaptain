@@ -184,7 +184,7 @@ func (r *run) blocking(ctx context.Context, id string) ([]string, error) {
 	}
 	docs = Pending(docs, ReadDocuments(ctx, r.git, r.schemas, ApprovalsDir(r.home, r.profile.ID), r.in.ProjectRoot, r.project))
 	if len(docs) == 0 {
-		return nil, r.refuse("resume it with `prodcaptain resume "+id+"`, which checks its contracts again", "the contract documents run %s is blocked on are approved at their current revision", id)
+		return nil, r.refuse("resume it with `prodcaptain resume "+id+"`, which checks its contracts again", "none of the contract documents run %s is blocked on needs approval any more: each is approved, gone, or no longer a contract document", id)
 	}
 	return docs, nil
 }
