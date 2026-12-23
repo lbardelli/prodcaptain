@@ -3,9 +3,12 @@
 // (inception.go at a903784), with these differences:
 //
 //   - The run starts in a checkout no profile names: inception.check checks
-//     New project's prerequisites and the operator's confirmation, then
-//     profile.init writes the profile, and inception.start records the
-//     greenfield selection the inception skills' guard reads.
+//     New project's prerequisites and the operator's confirmation and, once
+//     both hold, records the greenfield selection the inception skills'
+//     guard reads, before profile.init writes the profile. So a run that
+//     stops after profile.init leaves a profile New project still takes.
+//     inception.start writes the record again only when the guard doesn't
+//     pass.
 //   - There is one gate, the contracts gate (P24). OldFactory's preview gate of the
 //     repository setup is gone: inception.check_shape validates the project
 //     shape's setup block once its step ends and records its sha256, and
@@ -356,11 +359,12 @@ func (r *run) state() (State, error) {
 
 // start is inception.start, after profile.init and the run's claim. It
 // needs the profile at lifecycle inception with its brief and user_journey
-// roles and a GitHub repository and base branch. It records the operator's
-// greenfield selection in the worktree's guard.SelectionRecord, which the
-// inception skills' guard reads, with .factory/ ignored through the
-// repository's info/exclude; records HEAD as the inception's base; and names
-// the outputs, each at the first free name:
+// roles and a GitHub repository and base branch. The operator's greenfield
+// selection, in the worktree's guard.SelectionRecord, which the inception
+// skills' guard reads, is normally there already, from inception.check:
+// start writes it, with .factory/ ignored through the repository's
+// info/exclude, only when the guard doesn't pass. It records HEAD as the
+// inception's base, and names the outputs, each at the first free name:
 //
 //   - research: <research_dir>/<date>-<id>-greenfield.md;
 //   - shape: <architecture_dir>/<date>-<id>-project-shape.md;

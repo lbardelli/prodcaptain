@@ -31,6 +31,9 @@ params:
 # reviewer and the drafters only read.
 steps:
   # J8.1: New project's prerequisites, and the operator's confirmation.
+  # Once both hold, the greenfield selection is recorded here, before
+  # profile.init writes the profile, so a run that stops after it can run
+  # again.
   - id: prerequisites
     builtin: inception.check
     with:
@@ -58,8 +61,8 @@ steps:
   - id: pins
     builtin: pin.verify
 
-  # The greenfield selection, HEAD as the inception's base, and the
-  # outputs' paths.
+  # HEAD as the inception's base, and the outputs' paths. The greenfield
+  # selection is written again only when its guard doesn't pass.
   - id: start
     builtin: inception.start
     capture: inception
