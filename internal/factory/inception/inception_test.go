@@ -500,6 +500,39 @@ func TestStoppedNewProjectRunsAgain(t *testing.T) {
 	}
 }
 
+// The selection record stays out of git as the step's own git environment
+// judges it: a global excludes file there that ignores .factory/ already
+// adds no line to info/exclude, and without one the line is added.
+func TestSelectionIgnoredWithStepGitEnv(t *testing.T) {
+	t.Parallel()
+	for name, globallyIgnored := range map[string]bool{"ignored globally": true, "not ignored": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			worktree, _, i := bare(t)
+			env := i.Env
+			if globallyIgnored {
+				dir := t.TempDir()
+				writeFile(t, filepath.Join(dir, "ignore"), ".factory/\n")
+				writeFile(t, filepath.Join(dir, "config"), "[core]\n\texcludesFile = "+filepath.Join(dir, "ignore")+"\n")
+				env = append(env, "GIT_CONFIG_GLOBAL="+filepath.Join(dir, "config")) // the last one wins
+				i.Env = env
+			}
+			if o := check(t, i, worktree, Confirmed); o.Status != steps.StatusOK {
+				t.Fatalf("check: %+v", o)
+			}
+			exclude, _ := os.ReadFile(filepath.Join(worktree, ".git", "info", "exclude"))
+			if added := strings.Contains(string(exclude), ".factory/"); added == globallyIgnored {
+				t.Errorf("info/exclude %q: added .factory/ = %v; want %v", exclude, added, !globallyIgnored)
+			}
+			status := exec.Command("git", "status", "--porcelain", "--untracked-files=all")
+			status.Dir, status.Env = worktree, env
+			if out, err := status.Output(); err != nil || len(out) > 0 {
+				t.Errorf("git status in the step's environment: %q (%v); want the record ignored", out, err)
+			}
+		})
+	}
+}
+
 // J8 trigger: missing documents alone never send a project to inception. A
 // checkout whose profile maps no document that exists is refused by New
 // project, in the run and in its prerequisite, and pointed to Onboard

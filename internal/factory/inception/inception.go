@@ -29,7 +29,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -504,9 +503,8 @@ func writeSelection(ctx context.Context, env []string, root, id, startingCommit,
 // ignoreFactoryDir has git ignore .factory/, where the selection record is,
 // through the repository's info/exclude, so it never shows as a change.
 func ignoreFactoryDir(ctx context.Context, repo gitx.Repo) error {
-	ignored := exec.CommandContext(ctx, "git", "check-ignore", "-q", "--no-index", ".factory/") // #nosec G204 -- fixed arguments
-	ignored.Dir = repo.Dir
-	if ignored.Run() == nil {
+	// Judged with the step's git environment, as every other git call here.
+	if _, err := repo.Run(ctx, "check-ignore", "-q", "--no-index", ".factory/"); err == nil {
 		return nil
 	}
 	common, err := repo.Run(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir")

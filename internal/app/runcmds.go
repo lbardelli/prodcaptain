@@ -379,7 +379,8 @@ func (a *app) runSpec(home, id string) (runs.Spec, error) {
 // setupSpec is what a setup run starts from in a checkout no profile names
 // yet (J8.2, J1b.2): the checkout at worktree, else the current one, as the
 // project id, else profile.DefaultID's, and the settings alone as its pins.
-// profile.init then writes the profile under that id.
+// profile.init then writes the profile under that id, which no profile may
+// hold yet.
 func (a *app) setupSpec(home, worktree, id string) (runs.Spec, error) {
 	if worktree == "" {
 		top, err := profile.Toplevel(a.env.dir)
@@ -393,6 +394,14 @@ func (a *app) setupSpec(home, worktree, id string) (runs.Spec, error) {
 	}
 	if !profile.ValidID(id) {
 		return runs.Spec{}, errf(KindInvalidInput, "the project id %q is not 1 to 63 lower-case letters, digits and hyphens: give one with id=<project id>", id)
+	}
+	// An id another profile holds would file the run under that project,
+	// whose Home would show it, and profile.init would refuse it anyway.
+	switch other, err := profile.Load(home, id); {
+	case err == nil:
+		return runs.Spec{}, errf(KindInvalidInput, "the project id %q is the profile of the checkout %s: give this project another with id=<project id>", id, other.Worktree)
+	case !errors.Is(err, fs.ErrNotExist):
+		return runs.Spec{}, errf(KindInvalidInput, "the project id %q has a profile that can't be read (%v): give this project another with id=<project id>", id, err)
 	}
 	return a.specFor(home, id, worktree, profile.Layer{}, nil)
 }

@@ -223,6 +223,23 @@ func TestNewProjectRunNeedsConfirmation(t *testing.T) {
 	if !strings.Contains(out, "project.new") || !strings.Contains(out, "Onboard existing project") {
 		t.Errorf("New project in a checkout a profile names: %s; want refused by project.new, pointing to onboarding", out)
 	}
+
+	// An id another checkout's profile holds is refused before any run
+	// exists: the run would be that project's, on its Home, not this one's.
+	home := d.envValue("PRODCAPTAIN_HOME")
+	elsewhere, _ := json.Marshal(t.TempDir())
+	write(t, filepath.Join(home, "projects", "taken.json"), `{"version": 1, "id": "taken", "worktree": `+string(elsewhere)+`, "lifecycle": "active",
+  "context": {"docs": [{"role": "brief", "path": "docs/brief.md"}]}, "github": {"repo": "o/x", "base_branch": "main"}, "checks": []}`, 0o600)
+	out = d.prodcaptainFails(t, "run", "project-inception", "nothing_built_yet=confirmed", "id=taken", "--json")
+	if !strings.Contains(out, `the project id \"taken\" is the profile of the checkout`) || !strings.Contains(out, "id=<project id>") {
+		t.Errorf("New project with a taken id: %s; want refused, asking for another id", out)
+	}
+	if _, err := os.Stat(filepath.Join(home, "runs", "taken")); err == nil {
+		t.Error("a run was created under the other project")
+	}
+	if _, err := os.Stat(filepath.Join(d.worktree, ".factory", "inception")); err == nil {
+		t.Error("the refused start recorded a greenfield selection")
+	}
 }
 
 // journeyItem is item with an acceptance criterion that cites the journey it
