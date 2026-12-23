@@ -3,8 +3,6 @@ name: code-review
 description: Perform pragmatic code reviews with a bias against mocks, insisting on real execution where feasible, guarding against overcomplexity, and checking alignment with the project architecture.
 version: 1.4.0
 capabilities: [read-repo, github-read]
-requires:
-  - { path: ../security-baseline/scripts/secret-scan.sh, optional: true }
 ---
 
 # Code Review (No-Mock, Architecture-Aligned)
@@ -29,10 +27,10 @@ The architecture documents are the `context.docs[]` entries with roles `architec
 - **Security.** When the `architecture` role document has a `## Security` section, review the change against it and against the PR body's `Security:` line. A change that breaks a `SEC-<n>`, or touches one without meeting it, is a **High** finding with `contract_ref: <architecture path>#security`. Without the section, say "no Security section".
 - **Technology set.** The technology set is the `architecture` role document's `## Technology set` section, each member only for the components it owns there; without that section, the technologies the `architecture` document explicitly adopts, each for the components it gives it, as `feature-intake` reads it; without an `architecture` document, the set is empty. A change that uses a language, framework, service or tool outside the set, or a member outside the components it owns there, is a **High** finding with `contract_ref: <architecture path>#technology-set`, with or without the section. Ordinary libraries within an approved language are not members: never report one as outside the set or cite `#technology-set` for it; it stays under normal dependency review and the security baseline, where an ordinary finding without that `contract_ref` reports a problem with it.
 - **Guide and evidence.** Review the PR body's `User guide` section against the change: a user-facing change that leaves the user guide unchanged without a reason, or a reason the diff contradicts, is a finding. So is a production criterion of the issue that the change should meet with no evidence for it in the PR body or the checks.
-- **Secret scan.** With a Security section, also run the secret scan: the script of the installed `security-baseline` skill (the `requires` entry). Never copy its patterns.
+- **Secret scan.** With a Security section, also run the secret scan: `prodcaptain secret-scan`, the scan of the `security-baseline` skill. Never copy its patterns.
   - It must read the reviewed revision. Run it only when `git rev-parse HEAD` equals the PR head SHA (`gh pr view <pr> --json headRefOid --jq .headRefOid`, or `git rev-parse <head>` without a PR) and `git status --porcelain` is empty. Otherwise report `NOT RUN: PR head not checked out`, never clean.
-  - Only when no file exists at the script path, report `NOT RUN: security-baseline not installed`.
-  - Run it from the worktree root: `sh "<this skill's directory>/../security-baseline/scripts/secret-scan.sh"`. Exit 0 with no output is clean. Each output line is a **High** finding at that `path:line` (a bare path is a tracked env file). A refused or incomplete run, or an exit other than 0 with no output, is a failed scan: report `failed: <reason>`, never clean and never `NOT RUN`. Never open a hit's line or print its value.
+  - Only when `command -v prodcaptain` finds nothing, report `NOT RUN: prodcaptain not installed`.
+  - Run it from the worktree root: `prodcaptain secret-scan`. Exit 0 with no output is clean. With exit 1, each line on stdout is a **High** finding at that `path:line` (a bare path is a tracked env file). A refused or incomplete run, or any other exit, is a failed scan: report `failed: <reason>`, never clean and never `NOT RUN`. Never open a hit's line or print its value.
   - In factory mode, run nothing: read the `secret-scan` check record from the contract block instead.
 
 ## Factory Mode

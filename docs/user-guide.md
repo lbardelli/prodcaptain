@@ -42,7 +42,7 @@ prodcaptain version
 
 `zsh: command not found: prodcaptain` means that terminal's `PATH` doesn't have `~/.local/bin` yet.
 
-It prints `prodcaptain` and the version, which for a source build is the module version Go stamps from the checkout. Add `--json` to any command for one JSON document on stdout, in the form `{"v":1,"result":…}` or `{"v":1,"error":{"kind":…,"message":…}}`; a run command adds `"run_id"`. `prodcaptain watch --json` is the exception: it writes [a line per change](#what-the-vs-code-extension-reads) instead. A command that fails exits with status 1, except `prodcaptain secret-scan`, which has [its own codes](#the-secret-scan).
+It prints `prodcaptain` and the version, which for a source build is the module version Go stamps from the checkout. Add `--json` to any command for one JSON document on stdout, in the form `{"v":1,"result":…}` or `{"v":1,"error":{"kind":…,"message":…}}`; a run command adds `"run_id"`. `prodcaptain watch --json` is the exception: it writes [a line per change](#what-the-vs-code-extension-reads) instead. A command that fails exits with status 1, except `prodcaptain secret-scan` and the `prodcaptain onboarding` commands, which have their own codes ([the secret scan](#the-secret-scan), [the skills' commands](#the-skills-commands)).
 
 To update, pull the checkout and run the same `go build` command again. If you use the VS Code extension, [rebuild it too](#installing-the-vs-code-extension-from-source).
 
@@ -820,6 +820,15 @@ Each match is printed as `path:line`, or as the bare path for an `.env` file, an
 | 3 | something is staged: unstage it with `git reset -q`, scan, and stage again after a clean scan |
 
 The factory's checks always include this scan, under the reserved ID `secret-scan`, on the files a commit would take. You don't add it to the profile: a profile with a check of that ID is refused when the checks run.
+
+### The skills' commands
+
+The skills ProdCaptain ships run these commands where they used to run a script of their own, so a skill works wherever `prodcaptain` is installed. A skill tells you when to run one. Each has the same stdout and exit codes as the script it replaces. A failure also prints the CLI's error line, with its kind, on stderr; for `guard greenfield`, that one line holds the stop message and the reason, which the script printed as two lines.
+
+- **`prodcaptain guard greenfield <profile-path>`**, from the worktree root. The inception skills (`project-intake`, `project-shape`, `research-codebase` and `contract-doc-update`) run it on a profile whose `lifecycle` is `inception`. It exits 0 only when `.factory/inception/selection.json` records a greenfield decision for that profile and worktree, with a starting commit that HEAD descends from. Otherwise it fails with the kind `greenfield_refused` and the message `no greenfield selection for <id>: run /project-intake --greenfield for a new project, or /onboard-project for an existing one`, then why.
+- **`prodcaptain onboarding check-citations <base-sha> <head-sha>`**, in the project's checkout. `onboard-project` runs it on a docs pull request: it prints each line, as `path:line`, where a file the PR changes cites the ignored `.factory/onboarding/` folder, as committed at the head. It exits 0 with none, 1 with some (`citations_found`), and 2 when it can't check (`onboarding_check_error`), such as when a commit isn't fetched.
+- **`prodcaptain onboarding verify-approval <approval-record> <profile> <base-sha>`**, in the project's checkout. It checks an onboarding approval record against the profile, the approved documents at the reviewed, merge and base commits, each mapped section, and the profile's checkout. It exits 0 when verified, printing the commits since the assessment when the base has moved. It exits 1 when not (`approval_not_verified`), with one line per failure on stderr: an `approval:` failure means the evidence doesn't hold, and a `checkout:` failure is fixed in your checkout. A usage error exits 2.
+- **`prodcaptain audit-tests`** is the deterministic half of the `audit-tests` skill. `rank <report.json|dir>...` prints the draft report of the timing reports, with the ranked candidates. `merge <draft.json> --review <file>` adds the review, and `--not-run <reason>` or `--failed <reason>` says why there is none; the result must pass `schemas/test-audit.json`. `render <report.json>` prints the report as Markdown. `time [--timeout <s>] <out.json> <id>=<command>...` times each command once into a timing report, for a project with no per-test timing report. `publish <report.json> --repo <owner/repo> --label <label>` opens or updates one issue per actionable finding, and `--dry-run` only says what it would do. A refusal or failure has the kind `test_audit_error`.
 
 ### The records
 

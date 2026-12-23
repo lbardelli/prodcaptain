@@ -39,6 +39,9 @@ var commands = map[string][]string{
 	"step":        {"complete"},
 	"check":       nil,
 	"secret-scan": nil,
+	"guard":       {"greenfield"},
+	"onboarding":  {"verify-approval", "check-citations"},
+	"audit-tests": {"rank", "merge", "render", "time", "publish"},
 	"internal":    {"drive", "turn-committed", "statusline-record", "watchdog"},
 }
 

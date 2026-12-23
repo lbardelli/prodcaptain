@@ -118,7 +118,15 @@ const usage = `usage:
   prodcaptain answer <run> [--wait] [--foreground] [--json] [--] <answer>   (answers the question the run waits at: {"action": "answer"|"back"|"skip", "text": …}; then its driver continues the run)
   prodcaptain step complete [--json]   (run by the agent of an interactive step)
   prodcaptain check <id> [--json]   (run by an implementing agent: one check, in the sandbox; not delivery evidence)
-  prodcaptain secret-scan [--json]   (exits 0 clean, 1 with secrets found, 2 when the scan fails, 3 with staged changes)`
+  prodcaptain secret-scan [--json]   (exits 0 clean, 1 with secrets found, 2 when the scan fails, 3 with staged changes)
+  prodcaptain guard greenfield <profile-path> [--json]   (from the worktree root: exits 0 only when the greenfield selection record holds)
+  prodcaptain onboarding verify-approval <approval-record> <profile> <base-sha> [--json]   (exits 0 verified, 1 not verified, 2 on a usage error)
+  prodcaptain onboarding check-citations <base-sha> <head-sha> [--json]   (exits 0 with no reference into the onboarding run folder, 1 with some, 2 when it can't check)
+  prodcaptain audit-tests rank [--mode interactive|scheduled] [--min-runs <n>] [--max-runs <n>] [--top <n>] [--review-limit <n>] [--bounded <dir>] <report.json|dir>... [--json]
+  prodcaptain audit-tests merge <draft.json> --review <file> | --not-run <reason> | --failed <reason> [--json]
+  prodcaptain audit-tests render <report.json> [--json]
+  prodcaptain audit-tests time [--timeout <s>] <out.json> <id>=<command>... [--json]
+  prodcaptain audit-tests publish <report.json> --repo <owner/repo> --label <label> [--run-url <url>] [--dry-run] [--json]`
 
 // env is what a command reads from its process. Tests stand in for another
 // platform, home, working directory or shipped content with their own.
@@ -259,6 +267,12 @@ func (a *app) dispatch(args []string) (any, error) {
 			return a.check(args[1:])
 		case "secret-scan":
 			return a.secretScan(args[1:])
+		case "guard":
+			return a.guardCommand(args[1:])
+		case "onboarding":
+			return a.onboardingCommand(args[1:])
+		case "audit-tests":
+			return a.auditTestsCommand(args[1:])
 		case "install-cli":
 			return a.installCLI(args[1:])
 		case "account":

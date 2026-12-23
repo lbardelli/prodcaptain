@@ -3,8 +3,6 @@ name: project-shape
 description: Understand a product or codebase as it exists today, trace the important components and their connections, and recommend a practical git repository structure plus GitHub project/task structure for a small team. Use when asked to map the system first and then rationalize whether the work should live in one repo, multiple repos, an initiative repo with delivery repos, or another lightweight setup.
 version: 1.2.0
 capabilities: [read-repo]
-requires:
-  - { path: ../project-intake/scripts/greenfield-guard.sh, optional: false }
 ---
 
 # Project Shape
@@ -54,7 +52,7 @@ Then look for, if present: README.md, AGENTS.md or other repository rules. Do no
 When the profile `lifecycle` is `inception`, run the greenfield guard from the worktree root before emitting any inception output:
 
 ```sh
-sh "<this skill's directory>/../project-intake/scripts/greenfield-guard.sh" <profile-path>
+prodcaptain guard greenfield <profile-path>
 ```
 
 A refused or failed run blocks: show its message and stop, with no setup block. An existing project being onboarded keeps its repository and backlog; topology work isn't part of onboarding. After the guard passes, the project has no code and no repository on GitHub yet:

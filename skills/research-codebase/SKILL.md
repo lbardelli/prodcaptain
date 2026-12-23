@@ -5,7 +5,6 @@ version: 1.0.0
 capabilities: [read-repo, edit-repo, github-read, subagents, web, interactive]
 requires:
   - { path: hack/spec_metadata.sh, optional: true }
-  - { path: ../project-intake/scripts/greenfield-guard.sh, optional: false }
 model: opus
 ---
 
@@ -63,7 +62,7 @@ Maps an existing project from a disposable detached checkout, for `/onboard-proj
 When the profile `lifecycle` is `inception` and this isn't onboarding mode, run the greenfield guard from the worktree root first:
 
 ```sh
-sh "<this skill's directory>/../project-intake/scripts/greenfield-guard.sh" <profile-path>
+prodcaptain guard greenfield <profile-path>
 ```
 
 A refused or failed run blocks: show its message and stop. After it passes, there is no code to map yet. The `brief` role is the primary reference, and the other contract documents don't exist yet; that is expected, not a missing role. The research then documents what the project starts from:
