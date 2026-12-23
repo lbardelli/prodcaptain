@@ -23,8 +23,11 @@ export interface Connection {
 /** What the panel needs from the rest of the shim. */
 export interface PanelHost {
   read(r: Request): Promise<Envelope>;
-  /** Runs an action the router accepted, and opens any terminal it asks for. */
-  act(r: Request): Promise<Envelope>;
+  /**
+   * Runs an action the router accepted, and opens any terminal it asks for:
+   * in folder, a workspace folder the operator chose, else the first.
+   */
+  act(r: Request, folder?: string): Promise<Envelope>;
   log(message: string): void;
   /** Opens a document the run's contracts gate lists, read again from prodcaptain. */
   openDoc?(runId: string, path: string): Promise<void>;
@@ -36,11 +39,13 @@ export interface PanelHost {
   routed?(route: Route): void;
   /** The binary and live updates, which Settings shows. */
   connection?(): Connection;
+  /** The workspace folders, which a setup workflow's form offers in a multi-root workspace. */
+  folders?(): string[];
 }
 
 /** What the shim posts to the webview. */
 export type PanelMessage =
-  | { type: 'snapshot'; route: Route; envelope: Envelope; connection?: Connection }
+  | { type: 'snapshot'; route: Route; envelope: Envelope; connection?: Connection; folders?: string[] }
   /** The route's read failed, so there is no snapshot of it to draw. */
   | { type: 'snapshot-failed'; route: Route; message: string }
   /** A picker's list, or why it could not be read. */
@@ -230,7 +235,7 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
         }
         try {
           const from = this.route;
-          const envelope = await this.host.act(msg.request).finally(() => this.starting.delete(start ?? ''));
+          const envelope = await this.host.act(msg.request, msg.folder).finally(() => this.starting.delete(start ?? ''));
           await this.post({ type: 'result', envelope, ...withId(msg.id) });
           // A deleted run has no screen left: a screen on it goes back to Home.
           if (msg.request.spec.id === 'delete' && !envelope.error) {
@@ -291,7 +296,9 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
         return this.sendSnapshot();
       }
       const connection = route.screen === 'settings' ? this.host.connection?.() : undefined;
-      m = connection ? { type: 'snapshot', route, envelope, connection } : { type: 'snapshot', route, envelope };
+      // Start a run's setup forms ask which folder in a multi-root workspace.
+      const folders = route.screen === 'start' ? this.host.folders?.() : undefined;
+      m = { type: 'snapshot', route, envelope, ...(connection ? { connection } : {}), ...(folders && folders.length > 1 ? { folders } : {}) };
     } catch (e) {
       m = { type: 'snapshot-failed', route, message: (e as Error).message };
     }

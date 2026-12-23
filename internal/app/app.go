@@ -33,6 +33,7 @@ import (
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/journeys"
+	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 )
 
@@ -180,6 +181,7 @@ func RegisterBuiltins() {
 	handoff.Register()
 	intake.Register()
 	journeys.Register()
+	profile.Register()
 	prompt.Register()
 	publish.Register()
 	review.Register()

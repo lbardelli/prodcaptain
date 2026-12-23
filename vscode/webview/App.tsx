@@ -15,7 +15,7 @@ import { ActionOutcomes, PickerList, Pickers, Send } from './parts';
 import { useNarrow } from './narrow';
 
 /** What the screen draws: the latest snapshot, or why the latest read failed. */
-type Shown = { route: Route; envelope: Envelope; connection?: Connection } | { route: Route; failure: string };
+type Shown = { route: Route; envelope: Envelope; connection?: Connection; folders?: string[] } | { route: Route; failure: string };
 
 /** The panel's host: messages to the shim beyond actions. */
 export interface Host {
@@ -52,7 +52,7 @@ export function App({ api }: { api: VsCodeApi }) {
       switch (m.type) {
         case 'snapshot':
           api.setState({ route: m.route });
-          setSnapshot({ route: m.route, envelope: m.envelope, connection: m.connection });
+          setSnapshot({ route: m.route, envelope: m.envelope, connection: m.connection, folders: m.folders });
           break;
         case 'snapshot-failed':
           // Nothing of an earlier snapshot stays drawn: its actions may no
@@ -90,9 +90,9 @@ export function App({ api }: { api: VsCodeApi }) {
     return () => window.removeEventListener('message', onMessage);
   }, [api]);
 
-  const send: Send = (argv, params) => {
+  const send: Send = (argv, params, folder) => {
     const id = ++lastId.current;
-    api.postMessage(params ? { type: 'action', argv, params, id } : { type: 'action', argv, id });
+    api.postMessage({ type: 'action', argv, ...(params ? { params } : {}), id, ...(folder ? { folder } : {}) });
     return id;
   };
   const ask = (kind: string) => {
@@ -119,7 +119,15 @@ export function App({ api }: { api: VsCodeApi }) {
       ) : (
         <ActionOutcomes.Provider value={outcomes}>
           <Pickers.Provider value={{ lists, ask }}>
-            <Screen route={snapshot.route} envelope={snapshot.envelope} connection={snapshot.connection} send={send} host={host} narrow={narrow} />
+            <Screen
+              route={snapshot.route}
+              envelope={snapshot.envelope}
+              connection={snapshot.connection}
+              folders={snapshot.folders}
+              send={send}
+              host={host}
+              narrow={narrow}
+            />
           </Pickers.Provider>
         </ActionOutcomes.Provider>
       )}
@@ -153,7 +161,7 @@ function Failure({ route, text, host }: { route: Route; text: string; host: Host
   );
 }
 
-function Screen(props: { route: Route; envelope: Envelope; connection?: Connection; send: Send; host: Host; narrow: boolean }) {
+function Screen(props: { route: Route; envelope: Envelope; connection?: Connection; folders?: string[]; send: Send; host: Host; narrow: boolean }) {
   const { route, envelope, send, host, narrow } = props;
   if (envelope.error) {
     return <Failure route={route} text={errorText(envelope)} host={host} />;
@@ -162,7 +170,7 @@ function Screen(props: { route: Route; envelope: Envelope; connection?: Connecti
     case 'home':
       return <Home view={envelope.result as HomeView} send={send} navigate={host.navigate} />;
     case 'start':
-      return <StartRun key={route.workflow ?? ''} view={envelope.result as HomeView} route={route} send={send} navigate={host.navigate} />;
+      return <StartRun key={route.workflow ?? ''} view={envelope.result as HomeView} route={route} folders={props.folders ?? []} send={send} navigate={host.navigate} />;
     case 'settings':
       return <Settings view={envelope.result as ConfigView} send={send} host={host} connection={props.connection} />;
     case 'run': {

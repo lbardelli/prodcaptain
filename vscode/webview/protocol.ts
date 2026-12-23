@@ -16,7 +16,8 @@ export type WebviewMessage =
   /** Asks for the list of the picker a view model's parameter names. */
   | { type: 'pick'; kind: string }
   /** id is this action's own number: its outcome comes back with it. */
-  | { type: 'action'; argv: string[]; params?: Record<string, string>; id: number }
+  /** folder: the workspace folder a setup workflow runs in, chosen on its form. */
+  | { type: 'action'; argv: string[]; params?: Record<string, string>; id: number; folder?: string }
   /** Opens a document the contracts gate of a run lists, in the editor's diff view. */
   | { type: 'open-doc'; runId: string; path: string }
   /** One of the shim's own commands, which are not CLI commands. */
@@ -125,6 +126,8 @@ export interface Workflow {
   /** The start button's label: Start, or the fix it waits for. */
   start: string;
   not_ready?: string;
+  /** A setup workflow, New project or Onboard existing project: its form asks which folder in a multi-root workspace. */
+  setup?: boolean;
 }
 
 /** The one blue button Go chose: an allowed action's ID, or a place on the Run screen. */

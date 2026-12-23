@@ -89,6 +89,20 @@ describe('router', () => {
     }
   });
 
+  it("keeps the folder a setup workflow's run names, and refuses one on any other action or not an absolute path", () => {
+    const m = parseMessage({ type: 'action', argv: ['run', 'onboard-project'], params: {}, id: 3, folder: '/work/site' });
+    assert.ok(m.type === 'action' && m.folder === '/work/site' && m.id === 3);
+    assert.deepEqual(m.type === 'action' && toArgv(m.request), ['run', 'onboard-project', '--json']);
+    for (const bad of [
+      { type: 'action', argv: ['stop', 'r1'], folder: '/work/site' },
+      { type: 'action', argv: ['run', 'onboard-project'], folder: 'work/site' },
+      { type: 'action', argv: ['run', 'onboard-project'], folder: '' },
+      { type: 'action', argv: ['run', 'onboard-project'], folder: ['/work/site'] },
+    ]) {
+      assert.throws(() => parseMessage(bad), Refusal, JSON.stringify(bad));
+    }
+  });
+
   it('reads a terminal spec, and refuses a malformed one', () => {
     const t = { name: 'Run r1: s', shellPath: '/bin/prodcaptain', shellArgs: ['resume', 'r1', '--attach'], cwd: '/w', env: { PRODCAPTAIN_HOME: '/h' } };
     assert.deepEqual(terminalSpec({ terminal: t }), t);

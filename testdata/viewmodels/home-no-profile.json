@@ -1,0 +1,154 @@
+{
+  "v": 1,
+  "result": {
+    "project": null,
+    "setup": {
+      "message": "no profile names the checkout /fixture/new",
+      "fix": "prodcaptain profile import <oldfactory-profile.json>"
+    },
+    "progress": {
+      "runs": 0,
+      "by_status": {},
+      "by_workflow": {}
+    },
+    "journeys": {
+      "list": []
+    },
+    "design_backlog": {
+      "design": {
+        "workflows": [
+          "journey-builder",
+          "feature-intake",
+          "standard-design",
+          "architecture-design"
+        ],
+        "runs": 0,
+        "by_status": {}
+      },
+      "backlog": {
+        "workflows": [
+          "plan-to-issues"
+        ],
+        "runs": 0,
+        "by_status": {}
+      },
+      "issues": {},
+      "cards": [
+        "feature-intake",
+        "plan-to-issues"
+      ]
+    },
+    "workflows": [
+      {
+        "name": "project-inception",
+        "file": "",
+        "description": "Set up a project from scratch, from its brief to its first backlog (J8).",
+        "params": [],
+        "prerequisites": [],
+        "checks": [
+          {
+            "id": "workflow.shipped",
+            "status": "problem",
+            "summary": "the project-inception workflow is not in this build",
+            "problems": [
+              {
+                "message": "this build of ProdCaptain ships no project-inception workflow",
+                "fix": "install a build of ProdCaptain that ships it"
+              }
+            ]
+          }
+        ],
+        "ready": false,
+        "actions": [],
+        "title": "New project",
+        "summary": "Sets up a project with nothing built yet: its brief, design and contracts, then its first backlog.",
+        "readiness": [
+          {
+            "id": "workflow.shipped",
+            "label": "This build ships the workflow",
+            "status": "problem",
+            "problems": [
+              {
+                "message": "this build of ProdCaptain ships no project-inception workflow",
+                "fix": "install a build of ProdCaptain that ships it"
+              }
+            ]
+          }
+        ],
+        "start": "Not in this build",
+        "not_ready": "Not in this build",
+        "setup": true
+      },
+      {
+        "name": "onboard-project",
+        "file": "",
+        "description": "Bring an existing GitHub project in, from an assessment to one goal or issue (J1b).",
+        "params": [],
+        "prerequisites": [],
+        "checks": [
+          {
+            "id": "workflow.shipped",
+            "status": "problem",
+            "summary": "the onboard-project workflow is not in this build",
+            "problems": [
+              {
+                "message": "this build of ProdCaptain ships no onboard-project workflow",
+                "fix": "install a build of ProdCaptain that ships it"
+              }
+            ]
+          }
+        ],
+        "ready": false,
+        "actions": [],
+        "title": "Onboard existing project",
+        "summary": "Brings in a GitHub project that has software, history or a backlog, and hands it off to one goal or issue.",
+        "readiness": [
+          {
+            "id": "workflow.shipped",
+            "label": "This build ships the workflow",
+            "status": "problem",
+            "problems": [
+              {
+                "message": "this build of ProdCaptain ships no onboard-project workflow",
+                "fix": "install a build of ProdCaptain that ships it"
+              }
+            ]
+          }
+        ],
+        "start": "Not in this build",
+        "not_ready": "Not in this build",
+        "setup": true
+      }
+    ],
+    "newer_release": {
+      "id": "cli.newer_release",
+      "status": "ok",
+      "summary": "no newer release than claude 2.1.332, codex 0.177.4",
+      "problems": [],
+      "detail": [
+        {
+          "provider": "claude",
+          "pinned": "2.1.332",
+          "newest": "2.1.332",
+          "checked_at": "2026-01-01T00:00:00Z",
+          "newer": false
+        },
+        {
+          "provider": "codex",
+          "pinned": "0.177.4",
+          "newest": "0.177.4",
+          "checked_at": "2026-01-01T00:00:00Z",
+          "newer": false
+        }
+      ]
+    },
+    "sidebar": {
+      "groups": []
+    },
+    "waiting": 0,
+    "runs": {
+      "waiting": [],
+      "in_progress": []
+    }
+  }
+}

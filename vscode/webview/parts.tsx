@@ -138,9 +138,10 @@ export function fieldName(name: string): string {
 
 /**
  * Sends a CLI command's argv, with any parameter values, to the shim, and
- * returns the action's id, which its outcome comes back with.
+ * returns the action's id, which its outcome comes back with. A setup
+ * workflow's run may name the workspace folder it runs in.
  */
-export type Send = (argv: string[], params?: Record<string, string>) => number;
+export type Send = (argv: string[], params?: Record<string, string>, folder?: string) => number;
 
 /** The mark of a check's status, as doctor gives it. */
 const MARKS: Record<string, string> = { ok: '✓', problem: '✗', warning: '!', skipped: '–' };
@@ -245,8 +246,8 @@ export function Setting({ label, settingKey, value, send }: { label: string; set
 export function usePending(send: Send): [boolean, Send] {
   const outcomes = useContext(ActionOutcomes);
   const [last, setLast] = useState<number>();
-  const track: Send = (argv, params) => {
-    const id = send(argv, params);
+  const track: Send = (argv, params, folder) => {
+    const id = send(argv, params, folder);
     setLast(id);
     return id;
   };

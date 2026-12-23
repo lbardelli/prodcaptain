@@ -682,6 +682,14 @@ describe('extension against a real prodcaptain', function () {
     assert.deepEqual(p.posted, [{ type: 'snapshot-failed', route: { screen: 'settings' }, message: 'prodcaptain printed no JSON envelope' }]);
   });
 
+  it("runs an action in a folder only when it is one of the workspace's", async () => {
+    const a = await api();
+    await a.ready();
+    await assert.rejects(() => a.act(request('version'), '/not/a/workspace/folder'), /is not a folder of this workspace/);
+    const env = await a.act(request('version'), a.folders()[0]);
+    assert.equal(env.error, undefined, JSON.stringify(env));
+  });
+
   it('opens the terminal a real account login answers with, as transient', async () => {
     const a = await api();
     await a.ready();

@@ -5,9 +5,11 @@
 // its progress, the newer-release warning (with Dismiss, as Go offers it,
 // until its words change) and the Design and Backlog part
 // stay here too; the journeys are on Journeys, and each workflow's form on
-// Start a run.
+// Start a run. In a folder no profile names, Home offers only the setup
+// problem, with its fix, and the two setup cards: New project and Onboard
+// existing project (J1.1).
 import type { Navigate } from './Journeys';
-import type { HomeView, RunRow, Stage } from './protocol';
+import type { HomeView, RunRow, Stage, Workflow } from './protocol';
 import { Check, ProblemItem, SetupProblem, Send, ToneIcon, usePending } from './parts';
 
 export function Home({ view, send: post, navigate }: { view: HomeView; send: Send; navigate: Navigate }) {
@@ -51,61 +53,94 @@ export function Home({ view, send: post, navigate }: { view: HomeView; send: Sen
             </ul>
           </section>
         ) : null}
-        <section className="section waiting">
-          <h2>Waiting for you</h2>
-          {view.runs.waiting.length > 0 ? (
-            <ul className="list-card">
-              {view.runs.waiting.map((r) => (
-                <RunItem key={r.run_id} row={r} pending={pending} send={send} navigate={navigate} />
-              ))}
-            </ul>
-          ) : (
-            <p className="quiet nothing-waiting">Nothing is waiting for you.</p>
-          )}
-        </section>
-        <section className="section in-progress">
-          <h2>In progress</h2>
-          {view.runs.in_progress.length > 0 ? (
-            <ul className="list-card">
-              {view.runs.in_progress.map((r) => (
-                <RunItem key={r.run_id} row={r} pending={pending} send={send} navigate={navigate} />
-              ))}
-            </ul>
-          ) : (
-            <p className="quiet">No run is in progress.</p>
-          )}
-        </section>
-        <section className="section start-something">
-          <h2>Start something</h2>
-          <div className="workflow-grid">
-            {view.workflows.map((w) => (
-              <div key={w.name} className="card workflow-card" data-workflow={w.name}>
-                <div className="row-main">
-                  <h3>{w.title}</h3>
-                  <code className="quiet">{w.name}</code>
-                </div>
-                <button className="start" onClick={() => navigate({ screen: 'start', workflow: w.name })}>
-                  {w.start}
-                </button>
-              </div>
-            ))}
-          </div>
-        </section>
-        {view.journey_drift ? (
-          <section className="section card drift">
-            <p className="row-main">
-              <span>
-                <strong>{view.journey_drift.headline}</strong> <span className="quiet">{view.journey_drift.line}</span>
-              </span>
-            </p>
-            <button className="open-journeys" onClick={() => navigate({ screen: 'journeys' })}>
-              Open journeys
-            </button>
-          </section>
-        ) : null}
-        <Progress view={view} />
-        <DesignBacklog view={view} navigate={navigate} />
+        {project ? <ProjectHome view={view} pending={pending} send={send} navigate={navigate} /> : <SetUp view={view} navigate={navigate} />}
       </div>
+    </div>
+  );
+}
+
+/** Home for the folder's project: its runs, its workflows, the journeys' drift and its progress. */
+function ProjectHome({ view, pending, send, navigate }: { view: HomeView; pending: boolean; send: Send; navigate: Navigate }) {
+  return (
+    <>
+      <section className="section waiting">
+        <h2>Waiting for you</h2>
+        {view.runs.waiting.length > 0 ? (
+          <ul className="list-card">
+            {view.runs.waiting.map((r) => (
+              <RunItem key={r.run_id} row={r} pending={pending} send={send} navigate={navigate} />
+            ))}
+          </ul>
+        ) : (
+          <p className="quiet nothing-waiting">Nothing is waiting for you.</p>
+        )}
+      </section>
+      <section className="section in-progress">
+        <h2>In progress</h2>
+        {view.runs.in_progress.length > 0 ? (
+          <ul className="list-card">
+            {view.runs.in_progress.map((r) => (
+              <RunItem key={r.run_id} row={r} pending={pending} send={send} navigate={navigate} />
+            ))}
+          </ul>
+        ) : (
+          <p className="quiet">No run is in progress.</p>
+        )}
+      </section>
+      <section className="section start-something">
+        <h2>Start something</h2>
+        <div className="workflow-grid">
+          {view.workflows.map((w) => (
+            <WorkflowCard key={w.name} flow={w} navigate={navigate} />
+          ))}
+        </div>
+      </section>
+      {view.journey_drift ? (
+        <section className="section card drift">
+          <p className="row-main">
+            <span>
+              <strong>{view.journey_drift.headline}</strong> <span className="quiet">{view.journey_drift.line}</span>
+            </span>
+          </p>
+          <button className="open-journeys" onClick={() => navigate({ screen: 'journeys' })}>
+            Open journeys
+          </button>
+        </section>
+      ) : null}
+      <Progress view={view} />
+      <DesignBacklog view={view} navigate={navigate} />
+    </>
+  );
+}
+
+/** Home's setup cards while no profile names the folder: each opens its form on Start a run (J1.1). */
+function SetUp({ view, navigate }: { view: HomeView; navigate: Navigate }) {
+  return (
+    <section className="section set-up">
+      <h2>Set up this folder</h2>
+      <p className="quiet">Start a new project here, or bring in the project this folder already holds.</p>
+      <div className="workflow-grid">
+        {view.workflows
+          .filter((w) => w.setup)
+          .map((w) => (
+            <WorkflowCard key={w.name} flow={w} navigate={navigate} />
+          ))}
+      </div>
+    </section>
+  );
+}
+
+/** A workflow's card: its title and name, and the button that opens its form on Start a run. */
+function WorkflowCard({ flow: w, navigate }: { flow: Workflow; navigate: Navigate }) {
+  return (
+    <div className="card workflow-card" data-workflow={w.name}>
+      <div className="row-main">
+        <h3>{w.title}</h3>
+        <code className="quiet">{w.name}</code>
+      </div>
+      <button className="start" onClick={() => navigate({ screen: 'start', workflow: w.name })}>
+        {w.start}
+      </button>
     </div>
   );
 }

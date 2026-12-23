@@ -44,7 +44,7 @@ export type WebviewMessage =
    * An action a view model offered, as its argv, with the operator's
    * parameter values; id, when given, comes back on the action's outcome.
    */
-  | { type: 'action'; request: Request; id?: number }
+  | { type: 'action'; request: Request; id?: number; folder?: string }
   /**
    * A document the run's contracts gate lists, to open in the editor: the
    * shim reads the run again and opens only a document that gate lists.
@@ -132,7 +132,16 @@ export function parseMessage(raw: unknown): WebviewMessage {
         throw new Refusal('an action id is a whole number from 0');
       }
       const accepted = match(Array.isArray(raw.argv) ? raw.argv : [], stringRecord(raw.params, 'params'));
-      return id === undefined ? { type: 'action', request: accepted } : { type: 'action', request: accepted, id };
+      const msg: WebviewMessage = id === undefined ? { type: 'action', request: accepted } : { type: 'action', request: accepted, id };
+      if (raw.folder === undefined) {
+        return msg;
+      }
+      // A setup workflow's form names the workspace folder it runs in; the
+      // shim runs it there only if it is one of the workspace's folders.
+      if (accepted.spec.id !== 'run' || typeof raw.folder !== 'string' || !raw.folder.startsWith('/') || raw.folder.length > 4096) {
+        throw new Refusal('only a run names a folder, by its absolute path');
+      }
+      return { ...msg, folder: raw.folder };
     }
     case 'open-doc': {
       const runId = runIdOf(raw.runId);

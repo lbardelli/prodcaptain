@@ -148,6 +148,10 @@ type homeWorkflow struct {
 	Readiness []readinessItem `json:"readiness"`
 	Start     string          `json:"start"`
 	NotReady  string          `json:"not_ready,omitempty"`
+	// Setup marks a setup workflow, New project or Onboard existing
+	// project: it makes the profile, so it doesn't need one, and its form
+	// asks which folder in a multi-root workspace.
+	Setup bool `json:"setup,omitempty"`
 }
 
 // readinessItem is one item of the Ready to start list: ok, a problem or a
@@ -250,11 +254,17 @@ func (a *app) homeCommand(args []string) (any, error) {
 	v.Sidebar, v.Runs = sidebar(rows), homeRunsOf(rows)
 	v.Waiting = len(v.Runs.Waiting)
 	v.JourneyDrift = driftOf(v.Journeys)
-	// Until the content ships feature intake, its card says so.
-	if !slices.ContainsFunc(v.Workflows, func(w homeWorkflow) bool { return w.Name == featureIntake }) {
+	switch {
+	case v.Project == nil:
+		// With no profile, only setup can start (J1): profile.init is its
+		// first step.
+		v.Workflows = setupCards(v.Workflows)
+	case !slices.ContainsFunc(v.Workflows, func(w homeWorkflow) bool { return w.Name == featureIntake }):
+		// Until the content ships feature intake, its card says so.
 		v.Workflows = append(v.Workflows, featureIntakeCard())
 	}
 	for i := range v.Workflows {
+		v.Workflows[i].Setup = isSetup(v.Workflows[i].Name)
 		describeWorkflow(&v.Workflows[i], v.Setup, signIns)
 	}
 	a.homeText(v)
@@ -499,7 +509,16 @@ func describeWorkflow(w *homeWorkflow, setup *doctor.Problem, signIns []doctor.R
 	if setup != nil {
 		project.Status, project.Problems = doctor.StatusProblem, []doctor.Problem{*setup}
 	}
-	w.Readiness = append(w.Readiness, project)
+	switch {
+	case !w.Setup:
+		w.Readiness = append(w.Readiness, project)
+	case setup != nil && len(setup.Action) > 0:
+		// A setup workflow makes the profile, so it doesn't wait for one; but
+		// when OldFactory's profile names the checkout, importing it is offered too
+		// (J1.1), as a warning that keeps nothing from starting.
+		project.Status = doctor.StatusWarning
+		w.Readiness = append(w.Readiness, project)
+	}
 	for _, c := range append(slices.Clone(w.Checks), signIns...) {
 		item := readinessItem{ID: c.ID, Label: c.Summary, Status: c.Status, Problems: c.Problems}
 		if r, ok := readiness[c.ID]; ok {

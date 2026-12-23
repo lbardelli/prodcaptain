@@ -403,12 +403,14 @@ func rowOf(info runs.Info, f runFacts) runRow {
 // workflowTitles are the workflows' names in plain words, as the design
 // writes them; a workflow without one shows its name.
 var workflowTitles = map[string][2]string{
-	"feature-intake":  {"Plan a new feature", "Drafts a feature brief from a goal or an issue, designs it, and gets its contracts approved."},
-	"plan-to-issues":  {"Turn a plan into issues", "Publishes a reviewed plan's issues on GitHub."},
-	"develop-issue":   {"Develop an issue", "Implements one GitHub issue, checks it, has it reviewed and opens a pull request."},
-	"review-pr":       {"Review a pull request", "Reviews an open pull request, challenges the findings and posts the review."},
-	"journey-builder": {"Map user journeys", "Writes the project's user journeys through guided questions."},
-	"run-skill":       {"Run one skill", "Runs one skill with the project's context."},
+	"feature-intake":    {"Plan a new feature", "Drafts a feature brief from a goal or an issue, designs it, and gets its contracts approved."},
+	"plan-to-issues":    {"Turn a plan into issues", "Publishes a reviewed plan's issues on GitHub."},
+	"develop-issue":     {"Develop an issue", "Implements one GitHub issue, checks it, has it reviewed and opens a pull request."},
+	"review-pr":         {"Review a pull request", "Reviews an open pull request, challenges the findings and posts the review."},
+	"journey-builder":   {"Map user journeys", "Writes the project's user journeys through guided questions."},
+	"run-skill":         {"Run one skill", "Runs one skill with the project's context."},
+	"project-inception": {"New project", "Sets up a project with nothing built yet: its brief, design and contracts, then its first backlog."},
+	"onboard-project":   {"Onboard existing project", "Brings in a GitHub project that has software, history or a backlog, and hands it off to one goal or issue."},
 }
 
 func workflowTitle(name string) string {

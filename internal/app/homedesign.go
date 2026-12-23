@@ -149,13 +149,53 @@ func builderRun(projectRuns []runs.Info) *journeyBuilder {
 // featureIntakeCard is the Feature intake card while the content ships no
 // feature-intake workflow: it offers no run, and its check says why.
 func featureIntakeCard() homeWorkflow {
+	return unshippedCard(featureIntake, "Draft a feature brief from a goal or an issue, and follow its design path (J2).")
+}
+
+// unshippedCard is the card of a workflow the content doesn't ship: it offers
+// no run, and its check says why.
+func unshippedCard(name, description string) homeWorkflow {
 	return homeWorkflow{
-		Workflow: runs.Workflow{Name: featureIntake, Params: []model.Param{}, Prerequisites: []string{},
-			Description: "Draft a feature brief from a goal or an issue, and follow its design path (J2)."},
-		Checks: []doctor.Result{{ID: "workflow.shipped", Status: doctor.StatusProblem, Summary: "the feature-intake workflow is not in this build",
-			Problems: []doctor.Problem{{Message: "this build of ProdCaptain ships no feature-intake workflow", Fix: "install a build of ProdCaptain that ships it"}}}},
+		Workflow: runs.Workflow{Name: name, Params: []model.Param{}, Prerequisites: []string{}, Description: description},
+		Checks: []doctor.Result{{ID: "workflow.shipped", Status: doctor.StatusProblem, Summary: "the " + name + " workflow is not in this build",
+			Problems: []doctor.Problem{{Message: "this build of ProdCaptain ships no " + name + " workflow", Fix: "install a build of ProdCaptain that ships it"}}}},
 		Actions: []action{},
 	}
+}
+
+// The setup workflows, New project (J8) and Onboard existing project (J1b):
+// the only cards Home offers in a checkout no profile names. profile.init is
+// their first step.
+const (
+	projectInception = "project-inception"
+	onboardProject   = "onboard-project"
+)
+
+type setupWorkflow struct{ name, description string }
+
+var setupWorkflows = []setupWorkflow{
+	{projectInception, "Set up a project from scratch, from its brief to its first backlog (J8)."},
+	{onboardProject, "Bring an existing GitHub project in, from an assessment to one goal or issue (J1b)."},
+}
+
+// isSetup tells whether the workflow of this name is a setup workflow.
+func isSetup(name string) bool {
+	return slices.ContainsFunc(setupWorkflows, func(s setupWorkflow) bool { return s.name == name })
+}
+
+// setupCards are the setup workflows' cards: each as the content ships it,
+// or, until it does, a card that says so.
+func setupCards(shipped []homeWorkflow) []homeWorkflow {
+	out := make([]homeWorkflow, 0, len(setupWorkflows))
+	for _, s := range setupWorkflows {
+		i := slices.IndexFunc(shipped, func(w homeWorkflow) bool { return w.Name == s.name })
+		card := unshippedCard(s.name, s.description)
+		if i >= 0 {
+			card = shipped[i]
+		}
+		out = append(out, card)
+	}
+	return out
 }
 
 // journeyApprovalOf is the approval state of the journeys document at path
