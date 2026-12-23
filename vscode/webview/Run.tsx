@@ -10,7 +10,7 @@ import { Controls, Handle, Position, ReactFlow, ReactFlowProvider, useReactFlow 
 import type { Node, NodeChange, NodeProps } from '@xyflow/react';
 import { place } from './layout';
 import { FormPanel, FormPark } from './Form';
-import { ConfirmDialog, GatedButton, NextStepBar, ParamsForm, Send, StatusPill, usePending } from './parts';
+import { ConfirmDialog, contractsMain, GatedButton, NextStepBar, ParamsForm, Send, StatusPill, usePending } from './parts';
 import type { Action, GateView, GraphNode, MainAction, NextAction, RunView } from './protocol';
 import type { Host } from './App';
 import type { Navigate } from './Journeys';
@@ -47,6 +47,9 @@ export function Run({ view, send: post, host, narrow }: { view: RunView; send: S
       host.navigate({ screen: 'start', workflow: main.workflow, values: main.values });
       return;
     }
+    if (contractsMain(main, send, host.navigate)) {
+      return;
+    }
     const action = view.allowed.find((a) => a.id === main.id);
     if (action) {
       send(action.argv);
@@ -79,7 +82,7 @@ export function Run({ view, send: post, host, narrow }: { view: RunView; send: S
           <RunControls view={view} pending={pending} send={send} />
         </div>
       </header>
-      <NextStepBar next={view.next_step} onMain={onMain} mainDisabled={pending && !!main && !PLACES[main.id]} short={narrow} />
+      <NextStepBar next={view.next_step} onMain={onMain} mainDisabled={pending && !!main && !PLACES[main.id] && main.id !== 'open_gate'} short={narrow} />
       <div className="run-body">
         {narrow ? null : (
           <section className="steps-side" aria-label="Steps">

@@ -92,6 +92,24 @@ describe('router', () => {
     assert.deepEqual(toArgv(snapshotRequest({ screen: 'journeys', runId: 'r1' })), ['status', 'r1', '--graph', '--json']);
   });
 
+  it("reads the Contracts screen from contracts, and an approve-contracts run's gate from its status (J11.1, J11.2)", () => {
+    assert.deepEqual(parseMessage({ type: 'navigate', route: { screen: 'contracts' } }), { type: 'navigate', route: { screen: 'contracts' } });
+    assert.deepEqual(parseMessage({ type: 'navigate', route: { screen: 'contracts', runId: 'r1' } }), { type: 'navigate', route: { screen: 'contracts', runId: 'r1' } });
+    assert.deepEqual(toArgv(snapshotRequest({ screen: 'contracts' })), ['contracts', '--json']);
+    assert.deepEqual(toArgv(snapshotRequest({ screen: 'contracts', runId: 'r1' })), ['status', 'r1', '--graph', '--json']);
+    // A contract document to open is named by its path alone; the shim checks it against contracts.
+    assert.deepEqual(parseMessage({ type: 'open-contract', path: 'docs/adr/ADR-001.md', runId: 'r1' }), { type: 'open-contract', path: 'docs/adr/ADR-001.md' });
+    for (const m of [
+      { type: 'navigate', route: { screen: 'contracts', runId: '--json' } },
+      { type: 'open-contract' },
+      { type: 'open-contract', path: '' },
+      { type: 'open-contract', path: 7 },
+      { type: 'open-contract', path: 'x'.repeat(4097) },
+    ]) {
+      assert.throws(() => parseMessage(m), Refusal, JSON.stringify(m).slice(0, 80));
+    }
+  });
+
   it("keeps an action's id, so its outcome can be told apart, and refuses one that isn't a whole number", () => {
     const m = parseMessage({ type: 'action', argv: ['stop', 'r1'], id: 7 });
     assert.equal(m.type === 'action' && m.id, 7);

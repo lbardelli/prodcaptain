@@ -20,6 +20,8 @@ export type WebviewMessage =
   | { type: 'action'; argv: string[]; params?: Record<string, string>; id: number; folder?: string }
   /** Opens a document the contracts gate of a run lists, in the editor's diff view. */
   | { type: 'open-doc'; runId: string; path: string }
+  /** Opens a contract document the Contracts screen lists, in the editor (J11.1). */
+  | { type: 'open-contract'; path: string }
   /** One of the shim's own commands, which are not CLI commands. */
   | { type: 'host'; command: HostCommand }
   /** The sidebar's action on several selected runs (J5.9). */
@@ -120,10 +122,16 @@ export interface Journey {
 export interface JourneyMain {
   id: 'review' | 'open_gate';
   label: string;
+  /** review: the command, with its params (the documents it approves). */
   argv?: string[];
+  params?: Record<string, string>;
+  /** open_gate: the run whose gate approves the document, and the screen that shows it. */
   run_id?: string;
-  screen?: 'journeys' | 'run';
+  screen?: GateScreen;
 }
+
+/** The screen that shows a run's contracts gate: Journeys or Contracts for an approve-contracts run, else its own. */
+export type GateScreen = 'journeys' | 'contracts' | 'run';
 
 /** The journeys of the project's user_journey document, as Home gives them (J9.6, J9.7). */
 export interface HomeJourneys {
@@ -168,12 +176,20 @@ export interface Workflow {
   setup?: boolean;
 }
 
-/** The one blue button Go chose: an allowed action's ID, or a place on the Run screen. */
+/**
+ * The one blue button Go chose: an allowed action's ID, or a place on the
+ * Run screen. approve_contracts, a run blocked on contract approvals, runs
+ * argv with params; open_gate opens run_id's gate on screen (J11.3).
+ */
 export interface MainAction {
   id: string;
   label: string;
   short: string;
   url?: string;
+  argv?: string[];
+  params?: Record<string, string>;
+  run_id?: string;
+  screen?: GateScreen;
   /** For start: the workflow Start a run opens on, and the values its form is prefilled with. */
   workflow?: string;
   values?: Record<string, string>;
@@ -227,6 +243,8 @@ export interface ReadinessItem {
 /** `prodcaptain home --json`. */
 export interface HomeView {
   project: { id: string; worktree: string; repo?: string; base_branch?: string } | null;
+  /** How many contract documents need approval, with what that means: never amber (J11.1). */
+  contracts?: { need: number; line: string };
   setup?: Problem;
   progress: { runs: number; by_status: Record<string, number>; by_workflow: Record<string, Record<string, number>> };
   journeys: HomeJourneys;
@@ -330,6 +348,8 @@ export interface RunView {
   /** When each run control the run doesn't allow becomes available. */
   unavailable: Record<string, string>;
   gate?: GateView;
+  /** An approve-contracts run: what it did for the blocked run it was started for (J11.3). */
+  continued?: Continued;
   /** The actions a completed onboarding hands off to, the main action's first. */
   next_actions?: NextAction[];
   summary?: {
@@ -357,4 +377,42 @@ export interface ConfigView {
     refused?: string;
     actions: Action[];
   }[];
+}
+
+/** One document of the Contracts screen: a contract document of the profile, or an ADR (J11.1). */
+export interface ContractDoc {
+  role: string;
+  path: string;
+  section?: string;
+  sha256?: string;
+  state: 'approved' | 'changed' | 'not_approved' | 'unknown';
+  problem?: string;
+  /** Its state with what it means, and its main action. */
+  approval: { state: string; sha256?: string; problem?: string; line?: string; main?: JourneyMain };
+  cited_by: Citation[];
+  /** It may join a selection to review. */
+  selectable: boolean;
+  /** Open document opens it. */
+  open: boolean;
+}
+
+/** `prodcaptain contracts --json`: the Contracts screen (J11.1, J11.2). */
+export interface ContractsView {
+  project: { id: string; worktree: string; repo?: string; base_branch?: string };
+  lifecycle: string;
+  line: string;
+  documents: ContractDoc[];
+  need: number;
+  main?: JourneyMain;
+  /** Reviews a selection: argv with param set to the chosen paths, separated by commas. */
+  review?: { argv: string[]; param: string };
+  citations_problem?: string;
+}
+
+/** What an approve-contracts run's contract.continue did for the run it was started for (J11.3). */
+export interface Continued {
+  for: string;
+  continued: boolean;
+  status?: string;
+  line: string;
 }

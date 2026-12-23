@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/runs"
@@ -69,13 +70,19 @@ const (
 	mainOutput   = "output"
 	mainPR       = "pull_request"
 	mainStart    = "start"
+	// mainApprove starts an approve-contracts run, Argv with Params, for
+	// the documents a blocked run needs (J11.3); mainOpenGate opens the gate
+	// of the run RunID already waits at, on Screen.
+	mainApprove  = "approve_contracts"
+	mainOpenGate = "open_gate"
 )
 
 // mainAction is the one blue button: an allowed action's ID, or a place
-// (mainReview, mainQuestion, mainOutput, mainPR, mainStart). Short is its
-// label in a narrow panel, URL the pull request mainPR opens, and Workflow
-// and Values the workflow mainStart opens on Start a run, and the values its
-// form is prefilled with.
+// (mainReview, mainQuestion, mainOutput, mainPR, mainStart, mainApprove,
+// mainOpenGate). Short is its label in a narrow panel, URL the pull request
+// mainPR opens, Workflow and Values the workflow mainStart opens on Start a
+// run, and the values its form is prefilled with, Argv and Params the run
+// mainApprove starts, and RunID and Screen the gate mainOpenGate opens.
 type mainAction struct {
 	ID       string            `json:"id"`
 	Label    string            `json:"label"`
@@ -83,6 +90,10 @@ type mainAction struct {
 	URL      string            `json:"url,omitempty"`
 	Workflow string            `json:"workflow,omitempty"`
 	Values   map[string]string `json:"values,omitempty"`
+	Argv     []string          `json:"argv,omitempty"`
+	Params   map[string]string `json:"params,omitempty"`
+	RunID    string            `json:"run_id,omitempty"`
+	Screen   string            `json:"screen,omitempty"`
 }
 
 // nextAction is one action a completed run hands off to (J1b.8): Start a run
@@ -161,6 +172,14 @@ type runFacts struct {
 	next []nextAction
 	// handoff is the invalid handoff a blocked run waits at, if it is one.
 	handoff *handoffFacts
+	// approve are the contract documents whose approval would unblock a
+	// blocked run (J11.3), only the ones that still need it; approved tells
+	// that the ones it was blocked on were all approved since, elsewhere.
+	// lead is the run that already approves one of them, whose gate the run
+	// leads to in place of a second approval.
+	approve  []string
+	approved bool
+	lead     *runs.Info
 }
 
 // handoffFacts are what the next step says of an invalid handoff a run is
@@ -192,6 +211,7 @@ func (f runFacts) step() string {
 //	waiting for approval   Review documents   (Stop, Resume, Abandon)
 //	waiting for an answer  Answer question    (Stop, Resume, Abandon)
 //	interactive step       Open terminal      (Stop, Abandon)
+//	blocked on approvals   Review and approve n documents (Stop, Resume, Abandon)
 //	blocked or out of quota Resume            (Stop, Abandon)
 //	running                none               (Stop)
 //	interrupted or stopped Resume             (Re-run, Abandon)
@@ -243,6 +263,16 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 		return nextStep{Headline: "This step runs in a terminal", Line: f.position() + "Open the terminal to work on " + f.step() + " with the agent.",
 			Tone: toneAttention, Main: main(runs.ActionResume, "Open terminal", "Terminal")}
 	case string(model.ParkBlocked):
+		if len(f.approve) > 0 {
+			return approveStep(info, f, reason)
+		}
+		if f.approved {
+			line := "None of the contract documents it was blocked on needs approval any more: each is approved, gone, or no longer a contract document. Resume checks its contracts again."
+			if other := otherActions(info); len(other) > 0 {
+				line += " It still needs you to " + strings.Join(other, "; ") + "."
+			}
+			return nextStep{Headline: "This run is blocked at " + f.step(), Line: line, Tone: toneAttention, Main: main(runs.ActionResume, "Resume", "Resume")}
+		}
 		if h := f.handoff; h != nil {
 			// The agent step writes its handoff again; a handoff fixed in
 			// place is checked again by Resume. Never the whole run's Re-run.
@@ -308,6 +338,90 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 	return nextStep{Headline: info.Status, Tone: toneStopped}
 }
 
+// otherActions are the actions of a blocked run's other blockers, the ones
+// an approval can't fix, which its park's next action gives after the
+// approval's.
+func otherActions(info runs.Info) []string {
+	var other []string
+	if info.Park != nil {
+		for _, a := range strings.Split(info.Park.Next, "; ") {
+			if a != "" && a != contract.ApproveNext(info.ID) {
+				other = append(other, a)
+			}
+		}
+	}
+	return other
+}
+
+// continuesRun tells whether approving at the gate of lead, the run that
+// already approves documents the run info is blocked on, continues info by
+// itself: only an approve-contracts run for info does (contract.continue).
+// With no lead, the approval Go offers is that run.
+func continuesRun(info runs.Info, lead *runs.Info) bool {
+	return lead == nil || lead.Workflow == approveContracts && lead.Params["for"] == info.ID
+}
+
+// withoutLead are the actions other, less any that names lead's status:
+// the run's next action names lead itself.
+func withoutLead(other []string, lead *runs.Info) []string {
+	return slices.DeleteFunc(other, func(a string) bool { return strings.Contains(a, "`prodcaptain status "+lead.ID+"`") })
+}
+
+// approveStep is the next step of a run blocked on contract documents an
+// approval resolves (J11.3): Review and approve n documents, which starts an
+// approve-contracts run for it, in place of Resume; or the gate of the run
+// that already approves them. Its line keeps every blocker, the ones an
+// approval can't fix included, each with its own action.
+func approveStep(info runs.Info, f runFacts, reason string) nextStep {
+	n := len(f.approve)
+	docs := "1 contract document isn't"
+	label := "Review and approve 1 document"
+	if n > 1 {
+		docs = fmt.Sprintf("%d contract documents aren't", n)
+		label = fmt.Sprintf("Review and approve %d documents", n)
+	}
+	other := otherActions(info)
+	// Only a review for this run continues it: after any other, Resume
+	// checks again. A run that waits for that review names it in its next
+	// action, which the line gives in place of the other blockers'.
+	lead := f.lead
+	continues := continuesRun(info, lead)
+	if lead != nil {
+		other = withoutLead(other, lead)
+	}
+	after := " Once you approve them, the run continues on its own."
+	switch {
+	case continues && len(other) > 0:
+		after = " Once you approve them, the run continues and checks again; it then still needs you to " + strings.Join(other, "; ") + "."
+	case !continues:
+		after = fmt.Sprintf(" Run %s (%s) already reviews them: approve them there, then resume this run, which checks its contracts again.", lead.ID, workflowTitle(lead.Workflow))
+		if len(other) > 0 {
+			after += " It still needs you to " + strings.Join(other, "; ") + "."
+		}
+	}
+	step := nextStep{Headline: "This run is blocked: " + docs + " approved", Tone: toneAttention, Line: strings.TrimSpace(reason + after)}
+	if lead != nil {
+		screen := "run"
+		switch lead.Workflow {
+		case approveContracts:
+			screen = "contracts"
+		case journeyFlow:
+			screen = "journeys"
+		}
+		m := &mainAction{ID: mainOpenGate, Label: "Open its gate", Short: "Gate", RunID: lead.ID, Screen: screen}
+		if lead.Workflow == approveContracts {
+			m.Label, m.Short = "Open the review", "Review"
+		}
+		step.Main = m
+		if continues {
+			step.Line += fmt.Sprintf(" Run %s (%s) already reviews them: approve them there.", lead.ID, workflowTitle(lead.Workflow))
+		}
+		return step
+	}
+	step.Main = &mainAction{ID: mainApprove, Label: label, Short: "Approve", Argv: []string{"run", approveContracts}, Params: map[string]string{"for": info.ID}}
+	return step
+}
+
 // stateLine is a run's one-line state in the sidebar.
 func stateLine(info runs.Info, f runFacts) string {
 	switch info.Status {
@@ -321,6 +435,11 @@ func stateLine(info runs.Info, f runFacts) string {
 	case string(model.ParkTerminal):
 		return "Open the terminal at " + f.step()
 	case string(model.ParkBlocked):
+		if n := len(f.approve); n == 1 {
+			return "Blocked: 1 document needs approval"
+		} else if n > 1 {
+			return fmt.Sprintf("Blocked: %d documents need approval", n)
+		}
 		if f.handoff != nil {
 			return "Blocked at " + f.handoff.agent + ": invalid handoff"
 		}
@@ -508,7 +627,7 @@ var workflowTitles = map[string][2]string{
 	"develop-issue":     {"Develop an issue", "Implements one GitHub issue, checks it, has it reviewed and opens a pull request."},
 	"review-pr":         {"Review a pull request", "Reviews an open pull request, challenges the findings and posts the review."},
 	"journey-builder":   {"Map user journeys", "Writes the project's user journeys through guided questions."},
-	"approve-journeys":  {"Approve the journeys", "Approves the journeys document alone at the contracts gate, from the Journeys screen."},
+	"approve-contracts": {"Approve contract documents", "Approves chosen contract documents at the contracts gate, from the Journeys or Contracts screen or for a blocked run."},
 	"run-skill":         {"Run one skill", "Runs one skill with the project's context."},
 	"project-inception": {"New project", "Sets up a project with nothing built yet: its brief, design and contracts, then its first backlog."},
 	"onboard-project":   {"Onboard existing project", "Brings in a GitHub project that has software, history or a backlog, and hands it off to one goal or issue."},

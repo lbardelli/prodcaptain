@@ -8,9 +8,10 @@ import { useEffect, useRef, useState } from 'react';
 import { Settings } from './Settings';
 import { Home } from './Home';
 import { JourneyBuilder, JourneyReview, JourneysScreen, Navigate } from './Journeys';
+import { ContractsReview, ContractsScreen } from './Contracts';
 import { Run } from './Run';
 import { StartRun } from './Start';
-import type { ConfigView, Connection, Envelope, HomeView, HostCommand, PanelMessage, Picked, Route, RunView, VsCodeApi } from './protocol';
+import type { ConfigView, Connection, ContractsView, Envelope, HomeView, HostCommand, PanelMessage, Picked, Route, RunView, VsCodeApi } from './protocol';
 import { ActionOutcomes, PickerList, Pickers, Send } from './parts';
 import { useNarrow } from './narrow';
 
@@ -22,6 +23,8 @@ export interface Host {
   navigate: Navigate;
   /** Opens a document the run's contracts gate lists, in the editor's diff view. */
   openDoc(runId: string, path: string): void;
+  /** Opens a contract document the Contracts screen lists, in the editor. */
+  openContract(path: string): void;
   command(c: HostCommand): void;
 }
 
@@ -102,6 +105,7 @@ export function App({ api }: { api: VsCodeApi }) {
   const host: Host = {
     navigate: (route) => api.postMessage({ type: 'navigate', route }),
     openDoc: (runId, path) => api.postMessage({ type: 'open-doc', runId, path }),
+    openContract: (path) => api.postMessage({ type: 'open-contract', path }),
     command: (command) => api.postMessage({ type: 'host', command }),
   };
 
@@ -180,12 +184,19 @@ function Screen(props: { route: Route; envelope: Envelope; connection?: Connecti
     case 'journeys': {
       if (route.runId !== undefined) {
         const view = envelope.result as RunView;
-        if (view.workflow === 'approve-journeys') {
+        if (view.workflow === 'approve-contracts') {
           return <JourneyReview key={view.run_id} view={view} send={send} host={host} />;
         }
         return <JourneyBuilder key={view.run_id} view={view} send={send} host={host} />;
       }
       return <JourneysScreen view={envelope.result as HomeView} send={send} host={host} />;
+    }
+    case 'contracts': {
+      if (route.runId !== undefined) {
+        const view = envelope.result as RunView;
+        return <ContractsReview key={view.run_id} view={view} send={send} host={host} />;
+      }
+      return <ContractsScreen view={envelope.result as ContractsView} send={send} host={host} />;
     }
   }
 }
@@ -203,5 +214,7 @@ function title(route: Route): string {
       return `Run ${route.runId}`;
     case 'journeys':
       return route.runId === undefined ? 'Journeys' : `Journeys: run ${route.runId}`;
+    case 'contracts':
+      return route.runId === undefined ? 'Contracts' : `Contracts: run ${route.runId}`;
   }
 }

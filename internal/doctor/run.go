@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -188,13 +189,13 @@ func checkContracts(ctx context.Context, e Env) Result {
 		return problem(StatusProblem, "cannot read the contract approvals: "+err.Error(), "make "+contract.ApprovalsDir(e.Home, p.ID)+" readable")
 	}
 	refs := contract.Refs(*shape.Body)
-	_, blockers, err := contract.Evaluate(p.Worktree, refs, approved)
+	_, blockers, err := contract.Evaluate(p.Worktree, refs, approved, filepath.Base(e.RunDir), pr)
 	if err != nil {
 		return problem(StatusProblem, "cannot read a cited contract: "+err.Error(), "make the cited contract documents readable")
 	}
 	res := Result{Status: StatusOK, Problems: []Problem{}}
 	for _, b := range blockers {
-		res.Problems = append(res.Problems, Problem{Message: b.Reason, Fix: b.Next})
+		res.Problems = append(res.Problems, Problem{Message: b.Reason, Fix: b.Next, Approve: b.Approve})
 	}
 	if pr.RequireContractApproval && len(refs) == 0 {
 		res.Problems = append(res.Problems, Problem{Message: "missing contract: issue #" + issue + " cites none, and " + p.Path + " requires an approved one",

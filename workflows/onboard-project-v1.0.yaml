@@ -12,7 +12,9 @@ description: >-
   approval, with no docs pull request (D4); profile.verify and
   profile.activate; and the hand-off (onboard-project, interactive), which
   ends the run with a next action that opens Feature intake for a goal or
-  Develop issue for an issue, prefilled. On an active profile it
+  Develop issue for an issue, prefilled, once every contract document the
+  issue cites is approved: the contracts gate opens for those that aren't.
+  On an active profile it
   reassesses: profile.init is skipped and the profile keeps its settings,
   no existing contract document is edited, the drafts and the gate run only
   for a missing role and the journey builder only when the journeys
@@ -360,7 +362,9 @@ steps:
     builtin: onboarding.check_unchanged
 
   # J1b.6: every contract document, the brief and the journeys included,
-  # with its sha256, approved at the one contracts gate (D4, P24). Any other
+  # and every file under adr_dir, changed or not, so the project's earlier
+  # ADRs are approved too, with its sha256, approved at the one contracts
+  # gate (D4, P24). Any other
   # file changed since the base commit, beyond journeys.json, fails it. A
   # reassessment names its assessment as the manifest's brief, and runs it
   # only for a missing role.
@@ -438,6 +442,48 @@ steps:
     with:
       agent: handoff
       path: "{{handoffp.handoff}}"
+
+  # J1b.8: Develop issue is offered only once every contract document the
+  # chosen issue cites is approved at its current revision. The documents
+  # an approval resolves go to the one contracts gate, skipped when there
+  # are none, as after a first onboarding, whose gate approved them all.
+  # The check parks only when another run already approves one of them
+  # (J11.2): blocked, leading to that run, with no second gate; a resume
+  # checks again. Nothing is written to git: the manifest is in the run's
+  # folder git ignores.
+  - id: choice
+    builtin: onboarding.choice
+    capture: choice
+
+  - id: cited
+    skip_if: "{{choice.kind}} != issue"
+    steps:
+      - id: issue
+        builtin: fetch.issue
+        with:
+          issue: "{{choice.issue}}"
+
+      - id: check
+        builtin: contract.check
+        with:
+          approvable: "true"
+        capture: cited
+
+      - id: approval
+        skip_if: "{{cited.approve}} == 0"
+        steps:
+          - id: manifest
+            builtin: contract.manifest
+            with:
+              chosen: "true"
+              documents: "{{cited.documents}}"
+            capture: citedmanifest
+
+          - id: gate
+            builtin: gate.contracts
+            with:
+              manifest: "{{citedmanifest.manifest}}"
+              since: approved
 
   # The next actions: the chosen goal or issue, then Doc triage and Feature
   # intake for what the assessment found.

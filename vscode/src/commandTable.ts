@@ -52,6 +52,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: 'config-get', parts: [lit('config'), lit('get')] },
   { id: 'config-get-key', parts: [lit('config'), lit('get'), word('key')] },
   { id: 'pick', parts: [lit('pick'), word('kind', ['issues', 'prs', 'milestones'])] },
+  // The Contracts screen's view model (J11.1).
+  { id: 'contracts', parts: [lit('contracts')] },
   { id: 'watch', parts: [lit('watch')] },
   // Actions.
   { id: 'run', parts: [lit('run'), word('workflow'), { kind: 'params' }] },

@@ -13,8 +13,11 @@ import (
 	"strings"
 	"time"
 
+	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/fetch"
+	"prodcaptain/internal/profile"
+	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
 )
 
@@ -27,30 +30,101 @@ type RefState struct {
 }
 
 // Blocker is one reason a contract is not usable, with the action that
-// resolves it.
+// resolves it. Approve is the document whose approval at its current
+// revision resolves it (J11.3); empty for a blocker an approval can't fix,
+// such as a cited file that is gone, which keeps its own action.
 type Blocker struct {
-	Reason string `json:"reason"`
-	Next   string `json:"next"`
+	Reason  string `json:"reason"`
+	Next    string `json:"next"`
+	Approve string `json:"approve,omitempty"`
 }
 
-// approveNext is the action that approves a contract document's current
-// revision: the one gate, in a design run.
-func approveNext(path string) string {
-	return "approve the current revision of " + path + " at the contracts gate of a design run (prodcaptain approve)"
+// ApproveWorkflow approves chosen contract documents at the one gate, outside
+// a design or setup run (J9.7, J11): with documents=<path>,…, with for=<run>
+// the documents that block that run, or every document that needs it.
+const ApproveWorkflow = "approve-contracts"
+
+// ApproveCommand is the command that approves the contract documents the run
+// id is blocked on, and then continues that run (J11.3).
+func ApproveCommand(runID string) string {
+	return "prodcaptain run " + ApproveWorkflow + " for=" + runID
+}
+
+// ApproveNext is the next action of a blocker an approval resolves, for the
+// run id: one command for all of them, which continues the run once they are
+// approved. Outside a run, it approves the documents that need it.
+func ApproveNext(runID string) string {
+	if runID == "" {
+		return "review and approve it with `prodcaptain run " + ApproveWorkflow + "`"
+	}
+	return "review and approve them with `" + ApproveCommand(runID) + "`, which then continues this run"
+}
+
+// Approvable are the documents whose approval would unblock the run parked
+// with p: what contract.check and preflight's contracts.approved recorded in
+// a blocked park's data, apart from the other blockers (J11.3). It is nil for
+// any other park.
+func Approvable(p *model.Park) []string {
+	if p == nil || p.Kind != model.ParkBlocked || p.Data == nil {
+		return nil
+	}
+	data, err := json.Marshal(p.Data)
+	if err != nil {
+		return nil
+	}
+	var d struct {
+		Approve []string `json:"approve"`
+	}
+	if json.Unmarshal(data, &d) != nil {
+		return nil
+	}
+	return d.Approve
+}
+
+// Pending are the documents of approve that still need approval, by docs
+// (ReadDocuments), in order: a blocked run's park keeps the documents it was
+// blocked on, and one may have been approved since, at another gate (J11.3).
+// A document approved at its current revision, gone, or no longer one of the
+// project's is left out; one whose state can't be told stays, so the
+// approval says why.
+func Pending(approve []string, docs []Doc) []string {
+	var out []string
+	for _, path := range approve {
+		i := slices.IndexFunc(docs, func(d Doc) bool { return d.Path == path })
+		if i >= 0 && (docs[i].NeedsApproval() || docs[i].State == StateUnknown) {
+			out = append(out, path)
+		}
+	}
+	return out
+}
+
+// Approvals are the documents blockers name for approval, each once, in order.
+func Approvals(blockers []Blocker) []string {
+	var out []string
+	for _, b := range blockers {
+		if b.Approve != "" && !slices.Contains(out, b.Approve) {
+			out = append(out, b.Approve)
+		}
+	}
+	return out
 }
 
 // Evaluate checks each of refs in worktree against approved: every cited
 // contract must be approved at its current revision (J3.1), the cited one
 // too. A cited file that is gone, or whose current revision is neither the
-// cited one nor approved, is a blocker with its own action.
-func Evaluate(worktree string, refs []Ref, approved Approved) ([]RefState, []Blocker, error) {
+// cited one nor approved, is a blocker with its own action. A contract
+// document of pr (RoleOf) that exists but isn't approved at its current
+// revision is one an approval resolves: its action is ApproveNext for runID,
+// the run the check is for. Any other file, such as a design run's plan,
+// only a design run's gate approves.
+func Evaluate(worktree string, refs []Ref, approved Approved, runID string, pr profile.Project) ([]RefState, []Blocker, error) {
 	states := []RefState{}
 	var blockers []Blocker
 	for _, ref := range refs {
 		st := RefState{Ref: ref}
 		path, ok := localPath(ref.Path)
 		if !ok {
-			blockers = append(blockers, Blocker{"the cited contract " + ref.Path + " is not a path inside the worktree", "correct the issue's Contract refs"})
+			blockers = append(blockers, Blocker{Reason: "the cited contract " + ref.Path + " is not a path inside the worktree", Next: "correct the issue's Contract refs"})
 			states = append(states, st)
 			continue
 		}
@@ -64,16 +138,26 @@ func Evaluate(worktree string, refs []Ref, approved Approved) ([]RefState, []Blo
 		}
 		switch {
 		case sum == "":
-			blockers = append(blockers, Blocker{"the cited contract " + path + " no longer exists", "restore " + path})
+			blockers = append(blockers, Blocker{Reason: "the cited contract " + path + " no longer exists", Next: "restore " + path})
 		case st.Approval != "":
 		case sum != ref.Cited:
-			blockers = append(blockers, Blocker{"contract changed since planning: " + path, approveNext(path)})
+			blockers = append(blockers, unapproved(pr, "contract changed since planning: "+path, path, runID))
 		default:
-			blockers = append(blockers, Blocker{"the cited contract " + path + " is not approved at its current revision", approveNext(path)})
+			blockers = append(blockers, unapproved(pr, "the cited contract "+path+" is not approved at its current revision", path, runID))
 		}
 		states = append(states, st)
 	}
 	return states, blockers, nil
+}
+
+// unapproved is the blocker of path, which isn't approved at its current
+// revision: one an approval resolves when it is a contract document of pr,
+// else one a design run's gate must approve.
+func unapproved(pr profile.Project, reason, path, runID string) Blocker {
+	if _, ok := RoleOf(pr, path); ok {
+		return Blocker{Reason: reason, Next: ApproveNext(runID), Approve: path}
+	}
+	return Blocker{Reason: reason, Next: "approve the current revision of " + path + " at the contracts gate of a design run (prodcaptain approve)"}
 }
 
 // Given is a contract the check was given in with.contract: a worktree file,
@@ -85,13 +169,16 @@ type Given struct {
 	Approval string `json:"approval,omitempty"`
 }
 
-// CheckOutput is contract.json: what contract.check found.
+// CheckOutput is contract.json: what contract.check found. Approve are the
+// documents whose approval would resolve a blocker, apart from the blockers
+// an approval can't resolve; a blocked run's park carries them (J11.3).
 type CheckOutput struct {
 	V         int        `json:"v"`
 	CheckedAt string     `json:"checked_at"`
 	Contract  *Given     `json:"contract"`
 	Refs      []RefState `json:"contract_refs"`
 	Blocked   *Blocker   `json:"blocked"`
+	Approve   []string   `json:"approve,omitempty"`
 }
 
 // check is contract.check. It reads the run's issue (fetch.issue), or the
@@ -112,6 +199,15 @@ type CheckOutput struct {
 // revision (<run>/contract-staged.json, written by a passing check without
 // it); a later revision blocks even when it is approved, and so does a
 // contract only one of the two checks has.
+//
+// With approvable "true" (the onboarding hand-off's check, J1b.8), it
+// captures approve, the number of documents an approval resolves, and
+// documents, their paths separated by commas, for the gate that follows.
+// The other blockers are left to the run that delivers the issue. It parks
+// only when another run of the project already approves one of those
+// documents (ApprovalRunFor): blocked on them, with no second gate listing
+// them (J11.2), so that Go leads to that run while it approves them; a
+// resume checks again.
 //
 // It writes <run>/contract.json (CheckOutput). Captures: refs, the number of
 // contracts the issue cites.
@@ -139,7 +235,7 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 			}
 		}
 	}
-	states, blockers, err := Evaluate(r.in.ProjectRoot, refs, approved)
+	states, blockers, err := Evaluate(r.in.ProjectRoot, refs, approved, r.in.RunID(), r.project)
 	if err != nil {
 		return steps.Result{}, err
 	}
@@ -164,35 +260,63 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 		}
 		out.Contract = &Given{Path: path, SHA256: sum, GitBlob: strings.TrimSpace(blob), Approval: approved.Record(path, sum)}
 		if strict && out.Contract.Approval == "" {
-			blockers = append(blockers, Blocker{"the contract " + path + " is not approved at its current revision", approveNext(path)})
+			blockers = append(blockers, unapproved(r.project, "the contract "+path+" is not approved at its current revision", path, r.in.RunID()))
 		}
 	}
 	// with.contract is checked besides the issue's refs, never in their place.
 	switch {
 	case strict && !closing && len(uncited) > 0:
-		blockers = append(blockers, Blocker{"missing contract: the issue cites none, and " + r.profile.Path + " requires an approved one",
-			"plan the issue from approved contracts and cite them in its Contract refs section"})
+		blockers = append(blockers, Blocker{Reason: "missing contract: the issue cites none, and " + r.profile.Path + " requires an approved one",
+			Next: "plan the issue from approved contracts and cite them in its Contract refs section"})
 	case strict && len(uncited) > 0:
-		blockers = append(blockers, Blocker{"missing contract: issue " + strings.Join(uncited, ", ") + ", which the pull request closes, cites none, and " +
-			r.profile.Path + " requires an approved one", "plan each issue from approved contracts and cite them in its Contract refs section"})
+		blockers = append(blockers, Blocker{Reason: "missing contract: issue " + strings.Join(uncited, ", ") + ", which the pull request closes, cites none, and " +
+			r.profile.Path + " requires an approved one", Next: "plan each issue from approved contracts and cite them in its Contract refs section"})
 	}
 
 	staged := filepath.Join(r.in.RunDir, StagedFile)
 	if implemented {
-		drift, err := r.drift(staged, out)
+		drift, drifted, err := r.drift(staged, out)
 		if err != nil {
 			return steps.Result{}, err
 		}
+		// A contract that changed while the implementer worked, or that it
+		// was not given, goes back to its revision: approving the new one
+		// would not let the commit through.
+		blockers = slices.DeleteFunc(blockers, func(b Blocker) bool { return b.Approve != "" && drifted[b.Approve] })
 		blockers = append(blockers, drift...)
 	}
 
+	out.Approve = Approvals(blockers)
 	res := steps.Result{Outcome: steps.OK(), Output: &out, Captures: map[string]string{"refs": strconv.Itoa(len(refs))}}
-	if len(blockers) > 0 {
-		reasons, actions := make([]string, len(blockers)), make([]string, len(blockers))
-		for i, b := range blockers {
-			reasons[i], actions[i] = b.Reason, b.Next
+	if r.in.With["approvable"] == "true" {
+		// The hand-off's check (J1b.8): it names the documents an approval
+		// resolves, for the gate that follows, unless another run already
+		// approves one of them.
+		under, err := r.underWay(out.Approve)
+		if err != nil {
+			return steps.Result{}, err
 		}
-		res.Outcome = r.blocked(reasons, actions)
+		if under {
+			// Parked as on any blocker an approval resolves, with no run
+			// named in it: Go names the run that already approves a
+			// document while it does (J11.2), and this run's approval once
+			// it doesn't.
+			var reasons []string
+			for _, b := range blockers {
+				if b.Approve != "" {
+					reasons = append(reasons, b.Reason)
+				}
+			}
+			res.Outcome = steps.Blocked(strings.Join(reasons, "; "), ApproveNext(r.in.RunID()))
+			out.Blocked = &Blocker{Reason: res.Outcome.Reason, Next: res.Outcome.Next}
+			return res, stateio.WriteJSONDurable(filepath.Join(r.in.RunDir, CheckFile), out)
+		}
+		res.Captures["approve"] = strconv.Itoa(len(out.Approve))
+		res.Captures["documents"] = strings.Join(out.Approve, ",")
+		return res, stateio.WriteJSONDurable(filepath.Join(r.in.RunDir, CheckFile), out)
+	}
+	if len(blockers) > 0 {
+		res.Outcome = r.blockedOn(blockers)
 		out.Blocked = &Blocker{Reason: res.Outcome.Reason, Next: res.Outcome.Next}
 	}
 	if err := stateio.WriteJSONDurable(filepath.Join(r.in.RunDir, CheckFile), out); err != nil {
@@ -205,6 +329,55 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 		}
 	}
 	return res, nil
+}
+
+// underWay tells whether a run of the project, this one aside, already
+// approves one of docs (ApprovalRunFor).
+func (r *run) underWay(docs []string) (bool, error) {
+	if len(docs) == 0 {
+		return false, nil
+	}
+	all, err := runs.List(r.home)
+	if err != nil {
+		return false, err
+	}
+	var mine []runs.Info
+	for _, x := range all {
+		if x.Project == r.profile.ID && x.ID != r.in.RunID() {
+			mine = append(mine, x)
+		}
+	}
+	for _, d := range docs {
+		if ApprovalRunFor(mine, d) != nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// blockedOn is the outcome that parks the run on blockers: each reason, and
+// each action once. The approval's action continues the run by itself, so a
+// resume follows only the other actions (J11.3).
+func (r *run) blockedOn(blockers []Blocker) steps.Outcome {
+	var reasons, approve, other []string
+	for _, b := range blockers {
+		reasons = append(reasons, b.Reason)
+		list := &other
+		if b.Approve != "" {
+			list = &approve
+		}
+		if !slices.Contains(*list, b.Next) {
+			*list = append(*list, b.Next)
+		}
+	}
+	if len(other) == 0 {
+		return steps.Blocked(strings.Join(reasons, "; "), strings.Join(approve, "; "))
+	}
+	o := r.blocked(reasons, other)
+	if len(approve) > 0 {
+		o.Next = strings.Join(approve, "; ") + "; " + o.Next
+	}
+	return o
 }
 
 // issues are the issues whose contracts the run checks: its issue
@@ -231,26 +404,29 @@ func (r *run) issues() (issues []fetch.Issue, closing bool, err error) {
 // drift names each contract that is not the one the staged check gave the
 // implementer: a revision that changed, and a contract (with.contract or a
 // cited ref) that only one of the two checks has.
-func (r *run) drift(staged string, now CheckOutput) ([]Blocker, error) {
+func (r *run) drift(staged string, now CheckOutput) ([]Blocker, map[string]bool, error) {
 	data, err := os.ReadFile(staged) // #nosec G304 -- the run's own folder
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, r.refuse("run contract.check before the implementer, or "+r.in.AbandonThenRerun(), "there is no %s: no contract check ran before the implementer", StagedFile)
+		return nil, nil, r.refuse("run contract.check before the implementer, or "+r.in.AbandonThenRerun(), "there is no %s: no contract check ran before the implementer", StagedFile)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var was CheckOutput
 	if err := json.Unmarshal(data, &was); err != nil {
-		return nil, fmt.Errorf("%s: %w", staged, err)
+		return nil, nil, fmt.Errorf("%s: %w", staged, err)
 	}
 	var blockers []Blocker
+	drifted := map[string]bool{}
 	changed := func(path, from string) {
+		drifted[path] = true
 		blockers = append(blockers, Blocker{
 			Reason: fmt.Sprintf("the contract %s changed while the implementer worked (it worked from sha256 %s)", path, short(from)),
 			Next:   "restore " + path + " to that revision, or " + r.in.AbandonThenRerun(),
 		})
 	}
 	other := func(what, path, reason string) {
+		drifted[path] = true
 		blockers = append(blockers, Blocker{
 			Reason: fmt.Sprintf("the %s %s %s", what, path, reason),
 			Next:   "check the same contracts before the implementer and before the commit, or " + r.in.AbandonThenRerun(),
@@ -292,7 +468,7 @@ func (r *run) drift(staged string, now CheckOutput) ([]Blocker, error) {
 			current[ref.Path] = true // named once
 		}
 	}
-	return blockers, nil
+	return blockers, drifted, nil
 }
 
 func sameSHA(a, b *string) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }

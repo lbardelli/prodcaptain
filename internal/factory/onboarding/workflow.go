@@ -55,6 +55,7 @@ const (
 	StubName      = "onboarding.stub"
 	UnchangedName = "onboarding.check_unchanged"
 	FinishName    = "onboarding.finish"
+	ChoiceName    = "onboarding.choice"
 	PinnedName    = "onboarding.check_base"
 )
 
@@ -111,6 +112,7 @@ func (o Onboarding) Builtins() map[string]steps.Func {
 		StubName:      o.step((*run).stub),
 		UnchangedName: o.step((*run).checkUnchanged),
 		FinishName:    o.step((*run).finish),
+		ChoiceName:    o.step((*run).choice),
 		PinnedName:    o.step((*run).checkBase),
 	}
 }
@@ -1018,6 +1020,29 @@ func (r *run) finish() (steps.Result, error) {
 	}
 	captures := map[string]string{"next": file, "choice": h.Choice.Kind, "action": n.Actions[0].Workflow}
 	return steps.Result{Outcome: steps.OK(), Output: n, Captures: captures}, nil
+}
+
+// choice is onboarding.choice, after the hand-off (J1b.8): the goal or the
+// open issue the operator chose, for the check of the contract documents the
+// issue cites, which runs before the run offers Develop issue. Captures:
+// kind (issue or goal) and issue (its number, "" for a goal).
+func (r *run) choice() (steps.Result, error) {
+	s, err := r.state()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	h, err := r.handoff(s)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	captures := map[string]string{"kind": h.Choice.Kind, "issue": ""}
+	if h.Choice.Kind == ChoiceIssue {
+		if _, err := r.openIssue(s, h.Choice.Issue); err != nil {
+			return steps.Result{}, err
+		}
+		captures["issue"] = strconv.Itoa(h.Choice.Issue)
+	}
+	return steps.Result{Outcome: steps.OK(), Output: h.Choice, Captures: captures}, nil
 }
 
 // handoff reads and checks the hand-off file.

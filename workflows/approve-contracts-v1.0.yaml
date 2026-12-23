@@ -1,0 +1,56 @@
+name: approve-contracts
+# Started from the Journeys and Contracts screens and a blocked run's
+# Review and approve, not from Start a run.
+hidden: true
+description: >-
+  Approve chosen contract documents of an active project at the one
+  contracts gate, outside a design or setup run (J9.7, J11): with
+  documents=<path>,… those documents; with for=<run> the documents that
+  block that run; with neither, every contract document that isn't approved
+  at its current revision. Only the profile's context.docs and the files
+  under its adr_dir can be chosen, changed or not. ProdCaptain writes a
+  contract manifest that lists only them, in the agents' run folder git
+  ignores, and the gate shows each one's diff since its last approved
+  revision, or the whole document when git no longer has that revision.
+  Approving records each one's sha256 and HEAD, as at any contracts gate.
+  With for=<run>, the blocked run then continues on its own and checks its
+  contracts again. The run edits no project file: it takes no worktree
+  claim, works in a dirty worktree and while a blocked run holds the claim,
+  commits nothing and opens no pull request. prodcaptain run refuses it during
+  setup, for documents approved at their current revision, and for a
+  document another run already waits at a contracts gate for.
+# Checked by run start from doctor's registry, before the run has a folder.
+prerequisites: [platform, tool.git, profiles]
+params:
+  # Worktree paths separated by commas: the documents to approve.
+  - name: documents
+    required: false
+    default: ""
+  # A run blocked on contract approvals: the documents it needs.
+  - name: for
+    required: false
+    default: ""
+
+# No agent, and no write to git or GitHub.
+steps:
+  - id: manifest
+    builtin: contract.manifest
+    with:
+      chosen: "true"
+      documents: "{{documents}}"
+      for: "{{for}}"
+    capture: manifest
+
+  - id: gate
+    builtin: gate.contracts
+    with:
+      manifest: "{{manifest.manifest}}"
+      since: approved
+
+  # J11.3: the blocked run continues, and checks its contracts again: only
+  # for a blocked run, named by for=<run>.
+  - id: continue
+    skip_if: '{{for}} == ""'
+    builtin: contract.continue
+    with:
+      for: "{{for}}"

@@ -6,7 +6,7 @@
 // draws only what Go decided: a status, a main action, why an action waits.
 import { createContext, useContext, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import type { CheckResult, DisplayStatus, NextStep, Param, Picked, Problem } from './protocol';
+import type { CheckResult, DisplayStatus, GateScreen, NextStep, Param, Picked, Problem, Route } from './protocol';
 
 /** The words of each display status (J5.1). */
 const STATUS_WORDS: Record<DisplayStatus, string> = {
@@ -36,6 +36,27 @@ export function ToneIcon({ tone }: { tone: string }) {
       {TONE_ICONS[tone] ?? '•'}
     </span>
   );
+}
+
+/**
+ * Carries out a main action Go chose that is no run control and no place on
+ * the Run screen: Review and approve, which runs its command with its params
+ * (approve-contracts, J9.7, J11.3), and Open its gate, which opens the run
+ * that already waits at a gate on the screen Go names. False for any other.
+ */
+export function contractsMain(main: { id: string; argv?: string[]; params?: Record<string, string>; run_id?: string; screen?: GateScreen } | undefined, send: (argv: string[], params?: Record<string, string>) => unknown, navigate: (route: Route) => void): boolean {
+  if (!main) {
+    return false;
+  }
+  if ((main.id === 'approve_contracts' || main.id === 'review') && main.argv) {
+    send(main.argv, main.params);
+    return true;
+  }
+  if (main.id === 'open_gate' && main.run_id) {
+    navigate({ screen: main.screen ?? 'run', runId: main.run_id });
+    return true;
+  }
+  return false;
 }
 
 /**

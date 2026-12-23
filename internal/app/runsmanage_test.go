@@ -145,12 +145,12 @@ func TestSidebarGroupsRuns(t *testing.T) {
 			groups[g.ID] = append(groups[g.ID], r.Status)
 		}
 	}
-	want := []string{"Waiting for you (6)", "Running (1)", "Stopped or failed (5)", "Completed (1)", "Abandoned (1)"}
+	want := []string{"Waiting for you (7)", "Running (1)", "Stopped or failed (5)", "Completed (1)", "Abandoned (1)"}
 	if !slices.Equal(labels, want) {
 		t.Errorf("groups %v, want %v", labels, want)
 	}
 	for id, statuses := range map[string][]string{
-		"waiting":   {"approval", "blocked", "form", "form", "quota", "terminal"},
+		"waiting":   {"approval", "blocked", "blocked", "form", "form", "quota", "terminal"},
 		"running":   {"running"},
 		"stopped":   {"failed", "failed", "interrupted", "stopped", "stopped"},
 		"completed": {"completed"},
@@ -177,8 +177,8 @@ func TestSidebarGroupsRuns(t *testing.T) {
 			}
 		}
 	}
-	if v.Waiting != 6 || len(v.Runs.Waiting) != 6 || len(v.Runs.InProgress) != 6 {
-		t.Errorf("waiting %d, Home lists %d waiting and %d in progress; want 6, 6 and 6", v.Waiting, len(v.Runs.Waiting), len(v.Runs.InProgress))
+	if v.Waiting != 7 || len(v.Runs.Waiting) != 7 || len(v.Runs.InProgress) != 6 {
+		t.Errorf("waiting %d, Home lists %d waiting and %d in progress; want 7, 7 and 6", v.Waiting, len(v.Runs.Waiting), len(v.Runs.InProgress))
 	}
 	// No run in a group: the group is left out.
 	if got := sidebar([]runRow{rowOf(runs.Info{Status: runs.Running, Run: runs.Run{ID: "r", Workflow: "w"}, Actions: []string{runs.ActionStop}}, runFacts{})}); len(got.Groups) != 1 || got.Groups[0].ID != "running" {

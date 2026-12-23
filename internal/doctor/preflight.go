@@ -147,12 +147,16 @@ func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 			Outcome:  steps.OK(),
 		}
 		if rep.Problems > 0 {
+			// Each fix once: every contract an approval fixes has the same
+			// one, which approves them all and continues the run (J11.3).
 			var reasons, fixes []string
 			for _, c := range results {
 				if c.Status == StatusProblem {
 					for _, p := range c.Problems {
 						reasons = append(reasons, c.ID+": "+p.Message)
-						fixes = append(fixes, p.Fix)
+						if !slices.Contains(fixes, p.Fix) {
+							fixes = append(fixes, p.Fix)
+						}
 					}
 				}
 			}

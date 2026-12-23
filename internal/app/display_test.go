@@ -24,19 +24,20 @@ import (
 func TestNextStepByStatus(t *testing.T) {
 	t.Parallel()
 	want := map[string][2]string{ // status: display status, main action
-		"approval":         {displayWaiting, mainReview},
-		"form":             {displayWaiting, mainQuestion},
-		"terminal":         {displayWaiting, runs.ActionResume},
-		"blocked":          {displayWaiting, runs.ActionResume},
-		"quota":            {displayWaiting, runs.ActionResume},
-		"running":          {displayRunning, ""},
-		"interrupted":      {displayStopped, runs.ActionResume},
-		"stopped":          {displayStopped, runs.ActionResume},
-		"stopped-terminal": {displayStopped, runs.ActionResume},
-		"failed":           {displayFailed, runs.ActionRerun},
-		"failed-terminal":  {displayFailed, runs.ActionRerun},
-		"completed":        {displayCompleted, mainOutput},
-		"abandoned":        {displayAbandoned, runs.ActionRerun},
+		"approval":          {displayWaiting, mainReview},
+		"form":              {displayWaiting, mainQuestion},
+		"terminal":          {displayWaiting, runs.ActionResume},
+		"blocked":           {displayWaiting, runs.ActionResume},
+		"blocked-approvals": {displayWaiting, mainApprove},
+		"quota":             {displayWaiting, runs.ActionResume},
+		"running":           {displayRunning, ""},
+		"interrupted":       {displayStopped, runs.ActionResume},
+		"stopped":           {displayStopped, runs.ActionResume},
+		"stopped-terminal":  {displayStopped, runs.ActionResume},
+		"failed":            {displayFailed, runs.ActionRerun},
+		"failed-terminal":   {displayFailed, runs.ActionRerun},
+		"completed":         {displayCompleted, mainOutput},
+		"abandoned":         {displayAbandoned, runs.ActionRerun},
 	}
 	for _, state := range runStates {
 		var v graphView
@@ -59,7 +60,7 @@ func TestNextStepByStatus(t *testing.T) {
 				}
 			}
 		})
-		if main != "" && !slices.Contains([]string{mainReview, mainQuestion, mainOutput, mainPR}, main) && !slices.Contains(allowed, main) {
+		if main != "" && !slices.Contains([]string{mainReview, mainQuestion, mainOutput, mainPR, mainApprove}, main) && !slices.Contains(allowed, main) {
 			t.Errorf("%s: the main action %s is not allowed (%v)", state, main, allowed)
 		}
 		for _, id := range runControls {

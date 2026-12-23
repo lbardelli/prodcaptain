@@ -6,18 +6,20 @@ import { match, Refusal, request, Request } from './commandTable';
 
 /**
  * The panel's screens (ADR-007, ADR-017): Home, Start a run, a run,
- * Journeys and Settings. The sidebar is not a screen: it is its own view.
+ * Journeys, Contracts and Settings. The sidebar is not a screen: it is its
+ * own view.
  */
-export const SCREENS = ['home', 'start', 'run', 'journeys', 'settings'] as const;
+export const SCREENS = ['home', 'start', 'run', 'journeys', 'contracts', 'settings'] as const;
 export type Screen = (typeof SCREENS)[number];
 
 /**
  * Where the panel is: a screen, and the run the run screen shows. The
  * journeys screen shows the journeys, or, with a run, that journey-builder
- * run's question beside its journey graph, or that approve-journeys run's
- * contracts gate. Start a run may name the
- * workflow it opens on, and the values its form is prefilled with, as a
- * run's hand-off gives them (J1b.8).
+ * run's question beside its journey graph, or that approve-contracts run's
+ * contracts gate (J9.7). The contracts screen shows the contract documents,
+ * or, with a run, that approve-contracts run's gate (J11.1, J11.2). Start a
+ * run may name the workflow it opens on, and the values its form is
+ * prefilled with, as a run's hand-off gives them (J1b.8).
  */
 export interface Route {
   screen: Screen;
@@ -57,6 +59,12 @@ export type WebviewMessage =
    * shim reads the run again and opens only a document that gate lists.
    */
   | { type: 'open-doc'; runId: string; path: string }
+  /**
+   * A contract document the Contracts screen lists, to open in the editor:
+   * the shim reads `contracts` again and opens only a document it lists as
+   * one to open (J11.1).
+   */
+  | { type: 'open-contract'; path: string }
   | { type: 'host'; command: HostCommand }
   /** The sidebar's action on selected runs: each must allow it in the latest Home. */
   | { type: 'bulk'; action: BulkAction; runs: string[] };
@@ -120,10 +128,10 @@ export function parseRoute(v: unknown): Route {
     }
     return v.values === undefined ? { screen, workflow: v.workflow } : { screen, workflow: v.workflow, values: routeValues(v.values) };
   }
-  if (screen === 'journeys' && v.runId === undefined) {
+  if ((screen === 'journeys' || screen === 'contracts') && v.runId === undefined) {
     return { screen };
   }
-  if (screen !== 'run' && screen !== 'journeys') {
+  if (screen !== 'run' && screen !== 'journeys' && screen !== 'contracts') {
     return { screen };
   }
   // A run's screen reads `status <run> --graph`, so its run must fit the table.
@@ -177,6 +185,12 @@ export function parseMessage(raw: unknown): WebviewMessage {
       }
       return { type: 'open-doc', runId, path: raw.path };
     }
+    case 'open-contract': {
+      if (typeof raw.path !== 'string' || raw.path === '' || raw.path.length > 4096) {
+        throw new Refusal('open-contract names a contract document by its path');
+      }
+      return { type: 'open-contract', path: raw.path };
+    }
     case 'host': {
       if (!HOST_COMMANDS.includes(raw.command as HostCommand)) {
         throw new Refusal(`a host command is one of ${HOST_COMMANDS.join(', ')}`);
@@ -207,6 +221,8 @@ export function snapshotRequest(route: Route): Request {
       return request('home-readiness');
     case 'journeys':
       return route.runId === undefined ? request('home') : request('status-graph', { run: route.runId });
+    case 'contracts':
+      return route.runId === undefined ? request('contracts') : request('status-graph', { run: route.runId });
     case 'settings':
       return request('config-get');
     case 'run':

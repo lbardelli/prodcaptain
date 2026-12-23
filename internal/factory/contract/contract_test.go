@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -198,7 +199,7 @@ func TestCheckRefs(t *testing.T) {
 	x := setup(t, false)
 	x.issue(t, arch, journeys, adr)
 	says(t, "unchanged, unapproved refs", x.run(t, CheckName), steps.StatusBlocked,
-		"the cited contract "+arch+" is not approved at its current revision", "approve the current revision of "+adr+" at the contracts gate")
+		"the cited contract "+arch+" is not approved at its current revision", "the cited contract "+adr+" is not approved", "`prodcaptain run approve-contracts for=run-1`")
 	first := x.approval(t, false, nil, arch, journeys, adr)
 	if res := x.run(t, CheckName); res.Outcome.Status != steps.StatusOK || res.Captures["refs"] != "3" {
 		t.Fatalf("approved, unchanged refs: %+v; want ok, 3 refs", res)
@@ -210,8 +211,11 @@ func TestCheckRefs(t *testing.T) {
 	}
 	res := x.run(t, CheckName)
 	says(t, "changed and missing refs", res, steps.StatusBlocked,
-		"contract changed since planning: "+journeys, "approve the current revision of "+journeys+" at the contracts gate",
+		"contract changed since planning: "+journeys, "`prodcaptain run approve-contracts for=run-1`",
 		"the cited contract "+adr+" no longer exists", "restore "+adr, "then `prodcaptain resume run-1`")
+	if out := res.Output.(*CheckOutput); !slices.Equal(out.Approve, []string{journeys}) {
+		t.Errorf("approve %v; want the changed journeys alone: an approval can't restore a gone file", out.Approve)
+	}
 	if out := x.checkFile(t); out.Blocked == nil || out.Blocked.Reason != res.Outcome.Reason || out.Refs[2].Current != nil {
 		t.Errorf("contract.json %+v; want the blocker, and no current sha256 for the missing file", out)
 	}
@@ -355,6 +359,14 @@ func TestCheckImplementedDrift(t *testing.T) {
 	says(t, "changed while implementing", x.run(t, CheckName, "contract", journeys, "implemented", "true"), steps.StatusBlocked,
 		"the contract "+arch+" changed while the implementer worked (it worked from sha256 "+was[:7]+")",
 		"the contract "+journeys+" changed", "restore "+arch+" to that revision", "prodcaptain abandon run-1")
+	// Changed and not approved: its approval would not let the commit
+	// through, so the check offers none, only the restore (J11.3).
+	x.write(t, arch, "v3\n")
+	res := x.run(t, CheckName, "contract", journeys, "implemented", "true")
+	says(t, "changed and unapproved while implementing", res, steps.StatusBlocked, "restore "+arch+" to that revision")
+	if out := res.Output.(*CheckOutput); len(out.Approve) != 0 || strings.Contains(res.Outcome.Next, ApproveWorkflow) {
+		t.Errorf("approve %v, next %q; want no approval offered for a contract that changed while the implementer worked", out.Approve, res.Outcome.Next)
+	}
 
 	if _, err := x.c.builtins()[CheckName](context.Background(), steps.Input{RunDir: x.runDir, ProjectRoot: x.worktree,
 		With: map[string]string{"contract": "../outside.md"}}); err == nil {
@@ -410,6 +422,51 @@ func TestManifest(t *testing.T) {
 		"contract-doc-update edited README.md outside context.docs", "revert README.md")
 	if res := x.run(t, ManifestName, "base_git_sha", base, "brief", "docs/plans/f.brief.md", "prior_outputs", "docs/x.md, README.md"); res.Outcome.Status != steps.StatusOK {
 		t.Errorf("a prior output: %+v; want ok", res)
+	}
+}
+
+// J1b.6: a setup's one gate approves the project's earlier ADRs too, so in
+// inception the manifest lists every file under adr_dir, the unchanged ones
+// as unchanged.
+func TestManifestInceptionListsEveryADR(t *testing.T) {
+	t.Parallel()
+	x := setup(t, false)
+	file := filepath.Join(x.home, "projects", "demo.json")
+	data, _ := os.ReadFile(file)
+	text := strings.Replace(string(data), `"version": 1,`, `"version": 1, "lifecycle": "inception",`, 1)
+	text = strings.Replace(text, `"docs": [`, `"docs": [{"role": "brief", "path": "docs/brief.md"}, `, 1)
+	writeFile(t, file, text)
+	base := strings.TrimSpace(gittest.Git(t, x.worktree, "rev-parse", "HEAD"))
+	x.write(t, "docs/brief.md", "brief\n")
+	x.write(t, "docs/adr/ADR-002.md", "new\n")
+	res := x.run(t, ManifestName, "base_git_sha", base)
+	if res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("contract.manifest in inception: %+v", res)
+	}
+	var m Manifest
+	data, _ = os.ReadFile(filepath.Join(x.worktree, res.Captures["manifest"]))
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, d := range m.Docs {
+		if d.Role == "adr_dir" {
+			got[d.Path] = d.Changed
+		}
+	}
+	if want := map[string]bool{adr: false, "docs/adr/ADR-002.md": true}; len(got) != 2 || got[adr] || !got["docs/adr/ADR-002.md"] {
+		t.Errorf("the ADRs the manifest lists, changed or not: %v; want %v", got, want)
+	}
+}
+
+// CitedPaths reads the paths a Contract refs section cites as people and
+// planners write them, with or without a role, a section or a sha256.
+func TestCitedPaths(t *testing.T) {
+	t.Parallel()
+	body := "Intro `docs/x.md`\n\n## Contract refs\n- `docs/journeys.md` (J11.1, J11.2)\n- `docs/architecture.md#human-input`\n" +
+		"- architecture `docs/architecture.md#security` sha256:" + strings.Repeat("a", 64) + "\n* `docs/adr/ADR-017-x.md`\n- `../outside.md`\n- no path\n\n## Scope\n- `docs/scope.md`\n"
+	if got, want := CitedPaths(body), []string{"docs/journeys.md", "docs/architecture.md", "docs/adr/ADR-017-x.md"}; !slices.Equal(got, want) {
+		t.Errorf("CitedPaths = %v; want %v", got, want)
 	}
 }
 
