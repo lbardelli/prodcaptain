@@ -24,6 +24,7 @@ var commands = map[string][]string{
 	"account":     {"status", "add", "remove", "login", "order"},
 	"profile":     {"import", "show"},
 	"config":      {"get", "set"},
+	"dismiss":     {"newer-release"},
 	"run":         nil,
 	"runs":        nil,
 	"status":      nil,

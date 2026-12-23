@@ -181,6 +181,10 @@ export interface HomeView {
   design_backlog: { design: Stage; backlog: Stage; issues: Record<string, number>; cards: string[] };
   workflows: Workflow[];
   newer_release: CheckResult;
+  /** Dismisses the newer-release warning on Home; absent when there is none, or it was dismissed. */
+  newer_release_dismiss?: Action;
+  /** The operator dismissed this newer-release warning: Home doesn't show it. */
+  newer_release_dismissed?: boolean;
   sidebar: { groups: { id: string; label: string; tone: string; count: number; runs: RunRow[] }[] };
   /** How many runs wait for the operator: the status bar's count. */
   waiting: number;

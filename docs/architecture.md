@@ -356,6 +356,7 @@ ProdCaptain never resumes a session started by another account.
 - **Newer releases (SEC-2).** The check `cli.newer_release` compares each pin with the vendor's newest release, at most once a day. Claude's newest is `https://downloads.claude.ai/claude-code-releases/latest`, and Codex's is `gh api repos/openai/codex/releases/latest`.
   - `~/.prodcaptain/state/cli-releases.json` keeps the result and when it was checked.
   - `doctor`, Home and the start of every run show a newer version as a warning, naming both versions, and a run records it in `events.jsonl`. It is never a refusal.
+  - On Home the operator can dismiss the warning, with `prodcaptain dismiss newer-release <key>`. The key is 16 hex digits of the sha256 of the warning's words, and `~/.prodcaptain/state/dismissed.json` keeps it. Home doesn't show that warning again until its words change: a newer release, or a check that can't reach a vendor. `doctor` and run start still give it.
   - A failed check gives a "couldn't check" warning, and the run starts.
   - The fix action is the release step that records a new pin.
 - **Codex's `PATH`.** A Codex child gets its copy's `bin/` and `codex-path/` at the front of `PATH`.
@@ -492,7 +493,7 @@ See [ADR-006](adr/ADR-006-cli-json-api-and-watch.md). The extension reaches Go o
   - at a contracts gate, the documents, each with its role (contract or reference) and its change (changed, new or no change).
 
   A parked step carries its own main action. The extension never derives any of these.
-- **Actions:** `run`, `stop`, `resume`, `resume --from <node>`, `rerun`, `abandon`, `delete`, `approve`, `answer`, `config set`, `account login` and `profile import <file>`, each with `--json`. `delete` removes the folder of an abandoned or completed run, and nothing in git or on GitHub. `runs --json` takes `--status` to filter by status. `profile import` is offered only as the fix of a checkout no profile names, with the one OldFactory profile in `~/.factory/projects/` that names it as the file (D7); the extension never chooses the file.
+- **Actions:** `run`, `stop`, `resume`, `resume --from <node>`, `rerun`, `abandon`, `delete`, `approve`, `answer`, `config set`, `account login`, `profile import <file>` and `dismiss newer-release <key>`, each with `--json`. `delete` removes the folder of an abandoned or completed run, and nothing in git or on GitHub. `runs --json` takes `--status` to filter by status. `profile import` is offered only as the fix of a checkout no profile names, with the one OldFactory profile in `~/.factory/projects/` that names it as the file (D7); the extension never chooses the file. `dismiss newer-release <key>` is offered only with Home's newer-release warning, its key naming that warning's words.
   - `account login`, and `resume` when the next step is interactive, return a terminal spec.
 - **`prodcaptain watch --json`** writes one JSON object per line, `{"v":1, "type": …}`:
   - `runs_changed`: run folders are polled every 1 s;
@@ -751,6 +752,7 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | `~/.prodcaptain/approvals/<project>/<manifest-sha>.contracts.json` | Contract approvals reused across runs | `approve` | Bound to the sha256s and `git_sha` |
 | `~/.prodcaptain/state/quota.json` | Per account: exhausted until | drivers | `flock`, shared across runs |
 | `~/.prodcaptain/state/cli-releases.json` | The newest published version of each pinned CLI, and when it was checked (SEC-2) | `doctor`, Home and run start | `flock`; at most one check a day |
+| `~/.prodcaptain/state/dismissed.json` | The key of the newer-release warning the operator dismissed on Home (SEC-2) | `dismiss` | Written atomically; one key, the latest |
 | `~/.prodcaptain/locks/` | Publish lock per project; `writes.lock`: when the last GitHub write ended | `publish.issues`; the gh and git write wrappers | `flock`. `writes.lock` is held across the 1 s gap and the write, so every process's GitHub writes run one at a time |
 | `~/.prodcaptain/skills/<version>/`, `current` | Extracted skills | `skills link` | |
 | `~/.prodcaptain/cli/<provider>/<version>/` | ProdCaptain's verified copy of each pinned agent CLI, with `install.json` | `install-cli` | Never on `PATH`; never updated in place |

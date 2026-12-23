@@ -320,6 +320,28 @@ describe('webview', function () {
       assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'journeys' } });
     });
 
+    it("closes the newer-release warning with Go's dismiss action, and hides it once Go says it is dismissed", () => {
+      const env = fixture('home-problem');
+      const view = env.result as HomeView;
+      const summary = 'a newer release than the pin: claude 2.2.0 (pinned 2.1.332)';
+      const argv = ['dismiss', 'newer-release', '0123456789abcdef'];
+      view.newer_release = { ...view.newer_release, status: 'warning', summary, problems: [{ message: summary, fix: 'wait for a ProdCaptain release that pins it' }] };
+      view.newer_release_dismiss = { id: 'dismiss', argv };
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: env });
+      click(m.container.querySelector('.newer-release button.dismiss')!);
+      const sent = actions(m);
+      assert.deepEqual(sent, [{ type: 'action', argv }]);
+      assert.deepEqual(spawned(sent[0]), [...argv, '--json']);
+      delete view.newer_release_dismiss;
+      view.newer_release_dismissed = true;
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: env });
+      assert.equal(m.container.querySelector('.newer-release') === null, true, 'a dismissed warning is hidden');
+      view.newer_release_dismissed = false;
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: env });
+      assert.equal(m.container.querySelector('.newer-release button.dismiss') === null, true, 'no Dismiss without Go\'s action');
+    });
+
     it("offers Go's import of OldFactory's profile as a worded button, and runs exactly its argv", () => {
       const env = fixture('home-problem');
       const view = env.result as HomeView;

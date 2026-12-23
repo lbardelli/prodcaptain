@@ -41,6 +41,13 @@ type homeView struct {
 	// when a vendor has published a newer agent CLI than the pinned one, or
 	// couldn't be asked. It never keeps a workflow from starting.
 	NewerRelease doctor.Result `json:"newer_release"`
+	// NewerReleaseDismiss dismisses this warning on Home: `prodcaptain dismiss
+	// newer-release <key>`, the key naming its words. It is absent when the
+	// check found nothing, or when the operator dismissed this warning, and
+	// NewerReleaseDismissed then says so: Home doesn't show it, until its words
+	// change. doctor and every run start still give it (SEC-2).
+	NewerReleaseDismiss   *action `json:"newer_release_dismiss,omitempty"`
+	NewerReleaseDismissed bool    `json:"newer_release_dismissed,omitempty"`
 	// Sidebar is the sidebar's runs, by group; Waiting the runs waiting for
 	// the operator, which the status bar counts (J5.7).
 	Sidebar homeSidebar `json:"sidebar"`
@@ -227,6 +234,14 @@ func (a *app) homeCommand(args []string) (any, error) {
 	var signIns []doctor.Result
 	if v.Workflows, v.NewerRelease, signIns, err = a.homeWorkflows(home, worktree, p != nil, withSignIns); err != nil {
 		return nil, err
+	}
+	if v.NewerRelease.Status != doctor.StatusOK {
+		key := doctor.NoticeKey(v.NewerRelease.Summary)
+		if doctor.NewerReleaseDismissed(home, key) {
+			v.NewerReleaseDismissed = true
+		} else {
+			v.NewerReleaseDismiss = &action{ID: "dismiss", Argv: []string{"dismiss", "newer-release", key}}
+		}
 	}
 	rows := make([]runRow, 0, len(projectRuns))
 	for _, r := range projectRuns {
@@ -516,7 +531,7 @@ func (a *app) homeText(v homeView) {
 	} else {
 		a.text("project %s (%s), %d runs", v.Project.ID, v.Project.Worktree, v.Progress.Runs)
 	}
-	if v.NewerRelease.Status == doctor.StatusWarning {
+	if v.NewerRelease.Status == doctor.StatusWarning && !v.NewerReleaseDismissed {
 		a.checkResult(v.NewerRelease)
 	}
 	for _, w := range v.Workflows {

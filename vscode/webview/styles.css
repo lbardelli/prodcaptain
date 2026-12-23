@@ -206,6 +206,7 @@ input, select, textarea {
 /* Setup problem. */
 .setup-problem { display: flex; flex-direction: column; gap: var(--pc-space-2); margin-bottom: var(--pc-space-5); }
 .setup-problem .row-actions { justify-content: flex-start; }
+.setup-problem .card-head { display: flex; justify-content: space-between; align-items: center; gap: var(--pc-space-3); }
 
 /* Home and Start a run. */
 .workflow-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--pc-space-3); }

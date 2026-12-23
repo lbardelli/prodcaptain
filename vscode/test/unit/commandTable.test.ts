@@ -74,6 +74,7 @@ describe('command table', () => {
       [['status', 'r1', '--graph'], ['status', 'r1', '--graph', '--json']],
       [['account', 'login', 'claude', '2'], ['account', 'login', 'claude', '2', '--json']],
       [['profile', 'import', '/Users/me/.factory/projects/a b.json'], ['profile', 'import', '/Users/me/.factory/projects/a b.json', '--json']],
+      [['dismiss', 'newer-release', '0123456789abcdef'], ['dismiss', 'newer-release', '0123456789abcdef', '--json']],
       [['pick', 'prs'], ['pick', 'prs', '--json']],
       [['approve', 'r1', '--sha256', 'a'.repeat(64)], ['approve', 'r1', `--sha256=${'a'.repeat(64)}`, '--json']],
     ];
@@ -99,6 +100,9 @@ describe('command table', () => {
       ['profile', 'import'],
       ['profile', 'import', '--network', 'deps'],
       ['profile', 'import', 'oldfactory.json', '--network=deps'],
+      ['dismiss', 'newer-release'],
+      ['dismiss', 'newer-release', '--json'],
+      ['dismiss', 'sign-in', 'k'],
       ['stop', 1],
       [],
     ];

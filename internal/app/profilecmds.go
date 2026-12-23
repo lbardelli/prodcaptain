@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"prodcaptain/internal/accounts"
+	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/schema"
 )
@@ -271,4 +272,33 @@ func modelText(m profile.Model) string {
 		return "listed"
 	}
 	return strings.Join(parts, "; ")
+}
+
+const dismissUsage = "usage: prodcaptain dismiss newer-release <key> [--json], with the key Home's newer_release_dismiss action gives"
+
+// dismiss runs `prodcaptain dismiss newer-release <key>`: Home stops showing the
+// newer-release warning with that key, until its words change (SEC-2).
+func (a *app) dismiss(args []string) (any, error) {
+	var words []string
+	for _, s := range args {
+		switch {
+		case s == "--json":
+		case strings.HasPrefix(s, "-"):
+			return nil, errf(KindInvalidInput, "%s", dismissUsage)
+		default:
+			words = append(words, s)
+		}
+	}
+	if len(words) != 2 || words[0] != "newer-release" || !doctor.IsNoticeKey(words[1]) {
+		return nil, errf(KindInvalidInput, "%s", dismissUsage)
+	}
+	home, err := a.home()
+	if err != nil {
+		return nil, err
+	}
+	if err := doctor.DismissNewerRelease(home, words[1]); err != nil {
+		return nil, err
+	}
+	a.text("Home no longer shows this newer-release warning; doctor and every run start still give it")
+	return map[string]string{"dismissed": "newer_release", "key": words[1]}, nil
 }

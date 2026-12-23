@@ -2,7 +2,8 @@
 // workflows to start, and the journeys' drift, all as `prodcaptain home --json`
 // gives them. Go chose each run's display status, sentence and main action,
 // and evaluated every prerequisite; this only draws them. The project and
-// its progress, the newer-release warning and the Design and Backlog part
+// its progress, the newer-release warning (with Dismiss, as Go offers it,
+// until its words change) and the Design and Backlog part
 // stay here too; the journeys are on Journeys, and each workflow's form on
 // Start a run.
 import type { Navigate } from './Journeys';
@@ -35,9 +36,16 @@ export function Home({ view, send: post, navigate }: { view: HomeView; send: Sen
             </ul>
           </SetupProblem>
         ) : null}
-        {view.newer_release.status !== 'ok' ? (
+        {view.newer_release.status !== 'ok' && !view.newer_release_dismissed ? (
           <section className="card setup-problem newer-release">
-            <h3>A newer agent CLI is out</h3>
+            <div className="card-head">
+              <h3>A newer agent CLI is out</h3>
+              {view.newer_release_dismiss ? (
+                <button className="dismiss" disabled={pending} onClick={() => send(view.newer_release_dismiss!.argv)}>
+                  Dismiss
+                </button>
+              ) : null}
+            </div>
             <ul className="checks">
               <Check check={view.newer_release} send={send} />
             </ul>
