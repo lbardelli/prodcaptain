@@ -1237,26 +1237,162 @@ describe('webview', function () {
       assert.ok(other.container.querySelector('button.open-builder') === null, 'only a journey-builder run has a builder');
     });
 
-    it('draws the Journeys screen from home.json: the issues and pull requests citing each, the approval, and the builder', () => {
+    it('draws the Journeys screen from home.json: the list, the first journey drawn with every step, and the builder', () => {
       const view = fixture('home').result as HomeView;
       const m = show('journeys', 'home');
       const part = m.container.querySelector('.journeys')!;
-      assert.ok(part.querySelector('.journeys-document')?.textContent?.includes('Not approved'), 'the approval state');
-      for (const j of view.journeys.list) {
-        const li = part.querySelector(`[data-journey="${j.id}"]`)!;
-        assert.ok(li.textContent?.includes(`${j.id} — ${j.title}`), `${j.id}'s title`);
-        assert.deepEqual(
-          [...li.querySelectorAll('[data-citation]')].map((c) => c.getAttribute('data-citation')),
-          j.cited_by.map((c) => String(c.number)),
-          `${j.id}'s citations`,
-        );
-      }
-      const pr = part.querySelector('[data-journey="J1"] [data-citation="8"]')!;
-      assert.equal(pr.querySelector('a')?.getAttribute('href'), 'https://github.com/example/sample/pull/8');
-      assert.ok(pr.textContent?.includes('(pull request, merged) cites J1'), pr.textContent ?? '');
+      assert.deepEqual(
+        all(m, '.journey-list [data-journey]').map((li) => li.textContent),
+        view.journeys.list.map((j) => `${j.id} ${j.title}${j.steps.length === 1 ? '1 step' : `${j.steps.length} steps`}`),
+        'one row per journey: its ID, title and number of steps',
+      );
+      const first = view.journeys.list[0];
+      assert.equal(part.querySelector('.journey-drawing h2')?.textContent, `${first.id} — ${first.title}`);
+      assert.deepEqual(all(m, '.journey-canvas [data-node]').map((d) => d.getAttribute('data-node')).sort(), first.graph.nodes.map((n) => n.id).sort(), 'the graph Go drew');
+      assert.deepEqual(all(m, '.step-list [data-step]').map((li) => li.textContent), first.steps.map((s) => `${s.id} ${s.step}`), "every step's text");
+      // Selecting another journey draws it.
+      const other = view.journeys.list[1];
+      click(part.querySelector(`[data-journey="${other.id}"] button`)!);
+      assert.equal(part.querySelector('.journey-drawing h2')?.textContent, `${other.id} — ${other.title}`);
+      assert.equal(part.querySelector(`[data-journey="${other.id}"] button`)?.getAttribute('aria-pressed'), 'true');
+      assert.deepEqual(all(m, '.journey-canvas [data-node]').map((d) => d.getAttribute('data-node')).sort(), other.graph.nodes.map((n) => n.id).sort());
       click(m.container.querySelector('.page-header button.open-builder')!);
       assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'journeys', runId: view.journeys.builder!.run_id } });
+      click(m.container.querySelector('.page-header button.open-document')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'host', command: 'open-journeys-document' });
+      assert.equal(m.container.querySelector('.journey-canvas button[data-action]') === null, true, 'the drawing sends no action');
+    });
+
+    it("shows a picked step's details and only its citations, open first, closed and merged collapsed", () => {
+      const env = fixture('home');
+      const view = env.result as HomeView;
+      const j = view.journeys.list[0];
+      const step = j.steps[1];
+      // Two more citations of the step: a merged pull request and a closed issue.
+      step.cited_by = [
+        ...step.cited_by,
+        { kind: 'pr', number: 30, title: 'Merged', url: 'https://github.com/example/sample/pull/30', state: 'merged', ids: [step.id] },
+        { kind: 'issue', number: 31, title: 'Closed', url: 'https://github.com/example/sample/issues/31', state: 'closed', ids: [step.id] },
+      ];
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'journeys' }, envelope: env });
+      // From the drawing, with the keyboard's button.
+      click(m.container.querySelector(`.journey-canvas button[data-step="${step.id}"]`)!);
+      const details = m.container.querySelector(`[data-step-details="${step.id}"]`)!;
+      assert.equal(details === null, false, 'the step shows its details');
+      assert.equal(details.querySelector('h3')?.textContent, `${step.id} ${step.step}`);
+      assert.equal(details.querySelector('.step-priority')?.textContent, step.priority);
+      assert.equal(details.querySelector('.step-success')?.textContent, step.success);
+      assert.equal(m.container.querySelector(`.journey-canvas [data-node] button[data-step="${step.id}"]`)?.getAttribute('aria-pressed'), 'true');
+      const open = [...details.querySelectorAll('.citations > .citation-list [data-citation]')].map((c) => c.getAttribute('data-citation'));
+      const closed = [...details.querySelectorAll('.closed-citations [data-citation]')].map((c) => c.getAttribute('data-citation'));
+      assert.deepEqual(open, step.cited_by.filter((c) => c.state === 'open').map((c) => String(c.number)), 'the open ones');
+      assert.deepEqual(closed, ['30', '31'], 'the closed and merged ones');
+      assert.equal((details.querySelector('.closed-citations') as HTMLDetailsElement).open, false, 'collapsed');
+      assert.equal(details.querySelector('.closed-citations summary')?.textContent, '2 closed or merged');
+      // The journey's other citations are not the step's.
+      const others = j.cited_by.filter((c) => !c.ids.includes(step.id)).map((c) => String(c.number));
+      assert.equal([...open, ...closed].some((n) => others.includes(n ?? '')), false, "only the step's citations");
+      // A step picked from the list shows its own; All steps goes back.
+      click(details.querySelector('button.back-to-journey')!);
+      click(m.container.querySelector(`.step-list [data-step="${j.steps[0].id}"] button`)!);
+      assert.equal(m.container.querySelector(`[data-step-details="${j.steps[0].id}"]`) === null, false);
+      // Its edge states, which the first step has.
+      assert.equal(typeof j.steps[0].edge_states === 'string' && j.steps[0].edge_states !== '', true, 'the fixture gives the step edge states');
+      assert.equal(m.container.querySelector(`[data-step-details="${j.steps[0].id}"] .step-edge`)?.textContent, j.steps[0].edge_states);
+      assert.equal(m.container.querySelector(`[data-step-details="${j.steps[0].id}"] .uncited`)?.textContent, `No issue or pull request cites ${j.steps[0].id}.`);
+    });
+
+    it('says what each approval state means, with the main action Go chose', () => {
+      const states: { state: string; line: string; main?: { id: 'review' | 'open_gate'; label: string; argv?: string[]; run_id?: string; screen?: 'journeys' | 'run' } }[] = [
+        { state: 'not_approved', line: 'Not approved: review it.', main: { id: 'review', label: 'Review and approve', argv: ['run', 'approve-journeys'] } },
+        { state: 'changed', line: 'Changed since you approved it.', main: { id: 'review', label: 'Review and approve', argv: ['run', 'approve-journeys'] } },
+        { state: 'approved', line: 'Approved. Nothing to do.' },
+        { state: 'unknown', line: "ProdCaptain couldn't tell. Fix that, then refresh." },
+      ];
+      for (const c of states) {
+        const env = fixture('home');
+        (env.result as HomeView).journeys.approval = { state: c.state, line: c.line, ...(c.main ? { main: c.main } : {}) };
+        const m = mount();
+        deliver({ type: 'snapshot', route: { screen: 'journeys' }, envelope: env });
+        const bar = m.container.querySelector('.journeys-approval')!;
+        assert.equal(bar.getAttribute('data-approval'), c.state);
+        assert.equal(bar.querySelector('.next-step-line')?.textContent, c.line, `${c.state}: its sentence`);
+        assert.equal(bar.querySelector('.main-action')?.textContent ?? null, c.main?.label ?? null, `${c.state}: its main action`);
+        assert.equal(bar.querySelector('.tone-attention') !== null, c.main !== undefined, `${c.state}: amber only for the operator's turn`);
+        if (c.main) {
+          click(bar.querySelector('.main-action')!);
+          assert.deepEqual(actions(m), [{ type: 'action', argv: ['run', 'approve-journeys'] }], `${c.state}: Review and approve runs approve-journeys`);
+        }
+        unmount(m);
+      }
+      // A run already waiting at a gate that lists the document: its gate opens.
+      for (const screen of ['journeys', 'run'] as const) {
+        const env = fixture('home');
+        (env.result as HomeView).journeys.approval = { state: 'changed', line: 'Run r-1 waits at its contracts gate.', main: { id: 'open_gate', label: 'Open its gate', run_id: 'r-1', screen } };
+        const m = mount();
+        deliver({ type: 'snapshot', route: { screen: 'journeys' }, envelope: env });
+        click(m.container.querySelector('.journeys-approval .main-action')!);
+        assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen, runId: 'r-1' } });
+        assert.deepEqual(actions(m), [], 'no second approval');
+        unmount(m);
+      }
+    });
+
+    it('says what is wrong and what to do: no document, one read in part, a journey with no steps', () => {
+      const missing = fixture('home');
+      Object.assign((missing.result as HomeView).journeys, { problem: "the user_journey document can't be read: no such file", list: [], approval: undefined });
+      let m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'journeys' }, envelope: missing });
+      assert.equal(m.container.querySelector('.journeys-problem')?.textContent?.includes("can't be read: no such file. Fix the document, or build the journeys with Build journeys."), true);
+      assert.equal(m.container.querySelector('.journeys-body') === null, true, 'nothing to draw');
+      unmount(m);
+
+      const partly = fixture('home');
+      (partly.result as HomeView).journeys.problem = 'bufio.Scanner: token too long';
+      m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'journeys' }, envelope: partly });
+      assert.equal(m.container.querySelector('.journeys-problem')?.textContent?.startsWith('The document was read only in part: bufio.Scanner: token too long. The journeys before the problem are shown.'), true);
+      assert.equal(all(m, '.journey-list [data-journey]').length, (partly.result as HomeView).journeys.list.length);
+      unmount(m);
+
+      const empty = fixture('home');
+      const j = (empty.result as HomeView).journeys.list[0];
+      Object.assign(j, { steps: [], graph: { nodes: [], edges: [] } });
+      m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'journeys' }, envelope: empty });
+      assert.equal(m.container.querySelector('.no-steps')?.textContent?.startsWith(`${j.id} has no steps: its section has no step table.`), true);
+      unmount(m);
+    });
+
+    it('becomes one column below 600px', () => {
+      width(480);
+      const m = show('journeys', 'home');
+      assert.equal(m.container.querySelector('main.narrow .journeys-body') === null, false);
+      // jsdom lays nothing out: the stylesheet's narrow rule is what makes the list, drawing and details one column.
+      const styles = readFileSync(join(__dirname, '..', '..', '..', 'webview', 'styles.css'), 'utf8');
+      const narrow = /(^|\n)([^{}\n]*\.narrow \.journeys-body\b[^{]*)\{([^}]*)\}/.exec(styles);
+      assert.equal(narrow !== null, true, 'styles.css has a .narrow rule for .journeys-body');
+      assert.match(narrow![3], /grid-template-columns:\s*minmax\(0, 1fr\);/);
+      width(1200);
+    });
+
+    it("shows an approve-journeys run's contracts gate in place, with Approve, and leads back", () => {
+      const env = fixture('status-approval');
+      const view = env.result as RunView;
+      view.workflow = 'approve-journeys';
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'journeys', runId: view.run_id }, envelope: env });
+      assert.equal(m.container.querySelector('.journey-review-screen h1')?.textContent, 'Review the journeys');
+      assert.equal(m.container.querySelector('.journey-review .gate-docs') === null, false, 'the gate in place');
+      // The main action is the gate's place: it sends nothing; Approve does.
+      click(m.container.querySelector('.next-step .main-action')!);
       assert.deepEqual(actions(m), []);
+      const approve = view.allowed.find((a) => a.id === 'approve')!;
+      click(m.container.querySelector('.journey-review button[data-action="approve"]')!);
+      assert.deepEqual(actions(m), [{ type: 'action', argv: approve.argv }]);
+      click(m.container.querySelector('button.back-to-journeys')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'journeys' } });
     });
 
     it("says the citations couldn't be read, and calls no journey uncited, when GitHub's read failed (home-problem.json)", () => {

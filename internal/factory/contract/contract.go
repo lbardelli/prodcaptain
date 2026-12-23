@@ -311,12 +311,27 @@ func (a Approved) add(path, sum, record string) {
 // <sha256>.contracts.artifact. Any other record approves nothing.
 func ReadApproved(ctx context.Context, git gitx.Repo, schemas fs.FS, dir string) (Approved, error) {
 	approved := Approved{}
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return approved, nil
-	}
+	err := eachApproved(ctx, git, schemas, dir, func(record string, _ Approval, m Manifest) {
+		for _, d := range m.Docs {
+			approved.add(d.Path, d.SHA256, record)
+		}
+		approved.add(m.Brief.Path, m.Brief.SHA256, record)
+	})
 	if err != nil {
 		return nil, err
+	}
+	return approved, nil
+}
+
+// eachApproved calls fn with each approval record in dir that counts (see
+// ReadApproved), its approval and the manifest it approved.
+func eachApproved(ctx context.Context, git gitx.Repo, schemas fs.FS, dir string, fn func(record string, a Approval, m Manifest)) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
 	}
 	for _, e := range entries {
 		sum, ok := strings.CutSuffix(e.Name(), "."+Gate+".json")
@@ -336,12 +351,32 @@ func ReadApproved(ctx context.Context, git gitx.Repo, schemas fs.FS, dir string)
 		if err != nil {
 			continue
 		}
-		for _, d := range m.Docs {
-			approved.add(d.Path, d.SHA256, path)
-		}
-		approved.add(m.Brief.Path, m.Brief.SHA256, path)
+		fn(path, a, m)
 	}
-	return approved, nil
+	return nil
+}
+
+// Revision is a document's revision an approval approved: its sha256 and
+// git blob, and when it was approved.
+type Revision struct {
+	SHA256    string
+	GitBlob   string
+	DecidedAt string
+}
+
+// LastApproved is the revision of the document at path that the project's
+// newest approval listing it approved, among the records in dir that count
+// (see ReadApproved). ok is false when no approval lists it.
+func LastApproved(ctx context.Context, git gitx.Repo, schemas fs.FS, dir, path string) (rev Revision, ok bool, err error) {
+	err = eachApproved(ctx, git, schemas, dir, func(_ string, a Approval, m Manifest) {
+		for _, d := range m.Docs {
+			// RFC 3339 times in UTC order as text; a tie keeps the first.
+			if d.Path == path && (!ok || a.DecidedAt > rev.DecidedAt) {
+				rev, ok = Revision{SHA256: d.SHA256, GitBlob: d.GitSHA, DecidedAt: a.DecidedAt}, true
+			}
+		}
+	})
+	return rev, ok, err
 }
 
 // ApprovedManifest is the manifest at the worktree path manifest, whose text

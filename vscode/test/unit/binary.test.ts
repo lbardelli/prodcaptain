@@ -4,7 +4,7 @@
 import * as assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { find, locate } from '../../src/binary';
+import { find, homeLacksFields, locate } from '../../src/binary';
 import { argvEcho, homeShape, onlyVersion, tempDir } from './support';
 
 describe('binary lookup', () => {
@@ -60,7 +60,7 @@ describe('binary lookup', () => {
   });
 
   it("reports a binary whose Home lacks the fields the webview reads, with the too-old fix, and takes one that has them", async () => {
-    // The base revision's Home: no design_backlog, journeys without cited_by, and no run groups.
+    // The base revision's Home: no design_backlog, journeys without cited_by or graph, and no run groups.
     const before = { project: null, journeys: { list: [{ id: 'J1', title: 't', steps: [] }] }, workflows: [] };
     for (const [name, result] of [
       ['before-design', before],
@@ -75,12 +75,33 @@ describe('binary lookup', () => {
     // The recovery: a prodcaptain with the current Home is taken.
     const current = homeShape(set, 'current', {
       ...before,
-      journeys: { list: [{ id: 'J1', title: 't', steps: [], cited_by: [] }] },
+      journeys: { list: [{ id: 'J1', title: 't', steps: [{ id: 'J1.1', step: 's', cited_by: [] }], cited_by: [], graph: { nodes: [], edges: [] } }] },
       design_backlog: { cards: [] },
       sidebar: { groups: [] },
       runs: { waiting: [], in_progress: [] },
       waiting: 0,
     });
     assert.deepEqual(await locate(current, '', root, home), { status: 'ok', binary: current, version: 'test' });
+  });
+
+  it("finds Home too old when a journey lacks its drawing or a step its own citations (J9.6), and current when each has them", () => {
+    const home = (journey: object) => ({
+      journeys: { list: [journey] },
+      design_backlog: { cards: [] },
+      sidebar: { groups: [] },
+      runs: { waiting: [], in_progress: [] },
+      waiting: 0,
+    });
+    const graph = { nodes: [], edges: [] };
+    const step = { id: 'J1.1', step: 's', cited_by: [] };
+    for (const [name, journey] of [
+      ['steps as IDs, no graph: before the Journeys screen', { id: 'J1', title: 't', steps: ['J1.1'], cited_by: [] }],
+      ['no graph', { id: 'J1', title: 't', steps: [step], cited_by: [] }],
+      ['a step without its citations', { id: 'J1', title: 't', steps: [{ id: 'J1.1', step: 's' }], cited_by: [], graph }],
+    ] as const) {
+      assert.equal(homeLacksFields(home(journey)), true, name);
+    }
+    assert.equal(homeLacksFields(home({ id: 'J1', title: 't', steps: [step], cited_by: [], graph })), false, 'current');
+    assert.equal(homeLacksFields(home({ id: 'J1', title: 't', steps: [], cited_by: [], graph })), false, 'a journey with no steps');
   });
 });

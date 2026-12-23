@@ -74,8 +74,14 @@ func (r *run) changedSince(ctx context.Context, base string) ([]string, error) {
 // <run>/contract-manifest.json. In inception, the slug is the profile's ID,
 // the brief is the brief role's document, and every document must exist.
 //
+// With.only=user_journey writes the manifest of the journeys document alone
+// instead (manifestOnly, J9.7).
+//
 // Captures: manifest (its path), sha256, changed and unchanged.
 func (r *run) manifest(ctx context.Context) (steps.Result, error) {
+	if only := r.in.With["only"]; only != "" {
+		return r.manifestOnly(ctx, only)
+	}
 	base := r.in.With["base_git_sha"]
 	if base == "" {
 		return steps.Result{}, fmt.Errorf("with.base_git_sha is required")

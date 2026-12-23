@@ -588,6 +588,27 @@ describe('extension against a real prodcaptain', function () {
     }
   });
 
+  it("opens the profile's user_journey document as Home names it, and nothing outside the project's worktree (J9.6)", async () => {
+    const a = await api();
+    await a.ready();
+    const read = (a as unknown as { read: (r: Request) => Promise<Envelope> }).read;
+    const home = (document: unknown) => () => Promise.resolve({ v: 1, result: { project: { worktree: process.cwd() }, journeys: { document } } });
+    try {
+      (a as unknown as { read: unknown }).read = home('package.json');
+      const file = vscode.Uri.file(`${process.cwd()}/package.json`).fsPath;
+      assert.equal(await a.openJourneysDocument(), file);
+      const tab = await until(() => vscode.window.tabGroups.activeTabGroup.activeTab?.input as vscode.TabInputText | undefined);
+      assert.equal(tab instanceof vscode.TabInputText && tab.uri.fsPath === file, true, 'the document in the editor');
+      (a as unknown as { read: unknown }).read = home('../outside.md');
+      await assert.rejects(a.openJourneysDocument(), /not inside the project's worktree/);
+      (a as unknown as { read: unknown }).read = home(undefined);
+      await assert.rejects(a.openJourneysDocument(), /names no user_journey document/);
+    } finally {
+      (a as unknown as { read: unknown }).read = read;
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    }
+  });
+
   it("goes back to Home once the run its screen shows is deleted, and stays on another run's", async () => {
     const p = new PanelManager(vscode.Uri.file(process.cwd()), {
       read: () => Promise.resolve({ v: 1, result: {} }),
@@ -616,7 +637,7 @@ describe('extension against a real prodcaptain', function () {
     }
   });
 
-  it('opens a started run on its canvas, and a started journey-builder run on its Journey builder screen (J9.1)', async () => {
+  it("opens a started run on its canvas, a started journey-builder run on its Journey builder screen (J9.1), and an approve-journeys run on the Journeys screen, where its gate shows in place (J9.7)", async () => {
     const p = new PanelManager(vscode.Uri.file(process.cwd()), {
       read: () => Promise.resolve({ v: 1, result: {} }),
       act: (r) => Promise.resolve({ v: 1, run_id: `r-${r.values.workflow}`, result: { run_id: `r-${r.values.workflow}`, workflow: r.values.workflow } }),
@@ -627,6 +648,10 @@ describe('extension against a real prodcaptain', function () {
     await p.handleMessage({ type: 'navigate', route: { screen: 'home' } });
     await p.handleMessage({ type: 'action', argv: ['run', 'journey-builder'], id: 2 });
     assert.deepEqual(p.current, { screen: 'journeys', runId: 'r-journey-builder' });
+    // Review and approve, the Journeys screen's main action.
+    await p.handleMessage({ type: 'navigate', route: { screen: 'journeys' } });
+    await p.handleMessage({ type: 'action', argv: ['run', 'approve-journeys'], id: 3 });
+    assert.deepEqual(p.current, { screen: 'journeys', runId: 'r-approve-journeys' });
   });
 
   for (const [command, one, another] of [

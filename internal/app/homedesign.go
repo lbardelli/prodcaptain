@@ -82,6 +82,10 @@ type journeyApproval struct {
 	Record string `json:"record,omitempty"`
 	// Problem says why the approvals couldn't be read; State is then unknown.
 	Problem string `json:"problem,omitempty"`
+	// Line says in one sentence what the state means and what to do, and
+	// Main is the one main action, when there is one (offerJourneys).
+	Line string       `json:"line"`
+	Main *journeyMain `json:"main,omitempty"`
 }
 
 // The journeys document's approval states.
@@ -312,11 +316,31 @@ func (a *app) cite(j *homeJourneys, worktree, repo string) {
 			}
 			for i, list := range ids {
 				c.IDs = list
-				j.List[i].CitedBy = append(j.List[i].CitedBy, c)
+				jr := &j.List[i]
+				jr.CitedBy = append(jr.CitedBy, c)
+				for k := range jr.Steps {
+					if slices.Contains(list, jr.Steps[k].ID) {
+						jr.Steps[k].CitedBy = append(jr.Steps[k].CitedBy, c)
+					}
+				}
 			}
 		}
 	}
 	for i := range j.List {
-		sort.Slice(j.List[i].CitedBy, func(x, y int) bool { return j.List[i].CitedBy[x].Number < j.List[i].CitedBy[y].Number })
+		openFirst(j.List[i].CitedBy)
+		for k := range j.List[i].Steps {
+			openFirst(j.List[i].Steps[k].CitedBy)
+		}
 	}
+}
+
+// openFirst orders citations open ones first, then closed and merged ones,
+// each by number: the Journeys screen collapses all but the open ones.
+func openFirst(list []citation) {
+	sort.SliceStable(list, func(x, y int) bool {
+		if ox, oy := list[x].State == "open", list[y].State == "open"; ox != oy {
+			return ox
+		}
+		return list[x].Number < list[y].Number
+	})
 }

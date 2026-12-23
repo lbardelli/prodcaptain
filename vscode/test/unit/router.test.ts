@@ -51,6 +51,8 @@ describe('router', () => {
     });
     assert.deepEqual(parseMessage({ type: 'open-doc', runId: 'r1', path: 'docs/architecture.md' }), { type: 'open-doc', runId: 'r1', path: 'docs/architecture.md' });
     assert.deepEqual(parseMessage({ type: 'host', command: 'restart-watch' }), { type: 'host', command: 'restart-watch' });
+    // Open document names no path: the shim opens the profile's user_journey document, and only it.
+    assert.deepEqual(parseMessage({ type: 'host', command: 'open-journeys-document', path: '/etc/passwd' }), { type: 'host', command: 'open-journeys-document' });
     assert.deepEqual(parseMessage({ type: 'bulk', action: 'abandon', runs: ['r1', 'r2', 'r1'] }), { type: 'bulk', action: 'abandon', runs: ['r1', 'r2'] });
     const refused = [
       { type: 'navigate', route: { screen: 'config' } },

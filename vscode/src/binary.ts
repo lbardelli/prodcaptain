@@ -83,13 +83,14 @@ export function tooOld(binary: string, version: string): string {
 /**
  * Whether a successful Home result lacks a field the webview reads: a
  * prodcaptain from before Home's Design and Backlog part, the journeys'
- * citations or the design system's run groups (ADR-017) answers `home
- * --json` without them.
+ * citations, the design system's run groups (ADR-017) or the Journeys
+ * screen's drawing and step details (J9.6) answers `home --json` without
+ * them.
  */
 export function homeLacksFields(result: unknown): boolean {
   const home = (result ?? {}) as {
     design_backlog?: unknown;
-    journeys?: { list?: { cited_by?: unknown }[] };
+    journeys?: { list?: { cited_by?: unknown; graph?: unknown; steps?: unknown }[] };
     sidebar?: { groups?: unknown };
     runs?: unknown;
     waiting?: unknown;
@@ -98,12 +99,21 @@ export function homeLacksFields(result: unknown): boolean {
   return (
     typeof home.design_backlog !== 'object' ||
     home.design_backlog === null ||
-    list.some((j) => !Array.isArray(j?.cited_by)) ||
+    list.some((j) => !Array.isArray(j?.cited_by) || !isObject(j?.graph) || !stepsCited(j?.steps)) ||
     !Array.isArray(home.sidebar?.groups) ||
     typeof home.runs !== 'object' ||
     home.runs === null ||
     typeof home.waiting !== 'number'
   );
+}
+
+function isObject(v: unknown): boolean {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** Whether every step of a journey is an object with its own citations. */
+function stepsCited(steps: unknown): boolean {
+  return Array.isArray(steps) && steps.every((s) => isObject(s) && Array.isArray((s as { cited_by?: unknown }).cited_by));
 }
 
 /**

@@ -71,13 +71,18 @@ function startOf(r: Request): string | undefined {
   }
 }
 
+/** The workflows whose runs open on the Journeys screen. */
+const JOURNEYS_WORKFLOWS: readonly unknown[] = ['journey-builder', 'approve-journeys'];
+
 /**
  * The screen a run started from the extension opens on: a journey-builder
  * run on its Journey builder screen, where its first question shows beside
- * the journey graph (J9.1), any other run on its canvas.
+ * the journey graph (J9.1), and an approve-journeys run on the Journeys
+ * screen, where its contracts gate shows in place (J9.7); any other run on
+ * its canvas.
  */
 export function startedScreen(envelope: Envelope): Screen {
-  return (envelope.result as { workflow?: unknown } | undefined)?.workflow === 'journey-builder' ? 'journeys' : 'run';
+  return JOURNEYS_WORKFLOWS.includes((envelope.result as { workflow?: unknown } | undefined)?.workflow) ? 'journeys' : 'run';
 }
 
 /** The id field of an outcome: the action's id, or nothing. */

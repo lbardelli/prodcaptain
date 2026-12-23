@@ -1,8 +1,6 @@
 package app
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +9,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -20,6 +17,7 @@ import (
 	"prodcaptain/internal/factory/intake"
 	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/factory/review"
+	"prodcaptain/internal/journeys"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 )
@@ -104,14 +102,19 @@ type homeProgress struct {
 	ByWorkflow map[string]map[string]int `json:"by_workflow"`
 }
 
-// homeJourneys are the journeys of the project's user_journey document.
-// Problem says why there are none to show: no such role in the profile, or a
-// document that can't be read. Approval is the document's contract approval,
-// and Builder the journey-builder run still open. CitationsProblem says why
-// the issues and pull requests citing the journeys couldn't be read.
+// homeJourneys are the journeys of the project's user_journey document
+// (J9.6). Problem says why there are none to show: no such role in the
+// profile, or a document that can't be read. Structured is true when
+// journeys.json renders to exactly the document, so each journey's graph has
+// its trigger, decisions, failures and success; otherwise a graph is the
+// journey's steps in order. Approval is the document's contract approval,
+// with what it means and the main action (J9.7), and Builder the
+// journey-builder run still open. CitationsProblem says why the issues and
+// pull requests citing the journeys couldn't be read.
 type homeJourneys struct {
 	Document         string           `json:"document,omitempty"`
 	Problem          string           `json:"problem,omitempty"`
+	Structured       bool             `json:"structured"`
 	List             []journey        `json:"list"`
 	Approval         *journeyApproval `json:"approval,omitempty"`
 	CitationsProblem string           `json:"citations_problem,omitempty"`
@@ -119,18 +122,26 @@ type homeJourneys struct {
 }
 
 // journey is one `## J<n> — <title>` section, with the steps of its table,
-// and the issues and pull requests that cite it or its steps.
+// its graph, and the issues and pull requests that cite it or its steps,
+// open ones first.
 type journey struct {
-	ID      string        `json:"id"`
-	Title   string        `json:"title"`
-	Steps   []journeyStep `json:"steps"`
-	CitedBy []citation    `json:"cited_by"`
+	ID      string         `json:"id"`
+	Title   string         `json:"title"`
+	Steps   []journeyStep  `json:"steps"`
+	Graph   journeys.Graph `json:"graph"`
+	CitedBy []citation     `json:"cited_by"`
 }
 
+// journeyStep is one step of a journey, with its success condition, edge
+// states and priority where the document has them, and the issues and pull
+// requests that cite this step, open ones first.
 type journeyStep struct {
-	ID       string `json:"id"`
-	Step     string `json:"step"`
-	Priority string `json:"priority,omitempty"`
+	ID         string     `json:"id"`
+	Step       string     `json:"step"`
+	Success    string     `json:"success,omitempty"`
+	EdgeStates string     `json:"edge_states,omitempty"`
+	Priority   string     `json:"priority,omitempty"`
+	CitedBy    []citation `json:"cited_by"`
 }
 
 // homeWorkflow is a workflow card: its prerequisites as doctor evaluates
@@ -223,6 +234,13 @@ func (a *app) homeCommand(args []string) (any, error) {
 	projectRuns := checkoutRuns(all, p, a.env.dir)
 	if p != nil {
 		v.Journeys.Builder = builderRun(projectRuns)
+		if v.Journeys.Approval != nil {
+			lifecycle := ""
+			if pr, err := p.Project(); err == nil {
+				lifecycle = pr.Lifecycle
+			}
+			offerJourneys(v.Journeys.Approval, lifecycle, approvalRunFor(projectRuns, v.Journeys.Document))
+		}
 	}
 	v.DesignBacklog = designBacklog(projectRuns)
 	for _, r := range projectRuns {
@@ -614,14 +632,9 @@ func (a *app) homeText(v homeView) {
 	}
 }
 
-var (
-	journeyHeading = regexp.MustCompile(`^## (J\d+[a-z]?) — (.+)$`)
-	journeyRow     = regexp.MustCompile(`^\| (J\d+[a-z]?\.\d+) \|`)
-)
-
-// readJourneys reads the journeys of the profile's user_journey document:
-// each `## J<n> — <title>` section and the `| J<n>.<m> | <step> | …` rows of
-// its table, with the step's priority in the last column.
+// readJourneys reads the journeys of the profile's user_journey document,
+// each with its steps and graph (journeys.ReadDocument), drawn from
+// journeys.json beside the document when it renders to exactly the document.
 func readJourneys(p *profile.Profile) homeJourneys {
 	j := homeJourneys{List: []journey{}}
 	var shape struct {
@@ -650,38 +663,22 @@ func readJourneys(p *profile.Profile) homeJourneys {
 		j.Problem = fmt.Sprintf("the user_journey document can't be read: %v", err)
 		return j
 	}
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	in := false // inside a journey's section
-	for sc.Scan() {
-		line := sc.Text()
-		if strings.HasPrefix(line, "## ") {
-			// Any other section ends the journey before it.
-			m := journeyHeading.FindStringSubmatch(line)
-			if in = m != nil; in {
-				j.List = append(j.List, journey{ID: m[1], Title: m[2], Steps: []journeyStep{}, CitedBy: []citation{}})
-			}
-			continue
+	// journeys.json beside it, when it is one: an unreadable or invalid one
+	// only leaves the graphs as the steps in order.
+	var draft *journeys.Draft
+	if raw, err := os.ReadFile(filepath.Join(p.Worktree, filepath.FromSlash(path.Join(path.Dir(j.Document), journeys.JSONFile)))); err == nil { // #nosec G304 -- beside the profile's own document
+		if d, err := journeys.Read(raw); err == nil {
+			draft = &d
 		}
-		if !in || !journeyRow.MatchString(line) {
-			continue
-		}
-		cells := strings.Split(strings.Trim(line, "|"), " | ")
-		for i := range cells {
-			cells[i] = strings.TrimSpace(cells[i])
-		}
-		s := journeyStep{ID: cells[0]}
-		if len(cells) > 1 {
-			s.Step = cells[1]
-		}
-		if len(cells) > 2 {
-			s.Priority = cells[len(cells)-1]
-		}
-		cur := &j.List[len(j.List)-1]
-		cur.Steps = append(cur.Steps, s)
 	}
-	if err := sc.Err(); err != nil {
-		j.Problem = err.Error()
+	doc := journeys.ReadDocument(data, draft)
+	j.Problem, j.Structured = doc.Problem, doc.Structured
+	for _, dj := range doc.Journeys {
+		jr := journey{ID: dj.ID, Title: dj.Title, Steps: []journeyStep{}, Graph: dj.Graph, CitedBy: []citation{}}
+		for _, s := range dj.Steps {
+			jr.Steps = append(jr.Steps, journeyStep{ID: s.ID, Step: s.Text, Success: s.Success, EdgeStates: s.EdgeStates, Priority: s.Priority, CitedBy: []citation{}})
+		}
+		j.List = append(j.List, jr)
 	}
 	return j
 }

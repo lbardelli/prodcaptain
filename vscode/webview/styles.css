@@ -246,8 +246,24 @@ input, select, textarea {
 .journey-node.kind-success { border-color: var(--pc-accent); }
 .journey-kind { font: var(--pc-label); color: var(--pc-text-quiet); }
 .journey-label { overflow: hidden; text-overflow: ellipsis; }
-.journey-list > li { margin-bottom: var(--pc-space-3); }
-.citations { margin: var(--pc-space-1) 0 0 var(--pc-space-4); }
+.journey-node.selected { outline: var(--pc-focus-width) solid var(--pc-accent); outline-offset: var(--pc-focus-offset); }
+.journey-pick { all: unset; display: flex; flex-direction: column; gap: 2px; width: 100%; height: 100%; cursor: pointer; }
+.journey-pick:focus-visible { outline: var(--pc-focus-width) solid var(--pc-accent); outline-offset: var(--pc-focus-offset); }
+.journeys-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--pc-space-2); }
+.build-journeys { display: inline-flex; align-items: center; gap: var(--pc-space-2); }
+.journeys-body { display: grid; grid-template-columns: minmax(180px, 240px) minmax(0, 1fr) minmax(240px, 340px); gap: var(--pc-space-4); }
+.journey-list ul, .step-list, .citation-list { list-style: none; margin: 0; padding: 0; }
+.journey-list li, .step-list li { margin-bottom: var(--pc-space-1); }
+.journey-item, .step-item { display: block; width: 100%; text-align: left; }
+.journey-item.selected { border-color: var(--pc-accent); background: var(--pc-accent-soft); }
+.journey-count { display: block; }
+.journey-drawing { min-width: 0; }
+.journey-details { min-width: 0; }
+.step-details dt { font: var(--pc-label); color: var(--pc-text-quiet); margin-top: var(--pc-space-2); }
+.step-details dd { margin: 0; }
+.citations { margin-top: var(--pc-space-3); }
+.citation-list li { margin-bottom: var(--pc-space-1); }
+.journey-review { display: flex; flex-direction: column; gap: var(--pc-space-3); }
 
 /* The sidebar. */
 .sidebar { display: flex; flex-direction: column; min-height: 100vh; background: var(--pc-sunken); }
@@ -279,4 +295,4 @@ input, select, textarea {
 .narrow .next-step { padding: var(--pc-space-3) var(--pc-space-4); }
 .narrow .detail-side { padding: var(--pc-space-3) var(--pc-space-4); }
 .narrow .page, .narrow .page-header { padding-left: var(--pc-space-4); padding-right: var(--pc-space-4); }
-.narrow .start-run, .narrow .journey-builder { grid-template-columns: minmax(0, 1fr); }
+.narrow .start-run, .narrow .journey-builder, .narrow .journeys-body { grid-template-columns: minmax(0, 1fr); }
