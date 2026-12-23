@@ -15,7 +15,7 @@ This is Release 1's scope, what v1.0.0 will do. The status above says which part
 | J1 — Configure a project | A project profile, checked by `prodcaptain doctor` against the installed CLIs, sign-ins and GitHub access |
 | J8 — Start a project from scratch | Brief, research, architecture, security baseline, journeys, contracts, plan and a first backlog, with one approval |
 | J1b — Onboard an existing project | An assessment, security baseline, journeys and contracts for a project that already exists, then a hand-off to one goal or issue |
-| J9 — Write user journeys | Guided questions beside a live journey graph, with stable journey and step IDs |
+| J9 — Write user journeys | Guided questions beside a live journey graph, with stable journey and step IDs, and a Journeys screen that shows each journey and approves the document |
 | J2 — Design a capability | Feature intake, then the direct, standard or architecture path through to a reviewed plan |
 | J7 — Plan to backlog | Deduplicated GitHub issues bound to the reviewed plan revision, placed in the Project |
 | J3 — Deliver an issue | Branch, implementation, factory checks, commit, PR, review cycle and a readiness comment |
