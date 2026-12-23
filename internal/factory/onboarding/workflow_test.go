@@ -433,7 +433,8 @@ func TestOnboardingStartPinsBase(t *testing.T) {
 // resuming, then passes the guard, the check after it and the agent's
 // guard-after. A move the guard already recorded is refused by the guarded
 // check after it with abandon and rerun, as switching back would trip the
-// guard.
+// guard: with the checkout at origin's base branch, as it names, the new
+// run's start pins it.
 func TestOnboardingPinAroundTheAgentGuard(t *testing.T) {
 	t.Parallel()
 	guard.Register()
@@ -474,14 +475,25 @@ func TestOnboardingPinAroundTheAgentGuard(t *testing.T) {
 	pass(guard.NoGitMovesName, after)
 
 	// A move the guard recorded: switching back would trip the guard, so
-	// the guarded check names abandon and rerun.
+	// the guarded check names abandon and rerun at origin's base branch,
+	// never the old pin.
 	gittest.Git(t, f.worktree, "switch", "-q", "main")
 	moveOrigin()
 	pass(guard.NoGitMovesName, before)
 	o = f.callWith(t, PinnedName, guarded).Outcome
-	if o.Status != steps.StatusFailed || !strings.Contains(o.Next, "git switch --detach "+pin) || !strings.Contains(o.Next, "prodcaptain abandon run-1") ||
-		!strings.Contains(o.Next, "prodcaptain rerun run-1") || strings.Contains(o.Next, "prodcaptain resume") {
-		t.Errorf("the check after the guard: %s: %s (next: %s); want it to fail with switch back, abandon and rerun", o.Status, o.Reason, o.Next)
+	if o.Status != steps.StatusFailed || !strings.Contains(o.Next, "prodcaptain abandon run-1") || !strings.Contains(o.Next, "prodcaptain rerun run-1") ||
+		!strings.Contains(o.Next, "`git pull --ff-only`") || !strings.Contains(o.Next, "origin/main") ||
+		strings.Contains(o.Next, "prodcaptain resume") || strings.Contains(o.Next, pin) {
+		t.Errorf("the check after the guard: %s: %s (next: %s); want abandon and rerun at origin/main, never resume or the old pin", o.Status, o.Reason, o.Next)
+	}
+	// Following it: the checkout is at origin/main after the pull, and the
+	// rerun, a new run with no record, pins it.
+	rerun := f
+	rerun.runDir = filepath.Join(filepath.Dir(f.runDir), "run-2")
+	record, _ := json.Marshal(runs.Run{ID: "run-2", Workflow: "onboard-project", Project: "demo", Worktree: f.worktree})
+	writeFile(t, filepath.Join(rerun.runDir, runs.RunFile), string(record))
+	if c := rerun.ok(t, StartName); c["base_git_sha"] != rerun.head(t) || c["base_git_sha"] == pin {
+		t.Errorf("the rerun's start pinned %s; want origin/main at %s", c["base_git_sha"], rerun.head(t))
 	}
 }
 

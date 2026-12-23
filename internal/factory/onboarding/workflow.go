@@ -411,7 +411,8 @@ func (r *run) state() (State, error) {
 // guarded: "true", so the guard records the pin and fails any move while
 // the agent works; and right after the journey builder. After the guard
 // recorded a moved checkout, switching back trips the guard, so the guarded
-// check's fix is to abandon the run and run it again.
+// check's fix is to abandon the run and run it again, with the checkout at
+// origin's base branch, which the new run's onboarding.start pins.
 func (r *run) checkBase() (steps.Result, error) {
 	guarded := r.in.With["guarded"]
 	if guarded != "" && guarded != "true" {
@@ -430,7 +431,7 @@ func (r *run) checkBase() (steps.Result, error) {
 	if !ok {
 		return steps.Result{}, fmt.Errorf("there is no onboarding record at %s: %s writes it first", r.statePath(), StartName)
 	}
-	if err := r.pinned(s, "bring the checkout back with `git switch --detach "+s.BaseGitSHA+"`; the agent's guard recorded the moved checkout, so "+r.in.AbandonThenRerun()); err != nil {
+	if err := r.pinned(s, "the agent's guard recorded the moved checkout, so "+r.in.AbandonThenRerun()+", with the checkout at origin/"+s.BaseBranch+", which the new run pins: "+toOrigin(s.BaseBranch)); err != nil {
 		return steps.Result{}, err
 	}
 	return steps.Result{Outcome: steps.OK()}, nil
@@ -441,6 +442,12 @@ func (r *run) checkBase() (steps.Result, error) {
 // the next actions name it (J1b.3). Its fix is to switch back and resume.
 func (r *run) atBase(s State) error {
 	return r.pinned(s, r.resume("bring the checkout back with `git switch --detach "+s.BaseGitSHA+"`"))
+}
+
+// toOrigin is how the checkout gets to origin's base branch, which a new
+// run pins.
+func toOrigin(base string) string {
+	return "on " + base + ", `git pull --ff-only`, or `git switch --detach origin/" + base + "`"
 }
 
 // pinned fails with the fix next unless the checkout's HEAD is at the base
@@ -537,7 +544,7 @@ func (r *run) newState() (State, error) {
 	sha, head = strings.TrimSpace(sha), strings.TrimSpace(head)
 	if head != sha {
 		return State{}, fail(fmt.Sprintf("the checkout is at %s, not at origin/%s (%s): the assessment reads the base revision in the worktree", head, base, sha),
-			r.resume("bring the checkout to origin/"+base+": on "+base+", `git pull --ff-only`, or `git switch --detach origin/"+base+"`"))
+			r.resume("bring the checkout to origin/"+base+": "+toOrigin(base)))
 	}
 	folder := path.Join(filepath.ToSlash(filepath.Dir(handoff.Rel(r.in.RunID()))), Dir)
 	s := State{V: 1, ProfileID: r.profile.ID, Reassess: reassess, Repo: repo, BaseBranch: base, BaseGitSHA: sha, Folder: folder,
