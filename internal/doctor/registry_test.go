@@ -532,7 +532,8 @@ func TestToolCheckTimeoutBounded(t *testing.T) {
 
 // The profiles check reads every profile: one that fails validation, or
 // whose worktree is gone, is a problem with a fix naming its file. With a
-// worktree given, only that checkout's profile is read.
+// worktree given, only that checkout's profile is read, and when none names
+// it, the fix imports the OldFactory profile that does.
 func TestProfilesCheck(t *testing.T) {
 	t.Parallel()
 	e := testEnv(t, "")
@@ -568,6 +569,16 @@ func TestProfilesCheck(t *testing.T) {
 	e.Worktree = good
 	if r := checkProfiles(context.Background(), e); r.Status != StatusOK || r.Summary != "1 valid, each worktree present" {
 		t.Errorf("the checkout's own profile: %+v; want ok", r)
+	}
+
+	e.Worktree = gitTree(t, nil, nil)
+	if r := checkProfiles(context.Background(), e); r.Status != StatusProblem || len(r.Problems) != 1 || r.Problems[0].Action != nil || !strings.HasSuffix(r.Problems[0].Fix, " for this checkout") {
+		t.Errorf("a checkout no profile names: %+v; want the import fix as text", r)
+	}
+	oldfactory := filepath.Join(BFHome(e.Getenv("HOME")), "projects", "new.json")
+	write(t, filepath.Dir(oldfactory), map[string]string{"new.json": profileDoc("new", e.Worktree)})
+	if r := checkProfiles(context.Background(), e); r.Status != StatusProblem || len(r.Problems) != 1 || !slices.Equal(r.Problems[0].Action, []string{"profile", "import", oldfactory}) {
+		t.Errorf("a checkout OldFactory's profile names: %+v; want the action that imports %s", r, oldfactory)
 	}
 }
 

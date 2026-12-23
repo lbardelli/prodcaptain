@@ -1,0 +1,79 @@
+/*
+ * The ProdCaptain design system's tokens (ADR-017, docs/design/). This is the
+ * only file of the webview that names a colour or a --vscode-* variable:
+ * every other style reads these tokens.
+ *
+ * Neutrals follow the editor theme. Only blue (ProdCaptain working), amber
+ * (the operator's turn) and danger are ProdCaptain's own, with a light and a
+ * dark value picked by the theme kind VS Code puts on <body>.
+ */
+:root,
+body.vscode-light,
+body.vscode-high-contrast-light {
+  --pc-accent: #1257d6;
+  --pc-accent-soft: #e1ecff;
+  --pc-accent-line: #7fa6ea;
+  --pc-attention: #ffb224;
+  --pc-attention-soft: #fff1d2;
+  --pc-danger: #a81e26;
+  /* Text on a filled accent, attention or danger surface. */
+  --pc-on-accent: #ffffff;
+  --pc-on-attention: #1a1200;
+  --pc-danger-soft: #fde8e8;
+}
+
+body.vscode-dark,
+body.vscode-high-contrast:not(.vscode-high-contrast-light) {
+  --pc-accent: #4c8dff;
+  --pc-accent-soft: #17305e;
+  --pc-accent-line: #4f7fcb;
+  --pc-attention: #ffc457;
+  --pc-attention-soft: #33270f;
+  --pc-danger: #ff9a9a;
+  --pc-on-accent: #0b1220;
+  --pc-on-attention: #1a1200;
+  --pc-danger-soft: #3a1a1f;
+}
+
+:root {
+  /* Neutrals: the editor theme's own colours. */
+  --pc-canvas: var(--vscode-editor-background);
+  --pc-surface: var(--vscode-editorWidget-background);
+  --pc-sunken: var(--vscode-sideBar-background);
+  --pc-line: var(--vscode-panel-border);
+  --pc-text: var(--vscode-foreground);
+  --pc-text-quiet: var(--vscode-descriptionForeground);
+  --pc-field: var(--vscode-input-background);
+  --pc-field-text: var(--vscode-input-foreground);
+  --pc-field-line: var(--vscode-input-border, var(--vscode-panel-border));
+  --pc-shadow: var(--vscode-widget-shadow);
+
+  /* Type: the editor's fonts, nothing fetched. */
+  --pc-font: var(--vscode-font-family);
+  --pc-mono: var(--vscode-editor-font-family);
+
+  /* The type scale: size / line height. Nothing is smaller than 12px. */
+  --pc-page-title: 700 22px/28px var(--pc-font);
+  --pc-section-title: 700 17px/24px var(--pc-font);
+  --pc-item-title: 600 15px/21px var(--pc-font);
+  --pc-body: 400 14px/20px var(--pc-font);
+  --pc-helper: 400 13px/18px var(--pc-font);
+  --pc-label: 400 12px/18px var(--pc-font);
+  --pc-code: 400 12px/18px var(--pc-mono);
+
+  /* Space and corners. */
+  --pc-space-1: 4px;
+  --pc-space-2: 8px;
+  --pc-space-3: 12px;
+  --pc-space-4: 16px;
+  --pc-space-5: 24px;
+  --pc-space-6: 32px;
+  --pc-radius-button: 8px;
+  --pc-radius-step: 10px;
+  --pc-radius-card: 12px;
+  --pc-radius-pill: 999px;
+
+  /* Focus: 3px accent, offset 2px, on every interactive element. */
+  --pc-focus-width: 3px;
+  --pc-focus-offset: 2px;
+}

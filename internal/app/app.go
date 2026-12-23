@@ -94,7 +94,7 @@ type envelope struct {
 const usage = `usage:
   prodcaptain version [--json]
   prodcaptain doctor [--leak-check] [--json]
-  prodcaptain home [--json]   (the project of this checkout: its progress, journeys, workflows and sidebar)
+  prodcaptain home [--readiness] [--json]   (the project of this checkout: its progress, journeys, workflows and sidebar; --readiness adds the sign-in checks)
   prodcaptain pick issues|prs|milestones [--json]   (the open ones of this checkout's repository, through gh)
   prodcaptain install-cli [claude|codex] [--prune] [--json]   (installs the pinned agent CLIs into ~/.prodcaptain/cli)
   prodcaptain account status [<provider> [<n>]] [--json]   (each account's sign-in, as its CLI reports it)
@@ -105,6 +105,7 @@ const usage = `usage:
   prodcaptain profile show [<id>] [--json]
   prodcaptain config get [<key>] [--json]
   prodcaptain config set <key> [--] <value> [--json]   (an empty value removes the setting; after --, the value is taken as given)
+  prodcaptain dismiss newer-release <key> [--json]   (Home stops showing the newer-release warning with that key, which Home gives, until its words change; doctor and run start still give it)
   prodcaptain run <workflow> [<param>=<value>...] [--wait] [--foreground] [--json]
   prodcaptain runs [--status <status>[,<status>...]] [--json]   (every run, the newest first; --status keeps those that show one of them)
   prodcaptain status <run> [--follow] [--graph] [--json]
@@ -266,6 +267,8 @@ func (a *app) dispatch(args []string) (any, error) {
 			return a.profile(args[1:])
 		case "config":
 			return a.config(args[1:])
+		case "dismiss":
+			return a.dismiss(args[1:])
 		case "watch":
 			return a.watch(args[1:])
 		case "run", "runs", "status", "stop", "resume", "rerun", "abandon", "delete":

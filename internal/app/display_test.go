@@ -1,0 +1,367 @@
+package app
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"prodcaptain/internal/doctor"
+	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/factory/review"
+	"prodcaptain/internal/runs"
+)
+
+// Each recorded run shows the display status and the main action of the
+// design's status table (J5.1): a main action that is a command is one the
+// run allows, a running run has none, and every run control the run doesn't
+// allow says when it becomes available.
+func TestNextStepByStatus(t *testing.T) {
+	t.Parallel()
+	want := map[string][2]string{ // status: display status, main action
+		"approval":         {displayWaiting, mainReview},
+		"form":             {displayWaiting, mainQuestion},
+		"terminal":         {displayWaiting, runs.ActionResume},
+		"blocked":          {displayWaiting, runs.ActionResume},
+		"quota":            {displayWaiting, runs.ActionResume},
+		"running":          {displayRunning, ""},
+		"interrupted":      {displayStopped, runs.ActionResume},
+		"stopped":          {displayStopped, runs.ActionResume},
+		"stopped-terminal": {displayStopped, runs.ActionResume},
+		"failed":           {displayFailed, runs.ActionRerun},
+		"failed-terminal":  {displayFailed, runs.ActionRerun},
+		"completed":        {displayCompleted, mainOutput},
+		"abandoned":        {displayAbandoned, runs.ActionRerun},
+	}
+	for _, state := range runStates {
+		var v graphView
+		readFixture(t, "status-"+state, &struct{ Result *graphView }{&v})
+		w := want[state]
+		main := ""
+		if v.NextStep.Main != nil {
+			main = v.NextStep.Main.ID
+		}
+		if v.DisplayStatus != w[0] || main != w[1] {
+			t.Errorf("%s: display %s, main %q; want %s and %q", state, v.DisplayStatus, main, w[0], w[1])
+		}
+		if v.NextStep.Headline == "" || v.NextStep.Line == "" {
+			t.Errorf("%s: the next step %+v says nothing", state, v.NextStep)
+		}
+		allowed := slices.Collect(func(yield func(string) bool) {
+			for _, a := range v.Allowed {
+				if !yield(a.ID) {
+					return
+				}
+			}
+		})
+		if main != "" && !slices.Contains([]string{mainReview, mainQuestion, mainOutput, mainPR}, main) && !slices.Contains(allowed, main) {
+			t.Errorf("%s: the main action %s is not allowed (%v)", state, main, allowed)
+		}
+		for _, id := range runControls {
+			_, why := v.Unavailable[id]
+			if why == slices.Contains(allowed, id) {
+				t.Errorf("%s: %s allowed %v, unavailable reason %v; want exactly one", state, id, slices.Contains(allowed, id), why)
+			}
+		}
+		// Every step's Re-run from here is offered or says why not, and a
+		// read-only step is never told it isn't one.
+		for _, n := range v.Graph.Nodes {
+			offered := slices.ContainsFunc(n.Actions, func(a action) bool { return a.ID == actionResumeFrom })
+			why := n.Unavailable[actionResumeFrom]
+			if offered == (why != "") {
+				t.Errorf("%s: step %s offers re-run %v with reason %q; want exactly one", state, n.ID, offered, why)
+			}
+			if slices.Contains(n.Badges, badgeReadOnly) && strings.Contains(why, "read-only") {
+				t.Errorf("%s: read-only step %s says %q", state, n.ID, why)
+			}
+		}
+	}
+}
+
+// A read-only step the run can't go back to says why: one a running run
+// hasn't reached gets the engine's own refusal, as it would once the run
+// stopped, and an ended run never goes back. A reached one in a running run
+// is TestRerunFromOnceStopped's.
+func TestRerunFromReason(t *testing.T) {
+	t.Parallel()
+	want := map[string]string{
+		"running":   "The run can't be rewound to that node: the run has not reached review.",
+		"completed": "An ended run can't go back to a step. Re-run it instead.",
+		"abandoned": "An ended run can't go back to a step. Re-run it instead.",
+	}
+	for state, reason := range want {
+		var v graphView
+		readFixture(t, "status-"+state, &struct{ Result *graphView }{&v})
+		found := false
+		for _, n := range v.Graph.Nodes {
+			if slices.Contains(n.Badges, badgeReadOnly) {
+				found = true
+				if got := n.Unavailable[actionResumeFrom]; got != reason {
+					t.Errorf("%s: read-only step %s says %q, want %q", state, n.ID, got, reason)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s: no read-only step", state)
+		}
+	}
+}
+
+// A quota-parked run's state line says when its account resets, whether
+// the park's data is the run's own or read back from its state.
+func TestQuotaStateLine(t *testing.T) {
+	t.Parallel()
+	at := "2026-03-04T05:06:00Z"
+	local := time.Date(2026, 3, 4, 5, 6, 0, 0, time.UTC).Local().Format("2006-01-02 15:04 MST")
+	for _, data := range []any{runs.QuotaPark{ResetsAt: at, Structured: true}, map[string]any{"resets_at": at, "structured": true}} {
+		info := runs.Info{Status: string(model.ParkQuota), Park: &model.Park{Kind: model.ParkQuota, Data: data}}
+		if got, want := stateLine(info, runFacts{stepLabel: "Implement"}), "Out of quota at Implement until "+local; got != want {
+			t.Errorf("data %T: state %q, want %q", data, got, want)
+		}
+	}
+	info := runs.Info{Status: string(model.ParkQuota), Park: &model.Park{Kind: model.ParkQuota, Data: runs.QuotaPark{}}}
+	if got := stateLine(info, runFacts{stepLabel: "Implement"}); got != "Out of quota at Implement" {
+		t.Errorf("no reset time: state %q", got)
+	}
+}
+
+// A completed run whose summary names a pull request opens it; one left with
+// things to do says how many.
+func TestNextStepCompletedWithPR(t *testing.T) {
+	t.Parallel()
+	info := runs.Info{Status: runs.Completed, Actions: []string{runs.ActionRerun, runs.ActionDelete}}
+	s := &review.Summary{PR: &review.PR{Number: 8, URL: "https://github.com/example/sample/pull/8"}}
+	s.Handoff = &review.HandoffOutput{OperatorActions: []string{"merge it", "tell the team"}}
+	n := nextStepOf(info, runFacts{summary: s})
+	if n.Main == nil || n.Main.ID != mainPR || n.Main.URL != s.PR.URL || n.Line != "2 things are left for you to do." {
+		t.Errorf("next step %+v; want Open pull request with its URL, and 2 things to do", n)
+	}
+	if got := stateLine(info, runFacts{summary: s}); got != "Pull request opened" {
+		t.Errorf("state line %q", got)
+	}
+}
+
+// A main action that is a command the run doesn't allow is not offered.
+func TestNextStepNeedsTheAction(t *testing.T) {
+	t.Parallel()
+	info := runs.Info{Status: runs.Failed, Actions: []string{runs.ActionResume}}
+	if n := nextStepOf(info, runFacts{}); n.Main != nil {
+		t.Errorf("a failed run that can't re-run offers %+v", n.Main)
+	}
+	parked := runs.Info{Status: string(model.ParkApproval), Park: &model.Park{Kind: model.ParkApproval}, Actions: []string{runs.ActionStop}}
+	if n := nextStepOf(parked, runFacts{}); n.Main != nil {
+		t.Errorf("a gate that can't be approved offers %+v", n.Main)
+	}
+}
+
+// The Ready to start list starts with the project, then each prerequisite
+// in plain words; while one fails, the start button and the list's mark name
+// its fix.
+func TestReadiness(t *testing.T) {
+	t.Parallel()
+	w := homeWorkflow{Workflow: runs.Workflow{Name: "develop-issue"}, Ready: false, Checks: []doctor.Result{
+		{ID: "platform", Status: doctor.StatusOK},
+		{ID: "tool.gh", Status: doctor.StatusProblem, Problems: []doctor.Problem{{Message: "no gh", Fix: "install gh"}}},
+		// A check with two problems shows both fixes.
+		{ID: "profiles", Status: doctor.StatusProblem, Problems: []doctor.Problem{{Message: "a", Fix: "fix a"}, {Message: "b", Fix: "fix b"}}},
+	}}
+	describeWorkflow(&w, nil, nil)
+	labels := func(w homeWorkflow) []string {
+		var out []string
+		for _, r := range w.Readiness {
+			var fixes []string
+			for _, p := range r.Problems {
+				fixes = append(fixes, p.Fix)
+			}
+			out = append(out, r.Label+":"+r.Status+":"+strings.Join(fixes, "|"))
+		}
+		return out
+	}
+	want := []string{"Project profile found:ok:", "This Mac can run ProdCaptain:ok:", "gh is installed:problem:install gh", "Project profiles are valid:problem:fix a|fix b"}
+	if got := labels(w); !slices.Equal(got, want) {
+		t.Errorf("readiness %v, want %v", got, want)
+	}
+	if w.Title != "Develop an issue" || w.Start != "Install gh first" || w.NotReady != "Needs gh" {
+		t.Errorf("title %q, start %q, mark %q", w.Title, w.Start, w.NotReady)
+	}
+	noProject := homeWorkflow{Workflow: runs.Workflow{Name: "x"}}
+	describeWorkflow(&noProject, &doctor.Problem{Message: "no profile", Fix: "prodcaptain profile import <oldfactory-profile.json>"}, nil)
+	if noProject.Start != "Open the project first" || noProject.Readiness[0].Problems[0].Fix != "prodcaptain profile import <oldfactory-profile.json>" || noProject.Title != "x" {
+		t.Errorf("without a project: %+v", noProject)
+	}
+	// The sign-in checks, when read, come last, under the names of what they
+	// check; a failed one shows its fix, and leaves starting as it was.
+	ready := homeWorkflow{Workflow: runs.Workflow{Name: "run-skill"}, Ready: true}
+	signIns := []doctor.Result{
+		{ID: doctor.GHAuthCheck, Status: doctor.StatusOK},
+		{ID: doctor.SignInCheck, Status: doctor.StatusProblem, Problems: []doctor.Problem{{Message: "claude 1: signed out", Fix: "prodcaptain account login claude 1", Action: []string{"account", "login", "claude", "1"}}}},
+	}
+	describeWorkflow(&ready, nil, signIns)
+	if got, want := labels(ready), []string{"Project profile found:ok:", "GitHub is connected:ok:", "Your agent accounts are signed in:problem:prodcaptain account login claude 1"}; !slices.Equal(got, want) {
+		t.Errorf("readiness %v, want %v", got, want)
+	}
+	if ready.Start != "Start" || ready.NotReady != "" {
+		t.Errorf("a ready workflow: start %q, mark %q", ready.Start, ready.NotReady)
+	}
+}
+
+// The recorded gate lists each document with its kind and change, and the
+// base text the diff editor opens against; Home counts the waiting runs and
+// says what each workflow is in plain words.
+func TestGateAndHomeFixtures(t *testing.T) {
+	t.Parallel()
+	var v graphView
+	readFixture(t, "status-approval", &struct{ Result *graphView }{&v})
+	if v.Gate == nil || v.Gate.Approve == nil {
+		t.Fatalf("gate %+v; want one with its approve action", v.Gate)
+	}
+	var got []string
+	for _, d := range v.Gate.Documents {
+		base := "no base"
+		if d.Base != nil {
+			base = strings.TrimSpace(*d.Base)
+		}
+		got = append(got, strings.Join([]string{d.Path, d.Kind, d.Change, d.Open, base}, " "))
+	}
+	want := []string{
+		"docs/architecture.md contract changed diff v1",
+		"docs/journeys.md reference unchanged file no base",
+		"docs/adr/ADR-001-new.md contract new diff ",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("gate documents %q, want %q", got, want)
+	}
+	var home homeView
+	readFixture(t, "home", &struct{ Result *homeView }{&home})
+	if home.Waiting != len(home.Runs.Waiting) || home.Waiting == 0 {
+		t.Errorf("home waits on %d, and lists %d waiting", home.Waiting, len(home.Runs.Waiting))
+	}
+	for _, w := range home.Workflows {
+		if w.Title == "" || w.Start == "" || len(w.Readiness) == 0 || w.Readiness[0].ID != "project" {
+			t.Errorf("workflow %s: title %q, start %q, readiness %+v", w.Name, w.Title, w.Start, w.Readiness)
+		}
+	}
+}
+
+// A journeys document changed since its approval shows the drift banner,
+// naming the open issues that cite it.
+func TestJourneyDrift(t *testing.T) {
+	t.Parallel()
+	j := homeJourneys{Approval: &journeyApproval{State: approvalChanged}, List: []journey{
+		{ID: "J1", CitedBy: []citation{{Kind: "issue", Number: 62, State: "open"}, {Kind: "pr", Number: 8, State: "open"}}},
+		{ID: "J2", CitedBy: []citation{{Kind: "issue", Number: 58, State: "open"}, {Kind: "issue", Number: 3, State: "closed"}}},
+	}}
+	d := driftOf(j)
+	if d == nil || d.Line != "Cited by issues #58 and #62." || !slices.Equal(d.CitedBy, []int{58, 62}) {
+		t.Errorf("drift %+v", d)
+	}
+	j.Approval.State = approvalApproved
+	if driftOf(j) != nil {
+		t.Error("an approved document shows the drift banner")
+	}
+}
+
+// A changed document whose text before the run git can't give opens as a
+// file, saying why, never as a diff against an empty text that would show it
+// as new: here the manifest names a base commit the checkout doesn't have.
+func TestGateWithoutItsBase(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", dir).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	manifest := `{"base_git_sha": "` + strings.Repeat("1", 40) + `"}`
+	if err := os.WriteFile(filepath.Join(dir, "m.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	park := &model.Park{Kind: model.ParkApproval, Data: map[string]any{
+		"manifest": "m.json",
+		"docs":     []any{map[string]any{"path": "docs/architecture.md", "changed": true}},
+	}}
+	g := gateViewOf(runs.Info{Worktree: dir, Park: park}, nil)
+	d := g.Documents[0]
+	if d.Open != "file" || d.Base != nil || d.Note != noBase || d.Change != docChanged || g.BaseGitSHA != "" {
+		t.Errorf("document %+v, base %q; want a changed one that opens as a file with the reason", d, g.BaseGitSHA)
+	}
+}
+
+// runs --json lists each run with the display status, the sentence and the
+// next step Home's rows give it: the one shared function decides them.
+func TestRunsListLikeHome(t *testing.T) {
+	t.Parallel()
+	var list []listedRun
+	readFixture(t, "runs", &struct{ Result *[]listedRun }{&list})
+	var home homeView
+	readFixture(t, "home", &struct{ Result *homeView }{&home})
+	rows := map[string]runRow{}
+	for _, g := range home.Sidebar.Groups {
+		for _, r := range g.Runs {
+			rows[r.RunID] = r
+		}
+	}
+	matched := 0
+	for _, r := range list {
+		if r.DisplayStatus == "" || r.NextStep.Headline == "" || r.Title == "" {
+			t.Errorf("%s: display %q, next step %+v, title %q", r.ID, r.DisplayStatus, r.NextStep, r.Title)
+		}
+		if row, ok := rows[r.ID]; ok {
+			matched++
+			if row.DisplayStatus != r.DisplayStatus || row.State != r.State || row.NextStep.Headline != r.NextStep.Headline || row.NextStep.Line != r.NextStep.Line {
+				t.Errorf("%s: runs gives %q %q %+v, Home %q %q %+v", r.ID, r.DisplayStatus, r.State, r.NextStep, row.DisplayStatus, row.State, row.NextStep)
+			}
+		}
+	}
+	if matched == 0 {
+		t.Error("no run of runs.json is on Home's sidebar")
+	}
+	// Each recorded run's next step reads the same in its row as on its own
+	// screen: the step's label and its place among the steps.
+	compared := 0
+	for _, state := range runStates {
+		var v graphView
+		readFixture(t, "status-"+state, &struct{ Result *graphView }{&v})
+		row, ok := rows["run-"+state]
+		if !ok {
+			continue
+		}
+		compared++
+		if row.NextStep.Headline != v.NextStep.Headline || row.NextStep.Line != v.NextStep.Line {
+			t.Errorf("%s: Home's row says %q / %q, its screen %q / %q", state, row.NextStep.Headline, row.NextStep.Line, v.NextStep.Headline, v.NextStep.Line)
+		}
+	}
+	if compared < len(runStates)/2 {
+		t.Errorf("compared %d of %d recorded runs with their rows", compared, len(runStates))
+	}
+}
+
+// The readiness read adds the sign-in checks to every workflow's list, last;
+// the plain Home read, which every watch line asks for, doesn't run them.
+func TestReadinessRead(t *testing.T) {
+	t.Parallel()
+	ids := func(name string) [][]string {
+		var home homeView
+		readFixture(t, name, &struct{ Result *homeView }{&home})
+		var out [][]string
+		for _, w := range home.Workflows {
+			var l []string
+			for _, r := range w.Readiness {
+				l = append(l, r.ID)
+			}
+			out = append(out, l)
+		}
+		return out
+	}
+	for i, l := range ids("home-readiness") {
+		if n := len(l); n < 2 || l[n-2] != doctor.GHAuthCheck || l[n-1] != doctor.SignInCheck {
+			t.Errorf("home-readiness workflow %d: readiness %v; want the sign-in checks last", i, l)
+		}
+	}
+	for i, l := range ids("home") {
+		if slices.Contains(l, doctor.GHAuthCheck) || slices.Contains(l, doctor.SignInCheck) {
+			t.Errorf("home workflow %d: readiness %v runs a sign-in check", i, l)
+		}
+	}
+}

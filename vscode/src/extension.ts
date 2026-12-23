@@ -1,17 +1,18 @@
-// The extension's entry point: a shim with no business logic (ADR-007). It
-// finds prodcaptain, keeps one `prodcaptain watch --json` running, draws the
-// sidebar and the panel from what prodcaptain returns, and runs only the
-// commands of its table.
+// The extension's entry point: a shim with no business logic (ADR-007,
+// ADR-017). It finds prodcaptain, keeps one `prodcaptain watch --json` running,
+// draws the sidebar, the status bar item and the panel from what prodcaptain
+// returns, and runs only the commands of its table.
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { isAbsolute } from 'node:path';
 import * as vscode from 'vscode';
 import { match, Refusal, request, Request, toArgv } from './commandTable';
 import { homeLacksFields, locate, Located, tooOld } from './binary';
 import { coalesce } from './coalesce';
-import { PanelManager, startedScreen, VIEW_TYPE } from './panel';
-import { parseRoute, Screen, TerminalSpec, terminalSpec } from './router';
+import { Connection, PanelManager, startedScreen, VIEW_TYPE } from './panel';
+import { BULK_ACTIONS, BulkAction, HostCommand, parseRoute, Route, Screen, TerminalSpec, terminalSpec, WebviewMessage } from './router';
 import { CommandFailure, Envelope, Runner } from './runner';
-import { HomeSnapshot, Sidebar, SidebarItem, ViewAction } from './sidebar';
+import { HomeSnapshot, RunRow, Sidebar, SIDEBAR_VIEW, ViewAction } from './sidebar';
 import { WatchLine, WatchSupervisor } from './watch';
 
 /** A run the shim read again after its terminal closed. */
@@ -21,7 +22,7 @@ export interface RunRefresh {
   error?: string;
 }
 
-/** What a sidebar action on several runs did: each run it ran on, skipped or failed. */
+/** What an action on several runs did: each run it ran on, skipped or failed. */
 export interface BulkOutcome {
   action: string;
   done: string[];
@@ -29,15 +30,41 @@ export interface BulkOutcome {
   failed: { run: string; message: string }[];
 }
 
-/** The verb of each action that asks first, and what the question warns. */
-const ASKS: Record<string, { verb: string; one: (label: string) => string; many: (n: number) => string }> = {
-  abandon: { verb: 'Abandon', one: (l) => `Close ${l} for good? Abandon can't be undone.`, many: (n) => `Abandon ${n} runs for good? Abandon can't be undone.` },
+/** The run actions the command palette offers. */
+const RUN_ACTIONS = ['stop', 'resume', 'rerun', 'abandon', 'delete'] as const;
+
+/**
+ * The confirmation of each action that can't be undone (ADR-017): what it
+ * does, the reversible way out, and the words of the button that goes ahead.
+ * Keep it always closes the question.
+ */
+const ASKS: Record<string, { one: (label: string) => string; many: (n: number) => string; yes: string; yesMany: string }> = {
+  abandon: {
+    one: (l) => `Abandon ${l}? Abandon closes the run for good: it can't be resumed. Its files, commits and pull request stay. Stop keeps it for later.`,
+    many: (n) => `Abandon ${n} runs? Abandon closes each run for good: it can't be resumed. Their files, commits and pull requests stay. Stop keeps them for later.`,
+    yes: 'Yes, abandon it',
+    yesMany: 'Yes, abandon them',
+  },
   delete: {
-    verb: 'Delete',
     one: (l) => `Delete the folder of ${l}? This can't be undone. Git and GitHub keep what it delivered.`,
-    many: (n) => `Delete ${n} runs' folders? This can't be undone. Git and GitHub keep what they delivered.`,
+    many: (n) => `Delete the folders of ${n} runs? This can't be undone. Git and GitHub keep what they delivered.`,
+    yes: 'Yes, delete it',
+    yesMany: 'Yes, delete them',
   },
 };
+
+/** The scheme of a gate document's base revision, which the diff editor opens. */
+export const BASE_SCHEME = 'prodcaptain-base';
+
+/** One document of a run's contracts gate, as `status --graph` lists it. */
+interface GateDoc {
+  path: string;
+  name: string;
+  file: string;
+  open: 'diff' | 'file';
+  /** The document's text at the manifest's base commit: '' for a new one; absent when Go can't read it. */
+  base?: string;
+}
 
 /** What activate returns: the shim's parts, for the integration tests. */
 export interface Api {
@@ -47,10 +74,13 @@ export interface Api {
   readonly watch: WatchSupervisor | undefined;
   readonly panel: PanelManager;
   readonly sidebar: Sidebar;
+  readonly statusBar: vscode.StatusBarItem;
   /** Runs an action the table accepted, and opens the terminal it asks for. */
   act(r: Request): Promise<Envelope>;
   /** Opens a Go-supplied terminal; refused unless it runs this binary. */
   openTerminal(spec: TerminalSpec, runId?: string): vscode.Terminal;
+  /** Opens a document the run's contracts gate lists: its diff against the base, or the file. */
+  openDoc(runId: string, path: string): Promise<'diff' | 'file'>;
   readonly onDidRefreshRun: vscode.Event<RunRefresh>;
   readonly onWatchLine: vscode.Event<WatchLine>;
   /** How many reads of `home --json` for the sidebar have started, and finished. */
@@ -58,15 +88,19 @@ export interface Api {
   readonly homeReadsFinished: number;
   /** Fires after each read of `home --json` for the sidebar, with its start number. */
   readonly onDidReadHome: vscode.Event<number>;
-  /** Asks the operator to confirm, answering whether they chose action; the tests replace it. */
-  confirm(message: string, action: string): Promise<boolean>;
+  /** Asks the operator to confirm, answering whether they chose yes; the tests replace it. */
+  confirm(message: string, yes: string): Promise<boolean>;
+  /** Asks the operator to pick runs; the tests replace it. */
+  pickRuns(title: string, runs: RunRow[], many: boolean): Promise<string[] | undefined>;
+  readonly connection: Connection;
 }
 
 class Shim implements Api {
   runner: Runner | undefined;
   watch: WatchSupervisor | undefined;
   readonly panel: PanelManager;
-  readonly sidebar = new Sidebar();
+  readonly sidebar: Sidebar;
+  readonly statusBar = vscode.window.createStatusBarItem('prodcaptain.waiting', vscode.StatusBarAlignment.Left, 50);
   private readonly output = vscode.window.createOutputChannel('ProdCaptain');
   private located: Promise<Located> = Promise.resolve({ status: 'missing', message: 'not looked for yet' });
   /** Counts setUp calls, so only the latest one starts watch. */
@@ -81,6 +115,9 @@ class Shim implements Api {
   private version = '';
   /** Whether the too-old fix is on screen, so a refused Home shows it once. */
   private fixShown = false;
+  /** The base revisions the diff editor shows, by their URI; the latest few only. */
+  private readonly bases = new Map<string, string>();
+  private baseCount = 0;
   readonly onDidRefreshRun = this.runRefreshed.event;
   readonly onWatchLine = this.watchLines.event;
   readonly onDidReadHome = this.homeRead.event;
@@ -94,6 +131,16 @@ class Shim implements Api {
       read: (r) => this.read(r),
       act: (r) => this.act(r),
       log: (m) => this.log(m),
+      openDoc: async (runId, path) => void (await this.openDoc(runId, path)),
+      hostCommand: (c) => this.hostCommand(c),
+      bulk: (action, runs) => this.runsAction(action, runs),
+      routed: (route) => this.sidebar.select(route),
+      connection: () => this.connection,
+    });
+    this.sidebar = new Sidebar(context.extensionUri, {
+      handle: (msg, post) => this.sidebarMessage(msg, post),
+      log: (m) => this.log(m),
+      loaded: () => void this.refreshHome(),
     });
   }
 
@@ -101,9 +148,26 @@ class Shim implements Api {
     return this.located;
   }
 
-  /** A modal warning with action as its one choice: true only when the operator picks it. */
-  async confirm(message: string, action: string): Promise<boolean> {
-    return (await vscode.window.showWarningMessage(message, { modal: true }, action)) === action;
+  get connection(): Connection {
+    const w = this.watch;
+    const live = !this.runner || !w ? 'off' : w.givenUp ? 'stopped' : w.pid !== undefined ? 'on' : 'starting';
+    return { binary: this.runner?.binary, version: this.version || undefined, live };
+  }
+
+  /** A modal warning whose one choice is yes, beside Keep it: true only when the operator picks yes. */
+  async confirm(message: string, yes: string): Promise<boolean> {
+    const keep: vscode.MessageItem = { title: 'Keep it', isCloseAffordance: true };
+    const go: vscode.MessageItem = { title: yes };
+    return (await vscode.window.showWarningMessage(message, { modal: true }, keep, go)) === go;
+  }
+
+  async pickRuns(title: string, runs: RunRow[], many: boolean): Promise<string[] | undefined> {
+    const items = runs.map((r) => ({ label: r.title ?? r.workflow, description: r.run_id, detail: r.next_step?.headline, run: r.run_id }));
+    if (many) {
+      return (await vscode.window.showQuickPick(items, { title, canPickMany: true }))?.map((i) => i.run);
+    }
+    const one = await vscode.window.showQuickPick(items, { title });
+    return one ? [one.run] : undefined;
   }
 
   log(message: string): void {
@@ -112,34 +176,33 @@ class Shim implements Api {
 
   activate(): void {
     const ctx = this.context;
-    this.sidebar.view = vscode.window.createTreeView('prodcaptain.sidebar', { treeDataProvider: this.sidebar, canSelectMany: this.sidebar.canSelectMany });
+    this.statusBar.name = 'ProdCaptain: runs waiting for you';
+    this.statusBar.command = 'prodcaptain.openHome';
+    this.showWaiting(undefined);
     ctx.subscriptions.push(
       this.output,
-      this.sidebar.view,
-      this.sidebar,
+      this.statusBar,
       this.runRefreshed,
       this.watchLines,
       this.homeRead,
+      vscode.window.registerWebviewViewProvider(SIDEBAR_VIEW, this.sidebar),
       vscode.window.registerWebviewPanelSerializer(VIEW_TYPE, this.panel),
+      vscode.workspace.registerTextDocumentContentProvider(BASE_SCHEME, { provideTextDocumentContent: (uri) => this.baseText(uri) }),
       vscode.window.onDidCloseTerminal((t) => this.terminalClosed(t)),
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration('prodcaptain.path')) {
           void this.setUp();
         }
       }),
-      this.command('prodcaptain.openHome', () => this.open('home')),
-      this.command('prodcaptain.openConfig', () => this.open('config')),
-      this.command('prodcaptain.openJourneys', () => this.open('journeys')),
-      this.command('prodcaptain.refresh', () => Promise.all([this.refreshHome(), this.refreshPanel()])),
+      this.command('prodcaptain.openHome', () => this.open({ screen: 'home' })),
+      this.command('prodcaptain.startRun', (workflow?: unknown) => this.startRun(workflow)),
+      this.command('prodcaptain.openJourneys', () => this.open({ screen: 'journeys' })),
+      this.command('prodcaptain.openSettings', () => this.open({ screen: 'settings' })),
+      this.command('prodcaptain.openRun', (runId?: unknown) => this.openRun(runId)),
+      this.command('prodcaptain.refresh', () => this.hostCommand('refresh')),
       this.command('prodcaptain.locateBinary', () => this.setUp()),
-      this.command('prodcaptain.restartWatch', () => this.watch?.restartNow()),
-      this.command('prodcaptain.openRun', (item: SidebarItem) => this.panel.show(parseRoute({ screen: 'run', runId: item?.run_id }))),
-      this.command('prodcaptain.startWorkflow', (item: SidebarItem) => this.itemAction(item, 'run')),
-      this.command('prodcaptain.stop', (item: SidebarItem, selected?: SidebarItem[]) => this.runsAction(item, selected, 'stop')),
-      this.command('prodcaptain.resume', (item: SidebarItem) => this.itemAction(item, 'resume')),
-      this.command('prodcaptain.rerun', (item: SidebarItem) => this.itemAction(item, 'rerun')),
-      this.command('prodcaptain.abandon', (item: SidebarItem, selected?: SidebarItem[]) => this.runsAction(item, selected, 'abandon')),
-      this.command('prodcaptain.delete', (item: SidebarItem, selected?: SidebarItem[]) => this.runsAction(item, selected, 'delete')),
+      this.command('prodcaptain.restartWatch', () => this.hostCommand('restart-watch')),
+      ...RUN_ACTIONS.map((id) => this.command(`prodcaptain.${id}`, (runs?: unknown) => this.runsAction(id, runs))),
       { dispose: () => this.watch?.dispose() },
     );
     void this.setUp();
@@ -175,7 +238,8 @@ class Shim implements Api {
       }
       if (found.status !== 'ok') {
         this.log(found.message);
-        this.sidebar.update(undefined, found.message);
+        this.sidebar.update(undefined, found.message, this.connection);
+        this.showWaiting(undefined);
         void this.showFix(found.message);
         return found;
       }
@@ -220,6 +284,11 @@ class Shim implements Api {
 
   private async watchGaveUp(reason: string): Promise<void> {
     this.log(reason);
+    this.sidebar.connect(this.connection);
+    // Settings' Connection section says live updates stopped, too.
+    if (this.panel.current.screen === 'settings') {
+      void this.refreshPanel();
+    }
     const restart = 'Restart Live Updates';
     if ((await vscode.window.showWarningMessage(`ProdCaptain: ${reason}`, restart)) === restart) {
       this.watch?.restartNow();
@@ -232,7 +301,11 @@ class Shim implements Api {
     switch (l.type) {
       case 'runs_changed':
         void this.refreshHome();
-        void this.refreshPanel();
+        // Start a run shows no run, and its read asks gh and each account's
+        // CLI: a change of runs doesn't read it again.
+        if (route.screen !== 'start') {
+          void this.refreshPanel();
+        }
         break;
       case 'run_event':
         if (route.runId === l.run_id) {
@@ -263,7 +336,7 @@ class Shim implements Api {
   async read(r: Request): Promise<Envelope> {
     const runner = this.requireRunner();
     const env = await runner.run(r);
-    const old = r.spec.id === 'home' ? this.oldHome(runner, env) : undefined;
+    const old = r.spec.id === 'home' || r.spec.id === 'home-readiness' ? this.oldHome(runner, env) : undefined;
     if (old) {
       throw new CommandFailure(old);
     }
@@ -296,9 +369,9 @@ class Shim implements Api {
   }
 
   /**
-   * Reads Home for the sidebar. A read that a later setUp overtook, as when
-   * prodcaptain.path changed while it ran, is dropped, success or failure: it
-   * came from a binary the shim no longer uses.
+   * Reads Home for the sidebar and the status bar. A read that a later setUp
+   * overtook, as when prodcaptain.path changed while it ran, is dropped,
+   * success or failure: it came from a binary the shim no longer uses.
    */
   private async readHome(): Promise<void> {
     const runner = this.runner;
@@ -318,12 +391,28 @@ class Shim implements Api {
       this.log(`home failed: ${message}`);
     }
     if (generation === this.generation) {
-      this.sidebar.update(home, message);
+      this.sidebar.update(home, message, this.connection);
+      this.showWaiting(home?.waiting);
     } else {
       this.log('dropped a Home read from before prodcaptain was looked for again');
     }
     this.homeReadsDone++;
     this.homeRead.fire(n);
+  }
+
+  /** The status bar item: how many runs wait for the operator, in amber when any do (J5.7). */
+  private showWaiting(n: number | undefined): void {
+    const s = this.statusBar;
+    if (n === undefined) {
+      s.text = '$(circle-outline) ProdCaptain';
+      s.tooltip = 'ProdCaptain: open Home';
+      s.backgroundColor = undefined;
+    } else {
+      s.text = n > 0 ? `$(bell-dot) ProdCaptain: ${n} waiting for you` : '$(check) ProdCaptain: nothing waiting';
+      s.tooltip = n > 0 ? `${n} ${n === 1 ? 'run waits' : 'runs wait'} for you. Open Home.` : 'No run waits for you. Open Home.';
+      s.backgroundColor = n > 0 ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
+    }
+    s.show();
   }
 
   async act(r: Request): Promise<Envelope> {
@@ -394,80 +483,264 @@ class Shim implements Api {
     this.runRefreshed.fire(refresh);
   }
 
-  private async open(screen: Screen): Promise<void> {
+  /**
+   * Opens a document the contracts gate of the run lists, as `status
+   * --graph` gives it now: a changed or new document in the diff editor,
+   * against its text at the manifest's base commit; any other in the editor.
+   * A path the gate doesn't list is refused, and so is a diff without the
+   * base text, which would show the whole document as new.
+   */
+  async openDoc(runId: string, path: string): Promise<'diff' | 'file'> {
+    const doc = await this.gateDoc(runId, path);
+    const file = vscode.Uri.file(doc.file);
+    if (doc.open !== 'diff') {
+      await vscode.window.showTextDocument(file, { preview: true });
+      return 'file';
+    }
+    const base = vscode.Uri.from({ scheme: BASE_SCHEME, path: `/${doc.path}`, query: `run=${runId}&n=${++this.baseCount}` });
+    this.bases.set(base.toString(), doc.base as string); // gateDoc refuses a diff without it
+    while (this.bases.size > 50) {
+      this.bases.delete(this.bases.keys().next().value as string);
+    }
+    await vscode.commands.executeCommand('vscode.diff', base, file, `${doc.name}: base ↔ this version`, { preview: true });
+    return 'diff';
+  }
+
+  /**
+   * A document the contracts gate of the run lists, as `status --graph`
+   * gives it now, refused unless the gate lists it; a diff, unless the gate
+   * gives its base text, which would show the whole document as new.
+   */
+  private async gateDoc(runId: string, path: string): Promise<GateDoc> {
+    const env = await this.read(request('status-graph', { run: runId }));
+    if (env.error) {
+      throw new CommandFailure(env.error.message);
+    }
+    const docs = (env.result as { gate?: { documents?: GateDoc[] } } | undefined)?.gate?.documents ?? [];
+    const doc = docs.find((d) => d.path === path);
+    if (!doc || typeof doc.file !== 'string' || !isAbsolute(doc.file)) {
+      throw new Refusal(`the gate of run ${runId} lists no document ${path}`);
+    }
+    if (doc.open === 'diff' && typeof doc.base !== 'string') {
+      throw new Refusal(`the gate of run ${runId} gives no base text for ${path} to diff against`);
+    }
+    return doc;
+  }
+
+  /**
+   * The base text a gate diff's left side shows: the one openDoc kept, or,
+   * once dropped or after a window reload, read again from the run's gate.
+   * A document the gate gives no base text for is refused, never shown empty.
+   */
+  async baseText(uri: vscode.Uri): Promise<string> {
+    const kept = this.bases.get(uri.toString());
+    if (kept !== undefined) {
+      return kept;
+    }
+    const runId = new URLSearchParams(uri.query).get('run');
+    const path = uri.path.replace(/^\//, '');
+    if (!runId) {
+      throw new Refusal(`${uri.toString()} names no run`);
+    }
+    const doc = await this.gateDoc(runId, path);
+    if (doc.open !== 'diff' || typeof doc.base !== 'string') {
+      throw new Refusal(`the gate of run ${runId} gives no base text for ${path} to diff against`);
+    }
+    return doc.base;
+  }
+
+  /** The shim's own commands, from Settings → Connection or the sidebar. */
+  private async hostCommand(c: HostCommand): Promise<void> {
+    switch (c) {
+      case 'refresh':
+        await Promise.all([this.refreshHome(), this.refreshPanel()]);
+        return;
+      case 'restart-watch':
+        this.watch?.restartNow();
+        this.sidebar.connect(this.connection);
+        await this.refreshPanel();
+        return;
+      case 'locate-binary':
+        await this.setUp();
+        await this.refreshPanel();
+        return;
+    }
+  }
+
+  /**
+   * A message of the sidebar, which the router checked: its navigation opens
+   * the panel, its run actions run as the panel's do.
+   */
+  private async sidebarMessage(msg: WebviewMessage, post: (m: unknown) => Thenable<boolean>): Promise<void> {
+    try {
+      switch (msg.type) {
+        case 'navigate':
+          await this.open(msg.route);
+          return;
+        case 'action': {
+          const env = await this.act(msg.request);
+          await post({ type: 'result', envelope: env, ...(msg.id === undefined ? {} : { id: msg.id }) });
+          if (!env.error) {
+            this.afterRunAction(msg.request.spec.id, msg.request.values.run, env);
+          }
+          return;
+        }
+        case 'bulk':
+          await this.runsAction(msg.action, msg.runs);
+          return;
+        case 'host':
+          await this.hostCommand(msg.command);
+          return;
+        case 'open-doc':
+          await this.openDoc(msg.runId, msg.path);
+          return;
+        default:
+          await post({ type: 'refused', message: `the sidebar sends no ${msg.type}` });
+      }
+    } catch (e) {
+      const message = (e as Error).message;
+      this.log(`sidebar ${msg.type} failed: ${message}`);
+      await post({ type: 'failed', message });
+    }
+  }
+
+  /** After a run action from outside the panel: a deleted run's screen goes Home, a new journey-builder run opens (J9.1). */
+  private afterRunAction(id: string, runId: string | undefined, env: Envelope): void {
+    if (id === 'delete') {
+      this.panel.runDeleted(runId);
+    }
+    if ((id === 'run' || id === 'rerun') && env.run_id && startedScreen(env) === 'journeys') {
+      this.panel.show({ screen: 'journeys', runId: env.run_id });
+    }
+  }
+
+  private async open(route: Route): Promise<void> {
     const found = await this.located;
     if (found.status !== 'ok') {
       await this.showFix(found.message);
       return;
     }
-    this.panel.show({ screen });
+    this.panel.show(route);
+  }
+
+  /** Start a run, on the workflow given, or one picked from Home's. */
+  private async startRun(workflow: unknown): Promise<void> {
+    let name = typeof workflow === 'string' ? workflow : undefined;
+    if (name === undefined) {
+      const flows = this.sidebar.latest?.workflows ?? [];
+      const pick = flows.length
+        ? await vscode.window.showQuickPick(
+            flows.map((w) => ({ label: w.title ?? w.name, description: w.name, detail: w.summary, name: w.name })),
+            { title: 'Start a run' },
+          )
+        : undefined;
+      if (flows.length && !pick) {
+        return; // cancelled
+      }
+      name = pick?.name;
+    }
+    await this.open(parseRoute(name === undefined ? { screen: 'start' } : { screen: 'start', workflow: name }));
+  }
+
+  /** Opens the run given, or one picked from Home's runs. */
+  private async openRun(runId: unknown): Promise<void> {
+    const ids = typeof runId === 'string' ? [runId] : await this.pickRuns('Open a run', this.sidebar.runs, false);
+    if (ids?.[0] !== undefined) {
+      await this.open(parseRoute({ screen: 'run', runId: ids[0] }));
+    }
   }
 
   /**
-   * Runs the action with this ID on the runs selected in the sidebar: VS Code
-   * gives the item clicked and, when it is one of several selected, all of
-   * them. One item is itemAction. For several, each run whose Go-listed
-   * actions allow it gets its own command, the others are skipped and
-   * counted, and abandon or delete asks once for them all. A run that fails
-   * doesn't stop the others.
+   * Runs the action with this ID on the runs given by ID, or picked from
+   * those whose actions in the latest Home allow it. Each run must allow it
+   * there: the shim decides nothing. One run is runAction. For several, as
+   * the sidebar selects them (J5.9), each run that allows it gets its own
+   * command, the others are skipped and counted, abandon and delete ask once
+   * for them all, and a run that fails doesn't stop the others.
    */
-  private async runsAction(item: SidebarItem | undefined, selected: SidebarItem[] | undefined, id: string): Promise<BulkOutcome | undefined> {
-    const targets = item && selected && selected.length > 1 && selected.some((s) => s.id === item.id) ? selected : undefined;
-    if (!targets) {
-      await this.itemAction(item, id);
+  private async runsAction(id: string, given: unknown): Promise<BulkOutcome | undefined> {
+    const bulk = (BULK_ACTIONS as readonly string[]).includes(id);
+    let ids: string[] | undefined;
+    if (typeof given === 'string') {
+      ids = [given];
+    } else if (Array.isArray(given) && given.every((g) => typeof g === 'string')) {
+      ids = [...new Set(given as string[])];
+    } else {
+      const allowing = this.sidebar.runs.filter((r) => r.actions.some((a) => a.id === id));
+      if (allowing.length === 0) {
+        throw new Refusal(`no run allows ${id} now`);
+      }
+      ids = await this.pickRuns(`${id[0].toUpperCase()}${id.slice(1)}: choose ${bulk ? 'runs' : 'a run'}`, allowing, bulk);
+    }
+    if (!ids || ids.length === 0) {
+      return undefined; // cancelled
+    }
+    if (ids.length === 1 || !bulk) {
+      await this.runAction(ids[0], id);
       return undefined;
     }
-    const allowed = targets.flatMap((t) => {
-      const a = t.kind === 'run' ? t.actions?.find((x) => x.id === id) : undefined;
-      return a ? [{ item: t, action: a }] : [];
-    });
-    const outcome: BulkOutcome = { action: id, done: [], skipped: targets.length - allowed.length, failed: [] };
+    return this.bulkAction(id as BulkAction, ids);
+  }
+
+  /** The action of this ID that the latest Home gives the run, if it allows it. */
+  private allowed(runId: string, id: string): { row: RunRow; action: ViewAction } | undefined {
+    const row = this.sidebar.runs.find((r) => r.run_id === runId);
+    const action = row?.actions.find((a) => a.id === id);
+    return row && action ? { row, action } : undefined;
+  }
+
+  private async bulkAction(id: BulkAction, ids: string[]): Promise<BulkOutcome> {
+    const allowed = ids.flatMap((runId) => this.allowed(runId, id) ?? []);
+    const outcome: BulkOutcome = { action: id, done: [], skipped: ids.length - allowed.length, failed: [] };
     if (allowed.length === 0) {
-      throw new Refusal(`none of the ${targets.length} selected items allows ${id}`);
+      throw new Refusal(`none of the ${ids.length} selected runs allows ${id}`);
     }
     const ask = ASKS[id];
-    const skipped = outcome.skipped ? ` ${outcome.skipped} selected ${outcome.skipped === 1 ? "item doesn't" : "items don't"} allow it and ${outcome.skipped === 1 ? 'is' : 'are'} skipped.` : '';
-    if (ask && !(await this.confirm(`${ask.many(allowed.length)}${skipped}`, ask.verb))) {
+    const n = outcome.skipped;
+    const skipped = n ? ` ${n} selected ${n === 1 ? "run doesn't" : "runs don't"} allow it and ${n === 1 ? 'is' : 'are'} skipped.` : '';
+    // One run left to act on is asked about as one run, by its name.
+    const one = allowed.length === 1 ? allowed[0].row : undefined;
+    const question = one ? ask?.one(`${one.title ?? one.workflow} ${one.run_id}`) : ask?.many(allowed.length);
+    if (ask && !(await this.confirm(`${question}${skipped}`, one ? ask.yes : ask.yesMany))) {
       return outcome;
     }
-    for (const { item: t, action } of allowed) {
-      const run = t.run_id ?? t.label;
+    for (const { row, action } of allowed) {
       try {
         const env = await this.act(match(action.argv, {}));
         if (env.error) {
-          outcome.failed.push({ run, message: env.error.message });
+          outcome.failed.push({ run: row.run_id, message: env.error.message });
         } else {
-          outcome.done.push(run);
+          outcome.done.push(row.run_id);
           if (id === 'delete') {
-            this.panel.runDeleted(t.run_id);
+            this.panel.runDeleted(row.run_id);
           }
         }
       } catch (e) {
-        outcome.failed.push({ run, message: (e as Error).message });
+        outcome.failed.push({ run: row.run_id, message: (e as Error).message });
       }
     }
-    const summary = `ProdCaptain: ${id} ran on ${outcome.done.length} of ${targets.length} selected runs${outcome.skipped ? `, ${outcome.skipped} skipped` : ''}${outcome.failed.length ? `, ${outcome.failed.length} failed` : ''}.`;
+    const summary = `ProdCaptain: ${id} ran on ${outcome.done.length} of ${ids.length} selected runs${outcome.skipped ? `, ${outcome.skipped} skipped` : ''}${outcome.failed.length ? `, ${outcome.failed.length} failed` : ''}.`;
     this.log(`${summary} ${outcome.failed.map((f) => `${f.run}: ${f.message}`).join('; ')}`);
     void (outcome.failed.length ? vscode.window.showErrorMessage(summary) : vscode.window.showInformationMessage(summary));
     return outcome;
   }
 
-  /** Runs the action with this ID that Go gave the item; it has none otherwise. */
-  private async itemAction(item: SidebarItem | undefined, id: string): Promise<void> {
-    const a: ViewAction | undefined = item?.actions?.find((x) => x.id === id);
-    if (!a) {
-      throw new Refusal(`this item allows no ${id}`);
+  /** Runs the action with this ID that the latest Home gives the run; refused when it allows none. */
+  private async runAction(runId: string, id: string): Promise<void> {
+    const found = this.allowed(runId, id);
+    if (!found) {
+      throw new Refusal(`run ${runId} doesn't allow ${id} now`);
     }
-    // Abandon closes the run for good, and delete removes its folder, so
-    // each asks once more, as the Run screen does.
+    const { row, action } = found;
+    const label = `${row.title ?? row.workflow} ${row.run_id}`;
     const ask = ASKS[id];
-    if (ask && !(await this.confirm(ask.one(item?.label ?? 'this run'), ask.verb))) {
+    if (ask && !(await this.confirm(ask.one(label), ask.yes))) {
       return;
     }
     const params: Record<string, string> = {};
-    for (const p of a.params ?? []) {
+    for (const p of action.params ?? []) {
       const value = await vscode.window.showInputBox({
-        title: `${item?.label}: ${p.name}`,
+        title: `${label}: ${p.name}`,
         prompt: p.required ? `${p.name} (required)` : `${p.name} (optional)`,
         value: p.default ?? '',
         validateInput: (v) => (p.required && v === '' ? `${p.name} is required` : undefined),
@@ -479,17 +752,9 @@ class Shim implements Api {
         params[p.name] = value;
       }
     }
-    const env = await this.act(match(a.argv, params));
-    if (env.error) {
-      return;
-    }
-    if (id === 'delete') {
-      this.panel.runDeleted(item?.run_id);
-    }
-    // A journey-builder run started here opens on its Journey builder screen,
-    // as one started from the panel does (J9.1).
-    if ((id === 'run' || id === 'rerun') && env.run_id && startedScreen(env) === 'journeys') {
-      this.panel.show({ screen: 'journeys', runId: env.run_id });
+    const env = await this.act(match(action.argv, params));
+    if (!env.error) {
+      this.afterRunAction(id, runId, env);
     }
   }
 }
@@ -503,3 +768,5 @@ export function activate(context: vscode.ExtensionContext): Api {
 export function deactivate(): void {
   // The watch process is stopped by the context's subscriptions.
 }
+
+export type { Connection, Screen };

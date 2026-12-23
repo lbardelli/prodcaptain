@@ -1,24 +1,29 @@
-// The webview's root: it asks the shim for a snapshot when it loads (it
-// reloads each time it becomes visible, as retainContextWhenHidden is off),
-// draws the screen the snapshot is for, and sends navigation and actions back.
-// The route it keeps is the serializer's state; everything else is the
-// latest snapshot's.
+// The panel's root: it asks the shim for a snapshot when it loads (it reloads
+// each time it becomes visible, as retainContextWhenHidden is off), draws the
+// screen the snapshot is for, and sends navigation and actions back. The
+// route it keeps is the serializer's state; everything else is the latest
+// snapshot's. Screens reach their host only through the api they are given
+// (ADR-017): the sidebar is its own root, in Sidebar.tsx.
 import { useEffect, useRef, useState } from 'react';
-import { Config } from './Config';
-import { Home, WorkflowCard } from './Home';
-import { JourneyBuilder, JourneysPart, Navigate } from './Journeys';
+import { Settings } from './Settings';
+import { Home } from './Home';
+import { JourneyBuilder, JourneysScreen, Navigate } from './Journeys';
 import { Run } from './Run';
-import type { ConfigView, Envelope, HomeView, PanelMessage, Picked, Route, RunView, VsCodeApi } from './protocol';
+import { StartRun } from './Start';
+import type { ConfigView, Connection, Envelope, HomeView, HostCommand, PanelMessage, Picked, Route, RunView, VsCodeApi } from './protocol';
 import { ActionOutcomes, PickerList, Pickers, Send } from './parts';
-
-const SCREENS: { screen: Route['screen']; title: string }[] = [
-  { screen: 'home', title: 'Home' },
-  { screen: 'config', title: 'Config' },
-  { screen: 'journeys', title: 'Journeys' },
-];
+import { useNarrow } from './narrow';
 
 /** What the screen draws: the latest snapshot, or why the latest read failed. */
-type Shown = { route: Route; envelope: Envelope } | { route: Route; failure: string };
+type Shown = { route: Route; envelope: Envelope; connection?: Connection } | { route: Route; failure: string };
+
+/** The panel's host: messages to the shim beyond actions. */
+export interface Host {
+  navigate: Navigate;
+  /** Opens a document the run's contracts gate lists, in the editor's diff view. */
+  openDoc(runId: string, path: string): void;
+  command(c: HostCommand): void;
+}
 
 /**
  * Where a mount's action ids start: at random, as the webview loads again
@@ -26,7 +31,7 @@ type Shown = { route: Route; envelope: Envelope } | { route: Route; failure: str
  * id from an earlier load is not given again. It stays below 2^52, leaving
  * room under Number.MAX_SAFE_INTEGER, the largest id the router takes.
  */
-function firstId(): number {
+export function firstId(): number {
   const [high, low] = crypto.getRandomValues(new Uint32Array(2));
   return (high & 0xfffff) * 2 ** 32 + low;
 }
@@ -39,6 +44,7 @@ export function App({ api }: { api: VsCodeApi }) {
   const [lists, setLists] = useState<ReadonlyMap<string, PickerList>>(new Map());
   const [start] = useState(firstId);
   const lastId = useRef(start);
+  const narrow = useNarrow();
 
   useEffect(() => {
     const onMessage = (e: MessageEvent<PanelMessage>) => {
@@ -46,7 +52,7 @@ export function App({ api }: { api: VsCodeApi }) {
       switch (m.type) {
         case 'snapshot':
           api.setState({ route: m.route });
-          setSnapshot({ route: m.route, envelope: m.envelope });
+          setSnapshot({ route: m.route, envelope: m.envelope, connection: m.connection });
           break;
         case 'snapshot-failed':
           // Nothing of an earlier snapshot stays drawn: its actions may no
@@ -93,122 +99,98 @@ export function App({ api }: { api: VsCodeApi }) {
     setLists((l) => new Map(l).set(kind, 'reading'));
     api.postMessage({ type: 'pick', kind });
   };
-  const navigate: Navigate = (route) => api.postMessage({ type: 'navigate', route });
-  const route = snapshot?.route;
+  const host: Host = {
+    navigate: (route) => api.postMessage({ type: 'navigate', route }),
+    openDoc: (runId, path) => api.postMessage({ type: 'open-doc', runId, path }),
+    command: (command) => api.postMessage({ type: 'host', command }),
+  };
 
   return (
-    <>
-      <nav>
-        {SCREENS.map((s) => (
-          <button
-            key={s.screen}
-            aria-current={route?.screen === s.screen ? 'page' : undefined}
-            onClick={() => navigate({ screen: s.screen })}
-          >
-            {s.title}
-          </button>
-        ))}
-      </nav>
+    <main data-view="panel" className={narrow ? 'narrow' : undefined}>
       {notice ? (
         <p className="notice" role="alert">
           {notice}
         </p>
       ) : null}
       {!snapshot ? (
-        <p>Loading…</p>
+        <p className="page">Loading…</p>
       ) : 'failure' in snapshot ? (
-        <section className="error">
-          <h1>{title(snapshot.route)}</h1>
-          <p role="alert">{snapshot.failure}</p>
-        </section>
+        <Failure route={snapshot.route} text={snapshot.failure} host={host} />
       ) : (
         <ActionOutcomes.Provider value={outcomes}>
           <Pickers.Provider value={{ lists, ask }}>
-            <Screen route={snapshot.route} envelope={snapshot.envelope} send={send} navigate={navigate} />
+            <Screen route={snapshot.route} envelope={snapshot.envelope} connection={snapshot.connection} send={send} host={host} narrow={narrow} />
           </Pickers.Provider>
         </ActionOutcomes.Provider>
       )}
-    </>
+    </main>
   );
 }
 
-function errorText(env: Envelope): string {
+export function errorText(env: Envelope): string {
   if (!env.error) {
     return '';
   }
   return env.error.next ? `${env.error.message} Next: ${env.error.next}` : env.error.message;
 }
 
-function Screen({ route, envelope, send, navigate }: { route: Route; envelope: Envelope; send: Send; navigate: Navigate }) {
-  if (envelope.error) {
-    return (
-      <section className="error">
+/** A screen whose read failed: why, and a way back. */
+function Failure({ route, text, host }: { route: Route; text: string; host: Host }) {
+  return (
+    <section className="error">
+      <header className="page-header">
         <h1>{title(route)}</h1>
-        <p role="alert">{errorText(envelope)}</p>
-      </section>
-    );
+      </header>
+      <div className="page">
+        <p role="alert">{text}</p>
+        {route.screen !== 'home' ? (
+          <p>
+            <button onClick={() => host.navigate({ screen: 'home' })}>Go to Home</button>
+          </p>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+function Screen(props: { route: Route; envelope: Envelope; connection?: Connection; send: Send; host: Host; narrow: boolean }) {
+  const { route, envelope, send, host, narrow } = props;
+  if (envelope.error) {
+    return <Failure route={route} text={errorText(envelope)} host={host} />;
   }
   switch (route.screen) {
     case 'home':
-      return (
-        <>
-          <h1>Home</h1>
-          <Home view={envelope.result as HomeView} send={send} navigate={navigate} />
-        </>
-      );
-    case 'config':
-      return (
-        <>
-          <h1>Config</h1>
-          <Config view={envelope.result as ConfigView} send={send} />
-        </>
-      );
+      return <Home view={envelope.result as HomeView} send={send} navigate={host.navigate} />;
+    case 'start':
+      return <StartRun key={route.workflow ?? ''} view={envelope.result as HomeView} route={route} send={send} navigate={host.navigate} />;
+    case 'settings':
+      return <Settings view={envelope.result as ConfigView} send={send} host={host} connection={props.connection} />;
     case 'run': {
       const view = envelope.result as RunView;
-      return (
-        <>
-          <h1>
-            {view.workflow} <small>{title(route)}</small>
-          </h1>
-          {view.journeys ? (
-            <button className="open-builder" onClick={() => navigate({ screen: 'journeys', runId: view.run_id })}>
-              Open the journey builder
-            </button>
-          ) : null}
-          <Run key={view.run_id} view={view} send={send} />
-        </>
-      );
+      return <Run key={view.run_id} view={view} send={send} host={host} narrow={narrow} />;
     }
     case 'journeys': {
       if (route.runId !== undefined) {
         const view = envelope.result as RunView;
-        return (
-          <>
-            <h1>{title(route)}</h1>
-            <JourneyBuilder key={view.run_id} view={view} send={send} navigate={navigate} />
-          </>
-        );
+        return <JourneyBuilder key={view.run_id} view={view} send={send} host={host} />;
       }
-      // The journeys, and the card that starts the journey builder.
-      const view = envelope.result as HomeView;
-      const builder = view.workflows.find((w) => w.name === 'journey-builder');
-      return (
-        <>
-          <h1>{title(route)}</h1>
-          <JourneysPart journeys={view.journeys} navigate={navigate} />
-          {builder ? <WorkflowCard workflow={builder} send={send} /> : null}
-        </>
-      );
+      return <JourneysScreen view={envelope.result as HomeView} navigate={host.navigate} />;
     }
   }
 }
 
+/** A screen's title, for one whose read failed. */
 function title(route: Route): string {
-  if (route.screen === 'run') {
-    return `Run ${route.runId}`;
+  switch (route.screen) {
+    case 'home':
+      return 'Home';
+    case 'start':
+      return 'Start a run';
+    case 'settings':
+      return 'Settings';
+    case 'run':
+      return `Run ${route.runId}`;
+    case 'journeys':
+      return route.runId === undefined ? 'Journeys' : `Journey builder ${route.runId}`;
   }
-  if (route.screen === 'journeys' && route.runId !== undefined) {
-    return `Journey builder ${route.runId}`;
-  }
-  return SCREENS.find((s) => s.screen === route.screen)?.title ?? route.screen;
 }

@@ -51,7 +51,8 @@ It replaces two parts of [ADR-007](ADR-007-extension-stack.md): the native TreeV
   - Refresh;
   - a full-width **Start a run**;
   - navigation: Home, Workflows, Journeys, Settings;
-  - runs grouped as Waiting for you, Running, Stopped or failed, and Completed, each row with at most one worded action;
+  - the setup problem, when there is one. When Go gives its fix as a command, such as importing OldFactory's profile, a full-width button runs it;
+  - runs grouped as Waiting for you, Running, Stopped or failed, Completed, and Abandoned, each row with at most one worded action. A group with no run isn't shown. Abandoned has its own group because an abandoned run can still be deleted (J5.9);
   - the live-updates state.
 
   Several selected runs can be stopped, abandoned or deleted together (J5.9), inside the webview.

@@ -1,7 +1,9 @@
-// The webview draws Home, Config and Run from the view models Go recorded in
-// testdata/viewmodels, and sends only what they give: every message it posts
-// passes the shim's router, and every action is a view model's argv or a
-// config set of a key the config view names (P22).
+// The webview draws Home, Start a run, Run, Journeys, Settings and the
+// sidebar from the view models Go recorded in testdata/viewmodels, and sends
+// only what they give: every message it posts passes the shim's router, and
+// every action is a view model's argv or a config set of a key the config
+// view names (P22). It draws the display status, the next step and its main
+// action Go chose, and enables only the actions Go allows (ADR-017).
 import * as assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -11,8 +13,9 @@ import type { Root } from 'react-dom/client';
 import { toArgv } from '../../src/commandTable';
 import { parseMessage } from '../../src/router';
 import { App } from '../../webview/App';
+import { Sidebar } from '../../webview/Sidebar';
 import { place } from '../../webview/layout';
-import type { Action, CheckResult, ConfigView, Envelope, HomeView, PanelMessage, Route, RunView, WebviewMessage } from '../../webview/protocol';
+import type { Action, ConfigView, Envelope, HomeView, PanelMessage, Route, RunView, SidebarMessage, WebviewMessage } from '../../webview/protocol';
 
 // The recorded view models, from out/test/unit.
 const viewModels = join(__dirname, '..', '..', '..', '..', 'testdata', 'viewmodels');
@@ -37,8 +40,8 @@ let createRoot: typeof import('react-dom/client').createRoot;
 const mounted: Mounted[] = [];
 const globals = globalThis as unknown as Record<string, unknown>;
 
-/** Mounts the app with a fake VS Code API whose messages must pass the shim's router. */
-function mount(): Mounted {
+/** Mounts the panel, or the sidebar, with a fake VS Code API whose messages must pass the shim's router. */
+function mount(view: 'panel' | 'sidebar' = 'panel'): Mounted {
   const m: Mounted = { posted: [], states: [], container: dom.window.document.createElement('div'), root: undefined as unknown as Root };
   dom.window.document.body.appendChild(m.container);
   const api = {
@@ -49,7 +52,7 @@ function mount(): Mounted {
     setState: (s: { route: Route }) => m.states.push(s),
   };
   m.root = createRoot(m.container);
-  act(() => m.root.render(<App api={api} />));
+  act(() => m.root.render(view === 'sidebar' ? <Sidebar api={api} /> : <App api={api} />));
   mounted.push(m);
   return m;
 }
@@ -63,18 +66,33 @@ function showRun(state: string): { m: Mounted; view: RunView } {
   return { m, view };
 }
 
-/** Picks a node on the canvas, as a click does. */
+/** Picks a step, as a click on its card does. */
 function pick(m: Mounted, id: string): void {
   click(m.container.querySelector(`.react-flow__node[data-id="${id}"]`)!);
 }
 
+/** Opens a tab of the Run screen. */
+function tab(m: Mounted, label: string): void {
+  click(all(m, '[role="tab"]').find((t) => t.textContent === label)!);
+}
+
+/** Opens the run's More actions menu. */
+function more(m: Mounted, where = '.run-header'): void {
+  if (!m.container.querySelector(`${where} .menu`)) {
+    click(m.container.querySelector(`${where} button.more`)!);
+  }
+}
+
 /**
  * The action of every enabled button inside selector that sends a command:
- * all of them but Keep it, which only closes a question. One that names no
- * action comes out as its text, so no list of actions matches it.
+ * all of them but Keep it, which only closes a question, and the buttons
+ * that only open a menu or another screen. One that names no action comes
+ * out as its text, so no list of actions matches it.
  */
 function enabled(m: Mounted, selector: string): string[] {
-  return all(m, `${selector} button:not(:disabled):not(.keep)`).map((b) => b.getAttribute('data-action') ?? `no action: ${b.textContent}`);
+  return all(m, `${selector} button:not(:disabled):not(.keep):not(.more):not(.open-builder):not(.open-doc)`).map(
+    (b) => b.getAttribute('data-action') ?? `no action: ${b.textContent}`,
+  );
 }
 
 /** Unmounts m, as VS Code does to a hidden webview, which loads again when shown. */
@@ -84,21 +102,21 @@ function unmount(m: Mounted): void {
   mounted.splice(mounted.indexOf(m), 1);
 }
 
-function deliver(msg: PanelMessage): void {
+function deliver(msg: PanelMessage | SidebarMessage): void {
   act(() => {
     dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: msg }));
   });
 }
 
-function show(screen: Route['screen'], name: string): Mounted {
+function show(screen: Route['screen'], name: string, extra: Partial<Route> = {}): Mounted {
   const m = mount();
-  deliver({ type: 'snapshot', route: { screen }, envelope: fixture(name) });
+  deliver({ type: 'snapshot', route: { screen, ...extra } as Route, envelope: fixture(name) });
   return m;
 }
 
-function click(el: Element): void {
+function click(el: Element, init: MouseEventInit = {}): void {
   act(() => {
-    el.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    el.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, ...init }));
   });
 }
 
@@ -155,6 +173,11 @@ function spawned(msg: unknown): string[] {
   return parsed.type === 'action' ? toArgv(parsed.request) : [];
 }
 
+/** Sets the panel's width, which useNarrow reads when it mounts. */
+function width(px: number): void {
+  Object.defineProperty(dom.window, 'innerWidth', { configurable: true, value: px });
+}
+
 describe('webview', function () {
   // Each case draws whole screens; a busy machine takes longer than mocha's 2 s.
   this.timeout(20000);
@@ -175,6 +198,8 @@ describe('webview', function () {
     };
     createRoot = (require('react-dom/client') as typeof import('react-dom/client')).createRoot;
   });
+
+  beforeEach(() => width(1200));
 
   afterEach(() => {
     for (const m of mounted.splice(0)) {
@@ -197,244 +222,416 @@ describe('webview', function () {
     const m = show('home', 'home');
     assert.deepEqual(m.posted[0], { type: 'ready' });
     assert.deepEqual(m.states, [{ route: { screen: 'home' } }]);
-    click(all(m, 'nav button').find((b) => b.textContent === 'Config')!);
-    assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'config' } });
+    click(m.container.querySelector('button.start-a-run')!);
+    assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'start' } });
     assert.deepEqual(actions(m), []);
   });
 
-  for (const name of ['home', 'home-problem']) {
-    it(`draws Home from ${name}.json: the project, the progress and each prerequisite's mark and fix`, () => {
-      const view = fixture(name).result as HomeView;
-      const m = show('home', name);
-      const text = m.container.textContent ?? '';
-      assert.ok(text.includes(view.project!.id) && text.includes(view.project!.repo!), 'the project');
-      assert.ok(text.includes(`${view.progress.runs} runs`), 'the run count');
-      for (const w of Object.keys(view.progress.by_workflow)) {
-        assert.ok(all(m, '.progress td').some((td) => td.textContent === w), `the progress of ${w}`);
-      }
-      for (const w of view.workflows) {
-        const card = m.container.querySelector(`[data-workflow="${w.name}"]`);
-        assert.ok(card, `a card for ${w.name}`);
-        for (const c of w.checks) {
-          const li: Element | null = card.querySelector(`[data-check="${c.id}"]`);
-          assert.equal(li?.querySelector('.mark')?.textContent, MARKS[c.status], `${w.name}: ${c.id} is ${c.status}`);
-          // Each problem on its own element, in order: its message, then its fix.
-          const drawn: Element[] = li ? [...li.querySelectorAll('.problem')] : [];
-          assert.equal(drawn.length, c.problems.length, `${w.name}: ${c.id} draws each problem`);
-          c.problems.forEach((p, i) => {
-            assert.equal(drawn[i].querySelector('.problem-message')?.textContent, p.message, `${w.name}: ${c.id} problem ${i + 1}'s message`);
-            assert.equal(drawn[i].querySelector('.problem-fix code')?.textContent, p.fix, `${w.name}: ${c.id} problem ${i + 1}'s fix`);
-          });
+  describe('Home', () => {
+    for (const name of ['home', 'home-problem']) {
+      it(`draws Home from ${name}.json: what waits for you, the runs in progress, the workflows, the project and its progress`, () => {
+        const view = fixture(name).result as HomeView;
+        const m = show('home', name);
+        const text = m.container.textContent ?? '';
+        assert.ok(text.includes(view.project!.repo!), 'the project');
+        assert.ok(text.includes(`${view.progress.runs} runs`), 'the run count');
+        // Every run that waits, with Go's sentence and its main action.
+        const waiting = all(m, '.waiting [data-run]');
+        assert.deepEqual(
+          waiting.map((r) => r.getAttribute('data-run')),
+          view.runs.waiting.map((r) => r.run_id),
+        );
+        for (const r of view.runs.waiting) {
+          const li = m.container.querySelector(`.waiting [data-run="${r.run_id}"]`)!;
+          assert.ok(li.textContent?.includes(r.next_step.headline), `${r.run_id}: its sentence`);
+          assert.equal(li.querySelector('.main-action')?.textContent, r.next_step.main?.label, `${r.run_id}: its main action`);
         }
-        // Run is enabled exactly when Go lists the run action.
-        const run = card.querySelector('button.run') as HTMLButtonElement;
-        assert.equal(run.disabled, !w.actions.some((a) => a.id === 'run'), `${w.name}: Run enabled`);
+        assert.deepEqual(
+          all(m, '.in-progress [data-run]').map((r) => r.getAttribute('data-run')),
+          view.runs.in_progress.map((r) => r.run_id),
+        );
+        // Each run by its workflow's plain name, as the sidebar and its screen name it.
+        for (const r of [...view.runs.waiting, ...view.runs.in_progress]) {
+          const name = m.container.querySelector(`[data-run="${r.run_id}"] strong`)?.textContent ?? null;
+          assert.ok(name === r.title, `${r.run_id}: named "${name}", want "${r.title}"`);
+        }
+        // Each workflow, by its plain name, with Go's start label.
+        for (const w of view.workflows) {
+          const card = m.container.querySelector(`.start-something [data-workflow="${w.name}"]`)!;
+          assert.equal(card.querySelector('h3')?.textContent, w.title, w.name);
+          assert.equal(card.querySelector('button.start')?.textContent, w.start, w.name);
+        }
+        for (const w of Object.keys(view.progress.by_workflow)) {
+          assert.ok(all(m, '.progress td').some((td) => td.textContent === w), `the progress of ${w}`);
+        }
+        assert.deepEqual(actions(m), []);
+      });
+    }
+
+    it("runs a waiting run's main action when it is a command, and opens the run where it waits otherwise", () => {
+      const view = fixture('home').result as HomeView;
+      const m = show('home', 'home');
+      for (const r of view.runs.waiting) {
+        const before = m.posted.length;
+        click(m.container.querySelector(`.waiting [data-run="${r.run_id}"] .main-action`)!);
+        const sent = m.posted.slice(before);
+        const action = r.actions.find((a) => a.id === r.next_step.main!.id);
+        if (action) {
+          assert.equal(sent[0].type, 'action', r.run_id);
+          assert.deepEqual(sent[0].type === 'action' && sent[0].argv, action.argv, r.run_id);
+          deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
+        } else {
+          const screen = r.workflow === 'journey-builder' ? 'journeys' : 'run';
+          assert.deepEqual(sent, [{ type: 'navigate', route: { screen, runId: r.run_id } }], r.run_id);
+        }
+      }
+      // A running run's Stop is beside its Open.
+      click(m.container.querySelector('.in-progress [data-run="run-running"] [data-action="stop"]')!);
+      assert.deepEqual(spawned(m.posted[m.posted.length - 1]), ['stop', 'run-running', '--json']);
+    });
+
+    it('says when nothing waits, and opens Start a run on a workflow', () => {
+      const env = fixture('home');
+      const view = env.result as HomeView;
+      view.runs = { waiting: [], in_progress: [] };
+      view.waiting = 0;
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: env });
+      assert.equal(m.container.querySelector('.nothing-waiting')?.textContent, 'Nothing is waiting for you.');
+      click(m.container.querySelector('.start-something [data-workflow="review-pr"] button.start')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'start', workflow: 'review-pr' } });
+    });
+
+    it('shows a setup problem card with its fix, and the journeys drift banner', () => {
+      const env = fixture('home-problem');
+      const view = env.result as HomeView;
+      view.project = null;
+      view.setup = { message: 'no project profile for this folder', fix: 'prodcaptain profile import <oldfactory-profile.json>' };
+      view.journey_drift = { headline: 'The journeys changed since their approval.', line: 'Cited by issue #62.', cited_by: [62] };
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: env });
+      const card = m.container.querySelector('.setup-problem')!;
+      assert.equal(card.querySelector('h3')?.textContent, 'ProdCaptain has no project for this folder');
+      assert.equal(card.querySelector('.problem-fix code')?.textContent, view.setup.fix);
+      assert.equal(card.textContent?.split(view.setup.message).length, 2, 'the card says what is wrong once');
+      assert.equal(card.querySelector('button.fix-action') === null, true, 'a fix that is text has no button');
+      assert.ok(m.container.querySelector('.drift')?.textContent?.includes('Cited by issue #62.'));
+      click(m.container.querySelector('.drift button.open-journeys')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'journeys' } });
+    });
+
+    it("closes the newer-release warning with Go's dismiss action, and hides it once Go says it is dismissed", () => {
+      const env = fixture('home-problem');
+      const view = env.result as HomeView;
+      const summary = 'a newer release than the pin: claude 2.2.0 (pinned 2.1.332)';
+      const argv = ['dismiss', 'newer-release', '0123456789abcdef'];
+      view.newer_release = { ...view.newer_release, status: 'warning', summary, problems: [{ message: summary, fix: 'wait for a ProdCaptain release that pins it' }] };
+      view.newer_release_dismiss = { id: 'dismiss', argv };
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: env });
+      click(m.container.querySelector('.newer-release button.dismiss')!);
+      const sent = actions(m);
+      assert.deepEqual(sent, [{ type: 'action', argv }]);
+      assert.deepEqual(spawned(sent[0]), [...argv, '--json']);
+      delete view.newer_release_dismiss;
+      view.newer_release_dismissed = true;
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: env });
+      assert.equal(m.container.querySelector('.newer-release') === null, true, 'a dismissed warning is hidden');
+      view.newer_release_dismissed = false;
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: env });
+      assert.equal(m.container.querySelector('.newer-release button.dismiss') === null, true, 'no Dismiss without Go\'s action');
+    });
+
+    it("offers Go's import of OldFactory's profile as a worded button, and runs exactly its argv", () => {
+      const env = fixture('home-problem');
+      const view = env.result as HomeView;
+      const argv = ['profile', 'import', '/Users/me/.factory/projects/demo.json'];
+      view.project = null;
+      view.setup = { message: 'no profile names the checkout /w', fix: `prodcaptain ${argv.join(' ')}`, action: argv, label: "Import OldFactory's profile" };
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: env });
+      const button = m.container.querySelector('.setup-problem button.fix-action')!;
+      assert.equal(button.textContent, "Import OldFactory's profile");
+      click(button);
+      const sent = actions(m);
+      assert.deepEqual(sent, [{ type: 'action', argv }]);
+      assert.deepEqual(spawned(sent[0]), [...argv, '--json']);
+    });
+
+    it("draws Home's Design and Backlog part, with its workflows opening Start a run", () => {
+      const view = fixture('home').result as HomeView;
+      const m = show('home', 'home');
+      const part = m.container.querySelector('.design-backlog')!;
+      const runs = view.design_backlog.design.runs;
+      assert.ok(part.querySelector('[data-stage="design"]')?.textContent?.startsWith(`${runs} ${runs === 1 ? 'run' : 'runs'}`), 'the design runs');
+      assert.ok(part.querySelector('[data-stage="backlog"]')?.textContent?.startsWith('0 runs'), 'the backlog runs');
+      assert.equal(part.querySelector('[data-stage="issues"]')?.previousElementSibling?.textContent, 'Plan items, by publication status');
+      assert.deepEqual(all(m, '.design-backlog [data-workflow]').map((c) => c.getAttribute('data-workflow')), view.design_backlog.cards);
+      click(part.querySelector('[data-workflow="feature-intake"]')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'start', workflow: 'feature-intake' } });
+    });
+  });
+
+  describe('Start a run', () => {
+    it("lists the workflows, opens on the one named, and draws its Ready to start list in Go's words", () => {
+      const view = fixture('home-problem').result as HomeView;
+      const m = show('start', 'home-problem', { workflow: 'develop-issue' });
+      assert.deepEqual(
+        all(m, '.workflow-list [data-workflow]').map((b) => b.getAttribute('data-workflow')),
+        view.workflows.map((w) => w.name),
+      );
+      for (const w of view.workflows) {
+        click(m.container.querySelector(`.workflow-list [data-workflow="${w.name}"]`)!);
+        const form = m.container.querySelector(`.workflow-form[data-workflow="${w.name}"]`)!;
+        assert.equal(form.querySelector('h2')?.textContent, w.title);
+        for (const r of w.readiness) {
+          const li = form.querySelector(`[data-check="${r.id}"]`)!;
+          assert.equal(li.querySelector('.mark')?.textContent, MARKS[r.status], `${w.name}: ${r.id}`);
+          assert.ok(li.textContent?.includes(r.label), `${w.name}: ${r.id} reads ${r.label}`);
+        }
+        // The start button: enabled only when Go says ready and lists run,
+        // else it names the first fix.
+        const start = form.querySelector('.start-run-button') as HTMLButtonElement;
+        assert.equal(start.textContent, w.start, w.name);
+        assert.equal(start.disabled, !(w.ready && w.actions.some((a) => a.id === 'run')), `${w.name}: Start enabled`);
+        if (!w.ready) {
+          assert.equal(m.container.querySelector(`.workflow-list [data-workflow="${w.name}"] .not-ready`)?.textContent, w.not_ready);
+        }
       }
       assert.deepEqual(actions(m), []);
     });
-  }
 
-  it('home-problem.json shows ✗ and the fix text for gh, and offers no run of the workflows that need it', () => {
-    const m = show('home', 'home-problem');
-    for (const name of ['develop-issue', 'review-pr']) {
-      const card = m.container.querySelector(`[data-workflow="${name}"]`)!;
-      assert.equal(card.querySelector('[data-check="tool.gh"] .mark')?.textContent, '✗');
-      assert.ok(card.textContent?.includes('https://github.com/cli/cli#installation'));
-      assert.equal((card.querySelector('button.run') as HTMLButtonElement).disabled, true);
-    }
-  });
-
-  it("runs each prerequisite's fix action as exactly its listed CLI command, and nothing for a fix that is text", () => {
-    // No shipped workflow's prerequisite has a fix that is a command yet, so
-    // a card is given the check doctor recorded with Claude signed out,
-    // whose fix is `prodcaptain account login claude 1`.
-    const signedOut = fixture('doctor-signed-out').error!.detail as { checks: CheckResult[] };
-    const signIn = signedOut.checks.find((c) => c.id === 'accounts.signin')!;
-    const env = fixture('home-problem');
-    const view = env.result as HomeView;
-    view.workflows[0].checks.push(signIn);
-    let clicked = 0;
-    for (const envelope of [fixture('home'), fixture('home-problem'), env]) {
-      const m = mount();
-      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope });
-      // Each problem's Fix button is looked for on that problem's own element.
-      for (const w of (envelope.result as HomeView).workflows) {
-        for (const c of w.checks) {
-          const drawn = [...m.container.querySelectorAll(`[data-workflow="${w.name}"] [data-check="${c.id}"] .problem`)];
-          assert.equal(drawn.length, c.problems.length, `${w.name}: ${c.id} draws each problem`);
-          c.problems.forEach((p, i) => {
-            const buttons = [...drawn[i].querySelectorAll('button')];
-            const where = `${w.name}: ${c.id} problem ${i + 1}`;
-            if (!p.action) {
-              assert.equal(buttons.length, 0, `${where}: a fix that is text has no button`);
-              return;
-            }
-            assert.equal(buttons.length, 1, `${where}: one Fix button`);
-            const before = actions(m).length;
-            click(buttons[0]);
-            clicked++;
-            const sent = actions(m).slice(before);
-            assert.deepEqual(sent, [{ type: 'action', argv: p.action }], `${where}: Fix sends only ${p.fix}`);
-            assert.equal(['prodcaptain', ...spawned(sent[0]).filter((a) => a !== '--json')].join(' '), p.fix);
-          });
-        }
-      }
-    }
-    assert.equal(clicked, 1, 'the sign-in fix was clicked');
-    assert.deepEqual(signIn.problems[0].action, ['account', 'login', 'claude', '1']);
-  });
-
-  it("starts a workflow with Go's run action and the parameters given", () => {
-    const m = show('home', 'home');
-    const card = m.container.querySelector('[data-workflow="develop-issue"]')!;
-    type(card.querySelector('input[name="issue"]') as HTMLInputElement, '47');
-    submit(card.querySelector('form')!);
-    const sent = actions(m);
-    assert.deepEqual(sent, [{ type: 'action', argv: ['run', 'develop-issue'], params: { issue: '47' } }]);
-    assert.deepEqual(spawned(sent[0]), ['run', 'develop-issue', 'issue=47', '--json']);
-  });
-
-  it('draws Config from config.json: accounts with their sign-in, role defaults, models and budgets', () => {
-    const view = fixture('config').result as ConfigView;
-    const m = show('config', 'config');
-    for (const a of view.accounts) {
-      const row = m.container.querySelector(`[data-account="${a.provider} ${a.n}"]`);
-      assert.ok(row?.textContent?.includes(a.billing), `${a.provider} ${a.n}`);
-      assert.equal(row?.querySelectorAll('button').length, a.actions.length, `${a.provider} ${a.n}: one button per action`);
-    }
-    for (const key of view.keys) {
-      assert.ok(m.container.querySelector(`[data-key="${key}"]`), `an editor for ${key}`);
-    }
-    const value = (key: string) => (m.container.querySelector(`[data-key="${key}"] input`) as HTMLInputElement).value;
-    assert.equal(value('roles.reviewer.model'), view.roles!.reviewer.model);
-    assert.equal(value('roles.reviewer.effort'), '');
-    assert.equal(value('budgets.remediation'), String(view.budgets!.remediation));
-    assert.equal(value('models.codex.gpt-6.2-sol.efforts'), 'low,medium,high');
-    assert.equal(value('models.codex.gpt-6.2-sol.label'), 'GPT-6.2 Sol');
-    assert.deepEqual(actions(m), []);
-  });
-
-  it("signs in with the account's login action, which the shim runs as account login", () => {
-    const view = fixture('config').result as ConfigView;
-    const m = show('config', 'config');
-    for (const a of view.accounts) {
-      const before = actions(m).length;
-      click(m.container.querySelector(`[data-account="${a.provider} ${a.n}"] button.action-login`)!);
-      const sent = actions(m).slice(before);
-      assert.deepEqual(sent, [{ type: 'action', argv: a.actions[0].argv }]);
-      assert.deepEqual(spawned(sent[0]), ['account', 'login', a.provider, String(a.n), '--json']);
-    }
-  });
-
-  it('saves a changed setting with config set, its value after --', () => {
-    const m = show('config', 'config');
-    const save = (key: string, v: string) => {
-      const form = m.container.querySelector(`[data-key="${key}"]`)!;
-      assert.equal((form.querySelector('button') as HTMLButtonElement).disabled, true, `${key}: Save waits for a change`);
-      type(form.querySelector('input') as HTMLInputElement, v);
+    it("starts a workflow with Go's run action and the values given, and says what to type in a number field", () => {
+      const m = show('start', 'home', { workflow: 'develop-issue' });
+      const form = m.container.querySelector('.workflow-form[data-workflow="develop-issue"] form')!;
+      const issue = form.querySelector('input[name="issue"]') as HTMLInputElement;
       submit(form);
-    };
-    save('roles.reviewer.model', '');
-    save('roles.implementer.label', '--json');
-    save('budgets.research', '4');
-    save('models.codex.gpt-6.2-sol.family', 'gpt');
-    click(m.container.querySelector('[data-model="gpt-6.2-sol"] button.remove-model')!);
-    assert.deepEqual(actions(m).map(spawned), [
-      ['config', 'set', 'roles.reviewer.model', '--json', '--', ''],
-      ['config', 'set', 'roles.implementer.label', '--json', '--', '--json'],
-      ['config', 'set', 'budgets.research', '--json', '--', '4'],
-      ['config', 'set', 'models.codex.gpt-6.2-sol.family', '--json', '--', 'gpt'],
-      ['config', 'set', 'models.codex.gpt-6.2-sol', '--json', '--', ''],
-    ]);
+      assert.equal(form.querySelector('.field-error')?.textContent, 'Type an issue number, like 62.', 'a required value left empty');
+      type(issue, 'forty-seven');
+      submit(form);
+      assert.equal(form.querySelector('.field-error')?.textContent, 'Type an issue number, like 62.', 'not a number');
+      assert.equal(issue.getAttribute('aria-invalid'), 'true');
+      assert.deepEqual(actions(m), [], 'nothing is sent');
+      type(issue, '47');
+      assert.ok(form.querySelector('.field-error') === null, 'the error goes once the value changes');
+      submit(form);
+      const sent = actions(m);
+      assert.deepEqual(sent, [{ type: 'action', argv: ['run', 'develop-issue'], params: { issue: '47' } }]);
+      assert.deepEqual(spawned(sent[0]), ['run', 'develop-issue', 'issue=47', '--json']);
+    });
+
+    it("runs each prerequisite's fix action as exactly its listed CLI command, and nothing for a fix that is text", () => {
+      // The readiness read, with the claude account signed out: its fix is
+      // `prodcaptain account login claude 1`.
+      const env = fixture('home-readiness');
+      const view = env.result as HomeView;
+      const w = view.workflows[0];
+      const signIn = w.readiness.find((r) => r.id === 'accounts.signin')!;
+      assert.equal(signIn.status, 'problem');
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'start', workflow: w.name }, envelope: env });
+      for (const li of all(m, '.ready-list [data-check]')) {
+        const r = w.readiness.find((x) => x.id === li.getAttribute('data-check'))!;
+        const buttons = [...li.querySelectorAll('button')];
+        assert.equal(buttons.length, r.problems.filter((p) => p.action).length, `${r.id}: a button only for a fix that is a command`);
+      }
+      assert.ok(m.container.querySelector('[data-check="gh.auth"]')?.textContent?.includes('GitHub is connected'));
+      click(m.container.querySelector('[data-check="accounts.signin"] button.fix-action')!);
+      const sent = actions(m);
+      assert.deepEqual(sent, [{ type: 'action', argv: ['account', 'login', 'claude', '1'] }]);
+      assert.equal(['prodcaptain', ...spawned(sent[0]).filter((a) => a !== '--json')].join(' '), signIn.problems[0].fix);
+    });
+
+    it('shows every problem of a prerequisite, each with its fix', () => {
+      const env = fixture('home-problem');
+      const view = env.result as HomeView;
+      const w = view.workflows.find((x) => x.readiness.some((r) => r.status === 'problem'))!;
+      const item = w.readiness.find((r) => r.status === 'problem')!;
+      item.problems = [...item.problems, { message: 'a second problem', fix: 'the second fix' }];
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'start', workflow: w.name }, envelope: env });
+      const shown = all(m, `[data-check="${item.id}"] .ready-problem`).map((p) => p.textContent);
+      assert.deepEqual(
+        shown,
+        item.problems.map((p) => `${p.message}. Fix: ${p.fix}`),
+      );
+    });
+
+    it("launches a workflow on an issue picked from GitHub's open ones, once", () => {
+      const m = show('start', 'home', { workflow: 'develop-issue' });
+      const card = m.container.querySelector('.workflow-form[data-workflow="develop-issue"]')!;
+      const picker = () => card.querySelector('.picker')!;
+      click(picker().querySelector('button.pick')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'pick', kind: 'issues' });
+      // A list that can't be read says why, and can be asked for again.
+      deliver({ type: 'picked', kind: 'issues', envelope: { v: 1, error: { kind: 'github_error', message: 'gh could not read', next: 'gh auth login' } } });
+      assert.equal(picker().querySelector('[role="alert"]')?.textContent, 'gh could not read Next: gh auth login');
+      click(picker().querySelector('button.pick')!);
+      deliver({ type: 'picked', kind: 'issues', envelope: fixture('pick-issues') });
+      choose(picker().querySelector('select')!, '9');
+      submit(card.querySelector('form')!);
+      submit(card.querySelector('form')!); // a second click before the outcome
+      assert.deepEqual(actions(m), [{ type: 'action', argv: ['run', 'develop-issue'], params: { issue: '9' } }]);
+    });
+
+    it('launches a skill from the choices Go gives (J10.1), and Feature intake with its paths, automatic first (J2.1)', () => {
+      const m = show('start', 'home', { workflow: 'run-skill' });
+      const form = m.container.querySelector('.workflow-form[data-workflow="run-skill"] form')!;
+      choose(form.querySelector('select[name="skill"]') as HTMLSelectElement, 'code-review');
+      assert.equal((form.querySelector('select[name="class"]') as HTMLSelectElement).value, 'edit', "the workflow's default");
+      choose(form.querySelector('select[name="class"]') as HTMLSelectElement, 'read-only');
+      submit(form);
+      assert.deepEqual(actions(m), [{ type: 'action', argv: ['run', 'run-skill'], params: { skill: 'code-review', class: 'read-only', schema: 'handoff' } }]);
+      click(m.container.querySelector('.workflow-list [data-workflow="feature-intake"]')!);
+      const intake = m.container.querySelector('.workflow-form[data-workflow="feature-intake"]')!;
+      assert.ok(intake.querySelector('input[name="goal"]'), 'a goal');
+      assert.equal(intake.querySelector('input[name="issue"]')?.closest('.param')?.querySelector('button.pick')?.textContent, 'List open issues');
+      const path = intake.querySelector('select[name="path"]') as HTMLSelectElement;
+      assert.deepEqual(Array.from(path.options).map((o) => o.textContent), ['auto', 'architecture', 'standard_design', 'direct', 'stop']);
+      assert.equal(path.value, 'auto');
+    });
   });
 
-  it("shows the snapshot's value once its own save succeeds, also an unchanged one, and keeps a refused save's draft", () => {
-    const config = fixture('config');
-    const m = show('config', 'config');
-    const input = (key: string) => m.container.querySelector(`[data-key="${key}"] input`) as HTMLInputElement;
-    const saveButton = (key: string) => m.container.querySelector(`[data-key="${key}"] button`) as HTMLButtonElement;
-    const save = (key: string, v: string): number => {
-      type(input(key), v);
-      submit(m.container.querySelector(`[data-key="${key}"]`)!);
-      return lastActionId(m);
-    };
-    assert.equal(input('budgets.research').value, '3');
-    // An edit not saved, in another editor.
-    type(input('roles.reviewer.effort'), 'high');
-    // Two saves at once: a refused one, and one that clears a budget at its
-    // default, which leaves the effective value 3.
-    const refused = save('budgets.check_repair', '99');
-    const cleared = save('budgets.research', '');
-    assert.notEqual(refused, cleared, 'each action has its own id');
-    // Another action's outcome comes first, then the refusal, then the
-    // success: each editor acts only on its own save's outcome.
-    deliver({ type: 'result', envelope: { v: 1, result: {} }, id: cleared + 100 });
-    deliver({ type: 'result', envelope: { v: 1, result: {} } });
-    deliver({ type: 'result', envelope: { v: 1, error: { kind: 'invalid_input', message: 'budgets.check_repair is over its ceiling of 5' } }, id: refused });
-    deliver({ type: 'snapshot', route: { screen: 'config' }, envelope: config });
-    assert.equal(input('budgets.research').value, '', 'still waiting for its own outcome');
-    deliver({ type: 'result', envelope: { v: 1, result: { key: 'budgets.research', value: 3 } }, id: cleared });
-    deliver({ type: 'snapshot', route: { screen: 'config' }, envelope: config });
-    assert.equal(input('budgets.research').value, '3', 'the snapshot value, after its save succeeded');
-    assert.equal(saveButton('budgets.research').disabled, true, 'nothing left to save');
-    assert.equal(input('budgets.check_repair').value, '99', 'the refused save keeps its draft');
-    assert.equal(saveButton('budgets.check_repair').disabled, false);
-    assert.equal(input('roles.reviewer.effort').value, 'high', 'the other editor keeps its unsaved edit');
-    // A refusal from the shim's router answers the save by its id too.
-    const again = save('budgets.research', '4');
-    deliver({ type: 'refused', message: 'not a command of the table', id: again });
-    deliver({ type: 'snapshot', route: { screen: 'config' }, envelope: config });
-    assert.equal(input('budgets.research').value, '4', 'a refused save keeps its draft');
-  });
+  describe('Settings', () => {
+    it('draws Settings from config.json: the connection, accounts with their sign-in, role defaults, models and budgets', () => {
+      const view = fixture('config').result as ConfigView;
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: fixture('config'), connection: { binary: '/usr/local/bin/prodcaptain', version: '1.2.3', live: 'stopped' } });
+      const connection = m.container.querySelector('.connection')!;
+      assert.ok(connection.textContent?.includes('/usr/local/bin/prodcaptain') && connection.textContent.includes('1.2.3'));
+      assert.ok(connection.querySelector('.live-stopped'));
+      click(connection.querySelector('button.restart-watch')!);
+      click(connection.querySelector('button.locate-binary')!);
+      assert.deepEqual(m.posted.slice(-2), [
+        { type: 'host', command: 'restart-watch' },
+        { type: 'host', command: 'locate-binary' },
+      ]);
+      for (const a of view.accounts) {
+        const row = m.container.querySelector(`[data-account="${a.provider} ${a.n}"]`);
+        assert.ok(row?.textContent?.includes(a.billing), `${a.provider} ${a.n}`);
+        assert.equal(row?.querySelectorAll('button').length, a.actions.length, `${a.provider} ${a.n}: one button per action`);
+      }
+      for (const key of view.keys) {
+        assert.ok(m.container.querySelector(`[data-key="${key}"]`), `an editor for ${key}`);
+      }
+      const value = (key: string) => (m.container.querySelector(`[data-key="${key}"] input`) as HTMLInputElement).value;
+      assert.equal(value('roles.reviewer.model'), view.roles!.reviewer.model);
+      assert.equal(value('roles.reviewer.effort'), '');
+      assert.equal(value('budgets.remediation'), String(view.budgets!.remediation));
+      assert.equal(value('models.codex.gpt-6.2-sol.efforts'), 'low,medium,high');
+      assert.equal(value('models.codex.gpt-6.2-sol.label'), 'GPT-6.2 Sol');
+      assert.deepEqual(actions(m), []);
+    });
 
-  it('settles no save with the outcome of an action an earlier load of the webview sent', () => {
-    const config = fixture('config');
-    const input = (m: Mounted, key: string) => m.container.querySelector(`[data-key="${key}"] input`) as HTMLInputElement;
-    // An action sent by a load of the webview that is then hidden.
-    const earlier = (): number => {
-      const m = show('config', 'config');
-      click(m.container.querySelector('[data-account="claude 1"] button.action-login')!);
-      const id = lastActionId(m);
+    it("signs in with the account's login action, which the shim runs as account login", () => {
+      const view = fixture('config').result as ConfigView;
+      const m = show('settings', 'config');
+      for (const a of view.accounts) {
+        const before = actions(m).length;
+        click(m.container.querySelector(`[data-account="${a.provider} ${a.n}"] button.action-login`)!);
+        const sent = actions(m).slice(before);
+        assert.deepEqual(sent, [{ type: 'action', argv: a.actions[0].argv }]);
+        assert.deepEqual(spawned(sent[0]), ['account', 'login', a.provider, String(a.n), '--json']);
+      }
+    });
+
+    it('saves a changed setting with config set, its value after --', () => {
+      const m = show('settings', 'config');
+      const save = (key: string, v: string) => {
+        const form = m.container.querySelector(`[data-key="${key}"]`)!;
+        assert.equal((form.querySelector('button') as HTMLButtonElement).disabled, true, `${key}: Save waits for a change`);
+        type(form.querySelector('input') as HTMLInputElement, v);
+        submit(form);
+      };
+      save('roles.reviewer.model', '');
+      save('roles.implementer.label', '--json');
+      save('budgets.research', '4');
+      save('models.codex.gpt-6.2-sol.family', 'gpt');
+      click(m.container.querySelector('[data-model="gpt-6.2-sol"] button.remove-model')!);
+      assert.deepEqual(actions(m).map(spawned), [
+        ['config', 'set', 'roles.reviewer.model', '--json', '--', ''],
+        ['config', 'set', 'roles.implementer.label', '--json', '--', '--json'],
+        ['config', 'set', 'budgets.research', '--json', '--', '4'],
+        ['config', 'set', 'models.codex.gpt-6.2-sol.family', '--json', '--', 'gpt'],
+        ['config', 'set', 'models.codex.gpt-6.2-sol', '--json', '--', ''],
+      ]);
+    });
+
+    it("shows the snapshot's value once its own save succeeds, also an unchanged one, and keeps a refused save's draft", () => {
+      const config = fixture('config');
+      const m = show('settings', 'config');
+      const input = (key: string) => m.container.querySelector(`[data-key="${key}"] input`) as HTMLInputElement;
+      const saveButton = (key: string) => m.container.querySelector(`[data-key="${key}"] button`) as HTMLButtonElement;
+      const save = (key: string, v: string): number => {
+        type(input(key), v);
+        submit(m.container.querySelector(`[data-key="${key}"]`)!);
+        return lastActionId(m);
+      };
+      assert.equal(input('budgets.research').value, '3');
+      type(input('roles.reviewer.effort'), 'high');
+      const refused = save('budgets.check_repair', '99');
+      const cleared = save('budgets.research', '');
+      assert.notEqual(refused, cleared, 'each action has its own id');
+      deliver({ type: 'result', envelope: { v: 1, result: {} }, id: cleared + 100 });
+      deliver({ type: 'result', envelope: { v: 1, result: {} } });
+      deliver({ type: 'result', envelope: { v: 1, error: { kind: 'invalid_input', message: 'budgets.check_repair is over its ceiling of 5' } }, id: refused });
+      deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: config });
+      assert.equal(input('budgets.research').value, '', 'still waiting for its own outcome');
+      deliver({ type: 'result', envelope: { v: 1, result: { key: 'budgets.research', value: 3 } }, id: cleared });
+      deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: config });
+      assert.equal(input('budgets.research').value, '3', 'the snapshot value, after its save succeeded');
+      assert.equal(saveButton('budgets.research').disabled, true, 'nothing left to save');
+      assert.equal(input('budgets.check_repair').value, '99', 'the refused save keeps its draft');
+      assert.equal(saveButton('budgets.check_repair').disabled, false);
+      assert.equal(input('roles.reviewer.effort').value, 'high', 'the other editor keeps its unsaved edit');
+      const again = save('budgets.research', '4');
+      deliver({ type: 'refused', message: 'not a command of the table', id: again });
+      deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: config });
+      assert.equal(input('budgets.research').value, '4', 'a refused save keeps its draft');
+    });
+
+    it('settles no save with the outcome of an action an earlier load of the webview sent', () => {
+      const config = fixture('config');
+      const input = (m: Mounted, key: string) => m.container.querySelector(`[data-key="${key}"] input`) as HTMLInputElement;
+      const earlier = (): number => {
+        const m = show('settings', 'config');
+        click(m.container.querySelector('[data-account="claude 1"] button.action-login')!);
+        const id = lastActionId(m);
+        unmount(m);
+        return id;
+      };
+      const saveResearch = (m: Mounted): number => {
+        type(input(m, 'budgets.research'), '');
+        submit(m.container.querySelector('[data-key="budgets.research"]')!);
+        return lastActionId(m);
+      };
+      let old = earlier();
+      let m = show('settings', 'config');
+      let mine = saveResearch(m);
+      assert.notEqual(mine, old, 'a new load gives its actions new ids');
+      deliver({ type: 'result', envelope: { v: 1, error: { kind: 'account_refused', message: 'sign-in failed' } }, id: old });
+      deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: config });
+      deliver({ type: 'result', envelope: { v: 1, result: { key: 'budgets.research', value: 3 } }, id: mine });
+      deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: config });
+      assert.equal(input(m, 'budgets.research').value, '3', "its own success shows the snapshot's value");
       unmount(m);
-      return id;
-    };
-    const saveResearch = (m: Mounted): number => {
-      type(input(m, 'budgets.research'), '');
-      submit(m.container.querySelector('[data-key="budgets.research"]')!);
-      return lastActionId(m);
-    };
-
-    // The earlier action fails after the new load's save is sent: the save
-    // waits for its own outcome, and its success shows the snapshot's value.
-    let old = earlier();
-    let m = show('config', 'config');
-    let mine = saveResearch(m);
-    assert.notEqual(mine, old, 'a new load gives its actions new ids');
-    deliver({ type: 'result', envelope: { v: 1, error: { kind: 'account_refused', message: 'sign-in failed' } }, id: old });
-    deliver({ type: 'snapshot', route: { screen: 'config' }, envelope: config });
-    deliver({ type: 'result', envelope: { v: 1, result: { key: 'budgets.research', value: 3 } }, id: mine });
-    deliver({ type: 'snapshot', route: { screen: 'config' }, envelope: config });
-    assert.equal(input(m, 'budgets.research').value, '3', "its own success shows the snapshot's value");
-    unmount(m);
-
-    // The earlier action succeeds before the new load's save is sent: the
-    // save is not settled by it, and its own refusal keeps the draft.
-    old = earlier();
-    m = show('config', 'config');
-    deliver({ type: 'result', envelope: { v: 1, result: {} }, id: old });
-    mine = saveResearch(m);
-    assert.notEqual(mine, old, 'a new load gives its actions new ids');
-    deliver({ type: 'snapshot', route: { screen: 'config' }, envelope: config });
-    assert.equal(input(m, 'budgets.research').value, '', 'still waiting for its own outcome');
-    deliver({ type: 'refused', message: 'not a command of the table', id: mine });
-    deliver({ type: 'snapshot', route: { screen: 'config' }, envelope: config });
-    assert.equal(input(m, 'budgets.research').value, '', 'its own refusal keeps the draft');
+      old = earlier();
+      m = show('settings', 'config');
+      deliver({ type: 'result', envelope: { v: 1, result: {} }, id: old });
+      mine = saveResearch(m);
+      assert.notEqual(mine, old, 'a new load gives its actions new ids');
+      deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: config });
+      assert.equal(input(m, 'budgets.research').value, '', 'still waiting for its own outcome');
+      deliver({ type: 'refused', message: 'not a command of the table', id: mine });
+      deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: config });
+      assert.equal(input(m, 'budgets.research').value, '', 'its own refusal keeps the draft');
+    });
   });
 
   it("shows a command's error instead of its screen, and an action's error as a notice", () => {
     const m = mount();
     const failed = fixture('doctor-problem');
-    deliver({ type: 'snapshot', route: { screen: 'config' }, envelope: failed });
+    deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: failed });
     assert.ok(m.container.querySelector('.error')?.textContent?.includes(failed.error!.message));
     deliver({ type: 'result', envelope: { v: 1, error: { kind: 'invalid_input', message: 'budgets.research takes a whole number', next: 'try 4' } } });
     assert.equal(m.container.querySelector('.notice')?.textContent, 'budgets.research takes a whole number Next: try 4');
@@ -446,26 +643,22 @@ describe('webview', function () {
 
   it('draws no action of an earlier snapshot once a later read fails', () => {
     const m = show('home', 'home');
-    assert.ok(all(m, 'button.run').length > 0, 'the snapshot has actions');
-    deliver({ type: 'snapshot-failed', route: { screen: 'config' }, message: 'prodcaptain printed no JSON envelope' });
-    // Only the navigation is left; the route that failed shows why.
-    // Compared as text: a failed assertion on DOM elements would make assert
-    // walk the whole jsdom window.
-    assert.deepEqual(all(m, 'button').filter((b) => !b.closest('nav')).map((b) => b.textContent), []);
+    assert.ok(all(m, '.main-action').length > 0, 'the snapshot has actions');
+    deliver({ type: 'snapshot-failed', route: { screen: 'settings' }, message: 'prodcaptain printed no JSON envelope' });
+    // Only the way back is left; the route that failed shows why.
+    assert.deepEqual(all(m, 'button').map((b) => b.textContent), ['Go to Home']);
     assert.equal(all(m, 'input').length, 0);
-    assert.equal(m.container.querySelector('.error h1')?.textContent, 'Config');
+    assert.equal(m.container.querySelector('.error h1')?.textContent, 'Settings');
     assert.equal(m.container.querySelector('.error [role="alert"]')?.textContent, 'prodcaptain printed no JSON envelope');
-    // The route kept for a restored panel is the one that failed.
-    assert.deepEqual(m.states[m.states.length - 1], { route: { screen: 'config' } });
-    // A new snapshot draws its screen again.
+    assert.deepEqual(m.states[m.states.length - 1], { route: { screen: 'settings' } });
     deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: fixture('home') });
-    assert.ok(all(m, 'button.run').length > 0);
+    assert.ok(all(m, '.main-action').length > 0);
   });
 
   // Every recorded `status --graph`, one per status J5.1 names.
   const runStates = readdirSync(viewModels).flatMap((f) => /^status-(.+)\.json$/.exec(f)?.[1] ?? []);
 
-  describe('allowedActions', () => {
+  describe('Run', () => {
     it('has a recorded run for every status', () => {
       const statuses = new Set(runStates.map((s) => (fixture(`status-${s}`).result as RunView).status));
       for (const s of ['running', 'approval', 'form', 'terminal', 'blocked', 'quota', 'stopped', 'interrupted', 'failed', 'completed', 'abandoned']) {
@@ -474,33 +667,59 @@ describe('webview', function () {
     });
 
     for (const state of runStates) {
-      it(`enables exactly the actions status-${state}.json allows, in the top bar and on each node`, () => {
+      it(`draws status-${state}.json's display status, next step and main action, as Go chose them`, () => {
+        const { m, view } = showRun(state);
+        assert.equal(m.container.querySelector('.run-header .pill')?.getAttribute('data-status'), view.display_status);
+        const bar = m.container.querySelector('.next-step')!;
+        assert.ok(bar.classList.contains(`tone-${view.next_step.tone}`), `${state}: tone ${view.next_step.tone}`);
+        assert.equal(bar.querySelector('.next-step-headline')?.textContent, view.next_step.headline);
+        assert.equal(bar.querySelector('.next-step-line')?.textContent, view.next_step.line);
+        const main = bar.querySelector('.main-action');
+        assert.equal(main?.getAttribute('data-main') ?? undefined, view.next_step.main?.id, `${state}: the main action`);
+        assert.equal(main?.textContent ?? undefined, view.next_step.main?.label);
+        // One blue button in the bar at most.
+        assert.ok(all(m, '.next-step .primary').length <= 1);
+        assert.deepEqual(actions(m), []);
+      });
+
+      it(`enables exactly the actions status-${state}.json allows, and says when each other one becomes available`, () => {
         const { m, view } = showRun(state);
         const ids = (actions: Action[]) => actions.map((a) => a.id).sort();
-        // Approve and answer are the parked step's own: its panel shows what
-        // they act on, the gate's diff or the question.
-        const parkIds = ['approve', 'answer'];
-        const runIds = ids(view.allowed.filter((a) => !parkIds.includes(a.id)));
-        // The panel also resumes with changes, when Go's resume takes any.
-        const withChanges = view.allowed.filter((a) => a.id === 'resume' && a.params).map((a) => a.id);
-        // With a node picked: the run's actions and the node's, in the top
-        // bar and the panel. At the parked step: Approve at the gate; Back
-        // and Skip at a question, whose Answer waits for the answer's text.
-        const check = (node: RunView['graph']['nodes'][number]) => {
-          const want = [...runIds, ...ids(node.actions)].sort();
-          assert.deepEqual(enabled(m, '.top-bar').sort(), want, `${node.id}: the top bar`);
-          const parked = node.id !== view.park?.step ? [] : view.park.kind === 'approval' ? ['approve'] : view.park.kind === 'form' ? ['answer', 'answer'] : [];
-          assert.deepEqual(enabled(m, '.node-panel').sort(), [...want, ...withChanges, ...parked].sort(), `${node.id}: the node panel`);
-        };
-        const waiting = view.park && parkIds.some((id) => view.allowed.some((a) => a.id === id)) ? view.park.step : undefined;
-        if (waiting) {
-          // Before any pick, the panel shows the step waiting for an approval or an answer.
-          check(view.graph.nodes.find((n) => n.id === waiting)!);
-        } else {
-          // With no node picked, only the run's own actions.
-          assert.deepEqual(enabled(m, '.top-bar').sort(), runIds);
-          assert.deepEqual(enabled(m, '.node-panel'), []);
+        // Approve and answer are the parked step's own: This step shows what
+        // they act on, the gate's documents or the question. Resume with its
+        // values also opens resuming on another role, model or account.
+        const runIds = ids(view.allowed.filter((a) => !['approve', 'answer'].includes(a.id)));
+        if (view.allowed.some((a) => a.id === 'resume' && a.params)) {
+          runIds.push('resume-with');
         }
+        const check = (node: RunView['graph']['nodes'][number] | undefined) => {
+          more(m);
+          assert.deepEqual(enabled(m, '.run-header').sort(), runIds.sort(), `${node?.id}: the run's controls`);
+          // A step's own actions, such as re-running the run from it, are on This step.
+          assert.deepEqual(enabled(m, '.this-step .step-actions').sort(), ids(node?.actions ?? []), `${node?.id}: the step's actions`);
+          // A step that can't be re-run from now is disabled with Go's reason.
+          const rerunWhy = node?.unavailable?.resume_from;
+          if (rerunWhy) {
+            const b = m.container.querySelector('.this-step .step-actions [data-action="resume_from"]') as HTMLButtonElement | null;
+            assert.equal(!!b?.disabled, true, `${state} ${node?.id}: re-run from here disabled`);
+            assert.equal(b?.getAttribute('title'), rerunWhy, `${state} ${node?.id}: why it can't be re-run from here`);
+          }
+          // Stop and Abandon are in the header while the run allows them.
+          for (const id of ['stop', 'abandon']) {
+            assert.equal(
+              !!m.container.querySelector(`.run-header .run-controls > [data-action="${id}"]`),
+              view.allowed.some((a) => a.id === id),
+              `${state}: ${id} in the header`,
+            );
+          }
+          // Each run control Go doesn't allow is disabled with its reason.
+          for (const [id, why] of Object.entries(view.unavailable)) {
+            const b = m.container.querySelector(`.run-header [data-action="${id}"]`);
+            assert.ok(b && (b as HTMLButtonElement).disabled, `${state}: ${id} disabled`);
+            assert.equal(b?.getAttribute('title'), why, `${state}: why ${id} waits`);
+          }
+        };
+        check(view.graph.nodes.find((n) => n.id === (view.park?.step ?? view.step)));
         for (const node of view.graph.nodes) {
           pick(m, node.id);
           check(node);
@@ -508,440 +727,621 @@ describe('webview', function () {
         assert.deepEqual(actions(m), []);
       });
     }
-  });
 
-  it("runs each allowed action as exactly its argv, from the top bar and the node panel, one at a time", () => {
-    for (const state of ['running', 'stopped', 'completed', 'abandoned']) {
-      const { m, view } = showRun(state);
-      const node = view.graph.nodes.find((n) => n.actions.length > 0) ?? view.graph.nodes[0];
-      pick(m, node.id);
-      for (const place of ['.top-bar', '.node-panel']) {
-        for (const a of [...view.allowed, ...node.actions]) {
+    it('runs each allowed action as exactly its argv, one at a time; Abandon and Delete ask first', () => {
+      for (const state of ['running', 'stopped', 'completed', 'abandoned']) {
+        const { m, view } = showRun(state);
+        const node = view.graph.nodes.find((n) => n.actions.length > 0);
+        if (node) {
+          pick(m, node.id);
+        }
+        const button = (id: string) => m.container.querySelector(`.run-header [data-action="${id}"], .this-step [data-action="${id}"]`)!;
+        for (const a of [...view.allowed, ...(node?.actions ?? [])]) {
+          more(m);
           const before = actions(m).length;
-          click(m.container.querySelector(`${place} [data-action="${a.id}"]`)!);
+          click(button(a.id));
           if (a.id === 'abandon' || a.id === 'delete') {
             // Abandon and delete ask first: nothing is sent until it is confirmed.
             assert.equal(actions(m).length, before);
-            click(m.container.querySelector(`${place} button.keep`)!);
+            assert.ok(m.container.querySelector('[role="dialog"]')?.textContent?.includes("can't"), `${state} ${a.id}: says what can't be undone`);
+            click(m.container.querySelector('[role="dialog"] button.keep')!);
             assert.equal(actions(m).length, before);
-            click(m.container.querySelector(`${place} [data-action="${a.id}"]`)!);
-            click(m.container.querySelector(`${place} button.confirm-${a.id}`)!);
+            more(m);
+            click(button(a.id));
+            click(m.container.querySelector(`[role="dialog"] button.confirm-${a.id}`)!);
           }
-          assert.deepEqual(actions(m).slice(before), [{ type: 'action', argv: a.argv }], `${state} ${place} ${a.id}`);
+          assert.deepEqual(actions(m).slice(before), [{ type: 'action', argv: a.argv }], `${state} ${a.id}`);
           // Until its outcome comes, no other action can be sent.
-          assert.deepEqual([...enabled(m, '.top-bar'), ...enabled(m, '.node-panel')], [], `${state} ${place} ${a.id}: waiting`);
+          more(m);
+          assert.deepEqual(enabled(m, '.run-header'), [], `${state} ${a.id}: waiting`);
+          assert.deepEqual(enabled(m, '.this-step .step-actions'), [], `${state} ${a.id}: waiting`);
           deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
         }
       }
-    }
-    // A question already open, and the resume with changes, wait as well.
-    const { m } = showRun('interrupted');
-    pick(m, 'checks/repair');
-    click(m.container.querySelector('.top-bar [data-action="abandon"]')!);
-    assert.ok(enabled(m, '.top-bar').includes('abandon'), 'the confirmation can be answered');
-    click(m.container.querySelector('.node-panel [data-action="stop"]')!);
-    assert.equal(all(m, '.confirm-abandon:disabled, .resume-with button[type="submit"]:disabled').length, 2);
-    assert.deepEqual([...enabled(m, '.top-bar'), ...enabled(m, '.node-panel')], []);
-  });
+    });
 
-  it("deletes only a closed run, and only once its own question is answered", () => {
+    it('closes More actions on Escape and on a click outside it', () => {
+      const { m } = showRun('stopped');
+      more(m);
+      act(() => {
+        dom.window.document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+      assert.ok(m.container.querySelector('.run-header .menu') === null, 'Escape');
+      more(m);
+      act(() => {
+        m.container.querySelector('.next-step')!.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true }));
+      });
+      assert.ok(m.container.querySelector('.run-header .menu') === null, 'a click outside');
+      more(m);
+      act(() => {
+        m.container.querySelector('.run-header .menu')!.dispatchEvent(new dom.window.MouseEvent('mousedown', { bubbles: true }));
+      });
+      assert.ok(m.container.querySelector('.run-header .menu'), 'a click inside keeps it open');
+    });
+
+    it('deletes only a closed run, once its own question is answered', () => {
+      for (const state of runStates) {
+        const { m, view } = showRun(state);
+        more(m);
+        const closed = view.status === 'completed' || view.status === 'abandoned';
+        assert.equal(enabled(m, '.run-header').includes('delete'), closed, `${state}: Delete enabled`);
+      }
+      const { m, view } = showRun('abandoned');
+      more(m);
+      click(m.container.querySelector('.run-header [data-action="delete"]')!);
+      const dialog = m.container.querySelector('[role="dialog"]')!;
+      assert.equal(dialog.querySelector('h2')?.textContent, "Delete this run's folder?");
+      assert.deepEqual([...dialog.querySelectorAll('button')].map((b) => b.textContent), ['Keep it', 'Yes, delete it']);
+      assert.deepEqual(actions(m), []);
+      click(dialog.querySelector('button.confirm-delete')!);
+      assert.deepEqual(actions(m), [{ type: 'action', argv: ['delete', view.run_id] }]);
+    });
+
     for (const state of runStates) {
-      const { m, view } = showRun(state);
-      const closed = view.status === 'completed' || view.status === 'abandoned';
-      assert.equal(enabled(m, '.top-bar').includes('delete'), closed, `${state}: Delete enabled`);
+      it(`draws every step of status-${state}.json as a card: its number, name, who runs it and its status`, () => {
+        const { m, view } = showRun(state);
+        const drawn = all(m, '.step');
+        assert.deepEqual(drawn.map((d) => d.getAttribute('data-step')).sort(), view.graph.nodes.map((n) => n.id).sort());
+        for (const n of view.graph.nodes) {
+          const el = drawn.find((d) => d.getAttribute('data-step') === n.id)!;
+          assert.equal(el.querySelector('.step-status')?.textContent, n.card.status, n.id);
+          assert.ok(el.classList.contains(`tone-${n.card.tone}`), `${n.id}: tone ${n.card.tone}`);
+          if (n.card.who) {
+            assert.equal(el.querySelector('.step-who')?.textContent, n.card.who, n.id);
+          }
+          assert.equal(el.querySelector('.step-number')?.textContent ?? undefined, n.number?.toString(), n.id);
+        }
+      });
     }
-    const { m, view } = showRun('abandoned');
-    click(m.container.querySelector('.top-bar [data-action="delete"]')!);
-    assert.match(m.container.querySelector('.top-bar .confirm')?.textContent ?? '', /Delete this run's folder\? This can't be undone\./);
-    assert.equal(m.container.querySelector('.top-bar button.confirm-abandon'), null, 'only the delete question is open');
-    assert.deepEqual(actions(m), []);
-    click(m.container.querySelector('.top-bar button.confirm-delete')!);
-    assert.deepEqual(actions(m), [{ type: 'action', argv: ['delete', view.run_id] }]);
-  });
 
-  for (const state of runStates) {
-    it(`draws every step of status-${state}.json with its state and badges`, () => {
-      const { m, view } = showRun(state);
-      const drawn = all(m, '.step');
-      assert.deepEqual(drawn.map((d) => d.getAttribute('data-step')).sort(), view.graph.nodes.map((n) => n.id).sort());
-      for (const n of view.graph.nodes) {
-        const el = drawn.find((d) => d.getAttribute('data-step') === n.id)!;
-        assert.equal(el.querySelector('.step-state')?.textContent, n.state, n.id);
-        const badges = [...el.querySelectorAll('.badge')].map((b) => b.textContent);
-        for (const b of n.badges) {
-          assert.ok(badges.includes(b), `${n.id} has the badge ${b}`);
+    it('opens on the step the run is at, shows what it ran on and how it ended, and goes back to it', () => {
+      const failed = showRun('failed');
+      const fact = (name: string) => failed.m.container.querySelector(`.this-step [data-fact="${name}"] dd`)?.textContent;
+      assert.equal(failed.m.container.querySelector('.this-step')?.getAttribute('data-node'), failed.view.step);
+      pick(failed.m, 'implement');
+      const facts = () => ['Role', 'CLI', 'Model', 'Account', 'Last run', 'Tokens'].map(fact);
+      const want = ['implementer', 'claude', 'opus', '1', 'success in 1 min 1 s', '1200 in, 300 out'];
+      assert.deepEqual(facts(), want);
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: failed.view.run_id }, envelope: fixture('status-failed') });
+      assert.deepEqual(facts(), want, 'a snapshot keeps the pick');
+      click(failed.m.container.querySelector('button.go-current')!);
+      assert.equal(failed.m.container.querySelector('.this-step')?.getAttribute('data-node'), failed.view.step);
+      // The interrupted run is in its check loop's first pass, with its repair.
+      const { m } = showRun('interrupted');
+      pick(m, 'checks');
+      assert.equal(m.container.querySelector('.this-step [data-fact="Pass"] dd')?.textContent, 'pass 1 of 6');
+      assert.match(m.container.querySelector('.this-step [data-fact="Repairs"] dd')?.textContent ?? '', /^1 of 2 \(/);
+    });
+
+    it('places every step inside its container, apart from the others in it', () => {
+      const { nodes } = (fixture('status-interrupted').result as RunView).graph;
+      const boxes = place((fixture('status-interrupted').result as RunView).graph);
+      for (const n of nodes) {
+        const b = boxes.get(n.id)!;
+        const parent = n.parent ? boxes.get(n.parent)! : undefined;
+        assert.ok(b.x >= 0 && b.y >= 0, `${n.id} starts inside its container`);
+        assert.ok(!parent || (b.x + b.width <= parent.width && b.y + b.height <= parent.height), `${n.id} ends inside its container`);
+        for (const o of nodes) {
+          const c = boxes.get(o.id)!;
+          const apart = b.x + b.width <= c.x || c.x + c.width <= b.x || b.y + b.height <= c.y || c.y + c.height <= b.y;
+          assert.ok(o.id === n.id || o.parent !== n.parent || apart, `${n.id} and ${o.id} overlap`);
         }
       }
     });
-  }
 
-  it("draws a loop's pass and repairs, and what the picked node ran on and how it ended", () => {
-    // The interrupted run is in its check loop's first pass, with its repair.
-    const { m } = showRun('interrupted');
-    const checks = m.container.querySelector('.step[data-step="checks"]')!;
-    assert.deepEqual([...checks.querySelectorAll('.badge')].map((b) => b.textContent), ['pass 1 of 6', 'repair 1 of 2']);
+    it("shows the run's parameters and captured values, and the skill's output, on their tabs", () => {
+      const { m, view } = showRun('failed');
+      tab(m, 'Variables');
+      const value = (name: string) => m.container.querySelector(`[data-variable="${name}"] pre`)?.textContent;
+      assert.equal(value('issue'), view.params!.issue);
+      assert.deepEqual(JSON.parse(value('opened')!), { number: '8' });
+      assert.equal(value('scope'), "the review's");
+      tab(m, 'Output');
+      assert.ok(m.container.querySelector('.run-output') === null, 'no output yet');
+      assert.ok(m.container.querySelector('.run-output-empty'));
+      const done = fixture('status-completed');
+      (done.result as RunView).summary = { handoff: { summary: 'Read the code.', operator_actions: ['read it'] } };
+      // Another run's screen opens on This step.
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: done });
+      tab(m, 'Output');
+      assert.match(m.container.querySelector('.run-output')?.textContent ?? '', /Read the code\..*read it/);
+      (done.result as RunView).summary = { pr: { number: 8, url: 'https://github.com/example/sample/pull/8' } };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: done });
+      assert.equal(m.container.querySelector('.run-output .run-pr a')?.getAttribute('href'), 'https://github.com/example/sample/pull/8');
+    });
 
-    // What the picked node ran on and how it ended, through a refresh too.
-    const failed = showRun('failed');
-    pick(failed.m, 'implement');
-    const fact = (name: string) => failed.m.container.querySelector(`.node-panel [data-fact="${name}"] dd`)?.textContent;
-    const facts = () => ['Role', 'CLI', 'Model', 'Account', 'Last run', 'Tokens'].map(fact);
-    const want = ['implementer', 'claude', 'opus', '1', 'success in 1 min 1 s', '1200 in, 300 out'];
-    assert.deepEqual(facts(), want);
-    deliver({ type: 'snapshot', route: { screen: 'run', runId: failed.view.run_id }, envelope: fixture('status-failed') });
-    assert.deepEqual(facts(), want);
-    assert.ok(failed.m.container.querySelector('.top-bar')?.textContent?.includes(failed.view.reason!));
+    it("goes to the documents or the question with the main action, and the completed run's output", () => {
+      for (const [state, panel] of [
+        ['approval', '.gate-panel'],
+        ['form', '.form-panel'],
+      ]) {
+        const { m, view } = showRun(state);
+        // It opens there: the parked step's part shows at once.
+        assert.ok(m.container.querySelector(`.this-step ${panel}`), `${state}: the parked step's part`);
+        const other = view.graph.nodes.find((n) => n.id !== view.park!.step && !view.graph.nodes.some((c) => c.parent === n.id))!;
+        pick(m, other.id);
+        tab(m, 'Variables');
+        assert.ok(m.container.querySelector(panel) === null, `${state}: elsewhere`);
+        click(m.container.querySelector('.next-step .main-action')!);
+        assert.ok(m.container.querySelector(`.this-step ${panel}`), `${state}: the main action goes back to it`);
+        assert.deepEqual(actions(m), [], `${state}: nothing sent`);
+      }
+      const { m } = showRun('completed');
+      click(m.container.querySelector('.next-step .main-action')!);
+      assert.equal(m.container.querySelector('[role="tab"][aria-selected="true"]')?.textContent, 'Output');
+    });
+
+    it('lists the gate\'s documents, opens each in the editor, and approves exactly the version shown, with no Reject', () => {
+      const { m, view } = showRun('approval');
+      const panel = m.container.querySelector('.this-step .gate-panel')!;
+      assert.equal(panel.querySelector('h3')?.textContent, 'Approve the contracts');
+      // Changed and new documents are the contract; unchanged ones are for reference.
+      const docs = (kind: string) =>
+        [...panel.querySelectorAll(`h4`)]
+          .find((h) => h.textContent === kind)
+          ?.nextElementSibling?.querySelectorAll('[data-doc]');
+      assert.deepEqual([...(docs('Contract documents') ?? [])].map((d) => `${d.getAttribute('data-doc')} ${d.getAttribute('data-change')}`), [
+        'docs/architecture.md changed',
+        'docs/adr/ADR-001-new.md new',
+      ]);
+      assert.deepEqual([...(docs('For reference') ?? [])].map((d) => d.getAttribute('data-doc')), ['docs/journeys.md']);
+      for (const d of view.gate!.documents) {
+        const open = panel.querySelector(`[data-doc="${d.path}"] button.open-doc`)!;
+        assert.equal(open.textContent, d.open === 'diff' ? 'Open diff' : 'Open');
+        click(open);
+        assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-doc', runId: view.run_id, path: d.path });
+      }
+      assert.match(panel.querySelector('.gate-diff')?.textContent ?? '', /\+v2/);
+      assert.equal(panel.querySelector('.gate-footer')?.textContent, view.gate!.footer);
+      const labels = all(m, 'button').map((b) => b.textContent ?? '');
+      assert.ok(!labels.some((l) => /reject/i.test(l)), `the screen offers ${labels}`);
+      click(panel.querySelector('[data-action="approve"]')!);
+      assert.equal(panel.querySelector('[data-action="approve"]')?.textContent, 'Approve this version');
+      const sent = actions(m);
+      assert.deepEqual(sent, [{ type: 'action', argv: view.gate!.approve!.argv }]);
+      assert.deepEqual(spawned(sent[0]), ['approve', 'run-approval', `--sha256=${'a'.repeat(64)}`, '--json']);
+    });
+
+    it("opens a changed gate document whose base Go can't read as a file, saying why", () => {
+      const envelope = fixture('status-approval');
+      const view = envelope.result as RunView;
+      const note = "Its version before this run can't be read, so this opens the current text, not a diff.";
+      view.gate!.documents = view.gate!.documents.map((d) => (d.change === 'changed' ? { ...d, open: 'file', base: undefined, note } : d));
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope });
+      const row = m.container.querySelector('[data-doc="docs/architecture.md"]')!;
+      assert.equal(row.getAttribute('data-change'), 'changed');
+      assert.equal(row.querySelector('.doc-note')?.textContent, note);
+      assert.equal(row.querySelector('button.open-doc')?.textContent, 'Open');
+    });
+
+    it('answers a question with the option picked, or goes back or skips it', () => {
+      const { m } = showRun('form');
+      const panel = () => m.container.querySelector('.this-step .form-panel')!;
+      assert.equal(panel().querySelector('.form-question')?.textContent, 'Who uses it?');
+      assert.deepEqual(all(m, '.form-open li').map((l) => l.textContent), ['billing?']);
+      const button = (reply: string) => panel().querySelector(`[data-reply="${reply}"]`) as HTMLButtonElement;
+      assert.ok(button('answer').disabled, 'Answer waits for an answer');
+      click(panel().querySelector('input[value="operators"]')!);
+      click(button('answer'));
+      const sent = actions(m);
+      assert.deepEqual(sent, [{ type: 'action', argv: ['answer', 'run-form'], params: { answer: '{"action":"answer","text":"operators"}' } }]);
+      assert.deepEqual(spawned(sent[0]), ['answer', 'run-form', '--json', '--', '{"action":"answer","text":"operators"}']);
+      deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
+      for (const reply of ['back', 'skip']) {
+        click(button(reply));
+        const last = actions(m).pop()!;
+        assert.deepEqual(spawned(last), ['answer', 'run-form', '--json', '--', `{"action":"${reply}"}`]);
+        deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
+      }
+    });
+
+    it('resumes on another role, provider, model or account with only the values given, from More actions', () => {
+      const { m } = showRun('stopped');
+      assert.ok(m.container.querySelector('.resume-with') === null, 'closed until asked for');
+      more(m);
+      click(m.container.querySelector('.run-header [data-action="resume-with"]')!);
+      assert.ok(m.container.querySelector('.run-header .menu') === null, 'the menu closes');
+      const form = m.container.querySelector('.run-header .resume-with form')!;
+      choose(form.querySelector('select[name="role"]') as HTMLSelectElement, 'reviewer');
+      type(form.querySelector('input[name="model"]') as HTMLInputElement, 'opus');
+      submit(form);
+      const sent = actions(m);
+      assert.deepEqual(sent, [{ type: 'action', argv: ['resume', 'run-stopped'], params: { role: 'reviewer', model: 'opus' } }]);
+      assert.deepEqual(spawned(sent[0]), ['resume', 'run-stopped', '--role=reviewer', '--model=opus', '--json']);
+      assert.ok(m.container.querySelector('.resume-with') === null, 'it closes once sent');
+      const terminal = showRun('terminal');
+      more(terminal.m);
+      assert.ok(terminal.m.container.querySelector('[data-action="resume-with"]') === null, 'an interactive step takes no change');
+    });
+
+    it('becomes one column below 600px, with Steps as a tab and the short main action', () => {
+      width(480);
+      const { m, view } = showRun('approval');
+      assert.ok(m.container.querySelector('main.narrow'));
+      assert.deepEqual(all(m, '[role="tab"]').map((t) => t.textContent), ['Steps', 'This step', 'Output', 'Variables']);
+      assert.ok(m.container.querySelector('.steps-side') === null);
+      assert.equal(m.container.querySelector('.next-step .main-action')?.textContent, view.next_step.main!.short);
+      tab(m, 'Steps');
+      assert.equal(all(m, '.step').length, view.graph.nodes.length);
+      // A pick goes to This step.
+      pick(m, view.graph.nodes[0].id);
+      assert.equal(m.container.querySelector('[role="tab"][aria-selected="true"]')?.textContent, 'This step');
+    });
   });
 
-  it('places every step inside its container, apart from the others in it', () => {
-    const { nodes } = (fixture('status-interrupted').result as RunView).graph;
-    const boxes = place((fixture('status-interrupted').result as RunView).graph);
-    for (const n of nodes) {
-      const b = boxes.get(n.id)!;
-      const parent = n.parent ? boxes.get(n.parent)! : undefined;
-      assert.ok(b.x >= 0 && b.y >= 0, `${n.id} starts inside its container`);
-      assert.ok(!parent || (b.x + b.width <= parent.width && b.y + b.height <= parent.height), `${n.id} ends inside its container`);
-      for (const o of nodes) {
-        const c = boxes.get(o.id)!;
-        const apart = b.x + b.width <= c.x || c.x + c.width <= b.x || b.y + b.height <= c.y || c.y + c.height <= b.y;
-        assert.ok(o.id === n.id || o.parent !== n.parent || apart, `${n.id} and ${o.id} overlap`);
+  describe('Journeys', () => {
+    /** Shows the recorded journey-builder run journeys-<n> on the Journey builder screen. */
+    function showBuilder(n: number): { m: Mounted; view: RunView } {
+      const m = mount();
+      const envelope = fixture(`status-journeys-${n}`);
+      const view = envelope.result as RunView;
+      deliver({ type: 'snapshot', route: { screen: 'journeys', runId: view.run_id }, envelope });
+      return { m, view };
+    }
+
+    /** Checks the builder shows question n of the recorded journey-builder run, beside its graph. */
+    function checkBuilder(m: Mounted, n: number): void {
+      const view = fixture(`status-journeys-${n}`).result as RunView;
+      const form = view.park!.data as { question: string; options: string[]; open_questions: string[] };
+      const builder = m.container.querySelector('.journey-builder')!;
+      assert.equal(builder.querySelector('.builder-question .form-question')?.textContent, form.question, `question ${n}`);
+      assert.deepEqual(
+        all(m, '.builder-question .form-options input').map((i) => i.getAttribute('value')),
+        form.options.filter((o) => o !== 'Done'),
+        `question ${n}'s suggestions`,
+      );
+      assert.ok(builder.querySelector('[data-reply="done"]'), `question ${n}: Done`);
+      assert.deepEqual(all(m, '.builder-question .form-open li').map((l) => l.textContent), form.open_questions, `question ${n}'s open questions`);
+      assert.equal((builder.querySelector('textarea[name="form-text"]') as HTMLTextAreaElement).value, '', `question ${n}'s answer box`);
+      const nodes = view.journeys?.nodes ?? [];
+      assert.deepEqual(all(m, '.journey-canvas [data-node]').map((d) => d.getAttribute('data-node')).sort(), nodes.map((d) => d.id).sort(), `question ${n}'s graph`);
+      for (const node of nodes) {
+        assert.ok(builder.querySelector(`[data-node="${node.id}"]`)?.textContent?.includes(node.label), `${node.id} shows ${node.label}`);
+      }
+      if (nodes.length === 0) {
+        assert.ok(builder.querySelector('.journey-canvas.empty'), 'an empty graph says so');
       }
     }
-  });
 
-  it("shows the run's parameters and captured values, and the skill's output", () => {
-    const { m, view } = showRun('failed');
-    const value = (name: string) => m.container.querySelector(`[data-variable="${name}"] pre`)?.textContent;
-    assert.equal(value('issue'), view.params!.issue);
-    assert.deepEqual(JSON.parse(value('opened')!), { number: '8' });
-    assert.equal(value('scope'), "the review's");
-    assert.equal(m.container.querySelector('.run-output'), null, 'no output yet');
-    const done = fixture('status-completed');
-    (done.result as RunView).summary = { handoff: { summary: 'Read the code.', operator_actions: ['read it'] } };
-    deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: done });
-    assert.match(m.container.querySelector('.run-output')?.textContent ?? '', /Read the code\..*read it/);
-    // The pull request the run opened, from its summary.
-    (done.result as RunView).summary = { pr: { number: 8, url: 'https://github.com/example/sample/pull/8' } };
-    deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: done });
-    assert.equal(m.container.querySelector('.run-output .run-pr a')?.getAttribute('href'), 'https://github.com/example/sample/pull/8');
-  });
+    it('updates the open Journey builder after each answer: the next question beside the graph it drew (J9.2, J9.3)', () => {
+      const { m, view } = showBuilder(1);
+      const route = { screen: 'journeys' as const, runId: view.run_id };
+      checkBuilder(m, 1);
+      for (const n of [2, 3]) {
+        const before = fixture(`status-journeys-${n - 1}`).result as RunView;
+        const choice = (before.park!.data as { options: string[] }).options[0];
+        click(m.container.querySelector(`.builder-question input[value="${choice}"]`)!);
+        click(m.container.querySelector('.builder-question [data-reply="answer"]')!);
+        assert.deepEqual(spawned(actions(m).pop()), ['answer', view.run_id, '--json', '--', JSON.stringify({ action: 'answer', text: choice })]);
+        deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
+        deliver({ type: 'snapshot', route, envelope: fixture(`status-journeys-${n}`) });
+        checkBuilder(m, n);
+      }
+    });
 
-  it('opens on the step waiting for an approval or an answer, and lets a pick of another step win until asked back', () => {
-    for (const [state, panel, label] of [
-      ['approval', '.gate-panel', 'Show the documents to approve'],
-      ['form', '.form-panel', 'Show the question'],
-    ]) {
-      const { m, view } = showRun(state);
-      // No click: the parked step is picked, and its panel shows what it waits for.
-      assert.ok(m.container.querySelector(`.node-panel ${panel}`), `${state}: the parked step's panel shows at once`);
-      assert.equal(m.container.querySelector('.node-panel code')?.textContent, view.park!.step, state);
-      assert.equal(m.container.querySelector('button.show-waiting'), null, `${state}: nothing to go back to`);
-      // The operator's pick wins.
-      const other = view.graph.nodes.find((n) => n.id !== view.park!.step && !view.graph.nodes.some((c) => c.parent === n.id))!;
-      pick(m, other.id);
-      assert.equal(m.container.querySelector(`.node-panel ${panel}`), null, `${state}: another step's panel`);
-      assert.equal(m.container.querySelector('.node-panel code')?.textContent, other.id, state);
-      // A snapshot keeps the pick.
-      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: fixture(`status-${state}`) });
-      assert.equal(m.container.querySelector('.node-panel code')?.textContent, other.id, `${state}: after a snapshot`);
-      const back = m.container.querySelector('button.show-waiting')!;
-      assert.equal(back.textContent, label, state);
-      click(back);
-      assert.ok(m.container.querySelector(`.node-panel ${panel}`), `${state}: back at the parked step`);
-      assert.deepEqual(actions(m), [], `${state}: nothing sent`);
-    }
-    // A run that waits for neither picks nothing.
-    const { m } = showRun('blocked');
-    assert.equal(m.container.querySelector('.node-panel h2'), null);
-    assert.equal(m.container.querySelector('button.show-waiting'), null);
-  });
+    it('answers in the Journey builder only with prodcaptain answer: Answer, Back, Skip and Done (J9.2, J9.5)', () => {
+      const { m, view } = showBuilder(2);
+      const answer = view.allowed.find((a) => a.id === 'answer')!;
+      const button = (reply: string) => m.container.querySelector(`.builder-question [data-reply="${reply}"]`) as HTMLButtonElement;
+      const sending = all(m, '.builder-question button:not(:disabled):not(.open-run)').map((b) => b.getAttribute('data-action'));
+      assert.deepEqual(sending, ['answer', 'answer', 'answer'], 'Back, Skip and Done; Answer waits for an answer');
+      assert.equal(all(m, '.journey-canvas button[data-action]').length, 0, 'the graph sends no action');
+      click(m.container.querySelector('.builder-question input[value="Deliver an issue"]')!);
+      const replies: [string, string][] = [
+        ['answer', '{"action":"answer","text":"Deliver an issue"}'],
+        ['back', '{"action":"back"}'],
+        ['skip', '{"action":"skip"}'],
+        ['done', '{"action":"answer","text":"Done"}'],
+      ];
+      for (const [i, [reply, json]] of replies.entries()) {
+        click(button(reply));
+        const sent = actions(m);
+        assert.equal(sent.length, i + 1, `${reply} sends one action`);
+        assert.deepEqual(sent[i], { type: 'action', argv: answer.argv, params: { answer: json } }, reply);
+        deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
+      }
+      click(m.container.querySelector('.open-run')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'run', runId: 'run-journeys' } });
+    });
 
-  it('approves the contracts gate at the revision it shows, with no Reject', () => {
-    const { m, view } = showRun('approval');
-    const panel = m.container.querySelector('.node-panel .gate-panel')!;
-    assert.match(panel.querySelector('.gate-diff')?.textContent ?? '', /\+v2/);
-    assert.deepEqual(all(m, '.gate-docs [data-doc]').map((d) => d.getAttribute('data-doc')), ['docs/architecture.md']);
-    // Approve and Stop; no button rejects.
-    const labels = all(m, '.node-panel button').map((b) => b.textContent ?? '');
-    assert.ok(labels.includes('Approve') && labels.includes('Stop'), `the panel offers ${labels}`);
-    assert.ok(!labels.some((l) => /reject/i.test(l)), `the panel offers ${labels}`);
-    click(panel.querySelector('[data-action="approve"]')!);
-    const approve = view.allowed.find((a) => a.id === 'approve')!;
-    const sent = actions(m);
-    assert.deepEqual(sent, [{ type: 'action', argv: approve.argv }]);
-    assert.deepEqual(spawned(sent[0]), ['approve', 'run-approval', `--sha256=${'a'.repeat(64)}`, '--json']);
-  });
-
-  it('answers a question with the option picked, or goes back or skips it', () => {
-    const { m } = showRun('form');
-    const panel = () => m.container.querySelector('.node-panel .form-panel')!;
-    assert.equal(panel().querySelector('.form-question')?.textContent, 'Who uses it?');
-    assert.deepEqual(all(m, '.form-open li').map((l) => l.textContent), ['billing?']);
-    const button = (reply: string) => panel().querySelector(`[data-reply="${reply}"]`) as HTMLButtonElement;
-    assert.ok(button('answer').disabled, 'Answer waits for an answer');
-    click(panel().querySelector('input[value="operators"]')!);
-    click(button('answer'));
-    const sent = actions(m);
-    assert.deepEqual(sent, [{ type: 'action', argv: ['answer', 'run-form'], params: { answer: '{"action":"answer","text":"operators"}' } }]);
-    assert.deepEqual(spawned(sent[0]), ['answer', 'run-form', '--json', '--', '{"action":"answer","text":"operators"}']);
-    deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
-    for (const reply of ['back', 'skip']) {
-      click(button(reply));
-      const last = actions(m).pop()!;
-      assert.deepEqual(spawned(last), ['answer', 'run-form', '--json', '--', `{"action":"${reply}"}`]);
+    it('approves at the gate from the Journey builder, stops or abandons the run there, and shows its pull request once done (J9.5)', () => {
+      const builder = fixture('status-journeys-3');
+      const gate = fixture('status-approval').result as RunView;
+      const view = builder.result as RunView;
+      const rename = (argv: string[]) => argv.map((w) => (w === gate.run_id ? view.run_id : w));
+      const atGate: RunView = {
+        ...view,
+        status: 'approval',
+        step: 'docs/gate',
+        park: { ...gate.park!, step: 'docs/gate' },
+        gate: { ...gate.gate!, approve: { ...gate.gate!.approve!, argv: rename(gate.gate!.approve!.argv) } },
+        allowed: gate.allowed.map((a) => ({ ...a, argv: rename(a.argv) })),
+        unavailable: gate.unavailable,
+      };
+      const m = mount();
+      const route = { screen: 'journeys' as const, runId: view.run_id };
+      deliver({ type: 'snapshot', route, envelope: { ...builder, result: atGate } });
+      const panel = m.container.querySelector('.builder-question .gate-panel')!;
+      assert.ok(panel, 'the gate shows on the Journey builder screen');
+      assert.ok(m.container.querySelector('.builder-waiting') === null);
+      click(panel.querySelector('[data-action="approve"]')!);
+      assert.deepEqual(spawned(actions(m).pop()), ['approve', view.run_id, `--sha256=${'a'.repeat(64)}`, '--json']);
       deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
-    }
-  });
-
-  it('resumes on another role, provider, model or account with only the values given', () => {
-    const { m } = showRun('stopped');
-    pick(m, 'review/review');
-    const form = m.container.querySelector('.resume-with form')!;
-    choose(form.querySelector('select[name="role"]') as HTMLSelectElement, 'reviewer');
-    type(form.querySelector('input[name="model"]') as HTMLInputElement, 'opus');
-    submit(form);
-    const sent = actions(m);
-    assert.deepEqual(sent, [{ type: 'action', argv: ['resume', 'run-stopped'], params: { role: 'reviewer', model: 'opus' } }]);
-    assert.deepEqual(spawned(sent[0]), ['resume', 'run-stopped', '--role=reviewer', '--model=opus', '--json']);
-    // At an interactive step resume opens a terminal, and takes no change.
-    const terminal = showRun('terminal');
-    pick(terminal.m, 'discuss');
-    assert.equal(terminal.m.container.querySelector('.resume-with'), null);
-  });
-
-  it("launches a workflow on an issue picked from GitHub's open ones, once", () => {
-    const m = show('home', 'home');
-    const card = m.container.querySelector('[data-workflow="develop-issue"]')!;
-    const picker = () => card.querySelector('.picker')!;
-    click(picker().querySelector('button.pick')!);
-    assert.deepEqual(m.posted[m.posted.length - 1], { type: 'pick', kind: 'issues' });
-    // A list that can't be read says why, and can be asked for again.
-    deliver({ type: 'picked', kind: 'issues', envelope: { v: 1, error: { kind: 'github_error', message: 'gh could not read', next: 'gh auth login' } } });
-    assert.equal(picker().querySelector('[role="alert"]')?.textContent, 'gh could not read Next: gh auth login');
-    click(picker().querySelector('button.pick')!);
-    deliver({ type: 'picked', kind: 'issues', envelope: fixture('pick-issues') });
-    choose(picker().querySelector('select')!, '9');
-    submit(card.querySelector('form')!);
-    submit(card.querySelector('form')!); // a second click before the outcome
-    assert.deepEqual(actions(m), [{ type: 'action', argv: ['run', 'develop-issue'], params: { issue: '9' } }]);
-  });
-
-  it('launches a skill from the choices Go gives (J10.1)', () => {
-    const m = show('home', 'home');
-    const form = m.container.querySelector('[data-workflow="run-skill"] form')!;
-    choose(form.querySelector('select[name="skill"]') as HTMLSelectElement, 'code-review');
-    assert.equal((form.querySelector('select[name="class"]') as HTMLSelectElement).value, 'edit', "the workflow's default");
-    choose(form.querySelector('select[name="class"]') as HTMLSelectElement, 'read-only');
-    submit(form);
-    assert.deepEqual(actions(m), [{ type: 'action', argv: ['run', 'run-skill'], params: { skill: 'code-review', class: 'read-only', schema: 'handoff' } }]);
-  });
-
-  /** Shows the recorded journey-builder run journeys-<n> on the Journey builder screen. */
-  function showBuilder(n: number): { m: Mounted; view: RunView } {
-    const m = mount();
-    const envelope = fixture(`status-journeys-${n}`);
-    const view = envelope.result as RunView;
-    deliver({ type: 'snapshot', route: { screen: 'journeys', runId: view.run_id }, envelope });
-    return { m, view };
-  }
-
-  /** Checks the builder shows question n of the recorded journey-builder run, beside its graph. */
-  function checkBuilder(m: Mounted, n: number): void {
-    const view = fixture(`status-journeys-${n}`).result as RunView;
-    const form = view.park!.data as { question: string; options: string[]; open_questions: string[] };
-    const builder = m.container.querySelector('.journey-builder')!;
-    assert.equal(builder.querySelector('.builder-question .form-question')?.textContent, form.question, `question ${n}`);
-    // Done is its own button; every other option is a suggestion to pick (J9.4).
-    assert.deepEqual(
-      all(m, '.builder-question .form-options input').map((i) => i.getAttribute('value')),
-      form.options.filter((o) => o !== 'Done'),
-      `question ${n}'s suggestions`,
-    );
-    assert.ok(builder.querySelector('[data-reply="done"]'), `question ${n}: Done`);
-    assert.deepEqual(all(m, '.builder-question .form-open li').map((l) => l.textContent), form.open_questions, `question ${n}'s open questions`);
-    // The answer box starts empty at each new question.
-    assert.equal((builder.querySelector('textarea[name="form-text"]') as HTMLTextAreaElement).value, '', `question ${n}'s answer box`);
-    // The graph is the one Go drew from the answers so far.
-    const nodes = view.journeys?.nodes ?? [];
-    assert.deepEqual(all(m, '.journey-canvas [data-node]').map((d) => d.getAttribute('data-node')).sort(), nodes.map((d) => d.id).sort(), `question ${n}'s graph`);
-    for (const node of nodes) {
-      assert.ok(builder.querySelector(`[data-node="${node.id}"]`)?.textContent?.includes(node.label), `${node.id} shows ${node.label}`);
-    }
-    if (nodes.length === 0) {
-      assert.ok(builder.querySelector('.journey-canvas.empty'), 'an empty graph says so');
-    }
-    // jsdom has no layout, so React Flow draws no edges here: the real page
-    // checks them (test/integration/journeys.test.ts).
-  }
-
-  it('updates the open Journey builder after each answer: the next question beside the graph it drew (J9.2, J9.3)', () => {
-    const { m, view } = showBuilder(1);
-    const route = { screen: 'journeys' as const, runId: view.run_id };
-    checkBuilder(m, 1);
-    for (const n of [2, 3]) {
-      // The operator answers the question shown; the run's next snapshot follows.
-      const before = fixture(`status-journeys-${n - 1}`).result as RunView;
-      const pick = (before.park!.data as { options: string[] }).options[0];
-      click(m.container.querySelector(`.builder-question input[value="${pick}"]`)!);
-      click(m.container.querySelector('.builder-question [data-reply="answer"]')!);
-      assert.deepEqual(spawned(actions(m).pop()), ['answer', view.run_id, '--json', '--', JSON.stringify({ action: 'answer', text: pick })]);
+      more(m);
+      assert.deepEqual(enabled(m, '.run-header').sort(), ['abandon', 'resume', 'resume-with', 'stop']);
+      click(m.container.querySelector('.run-header [data-action="stop"]')!);
+      assert.deepEqual(spawned(actions(m).pop()), ['stop', view.run_id, '--json']);
       deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
-      deliver({ type: 'snapshot', route, envelope: fixture(`status-journeys-${n}`) });
-      checkBuilder(m, n);
-    }
-  });
-
-  it("answers in the Journey builder only with prodcaptain answer: Answer, Back, Skip and Done (J9.2, J9.5)", () => {
-    const { m, view } = showBuilder(2);
-    const answer = view.allowed.find((a) => a.id === 'answer')!;
-    const button = (reply: string) => m.container.querySelector(`.builder-question [data-reply="${reply}"]`) as HTMLButtonElement;
-    // Every enabled button of the question but Open the run, which only
-    // navigates, sends the answer action; the graph's are its zoom controls,
-    // which send nothing.
-    const sending = all(m, '.builder-question button:not(:disabled):not(.open-run)').map((b) => b.getAttribute('data-action'));
-    assert.deepEqual(sending, ['answer', 'answer', 'answer'], 'Back, Skip and Done; Answer waits for an answer');
-    assert.equal(all(m, '.journey-canvas button[data-action]').length, 0, 'the graph sends no action');
-    click(m.container.querySelector('.builder-question input[value="Deliver an issue"]')!);
-    const replies: [string, string][] = [
-      ['answer', '{"action":"answer","text":"Deliver an issue"}'],
-      ['back', '{"action":"back"}'],
-      ['skip', '{"action":"skip"}'],
-      ['done', '{"action":"answer","text":"Done"}'],
-    ];
-    for (const [i, [reply, json]] of replies.entries()) {
-      click(button(reply));
-      // Each press sends exactly one action: this reply's answer.
-      const sent = actions(m);
-      assert.equal(sent.length, i + 1, `${reply} sends one action`);
-      assert.deepEqual(sent[i], { type: 'action', argv: answer.argv, params: { answer: json } }, reply);
-      assert.deepEqual(spawned(sent[i]), ['answer', 'run-journeys', '--json', '--', json], reply);
+      const before = actions(m).length;
+      more(m);
+      click(m.container.querySelector('.run-header [data-action="abandon"]')!);
+      assert.equal(actions(m).length, before, 'Abandon asks first');
+      click(m.container.querySelector('[role="dialog"] button.confirm-abandon')!);
+      assert.deepEqual(spawned(actions(m).pop()), ['abandon', view.run_id, '--json']);
       deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
+      const done: RunView = {
+        ...view,
+        status: 'completed',
+        display_status: 'completed',
+        step: 'docs/release',
+        park: undefined,
+        allowed: [],
+        summary: { pr: { number: 12, url: 'https://github.com/example/sample/pull/12' }, handoff: { summary: 'wrote', operator_actions: ['read the journeys document in the pull request, then merge it'] } },
+      };
+      deliver({ type: 'snapshot', route, envelope: { ...builder, result: done } });
+      const link = m.container.querySelector('.builder-question .run-pr a')!;
+      assert.equal(link.getAttribute('href'), 'https://github.com/example/sample/pull/12');
+      assert.deepEqual(all(m, '.builder-todo li').map((l) => l.textContent), ['read the journeys document in the pull request, then merge it']);
+    });
+
+    for (const state of runStates) {
+      it(`does on the Journey builder what status-${state}.json's main action names: its action, or the place that shows it`, () => {
+        const envelope = fixture(`status-${state}`);
+        const view = envelope.result as RunView;
+        const m = mount();
+        deliver({ type: 'snapshot', route: { screen: 'journeys', runId: view.run_id }, envelope });
+        const main = view.next_step.main;
+        const button = m.container.querySelector('.next-step .main-action') as HTMLElement | null;
+        assert.equal(button?.getAttribute('data-main') ?? undefined, main?.id, `${state}: the main action`);
+        if (!main || !button) {
+          return;
+        }
+        const action = view.allowed.find((a) => a.id === main.id);
+        if (main.url) {
+          assert.equal(button.getAttribute('href'), main.url, `${state}: a link`);
+          return;
+        }
+        click(button);
+        if (action) {
+          assert.deepEqual(actions(m).pop()?.argv, action.argv, `${state}: runs ${main.id}`);
+        } else {
+          assert.deepEqual(actions(m), [], `${state}: ${main.id} is a place`);
+          assert.ok(dom.window.document.activeElement === m.container.querySelector('.builder-question'), `${state}: shows ${main.id}`);
+        }
+      });
     }
-    assert.equal(actions(m).length, replies.length, 'one action per press, and nothing else');
-    click(m.container.querySelector('.open-run')!);
-    assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'run', runId: 'run-journeys' } });
+
+    it("opens a journey-builder run's builder from its run screen", () => {
+      const { m } = showRun('journeys-1');
+      click(m.container.querySelector('button.open-builder')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'journeys', runId: 'run-journeys' } });
+      const { m: other } = showRun('form');
+      assert.ok(other.container.querySelector('button.open-builder') === null, 'only a journey-builder run has a builder');
+    });
+
+    it('draws the Journeys screen from home.json: the issues and pull requests citing each, the approval, and the builder', () => {
+      const view = fixture('home').result as HomeView;
+      const m = show('journeys', 'home');
+      const part = m.container.querySelector('.journeys')!;
+      assert.ok(part.querySelector('.journeys-document')?.textContent?.includes('Not approved'), 'the approval state');
+      for (const j of view.journeys.list) {
+        const li = part.querySelector(`[data-journey="${j.id}"]`)!;
+        assert.ok(li.textContent?.includes(`${j.id} — ${j.title}`), `${j.id}'s title`);
+        assert.deepEqual(
+          [...li.querySelectorAll('[data-citation]')].map((c) => c.getAttribute('data-citation')),
+          j.cited_by.map((c) => String(c.number)),
+          `${j.id}'s citations`,
+        );
+      }
+      const pr = part.querySelector('[data-journey="J1"] [data-citation="8"]')!;
+      assert.equal(pr.querySelector('a')?.getAttribute('href'), 'https://github.com/example/sample/pull/8');
+      assert.ok(pr.textContent?.includes('(pull request, merged) cites J1'), pr.textContent ?? '');
+      click(m.container.querySelector('.page-header button.open-builder')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'journeys', runId: view.journeys.builder!.run_id } });
+      assert.deepEqual(actions(m), []);
+    });
+
+    it("says the citations couldn't be read, and calls no journey uncited, when GitHub's read failed (home-problem.json)", () => {
+      const view = fixture('home-problem').result as HomeView;
+      assert.ok(view.journeys.citations_problem, 'the recorded Home has a failed read');
+      const m = show('journeys', 'home-problem');
+      assert.equal(m.container.querySelector('.journeys .citations-problem')?.textContent, view.journeys.citations_problem);
+      assert.equal(all(m, '.journeys .uncited').length, 0, 'no journey is said to be uncited');
+      assert.equal(all(m, '.journeys [data-journey]').length, view.journeys.list.length, 'every journey is still shown');
+    });
+
+    it('offers to build journeys from Start a run when no builder is open', () => {
+      const env = fixture('home');
+      (env.result as HomeView).journeys.builder = undefined;
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'journeys' }, envelope: env });
+      click(m.container.querySelector('button.start-builder')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'start', workflow: 'journey-builder' } });
+    });
   });
 
-  it('approves at the gate from the Journey builder, stops or abandons the run there, and shows its pull request once done (J9.5)', () => {
-    // The journey-builder run past Done, parked at its contracts gate.
-    const builder = fixture('status-journeys-3');
-    const gate = fixture('status-approval').result as RunView;
-    const view = builder.result as RunView;
-    const atGate: RunView = {
-      ...view,
-      status: 'approval',
-      step: 'docs/gate',
-      park: { ...gate.park!, step: 'docs/gate' },
-      allowed: gate.allowed.map((a) => ({ ...a, argv: a.argv.map((w) => (w === gate.run_id ? view.run_id : w)) })),
-    };
-    const m = mount();
-    const route = { screen: 'journeys' as const, runId: view.run_id };
-    deliver({ type: 'snapshot', route, envelope: { ...builder, result: atGate } });
-    const panel = m.container.querySelector('.builder-question .gate-panel')!;
-    assert.ok(panel, 'the gate panel shows on the Journey builder screen');
-    assert.match(panel.querySelector('.gate-diff')?.textContent ?? '', /\+v2/);
-    assert.equal(m.container.querySelector('.builder-waiting'), null);
-    click(panel.querySelector('[data-action="approve"]')!);
-    assert.deepEqual(spawned(actions(m).pop()), ['approve', view.run_id, `--sha256=${'a'.repeat(64)}`, '--json']);
-    deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
-    // Stop and Abandon are there too; Abandon asks first.
-    assert.deepEqual(enabled(m, '.builder-controls').sort(), ['abandon', 'resume', 'stop']);
-    click(m.container.querySelector('.builder-controls [data-action="stop"]')!);
-    assert.deepEqual(spawned(actions(m).pop()), ['stop', view.run_id, '--json']);
-    deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
-    const before = actions(m).length;
-    click(m.container.querySelector('.builder-controls [data-action="abandon"]')!);
-    assert.equal(actions(m).length, before, 'Abandon asks first');
-    click(m.container.querySelector('.builder-controls button.confirm-abandon')!);
-    assert.deepEqual(spawned(actions(m).pop()), ['abandon', view.run_id, '--json']);
-    deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
-    // Once done: the pull request, and what is left to do.
-    const done: RunView = {
-      ...view,
-      status: 'completed',
-      step: 'docs/release',
-      park: undefined,
-      allowed: [],
-      summary: { pr: { number: 12, url: 'https://github.com/example/sample/pull/12' }, handoff: { summary: 'wrote', operator_actions: ['read the journeys document in the pull request, then merge it'] } },
-    };
-    deliver({ type: 'snapshot', route, envelope: { ...builder, result: done } });
-    const link = m.container.querySelector('.builder-question .run-pr a')!;
-    assert.equal(link.getAttribute('href'), 'https://github.com/example/sample/pull/12');
-    assert.equal(link.textContent, '#12');
-    assert.deepEqual(all(m, '.builder-todo li').map((l) => l.textContent), ['read the journeys document in the pull request, then merge it']);
-  });
+  describe('Sidebar', () => {
+    /** Mounts the sidebar with the recorded Home. */
+    function sidebar(name = 'home', live: 'on' | 'stopped' = 'on'): { m: Mounted; view: HomeView } {
+      const m = mount('sidebar');
+      const view = fixture(name).result as HomeView;
+      deliver({ type: 'home', home: view, live });
+      return { m, view };
+    }
 
-  it("opens a journey-builder run's builder from its run screen", () => {
-    const { m } = showRun('journeys-1');
-    click(m.container.querySelector('button.open-builder')!);
-    assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'journeys', runId: 'run-journeys' } });
-    const { m: other } = showRun('form');
-    assert.equal(other.container.querySelector('button.open-builder'), null, 'only a journey-builder run has a builder');
-  });
-
-  it("draws Home's User journeys from home.json: the issues and pull requests citing each, and the document's approval", () => {
-    const view = fixture('home').result as HomeView;
-    const m = show('home', 'home');
-    const part = m.container.querySelector('.journeys')!;
-    assert.ok(part.querySelector('.journeys-document')?.textContent?.includes('Not approved'), 'the approval state');
-    for (const j of view.journeys.list) {
-      const li = part.querySelector(`[data-journey="${j.id}"]`)!;
-      assert.ok(li.textContent?.includes(`${j.id} — ${j.title}`), `${j.id}'s title`);
+    it('asks for Home, and draws Start a run, the navigation and the runs in their groups', () => {
+      const { m, view } = sidebar();
+      assert.deepEqual(m.posted[0], { type: 'ready' });
       assert.deepEqual(
-        [...li.querySelectorAll('[data-citation]')].map((c) => c.getAttribute('data-citation')),
-        j.cited_by.map((c) => String(c.number)),
-        `${j.id}'s citations`,
+        all(m, '.group-head').map((h) => h.textContent),
+        view.sidebar.groups.map((g) => `${g.label} (${g.count})`),
       );
-    }
-    const pr = part.querySelector('[data-journey="J1"] [data-citation="8"]')!;
-    assert.equal(pr.querySelector('a')?.getAttribute('href'), 'https://github.com/example/sample/pull/8');
-    assert.ok(pr.textContent?.includes('(pull request, merged) cites J1'), pr.textContent ?? '');
-    // The open journey-builder run's builder.
-    click(part.querySelector('button.open-builder')!);
-    assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'journeys', runId: view.journeys.builder!.run_id } });
-    assert.deepEqual(actions(m), []);
-  });
+      for (const g of view.sidebar.groups) {
+        assert.deepEqual(
+          all(m, `[data-group="${g.id}"] [data-run]`).map((r) => r.getAttribute('data-run')),
+          g.runs.map((r) => r.run_id),
+          g.id,
+        );
+      }
+      assert.deepEqual(all(m, 'nav button').map((b) => b.textContent?.replace(/\d+$/, '')), ['Home', 'Workflows', 'Journeys', 'Settings']);
+      // Workflows opens Start a run.
+      click(all(m, 'nav button').find((b) => b.textContent === 'Workflows')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'start' } });
+      click(m.container.querySelector('button.start-a-run')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'start' } });
+      click(m.container.querySelector('button.refresh')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'host', command: 'refresh' });
+      // The panel's route is marked.
+      deliver({ type: 'route', route: { screen: 'settings' } });
+      assert.equal(m.container.querySelector('nav [aria-current="page"]')?.textContent, 'Settings');
+      assert.equal(m.container.querySelector('.live')?.textContent, 'Live updates on');
+    });
 
-  it("says the citations couldn't be read, and calls no journey uncited, when GitHub's read failed (home-problem.json)", () => {
-    const view = fixture('home-problem').result as HomeView;
-    assert.ok(view.journeys.citations_problem, 'the recorded Home has a failed read');
-    const m = show('home', 'home-problem');
-    assert.equal(m.container.querySelector('.journeys .citations-problem')?.textContent, view.journeys.citations_problem);
-    assert.equal(all(m, '.journeys .uncited').length, 0, 'no journey is said to be uncited');
-    assert.equal(all(m, '.journeys [data-journey]').length, view.journeys.list.length, 'every journey is still shown');
-  });
+    it('shows each row with at most one worded action, the one Go chose, and opens the run on a click', () => {
+      const { m, view } = sidebar();
+      for (const g of view.sidebar.groups) {
+        for (const r of g.runs) {
+          const row = m.container.querySelector(`[data-run="${r.run_id}"]`)!;
+          assert.equal(row.querySelector('.state')?.textContent, r.state, r.run_id);
+          const buttons = [...row.querySelectorAll('button')];
+          assert.ok(buttons.length <= 1, `${r.run_id}: one action at most`);
+          const want = r.display_status === 'waiting' ? r.next_step.main?.id : r.inline;
+          assert.equal(buttons[0]?.getAttribute('data-action') ?? undefined, want, r.run_id);
+        }
+      }
+      click(m.container.querySelector('[data-run="run-running"] [data-action="stop"]')!);
+      assert.deepEqual(spawned(m.posted[m.posted.length - 1]), ['stop', 'run-running', '--json']);
+      click(m.container.querySelector('[data-run="run-failed"]')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'run', runId: 'run-failed' } });
+      click(m.container.querySelector('[data-run="run-journeys"]')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'journeys', runId: 'run-journeys' } });
+    });
 
-  it("draws Home's Design and Backlog part, with the Feature intake and Plan to issues cards", () => {
-    const view = fixture('home').result as HomeView;
-    const m = show('home', 'home');
-    const part = m.container.querySelector('.design-backlog')!;
-    const runs = view.design_backlog.design.runs;
-    assert.ok(part.querySelector('[data-stage="design"]')?.textContent?.startsWith(`${runs} ${runs === 1 ? 'run' : 'runs'}`), 'the design runs');
-    assert.ok(part.querySelector('[data-stage="backlog"]')?.textContent?.startsWith('0 runs'), 'the backlog runs');
-    // The ledger's items by status: pending and failed ones are not published.
-    assert.equal(part.querySelector('[data-stage="issues"]')?.previousElementSibling?.textContent, 'Plan items, by publication status');
-    assert.ok(!part.textContent?.includes('Issues published'), 'no row calls every item published');
-    assert.deepEqual(all(m, '.design-backlog [data-workflow]').map((c) => c.getAttribute('data-workflow')), ['feature-intake', 'plan-to-issues']);
-    // Each card is drawn once, in this part.
-    for (const name of view.design_backlog.cards) {
-      assert.equal(all(m, `[data-workflow="${name}"]`).length, 1, name);
-    }
-    // Feature intake's launch form: a goal, an issue from the picker, and
-    // the paths it presets, automatic first (J2.1).
-    const intake = part.querySelector('[data-workflow="feature-intake"]')!;
-    assert.ok(!(intake.querySelector('button.run') as HTMLButtonElement).disabled, 'feature intake runs');
-    assert.ok(intake.querySelector('input[name="goal"]'), 'a goal');
-    assert.equal(intake.querySelector('input[name="issue"]')?.closest('.param')?.querySelector('button.pick')?.textContent, 'List open issues');
-    const path = intake.querySelector('select[name="path"]') as HTMLSelectElement;
-    assert.deepEqual(Array.from(path.options).map((o) => o.textContent), ['auto', 'architecture', 'standard_design', 'direct', 'stop']);
-    assert.equal(path.value, 'auto');
-    assert.ok(!(part.querySelector('[data-workflow="plan-to-issues"] button.run') as HTMLButtonElement).disabled, 'plan-to-issues runs');
-  });
+    it('selects several runs and stops, abandons or deletes them together, each only where Go allows it (J5.9)', () => {
+      const { m } = sidebar();
+      click(m.container.querySelector('[data-run="run-running"]')!);
+      const opened = m.posted.length;
+      click(m.container.querySelector('[data-run="run-stopped"]')!, { metaKey: true });
+      click(m.container.querySelector('[data-run="run-abandoned"]')!, { ctrlKey: true });
+      assert.equal(m.posted.length, opened, 'a Cmd or Ctrl click selects, and opens nothing');
+      assert.deepEqual(all(m, '[aria-selected="true"]').map((r) => r.getAttribute('data-run')), ['run-running', 'run-stopped', 'run-abandoned']);
+      act(() => {
+        m.container.querySelector('[data-run="run-stopped"]')!.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+      });
+      const menu = m.container.querySelector('.context-menu')!;
+      // Each item says how many of the selected runs allow it.
+      assert.deepEqual([...menu.querySelectorAll('button')].map((b) => b.textContent), ['Stop (1 of 3)', 'Abandon… (1 of 3)', 'Delete… (1 of 3)']);
+      click(menu.querySelector('[data-action="abandon"]')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'bulk', action: 'abandon', runs: ['run-running', 'run-stopped', 'run-abandoned'] });
+      assert.ok(m.container.querySelector('.context-menu') === null, 'the menu closes');
+      // On a row outside the selection, the menu is for that row alone.
+      act(() => {
+        m.container.querySelector('[data-run="run-completed"]')!.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      });
+      const one = m.container.querySelector('.context-menu')!;
+      assert.deepEqual([...one.querySelectorAll('button:disabled')].map((b) => b.getAttribute('data-action')), ['stop', 'abandon']);
+      click(one.querySelector('[data-action="delete"]')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'bulk', action: 'delete', runs: ['run-completed'] });
+      assert.deepEqual(actions(m), [], 'no action is sent from the menu: the shim asks and runs each');
+    });
 
-  it('draws the Journeys screen from Home: the journeys, and the journey-builder card', () => {
-    const m = show('journeys', 'home');
-    assert.ok(m.container.querySelector('.journeys [data-journey="J1"]'), 'the journeys');
-    assert.ok(m.container.querySelector('[data-workflow="journey-builder"] button.run'), "the journey builder's launch form");
-    assert.deepEqual(actions(m), []);
+    it('selects with the keyboard: arrows move, Space selects, Enter opens, Shift+F10 opens the menu', () => {
+      const { m } = sidebar();
+      const row = (id: string) => m.container.querySelector(`[data-run="${id}"]`) as HTMLElement;
+      const key = (el: Element, k: string, init: KeyboardEventInit = {}) =>
+        act(() => {
+          el.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init }));
+        });
+      const first = all(m, '.run-row')[0] as HTMLElement;
+      act(() => first.focus());
+      key(first, 'ArrowDown');
+      const second = all(m, '.run-row')[1];
+      assert.ok(dom.window.document.activeElement === second, 'focus');
+      key(second, ' ');
+      assert.equal(second.getAttribute('aria-selected'), 'true');
+      key(second, 'Enter');
+      assert.equal(m.posted[m.posted.length - 1].type, 'navigate');
+      key(row('run-running'), 'F10', { shiftKey: true });
+      assert.ok(m.container.querySelector('.context-menu'));
+      key(row('run-running'), 'Escape');
+      assert.ok(m.container.querySelector('.context-menu') === null);
+      // Enter or Space on a row's action is the action's own: the row
+      // neither opens nor selects, and the button's click goes ahead.
+      const running = row('run-running');
+      const stop = running.querySelector('.inline-action') as HTMLButtonElement;
+      const before = m.posted.length;
+      for (const k of ['Enter', ' ']) {
+        const e = new dom.window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true });
+        act(() => {
+          stop.dispatchEvent(e);
+        });
+        assert.equal(e.defaultPrevented, false, `${JSON.stringify(k)} still clicks the button`);
+      }
+      assert.equal(m.posted.length, before, 'the row did not open');
+      assert.equal(running.getAttribute('aria-selected'), 'false', 'the row was not selected');
+      click(stop);
+      assert.deepEqual((m.posted[m.posted.length - 1] as { argv?: string[] }).argv, ['stop', 'run-running']);
+    });
+
+    it("shows why there is no Home, an action's failure, and the live updates' state with Restart", () => {
+      const m = mount('sidebar');
+      deliver({ type: 'home', message: 'no prodcaptain binary on PATH', live: 'off' });
+      assert.equal(m.container.querySelector('.notice')?.textContent, 'no prodcaptain binary on PATH');
+      assert.equal(m.container.querySelector('.live')?.textContent, 'Not connected');
+      deliver({ type: 'home', home: fixture('home').result as HomeView, live: 'stopped' });
+      click(m.container.querySelector('.live button.restart-watch')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'host', command: 'restart-watch' });
+      deliver({ type: 'failed', message: 'none of the 2 selected runs allows stop' });
+      assert.equal(m.container.querySelector('.notice')?.textContent, 'none of the 2 selected runs allows stop');
+    });
+
+    it("runs the setup problem's fix from a worded button, only when Go gives it as a command", () => {
+      const m = mount('sidebar');
+      const view = fixture('home-problem').result as HomeView;
+      view.project = null;
+      view.setup = { message: 'no profile names the checkout /w', fix: 'prodcaptain profile import <oldfactory-profile.json>' };
+      deliver({ type: 'home', home: view, message: `${view.setup.message}. Fix: ${view.setup.fix}`, live: 'on' });
+      assert.equal(m.container.querySelector('.sidebar-fix') === null, true, 'a fix that is text has no button');
+      const argv = ['profile', 'import', '/Users/me/.factory/projects/demo.json'];
+      view.setup = { message: 'no profile names the checkout /w', fix: `prodcaptain ${argv.join(' ')}`, action: argv, label: "Import OldFactory's profile" };
+      deliver({ type: 'home', home: view, message: `${view.setup.message}. Fix: ${view.setup.fix}`, live: 'on' });
+      const button = m.container.querySelector('.sidebar-fix button.fix-action')!;
+      assert.equal(button.textContent, "Import OldFactory's profile");
+      click(button);
+      const sent = actions(m);
+      assert.deepEqual(sent, [{ type: 'action', argv }]);
+      assert.deepEqual(spawned(sent[0]), [...argv, '--json']);
+    });
   });
 });

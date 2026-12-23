@@ -3,14 +3,22 @@
 // again (retainContextWhenHidden is off, so it reloads), it asks for a fresh
 // snapshot, which the shim reads from prodcaptain. Messages from the webview are
 // checked by the router before anything runs.
-import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
 import { Refusal } from './commandTable';
-import { messageId, parseMessage, parseRoute, Route, Screen, snapshotRequest } from './router';
+import { pageHtml, webviewOptions } from './page';
+import { BulkAction, HostCommand, messageId, parseMessage, parseRoute, Route, Screen, snapshotRequest } from './router';
 import { Envelope } from './runner';
 import type { Request } from './commandTable';
 
 export const VIEW_TYPE = 'prodcaptain.main';
+
+/** The binary in use and the live updates' state, for Settings → Connection and the sidebar. */
+export interface Connection {
+  binary?: string;
+  version?: string;
+  /** on: watch runs; starting: it is (re)starting; stopped: it gave up; off: prodcaptain is not set up. */
+  live: 'on' | 'starting' | 'stopped' | 'off';
+}
 
 /** What the panel needs from the rest of the shim. */
 export interface PanelHost {
@@ -18,11 +26,21 @@ export interface PanelHost {
   /** Runs an action the router accepted, and opens any terminal it asks for. */
   act(r: Request): Promise<Envelope>;
   log(message: string): void;
+  /** Opens a document the run's contracts gate lists, read again from prodcaptain. */
+  openDoc?(runId: string, path: string): Promise<void>;
+  /** Carries out one of the shim's own commands. */
+  hostCommand?(c: HostCommand): Promise<void>;
+  /** An action on several selected runs. */
+  bulk?(action: BulkAction, runs: string[]): Promise<unknown>;
+  /** The panel now shows route, so the sidebar can mark it. */
+  routed?(route: Route): void;
+  /** The binary and live updates, which Settings shows. */
+  connection?(): Connection;
 }
 
 /** What the shim posts to the webview. */
 export type PanelMessage =
-  | { type: 'snapshot'; route: Route; envelope: Envelope }
+  | { type: 'snapshot'; route: Route; envelope: Envelope; connection?: Connection }
   /** The route's read failed, so there is no snapshot of it to draw. */
   | { type: 'snapshot-failed'; route: Route; message: string }
   /** A picker's list, or why it could not be read. */
@@ -178,6 +196,21 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
         this.route = msg.route;
         await this.sendSnapshot();
         return;
+      case 'open-doc':
+      case 'host':
+      case 'bulk':
+        try {
+          const h = this.host;
+          const done =
+            msg.type === 'open-doc' ? h.openDoc?.(msg.runId, msg.path) : msg.type === 'host' ? h.hostCommand?.(msg.command) : h.bulk?.(msg.action, msg.runs);
+          if (done === undefined) {
+            throw new Refusal(`this panel has no ${msg.type}`);
+          }
+          await done;
+        } catch (e) {
+          await this.post({ type: 'failed', message: (e as Error).message });
+        }
+        return;
       case 'pick':
         try {
           await this.post({ type: 'picked', kind: msg.kind, envelope: await this.host.read(msg.request) });
@@ -222,17 +255,12 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
   }
 
   private options(): vscode.WebviewPanelOptions & vscode.WebviewOptions {
-    return {
-      enableScripts: true,
-      retainContextWhenHidden: false,
-      localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'dist')],
-    };
+    return { ...webviewOptions(this.extensionUri), retainContextWhenHidden: false };
   }
 
   private attach(panel: vscode.WebviewPanel): void {
     this.panel = panel;
-    const dist = (name: string) => panel.webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, 'dist', name)).toString();
-    panel.webview.html = html(randomBytes(16).toString('base64'), panel.webview.cspSource, dist('webview.js'), dist('webview.css'));
+    panel.webview.html = pageHtml(panel.webview, this.extensionUri, 'panel');
     panel.webview.onDidReceiveMessage((m) => {
       this.handleMessage(m).catch((e: Error) => this.host.log(`webview message failed: ${e.message}`));
     });
@@ -262,13 +290,15 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
         this.route = { screen: 'home' };
         return this.sendSnapshot();
       }
-      m = { type: 'snapshot', route, envelope };
+      const connection = route.screen === 'settings' ? this.host.connection?.() : undefined;
+      m = connection ? { type: 'snapshot', route, envelope, connection } : { type: 'snapshot', route, envelope };
     } catch (e) {
       m = { type: 'snapshot-failed', route, message: (e as Error).message };
     }
     this.answered++;
     if (n === this.snapshots) {
       this.postedRequest = n;
+      this.host.routed?.(route);
       await this.post(m);
     }
   }
@@ -280,50 +310,4 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     }
     await this.panel?.webview.postMessage(m);
   }
-}
-
-/**
- * The webview's page: a nonce-based CSP, the styles, with the canvas's
- * (dist/webview.css), and the React bundle (dist/webview.js), which draws the screens from the snapshots the shim
- * posts. Nothing else loads: localResourceRoots is dist/ only.
- */
-function html(nonce: string, cspSource: string, script: string, styles: string): string {
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${cspSource}; style-src ${cspSource} 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ProdCaptain</title>
-<link rel="stylesheet" href="${styles}">
-<style nonce="${nonce}">
-body { font-family: var(--vscode-font-family); color: var(--vscode-foreground); }
-nav button { margin-right: 4px; }
-nav button[aria-current="page"] { font-weight: bold; }
-pre { white-space: pre-wrap; word-break: break-word; }
-.notice, [role="alert"] { color: var(--vscode-errorForeground); }
-section { margin-bottom: 1.5em; }
-ul.checks, ul.problems { list-style: none; padding-left: 0; }
-ul.problems { padding-left: 1.5em; }
-.mark { display: inline-block; width: 1.2em; font-weight: bold; }
-.mark-ok { color: var(--vscode-testing-iconPassed); }
-.mark-problem { color: var(--vscode-testing-iconFailed); }
-.mark-warning { color: var(--vscode-editorWarning-foreground); }
-.problem-message, .problem-fix { display: block; }
-.workflow { border: 1px solid var(--vscode-panel-border); padding: 0.5em 1em; margin-bottom: 1em; }
-.workflow.not-ready h3 { opacity: 0.7; }
-label { display: inline-block; margin-right: 1em; }
-.setting-label { display: inline-block; min-width: 6em; }
-.setting { margin: 0.25em 0; }
-input, select { background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); }
-dl { display: grid; grid-template-columns: max-content auto; gap: 0.25em 1em; }
-dd { margin: 0; }
-td, th { text-align: left; padding: 0.15em 1em 0.15em 0; }
-</style>
-</head>
-<body>
-<div id="root"></div>
-<script nonce="${nonce}" src="${script}"></script>
-</body>
-</html>`;
 }

@@ -97,6 +97,17 @@ func ForWorktree(home, worktree string) (*Profile, error) {
 	}
 }
 
+// BFProfile is the file of the one profile in bfHome, the earlier factory's
+// folder, that names worktree: the file `prodcaptain profile import` converts
+// (D7). It is "" when no profile there names it, or more than one does.
+func BFProfile(bfHome, worktree string) string {
+	ids, _, err := naming(bfHome, worktree)
+	if err != nil || len(ids) != 1 {
+		return ""
+	}
+	return filepath.Join(projectsDir(bfHome), ids[0]+".json")
+}
+
 // naming lists the ids of the profiles whose worktree is the given folder. Only
 // the worktree is read, and a file that can't be read or parsed is skipped, so
 // another project's broken profile doesn't hide this one. skipped says which

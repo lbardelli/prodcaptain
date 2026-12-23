@@ -116,7 +116,16 @@
           "badges": [
             "claim.take"
           ],
-          "actions": []
+          "actions": [],
+          "number": 1,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "preflight",
@@ -127,7 +136,16 @@
           "badges": [
             "preflight.run"
           ],
-          "actions": []
+          "actions": [],
+          "number": 2,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "pins",
@@ -138,7 +156,16 @@
           "badges": [
             "pin.verify"
           ],
-          "actions": []
+          "actions": [],
+          "number": 3,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "issue",
@@ -149,7 +176,16 @@
           "badges": [
             "fetch.issue"
           ],
-          "actions": []
+          "actions": [],
+          "number": 4,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "contract",
@@ -160,7 +196,16 @@
           "badges": [
             "contract.check"
           ],
-          "actions": []
+          "actions": [],
+          "number": 5,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "branch",
@@ -171,7 +216,16 @@
           "badges": [
             "deliver.branch"
           ],
-          "actions": []
+          "actions": [],
+          "number": 6,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "prompt",
@@ -182,7 +236,16 @@
           "badges": [
             "prompt.compose"
           ],
-          "actions": []
+          "actions": [],
+          "number": 7,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "guard-before",
@@ -193,7 +256,16 @@
           "badges": [
             "guard.no_git_moves"
           ],
-          "actions": []
+          "actions": [],
+          "number": 8,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "implement",
@@ -208,7 +280,16 @@
             "account": 1
           },
           "badges": [],
-          "actions": []
+          "actions": [],
+          "number": 9,
+          "card": {
+            "who": "Implementer · claude",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "checks",
@@ -217,7 +298,15 @@
           "label": "checks",
           "state": "done",
           "badges": [],
-          "actions": []
+          "actions": [],
+          "card": {
+            "status": "✓ Done",
+            "tone": "done",
+            "group": "checks loop"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "checks/run-checks",
@@ -233,7 +322,16 @@
           "badges": [
             "checks.run"
           ],
-          "actions": []
+          "actions": [],
+          "number": 10,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "checks/repair-gate",
@@ -249,7 +347,16 @@
           "badges": [
             "checks.repair"
           ],
-          "actions": []
+          "actions": [],
+          "number": 11,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "checks/repair",
@@ -259,7 +366,15 @@
           "label": "repair",
           "state": "skipped",
           "badges": [],
-          "actions": []
+          "actions": [],
+          "card": {
+            "who": "Agent",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "guard-after",
@@ -270,7 +385,16 @@
           "badges": [
             "guard.no_git_moves"
           ],
-          "actions": []
+          "actions": [],
+          "number": 12,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "scope",
@@ -281,7 +405,16 @@
           "badges": [
             "guard.scope"
           ],
-          "actions": []
+          "actions": [],
+          "number": 13,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "handoff",
@@ -292,7 +425,16 @@
           "badges": [
             "handoff.validate"
           ],
-          "actions": []
+          "actions": [],
+          "number": 14,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "contract-implemented",
@@ -303,7 +445,16 @@
           "badges": [
             "contract.check"
           ],
-          "actions": []
+          "actions": [],
+          "number": 15,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "commit",
@@ -314,7 +465,16 @@
           "badges": [
             "deliver.commit"
           ],
-          "actions": []
+          "actions": [],
+          "number": 16,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "push",
@@ -325,7 +485,16 @@
           "badges": [
             "deliver.push"
           ],
-          "actions": []
+          "actions": [],
+          "number": 17,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "pr",
@@ -336,7 +505,16 @@
           "badges": [
             "deliver.pr"
           ],
-          "actions": []
+          "actions": [],
+          "number": 18,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review",
@@ -345,7 +523,15 @@
           "label": "review",
           "state": "done",
           "badges": [],
-          "actions": []
+          "actions": [],
+          "card": {
+            "status": "✓ Done",
+            "tone": "done",
+            "group": "review sub-workflow"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/review-inputs",
@@ -357,7 +543,16 @@
           "badges": [
             "review.inputs"
           ],
-          "actions": []
+          "actions": [],
+          "number": 19,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/review-prompt",
@@ -369,7 +564,16 @@
           "badges": [
             "prompt.compose"
           ],
-          "actions": []
+          "actions": [],
+          "number": 20,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/review",
@@ -387,7 +591,16 @@
           "badges": [
             "read-only"
           ],
-          "actions": []
+          "actions": [],
+          "number": 21,
+          "card": {
+            "who": "Reviewer · codex",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "An ended run can't go back to a step. Re-run it instead."
+          }
         },
         {
           "id": "review/bind",
@@ -399,7 +612,16 @@
           "badges": [
             "review.bind"
           ],
-          "actions": []
+          "actions": [],
+          "number": 22,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/challenge-inputs",
@@ -411,7 +633,16 @@
           "badges": [
             "review.inputs"
           ],
-          "actions": []
+          "actions": [],
+          "number": 23,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/challenge-prompt",
@@ -423,7 +654,16 @@
           "badges": [
             "prompt.compose"
           ],
-          "actions": []
+          "actions": [],
+          "number": 24,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/challenge",
@@ -441,7 +681,16 @@
           "badges": [
             "read-only"
           ],
-          "actions": []
+          "actions": [],
+          "number": 25,
+          "card": {
+            "who": "Challenger · claude",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "An ended run can't go back to a step. Re-run it instead."
+          }
         },
         {
           "id": "review/select",
@@ -453,7 +702,16 @@
           "badges": [
             "review.select"
           ],
-          "actions": []
+          "actions": [],
+          "number": 26,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/remediation",
@@ -463,7 +721,15 @@
           "label": "remediation",
           "state": "skipped",
           "badges": [],
-          "actions": []
+          "actions": [],
+          "card": {
+            "status": "Skipped",
+            "tone": "skipped",
+            "group": "remediation loop"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/remediation/remediation-input",
@@ -475,7 +741,15 @@
           "badges": [
             "review.prompt"
           ],
-          "actions": []
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/remediation/remediate-prompt",
@@ -487,7 +761,15 @@
           "badges": [
             "prompt.compose"
           ],
-          "actions": []
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/remediation/guard-before",
@@ -499,7 +781,15 @@
           "badges": [
             "guard.no_git_moves"
           ],
-          "actions": []
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/remediation/remediate",
@@ -515,7 +805,15 @@
             "account": 1
           },
           "badges": [],
-          "actions": []
+          "actions": [],
+          "card": {
+            "who": "Implementer · claude",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/remediation/checks",
@@ -525,7 +823,15 @@
           "label": "checks",
           "state": "skipped",
           "badges": [],
-          "actions": []
+          "actions": [],
+          "card": {
+            "status": "Skipped",
+            "tone": "skipped",
+            "group": "checks loop"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/remediation/checks/run-checks",
@@ -537,7 +843,15 @@
           "badges": [
             "checks.run"
           ],
-          "actions": []
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/remediation/checks/repair-gate",
@@ -549,7 +863,15 @@
           "badges": [
             "checks.repair"
           ],
-          "actions": []
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/remediation/checks/repair",
@@ -559,7 +881,15 @@
           "label": "repair",
           "state": "skipped",
           "badges": [],
-          "actions": []
+          "actions": [],
+          "card": {
+            "who": "Agent",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/remediation/guard-after",
@@ -571,7 +901,15 @@
           "badges": [
             "guard.no_git_moves"
           ],
-          "actions": []
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/remediation/scope",
@@ -583,7 +921,15 @@
           "badges": [
             "guard.scope"
           ],
-          "actions": []
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/remediation/handoff",
@@ -595,7 +941,15 @@
           "badges": [
             "handoff.validate"
           ],
-          "actions": []
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/remediation/contract-implemented",
@@ -607,7 +961,15 @@
           "badges": [
             "contract.check"
           ],
-          "actions": []
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/remediation/remediation-commit",
@@ -619,7 +981,15 @@
           "badges": [
             "deliver.commit"
           ],
-          "actions": []
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/remediation/remediation-push",
@@ -631,7 +1001,15 @@
           "badges": [
             "deliver.push"
           ],
-          "actions": []
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/remediation/remediation-record",
@@ -643,7 +1021,15 @@
           "badges": [
             "review.remediation"
           ],
-          "actions": []
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/remediation/remediation-comment",
@@ -655,7 +1041,15 @@
           "badges": [
             "comment.post"
           ],
-          "actions": []
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/remediation/verify-inputs",
@@ -667,7 +1061,15 @@
           "badges": [
             "review.inputs"
           ],
-          "actions": []
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/remediation/verify-prompt",
@@ -679,7 +1081,15 @@
           "badges": [
             "prompt.compose"
           ],
-          "actions": []
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "review/remediation/verify",
@@ -697,7 +1107,15 @@
           "badges": [
             "read-only"
           ],
-          "actions": []
+          "actions": [],
+          "card": {
+            "who": "Verifier · claude",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "An ended run can't go back to a step. Re-run it instead."
+          }
         },
         {
           "id": "review/remediation/next",
@@ -709,7 +1127,15 @@
           "badges": [
             "review.next"
           ],
-          "actions": []
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "readiness",
@@ -720,7 +1146,16 @@
           "badges": [
             "review.readiness"
           ],
-          "actions": []
+          "actions": [],
+          "number": 27,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "ready-comment",
@@ -731,7 +1166,16 @@
           "badges": [
             "comment.post"
           ],
-          "actions": []
+          "actions": [],
+          "number": 28,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "summary",
@@ -742,7 +1186,16 @@
           "badges": [
             "review.summary"
           ],
-          "actions": []
+          "actions": [],
+          "number": 29,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         },
         {
           "id": "release",
@@ -753,7 +1206,16 @@
           "badges": [
             "claim.release"
           ],
-          "actions": []
+          "actions": [],
+          "number": 30,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
         }
       ],
       "edges": [
@@ -955,6 +1417,23 @@
         }
       ]
     },
-    "variables": []
+    "variables": [],
+    "title": "Develop an issue",
+    "display_status": "completed",
+    "next_step": {
+      "headline": "Done",
+      "line": "Nothing is left for you to do.",
+      "tone": "done",
+      "main": {
+        "id": "output",
+        "label": "Open output",
+        "short": "Output"
+      }
+    },
+    "unavailable": {
+      "abandon": "The run has already ended.",
+      "resume": "An ended run can't resume. Re-run it instead.",
+      "stop": "The run has ended: there is nothing to stop."
+    }
   }
 }

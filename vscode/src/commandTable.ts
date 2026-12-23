@@ -45,6 +45,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: 'version', parts: [lit('version')] },
   { id: 'doctor', parts: [lit('doctor')] },
   { id: 'home', parts: [lit('home')] },
+  // Home with the whole Ready to start list, sign-ins included, for Start a run.
+  { id: 'home-readiness', parts: [lit('home'), lit('--readiness')] },
   { id: 'runs', parts: [lit('runs')] },
   { id: 'status-graph', parts: [lit('status'), word('run'), lit('--graph')] },
   { id: 'config-get', parts: [lit('config'), lit('get')] },
@@ -63,6 +65,10 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: 'approve', parts: [lit('approve'), word('run'), { kind: 'value', flag: '--sha256', name: 'sha256' }] },
   { id: 'answer', parts: [lit('answer'), word('run'), { kind: 'payload', name: 'answer' }] },
   { id: 'account-login', parts: [lit('account'), lit('login'), word('provider'), word('n')] },
+  // A checkout no profile names: import the OldFactory profile Go found for it (J1.1).
+  { id: 'profile-import', parts: [lit('profile'), lit('import'), word('file')] },
+  // Home stops showing the newer-release warning Go names by key, until its words change (SEC-2).
+  { id: 'dismiss-newer-release', parts: [lit('dismiss'), lit('newer-release'), word('key')] },
   { id: 'config-set', parts: [lit('config'), lit('set'), word('key'), { kind: 'rest', name: 'value' }] },
 ];
 

@@ -60,11 +60,12 @@ describe('binary lookup', () => {
   });
 
   it("reports a binary whose Home lacks the fields the webview reads, with the too-old fix, and takes one that has them", async () => {
-    // The base revision's Home: no design_backlog, and journeys without cited_by.
+    // The base revision's Home: no design_backlog, journeys without cited_by, and no run groups.
     const before = { project: null, journeys: { list: [{ id: 'J1', title: 't', steps: [] }] }, workflows: [] };
     for (const [name, result] of [
       ['before-design', before],
       ['before-citations', { ...before, design_backlog: { cards: [] } }],
+      ['before-design-system', { ...before, journeys: { list: [{ id: 'J1', title: 't', steps: [], cited_by: [] }] }, design_backlog: { cards: [] } }],
     ] as const) {
       const old = homeShape(set, name, result);
       const mismatch = await locate(old, '', root, home);
@@ -72,7 +73,14 @@ describe('binary lookup', () => {
       assert.match(mismatch.status === 'mismatch' ? mismatch.message : '', /older than this extension.*Rebuild or update prodcaptain, then choose Find Again/, name);
     }
     // The recovery: a prodcaptain with the current Home is taken.
-    const current = homeShape(set, 'current', { ...before, journeys: { list: [{ id: 'J1', title: 't', steps: [], cited_by: [] }] }, design_backlog: { cards: [] } });
+    const current = homeShape(set, 'current', {
+      ...before,
+      journeys: { list: [{ id: 'J1', title: 't', steps: [], cited_by: [] }] },
+      design_backlog: { cards: [] },
+      sidebar: { groups: [] },
+      runs: { waiting: [], in_progress: [] },
+      waiting: 0,
+    });
     assert.deepEqual(await locate(current, '', root, home), { status: 'ok', binary: current, version: 'test' });
   });
 });

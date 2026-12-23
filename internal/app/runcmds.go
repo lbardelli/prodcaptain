@@ -458,6 +458,17 @@ func (a *app) prerequisites(home string) func(string, string, []string) ([]runs.
 	}
 }
 
+// listedRun is a run as `prodcaptain runs` lists it: what the run shows, with
+// its title, its display status, the sentence that says what it is doing and
+// its next step, as Home's rows give them (rowOf).
+type listedRun struct {
+	runs.Info
+	Title         string   `json:"title"`
+	DisplayStatus string   `json:"display_status"`
+	State         string   `json:"state"`
+	NextStep      nextStep `json:"next_step"`
+}
+
 // runList runs `prodcaptain runs`.
 func (a *app) runList(home string, statuses []string) (any, error) {
 	all, err := runs.List(home)
@@ -479,10 +490,13 @@ func (a *app) runList(home string, statuses []string) (any, error) {
 	case len(list) == 0:
 		a.text("no run is %s", strings.Join(statuses, " or "))
 	}
+	out := make([]listedRun, 0, len(list))
 	for _, i := range list {
 		a.text("%s  %-11s %s (%s)%s", i.ID, i.Status, i.Workflow, i.Project, atStep(i))
+		row := rowOf(i, rowFacts(i))
+		out = append(out, listedRun{Info: i, Title: row.Title, DisplayStatus: row.DisplayStatus, State: row.State, NextStep: row.NextStep})
 	}
-	return list, nil
+	return out, nil
 }
 
 // statusFilter reads runs' --status: statuses separated by commas, each one

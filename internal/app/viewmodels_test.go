@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -340,8 +341,14 @@ func (w *viewWorld) setState(t *testing.T, name string, dir string, r runs.Run) 
 		pos, park = atSelect(), &model.Park{Kind: model.ParkApproval, Step: "review/select", Reason: "the contract documents in docs/plans/f.contracts.json wait for approval at the contracts gate",
 			Next: "read the diff, then approve them with `prodcaptain approve " + r.ID + " --sha256 " + gateSum + "`",
 			Data: map[string]any{"gate": "contracts", "manifest": "docs/plans/f.contracts.json", "manifest_sha256": gateSum, "git_sha": strings.Repeat("1", 40),
-				"docs": []any{map[string]any{"role": "architecture", "path": "docs/architecture.md", "sha256": strings.Repeat("2", 64), "changed": true}},
-				"diff": "diff --git a/docs/architecture.md b/docs/architecture.md\n--- a/docs/architecture.md\n+++ b/docs/architecture.md\n@@ -1 +1 @@\n-v1\n+v2\n"}}
+				"docs": []any{
+					map[string]any{"role": "architecture", "path": "docs/architecture.md", "sha256": strings.Repeat("2", 64), "changed": true},
+					map[string]any{"role": "user_journey", "path": "docs/journeys.md", "sha256": strings.Repeat("3", 64), "changed": false},
+					map[string]any{"role": "adr_dir", "path": "docs/adr/ADR-001-new.md", "sha256": strings.Repeat("4", 64), "changed": true},
+				},
+				"diff": "diff --git a/docs/architecture.md b/docs/architecture.md\n--- a/docs/architecture.md\n+++ b/docs/architecture.md\n@@ -1 +1 @@\n-v1\n+v2\n" +
+					"diff --git a/docs/adr/ADR-001-new.md b/docs/adr/ADR-001-new.md\nnew file\n--- /dev/null\n+++ b/docs/adr/ADR-001-new.md\n+new\n"}}
+		w.gateBase(t)
 	case "form":
 		park = &model.Park{Kind: model.ParkForm, Step: "implement", Reason: "question 1 waits for an answer: Who uses it?", Next: "answer it with `prodcaptain answer " + r.ID + " -- <answer>`",
 			Data: map[string]any{"n": 1, "question": "Who uses it?", "options": []any{"operators", "reviewers"}, "open_questions": []any{"billing?"}}}
@@ -400,6 +407,38 @@ func (w *viewWorld) setState(t *testing.T, name string, dir string, r runs.Run) 
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// gateBase gives the approval run's contracts gate its manifest and the
+// documents it lists: the manifest's base commit holds the architecture at
+// v1 and the journeys as they are, the worktree holds the architecture at v2,
+// and an ADR the base lacks. The base commit is written without moving HEAD,
+// at a fixed date, so its ID is the same in every recording.
+func (w *viewWorld) gateBase(t *testing.T) {
+	t.Helper()
+	index := filepath.Join(t.TempDir(), "index")
+	git := func(stdin string, args ...string) string {
+		t.Helper()
+		cmd := osexec.Command("git", args...)
+		cmd.Dir, cmd.Stdin = w.repo, strings.NewReader(stdin)
+		cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+index, "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t",
+			"GIT_COMMITTER_EMAIL=t@example.invalid", "GIT_AUTHOR_DATE=2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2026-01-01T00:00:00Z")
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	for path, text := range map[string]string{"docs/architecture.md": "v1\n", "docs/journeys.md": journeysDoc} {
+		blob := git(text, "hash-object", "-w", "--stdin")
+		git("", "update-index", "--add", "--cacheinfo", "100644,"+blob+","+path)
+	}
+	base := git("", "commit-tree", git("", "write-tree"), "-m", "base")
+	writeFiles(t, w.repo, map[string]string{
+		"docs/architecture.md":        "v2\n",
+		"docs/adr/ADR-001-new.md":     "new\n",
+		"docs/plans/f.contracts.json": `{"feature_slug": "f", "brief": {"path": "docs/plans/f.brief.md", "sha256": "` + strings.Repeat("5", 64) + `"}, "docs": [], "base_git_sha": "` + base + `", "created_at": "2026-01-01T00:00:00Z"}` + "\n",
+	})
 }
 
 // logEnd records in the event log of the run in dir that a step ended, as the
@@ -541,6 +580,9 @@ func TestViewModelFixtures(t *testing.T) {
 	signedOut.vars = maps.Clone(w.vars)
 	signedOut.vars["PATH"] = w.toolsWith(t, "claude", "#!/bin/sh\ncase \"$*\" in *\"auth status\"*) echo '{\"loggedIn\":false,\"authMethod\":\"none\"}'; exit 1;; esac\necho '2.1.332 (Claude Code)'\n")
 	got["doctor-signed-out"] = w.normalize(t, signedOut.call(t, w.repo, "doctor"))
+	// Home's whole Ready to start list, as the Start a run screen reads it:
+	// gh signed in, and the claude account not.
+	got["home-readiness"] = w.normalize(t, signedOut.call(t, w.repo, "home", "--readiness"))
 
 	// Resume on a run at an interactive step answers with the terminal that
 	// resumes it attached (ADR-009).
@@ -873,7 +915,9 @@ func TestCommandTable(t *testing.T) {
 
 // In a checkout no profile names, Home shows no project, the fix that makes
 // one, every workflow without its run action, and the warning of a newer
-// agent CLI release (SEC-2).
+// agent CLI release (SEC-2), which the operator can dismiss there until its
+// words change. When OldFactory's profile names the checkout, the fix is
+// a button that imports it, and after it Home shows the project (J1.1).
 func TestHomeWithoutProfile(t *testing.T) {
 	t.Parallel()
 	repo := gitRepo(t, map[string]string{"a.txt": "a\n"})
@@ -899,6 +943,69 @@ func TestHomeWithoutProfile(t *testing.T) {
 		if w.Ready || len(w.Actions) != 0 {
 			t.Errorf("workflow %s is offered without a project: %+v", w.Name, w)
 		}
+	}
+	if v.Setup.Action != nil {
+		t.Errorf("setup action = %v with no OldFactory profile; want the fix as text only", v.Setup.Action)
+	}
+
+	// The operator dismisses the warning: Home stops showing it, keeping the
+	// check's result, until a newer release changes its words.
+	home := func() homeView {
+		t.Helper()
+		code, stdout, _ := invoke(t, "darwin", "arm64", vars, repo, "home", "--json")
+		var hv homeView
+		if err := json.Unmarshal(decode(t, stdout).Result, &hv); code != 0 || err != nil {
+			t.Fatalf("home: exit %d, %s (%v)", code, stdout, err)
+		}
+		return hv
+	}
+	dismiss := v.NewerReleaseDismiss
+	want := []string{"dismiss", "newer-release", doctor.NoticeKey(v.NewerRelease.Summary)}
+	if dismiss == nil || !slices.Equal(dismiss.Argv, want) || v.NewerReleaseDismissed {
+		t.Fatalf("newer_release_dismiss = %+v, dismissed %v; want %v", dismiss, v.NewerReleaseDismissed, want)
+	}
+	for _, args := range [][]string{{"dismiss"}, {"dismiss", "newer-release"}, {"dismiss", "newer-release", "XYZ"}, {"dismiss", "newer-release", want[2], "x"}, {"dismiss", "newer-release", "--key=" + want[2]}} {
+		if code, stdout, _ := invoke(t, "darwin", "arm64", vars, repo, append(args, "--json")...); code != 1 || decode(t, stdout).Error.Kind != KindInvalidInput {
+			t.Errorf("%v: exit %d, %s; want it refused as invalid input", args, code, stdout)
+		}
+	}
+	if code, stdout, _ := invoke(t, "darwin", "arm64", vars, repo, append(dismiss.Argv, "--json")...); code != 0 {
+		t.Fatalf("%v: exit %d, %s", dismiss.Argv, code, stdout)
+	}
+	if hv := home(); !hv.NewerReleaseDismissed || hv.NewerReleaseDismiss != nil || hv.NewerRelease.Status != doctor.StatusWarning {
+		t.Errorf("after dismiss: dismissed %v, action %+v, check %s; want it dismissed, with the check's warning kept", hv.NewerReleaseDismissed, hv.NewerReleaseDismiss, hv.NewerRelease.Status)
+	}
+	if err := doctor.RecordReleases(bfHome, map[string]string{"claude": "99.0.2"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if hv := home(); hv.NewerReleaseDismissed || hv.NewerReleaseDismiss == nil || !strings.Contains(hv.NewerRelease.Summary, "99.0.2") {
+		t.Errorf("after a newer release: dismissed %v, action %+v, %q; want the new warning shown again", hv.NewerReleaseDismissed, hv.NewerReleaseDismiss, hv.NewerRelease.Summary)
+	}
+
+	oldfactory := filepath.Join(vars["HOME"], ".factory", "projects", "sample.json")
+	writeFiles(t, filepath.Dir(oldfactory), map[string]string{"sample.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
+		"context": {"docs": []}, "agent_runner_profile": "default",
+		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60}]}`})
+	code, stdout, _ = invoke(t, "darwin", "arm64", vars, repo, "home", "--json")
+	v = homeView{}
+	if err := json.Unmarshal(decode(t, stdout).Result, &v); code != 0 || err != nil || v.Setup == nil {
+		t.Fatalf("home with OldFactory's profile: exit %d, %s (%v)", code, stdout, err)
+	}
+	want = []string{"profile", "import", oldfactory}
+	if !slices.Equal(v.Setup.Action, want) || v.Setup.Fix != "prodcaptain "+strings.Join(want, " ") || v.Setup.Label != "Import OldFactory's profile" {
+		t.Fatalf("setup = %+v; want the button that imports %s", *v.Setup, oldfactory)
+	}
+	if p := v.Workflows[0].Readiness[0]; p.ID != "project" || len(p.Problems) != 1 || !slices.Equal(p.Problems[0].Action, want) {
+		t.Errorf("Start a run's project item = %+v; want the same import button", p)
+	}
+	// The operator presses it: the extension runs the action's argv.
+	if code, stdout, _ := invoke(t, "darwin", "arm64", vars, repo, append(want, "--json")...); code != 0 {
+		t.Fatalf("%v: exit %d, %s", want, code, stdout)
+	}
+	code, stdout, _ = invoke(t, "darwin", "arm64", vars, repo, "home", "--json")
+	v = homeView{}
+	if err := json.Unmarshal(decode(t, stdout).Result, &v); code != 0 || err != nil || v.Project == nil || v.Setup != nil {
+		t.Errorf("home after the import: exit %d, %s (%v); want the project and no setup problem", code, stdout, err)
 	}
 }
 
@@ -1133,6 +1240,67 @@ func TestGraphPlanReviewBudget(t *testing.T) {
 	}
 }
 
+// TestRerunFromOnceStopped: in a running run, a read-only step it has
+// reached says it can be re-run once the run stops, and one it hasn't
+// reached gives the engine's refusal, which stopping wouldn't change (J5.4).
+func TestRerunFromOnceStopped(t *testing.T) {
+	t.Parallel()
+	w := newViewWorld(t)
+	// The failed run, past the review's review and challenge, running again.
+	dir, err := runs.Find(filepath.Join(w.vars["HOME"], ".prodcaptain"), w.ids["failed"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status = model.StatusRunning }); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.Create(filepath.Join(dir, "lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Close() })
+	if _, err := lock.WriteString("4242\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	info, state, err := runs.Observe(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Status != runs.Running || slices.Contains(info.Actions, runs.ActionResume) {
+		t.Fatalf("status %s, actions %v; want a running run that can't resume", info.Status, info.Actions)
+	}
+	a := &app{out: io.Discard, errOut: io.Discard, env: w.env(w.repo)}
+	view, err := a.showRun(info, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := a.graphView(view, dir, state, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"review/review":             "A step can be re-run from here once the run stops.",
+		"review/challenge":          "A step can be re-run from here once the run stops.",
+		"review/remediation/verify": "The run can't be rewound to that node: the run has not reached review/remediation.",
+	}
+	for _, n := range g.Graph.Nodes {
+		reason, ok := want[n.ID]
+		if !ok {
+			continue
+		}
+		delete(want, n.ID)
+		if len(n.Actions) != 0 || n.Unavailable[actionResumeFrom] != reason {
+			t.Errorf("%s: actions %v, reason %q; want no action and %q", n.ID, n.Actions, n.Unavailable[actionResumeFrom], reason)
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("no node %v in the graph", slices.Collect(maps.Keys(want)))
+	}
+}
+
 // The nodes a graph offers to run again come from the observation that gave
 // its status and node states: a resume that moves the run on meanwhile, even
 // to its end, changes none of them, and trying one node changes no other. The
@@ -1322,5 +1490,18 @@ steps:
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("node states %v, want %v", got, want)
+	}
+	// Only the steps the run took are numbered, from 1 and in order: a
+	// skipped step, such as one in a branch it didn't take, and a box have
+	// none.
+	numbers := map[string]int{}
+	for _, n := range v.Graph.Nodes {
+		if n.Number != 0 {
+			numbers[n.ID] = n.Number
+		}
+	}
+	wantNumbers := map[string]int{"ran": 1, "group/ran": 2, "sub/ran": 3, "loop/second": 4, "loop/last": 5}
+	if !maps.Equal(numbers, wantNumbers) {
+		t.Errorf("step numbers %v, want %v", numbers, wantNumbers)
 	}
 }

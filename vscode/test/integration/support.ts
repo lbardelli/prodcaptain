@@ -31,14 +31,14 @@ export function connect(): Promise<Browser> {
   return chromium.connectOverCDP(`http://127.0.0.1:${process.env.PRODCAPTAIN_TEST_DEBUG_PORT}`);
 }
 
-/** The frame that holds the panel's page, once it has drawn its navigation. */
+/** The frame that holds the panel's page, once it has drawn (not the sidebar's, from the same bundle). */
 export function webview(browser: Browser): Promise<Frame> {
   return until(
     async () => {
       for (const page of browser.contexts().flatMap((c) => c.pages())) {
         for (const f of page.frames()) {
           // A frame VS Code replaces meanwhile answers nothing.
-          if ((await f.locator('#root nav').count().catch(() => 0)) > 0) {
+          if ((await f.locator('#root main[data-view="panel"]').count().catch(() => 0)) > 0) {
             return f;
           }
         }

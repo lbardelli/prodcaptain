@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -115,9 +116,11 @@ func TestDeleteOnlyClosedRuns(t *testing.T) {
 	}
 }
 
-// The sidebar groups the project's runs by what they need from the
-// operator, each group with its count, newest first within it, and leaves
-// out a group with no run. Each run keeps its item, actions and all.
+// The sidebar groups the project's runs by display status, each group with
+// its count, newest first within it, and leaves out a group with no run.
+// Each run keeps its actions, and shows at most one worded action of them.
+// Home lists the runs waiting and in progress, and counts the waiting ones
+// for the status bar (J5.7).
 func TestSidebarGroupsRuns(t *testing.T) {
 	t.Parallel()
 	w := newViewWorld(t)
@@ -125,19 +128,19 @@ func TestSidebarGroupsRuns(t *testing.T) {
 	if err := json.Unmarshal(decode(t, w.call(t, w.repo, "home")).Result, &v); err != nil {
 		t.Fatal(err)
 	}
-	if len(v.Sidebar) != 2 || v.Sidebar[1].ID != "runs" {
-		t.Fatalf("sidebar roots = %+v", v.Sidebar)
-	}
 	groups := map[string][]string{}
 	var labels []string
-	for _, g := range v.Sidebar[1].Children {
-		if g.Kind != "group" {
-			t.Fatalf("a child of Runs is a %s, want a group: %+v", g.Kind, g)
+	for _, g := range v.Sidebar.Groups {
+		labels = append(labels, fmt.Sprintf("%s (%d)", g.Label, g.Count))
+		if g.Count != len(g.Runs) {
+			t.Errorf("group %s counts %d of its %d runs", g.ID, g.Count, len(g.Runs))
 		}
-		labels = append(labels, g.Label)
-		for _, r := range g.Children {
-			if r.Kind != "run" || r.ID != "run:"+r.RunID || len(r.Actions) == 0 {
-				t.Errorf("group %s holds %+v, want a run with its actions", g.ID, r)
+		for _, r := range g.Runs {
+			if len(r.Actions) == 0 || r.State == "" || r.Title == "" {
+				t.Errorf("group %s holds %+v, want a run with its actions, state and title", g.ID, r)
+			}
+			if r.Inline != "" && !slices.ContainsFunc(r.Actions, func(a action) bool { return a.ID == r.Inline }) {
+				t.Errorf("run %s shows %s, which it doesn't allow", r.RunID, r.Inline)
 			}
 			groups[g.ID] = append(groups[g.ID], r.Status)
 		}
@@ -147,19 +150,38 @@ func TestSidebarGroupsRuns(t *testing.T) {
 		t.Errorf("groups %v, want %v", labels, want)
 	}
 	for id, statuses := range map[string][]string{
-		"runs:waiting":   {"approval", "blocked", "form", "form", "quota", "terminal"},
-		"runs:running":   {"running"},
-		"runs:stopped":   {"failed", "failed", "interrupted", "stopped", "stopped"},
-		"runs:completed": {"completed"},
-		"runs:abandoned": {"abandoned"},
+		"waiting":   {"approval", "blocked", "form", "form", "quota", "terminal"},
+		"running":   {"running"},
+		"stopped":   {"failed", "failed", "interrupted", "stopped", "stopped"},
+		"completed": {"completed"},
+		"abandoned": {"abandoned"},
 	} {
 		got := slices.Sorted(slices.Values(groups[id]))
 		if !slices.Equal(got, statuses) {
 			t.Errorf("%s holds %v, want %v", id, got, statuses)
 		}
 	}
+	// The inline action: Stop on a running run, the main action on a stopped
+	// or failed one, none on the others.
+	for _, g := range v.Sidebar.Groups {
+		for _, r := range g.Runs {
+			want := ""
+			switch g.ID {
+			case "running":
+				want = "stop"
+			case "stopped":
+				want = r.NextStep.Main.ID
+			}
+			if r.Inline != want {
+				t.Errorf("%s run %s shows %q inline, want %q", r.Status, r.RunID, r.Inline, want)
+			}
+		}
+	}
+	if v.Waiting != 6 || len(v.Runs.Waiting) != 6 || len(v.Runs.InProgress) != 6 {
+		t.Errorf("waiting %d, Home lists %d waiting and %d in progress; want 6, 6 and 6", v.Waiting, len(v.Runs.Waiting), len(v.Runs.InProgress))
+	}
 	// No run in a group: the group is left out.
-	if got := sidebar(nil, []runs.Info{{Status: runs.Running, Run: runs.Run{ID: "r", Workflow: "w"}}}); len(got[1].Children) != 1 || got[1].Children[0].Label != "Running (1)" {
-		t.Errorf("one running run gives %+v, want only its group", got[1].Children)
+	if got := sidebar([]runRow{rowOf(runs.Info{Status: runs.Running, Run: runs.Run{ID: "r", Workflow: "w"}, Actions: []string{runs.ActionStop}}, runFacts{})}); len(got.Groups) != 1 || got.Groups[0].ID != "running" {
+		t.Errorf("one running run gives %+v, want only its group", got.Groups)
 	}
 }

@@ -21,7 +21,7 @@ export function argvEcho(dir: string, name = 'prodcaptain', v = 1): string {
   return script(
     dir,
     name,
-    `process.stdout.write(JSON.stringify({ v: ${v}, result: { argv: process.argv.slice(2), version: 'test', journeys: { list: [] }, design_backlog: {} } }) + '\\n');`,
+    `process.stdout.write(JSON.stringify({ v: ${v}, result: { argv: process.argv.slice(2), version: 'test', journeys: { list: [] }, design_backlog: {}, sidebar: { groups: [] }, runs: { waiting: [], in_progress: [] }, waiting: 0 } }) + '\\n');`,
   );
 }
 

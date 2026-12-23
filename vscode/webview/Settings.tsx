@@ -1,19 +1,68 @@
-// Config: the accounts, role defaults, budgets and listed models, as
-// `prodcaptain config get --json` gives them. Each change is one `config set`,
-// of a key the view names; Go checks the value. Signing in to an account runs
-// the login action the view lists, which answers with the terminal to open.
+// Settings (formerly Config): the connection to prodcaptain, the accounts, role
+// defaults, models and budgets, as `prodcaptain config get --json` gives them,
+// and the binary and live updates as the shim reports them. Each change is
+// one `config set`, of a key the view names; Go checks the value. Signing in
+// to an account runs the login action the view lists, which answers with the
+// terminal to open. The connection's buttons are the shim's own commands.
 import { useState } from 'react';
-import type { ConfigView } from './protocol';
+import type { Host } from './App';
+import type { Connection, ConfigView } from './protocol';
 import { Send, Setting } from './parts';
 
-export function Config({ view, send }: { view: ConfigView; send: Send }) {
+export function Settings({ view, send, host, connection }: { view: ConfigView; send: Send; host: Host; connection?: Connection }) {
   return (
-    <div className="config">
-      <Accounts accounts={view.accounts} send={send} />
-      <Roles view={view} send={send} />
-      <Models view={view} send={send} />
-      <Budgets view={view} send={send} />
+    <div className="settings">
+      <header className="page-header">
+        <div>
+          <h1>Settings</h1>
+          <p className="subtitle">Accounts, the models each role uses, and budgets. Each change is saved as you make it.</p>
+        </div>
+      </header>
+      <div className="page">
+        <ConnectionPart connection={connection} host={host} />
+        <Accounts accounts={view.accounts} send={send} />
+        <Roles view={view} send={send} />
+        <Models view={view} send={send} />
+        <Budgets view={view} send={send} />
+      </div>
     </div>
+  );
+}
+
+/** What the live updates' state reads as. */
+const LIVE: Record<Connection['live'], string> = {
+  on: 'Live updates are on.',
+  starting: 'Live updates are starting.',
+  stopped: 'Live updates stopped. Restart them to see runs change.',
+  off: 'prodcaptain is not set up.',
+};
+
+/** Connection: the binary in use, its version, the live updates, and the shim's fixes. */
+function ConnectionPart({ connection, host }: { connection?: Connection; host: Host }) {
+  return (
+    <section className="section connection">
+      <h2>Connection</h2>
+      <div className="card">
+        <dl>
+          <dt>prodcaptain</dt>
+          <dd>
+            <code>{connection?.binary ?? 'not found'}</code>
+          </dd>
+          <dt>Version</dt>
+          <dd>{connection?.version ?? 'unknown'}</dd>
+          <dt>Live updates</dt>
+          <dd className={`live-${connection?.live ?? 'off'}`}>{LIVE[connection?.live ?? 'off']}</dd>
+        </dl>
+        <div className="row-actions">
+          <button className="restart-watch" onClick={() => host.command('restart-watch')}>
+            Restart live updates
+          </button>
+          <button className="locate-binary" onClick={() => host.command('locate-binary')}>
+            Find prodcaptain again
+          </button>
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -22,7 +71,7 @@ const ACTION_LABELS: Record<string, string> = { login: 'Sign in' };
 
 function Accounts({ accounts, send }: { accounts: ConfigView['accounts']; send: Send }) {
   return (
-    <section className="accounts">
+    <section className="section accounts">
       <h2>Accounts</h2>
       <table>
         <thead>
@@ -76,7 +125,7 @@ function grouped(keys: string[], prefix: string): Map<string, { key: string; fie
 function Roles({ view, send }: { view: ConfigView; send: Send }) {
   const roles = grouped(view.keys, 'roles.');
   return (
-    <section className="roles">
+    <section className="section roles">
       <h2>Role defaults</h2>
       {[...roles].map(([role, fields]) => (
         <div className="role" key={role} data-role={role}>
@@ -94,7 +143,7 @@ function Roles({ view, send }: { view: ConfigView; send: Send }) {
 function Budgets({ view, send }: { view: ConfigView; send: Send }) {
   const budgets = [...grouped(view.keys, 'budgets.').keys()];
   return (
-    <section className="budgets">
+    <section className="section budgets">
       <h2>Budgets</h2>
       {budgets.map((name) => {
         const n = view.budgets?.[name];
@@ -113,7 +162,7 @@ function modelValue(m: NonNullable<ConfigView['models']>[string][number], field:
 
 function Models({ view, send }: { view: ConfigView; send: Send }) {
   return (
-    <section className="models">
+    <section className="section models">
       <h2>Models</h2>
       {view.providers.map((provider) => (
         <div className="provider" key={provider} data-provider={provider}>
@@ -126,7 +175,7 @@ function Models({ view, send }: { view: ConfigView; send: Send }) {
                 const key = `models.${provider}.${m.id}.${field}`;
                 return <Setting key={`${key}=${value}`} label={field} settingKey={key} value={value} send={send} />;
               })}
-              <button className="remove-model" onClick={() => send(['config', 'set', `models.${provider}.${m.id}`, '--', ''])}>
+              <button className="danger remove-model" onClick={() => send(['config', 'set', `models.${provider}.${m.id}`, '--', ''])}>
                 Remove {m.id}
               </button>
             </div>

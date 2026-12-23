@@ -1,123 +1,182 @@
-// Home: the project, its runs' progress, the newer-release warning, the user
-// journeys, the Design and Backlog part, and one card per workflow with its
-// prerequisites, all as `prodcaptain home --json` gives them. Go evaluates every
-// prerequisite and decides whether a workflow can run: a card offers Run only
-// when its view model lists the run action.
-import { JourneysPart, Navigate } from './Journeys';
-import type { Action, HomeView, Stage, Workflow } from './protocol';
-import { Check, ParamsForm, ProblemItem, Send, usePending } from './parts';
+// Home (ADR-017): what waits for the operator, the runs in progress, the
+// workflows to start, and the journeys' drift, all as `prodcaptain home --json`
+// gives them. Go chose each run's display status, sentence and main action,
+// and evaluated every prerequisite; this only draws them. The project and
+// its progress, the newer-release warning (with Dismiss, as Go offers it,
+// until its words change) and the Design and Backlog part
+// stay here too; the journeys are on Journeys, and each workflow's form on
+// Start a run.
+import type { Navigate } from './Journeys';
+import type { HomeView, RunRow, Stage } from './protocol';
+import { Check, ProblemItem, SetupProblem, Send, ToneIcon, usePending } from './parts';
 
-export function Home({ view, send, navigate }: { view: HomeView; send: Send; navigate: Navigate }) {
-  const cards = view.design_backlog.cards;
+export function Home({ view, send: post, navigate }: { view: HomeView; send: Send; navigate: Navigate }) {
+  const [pending, send] = usePending(post);
+  const project = view.project;
   return (
     <div className="home">
-      <section className="project">
-        <h2>Project</h2>
-        {view.project ? (
-          <dl>
-            <dt>ID</dt>
-            <dd>{view.project.id}</dd>
-            {view.project.repo ? (
-              <>
-                <dt>Repository</dt>
-                <dd>{view.project.repo}</dd>
-              </>
-            ) : null}
-            {view.project.base_branch ? (
-              <>
-                <dt>Base branch</dt>
-                <dd>{view.project.base_branch}</dd>
-              </>
-            ) : null}
-            <dt>Checkout</dt>
-            <dd>{view.project.worktree}</dd>
-          </dl>
-        ) : (
-          <ul className="problems">{view.setup ? <ProblemItem problem={view.setup} send={send} /> : null}</ul>
-        )}
-      </section>
-      {view.newer_release.status !== 'ok' ? (
-        <section className="newer-release">
-          <ul className="checks">
-            <Check check={view.newer_release} send={send} />
-          </ul>
+      <header className="page-header">
+        <div>
+          <h1>Home</h1>
+          <p className="subtitle">
+            {project
+              ? [project.repo, project.base_branch ? `base branch ${project.base_branch}` : undefined].filter(Boolean).join(', ') || project.id
+              : 'No project in this folder'}
+          </p>
+        </div>
+        <button className="primary start-a-run" onClick={() => navigate({ screen: 'start' })}>
+          Start a run
+        </button>
+      </header>
+      <div className="page">
+        {!project && view.setup ? (
+          <SetupProblem title="ProdCaptain has no project for this folder">
+            <ul className="problems">
+              <ProblemItem problem={view.setup} send={send} />
+            </ul>
+          </SetupProblem>
+        ) : null}
+        {view.newer_release.status !== 'ok' && !view.newer_release_dismissed ? (
+          <section className="card setup-problem newer-release">
+            <div className="card-head">
+              <h3>A newer agent CLI is out</h3>
+              {view.newer_release_dismiss ? (
+                <button className="dismiss" disabled={pending} onClick={() => send(view.newer_release_dismiss!.argv)}>
+                  Dismiss
+                </button>
+              ) : null}
+            </div>
+            <ul className="checks">
+              <Check check={view.newer_release} send={send} />
+            </ul>
+          </section>
+        ) : null}
+        <section className="section waiting">
+          <h2>Waiting for you</h2>
+          {view.runs.waiting.length > 0 ? (
+            <ul className="list-card">
+              {view.runs.waiting.map((r) => (
+                <RunItem key={r.run_id} row={r} pending={pending} send={send} navigate={navigate} />
+              ))}
+            </ul>
+          ) : (
+            <p className="quiet nothing-waiting">Nothing is waiting for you.</p>
+          )}
         </section>
-      ) : null}
-      <Progress progress={view.progress} />
-      <JourneysPart journeys={view.journeys} navigate={navigate} />
-      <DesignBacklog view={view} send={send} />
-      <section className="workflows">
-        <h2>Workflows</h2>
-        {view.workflows
-          .filter((w) => !cards.includes(w.name))
-          .map((w) => (
-            <WorkflowCard key={w.name} workflow={w} send={send} />
-          ))}
-      </section>
-    </div>
-  );
-}
-
-/** A workflow's card: its prerequisites, and its launch form. */
-export function WorkflowCard({ workflow: w, send }: { workflow: Workflow; send: Send }) {
-  return (
-    <div className={`workflow ${w.ready ? 'ready' : 'not-ready'}`} data-workflow={w.name}>
-      <h3>{w.name}</h3>
-      {w.description ? <p>{w.description}</p> : null}
-      <ul className="checks">
-        {w.checks.map((c) => (
-          <Check key={c.id} check={c} send={send} />
-        ))}
-      </ul>
-      <RunForm name={w.name} run={w.actions.find((a) => a.id === 'run')} send={send} />
+        <section className="section in-progress">
+          <h2>In progress</h2>
+          {view.runs.in_progress.length > 0 ? (
+            <ul className="list-card">
+              {view.runs.in_progress.map((r) => (
+                <RunItem key={r.run_id} row={r} pending={pending} send={send} navigate={navigate} />
+              ))}
+            </ul>
+          ) : (
+            <p className="quiet">No run is in progress.</p>
+          )}
+        </section>
+        <section className="section start-something">
+          <h2>Start something</h2>
+          <div className="workflow-grid">
+            {view.workflows.map((w) => (
+              <div key={w.name} className="card workflow-card" data-workflow={w.name}>
+                <div className="row-main">
+                  <h3>{w.title}</h3>
+                  <code className="quiet">{w.name}</code>
+                </div>
+                <button className="start" onClick={() => navigate({ screen: 'start', workflow: w.name })}>
+                  {w.start}
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+        {view.journey_drift ? (
+          <section className="section card drift">
+            <p className="row-main">
+              <span>
+                <strong>{view.journey_drift.headline}</strong> <span className="quiet">{view.journey_drift.line}</span>
+              </span>
+            </p>
+            <button className="open-journeys" onClick={() => navigate({ screen: 'journeys' })}>
+              Open journeys
+            </button>
+          </section>
+        ) : null}
+        <Progress view={view} />
+        <DesignBacklog view={view} navigate={navigate} />
+      </div>
     </div>
   );
 }
 
 /**
- * The Design and Backlog part: the design and backlog runs by status, the
- * backlog runs' plan items by publication status, and the cards of the
- * workflows Go names for it, Feature intake and Plan to issues.
+ * One run on Home: its icon, name and ID, Go's sentence, and its buttons:
+ * the main action, then Open, which also shows a running run's Stop.
  */
-function DesignBacklog({ view, send }: { view: HomeView; send: Send }) {
-  const d = view.design_backlog;
-  const issues = Object.keys(d.issues).sort();
+function RunItem({ row, pending, send, navigate }: { row: RunRow; pending: boolean; send: Send; navigate: Navigate }) {
+  const open = () => navigate({ screen: row.workflow === 'journey-builder' && row.display_status === 'waiting' ? 'journeys' : 'run', runId: row.run_id });
+  const main = row.next_step.main;
+  const inline = row.inline ? row.actions.find((a) => a.id === row.inline) : undefined;
   return (
-    <section className="design-backlog">
-      <h2>Design and backlog</h2>
-      <dl>
-        <dt>Design</dt>
-        <dd data-stage="design">{stageText(d.design)}</dd>
-        <dt>Backlog</dt>
-        <dd data-stage="backlog">{stageText(d.backlog)}</dd>
-        <dt>Plan items, by publication status</dt>
-        <dd data-stage="issues">{issues.length > 0 ? issues.map((s) => `${d.issues[s]} ${s}`).join(', ') : 'none yet'}</dd>
-      </dl>
-      {d.cards.map((name) => {
-        const w = view.workflows.find((x) => x.name === name);
-        return w ? <WorkflowCard key={name} workflow={w} send={send} /> : null;
-      })}
-    </section>
+    <li data-run={row.run_id} data-display={row.display_status}>
+      <ToneIcon tone={row.next_step.tone} />
+      <div className="row-main">
+        <p>
+          <strong>{row.title}</strong> <span className="quiet mono">{row.run_id}</span>
+        </p>
+        <p className="quiet">{row.next_step.headline}. {row.next_step.line}</p>
+      </div>
+      <div className="row-actions">
+        {row.display_status === 'waiting' && main ? <MainButton row={row} pending={pending} send={send} open={open} /> : null}
+        {row.display_status !== 'waiting' && inline ? (
+          <button className={`action-${inline.id}`} data-action={inline.id} disabled={pending} onClick={() => send(inline.argv)}>
+            {inline.id === 'stop' ? 'Stop' : main?.id === inline.id ? main.label : inline.id}
+          </button>
+        ) : null}
+        <button className="open-run" onClick={open}>
+          {row.open}
+        </button>
+      </div>
+    </li>
   );
 }
 
-function stageText(s: Stage): string {
-  const statuses = Object.keys(s.by_status).sort();
-  const runs = `${s.runs} ${s.runs === 1 ? 'run' : 'runs'}`;
-  return (statuses.length > 0 ? `${runs}: ${statuses.map((x) => `${s.by_status[x]} ${x}`).join(', ')}` : runs) + ` of ${s.workflows.join(', ')}`;
+/**
+ * A run's main action from a list: a command the run allows runs here; a
+ * place on the Run screen (the documents, the question, the output) opens
+ * the run there.
+ */
+export function MainButton({ row, pending, send, open }: { row: RunRow; pending: boolean; send: Send; open: () => void }) {
+  const main = row.next_step.main!;
+  const action = row.actions.find((a) => a.id === main.id);
+  if (main.url) {
+    return (
+      <a className="button primary main-action" data-main={main.id} href={main.url}>
+        {main.label}
+      </a>
+    );
+  }
+  return (
+    <button className="primary main-action" data-main={main.id} disabled={!!action && pending} onClick={() => (action ? send(action.argv) : open())}>
+      {main.label}
+    </button>
+  );
 }
 
 /** The project's runs, by status and by workflow, as Go counts them. */
-function Progress({ progress }: { progress: HomeView['progress'] }) {
+function Progress({ view }: { view: HomeView }) {
+  const progress = view.progress;
   const statuses = Object.keys(progress.by_status).sort();
   const workflows = Object.keys(progress.by_workflow).sort();
   return (
-    <section className="progress">
+    <section className="section progress">
       <h2>Progress</h2>
       <p>
         {progress.runs} {progress.runs === 1 ? 'run' : 'runs'}
         {statuses.length > 0 ? ': ' + statuses.map((s) => `${progress.by_status[s]} ${s}`).join(', ') : ''}
       </p>
+      {view.project ? <p className="helper">Checkout {view.project.worktree}</p> : null}
       {workflows.length > 0 ? (
         <table>
           <thead>
@@ -149,19 +208,40 @@ function Progress({ progress }: { progress: HomeView['progress'] }) {
 }
 
 /**
- * A workflow's launch form: a field for each parameter the run action asks
- * for, and a button that sends the action's argv with the values given.
- * Without a run action the button is disabled: the ✗ prerequisites above say
- * why.
+ * The Design and Backlog part: the design and backlog runs by status, the
+ * backlog runs' plan items by publication status, and its workflows, each
+ * opening Start a run on it.
  */
-function RunForm({ name, run, send: post }: { name: string; run: Action | undefined; send: Send }) {
-  const [pending, send] = usePending(post);
-  if (!run) {
-    return (
-      <button className="run" disabled title={`ProdCaptain offers no run of ${name} now`}>
-        Run
-      </button>
-    );
-  }
-  return <ParamsForm params={run.params ?? []} action={run.id} label="Run" className="run" disabled={pending} onSubmit={(values) => send(run.argv, values)} />;
+function DesignBacklog({ view, navigate }: { view: HomeView; navigate: Navigate }) {
+  const d = view.design_backlog;
+  const issues = Object.keys(d.issues).sort();
+  const cards = d.cards.flatMap((name) => view.workflows.find((w) => w.name === name) ?? []);
+  return (
+    <section className="section design-backlog">
+      <h2>Design and backlog</h2>
+      <dl>
+        <dt>Design</dt>
+        <dd data-stage="design">{stageText(d.design)}</dd>
+        <dt>Backlog</dt>
+        <dd data-stage="backlog">{stageText(d.backlog)}</dd>
+        <dt>Plan items, by publication status</dt>
+        <dd data-stage="issues">{issues.length > 0 ? issues.map((s) => `${d.issues[s]} ${s}`).join(', ') : 'none yet'}</dd>
+      </dl>
+      {cards.length > 0 ? (
+        <div className="row-actions design-backlog-starts">
+          {cards.map((w) => (
+            <button key={w.name} className="start" data-workflow={w.name} onClick={() => navigate({ screen: 'start', workflow: w.name })}>
+              {w.title}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function stageText(s: Stage): string {
+  const statuses = Object.keys(s.by_status).sort();
+  const runs = `${s.runs} ${s.runs === 1 ? 'run' : 'runs'}`;
+  return (statuses.length > 0 ? `${runs}: ${statuses.map((x) => `${s.by_status[x]} ${x}`).join(', ')}` : runs) + ` of ${s.workflows.join(', ')}`;
 }
