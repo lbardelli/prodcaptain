@@ -544,8 +544,11 @@ func TestMissingDocsNeverRouteToInception(t *testing.T) {
 	worktree, home, i := bare(t)
 	for _, lifecycle := range []string{profile.LifecycleActive, profile.LifecycleInception} {
 		writeFile(t, filepath.Join(home, "projects", "demo.json"), fmt.Sprintf(demoProfile, worktree, lifecycle))
-		if o := check(t, i, worktree, Confirmed); o.Status != steps.StatusBlocked || !strings.Contains(o.Next, "Onboard existing project") {
-			t.Errorf("%s profile, every document missing: %+v; want blocked, pointing to Onboard existing project", lifecycle, o)
+		// No fix in this checkout lets the run continue, so its next action
+		// ends it rather than resuming it (J5.1).
+		want := "end this run with `prodcaptain abandon run-1`, then " + guard.OnboardFix
+		if o := check(t, i, worktree, Confirmed); o.Status != steps.StatusBlocked || o.Next != want {
+			t.Errorf("%s profile, every document missing: %+v; want blocked, with the next action %q", lifecycle, o, want)
 		}
 		env := doctor.Env{Home: home, Dir: worktree, Worktree: worktree, Getenv: func(string) string { return "" }}
 		rep, err := doctor.Default.Prerequisites(context.Background(), env, []string{doctor.NewProjectCheck, doctor.ProfileDocsCheck})

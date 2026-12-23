@@ -252,6 +252,12 @@ func (a *app) homeCommand(args []string) (any, error) {
 	v.Sidebar, v.Runs = sidebar(rows), homeRunsOf(rows)
 	v.Waiting = len(v.Runs.Waiting)
 	v.JourneyDrift = driftOf(v.Journeys)
+	if v.Project != nil {
+		// A checkout a profile names lists a setup workflow only while
+		// project.new allows it there, as for an inception under way: New
+		// project is for a checkout no profile names (J8).
+		v.Workflows = slices.DeleteFunc(v.Workflows, ruledOutHere)
+	}
 	switch {
 	case v.Project == nil:
 		// With no profile, only setup can start (J1): profile.init is its
@@ -267,6 +273,14 @@ func (a *app) homeCommand(args []string) (any, error) {
 	}
 	a.homeText(v)
 	return v, nil
+}
+
+// ruledOutHere tells whether w is a setup workflow that project.new rules out
+// for this checkout.
+func ruledOutHere(w homeWorkflow) bool {
+	return isSetup(w.Name) && slices.ContainsFunc(w.Checks, func(r doctor.Result) bool {
+		return r.ID == doctor.NewProjectCheck && r.Status == doctor.StatusProblem
+	})
 }
 
 // checkoutRuns are the runs this checkout's Home lists: its profile's, and

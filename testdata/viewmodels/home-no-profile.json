@@ -87,18 +87,34 @@
           },
           {
             "id": "project.new",
-            "status": "problem",
-            "summary": "the checkout /fixture/new has no commit",
-            "problems": [
+            "status": "ok",
+            "summary": "/fixture/new is a git checkout with a commit, which no profile names",
+            "problems": []
+          }
+        ],
+        "ready": true,
+        "actions": [
+          {
+            "id": "run",
+            "argv": [
+              "run",
+              "project-inception"
+            ],
+            "params": [
               {
-                "message": "the checkout /fixture/new has no commit",
-                "fix": "commit once there, as with `git commit --allow-empty -m init`"
+                "name": "nothing_built_yet",
+                "required": true,
+                "choices": [
+                  "confirmed"
+                ]
+              },
+              {
+                "name": "id",
+                "required": false
               }
             ]
           }
         ],
-        "ready": false,
-        "actions": [],
         "title": "New project",
         "summary": "Sets up a project with nothing built yet: its brief, design and contracts, then its first backlog.",
         "readiness": [
@@ -123,17 +139,11 @@
           {
             "id": "project.new",
             "label": "This checkout is a new project",
-            "status": "problem",
-            "problems": [
-              {
-                "message": "the checkout /fixture/new has no commit",
-                "fix": "commit once there, as with `git commit --allow-empty -m init`"
-              }
-            ]
+            "status": "ok",
+            "problems": []
           }
         ],
-        "start": "Fix the checkout first",
-        "not_ready": "Checkout not ready",
+        "start": "Start",
         "setup": true
       },
       {

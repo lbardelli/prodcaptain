@@ -186,7 +186,9 @@ func (i Inception) now() time.Time {
 // confirmed is Confirmed, the operator's confirmation in the launch form that
 // no product is built and there is no delivery history. Missing contract
 // documents never decide it. A prerequisite that fails blocks the run, with
-// its fix, and a resume checks again; a missing confirmation fails it, for a
+// its fix, and a resume checks again, but for a profile that names the
+// checkout, which no fix there clears: the run is ended first, for
+// onboarding. A missing confirmation fails it, for a
 // new run, since a resume keeps the launch form's values. Once both hold, and
 // no profile names the checkout yet, it records the greenfield selection for
 // the profile profile.init writes next, with.id or else profile.DefaultID's.
@@ -209,7 +211,12 @@ func (i Inception) check(ctx context.Context, in steps.Input) (steps.Result, err
 			reasons, fixes = append(reasons, p.Message), append(fixes, p.Fix)
 		}
 		next := strings.Join(fixes, "; ")
-		if id := in.RunID(); id != "" {
+		switch id := in.RunID(); {
+		case id == "":
+		case slices.Contains(fixes, guard.OnboardFix):
+			// A profile names the checkout: a resume would block again.
+			next = "end this run with `prodcaptain abandon " + id + "`, then " + next
+		default:
 			next += ", then `prodcaptain resume " + id + "`"
 		}
 		return steps.Result{Outcome: steps.Blocked(strings.Join(reasons, "; "), next), Output: map[string]any{"problems": problems}}, nil

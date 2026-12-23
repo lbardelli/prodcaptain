@@ -16,8 +16,9 @@ type NewProjectProblem struct {
 	Fix     string `json:"fix"`
 }
 
-// onboard is the fix of a checkout New project is not for.
-const onboard = "pick Onboard existing project instead: it assesses a project that has a profile, software, history or a backlog"
+// OnboardFix is the fix of a checkout New project is not for: no fix in this
+// checkout makes New project pass, so a run of it can't continue.
+const OnboardFix = "pick Onboard existing project instead: it assesses a project that has a profile, software, history or a backlog"
 
 // NewProject checks the prerequisites of New project (J8.1) for the git
 // checkout that holds dir, with ProdCaptain's home: a git checkout with at least
@@ -48,5 +49,5 @@ func NewProject(ctx context.Context, home, dir string) (string, []NewProjectProb
 	if pr, err := p.Project(); err == nil && pr.Lifecycle == profile.LifecycleInception && Greenfield(ctx, top, p.Path) == nil {
 		return top, nil // an inception of this checkout, under way
 	}
-	return top, []NewProjectProblem{{Message: fmt.Sprintf("the profile %s names the checkout %s: New project is for a checkout no profile names", p.ID, top), Fix: onboard}}
+	return top, []NewProjectProblem{{Message: fmt.Sprintf("the profile %s names the checkout %s: New project is for a checkout no profile names", p.ID, top), Fix: OnboardFix}}
 }
