@@ -31,10 +31,20 @@ const (
 	journeyOpenGate = "open_gate"
 )
 
-// gateRunFor is the newest of the project's runs that waits at a contracts
-// gate listing the document doc, or nil.
-func gateRunFor(projectRuns []runs.Info, doc string) *runs.Info {
+// approvalRunFor is the newest of the project's runs already under way to
+// approve the document doc, or nil: an approve-journeys run that hasn't ended
+// (running, interrupted, stopped or parked, at its gate or before it), which
+// always approves the journeys document, or a run of another workflow that
+// waits at a contracts gate listing doc. A completed, failed or abandoned
+// approve-journeys run approves nothing more.
+func approvalRunFor(projectRuns []runs.Info, doc string) *runs.Info {
 	for i, r := range projectRuns {
+		if r.Workflow == approveJourneys {
+			if r.Status != runs.Completed && r.Status != runs.Failed && r.Status != runs.Abandoned {
+				return &projectRuns[i]
+			}
+			continue
+		}
 		if r.Status != string(model.ParkApproval) {
 			continue
 		}
@@ -49,15 +59,18 @@ func gateRunFor(projectRuns []runs.Info, doc string) *runs.Info {
 
 // offerJourneys says what the document's approval state means and what to
 // do about it, with the main action where there is one (J9.6, J9.7):
-//   - a run that waits at a contracts gate listing the document leads there,
-//     and no second approval is offered;
+//   - a review already under way, or a run that waits at a contracts gate
+//     listing the document, leads there, and no second approval is offered;
 //   - an approved document needs nothing;
 //   - during setup, the setup's own gate approves it;
 //   - otherwise, Review and approve starts an approve-journeys run.
 func offerJourneys(a *journeyApproval, lifecycle string, gate *runs.Info) {
 	switch {
-	case gate != nil && gate.Workflow == approveJourneys:
+	case gate != nil && gate.Workflow == approveJourneys && gate.Status == string(model.ParkApproval):
 		a.Line = "Your review of this document waits for you: read what changed, then approve it."
+		a.Main = &journeyMain{ID: journeyOpenGate, Label: "Open the review", RunID: gate.ID, Screen: "journeys"}
+	case gate != nil && gate.Workflow == approveJourneys:
+		a.Line = fmt.Sprintf("Your review of this document is already under way: run %s is %s. Open it to continue it there.", gate.ID, gate.Status)
 		a.Main = &journeyMain{ID: journeyOpenGate, Label: "Open the review", RunID: gate.ID, Screen: "journeys"}
 	case gate != nil:
 		screen := "run"
@@ -84,7 +97,7 @@ func offerJourneys(a *journeyApproval, lifecycle string, gate *runs.Info) {
 // refuseApproveJourneys refuses `prodcaptain run approve-journeys` in the cases
 // the Journeys screen doesn't offer it, each with the next action (J9.7):
 // a profile with no journeys document, a project being set up, a document
-// a run already waits to approve at its gate, and one approved at its
+// a run already approves (approvalRunFor), and one approved at its
 // current revision, or whose approval can't be read.
 func (a *app) refuseApproveJourneys(home string, p *profile.Profile) error {
 	pr, err := p.Project()
@@ -110,9 +123,12 @@ func (a *app) refuseApproveJourneys(home string, p *profile.Profile) error {
 			mine = append(mine, r)
 		}
 	}
-	if gate := gateRunFor(mine, doc.Path); gate != nil {
-		return &Error{Kind: KindInvalidInput, Message: fmt.Sprintf("approve-journeys did not start: run %s already waits at a contracts gate that lists %s", gate.ID, doc.Path),
-			Next: "prodcaptain status " + gate.ID}
+	if gate := approvalRunFor(mine, doc.Path); gate != nil {
+		msg := fmt.Sprintf("approve-journeys did not start: run %s already waits at a contracts gate that lists %s", gate.ID, doc.Path)
+		if gate.Workflow == approveJourneys && gate.Status != string(model.ParkApproval) {
+			msg = fmt.Sprintf("approve-journeys did not start: run %s, which approves %s, is %s", gate.ID, doc.Path, gate.Status)
+		}
+		return &Error{Kind: KindInvalidInput, Message: msg, Next: "prodcaptain status " + gate.ID}
 	}
 	switch appr := a.journeyApprovalOf(home, p, doc.Path); appr.State {
 	case approvalApproved:

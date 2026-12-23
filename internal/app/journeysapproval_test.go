@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"prodcaptain"
 	"prodcaptain/internal/doctor/doctortest"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/contract"
@@ -40,6 +41,9 @@ func TestOfferJourneys(t *testing.T) {
 		{"setup", approvalNotApproved, profile.LifecycleInception, nil, "the setup's contracts gate approves this document", nil},
 		{"own review waiting", approvalNotApproved, profile.LifecycleActive, gate(approveJourneys), "Your review of this document waits for you",
 			&journeyMain{ID: journeyOpenGate, Label: "Open the review", RunID: "r-1", Screen: "journeys"}},
+		{"own review under way", approvalNotApproved, profile.LifecycleActive, &runs.Info{Run: runs.Run{ID: "r-1", Workflow: approveJourneys}, Status: runs.Interrupted},
+			"Your review of this document is already under way: run r-1 is interrupted",
+			&journeyMain{ID: journeyOpenGate, Label: "Open the review", RunID: "r-1", Screen: "journeys"}},
 		{"builder at its gate", approvalChanged, profile.LifecycleActive, gate(journeyFlow), "Run r-1 (Map user journeys) waits at its contracts gate",
 			&journeyMain{ID: journeyOpenGate, Label: "Open its gate", RunID: "r-1", Screen: "journeys"}},
 		{"setup at its gate", approvalNotApproved, profile.LifecycleInception, gate(projectInception), "Run r-1 (New project) waits at its contracts gate",
@@ -54,6 +58,46 @@ func TestOfferJourneys(t *testing.T) {
 		want, _ := json.Marshal(c.main)
 		if string(got) != string(want) {
 			t.Errorf("%s: main %s; want %s", c.name, got, want)
+		}
+	}
+}
+
+// A review already under way blocks a second one whatever its status, until
+// it ends: an approve-journeys run counts while it runs, is interrupted,
+// stopped or parked, before its gate as at it, and no longer once it is
+// completed, failed or abandoned. A run of another workflow counts only
+// while it waits at a contracts gate that lists the document.
+func TestApprovalRunFor(t *testing.T) {
+	t.Parallel()
+	const doc = "docs/journeys.md"
+	atGate := func(paths ...string) *model.Park {
+		docs := []any{}
+		for _, p := range paths {
+			docs = append(docs, map[string]any{"path": p})
+		}
+		return &model.Park{Kind: model.ParkApproval, Data: map[string]any{"docs": docs}}
+	}
+	for _, c := range []struct {
+		name, workflow, status string
+		park                   *model.Park
+		counts                 bool
+	}{
+		{"review running", approveJourneys, runs.Running, nil, true},
+		{"review interrupted before its gate", approveJourneys, runs.Interrupted, nil, true},
+		{"review stopped", approveJourneys, runs.Stopped, nil, true},
+		{"review at its gate", approveJourneys, string(model.ParkApproval), atGate(doc), true},
+		{"review blocked", approveJourneys, string(model.ParkBlocked), nil, true},
+		{"review completed", approveJourneys, runs.Completed, nil, false},
+		{"review failed", approveJourneys, runs.Failed, nil, false},
+		{"review abandoned", approveJourneys, runs.Abandoned, nil, false},
+		{"builder at a gate listing it", journeyFlow, string(model.ParkApproval), atGate(doc), true},
+		{"builder at a gate listing others", journeyFlow, string(model.ParkApproval), atGate("docs/architecture.md"), false},
+		{"builder running", journeyFlow, runs.Running, nil, false},
+		{"builder stopped", journeyFlow, runs.Stopped, nil, false},
+	} {
+		got := approvalRunFor([]runs.Info{{Run: runs.Run{ID: "r-1", Workflow: c.workflow}, Status: c.status, Park: c.park}}, doc)
+		if (got != nil) != c.counts {
+			t.Errorf("%s: approvalRunFor found a run: %t; want %t", c.name, got != nil, c.counts)
 		}
 	}
 }
@@ -190,5 +234,37 @@ func TestApproveJourneysRefusedDuringSetup(t *testing.T) {
 	}
 	if a := w.approval(t); a.Main != nil || !strings.Contains(a.Line, "set up") {
 		t.Errorf("approval during setup %+v; want the setup's gate named, and no action", a)
+	}
+}
+
+// A review started but not yet at its gate, here one whose driver never ran,
+// already approves the document: Home leads to it, and a second
+// approve-journeys is refused with it as the next action. Abandoning it, as
+// its screen offers, clears the refusal, and Home offers Review and approve
+// again.
+func TestApproveJourneysUnderWay(t *testing.T) {
+	t.Parallel()
+	w := newApproveWorld(t, profile.LifecycleActive)
+	a := &app{env: env{goos: "darwin", goarch: "arm64", getenv: func(k string) string { return w.vars[k] }, dir: w.repo, content: prodcaptain.Content}}
+	id := filepath.Base(createRun(t, a, w.vars["PRODCAPTAIN_HOME"], approveJourneys, map[string]string{}))
+
+	if got := w.approval(t); got.Main == nil || got.Main.ID != journeyOpenGate || got.Main.RunID != id || !strings.Contains(got.Line, "already under way") {
+		t.Errorf("approval while the review is under way %+v; want Open the review of %s", got, id)
+	}
+	if d := w.call(t, "run", approveJourneys); d.Error == nil || d.Error.Next != "prodcaptain status "+id || d.RunID != "" {
+		t.Errorf("a second approve-journeys: %+v (run %q); want it refused, leading to %s", d.Error, d.RunID, id)
+	}
+	if d := w.call(t, "abandon", id); d.Error != nil {
+		t.Fatalf("abandon %s: %+v", id, d.Error)
+	}
+	if got := w.approval(t); got.Main == nil || got.Main.ID != journeyReview {
+		t.Errorf("approval once the review is abandoned %+v; want Review and approve", got)
+	}
+	p, err := profile.Load(w.vars["PRODCAPTAIN_HOME"], "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.refuseApproveJourneys(w.vars["PRODCAPTAIN_HOME"], p); err != nil {
+		t.Errorf("approve-journeys once the review is abandoned: %v; want it allowed", err)
 	}
 }

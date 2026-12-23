@@ -637,7 +637,7 @@ describe('extension against a real prodcaptain', function () {
     }
   });
 
-  it('opens a started run on its canvas, and a started journey-builder run on its Journey builder screen (J9.1)', async () => {
+  it("opens a started run on its canvas, a started journey-builder run on its Journey builder screen (J9.1), and an approve-journeys run on the Journeys screen, where its gate shows in place (J9.7)", async () => {
     const p = new PanelManager(vscode.Uri.file(process.cwd()), {
       read: () => Promise.resolve({ v: 1, result: {} }),
       act: (r) => Promise.resolve({ v: 1, run_id: `r-${r.values.workflow}`, result: { run_id: `r-${r.values.workflow}`, workflow: r.values.workflow } }),
@@ -648,6 +648,10 @@ describe('extension against a real prodcaptain', function () {
     await p.handleMessage({ type: 'navigate', route: { screen: 'home' } });
     await p.handleMessage({ type: 'action', argv: ['run', 'journey-builder'], id: 2 });
     assert.deepEqual(p.current, { screen: 'journeys', runId: 'r-journey-builder' });
+    // Review and approve, the Journeys screen's main action.
+    await p.handleMessage({ type: 'navigate', route: { screen: 'journeys' } });
+    await p.handleMessage({ type: 'action', argv: ['run', 'approve-journeys'], id: 3 });
+    assert.deepEqual(p.current, { screen: 'journeys', runId: 'r-approve-journeys' });
   });
 
   for (const [command, one, another] of [

@@ -239,7 +239,7 @@ func (a *app) homeCommand(args []string) (any, error) {
 			if pr, err := p.Project(); err == nil {
 				lifecycle = pr.Lifecycle
 			}
-			offerJourneys(v.Journeys.Approval, lifecycle, gateRunFor(projectRuns, v.Journeys.Document))
+			offerJourneys(v.Journeys.Approval, lifecycle, approvalRunFor(projectRuns, v.Journeys.Document))
 		}
 	}
 	v.DesignBacklog = designBacklog(projectRuns)

@@ -1297,6 +1297,9 @@ describe('webview', function () {
       click(details.querySelector('button.back-to-journey')!);
       click(m.container.querySelector(`.step-list [data-step="${j.steps[0].id}"] button`)!);
       assert.equal(m.container.querySelector(`[data-step-details="${j.steps[0].id}"]`) === null, false);
+      // Its edge states, which the first step has.
+      assert.equal(typeof j.steps[0].edge_states === 'string' && j.steps[0].edge_states !== '', true, 'the fixture gives the step edge states');
+      assert.equal(m.container.querySelector(`[data-step-details="${j.steps[0].id}"] .step-edge`)?.textContent, j.steps[0].edge_states);
       assert.equal(m.container.querySelector(`[data-step-details="${j.steps[0].id}"] .uncited`)?.textContent, `No issue or pull request cites ${j.steps[0].id}.`);
     });
 
@@ -1366,6 +1369,11 @@ describe('webview', function () {
       width(480);
       const m = show('journeys', 'home');
       assert.equal(m.container.querySelector('main.narrow .journeys-body') === null, false);
+      // jsdom lays nothing out: the stylesheet's narrow rule is what makes the list, drawing and details one column.
+      const styles = readFileSync(join(__dirname, '..', '..', '..', 'webview', 'styles.css'), 'utf8');
+      const narrow = /(^|\n)([^{}\n]*\.narrow \.journeys-body\b[^{]*)\{([^}]*)\}/.exec(styles);
+      assert.equal(narrow !== null, true, 'styles.css has a .narrow rule for .journeys-body');
+      assert.match(narrow![3], /grid-template-columns:\s*minmax\(0, 1fr\);/);
       width(1200);
     });
 
