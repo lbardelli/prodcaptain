@@ -5,7 +5,7 @@ import * as assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { find, homeLacksFields, locate } from '../../src/binary';
-import { argvEcho, homeShape, onlyVersion, tempDir } from './support';
+import { argvEcho, homeShape, onlyVersion, SPAWNING_MS, tempDir } from './support';
 
 describe('binary lookup', () => {
   const root = tempDir();
@@ -46,7 +46,7 @@ describe('binary lookup', () => {
     const mismatch = await locate(v2, '', root, home);
     assert.equal(mismatch.status, 'mismatch');
     assert.match(mismatch.status === 'mismatch' ? mismatch.message : '', /envelope version 2/);
-  });
+  }).timeout(SPAWNING_MS);
 
   it('reports a binary without the commands it reads, but not one whose commands fail for another reason', async () => {
     const old = onlyVersion(set, 'old-prodcaptain', { kind: 'invalid_input', message: 'usage:\n  prodcaptain version [--json]' });
@@ -57,7 +57,7 @@ describe('binary lookup', () => {
     assert.doesNotMatch(message, /usage:/);
     const failing = onlyVersion(set, 'failing-prodcaptain', { kind: 'invalid_input', message: 'neither PRODCAPTAIN_HOME nor HOME is set' });
     assert.deepEqual(await locate(failing, '', root, home), { status: 'ok', binary: failing, version: 'test' });
-  });
+  }).timeout(SPAWNING_MS);
 
   it("reports a binary whose Home lacks the fields the webview reads, with the too-old fix, and takes one that has them", async () => {
     // The base revision's Home: no design_backlog, journeys without cited_by or graph, and no run groups.
@@ -82,7 +82,7 @@ describe('binary lookup', () => {
       waiting: 0,
     });
     assert.deepEqual(await locate(current, '', root, home), { status: 'ok', binary: current, version: 'test' });
-  });
+  }).timeout(SPAWNING_MS);
 
   it("finds Home too old when a journey lacks its drawing or a step its own citations (J9.6), and current when each has them", () => {
     const home = (journey: object) => ({

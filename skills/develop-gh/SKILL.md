@@ -173,11 +173,15 @@ jq -r '
 ### 6. Implement
 
 - Make the smallest sufficient code and test changes.
+- Before writing new logic, reuse what the project already has for the same job, such as a validation, a parser or a command's text.
+- When the issue reports a defect, search the whole repository for other sites with the same problem and fix each one. Never limit the search to the package, file or function the issue names.
 - Update tests with the implementation.
 - Keep test changes focused. Before adding a test, read the tests nearest the changed code and extend a suitable existing case first. Choose the smallest scope that exercises the behavior; use integration coverage when the interaction between components is itself the contract, rather than mocking one side of it.
 - Add a new mock, fixture, helper or service setup only when no existing one fits, and justify each material one in the test notes below.
 - Write tests that pass when run in parallel and in any order. Before adding one, read how the project runs its tests (job count, which groups run concurrently, the setup helpers). Keep each test's state in its own temporary directory or under a unique name, and take home, config, port and database setup from the project's helpers; never write global config or a fixed shared path. Wait on a condition, never a fixed sleep, and fix time and randomness where a result depends on them.
-- Assert observable behavior, not implementation details, and make a failure show what was expected and what was found. For a bug fix, check that the new test fails without the fix when that is practical, and say so in the test notes.
+- Assert observable behavior, not implementation details, and make a failure show what was expected and what was found.
+- Show that each new test case fails without the change it covers; one failing case per test is not enough. For a bug fix, check that the new test fails without the fix: set the fix aside (for example `git stash push -- <path>`), run the test and see each new case fail, restore the fix and see it pass, and say so in the test notes. A case that passes without the change proves nothing: fix the case. In factory mode, never set a change aside in the worktree, where an interrupted run would lose it: say in the test notes that the cases were not run without the change.
+- For each refusal or error the change adds, the test follows the recovery step it tells the operator, and checks that the refusal clears. A recovery step that leads back to the same refusal, or to a refusal by a later step, is a bug.
 - If the issue requirements are ambiguous, stop and ask before proceeding (in factory mode, see Factory Mode).
 - Meet every cited journey step and every `SEC-<n>` the change touches. Stop on an unapproved contract change (see Contract rules).
 
