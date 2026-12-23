@@ -3,12 +3,15 @@ package inception
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 
+	"prodcaptain/internal/engine/textfmt"
+	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/steps"
@@ -46,13 +49,19 @@ func (r *run) apply() (steps.Result, error) {
 	if s.ShapeSHA256 == "" {
 		return steps.Result{}, fmt.Errorf("the project shape's setup block was never checked: %s runs first", CheckShapeName)
 	}
-	block, sum, err := r.setupBlock(s)
+	block, text, err := r.setupBlock(s)
+	if err == nil && contract.SHA256(text) != s.ShapeSHA256 {
+		err = fail("the project shape "+s.Shape+" changed after its setup block was checked", "")
+	}
+	var stopped *stop
+	if errors.As(err, &stopped) {
+		// Whatever changed in the shape, or made it fail its check, the copy
+		// the check kept puts it back.
+		stopped.outcome.Next = r.resume("put back the project shape that was checked with `cp " +
+			textfmt.ShellQuote(r.shapeCopy()) + " " + textfmt.ShellQuote(r.abs(s.Shape)) + "`")
+	}
 	if err != nil {
 		return steps.Result{}, err
-	}
-	if sum != s.ShapeSHA256 {
-		return steps.Result{}, fail("the project shape "+s.Shape+" changed after its setup block was checked",
-			r.resume("restore "+s.Shape+" as the project-shape step wrote it"))
 	}
 	if origin := profile.OriginRepo(r.ctx, r.in.ProjectRoot); !strings.EqualFold(origin, s.Repo) {
 		return steps.Result{}, fail(fmt.Sprintf("origin is %q, not the profile's repository %s", origin, s.Repo),
@@ -127,7 +136,7 @@ func (r *run) apply() (steps.Result, error) {
 	if err := profile.SetGitHub(r.home, r.profile, families, have.labels[strings.ToLower(block.DocsLabel)], titles); err != nil {
 		return steps.Result{}, err
 	}
-	s.Applied = &Applied{ShapeSHA256: sum, Created: created}
+	s.Applied = &Applied{ShapeSHA256: s.ShapeSHA256, Created: created}
 	if err := r.save(s); err != nil {
 		return steps.Result{}, err
 	}

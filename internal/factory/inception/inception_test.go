@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -214,52 +216,82 @@ func TestApplyNeverDeletes(t *testing.T) {
 // crash stands for the process dying right after a write.
 type crash struct{}
 
-// P15: a run that dies right after its first label create, then resumes,
-// creates nothing twice: the resume reads what exists afresh and creates
-// only the rest.
+// P15: a run that dies right after a write, its first label create or its
+// first milestone create, then resumes, creates nothing twice: the resume
+// reads what exists afresh and creates only the rest.
 func TestCrashAfterLabelCreate(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t, profile.LifecycleInception)
-	f.started(t, shape)
-	f.gh.Once(t, "api --include --paginate repos/o/r/labels", page(`[]`))
-	f.gh.Once(t, "api --include --paginate repos/o/r/milestones", page(`[]`))
-	crashed := f
-	crashed.i.wrote = func() { panic(crash{}) }
-	func() {
-		defer func() {
-			if _, ok := recover().(crash); !ok {
-				t.Fatal("the apply did not reach its first write")
+	for name, tc := range map[string]struct {
+		at   int    // the write the process dies after: shape has 3 labels, then 2 milestones
+		last string // that write's end
+	}{
+		"label":     {1, "-- core"},
+		"milestone": {4, "title=MVP -f description=The first release"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, profile.LifecycleInception)
+			f.started(t, shape)
+			f.gh.Once(t, "api --include --paginate repos/o/r/labels", page(`[]`))
+			f.gh.Once(t, "api --include --paginate repos/o/r/milestones", page(`[]`))
+			crashed, n := f, 0
+			crashed.i.wrote = func() {
+				if n++; n == tc.at {
+					panic(crash{})
+				}
 			}
-		}()
-		crashed.call(t, ApplyName, nil)
-	}()
-	if w := f.writes(t); len(w) != 1 || !strings.HasSuffix(w[0], "-- core") {
-		t.Fatalf("before the crash: %v; want the core label's create alone", w)
-	}
-	if labels, _, _ := f.github(t); labels != nil {
-		t.Errorf("the profile was written before the setup finished: %v", labels)
-	}
+			func() {
+				defer func() {
+					if _, ok := recover().(crash); !ok {
+						t.Fatalf("the apply did not reach write %d", tc.at)
+					}
+				}()
+				crashed.call(t, ApplyName, nil)
+			}()
+			before := f.writes(t)
+			if len(before) != tc.at || !strings.HasSuffix(before[tc.at-1], tc.last) {
+				t.Fatalf("before the crash: %v; want %d writes, the last ending %q", before, tc.at, tc.last)
+			}
+			if labels, _, _ := f.github(t); labels != nil {
+				t.Errorf("the profile was written before the setup finished: %v", labels)
+			}
 
-	// The resume: GitHub has the core label now.
-	f.gh.Once(t, "api --include --paginate repos/o/r/labels", page(`[{"name":"core"}]`))
-	f.gh.Once(t, "api --include --paginate repos/o/r/milestones", page(`[]`))
-	f.gh.On(t, "api --include --paginate repos/o/r/labels", page(`[{"name":"core"},{"name":"release"},{"name":"docs"}]`))
-	f.gh.On(t, "api --include --paginate repos/o/r/milestones", page(`[{"title":"MVP"},{"title":"Later"}]`))
-	f.ok(t, ApplyName)
-	counts := map[string]int{}
-	for _, w := range f.writes(t) {
-		counts[w]++
-	}
-	for w, n := range counts {
-		if n > 1 {
-			t.Errorf("%s ran %d times", w, n)
-		}
-	}
-	if len(counts) != 5 {
-		t.Errorf("%d distinct creates: %v; want 5, one per item of the block", len(counts), counts)
-	}
-	if labels, _, _ := f.github(t); len(labels["area"]) != 1 || len(labels["type"]) != 2 {
-		t.Errorf("profile labels after the resume: %v", labels)
+			// The resume: GitHub has what the crashed run created.
+			var labels, milestones []string
+			for _, c := range f.gh.Calls(t) {
+				switch {
+				case c.Args[0] == "label":
+					labels = append(labels, `{"name":`+strconv.Quote(c.Args[len(c.Args)-1])+`}`)
+				case slices.Contains(c.Args, "POST"):
+					for _, a := range c.Args {
+						if title, ok := strings.CutPrefix(a, "title="); ok {
+							milestones = append(milestones, `{"title":`+strconv.Quote(title)+`}`)
+						}
+					}
+				}
+			}
+			f.gh.Once(t, "api --include --paginate repos/o/r/labels", page("["+strings.Join(labels, ",")+"]"))
+			f.gh.Once(t, "api --include --paginate repos/o/r/milestones", page("["+strings.Join(milestones, ",")+"]"))
+			f.gh.On(t, "api --include --paginate repos/o/r/labels", page(`[{"name":"core"},{"name":"release"},{"name":"docs"}]`))
+			f.gh.On(t, "api --include --paginate repos/o/r/milestones", page(`[{"title":"MVP"},{"title":"Later"}]`))
+			f.ok(t, ApplyName)
+			counts := map[string]int{}
+			for _, w := range f.writes(t) {
+				counts[w]++
+			}
+			for w, n := range counts {
+				if n > 1 {
+					t.Errorf("%s ran %d times", w, n)
+				}
+			}
+			if len(counts) != 5 {
+				t.Errorf("%d distinct creates: %v; want 5, one per item of the block", len(counts), counts)
+			}
+			labelsOf, _, titles := f.github(t)
+			if len(labelsOf["area"]) != 1 || len(labelsOf["type"]) != 2 || !slices.Equal(titles, []string{"Later", "MVP"}) {
+				t.Errorf("profile labels %v and milestones %v after the resume; want the block's", labelsOf, titles)
+			}
+		})
 	}
 }
 
@@ -269,11 +301,26 @@ func TestApplyRefusesAChangedShapeOrAnotherOrigin(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, profile.LifecycleInception)
 	s := f.started(t, shape)
-	writeFile(t, filepath.Join(f.worktree, filepath.FromSlash(s.Shape)), strings.Replace(shape, "MVP", "Beta", 1))
-	if res := f.call(t, ApplyName, nil); res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "changed after its setup block was checked") {
-		t.Errorf("a changed shape: %+v; want failed", res.Outcome)
+	path := filepath.Join(f.worktree, filepath.FromSlash(s.Shape))
+	// Edited, or deleted, after its check: the next action puts back the
+	// shape that was checked, from the copy the check kept.
+	for what, change := range map[string]func(){
+		"a changed shape": func() { writeFile(t, path, strings.Replace(shape, "MVP", "Beta", 1)) },
+		"a deleted shape": func() { _ = os.Remove(path) },
+	} {
+		change()
+		res := f.call(t, ApplyName, nil)
+		cmd, _, _ := strings.Cut(strings.TrimPrefix(res.Outcome.Next, "put back the project shape that was checked with `"), "`")
+		if res.Outcome.Status != steps.StatusFailed || !strings.HasPrefix(cmd, "cp ") || !strings.HasSuffix(res.Outcome.Next, "then `prodcaptain resume run-1`") {
+			t.Fatalf("%s: %+v; want failed, putting back the checked shape, then a resume", what, res.Outcome)
+		}
+		if out, err := exec.Command("sh", "-c", cmd).CombinedOutput(); err != nil { // #nosec G204 -- the step's own next action
+			t.Fatalf("%s: the next action %q: %v\n%s", what, cmd, err, out)
+		}
+		if text, _ := os.ReadFile(path); string(text) != shape {
+			t.Errorf("%s: the next action put back %q; want the checked shape", what, text)
+		}
 	}
-	writeFile(t, filepath.Join(f.worktree, filepath.FromSlash(s.Shape)), shape)
 	gittest.Git(t, f.worktree, "remote", "set-url", "origin", "https://github.com/o/other.git")
 	if res := f.call(t, ApplyName, nil); res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "not the profile's repository o/r") {
 		t.Errorf("another origin: %+v; want failed", res.Outcome)
@@ -353,7 +400,12 @@ func bare(t *testing.T) (worktree, home string, i Inception) {
 
 func check(t *testing.T, i Inception, worktree, confirmed string) steps.Outcome {
 	t.Helper()
-	in := steps.Input{StepID: "prerequisites", With: map[string]string{"confirmed": confirmed}, WorkingDir: worktree, ProjectRoot: worktree,
+	return checkWith(t, i, worktree, map[string]string{"confirmed": confirmed})
+}
+
+func checkWith(t *testing.T, i Inception, worktree string, with map[string]string) steps.Outcome {
+	t.Helper()
+	in := steps.Input{StepID: "prerequisites", With: with, WorkingDir: worktree, ProjectRoot: worktree,
 		RunDir: filepath.Join(t.TempDir(), "run-1")}
 	res, err := i.Builtins()[CheckName](context.Background(), in)
 	if err != nil {
@@ -376,19 +428,75 @@ func TestNewProjectRequiresConfirmation(t *testing.T) {
 			t.Errorf("confirmed=%q: %+v; want failed, asking for the confirmation", v, o)
 		}
 	}
+	// Nothing is recorded without the confirmation.
+	if _, err := os.Stat(filepath.Join(worktree, filepath.FromSlash(guard.SelectionRecord))); err == nil {
+		t.Errorf("a run without the confirmation recorded a greenfield selection")
+	}
 	if o := check(t, i, worktree, Confirmed); o.Status != steps.StatusOK {
 		t.Errorf("confirmed: %+v; want ok", o)
 	}
 
 	// The other prerequisites, confirmation or not: a commit, and no profile.
+	// A failed one records nothing.
 	empty := filepath.Join(t.TempDir(), "empty")
 	gittest.Git(t, "", "init", "-q", "-b", "main", empty)
 	if o := check(t, i, empty, Confirmed); o.Status != steps.StatusBlocked || !strings.Contains(o.Reason, "has no commit") || !strings.Contains(o.Next, "prodcaptain resume run-1") {
 		t.Errorf("no commit: %+v; want blocked, naming it", o)
 	}
+	if _, err := os.Stat(filepath.Join(empty, ".factory")); err == nil {
+		t.Errorf("a blocked check wrote under .factory/")
+	}
 	writeFile(t, filepath.Join(home, "projects", "demo.json"), fmt.Sprintf(demoProfile, worktree, profile.LifecycleActive))
 	if o := check(t, i, worktree, Confirmed); o.Status != steps.StatusBlocked || !strings.Contains(o.Reason, "the profile demo names the checkout") {
 		t.Errorf("a profile: %+v; want blocked, naming it", o)
+	}
+}
+
+// J8.1, J5: a New project run that stops after profile.init and before
+// inception.start, such as at pin.verify, whose next action is to abandon it
+// and run it again, leaves a profile New project still takes. inception.check
+// recorded the greenfield selection for it before profile.init wrote it, so
+// project.new and inception.check pass for the rerun, and the record shows
+// as no change. A profile at inception with no record is still refused.
+func TestStoppedNewProjectRunsAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	worktree, home, i := bare(t)
+	if o := checkWith(t, i, worktree, map[string]string{"confirmed": Confirmed, "id": "demo"}); o.Status != steps.StatusOK {
+		t.Fatalf("the first run's check: %+v; want ok", o)
+	}
+	if _, _, err := profile.Init(ctx, home, worktree, profile.InitOptions{ID: "demo"}); err != nil {
+		t.Fatal(err)
+	}
+	// The run stops here. Its rerun checks the prerequisites again.
+	if _, problems := guard.NewProject(ctx, home, worktree); len(problems) > 0 {
+		t.Errorf("project.new refuses the stopped run's profile: %+v", problems)
+	}
+	if o := check(t, i, worktree, Confirmed); o.Status != steps.StatusOK {
+		t.Errorf("the rerun's check: %+v; want ok", o)
+	}
+	if status := gittest.Git(t, worktree, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Errorf("the selection shows as a change: %q", status)
+	}
+
+	// Without the record, the profile is refused, pointing to onboarding.
+	if err := os.Remove(filepath.Join(worktree, filepath.FromSlash(guard.SelectionRecord))); err != nil {
+		t.Fatal(err)
+	}
+	if o := check(t, i, worktree, Confirmed); o.Status != steps.StatusBlocked || !strings.Contains(o.Next, "Onboard existing project") {
+		t.Errorf("an inception profile with no record: %+v; want blocked, pointing to onboarding", o)
+	}
+
+	// With no id, the record is for the id profile.init gives the checkout.
+	other, otherHome, j := bare(t)
+	if o := check(t, j, other, Confirmed); o.Status != steps.StatusOK {
+		t.Fatalf("check: %+v", o)
+	}
+	if _, _, err := profile.Init(ctx, otherHome, other, profile.InitOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, problems := guard.NewProject(ctx, otherHome, other); len(problems) > 0 {
+		t.Errorf("project.new refuses the stopped run's profile under its default id: %+v", problems)
 	}
 }
 

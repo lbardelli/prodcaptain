@@ -63,6 +63,9 @@ const Confirmed = "confirmed"
 const (
 	Dir       = "inception"
 	StateFile = "state.json"
+	// ShapeCopy is the project shape inception.check_shape checked, kept in
+	// the run's inception folder.
+	ShapeCopy = "shape.md"
 )
 
 // The folders the profile may set, and their defaults.
@@ -182,7 +185,9 @@ func (i Inception) now() time.Time {
 // no product is built and there is no delivery history. Missing contract
 // documents never decide it. A prerequisite that fails blocks the run, with
 // its fix, and a resume checks again; a missing confirmation fails it, for a
-// new run, since a resume keeps the launch form's values.
+// new run, since a resume keeps the launch form's values. Once both hold, and
+// no profile names the checkout yet, it records the greenfield selection for
+// the profile profile.init writes next, with.id or else profile.DefaultID's.
 func (i Inception) check(ctx context.Context, in steps.Input) (steps.Result, error) {
 	dir := in.ProjectRoot
 	if dir == "" {
@@ -214,6 +219,27 @@ func (i Inception) check(ctx context.Context, in steps.Input) (steps.Result, err
 			next = "end this run with `prodcaptain abandon " + id + "`, then " + next
 		}
 		return steps.Result{Outcome: steps.Failed("New project needs the operator's confirmation that no product is built and there is no delivery history", next)}, nil
+	}
+	// The selection is recorded now, before profile.init writes the profile:
+	// a run that stops anywhere after it leaves a profile project.new still
+	// takes, so a rerun or a new run continues this inception.
+	if _, err := profile.ForWorktree(home, top); errors.Is(err, fs.ErrNotExist) {
+		id := in.With["id"]
+		if id == "" {
+			id = profile.DefaultID(top)
+		}
+		head, err := gitx.Repo{Dir: top, Env: i.Env}.Run(ctx, "rev-parse", "--verify", "HEAD^{commit}")
+		if err != nil {
+			return steps.Result{}, err
+		}
+		// An id profile.init refuses fails there, with its fix.
+		if profile.ValidID(id) {
+			if err := writeSelection(ctx, i.Env, top, id, strings.TrimSpace(head), in.RunID(), i.now()); err != nil {
+				return steps.Result{}, err
+			}
+		}
+	} else if err != nil {
+		return steps.Result{}, err
 	}
 	out := map[string]string{"worktree": top}
 	return steps.Result{Outcome: steps.OK(), Output: out, Captures: out}, nil
@@ -428,32 +454,13 @@ func (r *run) free(base, ext string) string {
 
 // recordSelection records the operator's greenfield selection, which the launch form
 // confirmed, for the profile and this worktree from the inception's base,
-// unless the record there already passes the guard.
+// unless the record there already passes the guard: inception.check wrote it
+// before profile.init, or an earlier run of this inception did.
 func (r *run) recordSelection(s State) error {
 	if guard.Greenfield(r.ctx, r.in.ProjectRoot, r.profile.Path) == nil {
 		return nil
 	}
-	top, err := r.git().Run(r.ctx, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return err
-	}
-	if err := r.ignoreFactoryDir(); err != nil {
-		return err
-	}
-	record := map[string]string{
-		"profile_id": s.ProfileID, "worktree": strings.TrimSpace(top), "starting_commit": s.BaseGitSHA, "mode": "greenfield",
-		"approver":   "the operator, in the New project launch form of run " + r.in.RunID(),
-		"decided_at": r.now().UTC().Format(time.RFC3339),
-	}
-	data, err := json.MarshalIndent(record, "", "  ")
-	if err != nil {
-		return err
-	}
-	path := r.abs(guard.SelectionRecord)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { // #nosec G301 -- a folder of the project
-		return err
-	}
-	if err := stateio.WriteFileDurable(path, append(data, '\n')); err != nil {
+	if err := writeSelection(r.ctx, r.Env, r.in.ProjectRoot, s.ProfileID, s.BaseGitSHA, r.in.RunID(), r.now()); err != nil {
 		return err
 	}
 	if err := guard.Greenfield(r.ctx, r.in.ProjectRoot, r.profile.Path); err != nil {
@@ -462,15 +469,43 @@ func (r *run) recordSelection(s State) error {
 	return nil
 }
 
+// writeSelection writes the greenfield selection record of the checkout at
+// root for the profile id, from the starting commit, as the operator's
+// confirmation in the launch form of the run runID, after ignoreFactoryDir.
+func writeSelection(ctx context.Context, env []string, root, id, startingCommit, runID string, now time.Time) error {
+	repo := gitx.Repo{Dir: root, Env: env}
+	top, err := repo.Run(ctx, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return err
+	}
+	if err := ignoreFactoryDir(ctx, repo); err != nil {
+		return err
+	}
+	record := map[string]string{
+		"profile_id": id, "worktree": strings.TrimSpace(top), "starting_commit": startingCommit, "mode": "greenfield",
+		"approver":   "the operator, in the New project launch form of run " + runID,
+		"decided_at": now.UTC().Format(time.RFC3339),
+	}
+	data, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(root, filepath.FromSlash(guard.SelectionRecord))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { // #nosec G301 -- a folder of the project
+		return err
+	}
+	return stateio.WriteFileDurable(path, append(data, '\n'))
+}
+
 // ignoreFactoryDir has git ignore .factory/, where the selection record is,
 // through the repository's info/exclude, so it never shows as a change.
-func (r *run) ignoreFactoryDir() error {
-	ignored := exec.CommandContext(r.ctx, "git", "check-ignore", "-q", "--no-index", ".factory/") // #nosec G204 -- fixed arguments
-	ignored.Dir = r.in.ProjectRoot
+func ignoreFactoryDir(ctx context.Context, repo gitx.Repo) error {
+	ignored := exec.CommandContext(ctx, "git", "check-ignore", "-q", "--no-index", ".factory/") // #nosec G204 -- fixed arguments
+	ignored.Dir = repo.Dir
 	if ignored.Run() == nil {
 		return nil
 	}
-	common, err := r.git().Run(r.ctx, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	common, err := repo.Run(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return err
 	}
@@ -539,10 +574,16 @@ func (r *run) checkShape() (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
-	block, sum, err := r.setupBlock(s)
+	block, text, err := r.setupBlock(s)
 	if err != nil {
 		return steps.Result{}, err
 	}
+	// The checked bytes, kept in the run folder, are what a changed project
+	// shape is restored from before inception.apply.
+	if err := stateio.WriteFileDurable(r.shapeCopy(), text); err != nil {
+		return steps.Result{}, err
+	}
+	sum := contract.SHA256(text)
 	s.ShapeSHA256 = sum
 	if err := r.save(s); err != nil {
 		return steps.Result{}, err
@@ -577,40 +618,44 @@ type Setup struct {
 	Milestones []Milestone `json:"milestones"`
 }
 
+// shapeCopy is where inception.check_shape keeps the project shape it
+// checked, in the run folder.
+func (r *run) shapeCopy() string { return filepath.Join(r.in.RunDir, Dir, ShapeCopy) }
+
 // setupBlock reads and checks the project shape's setup block, and gives the
-// output's sha256.
-func (r *run) setupBlock(s State) (Setup, string, error) {
+// output's bytes.
+func (r *run) setupBlock(s State) (Setup, []byte, error) {
 	text, err := os.ReadFile(r.abs(s.Shape)) // #nosec G304 -- a worktree file
 	if errors.Is(err, fs.ErrNotExist) {
-		return Setup{}, "", fail("there is no project shape at "+s.Shape, r.resume("write the project shape, ending with its setup block, to "+s.Shape))
+		return Setup{}, nil, fail("there is no project shape at "+s.Shape, r.resume("write the project shape, ending with its setup block, to "+s.Shape))
 	}
 	if err != nil {
-		return Setup{}, "", err
+		return Setup{}, nil, err
 	}
 	fix := func(what string) string {
 		return r.resume("fix the setup block at the end of " + s.Shape + ": " + what)
 	}
 	data, ok := lastJSONBlock(string(text))
 	if !ok {
-		return Setup{}, "", fail("the project shape "+s.Shape+" has no setup block", fix("end the output with one fenced json block"))
+		return Setup{}, nil, fail("the project shape "+s.Shape+" has no setup block", fix("end the output with one fenced json block"))
 	}
 	if err := schema.Validate(nil, "project-shape-setup", []byte(data)); err != nil {
-		return Setup{}, "", fail("the setup block in "+s.Shape+" is not valid: "+err.Error(), fix("correct each field the error names"))
+		return Setup{}, nil, fail("the setup block in "+s.Shape+" is not valid: "+err.Error(), fix("correct each field the error names"))
 	}
 	var b Setup
 	if err := json.Unmarshal([]byte(data), &b); err != nil {
-		return Setup{}, "", err
+		return Setup{}, nil, err
 	}
 	repo := b.Repo.Owner + "/" + b.Repo.Name
 	switch {
 	case !strings.EqualFold(repo, s.Repo):
-		return Setup{}, "", fail(fmt.Sprintf("the setup block names the repository %s, not the profile's %s", repo, s.Repo), fix("name "+s.Repo+" in its repo"))
+		return Setup{}, nil, fail(fmt.Sprintf("the setup block names the repository %s, not the profile's %s", repo, s.Repo), fix("name "+s.Repo+" in its repo"))
 	case b.Repo.BaseBranch != s.BaseBranch:
-		return Setup{}, "", fail(fmt.Sprintf("the setup block names the base branch %s, not the profile's %s", b.Repo.BaseBranch, s.BaseBranch), fix("name "+s.BaseBranch+" as its base_branch"))
+		return Setup{}, nil, fail(fmt.Sprintf("the setup block names the base branch %s, not the profile's %s", b.Repo.BaseBranch, s.BaseBranch), fix("name "+s.BaseBranch+" as its base_branch"))
 	case !slices.ContainsFunc(b.Labels, func(l Label) bool { return strings.EqualFold(l.Name, publish.ReleaseLabel) }):
-		return Setup{}, "", fail("the setup block has no "+publish.ReleaseLabel+" label, which each plan's release-readiness issue carries", fix("add the "+publish.ReleaseLabel+" label"))
+		return Setup{}, nil, fail("the setup block has no "+publish.ReleaseLabel+" label, which each plan's release-readiness issue carries", fix("add the "+publish.ReleaseLabel+" label"))
 	}
-	return b, contract.SHA256(text), nil
+	return b, text, nil
 }
 
 // lastJSONBlock is the content of the last fenced ```json block of text.

@@ -35,6 +35,7 @@ steps:
     builtin: inception.check
     with:
       confirmed: "{{nothing_built_yet}}"
+      id: "{{id}}"
 
   # J8.2: the profile, at lifecycle inception (J1).
   - id: profile
