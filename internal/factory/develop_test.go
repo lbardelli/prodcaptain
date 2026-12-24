@@ -98,8 +98,14 @@ if ! printf '%%s\n' "$args" | grep -qx -- -p; then
   session=$(printf '%%s\n' "$args" | sed -n '/^--session-id$/{n;p;}')
   store=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/stub
   mkdir -p "$store"
+  # As Claude does, the turn's usage has every token field, and the status
+  # line reports the same usage: the runner's wait for the final report then
+  # ends at once, not after its 3 s timeout.
+  usage='{"input_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1}'
   printf '%%s\n' '{"type":"user","promptId":"prompt","message":{"content":"work"}}' \
-    '{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"id":"m1","model":"opus","content":[],"usage":{"input_tokens":1,"output_tokens":1}}}' >> "$store/$session.jsonl"
+    '{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"id":"m1","model":"opus","content":[],"usage":'"$usage"'}}' >> "$store/$session.jsonl"
+  line=$(printf '%%s\n' "$args" | sed -n '/^--settings$/{n;p;}' | sed -n 's/.*"statusLine":{[^}]*"command":"\([^"]*\)".*/\1/p')
+  [ -z "$line" ] || printf '%%s' '{"session_id":"'"$session"'","context_window":{"current_usage":'"$usage"'}}' | eval "$line" >/dev/null
   complete=$(printf '%%s\n' "$args" | sed -n 's/.*You MUST run the absolute path command .\(.*\). with your shell tool.*/\1/p')
   eval "$complete" && eval "${complete%% step complete} internal turn-committed"
   exit
