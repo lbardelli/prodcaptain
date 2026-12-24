@@ -48,13 +48,16 @@ export interface VsCodeApi {
 /**
  * What the panel keeps while it is hidden or shows another screen: its
  * route, and the values typed in Start a run's forms, by workflow, so a
- * goal is not lost (issue 189). A run that starts drops its workflow's values.
+ * goal is not lost (issue 189). A run that starts drops its workflow's values,
+ * even when its outcome comes after the panel loads again.
  */
 export interface ViewState {
   route: Route;
   drafts?: Record<string, Record<string, string>>;
   /** The hand-off each workflow's form last opened with, as JSON: it fills the form once. */
   handoffs?: Record<string, string>;
+  /** The workflow of each run start sent and not yet answered, by action id. */
+  starts?: Record<string, string>;
 }
 
 /** What the shim posts to the sidebar: the latest Home, or why there is none. */

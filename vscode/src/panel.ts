@@ -124,6 +124,12 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
   private readonly starting = new Set<string>();
   /** Every message posted, for the tests' and the output channel's sake. */
   readonly posted: PanelMessage[] = [];
+  /**
+   * The outcomes of actions that VS Code did not deliver: it drops a message
+   * to a hidden webview that keeps no context. They are posted again once the
+   * webview loads, so a run start it sent still drops its values (issue 189).
+   */
+  private undelivered: PanelMessage[] = [];
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -216,9 +222,15 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
       throw e;
     }
     switch (msg.type) {
-      case 'ready':
+      case 'ready': {
         await this.sendSnapshot();
+        const outcomes = this.undelivered;
+        this.undelivered = [];
+        for (const m of outcomes) {
+          await this.post(m);
+        }
         return;
+      }
       case 'navigate':
         this.route = msg.route;
         await this.sendSnapshot();
@@ -359,6 +371,12 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     if (this.posted.length > 100) {
       this.posted.shift();
     }
-    await this.panel?.webview.postMessage(m);
+    const delivered = await this.panel?.webview.postMessage(m);
+    if (delivered === false && (m.type === 'result' || m.type === 'refused' || m.type === 'failed') && m.id !== undefined) {
+      this.undelivered.push(m);
+      if (this.undelivered.length > 100) {
+        this.undelivered.shift();
+      }
+    }
   }
 }

@@ -56,8 +56,9 @@ export function App({ api }: { api: VsCodeApi }) {
   const drafts = useRef<Record<string, Record<string, string>>>(kept.current?.drafts ?? {});
   // The hand-off each workflow's form last opened with, so it fills the form once.
   const handoffs = useRef<Record<string, string>>(kept.current?.handoffs ?? {});
-  // The workflow of each run start sent, by action id: a start drops its values.
-  const starts = useRef(new Map<number, string>());
+  // The workflow of each run start sent and not yet answered, by action id:
+  // a start drops its values, even when its outcome comes after a reload.
+  const starts = useRef(new Map<number, string>(Object.entries(kept.current?.starts ?? {}).map(([id, workflow]) => [Number(id), workflow])));
   // The form waiting for a file's text, by parameter.
   const choosing = useRef(new Map<string, (r: FileResult) => void>());
   const keep = (route?: Route) => {
@@ -67,6 +68,7 @@ export function App({ api }: { api: VsCodeApi }) {
         route: at,
         ...(Object.keys(drafts.current).length > 0 ? { drafts: drafts.current } : {}),
         ...(Object.keys(handoffs.current).length > 0 ? { handoffs: handoffs.current } : {}),
+        ...(starts.current.size > 0 ? { starts: Object.fromEntries(starts.current) } : {}),
       };
       api.setState(kept.current);
     }
@@ -102,14 +104,17 @@ export function App({ api }: { api: VsCodeApi }) {
         case 'result':
           setNotice(m.envelope.error ? errorText(m.envelope) : '');
           answered(m.id, !m.envelope.error);
-          if (m.id !== undefined && !m.envelope.error && starts.current.has(m.id)) {
-            // A run that started drops its values and its hand-off, so the
-            // next hand-off for that workflow prefills the form again.
+          if (m.id !== undefined && starts.current.has(m.id)) {
             const started = starts.current.get(m.id)!;
-            const { [started]: _draft, ...rest } = drafts.current;
-            const { [started]: _handoff, ...others } = handoffs.current;
-            drafts.current = rest;
-            handoffs.current = others;
+            starts.current.delete(m.id);
+            if (!m.envelope.error) {
+              // A run that started drops its values and its hand-off, so the
+              // next hand-off for that workflow prefills the form again.
+              const { [started]: _draft, ...rest } = drafts.current;
+              const { [started]: _handoff, ...others } = handoffs.current;
+              drafts.current = rest;
+              handoffs.current = others;
+            }
             keep();
           }
           break;
@@ -117,6 +122,10 @@ export function App({ api }: { api: VsCodeApi }) {
         case 'failed':
           setNotice(m.message);
           answered(m.id, false);
+          // A start that was refused or failed keeps its values.
+          if (m.id !== undefined && starts.current.delete(m.id)) {
+            keep();
+          }
           break;
       }
     };
@@ -141,6 +150,7 @@ export function App({ api }: { api: VsCodeApi }) {
     const id = ++lastId.current;
     if (argv[0] === 'run' && argv[1] !== undefined) {
       starts.current.set(id, argv[1]);
+      keep();
     }
     api.postMessage({ type: 'action', argv, ...(params ? { params } : {}), id, ...(folder ? { folder } : {}) });
     return id;

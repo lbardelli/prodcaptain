@@ -391,6 +391,51 @@ describe('extension against a real prodcaptain', function () {
     );
   });
 
+  it('posts again, once the webview is ready, an outcome VS Code did not deliver to the hidden panel (#189)', async () => {
+    const p = new PanelManager(vscode.Uri.file(process.cwd()), {
+      read: () => Promise.resolve({ v: 1, result: {} }),
+      act: () => Promise.resolve({ v: 1, run_id: 'r9', result: { workflow: 'feature-intake' } }),
+      log: () => undefined,
+    });
+    // VS Code's postMessage resolves false for a hidden webview that keeps no context.
+    let live = true;
+    const delivered: PanelMessage[] = [];
+    const fake = {
+      webview: {
+        options: {},
+        html: '',
+        cspSource: 'test',
+        asWebviewUri: (u: vscode.Uri) => u,
+        onDidReceiveMessage: () => ({ dispose: () => undefined }),
+        postMessage: (m: PanelMessage) => {
+          if (live) {
+            delivered.push(m);
+          }
+          return Promise.resolve(live);
+        },
+      },
+      onDidDispose: () => ({ dispose: () => undefined }),
+      dispose: () => undefined,
+    };
+    await p.deserializeWebviewPanel(fake as unknown as vscode.WebviewPanel, { route: { screen: 'start', workflow: 'feature-intake' } });
+    live = false;
+    await p.handleMessage({ type: 'action', argv: ['run', 'feature-intake'], params: { goal: 'A goal' }, id: 7 });
+    assert.equal(delivered.length, 0, 'nothing reaches the hidden webview');
+    live = true;
+    await p.handleMessage({ type: 'ready' });
+    assert.deepEqual(
+      delivered.map((m) => [m.type, 'id' in m ? m.id : undefined]),
+      [
+        ['snapshot', undefined],
+        ['result', 7],
+      ],
+      'the snapshot, then the outcome it missed',
+    );
+    // Posted once: the next load does not get it again.
+    await p.handleMessage({ type: 'ready' });
+    assert.equal(delivered.filter((m) => m.type === 'result').length, 1);
+  });
+
   /**
    * Shows rows as the latest Home, once no read is running: the run
    * commands act only on what the latest Home allows. Restores the real

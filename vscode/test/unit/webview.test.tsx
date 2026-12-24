@@ -722,6 +722,42 @@ describe('webview', function () {
       assert.equal(actions(m).at(-1)?.params?.goal, 'Handed on', 'Start sends the hand-off again');
     });
 
+    it('drops a started run\'s values when its outcome comes after the panel loads again (#189)', () => {
+      const home = fixture('home');
+      const start = (values?: Record<string, string>) =>
+        deliver({ type: 'snapshot', route: { screen: 'start', workflow: 'feature-intake', ...(values ? { values } : {}) }, envelope: home });
+      const goal = (m: Mounted) => (m.container.querySelector('.workflow-form[data-workflow="feature-intake"] textarea[name="goal"]') as HTMLTextAreaElement).value;
+      let m = mount();
+      start({ goal: 'Handed on' });
+      typeText(m.container.querySelector('textarea[name="goal"]') as HTMLTextAreaElement, 'Handed on, edited');
+      submit(m.container.querySelector('.workflow-form[data-workflow="feature-intake"] form')!);
+      const id = lastActionId(m);
+      // VS Code hides the panel before the run returns: the webview loads
+      // again from its kept state, and the shim posts the outcome once it is ready.
+      const kept = m.states.at(-1);
+      unmount(m);
+      m = mount('panel', kept);
+      start({ goal: 'Handed on' });
+      deliver({ type: 'result', envelope: { v: 1, run_id: 'r9', result: { workflow: 'feature-intake' } }, id });
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: home });
+      start();
+      assert.equal(goal(m), '', 'the started run\'s values are dropped');
+      start({ goal: 'Handed on' });
+      assert.equal(goal(m), 'Handed on', 'the same hand-off prefills again');
+      // A start that fails keeps what was typed, after a reload as well.
+      typeText(m.container.querySelector('textarea[name="goal"]') as HTMLTextAreaElement, 'Kept');
+      submit(m.container.querySelector('.workflow-form[data-workflow="feature-intake"] form')!);
+      const failed = lastActionId(m);
+      const again = m.states.at(-1);
+      unmount(m);
+      m = mount('panel', again);
+      deliver({ type: 'failed', message: 'prodcaptain stopped', id: failed });
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: home });
+      start();
+      assert.equal(goal(m), 'Kept', 'a failed start keeps its values');
+      assert.equal(m.states.at(-1)?.starts, undefined, 'no start is left waiting');
+    });
+
     it('asks which folder a setup workflow sets up in a multi-root workspace, and runs it in the one chosen', () => {
       const env = fixture('home-no-profile');
       const view = env.result as HomeView;
