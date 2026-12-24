@@ -717,8 +717,8 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 		}
 		status := d.prodcaptain(t, "status", r.ID)
 		if _, after, _ := strings.Cut(status, "\n  next: "); !strings.HasPrefix(after, "Merge the contracts' pull request, at https://github.com/o/r/pull/12.") ||
-			!strings.Contains(status, "waits for the contracts to be saved: Merge the contracts' pull request first.") {
-			t.Errorf("prodcaptain status on main before the merge, with %s:\n%s\nwant the pull request first, and Develop issue waiting for it", where, status)
+			!strings.Contains(status, "waits for the contracts to be saved: Merge the contracts' pull request first.") || strings.Contains(status, "Set up contracts") {
+			t.Errorf("prodcaptain status on main before the merge, with %s:\n%s\nwant the pull request first, Develop issue waiting for it, and no setup drafting the documents again", where, status)
 		}
 	}
 
