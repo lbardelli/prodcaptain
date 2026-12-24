@@ -276,7 +276,9 @@ func (s *State) Apply(a form.Answer) error {
 		return nil
 	case form.ActionRemove:
 		// The operator takes an item out of the draft (#192); the same
-		// slot, or the one it empties, is asked next.
+		// slot, or the one it empties, is asked next. At the review the
+		// review is asked again, and a slot it empties is left open at
+		// Done.
 		if s.Converting() {
 			s.Notice = "nothing can be removed before the conversion is confirmed."
 			return nil

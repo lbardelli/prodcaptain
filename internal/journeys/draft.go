@@ -412,7 +412,8 @@ func (d *Draft) Restore(prev Draft) Draft {
 // decision (J<n>.d<i>) or a failure (J<n>.f<i>), counted from 1. Each
 // persona, journey and step ID it takes out is retired, never given again
 // (J9.5), and the open questions about what it took out go too. A slot it
-// empties is asked again.
+// empties is asked again; at the review, which is asked again instead, it
+// becomes an open question at Done.
 func (d *Draft) Remove(id string) error {
 	var gone, slots []string
 	dropJourney := func(j Journey) {

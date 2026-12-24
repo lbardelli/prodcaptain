@@ -692,6 +692,34 @@ func TestReviewBeforeFinishing(t *testing.T) {
 		t.Errorf("Add it: journeys %+v, reviewing %v; want journey No thanks added, and its questions next", j, one.s.Reviewing)
 	}
 
+	// Remove at the review asks the review again; the question it empties
+	// is left open at Done. Skip at the review goes back to the questions,
+	// and Skip at the unclear question adds nothing.
+	rm := newAsker(t)
+	rm.answer("Owner")
+	rm.answer("Add an item")
+	rm.answer("A friend asks")
+	rm.answer(OptionDone)
+	if got := rm.reply(form.ActionRemove, "J1.trigger"); got.Kind != KindReview || rm.s.Draft.Journeys[0].Trigger != nil {
+		t.Errorf("Remove J1.trigger at the review: next %s, trigger %v; want the review again, and no trigger", got.Key(), rm.s.Draft.Journeys[0].Trigger)
+	}
+	if got := rm.reply(form.ActionSkip, ""); got.Kind == KindReview || got.Kind == KindUnclear || len(rm.s.Draft.Journeys) != 1 {
+		t.Errorf("Skip at the review: next %s, journeys %d; want the questions again, and no journey added", got.Key(), len(rm.s.Draft.Journeys))
+	}
+	rm.answer(OptionDone)
+	if got := rm.answer("No thanks"); got.Kind != KindUnclear {
+		t.Fatalf("No thanks at the review: next %s; want the unclear question", got.Key())
+	}
+	if got := rm.reply(form.ActionSkip, ""); got.Kind != KindReview || rm.s.Pending != nil || len(rm.s.Draft.Journeys) != 1 {
+		t.Errorf("Skip at the unclear question: next %s, pending %+v, journeys %d; want the review, nothing held or added", got.Key(), rm.s.Pending, len(rm.s.Draft.Journeys))
+	}
+	rm.answer(OptionDone)
+	d2 := rm.s.Draft.clone()
+	d2.Close()
+	if !rm.s.Done || !slices.ContainsFunc(d2.OpenQuestions, func(q OpenQuestion) bool { return q.Slot == "trigger:J1" }) {
+		t.Errorf("Done after removing J1.trigger: done %v, open %+v; want trigger:J1 open", rm.s.Done, d2.OpenQuestions)
+	}
+
 	// Don't know at the review adds no journey: it finishes as Done does,
 	// what no journey covers left open (J9.4).
 	dk := newAsker(t)
