@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"prodcaptain/internal/engine/ask"
 	"prodcaptain/internal/engine/interactive"
@@ -260,6 +261,40 @@ func TestChangeOutlivesAFailedTurn(t *testing.T) {
 	}
 	if rec, _ := ask.Load(dir, "plan"); rec.Change != "" {
 		t.Errorf("after a turn that ended well with the change, the record keeps it: %q", rec.Change)
+	}
+}
+
+// R4-1: a turn whose session can't be found, here a new Codex session whose
+// CLI reports no thread, leaves no session or pause, like any turn that
+// fails: the next turn starts the step over, so the failed turn's handoff
+// is not kept, and is still told the change the operator asked for.
+func TestTurnWithNoSessionStartsTheStepOver(t *testing.T) {
+	dir := t.TempDir()
+	// The reply was made on Claude; the step now runs on Codex, so the turn
+	// starts a new session that only the CLI can name.
+	pendingReply(t, dir, "claude", ask.ActionChange)
+	step := model.Step{ID: "plan", CLI: "codex", Mode: model.ModeInteractive, Prompt: "Plan it.", Session: model.SessionNew}
+	stream := `{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"Planned."}}` + "\n" +
+		`{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}` + "\n"
+	runner := &mockRunner{results: []ProcessResult{{ExitCode: 0, Stdout: stream}}}
+	if outcome, _ := ExecuteAgentStep(&step, boxCtx(dir), runner, &mockLogger{}); outcome != OutcomeFailed {
+		t.Fatalf("a turn with no session: %q; want failed", outcome)
+	}
+	rec, err := ask.Load(dir, "plan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Pause != nil || rec.Session != "" || rec.Change != "Name the risks." {
+		t.Errorf("after a turn with no session the record = %+v; want no pause or session, and the change kept", rec)
+	}
+	turn, _, handled := beginBox(boxCtx(dir), &step, "", time.Now(), &mockLogger{})
+	if handled || turn.goesOn() {
+		t.Errorf("the next turn: handled %v, goes on %v; want a turn that starts the step over", handled, !handled && turn.goesOn())
+	}
+	if !handled {
+		if prompt := turn.prompt("Plan it.", "codex"); !strings.Contains(prompt, "Name the risks.") {
+			t.Errorf("the next turn's prompt = %q; want the change", prompt)
+		}
 	}
 }
 

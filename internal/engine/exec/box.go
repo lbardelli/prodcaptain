@@ -213,7 +213,9 @@ func (t *boxTurn) end(cliName, sessionID string, inv *AgentInvocationResult, run
 	}
 	if r.Session == "" {
 		// A session that can't be found can't be continued: the step goes
-		// on in a new one with the answers so far.
+		// on in a new one with the answers so far, and the change asked
+		// for, if any.
+		t.drop()
 		return false, errors.Join(errors.New("the agent's session could not be found, so its turn can't be continued"), ask.Save(t.runDir, r))
 	}
 	if asked != nil {
