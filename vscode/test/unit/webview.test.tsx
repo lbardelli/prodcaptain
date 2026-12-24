@@ -709,6 +709,11 @@ describe('webview', function () {
       deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: home });
       start(m);
       assert.equal(goal(m), '', 'a run that started drops its values');
+      // A run that started also drops its hand-off: the same hand-off, followed again, prefills.
+      start(m, { goal: 'Handed on' });
+      assert.equal(goal(m), 'Handed on', 'the same hand-off, after its run started');
+      submit(m.container.querySelector('.workflow-form[data-workflow="feature-intake"] form')!);
+      assert.equal(actions(m).at(-1)?.params?.goal, 'Handed on', 'Start sends the hand-off again');
     });
 
     it('asks which folder a setup workflow sets up in a multi-root workspace, and runs it in the one chosen', () => {

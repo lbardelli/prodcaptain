@@ -103,8 +103,13 @@ export function App({ api }: { api: VsCodeApi }) {
           setNotice(m.envelope.error ? errorText(m.envelope) : '');
           answered(m.id, !m.envelope.error);
           if (m.id !== undefined && !m.envelope.error && starts.current.has(m.id)) {
-            const { [starts.current.get(m.id)!]: _started, ...rest } = drafts.current;
+            // A run that started drops its values and its hand-off, so the
+            // next hand-off for that workflow prefills the form again.
+            const started = starts.current.get(m.id)!;
+            const { [started]: _draft, ...rest } = drafts.current;
+            const { [started]: _handoff, ...others } = handoffs.current;
             drafts.current = rest;
+            handoffs.current = others;
             keep();
           }
           break;
