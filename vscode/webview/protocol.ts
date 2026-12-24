@@ -146,6 +146,9 @@ export type GateScreen = 'journeys' | 'contracts' | 'run';
 /** The journeys of the project's user_journey document, as Home gives them (J9.6, J9.7). */
 export interface HomeJourneys {
   document?: string;
+  /** The project that holds the document, and its checkout, when it isn't this one (issue 182). */
+  project?: string;
+  worktree?: string;
   /** Why there are no journeys to show, or why the document was read only in part. */
   problem?: string;
   /** True when journeys.json renders to exactly the document: the graphs then have triggers, decisions, failures and success. */

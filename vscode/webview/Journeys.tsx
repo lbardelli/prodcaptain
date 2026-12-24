@@ -72,7 +72,12 @@ export function JourneysScreen({ view, send: post, host }: { view: HomeView; sen
           ) : null}
         </div>
       </header>
-      {journeys.approval ? <ApprovalBar journeys={journeys} pending={pending} send={send} navigate={navigate} /> : null}
+      {journeys.project ? (
+        <p className="journeys-source quiet">
+          These journeys are the contracts of <strong>{journeys.project}</strong>, the project this one takes its contracts from: they change, and are approved, there.
+        </p>
+      ) : null}
+      {journeys.approval ? <ApprovalBar journeys={journeys} pending={pending} send={send} navigate={navigate} openProject={host.openProject} /> : null}
       <div className="page">
         {view.journey_drift ? (
           <section className="card setup-problem drift" role="status">
@@ -92,7 +97,7 @@ export function JourneysScreen({ view, send: post, host }: { view: HomeView; sen
  * run on the journeys document, which then opens here; a run already waiting at a gate opens on the
  * screen Go names. Amber only when it is the operator's turn: a main action.
  */
-function ApprovalBar({ journeys, pending, send, navigate }: { journeys: HomeJourneys; pending: boolean; send: Send; navigate: Navigate }) {
+function ApprovalBar({ journeys, pending, send, navigate, openProject }: { journeys: HomeJourneys; pending: boolean; send: Send; navigate: Navigate; openProject: Host['openProject'] }) {
   const approval = journeys.approval!;
   const main = approval.main;
   const next: NextStep = {
@@ -101,7 +106,8 @@ function ApprovalBar({ journeys, pending, send, navigate }: { journeys: HomeJour
     tone: main ? 'attention' : approval.state === 'approved' ? 'done' : 'stopped',
     ...(main ? { main: { id: main.id, label: main.label, short: main.label } } : {}),
   };
-  const onMain = () => contractsMain(main, send, navigate);
+  // In a linked project, the review opens the project that holds the journeys.
+  const onMain = () => contractsMain(main, send, navigate, openProject);
   return (
     <div className={`journeys-approval approval-${approval.state}`} data-approval={approval.state}>
       <NextStepBar next={next} onMain={onMain} mainDisabled={pending && !!main?.argv} />

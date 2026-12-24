@@ -290,16 +290,49 @@ esac
 		t.Fatalf("brief %v, research %v; want one each before the block", brief, research)
 	}
 
+	// Linked instead, to the project that holds the contracts, the run is
+	// offered planning it there with its goal, not Resume, which would run
+	// the update again only to be refused here (R2-2).
+	holder := t.TempDir()
+	hw, _ := json.Marshal(holder)
+	write(t, filepath.Join(home, "projects", "design.json"), `{"version": 1, "id": "design", "worktree": `+string(hw)+`, "lifecycle": "active",
+  "context": {"docs": [{"role": "user_journey", "path": "docs/journeys.md"}]}, "github": {"repo": "o/design", "base_branch": "main"}}`, 0o600)
+	setContracts := func(docs []profile.Doc, link string) {
+		t.Helper()
+		p, err := profile.Load(home, "demo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := profile.SetContracts(home, p, docs, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setContracts(nil, "design")
+	var screen struct {
+		Result struct {
+			NextStep struct {
+				Main struct {
+					ID       string            `json:"id"`
+					Label    string            `json:"label"`
+					Workflow string            `json:"workflow"`
+					Values   map[string]string `json:"values"`
+					Worktree string            `json:"worktree"`
+				} `json:"main"`
+			} `json:"next_step"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(d.prodcaptain(t, "status", r.ID, "--graph", "--json")), &screen); err != nil {
+		t.Fatal(err)
+	}
+	if m := screen.Result.NextStep.Main; m.ID != "start" || m.Label != "Plan it in design" || m.Workflow != "feature-intake" || m.Worktree != holder ||
+		m.Values["goal"] != "Let operators export the summary of a run" {
+		t.Errorf("linked to design, the blocked run's main action is %+v; want Plan it in design with the run's goal", m)
+	}
+
 	// The operator maps the role, as onboarding's contract setup does, and
 	// resumes: the update runs again with it, and the run goes on to the
 	// gate.
-	p, err := profile.Load(home, "demo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := profile.SetContracts(home, p, []profile.Doc{{Role: "architecture", Path: "docs/architecture.md"}, {Role: "user_journey", Path: "docs/journeys.md"}}, ""); err != nil {
-		t.Fatal(err)
-	}
+	setContracts([]profile.Doc{{Role: "architecture", Path: "docs/architecture.md"}, {Role: "user_journey", Path: "docs/journeys.md"}}, "")
 	r = d.result(t, "resume", r.ID, "--wait")
 	want(t, r, string(model.ParkTerminal), "standard/contracts", "is interactive", "--attach")
 	prompt, err := os.ReadFile(filepath.Join(r.Dir, "prompt.md"))

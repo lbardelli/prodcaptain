@@ -96,6 +96,46 @@ func TestContractsScreenLinked(t *testing.T) {
 	}
 }
 
+// J9.6, J9.7, ADR-018 (R2-1): in a project that links the project holding
+// its contracts, Home's journeys are the holder's: its document, read in its
+// worktree, with its approvals, and their review is a run there. demo's own
+// journeys, approved here, are neither listed nor counted.
+//
+// Not parallel: approve-contracts' driver runs in this process
+// (--foreground), and its built-ins read ProdCaptain's home from the process's
+// own environment.
+func TestLinkedJourneys(t *testing.T) {
+	w := newApproveWorld(t, profile.LifecycleActive)
+	t.Setenv("PRODCAPTAIN_HOME", w.vars["PRODCAPTAIN_HOME"])
+	w.approveAlone(t, "docs/journeys.md")
+	design, _ := gittest.Clone(t)
+	writeFiles(t, design, map[string]string{"docs/journeys.md": strings.Replace(homeJourneysDoc, "J1 — Configure a project", "J1 — Plan in design", 1)})
+	gittest.Git(t, design, "add", "docs")
+	gittest.Git(t, design, "commit", "-q", "-m", "contracts")
+	writeFiles(t, filepath.Join(w.vars["PRODCAPTAIN_HOME"], "projects"), map[string]string{"design.json": `{"version": 1, "id": "design", "worktree": "` + design + `", "lifecycle": "active",
+  "context": {"docs": [{"role": "user_journey", "path": "docs/journeys.md"}]}, "github": {"repo": "o/design", "base_branch": "main"}}`})
+	w.setContext(t, "demo", `{"docs": [], "contracts_project": "design"}`)
+
+	var v homeView
+	if d := w.call(t, "home"); d.Error != nil || json.Unmarshal(d.Result, &v) != nil {
+		t.Fatalf("home: %+v", d.Error)
+	}
+	j := v.Journeys
+	if j.Problem != "" || j.Document != "docs/journeys.md" || j.Project != "design" || j.Worktree != design {
+		t.Fatalf("journeys: problem %q, document %q, project %q, worktree %q; want design's document, in its worktree", j.Problem, j.Document, j.Project, j.Worktree)
+	}
+	if len(j.List) == 0 || j.List[0].Title != "Plan in design" {
+		t.Errorf("journeys %+v; want design's, read in its worktree", j.List)
+	}
+	a := j.Approval
+	if a == nil || a.State != approvalNotApproved {
+		t.Fatalf("approval %+v; want design's journeys not approved, whatever demo's own approvals say", a)
+	}
+	if m := a.Main; m == nil || m.ID != journeySetup || m.Workflow != approveContracts || m.Worktree != design || m.Params["documents"] != "docs/journeys.md" {
+		t.Errorf("its review %+v; want approve-contracts in design, never in demo", m)
+	}
+}
+
 // J1b.8, #182: a completed onboarding's next actions follow the contracts as
 // they are now. While they aren't set up, setting them up comes first and
 // Feature intake, which needs them, is not offered; a review of documents

@@ -397,8 +397,10 @@ func withoutLead(other []string, lead *runs.Info) []string {
 //     Resume, which keeps the run's goal;
 //   - parked by a design whose contracts another project holds: planning it
 //     there;
-//   - blocked by an agent whose step runs again on resume: the contract setup
-//     while no role is mapped, else Resume.
+//   - blocked by an agent whose step runs again on resume: planning it in the
+//     project that holds the contracts, when a design's are another
+//     project's now; else the contract setup while no role is mapped; else
+//     Resume.
 func setupStep(info runs.Info, f runFacts, reason string) (nextStep, bool) {
 	s, parked := contract.SetupOf(info.Park)
 	_, rerun := handoff.RerunOf(info.Park)
@@ -435,6 +437,11 @@ func setupStep(info runs.Info, f runFacts, reason string) (nextStep, bool) {
 		return start(s, s.Why+" Then resume this run: it keeps its goal."), true
 	case parked:
 		n := start(s, s.Why)
+		n.Headline = "This run is blocked: its contracts are another project's"
+		return n, true
+	case c != nil && c.planThere != nil:
+		// Resume would run the agent again, to be refused here.
+		n := start(*c.planThere, c.planThere.Why+" Then end this run with `prodcaptain abandon "+info.ID+"`.")
 		n.Headline = "This run is blocked: its contracts are another project's"
 		return n, true
 	case c != nil && !c.mapped && c.setup != nil:

@@ -599,15 +599,16 @@ class Shim implements Api {
 
   /**
    * Opens the profile's user_journey document in the editor (J9.6): the path
-   * Home gives now, inside the project's worktree, and no other.
+   * Home gives now, inside the worktree of the project that holds it, this
+   * project's or the one it links (issue 182), and no other.
    */
   async openJourneysDocument(): Promise<string> {
     const env = await this.read(request('home'));
     if (env.error) {
       throw new CommandFailure(env.error.message);
     }
-    const home = env.result as { project?: { worktree?: unknown } | null; journeys?: { document?: unknown } } | undefined;
-    const worktree = home?.project?.worktree;
+    const home = env.result as { project?: { worktree?: unknown } | null; journeys?: { document?: unknown; worktree?: unknown } } | undefined;
+    const worktree = home?.journeys?.worktree ?? home?.project?.worktree;
     const doc = home?.journeys?.document;
     if (typeof worktree !== 'string' || !isAbsolute(worktree) || typeof doc !== 'string' || doc === '') {
       throw new Refusal('the profile names no user_journey document to open');
@@ -623,15 +624,16 @@ class Shim implements Api {
 
   /**
    * Opens a contract document in the editor (J11.1): one that `contracts`
-   * lists now as one to open, inside the project's worktree, and no other.
+   * lists now as one to open, inside the worktree of the project that holds
+   * them, this project's or the one it links (issue 182), and no other.
    */
   async openContract(path: string): Promise<string> {
     const env = await this.read(request('contracts'));
     if (env.error) {
       throw new CommandFailure(env.error.message);
     }
-    const view = env.result as { project?: { worktree?: unknown }; documents?: { path?: unknown; open?: unknown }[] } | undefined;
-    const worktree = view?.project?.worktree;
+    const view = env.result as { project?: { worktree?: unknown }; source?: { worktree?: unknown }; documents?: { path?: unknown; open?: unknown }[] } | undefined;
+    const worktree = view?.source ? view.source.worktree : view?.project?.worktree;
     const doc = view?.documents?.find((d) => d.path === path && d.open === true);
     if (typeof worktree !== 'string' || !isAbsolute(worktree) || !doc) {
       throw new Refusal(`the Contracts screen lists no document ${path} to open`);

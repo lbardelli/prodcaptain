@@ -5,6 +5,7 @@ import (
 
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/design"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/profile"
@@ -34,6 +35,10 @@ type contractsFacts struct {
 	// mapped is true when the project, or the one holding its contracts,
 	// maps a contract role now.
 	mapped bool
+	// planThere is Plan it in <holder>, for a design run blocked by an agent
+	// whose step runs again, when another project holds the contracts now:
+	// the step, which changes them, can't succeed here.
+	planThere *contract.SetupAction
 }
 
 // runContracts are the contracts facts of the run info: those of a
@@ -65,6 +70,11 @@ func (a *app) runContracts(info runs.Info) *contractsFacts {
 		return nil
 	}
 	c := &contractsFacts{setup: contract.Setup(src, docs), mapped: src.Mapped(), list: []runContract{}}
+	if rerun && src.Linked() && info.Workflow == onboarding.FeatureIntake && info.Dir != "" {
+		if a, err := design.PlanThere(src, p.ID, info.Dir); err == nil {
+			c.planThere = &a
+		}
+	}
 	if !completed {
 		return c
 	}

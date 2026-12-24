@@ -1437,6 +1437,19 @@ describe('webview', function () {
         assert.deepEqual(actions(m), [], 'no second approval');
         unmount(m);
       }
+      // Another project's journeys (issue 182): named, and reviewed there.
+      const linked = fixture('home');
+      Object.assign((linked.result as HomeView).journeys, {
+        project: 'design',
+        worktree: '/w/design',
+        approval: { state: 'not_approved', line: 'Not approved.', main: { id: 'setup', label: 'Review and approve', workflow: 'approve-contracts', params: { documents: 'docs/journeys.md' }, project: 'design', worktree: '/w/design' } },
+      });
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'journeys' }, envelope: linked });
+      assert.equal(m.container.querySelector('.journeys-source')?.textContent?.includes('design'), true, 'names the project that holds them');
+      click(m.container.querySelector('.journeys-approval .main-action')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-project', worktree: '/w/design' });
+      assert.deepEqual(actions(m), [], 'no approve-contracts run of this project');
     });
 
     it('says what is wrong and what to do: no document, one read in part, a journey with no steps', () => {

@@ -440,19 +440,29 @@ func (r *run) linked() (*steps.Result, error) {
 	if !src.Linked() {
 		return nil, nil
 	}
-	goal, err := intake.Goal(r.in.RunDir)
+	a, err := PlanThere(src, r.profile.ID, r.in.RunDir)
 	if err != nil {
 		return nil, err
+	}
+	reason := "the design changes the contract documents, which are " + src.Where() + ", and only a run of that project changes them"
+	next := "plan the feature in " + src.ID() + " from this run's goal: " + a.Command() + "; then end this run with `prodcaptain abandon " + r.in.RunID() + "`"
+	return &steps.Result{Outcome: steps.Blocked(reason, next), Output: contract.SetupPark{ContractSetup: &a}}, nil
+}
+
+// PlanThere is Plan it in <holder>: Feature intake in src's project, which
+// holds the contracts of project, with the goal of the feature-intake run in
+// runDir (intake.Goal), so it isn't typed again there (#182).
+func PlanThere(src contract.Source, project, runDir string) (contract.SetupAction, error) {
+	goal, err := intake.Goal(runDir)
+	if err != nil {
+		return contract.SetupAction{}, err
 	}
 	values := map[string]string{}
 	if goal != "" {
 		values["goal"] = goal
 	}
-	a := contract.SetupAction{Label: "Plan it in " + src.ID(), Workflow: "feature-intake", Values: values, Project: src.ID(), Worktree: src.Worktree(), Linked: true,
-		Why: "The contracts of " + r.profile.ID + " are " + src.Where() + ": a design that changes them is planned there, from this run's goal."}
-	reason := "the design changes the contract documents, which are " + src.Where() + ", and only a run of that project changes them"
-	next := "plan the feature in " + src.ID() + " from this run's goal: " + a.Command() + "; then end this run with `prodcaptain abandon " + r.in.RunID() + "`"
-	return &steps.Result{Outcome: steps.Blocked(reason, next), Output: contract.SetupPark{ContractSetup: &a}}, nil
+	return contract.SetupAction{Label: "Plan it in " + src.ID(), Workflow: "feature-intake", Values: values, Project: src.ID(), Worktree: src.Worktree(), Linked: true,
+		Why: "The contracts of " + project + " are " + src.Where() + ": a design that changes them is planned there, from this run's goal."}, nil
 }
 
 // started is design.start's result for the record s.

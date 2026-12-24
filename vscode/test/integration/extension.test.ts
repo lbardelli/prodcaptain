@@ -5,7 +5,7 @@
 import * as assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import { request, Request, toArgv } from '../../src/commandTable';
 import { BASE_SCHEME } from '../../src/extension';
@@ -599,6 +599,10 @@ describe('extension against a real prodcaptain', function () {
       assert.equal(await a.openJourneysDocument(), file);
       const tab = await until(() => vscode.window.tabGroups.activeTabGroup.activeTab?.input as vscode.TabInputText | undefined);
       assert.equal(tab instanceof vscode.TabInputText && tab.uri.fsPath === file, true, 'the document in the editor');
+      // Another project's journeys (issue 182): opened in its worktree.
+      const holder = resolve(process.cwd(), 'webview');
+      (a as unknown as { read: unknown }).read = () => Promise.resolve({ v: 1, result: { project: { worktree: process.cwd() }, journeys: { document: 'App.tsx', worktree: holder } } });
+      assert.equal(await a.openJourneysDocument(), vscode.Uri.file(`${holder}/App.tsx`).fsPath);
       (a as unknown as { read: unknown }).read = home('../outside.md');
       await assert.rejects(a.openJourneysDocument(), /not inside the project's worktree/);
       (a as unknown as { read: unknown }).read = home(undefined);
@@ -679,6 +683,11 @@ describe('extension against a real prodcaptain', function () {
       await assert.rejects(a.openContract('README.md'), /lists no document README.md to open/);
       await assert.rejects(a.openContract('tsconfig.json'), /lists no document tsconfig.json/);
       await assert.rejects(a.openContract('../outside.md'), /not inside the project's worktree/);
+      // Another project's contracts (issue 182): opened in the worktree contracts names as their source.
+      const holder = resolve(process.cwd(), 'webview');
+      (a as unknown as { read: unknown }).read = () =>
+        Promise.resolve({ v: 1, result: { project: { worktree: process.cwd() }, source: { id: 'design', worktree: holder }, documents: [{ path: 'App.tsx', open: true }] } });
+      assert.equal(await a.openContract('App.tsx'), vscode.Uri.file(`${holder}/App.tsx`).fsPath);
     } finally {
       (a as unknown as { read: unknown }).read = read;
       await vscode.commands.executeCommand('workbench.action.closeAllEditors');

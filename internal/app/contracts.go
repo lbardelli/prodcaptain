@@ -229,13 +229,7 @@ func (a *app) contractsCommand(args []string) (any, error) {
 		gate := contract.ApprovalRunFor(projectRuns, d.Path)
 		offerApproval(&c.Approval, src.Project().Lifecycle, gate, d.Path, "contracts")
 		if src.Linked() && c.Approval.Main != nil {
-			// Its review is a run of the project that holds it.
-			c.Approval.Main = setupMain(&contract.SetupAction{Label: "Review and approve", Workflow: contract.ApproveWorkflow,
-				Values: map[string]string{"documents": d.Path}, Project: src.ID(), Worktree: src.Worktree(), Linked: true})
-			if gate != nil {
-				c.Approval.Main = setupMain(&contract.SetupAction{Label: "Open its review", Workflow: contract.ApproveWorkflow,
-					Values: map[string]string{}, Project: src.ID(), Worktree: src.Worktree(), Linked: true})
-			}
+			c.Approval.Main = linkedReview(src, d.Path, gate)
 		}
 		if d.NeedsApproval() {
 			need = append(need, d.Path)
@@ -332,4 +326,17 @@ func (a *app) contractCitations(worktree, repo string) (map[string][]citation, s
 		openFirst(cited[p])
 	}
 	return cited, ""
+}
+
+// linkedReview is the action that reviews the document doc of a linked
+// project's contracts, which is a run of the project that holds them (#182):
+// Open its review when gate, a run there, already approves it, else Review
+// and approve it there. Never an approve-contracts run of this project.
+func linkedReview(src contract.Source, doc string, gate *runs.Info) *journeyMain {
+	if gate != nil {
+		return setupMain(&contract.SetupAction{Label: "Open its review", Workflow: contract.ApproveWorkflow,
+			Values: map[string]string{}, Project: src.ID(), Worktree: src.Worktree(), Linked: true})
+	}
+	return setupMain(&contract.SetupAction{Label: "Review and approve", Workflow: contract.ApproveWorkflow,
+		Values: map[string]string{"documents": doc}, Project: src.ID(), Worktree: src.Worktree(), Linked: true})
 }
