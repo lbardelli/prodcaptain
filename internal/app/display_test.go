@@ -419,3 +419,44 @@ func TestReadinessRead(t *testing.T) {
 		}
 	}
 }
+
+// #191: a completed setup run's first next action, saving its contracts, is
+// its main action: Save starts save-contracts, and a pull request is a link;
+// a Save that would be refused, with a file changed since the run, starts
+// nothing and opens the output with its reason (R1-3).
+func TestNextStepSavesTheContracts(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		first onboarding.Action
+		want  string
+	}{
+		{"uncommitted", onboarding.Action{ID: onboarding.SaveID, Label: "Save the contracts", Workflow: onboarding.SaveWorkflow, Values: map[string]string{"run": "run-1"}}, mainSave},
+		{"changed", onboarding.Action{ID: onboarding.SaveID, Label: "Save the contracts", Values: map[string]string{}}, mainOutput},
+		{"saved", onboarding.Action{ID: onboarding.SaveID, Label: "Merge the contracts' pull request", URL: "https://github.com/o/r/pull/12"}, mainPR},
+	} {
+		dir := t.TempDir()
+		data, _ := json.Marshal(onboarding.Next{V: 1, Actions: []onboarding.Action{c.first, {ID: "handoff", Label: "Develop issue #9", Workflow: onboarding.DevelopIssue, Values: map[string]string{"issue": "9"}}}})
+		if err := os.MkdirAll(filepath.Join(dir, onboarding.Dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, onboarding.Dir, onboarding.NextFile), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		info := runs.Info{Status: runs.Completed, Actions: []string{runs.ActionRerun, runs.ActionDelete}}
+		info.Workflow, info.Dir = onboardProject, dir
+		m := nextStepOf(info, runFacts{next: runNext(info)}).Main
+		got := "none"
+		if m != nil {
+			got = m.ID + " " + strings.Join(m.Argv, " ") + " " + m.URL
+		}
+		want := map[string]string{
+			mainSave:   mainSave + " run save-contracts ",
+			mainOutput: mainOutput + "  ",
+			mainPR:     mainPR + "  https://github.com/o/r/pull/12",
+		}[c.want]
+		if got != want {
+			t.Errorf("%s: main action %q; want %q", c.name, got, want)
+		}
+	}
+}

@@ -1,0 +1,117 @@
+package onboarding
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"prodcaptain/internal/gitx"
+	"prodcaptain/internal/gitx/gittest"
+)
+
+// #191: the files a setup run leaves uncommitted are recorded once, as it
+// left them; each is then pending until origin's base branch holds it as
+// recorded: uncommitted as recorded, uncommitted with other content,
+// committed but not on origin's base branch, or gone with nothing to save.
+func TestPendingOfTheRecordedFiles(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	worktree, _ := gittest.Clone(t)
+	git := gitx.Repo{Dir: worktree, Env: gittest.Env(os.Environ())}
+	runDir := t.TempDir()
+	for _, p := range []string{"docs/kept.md", "docs/edited.md", "docs/committed.md", "docs/discarded.md", "docs/merged.md"} {
+		writeFile(t, filepath.Join(worktree, p), "# "+p+"\n")
+	}
+	f, err := recordFiles(ctx, git, runDir, "run-1", "onboard-project", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"docs/committed.md", "docs/discarded.md", "docs/edited.md", "docs/kept.md", "docs/merged.md"}; !slices.Equal(f.Paths(), want) {
+		t.Fatalf("recorded %v; want %v", f.Paths(), want)
+	}
+	// The record is written once: a later call keeps it.
+	writeFile(t, filepath.Join(worktree, "docs/later.md"), "later\n")
+	if again, err := recordFiles(ctx, git, runDir, "run-1", "onboard-project", "main"); err != nil || !slices.Equal(again.Paths(), f.Paths()) {
+		t.Fatalf("recorded again %v, %v; want the first record kept", again.Paths(), err)
+	}
+	if err := os.Remove(filepath.Join(worktree, "docs/later.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	gittest.Git(t, worktree, "add", "docs/merged.md")
+	gittest.Git(t, worktree, "commit", "-q", "-m", "merged")
+	gittest.Git(t, worktree, "push", "-q", "origin", "main")
+	gittest.Git(t, worktree, "add", "docs/committed.md")
+	gittest.Git(t, worktree, "commit", "-q", "-m", "committed, not pushed")
+	writeFile(t, filepath.Join(worktree, "docs/edited.md"), "edited since\n")
+	if err := os.Remove(filepath.Join(worktree, "docs/discarded.md")); err != nil {
+		t.Fatal(err)
+	}
+	p, err := PendingOf(ctx, git, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := []string{strings.Join(p.Uncommitted, ","), strings.Join(p.Changed, ","), strings.Join(p.Unmerged, ","), strings.Join(p.Gone, ",")}
+	if want := []string{"docs/kept.md", "docs/edited.md", "docs/committed.md", "docs/discarded.md"}; !slices.Equal(got, want) {
+		t.Errorf("pending (uncommitted, changed, unmerged, gone) = %q; want %q", got, want)
+	}
+	if p.Saved() {
+		t.Error("Saved() with files pending; want false")
+	}
+	if p, err := PendingOf(ctx, git, Files{V: 1, BaseBranch: "main", Files: []File{f.Files[4]}}); err != nil || !p.Saved() {
+		t.Errorf("the merged file alone: %+v, %v; want it saved", p, err)
+	}
+}
+
+// #191: Save the contracts comes first while a file is uncommitted, its pull
+// request once they are committed, and neither once they are saved; Develop
+// issue and Feature intake say they wait for it. Applied again to actions it
+// returned, as to those onboarding.finish recorded, it gives the same.
+func TestSaveActions(t *testing.T) {
+	t.Parallel()
+	f := Files{V: 1, RunID: "run-1", Workflow: "onboard-project", BaseBranch: "main"}
+	base := []Action{
+		{ID: "handoff", Label: "Develop issue #9", Workflow: DevelopIssue, Why: "The issue you chose."},
+		{ID: "doc-triage", Label: "Doc triage", Workflow: DocTriage, Why: "Stale."},
+	}
+	ids := func(actions []Action) []string {
+		var out []string
+		for _, a := range actions {
+			out = append(out, a.ID+" "+a.Workflow+" "+a.URL+" | "+a.Why)
+		}
+		return out
+	}
+	unsaved := SaveActions(base, f, Pending{Uncommitted: []string{"docs/brief.md", "docs/journeys.md"}}, nil)
+	if len(unsaved) != 3 || unsaved[0].Workflow != SaveWorkflow || unsaved[0].Values["run"] != "run-1" ||
+		!strings.Contains(unsaved[0].Why, "Onboarding wrote 2 files, left uncommitted: docs/brief.md, docs/journeys.md.") ||
+		!strings.Contains(unsaved[0].Why, "`git add -- docs/brief.md docs/journeys.md`") || strings.Contains(unsaved[0].Why, "stash") ||
+		unsaved[1].Why != "The issue you chose. It waits for the contracts to be saved: Save the contracts first." || unsaved[2].Why != "Stale." {
+		t.Errorf("unsaved:\n%s\nwant Save the contracts first, and Develop issue waiting for it", strings.Join(ids(unsaved), "\n"))
+	}
+	// A file edited since the run wrote it: Save the contracts would refuse
+	// it, so it stays first, with the reason, but starts nothing (R1-3).
+	changed := SaveActions(base, f, Pending{Uncommitted: []string{"docs/brief.md"}, Changed: []string{"docs/journeys.md"}}, nil)
+	if changed[0].ID != SaveID || changed[0].Workflow != "" || len(changed[0].Values) != 0 ||
+		!strings.Contains(changed[0].Why, "docs/journeys.md changed since the run wrote them, so Save the contracts refuses them") {
+		t.Errorf("a changed file:\n%s\nwant Save the contracts first, with no run to start", strings.Join(ids(changed), "\n"))
+	}
+	if again := SaveActions(unsaved, f, Pending{Uncommitted: []string{"docs/brief.md", "docs/journeys.md"}}, nil); !slices.Equal(ids(again), ids(unsaved)) {
+		t.Errorf("applied again:\n%s\nwant the same", strings.Join(ids(again), "\n"))
+	}
+	saved := &Saved{V: 1, RunID: "run-2", Branch: "docs/contracts-run-1", URL: "https://github.com/o/r/pull/12"}
+	merge := SaveActions(unsaved, f, Pending{Unmerged: []string{"docs/brief.md"}}, saved)
+	if merge[0].ID != SaveID || merge[0].Workflow != "" || merge[0].URL != saved.URL || merge[0].Label != "Merge the contracts' pull request" ||
+		merge[1].Why != "The issue you chose. It waits for the contracts to be saved: Merge the contracts' pull request first." {
+		t.Errorf("unmerged:\n%s\nwant the pull request first", strings.Join(ids(merge), "\n"))
+	}
+	if done := SaveActions(merge, f, Pending{}, saved); !slices.Equal(ids(done), ids(base)) {
+		t.Errorf("saved:\n%s\nwant the actions as they were:\n%s", strings.Join(ids(done), "\n"), strings.Join(ids(base), "\n"))
+	}
+	if inception := SaveActions(nil, Files{RunID: "run-3", Workflow: "project-inception", BaseBranch: "main"}, Pending{Uncommitted: []string{"docs/brief.md"}}, nil); len(inception) != 1 ||
+		!strings.HasPrefix(inception[0].Why, "New project wrote 1 file, left uncommitted: docs/brief.md.") {
+		t.Errorf("New project: %+v; want Save the contracts alone", inception)
+	}
+}

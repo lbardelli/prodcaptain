@@ -242,6 +242,22 @@ func (v *Verification) checkDoc(ctx context.Context, dir, wt, base string, revis
 	if d.Section != nil {
 		section = *d.Section
 	}
+	if kind == "tree" && len(revisions) > 0 {
+		// An ADR folder no revision holds is no ADR yet, as in every other
+		// check of the mapped documents (#191): the first ADR creates it.
+		// Something else there, or a folder at only some revisions, is
+		// still checked below.
+		none := true
+		for _, rev := range revisions {
+			if _, err := git(ctx, dir, "cat-file", "-t", rev+":"+object); err == nil {
+				none = false
+				break
+			}
+		}
+		if none {
+			revisions = nil
+		}
+	}
 	first := ""
 	for _, rev := range revisions {
 		got, err := git(ctx, dir, "cat-file", "-t", rev+":"+object)

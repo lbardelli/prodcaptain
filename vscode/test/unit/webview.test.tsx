@@ -1024,6 +1024,34 @@ describe('webview', function () {
       assert.equal(missing.container.querySelector('.setup-problem')?.textContent?.includes('ships no doc-triage workflow'), true);
     });
 
+    it("saves a completed onboarding's uncommitted contracts with one confirmation, then leads to their pull request (issue 191)", () => {
+      const m = mount();
+      const envelope = fixture('status-completed');
+      const view = structuredClone(envelope.result as RunView);
+      const save = { argv: ['run', 'save-contracts'], params: { run: view.run_id } };
+      view.next_actions = [
+        { id: 'save', label: 'Save the contracts', workflow: 'save-contracts', values: { run: view.run_id }, why: 'Onboarding wrote 2 files, left uncommitted: docs/brief.md, docs/journeys.md.' },
+        { id: 'handoff', label: 'Develop issue #9', workflow: 'develop-issue', values: { issue: '9' }, why: 'The issue you chose. It waits for the contracts to be saved: Save the contracts first.' },
+      ];
+      view.next_step = { headline: 'Done. Next: Save the contracts', line: 'Onboarding wrote 2 files.', tone: 'done', main: { id: 'save_contracts', label: 'Save the contracts', short: 'Save', ...save } };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+      click(m.container.querySelector('.next-step .main-action')!);
+      assert.deepEqual(actions(m), [{ type: 'action', ...save }], 'the main button starts the save');
+      tab(m, 'Output');
+      assert.equal(m.container.querySelector('.next-actions [data-next="save"] .quiet')?.textContent?.includes('docs/brief.md, docs/journeys.md'), true, 'the files are listed');
+      click(m.container.querySelector('.next-actions [data-next="save"] button')!);
+      assert.deepEqual(actions(m), [{ type: 'action', ...save }, { type: 'action', ...save }], 'so does its button in the output');
+
+      // Saved: the next action is the pull request, with no run to start.
+      const url = 'https://github.com/o/r/pull/12';
+      const merge = structuredClone(view);
+      merge.next_actions = [{ id: 'save', label: "Merge the contracts' pull request", workflow: '', values: {}, why: 'Merge it.', url }, view.next_actions[1]];
+      merge.next_step = { headline: "Done. Next: Merge the contracts' pull request", line: 'Merge it.', tone: 'done', main: { id: 'pull_request', label: "Merge the contracts' pull request", short: 'Pull request', url } };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: merge } });
+      assert.equal(m.container.querySelector('.next-actions [data-next="save"] a')?.getAttribute('href'), url);
+      assert.equal(m.container.querySelector('.next-actions [data-next="save"] button') === null, true, 'no run to start');
+    });
+
     it("lists a completed onboarding's contracts, and opens their setup where they are (#182)", () => {
       const m = mount();
       const envelope = fixture('status-completed');

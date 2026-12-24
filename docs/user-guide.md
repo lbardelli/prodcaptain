@@ -394,7 +394,7 @@ The run holds the worktree's claim, and its steps follow one another:
 10. **`inception.apply`** creates on GitHub the labels and milestones the project shape's setup block names that the repository lacks. It never changes or deletes one, and applies only the project shape ProdCaptain checked, of which it keeps a copy in the run folder: an edit to the shape since then fails the step, with the command that puts the checked copy back, and so does an `origin` that is no longer the profile's repository. It then reads them back, and writes the labels, the docs label and the milestones into the profile's `github`. A resume after a crash creates only what is still missing.
 11. **The first backlog** is published from the plan with no pause, as in [Planning to backlog](#planning-to-backlog), and **`profile.activate`** makes the profile `active`.
 
-Each document name gets `-2`, `-3` and so on when one with its name is there already. Nothing is committed, and ProdCaptain opens no pull request: the documents stay in the worktree, as on [the design paths](#the-design-paths). Commit the ones you keep before the next run in this checkout.
+Each document name gets `-2`, `-3` and so on when one with its name is there already. Nothing is committed during the run: the documents stay in the worktree. The run ends as an onboarding does, with **Save the contracts** as its first next action while they are uncommitted: see [Saving the contracts](#saving-the-contracts).
 
 ### Onboard an existing project
 
@@ -428,11 +428,13 @@ The run holds the worktree's claim, and its steps follow one another:
 13. **The hand-off** (*onboard-project*, interactive): you choose one goal or one open issue to start with. ProdCaptain reads a chosen issue on GitHub, which must be open.
 14. **The hand-off check.** For a chosen issue, ProdCaptain checks the contract documents its Contract refs section cites. When one isn't approved at its current revision, the run opens the contracts gate on those documents before it ends, and offers **Develop issue** only once you approve them. After the setup's own gate there is nothing left to approve, unless a document changed since, so a first onboarding has one approval. While the gate waits, the run waits like any other: **Stop** and **Abandon** work as usual. When another run already waits at a contracts gate that lists one of those documents, or an `approve-contracts` run that lists one hasn't ended, the run opens no second gate: it waits, blocked, with **Open its gate** (or **Open the review**) as its main action. Approve the document there, then resume this one: it checks again. Once that run no longer approves it, as when you abandon it, the main action is **Review and approve *n* documents** for this run, which continues it after the approval.
 
-The run's evidence, the research, the GitHub reads, the scan, the assessment, the security report and the hand-off, stays in the run's folder, `.prodcaptain/runs/<run>/onboarding/`, which git ignores. No agent reads GitHub or writes to git: ProdCaptain makes the reads, and nothing is committed or opened as a pull request. The brief, the journeys and the contract documents stay in the worktree for you to commit.
+The run's evidence, the research, the GitHub reads, the scan, the assessment, the security report and the hand-off, stays in the run's folder, `.prodcaptain/runs/<run>/onboarding/`, which git ignores. No agent reads GitHub or writes to git: ProdCaptain makes the reads, and the run commits nothing. The brief, the journeys and the contract documents stay in the worktree, uncommitted, until you save them (see [Saving the contracts](#saving-the-contracts)).
+
+A mapped ADR folder that doesn't exist, as after **create** when you agree to no architecture decision, means no ADR yet: `profile.verify`, `doctor` and the Contracts screen accept it, and the folder comes with the first ADR a later run writes, which its gate then lists. ProdCaptain adds no placeholder file there. A path there that isn't a folder is still refused.
 
 The completed run ends with its next actions. Its next step on the Run screen opens Start a run on the one you chose, prefilled: **Feature intake** with your goal, or **Develop issue** with your issue. The Output tab lists each contract document with its state now: approved, drafted and not approved, or missing, and the project that holds it; then every next action, each with **Open in Start a run**. `prodcaptain status <run>` prints the same contract states, and each next action with the command that starts it, or says the build doesn't ship its workflow. Nothing starts until you start it.
 
-The next actions follow the contracts as they are each time you look. While a contract document is missing, or no contract is mapped, the first one is **Set up contracts**, and **Feature intake** isn't offered: a run never ends as completed without saying so. While documents only wait for approval, **Review and approve the contracts** follows **Develop issue** and opens the Contracts screen, unless the chosen issue cites documents of another project that holds the contracts that aren't approved there: no gate of this run approves those, so their review comes first, and Develop issue once they are approved. Once every document is approved, Feature intake is back. When another project holds the contracts, the action opens that project, in a window of its own once you agree.
+The next actions follow the contracts as they are each time you look. While the files the run wrote are uncommitted, or their pull request isn't merged into the base branch, **Save the contracts** comes first (see [Saving the contracts](#saving-the-contracts)), and **Develop issue** and **Feature intake** say they wait for it. While a contract document is missing, or no contract is mapped, the first one is **Set up contracts**, and **Feature intake** isn't offered: a run never ends as completed without saying so. While documents only wait for approval, **Review and approve the contracts** follows **Develop issue** and opens the Contracts screen, unless the chosen issue cites documents of another project that holds the contracts that aren't approved there: no gate of this run approves those, so their review comes first, and Develop issue once they are approved. Once every document is approved, Feature intake is back. When another project holds the contracts, the action opens that project, in a window of its own once you agree.
 
 #### Onboard a project in VS Code
 
@@ -457,9 +459,19 @@ Before you start, bring the base branch up to date with `origin`, with no uncomm
    4. Press **Approve this version**. It approves every document listed, at the version shown.
 5. **Choose what to do first.** In the last terminal, choose one goal or one open issue.
 6. **Check the result.** The run is completed, and its **Output** tab lists each contract document as approved, drafted and not approved, or missing. **Plan a new feature** is offered once all of them are approved. When some aren't, the first action listed says what to do.
-7. **Commit the documents.** ProdCaptain leaves them uncommitted. Commit and push them before you start the next run.
+7. **Save the documents.** ProdCaptain leaves them uncommitted, so the button says **Save the contracts**, and the Output tab lists the files. Press it: one confirmation opens a pull request with exactly those files. Merge it on GitHub, then bring the checkout up to date with `git switch <base branch>` and `git pull`. **Develop issue** then starts from this screen. To commit the files yourself instead, commit and push them, and merge them into the base branch.
 
 If the run stops on a problem, the bar says what to fix and which button to press next.
+
+#### Saving the contracts
+
+An onboarding and a New project run commit nothing: the documents they write, the contracts you approved at the gate among them, stay in the worktree, uncommitted. When the run ends, ProdCaptain records those files, and until the base branch on `origin` holds them, the run's first next action saves them, with the files listed:
+
+- **Save the contracts** starts a `save-contracts` run for them (`prodcaptain run save-contracts run=<run>`), after one confirmation. It takes exactly the files the run wrote onto the branch `docs/contracts-<run>`, runs the profile's checks and the secret scan, commits, pushes and opens one pull request. Any other uncommitted file is never added, and blocks it as it would any other run. A file you changed since the run wrote it is refused: put back the run's version, or commit it yourself. The approvals stay, as an approval is of a document's content.
+- Once the pull request is open, the first action is **Merge the contracts' pull request**. Merge it, then bring the checkout up to date (`git switch <base branch>`, `git pull`): the action goes away, and **Develop issue** and **Feature intake** start without blocking.
+- You can commit the files yourself instead: nothing is committed until you choose one or the other.
+
+A run started while those files are uncommitted blocks at its preflight, as any edit run does on a worktree with changes. Its message names them as the setup run's files, the approved contracts among them, and offers to save them, and never suggests removing them: they are the setup's result. Other uncommitted files still get the usual fix.
 
 ### Reassess a project
 
@@ -1004,7 +1016,7 @@ prodcaptain watch --json                            # a line each time a run or 
 - Run your profile's checks after `run-skill`.
 - Resume by itself when a quota resets.
 - Qualify Claude Code or Codex for several accounts: until a pinned version is, runs use account 1 only, and never switch.
-- Commit a design or setup run's documents, or open a pull request for them: commit them yourself (see [Designing a capability](#designing-a-capability), [Starting a new project](#starting-a-new-project) and [Onboard an existing project](#onboard-an-existing-project)). Only the journey builder opens a pull request, and not when a setup run runs it.
+- Commit a design run's documents, or open a pull request for them: commit them yourself (see [Designing a capability](#designing-a-capability)). A setup run's documents have **Save the contracts** (see [Saving the contracts](#saving-the-contracts)), and the journey builder opens its own pull request, but not when a setup run runs it.
 - Run the Milestone Runner (J3b), or run doc triage (J6). These come in Stage 6.
 
 ## Commands you don't run yourself

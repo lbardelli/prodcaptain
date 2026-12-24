@@ -14,6 +14,9 @@ description: >-
   ends the run with a next action that opens Feature intake for a goal or
   Develop issue for an issue, prefilled, once every contract document the
   issue cites is approved: the contracts gate opens for those that aren't.
+  The documents stay uncommitted: while they are, Save the contracts, which
+  opens one pull request with exactly the files the run wrote, is the first
+  next action, and Develop issue and Feature intake wait for it (#191).
   On a profile that maps no contract documents and links no project, the
   assessment records the operator's contract setup (create, map, or link
   the project that holds them), which onboarding.contracts applies to the
@@ -508,7 +511,8 @@ steps:
               since: approved
 
   # The next actions: the chosen goal or issue, then Doc triage and Feature
-  # intake for what the assessment found.
+  # intake for what the assessment found; first, Save the contracts, while
+  # the files the run wrote, which it records, are uncommitted (#191).
   - id: finish
     builtin: onboarding.finish
 

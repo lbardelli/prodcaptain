@@ -459,6 +459,54 @@ func TestManifestInceptionListsEveryADR(t *testing.T) {
 	}
 }
 
+// #191: in inception, an ADR folder that doesn't exist is no ADR yet, not a
+// missing document: the manifest lists none. The first ADR written there
+// creates it, and the manifest lists it. A file in its place is refused.
+func TestManifestInceptionWithNoADRYet(t *testing.T) {
+	t.Parallel()
+	x := setup(t, false)
+	file := filepath.Join(x.home, "projects", "demo.json")
+	data, _ := os.ReadFile(file)
+	text := strings.Replace(string(data), `"version": 1,`, `"version": 1, "lifecycle": "inception",`, 1)
+	text = strings.Replace(text, `"docs": [`, `"docs": [{"role": "brief", "path": "docs/brief.md"}, `, 1)
+	writeFile(t, file, text)
+	gittest.Git(t, x.worktree, "rm", "-q", "-r", "docs/adr")
+	gittest.Git(t, x.worktree, "commit", "-q", "-m", "no ADR yet")
+	base := strings.TrimSpace(gittest.Git(t, x.worktree, "rev-parse", "HEAD"))
+	x.write(t, "docs/brief.md", "brief\n")
+	adrs := func() []string {
+		t.Helper()
+		res := x.run(t, ManifestName, "base_git_sha", base)
+		if res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("contract.manifest in inception: %+v", res)
+		}
+		var m Manifest
+		data, _ := os.ReadFile(filepath.Join(x.worktree, res.Captures["manifest"]))
+		if err := json.Unmarshal(data, &m); err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, d := range m.Docs {
+			if d.Role == "adr_dir" {
+				out = append(out, d.Path)
+			}
+		}
+		return out
+	}
+	if got := adrs(); len(got) != 0 {
+		t.Errorf("with no ADR folder, the manifest lists the ADRs %v; want none", got)
+	}
+	x.write(t, "docs/adr/ADR-001-first.md", "first\n")
+	if got := adrs(); !slices.Equal(got, []string{"docs/adr/ADR-001-first.md"}) {
+		t.Errorf("after the first ADR, the manifest lists %v; want it", got)
+	}
+	if err := os.RemoveAll(filepath.Join(x.worktree, "docs", "adr")); err != nil {
+		t.Fatal(err)
+	}
+	x.write(t, "docs/adr", "not a folder\n")
+	says(t, "adr_dir a file", x.run(t, ManifestName, "base_git_sha", base), steps.StatusFailed, "the adr_dir docs/adr/ is not a folder", "make it the folder of the ADRs")
+}
+
 // CitedPaths reads the paths a Contract refs section cites as people and
 // planners write them, with or without a role, a section or a sha256.
 func TestCitedPaths(t *testing.T) {

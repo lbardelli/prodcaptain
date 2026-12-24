@@ -203,6 +203,17 @@ func TestWithContracts(t *testing.T) {
 	if got := ids(nil); len(got) != 3 {
 		t.Errorf("no facts: %v; want the recorded actions", got)
 	}
+
+	// #191, R2-1: while the run's files wait to be saved or merged, Save the
+	// contracts stays first, and no setup drafts them again; their review
+	// stays.
+	recorded = append([]nextAction{{ID: onboarding.SaveID, Label: "Merge the contracts' pull request", URL: "https://github.com/o/r/pull/12"}}, recorded...)
+	if got, want := ids(setup), []string{"save  ", "handoff develop-issue "}; !slices.Equal(got, want) {
+		t.Errorf("documents missing while the pull request waits: %v; want %v", got, want)
+	}
+	if got, want := ids(approve), []string{"save  ", "handoff develop-issue ", "contracts approve-contracts "}; !slices.Equal(got, want) {
+		t.Errorf("documents to approve while the pull request waits: %v; want %v", got, want)
+	}
 }
 
 // J11.3, J1b.8, ADR-018 (R4-1, R4-2): in a project that takes its contracts

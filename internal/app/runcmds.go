@@ -659,9 +659,14 @@ func (a *app) showRun(info runs.Info, dir string) (runView, error) {
 	}
 	if next := withContracts(runFacts{next: runNext(info)}, contracts).next; len(next) > 0 {
 		for _, n := range next {
-			if runs.Ships(a.env.content, n.Workflow) {
+			switch {
+			case n.Workflow == "" && n.URL != "":
+				a.text("  next: %s, at %s. %s", n.Label, n.URL, n.Why)
+			case n.Workflow == "":
+				a.text("  next: %s. %s", n.Label, n.Why)
+			case runs.Ships(a.env.content, n.Workflow):
 				a.text("  next: %s, with `%s`. %s", n.Label, n.command(), n.Why)
-			} else {
+			default:
 				a.text("  next: %s, which this build of prodcaptain doesn't ship: no %s workflow. %s", n.Label, n.Workflow, n.Why)
 			}
 		}

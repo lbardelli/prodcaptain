@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -109,8 +110,14 @@ func (r *run) manifest(ctx context.Context) (steps.Result, error) {
 		}
 		brief = d.Path
 		for _, d := range r.project.Docs {
-			if _, err := os.Stat(r.abs(d.Path)); err != nil {
+			info, err := os.Stat(r.abs(d.Path))
+			switch {
+			case err != nil && d.Role == "adr_dir" && errors.Is(err, fs.ErrNotExist):
+				// No ADR yet: the folder comes with the first one (#191).
+			case err != nil:
 				return steps.Result{}, r.refuse("run contract-doc-update to create it", "inception doc not created: %s", d.Path)
+			case d.Role == "adr_dir" && !info.IsDir():
+				return steps.Result{}, r.refuse("make it the folder of the ADRs, or correct its path under context.docs in "+r.profile.Path, "the adr_dir %s is not a folder", d.Path)
 			}
 		}
 	} else {

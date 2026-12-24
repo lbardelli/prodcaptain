@@ -14,6 +14,7 @@ import (
 	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/ghx/ghtest"
+	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/journeys"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -262,7 +263,8 @@ func TestOnboarding(t *testing.T) {
 		t.Errorf("phases:\n%s\nwant:\n%s", got, phases)
 	}
 	d.handoffsFromPrompts(t, 6)
-	if got, want := nextActions(t, r), []string{`develop-issue {"issue":"9"}`, `doc-triage {}`, `feature-intake {"goal":"Approve the technology set"}`}; !slices.Equal(got, want) {
+	// The documents stay uncommitted: saving them comes first (#191).
+	if got, want := nextActions(t, r), []string{`save-contracts {"run":"` + r.ID + `"}`, `develop-issue {"issue":"9"}`, `doc-triage {}`, `feature-intake {"goal":"Approve the technology set"}`}; !slices.Equal(got, want) {
 		t.Errorf("next actions %v; want %v", got, want)
 	}
 	d.onlyStructure(t, r)
@@ -355,8 +357,9 @@ func TestOnboardingActiveProfileWithoutContracts(t *testing.T) {
 	want(t, r, string(model.ParkTerminal), "handoff", "is interactive", "--attach")
 	r = d.attach(t, r)
 	want(t, r, runs.Completed, "", "", "")
-	if got := nextActions(t, r); len(got) == 0 || got[0] != `develop-issue {"issue":"9"}` || slices.ContainsFunc(got, func(a string) bool { return strings.HasPrefix(a, "approve-contracts") }) {
-		t.Errorf("next actions %v; want Develop issue #9 first, and no review left", got)
+	if got := nextActions(t, r); len(got) < 2 || got[0] != `save-contracts {"run":"`+r.ID+`"}` || got[1] != `develop-issue {"issue":"9"}` ||
+		slices.ContainsFunc(got, func(a string) bool { return strings.HasPrefix(a, "approve-contracts") }) {
+		t.Errorf("next actions %v; want Save the contracts, then Develop issue #9, and no review left", got)
 	}
 	n, _, _ := onboarding.ReadNext(r.Dir)
 	for _, c := range n.Contracts {
@@ -573,5 +576,164 @@ func TestOnboardingHandoffApprovesCitedContracts(t *testing.T) {
 	}
 	if got := d.approvals(t); len(got) != 1 {
 		t.Errorf("%d approvals (%v); want the hand-off's one", len(got), got)
+	}
+}
+
+// #191, J1b.7, J1b.8: onboarding a project whose profile maps no contract
+// documents, with create and no architecture decision, so no ADR and no ADR
+// folder, completes with nothing done by hand. It ends with Save the
+// contracts first, listing exactly the files the run wrote, and Develop
+// issue waiting for it. A run started meanwhile blocks on those files and
+// names them as the run's, offering to save them, never to remove them.
+// Saving them, with one more uncommitted file, blocks on that file alone;
+// without it, the pull request holds exactly the run's files and their
+// approval stays. Once it is merged and the checkout is up to date, Develop
+// issue is first again and starts without blocking.
+func TestOnboardingWithNoADRSavesItsContracts(t *testing.T) {
+	t.Parallel()
+	d := newOnboarding(t)
+	home := d.envValue("PRODCAPTAIN_HOME")
+	w, _ := json.Marshal(d.worktree)
+	write(t, filepath.Join(home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
+  "context": {"docs": []},
+  "github": {"repo": "o/r", "base_branch": "main"},
+  "checks": [{"id": "says-fixed", "command": "grep -q fixed a.txt", "required": true, "timeout_s": 60}]}`, 0o600)
+	write(t, filepath.Join(d.worktree, "a.txt"), "fixed\n", 0o644)
+	d.git(t, "commit", "-q", "-am", "fixed")
+	d.git(t, "push", "-q", d.remote, "main")
+	d.onboardingPhases(t)
+	// The drafts agree to no architecture decision: no ADR, and no folder.
+	d.phase(t, "contract-doc-update", `out=$(printf '%s\n' "$args" | sed -n 's/.*Write the summary of what changed and why to \([^ ]*\)\.$/\1/p' | head -1)
+mkdir -p "$(dirname "$out")"
+echo '# Architecture: the existing CLI' > docs/architecture.md
+echo '# Contract changes: drafted, no ADR was created' > "$out"
+`+handoffFromPrompt)
+
+	r := d.result(t, "run", "onboard-project", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	for _, step := range []string{"assess", "security"} {
+		want(t, r, string(model.ParkTerminal), step, "is interactive", "--attach")
+		r = d.attach(t, r)
+	}
+	question(t, r)
+	r = d.answer(t, r, "answer", "Operator: runs the tool")
+	r = d.answer(t, r, "answer", journeys.OptionDone)
+	for _, step := range []string{"brief/intake", "drafts/contracts"} {
+		want(t, r, string(model.ParkTerminal), step, "is interactive", "--attach")
+		r = d.attach(t, r)
+	}
+	want(t, r, string(model.ParkApproval), "approval/gate", "", "prodcaptain approve")
+	_, sum := gateDocs(t, r)
+	d.result(t, "approve", r.ID, "--sha256", sum, "--wait")
+	r = d.result(t, "status", r.ID)
+	want(t, r, string(model.ParkTerminal), "handoff", "is interactive", "--attach")
+	r = d.attach(t, r)
+	want(t, r, runs.Completed, "", "", "")
+	if _, err := os.Stat(filepath.Join(d.worktree, "docs", "adr")); !os.IsNotExist(err) {
+		t.Fatalf("the ADR folder exists (%v); want none, as no ADR was written", err)
+	}
+
+	// Saving the run's files is first, with them listed; Develop issue waits.
+	n, _, _ := onboarding.ReadNext(r.Dir)
+	var dirty []string
+	for _, line := range strings.Split(strings.TrimRight(d.git(t, "status", "--porcelain", "--untracked-files=all"), "\n"), "\n") {
+		dirty = append(dirty, line[3:])
+	}
+	slices.Sort(dirty)
+	if !slices.Equal(n.Files, dirty) || !slices.Contains(n.Files, "docs/brief.md") || !slices.Contains(n.Files, "docs/journeys.json") {
+		t.Fatalf("the run recorded the files %v; want the ones it left uncommitted, %v", n.Files, dirty)
+	}
+	save := `save-contracts {"run":"` + r.ID + `"}`
+	if got := nextActions(t, r); len(got) < 2 || got[0] != save || got[1] != `develop-issue {"issue":"9"}` {
+		t.Errorf("next actions %v; want Save the contracts, then Develop issue #9", got)
+	}
+	if !strings.Contains(n.Actions[0].Why, "docs/brief.md") || !strings.Contains(n.Actions[1].Why, "waits for the contracts to be saved") {
+		t.Errorf("next = %+v; want the files listed, and Develop issue waiting", n.Actions)
+	}
+	status := d.prodcaptain(t, "status", r.ID)
+	if !strings.Contains(status, "next: Save the contracts, with `prodcaptain run save-contracts run="+r.ID+"`") ||
+		!strings.Contains(status, "contract approved     brief        docs/brief.md (demo)") {
+		t.Errorf("prodcaptain status:\n%s\nwant Save the contracts first, and the brief approved", status)
+	}
+
+	// A run started now blocks on the run's files, named as its own, with
+	// the save as the fix, and no word of stashing or removing them.
+	dev := d.result(t, "run", "develop-issue", "issue=9", "--wait")
+	want(t, dev, string(model.ParkBlocked), "preflight", "wrote and left uncommitted, the contracts approved at its gate among them", "save-contracts run="+r.ID)
+	if next := dev.Park.Next; strings.Contains(next, "stash") || !strings.Contains(dev.Park.Reason, "docs/brief.md") {
+		t.Errorf("the block says %q, %q; want the run's files named, and no stash", dev.Park.Reason, next)
+	}
+	d.prodcaptain(t, "abandon", dev.ID)
+	// An onboarding of an older build recorded no files: the approved
+	// contracts among them are still named as such, never to be removed.
+	recorded := filepath.Join(r.Dir, onboarding.Dir, onboarding.FilesFile)
+	if err := os.Rename(recorded, recorded+".away"); err != nil {
+		t.Fatal(err)
+	}
+	dev = d.result(t, "run", "develop-issue", "issue=9", "--wait")
+	want(t, dev, string(model.ParkBlocked), "preflight", "docs/brief.md, docs/journeys.md, docs/architecture.md, docs/roadmap.md are approved contract documents, not committed yet",
+		"commit docs/brief.md, docs/journeys.md, docs/architecture.md, docs/roadmap.md as approved, unchanged: their approval stays; don't remove them")
+	d.prodcaptain(t, "abandon", dev.ID)
+	if err := os.Rename(recorded+".away", recorded); err != nil {
+		t.Fatal(err)
+	}
+
+	// Saving, with another uncommitted file: that file blocks it, and is
+	// never added. Delivery reaches origin itself, as the bare repository
+	// gh says o/r is, as in the journey builder's docs pull request.
+	d.git(t, "remote", "set-url", "origin", d.remote)
+	write(t, filepath.Join(d.worktree, "notes.txt"), "mine\n", 0o644)
+	s := d.result(t, "run", "save-contracts", "run="+r.ID, "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", s.ID) })
+	want(t, s, runs.Failed, "branch", "notes.txt", "prodcaptain resume "+s.ID)
+	if err := os.Remove(filepath.Join(d.worktree, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+	s = d.result(t, "resume", s.ID, "--wait")
+	want(t, s, runs.Completed, "", "", "")
+	head := strings.TrimSpace(d.git(t, "rev-parse", "HEAD"))
+	files := strings.Fields(d.git(t, "diff", "--name-only", "origin/main", head))
+	if !slices.Equal(files, n.Files) {
+		t.Errorf("the pull request's commit changes %v; want exactly the run's files %v", files, n.Files)
+	}
+	if l := readLedger(t, s); l.PR == nil || l.Branch != "docs/contracts-"+r.ID || l.Pushed != head {
+		t.Errorf("ledger = %+v; want the pull request of docs/contracts-%s, pushed at %s", l, r.ID, head)
+	}
+	if out := d.git(t, "status", "--porcelain"); out != "" {
+		t.Errorf("after the save, git status:\n%s\nwant a clean checkout", out)
+	}
+	// The approval stays, and the next action leads to the pull request.
+	if status := d.prodcaptain(t, "status", r.ID); !strings.Contains(status, "contract approved     brief        docs/brief.md (demo)") ||
+		!strings.Contains(status, "next: Merge the contracts' pull request, at https://github.com/o/r/pull/12.") {
+		t.Errorf("prodcaptain status after the save:\n%s\nwant the brief still approved, and the pull request to merge", status)
+	}
+	// The checkout back on main before the merge, with the files gone from
+	// it: the pull request still comes first, from the branch here and then
+	// from origin's alone (R1-1).
+	d.git(t, "switch", "-q", "main")
+	for _, where := range []string{"the branch here", "origin's branch alone"} {
+		if where == "origin's branch alone" {
+			d.git(t, "branch", "-q", "-D", "docs/contracts-"+r.ID)
+		}
+		status := d.prodcaptain(t, "status", r.ID)
+		if _, after, _ := strings.Cut(status, "\n  next: "); !strings.HasPrefix(after, "Merge the contracts' pull request, at https://github.com/o/r/pull/12.") ||
+			!strings.Contains(status, "waits for the contracts to be saved: Merge the contracts' pull request first.") || strings.Contains(status, "Set up contracts") {
+			t.Errorf("prodcaptain status on main before the merge, with %s:\n%s\nwant the pull request first, Develop issue waiting for it, and no setup drafting the documents again", where, status)
+		}
+	}
+
+	// Merged, and the checkout up to date: Develop issue is first, and starts.
+	gittest.Git(t, d.remote, "update-ref", "refs/heads/main", head)
+	d.git(t, "fetch", "-q", "origin")
+	d.git(t, "switch", "-q", "main")
+	d.git(t, "merge", "-q", "--ff-only", "origin/main")
+	if status := d.prodcaptain(t, "status", r.ID); strings.Contains(status, "Save the contracts") || strings.Contains(status, "waits for the contracts") ||
+		!strings.Contains(status, "next: Develop issue #9") {
+		t.Errorf("prodcaptain status after the merge:\n%s\nwant Develop issue #9 first, waiting for nothing", status)
+	}
+	dev = d.result(t, "run", "develop-issue", "issue=9", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", dev.ID) })
+	if dev.Status == string(model.ParkBlocked) && slices.Contains([]string{"claim", "preflight", "pins", "issue", "contract"}, dev.Step) {
+		t.Errorf("Develop issue blocked at %s: %s; want it to start", dev.Step, dev.Park.Reason)
 	}
 }

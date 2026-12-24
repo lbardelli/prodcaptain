@@ -131,20 +131,30 @@ func (a *app) runContracts(info runs.Info) *contractsFacts {
 // contract setup first, in the project that holds them, while one isn't
 // mapped, written or approved, and Feature intake only once every one is
 // approved: any Feature intake action, recorded by this build or an older
-// one. Without facts, the actions the run recorded stay.
+// one. While the run's files wait to be saved, Save the contracts stays
+// first, and no contract setup drafts them again. Without facts, the actions
+// the run recorded stay.
 func withContracts(f runFacts, c *contractsFacts) runFacts {
 	f.contracts = c
 	if c == nil || len(f.next) == 0 {
 		return f
 	}
-	var next []nextAction
+	var next, save []nextAction
 	for _, n := range f.next {
-		if n.ID == onboarding.ContractsID || n.Workflow == onboarding.FeatureIntake && c.setup != nil {
-			continue
+		switch {
+		case n.ID == onboarding.SaveID:
+			// Saving the files the run wrote stays first (#191).
+			save = append(save, n)
+		case n.ID == onboarding.ContractsID || n.Workflow == onboarding.FeatureIntake && c.setup != nil:
+		default:
+			next = append(next, n)
 		}
-		next = append(next, n)
 	}
-	if s := c.setup; s != nil {
+	// While the setup run's own files wait to be saved or merged, the
+	// documents they hold read as missing from a checkout without them: a
+	// contract setup would draft them again (R2-1). It comes back once they
+	// are merged, if one is still missing; a review of them stays.
+	if s := c.setup; s != nil && !(len(save) > 0 && s.Workflow == contract.OnboardWorkflow) {
 		n := nextAction{ID: onboarding.ContractsID, Label: s.Label, Workflow: s.Workflow, Values: s.Values, Why: s.Why + onboarding.CitedFirst(c.cited)}
 		if s.Linked {
 			n.Project, n.Worktree = s.Project, s.Worktree
@@ -156,7 +166,7 @@ func withContracts(f runFacts, c *contractsFacts) runFacts {
 		}
 		next = slices.Insert(next, onboarding.SetupAt(s.Workflow, first, len(c.cited) > 0), n)
 	}
-	f.next = next
+	f.next = append(save, next...)
 	return f
 }
 

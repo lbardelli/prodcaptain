@@ -480,7 +480,8 @@ func TestSkillsCheck(t *testing.T) {
 // A valid profile's contract document missing from its worktree, or there as
 // the wrong type (a folder for adr_dir, a file for any other role), is a
 // warning naming it, with the profile to correct if the path is wrong; with a
-// worktree given, only that checkout's profile is read.
+// worktree given, only that checkout's profile is read. An adr_dir folder
+// that doesn't exist is no ADR yet, and no warning (#191).
 func TestProfileDocsCheck(t *testing.T) {
 	t.Parallel()
 	e := testEnv(t, "")
@@ -496,17 +497,20 @@ func TestProfileDocsCheck(t *testing.T) {
 		return "; if the path is wrong, correct it under context.docs in " + filepath.Join(e.Home, "projects", id+".json")
 	}
 	want := []Problem{
-		{Message: "profile p: its adr_dir document docs/adr/ is missing from " + worktree + correct("p"), Fix: "restore docs/adr/ in " + worktree},
 		{Message: "profile q: its brief document docs/brief.md is missing from " + other + correct("q"), Fix: "restore docs/brief.md in " + other},
-		{Message: "profile q: its adr_dir document docs/adr/ is missing from " + other + correct("q"), Fix: "restore docs/adr/ in " + other},
 		{Message: "profile s: its brief document docs/brief.md is not a file in " + swapped + correct("s"), Fix: "restore docs/brief.md in " + swapped},
 		{Message: "profile s: its adr_dir document docs/adr/ is not a folder in " + swapped + correct("s"), Fix: "restore docs/adr/ in " + swapped},
 	}
 	if r.Status != StatusWarning || !reflect.DeepEqual(r.Problems, want) {
 		t.Errorf("missing documents: %+v; want warnings %+v", r, want)
 	}
-	e.Worktree = worktree
+	e.Worktree = other
 	if r := checkProfileDocs(context.Background(), e); !reflect.DeepEqual(r.Problems, want[:1]) {
-		t.Errorf("for %s only: %+v; want %+v", worktree, r, want[0])
+		t.Errorf("for %s only: %+v; want %+v", other, r, want[0])
+	}
+	// p's brief is there and it has no ADR yet: nothing to warn of.
+	e.Worktree = worktree
+	if r := checkProfileDocs(context.Background(), e); r.Status != StatusOK || len(r.Problems) != 0 {
+		t.Errorf("for %s, with no ADR yet: %+v; want no problem", worktree, r)
 	}
 }

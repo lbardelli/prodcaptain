@@ -303,7 +303,8 @@ func add(home string, p *Profile, out []byte, replaceNote, secondNote string) er
 }
 
 // Verify checks the profile of the git checkout that holds dir (J1b.7): that
-// it is valid, that every contract document it maps exists, and that it names
+// it is valid, that every contract document it maps exists, an adr_dir that
+// doesn't exist aside (no ADR yet, #191), and that it names
 // the github.com repository origin points at and a base branch origin has.
 // Each problem comes with its fix.
 func Verify(ctx context.Context, home, dir string) (*Profile, []Problem, error) {
@@ -333,8 +334,11 @@ func Verify(ctx context.Context, home, dir string) (*Profile, []Problem, error) 
 	for _, d := range pr.Docs {
 		info, err := os.Stat(filepath.Join(top, filepath.FromSlash(d.Path)))
 		switch {
+		case err != nil && d.Role == "adr_dir" && errors.Is(err, fs.ErrNotExist):
+			// No ADR yet: the folder comes with the first one (#191), as git
+			// keeps no empty folder.
 		case err != nil:
-			problems = append(problems, Problem{Message: fmt.Sprintf("the %s document %s is missing", d.Role, d.Path), Fix: "write it, or correct its path" + where})
+			problems = append(problems, Problem{Message: fmt.Sprintf("the %s document %s is missing", d.Role, d.Path), Fix: "write " + d.Path + ", or correct its path" + where})
 		case d.Role == "adr_dir" && !info.IsDir():
 			problems = append(problems, Problem{Message: fmt.Sprintf("the adr_dir %s is not a folder", d.Path), Fix: "make it the folder of the ADRs, or correct its path" + where})
 		case d.Role != "adr_dir" && info.IsDir():

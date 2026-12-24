@@ -1,0 +1,532 @@
+package onboarding
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/handoff"
+	"prodcaptain/internal/gitx"
+	"prodcaptain/internal/profile"
+	"prodcaptain/internal/runs"
+	"prodcaptain/internal/schema"
+	"prodcaptain/internal/steps"
+)
+
+// Saving the contracts (#191). A setup run, Onboard existing project or New
+// project, leaves the documents it wrote uncommitted in the worktree, the
+// contracts the operator approved among them: it commits nothing, and its
+// gate approves each document by its sha256, which a commit keeps. When the
+// run ends it records those files (FilesFile). Until origin's base branch
+// holds them, saving them is the run's first next action, and the actions
+// that need a clean checkout say they wait for it: save-contracts opens one
+// pull request with exactly those files, and records it in the setup run's
+// folder (SavedFile); or the operator commits them.
+const (
+	FilesName = "onboarding.files"
+	SaveName  = "onboarding.save"
+	SavedName = "onboarding.saved"
+)
+
+// The files of the setup run's onboarding folder that saving reads.
+const (
+	FilesFile = "files.json"
+	SavedFile = "saved.json"
+)
+
+// SaveWorkflow is the workflow that saves a setup run's files in a pull
+// request, and SaveID the ID of the next action that starts it, or that
+// leads to its pull request.
+const (
+	SaveWorkflow = "save-contracts"
+	SaveID       = "save"
+)
+
+// File is one file a setup run left uncommitted: its path in the worktree,
+// and its sha256 and git blob as the run left it, both "" for a file it
+// deleted.
+type File struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+	Blob   string `json:"blob"`
+}
+
+// Files are the files a setup run left uncommitted when it ended, and the
+// base branch they go to.
+type Files struct {
+	V          int    `json:"v"`
+	RunID      string `json:"run_id"`
+	Workflow   string `json:"workflow"`
+	BaseBranch string `json:"base_branch"`
+	Files      []File `json:"files"`
+}
+
+// Paths are the files' paths.
+func (f Files) Paths() []string {
+	out := make([]string, 0, len(f.Files))
+	for _, x := range f.Files {
+		out = append(out, x.Path)
+	}
+	return out
+}
+
+// Saved is the pull request a save-contracts run opened with a setup run's
+// files, which it records in the setup run's folder.
+type Saved struct {
+	V      int    `json:"v"`
+	RunID  string `json:"run_id"`
+	Branch string `json:"branch"`
+	URL    string `json:"url"`
+}
+
+// ReadFiles reads the files a setup run recorded when it ended; ok is false
+// when it recorded none, as a run of an older build.
+func ReadFiles(runDir string) (Files, bool, error) {
+	var f Files
+	ok, err := readJSON(filepath.Join(runDir, Dir, FilesFile), &f)
+	return f, ok, err
+}
+
+// ReadSaved reads the pull request a save-contracts run opened with a setup
+// run's files; ok is false when none did.
+func ReadSaved(runDir string) (Saved, bool, error) {
+	var s Saved
+	ok, err := readJSON(filepath.Join(runDir, Dir, SavedFile), &s)
+	return s, ok, err
+}
+
+// recordFiles records, once, the files the run leaves uncommitted in the
+// worktree, every changed or untracked path git doesn't ignore: the run
+// started in a clean worktree and held its claim since, so each is its own.
+// A record already there is kept, so a resume, after the operator committed
+// some of them, still names them all.
+func recordFiles(ctx context.Context, git gitx.Repo, runDir, runID, workflow, base string) (Files, error) {
+	if f, ok, err := ReadFiles(runDir); err != nil || ok {
+		return f, err
+	}
+	paths, err := dirty(ctx, git, nil)
+	if err != nil {
+		return Files{}, err
+	}
+	f := Files{V: 1, RunID: runID, Workflow: workflow, BaseBranch: base, Files: []File{}}
+	for _, p := range paths {
+		sum, blob, err := revision(ctx, git, p)
+		if err != nil {
+			return Files{}, err
+		}
+		f.Files = append(f.Files, File{Path: p, SHA256: sum, Blob: blob})
+	}
+	return f, stateio.WriteJSONDurable(filepath.Join(runDir, Dir, FilesFile), f)
+}
+
+// dirty are the changed or untracked paths of the worktree that git doesn't
+// ignore, sorted; only those among paths when paths isn't nil.
+func dirty(ctx context.Context, git gitx.Repo, paths []string) ([]string, error) {
+	args := []string{"--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"}
+	if paths != nil {
+		if len(paths) == 0 {
+			return nil, nil
+		}
+		args = append(append(args, "--"), literal(paths)...)
+	}
+	out, err := git.Run(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	var found []string
+	for _, entry := range strings.Split(out, "\x00") {
+		// Each entry is "XY <path>".
+		if len(entry) > 3 && !slices.Contains(found, entry[3:]) {
+			found = append(found, entry[3:])
+		}
+	}
+	slices.Sort(found)
+	return found, nil
+}
+
+// Dirty are the changed or untracked paths of the worktree of git that git
+// doesn't ignore, sorted.
+func Dirty(ctx context.Context, git gitx.Repo) ([]string, error) { return dirty(ctx, git, nil) }
+
+// literal are paths as git pathspecs that match each one exactly.
+func literal(paths []string) []string {
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		out = append(out, ":(literal)"+p)
+	}
+	return out
+}
+
+// revision is the sha256 and the git blob of the file at p in the worktree,
+// both "" when there is none.
+func revision(ctx context.Context, git gitx.Repo, p string) (sum, blob string, err error) {
+	sum, err = fileSHA256(filepath.Join(git.Dir, filepath.FromSlash(p)))
+	if err != nil || sum == "" {
+		return "", "", err
+	}
+	out, err := git.Run(ctx, "hash-object", "--no-filters", "--", p)
+	return sum, strings.TrimSpace(out), err
+}
+
+// Pending are a setup run's files that origin's base branch doesn't hold as
+// the run left them: Uncommitted, still uncommitted as it left them;
+// Changed, uncommitted with other content; Unmerged, committed as it left
+// them, on a branch origin's base branch doesn't have yet. Gone are those the
+// worktree no longer holds as the run left them, with nothing uncommitted:
+// discarded, so there is nothing left to save.
+type Pending struct {
+	Uncommitted []string
+	Changed     []string
+	Unmerged    []string
+	Gone        []string
+}
+
+// Saved tells whether nothing is left to save or merge.
+func (p Pending) Saved() bool {
+	return len(p.Uncommitted) == 0 && len(p.Changed) == 0 && len(p.Unmerged) == 0
+}
+
+// PendingOf reads which of the files f the worktree of git has not saved to
+// origin's base branch, as git last fetched it.
+func PendingOf(ctx context.Context, git gitx.Repo, f Files) (Pending, error) {
+	var p Pending
+	if len(f.Files) == 0 {
+		return p, nil
+	}
+	onBase, err := blobsAt(ctx, git, "refs/remotes/origin/"+f.BaseBranch, f.Paths())
+	if err != nil {
+		return p, err
+	}
+	changed, err := dirty(ctx, git, f.Paths())
+	if err != nil {
+		return p, err
+	}
+	for _, x := range f.Files {
+		if onBase[x.Path] == x.Blob {
+			continue
+		}
+		sum, _, err := revision(ctx, git, x.Path)
+		if err != nil {
+			return p, err
+		}
+		switch {
+		case slices.Contains(changed, x.Path) && sum == x.SHA256:
+			p.Uncommitted = append(p.Uncommitted, x.Path)
+		case slices.Contains(changed, x.Path):
+			p.Changed = append(p.Changed, x.Path)
+		case sum == x.SHA256:
+			p.Unmerged = append(p.Unmerged, x.Path)
+		default:
+			p.Gone = append(p.Gone, x.Path)
+		}
+	}
+	return p, nil
+}
+
+// blobsAt maps each of paths that ref holds to its blob.
+func blobsAt(ctx context.Context, git gitx.Repo, ref string, paths []string) (map[string]string, error) {
+	out, err := git.Run(ctx, append([]string{"ls-tree", "-z", ref, "--"}, literal(paths)...)...)
+	if err != nil {
+		return nil, err
+	}
+	blobs := map[string]string{}
+	for _, entry := range strings.Split(out, "\x00") {
+		// Each entry is "<mode> <type> <object>\t<path>".
+		if meta, path, ok := strings.Cut(entry, "\t"); ok {
+			if fields := strings.Fields(meta); len(fields) == 3 {
+				blobs[path] = fields[2]
+			}
+		}
+	}
+	return blobs, nil
+}
+
+// onBranch counts each file that is gone from the checkout as unmerged when
+// the branch Save the contracts pushed, here or on origin, holds it as
+// recorded: the checkout left that branch before its pull request merged
+// (R1-1). A branch that is no longer there holds nothing.
+func (p *Pending) onBranch(ctx context.Context, git gitx.Repo, f Files, branch string) {
+	if len(p.Gone) == 0 || branch == "" {
+		return
+	}
+	recorded := map[string]string{}
+	for _, x := range f.Files {
+		recorded[x.Path] = x.Blob
+	}
+	held := map[string]bool{}
+	for _, ref := range []string{"refs/heads/" + branch, "refs/remotes/origin/" + branch} {
+		blobs, err := blobsAt(ctx, git, ref, p.Gone)
+		if err != nil {
+			continue
+		}
+		for path, blob := range blobs {
+			if blob == recorded[path] {
+				held[path] = true
+			}
+		}
+	}
+	var gone []string
+	for _, path := range p.Gone {
+		if held[path] {
+			p.Unmerged = append(p.Unmerged, path)
+		} else {
+			gone = append(gone, path)
+		}
+	}
+	p.Gone = gone
+}
+
+// setupTitle is what the next actions call a setup run of workflow.
+func setupTitle(workflow string) string {
+	if workflow == "project-inception" {
+		return "New project"
+	}
+	return "Onboarding"
+}
+
+// waits is what Develop issue's and Feature intake's reasons add while the
+// contracts aren't saved, before the label of the action they wait for.
+const waits = " It waits for the contracts to be saved: "
+
+// SaveActions are the next actions of the setup run whose files are f, as
+// they stand with p pending and saved the pull request a save-contracts run
+// opened, if any: while one is uncommitted or changed, Save the contracts
+// first; once each is committed but origin's base branch doesn't hold them
+// yet, their pull request first; and in either case, Develop issue and
+// Feature intake say that they wait for it. Once nothing is pending, there
+// is neither. actions may hold what an earlier call added, as the actions
+// onboarding.finish recorded do: it is replaced.
+func SaveActions(actions []Action, f Files, p Pending, saved *Saved) []Action {
+	var rest []Action
+	for _, a := range actions {
+		if a.ID == SaveID {
+			continue
+		}
+		a.Why, _, _ = strings.Cut(a.Why, waits)
+		rest = append(rest, a)
+	}
+	if p.Saved() {
+		return rest
+	}
+	who := setupTitle(f.Workflow)
+	var first Action
+	switch {
+	case len(p.Uncommitted) > 0 || len(p.Changed) > 0:
+		files := append(slices.Clone(p.Uncommitted), p.Changed...)
+		why := fmt.Sprintf("%s wrote %s, left uncommitted: %s. "+
+			"Save the contracts opens one pull request with exactly these files, and keeps every approval, which is by content; "+
+			"or commit them yourself with `git add -- %s` and `git commit`. Never remove them: they are the run's result. "+
+			"Until they are committed, a run that needs a clean checkout is blocked.",
+			who, plural(len(files), "file"), strings.Join(files, ", "), strings.Join(files, " "))
+		if len(p.Changed) > 0 {
+			why += fmt.Sprintf(" %s changed since the run wrote them, so Save the contracts refuses them: put back the run's version, or commit them yourself.",
+				strings.Join(p.Changed, ", "))
+		}
+		first = Action{ID: SaveID, Label: "Save the contracts", Workflow: SaveWorkflow, Values: map[string]string{"run": f.RunID}, Why: why}
+		if len(p.Changed) > 0 {
+			// onboarding.save refuses a changed file: nothing to start
+			// until the run's version is back (R1-3).
+			first.Workflow, first.Values = "", map[string]string{}
+		}
+	default:
+		first = Action{ID: SaveID, Label: "Merge the contracts", Values: map[string]string{},
+			Why: fmt.Sprintf("%s is committed, but origin/%s doesn't have it yet: merge it into %s, then bring the checkout up to date with `git switch %s` and `git pull`.",
+				strings.Join(p.Unmerged, ", "), f.BaseBranch, f.BaseBranch, f.BaseBranch)}
+		if saved != nil && saved.URL != "" {
+			first.Label, first.URL = "Merge the contracts' pull request", saved.URL
+			first.Why = fmt.Sprintf("Its pull request holds %s: merge it, then bring the checkout up to date with `git switch %s` and `git pull`.",
+				strings.Join(p.Unmerged, ", "), f.BaseBranch)
+		}
+	}
+	out := []Action{first}
+	for _, a := range rest {
+		if a.Workflow == DevelopIssue || a.Workflow == FeatureIntake {
+			a.Why += waits + first.Label + " first."
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// plural is n things, in words.
+func plural(n int, thing string) string {
+	if n == 1 {
+		return "1 " + thing
+	}
+	return fmt.Sprintf("%d %ss", n, thing)
+}
+
+// files is onboarding.files, the last step of New project before it
+// releases its claim (#191): it records the files the run leaves
+// uncommitted, for Save the contracts. onboarding.finish records them for an
+// onboarding. Captures: files, how many.
+func (r *run) files() (steps.Result, error) {
+	_, base, err := r.profile.GitHub()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	rec, err := runs.ReadRun(r.in.RunDir)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	f, err := recordFiles(r.ctx, r.git(), r.in.RunDir, r.in.RunID(), rec.Workflow, base)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	captures := map[string]string{"files": fmt.Sprint(len(f.Files))}
+	return steps.Result{Outcome: steps.OK(), Output: f, Captures: captures}, nil
+}
+
+// setupRun is the setup run with.run names, which must be a completed
+// onboarding or New project of this worktree, its folder, and the files it
+// recorded.
+func (r *run) setupRun() (string, Files, error) {
+	id := r.in.With["run"]
+	if id == "" {
+		return "", Files{}, errors.New("with.run is required: the onboarding or New project run whose contracts are saved")
+	}
+	again := r.in.AbandonThenRerun()
+	dir, err := runs.Find(r.home, id)
+	if err != nil {
+		return "", Files{}, fail("there is no run "+id+": "+oneLine(err.Error()), "start Save the contracts from the onboarding's or New project's own screen")
+	}
+	info, err := runs.Status(dir)
+	if err != nil {
+		return "", Files{}, err
+	}
+	if info.Workflow != "onboard-project" && info.Workflow != "project-inception" {
+		return "", Files{}, fail("run "+id+" is a "+info.Workflow+" run, not an onboarding or New project", "start Save the contracts from the onboarding's or New project's own screen")
+	}
+	if info.Status != runs.Completed {
+		return "", Files{}, fail("run "+id+" is "+info.Status+", not completed: its contracts are saved once it ends", "finish run "+id+" first, then "+again)
+	}
+	if !profile.SameFolder(info.Worktree, r.in.ProjectRoot) {
+		return "", Files{}, fail("run "+id+" ran in "+info.Worktree+", not in this checkout "+r.in.ProjectRoot, "save its contracts from that checkout")
+	}
+	f, ok, err := ReadFiles(dir)
+	if err != nil {
+		return "", Files{}, err
+	}
+	if !ok {
+		return "", Files{}, fail("run "+id+" recorded no files to save: a build before #191 ran it", "commit its documents yourself with `git add` and `git commit`")
+	}
+	return dir, f, nil
+}
+
+// saveFiles is onboarding.save, the first step of save-contracts after its
+// preflight (#191): it checks that the files the setup run with.run recorded
+// are still uncommitted as it left them, and writes the run's handoff, the
+// pull request's body. A file changed since, or nothing left to save, fails
+// the run with what to do. Captures: branch (docs/contracts-<run>), carry
+// (the files, separated by commas, which deliver.branch takes onto it),
+// subject and title.
+func (r *run) saveFiles() (steps.Result, error) {
+	_, f, err := r.setupRun()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	p, err := PendingOf(r.ctx, r.git(), f)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	who := setupTitle(f.Workflow) + " run " + f.RunID
+	if len(p.Changed) > 0 {
+		return steps.Result{}, fail(strings.Join(p.Changed, ", ")+" changed since "+who+" wrote them, so this run would save a version nobody approved",
+			"put back the run's version, or commit them yourself; then "+r.in.AbandonThenRerun())
+	}
+	if len(p.Uncommitted) == 0 {
+		next := "nothing to do"
+		if len(p.Unmerged) > 0 {
+			next = "merge the commit that holds " + strings.Join(p.Unmerged, ", ") + " into " + f.BaseBranch
+		}
+		return steps.Result{}, fail("none of the files "+who+" wrote is left uncommitted", next)
+	}
+	summary := fmt.Sprintf("Saves the %s %s wrote and left uncommitted, the contracts you approved among them: %s. Their approval is by content, so it stays.",
+		plural(len(p.Uncommitted), "file"), who, strings.Join(p.Uncommitted, ", "))
+	if err := writeSaveHandoff(r.in.RunDir, summary, f.BaseBranch); err != nil {
+		return steps.Result{}, err
+	}
+	captures := map[string]string{
+		"branch":  "docs/contracts-" + f.RunID,
+		"carry":   strings.Join(p.Uncommitted, ","),
+		"subject": "docs: save the contracts of " + strings.ToLower(setupTitle(f.Workflow)) + " run " + f.RunID,
+		"title":   "Save the project's contracts",
+		"summary": summary,
+	}
+	return steps.Result{Outcome: steps.OK(), Output: captures, Captures: captures}, nil
+}
+
+// writeSaveHandoff writes the save run's handoff, which deliver.pr makes the
+// pull request's body from.
+func writeSaveHandoff(runDir, summary, base string) error {
+	h := handoff.Handoff{Status: "done", Summary: summary, AddressedIDs: []string{}, DBChanges: []string{},
+		OperatorActions: []string{"read the contracts in the pull request, then merge it, then bring the checkout up to date with `git switch " + base + "` and `git pull`"},
+		Assumptions:     []handoff.Assumption{}, FollowUps: []string{},
+		GuideDisposition: &handoff.GuideDisposition{Status: handoff.GuideNotNeeded,
+			Detail: "the files are the contracts approved at the setup's contracts gate and what the setup run wrote with them; the user guide is unchanged"},
+		ProductionEvidence: []handoff.Evidence{}, ReleaseChecksDue: []handoff.ReleaseCheck{}}
+	data, err := json.MarshalIndent(h, "", "  ")
+	if err != nil {
+		return err
+	}
+	schemas, err := handoff.Content(runDir)
+	if err != nil {
+		return err
+	}
+	if err := schema.Validate(schemas, "handoff", data); err != nil {
+		return fmt.Errorf("the contracts' pull request's handoff: %w", err)
+	}
+	return stateio.WriteFileDurable(filepath.Join(runDir, handoff.File), append(data, '\n'))
+}
+
+// saved is onboarding.saved, once save-contracts opened its pull request
+// (#191): it records the pull request, with.url, and with.branch, in the
+// setup run's folder, so its next action leads to it until it is merged.
+func (r *run) saved() (steps.Result, error) {
+	dir, _, err := r.setupRun()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	s := Saved{V: 1, RunID: r.in.RunID(), Branch: r.in.With["branch"], URL: r.in.With["url"]}
+	if s.URL == "" || s.Branch == "" {
+		return steps.Result{}, errors.New("with.url and with.branch are required: the pull request deliver.pr opened, and its branch")
+	}
+	if err := stateio.WriteJSONDurable(filepath.Join(dir, Dir, SavedFile), s); err != nil {
+		return steps.Result{}, err
+	}
+	return steps.Result{Outcome: steps.OK(), Output: s, Captures: map[string]string{"url": s.URL}}, nil
+}
+
+// SetupNext are the next actions of the completed setup run info as they
+// stand now: those its onboarding.finish recorded, with Save the contracts
+// first while the files it recorded aren't on origin's base branch (#191).
+// ok is false for any other run.
+func SetupNext(ctx context.Context, info runs.Info, env []string) ([]Action, bool) {
+	if info.Status != runs.Completed || info.Dir == "" || info.Workflow != "onboard-project" && info.Workflow != "project-inception" {
+		return nil, false
+	}
+	var actions []Action
+	if n, ok, err := ReadNext(info.Dir); err == nil && ok {
+		actions = n.Actions
+	}
+	f, ok, err := ReadFiles(info.Dir)
+	if err != nil || !ok {
+		return actions, true
+	}
+	git := gitx.Repo{Dir: info.Worktree, Env: env}
+	p, err := PendingOf(ctx, git, f)
+	if err != nil {
+		return actions, true
+	}
+	var saved *Saved
+	if s, ok, err := ReadSaved(info.Dir); err == nil && ok {
+		saved = &s
+		p.onBranch(ctx, git, f, s.Branch)
+	}
+	return SaveActions(actions, f, p, saved), true
+}

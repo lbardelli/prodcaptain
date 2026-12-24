@@ -380,9 +380,13 @@ func checkNewProject(ctx context.Context, e Env) Result {
 
 // docMissing says why the document d is not present in worktree, or "" when
 // it is: an adr_dir role's path is a folder (profile.Doc), any other a file.
+// An adr_dir folder that doesn't exist is no ADR yet (#191): it comes with
+// the first one.
 func docMissing(worktree string, d profile.Doc) string {
 	info, err := os.Stat(filepath.Join(worktree, filepath.FromSlash(d.Path)))
 	switch {
+	case err != nil && d.Role == "adr_dir" && errors.Is(err, fs.ErrNotExist):
+		return ""
 	case err != nil:
 		return "is missing from"
 	case d.Role == "adr_dir" && !info.IsDir():

@@ -202,6 +202,12 @@ sed -e "s|PLAN_PATH|$plan|g" -e "s|PLAN_SHA|$sha|" "$stub/backlog.json" > "$stub
 	if d.claimedBy(t) != "" {
 		t.Error("the run kept the worktree's claim")
 	}
+	// It ends as an onboarding does (#191): saving what it wrote, uncommitted,
+	// is its next action, with the files listed.
+	if status := d.prodcaptain(t, "status", r.ID); !strings.Contains(status, "next: Save the contracts, with `prodcaptain run save-contracts run="+r.ID+"`. New project wrote ") ||
+		!strings.Contains(status, "docs/brief.md") || !strings.Contains(status, "docs/adr/ADR-001-one-cli.md") {
+		t.Errorf("prodcaptain status:\n%s\nwant Save the contracts first, listing the files the run wrote", status)
+	}
 }
 
 // J8.1: without the confirmation, the run stops before profile.init, with

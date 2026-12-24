@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"path"
@@ -76,6 +77,9 @@ const (
 	// of the run RunID already waits at, on Screen.
 	mainApprove  = "approve_contracts"
 	mainOpenGate = "open_gate"
+	// mainSave starts a save-contracts run, Argv with Params, for the files
+	// a completed setup run left uncommitted (#191).
+	mainSave = "save_contracts"
 )
 
 // mainAction is the one blue button: an allowed action's ID, or a place
@@ -112,6 +116,9 @@ type nextAction struct {
 	Why      string            `json:"why"`
 	Project  string            `json:"project,omitempty"`
 	Worktree string            `json:"worktree,omitempty"`
+	// URL is the pull request an action with no workflow leads to: the
+	// contracts', until it is merged (#191).
+	URL string `json:"url,omitempty"`
 }
 
 // command is the CLI command that starts the next action's run, its values
@@ -128,25 +135,24 @@ func (n nextAction) command() string {
 	return strings.Join(words, " ")
 }
 
-// runNext are the next actions a completed onboard-project run recorded:
-// the chosen goal or issue first, then what the assessment found (J1b.6,
-// J1b.8). Any other run has none.
+// runNext are the next actions of a completed setup run as they stand now:
+// for an onboard-project run, those it recorded, the chosen goal or issue
+// first, then what the assessment found (J1b.6, J1b.8); and for it and a
+// project-inception run, Save the contracts first while the files the run
+// wrote aren't on origin's base branch (#191). Any other run has none.
 func runNext(info runs.Info) []nextAction {
-	if info.Status != runs.Completed || info.Workflow != onboardProject || info.Dir == "" {
+	actions, ok := onboarding.SetupNext(context.Background(), info, nil)
+	if !ok {
 		return nil
 	}
-	n, ok, err := onboarding.ReadNext(info.Dir)
-	if err != nil || !ok {
-		return nil
-	}
-	out := make([]nextAction, 0, len(n.Actions))
-	for _, a := range n.Actions {
+	out := make([]nextAction, 0, len(actions))
+	for _, a := range actions {
 		values := a.Values
 		if values == nil {
 			values = map[string]string{}
 		}
 		out = append(out, nextAction{ID: a.ID, Label: a.Label, Workflow: a.Workflow, Values: values, Why: a.Why,
-			Project: a.Project, Worktree: a.Worktree})
+			Project: a.Project, Worktree: a.Worktree, URL: a.URL})
 	}
 	return out
 }
@@ -328,11 +334,20 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 			first := f.next[0]
 			m := main(mainStart, first.Label, "Start")
 			m.Workflow, m.Values, m.Project, m.Worktree = first.Workflow, first.Values, first.Project, first.Worktree
-			if first.Workflow == approveContracts && first.Worktree == "" {
+			switch {
+			case first.Workflow == approveContracts && first.Worktree == "":
 				// Review and approve the documents: approve-contracts is
 				// hidden from Start a run, so it starts here, as on a blocked
 				// run (#182).
 				m = &mainAction{ID: mainApprove, Label: first.Label, Short: "Approve", Argv: []string{"run", approveContracts}, Params: first.Values}
+			case first.Workflow == onboarding.SaveWorkflow:
+				// Save the contracts: save-contracts is hidden from Start a
+				// run, and one confirmation starts it (#191).
+				m = &mainAction{ID: mainSave, Label: first.Label, Short: "Save", Argv: []string{"run", onboarding.SaveWorkflow}, Params: first.Values}
+			case first.ID == onboarding.SaveID && first.URL != "":
+				m = &mainAction{ID: mainPR, Label: first.Label, Short: "Pull request", URL: first.URL}
+			case first.ID == onboarding.SaveID:
+				m = main(mainOutput, "Open output", "Output")
 			}
 			line := first.Why
 			if first.ID == onboarding.ContractsID {
@@ -754,6 +769,7 @@ var workflowTitles = map[string][2]string{
 	"review-pr":         {"Review a pull request", "Reviews an open pull request, challenges the findings and posts the review."},
 	"journey-builder":   {"Map user journeys", "Writes the project's user journeys through guided questions."},
 	"approve-contracts": {"Approve contract documents", "Approves chosen contract documents at the contracts gate, from the Journeys or Contracts screen or for a blocked run."},
+	"save-contracts":    {"Save the contracts", "Opens one pull request with the files a setup run wrote, the contracts approved at its gate among them."},
 	"run-skill":         {"Run one skill", "Runs one skill with the project's context."},
 	"project-inception": {"New project", "Sets up a project with nothing built yet: its brief, design and contracts, then its first backlog."},
 	"onboard-project":   {"Onboard existing project", "Brings in a GitHub project that has software, history or a backlog, and hands it off to one goal or issue."},

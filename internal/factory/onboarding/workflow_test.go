@@ -254,8 +254,8 @@ func TestOnboardReassessActiveProfile(t *testing.T) {
   "stale_documents": [{"path": "docs/architecture.md", "reason": "names a queue the code no longer has"}, {"path": "./README.md", "reason": "old install steps"}],
   "contract_changes": [{"summary": "Approve the technology set: Go 1.26 and SQLite", "technology_set": true}, {"summary": "Add a journey for exports", "technology_set": false}]}`)
 	fin := f.ok(t, FinishName)
-	if fin["choice"] != ChoiceIssue || fin["action"] != DevelopIssue {
-		t.Errorf("finish = %v; want the issue, opening Develop issue", fin)
+	if fin["choice"] != ChoiceIssue || fin["action"] != SaveWorkflow {
+		t.Errorf("finish = %v; want the issue, with Save the contracts first (#191)", fin)
 	}
 	n, ok, err := ReadNext(f.runDir)
 	if err != nil || !ok {
@@ -266,11 +266,13 @@ func TestOnboardReassessActiveProfile(t *testing.T) {
 		values, _ := json.Marshal(a.Values)
 		got = append(got, a.ID+" "+a.Workflow+" "+string(values))
 	}
+	// The stub the run wrote is uncommitted: saving it comes first (#191).
 	// None of the contract documents is approved: their review follows the
 	// chosen issue, and Feature intake, which needs them, is marked so
 	// (#182).
 	const review = `contracts approve-contracts {"documents":"docs/brief.md,docs/journeys.md,docs/architecture.md,docs/system-design.md,docs/adr/ADR-001-go.md"}`
 	wantActions := []string{
+		`save save-contracts {"run":"run-1"}`,
 		`handoff develop-issue {"issue":"12"}`,
 		review,
 		`doc-triage doc-triage {}`,
@@ -280,9 +282,12 @@ func TestOnboardReassessActiveProfile(t *testing.T) {
 	if !slices.Equal(got, wantActions) {
 		t.Errorf("next actions:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(wantActions, "\n"))
 	}
-	if !n.Reassess || !strings.Contains(n.Actions[0].Why, "Export as CSV") || !strings.Contains(n.Actions[1].Why, "5 contract documents need approval") ||
-		!strings.Contains(n.Actions[2].Why, "docs/architecture.md, README.md") || !strings.Contains(n.Actions[3].Why, "technology set") {
-		t.Errorf("next = %+v; want why each action is there", n)
+	if !n.Reassess || !strings.Contains(n.Actions[0].Why, "1 file, left uncommitted: docs/system-design.md.") ||
+		!strings.Contains(n.Actions[1].Why, "Export as CSV") || !strings.Contains(n.Actions[1].Why, "waits for the contracts to be saved") ||
+		!strings.Contains(n.Actions[2].Why, "5 contract documents need approval") ||
+		!strings.Contains(n.Actions[3].Why, "docs/architecture.md, README.md") || !strings.Contains(n.Actions[4].Why, "technology set") ||
+		!slices.Equal(n.Files, []string{"docs/system-design.md"}) {
+		t.Errorf("next = %+v; want why each action is there, and the run's one file", n)
 	}
 	var states []string
 	for _, c := range n.Contracts {

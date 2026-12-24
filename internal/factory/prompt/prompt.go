@@ -726,8 +726,12 @@ func (b block) String() string {
 	}
 	for _, d := range b.docs {
 		state := "missing"
-		if d.present {
+		switch {
+		case d.present:
 			state = "present"
+		case d.role == "adr_dir":
+			// #191: an ADR folder that doesn't exist holds no ADR yet.
+			state = "no ADR yet; the first ADR written there creates the folder"
 		}
 		if d.project != "" {
 			p("- %s `%s`: %s, in the ProdCaptain project %s at %s, which holds this project's contracts: read it there; only a run of that project changes it", d.role, d.ref, state, d.project, d.worktree)

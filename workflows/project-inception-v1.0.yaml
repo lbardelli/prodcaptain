@@ -11,8 +11,10 @@ description: >-
   contracts gate, the setup's one approval; the plan and its independent
   review, within budgets.research; then inception.apply creates the
   labels and milestones the project shape names that the repository lacks,
-  plan-to-issues publishes the first backlog with no pause, and
-  profile.activate makes the profile active.
+  plan-to-issues publishes the first backlog with no pause,
+  profile.activate makes the profile active, and onboarding.files records
+  the files the run leaves uncommitted, which its first next action, Save
+  the contracts, saves in one pull request (#191).
 # Checked by run start from doctor's registry, before the run has a folder:
 # project.new refuses a checkout with no commit, or one a profile names.
 prerequisites: [platform, tool.git, tool.gh, project.new]
@@ -422,6 +424,11 @@ steps:
 
   - id: activate
     builtin: profile.activate
+
+  # #191: the files the run leaves uncommitted, which its first next action,
+  # Save the contracts, saves in one pull request.
+  - id: files
+    builtin: onboarding.files
 
   - id: release
     builtin: claim.release
