@@ -29,9 +29,9 @@ type approvedDoc struct {
 type runOutput struct {
 	publication *publish.Result
 	approved    []approvedDoc
-	// continued is true when an approve-contracts run recorded the run it
-	// was to continue.
-	continued bool
+	// continued is what an approve-contracts run's contract.continue did for
+	// the blocked run it named (J11.3), when it recorded it.
+	continued *contract.Continued
 }
 
 // outputOf reads the run's output from its folder. A file that can't be
@@ -51,7 +51,9 @@ func outputOf(info runs.Info) runOutput {
 		}
 	}
 	if info.Workflow == approveContracts {
-		_, o.continued, _ = contract.ReadContinued(info.Dir)
+		if c, ok, err := contract.ReadContinued(info.Dir); err == nil && ok {
+			o.continued = &c
+		}
 	}
 	return o
 }
@@ -100,7 +102,7 @@ func (f runFacts) hasOutput() bool {
 
 // withOutput sets f's output facts to o.
 func (f runFacts) withOutput(o runOutput) runFacts {
-	f.publication, f.approvedDocs, f.continued = o.publication, o.approved, o.continued
+	f.publication, f.approvedDocs, f.continued = o.publication, o.approved, o.continued != nil
 	return f
 }
 
@@ -158,7 +160,8 @@ func publishedStep(r *publish.Result, main *mainAction) nextStep {
 // printOutput prints the run's output beyond its summary, as the Output tab
 // shows it.
 func (a *app) printOutput(v runView) {
-	if r := v.Publication; r != nil {
+	// A run that only set up GitHub drafted no issue: only its setup shows.
+	if r := v.Publication; r != nil && r.Drafted {
 		a.text("  published: %d created, %d reused, %d failed, %d pending", r.Created, r.Reused, r.Failed, r.Pending)
 		for _, i := range r.Issues {
 			ref := i.ItemID
@@ -183,6 +186,8 @@ func (a *app) printOutput(v runView) {
 		} else if r.Placed == "skipped" {
 			a.text("  project: none, as the profile names no GitHub Project")
 		}
+	}
+	if r := v.Publication; r != nil {
 		for _, s := range r.Setup {
 			for _, kind := range []struct {
 				name  string
@@ -199,6 +204,9 @@ func (a *app) printOutput(v runView) {
 	}
 	for _, d := range v.Approved {
 		a.text("  approved: %s (%s)", d.Path, d.Role)
+	}
+	if c := v.Continued; c != nil {
+		a.text("  continued: %s", c.Line)
 	}
 }
 

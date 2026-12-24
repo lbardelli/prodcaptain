@@ -36,6 +36,11 @@ type Result struct {
 	// Kind is the kind of source the issues were drafted from: plan,
 	// feature-brief or docs; "" before publish.validate wrote its record.
 	Kind string `json:"kind,omitempty"`
+	// Drafted is true once the run has a publication record or a ledger: it
+	// drafted issues to publish. A run that only set up GitHub, as
+	// onboard-project's publish.structure does, has neither, and its result
+	// is only Setup.
+	Drafted bool `json:"drafted"`
 	// Issues are the record's items, in its order, each with its status in
 	// the ledger: created, reused, failed or pending.
 	Issues []ResultIssue `json:"issues"`
@@ -130,7 +135,7 @@ func ReadResult(runDir string) (r Result, ok bool, err error) {
 	if !hasRecord && !hasLedger && !hasStructure && !hasPlacement {
 		return r, false, nil
 	}
-	r = Result{Kind: rec.Source.Kind, Issues: []ResultIssue{}, Setup: []ResultSetup{}, Warnings: nonNil(led.Warnings)}
+	r = Result{Kind: rec.Source.Kind, Drafted: hasRecord || hasLedger, Issues: []ResultIssue{}, Setup: []ResultSetup{}, Warnings: nonNil(led.Warnings)}
 	for _, it := range rec.Items {
 		ri := ResultIssue{ItemID: it.ItemID, Repo: it.Repo, Title: it.Title, Status: StatusPending, Missing: []string{},
 			Operator: slices.Contains(it.Labels, ReleaseLabel)}

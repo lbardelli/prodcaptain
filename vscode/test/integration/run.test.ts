@@ -13,6 +13,8 @@ import { api, connect, until, webview } from './support';
 
 const work = process.env.PRODCAPTAIN_TEST_CLAUDE ?? '';
 const DRAFT = 'read-only/draft';
+const PROMPT = 'read-only/prompt';
+const PINS = 'read-only/pins';
 
 /** The model each launch of the stub agent was given, '' for none. */
 function models(): string[] {
@@ -290,8 +292,8 @@ describe('the Run screen against a real run', function () {
     }, step);
   }
 
-  /** Drags the canvas from the top left of its visible part, as the operator moves it. */
-  async function moveCanvas(): Promise<void> {
+  /** Drags the canvas from the top left of its visible part, as the operator moves it, away from the card of step. */
+  async function moveCanvas(step = DRAFT): Promise<void> {
     const [x, y] = await page.evaluate(() => {
       const c = document.querySelector('.canvas')!.getBoundingClientRect();
       return [Math.max(c.left, 0) + 8, Math.max(c.top, 0) + 8];
@@ -302,7 +304,7 @@ describe('the Run screen against a real run', function () {
     await mouse.down();
     await mouse.move(frame.x + x + 120, frame.y + y + 120, { steps: 8 });
     await mouse.up();
-    await until(async () => (await cardPlace(DRAFT)).off > 50, 5000, 'the canvas to move away');
+    await until(async () => (await cardPlace(step)).off > 50, 5000, 'the canvas to move away');
   }
 
   it('goToCurrent: Go to current step opens This step on the step, its card in view, and the canvas follows the run (issue 190)', async () => {
@@ -333,13 +335,71 @@ describe('the Run screen against a real run', function () {
         await until(async () => (await cardPlace(DRAFT)).visible, 5000, `the card in view at ${width}×${height}`);
       }
 
-      // Moved away, the canvas stays where the operator put it while the run changes.
-      await moveCanvas();
-      const before = await page.locator('.react-flow__viewport').getAttribute('style');
+      // The run moves on while the screen is open (review R1-2). The stub
+      // agent waits at one step, so the run's own view, read from the CLI
+      // while the run is stopped and can still go on, is moved to another
+      // step and delivered to the page as the extension delivers it.
       await click('controls', 'stop');
-      await shows(id, 'stopped');
-      assert.equal(await page.locator('.react-flow__viewport').getAttribute('style'), before, 'the canvas stayed where the operator moved it');
+      const stopped = await shows(id, 'stopped');
       assert.equal(await page.locator('button.go-current').count(), 1, 'a stopped run still offers it');
+      for (const step of [PINS, PROMPT]) {
+        assert.ok(stopped.graph.nodes.some((n) => n.id === step), `the run has a step ${step}`);
+      }
+      // The screen shows the run at the step it was moved to: a late refresh
+      // of the stopped run, which shows it back at its own step, gets the
+      // moved view again.
+      let moved: { mark: string; message: unknown } | undefined;
+      const held = async () => {
+        if (moved && (await page.locator('.next-step-headline').textContent()) !== moved.mark) {
+          await page.evaluate((data) => window.dispatchEvent(new MessageEvent('message', { data })), moved.message);
+        }
+        return true;
+      };
+      const movesOn = async (step: string) => {
+        const env = await a.runner!.run(request('status-graph', { run: id }));
+        const view = env.result as RunView;
+        const mark = `The run is at ${step}`;
+        view.step = step;
+        view.next_step = { ...view.next_step, headline: mark };
+        moved = { mark, message: { type: 'snapshot', route: { screen: 'run', runId: id }, envelope: env } };
+        await held();
+        await until(async () => (await page.locator('.next-step-headline').textContent()) === mark, 5000, `the screen to show the run at ${step}`);
+      };
+      /** Waits until the card of step is centred, the run held at the step it was moved to. */
+      const centred = (step: string, what: string) => until(async () => (await held()) && (await cardPlace(step)).off < 2, 5000, what);
+      const viewport = () => page.locator('.react-flow__viewport').getAttribute('style');
+      // The canvas moves in 200 ms; this waits longer before checking it didn't.
+      const settled = () => new Promise((r) => setTimeout(r, 600));
+
+      // Followed, the canvas goes with the run.
+      await page.locator('button.go-current').click();
+      await until(async () => (await cardPlace(DRAFT)).off < 2, 5000, 'the canvas back on the step');
+      await movesOn(PROMPT);
+      await centred(PROMPT, 'the canvas to follow the run to its new step');
+
+      // Moved by the operator, it stays; Go to current step brings it back.
+      await moveCanvas(PROMPT);
+      let before = await viewport();
+      await movesOn(DRAFT);
+      await settled();
+      assert.equal(await viewport(), before, 'the canvas stayed where the operator moved it as the run moved on');
+      await held();
+      await page.locator('button.go-current').click();
+      await centred(DRAFT, 'Go to current step to bring the new step back');
+      assert.equal(await page.locator('.this-step').getAttribute('data-node'), DRAFT);
+
+      // Another step picked, it stays; Go to current step brings it back.
+      await page.locator(`.react-flow__node[data-id="${PROMPT}"]`).click();
+      await until(async () => (await page.locator('.this-step').getAttribute('data-node')) === PROMPT, 5000, 'the picked step');
+      before = await viewport();
+      await movesOn(PINS);
+      await settled();
+      assert.equal(await viewport(), before, 'the canvas stayed on the picked step as the run moved on');
+      assert.equal(await page.locator('.this-step').getAttribute('data-node'), PROMPT, 'the picked step stays on This step');
+      await held();
+      await page.locator('button.go-current').click();
+      await centred(PINS, 'Go to current step to bring the new step back');
+      assert.equal(await page.locator('.this-step').getAttribute('data-node'), PINS);
       await click('controls', 'abandon');
       await shows(id, 'abandoned');
       assert.equal(await page.locator('button.go-current').count(), 0, 'an abandoned run has no current step');

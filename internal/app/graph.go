@@ -70,9 +70,6 @@ type graphView struct {
 	// Contracts are a completed onboarding's contract documents as they are
 	// now, each with its state and the project that holds it (J1b.8, #182).
 	Contracts []runContract `json:"contracts,omitempty"`
-	// Continued is what an approve-contracts run's contract.continue did for
-	// the blocked run it named (J11.3).
-	Continued *contract.Continued `json:"continued,omitempty"`
 	// HasOutput says whether the Output tab has something to show: a
 	// completed run without any doesn't offer Open output (#190).
 	HasOutput bool `json:"has_output"`
@@ -255,17 +252,11 @@ func withPending(f runFacts, pending []string) runFacts {
 // (pendingApprovals).
 func describeGraph(g *graphView, all []runs.Info, pending []string, contracts *contractsFacts) {
 	f := withPending(runFacts{stepLabel: g.Step, summary: g.Summary, next: runNext(g.Info), approve: approvable(g.Info)}, pending)
-	f = withContracts(f, contracts).withOutput(runOutput{publication: g.Publication, approved: g.Approved})
+	f = withContracts(f, contracts).withOutput(runOutput{publication: g.Publication, approved: g.Approved, continued: g.Continued})
 	if contracts != nil && g.Status == runs.Completed {
 		g.Contracts = contracts.list
 	}
 	f.lead = leadOf(g.Info, f.approve, all)
-	if g.Workflow == approveContracts && g.Dir != "" {
-		if c, ok, err := contract.ReadContinued(g.Dir); err == nil && ok {
-			g.Continued = &c
-		}
-	}
-	f.continued = g.Continued != nil
 	g.NextActions = f.next
 	containers := stepFacts(&g.Graph, g.Step, &f)
 	f.handoff = handoffFactsOf(g.Info, &g.Graph)

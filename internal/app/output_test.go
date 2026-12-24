@@ -42,6 +42,8 @@ var outputFiles = map[string]map[string]string{
 			{"item_id": "release-p", "marker": "<!-- factory-item: a/release-p -->", "status": "created", "url": "https://github.com/o/r/issues/6", "missing": []}]}`,
 	},
 	"approval": {}, // written by approvalFiles, whose sha256 must match
+	// What onboard-project's publish.structure leaves: no issue drafted.
+	"setup": {"publish/structure.json": `{"created": ["label \"release\" in o/r"]}`},
 }
 
 // approvalFiles writes a run's contracts approval of a manifest listing one
@@ -153,5 +155,60 @@ func TestStatusShowsPartialPublication(t *testing.T) {
 	}
 	if got := len(o.publication.Missing()); got != 1 {
 		t.Errorf("%d missing, want 1", got)
+	}
+}
+
+// #190 review R1-1: a run that only set up GitHub, as onboarding's
+// publish.structure does, drafted no issue. It shows what it created, and no
+// issues or Project, in status as on the Output tab.
+func TestSetupOnlyShowsNoIssues(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFiles(t, dir, outputFiles["setup"])
+	info := runs.Info{ID: "r1", Workflow: "onboard-project", Status: runs.Completed, Dir: dir}
+	o := outputOf(info)
+	if o.publication == nil || o.publication.Drafted {
+		t.Fatalf("publication %+v; want one that drafted nothing", o.publication)
+	}
+	var out strings.Builder
+	(&app{out: &out}).printOutput(runView{Info: info, Publication: o.publication})
+	if !strings.Contains(out.String(), `created in o/r: labels "release"`) {
+		t.Errorf("status lacks what it set up:\n%s", out.String())
+	}
+	for _, unwanted := range []string{"published:", "project:", "issue "} {
+		if strings.Contains(out.String(), unwanted) {
+			t.Errorf("status says %q for a run that drafted no issue:\n%s", unwanted, out.String())
+		}
+	}
+}
+
+// #190 review R1-4: what an approve-contracts run did for the blocked run it
+// was started for is in status and its --json, as on the Output tab.
+func TestStatusShowsContinuedRun(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	approvalFiles(t, dir)
+	line := "The documents are approved, and run r0 continues: it checks its contracts again."
+	writeFiles(t, dir, map[string]string{contract.ContinueFile: `{"for": "r0", "continued": true, "line": "` + line + `"}`})
+	info := runs.Info{ID: "r1", Workflow: approveContracts, Status: runs.Completed, Dir: dir}
+	o := outputOf(info)
+	if o.continued == nil || o.continued.For != "r0" {
+		t.Fatalf("continued %+v; want run r0's", o.continued)
+	}
+	view := runView{Info: info, Approved: o.approved, Continued: o.continued}
+	var out strings.Builder
+	(&app{out: &out}).printOutput(view)
+	if !strings.Contains(out.String(), "continued: "+line) {
+		t.Errorf("status lacks the continued run:\n%s", out.String())
+	}
+	data, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back struct {
+		Continued *contract.Continued `json:"continued"`
+	}
+	if err := json.Unmarshal(data, &back); err != nil || back.Continued == nil || back.Continued.Line != line {
+		t.Errorf("--json continued %+v (%v); want its line", back.Continued, err)
 	}
 }

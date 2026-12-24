@@ -795,42 +795,47 @@ function Published({ publication: p, ended }: { publication: Publication; ended:
     </li>
   );
   return (
-    <section className="publication" aria-label="Published on GitHub">
-      <h3>Issues</h3>
-      {p.issues.length === 0 ? (
-        <p className="quiet">No issue was drafted yet.</p>
-      ) : (
+    // A run that only set up GitHub, as onboarding does, drafted no issue: only its setup shows (issue 190).
+    <section className="publication" aria-label={p.drafted ? 'Published on GitHub' : 'Set up on GitHub'}>
+      {p.drafted ? (
         <>
-          <p className="publication-counts">
-            {issues(done.length)} on GitHub: {counts.join(', ')}.
-          </p>
-          <ul className="published-issues">{done.map(row)}</ul>
-        </>
-      )}
-      {missing.length > 0 ? (
-        <>
-          <h3>Still missing</h3>
-          <p className="quiet">
-            {issues(missing.length)} {missing.length === 1 ? 'is' : 'are'} not on GitHub.
-            {ended ? '' : ' Resume the run once the cause is fixed: it publishes only what is missing.'}
-          </p>
-          <ul className="missing-issues">{missing.map(row)}</ul>
+          <h3>Issues</h3>
+          {p.issues.length === 0 ? (
+            <p className="quiet">No issue was drafted yet.</p>
+          ) : (
+            <>
+              <p className="publication-counts">
+                {issues(done.length)} on GitHub: {counts.join(', ')}.
+              </p>
+              <ul className="published-issues">{done.map(row)}</ul>
+            </>
+          )}
+          {missing.length > 0 ? (
+            <>
+              <h3>Still missing</h3>
+              <p className="quiet">
+                {issues(missing.length)} {missing.length === 1 ? 'is' : 'are'} not on GitHub.
+                {ended ? '' : ' Resume the run once the cause is fixed: it publishes only what is missing.'}
+              </p>
+              <ul className="missing-issues">{missing.map(row)}</ul>
+            </>
+          ) : null}
+          <h3>GitHub Project</h3>
+          {p.project ? (
+            <p className="publication-project">
+              {p.project.url ? <a href={p.project.url}>{`Project ${p.project.number} of ${p.project.owner}`}</a> : `Project ${p.project.number} of ${p.project.owner}`}
+              , with the Status <strong>{p.project.status}</strong>.
+            </p>
+          ) : p.placed === 'skipped' ? (
+            <p className="quiet publication-project">None: the profile names no GitHub Project.</p>
+          ) : p.kind === 'feature-brief' ? (
+            // The direct path publishes one issue, and places none (J2.4).
+            <p className="quiet publication-project">None: this path doesn&apos;t place its issue in a Project.</p>
+          ) : (
+            <p className="quiet publication-project">The issues are not placed in a Project yet.</p>
+          )}
         </>
       ) : null}
-      <h3>GitHub Project</h3>
-      {p.project ? (
-        <p className="publication-project">
-          {p.project.url ? <a href={p.project.url}>{`Project ${p.project.number} of ${p.project.owner}`}</a> : `Project ${p.project.number} of ${p.project.owner}`}
-          , with the Status <strong>{p.project.status}</strong>.
-        </p>
-      ) : p.placed === 'skipped' ? (
-        <p className="quiet publication-project">None: the profile names no GitHub Project.</p>
-      ) : p.kind === 'feature-brief' ? (
-        // The direct path publishes one issue, and places none (J2.4).
-        <p className="quiet publication-project">None: this path doesn&apos;t place its issue in a Project.</p>
-      ) : (
-        <p className="quiet publication-project">The issues are not placed in a Project yet.</p>
-      )}
       <h3>Set up on GitHub</h3>
       {p.setup.length === 0 ? (
         <p className="quiet publication-setup">Nothing: every label, milestone and Status option was there already.</p>

@@ -1244,6 +1244,31 @@ describe('webview', function () {
       assert.equal(m.container.querySelector('.publication-project')?.textContent, "None: this path doesn't place its issue in a Project.");
     });
 
+    it('shows only what a run set up on GitHub when it drafted no issue, as onboarding (issue 190, review R1-1)', () => {
+      const m = mount();
+      const envelope = fixture('status-published');
+      const view = structuredClone(envelope.result as RunView);
+      view.workflow = 'onboard-project';
+      view.publication = {
+        drafted: false,
+        issues: [],
+        created: 0,
+        reused: 0,
+        failed: 0,
+        pending: 0,
+        setup: [{ where: 'example/sample', labels: ['release'], milestones: [], status_options: [] }],
+        warnings: [],
+      };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+      tab(m, 'Output');
+      const section = m.container.querySelector('.publication')!;
+      assert.equal(section.getAttribute('aria-label'), 'Set up on GitHub');
+      assert.deepEqual(all(m, '.publication h3').map((h) => h.textContent), ['Set up on GitHub']);
+      assert.deepEqual(all(m, '.publication-setup [data-where]').map((li) => li.textContent), ['example/sample Labels: release.']);
+      assert.ok(m.container.querySelector('.publication-project') === null, 'no Project wording');
+      assert.doesNotMatch(section.textContent ?? '', /issue/i);
+    });
+
     it('says "no output yet" only while the run can still produce some (issue 190)', () => {
       for (const [state, text] of [
         ['running', 'The run has no output yet.'],

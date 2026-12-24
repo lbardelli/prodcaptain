@@ -421,6 +421,8 @@ export interface RunView {
 /** What a run published: its issues, the Project, and what it created on GitHub (issue 190). */
 export interface Publication {
   kind?: string;
+  /** The run drafted issues to publish; without, as after onboarding's setup alone, only setup shows. */
+  drafted: boolean;
   issues: PublishedIssue[];
   created: number;
   reused: number;

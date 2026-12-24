@@ -97,6 +97,7 @@
     },
     "publication": {
       "kind": "plan",
+      "drafted": true,
       "issues": [
         {
           "item_id": "api",
