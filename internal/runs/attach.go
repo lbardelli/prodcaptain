@@ -80,6 +80,11 @@ func Attach(dir string, out io.Writer) (Info, error) {
 	if !stdinIsTerminal() {
 		return info, fmt.Errorf("%w: run prodcaptain resume %s --attach in a terminal", ErrNoTerminal, info.ID)
 	}
+	// The run goes on in this terminal: a later interactive step parks it
+	// for the next resume --attach, as before (ADR-019).
+	if err := setAsking(dir, InTerminal); err != nil {
+		return info, err
+	}
 	// A resume that failed half-way is finished first (finishResume).
 	seen, err := finishPending(dir, info.stamp)
 	if err != nil {
@@ -107,7 +112,7 @@ func Attach(dir string, out io.Writer) (Info, error) {
 	}
 	switch {
 	case s.UntilRan:
-	case now.Park != nil && now.Park.Kind == model.ParkTerminal:
+	case atInteractiveStep(now.Park):
 		return now, fmt.Errorf("%w: step %s of run %s did not complete, and the run is %s at it; run prodcaptain resume %s --attach in a terminal to run it again", ErrStepNotRun, step, info.ID, now.Status, info.ID)
 	case now.Park != nil:
 		return now, fmt.Errorf("%w: step %s of run %s did not complete, and the run is %s: %s", ErrStepNotRun, step, info.ID, now.Status, now.Park.Reason)
@@ -139,8 +144,8 @@ func Attach(dir string, out io.Writer) (Info, error) {
 }
 
 // attachable refuses an attach to a run that does not wait at an interactive
-// step: one parked there, or stopped or failed there. A running run is
-// refused as running.
+// step: one parked there, at its terminal or at its question in the box, or
+// stopped or failed there. A running run is refused as running.
 func attachable(info Info) error {
 	switch {
 	case info.Status == Running:
@@ -149,7 +154,7 @@ func attachable(info Info) error {
 		return fmt.Errorf("%w: %s", ErrCompleted, info.ID)
 	case info.Status == Abandoned:
 		return fmt.Errorf("%w: %s", ErrClosed, info.ID)
-	case info.Park == nil || info.Park.Kind != model.ParkTerminal:
+	case !atInteractiveStep(info.Park):
 		return fmt.Errorf("%w: %s is %s; run prodcaptain resume %s", ErrNotAtTerminal, info.ID, info.Status, info.ID)
 	}
 	return nil
@@ -167,7 +172,7 @@ func checkAttachable(run Run, dir, seen, path string) error {
 		return fmt.Errorf("%w: %s", runner.ErrAlreadyCompleted, run.ID)
 	case s.closed || l.Status == model.StatusAbandoned:
 		return fmt.Errorf("%w: %s", ErrClosed, run.ID)
-	case l.Park == nil || l.Park.Kind != model.ParkTerminal || l.Park.Step != path:
+	case !atInteractiveStep(l.Park) || l.Park.Step != path:
 		return fmt.Errorf("%w: %s no longer waits at step %s", ErrNotAtTerminal, run.ID, path)
 	case s.stamp != seen:
 		return fmt.Errorf("%w: %s", errChanged, run.ID)

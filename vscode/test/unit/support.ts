@@ -22,15 +22,15 @@ export function tempDir(): string {
 
 /**
  * An executable at <dir>/<name> that answers like `prodcaptain --json` with the
- * argv it received as its result, in the envelope version v. Its result also
- * carries the Home fields the extension checks, as a current prodcaptain's
- * `home --json` does.
+ * argv it received as its result, in the envelope version v, with ask, the
+ * PRODCAPTAIN_ASK it ran with (ADR-019). Its result also carries the Home fields
+ * the extension checks, as a current prodcaptain's `home --json` does.
  */
 export function argvEcho(dir: string, name = 'prodcaptain', v = 1): string {
   return script(
     dir,
     name,
-    `process.stdout.write(JSON.stringify({ v: ${v}, result: { argv: process.argv.slice(2), version: 'test', journeys: { list: [] }, design_backlog: {}, sidebar: { groups: [] }, runs: { waiting: [], in_progress: [] }, waiting: 0 } }) + '\\n');`,
+    `process.stdout.write(JSON.stringify({ v: ${v}, result: { argv: process.argv.slice(2), ask: process.env.PRODCAPTAIN_ASK ?? null, version: 'test', journeys: { list: [] }, design_backlog: {}, sidebar: { groups: [] }, runs: { waiting: [], in_progress: [] }, waiting: 0 } }) + '\\n');`,
   );
 }
 

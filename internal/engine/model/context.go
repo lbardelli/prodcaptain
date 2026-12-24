@@ -202,6 +202,10 @@ type ExecutionContext struct {
 	// running it: the detached driver has no terminal, so the step runs in
 	// one through resume --attach (ADR-009).
 	ParkInteractive bool
+	// AskInBox runs an interactive agent step in the driver instead of
+	// parking it, when ParkInteractive is set: headless, its questions
+	// parking the run for the operator to answer in the box (ADR-019).
+	AskInBox bool
 
 	// SessionDir is the absolute path of the run's session directory
 	// (e.g. ~/.prodcaptain/projects/<encoded-cwd>/runs/<run-id>). Exposed to
@@ -326,6 +330,7 @@ type RootContextOptions struct {
 	ReadOnlyDeny             []string
 	ClaimedByOther           func() string
 	ParkInteractive          bool
+	AskInBox                 bool
 	SessionDir               string
 	AgentLaunch              AgentLaunchFunc
 	IntakeHandoffContents    string
@@ -406,6 +411,7 @@ func NewRootContext(opts *RootContextOptions) *ExecutionContext {
 		ReadOnlyDeny:             opts.ReadOnlyDeny,
 		ClaimedByOther:           opts.ClaimedByOther,
 		ParkInteractive:          opts.ParkInteractive,
+		AskInBox:                 opts.AskInBox,
 		SessionDir:               opts.SessionDir,
 		AgentLaunch:              opts.AgentLaunch,
 		IntakeHandoffContents:    opts.IntakeHandoffContents,
@@ -581,6 +587,7 @@ func NewLoopIterationContext(parent *ExecutionContext, opts LoopIterationOptions
 		ReadOnlyDeny:             parent.ReadOnlyDeny,
 		ClaimedByOther:           parent.ClaimedByOther,
 		ParkInteractive:          parent.ParkInteractive,
+		AskInBox:                 parent.AskInBox,
 		SessionDir:               parent.SessionDir,
 		AgentLaunch:              parent.AgentLaunch,
 		IntakeHandoffContents:    parent.IntakeHandoffContents,
@@ -650,6 +657,7 @@ func NewRepairAttemptContext(owner *ExecutionContext, checkID string, attempt in
 		ReadOnlyDeny:             owner.ReadOnlyDeny,
 		ClaimedByOther:           owner.ClaimedByOther,
 		ParkInteractive:          owner.ParkInteractive,
+		AskInBox:                 owner.AskInBox,
 		SessionDir:               owner.SessionDir,
 		AgentLaunch:              owner.AgentLaunch,
 		IntakeHandoffContents:    owner.IntakeHandoffContents,
@@ -741,6 +749,7 @@ func NewSubWorkflowContext(parent *ExecutionContext, opts *SubWorkflowContextOpt
 		ReadOnlyDeny:             parent.ReadOnlyDeny,
 		ClaimedByOther:           parent.ClaimedByOther,
 		ParkInteractive:          parent.ParkInteractive,
+		AskInBox:                 parent.AskInBox,
 		SessionDir:               parent.SessionDir,
 		AgentLaunch:              parent.AgentLaunch,
 		IntakeHandoffContents:    parent.IntakeHandoffContents,

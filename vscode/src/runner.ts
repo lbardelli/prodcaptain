@@ -4,6 +4,10 @@
 import { spawn } from 'node:child_process';
 import { Request, toArgv } from './commandTable';
 
+/** The variable that tells a command it runs for the extension, and its value: runs ask in the box (ADR-019). */
+export const ASK_ENV = 'PRODCAPTAIN_ASK';
+export const ASK_IN_BOX = 'box';
+
 /** The envelope version this extension reads. */
 export const ENVELOPE_VERSION = 1;
 
@@ -86,8 +90,14 @@ export class Runner {
     return this.opts.binary;
   }
 
-  /** Runs a request of the command table, in cwd or else the runner's folder, and returns its envelope, error or not. */
+  /**
+   * Runs a request of the command table, in cwd or else the runner's folder,
+   * and returns its envelope, error or not. Every command is told it runs for
+   * the extension: a run it starts or resumes asks its questions in the
+   * Run screen's box, never in a terminal (ADR-019).
+   */
   async run(r: Request, cwd?: string): Promise<Envelope> {
-    return parseEnvelope(await execFile(this.opts.binary, toArgv(r), cwd ?? this.opts.cwd(), this.opts.env));
+    const env = { ...(this.opts.env ?? process.env), [ASK_ENV]: ASK_IN_BOX };
+    return parseEnvelope(await execFile(this.opts.binary, toArgv(r), cwd ?? this.opts.cwd(), env));
   }
 }

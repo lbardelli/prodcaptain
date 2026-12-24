@@ -64,7 +64,7 @@ There are four kinds of process. None is long-lived unless a run is active ([ADR
 | `prodcaptain <command> [--json]` (CLI) | the operator, scripts or the extension | one command | nothing: it validates, writes files and starts a driver. It is also the extension's only API. |
 | `prodcaptain watch --json` | the extension, one per VS Code window; the operator, for a live view | until its stdin closes or its parent dies | nothing: it only reads run folders, and accepts no requests |
 | Run driver, `prodcaptain internal drive <run-dir> <state>` | `run`, `resume`, `approve`, `answer`, `rerun` | until the run completes, fails, is stopped, or needs a person | the run lock (`flock`); the worktree claim when the workflow edits files |
-| Attach, `prodcaptain resume <run-id> --attach` | a VS Code terminal opened by the extension, or the operator in any terminal | one interactive step | the run lock, while the interactive agent runs in the foreground terminal |
+| Attach, `prodcaptain resume <run-id> --attach` | the operator in any terminal | one interactive step | the run lock, while the interactive agent runs in the foreground terminal |
 
 Rules:
 
@@ -74,14 +74,14 @@ Rules:
    - The engine supports this already. A step that returns `OutcomeAborted` stays incomplete, `state.json` is written, `run_end` records `stopped`, and the lock is released. Resume re-runs that step (AR `runner.go:725-754`, `model/state.go:239-247`).
    - ProdCaptain adds a park record to `state.json`: `park{kind, step, reason, next, data}`. Its kinds:
      - `approval`: the contracts gate;
-     - `form`: a journey-builder question;
-     - `terminal`: an interactive step;
+     - `form`: a journey-builder question, or an interactive step's question or proposal to finish in a run that asks in the box (ADR-019);
+     - `terminal`: an interactive step, in a run that asks in a terminal;
      - `blocked`: a built-in step found a blocker;
      - `quota`: no account left.
 4. **Person to command.** Each kind of input is a CLI command that records it, then starts the driver:
    - `approve`, for an approval;
-   - `answer`, for a form question;
-   - `resume --attach`, for an interactive step;
+   - `answer`, for a form question, an interactive step's question, or its proposal to finish;
+   - `resume --attach`, for an interactive step in a terminal;
    - `resume`, for anything else.
 5. **Stopping.** `prodcaptain stop` sends SIGTERM to the driver. The driver cancels its context, and the agent's process group gets SIGTERM, then SIGKILL after 3 s. The run records `stopped`.
 6. **A crashed driver.** `state.json` still says `running`, but no lock is held, so the run shows as `interrupted`.
@@ -282,7 +282,8 @@ Packages: `internal/agentcli` and `internal/accounts`. See [ADR-008](adr/ADR-008
 | --- | --- | --- |
 | Read-only (reviewer, challenger, verifier, drafter) | `-p --output-format stream-json --verbose --permission-mode dontAsk --permission-prompts none --tools Read,Grep,Glob --disallowedTools "mcp__*" --strict-mcp-config --setting-sources user --settings '{"disableAllHooks":true,"permissions":{"deny":[<credential and account paths>]}}' --json-schema <schema> --no-session-persistence`. The run fails closed unless `system/init.tools` lists exactly `Read`, `Grep` and `Glob`. | `exec --json --ephemeral --output-schema <file> -o <file> -C <worktree> -c default_permissions=<prodcaptain read-only profile> -c web_search="disabled" -c approval_policy="never"`, with no `--sandbox` flag (with it, Codex ignores permission profiles) |
 | Edit (implementer, designer when writing) | AR's headless arguments, `acceptEdits`, the session started with `--session-id`. The agent may run `prodcaptain check <id>`. | AR's `exec` arguments, `workspace-write`. `prodcaptain check` is not offered, because the seatbelt cannot nest inside Codex's sandbox. |
-| Interactive (interviews, planning) | AR's interactive arguments, the Stop hook `prodcaptain internal turn-committed`, and `--allowedTools Bash(prodcaptain step complete*)` | AR's interactive arguments, with `-c notify=…` |
+| Interactive (interviews, planning), in a terminal | AR's interactive arguments, the Stop hook `prodcaptain internal turn-committed`, `--allowedTools Bash(prodcaptain step complete*)`, and the `PostToolUse` hook `prodcaptain internal ask-hook post` on `AskUserQuestion` | AR's interactive arguments, with `-c notify=…` |
+| Interactive, in the box (ADR-019) | the edit arguments, `-p` and `acceptEdits` on every turn, the `PreToolUse` hook `prodcaptain internal ask-hook pre` on `AskUserQuestion`, and `prodcaptain internal permission-host` as MCP server and `--permission-prompt-tool`, which denies every prompt; a reply continues the session with `--resume` | the edit `exec` arguments; the prompt asks it to end its turn with its questions between `<prodcaptain-questions>` tags; a reply continues it with `exec resume` |
 
 **Read-only enforcement:**
 
@@ -400,7 +401,8 @@ Exactly one gate exists. All other human input is input, not approval.
 | --- | --- | --- | --- | --- |
 | Contracts gate | `gate.contracts` | `approval{manifest, manifest_sha256, git_sha}`, when no approval matches | The operator reads the diff in the node panel, or on the Journeys or Contracts screen (J9.5, J9.7, J11), and presses **Approve**. Go then: (1) recomputes every document's sha256 and HEAD; (2) writes `<run>/approvals/contracts.json` and `~/.prodcaptain/approvals/<project>/<manifest-sha>.contracts.json`; (3) starts the driver. A later edit changes a sha256, so the gate opens again on resume. | `prodcaptain approve <run> --sha256 <manifest-sha>` |
 | Form question | `form.ask` (journey builder) | `form{question, options[], open_questions[], multiple, single[], removable[]}`: with `multiple`, the question takes one entry per line and several options can be picked, each of `single` still a whole answer; `removable` are the draft's items by ID | **Answer**, **Back**, **Skip** or **Remove** (one of `removable`, by its ID) writes `<run>/answers/<n>.json`, then starts the driver | `prodcaptain answer <run> --json …` |
-| Interactive step | an agent step with `mode: interactive` | `terminal{step}`. The driver never has a TTY, so it always parks here. | The extension opens a transient terminal running `prodcaptain resume <run> --attach` ([ADR-009](adr/ADR-009-interactive-steps-attach.md)). The step ends when the agent calls `prodcaptain step complete` over the control socket. The attach process then validates the output, stops after that step (E3), starts the detached driver and exits. | `prodcaptain resume <run> --attach`, in any terminal |
+| Interactive step, in the box | an agent step with `mode: interactive`, in a run that asks in the box: one the extension started or resumed last ([ADR-019](adr/ADR-019-interactive-steps-ask-in-the-box.md)) | `form{kind: "step", step, n, questions[], summary, answered[]}`: the driver runs the step headless, and parks at each turn's questions, or at its proposal to finish when a turn asks none | **Answer** writes the answers to `<run>/questions/<step>.json`; at a proposal, **Accept** ends the step and **Ask for this change** sends the change; any reply may change an earlier answer. Then the driver continues the same session. | `prodcaptain answer <run> '{"action": "answer", "answers": {…}}'`, or `accept`, or `change` with its text |
+| Interactive step, in a terminal | an agent step with `mode: interactive`, in a run that asks in a terminal: one started or resumed last at the command line | `terminal{step}`. The driver never has a TTY, so it parks here. | `prodcaptain resume <run> --attach` in any terminal ([ADR-009](adr/ADR-009-interactive-steps-attach.md)). The step ends when the agent calls `prodcaptain step complete` over the control socket. The attach process then validates the output, stops after that step (E3), starts the detached driver and exits. | `prodcaptain resume <run> --attach`, in any terminal |
 | Blocked | any built-in | `blocked{reason, next}` | The operator fixes the cause and runs Resume, which re-runs the step | `prodcaptain resume <run>` |
 
 - **No Reject button.** **Stop** leaves the gate open. **Abandon** closes the run.
@@ -516,7 +518,9 @@ See [ADR-006](adr/ADR-006-cli-json-api-and-watch.md). The extension reaches Go o
   A parked step carries its own main action. The extension never derives any of these.
 - **Long values** (#189). A workflow parameter marked `long: true`, such as feature-intake's `goal` or run-skill's `args`, comes in the run action's params with `format: "text"`. `prodcaptain run` also takes it as `<name>-file=<path>`: it reads the file as `text-file` does, and the run keeps the text and the file's name, never its path, in its parameters.
 - **Actions:** `run`, `stop`, `resume`, `resume --from <node>`, `rerun`, `abandon`, `delete`, `approve`, `answer`, `config set`, `account login`, `profile import <file>` and `dismiss newer-release <key>`, each with `--json`. `delete` removes the folder of an abandoned or completed run, and nothing in git or on GitHub. `runs --json` takes `--status` to filter by status. `profile import` is offered only as the fix of a checkout no profile names, with the one OldFactory profile in `~/.factory/projects/` that names it as the file (D7); the extension never chooses the file. `dismiss newer-release <key>` is offered only with Home's newer-release warning, its key naming that warning's words.
-  - `account login`, and `resume` when the next step is interactive, return a terminal spec.
+  - `account login` returns a terminal spec, and so does `resume` when the next step is interactive and the caller is not the extension.
+  - **Where a run asks** (ADR-019). The extension sets `PRODCAPTAIN_ASK=box` on every command it runs. `run`, `resume` and `rerun` record it in the run's `asking.json`, `box`, or `terminal` without it; `resume --attach` records `terminal`, and `approve` and `answer` keep it. The driver of a run that asks in the box runs its interactive steps itself, so the extension never opens a terminal for one.
+  - **What the agent is doing.** While an interactive step runs in the box, `status --graph` carries a line that says what its agent is doing, from `<run>/questions/activity.json`, and `watch` reports a change to that file as a change of the run.
 - **`prodcaptain watch --json`** writes one JSON object per line, `{"v":1, "type": …}`:
   - `runs_changed`: run folders are polled every 1 s;
   - `run_event{run_id, event}`: the `events.jsonl` of every run that has not ended is tailed every 250 ms;
@@ -533,7 +537,7 @@ See [ADR-007](adr/ADR-007-extension-stack.md) and, for the sidebar, the screens 
 The shim:
 
 1. **Finds `prodcaptain`:** the `prodcaptain.path` setting, then `PATH`, then `~/.local/bin`, and checks `prodcaptain version --json`. On a version mismatch or a missing binary, it shows a fix action instead of starting.
-2. **Runs commands** with `child_process.spawn(binary, argv)`, never through a shell, and parses the JSON envelope. `argv` is built only from a fixed command table, free text goes in as `--flag=value` or after `--`, and webview messages are validated against the table. For a long value's **Choose a file…**, the webview names only the parameter: the shim opens VS Code's file dialog, and reads the chosen file with `text-file` (#189).
+2. **Runs commands** with `child_process.spawn(binary, argv)`, never through a shell, with `PRODCAPTAIN_ASK=box` in their environment (ADR-019), and parses the JSON envelope. `argv` is built only from a fixed command table, free text goes in as `--flag=value` or after `--`, and webview messages are validated against the table. For a long value's **Choose a file…**, the webview names only the parameter: the shim opens VS Code's file dialog, and reads the chosen file with `text-file` (#189).
 3. **Starts one `prodcaptain watch --json`** per window, and on each event refreshes with `prodcaptain status <run> --json --graph` or `prodcaptain runs --json`.
 4. **Registers** these, each fed by `prodcaptain home --json`:
    - the commands, each under the "ProdCaptain" category in the command palette;
@@ -552,12 +556,13 @@ The shim:
    For both webviews:
    - `retainContextWhenHidden` is off;
    - each asks for a fresh snapshot whenever it becomes visible.
-6. **Opens terminals** only from Go-supplied `{name, shellPath, shellArgs, cwd, env}`, with `isTransient: true`. When a terminal closes, it refreshes the run; nothing is reported back, because an unfinished step stays parked as `terminal{step}`.
+6. **Opens terminals** only from Go-supplied `{name, shellPath, shellArgs, cwd, env}`, with `isTransient: true`: for a sign-in, and never for an interactive step, whose questions show in the box (ADR-019). When a terminal closes, it refreshes the run; nothing is reported back.
 
 The webview:
 
 - **Drawing.** Go computes the graph, the allowed actions and each run's main action. The webview only places and draws them, and disables every action Go doesn't allow.
   - **The Run screen.** `@xyflow/react` 12 and `@dagrejs/dagre` draw the steps as cards, top to bottom, with sub-workflows as groups. The current step is selected on open.
+  - **The box** (ADR-019). At an interactive step's questions, This step shows each question in a fieldset: its context, a Markdown table as a table in a region that scrolls on its own and takes the keyboard focus, its options as radio buttons or checkboxes with their descriptions, and a free answer. The step's earlier answers can each be changed. At a proposal to finish, it shows the summary, **Accept** and **Ask for this change**. While the agent works, the next-step bar says what it is doing.
   - **The layout.** The header holds the status, Stop, Abandon… and More actions. The next-step bar sits below it, and the tabs This step, Output and Variables sit on the right.
   - **The Journeys screen.** It draws a journey's graph on the same canvas as the journey builder, read-only.
   - **Narrow panels.** In a narrow panel, each screen is one column, and the Run screen's Steps becomes a tab.
@@ -791,7 +796,7 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | `~/.prodcaptain/cli/<provider>/<version>/` | ProdCaptain's verified copy of each pinned agent CLI, with `install.json` | `install-cli` | Never on `PATH`; never updated in place |
 | `~/.prodcaptain/tmp/` | Downloads and extraction in progress | `install-cli` | Safe to delete |
 | `~/.prodcaptain/checkhome/<project>/` | `HOME` for sandboxed checks: build, module and test-tool caches | check children | Safe to delete |
-| `/tmp/prodcaptain-<uid>/<24hex>.sock` | Control sockets for interactive steps | attach process | Not under `PRODCAPTAIN_HOME`, so the path stays under 104 bytes. The folder must be a real directory owned by the user, mode 0700; sockets have mode 0600. |
+| `/tmp/prodcaptain-<uid>/<24hex>.sock` | Control sockets for interactive steps in a terminal | attach process | Not under `PRODCAPTAIN_HOME`, so the path stays under 104 bytes. The folder must be a real directory owned by the user, mode 0700; sockets have mode 0600. |
 | `<git-dir>/factory-claim/owner.json` | Worktree claim | `claim.take`, `claim.release` | Shared with OldFactory on purpose |
 | `<worktree>/.prodcaptain/runs/<run-id>/` | What an agent reads during a step: inputs and scratch copies | built-ins | Added to `.git/info/exclude` |
 
@@ -812,6 +817,8 @@ Inside a run folder:
 ├── agent-checks/        <id>.json (sandboxed, not evidence)
 ├── approvals/           contracts.json
 ├── answers/             <n>.json (journey builder)
+├── asking.json          {"in": "box"|"terminal"}: where the run's interactive steps ask (ADR-019)
+├── questions/           <step>.json: an interactive step's session, questions, replies and answers (box and terminal); activity.json: what its agent is doing
 ├── independence.json    reviewer/challenger families and status
 ├── delivery.json        ledger: branch, commits, PR, comment IDs, issues created
 └── readiness.json, summary.json
@@ -828,6 +835,8 @@ There are no containers.
 | `prodcaptain watch --json` | reads the run folders and `config.json`; writes nothing | `PRODCAPTAIN_HOME`, optional |
 | Run driver | its run folder (holding the lock), the worktree (holding the claim), `quota.json`, the approvals (read) and the publish lock. It runs `git`, `gh`, `claude`, `codex` and `/usr/bin/sandbox-exec`. | To agents it passes `CLAUDE_CONFIG_DIR` or `CODEX_HOME` per account, `PRODCAPTAIN_CONTROL_SOCKET`, `_RUN_ID`, `_STEP_ID`, `_ATTEMPT_ID` and `_TOKEN`, and `PRODCAPTAIN_EXECUTABLE` |
 | Attach process | the same as the driver, for one interactive step. It owns the control socket and the foreground terminal. | as the driver |
+| `prodcaptain internal ask-hook pre\|post <run-dir> <step>` | the step's record in `<run>/questions/`: `pre` reads it, and defers or answers the question tool; `post` adds the answers given in a terminal | started by Claude as a hook of the step |
+| `prodcaptain internal permission-host` | nothing: an MCP server on stdin and stdout that denies every permission prompt | started by Claude for a step that asks in the box |
 | Agent CLI children | their own process group, `cwd` at the worktree, a per-step timeout. Sessions live under the account's `CLAUDE_CONFIG_DIR/projects/` or `CODEX_HOME/sessions/`. | the cleaned environment ([Agents, roles and accounts](#agents-roles-and-accounts)) |
 | Check children (`sandbox-exec -p <profile> /bin/sh -c <check command>`) | the worktree; `HOME` is `~/.prodcaptain/checkhome/<project>/` | only `PATH`, `LANG`, `TERM`, `TMPDIR`, `USER`, `LOGNAME`, `SHELL` and `LC_*`, plus `PRODCAPTAIN_IN_SANDBOX=1` |
 
@@ -966,7 +975,7 @@ flowchart LR
     WV["Webview panel: Home, Start a run, Run, Journeys, Contracts, Settings"]
     EXT["Extension shim (TypeScript, no logic)"]
     TREE["Sidebar webview and status bar item"]
-    TERM["Transient terminal"]
+    TERM["Transient terminal: sign-in"]
   end
   subgraph BIN["prodcaptain (one Go binary)"]
     APP["prodcaptain CMD --json (internal/app): the only API and the only mutation path"]
@@ -990,8 +999,9 @@ flowchart LR
   WATCH -->|"polls run folders, tails events.jsonl"| HOME
   APP --> HOME
   APP -->|"spawn, setsid"| DRV
-  TERM --> ATT
+  OP -. "an interactive step at the command line" .-> ATT
   ATT -->|"spawns the rest of the run"| DRV
+  DRV -->|"an interactive step in the box: headless turns, questions to the run folder"| CLIS
   DRV --> HOME
   DRV --> WT
   DRV -->|"headless, own process group"| CLIS
@@ -1007,14 +1017,14 @@ flowchart LR
 stateDiagram-v2
   [*] --> running: prodcaptain run
   running --> awaiting_approval: contracts gate, no matching approval
-  running --> awaiting_input: form question or interactive step
+  running --> awaiting_input: form question, interactive step's question in the box, or interactive step in a terminal
   running --> blocked: built-in found a blocker
   running --> stopped: stop, or quota with no account left
   running --> interrupted: driver died (state says running, lock free)
   running --> failed: step failed or budget exhausted
   running --> completed
   awaiting_approval --> running: approve (sha256 and HEAD match)
-  awaiting_input --> running: answer, or resume --attach
+  awaiting_input --> running: answer, resume, or resume --attach
   awaiting_approval --> stopped: stop (gate stays open)
   blocked --> running: resume
   stopped --> running: resume

@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Controls, Handle, Position, ReactFlow, ReactFlowProvider, useReactFlow } from '@xyflow/react';
 import type { Node, NodeChange, NodeProps } from '@xyflow/react';
 import { place } from './layout';
+import { AskPanel, isAskPark } from './Ask';
 import { FormPanel, FormPark } from './Form';
 import { ConfirmDialog, contractsMain, GatedButton, NextStepBar, ParamsForm, Send, startThere, StatusPill, usePending } from './parts';
 import type { Action, GateView, GraphNode, MainAction, Publication, PublishedIssue, RunContract, RunView } from './protocol';
@@ -562,13 +563,19 @@ function Why({ reason, next }: { reason?: string; next?: string }) {
  * The parked step's own part. At the contracts gate: the documents, each
  * opened in the editor, and Approve this version, which approves exactly
  * the revision shown; Stop and Abandon are in the run's controls, and there
- * is no Reject (SA, Human input). At a question: Answer, Back and Skip.
+ * is no Reject (SA, Human input). At a question: Answer, Back and Skip. At
+ * an interactive step's pause in the box: its questions, or its proposal to
+ * finish (ADR-019).
  */
 export function ParkPanel({ view, main, pending, send, host, done }: { view: RunView; main?: MainAction; pending: boolean; send: Send; host?: Host; done?: string }) {
   const park = view.park!;
   const answer = view.allowed.find((a) => a.id === 'answer');
   if (park.kind === 'approval' && view.gate) {
     return <GatePanel runId={view.run_id} gate={view.gate} main={main} pending={pending} send={send} host={host} diff={(park.data as { diff?: string } | undefined)?.diff} />;
+  }
+  if (park.kind === 'form' && answer && isAskPark(park.data)) {
+    // An interactive step's pause in the box: a new pause starts with empty answers.
+    return <AskPanel key={`${park.data.step}-${park.data.n}`} park={park.data} answer={answer} pending={pending} send={send} />;
   }
   if (park.kind === 'form' && answer && park.data) {
     const form = park.data as FormPark;

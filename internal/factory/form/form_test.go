@@ -84,6 +84,8 @@ func TestFormAsksUntilAnswered(t *testing.T) {
 		`{"action": "answer", "text": "x", "extra": 1}`, `{"action": "back"} {}`, `not json`,
 		// Nothing may follow the one object.
 		`{"action": "skip"}]`, `{"action": "skip"}}`, `{"action": "skip"} {"action": "back"}`, `{"action": "skip"} trailing`,
+		// An interactive step's answers don't answer form.ask (ADR-019).
+		`{"action": "answer", "text": "x", "answers": {"Who uses it?": "x"}}`, `{"action": "answer", "text": "x", "revised": {"a": "b"}}`,
 	} {
 		if _, _, _, err := Record(dir, []byte(bad)); err == nil {
 			t.Errorf("the answer %s was recorded; want it refused", bad)

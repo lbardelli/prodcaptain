@@ -14,7 +14,10 @@ import (
 const humanInputUsage = `usage:
   prodcaptain approve <run> --sha256 <manifest-sha256> [--wait] [--foreground] [--json]
   prodcaptain answer <run> [--wait] [--foreground] [--json] [--] '{"action": "answer"|"back"|"skip"|"remove", "text": "…"}'
-  A list takes one entry per line of its text, as "a\nb"; remove takes the ID of an item the question lists.`
+  A list takes one entry per line of its text, as "a\nb"; remove takes the ID of an item the question lists.
+  An interactive step's question in the box takes '{"action": "answer", "answers": {"<question>": "<answer>"}}',
+  and its proposal to finish '{"action": "accept"}' or '{"action": "change", "text": "…"}'; "revised": {"<question>": "<answer>"}
+  changes an earlier answer.`
 
 // Error kinds of approve and answer.
 const (

@@ -197,6 +197,9 @@ type runFacts struct {
 	publication  *publish.Result
 	approvedDocs []approvedDoc
 	continued    bool
+	// doing is what the agent of a running step that asks in the box is
+	// doing (ADR-019).
+	doing string
 }
 
 // handoffFacts are what the next step says of an invalid handoff a run is
@@ -268,6 +271,17 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 		}
 		return n
 	case string(model.ParkForm):
+		if runs.StepQuestion(info.Park) {
+			n := stepQuestionStep(info.Park, f)
+			switch {
+			case !allows(runs.ActionAnswer):
+			case stepProposes(info.Park):
+				n.Main = main(mainQuestion, "Review the summary", "Review")
+			default:
+				n.Main = main(mainQuestion, "Answer", "Answer")
+			}
+			return n
+		}
 		q, open := formFacts(info.Park)
 		n := nextStep{Headline: "Answer question " + q, Line: openQuestions(open), Tone: toneAttention}
 		if q == "" {
@@ -278,8 +292,9 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 		}
 		return n
 	case string(model.ParkTerminal):
-		return nextStep{Headline: "This step runs in a terminal", Line: f.position() + "Open the terminal to work on " + f.step() + " with the agent.",
-			Tone: toneAttention, Main: main(runs.ActionResume, "Open terminal", "Terminal")}
+		// The extension continues the step here, in the box (ADR-019).
+		return nextStep{Headline: "This step waits for you", Line: f.position() + "Continue to work on " + f.step() + " with the agent: its questions show here.",
+			Tone: toneAttention, Main: main(runs.ActionResume, "Continue here", "Continue")}
 	case string(model.ParkBlocked):
 		if e := f.elsewhere(); e != nil && len(e.docs) > 0 {
 			return approveThereStep(info, e, reason)
@@ -314,7 +329,11 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 		return nextStep{Headline: "This run is out of quota", Line: orText(reason, "Resume it once the quota resets."),
 			Tone: toneAttention, Main: main(runs.ActionResume, "Resume", "Resume")}
 	case runs.Running:
-		return nextStep{Headline: "Working on " + f.step(), Line: f.position() + "Nothing for you to do.", Tone: toneWorking}
+		line := f.position() + "Nothing for you to do."
+		if f.doing != "" {
+			line = f.position() + "The agent: " + strings.ToLower(f.doing[:1]) + f.doing[1:] + ". Nothing for you to do."
+		}
+		return nextStep{Headline: "Working on " + f.step(), Line: line, Tone: toneWorking}
 	case runs.Interrupted:
 		return nextStep{Headline: "This run was interrupted", Line: "It can go on from " + f.step() + ".", Tone: toneStopped,
 			Main: main(runs.ActionResume, "Resume", "Resume")}
@@ -583,12 +602,18 @@ func stateLine(info runs.Info, f runFacts) string {
 	case string(model.ParkApproval):
 		return "Approve the contracts"
 	case string(model.ParkForm):
+		if runs.StepQuestion(info.Park) {
+			if stepProposes(info.Park) {
+				return "Accept " + f.step() + ", or ask for a change"
+			}
+			return "Answer " + f.step() + "'s question"
+		}
 		if q, _ := formFacts(info.Park); q != "" {
 			return "Answer question " + q
 		}
 		return "Answer the question"
 	case string(model.ParkTerminal):
-		return "Open the terminal at " + f.step()
+		return "Continue " + f.step() + " with the agent"
 	case string(model.ParkBlocked):
 		if e := f.elsewhere(); e != nil && len(e.docs) == 1 {
 			return "Blocked: 1 document needs approval in " + e.src.ID()
@@ -664,6 +689,30 @@ func formFacts(p *model.Park) (string, int) {
 	}
 	open, _ := data["open_questions"].([]any)
 	return q, len(open)
+}
+
+// stepQuestionStep is the next step of a run waiting at an interactive
+// step's pause in the box (ADR-019): its questions, or its proposal to
+// finish.
+func stepQuestionStep(p *model.Park, f runFacts) nextStep {
+	if stepProposes(p) {
+		return nextStep{Headline: "Step " + f.step() + " proposes to finish", Line: "Read the agent's summary, then accept it or ask for a change. Accepting is not an approval of the contracts.", Tone: toneAttention}
+	}
+	data, _ := p.Data.(map[string]any)
+	questions, _ := data["questions"].([]any)
+	line := "The agent waits for your answer."
+	if n := len(questions); n > 1 {
+		line = fmt.Sprintf("The agent asks %d questions and waits for your answers.", n)
+	}
+	return nextStep{Headline: "Step " + f.step() + " asks you", Line: line, Tone: toneAttention}
+}
+
+// stepProposes reports whether the interactive step's pause in the box is
+// its proposal to finish, which has no question.
+func stepProposes(p *model.Park) bool {
+	data, _ := p.Data.(map[string]any)
+	questions, _ := data["questions"].([]any)
+	return len(questions) == 0
 }
 
 func openQuestions(n int) string {

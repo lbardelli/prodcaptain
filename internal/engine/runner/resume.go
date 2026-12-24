@@ -193,6 +193,7 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		ReadOnlyDeny:             opts.ReadOnlyDeny,
 		ClaimedByOther:           opts.ClaimedByOther,
 		ParkInteractive:          opts.ParkInteractive,
+		AskInBox:                 opts.AskInBox,
 		AgentLaunch:              opts.AgentLaunch,
 	}
 

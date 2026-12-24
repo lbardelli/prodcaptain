@@ -168,8 +168,8 @@
           },
           "main": {
             "id": "resume",
-            "label": "Open terminal",
-            "short": "Terminal"
+            "label": "Continue here",
+            "short": "Continue"
           },
           "unavailable": {
             "resume_from": "Only a read-only step can be re-run."

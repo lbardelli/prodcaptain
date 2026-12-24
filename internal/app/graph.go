@@ -172,8 +172,8 @@ func (a *app) graphView(view runView, dir string, state model.RunState, journeyG
 		g.Journeys = journeyG
 	}
 	for i := range g.Allowed {
-		// An interactive step resumes in a terminal, which takes no change.
-		if g.Allowed[i].ID == runs.ActionResume && (view.Park == nil || view.Park.Kind != model.ParkTerminal) {
+		// An interactive step resumes where it waits, with no change.
+		if g.Allowed[i].ID == runs.ActionResume && (view.Park == nil || view.Park.Kind != model.ParkTerminal && !runs.StepQuestion(view.Park)) {
 			g.Allowed[i].Params = resumeParams(view.Pins)
 		}
 	}
@@ -251,7 +251,7 @@ func withPending(f runFacts, pending []string) runFacts {
 // already approves them; pending are the documents that still need approval
 // (pendingApprovals).
 func describeGraph(g *graphView, all []runs.Info, pending []string, contracts *contractsFacts) {
-	f := withPending(runFacts{stepLabel: g.Step, summary: g.Summary, next: runNext(g.Info), approve: approvable(g.Info)}, pending)
+	f := withPending(runFacts{stepLabel: g.Step, summary: g.Summary, next: runNext(g.Info), approve: approvable(g.Info), doing: runs.Doing(g.Info)}, pending)
 	f = withContracts(f, contracts).withOutput(runOutput{publication: g.Publication, approved: g.Approved, continued: g.Continued})
 	if contracts != nil && g.Status == runs.Completed {
 		g.Contracts = contracts.list
@@ -277,7 +277,7 @@ func describeGraph(g *graphView, all []runs.Info, pending []string, contracts *c
 			case p.Kind == model.ParkForm && allows(runs.ActionAnswer):
 				n.Main = &mainAction{ID: runs.ActionAnswer, Label: "Answer", Short: "Answer"}
 			case p.Kind == model.ParkTerminal && allows(runs.ActionResume):
-				n.Main = &mainAction{ID: runs.ActionResume, Label: "Open terminal", Short: "Terminal"}
+				n.Main = &mainAction{ID: runs.ActionResume, Label: "Continue here", Short: "Continue"}
 			}
 		}
 	}
@@ -344,7 +344,7 @@ func stepFacts(g *runGraph, step string, f *runFacts) map[string]bool {
 // sidebar, in runs and on its own screen. An ended run's row names no step;
 // one whose graph can't be read names its step by its path, as the CLI does.
 func rowFacts(info runs.Info) runFacts {
-	f := runFacts{stepLabel: info.Step, summary: runSummary(info), next: runNext(info), approve: approvable(info)}.withOutput(outputOf(info))
+	f := runFacts{stepLabel: info.Step, summary: runSummary(info), next: runNext(info), approve: approvable(info), doing: runs.Doing(info)}.withOutput(outputOf(info))
 	if info.Status == string(model.ParkApproval) {
 		f.gateDocs = len(gateParkDocs(info.Park))
 	}
@@ -854,7 +854,8 @@ func badges(s *model.Step) []string {
 // (ADR-009): `prodcaptain resume <run> --attach`, in the run's worktree. ok says
 // whether it answered.
 func (a *app) attachTerminal(dir string, f runFlags) (any, bool, error) {
-	if !a.json || len(f.values) > 0 || f.fixHandoff {
+	// The extension continues the step in its box instead (ADR-019).
+	if !a.json || len(f.values) > 0 || f.fixHandoff || a.asking() == runs.InBox {
 		return nil, false, nil
 	}
 	// The park a resume that stopped half-way left is gone once it is

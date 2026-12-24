@@ -43,9 +43,10 @@ func TestRunsStatusFilter(t *testing.T) {
 		t.Errorf("runs --status abandoned,completed lists %v, want %v", got, want)
 	}
 	got, _ = runsWithStatus(t, w, "form")
-	// The develop-issue run at a question, and the journey builder's.
-	if want := []string{"form", "form"}; !slices.Equal(got, want) {
-		t.Errorf("runs --status form lists %v, want %v: the two runs at a question", got, want)
+	// The develop-issue run at a question, the journey builder's, and the
+	// two at an interactive step's question in the box (ADR-019).
+	if want := []string{"form", "form", "form", "form"}; !slices.Equal(got, want) {
+		t.Errorf("runs --status form lists %v, want %v: the four runs at a question", got, want)
 	}
 	d := decode(t, w.call(t, w.repo, "runs"))
 	var all []runs.Info
@@ -145,12 +146,12 @@ func TestSidebarGroupsRuns(t *testing.T) {
 			groups[g.ID] = append(groups[g.ID], r.Status)
 		}
 	}
-	want := []string{"Waiting for you (7)", "Running (1)", "Stopped or failed (5)", "Completed (1)", "Abandoned (1)"}
+	want := []string{"Waiting for you (9)", "Running (1)", "Stopped or failed (5)", "Completed (1)", "Abandoned (1)"}
 	if !slices.Equal(labels, want) {
 		t.Errorf("groups %v, want %v", labels, want)
 	}
 	for id, statuses := range map[string][]string{
-		"waiting":   {"approval", "blocked", "blocked", "form", "form", "quota", "terminal"},
+		"waiting":   {"approval", "blocked", "blocked", "form", "form", "form", "form", "quota", "terminal"},
 		"running":   {"running"},
 		"stopped":   {"failed", "failed", "interrupted", "stopped", "stopped"},
 		"completed": {"completed"},
@@ -177,8 +178,8 @@ func TestSidebarGroupsRuns(t *testing.T) {
 			}
 		}
 	}
-	if v.Waiting != 7 || len(v.Runs.Waiting) != 7 || len(v.Runs.InProgress) != 6 {
-		t.Errorf("waiting %d, Home lists %d waiting and %d in progress; want 7, 7 and 6", v.Waiting, len(v.Runs.Waiting), len(v.Runs.InProgress))
+	if v.Waiting != 9 || len(v.Runs.Waiting) != 9 || len(v.Runs.InProgress) != 6 {
+		t.Errorf("waiting %d, Home lists %d waiting and %d in progress; want 9, 9 and 6", v.Waiting, len(v.Runs.Waiting), len(v.Runs.InProgress))
 	}
 	// No run in a group: the group is left out.
 	if got := sidebar([]runRow{rowOf(runs.Info{Status: runs.Running, Run: runs.Run{ID: "r", Workflow: "w"}, Actions: []string{runs.ActionStop}}, runFacts{})}); len(got.Groups) != 1 || got.Groups[0].ID != "running" {

@@ -177,12 +177,19 @@ func execute(ctx context.Context, dir, seen string, out io.Writer, beforeLock fu
 		// worktree beside it; that change is not the read-only step's.
 		ClaimedByOther: func() string { return claimedByOther(run.Worktree, run.ID) },
 		// The driver never has a terminal: an interactive step parks the run,
-		// and an attach runs it (ADR-009).
+		// and an attach runs it (ADR-009), or it runs headless and asks in
+		// the box, when the run asks there (ADR-019).
 		ParkInteractive: at == nil,
+		AskInBox:        at == nil && Asking(dir) == InBox,
 		AgentLaunch: func(ctx context.Context, cli string) (model.AgentLaunch, error) {
 			launch, err := checkLaunch(ctx, cli)
 			if err != nil {
 				return model.AgentLaunch{}, err
+			}
+			// A turn that goes on with a step in the box keeps the handoff
+			// the step's earlier turns wrote (ADR-019).
+			if model.GoesOn(ctx) {
+				return launch, nil
 			}
 			return launch, handoff.Discard(run.Worktree, run.ID)
 		},
@@ -419,7 +426,7 @@ func checkDrivable(run Run, dir, seen string) error {
 		return fmt.Errorf("%w: %s", runner.ErrAlreadyCompleted, run.ID)
 	case s.closed || l.Status == model.StatusAbandoned:
 		return fmt.Errorf("%w: %s", ErrClosed, run.ID)
-	case l.Park != nil && l.Park.Kind == model.ParkTerminal:
+	case l.Park != nil && l.Park.Kind == model.ParkTerminal && Asking(dir) != InBox:
 		return fmt.Errorf("%w: %s", ErrAttach, run.ID)
 	case s.stamp != seen:
 		return fmt.Errorf("%w: %s", errChanged, run.ID)
@@ -517,6 +524,9 @@ type LaunchOptions struct {
 	// Out as well as to driver.log.
 	Foreground bool
 	Out        io.Writer
+	// Asking, when set, records where the run's interactive steps ask from
+	// now on: InBox or InTerminal (ADR-019).
+	Asking string
 }
 
 // launchWait is how long Launch waits for a detached driver to take the run.
@@ -541,6 +551,11 @@ func Launch(dir string, o LaunchOptions) (Info, error) {
 // launch is Launch for a run whose state the command saw with the stamp seen:
 // the driver runs it only while it still has that state.
 func launch(dir, seen string, o LaunchOptions) (Info, error) {
+	if o.Asking != "" {
+		if err := setAsking(dir, o.Asking); err != nil {
+			return Info{}, err
+		}
+	}
 	// A resume that failed half-way is finished first (finishResume).
 	seen, err := finishPending(dir, seen)
 	if err != nil {

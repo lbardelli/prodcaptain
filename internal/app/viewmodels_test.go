@@ -26,6 +26,7 @@ import (
 	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/doctor/doctortest"
+	"prodcaptain/internal/engine/ask"
 	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/engine/config"
 	"prodcaptain/internal/engine/exec"
@@ -54,6 +55,9 @@ const viewModels = "../../testdata/viewmodels"
 var runStates = []string{
 	"running", "interrupted", "approval", "form", "terminal", "blocked", "blocked-approvals", "quota",
 	"stopped", "stopped-terminal", "failed", "failed-terminal", "completed", "abandoned",
+	// ADR-019: an interactive step that asks in the box, at its questions
+	// and at its proposal to finish.
+	"step-question", "step-finish",
 }
 
 // journeyQuestions is how many questions the world's one journey-builder
@@ -66,7 +70,17 @@ const journeyQuestions = 3
 var gateSum = strings.Repeat("a", 64)
 
 // atInteractive reports whether a run in state is parked at an interactive step.
-func atInteractive(state string) bool { return strings.HasSuffix(state, "terminal") }
+func atInteractive(state string) bool {
+	return strings.HasSuffix(state, "terminal") || strings.HasPrefix(state, "step-")
+}
+
+// stateStatus is the status a run in state shows.
+func stateStatus(state string) string {
+	if strings.HasPrefix(state, "step-") {
+		return "form"
+	}
+	return strings.TrimSuffix(strings.TrimSuffix(state, "-terminal"), "-approvals")
+}
 
 // interactiveFlow is the workflow of the runs at an interactive step: no
 // shipped workflow has one yet.
@@ -462,6 +476,25 @@ func (w *viewWorld) setState(t *testing.T, name string, dir string, r runs.Run) 
 			Data: map[string]any{"n": 1, "question": "Who uses it?", "options": []any{"operators", "reviewers"}, "open_questions": []any{"billing?"}}}
 	case "terminal":
 		park = &model.Park{Kind: model.ParkTerminal, Step: "discuss", Reason: "the step is interactive"}
+	case "step-question", "step-finish":
+		rec := ask.Record{Step: "discuss", CLI: "claude", Session: "sess-1",
+			Answered: []ask.Answered{{Question: "Who uses it?", Answer: "Operators", Via: ask.ViaBox, At: "2026-01-01T00:00:00Z"}}}
+		if name == "step-question" {
+			if err := rec.Ask([]ask.Question{
+				{Question: "Which journeys stay?\n\n| Journey | Status |\n|---|---|\n| J1 | built |\n| J2 | planned |", Header: "Journeys",
+					Options: []ask.Option{{Label: "Both", Description: "Keep J1 and J2"}, {Label: "J1 only", Description: "Drop the planned one"}}},
+				{Question: "Which parts change?", Header: "Parts", Options: []ask.Option{{Label: "API"}, {Label: "UI"}}, MultiSelect: true},
+			}, "toolu_1"); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			rec.Propose("I wrote the assessment in docs/assessment.md.")
+		}
+		if err := ask.Save(dir, &rec); err != nil {
+			t.Fatal(err)
+		}
+		p := exec.BoxPark(r.ID, &rec)
+		park = &p
 	case "blocked":
 		park = &model.Park{Kind: model.ParkBlocked, Step: "implement", Reason: "the implementer is blocked: the issue's contract changed", Next: "prodcaptain resume " + r.ID}
 	case "blocked-approvals":
@@ -1334,7 +1367,7 @@ func checkGraphFixture(t *testing.T, state string) {
 		} `json:"result"`
 	}
 	readFixture(t, "status-"+state, &d)
-	want := strings.TrimSuffix(strings.TrimSuffix(state, "-terminal"), "-approvals")
+	want := stateStatus(state)
 	if d.V != Version || d.Error != nil || d.Result == nil || d.Result.Status != want || len(d.Result.Graph.Nodes) == 0 || len(d.Result.Graph.Edges) == 0 {
 		t.Errorf("status-%s.json is not a graph of a %s run: %+v", state, want, d)
 		return
@@ -1348,6 +1381,7 @@ func checkGraphFixture(t *testing.T, state string) {
 		"terminal": {"resume", "stop", "abandon"}, "stopped": {"resume", "rerun", "abandon"}, "stopped-terminal": {"resume", "rerun", "abandon"},
 		"failed": {"resume", "rerun", "abandon"}, "failed-terminal": {"resume", "rerun", "abandon"},
 		"completed": {"rerun", "delete"}, "abandoned": {"rerun", "delete"},
+		"step-question": {"answer", "resume", "stop", "abandon"}, "step-finish": {"answer", "resume", "stop", "abandon"},
 	}[state]
 	if !slices.Equal(d.Result.Actions, wantActions) {
 		t.Errorf("status-%s.json allows %v, want %v", state, d.Result.Actions, wantActions)

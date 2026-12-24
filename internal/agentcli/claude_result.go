@@ -23,6 +23,18 @@ type ClaudeResult struct {
 	// StructuredOutput is the answer to --json-schema, or nil.
 	StructuredOutput json.RawMessage
 	RateLimits       []ClaudeRateLimit
+	// StopReason is tool_deferred when a PreToolUse hook deferred a call,
+	// which Deferred then is: the turn ended, and resuming the session runs
+	// the call again (ADR-019).
+	StopReason string
+	Deferred   *ClaudeDeferred
+}
+
+// ClaudeDeferred is a result's deferred_tool_use: the call a hook deferred.
+type ClaudeDeferred struct {
+	ID    string          `json:"id"`
+	Name  string          `json:"name"`
+	Input json.RawMessage `json:"input"`
 }
 
 // ClaudeRateLimit is one rate_limit_event's rate_limit_info.
@@ -63,6 +75,8 @@ func ParseClaudeResult(stdout string) (ClaudeResult, error) {
 			SessionID        string           `json:"session_id"`
 			StructuredOutput json.RawMessage  `json:"structured_output"`
 			RateLimitInfo    *ClaudeRateLimit `json:"rate_limit_info"`
+			StopReason       string           `json:"stop_reason"`
+			Deferred         *ClaudeDeferred  `json:"deferred_tool_use"`
 		}
 		if json.Unmarshal(line, &event) != nil {
 			if kind.Type == "result" {
@@ -81,6 +95,7 @@ func ParseClaudeResult(stdout string) (ClaudeResult, error) {
 				Found: true, Subtype: event.Subtype, IsError: event.IsError, TerminalReason: event.TerminalReason,
 				APIErrorStatus: jsonInt(event.APIErrorStatus), APIError: jsonText(event.APIError),
 				SessionID: event.SessionID, RateLimits: rateLimits,
+				StopReason: event.StopReason, Deferred: event.Deferred,
 			}
 			if len(event.StructuredOutput) > 0 && string(event.StructuredOutput) != "null" {
 				r.StructuredOutput = event.StructuredOutput

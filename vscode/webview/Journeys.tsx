@@ -15,6 +15,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { Controls, Handle, Position, ReactFlow } from '@xyflow/react';
 import type { Node, NodeProps } from '@xyflow/react';
+import { isAskPark } from './Ask';
 import { FormPanel, FormPark } from './Form';
 import { place } from './layout';
 import { contractsMain, NextStepBar, StatusPill, usePending } from './parts';
@@ -331,8 +332,11 @@ export function JourneyBuilder({ view, send: post, host }: { view: RunView; send
   const [pending, send] = usePending(post);
   const navigate = host.navigate;
   const answer = view.allowed.find((a) => a.id === 'answer');
-  const form = view.park?.kind === 'form' && answer && view.park.data ? (view.park.data as FormPark) : undefined;
-  const gate = view.park?.kind === 'approval' && view.gate !== undefined;
+  // An interactive step's question (ADR-019) is not the builder's: the
+  // step's own panel shows it, as on the Run screen.
+  const asks = view.park?.kind === 'form' && isAskPark(view.park.data);
+  const form = view.park?.kind === 'form' && answer && view.park.data && !asks ? (view.park.data as FormPark) : undefined;
+  const gate = (view.park?.kind === 'approval' && view.gate !== undefined) || asks;
   const parked = view.graph.nodes.find((n) => n.id === view.park?.step);
   const { pr, handoff } = view.summary ?? {};
   // The main action Go chose: an allowed action runs; a place (the question,

@@ -190,8 +190,19 @@ func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner Proc
 	}
 
 	mode := resolveModeFromProfile(step, profile)
-	if mode == model.ModeInteractive && ctx.ParkInteractive {
+	// The driver has no terminal: an interactive step parks the run for
+	// resume --attach, or runs headless, asking in the box (ADR-019).
+	box := mode == model.ModeInteractive && ctx.ParkInteractive && ctx.AskInBox
+	if mode == model.ModeInteractive && ctx.ParkInteractive && !box {
 		return parkInteractive(ctx, step, prefix, startTime, log), nil
+	}
+	var turn *boxTurn
+	if box {
+		var outcome StepOutcome
+		var handled bool
+		if turn, outcome, handled = beginBox(ctx, step, prefix, startTime, log); handled {
+			return outcome, nil
+		}
 	}
 
 	if step.ReadOnly != nil {
@@ -217,7 +228,11 @@ func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner Proc
 	var launch model.AgentLaunch
 	if ctx.AgentLaunch != nil {
 		var launchErr error
-		launch, launchErr = ctx.AgentLaunch(ctx.Context(), resolveCLIName(profile))
+		launchCtx := ctx.Context()
+		if turn.goesOn() {
+			launchCtx = model.StepGoesOn(launchCtx)
+		}
+		launch, launchErr = ctx.AgentLaunch(launchCtx, resolveCLIName(profile))
 		if launchErr != nil {
 			emitAgentPreStartFailure(ctx, prefix, startTime, step, launchErr.Error(), log)
 			return OutcomeFailed, nil
@@ -236,12 +251,34 @@ func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner Proc
 		return OutcomeFailed, nil
 	}
 
+	// A step that asks in the box runs headless, in the session its record
+	// names when the operator replied to it; one in a terminal is told the
+	// answers given so far, and records those it gets (ADR-019).
+	asking := questionMode{}
+	if turn != nil {
+		invocationContext = agentcli.ContextAutonomousHeadless
+		sessionID, isResume = turn.session(cliName, launch.Account, fresh)
+		prompt = turn.prompt(prompt, cliName)
+		asking.box = true
+		if asking.hooks, err = turn.questions(cliName); err != nil {
+			emitAgentPreStartFailure(ctx, prefix, startTime, step, err.Error(), log)
+			return OutcomeFailed, nil
+		}
+	} else if mode == model.ModeInteractive && !invocationContext.IsAutonomous() {
+		var carried string
+		if carried, asking.hooks, err = terminalQuestions(ctx, step, cliName); err != nil {
+			emitAgentPreStartFailure(ctx, prefix, startTime, step, err.Error(), log)
+			return OutcomeFailed, nil
+		}
+		prompt += carried
+	}
+
 	if modeErr := interactiveModeError(adapter, invocationContext); modeErr != nil {
 		emitAgentFailure(ctx, prefix, startTime, string(mode), step, modeErr.Error(), log)
 		return OutcomeFailed, nil
 	}
 
-	args, spawnEnv, resolvedModel, argsErr := buildStepInvocation(step, ctx, profile, adapter, prompt, sessionID, isResume, invocationContext)
+	args, spawnEnv, resolvedModel, argsErr := buildStepInvocationAsking(step, ctx, profile, adapter, prompt, sessionID, isResume, invocationContext, asking)
 	if argsErr != nil {
 		emitAgentPreStartFailure(ctx, prefix, startTime, step, argsErr.Error(), log)
 		return OutcomeFailed, nil
@@ -276,7 +313,31 @@ func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner Proc
 	)
 	// InvokeAgent passes DropEnv to both the headless and the direct spawn.
 	agentInvocation.DropEnv = append(append([]string(nil), agentInvocation.DropEnv...), launch.Drop...)
+	if turn != nil {
+		if err := turn.start(); err != nil {
+			emitAgentFailure(ctx, prefix, startTime, string(mode), step, err.Error(), log)
+			return OutcomeFailed, nil
+		}
+		defer turn.watchActivity(agentInvocation, adapter)()
+	}
 	invocation, runErr := InvokeAgent(agentInvocation, runner, log)
+	if turn != nil {
+		parked, err := turn.end(cliName, sessionID, &invocation, runErr)
+		switch {
+		case err != nil:
+			invocation.Outcome = OutcomeFailed
+			invocation.Stderr = strings.TrimSpace(invocation.Stderr + "\n" + err.Error())
+			RecordPreStartFailure(ctx, step, prefix, err)
+		case parked:
+			// The turn ended with a question, or a proposal to finish: the
+			// run waits for the operator's reply, and the step stays
+			// incomplete.
+			park := BoxPark(filepath.Base(ctx.SessionDir), &turn.rec)
+			ctx.Halt.SetPark(park)
+			log.Printf("  agent step %s parked the run (%s): %s\n", step.ID, park.Kind, park.Reason)
+			invocation.Outcome = OutcomeAborted
+		}
+	}
 	if step.ReadOnly != nil {
 		if runErr == nil {
 			if err := finishReadOnly(ctx.Context(), step, adapter, before, ctx.ClaimedByOther, &invocation, log); err != nil {
@@ -292,7 +353,7 @@ func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner Proc
 		removeStagedAnswer(step)
 	}
 	switched := switchAccount(ctx, &launch, &invocation, runErr, log)
-	if runErr == nil {
+	if runErr == nil && invocation.Outcome != OutcomeAborted {
 		if step.Capture != "" {
 			captureAgentResponse(step, ctx, invocation.Response)
 		}
@@ -306,6 +367,11 @@ func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner Proc
 		}
 	}
 	outcome, err := finishAgentStep(ctx, prefix, startTime, step, cliName, owner, sessionID, invocationContext, isResume, &invocation, runErr, log)
+	if turn == nil && mode == model.ModeInteractive && outcome == OutcomeSuccess && err == nil {
+		if doneErr := finishTerminalQuestions(ctx, step); doneErr != nil {
+			log.Printf("  agent step %s: warning: %v\n", step.ID, doneErr)
+		}
+	}
 	if switched == nil {
 		return outcome, err
 	}
@@ -327,9 +393,11 @@ func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner Proc
 	return executeAgentStep(&again, ctx, runner, log, true)
 }
 
-// parkInteractive parks the run at the interactive agent step: the driver has
-// no terminal to run it in, so it ends aborted and stays incomplete, and
-// `prodcaptain resume <run> --attach` runs it in a terminal (ADR-009).
+// parkInteractive parks the run at the interactive agent step of a run that
+// asks in a terminal: the driver has no terminal to run it in, so it ends
+// aborted and stays incomplete, and `prodcaptain resume <run> --attach` runs it
+// in a terminal (ADR-009). A run that asks in the box runs the step headless
+// instead (beginBox, ADR-019).
 func parkInteractive(ctx *model.ExecutionContext, step *model.Step, prefix string, startTime time.Time, log Logger) StepOutcome {
 	path := stepPathString(ctx, step)
 	park := model.Park{
@@ -740,11 +808,46 @@ func buildStepInvocation(
 	isResume bool,
 	invocationContext agentcli.InvocationContext,
 ) (args, spawnEnv []string, resolvedModel string, err error) {
+	return buildStepInvocationAsking(step, ctx, profile, adapter, prompt, sessionID, isResume, invocationContext, questionMode{})
+}
+
+// questionMode is how an interactive step asks the operator (ADR-019): box
+// when it runs headless and asks in the box, with the hooks of its question
+// tool.
+type questionMode struct {
+	box   bool
+	hooks *agentcli.Questions
+}
+
+// buildStepInvocationAsking is buildStepInvocation for a step that asks as
+// asking says.
+func buildStepInvocationAsking(
+	step *model.Step,
+	ctx *model.ExecutionContext,
+	profile *config.ResolvedAgent,
+	adapter agentcli.Adapter,
+	prompt, sessionID string,
+	isResume bool,
+	invocationContext agentcli.InvocationContext,
+	asking questionMode,
+) (args, spawnEnv []string, resolvedModel string, err error) {
 	completionExecutable, err := completionExecutableForContext(invocationContext)
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("resolve completion executable: %w", err)
 	}
 	input := buildAdapterInput(step, ctx, profile, adapter, prompt, sessionID, isResume, invocationContext, completionExecutable)
+	if asking.box {
+		// A step that asks in the box is not autonomous: it is told how
+		// to ask instead of to go on alone, and keeps its question tool. A
+		// Claude turn that gives answers sends no prompt: the call the
+		// answers are for runs first.
+		input.Prompt = prompt
+		if prompt != "" && !isResume && profile.SystemPrompt != "" {
+			input.Prompt = profile.SystemPrompt + "\n\n" + prompt
+		}
+		input.DisallowedTools = slices.DeleteFunc(input.DisallowedTools, func(t string) bool { return t == agentcli.AskTool })
+	}
+	input.Questions = asking.hooks
 	if err := validateCompletionIntegration(&input); err != nil {
 		return nil, nil, "", err
 	}

@@ -166,7 +166,7 @@ func (a *app) runCommand(cmd string, args []string) (any, error) {
 	if err != nil {
 		return nil, runError(err, "")
 	}
-	launch := runs.LaunchOptions{Wait: f.wait, Foreground: f.foreground, Out: a.errOut}
+	launch := runs.LaunchOptions{Wait: f.wait, Foreground: f.foreground, Out: a.errOut, Asking: a.asking()}
 	var info runs.Info
 	switch cmd {
 	case "status":
@@ -329,7 +329,7 @@ func (a *app) runStart(home string, f runFlags) (any, error) {
 	if err != nil {
 		return nil, errf(KindInvalidInput, "%v", err)
 	}
-	info, err := runs.Launch(dir, runs.LaunchOptions{Wait: f.wait, Foreground: f.foreground, Out: a.errOut})
+	info, err := runs.Launch(dir, runs.LaunchOptions{Wait: f.wait, Foreground: f.foreground, Out: a.errOut, Asking: a.asking()})
 	if err != nil {
 		return nil, runError(err, run.ID)
 	}
@@ -852,4 +852,21 @@ func binaryCommit() string {
 		}
 	}
 	return ""
+}
+
+// AskEnv is the variable the extension sets on every command it runs
+// (ADR-006), to AskInBox: a run it starts or resumes asks in its box.
+const (
+	AskEnv   = "PRODCAPTAIN_ASK"
+	AskInBox = "box"
+)
+
+// asking is where the interactive steps of a run this command starts or
+// resumes ask (ADR-019): in the box when the extension runs it, and in a
+// terminal when a person runs it at the command line, as before (ADR-009).
+func (a *app) asking() string {
+	if a.env.getenv(AskEnv) == AskInBox {
+		return runs.InBox
+	}
+	return runs.InTerminal
 }

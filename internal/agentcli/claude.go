@@ -131,18 +131,28 @@ func (a *ClaudeAdapter) BuildArgsWithError(input *BuildArgsInput) ([]string, err
 	for _, runnerCommand := range commands {
 		args = append(args, "--allowedTools", runnerCommand.claudeRule())
 	}
-	if completion := completionRunnerCommand(input); completion != nil {
-		settings, _ := json.Marshal(map[string]any{
-			"hooks": map[string]any{
-				"Stop": []any{map[string]any{
-					"hooks": []any{map[string]string{
-						"type":    "command",
-						"command": completion.hookCommand(),
-					}},
-				}},
-			},
-		})
+	hooks := map[string]any{}
+	completion := completionRunnerCommand(input)
+	if completion != nil {
+		hooks["Stop"] = []any{map[string]any{
+			"hooks": []any{map[string]string{
+				"type":    "command",
+				"command": completion.hookCommand(),
+			}},
+		}}
+	}
+	if q := input.Questions; q != nil {
+		hookArgs, err := q.claudeArgs(hooks)
+		if err != nil {
+			return nil, fmt.Errorf("claude: %w", err)
+		}
+		args = append(args, hookArgs...)
+	}
+	if len(hooks) > 0 {
+		settings, _ := json.Marshal(map[string]any{"hooks": hooks})
 		args = append(args, "--settings", string(settings))
+	}
+	if completion != nil {
 		prepare := a.prepareCompletionPlugin
 		if prepare == nil {
 			prepare = prepareNextCommandPlugin

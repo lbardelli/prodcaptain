@@ -245,6 +245,13 @@ func ResumeWith(dir string, c Changes, o LaunchOptions) (Info, error) {
 // goes back to the gate first (Reopens, J8.9), however it is resumed, so it
 // never continues on documents nobody approved.
 func ResumeAt(info Info, c Changes, o LaunchOptions) (Info, error) {
+	// Where the run asks is recorded first: a run at an interactive step
+	// resumes in the driver only when it asks in the box.
+	if o.Asking != "" {
+		if err := setAsking(info.Dir, o.Asking); err != nil {
+			return info, err
+		}
+	}
 	info, seen, err := prepareResume(info, c)
 	if err != nil {
 		return info, err
@@ -283,8 +290,9 @@ func prepareResume(info Info, c Changes) (Info, string, error) {
 	if reopen != "" && c.FixHandoff {
 		return info, "", fmt.Errorf("%w: --fix-handoff: the contract documents changed since their approval, so the run goes back to the contracts gate %s first; resume without --fix-handoff", ErrInvalidChange, reopen)
 	}
-	// The interactive step runs in a terminal: the driver can't run it.
-	if reopen == "" && info.Park != nil && info.Park.Kind == model.ParkTerminal {
+	// The interactive step runs in a terminal: the driver can't run it,
+	// unless the run asks in the box (ADR-019).
+	if reopen == "" && info.Park != nil && info.Park.Kind == model.ParkTerminal && Asking(dir) != InBox {
 		return info, "", fmt.Errorf("%w: %s", ErrAttach, info.ID)
 	}
 	c.reopen = reopen

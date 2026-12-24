@@ -216,6 +216,19 @@ input, select, textarea {
 .form-panel textarea { width: 100%; min-height: 6em; }
 .form-actions { display: flex; gap: var(--pc-space-2); flex-wrap: wrap; }
 .form-remove { display: flex; gap: var(--pc-space-2); margin-top: var(--pc-space-3); }
+/* The box of an interactive step (ADR-019): long text keeps its lines, and a table scrolls in its own focusable region. */
+.ask-panel textarea { width: 100%; min-height: 4em; }
+.ask-question { border: 1px solid var(--pc-line); padding: var(--pc-space-2) var(--pc-space-3); margin: 0 0 var(--pc-space-3); min-width: 0; }
+.ask-question legend { font-weight: 600; }
+.ask-para { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 var(--pc-space-2); }
+.ask-table { overflow-x: auto; max-width: 100%; margin: 0 0 var(--pc-space-2); }
+.ask-table table { border-collapse: collapse; }
+.ask-table th, .ask-table td { border: 1px solid var(--pc-line); padding: 2px var(--pc-space-1); text-align: left; vertical-align: top; }
+.ask-option { display: block; margin-bottom: var(--pc-space-1); }
+.ask-description { display: block; margin-left: 1.6em; }
+.ask-own-label { display: block; margin-top: var(--pc-space-2); }
+.ask-earlier { margin-top: var(--pc-space-3); }
+.ask-earlier li { margin-bottom: var(--pc-space-2); }
 
 /* Dialog. */
 .dialog-backdrop { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; background: var(--pc-shadow); }

@@ -8,14 +8,14 @@
       "base_branch": "main"
     },
     "progress": {
-      "runs": 15,
+      "runs": 17,
       "by_status": {
         "abandoned": 1,
         "approval": 1,
         "blocked": 2,
         "completed": 1,
         "failed": 2,
-        "form": 2,
+        "form": 4,
         "interrupted": 1,
         "quota": 1,
         "running": 1,
@@ -37,6 +37,7 @@
         },
         "interactive-flow": {
           "failed": 1,
+          "form": 2,
           "stopped": 1,
           "terminal": 1
         },
@@ -1131,7 +1132,7 @@
           "id": "waiting",
           "label": "Waiting for you",
           "tone": "attention",
-          "count": 7,
+          "count": 9,
           "runs": [
             {
               "run_id": "run-journeys",
@@ -1184,6 +1185,116 @@
                   "argv": [
                     "abandon",
                     "run-journeys"
+                  ]
+                }
+              ]
+            },
+            {
+              "run_id": "run-step-finish",
+              "workflow": "interactive-flow",
+              "title": "interactive-flow",
+              "status": "form",
+              "display_status": "waiting",
+              "state": "Accept discuss, or ask for a change",
+              "next_step": {
+                "headline": "Step discuss proposes to finish",
+                "line": "Read the agent's summary, then accept it or ask for a change. Accepting is not an approval of the contracts.",
+                "tone": "attention",
+                "main": {
+                  "id": "question",
+                  "label": "Review the summary",
+                  "short": "Review"
+                }
+              },
+              "open": "Open",
+              "actions": [
+                {
+                  "id": "answer",
+                  "argv": [
+                    "answer",
+                    "run-step-finish"
+                  ],
+                  "params": [
+                    {
+                      "name": "answer",
+                      "required": true
+                    }
+                  ]
+                },
+                {
+                  "id": "resume",
+                  "argv": [
+                    "resume",
+                    "run-step-finish"
+                  ]
+                },
+                {
+                  "id": "stop",
+                  "argv": [
+                    "stop",
+                    "run-step-finish"
+                  ]
+                },
+                {
+                  "id": "abandon",
+                  "argv": [
+                    "abandon",
+                    "run-step-finish"
+                  ]
+                }
+              ]
+            },
+            {
+              "run_id": "run-step-question",
+              "workflow": "interactive-flow",
+              "title": "interactive-flow",
+              "status": "form",
+              "display_status": "waiting",
+              "state": "Answer discuss's question",
+              "next_step": {
+                "headline": "Step discuss asks you",
+                "line": "The agent asks 2 questions and waits for your answers.",
+                "tone": "attention",
+                "main": {
+                  "id": "question",
+                  "label": "Answer",
+                  "short": "Answer"
+                }
+              },
+              "open": "Open",
+              "actions": [
+                {
+                  "id": "answer",
+                  "argv": [
+                    "answer",
+                    "run-step-question"
+                  ],
+                  "params": [
+                    {
+                      "name": "answer",
+                      "required": true
+                    }
+                  ]
+                },
+                {
+                  "id": "resume",
+                  "argv": [
+                    "resume",
+                    "run-step-question"
+                  ]
+                },
+                {
+                  "id": "stop",
+                  "argv": [
+                    "stop",
+                    "run-step-question"
+                  ]
+                },
+                {
+                  "id": "abandon",
+                  "argv": [
+                    "abandon",
+                    "run-step-question"
                   ]
                 }
               ]
@@ -1327,15 +1438,15 @@
               "title": "interactive-flow",
               "status": "terminal",
               "display_status": "waiting",
-              "state": "Open the terminal at discuss",
+              "state": "Continue discuss with the agent",
               "next_step": {
-                "headline": "This step runs in a terminal",
-                "line": "Step 2 of 2. Open the terminal to work on discuss with the agent.",
+                "headline": "This step waits for you",
+                "line": "Step 2 of 2. Continue to work on discuss with the agent: its questions show here.",
                 "tone": "attention",
                 "main": {
                   "id": "resume",
-                  "label": "Open terminal",
-                  "short": "Terminal"
+                  "label": "Continue here",
+                  "short": "Continue"
                 }
               },
               "open": "Open",
@@ -1809,7 +1920,7 @@
         }
       ]
     },
-    "waiting": 7,
+    "waiting": 9,
     "runs": {
       "waiting": [
         {
@@ -1863,6 +1974,116 @@
               "argv": [
                 "abandon",
                 "run-journeys"
+              ]
+            }
+          ]
+        },
+        {
+          "run_id": "run-step-finish",
+          "workflow": "interactive-flow",
+          "title": "interactive-flow",
+          "status": "form",
+          "display_status": "waiting",
+          "state": "Accept discuss, or ask for a change",
+          "next_step": {
+            "headline": "Step discuss proposes to finish",
+            "line": "Read the agent's summary, then accept it or ask for a change. Accepting is not an approval of the contracts.",
+            "tone": "attention",
+            "main": {
+              "id": "question",
+              "label": "Review the summary",
+              "short": "Review"
+            }
+          },
+          "open": "Open",
+          "actions": [
+            {
+              "id": "answer",
+              "argv": [
+                "answer",
+                "run-step-finish"
+              ],
+              "params": [
+                {
+                  "name": "answer",
+                  "required": true
+                }
+              ]
+            },
+            {
+              "id": "resume",
+              "argv": [
+                "resume",
+                "run-step-finish"
+              ]
+            },
+            {
+              "id": "stop",
+              "argv": [
+                "stop",
+                "run-step-finish"
+              ]
+            },
+            {
+              "id": "abandon",
+              "argv": [
+                "abandon",
+                "run-step-finish"
+              ]
+            }
+          ]
+        },
+        {
+          "run_id": "run-step-question",
+          "workflow": "interactive-flow",
+          "title": "interactive-flow",
+          "status": "form",
+          "display_status": "waiting",
+          "state": "Answer discuss's question",
+          "next_step": {
+            "headline": "Step discuss asks you",
+            "line": "The agent asks 2 questions and waits for your answers.",
+            "tone": "attention",
+            "main": {
+              "id": "question",
+              "label": "Answer",
+              "short": "Answer"
+            }
+          },
+          "open": "Open",
+          "actions": [
+            {
+              "id": "answer",
+              "argv": [
+                "answer",
+                "run-step-question"
+              ],
+              "params": [
+                {
+                  "name": "answer",
+                  "required": true
+                }
+              ]
+            },
+            {
+              "id": "resume",
+              "argv": [
+                "resume",
+                "run-step-question"
+              ]
+            },
+            {
+              "id": "stop",
+              "argv": [
+                "stop",
+                "run-step-question"
+              ]
+            },
+            {
+              "id": "abandon",
+              "argv": [
+                "abandon",
+                "run-step-question"
               ]
             }
           ]
@@ -2006,15 +2227,15 @@
           "title": "interactive-flow",
           "status": "terminal",
           "display_status": "waiting",
-          "state": "Open the terminal at discuss",
+          "state": "Continue discuss with the agent",
           "next_step": {
-            "headline": "This step runs in a terminal",
-            "line": "Step 2 of 2. Open the terminal to work on discuss with the agent.",
+            "headline": "This step waits for you",
+            "line": "Step 2 of 2. Continue to work on discuss with the agent: its questions show here.",
             "tone": "attention",
             "main": {
               "id": "resume",
-              "label": "Open terminal",
-              "short": "Terminal"
+              "label": "Continue here",
+              "short": "Continue"
             }
           },
           "open": "Open",
