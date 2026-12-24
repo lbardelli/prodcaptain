@@ -324,6 +324,9 @@ func (s *State) answer(slot Slot, text string) (changed bool, err error) {
 		}
 		s.Pending = nil
 		switch {
+		case is(text, OptionAdd) && p.Slot.Kind == KindReview:
+			_, err := s.review(p.Text)
+			return true, err
 		case is(text, OptionAdd):
 			return true, s.Draft.Fill(p.Slot, p.Text)
 		case is(text, OptionDontAdd), isNo(text):
@@ -340,6 +343,12 @@ func (s *State) answer(slot Slot, text string) (changed bool, err error) {
 			s.Done, s.Reviewing = true, false
 			s.Draft.Cover(s.Uncovered)
 			return false, nil
+		}
+		if slices.ContainsFunc(lines(text), readsNo) {
+			// "No thanks" may be a "no": asked before it is a goal, as
+			// with one persona a line that names none is its goal.
+			s.Pending = &Pending{Slot: slot, Text: text}
+			return true, nil
 		}
 		return s.review(text)
 	}

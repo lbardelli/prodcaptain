@@ -673,4 +673,22 @@ func TestReviewBeforeFinishing(t *testing.T) {
 	if !slices.Equal(read.NotCovered, []string{"returning an item"}) || len(read.OpenQuestions) == 0 || slices.ContainsFunc(read.OpenQuestions, func(q string) bool { return strings.HasPrefix(q, CoveragePrefix) }) {
 		t.Errorf("read back: open %v, not covered %v", read.OpenQuestions, read.NotCovered)
 	}
+
+	// With one persona, a line that names none is its goal: an answer that
+	// may be a "no" is asked about first (J9.2).
+	one := newAsker(t)
+	one.answer("Owner")
+	one.answer("Add an item")
+	one.answer(OptionDone)
+	if got := one.answer("No thanks"); got.Kind != KindUnclear || len(one.s.Draft.Journeys) != 1 {
+		t.Fatalf("No thanks at the review: next %s, journeys %d; want it asked about, and no journey added", got.Key(), len(one.s.Draft.Journeys))
+	}
+	if got := one.answer(OptionDontAdd); got.Kind != KindReview || len(one.s.Draft.Journeys) != 1 {
+		t.Errorf("Don't add it: next %s, journeys %d; want the review again, and no journey added", got.Key(), len(one.s.Draft.Journeys))
+	}
+	one.answer("No thanks")
+	one.answer(OptionAdd)
+	if j := one.s.Draft.Journeys; len(j) != 2 || j[1].Title != "No thanks" || one.s.Reviewing {
+		t.Errorf("Add it: journeys %+v, reviewing %v; want journey No thanks added, and its questions next", j, one.s.Reviewing)
+	}
 }
