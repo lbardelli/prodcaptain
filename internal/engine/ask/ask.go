@@ -194,7 +194,7 @@ func CloseAll(runDir string) error {
 	}
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || name == ActivityFile || !strings.HasSuffix(name, ".json") {
+		if e.IsDir() || !strings.HasSuffix(name, ".json") {
 			continue
 		}
 		step := strings.ReplaceAll(strings.TrimSuffix(name, ".json"), "~", "/")
@@ -372,10 +372,13 @@ func Revisions(reply *Reply) string {
 	return b.String()
 }
 
-// ActivityFile is the questions folder's record of what the agent of the
-// step that asks in the box is doing, while it works: {step, doing, at}. The
-// Run screen shows it.
+// ActivityFile is the run folder's record of what the agent of the step
+// that asks in the box is doing, while it works: {step, doing, at}. The Run
+// screen shows it. It is not in Dir, where every file is one step's record.
 const ActivityFile = "activity.json"
+
+// ActivityPath is ActivityFile in the run folder runDir.
+func ActivityPath(runDir string) string { return filepath.Join(runDir, ActivityFile) }
 
 // Activity is ActivityFile's record.
 type Activity struct {
@@ -387,7 +390,7 @@ type Activity struct {
 // SetActivity records what the step's agent is doing; an empty doing
 // removes the record.
 func SetActivity(runDir, step, doing string) error {
-	path := filepath.Join(runDir, Dir, ActivityFile)
+	path := ActivityPath(runDir)
 	if doing == "" {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -403,7 +406,7 @@ func SetActivity(runDir, step, doing string) error {
 // ReadActivity is what the agent of the run in runDir that asks in the box
 // is doing, or false when it records nothing.
 func ReadActivity(runDir string) (Activity, bool) {
-	data, err := os.ReadFile(filepath.Join(runDir, Dir, ActivityFile)) // #nosec G304 -- the run's own folder
+	data, err := os.ReadFile(ActivityPath(runDir)) // #nosec G304 -- the run's own folder
 	if err != nil {
 		return Activity{}, false
 	}

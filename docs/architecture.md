@@ -520,7 +520,7 @@ See [ADR-006](adr/ADR-006-cli-json-api-and-watch.md). The extension reaches Go o
 - **Actions:** `run`, `stop`, `resume`, `resume --from <node>`, `rerun`, `abandon`, `delete`, `approve`, `answer`, `config set`, `account login`, `profile import <file>` and `dismiss newer-release <key>`, each with `--json`. `delete` removes the folder of an abandoned or completed run, and nothing in git or on GitHub. `runs --json` takes `--status` to filter by status. `profile import` is offered only as the fix of a checkout no profile names, with the one OldFactory profile in `~/.factory/projects/` that names it as the file (D7); the extension never chooses the file. `dismiss newer-release <key>` is offered only with Home's newer-release warning, its key naming that warning's words.
   - `account login` returns a terminal spec, and so does `resume` when the next step is interactive and the caller is not the extension.
   - **Where a run asks** (ADR-019). The extension sets `PRODCAPTAIN_ASK=box` on every command it runs. `run`, `resume` and `rerun` record it in the run's `asking.json`, `box`, or `terminal` without it; `resume --attach` records `terminal`, and `approve` and `answer` keep it. The driver of a run that asks in the box runs its interactive steps itself, so the extension never opens a terminal for one.
-  - **What the agent is doing.** While an interactive step runs in the box, `status --graph` carries a line that says what its agent is doing, from `<run>/questions/activity.json`, and `watch` reports a change to that file as a change of the run.
+  - **What the agent is doing.** While an interactive step runs in the box, `status --graph` carries a line that says what its agent is doing, from `<run>/activity.json`, and `watch` reports a change to that file as a change of the run.
 - **`prodcaptain watch --json`** writes one JSON object per line, `{"v":1, "type": …}`:
   - `runs_changed`: run folders are polled every 1 s;
   - `run_event{run_id, event}`: the `events.jsonl` of every run that has not ended is tailed every 250 ms;
@@ -818,7 +818,8 @@ Inside a run folder:
 ├── approvals/           contracts.json
 ├── answers/             <n>.json (journey builder)
 ├── asking.json          {"in": "box"|"terminal"}: where the run's interactive steps ask (ADR-019)
-├── questions/           <step>.json: an interactive step's session, questions, replies and answers (box and terminal); activity.json: what its agent is doing
+├── questions/           <step>.json: an interactive step's session, questions, replies and answers (box and terminal)
+├── activity.json        {step, doing, at}: what the agent of a step that asks in the box is doing (ADR-019)
 ├── independence.json    reviewer/challenger families and status
 ├── delivery.json        ledger: branch, commits, PR, comment IDs, issues created
 └── readiness.json, summary.json

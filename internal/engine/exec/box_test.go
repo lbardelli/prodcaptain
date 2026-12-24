@@ -264,6 +264,23 @@ func TestChangeOutlivesAFailedTurn(t *testing.T) {
 	}
 }
 
+// R5-1: a step whose ID is activity keeps its record through the end of a
+// turn that asks: what its agent was doing is recorded apart, and clearing
+// that record at the turn's end doesn't take the step's with it.
+func TestStepNamedActivityKeepsItsRecord(t *testing.T) {
+	dir := t.TempDir()
+	step := model.Step{ID: "activity", Mode: model.ModeInteractive, Prompt: "Plan it.", Session: model.SessionNew}
+	questions := []ask.Question{{Question: "Who uses it?", Options: []ask.Option{{Label: "Operators"}}}}
+	runner := &mockRunner{results: []ProcessResult{{ExitCode: 0, Stdout: claudeTurn(t, "sess-1", "toolu_1", questions, "")}}}
+	if outcome, err := ExecuteAgentStep(&step, boxCtx(dir), runner, &mockLogger{}); err != nil || outcome != OutcomeAborted {
+		t.Fatalf("the turn: %q, %v; want aborted at the question", outcome, err)
+	}
+	rec, err := ask.Load(dir, "activity")
+	if err != nil || rec.Pause == nil || rec.Session != "sess-1" {
+		t.Errorf("the step's record after its turn = %+v (%v); want its question and session", rec, err)
+	}
+}
+
 // R4-1: a turn whose session can't be found, here a new Codex session whose
 // CLI reports no thread, leaves no session or pause, like any turn that
 // fails: the next turn starts the step over, so the failed turn's handoff

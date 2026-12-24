@@ -655,13 +655,17 @@ func TestRecordAfterAnUnfinishedResume(t *testing.T) {
 // R2-1 (ADR-019): a resume that moves the run back leaves no interactive
 // step's question, reply or session from before the move: each record not
 // done is closed, so the step starts over in a new session when the run
-// reaches it. A resume that leaves the run where it was keeps them.
+// reaches it. A resume that leaves the run where it was keeps them. A step
+// whose ID is activity is closed like any other (R5-1).
 func TestResumeThatMovesClosesQuestions(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	records := func(dir string) {
 		t.Helper()
-		waiting := ask.Record{Step: "box/ask", Session: "s-1", CLI: "claude", Answered: []ask.Answered{}}
+		if err := ask.SetActivity(dir, "activity", "Thinking"); err != nil {
+			t.Fatal(err)
+		}
+		waiting := ask.Record{Step: "activity", Session: "s-1", CLI: "claude", Answered: []ask.Answered{}}
 		if err := waiting.Ask([]ask.Question{{Question: "Who?", Options: []ask.Option{{Label: "A"}}}}, "t-1"); err != nil {
 			t.Fatal(err)
 		}
@@ -675,14 +679,11 @@ func TestResumeThatMovesClosesQuestions(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := ask.SetActivity(dir, "box/ask", "Thinking"); err != nil {
-			t.Fatal(err)
-		}
 	}
 	done := func(dir string) []bool {
 		t.Helper()
 		var out []bool
-		for _, step := range []string{"box/ask", "box/plan"} {
+		for _, step := range []string{"activity", "box/plan"} {
 			r, err := ask.Load(dir, step)
 			if err != nil {
 				t.Fatal(err)

@@ -379,7 +379,7 @@ func (w *watcher) runStamp(dir string) string {
 	// Run screen, so its change is a change of the run (ADR-019).
 	return fileStamp(filepath.Join(dir, StateFile)) + " " + lock + " " +
 		fileStamp(filepath.Join(dir, runlock.ClosedMarkerName)) + " " +
-		fileStamp(filepath.Join(dir, ask.Dir, ask.ActivityFile))
+		fileStamp(ask.ActivityPath(dir))
 }
 
 // fileStamp names a file as it is now: its inode, modification time and
