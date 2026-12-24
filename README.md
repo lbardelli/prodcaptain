@@ -12,7 +12,7 @@ This is Release 1's scope, what v1.0.0 will do. The status above says which part
 
 | Journey | What you get in Release 1 |
 | --- | --- |
-| J1 — Configure a project | A project profile, checked by `prodcaptain doctor` against the installed CLIs, sign-ins and GitHub access |
+| J1 — Configure a project | A project profile with the checks you confirmed, itself checked by `prodcaptain doctor` against the installed CLIs, sign-ins and GitHub access |
 | J8 — Start a project from scratch | Brief, research, architecture, security baseline, journeys, contracts, plan and a first backlog, with one approval |
 | J1b — Onboard an existing project | An assessment, security baseline, journeys and contracts for a project that already exists, then a hand-off to one goal or issue |
 | J9 — Write user journeys | Guided questions beside a live journey graph, with stable journey and step IDs, and a Journeys screen that shows each journey and approves the document |

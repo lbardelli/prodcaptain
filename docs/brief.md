@@ -61,19 +61,19 @@ Journey IDs are kept from Old Factory. The journey builder is J9, on-demand skil
 ### J1 — Configure a project
 - Persona: both personas. The first-time operator starts here.
 - Trigger: the open folder has no ProdCaptain profile, so setup runs this as the first step of New project or Onboard existing project. Or the operator checks setup with `doctor`.
-- Steps: create the local project profile, then check it against the installed CLIs, the sign-ins and GitHub access.
+- Steps: create the local project profile, then check it against the installed CLIs, the sign-ins and GitHub access. Add a check to the profile when it has none that is required (*operator*, 2026-12-24, #198).
 - Outcome: a local project profile, checked against the installed CLIs, the sign-ins and GitHub access (§3, §6.2).
 
 ### J8 — Start a project from scratch
 - Persona: both personas.
 - Trigger: the operator picks New project in a git repository that has at least one commit and no ProdCaptain profile, and confirms that no product is built yet and there is no delivery history. Missing documents alone never send a project here (§6.2).
-- Steps: configure the project (J1), then produce the product brief, research, project shape, architecture and security baseline. Write the contract documents, with the journeys from the journey builder (J9), and approve them at the contracts gate. Then write the plan and pass its independent review, set up the repository, and create the first backlog.
+- Steps: configure the project (J1), then produce the product brief, research, project shape, architecture and security baseline. Write the contract documents, with the journeys from the journey builder (J9), and approve them at the contracts gate. Then write the plan and pass its independent review, confirm the project's checks, set up the repository, and create the first backlog.
 - Outcome: approved contract documents, a reviewed plan, a set-up repository and the first backlog. The profile becomes active (§3, §6.2).
 
 ### J1b — Onboard an existing project
 - Persona: both personas.
 - Trigger: the operator picks Onboard existing project for a repository on GitHub that has existing software, history or a backlog, or to reassess an active project.
-- Steps: configure the project (J1), then make an assessment pinned to a base revision and set the security baseline. Draft the contract documents, with the journeys from the journey builder (J9), and approve them. Verify the profile, then hand off to one goal or issue. An issue is offered only once the contract documents it cites are approved (*operator*, 2026-12-23, #177).
+- Steps: configure the project (J1), then make an assessment pinned to a base revision, confirm the checks it found (*operator*, 2026-12-24, #198), and set the security baseline. Draft the contract documents, with the journeys from the journey builder (J9), and approve them. Verify the profile, then hand off to one goal or issue. An issue is offered only once the contract documents it cites are approved (*operator*, 2026-12-23, #177).
 - Outcome: a verified profile with approved contract documents, handed off to one goal or issue. Old Factory did this by hand; in ProdCaptain it is a workflow (§3).
 
 ### J2 — Design a capability
