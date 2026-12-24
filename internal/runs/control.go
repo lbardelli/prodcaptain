@@ -245,14 +245,9 @@ func ResumeWith(dir string, c Changes, o LaunchOptions) (Info, error) {
 // goes back to the gate first (Reopens, J8.9), however it is resumed, so it
 // never continues on documents nobody approved.
 func ResumeAt(info Info, c Changes, o LaunchOptions) (Info, error) {
-	// Where the run asks is recorded first: a run at an interactive step
-	// resumes in the driver only when it asks in the box.
-	if o.Asking != "" {
-		if err := setAsking(info.Dir, o.Asking); err != nil {
-			return info, err
-		}
-	}
-	info, seen, err := prepareResume(info, c)
+	// Where the run asks is recorded only by the launch: a resume that is
+	// refused leaves it as it was.
+	info, seen, err := prepareResume(info, c, o.Asking)
 	if err != nil {
 		return info, err
 	}
@@ -261,7 +256,9 @@ func ResumeAt(info Info, c Changes, o LaunchOptions) (Info, error) {
 
 // prepareResume is ResumeAt up to the launch: it checks the resume, makes its
 // changes and returns the stamp of the state the driver then runs from.
-func prepareResume(info Info, c Changes) (Info, string, error) {
+// asking is where the resume's launch records that the run asks, "" to keep
+// what the run records (ADR-019).
+func prepareResume(info Info, c Changes, asking string) (Info, string, error) {
 	dir := info.Dir
 	// A resume that stopped half-way is finished first, so the park and the
 	// position this one decides on are the ones it left.
@@ -291,8 +288,11 @@ func prepareResume(info Info, c Changes) (Info, string, error) {
 		return info, "", fmt.Errorf("%w: --fix-handoff: the contract documents changed since their approval, so the run goes back to the contracts gate %s first; resume without --fix-handoff", ErrInvalidChange, reopen)
 	}
 	// The interactive step runs in a terminal: the driver can't run it,
-	// unless the run asks in the box (ADR-019).
-	if reopen == "" && info.Park != nil && info.Park.Kind == model.ParkTerminal && Asking(dir) != InBox {
+	// unless the run will ask in the box once resumed (ADR-019).
+	if asking == "" {
+		asking = Asking(dir)
+	}
+	if reopen == "" && info.Park != nil && info.Park.Kind == model.ParkTerminal && asking != InBox {
 		return info, "", fmt.Errorf("%w: %s", ErrAttach, info.ID)
 	}
 	c.reopen = reopen

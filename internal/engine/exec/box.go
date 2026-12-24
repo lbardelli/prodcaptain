@@ -84,6 +84,9 @@ func (t *boxTurn) goesOn() bool {
 // fresh; else a new one, which is told the answers so far. A Claude session
 // is named before it starts; a Codex one is found after.
 func (t *boxTurn) session(cliName string, account int, fresh bool) (sessionID string, resume bool) {
+	// The reply's answers and changed answers join the answers so far first:
+	// a new session is told them (ask.Carried), so none is asked again.
+	t.rec.Settle()
 	r := &t.rec
 	if !fresh && r.Session != "" && r.CLI == cliName && r.Account == account && r.Pause != nil && r.Pause.Reply != nil {
 		t.resume = true
@@ -116,11 +119,10 @@ func (t *boxTurn) prompt(base, cliName string) string {
 	return prompt
 }
 
-// start records the reply's answers in the answers so far, and the session
-// the turn runs in, before the agent starts. A new session leaves the pause
-// behind: the answers so far carry it.
+// start records the reply's answers in the answers so far (session settled
+// them), and the session the turn runs in, before the agent starts. A new
+// session leaves the pause behind: the answers so far carry it.
 func (t *boxTurn) start() error {
-	t.rec.Settle()
 	if !t.resume && t.rec.Pause != nil && t.rec.Pause.Reply != nil && t.rec.Pause.Reply.Action == ask.ActionAnswer {
 		t.rec.Pause = nil
 	}
@@ -255,7 +257,14 @@ func terminalQuestions(ctx *model.ExecutionContext, step *model.Step, cliName st
 	if reset {
 		rec = ask.Record{Step: path, Answered: []ask.Answered{}}
 	}
+	// A reply the box recorded and no session has taken goes with the
+	// terminal's session: its answers and changed answers join the answers
+	// so far, and a change it asks for is passed on.
+	rec.Settle()
 	carried := ask.Carried(&rec)
+	if p := rec.Pause; p != nil && p.Reply != nil && p.Reply.Action == ask.ActionChange {
+		carried += "\n\n" + ask.AnswersText(p)
+	}
 	if p := rec.Pause; p != nil && p.Reply == nil && !p.Finish() {
 		var b strings.Builder
 		b.WriteString("\n\nThe operator had not yet answered these questions of the step; ask them here:\n")

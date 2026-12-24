@@ -197,6 +197,76 @@ func TestBoxTurnThatFailsStartsANewSessionWithTheAnswers(t *testing.T) {
 	}
 }
 
+// pendingReply is a step's record whose question, asked on cli in sess-1,
+// has a reply that no session took yet: an answer, or a change, with a new
+// answer to an earlier question.
+func pendingReply(t *testing.T, dir, cli string, action string) {
+	t.Helper()
+	rec := ask.Record{Step: "plan", Session: "sess-1", CLI: cli,
+		Answered: []ask.Answered{{Question: "Who uses it?", Answer: "Operators", Via: ask.ViaBox}}}
+	if err := rec.Ask([]ask.Question{{Question: "Which order?", Options: []ask.Option{{Label: "A first"}}}}, "toolu_1"); err != nil {
+		t.Fatal(err)
+	}
+	reply := &ask.Reply{Action: action, Revised: map[string]string{"Who uses it?": "Auditors"}}
+	if action == ask.ActionAnswer {
+		reply.Answers = map[string]string{"Which order?": "A first"}
+	} else {
+		reply.Text = "Name the risks."
+	}
+	rec.Pause.Reply = reply
+	if err := ask.Save(dir, &rec); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// R1-1: a reply turn that can't continue the paused session, here because
+// the step now runs on another CLI, starts a new one told the reply's answer
+// and the earlier answer it changed, so neither is asked again or stale.
+func TestBoxTurnOnAnotherCLICarriesTheReply(t *testing.T) {
+	dir := t.TempDir()
+	step := model.Step{ID: "plan", Mode: model.ModeInteractive, Prompt: "Plan it.", Session: model.SessionNew}
+	pendingReply(t, dir, "codex", ask.ActionAnswer)
+	runner := &mockRunner{results: []ProcessResult{{ExitCode: 0, Stdout: claudeTurn(t, "sess-2", "", nil, "Planned.")}}}
+	if outcome, _ := ExecuteAgentStep(&step, boxCtx(dir), runner, &mockLogger{}); outcome != OutcomeAborted {
+		t.Fatalf("the reply turn: %q; want it parked at its proposal", outcome)
+	}
+	prompt := promptOf(runner.calls[0])
+	if slices.Contains(runner.calls[0], "--resume") || !strings.Contains(prompt, "Which order?\n  Answer: A first") ||
+		!strings.Contains(prompt, "Who uses it?\n  Answer: Auditors") || strings.Contains(prompt, "Answer: Operators") {
+		t.Errorf("the new session's prompt = %q; want the reply's answer and the changed earlier answer, not the stale one", prompt)
+	}
+}
+
+// R1-1: a terminal that takes over a step whose box reply no session took
+// is told that reply: its answers and changed answers, and a change it asks
+// for; and the record keeps them.
+func TestTerminalTakesTheBoxReply(t *testing.T) {
+	for _, action := range []string{ask.ActionAnswer, ask.ActionChange} {
+		dir := t.TempDir()
+		ctx := boxCtx(dir)
+		ctx.AskInBox = false
+		step := model.Step{ID: "plan", Mode: model.ModeInteractive, Prompt: "Plan it.", Session: model.SessionNew}
+		pendingReply(t, dir, "claude", action)
+		carried, _, err := terminalQuestions(ctx, &step, "codex")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(carried, "Who uses it?\n  Answer: Auditors") || strings.Contains(carried, "Answer: Operators") {
+			t.Errorf("%s: the terminal is told %q; want the changed earlier answer, not the stale one", action, carried)
+		}
+		if action == ask.ActionAnswer && !strings.Contains(carried, "Which order?\n  Answer: A first") {
+			t.Errorf("answer: the terminal is told %q; want the reply's answer", carried)
+		}
+		if action == ask.ActionChange && !strings.Contains(carried, "Name the risks.") {
+			t.Errorf("change: the terminal is told %q; want the change asked for", carried)
+		}
+		rec, _ := ask.Load(dir, "plan")
+		if rec.Pause != nil || rec.Session != "" || rec.Answered[0].Answer != "Auditors" {
+			t.Errorf("%s: the record after the terminal took it = %+v; want the changed answer kept, no pause or session", action, rec)
+		}
+	}
+}
+
 // Codex has no question tool or hooks: its turn ends with its questions in a
 // block, and the answers continue its session as its next prompt.
 func TestCodexStepAsksInTheBoxWithABlock(t *testing.T) {

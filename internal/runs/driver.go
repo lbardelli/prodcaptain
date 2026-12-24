@@ -102,7 +102,7 @@ func sendBack(ctx context.Context, dir string, out io.Writer) (next string, ok b
 		return "", false
 	}
 	fmt.Fprintf(out, "prodcaptain: the handoff of step %s is invalid; sending it back to its agent once\n", r.Agent)
-	_, next, err = prepareResume(info, Changes{FixHandoff: true})
+	_, next, err = prepareResume(info, Changes{FixHandoff: true}, "")
 	if err != nil {
 		fmt.Fprintf(out, "prodcaptain: the handoff could not go back to its agent: %v\n", err)
 		return "", false

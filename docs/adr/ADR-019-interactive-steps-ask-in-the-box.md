@@ -15,7 +15,7 @@ supersedes: null
 
 ## Status
 
-**Proposed** on 2026-12-24, with issue #188. It is accepted when the operator approves the PR that adds it. It replaces one part of [ADR-009](ADR-009-interactive-steps-attach.md): a terminal is no longer the only way to run an interactive step. The rest of ADR-009, `resume --attach` included, stays as it is.
+**Proposed** on 2026-12-24, with issue #188. It is accepted when the operator approves the PR that adds it, once the trial below has run. It replaces one part of [ADR-009](ADR-009-interactive-steps-attach.md): a terminal is no longer the only way to run an interactive step. The rest of ADR-009, `resume --attach` included, stays as it is.
 
 ## Context
 
@@ -67,4 +67,4 @@ Nothing below was run with a live agent before this ADR was proposed. Try `asses
 ## Approval record
 
 - Proposed: 2026-12-24, with issue #188, at the operator's direction to change the contracts in its pull request.
-- Accepted: pending the operator's approval of the PR.
+- Accepted: pending the trial above, then the operator's approval of the PR.

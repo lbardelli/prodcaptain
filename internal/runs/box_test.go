@@ -3,6 +3,7 @@ package runs_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -86,6 +87,17 @@ func TestStepAsksInTheBox(t *testing.T) {
 	}
 	if n := len(p.interactiveLaunches(t, "claude")); n != 0 {
 		t.Fatalf("claude ran %d times in a terminal; want none", n)
+	}
+
+	// R1-2: a resume at the command line that is refused, here as an
+	// invalid change, leaves the run asking in the box.
+	cli := *p
+	cli.env = slices.DeleteFunc(slices.Clone(p.env), func(v string) bool { return strings.HasPrefix(v, app.AskEnv+"=") })
+	if e := cli.prodcaptain(t, "resume", r.ID, "--fix-handoff"); e.Error == nil {
+		t.Fatal("resume --fix-handoff of a run at a question was allowed")
+	}
+	if runs.Asking(r.Dir) != runs.InBox {
+		t.Fatalf("a refused resume left the run asking in the %s; want the box", runs.Asking(r.Dir))
 	}
 
 	// A stop and a resume at the question: it is asked again, with no agent.
