@@ -65,6 +65,12 @@ export type WebviewMessage =
    * one to open (J11.1).
    */
   | { type: 'open-contract'; path: string }
+  /**
+   * The project that holds this project's contracts, to open in a window of
+   * its own (#182): the shim reads `contracts` again and opens only the
+   * project it names as their source.
+   */
+  | { type: 'open-project'; worktree: string }
   | { type: 'host'; command: HostCommand }
   /** The sidebar's action on selected runs: each must allow it in the latest Home. */
   | { type: 'bulk'; action: BulkAction; runs: string[] };
@@ -190,6 +196,12 @@ export function parseMessage(raw: unknown): WebviewMessage {
         throw new Refusal('open-contract names a contract document by its path');
       }
       return { type: 'open-contract', path: raw.path };
+    }
+    case 'open-project': {
+      if (typeof raw.worktree !== 'string' || !raw.worktree.startsWith('/') || raw.worktree.length > 4096) {
+        throw new Refusal('open-project names a project by its absolute checkout path');
+      }
+      return { type: 'open-project', worktree: raw.worktree };
     }
     case 'host': {
       if (!HOST_COMMANDS.includes(raw.command as HostCommand)) {

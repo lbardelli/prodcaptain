@@ -144,11 +144,15 @@ steps:
       phase: after
       key: contracts
 
+  # A blocked contract-doc update, such as one with no contract roles to
+  # write, runs again from its prompt on resume, with the profile as it is
+  # then, and the run keeps its brief, research and architecture (#182).
   - id: contracts-handoff
     builtin: handoff.validate
     with:
       agent: contracts
       path: "{{contractsp.handoff}}"
+      rerun: "true"
 
   # J2.6: every contract document with its sha256, and each new ADR; any
   # other file changed since the design's base fails it.

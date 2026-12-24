@@ -27,12 +27,20 @@ type journeyMain struct {
 	Params map[string]string `json:"params,omitempty"`
 	RunID  string            `json:"run_id,omitempty"`
 	Screen string            `json:"screen,omitempty"`
+	// Workflow is the workflow journeySetup opens on Start a run, prefilled
+	// with Params; Project and Worktree name the project it opens in, when it
+	// isn't this one, and Why says why (#182).
+	Workflow string `json:"workflow,omitempty"`
+	Project  string `json:"project,omitempty"`
+	Worktree string `json:"worktree,omitempty"`
+	Why      string `json:"why,omitempty"`
 }
 
-// The ids of the approval actions.
+// The ids of the approval actions, and of the contract setup (#182).
 const (
 	journeyReview   = "review"
 	journeyOpenGate = "open_gate"
+	journeySetup    = "setup"
 )
 
 // reviewOf is the action that reviews and approves docs: an
@@ -145,7 +153,15 @@ func (a *app) refuseApproveContracts(home string, p *profile.Profile, params map
 		}
 	}
 	given, blocked := strings.TrimSpace(params["documents"]), strings.TrimSpace(params["for"])
-	docs := a.contractDocs(home, p, pr)
+	src, docs, err := a.contractSource(home, p, pr)
+	if err != nil {
+		return refuse("correct context.contracts_project in "+p.Path, "%v", err)
+	}
+	if src.Linked() {
+		// Only a run of the project that holds them approves them (#182).
+		return refuse("open project "+src.ID()+" at "+src.Worktree()+" and run `prodcaptain run "+approveContracts+"` there",
+			"the contract documents of %s are those of project %s", p.ID, src.ID())
+	}
 	state := func(path string) (contract.Doc, bool) {
 		i := slices.IndexFunc(docs, func(d contract.Doc) bool { return d.Path == path })
 		if i < 0 {

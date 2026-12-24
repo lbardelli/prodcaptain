@@ -790,9 +790,12 @@ func (c *checker) profile(n node, format profileFormat) {
 
 	context := n.at("context")
 	if !c.only(context, "docs", "rules", "canonical_docs", "plans_dir", "research_dir",
-		"architecture_dir", "skill_notes") {
+		"architecture_dir", "skill_notes", "contracts_project") {
 		return
 	}
+	// The project whose profile holds this project's contract documents
+	// (#182), by its id.
+	opt(context, "contracts_project", func(v node) { c.match(slug, v) })
 	docs := context.at("docs")
 	c.array(docs)
 	for _, doc := range docs.items() {

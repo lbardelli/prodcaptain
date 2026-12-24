@@ -12,7 +12,7 @@ import type { Navigate } from './Journeys';
 import type { HomeView, RunRow, Stage, Workflow } from './protocol';
 import { Check, contractsMain, ProblemItem, SetupProblem, Send, ToneIcon, usePending } from './parts';
 
-export function Home({ view, send: post, navigate }: { view: HomeView; send: Send; navigate: Navigate }) {
+export function Home({ view, send: post, navigate, openProject }: { view: HomeView; send: Send; navigate: Navigate; openProject?: (worktree: string) => void }) {
   const [pending, send] = usePending(post);
   const project = view.project;
   return (
@@ -53,14 +53,14 @@ export function Home({ view, send: post, navigate }: { view: HomeView; send: Sen
             </ul>
           </section>
         ) : null}
-        {project ? <ProjectHome view={view} pending={pending} send={send} navigate={navigate} /> : <SetUp view={view} pending={pending} send={send} navigate={navigate} />}
+        {project ? <ProjectHome view={view} pending={pending} send={send} navigate={navigate} openProject={openProject} /> : <SetUp view={view} pending={pending} send={send} navigate={navigate} />}
       </div>
     </div>
   );
 }
 
 /** Home for the folder's project: its runs, its workflows, the journeys' drift and its progress. */
-function ProjectHome({ view, pending, send, navigate }: { view: HomeView; pending: boolean; send: Send; navigate: Navigate }) {
+function ProjectHome({ view, pending, send, navigate, openProject }: { view: HomeView; pending: boolean; send: Send; navigate: Navigate; openProject?: (worktree: string) => void }) {
   return (
     <>
       <RunSections view={view} pending={pending} send={send} navigate={navigate} />
@@ -72,7 +72,21 @@ function ProjectHome({ view, pending, send, navigate }: { view: HomeView; pendin
           ))}
         </div>
       </section>
-      {view.contracts && view.contracts.need > 0 ? (
+      {view.contracts && view.contracts.mapped === false ? (
+        // No contract document is mapped: never "all approved" (issue 182).
+        <section className="section card contracts-unmapped">
+          <p className="row-main">
+            <span>
+              <strong>No contract documents are mapped</strong> <span className="quiet">{view.contracts.line}</span>
+            </span>
+          </p>
+          {view.contracts.main ? (
+            <button className="primary main-action" data-main={view.contracts.main.id} onClick={() => contractsMain(view.contracts!.main, send, navigate, openProject)}>
+              {view.contracts.main.label}
+            </button>
+          ) : null}
+        </section>
+      ) : view.contracts && view.contracts.need > 0 ? (
         <section className="section card contracts-need">
           <p className="row-main">
             <span>

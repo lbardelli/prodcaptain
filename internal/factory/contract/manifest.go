@@ -82,6 +82,9 @@ func (r *run) changedSince(ctx context.Context, base string) ([]string, error) {
 //
 // Captures: manifest (its path), sha256, changed and unchanged.
 func (r *run) manifest(ctx context.Context) (steps.Result, error) {
+	if err := r.local(); err != nil {
+		return steps.Result{}, err
+	}
 	if r.in.With["chosen"] == "true" {
 		return r.manifestChosen(ctx)
 	}

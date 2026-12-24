@@ -10,6 +10,7 @@ import (
 
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/ghx/ghtest"
+	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 )
 
@@ -30,10 +31,17 @@ func intakeBrief(path string) string {
 		`"recommendation":{"path":"` + path + `","rationale":"Rule 5: small, with no journey or architecture impact."}}`
 }
 
-// newIntake is a delivery project whose profile has a user guide and the
-// budgets given, whose drafter recommends research first, and whose
-// research pass writes the document its arguments name, then runs then.
+// newIntake is a delivery project whose profile has a user guide, a journeys
+// document as its one contract role, and the budgets given, whose drafter
+// recommends research first, and whose research pass writes the document
+// its arguments name, then runs then.
 func newIntake(t *testing.T, budgets, then string) delivery {
+	t.Helper()
+	return newIntakeWith(t, budgets, `[{"role": "user_journey", "path": "docs/journeys.md"}]`, then)
+}
+
+// newIntakeWith is newIntake with the profile's context.docs given.
+func newIntakeWith(t *testing.T, budgets, docs, then string) delivery {
 	t.Helper()
 	d := newDelivery(t)
 	w, _ := json.Marshal(d.worktree)
@@ -41,7 +49,7 @@ func newIntake(t *testing.T, budgets, then string) delivery {
 		budgets = `"budgets": ` + budgets + `, `
 	}
 	write(t, filepath.Join(d.envValue("PRODCAPTAIN_HOME"), "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active", `+budgets+`
-  "context": {"docs": [], "canonical_docs": ["docs/user-guide.md"], "plans_dir": "docs/plans", "research_dir": "docs/research"},
+  "context": {"docs": `+docs+`, "canonical_docs": ["docs/user-guide.md"], "plans_dir": "docs/plans", "research_dir": "docs/research"},
   "github": {"repo": "o/r", "base_branch": "main"},
   "checks": [{"id": "ok", "command": "true", "required": true, "timeout_s": 60}]}`, 0o600)
 	d.designer(t, intakeBrief("research_first"))
@@ -135,6 +143,65 @@ func TestFeatureIntakeResearchBudgetExhausted(t *testing.T) {
 		t.Errorf("the new run wrote no brief at the same slug: %v", err)
 	}
 	d.draftedFrom(t, again, "Let operators export the summary of a run as JSON")
+}
+
+// J2.1, #182: feature intake on an active profile with an empty
+// context.docs, and no project that holds its contracts, blocks at its
+// preflight, before the claim and any agent step, and its main action sets
+// up the contracts. Once they are mapped, as onboarding's contracts step
+// maps them, resume goes on with the same goal, which nobody types again.
+func TestFeatureIntakeWithoutContracts(t *testing.T) {
+	t.Parallel()
+	d := newIntakeWith(t, "", "[]", "")
+	d.designer(t, intakeBrief("stop"))
+	const goal = "Let operators export the summary of a run"
+	r := d.result(t, "run", "feature-intake", "goal="+goal, "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, blocked, "contracts", "maps no contract documents", "prodcaptain run onboard-project")
+	if launches := d.recorded(t, "launches"); launches != "" {
+		t.Errorf("an agent ran before the contracts preflight:\n%s", launches)
+	}
+	if d.claimedBy(t) != "" {
+		t.Error("the blocked run claimed the worktree")
+	}
+	var screen struct {
+		Result struct {
+			NextStep struct {
+				Main struct {
+					ID       string `json:"id"`
+					Label    string `json:"label"`
+					Workflow string `json:"workflow"`
+				} `json:"main"`
+			} `json:"next_step"`
+		} `json:"result"`
+	}
+	main := func() string {
+		t.Helper()
+		screen.Result.NextStep.Main.Workflow = ""
+		if err := json.Unmarshal([]byte(d.prodcaptain(t, "status", r.ID, "--graph", "--json")), &screen); err != nil {
+			t.Fatal(err)
+		}
+		m := screen.Result.NextStep.Main
+		return m.ID + " " + m.Workflow + " " + m.Label
+	}
+	if got := main(); got != "start onboard-project Set up contracts" {
+		t.Errorf("the blocked run's main action is %q; want Set up contracts, by onboard-project", got)
+	}
+
+	home := d.envValue("PRODCAPTAIN_HOME")
+	p, err := profile.Load(home, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := profile.SetContracts(home, p, profile.DefaultDocs(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := main(); got != "resume  Resume" {
+		t.Errorf("once the contracts are mapped, the main action is %q; want Resume", got)
+	}
+	r = d.result(t, "resume", r.ID, "--wait")
+	want(t, r, runs.Completed, "", "", "")
+	d.draftedFrom(t, r, goal)
 }
 
 // J2.4: a brief without acceptance criteria, a design path's with the

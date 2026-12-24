@@ -346,6 +346,12 @@ func (r *run) start() (steps.Result, error) {
 	if found && s.Entry != entry {
 		return steps.Result{}, fmt.Errorf("the design record is for entry %s, not %s", s.Entry, entry)
 	}
+	if o, err := r.linked(); err != nil || o != nil {
+		if err != nil {
+			return steps.Result{}, err
+		}
+		return *o, nil
+	}
 	if !found {
 		if s, err = r.newState(entry, want); err != nil {
 			return steps.Result{}, err
@@ -416,6 +422,29 @@ func (r *run) free(base, ext string) string {
 		rel = base + "-" + strconv.Itoa(n) + ext
 	}
 	return rel
+}
+
+// linked is the outcome that parks a design whose project takes its contract
+// documents from another project (#182): the contract-doc update and the
+// contracts gate change and approve them, which only a run of that project
+// does, so the design is planned there. Nil when the project holds its own.
+func (r *run) linked() (*steps.Result, error) {
+	home, err := profile.Home(r.getenv)
+	if err != nil {
+		return nil, err
+	}
+	src, err := contract.SourceOf(home, r.profile, r.project)
+	if err != nil {
+		return &steps.Result{Outcome: steps.Failed(err.Error(), "correct the profile "+r.profile.Path+", then `prodcaptain resume "+r.in.RunID()+"`")}, nil
+	}
+	if !src.Linked() {
+		return nil, nil
+	}
+	a := contract.SetupAction{Label: "Plan it in " + src.ID(), Workflow: "feature-intake", Values: map[string]string{}, Project: src.ID(), Worktree: src.Worktree(), Linked: true,
+		Why: "The contracts of " + r.profile.ID + " are " + src.Where() + ": a design that changes them is planned there, from the brief this run drafted."}
+	reason := "the design changes the contract documents, which are " + src.Where() + ", and only a run of that project changes them"
+	next := "plan the feature in " + src.ID() + " from this run's brief: " + a.Command() + "; then end this run with `prodcaptain abandon " + r.in.RunID() + "`"
+	return &steps.Result{Outcome: steps.Blocked(reason, next), Output: contract.SetupPark{ContractSetup: &a}}, nil
 }
 
 // started is design.start's result for the record s.

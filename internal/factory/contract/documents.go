@@ -35,6 +35,9 @@ type Doc struct {
 	SHA256  string  `json:"sha256,omitempty"`
 	State   string  `json:"state"`
 	Problem string  `json:"problem,omitempty"`
+	// Missing marks a mapped document that doesn't exist: onboarding drafts
+	// it (#182).
+	Missing bool `json:"missing,omitempty"`
 }
 
 // NeedsApproval tells whether the document exists and isn't approved at its
@@ -59,7 +62,7 @@ func Documents(worktree string, pr profile.Project, approved Approved, approvals
 		data, err := os.ReadFile(filepath.Join(worktree, filepath.FromSlash(d.Path))) // #nosec G304 -- a contract document of the worktree
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			d.State, d.Problem = StateUnknown, d.Path+" does not exist"
+			d.State, d.Problem, d.Missing = StateUnknown, d.Path+" does not exist", true
 			return d
 		case err != nil:
 			d.State, d.Problem = StateUnknown, d.Path+" can't be read: "+err.Error()

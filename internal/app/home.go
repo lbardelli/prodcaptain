@@ -272,7 +272,7 @@ func (a *app) homeCommand(args []string) (any, error) {
 	}
 	rows := make([]runRow, 0, len(projectRuns))
 	for _, r := range projectRuns {
-		f := withPending(rowFacts(r), a.pendingApprovals(r))
+		f := a.facts(rowFacts(r), r)
 		f.lead = leadOf(r, f.approve, projectRuns)
 		rows = append(rows, rowOf(r, f))
 	}

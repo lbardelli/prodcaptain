@@ -14,7 +14,9 @@ description: >-
   paths run architecture-design or standard-design from the brief: research,
   the contract-doc update (with solution-architecture first on the
   architecture path), the contracts gate, then the plan and its independent
-  review, and plan-to-issues with no pause once the review passes.
+  review, and plan-to-issues with no pause once the review passes. A
+  project with no contract roles, its own or those of the project its
+  profile links, blocks first, before the claim and any agent step (#182).
 # Checked by run start from doctor's registry, before the run has a folder.
 prerequisites: [platform, tool.git, tool.gh, profiles]
 params:
@@ -37,6 +39,14 @@ params:
 # plan-to-issues' publish.place. The drafter only reads, and answers with one
 # JSON document; the research pass writes only its document.
 steps:
+  # J2.1: the project has contract roles to read and write, its own or the
+  # linked project's, checked before the claim and every agent step. With
+  # none, the run parks on the contract setup, whose action opens Onboard
+  # existing project in the project that holds the contracts; a resume
+  # checks again and keeps the goal (#182).
+  - id: contracts
+    builtin: contract.roles
+
   # The run writes the brief and the research into the worktree: one run
   # that edits it at a time.
   - id: claim

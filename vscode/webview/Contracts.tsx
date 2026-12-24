@@ -34,9 +34,16 @@ export function ContractsScreen({ view, send: post, host }: { view: ContractsVie
   const selection = view.documents.filter((d) => d.selectable && chosen.has(d.path)).map((d) => d.path);
   const main = view.main;
   const next: NextStep = {
-    headline: view.need === 0 ? 'Every contract document is approved' : `${view.need} contract ${view.need === 1 ? 'document needs' : 'documents need'} approval`,
+    headline:
+      view.problem !== undefined
+        ? "The contracts can't be read"
+        : !view.mapped
+          ? 'No contract documents are mapped'
+          : view.need === 0
+            ? 'Every contract document is approved'
+            : `${view.need} contract ${view.need === 1 ? 'document needs' : 'documents need'} approval`,
     line: view.line,
-    tone: view.need === 0 ? 'done' : 'stopped',
+    tone: view.mapped && view.need === 0 ? 'done' : 'stopped',
     ...(main ? { main: { id: main.id, label: main.label, short: main.label } } : {}),
   };
   const toggle = (path: string) =>
@@ -53,9 +60,14 @@ export function ContractsScreen({ view, send: post, host }: { view: ContractsVie
         <div>
           <h1>Contracts</h1>
           <p className="subtitle">{view.project.repo ?? view.project.id}</p>
+          {view.source ? (
+            <p className="quiet contracts-source">
+              The contracts are those of project <strong>{view.source.id}</strong> ({view.source.repo ?? view.source.worktree}): approve and change them there.
+            </p>
+          ) : null}
         </div>
       </header>
-      <NextStepBar next={next} onMain={() => contractsMain(main, send, host.navigate)} mainDisabled={pending && !!main?.argv} />
+      <NextStepBar next={next} onMain={() => contractsMain(main, send, host.navigate, host.openProject)} mainDisabled={pending && !!main?.argv} />
       <div className="page">
         {view.citations_problem ? <p className="quiet citations-problem">The issues citing each document aren't shown: {view.citations_problem}</p> : null}
         {view.review && selection.length > 0 ? (
@@ -66,7 +78,7 @@ export function ContractsScreen({ view, send: post, host }: { view: ContractsVie
           </p>
         ) : null}
         {view.documents.length === 0 ? (
-          <p className="quiet no-contracts">The profile names no contract document.</p>
+          <p className="quiet no-contracts">{view.mapped ? 'The profile names no contract document.' : 'No contract document is mapped.'}</p>
         ) : (
           <ul className="list-card contract-docs">
             {view.documents.map((d) => (
@@ -93,6 +105,7 @@ function ContractRow(props: { doc: ContractDoc; chosen: boolean; pending: boolea
       <div className="row-main">
         <p>
           <strong className="mono">{d.path}</strong> <span className="quiet">{d.role}</span>{' '}
+          {d.worktree ? <span className="quiet contract-project">in {d.project}</span> : null}{' '}
           <span className={`pill approval-${d.state}`}>{STATES[d.state] ?? d.state}</span>
         </p>
         <p className="quiet approval-line">{d.approval.line ?? d.approval.problem ?? d.problem ?? ''}</p>
@@ -112,7 +125,7 @@ function ContractRow(props: { doc: ContractDoc; chosen: boolean; pending: boolea
       </div>
       <div className="row-actions">
         {main ? (
-          <button className="doc-main" data-main={main.id} disabled={props.pending && !!main.argv} onClick={() => contractsMain(main, props.send, host.navigate)}>
+          <button className="doc-main" data-main={main.id} disabled={props.pending && !!main.argv} onClick={() => contractsMain(main, props.send, host.navigate, host.openProject)}>
             {main.label}
           </button>
         ) : null}

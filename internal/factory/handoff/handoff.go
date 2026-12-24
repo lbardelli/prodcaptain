@@ -176,7 +176,11 @@ func Content(runDir string) (fs.FS, error) {
 //
 //   - done is ok;
 //   - blocked parks the run as blocked, with the agent's reason: an
-//     out-of-set technology among others, with no gate to pass it;
+//     out-of-set technology among others, with no gate to pass it. With
+//     rerun "true", a resume runs the agent step, agent, again from the steps
+//     that compose its prompt, so it works again on the project as it is
+//     then, such as a profile whose missing contract roles were mapped
+//     (Rerun, #182); without it, a resume reads the same handoff again;
 //   - a missing or invalid handoff parks the run as blocked too, with the
 //     agent step that wrote it, agent (a step ID of this step's scope), in
 //     the park's data (Park) and in the run folder's RetryFile: the driver
@@ -203,6 +207,10 @@ func validate(_ context.Context, in steps.Input) (steps.Result, error) {
 	agent := in.With["agent"]
 	if agent != "" && (strings.Contains(agent, "/") || strings.TrimSpace(agent) != agent) {
 		return steps.Result{}, fmt.Errorf("with.agent %q must be the ID of the agent step, in this step's scope, that writes the handoff", agent)
+	}
+	rerun := in.With["rerun"]
+	if rerun != "" && (rerun != "true" || agent == "") {
+		return steps.Result{}, fmt.Errorf("with.rerun %q must be true, with with.agent naming the agent step that runs again", rerun)
 	}
 	path := filepath.Join(in.ProjectRoot, rel)
 	again := in.AbandonThenRerun()
@@ -266,6 +274,14 @@ func validate(_ context.Context, in steps.Input) (steps.Result, error) {
 			reason = *h.Reason
 		}
 		captures["reason"] = reason
+		if rerun != "" {
+			r := Rerun{Agent: agentPath(in.Path, agent), Reason: reason}
+			return steps.Result{
+				Outcome: steps.Blocked("the agent is blocked: "+reason,
+					"resolve the blocker, then `prodcaptain resume "+in.RunID()+"`: step "+r.Agent+" runs again, with the project as it is then, and the run keeps its earlier steps"),
+				Output: BlockedPark{Handoff: h, Rerun: &r}, Captures: captures,
+			}, nil
+		}
 		return steps.Result{
 			Outcome: steps.Blocked("the agent is blocked: "+reason, "resolve the blocker, then "+again),
 			Output:  h, Captures: captures,

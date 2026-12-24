@@ -21,7 +21,14 @@
 //   - gate.contracts: the one gate, which parks the run until the manifest is
 //     approved at its sha256 and HEAD (`prodcaptain approve`, Approve);
 //   - contract.continue: after an approve-contracts run's gate, continues the
-//     run the approval unblocked (J11.3).
+//     run the approval unblocked (J11.3);
+//   - contract.roles: the project has contract roles to read and write, its
+//     own or the linked project's; with none, the run parks on the contract
+//     setup (J2.1, #182).
+//
+// A project whose profile names the project that holds its contracts
+// (context.contracts_project) reads that project's documents and approvals
+// (Source); only a run of that project approves or changes them.
 package contract
 
 import (
@@ -95,6 +102,7 @@ type Checker struct {
 func (c Checker) builtins() map[string]steps.Func {
 	return map[string]steps.Func{
 		CheckName:           c.step((*run).check),
+		RolesName:           c.step((*run).roles),
 		ManifestName:        c.step((*run).manifest),
 		RequireManifestName: c.step((*run).requireManifest),
 		RequireOnBaseName:   c.step((*run).requireOnBase),
@@ -125,6 +133,33 @@ type run struct {
 	project profile.Project
 	git     gitx.Repo
 	schemas fs.FS
+	// src is where the project's contract documents are (#182); srcErr, why
+	// its link to the project that holds them can't be followed.
+	src    Source
+	srcErr error
+}
+
+// source is where the run's contract documents are, or the refusal of a
+// link that can't be followed.
+func (r *run) source() (Source, error) {
+	if r.srcErr != nil {
+		return Source{}, &refusal{reason: r.srcErr.Error(), next: "correct the profile " + r.profile.Path + ", then `prodcaptain resume " + r.in.RunID() + "`"}
+	}
+	return r.src, nil
+}
+
+// local refuses a step that approves or changes the contract documents when
+// they are another project's (#182): only a run of that project does.
+func (r *run) local() error {
+	src, err := r.source()
+	if err != nil {
+		return err
+	}
+	if src.Linked() {
+		return &refusal{reason: "the contract documents of " + r.profile.ID + " are " + src.Where() + ", and only a run of that project approves or changes them",
+			next: "open that project and approve or change them in a run there; " + r.in.AbandonThenRerun()}
+	}
+	return nil
 }
 
 // refusal stops the step for a person: it fails, and a resume tries again.
@@ -197,7 +232,8 @@ func (c Checker) open(in steps.Input) (*run, error) {
 		env = os.Environ()
 	}
 	env = append(slices.Clone(env), "LC_ALL=C")
-	return &run{in: in, home: home, profile: p, project: pr, schemas: schemas,
+	src, srcErr := SourceOf(home, p, pr)
+	return &run{in: in, home: home, profile: p, project: pr, schemas: schemas, src: src, srcErr: srcErr,
 		git: gitx.Repo{Dir: in.ProjectRoot, Env: env, NoHooks: true}}, nil
 }
 

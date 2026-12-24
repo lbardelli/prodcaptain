@@ -11,9 +11,8 @@ import type { Node, NodeChange, NodeProps } from '@xyflow/react';
 import { place } from './layout';
 import { FormPanel, FormPark } from './Form';
 import { ConfirmDialog, contractsMain, GatedButton, NextStepBar, ParamsForm, Send, StatusPill, usePending } from './parts';
-import type { Action, GateView, GraphNode, MainAction, NextAction, RunView } from './protocol';
+import type { Action, GateView, GraphNode, MainAction, NextAction, RunContract, RunView } from './protocol';
 import type { Host } from './App';
-import type { Navigate } from './Journeys';
 
 /** The tabs of the right-hand side, and Steps, which is a tab when the panel is narrow. */
 type Tab = 'steps' | 'step' | 'output' | 'variables';
@@ -44,10 +43,15 @@ export function Run({ view, send: post, host, narrow }: { view: RunView; send: S
       return;
     }
     if (main.id === 'start' && main.workflow) {
-      host.navigate({ screen: 'start', workflow: main.workflow, values: main.values });
+      // In the project that holds the contracts, when it is another one (issue 182).
+      if (main.worktree) {
+        host.openProject(main.worktree);
+      } else {
+        host.navigate({ screen: 'start', workflow: main.workflow, values: main.values });
+      }
       return;
     }
-    if (contractsMain(main, send, host.navigate)) {
+    if (contractsMain(main, send, host.navigate, host.openProject)) {
       return;
     }
     const action = view.allowed.find((a) => a.id === main.id);
@@ -106,7 +110,7 @@ export function Run({ view, send: post, host, narrow }: { view: RunView; send: S
                 <p className="quiet">Pick a step to see it here.</p>
               )
             ) : null}
-            {shown === 'output' ? <Output summary={view.summary} next={view.next_actions} navigate={host.navigate} /> : null}
+            {shown === 'output' ? <Output summary={view.summary} next={view.next_actions} contracts={view.contracts} host={host} /> : null}
             {shown === 'variables' ? <Variables view={view} /> : null}
           </div>
         </section>
@@ -566,9 +570,10 @@ function GatePanel(props: { runId: string; gate: GateView; main?: MainAction; pe
 }
 
 /** What the run's skill produced, from the run's summary (J10.3). */
-function Output({ summary, next, navigate }: { summary: RunView['summary']; next?: NextAction[]; navigate: Navigate }) {
+function Output({ summary, next, contracts, host }: { summary: RunView['summary']; next?: NextAction[]; contracts?: RunContract[]; host: Host }) {
   const { handoff, answer, pr } = summary ?? {};
-  if (!handoff && !answer && !pr && !next?.length) {
+  const navigate = host.navigate;
+  if (!handoff && !answer && !pr && !next?.length && !contracts) {
     return <p className="quiet run-output-empty">The run has no output yet.</p>;
   }
   const list = (title: string, items: string[] | undefined) =>
@@ -596,6 +601,7 @@ function Output({ summary, next, navigate }: { summary: RunView['summary']; next
           <pre>{JSON.stringify(answer.document, null, 2)}</pre>
         </>
       ) : null}
+      {contracts ? <RunContracts contracts={contracts} /> : null}
       {next?.length ? (
         <>
           <h3>Next actions</h3>
@@ -606,13 +612,55 @@ function Output({ summary, next, navigate }: { summary: RunView['summary']; next
                   <strong>{a.label}</strong>
                   <span className="quiet">{a.why}</span>
                 </span>
-                <button onClick={() => navigate({ screen: 'start', workflow: a.workflow, values: a.values })}>Open in Start a run</button>
+                {a.worktree ? (
+                  <button onClick={() => host.openProject(a.worktree!)}>Open project {a.project}</button>
+                ) : a.workflow === 'approve-contracts' ? (
+                  // Hidden from Start a run: the Contracts screen reviews them.
+                  <button onClick={() => navigate({ screen: 'contracts' })}>Open Contracts</button>
+                ) : (
+                  <button onClick={() => navigate({ screen: 'start', workflow: a.workflow, values: a.values })}>Open in Start a run</button>
+                )}
               </li>
             ))}
           </ul>
         </>
       ) : null}
     </section>
+  );
+}
+
+/** Each contract state in plain words, on a completed onboarding (issue 182). */
+const CONTRACT_STATES: Record<string, string> = {
+  approved: 'Approved',
+  changed: 'Changed since its approval',
+  not_approved: 'Not approved',
+  unknown: 'Unknown',
+};
+
+/**
+ * A completed onboarding's contract documents as they are now (J1b.8, issue 182):
+ * each approved, drafted and waiting for approval, or missing, with the
+ * project that holds it. None mapped says so.
+ */
+function RunContracts({ contracts }: { contracts: RunContract[] }) {
+  return (
+    <>
+      <h3>Contracts</h3>
+      {contracts.length === 0 ? (
+        <p className="quiet run-contracts-none">No contract documents are mapped.</p>
+      ) : (
+        <ul className="run-contracts">
+          {contracts.map((c) => {
+            const state = c.missing ? 'Missing' : c.drafted && c.state !== 'approved' ? 'Drafted, not approved' : (CONTRACT_STATES[c.state] ?? c.state);
+            return (
+              <li key={c.path} data-path={c.path} data-state={c.missing ? 'missing' : c.state}>
+                <strong className="mono">{c.path}</strong> <span className="quiet">{c.role}</span> <span className="pill">{state}</span> <span className="quiet">{c.project}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </>
   );
 }
 

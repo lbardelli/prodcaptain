@@ -268,6 +268,57 @@ func TestHandoffInstructions(t *testing.T) {
 	}
 }
 
+// #182: with rerun, a blocked handoff parks the run with the agent step to
+// run again on resume, and says so; a done one passes as before. rerun needs
+// the agent step, and is true or absent.
+func TestHandoffValidateRerunsFromThePrompt(t *testing.T) {
+	t.Parallel()
+	in := setup(t, blocked)
+	in.Path = "design/contracts-handoff"
+	in.With = map[string]string{"agent": "contracts", "rerun": "true"}
+	res, err := validate(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "unapproved contract change: docs/brief.md") ||
+		!strings.Contains(res.Outcome.Next, "`prodcaptain resume run-1`: step design/contracts runs again") || strings.Contains(res.Outcome.Next, "abandon") {
+		t.Fatalf("outcome = %+v; want blocked, resumed by running design/contracts again", res.Outcome)
+	}
+	data, _ := json.Marshal(res.Output)
+	var park map[string]any
+	if err := json.Unmarshal(data, &park); err != nil {
+		t.Fatal(err)
+	}
+	r, ok := RerunOf(&model.Park{Kind: model.ParkBlocked, Data: park})
+	if !ok || r.Agent != "design/contracts" || r.Reason != "unapproved contract change: docs/brief.md" {
+		t.Fatalf("RerunOf = %+v, %v; want the agent step, and the agent's reason", r, ok)
+	}
+	if park["status"] != "blocked" {
+		t.Errorf("the park data %v; want the handoff in it, as without rerun", park)
+	}
+	if _, ok := RerunOf(&model.Park{Kind: model.ParkApproval, Data: park}); ok {
+		t.Error("an approval park reruns a step")
+	}
+
+	if res, err := validate(context.Background(), setupWith(t, done, in.With)); err != nil || res.Outcome.Status != steps.StatusOK {
+		t.Errorf("a done handoff with rerun: %+v, %v; want ok", res.Outcome, err)
+	}
+	for _, with := range []map[string]string{{"rerun": "true"}, {"agent": "contracts", "rerun": "yes"}} {
+		if _, err := validate(context.Background(), setupWith(t, blocked, with)); err == nil || !strings.Contains(err.Error(), "with.rerun") {
+			t.Errorf("with %v: %v; want rerun refused", with, err)
+		}
+	}
+}
+
+// setupWith is setup, with the step's with.
+func setupWith(t *testing.T, doc string, with map[string]string) steps.Input {
+	t.Helper()
+	in := setup(t, doc)
+	in.Path = "design/contracts-handoff"
+	in.With = with
+	return in
+}
+
 // #175: with the agent step that wrote it, a missing or invalid handoff
 // parks the run as blocked, records what was wrong for that step's next
 // session, and keeps the count of its sendings across another invalid one;

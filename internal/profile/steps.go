@@ -323,6 +323,12 @@ func Verify(ctx context.Context, home, dir string) (*Profile, []Problem, error) 
 		return nil, nil, err
 	}
 	var problems []Problem
+	if pr.ContractsProject != "" {
+		// The contracts are the linked project's (#182): it must be there.
+		if _, err := Contracts(home, p, pr); err != nil {
+			problems = append(problems, Problem{Message: err.Error(), Fix: "correct context.contracts_project in " + p.Path})
+		}
+	}
 	where := " under context.docs in " + p.Path
 	for _, d := range pr.Docs {
 		info, err := os.Stat(filepath.Join(top, filepath.FromSlash(d.Path)))

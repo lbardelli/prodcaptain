@@ -19,6 +19,7 @@ import (
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/ghx/ghtest"
+	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 )
 
@@ -239,6 +240,86 @@ sed -e "s|PLAN_PATH|$plan|g" -e "s|PLAN_SHA|$sha|" "$stub/backlog.json" > "$stub
 	}
 	if d.claimedBy(t) != "" {
 		t.Error("the run kept the worktree's claim")
+	}
+}
+
+// #182: a design whose contract-doc update blocks on a role the profile
+// doesn't map continues from its contracts step once the role is mapped,
+// with no file edited by hand: resume composes the step's prompt again, with
+// the role, and its agent runs again. The run keeps its brief, its research
+// and its claim: the research pass and the intake drafter ran once.
+func TestDesignRerunsContractsOnceRolesAreMapped(t *testing.T) {
+	t.Parallel()
+	d := newDelivery(t)
+	home := d.envValue("PRODCAPTAIN_HOME")
+	w, _ := json.Marshal(d.worktree)
+	write(t, filepath.Join(home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
+  "context": {"docs": [{"role": "architecture", "path": "docs/architecture.md"}], "canonical_docs": ["docs/user-guide.md"], "plans_dir": "docs/plans", "research_dir": "docs/research"},
+  "github": {"repo": "o/r", "base_branch": "main"},
+  "checks": [{"id": "ok", "command": "true", "required": true, "timeout_s": 60}]}`, 0o600)
+	write(t, filepath.Join(d.worktree, "docs", "architecture.md"), "# Architecture\n", 0o644)
+	write(t, filepath.Join(d.worktree, "docs", "journeys.md"), "# Journeys\n", 0o644)
+	d.git(t, "add", "docs")
+	d.git(t, "commit", "-q", "-m", "docs")
+	d.designer(t, intakeBrief("standard_design"))
+	d.phase(t, "implement", `out=$(printf '%s\n' "$args" | sed -n 's/.*write the research document to \([^,]*\), and no other file.*/\1/p' | head -1)
+mkdir -p "$(dirname "$out")"
+echo '# Research: the summary is in the run folder' > "$out"
+`+handoffDone("Wrote the research.", "[]"))
+	// The update needs the journeys: without the role in its prompt, it
+	// blocks; with it, it edits them and writes its summary.
+	d.phase(t, "contract-doc-update", `case "$args" in
+*"docs/journeys.md"*)
+  out=$(printf '%s\n' "$args" | sed -n 's/.*write the summary of what changed and why to \([^ ]*\)\.$/\1/p' | head -1)
+  echo 'Operators export the summary.' >> docs/journeys.md
+  echo '# Contract changes: the journeys name the export' > "$out"
+  `+handoffDone("Updated the journeys.", "[]")+`;;
+*)
+  printf '%s' '{"status":"blocked","reason":"missing role: user_journey","summary":"no journeys document","addressed_ids":[],"db_changes":[],"operator_actions":[],"assumptions":[],"follow_ups":[],`+evidence+`}' > "$handoff" ;;
+esac
+`)
+
+	r := d.result(t, "run", "feature-intake", "goal=Let operators export the summary of a run", "path=standard_design", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, string(model.ParkTerminal), "standard/contracts", "is interactive", "--attach")
+	r = d.attach(t, r)
+	want(t, r, blocked, "standard/contracts-handoff", "missing role: user_journey", "`prodcaptain resume "+r.ID+"`: step standard/contracts runs again")
+	brief, _ := filepath.Glob(filepath.Join(d.worktree, "docs/plans/*.brief.json"))
+	research, _ := filepath.Glob(filepath.Join(d.worktree, "docs/research/*-export-summary-design.md"))
+	if len(brief) != 1 || len(research) != 1 {
+		t.Fatalf("brief %v, research %v; want one each before the block", brief, research)
+	}
+
+	// The operator maps the role, as onboarding's contract setup does, and
+	// resumes: the update runs again with it, and the run goes on to the
+	// gate.
+	p, err := profile.Load(home, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := profile.SetContracts(home, p, []profile.Doc{{Role: "architecture", Path: "docs/architecture.md"}, {Role: "user_journey", Path: "docs/journeys.md"}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	r = d.result(t, "resume", r.ID, "--wait")
+	want(t, r, string(model.ParkTerminal), "standard/contracts", "is interactive", "--attach")
+	prompt, err := os.ReadFile(filepath.Join(r.Dir, "prompt.md"))
+	if err != nil || !strings.Contains(string(prompt), "docs/journeys.md") {
+		t.Fatalf("the update's prompt after the resume (%v) doesn't name the journeys:\n%s", err, prompt)
+	}
+	r = d.attach(t, r)
+	want(t, r, string(model.ParkApproval), "standard/gate", "", "prodcaptain approve")
+
+	if phases := d.recorded(t, "phases"); phases != "implement\ninteractive contract-doc-update\ninteractive contract-doc-update\n" {
+		t.Errorf("phases:\n%s\nwant one research pass, and the update twice", phases)
+	}
+	if launches := d.recorded(t, "launches"); strings.Count(launches, "--json-schema\n") != 1 {
+		t.Errorf("want one intake draft; launches:\n%s", launches)
+	}
+	if again, _ := filepath.Glob(filepath.Join(d.worktree, "docs/plans/*.brief.json")); !slices.Equal(again, brief) {
+		t.Errorf("briefs %v after the resume; want %v kept", again, brief)
+	}
+	if d.claimedBy(t) != r.ID {
+		t.Errorf("the worktree's claim is %q's; want the run's, %s", d.claimedBy(t), r.ID)
 	}
 }
 

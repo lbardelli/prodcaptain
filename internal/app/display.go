@@ -10,6 +10,7 @@ import (
 
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/runs"
@@ -94,25 +95,37 @@ type mainAction struct {
 	Params   map[string]string `json:"params,omitempty"`
 	RunID    string            `json:"run_id,omitempty"`
 	Screen   string            `json:"screen,omitempty"`
+	// Project and Worktree name the project mainStart opens in, when it isn't
+	// the run's: the project that holds its contracts (#182).
+	Project  string `json:"project,omitempty"`
+	Worktree string `json:"worktree,omitempty"`
 }
 
 // nextAction is one action a completed run hands off to (J1b.8): Start a run
-// on Workflow, its form prefilled with Values, and why.
+// on Workflow, its form prefilled with Values, and why. Project and Worktree
+// name the project it opens in, when it isn't the run's (#182).
+// NeedsContracts marks one offered only once every contract is approved.
 type nextAction struct {
-	ID       string            `json:"id"`
-	Label    string            `json:"label"`
-	Workflow string            `json:"workflow"`
-	Values   map[string]string `json:"values"`
-	Why      string            `json:"why"`
+	ID             string            `json:"id"`
+	Label          string            `json:"label"`
+	Workflow       string            `json:"workflow"`
+	Values         map[string]string `json:"values"`
+	Why            string            `json:"why"`
+	Project        string            `json:"project,omitempty"`
+	Worktree       string            `json:"worktree,omitempty"`
+	NeedsContracts bool              `json:"-"`
 }
 
 // command is the CLI command that starts the next action's run, its values
 // as the form would give them, each word quoted for the shell when it needs
-// it.
+// it, and in the project it opens in when that is another one.
 func (n nextAction) command() string {
 	words := []string{"prodcaptain", "run", n.Workflow}
 	for _, k := range slices.Sorted(maps.Keys(n.Values)) {
 		words = append(words, shellWord(k+"="+n.Values[k]))
+	}
+	if n.Worktree != "" {
+		return "cd " + shellWord(n.Worktree) + " && " + strings.Join(words, " ")
 	}
 	return strings.Join(words, " ")
 }
@@ -145,7 +158,8 @@ func runNext(info runs.Info) []nextAction {
 		if values == nil {
 			values = map[string]string{}
 		}
-		out = append(out, nextAction{ID: a.ID, Label: a.Label, Workflow: a.Workflow, Values: values, Why: a.Why})
+		out = append(out, nextAction{ID: a.ID, Label: a.Label, Workflow: a.Workflow, Values: values, Why: a.Why,
+			Project: a.Project, Worktree: a.Worktree, NeedsContracts: a.NeedsContracts})
 	}
 	return out
 }
@@ -180,6 +194,9 @@ type runFacts struct {
 	approve  []string
 	approved bool
 	lead     *runs.Info
+	// contracts are the project's contracts now, for a completed onboarding
+	// and a run blocked on their setup (#182).
+	contracts *contractsFacts
 }
 
 // handoffFacts are what the next step says of an invalid handoff a run is
@@ -266,6 +283,9 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 		if len(f.approve) > 0 {
 			return approveStep(info, f, reason)
 		}
+		if n, ok := setupStep(info, f, reason); ok {
+			return n
+		}
 		if f.approved {
 			line := "None of the contract documents it was blocked on needs approval any more: each is approved, gone, or no longer a contract document. Resume checks its contracts again."
 			if other := otherActions(info); len(other) > 0 {
@@ -313,11 +333,21 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 			left = fmt.Sprintf("%d things are left for you to do.", todo)
 		}
 		if len(f.next) > 0 {
-			// The hand-off: Start a run on the chosen goal or issue, prefilled.
+			// The hand-off: Start a run on the chosen goal or issue, prefilled;
+			// or first the contracts' setup, in the project that holds them.
 			first := f.next[0]
 			m := main(mainStart, first.Label, "Start")
-			m.Workflow, m.Values = first.Workflow, first.Values
+			m.Workflow, m.Values, m.Project, m.Worktree = first.Workflow, first.Values, first.Project, first.Worktree
+			if first.Workflow == approveContracts && first.Worktree == "" {
+				// Review and approve the documents: approve-contracts is
+				// hidden from Start a run, so it starts here, as on a blocked
+				// run (#182).
+				m = &mainAction{ID: mainApprove, Label: first.Label, Short: "Approve", Argv: []string{"run", approveContracts}, Params: first.Values}
+			}
 			line := first.Why
+			if first.ID == onboarding.ContractsID {
+				line += " Plan a new feature is offered once every contract document is approved."
+			}
 			if more := len(f.next) - 1; more == 1 {
 				line += " 1 more next action is in the output."
 			} else if more > 1 {
@@ -372,6 +402,60 @@ func withoutLead(other []string, lead *runs.Info) []string {
 // approve-contracts run for it, in place of Resume; or the gate of the run
 // that already approves them. Its line keeps every blocker, the ones an
 // approval can't fix included, each with its own action.
+// setupStep is the next step of a run blocked on its project's contracts
+// (#182), and ok is false for any other blocked run:
+//
+//   - parked by contract.roles, with no contract role mapped: the contract
+//     setup, in the project that holds the contracts; once it maps roles,
+//     Resume, which keeps the run's goal;
+//   - parked by a design whose contracts another project holds: planning it
+//     there;
+//   - blocked by an agent whose step runs again on resume: the contract setup
+//     while no role is mapped, else Resume.
+func setupStep(info runs.Info, f runFacts, reason string) (nextStep, bool) {
+	s, parked := contract.SetupOf(info.Park)
+	_, rerun := handoff.RerunOf(info.Park)
+	if !parked && !rerun {
+		return nextStep{}, false
+	}
+	c := f.contracts
+	start := func(a contract.SetupAction, line string) nextStep {
+		label := a.Label
+		if a.Linked && a.Workflow != "feature-intake" {
+			label += " in " + a.Project
+		}
+		m := &mainAction{ID: mainStart, Label: label, Short: "Set up", Workflow: a.Workflow, Values: a.Values}
+		if a.Linked {
+			m.Project, m.Worktree = a.Project, a.Worktree
+		}
+		return nextStep{Headline: "This run is blocked: its contracts aren't set up", Line: line, Tone: toneAttention, Main: m}
+	}
+	resume := func(line string) nextStep {
+		n := nextStep{Headline: "This run is blocked at " + f.step(), Line: line, Tone: toneAttention}
+		if slices.Contains(info.Actions, runs.ActionResume) {
+			n.Main = &mainAction{ID: runs.ActionResume, Label: "Resume", Short: "Resume"}
+		}
+		return n
+	}
+	switch {
+	case parked && s.Workflow == contract.OnboardWorkflow:
+		if c != nil && c.mapped {
+			return resume("The contracts are set up now. Resume goes on, and keeps the run's goal."), true
+		}
+		if c != nil && c.setup != nil {
+			s = *c.setup
+		}
+		return start(s, s.Why+" Then resume this run: it keeps its goal."), true
+	case parked:
+		n := start(s, s.Why)
+		n.Headline = "This run is blocked: its contracts are another project's"
+		return n, true
+	case c != nil && !c.mapped && c.setup != nil:
+		return start(*c.setup, orText(reason, "The agent is blocked.")+" Set up the contracts, then resume this run: the step runs again with them, and the run keeps its earlier steps."), true
+	}
+	return resume(orText(reason, "The agent is blocked.") + " Once the cause is fixed, Resume runs the step again, with the project as it is then, and keeps the earlier steps."), true
+}
+
 func approveStep(info runs.Info, f runFacts, reason string) nextStep {
 	n := len(f.approve)
 	docs := "1 contract document isn't"

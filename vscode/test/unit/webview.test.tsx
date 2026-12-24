@@ -307,6 +307,25 @@ describe('webview', function () {
       assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'start', workflow: 'review-pr' } });
     });
 
+    it('says no contract document is mapped, never that they need nothing, and sets them up (#182)', () => {
+      const env = fixture('home');
+      const view = env.result as HomeView;
+      view.contracts = { need: 0, mapped: false, line: 'The profile maps no contract documents.', main: { id: 'setup', label: 'Set up contracts', workflow: 'onboard-project', params: {} } };
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: env });
+      assert.equal(m.container.querySelector('.contracts-unmapped strong')?.textContent, 'No contract documents are mapped');
+      assert.equal(m.container.querySelector('.contracts-need') === null, true);
+      click(m.container.querySelector('.contracts-unmapped .main-action')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'start', workflow: 'onboard-project', values: {} } });
+      // Linked to a project that maps none: its setup opens that project.
+      unmount(m);
+      view.contracts = { need: 0, mapped: false, line: 'Project design maps no contract documents.', main: { id: 'setup', label: 'Set up contracts in design', workflow: 'onboard-project', params: {}, project: 'design', worktree: '/w/design' } };
+      const l = mount();
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: env });
+      click(l.container.querySelector('.contracts-unmapped .main-action')!);
+      assert.deepEqual(l.posted[l.posted.length - 1], { type: 'open-project', worktree: '/w/design' });
+    });
+
     it('shows a setup problem card with its fix, and the journeys drift banner', () => {
       const env = fixture('home-no-profile');
       const view = env.result as HomeView;
@@ -1005,6 +1024,35 @@ describe('webview', function () {
       assert.equal(missing.container.querySelector('.setup-problem')?.textContent?.includes('ships no doc-triage workflow'), true);
     });
 
+    it("lists a completed onboarding's contracts, and opens their setup where they are (#182)", () => {
+      const m = mount();
+      const envelope = fixture('status-completed');
+      const view = structuredClone(envelope.result as RunView);
+      view.contracts = [
+        { role: 'brief', path: 'docs/brief.md', state: 'not_approved', drafted: true, project: 'design' },
+        { role: 'architecture', path: 'docs/architecture.md', state: 'approved', project: 'design' },
+        { role: 'user_journey', path: 'docs/journeys.md', state: 'unknown', missing: true, project: 'design' },
+      ];
+      view.next_actions = [
+        { id: 'contracts', label: 'Set up contracts in design', workflow: 'onboard-project', values: {}, why: '1 contract document is missing.', project: 'design', worktree: '/w/design' },
+        { id: 'review', label: 'Review and approve the contracts', workflow: 'approve-contracts', values: { documents: 'docs/brief.md' }, why: '1 needs approval.' },
+      ];
+      view.next_step = { headline: 'Done. Next: Set up contracts in design', line: '1 contract document is missing.', tone: 'done', main: { id: 'start', label: 'Set up contracts in design', short: 'Start', workflow: 'onboard-project', values: {}, project: 'design', worktree: '/w/design' } };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+      click(m.container.querySelector('.next-step .main-action')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-project', worktree: '/w/design' });
+      tab(m, 'Output');
+      assert.deepEqual(
+        all(m, '.run-contracts [data-path]').map((li) => `${li.getAttribute('data-path')} ${li.getAttribute('data-state')} ${li.querySelector('.pill')?.textContent}`),
+        ['docs/brief.md not_approved Drafted, not approved', 'docs/architecture.md approved Approved', 'docs/journeys.md missing Missing'],
+      );
+      click(m.container.querySelector('.next-actions [data-next="contracts"] button')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-project', worktree: '/w/design' });
+      click(m.container.querySelector('.next-actions [data-next="review"] button')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'contracts' } });
+      assert.deepEqual(actions(m), [], 'nothing runs until the operator starts it');
+    });
+
     it('lists the gate\'s documents, opens each in the editor, and approves exactly the version shown, with no Reject', () => {
       const { m, view } = showRun('approval');
       const panel = m.container.querySelector('.this-step .gate-panel')!;
@@ -1486,6 +1534,42 @@ describe('webview', function () {
       assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: view.main!.screen!, runId: view.main!.run_id! } });
       assert.equal(row.querySelector('input[type="checkbox"]') === null, true, 'not selectable while a gate lists it');
       assert.deepEqual(actions(m), []);
+    });
+
+    it('says no contract document is mapped, never that all are approved, and sets them up from Start a run (#182)', () => {
+      const env = fixture('contracts');
+      const view = env.result as ContractsView;
+      Object.assign(view, { mapped: false, documents: [], need: 0, review: undefined, line: 'The profile maps no contract documents.' });
+      view.main = { id: 'setup', label: 'Set up contracts', workflow: 'onboard-project', params: {} };
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'contracts' }, envelope: env });
+      assert.equal(m.container.querySelector('.next-step-headline')?.textContent, 'No contract documents are mapped');
+      assert.equal(m.container.textContent?.includes('Every contract document is approved'), false);
+      assert.equal(m.container.querySelector('.next-step.tone-done') === null, true, 'not done');
+      assert.equal(m.container.querySelector('.no-contracts')?.textContent, 'No contract document is mapped.');
+      click(m.container.querySelector('.next-step .main-action')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'start', workflow: 'onboard-project', values: {} } });
+      assert.deepEqual(actions(m), [], 'nothing runs from here');
+    });
+
+    it("lists another project's contracts with that project, and opens it for their review (#182)", () => {
+      const env = fixture('contracts');
+      const view = env.result as ContractsView;
+      const doc = { ...view.documents[0], project: 'design', worktree: '/w/design', selectable: false };
+      doc.approval = { ...doc.approval, main: { id: 'setup', label: 'Review and approve in design', workflow: 'approve-contracts', params: { documents: doc.path }, project: 'design', worktree: '/w/design' } };
+      Object.assign(view, { documents: [doc], need: 1, review: undefined, source: { id: 'design', worktree: '/w/design', repo: 'o/design', base_branch: 'main' } });
+      view.main = { id: 'setup', label: 'Review and approve the contracts in design', workflow: 'approve-contracts', params: { documents: doc.path }, project: 'design', worktree: '/w/design' };
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'contracts' }, envelope: env });
+      assert.equal(m.container.querySelector('.contracts-source')?.textContent?.includes('design'), true);
+      const row = m.container.querySelector(`.contract-doc[data-path="${doc.path}"]`)!;
+      assert.equal(row.querySelector('.contract-project')?.textContent, 'in design');
+      assert.equal(row.querySelector('input[type="checkbox"]') === null, true, 'not selectable here');
+      click(m.container.querySelector('.next-step .main-action')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-project', worktree: '/w/design' });
+      click(row.querySelector('button.doc-main')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-project', worktree: '/w/design' });
+      assert.deepEqual(actions(m), [], 'no approve-contracts run of this project');
     });
 
     it('reviews one document, a selection or all of them, each as approve-contracts with the documents (J11.2)', () => {

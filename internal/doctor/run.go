@@ -14,7 +14,6 @@ import (
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/ghx"
-	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/profile"
 )
 
@@ -183,16 +182,22 @@ func checkContracts(ctx context.Context, e Env) Result {
 	if err != nil {
 		return problem(StatusProblem, err.Error(), "start the run again: its snapshot is incomplete")
 	}
-	git := gitx.Repo{Dir: p.Worktree, Env: append(childEnv(e), "LC_ALL=C"), NoHooks: true}
-	approved, err := contract.ReadApproved(ctx, git, schemas, contract.ApprovalsDir(e.Home, p.ID))
+	// The contracts are the project's own, or the linked project's (#182).
+	src, err := contract.SourceOf(e.Home, p, pr)
 	if err != nil {
-		return problem(StatusProblem, "cannot read the contract approvals: "+err.Error(), "make "+contract.ApprovalsDir(e.Home, p.ID)+" readable")
+		return problem(StatusProblem, err.Error(), "correct context.contracts_project in "+p.Path)
+	}
+	git := src.Git(append(childEnv(e), "LC_ALL=C"))
+	approved, err := contract.ReadApproved(ctx, git, schemas, src.ApprovalsDir(e.Home))
+	if err != nil {
+		return problem(StatusProblem, "cannot read the contract approvals: "+err.Error(), "make "+src.ApprovalsDir(e.Home)+" readable")
 	}
 	refs := contract.Refs(*shape.Body)
-	_, blockers, err := contract.Evaluate(p.Worktree, refs, approved, filepath.Base(e.RunDir), pr)
+	_, blockers, err := contract.Evaluate(src.Worktree(), refs, approved, filepath.Base(e.RunDir), src.Project())
 	if err != nil {
 		return problem(StatusProblem, "cannot read a cited contract: "+err.Error(), "make the cited contract documents readable")
 	}
+	blockers = src.Elsewhere(blockers)
 	res := Result{Status: StatusOK, Problems: []Problem{}}
 	for _, b := range blockers {
 		res.Problems = append(res.Problems, Problem{Message: b.Reason, Fix: b.Next, Approve: b.Approve})

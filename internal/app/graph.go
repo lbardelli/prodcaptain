@@ -67,6 +67,9 @@ type graphView struct {
 	// NextActions are the actions a completed onboarding hands off to, the
 	// next-step bar's main action first (J1b.6, J1b.8).
 	NextActions []nextAction `json:"next_actions,omitempty"`
+	// Contracts are a completed onboarding's contract documents as they are
+	// now, each with its state and the project that holds it (J1b.8, #182).
+	Contracts []runContract `json:"contracts,omitempty"`
 	// Continued is what an approve-contracts run's contract.continue did for
 	// the blocked run it named (J11.3).
 	Continued *contract.Continued `json:"continued,omitempty"`
@@ -192,7 +195,7 @@ func (a *app) graphView(view runView, dir string, state model.RunState, journeyG
 	if home, err := a.home(); err == nil {
 		all, _ = runs.List(home)
 	}
-	describeGraph(&g, all, a.pendingApprovals(g.Info))
+	describeGraph(&g, all, a.pendingApprovals(g.Info), a.runContracts(g.Info))
 	for _, n := range g.Graph.Nodes {
 		a.text("  %-9s %s", n.State, n.ID)
 	}
@@ -247,8 +250,12 @@ func withPending(f runFacts, pending []string) runFacts {
 // ProdCaptain knows, among which a run blocked on approvals finds the one that
 // already approves them; pending are the documents that still need approval
 // (pendingApprovals).
-func describeGraph(g *graphView, all []runs.Info, pending []string) {
+func describeGraph(g *graphView, all []runs.Info, pending []string, contracts *contractsFacts) {
 	f := withPending(runFacts{stepLabel: g.Step, summary: g.Summary, next: runNext(g.Info), approve: approvable(g.Info)}, pending)
+	f = withContracts(f, contracts)
+	if contracts != nil && g.Status == runs.Completed {
+		g.Contracts = contracts.list
+	}
 	f.lead = leadOf(g.Info, f.approve, all)
 	if g.Workflow == approveContracts && g.Dir != "" {
 		if c, ok, err := contract.ReadContinued(g.Dir); err == nil && ok {

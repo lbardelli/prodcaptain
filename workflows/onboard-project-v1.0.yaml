@@ -14,7 +14,10 @@ description: >-
   ends the run with a next action that opens Feature intake for a goal or
   Develop issue for an issue, prefilled, once every contract document the
   issue cites is approved: the contracts gate opens for those that aren't.
-  On an active profile it
+  On a profile that maps no contract documents and links no project, the
+  assessment records the operator's contract setup (create, map, or link
+  the project that holds them), which onboarding.contracts applies to the
+  profile (#182). On an active profile it
   reassesses: profile.init is skipped and the profile keeps its settings,
   no existing contract document is edited, the drafts and the gate run only
   for a missing role and the journey builder only when the journeys
@@ -181,6 +184,14 @@ steps:
   - id: assessed
     builtin: onboarding.check_assessment
 
+  # J1b.6: a profile that maps no contract role and links no project gets
+  # the contract setup the operator chose in the assessment: create, map or
+  # link (#182). Its captures are onboarding.start's, with the roles it
+  # mapped, for every step below that drafts or approves the contracts.
+  - id: contracts-setup
+    builtin: onboarding.contracts
+    capture: roles
+
   # J1b.4: the security baseline. A secret-scan hit stops the step until the
   # operator resolves it.
   - id: security-prompt
@@ -236,7 +247,7 @@ steps:
   # the contracts gate below approves it with the others. A reassessment
   # runs it only when the journeys document is missing.
   - id: journeys
-    skip_if: "{{onboarding.journeys_step}} == false"
+    skip_if: "{{roles.journeys_step}} == false"
     workflow: journey-builder-v1.0.yaml
     params:
       setup: "true"
@@ -249,7 +260,7 @@ steps:
   # J1b.6: the brief, from the assessment. A reassessment writes it only
   # when it is missing.
   - id: brief
-    skip_if: "{{onboarding.brief_step}} == false"
+    skip_if: "{{roles.brief_step}} == false"
     steps:
       - id: prompt
         builtin: prompt.compose
@@ -257,8 +268,8 @@ steps:
           skill: project-intake
           role: designer
           class: interactive
-          args: "{{onboarding.brief_args}}"
-          inputs: "{{onboarding.brief_inputs}}"
+          args: "{{roles.brief_args}}"
+          inputs: "{{roles.brief_inputs}}"
           checks_after: "false"
         capture: briefp
 
@@ -303,7 +314,7 @@ steps:
   # J1b.6: the contract drafts. A reassessment drafts only a missing role,
   # from the stub onboarding.stub writes.
   - id: drafts
-    skip_if: "{{onboarding.contracts_step}} == false"
+    skip_if: "{{roles.contracts_step}} == false"
     steps:
       - id: stub
         builtin: onboarding.stub
@@ -314,8 +325,8 @@ steps:
           skill: contract-doc-update
           role: designer
           class: interactive
-          args: "{{onboarding.contracts_args}}"
-          inputs: "{{onboarding.contracts_inputs}}"
+          args: "{{roles.contracts_args}}"
+          inputs: "{{roles.contracts_inputs}}"
           checks_after: "false"
         capture: contractsp
 
@@ -351,11 +362,14 @@ steps:
           key: contracts
           rerun_at: "origin/{{onboarding.base}}"
 
+      # A blocked draft runs again from its prompt on resume, with the
+      # profile as it is then (#182).
       - id: handoff
         builtin: handoff.validate
         with:
           agent: contracts
           path: "{{contractsp.handoff}}"
+          rerun: "true"
 
   # A reassessment edits no contract document that existed when it started.
   - id: unchanged
@@ -369,15 +383,15 @@ steps:
   # reassessment names its assessment as the manifest's brief, and runs it
   # only for a missing role.
   - id: approval
-    skip_if: "{{onboarding.gate_step}} == false"
+    skip_if: "{{roles.gate_step}} == false"
     steps:
       - id: manifest
         builtin: contract.manifest
         with:
-          base_git_sha: "{{onboarding.base_git_sha}}"
-          brief: "{{onboarding.assessment}}"
-          slug: "{{onboarding.slug}}"
-          prior_outputs: "{{onboarding.prior_outputs}}"
+          base_git_sha: "{{roles.base_git_sha}}"
+          brief: "{{roles.assessment}}"
+          slug: "{{roles.slug}}"
+          prior_outputs: "{{roles.prior_outputs}}"
         capture: manifest
 
       - id: gate

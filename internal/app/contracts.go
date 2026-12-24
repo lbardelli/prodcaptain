@@ -9,7 +9,6 @@ import (
 
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/ghx"
-	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 )
@@ -21,6 +20,11 @@ import (
 // Need counts the documents that need approval, and Main reviews them all,
 // unless a run already approves them. Go decides it all; the extension draws
 // it (P22).
+//
+// A project whose profile links the project that holds its contracts lists
+// that project's documents, with Source naming it, and its actions open
+// there (#182). With no contract role mapped, Mapped is false, and Main sets
+// the contracts up.
 type contractsView struct {
 	Project   homeProject    `json:"project"`
 	Lifecycle string         `json:"lifecycle"`
@@ -31,6 +35,12 @@ type contractsView struct {
 	Review    *contractsPick `json:"review,omitempty"`
 	// CitationsProblem says why the citing issues couldn't be read.
 	CitationsProblem string `json:"citations_problem,omitempty"`
+	// Mapped is false when no contract role is mapped; Source is the project
+	// that holds the documents, when it isn't this one; Problem, why the
+	// link to it can't be followed.
+	Mapped  bool         `json:"mapped"`
+	Source  *homeProject `json:"source,omitempty"`
+	Problem string       `json:"problem,omitempty"`
 }
 
 // contractsPick is how the screen reviews a selection of the documents that
@@ -43,27 +53,46 @@ type contractsPick struct {
 // contractDoc is one document of the Contracts screen. Approval is its state
 // with what it means and its main action (offerApproval); Selectable marks
 // one that may join a selection to review, and Open one the editor can open.
+// Project is the id of the project that holds it, and Worktree its checkout
+// when it isn't this project's (#182).
 type contractDoc struct {
 	contract.Doc
 	Approval   journeyApproval `json:"approval"`
 	CitedBy    []citation      `json:"cited_by"`
 	Selectable bool            `json:"selectable"`
 	Open       bool            `json:"open"`
+	Project    string          `json:"project"`
+	Worktree   string          `json:"worktree,omitempty"`
 }
 
 // homeContracts is Home's and the navigation's count of the contract
 // documents that need approval (J11.1): not the operator's turn, so it is
-// never amber.
+// never amber. With no contract role mapped, Mapped is false and Main sets
+// the contracts up (#182).
 type homeContracts struct {
-	Need int    `json:"need"`
-	Line string `json:"line"`
+	Need   int          `json:"need"`
+	Line   string       `json:"line"`
+	Mapped bool         `json:"mapped"`
+	Main   *journeyMain `json:"main,omitempty"`
+}
+
+// contractSource is where the project's contract documents are (#182), and
+// the documents with their approval states, from the approvals of the
+// project that holds them.
+func (a *app) contractSource(home string, p *profile.Profile, pr profile.Project) (contract.Source, []contract.Doc, error) {
+	src, err := contract.SourceOf(home, p, pr)
+	if err != nil {
+		return contract.Source{}, nil, err
+	}
+	return src, src.Documents(context.Background(), home, append(os.Environ(), "LC_ALL=C"), a.env.content), nil
 }
 
 // contractDocs are the project's contract documents with their approval
-// states, from the project's approval records.
+// states (contractSource); none when the link to the project that holds them
+// can't be followed.
 func (a *app) contractDocs(home string, p *profile.Profile, pr profile.Project) []contract.Doc {
-	git := gitx.Repo{Dir: p.Worktree, Env: append(os.Environ(), "LC_ALL=C"), NoHooks: true}
-	return contract.ReadDocuments(context.Background(), git, a.env.content, contract.ApprovalsDir(home, p.ID), p.Worktree, pr)
+	_, docs, _ := a.contractSource(home, p, pr)
+	return docs
 }
 
 // needLine is what Home and the Contracts screen say of n documents that
@@ -78,19 +107,57 @@ func needLine(n int) string {
 	return fmt.Sprintf("%d contract documents need approval. A run whose issue gives one in its Contract refs, with its sha256, stops until you approve it.", n)
 }
 
+// unmappedLine is what Home and the Contracts screen say when no contract
+// role is mapped (#182): never that every document is approved.
+func unmappedLine(src contract.Source) string {
+	where := "The profile maps no contract documents"
+	if src.Linked() {
+		where = "Project " + src.ID() + ", which holds this project's contracts, maps no contract documents"
+	}
+	return where + ", so there is nothing to approve and no feature can be planned on them yet. Set them up: create them, map the documents the project has, or link the project that holds them."
+}
+
+// setupMain is the main action that sets the contracts up (#182): Start a run
+// of the setup's workflow, in the project that holds the contracts.
+func setupMain(s *contract.SetupAction) *journeyMain {
+	if s == nil {
+		return nil
+	}
+	m := &journeyMain{ID: journeySetup, Label: s.Label, Workflow: s.Workflow, Params: s.Values, Why: s.Why}
+	if s.Linked {
+		m.Project, m.Worktree = s.Project, s.Worktree
+		m.Label += " in " + s.Project
+	}
+	return m
+}
+
 // homeContractsOf is Home's count for the project p.
 func (a *app) homeContractsOf(home string, p *profile.Profile) *homeContracts {
 	pr, err := p.Project()
 	if err != nil {
 		return nil
 	}
+	src, docs, err := a.contractSource(home, p, pr)
+	if err != nil {
+		return &homeContracts{Line: sentence(err.Error())}
+	}
+	if !src.Mapped() {
+		return &homeContracts{Line: unmappedLine(src), Main: setupMain(contract.Setup(src, docs))}
+	}
 	n := 0
-	for _, d := range a.contractDocs(home, p, pr) {
+	for _, d := range docs {
 		if d.NeedsApproval() {
 			n++
 		}
 	}
-	return &homeContracts{Need: n, Line: needLine(n)}
+	c := &homeContracts{Need: n, Line: needLine(n), Mapped: true}
+	if src.Linked() {
+		c.Line += " The contracts are those of project " + src.ID() + "."
+		if n > 0 {
+			c.Main = setupMain(contract.Setup(src, docs))
+		}
+	}
+	return c
 }
 
 // contractsCommand runs `prodcaptain contracts`, for the checkout's project.
@@ -123,23 +190,56 @@ func (a *app) contractsCommand(args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	projectRuns := checkoutRuns(all, p, p.Worktree)
 	v := contractsView{Project: homeProject{ID: p.ID, Worktree: p.Worktree, Repo: repo, BaseBranch: base}, Lifecycle: pr.Lifecycle, Documents: []contractDoc{}}
+	src, docs, err := a.contractSource(home, p, pr)
+	if err != nil {
+		v.Problem = err.Error()
+		v.Line = "The contracts can't be read: " + sentence(err.Error())
+		a.text("%s", v.Line)
+		return v, nil
+	}
+	v.Mapped = src.Mapped()
+	if src.Linked() {
+		hrepo, hbase, _ := src.Holder.Profile.GitHub()
+		v.Source = &homeProject{ID: src.ID(), Worktree: src.Worktree(), Repo: hrepo, BaseBranch: hbase}
+	}
+	if !v.Mapped {
+		v.Line = unmappedLine(src)
+		v.Main = setupMain(contract.Setup(src, docs))
+		a.text("%s", v.Line)
+		a.text("  next: %s", contract.Setup(src, docs).Command())
+		return v, nil
+	}
+	// The runs that approve the documents are those of the project that holds
+	// them.
+	projectRuns := checkoutRuns(all, src.Holder.Profile, src.Worktree())
 	cited, problem := a.contractCitations(p.Worktree, repo)
 	v.CitationsProblem = problem
 	var need []string
 	var lead *runs.Info
-	for _, d := range a.contractDocs(home, p, pr) {
-		c := contractDoc{Doc: d, CitedBy: cited[d.Path], Open: d.SHA256 != ""}
+	for _, d := range docs {
+		c := contractDoc{Doc: d, CitedBy: cited[d.Path], Open: d.SHA256 != "", Project: src.ID()}
+		if src.Linked() {
+			c.Worktree = src.Worktree()
+		}
 		if c.CitedBy == nil {
 			c.CitedBy = []citation{}
 		}
 		c.Approval = journeyApproval{State: d.State, SHA256: d.SHA256, Problem: d.Problem}
 		gate := contract.ApprovalRunFor(projectRuns, d.Path)
-		offerApproval(&c.Approval, pr.Lifecycle, gate, d.Path, "contracts")
+		offerApproval(&c.Approval, src.Project().Lifecycle, gate, d.Path, "contracts")
+		if src.Linked() && c.Approval.Main != nil {
+			// Its review is a run of the project that holds it.
+			c.Approval.Main = setupMain(&contract.SetupAction{Label: "Review and approve", Workflow: contract.ApproveWorkflow,
+				Values: map[string]string{"documents": d.Path}, Project: src.ID(), Worktree: src.Worktree(), Linked: true})
+			if gate != nil {
+				c.Approval.Main = setupMain(&contract.SetupAction{Label: "Open its review", Workflow: contract.ApproveWorkflow,
+					Values: map[string]string{}, Project: src.ID(), Worktree: src.Worktree(), Linked: true})
+			}
+		}
 		if d.NeedsApproval() {
 			need = append(need, d.Path)
-			c.Selectable = gate == nil && pr.Lifecycle == profile.LifecycleActive
+			c.Selectable = gate == nil && pr.Lifecycle == profile.LifecycleActive && !src.Linked()
 			if gate != nil && lead == nil {
 				lead = gate
 			}
@@ -150,6 +250,9 @@ func (a *app) contractsCommand(args []string) (any, error) {
 	v.Line = needLine(v.Need)
 	switch {
 	case v.Need == 0:
+	case src.Linked():
+		v.Line += " They are those of project " + src.ID() + ": approve them there."
+		v.Main = setupMain(contract.Setup(src, docs))
 	case pr.Lifecycle != profile.LifecycleActive:
 		v.Line = "The project is being set up: the setup's contracts gate approves the contract documents."
 	case lead != nil:
@@ -165,6 +268,9 @@ func (a *app) contractsCommand(args []string) (any, error) {
 		}
 		v.Main = reviewOf(label, need...)
 	}
+	if src.Linked() && v.Need == 0 {
+		v.Line += " They are those of project " + src.ID() + "."
+	}
 	if pr.Lifecycle == profile.LifecycleActive && slices.ContainsFunc(v.Documents, func(d contractDoc) bool { return d.Selectable }) {
 		v.Review = &contractsPick{Argv: []string{"run", approveContracts}, Param: "documents"}
 	}
@@ -172,8 +278,11 @@ func (a *app) contractsCommand(args []string) (any, error) {
 	for _, d := range v.Documents {
 		a.text("  %-12s %-12s %s", d.State, d.Role, d.Path)
 	}
-	if v.Main != nil && v.Main.ID == journeyReview {
+	switch {
+	case v.Main != nil && v.Main.ID == journeyReview:
 		a.text("  next: prodcaptain run %s", approveContracts)
+	case v.Main != nil && v.Main.ID == journeySetup:
+		a.text("  next: %s", contract.Setup(src, docs).Command())
 	}
 	return v, nil
 }

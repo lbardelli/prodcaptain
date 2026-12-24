@@ -43,12 +43,16 @@ exec `+quote(filepath.Join(bin, "git-recorded"))+` "$@"
 }
 
 // The onboard-project skill's two steps: the assessment, which names the
-// repository and the base commit, and the hand-off, here issue 9 with one
-// stale document and one contract change.
+// repository and the base commit, and, when its arguments ask for the
+// contract setup, records the operator's choice to create them (#182); and
+// the hand-off, here issue 9 with one stale document and one contract
+// change.
 const onboardStub = `case "$args" in
 *"Arguments: assess:"*)
   out=$(printf '%s\n' "$args" | sed -n 's/.*Write the assessment to \([^,]*\), and no other file.*/\1/p' | head -1)
-  printf '# Onboarding assessment — demo\n\nRepository: o/r\nBase: main @ %s\n' "$(git rev-parse HEAD)" > "$out" ;;
+  printf '# Onboarding assessment — demo\n\nRepository: o/r\nBase: main @ %s\n' "$(git rev-parse HEAD)" > "$out"
+  setup=$(printf '%s\n' "$args" | sed -n 's/.*and write it to \([^ ]*\) as Factory Mode.s contract setup says.*/\1/p' | head -1)
+  if [ -n "$setup" ]; then printf '%s' '{"choice":"create"}' > "$setup"; fi ;;
 *"Arguments: handoff:"*)
   out=$(printf '%s\n' "$args" | sed -n 's/.*write the hand-off to \([^,]*\), and no other file.*/\1/p' | head -1)
   printf '%s' '{"choice":{"kind":"issue","issue":9},"stale_documents":[{"path":"README.md","reason":"old install steps"}],"contract_changes":[{"summary":"Approve the technology set","technology_set":true}]}' > "$out" ;;
@@ -264,11 +268,95 @@ func TestOnboarding(t *testing.T) {
 	}
 }
 
+// J1b.6, J1b.8, #182: Onboard existing project on an active profile whose
+// context.docs is empty, and which names no project that holds them, lists
+// the existing profiles for the assessment, which records the operator's
+// choice to create the contracts. The run maps them, drafts each from the
+// project's own assessment, research and security report, and stops at the
+// contracts gate; once they are approved, the hand-off ends the run with
+// the chosen issue first and every contract approved.
+func TestOnboardingActiveProfileWithoutContracts(t *testing.T) {
+	t.Parallel()
+	d := newOnboarding(t)
+	home := d.envValue("PRODCAPTAIN_HOME")
+	w, _ := json.Marshal(d.worktree)
+	write(t, filepath.Join(home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
+  "context": {"docs": []},
+  "github": {"repo": "o/r", "base_branch": "main"},
+  "checks": [{"id": "says-fixed", "command": "grep -q fixed a.txt", "required": true, "timeout_s": 60}]}`, 0o600)
+	d.onboardingPhases(t)
+
+	r := d.result(t, "run", "onboard-project", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, string(model.ParkTerminal), "assess", "is interactive", "--attach")
+	folder := filepath.Join(d.worktree, ".prodcaptain", "runs", filepath.Base(r.Dir), onboarding.Dir)
+	if profiles, err := os.ReadFile(filepath.Join(folder, onboarding.ProfilesFile)); err != nil || !strings.Contains(string(profiles), "demo") {
+		t.Errorf("the run listed the profiles as %q, %v; want demo among them", profiles, err)
+	}
+	r = d.attach(t, r)
+	want(t, r, string(model.ParkTerminal), "security", "is interactive", "--attach")
+	p, err := profile.Load(home, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr, _ := p.Project()
+	var mapped []string
+	for _, doc := range pr.Docs {
+		mapped = append(mapped, doc.Role+" "+doc.Path)
+	}
+	if want := []string{"brief docs/brief.md", "user_journey docs/journeys.md", "architecture docs/architecture.md", "adr_dir docs/adr/", "roadmap docs/roadmap.md"}; !slices.Equal(mapped, want) {
+		t.Errorf("the contract setup mapped %v; want %v", mapped, want)
+	}
+	r = d.attach(t, r)
+	question(t, r)
+	r = d.answer(t, r, "answer", "Operator: runs the tool")
+	r = d.answer(t, r, "answer", journeys.OptionDone)
+	want(t, r, string(model.ParkTerminal), "brief/intake", "is interactive", "--attach")
+	r = d.attach(t, r)
+	want(t, r, string(model.ParkTerminal), "drafts/contracts", "is interactive", "--attach")
+	prompt, err := os.ReadFile(filepath.Join(r.Dir, "prompt.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, from := range []string{"assessment.md", "research.md", "security.md"} {
+		if !strings.Contains(string(prompt), from) {
+			t.Errorf("the contracts' draft prompt names no %s:\n%s", from, prompt)
+		}
+	}
+	r = d.attach(t, r)
+	want(t, r, string(model.ParkApproval), "approval/gate", "", "prodcaptain approve")
+	listed, sum := gateDocs(t, r)
+	for _, path := range []string{"docs/brief.md", "docs/journeys.md", "docs/architecture.md", "docs/roadmap.md", "docs/adr/ADR-001-one-cli.md"} {
+		if !slices.Contains(listed, path) {
+			t.Errorf("the gate lists %v; want %s among them", listed, path)
+		}
+	}
+	d.result(t, "approve", r.ID, "--sha256", sum, "--wait")
+	r = d.result(t, "status", r.ID)
+	want(t, r, string(model.ParkTerminal), "handoff", "is interactive", "--attach")
+	r = d.attach(t, r)
+	want(t, r, runs.Completed, "", "", "")
+	if got := nextActions(t, r); len(got) == 0 || got[0] != `develop-issue {"issue":"9"}` || slices.ContainsFunc(got, func(a string) bool { return strings.HasPrefix(a, "approve-contracts") }) {
+		t.Errorf("next actions %v; want Develop issue #9 first, and no review left", got)
+	}
+	n, _, _ := onboarding.ReadNext(r.Dir)
+	for _, c := range n.Contracts {
+		if c.State != "approved" || c.Missing {
+			t.Errorf("the run ends with %s %s %s; want every contract approved", c.Role, c.Path, c.State)
+		}
+	}
+	if status := d.prodcaptain(t, "status", r.ID); !strings.Contains(status, "contract approved     brief        docs/brief.md (demo)") {
+		t.Errorf("prodcaptain status:\n%s\nwant the approved brief listed", status)
+	}
+}
+
 // J1b.2, J1b.6, J1b.8: Onboard existing project on an active profile with
 // every contract document reassesses it: no profile.init, no journey
 // builder, no drafts and no gate; the profile and the contract documents stay
-// as they were, and the run ends with the hand-off, Doc triage and Feature
-// intake as next actions.
+// as they were, and the run ends with the hand-off, the review of the
+// contracts, none of them approved, Doc triage and Feature intake as next
+// actions. Feature intake is offered only once every document is approved
+// (#182).
 func TestOnboardingReassessesActiveProject(t *testing.T) {
 	t.Parallel()
 	d := newOnboarding(t)
@@ -315,30 +403,47 @@ func TestOnboardingReassessesActiveProject(t *testing.T) {
 	if head := strings.TrimSpace(d.git(t, "rev-parse", "HEAD")); head != base {
 		t.Errorf("HEAD moved from %s to %s", base, head)
 	}
-	if got, want := nextActions(t, r), []string{`develop-issue {"issue":"9"}`, `doc-triage {}`, `feature-intake {"goal":"Approve the technology set"}`}; !slices.Equal(got, want) {
+	const review = `approve-contracts {"documents":"docs/brief.md,docs/journeys.md,docs/architecture.md,docs/adr/ADR-001-go.md"}`
+	if got, want := nextActions(t, r), []string{`develop-issue {"issue":"9"}`, review, `doc-triage {}`, `feature-intake {"goal":"Approve the technology set"}`}; !slices.Equal(got, want) {
 		t.Errorf("next actions %v; want %v", got, want)
 	}
 	n, _, _ := onboarding.ReadNext(r.Dir)
 	if !n.Reassess || n.BaseGitSHA != base {
 		t.Errorf("next = %+v; want a reassessment pinned to %s", n, base)
 	}
-	// prodcaptain status gives the command of each next action this build can
-	// run, and no command for Doc triage, which it doesn't ship.
+	// prodcaptain status gives the state of each contract document and the
+	// command of each next action this build can run, approve-contracts,
+	// hidden from Start a run, included, and no command for Doc triage,
+	// which it doesn't ship. Feature intake waits for the approval.
+	const intake = "next: Feature intake, with `prodcaptain run feature-intake 'goal=Approve the technology set'`."
 	status := d.prodcaptain(t, "status", r.ID)
 	for _, line := range []string{
+		"contract not_approved user_journey docs/journeys.md (demo)",
 		"next: Develop issue #9, with `prodcaptain run develop-issue issue=9`.",
+		"next: Review and approve the contracts, with `prodcaptain run approve-contracts documents=docs/brief.md,docs/journeys.md,docs/architecture.md,docs/adr/ADR-001-go.md`.",
 		"next: Doc triage, which this build of prodcaptain doesn't ship: no doc-triage workflow.",
-		"next: Feature intake, with `prodcaptain run feature-intake 'goal=Approve the technology set'`.",
 	} {
 		if !strings.Contains(status, line) {
 			t.Errorf("prodcaptain status:\n%s\nwant the line %q", status, line)
 		}
 	}
-	if strings.Contains(status, "prodcaptain run doc-triage") {
-		t.Errorf("prodcaptain status:\n%s\nwant no command for a workflow this build doesn't ship", status)
+	if strings.Contains(status, "prodcaptain run doc-triage") || strings.Contains(status, "Feature intake") {
+		t.Errorf("prodcaptain status:\n%s\nwant no command for a workflow this build doesn't ship, and no Feature intake before the approval", status)
 	}
 	if writes, _ := d.writes(t, r); len(writes) > 0 {
 		t.Errorf("the reassessment wrote to git or GitHub:\n%s", strings.Join(writes, "\n"))
+	}
+
+	// Once the operator approves them, the run offers Feature intake, and no
+	// review.
+	approval := d.result(t, "run", "approve-contracts", "documents=docs/brief.md,docs/journeys.md,docs/architecture.md,docs/adr/ADR-001-go.md", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", approval.ID) })
+	want(t, approval, string(model.ParkApproval), "gate", "", "prodcaptain approve")
+	_, sum := gateDocs(t, approval)
+	d.result(t, "approve", approval.ID, "--sha256", sum, "--wait")
+	if status := d.prodcaptain(t, "status", r.ID); !strings.Contains(status, intake) || strings.Contains(status, "Review and approve") ||
+		!strings.Contains(status, "contract approved     user_journey docs/journeys.md (demo)") {
+		t.Errorf("prodcaptain status once the contracts are approved:\n%s\nwant them approved, and the line %q", status, intake)
 	}
 }
 

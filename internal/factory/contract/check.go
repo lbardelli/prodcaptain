@@ -217,7 +217,17 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	implemented := r.in.With["implemented"] == "true"
-	approved, err := ReadApproved(ctx, r.git, r.schemas, ApprovalsDir(r.home, r.profile.ID))
+	// The documents are read where they are: the project's own checkout, or
+	// the project that holds its contracts (#182), with its approvals.
+	src, err := r.source()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	docsGit := r.git
+	if src.Linked() {
+		docsGit = src.Git(r.git.Env)
+	}
+	approved, err := ReadApproved(ctx, docsGit, r.schemas, src.ApprovalsDir(r.home))
 	if err != nil {
 		return steps.Result{}, err
 	}
@@ -235,10 +245,11 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 			}
 		}
 	}
-	states, blockers, err := Evaluate(r.in.ProjectRoot, refs, approved, r.in.RunID(), r.project)
+	states, blockers, err := Evaluate(src.Worktree(), refs, approved, r.in.RunID(), src.Project())
 	if err != nil {
 		return steps.Result{}, err
 	}
+	blockers = src.Elsewhere(blockers)
 	out := CheckOutput{V: 1, CheckedAt: time.Now().UTC().Format(time.RFC3339), Refs: states}
 
 	if given := r.in.With["contract"]; given != "" {
@@ -246,7 +257,7 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 		if !ok {
 			return steps.Result{}, fmt.Errorf("with.contract %q must be a path inside the worktree", given)
 		}
-		file := filepath.Join(r.in.ProjectRoot, filepath.FromSlash(path))
+		file := filepath.Join(src.Worktree(), filepath.FromSlash(path))
 		sum, err := fileSHA256(file)
 		if err != nil {
 			return steps.Result{}, err
@@ -254,13 +265,13 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 		if sum == "" {
 			return steps.Result{}, r.refuse("pass an existing contract path", "there is no contract file %s", path)
 		}
-		blob, err := r.git.Run(ctx, "hash-object", "--", path)
+		blob, err := docsGit.Run(ctx, "hash-object", "--", path)
 		if err != nil {
 			return steps.Result{}, err
 		}
 		out.Contract = &Given{Path: path, SHA256: sum, GitBlob: strings.TrimSpace(blob), Approval: approved.Record(path, sum)}
 		if strict && out.Contract.Approval == "" {
-			blockers = append(blockers, unapproved(r.project, "the contract "+path+" is not approved at its current revision", path, r.in.RunID()))
+			blockers = append(blockers, src.Elsewhere([]Blocker{unapproved(src.Project(), "the contract "+path+" is not approved at its current revision", path, r.in.RunID())})...)
 		}
 	}
 	// with.contract is checked besides the issue's refs, never in their place.

@@ -172,6 +172,35 @@ func TestStandardPathSkipsSolutionArchitecture(t *testing.T) {
 	g.errs(t, StartName, []string{"entry", EntryArchitecture}, "the intake followed the standard_design path, not architecture")
 }
 
+// #182: in a project whose profile links the project that holds its
+// contracts, the design parks blocked at its start, before any agent step:
+// only a run of that project changes them. Its action plans the feature
+// there, from this run's brief, and ending this run.
+func TestDesignStartParksInALinkedProject(t *testing.T) {
+	t.Parallel()
+	f := setup(t, intake.PathStandardDesign)
+	design := t.TempDir()
+	writeFile(t, filepath.Join(f.home, "projects", "design.json"), `{"version": 1, "id": "design", "worktree": "`+design+`", "lifecycle": "active",
+  "context": {"docs": [{"role": "architecture", "path": "docs/architecture.md"}]}, "github": {"repo": "o/design", "base_branch": "main"}}`)
+	w, _ := json.Marshal(f.worktree)
+	writeFile(t, filepath.Join(f.home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
+  "context": {"docs": [], "contracts_project": "design", "plans_dir": "docs/plans", "research_dir": "docs/research"},
+  "github": {"repo": "o/r", "base_branch": "main"},
+  "checks": [{"id": "go-test", "command": "true", "required": true, "timeout_s": 60}]}`)
+	res, err := f.run(t, StartName, "entry", EntryStandard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "only a run of that project changes them") ||
+		!strings.Contains(res.Outcome.Next, "prodcaptain abandon run-1") || !strings.Contains(res.Outcome.Next, "in "+design) {
+		t.Fatalf("design.start: %+v; want blocked, planning it in design and ending this run", res.Outcome)
+	}
+	park, ok := res.Output.(contract.SetupPark)
+	if !ok || park.ContractSetup == nil || park.ContractSetup.Workflow != "feature-intake" || park.ContractSetup.Project != "design" || park.ContractSetup.Worktree != design {
+		t.Errorf("output %#v; want Feature intake in design", res.Output)
+	}
+}
+
 // J2.5: the research pass runs before the contract-doc update, reads the
 // brief and the intake loop's research, and writes the one document the
 // contract-doc update then reads. The manifest allows both research

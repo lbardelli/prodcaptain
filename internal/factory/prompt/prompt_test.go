@@ -891,3 +891,51 @@ func TestPromptComposeShowsTheHandoffSchemaInEveryShippedStep(t *testing.T) {
 		}
 	}
 }
+
+// #182: the prompt of a project whose profile links the project holding its
+// contracts lists that project's documents, each with the project and its
+// checkout, present or missing there, as documents to read and never to
+// change in this run. A link that can't be followed refuses the prompt with
+// what to correct.
+func TestPromptComposeListsLinkedContracts(t *testing.T) {
+	t.Parallel()
+	in := setup(t, "claude")
+	home := filepath.Dir(filepath.Dir(filepath.Dir(in.RunDir)))
+	design := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(design, "docs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(design, "docs", "architecture.md"), []byte("# Architecture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	write := func(id, doc string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(home, "projects", id+".json"), []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("design", `{"version": 1, "id": "design", "worktree": "`+design+`", "lifecycle": "inception",
+  "context": {"docs": [{"role": "architecture", "path": "docs/architecture.md"}, {"role": "user_journey", "path": "docs/journeys.md"}]}}`)
+	write("demo", `{"version": 1, "id": "demo", "worktree": "`+in.ProjectRoot+`", "lifecycle": "inception", "context": {"docs": [], "contracts_project": "design"},
+  "checks": [{"id": "go-test", "command": "go test ./...", "required": true, "timeout_s": 600}]}`)
+	res, err := compose(context.Background(), in)
+	if err != nil || res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("prompt.compose = %+v, %v", res.Outcome, err)
+	}
+	for _, want := range []string{
+		"- architecture `docs/architecture.md`: present, in the ProdCaptain project design at " + design + ", which holds this project's contracts: read it there; only a run of that project changes it\n",
+		"- user_journey `docs/journeys.md`: missing, in the ProdCaptain project design at " + design + ",",
+	} {
+		if !strings.Contains(res.Captures["prompt"], want) {
+			t.Errorf("the prompt lacks %q:\n%s", want, res.Captures["prompt"])
+		}
+	}
+
+	write("demo", `{"version": 1, "id": "demo", "worktree": "`+in.ProjectRoot+`", "lifecycle": "inception", "context": {"docs": [], "contracts_project": "nowhere"},
+  "checks": [{"id": "go-test", "command": "go test ./...", "required": true, "timeout_s": 600}]}`)
+	if res, err := compose(context.Background(), in); err == nil && res.Outcome.Status == steps.StatusOK {
+		t.Errorf("prompt.compose with a link to no profile = %+v; want it refused", res.Outcome)
+	} else if text := fmt.Sprint(err) + res.Outcome.Reason + res.Outcome.Next; !strings.Contains(text, "context.contracts_project") {
+		t.Errorf("the refusal %q names no context.contracts_project to correct", text)
+	}
+}

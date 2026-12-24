@@ -90,6 +90,8 @@ export interface Api {
   openJourneysDocument(): Promise<string>;
   /** Opens a contract document `contracts` lists as one to open, and returns its path (J11.1). */
   openContract(path: string): Promise<string>;
+  /** Opens the project `contracts` names as the source of its documents, once the operator agrees (#182). */
+  openProject(worktree: string): Promise<boolean>;
   readonly onDidRefreshRun: vscode.Event<RunRefresh>;
   readonly onWatchLine: vscode.Event<WatchLine>;
   /** How many reads of `home --json` for the sidebar have started, and finished. */
@@ -142,6 +144,7 @@ class Shim implements Api {
       log: (m) => this.log(m),
       openDoc: async (runId, path) => void (await this.openDoc(runId, path)),
       openContract: async (path) => void (await this.openContract(path)),
+      openProject: async (worktree) => void (await this.openProject(worktree)),
       hostCommand: (c) => this.hostCommand(c),
       bulk: (action, runs) => this.runsAction(action, runs),
       routed: (route) => this.sidebar.select(route),
@@ -640,6 +643,31 @@ class Shim implements Api {
   }
 
   /**
+   * Opens, in a window of its own, the project that holds this project's
+   * contracts (#182): only the one `contracts` names now as their source,
+   * and only once the operator agrees. It reports whether it opened it.
+   */
+  async openProject(worktree: string): Promise<boolean> {
+    const env = await this.read(request('contracts'));
+    if (env.error) {
+      throw new CommandFailure(env.error.message);
+    }
+    const view = env.result as { source?: { id?: unknown; worktree?: unknown } } | undefined;
+    const source = view?.source;
+    if (typeof source?.worktree !== 'string' || source.worktree !== worktree || !isAbsolute(worktree)) {
+      throw new Refusal(`${worktree} is not the project that holds this project's contracts`);
+    }
+    const id = typeof source.id === 'string' ? source.id : worktree;
+    const open = 'Open project';
+    const answer = await vscode.window.showInformationMessage(`Open project ${id} at ${worktree} in a new window? Its contracts are changed and approved there.`, { modal: true }, open);
+    if (answer !== open) {
+      return false;
+    }
+    await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(worktree), { forceNewWindow: true });
+    return true;
+  }
+
+  /**
    * A message of the sidebar, which the router checked: its navigation opens
    * the panel, its run actions run as the panel's do.
    */
@@ -668,6 +696,9 @@ class Shim implements Api {
           return;
         case 'open-contract':
           await this.openContract(msg.path);
+          return;
+        case 'open-project':
+          await this.openProject(msg.worktree);
           return;
         default:
           await post({ type: 'refused', message: `the sidebar sends no ${msg.type}` });

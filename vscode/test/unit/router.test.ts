@@ -110,6 +110,13 @@ describe('router', () => {
     }
   });
 
+  it('opens the project that holds the contracts by its absolute checkout, which the shim checks against contracts (#182)', () => {
+    assert.deepEqual(parseMessage({ type: 'open-project', worktree: '/w/design', path: 'x' }), { type: 'open-project', worktree: '/w/design' });
+    for (const m of [{ type: 'open-project' }, { type: 'open-project', worktree: '' }, { type: 'open-project', worktree: 'w/design' }, { type: 'open-project', worktree: 7 }, { type: 'open-project', worktree: '/' + 'x'.repeat(4096) }]) {
+      assert.throws(() => parseMessage(m), Refusal, JSON.stringify(m).slice(0, 80));
+    }
+  });
+
   it("keeps an action's id, so its outcome can be told apart, and refuses one that isn't a whole number", () => {
     const m = parseMessage({ type: 'action', argv: ['stop', 'r1'], id: 7 });
     assert.equal(m.type === 'action' && m.id, 7);

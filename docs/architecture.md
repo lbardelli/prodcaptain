@@ -227,15 +227,15 @@ See [ADR-004](adr/ADR-004-builtin-steps.md).
 | fetch | `fetch.issue`, `fetch.pr` |
 | prompt | `prompt.compose`: the FACTORY CONTRACT block and inlined references |
 | guard | `guard.no_git_moves`, `guard.scope` |
-| handoff | `handoff.validate` |
-| contract | `contract.check`, `contract.manifest`, `contract.require_manifest`, `contract.require_on_base`, `contract.continue` |
+| handoff | `handoff.validate`; with `rerun: "true"`, a blocked handoff parks the run so that resume runs its agent step again from its prompt (#182) |
+| contract | `contract.roles`, `contract.check`, `contract.manifest`, `contract.require_manifest`, `contract.require_on_base`, `contract.continue` |
 | checks | `checks.run`, `checks.require` |
 | deliver | `deliver.branch`, `deliver.commit`, `deliver.push`, `deliver.pr` |
 | comment | `comment.post` |
 | gate | `gate.contracts`, a park step |
 | review | `review.select`, `review.prompt`, `review.next`, `review.readiness`, `review.summary` |
 | publish | `publish.validate`, `publish.issues`, `publish.place` |
-| intake, design, inception | `intake.*`, `design.*`, `inception.apply` |
+| intake, design, inception, onboarding | `intake.*`, `design.*`, `inception.apply`, `onboarding.*` (`onboarding.contracts` applies the contract setup the assessment records) |
 | milestone | `milestone.next`, `milestone.deliver`, `milestone.merge` |
 | journeys | `journeys.turn_input`, `journeys.render`, `journeys.write` |
 | form | `form.ask`, a park step |
@@ -457,6 +457,8 @@ Notes:
   - **A pin change.** When a release changes a provider's pin, that provider's list, seeded or edited, gains the models the new version offers that it lacks. A model the new version no longer offers stays in the list, marked historic. No model is deleted.
   - **Roles.** Seeding never sets or changes a role's model or effort. A role with none set still runs its CLI's default.
 - **Migration** (D7). `prodcaptain profile import <oldfactory-profile.json>` converts a OldFactory profile. OldFactory runs are finished in OldFactory, and ProdCaptain never reads OldFactory run folders.
+- **Linked contracts** ([ADR-018](adr/ADR-018-linked-contracts.md)). `context.contracts_project` names the profile that holds a project's contract documents, its own `context.docs` then empty. The link is followed once. A run of the linked project reads the holder's documents in the holder's worktree, with the holder's approvals, and only a run of the holder changes or approves them.
+- **No contracts.** A profile that maps no contract role and links no project has no contracts: `contract.roles` blocks feature intake at its preflight, before the claim and any agent step, with **Set up contracts** (`onboard-project`) as its action, and resume then goes on with the same goal. Onboarding asks the operator to create, map or link them (J1b.3) and records the choice in the profile.
 - **Failure.** An invalid file is refused, with the failing path.
 - **Recovery.** Writes are atomic (a temp file, then a rename) under a `flock`.
 
@@ -744,6 +746,8 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | Check failure after the repair budget | `failed`, with the unresolved checks and the next action | Fix the code or the profile's check, then `resume` |
 | Remediation budget spent | `failed`, with the unresolved findings | The operator decides: `resume` after a manual fix, or `rerun` |
 | Contract changed during the run | parked as `blocked` at `contract.check` or `checks.require` | Approve the new contracts (a new design run), then `resume` |
+| A contracts agent blocked, such as on a role the profile doesn't map (#182) | parked as `blocked` at its `handoff.validate`, with `rerun` | Fix the cause, such as mapping the role, then `resume`: the agent step runs again from its prompt, with the profile as it is then, as `--fix-handoff` sends an invalid handoff back. The run keeps its brief, research and architecture. |
+| No contract roles (#182) | parked as `blocked` at `contract.roles`, before the claim | **Set up contracts**, then `resume`, which keeps the goal |
 | GitHub rate limit (403 or 429) | — | The built-in waits for `retry-after`, else 60 s, backing off up to 15 min. After that the step fails, `resume` continues it, and publication continues from its ledger. |
 | Run folder lost | git and GitHub keep the record | `prodcaptain run` again: everything is reused or skipped by its key (below) |
 | `watch` or extension crash | nothing; runs are unaffected | The extension restarts `watch`, and the webview asks for a fresh snapshot |

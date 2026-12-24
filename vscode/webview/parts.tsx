@@ -41,12 +41,27 @@ export function ToneIcon({ tone }: { tone: string }) {
 /**
  * Carries out a main action Go chose that is no run control and no place on
  * the Run screen: Review and approve, which runs its command with its params
- * (approve-contracts, J9.7, J11.3), and Open its gate, which opens the run
- * that already waits at a gate on the screen Go names. False for any other.
+ * (approve-contracts, J9.7, J11.3); Open its gate, which opens the run that
+ * already waits at a gate on the screen Go names; and the contract setup,
+ * which opens Start a run on its workflow, prefilled, or, when the contracts
+ * are another project's, that project (issue 182). False for any other.
  */
-export function contractsMain(main: { id: string; argv?: string[]; params?: Record<string, string>; run_id?: string; screen?: GateScreen } | undefined, send: (argv: string[], params?: Record<string, string>) => unknown, navigate: (route: Route) => void): boolean {
+export function contractsMain(
+  main: { id: string; argv?: string[]; params?: Record<string, string>; run_id?: string; screen?: GateScreen; workflow?: string; worktree?: string } | undefined,
+  send: (argv: string[], params?: Record<string, string>) => unknown,
+  navigate: (route: Route) => void,
+  openProject?: (worktree: string) => void,
+): boolean {
   if (!main) {
     return false;
+  }
+  if (main.id === 'setup' && main.workflow) {
+    if (main.worktree) {
+      openProject?.(main.worktree);
+    } else {
+      navigate({ screen: 'start', workflow: main.workflow, values: main.params ?? {} });
+    }
+    return true;
   }
   if ((main.id === 'approve_contracts' || main.id === 'review') && main.argv) {
     send(main.argv, main.params);
