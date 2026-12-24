@@ -686,6 +686,10 @@ func TestReviewBeforeFinishing(t *testing.T) {
 	if got := one.answer(OptionDontAdd); got.Kind != KindReview || len(one.s.Draft.Journeys) != 1 {
 		t.Errorf("Don't add it: next %s, journeys %d; want the review again, and no journey added", got.Key(), len(one.s.Draft.Journeys))
 	}
+	// A persona ID the draft doesn't hold is never the one persona's goal.
+	if got := one.answer("p2: Take it back"); got.Kind != KindReview || len(one.s.Draft.Journeys) != 1 || !strings.Contains(one.s.Notice, `"p2: Take it back"`) {
+		t.Errorf("p2: Take it back with only P1: next %s, journeys %d, notice %q; want the review again, nothing added, and why", got.Key(), len(one.s.Draft.Journeys), one.s.Notice)
+	}
 	one.answer("No thanks")
 	one.answer(OptionAdd)
 	if j := one.s.Draft.Journeys; len(j) != 2 || j[1].Title != "No thanks" || one.s.Reviewing {
