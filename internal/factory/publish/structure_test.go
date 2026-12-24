@@ -139,8 +139,9 @@ func structured(t *testing.T) fixture {
 }
 
 // structuredAfter is structured, whose Status field has the options after,
-// a JSON list's items, once the option is added.
-func structuredAfter(t *testing.T, after string) fixture {
+// a JSON list's items, once the option is added. The stub replies with the
+// rules first, before the fixture's own.
+func structuredAfter(t *testing.T, after string, rules ...func(gh *ghtest.Stub)) fixture {
 	t.Helper()
 	f := setup(t)
 	w, _ := json.Marshal(f.worktree)
@@ -149,6 +150,9 @@ func structuredAfter(t *testing.T, after string) fixture {
   "milestones": ["Stage 4", "Stage 5"], "project": {"owner": "o", "number": 3, "status": "Backlog"}},
   "checks": [{"id": "go-test", "command": "true", "required": true, "timeout_s": 60}]}`)
 	f = f.withViews(t, func(gh *ghtest.Stub) {
+		for _, r := range rules {
+			r(gh)
+		}
 		page := func(text string) ghtest.Reply { return ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: text} }
 		gh.Once(t, "api --include --paginate repos/o/r/labels", page(`[{"name":"core"}]`))
 		gh.Once(t, "api --include --paginate repos/o/r/milestones", page(`[{"title":"Stage 4"}]`))
@@ -266,6 +270,63 @@ func TestStructureRefusesChangedStatusOptions(t *testing.T) {
 		if strings.HasPrefix(strings.Join(c.Args, " "), "issue create") {
 			t.Errorf("an issue was created: %q", c.Args)
 		}
+	}
+	// R2-1: what the attempt created before the check, the option included,
+	// is recorded and shown.
+	if !strings.Contains(res.Outcome.Reason, `this attempt created label "release" in o/r,`) ||
+		!strings.Contains(res.Outcome.Reason, `Status option "Backlog" in Project 3 of o first, which publish/structure.json records`) {
+		t.Errorf("the failure %q doesn't name what the attempt created", res.Outcome.Reason)
+	}
+	if got := f.recorded(t); len(got) != 5 || got[4] != `Status option "Backlog" in Project 3 of o` {
+		t.Errorf("%s records %q; want the four labels and milestones, then the Status option", StructureFile, got)
+	}
+}
+
+// recorded is what StructureFile records.
+func (f fixture) recorded(t *testing.T) []string {
+	t.Helper()
+	var rec struct {
+		Created []string `json:"created"`
+	}
+	if err := readJSON(filepath.Join(f.runDir, Dir, StructureFile), &rec); err != nil {
+		t.Errorf("%s: %v", StructureFile, err)
+	}
+	return rec.Created
+}
+
+// R2-1, J7.4: when GitHub refuses a write after the attempt created an
+// item, the failure names that item and the run records it; once the
+// operator fixes the refusal, the resume finds it existing, and the record
+// and the output keep it with what the resume created.
+func TestStructureRecordsWhatAFailedAttemptCreated(t *testing.T) {
+	t.Parallel()
+	f := structuredAfter(t, `{"id":"O1","name":"Todo","color":"GREEN","description":"Ready"},{"id":"O2","name":"Done","color":"PURPLE","description":""},{"id":"O3","name":"Backlog","color":"GRAY","description":""}`,
+		func(gh *ghtest.Stub) {
+			gh.Once(t, "label create --repo o/r --color ededed --description  -- bug", ghtest.Reply{Code: 1,
+				Stderr: "HTTP 403: Resource not accessible by integration (https://api.github.com/repos/o/r/labels)\n"})
+		})
+	res := f.run(t, StructureName)
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, `GitHub refused to create label "bug" in o/r`) ||
+		!strings.Contains(res.Outcome.Reason, `this attempt created label "release" in o/r first, which publish/structure.json records`) {
+		t.Fatalf("publish.structure refused after a write: %+v; want failed, naming the refused label and the one it created", res.Outcome)
+	}
+	if got := f.recorded(t); !slices.Equal(got, []string{`label "release" in o/r`}) {
+		t.Errorf("after the failure, %s records %q; want the release label", StructureFile, got)
+	}
+	// The operator creates the label; the stub now lists every one, and the
+	// resume creates only the Status option.
+	res = f.run(t, StructureName)
+	if res.Outcome.Status != steps.StatusOK || res.Captures["created"] != "1" {
+		t.Fatalf("the resume: %+v, created %s; want ok, the Status option alone", res.Outcome, res.Captures["created"])
+	}
+	both := []string{`label "release" in o/r`, `Status option "Backlog" in Project 3 of o`}
+	if got := f.recorded(t); !slices.Equal(got, both) {
+		t.Errorf("after the resume, %s records %q; want %q", StructureFile, got, both)
+	}
+	out, _ := json.Marshal(res.Output)
+	want, _ := json.Marshal(both)
+	if !strings.Contains(string(out), `"created_by_this_run":`+string(want)) {
+		t.Errorf("the output %s; want created_by_this_run %s", out, want)
 	}
 }
 

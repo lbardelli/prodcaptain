@@ -153,10 +153,12 @@ func (p *publication) needs(kind string) ([]wantLabel, []string) {
 // runs it with none (J1b.7), for the structure every plan needs. When GitHub refuses a
 // write, the step fails before any issue is created, naming the item and its
 // fix; a resume reads what exists again, so nothing is created twice (P15).
-// It records what it created in StructureFile and its output.
+// It records each item it created in StructureFile once GitHub accepts it,
+// and shows them in its output, or in its failure when a later write or
+// check fails.
 // With: kind (plan by default), and plan and review. Captures: created, how
 // many items it created in this attempt.
-func (p *publication) structure(ctx context.Context) (steps.Result, error) {
+func (p *publication) structure(ctx context.Context) (res steps.Result, err error) {
 	kind, err := p.kind()
 	if err != nil {
 		return steps.Result{}, err
@@ -172,6 +174,20 @@ func (p *publication) structure(ctx context.Context) (steps.Result, error) {
 	}
 	labels, milestones := p.needs(kind)
 	created := []string{}
+	record := func(item string) error {
+		created = append(created, item)
+		_, err := p.recordCreated([]string{item})
+		return err
+	}
+	// A failure after a write names what this attempt created, which the
+	// run folder's publish/structure.json records and a resume finds
+	// existing.
+	defer func() {
+		var r *refusal
+		if len(created) > 0 && errors.As(err, &r) {
+			r.reason += fmt.Sprintf(" (this attempt created %s first, which %s records)", strings.Join(created, ", "), Dir+"/"+StructureFile)
+		}
+	}()
 	for _, repo := range repos {
 		have, err := p.metadata(ctx, repo)
 		if err != nil {
@@ -186,7 +202,9 @@ func (p *publication) structure(ctx context.Context) (steps.Result, error) {
 					"create it with `gh label create --repo "+repo+" -- "+textfmt.ShellQuote(l.name)+"`", err)
 			}
 			p.written()
-			created = append(created, fmt.Sprintf("label %q in %s", l.name, repo))
+			if err := record(fmt.Sprintf("label %q in %s", l.name, repo)); err != nil {
+				return steps.Result{}, err
+			}
 		}
 		for _, m := range milestones {
 			if have.Milestones[m] {
@@ -197,7 +215,9 @@ func (p *publication) structure(ctx context.Context) (steps.Result, error) {
 					"create it with `gh api --method POST repos/"+repo+"/milestones -f title="+textfmt.ShellQuote(m)+"`", err)
 			}
 			p.written()
-			created = append(created, fmt.Sprintf("milestone %q in %s", m, repo))
+			if err := record(fmt.Sprintf("milestone %q in %s", m, repo)); err != nil {
+				return steps.Result{}, err
+			}
 		}
 		// Every item must exist now, so validation never finds one missing.
 		if have, err = p.metadata(ctx, repo); err != nil {
@@ -219,14 +239,10 @@ func (p *publication) structure(ctx context.Context) (steps.Result, error) {
 				"%s still lacks %s after its setup, so no issue was created", repo, strings.Join(missing, ", "))
 		}
 	}
-	option, err := p.statusOption(ctx)
-	if err != nil {
+	if err := p.statusOption(ctx, record); err != nil {
 		return steps.Result{}, err
 	}
-	if option != "" {
-		created = append(created, option)
-	}
-	all, err := p.recordCreated(created)
+	all, err := p.recordCreated(nil)
 	if err != nil {
 		return steps.Result{}, err
 	}
@@ -299,13 +315,14 @@ const addStatusOption = `mutation($field: ID!, $options: [ProjectV2SingleSelectF
 
 // statusOption makes sure the profile's GitHub Project has the Status option
 // publish.place sets, github.project.status (Backlog by default), and
-// returns what it created: "" when the option exists, or there is no
-// Project. It adds the option to the field's options, passing each existing
+// passes record the option once it created it, before it checks the field
+// again. It does nothing when the option exists, or there is no Project. It
+// adds the option to the field's options, passing each existing
 // one back with its ID, name, colour and description, so none changes.
-func (p *publication) statusOption(ctx context.Context) (string, error) {
+func (p *publication) statusOption(ctx context.Context, record func(string) error) error {
 	c := p.github.Project
 	if c == nil || c.Owner == "" || c.Number < 1 {
-		return "", nil
+		return nil
 	}
 	status := c.Status
 	if status == "" {
@@ -315,44 +332,47 @@ func (p *publication) statusOption(ctx context.Context) (string, error) {
 	project := "Project " + number + " of " + c.Owner
 	out, err := p.gh.Read(ctx, "project", "view", number, "--owner", c.Owner, "--format", "json")
 	if err != nil {
-		return "", err
+		return err
 	}
 	var proj struct {
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(out, &proj); err != nil || proj.ID == "" {
-		return "", p.refuse("check `gh project view "+number+" --owner "+c.Owner+"`", "gh printed no Project ID, so no issue was created")
+		return p.refuse("check `gh project view "+number+" --owner "+c.Owner+"`", "gh printed no Project ID, so no issue was created")
 	}
 	field, err := p.statusField(ctx, proj.ID, project)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if slices.ContainsFunc(field.Options, func(o statusOption) bool { return strings.EqualFold(o.Name, status) }) {
-		return "", nil
+		return nil
 	}
 	options := append(slices.Clone(field.Options), statusOption{Name: status, Color: optionColor, Description: ""})
 	body, err := json.Marshal(map[string]any{"query": addStatusOption, "variables": map[string]any{"field": field.ID, "options": options}})
 	if err != nil {
-		return "", err
+		return err
 	}
 	item := fmt.Sprintf("Status option %q", status)
 	if _, err := p.gh.Do(ctx, ghx.Request{Args: []string{"api", "graphql", "--input", "-"}, Stdin: body, Write: true}); err != nil {
-		return "", p.cannot(item, project, fmt.Sprintf("add the Status option %q to %s, or set github.project.status in %s to one it has", status, project, p.profile.Path), err)
+		return p.cannot(item, project, fmt.Sprintf("add the Status option %q to %s, or set github.project.status in %s to one it has", status, project, p.profile.Path), err)
 	}
 	p.written()
+	if err := record(fmt.Sprintf("%s in %s", item, project)); err != nil {
+		return err
+	}
 	// Read it again: the option must exist, and every earlier one with its ID.
 	after, err := p.statusField(ctx, proj.ID, project)
 	if err != nil {
-		return "", err
+		return err
 	}
 	kept := !slices.ContainsFunc(field.Options, func(o statusOption) bool {
 		return !slices.ContainsFunc(after.Options, func(a statusOption) bool { return a.ID == o.ID && a.Name == o.Name })
 	})
 	if !kept || !slices.ContainsFunc(after.Options, func(o statusOption) bool { return strings.EqualFold(o.Name, status) }) {
-		return "", p.refuse(fmt.Sprintf("check the Status field of %s", project),
+		return p.refuse(fmt.Sprintf("check the Status field of %s", project),
 			"%s's Status options are not its earlier ones and %q after the setup, so no issue was created", project, status)
 	}
-	return fmt.Sprintf("%s in %s", item, project), nil
+	return nil
 }
 
 // statusField reads the Status field of the Project with node ID id.
