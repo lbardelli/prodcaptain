@@ -169,6 +169,17 @@ func Save(runDir string, r *Record) error {
 	return stateio.WriteJSONDurable(path, r)
 }
 
+// Leave drops the step's session and pause, for a session that takes the
+// step over or a turn that failed: a change the pause's reply asked for is
+// kept in Change, so the next session is told it until a turn that got it
+// ends with a question or a proposal to finish.
+func (r *Record) Leave() {
+	if p := r.Pause; p != nil && p.Reply != nil && p.Reply.Action == ActionChange {
+		r.Change = strings.TrimSpace(p.Reply.Text)
+	}
+	r.Session, r.Pause = "", nil
+}
+
 // CloseAll marks every record in the run folder runDir that is not done as
 // done, so each of those steps starts over, in a new session from its
 // prompt, when the run reaches it again: for a resume that moves the run

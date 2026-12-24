@@ -338,6 +338,31 @@ func TestTerminalTakesTheBoxReply(t *testing.T) {
 		if rec.Pause != nil || rec.Session != "" || rec.Answered[0].Answer != "Auditors" {
 			t.Errorf("%s: the record after the terminal took it = %+v; want the changed answer kept, no pause or session", action, rec)
 		}
+		if action != ask.ActionChange {
+			continue
+		}
+		// R2-2: the terminal's session didn't complete the step. The next
+		// terminal, and the next box session, are still told the change.
+		if carried, _, err := terminalQuestions(ctx, &step, "codex"); err != nil || !strings.Contains(carried, "Name the risks.") {
+			t.Errorf("change: a second terminal is told %q (%v); want the change still", carried, err)
+		}
+		runner := &mockRunner{results: []ProcessResult{{ExitCode: 0, Stdout: claudeTurn(t, "sess-2", "", nil, "Planned, with the risks.")}}}
+		if outcome, _ := ExecuteAgentStep(&step, boxCtx(dir), runner, &mockLogger{}); outcome != OutcomeAborted || !strings.Contains(promptOf(runner.calls[0]), "Name the risks.") {
+			t.Errorf("change: the box turn after a terminal that didn't complete the step: %q, prompt %q; want it told the change", outcome, promptOf(runner.calls[0]))
+		}
+		// A step a terminal completes lets a kept change go with its record.
+		rec, _ = ask.Load(dir, "plan")
+		rec.Pause, rec.Session, rec.Change = nil, "", "Name the risks."
+		rec.Answered = nil
+		if err := ask.Save(dir, &rec); err != nil {
+			t.Fatal(err)
+		}
+		if err := finishTerminalQuestions(ctx, &step); err != nil {
+			t.Fatal(err)
+		}
+		if rec, _ = ask.Load(dir, "plan"); !rec.Done {
+			t.Errorf("change: a step completed in a terminal with only a kept change leaves its record open: %+v", rec)
+		}
 	}
 }
 

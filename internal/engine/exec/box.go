@@ -231,14 +231,8 @@ func (t *boxTurn) end(cliName, sessionID string, inv *AgentInvocationResult, run
 
 // drop leaves the turn's session and pause behind, after a turn that failed
 // or was stopped: the step goes on in a new session with the answers so
-// far, and a change the pause's reply asked for is kept for it (Change).
-func (t *boxTurn) drop() {
-	r := &t.rec
-	if p := r.Pause; p != nil && p.Reply != nil && p.Reply.Action == ask.ActionChange {
-		r.Change = strings.TrimSpace(p.Reply.Text)
-	}
-	r.Session, r.Pause = "", nil
-}
+// far, and a change the pause's reply asked for is kept for it (Leave).
+func (t *boxTurn) drop() { t.rec.Leave() }
 
 // parkBox parks the run at the step's pause, which the box shows: its
 // questions, or its proposal to finish. The step ends aborted, so it stays
@@ -307,8 +301,10 @@ func terminalQuestions(ctx *model.ExecutionContext, step *model.Step, cliName st
 		}
 		carried += b.String()
 	}
+	// The terminal's session takes the step over; a change it is told stays
+	// recorded until the step completes, should that session not complete it.
 	if reset || rec.Session != "" || rec.Pause != nil {
-		rec.Session, rec.Pause = "", nil
+		rec.Leave()
 		if err := ask.Save(ctx.SessionDir, &rec); err != nil {
 			return "", nil, err
 		}
@@ -331,7 +327,7 @@ func finishTerminalQuestions(ctx *model.ExecutionContext, step *model.Step) erro
 	}
 	path := stepPathString(ctx, step)
 	rec, err := ask.Load(ctx.SessionDir, path)
-	if err != nil || rec.Done || (len(rec.Answered) == 0 && rec.Pause == nil && rec.Session == "") {
+	if err != nil || rec.Done || (len(rec.Answered) == 0 && rec.Pause == nil && rec.Session == "" && rec.Change == "") {
 		return err
 	}
 	rec.Done = true
