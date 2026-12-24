@@ -125,11 +125,17 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
   /** Every message posted, for the tests' and the output channel's sake. */
   readonly posted: PanelMessage[] = [];
   /**
-   * The outcomes of actions that VS Code did not deliver: it drops a message
-   * to a hidden webview that keeps no context. They are posted again once the
-   * webview loads, so a run start it sent still drops its values (issue 189).
+   * The outcomes of actions held for the next webview to load: VS Code drops
+   * a message to a hidden webview that keeps no context, and a webview still
+   * loading has no listener yet. They are posted once the webview is ready,
+   * so a run start it sent still drops its values (issue 189).
    */
   private undelivered: PanelMessage[] = [];
+  /**
+   * Whether the webview has said it is ready since it last loaded. It loads
+   * again each time the panel is shown, as it keeps no context when hidden.
+   */
+  private ready = false;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -224,6 +230,7 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     switch (msg.type) {
       case 'ready': {
         await this.sendSnapshot();
+        this.ready = true;
         const outcomes = this.undelivered;
         this.undelivered = [];
         for (const m of outcomes) {
@@ -321,6 +328,12 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
 
   private attach(panel: vscode.WebviewPanel): void {
     this.panel = panel;
+    this.ready = false;
+    panel.onDidChangeViewState((e) => {
+      if (!e.webviewPanel.visible) {
+        this.ready = false;
+      }
+    });
     panel.webview.html = pageHtml(panel.webview, this.extensionUri, 'panel');
     panel.webview.onDidReceiveMessage((m) => {
       this.handleMessage(m).catch((e: Error) => this.host.log(`webview message failed: ${e.message}`));
@@ -328,6 +341,8 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     panel.onDidDispose(() => {
       if (this.panel === panel) {
         this.panel = undefined;
+        // A closed panel's webview state is gone: nothing is left to answer.
+        this.undelivered = [];
       }
     });
   }
@@ -371,12 +386,23 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     if (this.posted.length > 100) {
       this.posted.shift();
     }
+    // An action's outcome counts as received only by a webview that said it
+    // is ready: VS Code's true means only that the webview was live.
+    const outcome = (m.type === 'result' || m.type === 'refused' || m.type === 'failed') && m.id !== undefined;
+    if (outcome && this.panel && !this.ready) {
+      this.hold(m);
+      return;
+    }
     const delivered = await this.panel?.webview.postMessage(m);
-    if (delivered === false && (m.type === 'result' || m.type === 'refused' || m.type === 'failed') && m.id !== undefined) {
-      this.undelivered.push(m);
-      if (this.undelivered.length > 100) {
-        this.undelivered.shift();
-      }
+    if (outcome && delivered === false) {
+      this.hold(m);
+    }
+  }
+
+  private hold(m: PanelMessage): void {
+    this.undelivered.push(m);
+    if (this.undelivered.length > 100) {
+      this.undelivered.shift();
     }
   }
 }
