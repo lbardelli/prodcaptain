@@ -124,7 +124,11 @@ type Record struct {
 	Pauses   int        `json:"pauses"`
 	Answered []Answered `json:"answered"`
 	Pause    *Pause     `json:"pause,omitempty"`
-	Done     bool       `json:"done,omitempty"`
+	// Change is a change the operator asked for whose turn failed or was
+	// stopped: the next session is told it, until a turn that got it ends
+	// with a question or a proposal to finish.
+	Change string `json:"change,omitempty"`
+	Done   bool   `json:"done,omitempty"`
 }
 
 // Path is the record of the step at path, step IDs joined by "/", in the run
@@ -163,6 +167,39 @@ func Save(runDir string, r *Record) error {
 		return err
 	}
 	return stateio.WriteJSONDurable(path, r)
+}
+
+// CloseAll marks every record in the run folder runDir that is not done as
+// done, so each of those steps starts over, in a new session from its
+// prompt, when the run reaches it again: for a resume that moves the run
+// back, whose earlier steps run again (J5.4, J8.9).
+func CloseAll(runDir string) error {
+	entries, err := os.ReadDir(filepath.Join(runDir, Dir))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || name == ActivityFile || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		step := strings.ReplaceAll(strings.TrimSuffix(name, ".json"), "~", "/")
+		r, err := Load(runDir, step)
+		if err != nil {
+			return err
+		}
+		if r.Done {
+			continue
+		}
+		r.Done = true
+		if err := Save(runDir, &r); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Now is the time a record notes, in UTC; a test replaces it.

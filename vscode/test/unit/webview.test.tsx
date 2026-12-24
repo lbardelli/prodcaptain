@@ -1516,6 +1516,8 @@ describe('webview', function () {
       const table = panel().querySelector('.ask-table');
       assert.equal(table?.getAttribute('role'), 'region');
       assert.equal(table?.getAttribute('tabindex'), '0');
+      // The question's only table, after a paragraph, is its table 1.
+      assert.equal(table?.getAttribute('aria-label'), 'Journeys: table 1');
       assert.deepEqual(all(m, '.ask-table th').map((c) => c.textContent), ['Journey', 'Status']);
       const both = panel().querySelector('input[value="Both"]') as HTMLInputElement;
       const describedBy = both.getAttribute('aria-describedby') ?? '';

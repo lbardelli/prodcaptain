@@ -30,9 +30,9 @@ type boxTurn struct {
 }
 
 // beginBox starts a turn of the interactive step in the box. A step whose
-// pause still waits for a reply parks the run there again, and one whose
-// proposal to finish the operator accepted completes, with no agent: handled
-// is then true, with the step's outcome. Otherwise it returns the turn.
+// pause still waits for a reply parks the run there again, with no agent:
+// handled is then true, with the step's outcome. Otherwise it returns the
+// turn. A step the operator accepted never gets here (acceptedStep).
 func beginBox(ctx *model.ExecutionContext, step *model.Step, prefix string, startTime time.Time, log Logger) (turn *boxTurn, outcome StepOutcome, handled bool) {
 	if ctx.SessionDir == "" {
 		emitAgentFailure(ctx, prefix, startTime, string(model.ModeInteractive), step, "an interactive step asks in the box only in a run", log)
@@ -44,31 +44,48 @@ func beginBox(ctx *model.ExecutionContext, step *model.Step, prefix string, star
 		emitAgentFailure(ctx, prefix, startTime, string(model.ModeInteractive), step, err.Error(), log)
 		return nil, OutcomeFailed, true
 	}
-	// A step that runs again, in a later loop iteration or a rerun, starts
-	// over.
+	// A step that runs again, in a later loop iteration, a rerun, or after a
+	// resume moved the run back (ask.CloseAll), starts over.
 	if rec.Done {
 		rec = ask.Record{Step: path, Answered: []ask.Answered{}}
 	}
-	p := rec.Pause
-	switch {
-	case p != nil && p.Reply == nil:
+	// An accept was taken up before the step got here (acceptedStep).
+	if p := rec.Pause; p != nil && p.Reply == nil {
 		return nil, parkBox(ctx, step, prefix, startTime, &rec, log), true
-	case p != nil && p.Reply.Action == ask.ActionAccept:
-		rec.Done = true
-		if err := ask.Save(ctx.SessionDir, &rec); err != nil {
-			emitAgentFailure(ctx, prefix, startTime, string(model.ModeInteractive), step, err.Error(), log)
-			return nil, OutcomeFailed, true
-		}
-		emitStepStart(ctx, prefix, startTime, map[string]any{"mode": string(model.ModeInteractive), "questions": ask.ViaBox})
-		log.Printf("  agent step %s: the operator accepted it\n", step.ID)
-		emitStepEnd(ctx, prefix, startTime, string(OutcomeSuccess), map[string]any{"accepted": true}, step)
-		ctx.LastSessionStepID = step.ID
-		if profile := stepProfileName(step, ctx); profile != "" {
-			ctx.SessionProfiles[step.ID] = profile
-		}
-		return nil, OutcomeSuccess, true
 	}
 	return &boxTurn{runDir: ctx.SessionDir, path: path, rec: rec}, "", false
+}
+
+// acceptedStep completes, with no agent, an interactive step whose proposal
+// to finish the operator accepted in the box, and that no driver completed
+// yet: handled is then true, with the step's outcome. It comes before the
+// box, a terminal park and an attach alike, since only an accept ends the
+// step, whichever way the step is taken up next (ADR-019).
+func acceptedStep(ctx *model.ExecutionContext, step *model.Step, prefix string, startTime time.Time, log Logger) (StepOutcome, bool) {
+	if ctx.SessionDir == "" {
+		return "", false
+	}
+	rec, err := ask.Load(ctx.SessionDir, stepPathString(ctx, step))
+	if err != nil {
+		emitAgentFailure(ctx, prefix, startTime, string(model.ModeInteractive), step, err.Error(), log)
+		return OutcomeFailed, true
+	}
+	if p := rec.Pause; rec.Done || p == nil || p.Reply == nil || p.Reply.Action != ask.ActionAccept {
+		return "", false
+	}
+	rec.Done = true
+	if err := ask.Save(ctx.SessionDir, &rec); err != nil {
+		emitAgentFailure(ctx, prefix, startTime, string(model.ModeInteractive), step, err.Error(), log)
+		return OutcomeFailed, true
+	}
+	emitStepStart(ctx, prefix, startTime, map[string]any{"mode": string(model.ModeInteractive), "questions": ask.ViaBox})
+	log.Printf("  agent step %s: the operator accepted it\n", step.ID)
+	emitStepEnd(ctx, prefix, startTime, string(OutcomeSuccess), map[string]any{"accepted": true}, step)
+	ctx.LastSessionStepID = step.ID
+	if profile := stepProfileName(step, ctx); profile != "" {
+		ctx.SessionProfiles[step.ID] = profile
+	}
+	return OutcomeSuccess, true
 }
 
 // goesOn reports whether the turn goes on with the step after the operator
@@ -115,6 +132,8 @@ func (t *boxTurn) prompt(base, cliName string) string {
 	prompt := ask.Preamble(cliName) + base + ask.Carried(&t.rec)
 	if p != nil && p.Reply != nil && p.Reply.Action == ask.ActionChange {
 		prompt += "\n\n" + ask.AnswersText(p)
+	} else if t.rec.Change != "" {
+		prompt += "\n\n" + ask.ChangeText(t.rec.Change)
 	}
 	return prompt
 }
@@ -154,7 +173,7 @@ func (t *boxTurn) questions(cliName string) (*agentcli.Questions, error) {
 func (t *boxTurn) end(cliName, sessionID string, inv *AgentInvocationResult, runErr error) (bool, error) {
 	r := &t.rec
 	if runErr != nil || inv.Outcome != OutcomeSuccess {
-		r.Session, r.Pause = "", nil
+		t.drop()
 		return false, ask.Save(t.runDir, r)
 	}
 	if inv.DiscoveredSessionID != "" {
@@ -172,12 +191,12 @@ func (t *boxTurn) end(cliName, sessionID string, inv *AgentInvocationResult, run
 		}
 		if res.StopReason == "tool_deferred" && res.Deferred != nil {
 			if res.Deferred.Name != agentcli.AskTool {
-				r.Session, r.Pause = "", nil
+				t.drop()
 				return false, errors.Join(fmt.Errorf("the agent's call to %s was deferred: only %s asks the operator", res.Deferred.Name, agentcli.AskTool), ask.Save(t.runDir, r))
 			}
 			questions, err := ask.DecodeQuestions(res.Deferred.Input)
 			if err != nil {
-				r.Session, r.Pause = "", nil
+				t.drop()
 				return false, errors.Join(fmt.Errorf("the agent's questions: %w", err), ask.Save(t.runDir, r))
 			}
 			asked, toolUseID = questions, res.Deferred.ID
@@ -185,7 +204,7 @@ func (t *boxTurn) end(cliName, sessionID string, inv *AgentInvocationResult, run
 	default:
 		questions, ok, err := ask.ParseBlock(inv.Response)
 		if err != nil {
-			r.Session, r.Pause = "", nil
+			t.drop()
 			return false, errors.Join(err, ask.Save(t.runDir, r))
 		}
 		if ok {
@@ -199,13 +218,26 @@ func (t *boxTurn) end(cliName, sessionID string, inv *AgentInvocationResult, run
 	}
 	if asked != nil {
 		if err := r.Ask(asked, toolUseID); err != nil {
-			r.Session, r.Pause = "", nil
+			t.drop()
 			return false, errors.Join(err, ask.Save(t.runDir, r))
 		}
 	} else {
 		r.Propose(inv.Response)
 	}
+	// The turn got any change asked for, and ended well with it.
+	r.Change = ""
 	return true, ask.Save(t.runDir, r)
+}
+
+// drop leaves the turn's session and pause behind, after a turn that failed
+// or was stopped: the step goes on in a new session with the answers so
+// far, and a change the pause's reply asked for is kept for it (Change).
+func (t *boxTurn) drop() {
+	r := &t.rec
+	if p := r.Pause; p != nil && p.Reply != nil && p.Reply.Action == ask.ActionChange {
+		r.Change = strings.TrimSpace(p.Reply.Text)
+	}
+	r.Session, r.Pause = "", nil
 }
 
 // parkBox parks the run at the step's pause, which the box shows: its
@@ -264,6 +296,8 @@ func terminalQuestions(ctx *model.ExecutionContext, step *model.Step, cliName st
 	carried := ask.Carried(&rec)
 	if p := rec.Pause; p != nil && p.Reply != nil && p.Reply.Action == ask.ActionChange {
 		carried += "\n\n" + ask.AnswersText(p)
+	} else if rec.Change != "" {
+		carried += "\n\n" + ask.ChangeText(rec.Change)
 	}
 	if p := rec.Pause; p != nil && p.Reply == nil && !p.Finish() {
 		var b strings.Builder

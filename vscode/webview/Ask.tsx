@@ -111,6 +111,8 @@ function blocks(text: string): ({ kind: 'text'; text: string } | { kind: 'table'
  * scrolls on its own and takes the keyboard's focus.
  */
 export function LongText({ text, label }: { text: string; label: string }) {
+  // Tables are numbered among the tables only, for their names.
+  let tables = 0;
   return (
     <div className="ask-text">
       {blocks(text).map((b, i) =>
@@ -119,7 +121,7 @@ export function LongText({ text, label }: { text: string; label: string }) {
             {b.text}
           </p>
         ) : (
-          <div key={i} className="ask-table" role="region" tabIndex={0} aria-label={`${label}: table ${i + 1}`}>
+          <div key={i} className="ask-table" role="region" tabIndex={0} aria-label={`${label}: table ${++tables}`}>
             <table>
               <thead>
                 <tr>

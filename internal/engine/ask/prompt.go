@@ -67,10 +67,15 @@ func AnswersText(p *Pause) string {
 		}
 		parts = append(parts, strings.TrimRight(b.String(), "\n"))
 	case ActionChange:
-		parts = append(parts, "The operator doesn't accept the step as it is, and asks for this change:\n"+strings.TrimSpace(p.Reply.Text)+
-			"\n\nMake the change. When the work is done, end your turn with a short summary again.")
+		parts = append(parts, ChangeText(p.Reply.Text))
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// ChangeText is a change the operator asked for, as a message to the agent.
+func ChangeText(text string) string {
+	return "The operator doesn't accept the step as it is, and asks for this change:\n" + strings.TrimSpace(text) +
+		"\n\nMake the change. When the work is done, end your turn with a short summary again."
 }
 
 var blockRE = regexp.MustCompile(`(?s)` + regexp.QuoteMeta(BlockStart) + `\s*(.*?)\s*` + regexp.QuoteMeta(BlockEnd))

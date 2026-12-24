@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"prodcaptain/internal/engine/ask"
+	"prodcaptain/internal/engine/interactive"
 	"prodcaptain/internal/engine/model"
 )
 
@@ -197,25 +198,98 @@ func TestBoxTurnThatFailsStartsANewSessionWithTheAnswers(t *testing.T) {
 	}
 }
 
-// pendingReply is a step's record whose question, asked on cli in sess-1,
-// has a reply that no session took yet: an answer, or a change, with a new
-// answer to an earlier question.
+// pendingReply is a step's record, its session sess-1 on cli, whose pause
+// has a reply that no session took yet, with a new answer to an earlier
+// question: an answer to its question, or, at its proposal to finish, a
+// change or an accept. Each is a record Record.Check lets through.
 func pendingReply(t *testing.T, dir, cli string, action string) {
 	t.Helper()
 	rec := ask.Record{Step: "plan", Session: "sess-1", CLI: cli,
 		Answered: []ask.Answered{{Question: "Who uses it?", Answer: "Operators", Via: ask.ViaBox}}}
-	if err := rec.Ask([]ask.Question{{Question: "Which order?", Options: []ask.Option{{Label: "A first"}}}}, "toolu_1"); err != nil {
-		t.Fatal(err)
-	}
-	reply := &ask.Reply{Action: action, Revised: map[string]string{"Who uses it?": "Auditors"}}
-	if action == ask.ActionAnswer {
+	reply := &ask.Reply{Action: action}
+	switch action {
+	case ask.ActionAnswer:
+		if err := rec.Ask([]ask.Question{{Question: "Which order?", Options: []ask.Option{{Label: "A first"}}}}, "toolu_1"); err != nil {
+			t.Fatal(err)
+		}
 		reply.Answers = map[string]string{"Which order?": "A first"}
-	} else {
-		reply.Text = "Name the risks."
+	default:
+		rec.Propose("I planned it.")
+		if action == ask.ActionChange {
+			reply.Text = "Name the risks."
+		}
+	}
+	if action != ask.ActionAccept {
+		reply.Revised = map[string]string{"Who uses it?": "Auditors"}
+	}
+	if err := rec.Check(rec.Pause, reply); err != nil {
+		t.Fatalf("the fixture's reply %+v: %v", reply, err)
 	}
 	rec.Pause.Reply = reply
 	if err := ask.Save(dir, &rec); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// R2-2: a change the operator asked for survives a turn that got it and
+// failed: the next box session, or a terminal that takes the step over, is
+// told it; and a turn that ends well with it lets it go.
+func TestChangeOutlivesAFailedTurn(t *testing.T) {
+	dir := t.TempDir()
+	step := model.Step{ID: "plan", Mode: model.ModeInteractive, Prompt: "Plan it.", Session: model.SessionNew}
+	pendingReply(t, dir, "claude", ask.ActionChange)
+	runner := &mockRunner{results: []ProcessResult{{ExitCode: 1, Stderr: "boom"}}}
+	if outcome, _ := ExecuteAgentStep(&step, boxCtx(dir), runner, &mockLogger{}); outcome != OutcomeFailed {
+		t.Fatalf("the change turn: %q; want failed", outcome)
+	}
+	if !strings.Contains(promptOf(runner.calls[0]), "Name the risks.") {
+		t.Fatalf("the change turn's prompt = %q; want the change", promptOf(runner.calls[0]))
+	}
+	ctx := boxCtx(dir)
+	ctx.AskInBox = false
+	carried, _, err := terminalQuestions(ctx, &step, "codex")
+	if err != nil || !strings.Contains(carried, "Name the risks.") {
+		t.Fatalf("a terminal after the failed turn is told %q (%v); want the change", carried, err)
+	}
+	runner = &mockRunner{results: []ProcessResult{{ExitCode: 0, Stdout: claudeTurn(t, "sess-2", "", nil, "Planned, with the risks.")}}}
+	if outcome, _ := ExecuteAgentStep(&step, boxCtx(dir), runner, &mockLogger{}); outcome != OutcomeAborted {
+		t.Fatalf("the next box turn: %q; want it parked at its proposal", outcome)
+	}
+	if prompt := promptOf(runner.calls[0]); slices.Contains(runner.calls[0], "--resume") || !strings.Contains(prompt, "Name the risks.") {
+		t.Errorf("the next box turn = %q; want a new session told the change", runner.calls[0])
+	}
+	if rec, _ := ask.Load(dir, "plan"); rec.Change != "" {
+		t.Errorf("after a turn that ended well with the change, the record keeps it: %q", rec.Change)
+	}
+}
+
+// R2-3: a step the operator accepted in the box completes with no agent
+// however it is taken up next: by a driver that asks in a terminal, or by
+// an attach.
+func TestAcceptedStepCompletesOnEveryPath(t *testing.T) {
+	old := interactiveRunnerFn
+	interactiveRunnerFn = func(_ []string, _ directRunOptions) (interactive.DirectResult, error) {
+		t.Fatal("an accepted step started its agent in a terminal")
+		return interactive.DirectResult{}, nil
+	}
+	defer func() { interactiveRunnerFn = old }()
+	for _, c := range []struct {
+		name string
+		park bool
+	}{{"a driver that asks in a terminal", true}, {"an attach", false}} {
+		dir := t.TempDir()
+		pendingReply(t, dir, "claude", ask.ActionAccept)
+		ctx := boxCtx(dir)
+		ctx.ParkInteractive, ctx.AskInBox = c.park, false
+		runner := &mockRunner{}
+		step := model.Step{ID: "plan", Mode: model.ModeInteractive, Prompt: "Plan it.", Session: model.SessionNew}
+		outcome, err := ExecuteAgentStep(&step, ctx, runner, &mockLogger{})
+		if err != nil || outcome != OutcomeSuccess || len(runner.calls) != 0 || ctx.Halt.Park() != nil {
+			t.Errorf("%s: %q, %v, %d agents, park %+v; want success with no agent", c.name, outcome, err, len(runner.calls), ctx.Halt.Park())
+		}
+		if rec, _ := ask.Load(dir, "plan"); !rec.Done {
+			t.Errorf("%s: the accepted step's record is not done", c.name)
+		}
 	}
 }
 

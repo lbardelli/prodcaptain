@@ -190,6 +190,13 @@ func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner Proc
 	}
 
 	mode := resolveModeFromProfile(step, profile)
+	// A step the operator accepted in the box is complete, however it is
+	// taken up now (ADR-019).
+	if mode == model.ModeInteractive {
+		if outcome, handled := acceptedStep(ctx, step, prefix, startTime, log); handled {
+			return outcome, nil
+		}
+	}
 	// The driver has no terminal: an interactive step parks the run for
 	// resume --attach, or runs headless, asking in the box (ADR-019).
 	box := mode == model.ModeInteractive && ctx.ParkInteractive && ctx.AskInBox

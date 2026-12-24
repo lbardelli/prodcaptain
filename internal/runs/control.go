@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"prodcaptain/internal/accounts"
+	"prodcaptain/internal/engine/ask"
 	"prodcaptain/internal/engine/interactive"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/runlock"
@@ -607,6 +608,12 @@ func finishResume(dir string) error {
 		return fmt.Errorf("finish the resume recorded in %s: %w", path, err)
 	}
 	if pending.Position != nil {
+		// The run goes back: an interactive step's question, reply or
+		// session from before is not taken up again; the step starts over
+		// when the run reaches it (ADR-019).
+		if err := ask.CloseAll(dir); err != nil {
+			return fmt.Errorf("finish the resume recorded in %s: %w", path, err)
+		}
 		// One write moves the run and drops the park of the step it left: at
 		// the position it moves to nothing waits yet, and a parked run is
 		// stopped there until its driver runs. No reader sees the one
