@@ -267,7 +267,8 @@
         "params": [
           {
             "name": "goal",
-            "required": false
+            "required": false,
+            "long": true
           },
           {
             "name": "issue",
@@ -729,7 +730,8 @@
           },
           {
             "name": "args",
-            "required": false
+            "required": false,
+            "long": true
           },
           {
             "name": "inputs",
@@ -799,7 +801,8 @@
               },
               {
                 "name": "args",
-                "required": false
+                "required": false,
+                "format": "text"
               },
               {
                 "name": "inputs",

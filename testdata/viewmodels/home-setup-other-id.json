@@ -280,7 +280,8 @@
         "params": [
           {
             "name": "goal",
-            "required": false
+            "required": false,
+            "long": true
           },
           {
             "name": "issue",
@@ -343,14 +344,17 @@
             "params": [
               {
                 "name": "goal",
-                "required": false
+                "required": false,
+                "format": "text",
+                "help": "Describe the feature: paragraphs, headings and lists are kept. Or choose a Markdown or text file to load here, where you can edit it. Give a goal or an issue, not both."
               },
               {
                 "name": "issue",
                 "required": false,
                 "pick": "issues",
                 "format": "number",
-                "hint": "Type an issue number, like 62."
+                "hint": "Type an issue number, like 62.",
+                "help": "Or an open issue, in place of a goal."
               },
               {
                 "name": "path",
@@ -800,7 +804,8 @@
           },
           {
             "name": "args",
-            "required": false
+            "required": false,
+            "long": true
           },
           {
             "name": "inputs",
@@ -890,7 +895,8 @@
               },
               {
                 "name": "args",
-                "required": false
+                "required": false,
+                "format": "text"
               },
               {
                 "name": "inputs",

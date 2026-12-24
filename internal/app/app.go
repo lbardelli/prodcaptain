@@ -110,7 +110,8 @@ const usage = `usage:
   prodcaptain config get [<key>] [--json]
   prodcaptain config set <key> [--] <value> [--json]   (an empty value removes the setting; after --, the value is taken as given)
   prodcaptain dismiss newer-release <key> [--json]   (Home stops showing the newer-release warning with that key, which Home gives, until its words change; doctor and run start still give it)
-  prodcaptain run <workflow> [<param>=<value>...] [--wait] [--foreground] [--json]
+  prodcaptain text-file [--json] [--] <path>   (the name and text of a Markdown or plain text file, for a long value such as a goal; changes nothing)
+  prodcaptain run <workflow> [<param>=<value>...] [--wait] [--foreground] [--json]   (a long value, such as goal, also as <param>-file=<path>: the run keeps the file's text)
   prodcaptain runs [--status <status>[,<status>...]] [--json]   (every run, the newest first; --status keeps those that show one of them)
   prodcaptain status <run> [--follow] [--graph] [--json]
   prodcaptain watch --json   (one JSON line per change: runs_changed, run_event, config_changed, after a first runs_changed once it has looked; until stdin closes or its parent dies)
@@ -270,6 +271,8 @@ func (a *app) dispatch(args []string) (any, error) {
 			return a.contractsCommand(args[1:])
 		case "pick":
 			return a.pick(args[1:])
+		case "text-file":
+			return a.textFileCommand(args[1:])
 		case "step":
 			return a.step(args[1:])
 		case "check":

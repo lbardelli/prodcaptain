@@ -15,6 +15,8 @@ export type WebviewMessage =
   | { type: 'navigate'; route: Route }
   /** Asks for the list of the picker a view model's parameter names. */
   | { type: 'pick'; kind: string }
+  /** Asks the shim for a file's text, for the long value named param (issue 189). */
+  | { type: 'choose-file'; param: string }
   /** id is this action's own number: its outcome comes back with it. */
   /** folder: the workspace folder a setup workflow runs in, chosen on its form. */
   | { type: 'action'; argv: string[]; params?: Record<string, string>; id: number; folder?: string }
@@ -39,7 +41,23 @@ export type WebviewMessage =
  */
 export interface VsCodeApi {
   postMessage(message: WebviewMessage): void;
-  setState(state: { route: Route }): void;
+  setState(state: ViewState): void;
+  getState(): ViewState | undefined;
+}
+
+/**
+ * What the panel keeps while it is hidden or shows another screen: its
+ * route, and the values typed in Start a run's forms, by workflow, so a
+ * goal is not lost (issue 189). A run that starts drops its workflow's values,
+ * even when its outcome comes after the panel loads again.
+ */
+export interface ViewState {
+  route: Route;
+  drafts?: Record<string, Record<string, string>>;
+  /** The hand-off each workflow's form last opened with, as JSON: it fills the form once. */
+  handoffs?: Record<string, string>;
+  /** The workflow of each run start sent and not yet answered, by action id. */
+  starts?: Record<string, string>;
 }
 
 /** What the shim posts to the sidebar: the latest Home, or why there is none. */
@@ -63,9 +81,14 @@ export interface Param {
   default?: string;
   choices?: string[];
   pick?: string;
-  /** number: a whole number, else the field says hint. */
+  /**
+   * number: a whole number, else the field says hint. text: long text of
+   * several lines, in a large box that also loads a file (issue 189).
+   */
   format?: string;
   hint?: string;
+  /** A line under the field, which says what to give. */
+  help?: string;
 }
 
 /** One item of `prodcaptain pick issues|prs --json`. */

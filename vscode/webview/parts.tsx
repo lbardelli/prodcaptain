@@ -4,7 +4,7 @@
 // mark, a problem with its fix, a setting's editor, and the form of the
 // values an action takes. Each sends only what a view model gave it, and
 // draws only what Go decided: a status, a main action, why an action waits.
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { CheckResult, DisplayStatus, GateScreen, NextStep, Param, Picked, Problem, Route, StartRoute } from './protocol';
 
@@ -314,6 +314,26 @@ export const Pickers = createContext<{ lists: ReadonlyMap<string, PickerList>; a
   ask: () => undefined,
 });
 
+/** A file's text for a long value, why it can't be used, or nothing when none was chosen (issue 189). */
+export type FileResult = { name: string; text: string } | { failure: string } | undefined;
+
+/** Asks the shim for a file's text for the long value named param; done gets it. */
+export const Files = createContext<{ choose: (param: string, done: (r: FileResult) => void) => void }>({
+  choose: (_param, done) => done(undefined),
+});
+
+/**
+ * Start a run's values, by workflow, which the panel keeps across screens
+ * (issue 189), and the hand-off each workflow's form last opened with, as
+ * JSON: a hand-off fills the form once, and the draft comes back after it.
+ */
+export const Drafts = createContext<{
+  get: (workflow: string) => Record<string, string> | undefined;
+  set: (workflow: string, values: Record<string, string>) => void;
+  applied: (workflow: string) => string | undefined;
+  apply: (workflow: string, handoff: string) => void;
+}>({ get: () => undefined, set: () => undefined, applied: () => undefined, apply: () => undefined });
+
 /**
  * The values an action takes, one field each, and the button that sends them.
  * An optional value left empty is not sent. A required value left empty, or
@@ -332,11 +352,24 @@ export function ParamsForm(props: {
   helper?: string;
   /** Values the form starts with in place of the defaults, as a run's hand-off gives them. */
   initial?: Record<string, string>;
+  /** Called with every value each time one changes. */
+  onChange?: (values: Record<string, string>) => void;
 }) {
   const [values, setValues] = useState<Record<string, string>>(() =>
     Object.fromEntries(props.params.map((p) => [p.name, props.initial?.[p.name] ?? p.default ?? ''])),
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
+  // The latest values, for a change that comes after an await, such as a file's text.
+  const current = useRef(values);
+  current.current = values;
+  // Values the form opens with, a hand-off's or a kept draft, count as
+  // changed values: leaving the form and coming back shows them again.
+  useEffect(() => {
+    if (props.initial) {
+      props.onChange?.(current.current);
+    }
+    // Only once, as the form opens.
+  }, []);
   return (
     <form
       className="params-form"
@@ -372,7 +405,10 @@ export function ParamsForm(props: {
           value={values[p.name] ?? ''}
           error={errors[p.name]}
           onChange={(v) => {
-            setValues((old) => ({ ...old, [p.name]: v }));
+            const next = { ...current.current, [p.name]: v };
+            current.current = next;
+            setValues(next);
+            props.onChange?.(next);
             setErrors((old) => {
               const { [p.name]: _gone, ...rest } = old;
               return rest;
@@ -389,32 +425,135 @@ export function ParamsForm(props: {
 }
 
 /**
- * One value: a choice when Go lists them, else text, with its picker's list
- * beside it. Its label says whether it is required, and an error what to type.
+ * One value: a choice when Go lists them, a large box for long text, else
+ * one line, with its picker's list beside it. Its label says whether it is
+ * required, a line under it what to give, and an error what to type.
  */
 function ParamField({ param: p, value, error, onChange }: { param: Param; value: string; error?: string; onChange: (v: string) => void }) {
   const id = `param-${p.name}`;
+  const help = p.help ? `${id}-help` : undefined;
   return (
     <div className={`field param${error ? ' has-error' : ''}`}>
       <label className="field-label" htmlFor={id}>
         {fieldName(p.name)} <span className="quiet">{p.required ? 'required' : 'optional'}</span>
       </label>
+      {p.help ? (
+        <p className="helper" id={help}>
+          {p.help}
+        </p>
+      ) : null}
       <div className="field-row">
-        {p.choices ? (
-          <select id={id} name={p.name} value={value} aria-invalid={error ? true : undefined} onChange={(e) => onChange(e.target.value)}>
+        {p.format === 'text' ? (
+          <LongText id={id} name={p.name} value={value} error={error} describedBy={help} onChange={onChange} />
+        ) : p.choices ? (
+          <select id={id} name={p.name} value={value} aria-invalid={error ? true : undefined} aria-describedby={help} onChange={(e) => onChange(e.target.value)}>
             {p.default ? null : <option value="">{p.required ? 'Choose…' : 'not set'}</option>}
             {p.choices.map((c) => (
               <option key={c}>{c}</option>
             ))}
           </select>
         ) : (
-          <input id={id} name={p.name} value={value} aria-invalid={error ? true : undefined} onChange={(e) => onChange(e.target.value)} />
+          <input id={id} name={p.name} value={value} aria-invalid={error ? true : undefined} aria-describedby={help} onChange={(e) => onChange(e.target.value)} />
         )}
       </div>
       {p.pick ? <Picker kind={p.pick} value={value} onChange={onChange} /> : null}
       {error ? (
         <p className="field-error" role="alert">
           {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * A long value (issue 189): a box the form's width that shows about 10 lines,
+ * grows with the text and can be resized, where Enter adds a line, and
+ * Choose a file… beside it, which loads a Markdown or text file's text into
+ * the box. Text already typed is replaced only once the operator agrees; a
+ * file that can't be used says why, and the text stays.
+ */
+function LongText(props: { id: string; name: string; value: string; error?: string; describedBy?: string; onChange: (v: string) => void }) {
+  const { choose } = useContext(Files);
+  const [file, setFile] = useState<'reading' | { failure: string } | { offer: { name: string; text: string } } | { loaded: string }>();
+  const typed = useRef(props.value);
+  typed.current = props.value;
+  const box = useRef<HTMLTextAreaElement>(null);
+  const status = `${props.id}-file`;
+  const question = `${props.id}-replace`;
+  // After the replace question, focus goes back to the box it was about.
+  const answered = (next: typeof file) => {
+    setFile(next);
+    box.current?.focus();
+  };
+  return (
+    <div className="long-text">
+      <textarea
+        ref={box}
+        id={props.id}
+        name={props.name}
+        rows={10}
+        value={props.value}
+        aria-invalid={props.error ? true : undefined}
+        aria-describedby={props.describedBy}
+        onChange={(e) => props.onChange(e.target.value)}
+      />
+      <div className="file-row">
+        <button
+          type="button"
+          className="choose-file"
+          disabled={file === 'reading'}
+          aria-describedby={file && file !== 'reading' && 'loaded' in file ? status : undefined}
+          onClick={() => {
+            setFile('reading');
+            choose(props.name, (r) => {
+              if (!r) {
+                setFile(undefined);
+              } else if ('failure' in r) {
+                setFile(r);
+              } else if (typed.current.trim() === '') {
+                props.onChange(r.text);
+                setFile({ loaded: r.name });
+              } else {
+                setFile({ offer: r });
+              }
+            });
+          }}
+        >
+          {file === 'reading' ? 'Reading…' : 'Choose a file…'}
+        </button>
+        <span className="helper">Markdown or plain text. The file is only read.</span>
+      </div>
+      {/* On the page from the start, so a screen reader announces the text when it comes. */}
+      <p className="helper" id={status} role="status">
+        {file && file !== 'reading' && 'loaded' in file
+          ? `Loaded the text of ${file.loaded}. Check it and edit it here before you start: the run keeps this text, not the file.`
+          : ''}
+      </p>
+      {file && file !== 'reading' && 'offer' in file ? (
+        <div className="replace-offer" role="group" aria-labelledby={question}>
+          <p id={question} role="alert">
+            Replace the text in the box with the text of {file.offer.name}?
+          </p>
+          <button
+            type="button"
+            className="replace"
+            autoFocus
+            onClick={() => {
+              props.onChange(file.offer.text);
+              answered({ loaded: file.offer.name });
+            }}
+          >
+            Replace it
+          </button>
+          <button type="button" className="keep" onClick={() => answered(undefined)}>
+            Keep my text
+          </button>
+        </div>
+      ) : null}
+      {file && file !== 'reading' && 'failure' in file ? (
+        <p className="field-error" role="alert">
+          {file.failure}
         </p>
       ) : null}
     </div>

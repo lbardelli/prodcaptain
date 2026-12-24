@@ -4,7 +4,7 @@
 // snapshot, which the shim reads from prodcaptain. Messages from the webview are
 // checked by the router before anything runs.
 import * as vscode from 'vscode';
-import { Refusal } from './commandTable';
+import { Refusal, request } from './commandTable';
 import { pageHtml, webviewOptions } from './page';
 import { BulkAction, HostCommand, messageId, parseMessage, parseRoute, Route, Screen, snapshotRequest, StartRoute } from './router';
 import { Envelope } from './runner';
@@ -45,6 +45,8 @@ export interface PanelHost {
   connection?(): Connection;
   /** The workspace folders, which a setup workflow's form offers in a multi-root workspace. */
   folders?(): string[];
+  /** Asks the operator for a Markdown or text file, and gives its path; undefined when they cancel (#189). */
+  chooseFile?(): Promise<string | undefined>;
 }
 
 /** What the shim posts to the webview. */
@@ -55,6 +57,12 @@ export type PanelMessage =
   /** A picker's list, or why it could not be read. */
   | { type: 'picked'; kind: string; envelope: Envelope }
   | { type: 'pick-failed'; kind: string; message: string }
+  /**
+   * The file chosen for a long value: `text-file`'s envelope, its name and
+   * text or why it can't be used; no envelope when the operator chose none.
+   */
+  | { type: 'file-chosen'; param: string; envelope?: Envelope }
+  | { type: 'file-failed'; param: string; message: string }
   /** An action's outcome, each with the id the action carried, if any. */
   | { type: 'result'; envelope: Envelope; id?: number }
   | { type: 'refused'; message: string; id?: number }
@@ -116,6 +124,18 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
   private readonly starting = new Set<string>();
   /** Every message posted, for the tests' and the output channel's sake. */
   readonly posted: PanelMessage[] = [];
+  /**
+   * The outcomes of actions held for the next webview to load: VS Code drops
+   * a message to a hidden webview that keeps no context, and a webview still
+   * loading has no listener yet. They are posted once the webview is ready,
+   * so a run start it sent still drops its values (issue 189).
+   */
+  private undelivered: PanelMessage[] = [];
+  /**
+   * Whether the webview has said it is ready since it last loaded. It loads
+   * again each time the panel is shown, as it keeps no context when hidden.
+   */
+  private ready = false;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -208,9 +228,16 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
       throw e;
     }
     switch (msg.type) {
-      case 'ready':
+      case 'ready': {
         await this.sendSnapshot();
+        this.ready = true;
+        const outcomes = this.undelivered;
+        this.undelivered = [];
+        for (const m of outcomes) {
+          await this.post(m);
+        }
         return;
+      }
       case 'navigate':
         this.route = msg.route;
         await this.sendSnapshot();
@@ -245,6 +272,18 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
           await this.post({ type: 'picked', kind: msg.kind, envelope: await this.host.read(msg.request) });
         } catch (e) {
           await this.post({ type: 'pick-failed', kind: msg.kind, message: (e as Error).message });
+        }
+        return;
+      case 'choose-file':
+        try {
+          if (!this.host.chooseFile) {
+            throw new Refusal('this panel has no file dialog');
+          }
+          const path = await this.host.chooseFile();
+          const envelope = path === undefined ? undefined : await this.host.read(request('text-file', { path }));
+          await this.post({ type: 'file-chosen', param: msg.param, ...(envelope ? { envelope } : {}) });
+        } catch (e) {
+          await this.post({ type: 'file-failed', param: msg.param, message: (e as Error).message });
         }
         return;
       case 'action': {
@@ -289,6 +328,12 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
 
   private attach(panel: vscode.WebviewPanel): void {
     this.panel = panel;
+    this.ready = false;
+    panel.onDidChangeViewState((e) => {
+      if (!e.webviewPanel.visible) {
+        this.ready = false;
+      }
+    });
     panel.webview.html = pageHtml(panel.webview, this.extensionUri, 'panel');
     panel.webview.onDidReceiveMessage((m) => {
       this.handleMessage(m).catch((e: Error) => this.host.log(`webview message failed: ${e.message}`));
@@ -296,6 +341,8 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     panel.onDidDispose(() => {
       if (this.panel === panel) {
         this.panel = undefined;
+        // A closed panel's webview state is gone: nothing is left to answer.
+        this.undelivered = [];
       }
     });
   }
@@ -339,6 +386,23 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
     if (this.posted.length > 100) {
       this.posted.shift();
     }
-    await this.panel?.webview.postMessage(m);
+    // An action's outcome counts as received only by a webview that said it
+    // is ready: VS Code's true means only that the webview was live.
+    const outcome = (m.type === 'result' || m.type === 'refused' || m.type === 'failed') && m.id !== undefined;
+    if (outcome && this.panel && !this.ready) {
+      this.hold(m);
+      return;
+    }
+    const delivered = await this.panel?.webview.postMessage(m);
+    if (outcome && delivered === false) {
+      this.hold(m);
+    }
+  }
+
+  private hold(m: PanelMessage): void {
+    this.undelivered.push(m);
+    if (this.undelivered.length > 100) {
+      this.undelivered.shift();
+    }
   }
 }

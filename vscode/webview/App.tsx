@@ -11,8 +11,8 @@ import { JourneyBuilder, JourneyReview, JourneysScreen, Navigate } from './Journ
 import { ContractsReview, ContractsScreen } from './Contracts';
 import { Run } from './Run';
 import { StartRun } from './Start';
-import type { ConfigView, Connection, ContractsView, Envelope, HomeView, HostCommand, PanelMessage, Picked, Route, RunView, StartRoute, VsCodeApi } from './protocol';
-import { ActionOutcomes, PickerList, Pickers, Send } from './parts';
+import type { ConfigView, Connection, ContractsView, Envelope, HomeView, HostCommand, PanelMessage, Picked, Route, RunView, StartRoute, ViewState, VsCodeApi } from './protocol';
+import { ActionOutcomes, Drafts, FileResult, Files, PickerList, Pickers, Send } from './parts';
 import { useNarrow } from './narrow';
 
 /** What the screen draws: the latest snapshot, or why the latest read failed. */
@@ -50,21 +50,50 @@ export function App({ api }: { api: VsCodeApi }) {
   const [start] = useState(firstId);
   const lastId = useRef(start);
   const narrow = useNarrow();
+  // Start a run's values, by workflow, kept with the route so they outlast
+  // another screen and a reload of the hidden panel (issue 189).
+  const kept = useRef<ViewState | undefined>(api.getState());
+  const drafts = useRef<Record<string, Record<string, string>>>(kept.current?.drafts ?? {});
+  // The hand-off each workflow's form last opened with, so it fills the form once.
+  const handoffs = useRef<Record<string, string>>(kept.current?.handoffs ?? {});
+  // The workflow of each run start sent and not yet answered, by action id:
+  // a start drops its values, even when its outcome comes after a reload.
+  const starts = useRef(new Map<number, string>(Object.entries(kept.current?.starts ?? {}).map(([id, workflow]) => [Number(id), workflow])));
+  // The form waiting for a file's text, by parameter.
+  const choosing = useRef(new Map<string, (r: FileResult) => void>());
+  const keep = (route?: Route) => {
+    const at = route ?? kept.current?.route;
+    if (at) {
+      kept.current = {
+        route: at,
+        ...(Object.keys(drafts.current).length > 0 ? { drafts: drafts.current } : {}),
+        ...(Object.keys(handoffs.current).length > 0 ? { handoffs: handoffs.current } : {}),
+        ...(starts.current.size > 0 ? { starts: Object.fromEntries(starts.current) } : {}),
+      };
+      api.setState(kept.current);
+    }
+  };
 
   useEffect(() => {
     const onMessage = (e: MessageEvent<PanelMessage>) => {
       const m = e.data;
       switch (m.type) {
         case 'snapshot':
-          api.setState({ route: m.route });
+          keep(m.route);
           setSnapshot({ route: m.route, envelope: m.envelope, connection: m.connection, folders: m.folders });
           break;
         case 'snapshot-failed':
           // Nothing of an earlier snapshot stays drawn: its actions may no
           // longer be allowed. The route is kept all the same, as the shim
           // keeps it, so a restored panel reads it again.
-          api.setState({ route: m.route });
+          keep(m.route);
           setSnapshot({ route: m.route, failure: m.message });
+          break;
+        case 'file-chosen':
+          chosen(m.param, !m.envelope ? undefined : m.envelope.error ? { failure: errorText(m.envelope) } : (m.envelope.result as { name: string; text: string }));
+          break;
+        case 'file-failed':
+          chosen(m.param, { failure: m.message });
           break;
         case 'picked':
           listed(m.kind, m.envelope.error ? { failure: errorText(m.envelope) } : { items: m.envelope.result as Picked[] });
@@ -75,11 +104,28 @@ export function App({ api }: { api: VsCodeApi }) {
         case 'result':
           setNotice(m.envelope.error ? errorText(m.envelope) : '');
           answered(m.id, !m.envelope.error);
+          if (m.id !== undefined && starts.current.has(m.id)) {
+            const started = starts.current.get(m.id)!;
+            starts.current.delete(m.id);
+            if (!m.envelope.error) {
+              // A run that started drops its values and its hand-off, so the
+              // next hand-off for that workflow prefills the form again.
+              const { [started]: _draft, ...rest } = drafts.current;
+              const { [started]: _handoff, ...others } = handoffs.current;
+              drafts.current = rest;
+              handoffs.current = others;
+            }
+            keep();
+          }
           break;
         case 'refused':
         case 'failed':
           setNotice(m.message);
           answered(m.id, false);
+          // A start that was refused or failed keeps its values.
+          if (m.id !== undefined && starts.current.delete(m.id)) {
+            keep();
+          }
           break;
       }
     };
@@ -90,6 +136,11 @@ export function App({ api }: { api: VsCodeApi }) {
       }
     };
     const listed = (kind: string, list: PickerList) => setLists((l) => new Map(l).set(kind, list));
+    const chosen = (param: string, r: FileResult) => {
+      const done = choosing.current.get(param);
+      choosing.current.delete(param);
+      done?.(r);
+    };
     window.addEventListener('message', onMessage);
     api.postMessage({ type: 'ready' });
     return () => window.removeEventListener('message', onMessage);
@@ -97,8 +148,30 @@ export function App({ api }: { api: VsCodeApi }) {
 
   const send: Send = (argv, params, folder) => {
     const id = ++lastId.current;
+    if (argv[0] === 'run' && argv[1] !== undefined) {
+      starts.current.set(id, argv[1]);
+      keep();
+    }
     api.postMessage({ type: 'action', argv, ...(params ? { params } : {}), id, ...(folder ? { folder } : {}) });
     return id;
+  };
+  const files = {
+    choose: (param: string, done: (r: FileResult) => void) => {
+      choosing.current.set(param, done);
+      api.postMessage({ type: 'choose-file', param });
+    },
+  };
+  const draftsOf = {
+    get: (workflow: string) => drafts.current[workflow],
+    applied: (workflow: string) => handoffs.current[workflow],
+    apply: (workflow: string, handoff: string) => {
+      handoffs.current = { ...handoffs.current, [workflow]: handoff };
+      keep();
+    },
+    set: (workflow: string, values: Record<string, string>) => {
+      drafts.current = { ...drafts.current, [workflow]: values };
+      keep();
+    },
   };
   const ask = (kind: string) => {
     setLists((l) => new Map(l).set(kind, 'reading'));
@@ -126,15 +199,19 @@ export function App({ api }: { api: VsCodeApi }) {
       ) : (
         <ActionOutcomes.Provider value={outcomes}>
           <Pickers.Provider value={{ lists, ask }}>
-            <Screen
-              route={snapshot.route}
-              envelope={snapshot.envelope}
-              connection={snapshot.connection}
-              folders={snapshot.folders}
-              send={send}
-              host={host}
-              narrow={narrow}
-            />
+            <Files.Provider value={files}>
+              <Drafts.Provider value={draftsOf}>
+                <Screen
+                  route={snapshot.route}
+                  envelope={snapshot.envelope}
+                  connection={snapshot.connection}
+                  folders={snapshot.folders}
+                  send={send}
+                  host={host}
+                  narrow={narrow}
+                />
+              </Drafts.Provider>
+            </Files.Provider>
           </Pickers.Provider>
         </ActionOutcomes.Provider>
       )}

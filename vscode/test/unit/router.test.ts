@@ -54,6 +54,14 @@ describe('router', () => {
       type: 'navigate',
       route: { screen: 'start', workflow: 'feature-intake', values: { goal: "Approve Bob's set" } },
     });
+    // A goal loaded from a file, as long as the longest file a long value takes, can be handed on (#189).
+    const long = 'x'.repeat(128 * 1024);
+    assert.deepEqual(parseMessage({ type: 'navigate', route: { screen: 'start', workflow: 'feature-intake', values: { goal: long } } }), {
+      type: 'navigate',
+      route: { screen: 'start', workflow: 'feature-intake', values: { goal: long } },
+    });
+    // A long value's file: the form names the parameter, never a path, which the operator chooses in the shim's dialog (#189).
+    assert.deepEqual(parseMessage({ type: 'choose-file', param: 'goal', path: '/etc/passwd' }), { type: 'choose-file', param: 'goal' });
     assert.deepEqual(parseMessage({ type: 'open-doc', runId: 'r1', path: 'docs/architecture.md' }), { type: 'open-doc', runId: 'r1', path: 'docs/architecture.md' });
     assert.deepEqual(parseMessage({ type: 'host', command: 'restart-watch' }), { type: 'host', command: 'restart-watch' });
     // Open document names no path: the shim opens the profile's user_journey document, and only it.
@@ -67,8 +75,11 @@ describe('router', () => {
       { type: 'navigate', route: { screen: 'start', workflow: 'develop-issue', values: { issue: 9 } } },
       { type: 'navigate', route: { screen: 'start', workflow: 'develop-issue', values: { '--json': '9' } } },
       { type: 'navigate', route: { screen: 'start', workflow: 'develop-issue', values: ['9'] } },
-      { type: 'navigate', route: { screen: 'start', workflow: 'develop-issue', values: { goal: 'x'.repeat(8193) } } },
+      { type: 'navigate', route: { screen: 'start', workflow: 'develop-issue', values: { goal: 'x'.repeat(128 * 1024 + 1) } } },
       { type: 'navigate', route: { screen: 'start', workflow: 'develop-issue', values: Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`v${i}`, 'x'])) } },
+      { type: 'choose-file' },
+      { type: 'choose-file', param: '--json' },
+      { type: 'choose-file', param: 7 },
       { type: 'open-doc', runId: '--json', path: 'docs/a.md' },
       { type: 'open-doc', runId: 'r1' },
       { type: 'open-doc', runId: 'r1', path: '' },

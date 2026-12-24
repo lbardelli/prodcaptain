@@ -5,6 +5,7 @@
 import * as assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import { request, Request, toArgv } from '../../src/commandTable';
@@ -210,6 +211,44 @@ describe('extension against a real prodcaptain', function () {
     assert.equal(snap.envelope.v, 1);
   });
 
+  it("loads a file the operator chooses for a long value through text-file, and posts nothing to load when none is chosen (#189)", async () => {
+    const a = await api();
+    await a.ready();
+    await vscode.commands.executeCommand('prodcaptain.openHome');
+    const dir = realpathSync(tmpdir());
+    const file = join(dir, `prodcaptain-overview-${process.pid}.md`);
+    writeFileSync(file, '# Export\n\n- Markdown\n- JSON\n');
+    const empty = join(dir, `prodcaptain-empty-${process.pid}.md`);
+    writeFileSync(empty, '');
+    const choose = a.chooseFile.bind(a);
+    let chosen: string | undefined;
+    a.chooseFile = async () => chosen;
+    try {
+      const since = postedSince(a);
+      chosen = file;
+      await a.panel.handleMessage({ type: 'choose-file', param: 'goal' });
+      const loaded = since().find((m) => m.type === 'file-chosen');
+      assert.equal(loaded?.type === 'file-chosen' && loaded.param, 'goal');
+      assert.deepEqual(loaded?.type === 'file-chosen' && loaded.envelope?.result, { name: `prodcaptain-overview-${process.pid}.md`, text: '# Export\n\n- Markdown\n- JSON\n' });
+
+      const refused = postedSince(a);
+      chosen = empty;
+      await a.panel.handleMessage({ type: 'choose-file', param: 'goal' });
+      const why = refused().find((m) => m.type === 'file-chosen');
+      assert.equal(why?.type === 'file-chosen' && why.envelope?.error?.kind, 'invalid_input');
+      assert.equal(why?.type === 'file-chosen' && why.envelope?.error?.message.endsWith('is empty'), true);
+
+      const cancelled = postedSince(a);
+      chosen = undefined;
+      await a.panel.handleMessage({ type: 'choose-file', param: 'goal' });
+      assert.deepEqual(cancelled(), [{ type: 'file-chosen', param: 'goal' }]);
+    } finally {
+      a.chooseFile = choose;
+      rmSync(file, { force: true });
+      rmSync(empty, { force: true });
+    }
+  });
+
   it('reads Start a run again on a change of settings, never on a change of runs', async () => {
     const a = await api();
     await a.ready();
@@ -350,6 +389,75 @@ describe('extension against a real prodcaptain', function () {
         ['refused', 3],
       ],
     );
+  });
+
+  it('posts an action\'s outcome to a webview only once it is ready, holding it while the panel is hidden or loading (#189)', async () => {
+    const p = new PanelManager(vscode.Uri.file(process.cwd()), {
+      read: () => Promise.resolve({ v: 1, result: {} }),
+      act: () => Promise.resolve({ v: 1, run_id: 'r9', result: { workflow: 'feature-intake' } }),
+      log: () => undefined,
+    });
+    // VS Code's postMessage resolves false for a hidden webview that keeps
+    // no context, and true for a live one, listening yet or not.
+    let live = true;
+    let hidden: ((e: { webviewPanel: { visible: boolean } }) => void) | undefined;
+    const delivered: PanelMessage[] = [];
+    const fake = {
+      visible: true,
+      webview: {
+        options: {},
+        html: '',
+        cspSource: 'test',
+        asWebviewUri: (u: vscode.Uri) => u,
+        onDidReceiveMessage: () => ({ dispose: () => undefined }),
+        postMessage: (m: PanelMessage) => {
+          if (live) {
+            delivered.push(m);
+          }
+          return Promise.resolve(live);
+        },
+      },
+      onDidChangeViewState: (f: (e: { webviewPanel: { visible: boolean } }) => void) => {
+        hidden = f;
+        return { dispose: () => undefined };
+      },
+      onDidDispose: () => ({ dispose: () => undefined }),
+      dispose: () => undefined,
+    };
+    const results = () => delivered.filter((m) => m.type === 'result').map((m) => (m.type === 'result' ? m.id : undefined));
+    const start = (id: number) => p.handleMessage({ type: 'action', argv: ['run', 'feature-intake'], params: { goal: 'A goal' }, id });
+    await p.deserializeWebviewPanel(fake as unknown as vscode.WebviewPanel, { route: { screen: 'start', workflow: 'feature-intake' } });
+    await p.handleMessage({ type: 'ready' });
+    await start(6);
+    assert.deepEqual(results(), [6], 'a ready webview gets the outcome at once');
+
+    // Shown again, the webview is live but still loading: postMessage says
+    // true, yet no listener has it. The outcome waits for its ready.
+    hidden?.({ webviewPanel: { visible: false } });
+    await start(7);
+    assert.deepEqual(results(), [6], 'nothing goes to a webview that is not ready');
+    delivered.length = 0;
+    await p.handleMessage({ type: 'ready' });
+    assert.deepEqual(
+      delivered.map((m) => [m.type, 'id' in m ? m.id : undefined]),
+      [
+        ['snapshot', undefined],
+        ['result', 7],
+      ],
+      'the snapshot, then the outcome it missed',
+    );
+
+    // Not delivered at all: VS Code dropped it, and the next load gets it.
+    live = false;
+    await start(8);
+    live = true;
+    delivered.length = 0;
+    await p.handleMessage({ type: 'ready' });
+    assert.deepEqual(results(), [8], 'an outcome VS Code dropped');
+    // Posted once: the next load does not get it again.
+    delivered.length = 0;
+    await p.handleMessage({ type: 'ready' });
+    assert.deepEqual(results(), [], 'each outcome once');
   });
 
   /**

@@ -15,7 +15,7 @@ import { parseMessage } from '../../src/router';
 import { App } from '../../webview/App';
 import { Sidebar } from '../../webview/Sidebar';
 import { place } from '../../webview/layout';
-import type { Action, ConfigView, ContractsView, Envelope, HomeView, JourneyMain, NextAction, PanelMessage, Route, RunRow, RunView, SidebarMessage, WebviewMessage } from '../../webview/protocol';
+import type { Action, ConfigView, ContractsView, Envelope, HomeView, JourneyMain, NextAction, PanelMessage, Route, RunRow, RunView, SidebarMessage, ViewState, WebviewMessage } from '../../webview/protocol';
 
 // The recorded view models, from out/test/unit.
 const viewModels = join(__dirname, '..', '..', '..', '..', 'testdata', 'viewmodels');
@@ -29,7 +29,7 @@ const MARKS: Record<string, string> = { ok: '✓', problem: '✗', warning: '!',
 /** A mounted webview: what it posted, and what it kept as its state. */
 interface Mounted {
   posted: WebviewMessage[];
-  states: { route: Route }[];
+  states: ViewState[];
   container: HTMLElement;
   root: Root;
 }
@@ -40,8 +40,12 @@ let createRoot: typeof import('react-dom/client').createRoot;
 const mounted: Mounted[] = [];
 const globals = globalThis as unknown as Record<string, unknown>;
 
-/** Mounts the panel, or the sidebar, with a fake VS Code API whose messages must pass the shim's router. */
-function mount(view: 'panel' | 'sidebar' = 'panel'): Mounted {
+/**
+ * Mounts the panel, or the sidebar, with a fake VS Code API whose messages
+ * must pass the shim's router; kept is the state an earlier load left, as
+ * VS Code gives it back to a webview that loads again.
+ */
+function mount(view: 'panel' | 'sidebar' = 'panel', kept?: ViewState): Mounted {
   const m: Mounted = { posted: [], states: [], container: dom.window.document.createElement('div'), root: undefined as unknown as Root };
   dom.window.document.body.appendChild(m.container);
   const api = {
@@ -49,7 +53,8 @@ function mount(view: 'panel' | 'sidebar' = 'panel'): Mounted {
       parseMessage(msg); // throws a Refusal for anything the router would refuse
       m.posted.push(msg);
     },
-    setState: (s: { route: Route }) => m.states.push(s),
+    setState: (s: ViewState) => m.states.push(s),
+    getState: () => m.states.at(-1) ?? kept,
   };
   m.root = createRoot(m.container);
   act(() => m.root.render(view === 'sidebar' ? <Sidebar api={api} /> : <App api={api} />));
@@ -126,6 +131,15 @@ function type(input: HTMLInputElement, value: string): void {
     const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!;
     setter.call(input, value);
     input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  });
+}
+
+/** Types value into a React-controlled text box, as a person would. */
+function typeText(box: HTMLTextAreaElement, value: string): void {
+  act(() => {
+    const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value')!.set!;
+    setter.call(box, value);
+    box.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
   });
 }
 
@@ -551,11 +565,198 @@ describe('webview', function () {
       assert.deepEqual(actions(m), [{ type: 'action', argv: ['run', 'run-skill'], params: { skill: 'code-review', class: 'read-only', schema: 'handoff' } }]);
       click(m.container.querySelector('.workflow-list [data-workflow="feature-intake"]')!);
       const intake = m.container.querySelector('.workflow-form[data-workflow="feature-intake"]')!;
-      assert.ok(intake.querySelector('input[name="goal"]'), 'a goal');
+      assert.ok(intake.querySelector('textarea[name="goal"]'), 'a goal');
       assert.equal(intake.querySelector('input[name="issue"]')?.closest('.param')?.querySelector('button.pick')?.textContent, 'List open issues');
       const path = intake.querySelector('select[name="path"]') as HTMLSelectElement;
       assert.deepEqual(Array.from(path.options).map((o) => o.textContent), ['auto', 'architecture', 'standard_design', 'direct', 'stop']);
       assert.equal(path.value, 'auto');
+    });
+
+    it("gives a long value a large box that keeps its lines and says what to give, and short values one line (#189)", () => {
+      const view = fixture('home').result as HomeView;
+      const params = view.workflows.find((w) => w.name === 'feature-intake')!.actions.find((a) => a.id === 'run')!.params!;
+      const m = show('start', 'home', { workflow: 'feature-intake' });
+      const form = m.container.querySelector('.workflow-form[data-workflow="feature-intake"] form')!;
+      const goal = form.querySelector('textarea[name="goal"]') as HTMLTextAreaElement;
+      assert.equal(goal !== null, true, 'the goal is a box of several lines, where Enter adds a line');
+      assert.equal(goal.getAttribute('rows'), '10', 'about 10 lines at first');
+      assert.equal(form.querySelector('label[for="param-goal"]')?.getAttribute('for'), goal.id, 'the box has its label');
+      assert.equal(form.querySelector(`#${goal.getAttribute('aria-describedby')}`)?.textContent, params.find((p) => p.name === 'goal')!.help, "Go's help, read with the box");
+      assert.equal(goal.closest('.param')?.querySelector('button.choose-file')?.textContent, 'Choose a file…');
+      assert.equal(goal.closest('.param')?.querySelector('button.choose-file')?.getAttribute('type'), 'button', 'the file button never starts the run');
+      assert.equal(form.querySelector('input[name="issue"]') !== null, true, 'an issue number stays on one line');
+      const describedBy = (form.querySelector('input[name="issue"]') as HTMLInputElement).getAttribute('aria-describedby') ?? '';
+      assert.equal(dom.window.document.getElementById(describedBy)?.textContent, params.find((p) => p.name === 'issue')!.help, "Go's help, read with the issue field");
+      const text = "# Export\n\nLet operators export a run's summary.\n\n## Scope\n- Markdown\n- JSON\n";
+      typeText(goal, text);
+      submit(form);
+      const sent = actions(m);
+      assert.deepEqual(sent, [{ type: 'action', argv: ['run', 'feature-intake'], params: { goal: text, path: 'auto' } }]);
+      assert.deepEqual(spawned(sent[0]), ['run', 'feature-intake', `goal=${text}`, 'path=auto', '--json'], 'the goal is one argument, its line breaks kept');
+
+      click(m.container.querySelector('.workflow-list [data-workflow="run-skill"]')!);
+      const skill = m.container.querySelector('.workflow-form[data-workflow="run-skill"] form')!;
+      assert.equal(skill.querySelector('textarea[name="args"]') !== null, true, "run-skill's args is long text");
+      assert.deepEqual(
+        all(m, '.workflow-form[data-workflow="run-skill"] input').map((i) => i.getAttribute('name')),
+        ['inputs', 'schema', 'answer'],
+        'short values stay on one line',
+      );
+    });
+
+    it('loads a chosen file into the box, asks before replacing typed text, and keeps the text when a file is refused (#189)', () => {
+      const m = show('start', 'home', { workflow: 'feature-intake' });
+      const card = m.container.querySelector('.workflow-form[data-workflow="feature-intake"]')!;
+      const goal = () => (card.querySelector('textarea[name="goal"]') as HTMLTextAreaElement).value;
+      const button = () => card.querySelector('button.choose-file') as HTMLButtonElement;
+      const alert = () => card.querySelector('.long-text .field-error')?.textContent ?? '';
+      const chooseFile = () => {
+        click(button());
+        assert.deepEqual(m.posted.at(-1), { type: 'choose-file', param: 'goal' });
+        assert.equal(button().disabled, true, 'one file at a time');
+        assert.equal(button().textContent, 'Reading…');
+      };
+      const overview = '# Export\n\n- Markdown\n- JSON\n';
+      const status = () => all(m, '.workflow-form[data-workflow="feature-intake"] .long-text [role="status"]');
+      const focused = () => dom.window.document.activeElement === card.querySelector('textarea[name="goal"]');
+      // The live region is on the page, empty, before anything loads, so a screen reader announces the load.
+      assert.equal(status().length, 1);
+      assert.equal(status()[0].textContent, '');
+      chooseFile();
+      deliver({ type: 'file-chosen', param: 'goal', envelope: { v: 1, result: { name: 'overview.md', text: overview } } });
+      assert.equal(goal(), overview, 'an empty box takes the text at once');
+      assert.equal(status().length, 1, 'the same region');
+      assert.equal(status()[0].textContent?.includes('overview.md'), true, 'it says which file');
+      assert.equal(button().disabled, false);
+
+      typeText(card.querySelector('textarea[name="goal"]') as HTMLTextAreaElement, 'edited');
+      chooseFile();
+      deliver({ type: 'file-chosen', param: 'goal', envelope: { v: 1, result: { name: 'other.md', text: 'other\n' } } });
+      assert.equal(goal(), 'edited', 'typed text stays until the operator agrees');
+      assert.equal(card.querySelector('.replace-offer [role="alert"]')?.textContent, 'Replace the text in the box with the text of other.md?');
+      // The group's label, resolved as assistive technology resolves it: the question, not the status region.
+      const labelledBy = card.querySelector('.replace-offer')?.getAttribute('aria-labelledby') ?? '';
+      assert.equal(dom.window.document.getElementById(labelledBy)?.textContent, 'Replace the text in the box with the text of other.md?', 'the question names the group');
+      click(card.querySelector('.replace-offer button.keep')!);
+      assert.equal(goal(), 'edited');
+      assert.equal(focused(), true, 'Keep my text leaves focus on the box');
+      assert.equal(card.querySelector('.replace-offer') === null, true, 'the question goes');
+      chooseFile();
+      deliver({ type: 'file-chosen', param: 'goal', envelope: { v: 1, result: { name: 'other.md', text: 'other\n' } } });
+      click(card.querySelector('.replace-offer button.replace')!);
+      assert.equal(goal(), 'other\n');
+      assert.equal(focused(), true, 'Replace it leaves focus on the box');
+
+      chooseFile();
+      deliver({
+        type: 'file-chosen',
+        param: 'goal',
+        envelope: { v: 1, error: { kind: 'invalid_input', message: 'the file brief.pdf is not text', next: 'choose a Markdown or plain text file' } },
+      });
+      assert.equal(alert(), 'the file brief.pdf is not text Next: choose a Markdown or plain text file');
+      assert.equal(goal(), 'other\n', 'a refused file leaves the text');
+      chooseFile();
+      deliver({ type: 'file-failed', param: 'goal', message: 'prodcaptain is not set up' });
+      assert.equal(alert(), 'prodcaptain is not set up');
+      chooseFile();
+      deliver({ type: 'file-chosen', param: 'goal' });
+      assert.equal(goal(), 'other\n', 'no file chosen changes nothing');
+      assert.equal(alert(), '');
+      assert.equal(button().disabled, false);
+
+      submit(card.querySelector('form')!);
+      assert.deepEqual(actions(m), [{ type: 'action', argv: ['run', 'feature-intake'], params: { goal: 'other\n', path: 'auto' } }]);
+    });
+
+    it('keeps the values typed when the panel shows another screen or loads again, until the run starts (#189)', () => {
+      const home = fixture('home');
+      const start = (_m: Mounted, values?: Record<string, string>) =>
+        deliver({ type: 'snapshot', route: { screen: 'start', workflow: 'feature-intake', ...(values ? { values } : {}) }, envelope: home });
+      const goal = (m: Mounted) => (m.container.querySelector('.workflow-form[data-workflow="feature-intake"] textarea[name="goal"]') as HTMLTextAreaElement).value;
+      let m = mount();
+      start(m);
+      typeText(m.container.querySelector('textarea[name="goal"]') as HTMLTextAreaElement, 'A goal\n\n- with a list');
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: home });
+      start(m);
+      assert.equal(goal(m), 'A goal\n\n- with a list', 'back from Home');
+
+      // VS Code reloads a hidden panel: the text comes back from its state.
+      const kept = m.states.at(-1);
+      unmount(m);
+      m = mount('panel', kept);
+      start(m);
+      assert.equal(goal(m), 'A goal\n\n- with a list', 'after the panel loads again');
+      // A hand-off with no values prefills nothing, and leaves the draft in place.
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: home });
+      start(m, {});
+      assert.equal(goal(m), 'A goal\n\n- with a list', 'after a hand-off with no values');
+      submit(m.container.querySelector('.workflow-form[data-workflow="feature-intake"] form')!);
+      assert.equal(actions(m).at(-1)?.params?.goal, 'A goal\n\n- with a list', 'Start sends the draft');
+      // A hand-off prefills the form in place of what was typed, and the
+      // prefill is then what comes back after another screen.
+      start(m, { goal: 'Handed on' });
+      assert.equal(goal(m), 'Handed on');
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: home });
+      start(m);
+      assert.equal(goal(m), 'Handed on', 'the hand-off, back from Home');
+      // What is typed over a hand-off stays: the hand-off fills the form once.
+      start(m, { goal: 'Handed on' });
+      typeText(m.container.querySelector('textarea[name="goal"]') as HTMLTextAreaElement, 'Handed on, edited');
+      const handedOn = m.states.at(-1);
+      unmount(m);
+      m = mount('panel', handedOn);
+      start(m, { goal: 'Handed on' });
+      assert.equal(goal(m), 'Handed on, edited', 'the edit, after the panel loads again on the hand-off route');
+      click(m.container.querySelector('.workflow-list [data-workflow="run-skill"]')!);
+      click(m.container.querySelector('.workflow-list [data-workflow="feature-intake"]')!);
+      assert.equal(goal(m), 'Handed on, edited', 'the edit, after another workflow and back');
+      submit(m.container.querySelector('.workflow-form[data-workflow="feature-intake"] form')!);
+      assert.equal(actions(m).at(-1)?.params?.goal, 'Handed on, edited', 'Start sends the edit');
+      deliver({ type: 'result', envelope: { v: 1, run_id: 'r9', result: { workflow: 'feature-intake' } }, id: lastActionId(m) });
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: home });
+      start(m);
+      assert.equal(goal(m), '', 'a run that started drops its values');
+      // A run that started also drops its hand-off: the same hand-off, followed again, prefills.
+      start(m, { goal: 'Handed on' });
+      assert.equal(goal(m), 'Handed on', 'the same hand-off, after its run started');
+      submit(m.container.querySelector('.workflow-form[data-workflow="feature-intake"] form')!);
+      assert.equal(actions(m).at(-1)?.params?.goal, 'Handed on', 'Start sends the hand-off again');
+    });
+
+    it('drops a started run\'s values when its outcome comes after the panel loads again (#189)', () => {
+      const home = fixture('home');
+      const start = (values?: Record<string, string>) =>
+        deliver({ type: 'snapshot', route: { screen: 'start', workflow: 'feature-intake', ...(values ? { values } : {}) }, envelope: home });
+      const goal = (m: Mounted) => (m.container.querySelector('.workflow-form[data-workflow="feature-intake"] textarea[name="goal"]') as HTMLTextAreaElement).value;
+      let m = mount();
+      start({ goal: 'Handed on' });
+      typeText(m.container.querySelector('textarea[name="goal"]') as HTMLTextAreaElement, 'Handed on, edited');
+      submit(m.container.querySelector('.workflow-form[data-workflow="feature-intake"] form')!);
+      const id = lastActionId(m);
+      // VS Code hides the panel before the run returns: the webview loads
+      // again from its kept state, and the shim posts the outcome once it is ready.
+      const kept = m.states.at(-1);
+      unmount(m);
+      m = mount('panel', kept);
+      start({ goal: 'Handed on' });
+      deliver({ type: 'result', envelope: { v: 1, run_id: 'r9', result: { workflow: 'feature-intake' } }, id });
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: home });
+      start();
+      assert.equal(goal(m), '', 'the started run\'s values are dropped');
+      start({ goal: 'Handed on' });
+      assert.equal(goal(m), 'Handed on', 'the same hand-off prefills again');
+      // A start that fails keeps what was typed, after a reload as well.
+      typeText(m.container.querySelector('textarea[name="goal"]') as HTMLTextAreaElement, 'Kept');
+      submit(m.container.querySelector('.workflow-form[data-workflow="feature-intake"] form')!);
+      const failed = lastActionId(m);
+      const again = m.states.at(-1);
+      unmount(m);
+      m = mount('panel', again);
+      deliver({ type: 'failed', message: 'prodcaptain stopped', id: failed });
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: home });
+      start();
+      assert.equal(goal(m), 'Kept', 'a failed start keeps its values');
+      assert.equal(m.states.at(-1)?.starts, undefined, 'no start is left waiting');
     });
 
     it('asks which folder a setup workflow sets up in a multi-root workspace, and runs it in the one chosen', () => {

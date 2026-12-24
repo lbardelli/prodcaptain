@@ -105,6 +105,8 @@ export interface Api {
   confirm(message: string, yes: string): Promise<boolean>;
   /** Asks the operator to pick runs; the tests replace it. */
   pickRuns(title: string, runs: RunRow[], many: boolean): Promise<string[] | undefined>;
+  /** Asks the operator for a Markdown or text file for a long value, anywhere on disk; the tests replace it (#189). */
+  chooseFile(): Promise<string | undefined>;
   readonly connection: Connection;
 }
 
@@ -152,6 +154,7 @@ class Shim implements Api {
       routed: (route) => this.sidebar.select(route),
       connection: () => this.connection,
       folders: () => this.folders(),
+      chooseFile: () => this.chooseFile(),
     });
     this.sidebar = new Sidebar(context.extensionUri, {
       handle: (msg, post) => this.sidebarMessage(msg, post),
@@ -175,6 +178,20 @@ class Shim implements Api {
     const keep: vscode.MessageItem = { title: 'Keep it', isCloseAffordance: true };
     const go: vscode.MessageItem = { title: yes };
     return (await vscode.window.showWarningMessage(message, { modal: true }, keep, go)) === go;
+  }
+
+  async chooseFile(): Promise<string | undefined> {
+    const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+    const picked = await vscode.window.showOpenDialog({
+      title: 'Choose a file with the text',
+      openLabel: 'Load its text',
+      canSelectFiles: true,
+      canSelectFolders: false,
+      canSelectMany: false,
+      filters: { 'Markdown and text': ['md', 'markdown', 'txt'] },
+      ...(folder ? { defaultUri: folder } : {}),
+    });
+    return picked?.[0]?.fsPath;
   }
 
   async pickRuns(title: string, runs: RunRow[], many: boolean): Promise<string[] | undefined> {

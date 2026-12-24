@@ -21,10 +21,13 @@ description: >-
 prerequisites: [platform, tool.git, tool.gh, profiles]
 params:
   # Exactly one of goal and issue: the goal's text, or an open issue's
-  # number in the profile's github.repo.
+  # number in the profile's github.repo. The goal is long text: Start a run
+  # gives it a large box, and the run command also reads it from a file, as
+  # goal-file=<path>, keeping the file's text and name (#189).
   - name: goal
     required: false
     default: ""
+    long: true
   - name: issue
     required: false
     default: ""
