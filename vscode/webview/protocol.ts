@@ -53,6 +53,8 @@ export interface VsCodeApi {
 export interface ViewState {
   route: Route;
   drafts?: Record<string, Record<string, string>>;
+  /** The hand-off each workflow's form last opened with, as JSON: it fills the form once. */
+  handoffs?: Record<string, string>;
 }
 
 /** What the shim posts to the sidebar: the latest Home, or why there is none. */

@@ -633,7 +633,9 @@ describe('webview', function () {
       deliver({ type: 'file-chosen', param: 'goal', envelope: { v: 1, result: { name: 'other.md', text: 'other\n' } } });
       assert.equal(goal(), 'edited', 'typed text stays until the operator agrees');
       assert.equal(card.querySelector('.replace-offer [role="alert"]')?.textContent, 'Replace the text in the box with the text of other.md?');
-      assert.equal(card.querySelector('.replace-offer')?.getAttribute('aria-labelledby'), card.querySelector('.replace-offer [role="alert"]')?.id, 'the question names the group');
+      // The group's label, resolved as assistive technology resolves it: the question, not the status region.
+      const labelledBy = card.querySelector('.replace-offer')?.getAttribute('aria-labelledby') ?? '';
+      assert.equal(dom.window.document.getElementById(labelledBy)?.textContent, 'Replace the text in the box with the text of other.md?', 'the question names the group');
       click(card.querySelector('.replace-offer button.keep')!);
       assert.equal(goal(), 'edited');
       assert.equal(focused(), true, 'Keep my text leaves focus on the box');
@@ -690,8 +692,19 @@ describe('webview', function () {
       deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: home });
       start(m);
       assert.equal(goal(m), 'Handed on', 'the hand-off, back from Home');
+      // What is typed over a hand-off stays: the hand-off fills the form once.
+      start(m, { goal: 'Handed on' });
+      typeText(m.container.querySelector('textarea[name="goal"]') as HTMLTextAreaElement, 'Handed on, edited');
+      const handedOn = m.states.at(-1);
+      unmount(m);
+      m = mount('panel', handedOn);
+      start(m, { goal: 'Handed on' });
+      assert.equal(goal(m), 'Handed on, edited', 'the edit, after the panel loads again on the hand-off route');
+      click(m.container.querySelector('.workflow-list [data-workflow="run-skill"]')!);
+      click(m.container.querySelector('.workflow-list [data-workflow="feature-intake"]')!);
+      assert.equal(goal(m), 'Handed on, edited', 'the edit, after another workflow and back');
       submit(m.container.querySelector('.workflow-form[data-workflow="feature-intake"] form')!);
-      assert.equal(actions(m).at(-1)?.params?.goal, 'Handed on', 'Start sends the hand-off');
+      assert.equal(actions(m).at(-1)?.params?.goal, 'Handed on, edited', 'Start sends the edit');
       deliver({ type: 'result', envelope: { v: 1, run_id: 'r9', result: { workflow: 'feature-intake' } }, id: lastActionId(m) });
       deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: home });
       start(m);

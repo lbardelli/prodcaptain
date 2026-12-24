@@ -322,11 +322,17 @@ export const Files = createContext<{ choose: (param: string, done: (r: FileResul
   choose: (_param, done) => done(undefined),
 });
 
-/** Start a run's values, by workflow, which the panel keeps across screens (issue 189). */
+/**
+ * Start a run's values, by workflow, which the panel keeps across screens
+ * (issue 189), and the hand-off each workflow's form last opened with, as
+ * JSON: a hand-off fills the form once, and the draft comes back after it.
+ */
 export const Drafts = createContext<{
   get: (workflow: string) => Record<string, string> | undefined;
   set: (workflow: string, values: Record<string, string>) => void;
-}>({ get: () => undefined, set: () => undefined });
+  applied: (workflow: string) => string | undefined;
+  apply: (workflow: string, handoff: string) => void;
+}>({ get: () => undefined, set: () => undefined, applied: () => undefined, apply: () => undefined });
 
 /**
  * The values an action takes, one field each, and the button that sends them.

@@ -54,6 +54,8 @@ export function App({ api }: { api: VsCodeApi }) {
   // another screen and a reload of the hidden panel (issue 189).
   const kept = useRef<ViewState | undefined>(api.getState());
   const drafts = useRef<Record<string, Record<string, string>>>(kept.current?.drafts ?? {});
+  // The hand-off each workflow's form last opened with, so it fills the form once.
+  const handoffs = useRef<Record<string, string>>(kept.current?.handoffs ?? {});
   // The workflow of each run start sent, by action id: a start drops its values.
   const starts = useRef(new Map<number, string>());
   // The form waiting for a file's text, by parameter.
@@ -61,7 +63,11 @@ export function App({ api }: { api: VsCodeApi }) {
   const keep = (route?: Route) => {
     const at = route ?? kept.current?.route;
     if (at) {
-      kept.current = Object.keys(drafts.current).length > 0 ? { route: at, drafts: drafts.current } : { route: at };
+      kept.current = {
+        route: at,
+        ...(Object.keys(drafts.current).length > 0 ? { drafts: drafts.current } : {}),
+        ...(Object.keys(handoffs.current).length > 0 ? { handoffs: handoffs.current } : {}),
+      };
       api.setState(kept.current);
     }
   };
@@ -142,6 +148,11 @@ export function App({ api }: { api: VsCodeApi }) {
   };
   const draftsOf = {
     get: (workflow: string) => drafts.current[workflow],
+    applied: (workflow: string) => handoffs.current[workflow],
+    apply: (workflow: string, handoff: string) => {
+      handoffs.current = { ...handoffs.current, [workflow]: handoff };
+      keep();
+    },
     set: (workflow: string, values: Record<string, string>) => {
       drafts.current = { ...drafts.current, [workflow]: values };
       keep();
