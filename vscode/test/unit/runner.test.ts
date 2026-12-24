@@ -2,7 +2,7 @@
 // free text reaches the binary as the value it is.
 import * as assert from 'node:assert/strict';
 import { match, request } from '../../src/commandTable';
-import { CommandFailure, parseEnvelope, Runner } from '../../src/runner';
+import { ASK_IN_BOX, CommandFailure, parseEnvelope, Runner } from '../../src/runner';
 import { argvEcho, tempDir } from './support';
 
 describe('runner', () => {
@@ -17,6 +17,17 @@ describe('runner', () => {
     for (const [req, want] of cases) {
       const env = await r.run(req);
       assert.deepEqual((env.result as { argv: string[] }).argv, want);
+    }
+  });
+
+  // ADR-019: every command the extension runs is told so, and a run it starts
+  // or resumes asks its questions in the box, whatever environment the
+  // runner was given.
+  it('tells every command it runs for the extension, which asks in the box', async () => {
+    for (const env of [undefined, { ...process.env, PRODCAPTAIN_ASK: 'terminal' }]) {
+      const r = new Runner({ binary: argvEcho(dir), cwd: () => dir, env });
+      const answer = await r.run(request('resume', { run: 'r1' }));
+      assert.equal((answer.result as { ask: string | null }).ask, ASK_IN_BOX);
     }
   });
 

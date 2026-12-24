@@ -69,6 +69,138 @@
       }
     },
     {
+      "run_id": "run-step-finish",
+      "workflow": "interactive-flow",
+      "workflow_file": "workflows/interactive-flow-v1.0.yaml",
+      "params": {},
+      "version": "v0.0.0-fixture",
+      "project": "sample",
+      "worktree": "/fixture/sample",
+      "created_at": "2026-01-01T00:00:00Z",
+      "dir": "/fixture/home/.prodcaptain/runs/sample/run-step-finish",
+      "status": "form",
+      "park": {
+        "kind": "form",
+        "step": "discuss",
+        "reason": "step discuss proposes to finish: accept it, or ask for a change",
+        "next": "answer it in the extension's box or with `prodcaptain answer run-step-finish -- <reply>`, or run `prodcaptain resume run-step-finish --attach` to go on in a terminal",
+        "data": {
+          "answered": [
+            {
+              "answer": "Operators",
+              "at": "2026-01-01T00:00:00Z",
+              "question": "Who uses it?",
+              "via": "box"
+            }
+          ],
+          "kind": "step",
+          "n": 1,
+          "step": "discuss",
+          "summary": "I wrote the assessment in docs/assessment.md."
+        }
+      },
+      "step": "discuss",
+      "actions": [
+        "answer",
+        "resume",
+        "stop",
+        "abandon"
+      ],
+      "title": "interactive-flow",
+      "display_status": "waiting",
+      "state": "Accept discuss, or ask for a change",
+      "next_step": {
+        "headline": "Step discuss proposes to finish",
+        "line": "Read the agent's summary, then accept it or ask for a change. Accepting is not an approval of the contracts.",
+        "tone": "attention",
+        "main": {
+          "id": "question",
+          "label": "Review the summary",
+          "short": "Review"
+        }
+      }
+    },
+    {
+      "run_id": "run-step-question",
+      "workflow": "interactive-flow",
+      "workflow_file": "workflows/interactive-flow-v1.0.yaml",
+      "params": {},
+      "version": "v0.0.0-fixture",
+      "project": "sample",
+      "worktree": "/fixture/sample",
+      "created_at": "2026-01-01T00:00:00Z",
+      "dir": "/fixture/home/.prodcaptain/runs/sample/run-step-question",
+      "status": "form",
+      "park": {
+        "kind": "form",
+        "step": "discuss",
+        "reason": "step discuss asks: Which journeys stay?",
+        "next": "answer it in the extension's box or with `prodcaptain answer run-step-question -- <reply>`, or run `prodcaptain resume run-step-question --attach` to go on in a terminal",
+        "data": {
+          "answered": [
+            {
+              "answer": "Operators",
+              "at": "2026-01-01T00:00:00Z",
+              "question": "Who uses it?",
+              "via": "box"
+            }
+          ],
+          "kind": "step",
+          "n": 1,
+          "questions": [
+            {
+              "header": "Journeys",
+              "options": [
+                {
+                  "description": "Keep J1 and J2",
+                  "label": "Both"
+                },
+                {
+                  "description": "Drop the planned one",
+                  "label": "J1 only"
+                }
+              ],
+              "question": "Which journeys stay?\n\n| Journey | Status |\n|---|---|\n| J1 | built |\n| J2 | planned |"
+            },
+            {
+              "header": "Parts",
+              "multiSelect": true,
+              "options": [
+                {
+                  "label": "API"
+                },
+                {
+                  "label": "UI"
+                }
+              ],
+              "question": "Which parts change?"
+            }
+          ],
+          "step": "discuss"
+        }
+      },
+      "step": "discuss",
+      "actions": [
+        "answer",
+        "resume",
+        "stop",
+        "abandon"
+      ],
+      "title": "interactive-flow",
+      "display_status": "waiting",
+      "state": "Answer discuss's question",
+      "next_step": {
+        "headline": "Step discuss asks you",
+        "line": "The agent asks 2 questions and waits for your answers.",
+        "tone": "attention",
+        "main": {
+          "id": "question",
+          "label": "Answer",
+          "short": "Answer"
+        }
+      }
+    },
+    {
       "run_id": "run-abandoned",
       "workflow": "develop-issue",
       "workflow_file": "workflows/develop-issue-v1.0.yaml",
@@ -424,15 +556,15 @@
       ],
       "title": "interactive-flow",
       "display_status": "waiting",
-      "state": "Open the terminal at discuss",
+      "state": "Continue discuss with the agent",
       "next_step": {
-        "headline": "This step runs in a terminal",
-        "line": "Step 2 of 2. Open the terminal to work on discuss with the agent.",
+        "headline": "This step waits for you",
+        "line": "Step 2 of 2. Continue to work on discuss with the agent: its questions show here.",
         "tone": "attention",
         "main": {
           "id": "resume",
-          "label": "Open terminal",
-          "short": "Terminal"
+          "label": "Continue here",
+          "short": "Continue"
         }
       }
     },

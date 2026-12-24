@@ -5,8 +5,11 @@ import (
 	"flag"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 
+	"prodcaptain/internal/agentcli"
+	"prodcaptain/internal/engine/ask"
 	"prodcaptain/internal/engine/control"
 	"prodcaptain/internal/engine/interactive"
 )
@@ -36,7 +39,9 @@ func (a *app) step(args []string) (any, error) {
 
 // internal runs the commands ProdCaptain starts itself: run, resume and rerun
 // start drive, an agent CLI's hook calls turn-committed, Claude's status line
-// runs statusline-record, and an interactive step starts the watchdog.
+// runs statusline-record, an interactive step starts the watchdog, and its
+// question tool's hooks run ask-hook, and a step that asks in the box its
+// permission host (ADR-019).
 func (a *app) internal(args []string) (any, error) {
 	if len(args) == 0 {
 		return nil, errf(KindInvalidInput, "internal needs a command")
@@ -54,6 +59,13 @@ func (a *app) internal(args []string) (any, error) {
 		return map[string]string{}, err
 	case "statusline-record":
 		return a.statuslineRecord(args[1:])
+	case "ask-hook":
+		return a.askHook(args[1:])
+	case "permission-host":
+		if len(args) != 1 {
+			return nil, errf(KindInvalidInput, "internal permission-host takes no arguments")
+		}
+		return map[string]string{}, agentcli.ServePermissionHost(a.stdin(), a.out)
 	case "watchdog":
 		parent := os.NewFile(watchdogPipe, "watchdog-parent")
 		if parent == nil {
@@ -90,4 +102,45 @@ func watchdog(args []string, parent io.Reader) error {
 		return errf(KindInvalidInput, "internal watchdog needs --pid, --pgid, --start-time and a positive --grace")
 	}
 	return interactive.RunWatchdog(parent, interactive.ProcessMetadata{ChildPID: *pid, PGID: *pgid, StartTime: *startTime}, *grace)
+}
+
+// askHook runs `prodcaptain internal ask-hook pre|post <run-dir> <step>`, the
+// hooks of an interactive step's question tool (ADR-019), on the step's
+// record in the run folder: pre answers the call or defers it (ask.Pre),
+// and post records the answers given in a terminal (ask.Post). A post hook
+// that fails is reported, and the agent goes on.
+func (a *app) askHook(args []string) (any, error) {
+	if len(args) != 3 || (args[0] != "pre" && args[0] != "post") || !filepath.IsAbs(args[1]) || args[2] == "" {
+		return nil, errf(KindInvalidInput, "usage: prodcaptain internal ask-hook pre|post <run-dir> <step>")
+	}
+	rec, err := ask.Load(args[1], args[2])
+	if args[0] == "pre" {
+		// A record that can't be read answers nothing: the call is deferred,
+		// and the run reports the record.
+		if err != nil {
+			rec = ask.Record{}
+		}
+		return map[string]string{}, ask.Pre(&rec, a.stdin(), a.out)
+	}
+	if err != nil {
+		return nil, errf(KindInvalidInput, "internal ask-hook: %v", err)
+	}
+	added, err := ask.Post(&rec, a.stdin())
+	if err != nil {
+		return nil, errf(KindInvalidInput, "internal ask-hook post: %v", err)
+	}
+	if added {
+		if err := ask.Save(args[1], &rec); err != nil {
+			return nil, errf(KindInvalidInput, "internal ask-hook post: %v", err)
+		}
+	}
+	return map[string]string{}, nil
+}
+
+// stdin is what the command reads: os.Stdin, unless a test gives another.
+func (a *app) stdin() io.Reader {
+	if a.env.stdin != nil {
+		return a.env.stdin
+	}
+	return os.Stdin
 }

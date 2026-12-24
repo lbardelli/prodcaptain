@@ -7,6 +7,26 @@ import "context"
 // or an error that refuses the launch.
 type AgentLaunchFunc func(ctx context.Context, cli string) (AgentLaunch, error)
 
+// stepGoesOnKey marks a launch context whose agent goes on with a step an
+// earlier launch began.
+type stepGoesOnKey struct{}
+
+// StepGoesOn marks ctx as the launch context of an agent that goes on with
+// a step an earlier launch began: a turn of an interactive step in the box
+// after the operator replied to its question (ADR-019). What the earlier
+// turns wrote, its handoff included, is the step's own, and the launch keeps
+// it.
+func StepGoesOn(ctx context.Context) context.Context {
+	return context.WithValue(ctx, stepGoesOnKey{}, true)
+}
+
+// GoesOn reports whether ctx is the launch context of an agent that goes on
+// with a step (StepGoesOn).
+func GoesOn(ctx context.Context) bool {
+	on, _ := ctx.Value(stepGoesOnKey{}).(bool)
+	return on
+}
+
 // AgentLaunch is what an allowed agent launch runs with (ADR-008).
 type AgentLaunch struct {
 	// Drop are the environment variable names to remove from the agent's

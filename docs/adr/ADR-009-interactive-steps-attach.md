@@ -17,6 +17,8 @@ supersedes: null
 
 **Proposed** on 2026-12-14, in project inception. It is accepted when the operator approves the PR that adds it.
 
+Partly replaced by [ADR-019](ADR-019-interactive-steps-ask-in-the-box.md), when that ADR is accepted: a run the extension starts or resumes asks an interactive step's questions in the extension's box, and the driver runs that step itself. This ADR still holds for a run that asks in a terminal, the command line's, and for `resume --attach` everywhere.
+
 ## Context
 
 Interviews and planning are interactive agent sessions. The brief requires interactive steps that take input but ask for no approval.
@@ -41,7 +43,7 @@ AR's `interactive.DirectRunner` needs a TTY, and AR refused to start without one
 ## Consequences
 
 - If a terminal closes before its step completes, the run can be resumed at that step.
-- `prodcaptain resume <run> --json` returns a terminal spec when the next step is interactive.
+- `prodcaptain resume <run> --json` returns a terminal spec when the next step is interactive, except to the extension, whose runs ask in the box (ADR-019).
 - The operator can run any interactive step from a plain terminal, without VS Code.
 
 ## Approval record

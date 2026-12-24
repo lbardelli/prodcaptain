@@ -40,6 +40,10 @@ func TestNextStepByStatus(t *testing.T) {
 		// A completed run with nothing to show offers no Open output (#190).
 		"completed": {displayCompleted, ""},
 		"abandoned": {displayAbandoned, runs.ActionRerun},
+		// ADR-019: an interactive step's question in the box, and its
+		// proposal to finish, are answered there.
+		"step-question": {displayWaiting, mainQuestion},
+		"step-finish":   {displayWaiting, mainQuestion},
 	}
 	want["published"] = [2]string{displayCompleted, mainOutput}
 	for _, state := range append(slices.Clone(runStates), "published") {

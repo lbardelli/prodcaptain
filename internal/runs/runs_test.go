@@ -21,6 +21,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"prodcaptain/internal/engine/ask"
 	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/engine/config"
 	"prodcaptain/internal/engine/interactive"
@@ -648,6 +649,70 @@ func TestRecordAfterAnUnfinishedResume(t *testing.T) {
 	pending(dir, pendingResume{})
 	if wrote, err := record(read); !wrote || err != nil {
 		t.Errorf("input after a resume that left the run where it was: recorded %v (%v); want it recorded", wrote, err)
+	}
+}
+
+// R2-1 (ADR-019): a resume that moves the run back leaves no interactive
+// step's question, reply or session from before the move: each record not
+// done is closed, so the step starts over in a new session when the run
+// reaches it. A resume that leaves the run where it was keeps them. A step
+// whose ID is activity is closed like any other (R5-1).
+func TestResumeThatMovesClosesQuestions(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	records := func(dir string) {
+		t.Helper()
+		if err := ask.SetActivity(dir, "activity", "Thinking"); err != nil {
+			t.Fatal(err)
+		}
+		waiting := ask.Record{Step: "activity", Session: "s-1", CLI: "claude", Answered: []ask.Answered{}}
+		if err := waiting.Ask([]ask.Question{{Question: "Who?", Options: []ask.Option{{Label: "A"}}}}, "t-1"); err != nil {
+			t.Fatal(err)
+		}
+		replied := ask.Record{Step: "box/plan", Session: "s-2", CLI: "claude", Answered: []ask.Answered{}}
+		if err := replied.Ask([]ask.Question{{Question: "Which?", Options: []ask.Option{{Label: "B"}}}}, "t-2"); err != nil {
+			t.Fatal(err)
+		}
+		replied.Pause.Reply = &ask.Reply{Action: ask.ActionAnswer, Answers: map[string]string{"Which?": "B"}}
+		for _, r := range []*ask.Record{&waiting, &replied} {
+			if err := ask.Save(dir, r); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	done := func(dir string) []bool {
+		t.Helper()
+		var out []bool
+		for _, step := range []string{"activity", "box/plan"} {
+			r, err := ask.Load(dir, step)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, r.Done)
+		}
+		return out
+	}
+	for _, c := range []struct {
+		name string
+		p    pendingResume
+		want []bool
+	}{
+		{"a resume that moves the run", pendingResume{Position: &model.CurrentStep{StepID: "write"}}, []bool{true, true}},
+		{"a resume that leaves the run where it was", pendingResume{}, []bool{false, false}},
+	} {
+		dir := f.create(t, gateFlow("after"), nil)
+		info, err := Launch(dir, LaunchOptions{Wait: true})
+		wantStatus(t, info, err, string(model.ParkBlocked))
+		records(dir)
+		if err := stateio.WriteJSONDurable(filepath.Join(dir, ResumeFile), c.p); err != nil {
+			t.Fatal(err)
+		}
+		if err := finishResume(dir); err != nil {
+			t.Fatal(err)
+		}
+		if got := done(dir); !slices.Equal(got, c.want) {
+			t.Errorf("%s: the steps' records are done %v; want %v", c.name, got, c.want)
+		}
 	}
 }
 

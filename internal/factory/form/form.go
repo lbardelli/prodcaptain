@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	stepask "prodcaptain/internal/engine/ask"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/runs"
@@ -178,9 +179,16 @@ func readAnswer(runDir string, n int) (Answer, error) {
 // Reply is what `prodcaptain answer` is given: the form's action, and for an
 // answer its text: the option picked or the operator's own words, one entry
 // per line for a list; for a remove, the ID of the item to take out.
+//
+// A reply to an interactive step's question in the box (ADR-019) is
+// ask.Reply's: an answer gives Answers, one per question by its text, and
+// may give Revised, new answers to the step's earlier questions; at its
+// proposal to finish, accept takes no text and change says what to change.
 type Reply struct {
-	Action string `json:"action"`
-	Text   string `json:"text,omitempty"`
+	Action  string            `json:"action"`
+	Text    string            `json:"text,omitempty"`
+	Answers map[string]string `json:"answers,omitempty"`
+	Revised map[string]string `json:"revised,omitempty"`
 }
 
 func validate(action, text string) error {
@@ -217,18 +225,24 @@ func Record(runDir string, reply []byte) (Answer, string, runs.Info, error) {
 	dec := json.NewDecoder(strings.NewReader(string(reply)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&r); err != nil {
-		return Answer{}, "", runs.Info{}, fmt.Errorf(`the answer must be a JSON object {"action": "answer"|"back"|"skip"|"remove", "text": …}: %w`, err)
+		return Answer{}, "", runs.Info{}, fmt.Errorf(`the answer must be a JSON object {"action": "answer"|"back"|"skip"|"remove", "text": …}, or for an interactive step {"action": "answer", "answers": {…}} or {"action": "accept"|"change", "text": …}: %w`, err)
 	}
 	// Nothing but white space may follow the object.
 	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
 		return Answer{}, "", runs.Info{}, errors.New("the answer must be one JSON object, with nothing after it")
 	}
-	if err := validate(r.Action, r.Text); err != nil {
-		return Answer{}, "", runs.Info{}, err
-	}
 	info, err := runs.Status(runDir)
 	if err != nil {
 		return Answer{}, "", info, err
+	}
+	if info.Status == string(model.ParkForm) && runs.StepQuestion(info.Park) {
+		return recordStep(info, &r)
+	}
+	if r.Answers != nil || r.Revised != nil {
+		return Answer{}, "", info, errors.New("answers and revised answer an interactive step's question; this question takes text")
+	}
+	if err := validate(r.Action, r.Text); err != nil {
+		return Answer{}, "", runs.Info{}, err
 	}
 	q, ok := waiting(info)
 	if !ok {
@@ -288,4 +302,37 @@ func waiting(info runs.Info) (Question, bool) {
 		return Question{}, false
 	}
 	return q, true
+}
+
+// recordStep records the operator's reply to the pause of the interactive
+// step the run waits at in the box (ADR-019), in the step's record, under
+// the run lock and only while the run still waits at that pause as it was
+// read: a second reply to it is refused.
+func recordStep(info runs.Info, r *Reply) (Answer, string, runs.Info, error) {
+	step := info.Park.Step
+	rec, err := stepask.Load(info.Dir, step)
+	if err != nil {
+		return Answer{}, "", info, err
+	}
+	p := rec.Pause
+	data, _ := info.Park.Data.(map[string]any)
+	n, _ := data["n"].(float64)
+	if p == nil || p.Reply != nil || rec.Done || int(n) != p.N {
+		return Answer{}, "", info, fmt.Errorf("%w: step %s of run %s has no question waiting for a reply", ErrNotWaiting, step, info.ID)
+	}
+	reply := stepask.Reply{Action: r.Action, Answers: r.Answers, Text: strings.TrimSpace(r.Text), Revised: r.Revised, At: time.Now().UTC().Format(time.RFC3339)}
+	if err := rec.Check(p, &reply); err != nil {
+		return Answer{}, "", info, err
+	}
+	p.Reply = &reply
+	path := stepask.Path(info.Dir, step)
+	info, err = runs.Record(info, func() error { return stepask.Save(info.Dir, &rec) })
+	if err != nil {
+		return Answer{}, "", info, err
+	}
+	question := "proposal to finish"
+	if !p.Finish() {
+		question = p.Questions[0].Question
+	}
+	return Answer{N: p.N, Question: question, Action: reply.Action, Text: reply.Text, AnsweredAt: reply.At}, path, info, nil
 }

@@ -212,9 +212,9 @@ func describe(run Run, dir string, s observation) Info {
 }
 
 // actions are what a status allows (architecture, Run lifecycle). A run that
-// waits at an interactive step resumes too: in a terminal, through
-// resume --attach, which resume --json hands the extension as a terminal
-// spec (ADR-009). A run at the contracts gate is approved there, and one at a
+// waits at an interactive step resumes too: at the command line in a
+// terminal, through resume --attach (ADR-009), and from the extension in the
+// box, where its questions show (ADR-019). A run at the contracts gate is approved there, and one at a
 // question answered; neither has a Reject: Stop leaves the gate open.
 func actions(status string) []string {
 	switch status {

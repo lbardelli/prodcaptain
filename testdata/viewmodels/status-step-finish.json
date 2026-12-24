@@ -1,0 +1,233 @@
+{
+  "v": 1,
+  "run_id": "run-step-finish",
+  "result": {
+    "run_id": "run-step-finish",
+    "workflow": "interactive-flow",
+    "workflow_file": "workflows/interactive-flow-v1.0.yaml",
+    "params": {},
+    "version": "v0.0.0-fixture",
+    "project": "sample",
+    "worktree": "/fixture/sample",
+    "created_at": "2026-01-01T00:00:00Z",
+    "dir": "/fixture/home/.prodcaptain/runs/sample/run-step-finish",
+    "status": "form",
+    "park": {
+      "kind": "form",
+      "step": "discuss",
+      "reason": "step discuss proposes to finish: accept it, or ask for a change",
+      "next": "answer it in the extension's box or with `prodcaptain answer run-step-finish -- <reply>`, or run `prodcaptain resume run-step-finish --attach` to go on in a terminal",
+      "data": {
+        "answered": [
+          {
+            "answer": "Operators",
+            "at": "2026-01-01T00:00:00Z",
+            "question": "Who uses it?",
+            "via": "box"
+          }
+        ],
+        "kind": "step",
+        "n": 1,
+        "step": "discuss",
+        "summary": "I wrote the assessment in docs/assessment.md."
+      }
+    },
+    "step": "discuss",
+    "actions": [
+      "answer",
+      "resume",
+      "stop",
+      "abandon"
+    ],
+    "pins": {
+      "roles": {
+        "challenger": {
+          "provider": "claude"
+        },
+        "designer": {
+          "provider": "claude"
+        },
+        "drafter": {
+          "provider": "claude"
+        },
+        "implementer": {
+          "provider": "claude"
+        },
+        "reviewer": {
+          "provider": "codex"
+        },
+        "verifier": {
+          "provider": "claude"
+        }
+      },
+      "budgets": {
+        "check_repair": 2,
+        "journey_turns": 200,
+        "milestone_issues": 100,
+        "quota_retries": 3,
+        "remediation": 2,
+        "research": 3
+      },
+      "profile_sha256": "<sha256>",
+      "clis": {
+        "claude": {
+          "path": "/fixture/bin/claude",
+          "version": "2.1.332",
+          "source": "path"
+        },
+        "codex": {
+          "path": "/fixture/bin/codex",
+          "version": "0.177.4",
+          "source": "path"
+        }
+      },
+      "accounts": {
+        "claude": [
+          {
+            "n": 1,
+            "billing": "subscription"
+          }
+        ],
+        "codex": [
+          {
+            "n": 1,
+            "billing": "subscription"
+          }
+        ]
+      },
+      "changes": []
+    },
+    "snapshot": {
+      "workflows/README.md": "1d2fe0ebc5f7d9e26a89231cdb3dcb2c904a90c138be7db495cc12b88701b2e0",
+      "workflows/approve-contracts-v1.0.yaml": "2e8688b954af9815e9688e6ca84f3737f3b93ab460ed05bc7c11ca491c3a6446",
+      "workflows/architecture-design-v1.0.yaml": "5ba9165c909e7f84f11dc8c88b7f5573d43426eb297ae5739c6357cd499824ad",
+      "workflows/develop-issue-v1.0.yaml": "95f656f2e54ab4b1dbc063e7f0d1e977954d140172dcd160f9006b47e7d2bccd",
+      "workflows/feature-intake-v1.0.yaml": "c798b5d1694e119498ec263405de0bce39f8b015e14096795c6bd06ac006711b",
+      "workflows/interactive-flow-v1.0.yaml": "a1e3d174782d8dfda7c0ff8c973e1c6ce5f9f1c234af773149e65382415ac430",
+      "workflows/journey-builder-v1.0.yaml": "7185f726edace3a725fb3ca17a4e563f3230d9e9938e3782faf539783f800463",
+      "workflows/onboard-project-v1.0.yaml": "bf22ced49cb96d93b4094c670e2d8b820cbe6f9842924429c2e81902ffb8feb6",
+      "workflows/plan-to-issues-v1.0.yaml": "e6a3ca2fa68932847b14f7a402f6bf9a7a87d66330c610c6a7031ad0c1b77976",
+      "workflows/project-inception-v1.0.yaml": "ac38548fc80ae8be9a52854f081885f9ad507122496f7e1e6656dbaf1958f378",
+      "workflows/review-cycle-v1.0.yaml": "7795e78d7325a0ec0bd051369f5bfc8f51d7a0ac6d03d9e2ab91ff677e743cba",
+      "workflows/review-pr-v1.0.yaml": "48dff406fce35b221f6fbf11900b6f2668d0841adfa798eba6b3ea5b63d5850d",
+      "workflows/run-skill-v1.0.yaml": "67a61954e90c88a2d3dd24bec6b5a79f11b39e39d71ee70bdf6b8db7bb4eb2f0",
+      "workflows/save-contracts-v1.0.yaml": "bf53884fa1e02a6b143218a1b5ab69db5b80ba99f0ba44369441c9bea3fab0b4",
+      "workflows/standard-design-v1.0.yaml": "ca385bd4003db8e4b277c65893a17526838b6aaf895be22e4b77e156d4028922"
+    },
+    "allowed": [
+      {
+        "id": "answer",
+        "argv": [
+          "answer",
+          "run-step-finish"
+        ],
+        "params": [
+          {
+            "name": "answer",
+            "required": true
+          }
+        ]
+      },
+      {
+        "id": "resume",
+        "argv": [
+          "resume",
+          "run-step-finish"
+        ]
+      },
+      {
+        "id": "stop",
+        "argv": [
+          "stop",
+          "run-step-finish"
+        ]
+      },
+      {
+        "id": "abandon",
+        "argv": [
+          "abandon",
+          "run-step-finish"
+        ]
+      }
+    ],
+    "graph": {
+      "nodes": [
+        {
+          "id": "claim",
+          "step": "claim",
+          "kind": "builtin",
+          "label": "claim",
+          "state": "done",
+          "badges": [
+            "claim.take"
+          ],
+          "actions": [],
+          "number": 1,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "discuss",
+          "step": "discuss",
+          "kind": "agent",
+          "label": "discuss",
+          "state": "form",
+          "role": "implementer",
+          "agent": {
+            "role": "implementer",
+            "provider": "claude",
+            "account": 1
+          },
+          "badges": [
+            "interactive"
+          ],
+          "actions": [],
+          "number": 2,
+          "card": {
+            "who": "You, with Implementer",
+            "status": "Waiting for you",
+            "tone": "waiting"
+          },
+          "main": {
+            "id": "answer",
+            "label": "Answer",
+            "short": "Answer"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        }
+      ],
+      "edges": [
+        {
+          "from": "claim",
+          "to": "discuss"
+        }
+      ]
+    },
+    "variables": [],
+    "title": "interactive-flow",
+    "display_status": "waiting",
+    "next_step": {
+      "headline": "Step discuss proposes to finish",
+      "line": "Read the agent's summary, then accept it or ask for a change. Accepting is not an approval of the contracts.",
+      "tone": "attention",
+      "main": {
+        "id": "question",
+        "label": "Review the summary",
+        "short": "Review"
+      }
+    },
+    "unavailable": {
+      "delete": "Delete becomes available once the run is completed or abandoned.",
+      "rerun": "Re-run becomes available when the run stops."
+    },
+    "has_output": false
+  }
+}

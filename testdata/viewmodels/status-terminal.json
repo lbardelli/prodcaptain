@@ -167,8 +167,8 @@
           },
           "main": {
             "id": "resume",
-            "label": "Open terminal",
-            "short": "Terminal"
+            "label": "Continue here",
+            "short": "Continue"
           },
           "unavailable": {
             "resume_from": "Only a read-only step can be re-run."
@@ -186,13 +186,13 @@
     "title": "interactive-flow",
     "display_status": "waiting",
     "next_step": {
-      "headline": "This step runs in a terminal",
-      "line": "Step 2 of 2. Open the terminal to work on discuss with the agent.",
+      "headline": "This step waits for you",
+      "line": "Step 2 of 2. Continue to work on discuss with the agent: its questions show here.",
       "tone": "attention",
       "main": {
         "id": "resume",
-        "label": "Open terminal",
-        "short": "Terminal"
+        "label": "Continue here",
+        "short": "Continue"
       }
     },
     "unavailable": {

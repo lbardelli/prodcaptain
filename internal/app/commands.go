@@ -45,7 +45,7 @@ var commands = map[string][]string{
 	"guard":       {"greenfield"},
 	"onboarding":  {"verify-approval", "check-citations"},
 	"audit-tests": {"rank", "merge", "render", "time", "publish"},
-	"internal":    {"drive", "turn-committed", "statusline-record", "watchdog"},
+	"internal":    {"drive", "turn-committed", "statusline-record", "watchdog", "ask-hook", "permission-host"},
 }
 
 // checkSubcommand refuses a command whose first argument, --json aside, is

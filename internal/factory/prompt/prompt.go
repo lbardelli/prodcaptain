@@ -47,8 +47,9 @@ const AnswersDir = "answers"
 
 // The permission classes: a role that edits files, one that only reads them
 // and answers with one JSON document, which the engine saves, and an edit
-// role that runs interactively, in a terminal with the operator, for a skill
-// whose capabilities include interactive (J10.2, ADR-009).
+// role that runs interactively with the operator, in the extension's box or
+// a terminal, for a skill whose capabilities include interactive (J10.2,
+// ADR-009, ADR-019).
 const (
 	ClassEdit        = "edit"
 	ClassReadOnly    = "read-only"

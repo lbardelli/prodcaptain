@@ -223,33 +223,31 @@ describe('the Run screen against a real run', function () {
     await shows(id, 'abandoned');
   });
 
-  it("runControls: Open terminal at an interactive step opens the CLI's terminal, from the next-step bar and the menu", async () => {
-    const step = 'interactive/implement';
-    const id = await start('project-intake', 'interactive');
-    await shows(id, 'terminal');
-    for (const place of ['main', 'controls'] as const) {
-      await pick(step);
-      const before = launches();
-      const opened = new Promise<vscode.Terminal>((resolve) => {
-        const d = vscode.window.onDidOpenTerminal((t) => {
-          d.dispose();
-          resolve(t);
-        });
-      });
-      await click(place, 'resume');
-      const terminal = await opened;
-      const options = terminal.creationOptions as vscode.TerminalOptions;
-      assert.equal(options.isTransient, true);
-      assert.deepEqual(options.shellArgs, ['resume', id, '--attach']);
-      // Closed before the step is done, the run waits there still.
-      await until(() => launches() > before, 30000, 'the agent to start in the terminal');
-      terminal.dispose();
-      await until(async () => (await status(id)).allowed.some((x) => x.id === 'resume'), 30000, 'the run to offer resume again');
-      assert.equal((await status(id)).step, step);
-      await until(async () => page.locator('.next-step .main-action[data-main="resume"]').isEnabled(), 30000, 'Open terminal to be enabled again');
+  // ADR-019: from the extension, an interactive step asks in the box on its
+  // Run screen and opens no terminal; the answer goes back to the agent,
+  // which then proposes to finish.
+  it('asks an interactive step\'s question in the box, and opens no terminal', async () => {
+    let opened = 0;
+    const d = vscode.window.onDidOpenTerminal(() => opened++);
+    try {
+      const id = await start('project-intake', 'interactive');
+      await shows(id, 'form');
+      const box = page.locator('.this-step .ask-panel[data-ask="questions"]');
+      await box.waitFor();
+      assert.equal(await box.locator('.ask-question legend').textContent(), 'Users');
+      assert.equal(await box.locator('.ask-description').first().textContent(), 'People who run it');
+      await box.locator('input[value="Operators"]').check();
+      await box.locator('[data-reply="answer"]').click();
+      const finish = page.locator('.this-step .ask-panel[data-ask="finish"]');
+      await finish.waitFor({ timeout: 30000 });
+      assert.ok((await finish.textContent())?.includes('I wrote the brief.'));
+      assert.equal((await status(id)).step, 'interactive/implement');
+      assert.equal(opened, 0, 'no terminal opened');
+      await click('controls', 'abandon');
+      await shows(id, 'abandoned');
+    } finally {
+      d.dispose();
     }
-    await click('controls', 'abandon');
-    await shows(id, 'abandoned');
   });
 
   /**

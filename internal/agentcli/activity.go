@@ -1,6 +1,9 @@
 package agentcli
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // Decode only metadata fields: content, commands, arguments and output are absent.
 type activityEvent struct {
@@ -93,4 +96,48 @@ func clampActivity(s string) string {
 		r = r[:200]
 	}
 	return string(r)
+}
+
+// DescribeActivity is what an agent is doing, in words the Run screen shows,
+// from a headless event's summary (SummarizeActivity); ok is false for an
+// event that says nothing new.
+func DescribeActivity(summary string) (string, bool) {
+	summary = strings.TrimPrefix(summary, "subagent ")
+	if name, ok := strings.CutPrefix(summary, "tool_use: "); ok {
+		switch {
+		case name == "Read" || name == "Grep" || name == "Glob" || name == "LS":
+			return "Reading the project", true
+		case name == "Edit" || name == "Write" || name == "MultiEdit" || name == "NotebookEdit":
+			return "Editing files", true
+		case name == "Bash":
+			return "Running a command", true
+		case name == "WebFetch" || name == "WebSearch":
+			return "Reading the web", true
+		case name == "Task" || name == "Agent":
+			return "Working with a subagent", true
+		case name == AskTool:
+			return "Writing a question for you", true
+		case name == "TodoWrite":
+			return "Planning its work", true
+		}
+		return "Using a tool", true
+	}
+	switch summary {
+	case "session started", "turn.started":
+		return "Starting", true
+	case "thinking", "assistant message":
+		return "Thinking", true
+	case "item.started: command_execution":
+		return "Running a command", true
+	case "item.started: file_change":
+		return "Editing files", true
+	case "item.started: web_search":
+		return "Reading the web", true
+	case "item.started: reasoning", "item.started: agent_message":
+		return "Thinking", true
+	}
+	if strings.HasPrefix(summary, "item.started: mcp_tool_call") {
+		return "Using a tool", true
+	}
+	return "", false
 }

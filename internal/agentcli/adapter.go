@@ -113,6 +113,10 @@ type BuildArgsInput struct {
 	// exactly by interactive adapters. CompletionCommand remains temporarily
 	// supported for callers compiled against the previous descriptor.
 	RunnerCommands []RunnerCommand
+	// Questions, when set, are the hooks of an interactive step's question
+	// tool, and for a headless step that asks in the box its permission host
+	// (ADR-019). Only Claude takes them.
+	Questions *Questions
 	// OutputSchema is the path of a JSON schema the headless answer must
 	// meet: Claude's --json-schema, Codex's --output-schema (read-only
 	// roles only). Empty means free text.

@@ -94,7 +94,10 @@ type Options struct {
 	// ParkInteractive parks the run at an interactive agent step, which then
 	// runs in a terminal through resume --attach (ADR-009): the detached
 	// driver sets it, as it has no terminal.
-	ParkInteractive   bool
+	ParkInteractive bool
+	// AskInBox runs an interactive agent step headless in the driver,
+	// its questions parking the run for the box (ADR-019).
+	AskInBox          bool
 	SessionIDs        map[string]string
 	SessionProfiles   map[string]string
 	CapturedVariables map[string]model.CapturedValue
@@ -648,6 +651,7 @@ func buildExecutionContext(
 		ReadOnlyDeny:             opts.ReadOnlyDeny,
 		ClaimedByOther:           opts.ClaimedByOther,
 		ParkInteractive:          opts.ParkInteractive,
+		AskInBox:                 opts.AskInBox,
 		SessionDir:               sessionDir,
 		AgentLaunch:              opts.AgentLaunch,
 		IntakeHandoffContents:    opts.IntakeHandoffContents,

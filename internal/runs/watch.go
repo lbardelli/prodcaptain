@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"prodcaptain/internal/engine/ask"
 	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/engine/interactive"
 	"prodcaptain/internal/engine/runlock"
@@ -374,8 +375,11 @@ func (w *watcher) runStamp(dir string) string {
 			lock += fmt.Sprintf("/%d-%s", pid, started)
 		}
 	}
+	// What the agent of a step that asks in the box is doing shows on the
+	// Run screen, so its change is a change of the run (ADR-019).
 	return fileStamp(filepath.Join(dir, StateFile)) + " " + lock + " " +
-		fileStamp(filepath.Join(dir, runlock.ClosedMarkerName))
+		fileStamp(filepath.Join(dir, runlock.ClosedMarkerName)) + " " +
+		fileStamp(ask.ActivityPath(dir))
 }
 
 // fileStamp names a file as it is now: its inode, modification time and

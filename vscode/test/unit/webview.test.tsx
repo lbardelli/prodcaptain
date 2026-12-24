@@ -1503,6 +1503,67 @@ describe('webview', function () {
       }
     });
 
+    // ADR-019: an interactive step's questions show in the box, each with its
+    // options, their descriptions and a free answer; a table in a question
+    // stays a table, in a region that scrolls on its own; an earlier answer
+    // can be changed; and the proposal to finish is accepted or sent back with
+    // a change. Asserts compare booleans and strings, never elements.
+    it("answers an interactive step's questions in the box, and accepts or changes its proposal to finish", () => {
+      const { m } = showRun('step-question');
+      const panel = () => m.container.querySelector('.this-step .ask-panel[data-ask="questions"]')!;
+      assert.ok(m.container.querySelector('.this-step .form-panel') === null, 'the box, not the form.ask panel');
+      assert.deepEqual(all(m, '.ask-question legend').map((l) => l.textContent), ['Journeys', 'Parts']);
+      const table = panel().querySelector('.ask-table');
+      assert.equal(table?.getAttribute('role'), 'region');
+      assert.equal(table?.getAttribute('tabindex'), '0');
+      // The question's only table, after a paragraph, is its table 1.
+      assert.equal(table?.getAttribute('aria-label'), 'Journeys: table 1');
+      assert.deepEqual(all(m, '.ask-table th').map((c) => c.textContent), ['Journey', 'Status']);
+      const both = panel().querySelector('input[value="Both"]') as HTMLInputElement;
+      const describedBy = both.getAttribute('aria-describedby') ?? '';
+      assert.equal(m.container.querySelector(`[id="${describedBy}"]`)?.textContent, 'Keep J1 and J2');
+      const button = (reply: string) => panel().querySelector(`[data-reply="${reply}"]`) as HTMLButtonElement;
+      assert.equal(button('answer').disabled, true, 'Answer waits for every question');
+      click(both);
+      assert.equal(button('answer').disabled, true, 'one question still has no answer');
+      const parts = panel().querySelector('fieldset[data-question="Which parts change?"]')!;
+      assert.equal((parts.querySelector('input[value="API"]') as HTMLInputElement).type, 'checkbox');
+      click(parts.querySelector('input[value="API"]')!);
+      typeText(parts.querySelector('textarea') as HTMLTextAreaElement, 'the docs');
+      // Go back: change the answer given to an earlier question.
+      click(panel().querySelector('[data-change="Who uses it?"]')!);
+      typeText(panel().querySelector('[data-earlier="Who uses it?"] textarea') as HTMLTextAreaElement, 'Auditors');
+      assert.equal(button('answer').disabled, false);
+      click(button('answer'));
+      const sent = actions(m);
+      assert.equal(sent.length, 1);
+      assert.deepEqual(JSON.parse(sent[0].params!.answer), {
+        action: 'answer',
+        answers: { 'Which journeys stay?\n\n| Journey | Status |\n|---|---|\n| J1 | built |\n| J2 | planned |': 'Both', 'Which parts change?': 'API, the docs' },
+        revised: { 'Who uses it?': 'Auditors' },
+      });
+      assert.deepEqual(spawned(sent[0]).slice(0, 4), ['answer', 'run-step-question', '--json', '--']);
+
+      const finish = showRun('step-finish');
+      const f = () => finish.m.container.querySelector('.this-step .ask-panel[data-ask="finish"]')!;
+      assert.equal(f().textContent?.includes('I wrote the assessment in docs/assessment.md.'), true, 'the summary shows');
+      assert.equal(f().textContent?.includes('not an approval'), true, 'accepting says it is no approval');
+      const fb = (reply: string) => f().querySelector(`[data-reply="${reply}"]`) as HTMLButtonElement;
+      assert.equal(fb('change').disabled, true, 'a change needs its text');
+      typeText(f().querySelector('#ask-change') as HTMLTextAreaElement, 'Name the risks.');
+      click(fb('change'));
+      assert.deepEqual(JSON.parse(actions(finish.m)[0].params!.answer), { action: 'change', text: 'Name the risks.' });
+      deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(finish.m) });
+      // A changed earlier answer reaches the agent only with a change: Accept waits.
+      click(f().querySelector('[data-change="Who uses it?"]')!);
+      typeText(f().querySelector('[data-earlier="Who uses it?"] textarea') as HTMLTextAreaElement, 'Auditors');
+      assert.equal(fb('accept').disabled, true, 'accept would drop the new answer');
+      click(f().querySelector('[data-earlier="Who uses it?"] button')!);
+      assert.equal(fb('accept').disabled, false);
+      click(fb('accept'));
+      assert.deepEqual(JSON.parse(actions(finish.m).pop()!.params!.answer), { action: 'accept' });
+    });
+
     it('resumes on another role, provider, model or account with only the values given, from More actions', () => {
       const { m } = showRun('stopped');
       assert.ok(m.container.querySelector('.resume-with') === null, 'closed until asked for');
