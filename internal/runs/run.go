@@ -288,10 +288,8 @@ type Workflow struct {
 	Prerequisites []string      `json:"prerequisites"`
 }
 
-// Workflows lists the workflows in content a run can start, by name: the
-// latest version of each, leaving out the hidden ones, which only another
-// workflow runs.
-func Workflows(content fs.FS) ([]Workflow, error) {
+// workflowFiles are the names of the workflow files content ships.
+func workflowFiles(content fs.FS) ([]string, error) {
 	entries, err := fs.ReadDir(content, "workflows")
 	if err != nil {
 		return nil, fmt.Errorf("read the shipped workflows: %w", err)
@@ -301,6 +299,33 @@ func Workflows(content fs.FS) ([]Workflow, error) {
 		if !e.IsDir() && (strings.HasSuffix(e.Name(), ".yaml") || strings.HasSuffix(e.Name(), ".yml")) {
 			files = append(files, e.Name())
 		}
+	}
+	return files, nil
+}
+
+// Ships reports whether content ships the workflow name, hidden or not, as
+// a next action may name one that only a screen starts, such as
+// approve-contracts.
+func Ships(content fs.FS, name string) bool {
+	files, err := workflowFiles(content)
+	if err != nil {
+		return false
+	}
+	for _, g := range workflowcatalog.Build(files).Groups {
+		if g.CanonicalName == name && g.Err == nil && g.Selected != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// Workflows lists the workflows in content a run can start, by name: the
+// latest version of each, leaving out the hidden ones, which only another
+// workflow runs.
+func Workflows(content fs.FS) ([]Workflow, error) {
+	files, err := workflowFiles(content)
+	if err != nil {
+		return nil, err
 	}
 	list := []Workflow{}
 	for _, g := range workflowcatalog.Build(files).Groups {

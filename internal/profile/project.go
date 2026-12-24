@@ -35,6 +35,10 @@ type Project struct {
 	AllowedPaths, DenyPaths []string
 	RequireContractApproval bool
 	Docs                    []Doc
+	// ContractsProject is the id of the profile that holds this project's
+	// contract documents (context.contracts_project, #182), "" when the
+	// project holds its own.
+	ContractsProject string
 	// PlansDir ends with a slash.
 	PlansDir string
 }
@@ -48,8 +52,9 @@ func (p *Profile) Project() (Project, error) {
 		DenyPaths               []string `json:"deny_paths"`
 		RequireContractApproval bool     `json:"require_contract_approval"`
 		Context                 struct {
-			Docs     []Doc  `json:"docs"`
-			PlansDir string `json:"plans_dir"`
+			Docs             []Doc  `json:"docs"`
+			PlansDir         string `json:"plans_dir"`
+			ContractsProject string `json:"contracts_project"`
 		} `json:"context"`
 	}
 	if err := json.Unmarshal(p.Doc, &shape); err != nil {
@@ -58,7 +63,8 @@ func (p *Profile) Project() (Project, error) {
 	pr := Project{
 		Lifecycle: shape.Lifecycle, AllowedPaths: shape.AllowedPaths, DenyPaths: shape.DenyPaths,
 		RequireContractApproval: shape.RequireContractApproval, Docs: shape.Context.Docs,
-		PlansDir: strings.TrimRight(shape.Context.PlansDir, "/") + "/",
+		ContractsProject: shape.Context.ContractsProject,
+		PlansDir:         strings.TrimRight(shape.Context.PlansDir, "/") + "/",
 	}
 	if pr.Lifecycle == "" {
 		pr.Lifecycle = LifecycleActive

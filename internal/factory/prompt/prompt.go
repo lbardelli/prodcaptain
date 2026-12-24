@@ -231,6 +231,11 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 	if b.profileJSON, b.docs, b.checks, err = profileParts(prof, in.ProjectRoot); err != nil {
 		return steps.Result{}, err
 	}
+	linked, err := linkedDocs(homeOf(in.RunDir), prof)
+	if err != nil {
+		return steps.Result{Outcome: steps.Failed(err.Error(), "correct context.contracts_project in "+prof.Path+", then `prodcaptain resume "+run.ID+"`")}, nil
+	}
+	b.docs = append(b.docs, linked...)
 	if len(b.checks) > 0 && !readOnly {
 		b.checkCommand = CheckCommand(ctx, pin.Provider)
 	}
@@ -461,9 +466,39 @@ func sha(data []byte) string {
 }
 
 // contractDoc is one contract document of the profile, and whether it exists.
+// project and worktree name the project that holds it, when it is another
+// one (#182): ref is then its path there.
 type contractDoc struct {
-	role, ref string
-	present   bool
+	role, ref         string
+	present           bool
+	project, worktree string
+}
+
+// linkedDocs are the contract documents of the project that holds the
+// contracts of p, when p's context.contracts_project names one (#182): the
+// agent reads them there, and changes none.
+func linkedDocs(home string, p *profile.Profile) ([]contractDoc, error) {
+	pr, err := p.Project()
+	if err != nil {
+		return nil, err
+	}
+	if pr.ContractsProject == "" {
+		return nil, nil
+	}
+	h, err := profile.Contracts(home, p, pr)
+	if err != nil {
+		return nil, err
+	}
+	var docs []contractDoc
+	for _, d := range h.Project.Docs {
+		ref := d.Path
+		if d.Section != "" {
+			ref += "#" + d.Section
+		}
+		_, statErr := os.Stat(filepath.Join(h.Worktree(), filepath.FromSlash(d.Path)))
+		docs = append(docs, contractDoc{role: d.Role, ref: ref, present: statErr == nil, project: h.ID(), worktree: h.Worktree()})
+	}
+	return docs, nil
 }
 
 // profileParts are what the block takes from the profile: its document,
@@ -693,6 +728,10 @@ func (b block) String() string {
 		state := "missing"
 		if d.present {
 			state = "present"
+		}
+		if d.project != "" {
+			p("- %s `%s`: %s, in the ProdCaptain project %s at %s, which holds this project's contracts: read it there; only a run of that project changes it", d.role, d.ref, state, d.project, d.worktree)
+			continue
 		}
 		p("- %s `%s`: %s", d.role, d.ref, state)
 	}

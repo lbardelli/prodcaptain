@@ -84,6 +84,9 @@ type GateDoc struct {
 //
 // Captures: manifest, sha256 and git_sha.
 func (r *run) gate(ctx context.Context) (steps.Result, error) {
+	if err := r.local(); err != nil {
+		return steps.Result{}, err
+	}
 	manifest, ok := localPath(r.in.With["manifest"])
 	if !ok {
 		return steps.Result{}, fmt.Errorf("with.manifest %q must be a path inside the worktree", r.in.With["manifest"])

@@ -790,11 +790,18 @@ func (c *checker) profile(n node, format profileFormat) {
 
 	context := n.at("context")
 	if !c.only(context, "docs", "rules", "canonical_docs", "plans_dir", "research_dir",
-		"architecture_dir", "skill_notes") {
+		"architecture_dir", "skill_notes", "contracts_project") {
 		return
 	}
+	// The project whose profile holds this project's contract documents
+	// (#182), by its id.
+	opt(context, "contracts_project", func(v node) { c.match(slug, v) })
 	docs := context.at("docs")
 	c.array(docs)
+	// The contracts are that project's, so none is mapped here (ADR-018).
+	if context.has("contracts_project") && len(docs.items()) > 0 {
+		c.fail(context.at("contracts_project"), "takes the contracts from another project, so context.docs must be empty: empty context.docs, or remove context.contracts_project")
+	}
 	for _, doc := range docs.items() {
 		c.only(doc, "role", "path", "section")
 		c.oneOf(doc.at("role"), docRoles...)

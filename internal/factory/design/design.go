@@ -346,6 +346,12 @@ func (r *run) start() (steps.Result, error) {
 	if found && s.Entry != entry {
 		return steps.Result{}, fmt.Errorf("the design record is for entry %s, not %s", s.Entry, entry)
 	}
+	if o, err := r.linked(); err != nil || o != nil {
+		if err != nil {
+			return steps.Result{}, err
+		}
+		return *o, nil
+	}
 	if !found {
 		if s, err = r.newState(entry, want); err != nil {
 			return steps.Result{}, err
@@ -416,6 +422,47 @@ func (r *run) free(base, ext string) string {
 		rel = base + "-" + strconv.Itoa(n) + ext
 	}
 	return rel
+}
+
+// linked is the outcome that parks a design whose project takes its contract
+// documents from another project (#182): the contract-doc update and the
+// contracts gate change and approve them, which only a run of that project
+// does, so the design is planned there. Nil when the project holds its own.
+func (r *run) linked() (*steps.Result, error) {
+	home, err := profile.Home(r.getenv)
+	if err != nil {
+		return nil, err
+	}
+	src, err := contract.SourceOf(home, r.profile, r.project)
+	if err != nil {
+		return &steps.Result{Outcome: steps.Failed(err.Error(), "correct the profile "+r.profile.Path+", then `prodcaptain resume "+r.in.RunID()+"`")}, nil
+	}
+	if !src.Linked() {
+		return nil, nil
+	}
+	a, err := PlanThere(src, r.profile.ID, r.in.RunDir)
+	if err != nil {
+		return nil, err
+	}
+	reason := "the design changes the contract documents, which are " + src.Where() + ", and only a run of that project changes them"
+	next := "plan the feature in " + src.ID() + " from this run's goal: " + a.Command() + "; then end this run with `prodcaptain abandon " + r.in.RunID() + "`"
+	return &steps.Result{Outcome: steps.Blocked(reason, next), Output: contract.SetupPark{ContractSetup: &a}}, nil
+}
+
+// PlanThere is Plan it in <holder>: Feature intake in src's project, which
+// holds the contracts of project, with the goal of the feature-intake run in
+// runDir (intake.Goal), so it isn't typed again there (#182).
+func PlanThere(src contract.Source, project, runDir string) (contract.SetupAction, error) {
+	goal, err := intake.Goal(runDir)
+	if err != nil {
+		return contract.SetupAction{}, err
+	}
+	values := map[string]string{}
+	if goal != "" {
+		values["goal"] = goal
+	}
+	return contract.SetupAction{Label: "Plan it in " + src.ID(), Workflow: "feature-intake", Values: values, Project: src.ID(), Worktree: src.Worktree(), Linked: true,
+		Why: "The contracts of " + project + " are " + src.Where() + ": a design that changes them is planned there, from this run's goal."}, nil
 }
 
 // started is design.start's result for the record s.

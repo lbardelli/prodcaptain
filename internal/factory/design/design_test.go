@@ -172,6 +172,61 @@ func TestStandardPathSkipsSolutionArchitecture(t *testing.T) {
 	g.errs(t, StartName, []string{"entry", EntryArchitecture}, "the intake followed the standard_design path, not architecture")
 }
 
+// #182: in a project whose profile links the project that holds its
+// contracts, the design parks blocked at its start, before any agent step:
+// only a run of that project changes them. Its action plans the feature
+// there, from this run's brief, and ending this run.
+func TestDesignStartParksInALinkedProject(t *testing.T) {
+	t.Parallel()
+	f := setup(t, intake.PathStandardDesign)
+	design := t.TempDir()
+	writeFile(t, filepath.Join(f.home, "projects", "design.json"), `{"version": 1, "id": "design", "worktree": "`+design+`", "lifecycle": "active",
+  "context": {"docs": [{"role": "architecture", "path": "docs/architecture.md"}]}, "github": {"repo": "o/design", "base_branch": "main"}}`)
+	w, _ := json.Marshal(f.worktree)
+	writeFile(t, filepath.Join(f.home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
+  "context": {"docs": [], "contracts_project": "design", "plans_dir": "docs/plans", "research_dir": "docs/research"},
+  "github": {"repo": "o/r", "base_branch": "main"},
+  "checks": [{"id": "go-test", "command": "true", "required": true, "timeout_s": 60}]}`)
+	// The goal goes with the action, quoted as one word where the operator
+	// pastes it (R1-2): from a goal, the goal; from an issue, the issue by
+	// its repository, which names it in design too.
+	const goal = "Let operators export the summary, as JSON"
+	run, _ := json.Marshal(runs.Run{ID: "run-1", Workflow: "feature-intake", Project: "demo", Worktree: f.worktree, Params: map[string]string{"goal": goal}})
+	writeFile(t, filepath.Join(f.runDir, runs.RunFile), string(run))
+	park := func() (steps.Result, contract.SetupPark) {
+		t.Helper()
+		res, err := f.run(t, StartName, "entry", EntryStandard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "only a run of that project changes them") ||
+			!strings.Contains(res.Outcome.Next, "prodcaptain abandon run-1") || !strings.Contains(res.Outcome.Next, "in "+design) {
+			t.Fatalf("design.start: %+v; want blocked, planning it in design and ending this run", res.Outcome)
+		}
+		p, ok := res.Output.(contract.SetupPark)
+		if !ok || p.ContractSetup == nil || p.ContractSetup.Workflow != "feature-intake" || p.ContractSetup.Project != "design" || p.ContractSetup.Worktree != design {
+			t.Fatalf("output %#v; want Feature intake in design", res.Output)
+		}
+		return res, p
+	}
+	res, p := park()
+	if got := p.ContractSetup.Values["goal"]; got != goal {
+		t.Errorf("Plan it in design carries goal %q; want the run's goal %q", got, goal)
+	}
+	if !strings.Contains(res.Outcome.Next, "prodcaptain run feature-intake 'goal="+goal+"'") {
+		t.Errorf("next %q; want the goal quoted as one shell word", res.Outcome.Next)
+	}
+
+	ref := "o/r#7"
+	state, _ := json.Marshal(intake.State{V: 1, Source: intake.Source{Kind: "issue", Ref: &ref, Number: 7, URL: "https://github.com/o/r/issues/7"}, Preset: intake.PathAuto,
+		Slug: "export-summary", Brief: "docs/plans/export-summary.brief.json", Written: map[string]string{}, Research: []string{"docs/research/r1.md"}, Path: intake.PathStandardDesign})
+	writeFile(t, filepath.Join(f.runDir, intake.Dir, intake.StateFile), string(state))
+	writeFile(t, filepath.Join(f.runDir, intake.Dir, intake.IssueFile), `{"repo": "o/r", "number": 7, "title": "Export the summary", "url": "https://github.com/o/r/issues/7", "state": "OPEN", "body": "", "comments": []}`)
+	if _, p = park(); p.ContractSetup.Values["goal"] != "o/r#7: Export the summary (https://github.com/o/r/issues/7)" || p.ContractSetup.Values["issue"] != "" {
+		t.Errorf("from an issue, Plan it in design carries %v; want the goal o/r#7 with its title, and no issue number", p.ContractSetup.Values)
+	}
+}
+
 // J2.5: the research pass runs before the contract-doc update, reads the
 // brief and the intake loop's research, and writes the one document the
 // contract-doc update then reads. The manifest allows both research

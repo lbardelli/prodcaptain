@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"prodcaptain"
+	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/guard"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/gitx/gittest"
@@ -56,6 +60,15 @@ func newFixture(t *testing.T, lifecycle string, docs map[string]string) fixture 
 	writeFile(t, filepath.Join(home, "projects", "demo.json"), fmt.Sprintf(demoProfile, worktree, lifecycle))
 	run, _ := json.Marshal(runs.Run{ID: "run-1", Workflow: "onboard-project", Project: "demo", Worktree: worktree})
 	writeFile(t, filepath.Join(f.runDir, runs.RunFile), string(run))
+	// The schemas the run's snapshot holds, as onboarding.finish reads the
+	// contracts' approvals with them (#182).
+	for _, name := range []string{"approval", "contract-manifest"} {
+		data, err := fs.ReadFile(prodcaptain.Content, "schemas/"+name+".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(f.runDir, stateio.SnapshotDir, "schemas", name+".json"), string(data))
+	}
 	f.o = Onboarding{Env: append(gittest.Env(os.Environ()), "PRODCAPTAIN_HOME="+home, f.gh.Env())}
 	return f
 }
@@ -253,8 +266,13 @@ func TestOnboardReassessActiveProfile(t *testing.T) {
 		values, _ := json.Marshal(a.Values)
 		got = append(got, a.ID+" "+a.Workflow+" "+string(values))
 	}
+	// None of the contract documents is approved: their review follows the
+	// chosen issue, and Feature intake, which needs them, is marked so
+	// (#182).
+	const review = `contracts approve-contracts {"documents":"docs/brief.md,docs/journeys.md,docs/architecture.md,docs/system-design.md,docs/adr/ADR-001-go.md"}`
 	wantActions := []string{
 		`handoff develop-issue {"issue":"12"}`,
+		review,
 		`doc-triage doc-triage {}`,
 		`contract-change-1 feature-intake {"goal":"Approve the technology set: Go 1.26 and SQLite"}`,
 		`contract-change-2 feature-intake {"goal":"Add a journey for exports"}`,
@@ -262,9 +280,18 @@ func TestOnboardReassessActiveProfile(t *testing.T) {
 	if !slices.Equal(got, wantActions) {
 		t.Errorf("next actions:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(wantActions, "\n"))
 	}
-	if !n.Reassess || !strings.Contains(n.Actions[0].Why, "Export as CSV") || !strings.Contains(n.Actions[1].Why, "docs/architecture.md, README.md") ||
-		!strings.Contains(n.Actions[2].Why, "technology set") {
+	if !n.Reassess || !strings.Contains(n.Actions[0].Why, "Export as CSV") || !strings.Contains(n.Actions[1].Why, "5 contract documents need approval") ||
+		!strings.Contains(n.Actions[2].Why, "docs/architecture.md, README.md") || !strings.Contains(n.Actions[3].Why, "technology set") {
 		t.Errorf("next = %+v; want why each action is there", n)
+	}
+	var states []string
+	for _, c := range n.Contracts {
+		states = append(states, fmt.Sprintf("%s %s %s drafted=%t", c.Role, c.Path, c.State, c.Drafted))
+	}
+	if want := []string{"brief docs/brief.md not_approved drafted=false", "user_journey docs/journeys.md not_approved drafted=false",
+		"architecture docs/architecture.md not_approved drafted=false", "system_design docs/system-design.md not_approved drafted=true",
+		"adr_dir docs/adr/ADR-001-go.md not_approved drafted=false"}; !slices.Equal(states, want) {
+		t.Errorf("the run's contracts:\n%s\nwant:\n%s", strings.Join(states, "\n"), strings.Join(want, "\n"))
 	}
 	if after := readFile(t, profileFile); after != before {
 		t.Errorf("the reassessment changed the profile:\n%s\nwant it kept as it was:\n%s", after, before)
@@ -328,8 +355,12 @@ func TestReassessEditsNoContractDoc(t *testing.T) {
 		gittest.Git(t, f.worktree, "restore", "--source="+base, "--", edit.path)
 	}
 	f.ok(t, UnchangedName)
-	if fin := f.ok(t, FinishName); fin["action"] != FeatureIntake {
-		t.Errorf("finish = %v; want the goal, opening Feature intake", fin)
+	// The goal opens Feature intake, which needs the contracts approved:
+	// none is, so reviewing them comes first (#182).
+	fin := f.ok(t, FinishName)
+	n, _, _ := ReadNext(f.runDir)
+	if fin["action"] != "approve-contracts" || len(n.Actions) != 2 || n.Actions[1].Workflow != FeatureIntake {
+		t.Errorf("finish = %v, next %+v; want the contracts' review, then the goal, opening Feature intake", fin, n.Actions)
 	}
 	if out := gittest.Git(t, f.worktree, "status", "--porcelain"); out != "" {
 		t.Errorf("the reassessment left changes:\n%s", out)
@@ -668,8 +699,154 @@ func TestOnboardingHandoff(t *testing.T) {
 	}
 	f.handoff(t, `{"choice": {"kind": "goal", "goal": "Export\nsummaries  as CSV"}}`)
 	f.ok(t, FinishName)
+	// No contract document exists yet: setting them up comes before the
+	// goal, which needs them (#182).
 	n, _, _ := ReadNext(f.runDir)
-	if len(n.Actions) != 1 || n.Actions[0].Workflow != FeatureIntake || n.Actions[0].Values["goal"] != "Export summaries as CSV" || n.Reassess {
-		t.Errorf("next = %+v; want only Feature intake, prefilled with the goal on one line", n)
+	if len(n.Actions) != 2 || n.Actions[0].ID != ContractsID || n.Actions[0].Workflow != "onboard-project" ||
+		n.Actions[1].Workflow != FeatureIntake || n.Actions[1].Values["goal"] != "Export summaries as CSV" || n.Reassess {
+		t.Errorf("next = %+v; want Set up contracts, then Feature intake, prefilled with the goal on one line", n)
+	}
+}
+
+// noContractsProfile is demo's profile, active, mapping no contract
+// documents and naming no project that holds them (#182).
+const noContractsProfile = `{"version": 1, "id": "demo", "worktree": %q, "lifecycle": "active", "context": {"docs": []},
+  "github": {"repo": "o/r", "base_branch": "main"},
+  "checks": [{"id": "test", "command": "go test ./...", "required": true, "timeout_s": 60}]}`
+
+// setup writes the contract setup the assessment records.
+func (f fixture) setup(t *testing.T, text string) {
+	t.Helper()
+	writeFile(t, filepath.Join(f.worktree, ".prodcaptain", "runs", "run-1", Dir, SetupFile), text)
+}
+
+// J1b.6, #182: onboarding an active profile that maps no contract documents
+// lists the existing profiles for the assessment, which has the operator
+// choose the contract setup, and onboarding.contracts applies it: create maps
+// the usual documents and the roadmap, every one drafted by the run and
+// approved at its gate; map maps the project's own documents, drafting only
+// a missing one, the gate approving them; link names the project that holds
+// them, and the run drafts and approves none, its first next action opening
+// in that project. A setup it refuses says what to correct, and passes once
+// corrected.
+func TestOnboardingContractSetup(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, setup string
+		mapped      []string
+		steps       string // brief, journeys, contracts, gate
+	}{
+		{"create", `{"choice": "create"}`,
+			[]string{"brief docs/brief.md", "user_journey docs/journeys.md", "architecture docs/architecture.md", "adr_dir docs/adr/", "roadmap docs/roadmap.md"}, "true true true true"},
+		{"map", `{"choice": "map", "docs": [{"role": "architecture", "path": "docs/architecture.md"}, {"role": "brief", "path": "docs/product.md"}]}`,
+			[]string{"architecture docs/architecture.md", "brief docs/product.md"}, "true false false true"},
+		{"link", `{"choice": "link", "project": "design"}`, nil, "false false false false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, "active", map[string]string{"docs/architecture.md": "# Architecture\n"})
+			design := t.TempDir()
+			// demo lists design's repository, so design is named first,
+			// before chained, which sorts ahead of it.
+			demo := strings.Replace(fmt.Sprintf(noContractsProfile, f.worktree), `"base_branch": "main"`, `"base_branch": "main", "repos": [{"repo": "o/design"}]`, 1)
+			writeFile(t, filepath.Join(f.home, "projects", "demo.json"), demo)
+			writeFile(t, filepath.Join(f.home, "projects", "design.json"), fmt.Sprintf(`{"version": 1, "id": "design", "worktree": %q, "lifecycle": "active",
+  "context": {"docs": [{"role": "architecture", "path": "docs/architecture.md"}]}, "github": {"repo": "o/design", "base_branch": "main"}}`, design))
+			writeFile(t, filepath.Join(f.home, "projects", "chained.json"), fmt.Sprintf(`{"version": 1, "id": "chained", "worktree": %q, "lifecycle": "active",
+  "context": {"docs": [], "contracts_project": "design"}, "github": {"repo": "o/other", "base_branch": "main"}}`, t.TempDir()))
+
+			c := f.ok(t, StartName)
+			if c["gate_step"] != "false" || c["contracts_step"] != "false" || !strings.Contains(c["assess_args"], "have the operator choose the contract setup") ||
+				!strings.Contains(c["assess_inputs"], ProfilesFile) {
+				t.Errorf("start captured %v; want no drafts yet, and the assessment asked for the setup, with the profiles", c)
+			}
+			profiles := readFile(t, filepath.Join(f.worktree, ".prodcaptain", "runs", "run-1", Dir, ProfilesFile))
+			var rows []string
+			for _, l := range strings.Split(profiles, "\n") {
+				if strings.HasPrefix(l, "| ") && !strings.HasPrefix(l, "| Profile |") && !strings.HasPrefix(l, "| --- |") {
+					rows = append(rows, l)
+				}
+			}
+			if len(rows) != 2 || !strings.HasPrefix(rows[0], "| design | o/design |") || !strings.HasSuffix(rows[0], "| listed under github.repos of demo |") ||
+				!strings.HasPrefix(rows[1], "| chained | o/other |") || strings.HasSuffix(rows[1], "of demo |") {
+				t.Errorf("the profiles listed:\n%s\nwant design first, related, then chained, and no row for demo", profiles)
+			}
+
+			// Refused setups, each with what to correct.
+			f.failed(t, ContractsName, "there is no contract setup", "write the operator's choice")
+			for setup, says := range map[string]string{
+				`{"choice": "copy"}`:                                                "correct",
+				`{"choice": "link", "project": "demo"}`:                             "to itself",
+				`{"choice": "link", "project": "nowhere"}`:                          "has no profile here",
+				`{"choice": "link", "project": "chained"}`:                          "link design, which holds them",
+				`{"choice": "map", "docs": [{"role": "brief", "path": "../x.md"}]}`: "not a path in the worktree",
+			} {
+				f.setup(t, setup)
+				f.failed(t, ContractsName, says)
+			}
+			if after := readFile(t, filepath.Join(f.home, "projects", "demo.json")); after != demo {
+				t.Errorf("a refused setup changed the profile:\n%s", after)
+			}
+
+			f.setup(t, tc.setup)
+			got := f.ok(t, ContractsName)
+			if steps := strings.Join([]string{got["brief_step"], got["journeys_step"], got["contracts_step"], got["gate_step"]}, " "); steps != tc.steps {
+				t.Errorf("after %s, brief, journeys, contracts and gate steps = %s; want %s", tc.name, steps, tc.steps)
+			}
+			p, err := profile.Load(f.home, "demo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pr, _ := p.Project()
+			var mapped []string
+			for _, d := range pr.Docs {
+				mapped = append(mapped, d.Role+" "+d.Path)
+			}
+			if !slices.Equal(mapped, tc.mapped) || (pr.ContractsProject == "design") != (tc.name == "link") {
+				t.Errorf("the profile maps %v, links %q; want %v", mapped, pr.ContractsProject, tc.mapped)
+			}
+			// Applied once: a resume through the step changes nothing.
+			before := readFile(t, filepath.Join(f.home, "projects", "demo.json"))
+			if again := f.ok(t, ContractsName); again["gate_step"] != got["gate_step"] || readFile(t, filepath.Join(f.home, "projects", "demo.json")) != before {
+				t.Errorf("onboarding.contracts again: %v; want the same captures and profile", again)
+			}
+
+			if tc.name != "link" {
+				return
+			}
+			f.handoff(t, `{"choice": {"kind": "goal", "goal": "Export summaries"}}`)
+			f.ok(t, FinishName)
+			n, _, _ := ReadNext(f.runDir)
+			if len(n.Actions) != 2 || n.Actions[0].ID != ContractsID || n.Actions[0].Project != "design" || n.Actions[0].Worktree != design ||
+				n.ContractsProject != "design" || n.Actions[1].Workflow != FeatureIntake {
+				t.Errorf("next = %+v; want the contracts set up in design first, then the goal", n)
+			}
+
+			// J1b.8 (R4-2): design holds an architecture that isn't approved.
+			// An issue that cites it is never offered first: no gate of this
+			// run approves design's documents, so their review in design is.
+			gittest.Git(t, design, "init", "-q")
+			writeFile(t, filepath.Join(design, "docs", "architecture.md"), "# Architecture\n")
+			gittest.Git(t, design, "add", "docs")
+			gittest.Git(t, design, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "contracts")
+			f.gh.On(t, "issue view 12 --repo o/r", ghtest.Reply{Stdout: `{"number":12,"title":"Export as CSV","state":"OPEN"}`})
+			f.handoff(t, `{"choice": {"kind": "issue", "issue": 12}}`)
+			for _, tc := range []struct {
+				cited string
+				first string
+			}{
+				{`[]`, DevelopIssue},
+				{`["docs/architecture.md"]`, contract.ApproveWorkflow},
+			} {
+				// As the hand-off's contract.check left it.
+				writeFile(t, filepath.Join(f.runDir, contract.CheckFile), `{"v": 1, "checked_at": "2026-12-24T00:00:00Z", "contract": null, "contract_refs": [], "blocked": null, "linked": `+tc.cited+`}`)
+				f.ok(t, FinishName)
+				n, _, _ := ReadNext(f.runDir)
+				if len(n.Actions) < 2 || n.Actions[0].Workflow != tc.first || n.Actions[0].Workflow == contract.ApproveWorkflow &&
+					(n.Actions[0].Worktree != design || !strings.Contains(n.Actions[0].Why, "Develop issue follows once they are approved there")) {
+					t.Errorf("cited in design %s: next = %+v; want %s first", tc.cited, n.Actions, tc.first)
+				}
+			}
+		})
 	}
 }

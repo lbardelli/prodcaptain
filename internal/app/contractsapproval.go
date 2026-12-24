@@ -27,12 +27,20 @@ type journeyMain struct {
 	Params map[string]string `json:"params,omitempty"`
 	RunID  string            `json:"run_id,omitempty"`
 	Screen string            `json:"screen,omitempty"`
+	// Workflow is the workflow journeySetup opens on Start a run, prefilled
+	// with Params; Project and Worktree name the project it opens in, when it
+	// isn't this one, and Why says why (#182).
+	Workflow string `json:"workflow,omitempty"`
+	Project  string `json:"project,omitempty"`
+	Worktree string `json:"worktree,omitempty"`
+	Why      string `json:"why,omitempty"`
 }
 
-// The ids of the approval actions.
+// The ids of the approval actions, and of the contract setup (#182).
 const (
 	journeyReview   = "review"
 	journeyOpenGate = "open_gate"
+	journeySetup    = "setup"
 )
 
 // reviewOf is the action that reviews and approves docs: an
@@ -118,8 +126,9 @@ func leadOf(info runs.Info, docs []string, all []runs.Info) *runs.Info {
 // refuseApproveContracts refuses `prodcaptain run approve-contracts` in the
 // cases the app doesn't offer it, each with the next action (J9.7, J11): a
 // project being set up; both documents= and for=; a document that isn't one
-// of the project's contract documents; for= a run that isn't this project's
-// or isn't blocked on approvals; a document a run already approves
+// of the project's contract documents; for= a run that is neither this
+// project's nor one of a project whose contracts it holds (#182), or isn't
+// blocked on approvals; a document a run already approves
 // (contract.ApprovalRunFor, among the runs Home lists, whatever the lifecycle); and
 // documents approved at their current revision, or whose approval can't be
 // read. replaces is the run a rerun replaces, which the rerun abandons, so it
@@ -145,7 +154,15 @@ func (a *app) refuseApproveContracts(home string, p *profile.Profile, params map
 		}
 	}
 	given, blocked := strings.TrimSpace(params["documents"]), strings.TrimSpace(params["for"])
-	docs := a.contractDocs(home, p, pr)
+	src, docs, err := a.contractSource(home, p, pr)
+	if err != nil {
+		return refuse("correct context.contracts_project in "+p.Path, "%v", err)
+	}
+	if src.Linked() {
+		// Only a run of the project that holds them approves them (#182).
+		return refuse("open project "+src.ID()+" at "+src.Worktree()+" and run `prodcaptain run "+approveContracts+"` there",
+			"the contract documents of %s are those of project %s", p.ID, src.ID())
+	}
 	state := func(path string) (contract.Doc, bool) {
 		i := slices.IndexFunc(docs, func(d contract.Doc) bool { return d.Path == path })
 		if i < 0 {
@@ -168,12 +185,19 @@ func (a *app) refuseApproveContracts(home string, p *profile.Profile, params map
 			chosen = append(chosen, d)
 		}
 	case blocked != "":
-		i := slices.IndexFunc(mine, func(r runs.Info) bool { return r.ID == blocked })
-		if i < 0 {
+		// A run of this project, or of one whose contracts it holds (#182).
+		var r runs.Info
+		if i := slices.IndexFunc(mine, func(r runs.Info) bool { return r.ID == blocked }); i >= 0 {
+			r = mine[i]
+		} else if i := slices.IndexFunc(all, func(r runs.Info) bool { return r.ID == blocked && r.Project != p.ID }); i >= 0 {
+			r = all[i]
+		} else {
 			return refuse("prodcaptain runs", "run %s is not a run of this project", blocked)
 		}
-		r := mine[i]
-		recorded := contract.Approvable(r.Park)
+		recorded, err := contract.BlockedOn(home, p.ID, r)
+		if err != nil {
+			return refuse("prodcaptain runs", "%v", err)
+		}
 		if r.Status != string(model.ParkBlocked) || len(recorded) == 0 {
 			return refuse("prodcaptain status "+blocked, "run %s is %s, not blocked on contract approvals", blocked, r.Status)
 		}

@@ -4,10 +4,10 @@
 // action it can send is one a view model listed, or a config set of a key
 // the config view gave.
 import type { Connection, PanelMessage } from '../src/panel';
-import type { BulkAction, HostCommand, Route } from '../src/router';
+import type { BulkAction, HostCommand, Route, StartRoute } from '../src/router';
 import type { Envelope } from '../src/runner';
 
-export type { BulkAction, Connection, Envelope, HostCommand, PanelMessage, Route };
+export type { BulkAction, Connection, Envelope, HostCommand, PanelMessage, Route, StartRoute };
 
 /** What the webview posts to the shim, which checks it against its router. */
 export type WebviewMessage =
@@ -22,6 +22,11 @@ export type WebviewMessage =
   | { type: 'open-doc'; runId: string; path: string }
   /** Opens a contract document the Contracts screen lists, in the editor (J11.1). */
   | { type: 'open-contract'; path: string }
+  /**
+   * Opens the project that holds this project's contracts, in a window of its
+   * own, on Start a run prefilled with start when given (issue 182).
+   */
+  | { type: 'open-project'; worktree: string; start?: StartRoute }
   /** One of the shim's own commands, which are not CLI commands. */
   | { type: 'host'; command: HostCommand }
   /** The sidebar's action on several selected runs (J5.9). */
@@ -120,14 +125,19 @@ export interface Journey {
  * gate run_id already waits at, on screen.
  */
 export interface JourneyMain {
-  id: 'review' | 'open_gate';
+  id: 'review' | 'open_gate' | 'setup';
   label: string;
-  /** review: the command, with its params (the documents it approves). */
+  /** review: the command, with its params (the documents it approves). setup: the values Start a run is prefilled with. */
   argv?: string[];
   params?: Record<string, string>;
   /** open_gate: the run whose gate approves the document, and the screen that shows it. */
   run_id?: string;
   screen?: GateScreen;
+  /** setup: the workflow Start a run opens on, the project it opens in when it isn't this one, and why. */
+  workflow?: string;
+  project?: string;
+  worktree?: string;
+  why?: string;
 }
 
 /** The screen that shows a run's contracts gate: Journeys or Contracts for an approve-contracts run, else its own. */
@@ -136,6 +146,9 @@ export type GateScreen = 'journeys' | 'contracts' | 'run';
 /** The journeys of the project's user_journey document, as Home gives them (J9.6, J9.7). */
 export interface HomeJourneys {
   document?: string;
+  /** The project that holds the document, and its checkout, when it isn't this one (issue 182). */
+  project?: string;
+  worktree?: string;
   /** Why there are no journeys to show, or why the document was read only in part. */
   problem?: string;
   /** True when journeys.json renders to exactly the document: the graphs then have triggers, decisions, failures and success. */
@@ -193,6 +206,9 @@ export interface MainAction {
   /** For start: the workflow Start a run opens on, and the values its form is prefilled with. */
   workflow?: string;
   values?: Record<string, string>;
+  /** For start: the project it opens in, when it isn't this one, such as the project that holds the contracts. */
+  project?: string;
+  worktree?: string;
 }
 
 /** An action a completed run hands off to: Start a run on its workflow, prefilled, and why (J1b.8). */
@@ -202,6 +218,9 @@ export interface NextAction {
   workflow: string;
   values: Record<string, string>;
   why: string;
+  /** The project it opens in, when it isn't the run's: the one that holds the contracts. */
+  project?: string;
+  worktree?: string;
 }
 
 /** The next-step bar: one sentence, its line, its tone and the main action. */
@@ -243,8 +262,11 @@ export interface ReadinessItem {
 /** `prodcaptain home --json`. */
 export interface HomeView {
   project: { id: string; worktree: string; repo?: string; base_branch?: string } | null;
-  /** How many contract documents need approval, with what that means: never amber (J11.1). */
-  contracts?: { need: number; line: string };
+  /**
+   * How many contract documents need approval, with what that means: never amber (J11.1).
+   * mapped is false when no contract role is mapped; main then sets the contracts up.
+   */
+  contracts?: { need: number; line: string; mapped?: boolean; main?: JourneyMain };
   setup?: Problem;
   progress: { runs: number; by_status: Record<string, number>; by_workflow: Record<string, Record<string, number>> };
   journeys: HomeJourneys;
@@ -352,6 +374,8 @@ export interface RunView {
   continued?: Continued;
   /** The actions a completed onboarding hands off to, the main action's first. */
   next_actions?: NextAction[];
+  /** A completed onboarding's contract documents as they are now, with the project that holds them. */
+  contracts?: RunContract[];
   summary?: {
     /** The pull request the run opened, once its summary is written. */
     pr?: { number: number; url: string } | null;
@@ -379,6 +403,16 @@ export interface ConfigView {
   }[];
 }
 
+/** One contract document on a completed onboarding's Run screen: its state now, and whether the run drafted it. */
+export interface RunContract {
+  role: string;
+  path: string;
+  state: string;
+  missing?: boolean;
+  drafted?: boolean;
+  project: string;
+}
+
 /** One document of the Contracts screen: a contract document of the profile, or an ADR (J11.1). */
 export interface ContractDoc {
   role: string;
@@ -394,6 +428,10 @@ export interface ContractDoc {
   selectable: boolean;
   /** Open document opens it. */
   open: boolean;
+  /** The project that holds it, and its checkout when that isn't this project. */
+  project: string;
+  worktree?: string;
+  missing?: boolean;
 }
 
 /** `prodcaptain contracts --json`: the Contracts screen (J11.1, J11.2). */
@@ -407,6 +445,12 @@ export interface ContractsView {
   /** Reviews a selection: argv with param set to the chosen paths, separated by commas. */
   review?: { argv: string[]; param: string };
   citations_problem?: string;
+  /** False when no contract role is mapped: main sets the contracts up. */
+  mapped: boolean;
+  /** The project that holds the documents, when it isn't this one. */
+  source?: { id: string; worktree: string; repo?: string; base_branch?: string };
+  /** Why the project that holds the contracts can't be read. */
+  problem?: string;
 }
 
 /** What an approve-contracts run's contract.continue did for the run it was started for (J11.3). */

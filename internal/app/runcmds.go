@@ -573,7 +573,7 @@ func (a *app) runList(home string, statuses []string) (any, error) {
 	out := make([]listedRun, 0, len(list))
 	for _, i := range list {
 		a.text("%s  %-11s %s (%s)%s", i.ID, i.Status, i.Workflow, i.Project, atStep(i))
-		f := withPending(rowFacts(i), a.pendingApprovals(i))
+		f := a.facts(rowFacts(i), i)
 		f.lead = leadOf(i, f.approve, all)
 		row := rowOf(i, f)
 		out = append(out, listedRun{Info: i, Title: row.Title, DisplayStatus: row.DisplayStatus, State: row.State, NextStep: row.NextStep})
@@ -643,13 +643,23 @@ func (a *app) showRun(info runs.Info, dir string) (runView, error) {
 	}
 	a.text("  snapshot: %d files, listed in %s", len(manifest.Files), dir+"/snapshot/"+runs.ManifestFile)
 	view := runView{Info: info, Pins: pins, Snapshot: manifest.Files}
-	if next := runNext(info); len(next) > 0 {
-		shipped, err := runs.Workflows(a.env.content)
-		if err != nil {
-			return runView{}, err
+	contracts := a.runContracts(info)
+	if contracts != nil && info.Status == runs.Completed {
+		// The last onboarding screen's contract list, in the CLI (#182).
+		if len(contracts.list) == 0 && !contracts.mapped {
+			a.text("  contracts: none mapped")
 		}
+		for _, c := range contracts.list {
+			state := c.State
+			if c.Missing {
+				state = "missing"
+			}
+			a.text("  contract %-12s %-12s %s (%s)", state, c.Role, c.Path, c.Project)
+		}
+	}
+	if next := withContracts(runFacts{next: runNext(info)}, contracts).next; len(next) > 0 {
 		for _, n := range next {
-			if slices.ContainsFunc(shipped, func(w runs.Workflow) bool { return w.Name == n.Workflow }) {
+			if runs.Ships(a.env.content, n.Workflow) {
 				a.text("  next: %s, with `%s`. %s", n.Label, n.command(), n.Why)
 			} else {
 				a.text("  next: %s, which this build of prodcaptain doesn't ship: no %s workflow. %s", n.Label, n.Workflow, n.Why)

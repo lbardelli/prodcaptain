@@ -527,8 +527,11 @@ type graphNext struct {
 	Headline string `json:"headline"`
 	Line     string `json:"line"`
 	Main     *struct {
-		ID    string `json:"id"`
-		Label string `json:"label"`
+		ID       string            `json:"id"`
+		Label    string            `json:"label"`
+		Workflow string            `json:"workflow"`
+		Values   map[string]string `json:"values"`
+		Worktree string            `json:"worktree"`
 	} `json:"main"`
 	Allowed []string `json:"-"`
 }

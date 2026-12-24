@@ -33,10 +33,15 @@ type RefState struct {
 // resolves it. Approve is the document whose approval at its current
 // revision resolves it (J11.3); empty for a blocker an approval can't fix,
 // such as a cited file that is gone, which keeps its own action.
+//
+// Linked is, in its place, the document of the project that holds this
+// project's contracts whose approval there resolves it (#182): a run of that
+// project approves it, and then continues the blocked run.
 type Blocker struct {
 	Reason  string `json:"reason"`
 	Next    string `json:"next"`
 	Approve string `json:"approve,omitempty"`
+	Linked  string `json:"linked,omitempty"`
 }
 
 // ApproveWorkflow approves chosen contract documents at the one gate, outside
@@ -64,21 +69,30 @@ func ApproveNext(runID string) string {
 // with p: what contract.check and preflight's contracts.approved recorded in
 // a blocked park's data, apart from the other blockers (J11.3). It is nil for
 // any other park.
-func Approvable(p *model.Park) []string {
+func Approvable(p *model.Park) []string { return parkDocs(p).Approve }
+
+// Linked are the documents of the project that holds the contracts of the
+// run parked with p, whose approval there would unblock it (#182): as
+// Approvable, for a project whose contracts another project holds. It is nil
+// for any other park.
+func Linked(p *model.Park) []string { return parkDocs(p).Linked }
+
+// parkDocs are the documents a blocked park's data records for approval.
+func parkDocs(p *model.Park) (d struct {
+	Approve []string `json:"approve"`
+	Linked  []string `json:"linked"`
+}) {
 	if p == nil || p.Kind != model.ParkBlocked || p.Data == nil {
-		return nil
+		return d
 	}
 	data, err := json.Marshal(p.Data)
 	if err != nil {
-		return nil
-	}
-	var d struct {
-		Approve []string `json:"approve"`
+		return d
 	}
 	if json.Unmarshal(data, &d) != nil {
-		return nil
+		d.Approve, d.Linked = nil, nil
 	}
-	return d.Approve
+	return d
 }
 
 // Pending are the documents of approve that still need approval, by docs
@@ -100,10 +114,20 @@ func Pending(approve []string, docs []Doc) []string {
 
 // Approvals are the documents blockers name for approval, each once, in order.
 func Approvals(blockers []Blocker) []string {
+	return docsOf(blockers, func(b Blocker) string { return b.Approve })
+}
+
+// LinkedApprovals are the documents blockers name for approval in the project
+// that holds the contracts (Blocker.Linked), each once, in order.
+func LinkedApprovals(blockers []Blocker) []string {
+	return docsOf(blockers, func(b Blocker) string { return b.Linked })
+}
+
+func docsOf(blockers []Blocker, doc func(Blocker) string) []string {
 	var out []string
 	for _, b := range blockers {
-		if b.Approve != "" && !slices.Contains(out, b.Approve) {
-			out = append(out, b.Approve)
+		if d := doc(b); d != "" && !slices.Contains(out, d) {
+			out = append(out, d)
 		}
 	}
 	return out
@@ -172,6 +196,8 @@ type Given struct {
 // CheckOutput is contract.json: what contract.check found. Approve are the
 // documents whose approval would resolve a blocker, apart from the blockers
 // an approval can't resolve; a blocked run's park carries them (J11.3).
+// Linked are those of the project that holds the contracts, which a run of
+// that project approves (#182).
 type CheckOutput struct {
 	V         int        `json:"v"`
 	CheckedAt string     `json:"checked_at"`
@@ -179,6 +205,21 @@ type CheckOutput struct {
 	Refs      []RefState `json:"contract_refs"`
 	Blocked   *Blocker   `json:"blocked"`
 	Approve   []string   `json:"approve,omitempty"`
+	Linked    []string   `json:"linked,omitempty"`
+}
+
+// ReadCheck reads contract.json, what contract.check found, in the run folder
+// runDir; ok is false when it hasn't run.
+func ReadCheck(runDir string) (CheckOutput, bool, error) {
+	var c CheckOutput
+	data, err := os.ReadFile(filepath.Join(runDir, CheckFile)) // #nosec G304 -- the run's own folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return c, false, nil
+	}
+	if err != nil {
+		return c, false, err
+	}
+	return c, true, json.Unmarshal(data, &c)
 }
 
 // check is contract.check. It reads the run's issue (fetch.issue), or the
@@ -202,7 +243,9 @@ type CheckOutput struct {
 //
 // With approvable "true" (the onboarding hand-off's check, J1b.8), it
 // captures approve, the number of documents an approval resolves, and
-// documents, their paths separated by commas, for the gate that follows.
+// documents, their paths separated by commas, for the gate that follows; and
+// linked, those of the project that holds the contracts, which no gate here
+// approves (#182).
 // The other blockers are left to the run that delivers the issue. It parks
 // only when another run of the project already approves one of those
 // documents (ApprovalRunFor): blocked on them, with no second gate listing
@@ -217,7 +260,17 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	implemented := r.in.With["implemented"] == "true"
-	approved, err := ReadApproved(ctx, r.git, r.schemas, ApprovalsDir(r.home, r.profile.ID))
+	// The documents are read where they are: the project's own checkout, or
+	// the project that holds its contracts (#182), with its approvals.
+	src, err := r.source()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	docsGit := r.git
+	if src.Linked() {
+		docsGit = src.Git(r.git.Env)
+	}
+	approved, err := ReadApproved(ctx, docsGit, r.schemas, src.ApprovalsDir(r.home))
 	if err != nil {
 		return steps.Result{}, err
 	}
@@ -235,10 +288,11 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 			}
 		}
 	}
-	states, blockers, err := Evaluate(r.in.ProjectRoot, refs, approved, r.in.RunID(), r.project)
+	states, blockers, err := Evaluate(src.Worktree(), refs, approved, r.in.RunID(), src.Project())
 	if err != nil {
 		return steps.Result{}, err
 	}
+	blockers = src.Elsewhere(blockers, r.in.RunID())
 	out := CheckOutput{V: 1, CheckedAt: time.Now().UTC().Format(time.RFC3339), Refs: states}
 
 	if given := r.in.With["contract"]; given != "" {
@@ -246,7 +300,7 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 		if !ok {
 			return steps.Result{}, fmt.Errorf("with.contract %q must be a path inside the worktree", given)
 		}
-		file := filepath.Join(r.in.ProjectRoot, filepath.FromSlash(path))
+		file := filepath.Join(src.Worktree(), filepath.FromSlash(path))
 		sum, err := fileSHA256(file)
 		if err != nil {
 			return steps.Result{}, err
@@ -254,13 +308,13 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 		if sum == "" {
 			return steps.Result{}, r.refuse("pass an existing contract path", "there is no contract file %s", path)
 		}
-		blob, err := r.git.Run(ctx, "hash-object", "--", path)
+		blob, err := docsGit.Run(ctx, "hash-object", "--", path)
 		if err != nil {
 			return steps.Result{}, err
 		}
 		out.Contract = &Given{Path: path, SHA256: sum, GitBlob: strings.TrimSpace(blob), Approval: approved.Record(path, sum)}
 		if strict && out.Contract.Approval == "" {
-			blockers = append(blockers, unapproved(r.project, "the contract "+path+" is not approved at its current revision", path, r.in.RunID()))
+			blockers = append(blockers, src.Elsewhere([]Blocker{unapproved(src.Project(), "the contract "+path+" is not approved at its current revision", path, r.in.RunID())}, r.in.RunID())...)
 		}
 	}
 	// with.contract is checked besides the issue's refs, never in their place.
@@ -282,11 +336,13 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 		// A contract that changed while the implementer worked, or that it
 		// was not given, goes back to its revision: approving the new one
 		// would not let the commit through.
-		blockers = slices.DeleteFunc(blockers, func(b Blocker) bool { return b.Approve != "" && drifted[b.Approve] })
+		blockers = slices.DeleteFunc(blockers, func(b Blocker) bool {
+			return b.Approve != "" && drifted[b.Approve] || b.Linked != "" && drifted[b.Linked]
+		})
 		blockers = append(blockers, drift...)
 	}
 
-	out.Approve = Approvals(blockers)
+	out.Approve, out.Linked = Approvals(blockers), LinkedApprovals(blockers)
 	res := steps.Result{Outcome: steps.OK(), Output: &out, Captures: map[string]string{"refs": strconv.Itoa(len(refs))}}
 	if r.in.With["approvable"] == "true" {
 		// The hand-off's check (J1b.8): it names the documents an approval
@@ -313,6 +369,7 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 		}
 		res.Captures["approve"] = strconv.Itoa(len(out.Approve))
 		res.Captures["documents"] = strings.Join(out.Approve, ",")
+		res.Captures["linked"] = strings.Join(out.Linked, ",")
 		return res, stateio.WriteJSONDurable(filepath.Join(r.in.RunDir, CheckFile), out)
 	}
 	if len(blockers) > 0 {
@@ -363,7 +420,7 @@ func (r *run) blockedOn(blockers []Blocker) steps.Outcome {
 	for _, b := range blockers {
 		reasons = append(reasons, b.Reason)
 		list := &other
-		if b.Approve != "" {
+		if b.Approve != "" || b.Linked != "" {
 			list = &approve
 		}
 		if !slices.Contains(*list, b.Next) {

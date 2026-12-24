@@ -70,6 +70,9 @@ type Problem struct {
 	// Approve is the contract document whose approval at its current
 	// revision fixes the problem (J11.3), as contracts.approved finds it.
 	Approve string `json:"approve,omitempty"`
+	// Linked is, in its place, the document of the project that holds the
+	// contracts whose approval there fixes the problem (#182).
+	Linked string `json:"linked,omitempty"`
 }
 
 // commandProblem is a problem whose fix is the prodcaptain command args, which
@@ -182,6 +185,9 @@ type Report struct {
 	// each once: a blocked run's park carries them, apart from the other
 	// problems (J11.3).
 	Approve []string `json:"approve,omitempty"`
+	// Linked are, in their place, those of the project that holds the
+	// contracts, which a run of that project approves (#182).
+	Linked []string `json:"linked,omitempty"`
 }
 
 // Prerequisites runs a workflow's prerequisites at run start, before the run
@@ -261,6 +267,9 @@ func newReport(results []Result) Report {
 			for _, p := range res.Problems {
 				if p.Approve != "" && !slices.Contains(rep.Approve, p.Approve) {
 					rep.Approve = append(rep.Approve, p.Approve)
+				}
+				if p.Linked != "" && !slices.Contains(rep.Linked, p.Linked) {
+					rep.Linked = append(rep.Linked, p.Linked)
 				}
 			}
 		case StatusWarning:

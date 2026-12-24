@@ -37,7 +37,8 @@
           }
         ],
         "selectable": false,
-        "open": true
+        "open": true,
+        "project": "sample"
       },
       {
         "role": "adr_dir",
@@ -57,7 +58,8 @@
         },
         "cited_by": [],
         "selectable": false,
-        "open": true
+        "open": true,
+        "project": "sample"
       },
       {
         "role": "adr_dir",
@@ -82,7 +84,8 @@
         },
         "cited_by": [],
         "selectable": true,
-        "open": true
+        "open": true,
+        "project": "sample"
       },
       {
         "role": "adr_dir",
@@ -107,7 +110,8 @@
         },
         "cited_by": [],
         "selectable": true,
-        "open": true
+        "open": true,
+        "project": "sample"
       }
     ],
     "need": 4,
@@ -123,6 +127,7 @@
         "approve-contracts"
       ],
       "param": "documents"
-    }
+    },
+    "mapped": true
   }
 }

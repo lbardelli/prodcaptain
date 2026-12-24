@@ -77,7 +77,7 @@ func (r *run) continueRun(_ context.Context) (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	c.Status = info.Status
-	if info.Status != string(model.ParkBlocked) || len(Approvable(info.Park)) == 0 {
+	if info.Status != string(model.ParkBlocked) || len(Approvable(info.Park)) == 0 && len(Linked(info.Park)) == 0 {
 		c.Line = fmt.Sprintf("The documents are approved. Run %s is %s, no longer blocked on contract approvals, so nothing more was needed.", id, info.Status)
 		return done()
 	}

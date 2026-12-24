@@ -45,6 +45,46 @@ type Park struct {
 	InvalidHandoff *Retry `json:"invalid_handoff"`
 }
 
+// Rerun is a valid handoff with status blocked whose agent step runs again on
+// resume (#182): the blocker, such as a profile that maps no contract roles,
+// is fixed outside the run, and the agent's step then starts over from the
+// steps that compose its prompt, with the project's current profile, as
+// resume --fix-handoff sends an invalid handoff back (#175). The run keeps
+// every step before them.
+type Rerun struct {
+	// Agent is the agent step, by its step IDs from the top of the workflow;
+	// Reason is the agent's.
+	Agent  string `json:"agent"`
+	Reason string `json:"reason"`
+}
+
+// BlockedPark is what handoff.validate's blocked outcome records for a valid
+// handoff with status blocked, as the run's park data: the handoff, and its
+// Rerun when its agent step runs again on resume.
+type BlockedPark struct {
+	Handoff
+	Rerun *Rerun `json:"rerun,omitempty"`
+}
+
+// RerunOf is the rerun the park p records, if it is a blocked handoff whose
+// agent step runs again on resume.
+func RerunOf(p *model.Park) (Rerun, bool) {
+	if p == nil || p.Kind != model.ParkBlocked || p.Data == nil {
+		return Rerun{}, false
+	}
+	data, err := json.Marshal(p.Data)
+	if err != nil {
+		return Rerun{}, false
+	}
+	var park struct {
+		Rerun *Rerun `json:"rerun"`
+	}
+	if json.Unmarshal(data, &park) != nil || park.Rerun == nil || park.Rerun.Agent == "" {
+		return Rerun{}, false
+	}
+	return *park.Rerun, true
+}
+
 // Pending is the invalid handoff the park p records, if it is one.
 func Pending(p *model.Park) (Retry, bool) {
 	if p == nil || p.Kind != model.ParkBlocked || p.Data == nil {

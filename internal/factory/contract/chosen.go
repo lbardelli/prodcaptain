@@ -162,9 +162,10 @@ func (r *run) chosen(ctx context.Context) ([]string, error) {
 	return paths, nil
 }
 
-// blocking are the documents whose approval would unblock the run id of
-// this project (Approvable) and that still need it (Pending). It refuses a
-// run of another project, one not blocked on approvals, and one whose
+// blocking are the documents whose approval would unblock the run id and
+// that still need it (Pending): a run of this project (Approvable), or of a
+// project that takes its contracts from this one (Linked, #182). It refuses a
+// run of any other project, one not blocked on approvals, and one whose
 // documents were all approved since, which resuming checks again.
 func (r *run) blocking(ctx context.Context, id string) ([]string, error) {
 	dir, err := runs.Find(r.home, id)
@@ -175,10 +176,10 @@ func (r *run) blocking(ctx context.Context, id string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info.Project != r.profile.ID {
-		return nil, r.refuse("name a run of this project with for=<run>", "run %s is project %s's, not %s's", id, info.Project, r.profile.ID)
+	docs, err := BlockedOn(r.home, r.profile.ID, info)
+	if err != nil {
+		return nil, r.refuse("name a run of this project, or of one whose contracts it holds, with for=<run>", "%v", err)
 	}
-	docs := Approvable(info.Park)
 	if info.Status != string(model.ParkBlocked) || len(docs) == 0 {
 		return nil, r.refuse("check it with `prodcaptain status "+id+"`", "run %s is %s, not blocked on contract approvals: nothing to approve for it", id, info.Status)
 	}
@@ -203,7 +204,7 @@ func approves(r runs.Info, projectRuns []runs.Info, doc string) bool {
 		return false
 	case blocked != "":
 		i := slices.IndexFunc(projectRuns, func(x runs.Info) bool { return x.ID == blocked })
-		return i >= 0 && slices.Contains(Approvable(projectRuns[i].Park), doc)
+		return i >= 0 && (slices.Contains(Approvable(projectRuns[i].Park), doc) || slices.Contains(Linked(projectRuns[i].Park), doc))
 	}
 	return true
 }
@@ -350,4 +351,26 @@ func (r *run) noIndexDiff(ctx context.Context, path string, old, now []byte) (st
 		lines[i] = strings.NewReplacer("a/old", "a/"+path, "b/new", "b/"+path).Replace(line)
 	}
 	return strings.Join(lines, ""), nil
+}
+
+// BlockedOn are the documents of the project holder whose approval would
+// unblock the run info, as its park recorded them: Approvable for a run of
+// that project, Linked for a run of a project whose profile takes its
+// contracts from it (#182). Any other run is refused.
+func BlockedOn(home, holder string, info runs.Info) ([]string, error) {
+	if info.Project == holder {
+		return Approvable(info.Park), nil
+	}
+	p, err := profile.Load(home, info.Project)
+	if err != nil {
+		return nil, err
+	}
+	pr, err := p.Project()
+	if err != nil {
+		return nil, err
+	}
+	if pr.ContractsProject != holder {
+		return nil, fmt.Errorf("run %s is project %s's, whose contracts %s doesn't hold", info.ID, info.Project, holder)
+	}
+	return Linked(info.Park), nil
 }

@@ -11,7 +11,7 @@ import { JourneyBuilder, JourneyReview, JourneysScreen, Navigate } from './Journ
 import { ContractsReview, ContractsScreen } from './Contracts';
 import { Run } from './Run';
 import { StartRun } from './Start';
-import type { ConfigView, Connection, ContractsView, Envelope, HomeView, HostCommand, PanelMessage, Picked, Route, RunView, VsCodeApi } from './protocol';
+import type { ConfigView, Connection, ContractsView, Envelope, HomeView, HostCommand, PanelMessage, Picked, Route, RunView, StartRoute, VsCodeApi } from './protocol';
 import { ActionOutcomes, PickerList, Pickers, Send } from './parts';
 import { useNarrow } from './narrow';
 
@@ -25,6 +25,8 @@ export interface Host {
   openDoc(runId: string, path: string): void;
   /** Opens a contract document the Contracts screen lists, in the editor. */
   openContract(path: string): void;
+  /** Opens the project that holds this project's contracts, in a window of its own (issue 182). */
+  openProject(worktree: string, start?: StartRoute): void;
   command(c: HostCommand): void;
 }
 
@@ -106,6 +108,7 @@ export function App({ api }: { api: VsCodeApi }) {
     navigate: (route) => api.postMessage({ type: 'navigate', route }),
     openDoc: (runId, path) => api.postMessage({ type: 'open-doc', runId, path }),
     openContract: (path) => api.postMessage({ type: 'open-contract', path }),
+    openProject: (worktree, start) => api.postMessage(start ? { type: 'open-project', worktree, start } : { type: 'open-project', worktree }),
     command: (command) => api.postMessage({ type: 'host', command }),
   };
 
@@ -172,7 +175,7 @@ function Screen(props: { route: Route; envelope: Envelope; connection?: Connecti
   }
   switch (route.screen) {
     case 'home':
-      return <Home view={envelope.result as HomeView} send={send} navigate={host.navigate} />;
+      return <Home view={envelope.result as HomeView} send={send} navigate={host.navigate} openProject={host.openProject} />;
     case 'start':
       return <StartRun key={`${route.workflow ?? ''}:${JSON.stringify(route.values ?? {})}`} view={envelope.result as HomeView} route={route} folders={props.folders ?? []} send={send} navigate={host.navigate} />;
     case 'settings':

@@ -116,7 +116,11 @@ type homeProgress struct {
 // journey-builder run still open. CitationsProblem says why the issues and
 // pull requests citing the journeys couldn't be read.
 type homeJourneys struct {
-	Document         string           `json:"document,omitempty"`
+	Document string `json:"document,omitempty"`
+	// Project and Worktree name the project that holds the document, when it
+	// isn't this one (#182).
+	Project          string           `json:"project,omitempty"`
+	Worktree         string           `json:"worktree,omitempty"`
 	Problem          string           `json:"problem,omitempty"`
 	Structured       bool             `json:"structured"`
 	List             []journey        `json:"list"`
@@ -216,6 +220,7 @@ func (a *app) homeCommand(args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	var src contract.Source
 	if p != nil {
 		repo, base, err := p.GitHub()
 		if err != nil {
@@ -223,10 +228,21 @@ func (a *app) homeCommand(args []string) (any, error) {
 		}
 		v.Project = &homeProject{ID: p.ID, Worktree: p.Worktree, Repo: repo, BaseBranch: base}
 		worktree = p.Worktree
-		v.Journeys = readJourneys(p)
+		// The journeys are those of the project that holds the contracts,
+		// another one's when the profile links it (#182, ADR-018).
+		var srcErr error
+		if src, srcErr = journeysSource(home, p); srcErr != nil {
+			v.Journeys = homeJourneys{List: []journey{}, Problem: srcErr.Error()}
+		} else {
+			v.Journeys = readJourneys(src.Holder.Profile)
+			if src.Linked() {
+				v.Journeys.Project, v.Journeys.Worktree = src.ID(), src.Worktree()
+			}
+		}
 		switch {
+		case srcErr != nil:
 		case v.Journeys.Problem == "":
-			v.Journeys.Approval = a.journeyApprovalOf(home, p, v.Journeys.Document)
+			v.Journeys.Approval = a.journeyApprovalOf(home, src.Holder.Profile, v.Journeys.Document)
 			a.cite(&v.Journeys, p.Worktree, repo)
 		case len(v.Journeys.List) > 0:
 			// A document read in part lists the journeys before its problem,
@@ -237,13 +253,19 @@ func (a *app) homeCommand(args []string) (any, error) {
 	}
 	projectRuns := checkoutRuns(all, p, a.env.dir)
 	if p != nil {
-		v.Journeys.Builder = builderRun(projectRuns)
-		if v.Journeys.Approval != nil {
-			lifecycle := ""
-			if pr, err := p.Project(); err == nil {
-				lifecycle = pr.Lifecycle
+		// A linked project's journeys are built in the project that holds
+		// them, whose own Journeys screen shows its builder (#182): even
+		// while the link can't be followed, as no run here writes them.
+		if !linksContracts(p) {
+			v.Journeys.Builder = builderRun(projectRuns)
+		}
+		if a := v.Journeys.Approval; a != nil {
+			// Its approval is the holder's, by a run of the holder.
+			gate := contract.ApprovalRunFor(checkoutRuns(all, src.Holder.Profile, src.Worktree()), v.Journeys.Document)
+			offerJourneys(a, src.Project().Lifecycle, gate, v.Journeys.Document)
+			if src.Linked() && a.Main != nil {
+				a.Main = linkedReview(src, v.Journeys.Document, gate)
 			}
-			offerJourneys(v.Journeys.Approval, lifecycle, contract.ApprovalRunFor(projectRuns, v.Journeys.Document), v.Journeys.Document)
 		}
 	}
 	v.DesignBacklog = designBacklog(projectRuns)
@@ -272,7 +294,7 @@ func (a *app) homeCommand(args []string) (any, error) {
 	}
 	rows := make([]runRow, 0, len(projectRuns))
 	for _, r := range projectRuns {
-		f := withPending(rowFacts(r), a.pendingApprovals(r))
+		f := a.facts(rowFacts(r), r)
 		f.lead = leadOf(r, f.approve, projectRuns)
 		rows = append(rows, rowOf(r, f))
 	}
@@ -284,6 +306,11 @@ func (a *app) homeCommand(args []string) (any, error) {
 		// project.new allows it there, as for an inception under way: New
 		// project is for a checkout no profile names (J8).
 		v.Workflows = slices.DeleteFunc(v.Workflows, ruledOutHere)
+	}
+	if linksContracts(p) {
+		// It writes the journeys, which only a run of the project holding
+		// them changes (ADR-018): the Journeys screen offers it there.
+		v.Workflows = slices.DeleteFunc(v.Workflows, func(w homeWorkflow) bool { return w.Name == journeyFlow })
 	}
 	switch {
 	case v.Project == nil:
@@ -639,6 +666,27 @@ func (a *app) homeText(v homeView) {
 			}
 		}
 	}
+}
+
+// linksContracts tells whether the profile p takes its contracts from
+// another project (context.contracts_project), whether or not the link can
+// be followed (#182).
+func linksContracts(p *profile.Profile) bool {
+	if p == nil {
+		return false
+	}
+	pr, err := p.Project()
+	return err == nil && pr.ContractsProject != ""
+}
+
+// journeysSource is the source of p's contract documents, the journeys among
+// them.
+func journeysSource(home string, p *profile.Profile) (contract.Source, error) {
+	pr, err := p.Project()
+	if err != nil {
+		return contract.Source{}, err
+	}
+	return contract.SourceOf(home, p, pr)
 }
 
 // readJourneys reads the journeys of the profile's user_journey document,

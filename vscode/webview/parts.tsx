@@ -6,7 +6,7 @@
 // draws only what Go decided: a status, a main action, why an action waits.
 import { createContext, useContext, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import type { CheckResult, DisplayStatus, GateScreen, NextStep, Param, Picked, Problem, Route } from './protocol';
+import type { CheckResult, DisplayStatus, GateScreen, NextStep, Param, Picked, Problem, Route, StartRoute } from './protocol';
 
 /** The words of each display status (J5.1). */
 const STATUS_WORDS: Record<DisplayStatus, string> = {
@@ -39,14 +39,43 @@ export function ToneIcon({ tone }: { tone: string }) {
 }
 
 /**
+ * The screen that a project opened for an action shows first (issue 182):
+ * Feature intake's Start a run, with the goal the action carries, so it isn't
+ * typed again there; for a review of its contracts, its Contracts screen,
+ * for the run the review continues when it names one, so that its main
+ * action is that run's review. None for any other workflow.
+ */
+export function startThere(workflow: string | undefined, values: Record<string, string> | undefined): StartRoute | undefined {
+  if (workflow === 'approve-contracts') {
+    return values?.for ? { screen: 'contracts', for: values.for } : { screen: 'contracts' };
+  }
+  return workflow === 'feature-intake' ? { screen: 'start', workflow, values: values ?? {} } : undefined;
+}
+
+/**
  * Carries out a main action Go chose that is no run control and no place on
  * the Run screen: Review and approve, which runs its command with its params
- * (approve-contracts, J9.7, J11.3), and Open its gate, which opens the run
- * that already waits at a gate on the screen Go names. False for any other.
+ * (approve-contracts, J9.7, J11.3); Open its gate, which opens the run that
+ * already waits at a gate on the screen Go names; and the contract setup,
+ * which opens Start a run on its workflow, prefilled, or, when the contracts
+ * are another project's, that project (issue 182). False for any other.
  */
-export function contractsMain(main: { id: string; argv?: string[]; params?: Record<string, string>; run_id?: string; screen?: GateScreen } | undefined, send: (argv: string[], params?: Record<string, string>) => unknown, navigate: (route: Route) => void): boolean {
+export function contractsMain(
+  main: { id: string; argv?: string[]; params?: Record<string, string>; run_id?: string; screen?: GateScreen; workflow?: string; worktree?: string } | undefined,
+  send: (argv: string[], params?: Record<string, string>) => unknown,
+  navigate: (route: Route) => void,
+  openProject?: (worktree: string, start?: StartRoute) => void,
+): boolean {
   if (!main) {
     return false;
+  }
+  if (main.id === 'setup' && main.workflow) {
+    if (main.worktree) {
+      openProject?.(main.worktree, startThere(main.workflow, main.params));
+    } else {
+      navigate({ screen: 'start', workflow: main.workflow, values: main.params ?? {} });
+    }
+    return true;
   }
   if ((main.id === 'approve_contracts' || main.id === 'review') && main.argv) {
     send(main.argv, main.params);

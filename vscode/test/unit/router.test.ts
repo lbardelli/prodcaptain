@@ -97,6 +97,8 @@ describe('router', () => {
     assert.deepEqual(parseMessage({ type: 'navigate', route: { screen: 'contracts', runId: 'r1' } }), { type: 'navigate', route: { screen: 'contracts', runId: 'r1' } });
     assert.deepEqual(toArgv(snapshotRequest({ screen: 'contracts' })), ['contracts', '--json']);
     assert.deepEqual(toArgv(snapshotRequest({ screen: 'contracts', runId: 'r1' })), ['status', 'r1', '--graph', '--json']);
+    // For a run of another project waiting for them (R5-1).
+    assert.deepEqual(toArgv(snapshotRequest({ screen: 'contracts', for: 'r1' })), ['contracts', '--for=r1', '--json']);
     // A contract document to open is named by its path alone; the shim checks it against contracts.
     assert.deepEqual(parseMessage({ type: 'open-contract', path: 'docs/adr/ADR-001.md', runId: 'r1' }), { type: 'open-contract', path: 'docs/adr/ADR-001.md' });
     for (const m of [
@@ -106,6 +108,32 @@ describe('router', () => {
       { type: 'open-contract', path: 7 },
       { type: 'open-contract', path: 'x'.repeat(4097) },
     ]) {
+      assert.throws(() => parseMessage(m), Refusal, JSON.stringify(m).slice(0, 80));
+    }
+  });
+
+  it('opens the project that holds the contracts by its absolute checkout, which the shim checks against contracts (#182)', () => {
+    assert.deepEqual(parseMessage({ type: 'open-project', worktree: '/w/design', path: 'x' }), { type: 'open-project', worktree: '/w/design' });
+    const start = { screen: 'start', workflow: 'feature-intake', values: { goal: 'Export the summary' } };
+    assert.deepEqual(parseMessage({ type: 'open-project', worktree: '/w/design', start }), { type: 'open-project', worktree: '/w/design', start });
+    // Its Contracts screen, where the review for a blocked run of this project starts (R4-1).
+    const contracts = { screen: 'contracts' };
+    assert.deepEqual(parseMessage({ type: 'open-project', worktree: '/w/design', start: contracts }), { type: 'open-project', worktree: '/w/design', start: contracts });
+    // For the run whose review opened it, so its main action is that run's review (R5-1).
+    const forRun = { screen: 'contracts', for: '20261224-000000-abcdef' };
+    assert.deepEqual(parseMessage({ type: 'open-project', worktree: '/w/design', start: forRun }), { type: 'open-project', worktree: '/w/design', start: forRun });
+    for (const bad of [
+      { screen: 'home' },
+      { screen: 'start' },
+      { screen: 'contracts', runId: '20261224-000000-abcdef' },
+      { screen: 'contracts', runId: '20261224-000000-abcdef', for: '20261224-000000-abcdef' },
+      { screen: 'contracts', for: '--json' },
+      { screen: 'contracts', for: 7 },
+      { screen: 'start', workflow: 'feature-intake', for: '20261224-000000-abcdef' },
+      { screen: 'start', workflow: 'Feature intake' }, { screen: 'start', workflow: 'feature-intake', values: { goal: 7 } }, 'start']) {
+      assert.throws(() => parseMessage({ type: 'open-project', worktree: '/w/design', start: bad }), Refusal, JSON.stringify(bad));
+    }
+    for (const m of [{ type: 'open-project' }, { type: 'open-project', worktree: '' }, { type: 'open-project', worktree: 'w/design' }, { type: 'open-project', worktree: 7 }, { type: 'open-project', worktree: '/' + 'x'.repeat(4096) }]) {
       assert.throws(() => parseMessage(m), Refusal, JSON.stringify(m).slice(0, 80));
     }
   });

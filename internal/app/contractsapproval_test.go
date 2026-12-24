@@ -104,6 +104,17 @@ func TestApprovalRunFor(t *testing.T) {
 			t.Errorf("%s: ApprovalRunFor found a run: %t; want %t", c.name, got != nil, c.counts)
 		}
 	}
+	// A review for=<run>, before its gate, approves what that run is blocked
+	// on: its own project's documents, or, for a run of a project whose
+	// contracts another one holds, that project's (R4-1).
+	for _, key := range []string{"approve", "linked"} {
+		blocked := runs.Info{Run: runs.Run{ID: "r-2", Workflow: "develop-issue"}, Status: string(model.ParkBlocked),
+			Park: &model.Park{Kind: model.ParkBlocked, Data: map[string]any{key: []any{doc}}}}
+		review := runs.Info{Run: runs.Run{ID: "r-1", Workflow: approveContracts, Params: map[string]string{"for": "r-2"}}, Status: runs.Running}
+		if got := contract.ApprovalRunFor([]runs.Info{review, blocked}, doc); got == nil || got.ID != "r-1" {
+			t.Errorf("a review for a run blocked on %s %s: ApprovalRunFor = %+v; want r-1", key, doc, got)
+		}
+	}
 }
 
 // journeysRun is the command the Journeys screen's Review and approve runs.
@@ -416,12 +427,12 @@ func TestSinceApprovedDocNotes(t *testing.T) {
 }
 
 // contracts is the Contracts screen's view model.
-func (w approveWorld) contracts(t *testing.T) contractsView {
+func (w approveWorld) contracts(t *testing.T, args ...string) contractsView {
 	t.Helper()
 	var v contractsView
-	d := w.call(t, "contracts")
+	d := w.call(t, append([]string{"contracts"}, args...)...)
 	if err := json.Unmarshal(d.Result, &v); d.Error != nil || err != nil {
-		t.Fatalf("contracts: %+v, %v", d.Error, err)
+		t.Fatalf("contracts %v: %+v, %v", args, d.Error, err)
 	}
 	return v
 }
@@ -495,12 +506,30 @@ func (w approveWorld) text(t *testing.T, args ...string) string {
 // check on docs, which an approval resolves, as contract.check parks it.
 func (w approveWorld) blockedOn(t *testing.T, docs ...string) string {
 	t.Helper()
+	return w.parked(t, "develop-issue", func(id string) *model.Park {
+		approve := make([]any, len(docs))
+		for i, d := range docs {
+			approve[i] = d
+		}
+		return &model.Park{Kind: model.ParkBlocked, Step: "contract", Reason: "the cited contracts are not approved at their current revision",
+			Next: contract.ApproveNext(id), Data: map[string]any{"v": 1, "approve": approve}}
+	})
+}
+
+// parked is a new run of workflow in demo, at its contract step, with the
+// lifecycle park gives it: parked at that step, or completed when park is
+// nil.
+func (w approveWorld) parked(t *testing.T, workflow string, park func(id string) *model.Park) string {
+	t.Helper()
 	a := &app{env: env{goos: "darwin", goarch: "arm64", getenv: func(k string) string { return w.vars[k] }, dir: w.repo, content: prodcaptain.Content}}
 	spec, err := a.runSpec(w.vars["PRODCAPTAIN_HOME"], "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec.Prerequisites, spec.Workflow, spec.Params = nil, "develop-issue", map[string]string{"issue": "7"}
+	spec.Prerequisites, spec.Workflow, spec.Params = nil, workflow, map[string]string{}
+	if workflow == "develop-issue" {
+		spec.Params["issue"] = "7"
+	}
 	dir, r, err := runs.Create(spec)
 	if err != nil {
 		t.Fatal(err)
@@ -510,13 +539,12 @@ func (w approveWorld) blockedOn(t *testing.T, docs ...string) string {
 	if err := stateio.WriteState(&state, dir); err != nil {
 		t.Fatal(err)
 	}
-	approve := make([]any, len(docs))
-	for i, d := range docs {
-		approve[i] = d
-	}
-	park := &model.Park{Kind: model.ParkBlocked, Step: "contract", Reason: "the cited contracts are not approved at their current revision",
-		Next: contract.ApproveNext(r.ID), Data: map[string]any{"v": 1, "approve": approve}}
-	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status, l.Park = model.StatusParked, park }); err != nil {
+	p := park(r.ID)
+	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {
+		if l.Status, l.Park = model.StatusParked, p; p == nil {
+			l.Status = model.StatusCompleted
+		}
+	}); err != nil {
 		t.Fatal(err)
 	}
 	return r.ID

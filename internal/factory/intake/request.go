@@ -3,6 +3,7 @@ package intake
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/prompt"
+	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
 )
 
@@ -162,4 +164,31 @@ func (n *intake) inputs() (steps.Result, error) {
 	}
 	list = append(list, s.Research...)
 	return ok(map[string]string{"input": strings.Join(list, ","), "request": request}, nil), nil
+}
+
+// Goal is the goal run runDir's intake started from, as text another
+// project's feature intake can start from (#182): the operator's goal, or,
+// for an issue, its repository, number and title, which name it in any
+// project, where a bare number would name that project's own issue.
+func Goal(runDir string) (string, error) {
+	s, ok, err := ReadState(runDir)
+	if err != nil || !ok {
+		return "", err
+	}
+	if s.Source.Kind == "issue" {
+		var is Issue
+		data, err := os.ReadFile(filepath.Join(runDir, Dir, IssueFile)) // #nosec G304 -- the run's own folder
+		if err != nil {
+			return "", err
+		}
+		if err := json.Unmarshal(data, &is); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s#%d: %s (%s)", is.Repo, is.Number, oneLine(is.Title), is.URL), nil
+	}
+	run, err := runs.ReadRun(runDir)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(run.Params["goal"]), nil
 }

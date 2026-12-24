@@ -212,6 +212,9 @@ type Changes struct {
 	FixHandoff bool
 	// reopen is the contracts gate the run goes back to (Reopens).
 	reopen string
+	// rerun is the agent step of a blocked handoff the run goes back to, from
+	// its prompt (handoff.Rerun, #182).
+	rerun string
 	// CheckRewind, when set, refuses a From whose node, the agent step node
 	// of the run in runDir, can't run again on the worktree as it is now. It
 	// is called before anything changes.
@@ -285,8 +288,14 @@ func prepareResume(info Info, c Changes) (Info, string, error) {
 		return info, "", fmt.Errorf("%w: %s", ErrAttach, info.ID)
 	}
 	c.reopen = reopen
+	// A run blocked by its agent, whose step runs again once the blocker is
+	// fixed, goes back to that step, from its prompt (#182), unless --from or
+	// the contracts gate names another step.
+	if r, ok := handoff.RerunOf(info.Park); ok && reopen == "" && c.From == "" && !c.FixHandoff {
+		c.rerun = r.Agent
+	}
 	seen := info.stamp
-	if c.From != "" || c.FixHandoff || c.Role != "" || c.Provider != "" || c.Model != "" || c.Account != 0 || c.reopen != "" {
+	if c.From != "" || c.FixHandoff || c.Role != "" || c.Provider != "" || c.Model != "" || c.Account != 0 || c.reopen != "" || c.rerun != "" {
 		if seen, err = change(dir, info, c); err != nil {
 			return info, "", err
 		}
@@ -479,6 +488,15 @@ func change(dir string, info Info, c Changes) (string, error) {
 		state, _, err := runner.RewindBuiltin(filepath.Join(dir, StateFile), c.reopen, reopenBuiltin)
 		if err != nil {
 			return "", fmt.Errorf("the contract documents changed since their approval, and run %s can't go back to the contracts gate %s: %w; restore the approved documents, or end the run with prodcaptain abandon %s and run it again", info.ID, c.reopen, err, info.ID)
+		}
+		rewound = &state
+	} else if c.rerun != "" {
+		// As --fix-handoff: nothing delivers before the handoff is checked,
+		// so the agent's edits stay, and its new session works on them.
+		state, _, err := runner.RewindAgent(filepath.Join(dir, StateFile), c.rerun)
+		if err != nil {
+			return "", fmt.Errorf("%w: run %s can't run the blocked agent's step %s again: %w; end the run with prodcaptain abandon %s and run it again with prodcaptain rerun %s",
+				ErrInvalidChange, info.ID, c.rerun, err, info.ID, info.ID)
 		}
 		rewound = &state
 	}

@@ -5,7 +5,7 @@
 import * as assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import { request, Request, toArgv } from '../../src/commandTable';
 import { BASE_SCHEME } from '../../src/extension';
@@ -599,6 +599,10 @@ describe('extension against a real prodcaptain', function () {
       assert.equal(await a.openJourneysDocument(), file);
       const tab = await until(() => vscode.window.tabGroups.activeTabGroup.activeTab?.input as vscode.TabInputText | undefined);
       assert.equal(tab instanceof vscode.TabInputText && tab.uri.fsPath === file, true, 'the document in the editor');
+      // Another project's journeys (issue 182): opened in its worktree.
+      const holder = resolve(process.cwd(), 'webview');
+      (a as unknown as { read: unknown }).read = () => Promise.resolve({ v: 1, result: { project: { worktree: process.cwd() }, journeys: { document: 'App.tsx', worktree: holder } } });
+      assert.equal(await a.openJourneysDocument(), vscode.Uri.file(`${holder}/App.tsx`).fsPath);
       (a as unknown as { read: unknown }).read = home('../outside.md');
       await assert.rejects(a.openJourneysDocument(), /not inside the project's worktree/);
       (a as unknown as { read: unknown }).read = home(undefined);
@@ -679,9 +683,56 @@ describe('extension against a real prodcaptain', function () {
       await assert.rejects(a.openContract('README.md'), /lists no document README.md to open/);
       await assert.rejects(a.openContract('tsconfig.json'), /lists no document tsconfig.json/);
       await assert.rejects(a.openContract('../outside.md'), /not inside the project's worktree/);
+      // Another project's contracts (issue 182): opened in the worktree contracts names as their source.
+      const holder = resolve(process.cwd(), 'webview');
+      (a as unknown as { read: unknown }).read = () =>
+        Promise.resolve({ v: 1, result: { project: { worktree: process.cwd() }, source: { id: 'design', worktree: holder }, documents: [{ path: 'App.tsx', open: true }] } });
+      assert.equal(await a.openContract('App.tsx'), vscode.Uri.file(`${holder}/App.tsx`).fsPath);
     } finally {
       (a as unknown as { read: unknown }).read = read;
       await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    }
+  });
+
+  it('shows the Start a run another window left for this project once, and nothing left for another project or long ago (issue 182)', async () => {
+    const a = await api();
+    await a.ready();
+    const state = (a as unknown as { context: vscode.ExtensionContext }).context.globalState;
+    const here = vscode.workspace.workspaceFolders![0].uri.fsPath;
+    const route = { screen: 'start', workflow: 'feature-intake', values: { goal: 'Export the summary, as JSON' } };
+    try {
+      await vscode.commands.executeCommand('prodcaptain.openHome');
+      await state.update('prodcaptain.pendingStart', { worktree: '/elsewhere', route, at: Date.now() });
+      assert.equal(await a.openPending(), false, "another project's");
+      assert.deepEqual(a.panel.current, { screen: 'home' });
+      assert.equal(state.get('prodcaptain.pendingStart') !== undefined, true, "kept for the other project's window");
+
+      await state.update('prodcaptain.pendingStart', { worktree: here, route, at: Date.now() - 11 * 60 * 1000 });
+      assert.equal(await a.openPending(), false, 'left long ago');
+      assert.equal(state.get('prodcaptain.pendingStart') === undefined, true, 'an old one is dropped');
+
+      await state.update('prodcaptain.pendingStart', { worktree: here, route: { screen: 'start', workflow: 'Feature intake' }, at: Date.now() });
+      await assert.rejects(a.openPending(), /names a workflow by its name/);
+      assert.equal(state.get('prodcaptain.pendingStart') === undefined, true, 'a refused one is dropped');
+      assert.deepEqual(a.panel.current, { screen: 'home' });
+
+      await state.update('prodcaptain.pendingStart', { worktree: here, route, at: Date.now() });
+      assert.equal(await a.openPending(), true);
+      assert.deepEqual(a.panel.current, route);
+      assert.equal(state.get('prodcaptain.pendingStart') === undefined, true, 'shown once');
+      assert.equal(await a.openPending(), false);
+
+      // Or the Contracts screen, where a review for a run of the linked project starts (R4-1).
+      await state.update('prodcaptain.pendingStart', { worktree: here, route: { screen: 'contracts' }, at: Date.now() });
+      assert.equal(await a.openPending(), true);
+      assert.deepEqual(a.panel.current, { screen: 'contracts' });
+      // For the run whose review opened it, which its main action then reviews (R5-1).
+      const forRun = { screen: 'contracts', for: '20261224-000000-abcdef' };
+      await state.update('prodcaptain.pendingStart', { worktree: here, route: forRun, at: Date.now() });
+      assert.equal(await a.openPending(), true);
+      assert.deepEqual(a.panel.current, forRun);
+    } finally {
+      await state.update('prodcaptain.pendingStart', undefined);
     }
   });
 
