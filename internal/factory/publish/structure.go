@@ -183,9 +183,9 @@ func (p *publication) structure(ctx context.Context) (res steps.Result, err erro
 	// run folder's publish/structure.json records and a resume finds
 	// existing.
 	defer func() {
-		var r *refusal
-		if len(created) > 0 && errors.As(err, &r) {
-			r.reason += fmt.Sprintf(" (this attempt created %s first, which %s records)", strings.Join(created, ", "), Dir+"/"+StructureFile)
+		var park *parked
+		if len(created) > 0 && err != nil && !errors.As(err, &park) {
+			err = &createdFirst{err: err, note: fmt.Sprintf(" (this attempt created %s first, which %s records)", strings.Join(created, ", "), Dir+"/"+StructureFile)}
 		}
 	}()
 	for _, repo := range repos {
@@ -249,6 +249,17 @@ func (p *publication) structure(ctx context.Context) (res steps.Result, err erro
 	captures := map[string]string{"created": strconv.Itoa(len(created))}
 	return ok(captures, map[string]any{"repos": repos, "created": created, "created_by_this_run": all}), nil
 }
+
+// createdFirst is a failure of publish.structure after it created items:
+// its note names them, and the step's failure, whatever its cause, shows it.
+// It unwraps to the cause, so a rate limit or refusal keeps its next action.
+type createdFirst struct {
+	err  error
+	note string
+}
+
+func (e *createdFirst) Error() string { return e.err.Error() + e.note }
+func (e *createdFirst) Unwrap() error { return e.err }
 
 // metadata is ReadMetadata of repo, with a gh list that printed no list as a
 // refusal.

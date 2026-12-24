@@ -330,6 +330,62 @@ func TestStructureRecordsWhatAFailedAttemptCreated(t *testing.T) {
 	}
 }
 
+// R2-1, J7.4: a failure after a write that is no refusal, a rate limit on a
+// later write or a gh error on a later read, also names what the attempt
+// created, which the run records, and keeps its own next action. After the
+// rate limit, the resume keeps the record and adds what it creates.
+func TestStructureNamesWhatItCreatedOnAnyFailure(t *testing.T) {
+	t.Parallel()
+	page := func(text string) ghtest.Reply { return ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: text} }
+	all := `{"id":"O1","name":"Todo","color":"GREEN","description":"Ready"},{"id":"O2","name":"Done","color":"PURPLE","description":""},{"id":"O3","name":"Backlog","color":"GRAY","description":""}`
+	for _, tc := range []struct {
+		name, reason, next string
+		rules              func(gh *ghtest.Stub)
+		resumed            []string
+	}{
+		{"rate limit on a write", "GitHub rate limit", "wait for GitHub's rate limit to reset",
+			func(gh *ghtest.Stub) {
+				gh.Once(t, "api --include --method POST repos/o/r/milestones", ghtest.Reply{Code: 1,
+					Header: ghtest.Head("429 Too Many Requests", "Retry-After: 3600"), Stdout: "{}", Stderr: "gh: Too Many Requests (HTTP 429)\n"})
+			},
+			[]string{`label "release" in o/r`, `label "bug" in o/r`, `label "docs" in o/r`, `Status option "Backlog" in Project 3 of o`}},
+		{"gh error on a read", "HTTP 502", "fix what it reports, such as the network or a sign-in",
+			func(gh *ghtest.Stub) {
+				gh.Once(t, "api --include graphql -f query=query", page(`{"data":{"node":{"field":{"id":"F1","options":[`+
+					`{"id":"O1","name":"Todo","color":"GREEN","description":"Ready"},{"id":"O2","name":"Done","color":"PURPLE","description":""}]}}}}`))
+				gh.Once(t, "api --include graphql -f query=query", ghtest.Reply{Code: 1,
+					Header: ghtest.Head("502 Bad Gateway"), Stderr: "gh: Bad Gateway (HTTP 502)\n"})
+			}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := structuredAfter(t, all, tc.rules)
+			res := f.run(t, StructureName)
+			if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, tc.reason) ||
+				!strings.Contains(res.Outcome.Reason, `(this attempt created label "release" in o/r, `) ||
+				!strings.Contains(res.Outcome.Reason, "first, which publish/structure.json records)") ||
+				!strings.HasPrefix(res.Outcome.Next, tc.next) {
+				t.Fatalf("publish.structure, %s after a write: %+v; want failed with %q, naming what it created, next %q", tc.name, res.Outcome, tc.reason, tc.next)
+			}
+			if got := f.recorded(t); len(got) < 3 || got[0] != `label "release" in o/r` {
+				t.Errorf("after the failure, %s records %q; want the labels the attempt created", StructureFile, got)
+			}
+			if tc.resumed == nil {
+				return
+			}
+			// GitHub's limit resets: the resume finds the labels, creates the
+			// rest, and the record keeps both attempts' items.
+			res = f.run(t, StructureName)
+			if res.Outcome.Status != steps.StatusOK {
+				t.Fatalf("the resume: %+v; want ok", res.Outcome)
+			}
+			if got := f.recorded(t); !slices.Equal(got, tc.resumed) {
+				t.Errorf("after the resume, %s records %q; want %q", StructureFile, got, tc.resumed)
+			}
+		})
+	}
+}
+
 // #184 (3): when GitHub refuses to create an item, the step fails before
 // any issue is created, naming the item and its fix; once it is fixed, a
 // resume goes on.

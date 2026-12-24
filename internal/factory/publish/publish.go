@@ -261,6 +261,15 @@ func (p Publisher) step(op func(*publication, context.Context) (steps.Result, er
 		if err == nil {
 			return res, nil
 		}
+		// A failure after publish.structure created items names them.
+		cause, note := err, ""
+		var made *createdFirst
+		if errors.As(err, &made) {
+			cause, note = made.err, made.note
+		}
+		fail := func(reason, next string) (steps.Result, error) {
+			return steps.Result{Outcome: steps.Failed(reason+note, next)}, nil
+		}
 		var (
 			refused *refusal
 			park    *parked
@@ -269,16 +278,16 @@ func (p Publisher) step(op func(*publication, context.Context) (steps.Result, er
 			ghErr   *ghx.CommandError
 		)
 		switch {
-		case errors.As(err, &park):
+		case errors.As(cause, &park):
 			return park.res, nil
-		case errors.As(err, &refused):
-			return steps.Result{Outcome: steps.Failed(refused.reason, refused.next)}, nil
-		case errors.As(err, &denied):
-			return steps.Result{Outcome: steps.Failed("gh "+strings.Join(denied.Args, " ")+": permission denied: "+denied.Message, denied.Next)}, nil
-		case errors.As(err, &limited):
-			return steps.Result{Outcome: steps.Failed(err.Error(), limited.Next())}, nil
-		case errors.As(err, &ghErr):
-			return steps.Result{Outcome: steps.Failed(err.Error(), "fix what it reports, such as the network or a sign-in, then `prodcaptain resume "+in.RunID()+"`")}, nil
+		case errors.As(cause, &refused):
+			return fail(refused.reason, refused.next)
+		case errors.As(cause, &denied):
+			return fail("gh "+strings.Join(denied.Args, " ")+": permission denied: "+denied.Message, denied.Next)
+		case errors.As(cause, &limited):
+			return fail(cause.Error(), limited.Next())
+		case errors.As(cause, &ghErr):
+			return fail(cause.Error(), "fix what it reports, such as the network or a sign-in, then `prodcaptain resume "+in.RunID()+"`")
 		}
 		return steps.Result{}, err
 	}
