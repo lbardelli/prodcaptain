@@ -404,7 +404,7 @@ Each document name gets `-2`, `-3` and so on when one with its name is there alr
 prodcaptain run onboard-project [id=<profile-id>]
 ```
 
-Run it in the project's checkout, whose `origin` is the project's GitHub repository, with the base branch checked out at `origin/<base branch>`: the assessment reads the base revision in the worktree. Its prerequisites are git and gh. On the **Onboard existing project** card's form, `id` is optional, as for New project. A checkout that a New project run is still setting up blocks, with its fix: abandon that run, or remove `.factory/inception/selection.json` and resume.
+Run it in the project's checkout, whose `origin` is the project's GitHub repository, with the base branch checked out at `origin/<base branch>`: the assessment reads the base revision in the worktree. Its prerequisites are git and gh. To do it in VS Code, step by step, see [Onboard a project in VS Code](#onboard-a-project-in-vs-code). On the **Onboard existing project** card's form, `id` is optional, as for New project. A checkout that a New project run is still setting up blocks, with its fix: abandon that run, or remove `.factory/inception/selection.json` and resume.
 
 The run holds the worktree's claim, and its steps follow one another:
 
@@ -433,6 +433,33 @@ The run's evidence, the research, the GitHub reads, the scan, the assessment, th
 The completed run ends with its next actions. Its next step on the Run screen opens Start a run on the one you chose, prefilled: **Feature intake** with your goal, or **Develop issue** with your issue. The Output tab lists each contract document with its state now: approved, drafted and not approved, or missing, and the project that holds it; then every next action, each with **Open in Start a run**. `prodcaptain status <run>` prints the same contract states, and each next action with the command that starts it, or says the build doesn't ship its workflow. Nothing starts until you start it.
 
 The next actions follow the contracts as they are each time you look. While a contract document is missing, or no contract is mapped, the first one is **Set up contracts**, and **Feature intake** isn't offered: a run never ends as completed without saying so. While documents only wait for approval, **Review and approve the contracts** follows **Develop issue** and opens the Contracts screen, unless the chosen issue cites documents of another project that holds the contracts that aren't approved there: no gate of this run approves those, so their review comes first, and Develop issue once they are approved. Once every document is approved, Feature intake is back. When another project holds the contracts, the action opens that project, in a window of its own once you agree.
+
+#### Onboard a project in VS Code
+
+Before you start, bring the base branch up to date with `origin`, with no uncommitted changes. Until the run ends, don't commit, pull or switch branches in this checkout: the run is pinned to one commit and stops if it moves.
+
+1. **Start the run.** Open the project's folder in VS Code, run **ProdCaptain: Start a Run** from the command palette and choose **Onboard existing project**. Leave `id` empty to name the project after its folder, then press **Start**.
+2. **Follow the blue button.** The run opens on its screen. While ProdCaptain works there is no button, and nothing for you to do. When it needs you, the bar at the top says why, with one button:
+   - **Open terminal:** you work with an agent in a terminal. Answer its questions. When you agree that the step is done, the agent ends it and the run goes on by itself. If you close the terminal before that, press **Resume** to start the step again.
+   - **Answer question:** type your answer, or pick a suggestion, on **This step**, then press **Answer**. These questions are about the project's journeys. When they are complete, pick **Done**, then press **Answer**.
+3. **Say where the contracts are.** The first terminal is the assessment. When the project's profile lists no contract documents and links no project that holds them, the agent asks where they are. A profile this run has just created already lists the usual paths, so the agent doesn't ask, and the run goes on as for **create**.
+
+   | Answer | When to choose it | What happens |
+   |---|---|---|
+   | **create** | The project has no such documents | This run drafts them, and you approve them in step 4 |
+   | **map** | The project has them already | You say which document has which role, and approve them in step 4. The run drafts only a missing one |
+   | **link** | Another ProdCaptain project holds them, such as a design repository | You pick that project. This run drafts and approves none |
+
+4. **Approve the contracts.** The bar says **This run needs you: approve the contracts**.
+   1. Press **Review *n* documents**. It takes you to the approval, and approves nothing yet.
+   2. Read each document, with **Open diff** or **Open**.
+   3. To change one, edit it and save it before you approve. Then choose **Resume** under **More actions**, so that the approval shows the new version.
+   4. Press **Approve this version**. It approves every document listed, at the version shown.
+5. **Choose what to do first.** In the last terminal, choose one goal or one open issue.
+6. **Check the result.** The run is completed, and its **Output** tab lists each contract document as approved, drafted and not approved, or missing. **Plan a new feature** is offered once all of them are approved. When some aren't, the first action listed says what to do.
+7. **Commit the documents.** ProdCaptain leaves them uncommitted. Commit and push them before you start the next run.
+
+If the run stops on a problem, the bar says what to fix and which button to press next.
 
 ### Reassess a project
 
@@ -861,7 +888,7 @@ ProdCaptain has exactly one gate: the contracts gate, where you approve the cont
 - **Questions.** A run that asks you something parks as `form`, with the question, the suggestions you may pick and the questions still open. `answer` records your reply to `answers/<n>.json` in the run folder, then starts the driver. The reply is one JSON object: `{"action": "answer", "text": "…"}` with your answer, its text one of the suggestions or your own words, or `{"action": "back"}` or `{"action": "skip"}`. The journey builder's **Done**, **Don't know** and **Confirm** are answers too: `{"action": "answer", "text": "Done"}`. A reply of any other shape, or with anything after the object, is refused with the kind `invalid_input`, and a run not waiting at a question with `not_waiting`; neither writes anything. Each reply is written under the run's lock, only while the run still waits as the command found it, and the run continues from the state that reply left: of two replies sent at once, one is refused and writes nothing, or the later one replaces the earlier, whose command then reports that the run changed.
 - **`--wait` and `--foreground`** work as they do for `resume`.
 
-In VS Code, open the run (click it in the sidebar, or its main action on Home): its screen opens on the step the run waits at, on **This step**. The gate is the `gate` step, inside the `docs` box of a `journey-builder` run, or inside the design's box of a `feature-intake` run. The next-step bar says **This run needs you: approve the contracts**, and its **Review *n* documents** goes to the gate. At the gate, **Approve the contracts** lists the contract documents, each changed or new, then the documents for reference, unchanged. **Open diff** opens a changed or new document in VS Code's diff editor, against its text at the commit the design run started from; **Open** opens an unchanged one, and a changed one whose earlier text can't be read, which then says so. **The version you approve** gives the manifest, its sha256, HEAD and the diff. **Approve this version** approves exactly that revision; **Stop** and **Abandon…** are with the run's other controls. A `journey-builder` run's Journey builder screen shows the gate too. At a question the next-step bar says **Answer question *n***, and **This step** shows the question, its suggestions and a box for your answer, with **Answer**, **Back** and **Skip**. A `journey-builder` run's questions are also on its Journey builder screen, beside the journey graph, with **Done** (see [Installing the VS Code extension from source](#installing-the-vs-code-extension-from-source)).
+In VS Code, open the run (click it in the sidebar, or its main action on Home): its screen opens on the step the run waits at, on **This step**. The gate is the `gate` step, inside the `docs` box of a `journey-builder` run, inside the `approval` box of an `onboard-project` run, or inside the design's box of a `feature-intake` run. The next-step bar says **This run needs you: approve the contracts**, and its **Review *n* documents** goes to the gate. At the gate, **Approve the contracts** lists the contract documents, each changed or new, then the documents for reference, unchanged. **Open diff** opens a changed or new document in VS Code's diff editor, against its text at the commit the design run started from; **Open** opens an unchanged one, and a changed one whose earlier text can't be read, which then says so. **The version you approve** gives the manifest, its sha256, HEAD and the diff. **Approve this version** approves exactly that revision; **Stop** and **Abandon…** are with the run's other controls. A `journey-builder` run's Journey builder screen shows the gate too. At a question the next-step bar says **Answer question *n***, and **This step** shows the question, its suggestions and a box for your answer, with **Answer**, **Back** and **Skip**. A `journey-builder` run's questions are also on its Journey builder screen, beside the journey graph, with **Done** (see [Installing the VS Code extension from source](#installing-the-vs-code-extension-from-source)).
 
 ### When a run stops on quota
 
