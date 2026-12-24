@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"prodcaptain/internal/factory/contract"
@@ -48,12 +49,23 @@ func outputOf(info runs.Info) runOutput {
 	// A New project's inception.apply creates the repository's labels and
 	// milestones before plan-to-issues' publish.structure finds them there
 	// (J8.11, J8.12): they are part of what the run set up.
-	if s, ok, err := inception.ReadState(info.Dir); err == nil && ok && s.Applied != nil {
+	// Each attempt records what it created as GitHub creates it, so an
+	// attempt that then failed counts too; a run from before that record
+	// has only its last attempt's, in Applied.
+	if s, ok, err := inception.ReadState(info.Dir); err == nil && ok && (s.Applied != nil || len(s.Created) > 0) {
 		if o.publication == nil {
 			o.publication = &publish.Result{Issues: []publish.ResultIssue{}, Setup: []publish.ResultSetup{}, Warnings: []string{}}
 		}
 		o.publication.SetUp = true
-		for _, c := range s.Applied.Created {
+		created := slices.Clone(s.Created)
+		if s.Applied != nil {
+			for _, c := range s.Applied.Created {
+				if !slices.Contains(created, c) {
+					created = append(created, c)
+				}
+			}
+		}
+		for _, c := range created {
 			if kind, name, ok := strings.Cut(c, " "); ok {
 				o.publication.AddCreated(s.Repo, kind, name)
 			}

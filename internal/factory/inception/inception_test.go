@@ -255,6 +255,11 @@ func TestCrashAfterLabelCreate(t *testing.T) {
 			if labels, _, _ := f.github(t); labels != nil {
 				t.Errorf("the profile was written before the setup finished: %v", labels)
 			}
+			// #190 review R4-1: what the stopped attempt created is recorded,
+			// for the run's output (J7.4).
+			if s, _, _ := ReadState(f.runDir); len(s.Created) != tc.at {
+				t.Errorf("recorded after the crash: %v; want the %d items created", s.Created, tc.at)
+			}
 
 			// The resume: GitHub has what the crashed run created.
 			var labels, milestones []string
@@ -286,6 +291,11 @@ func TestCrashAfterLabelCreate(t *testing.T) {
 			}
 			if len(counts) != 5 {
 				t.Errorf("%d distinct creates: %v; want 5, one per item of the block", len(counts), counts)
+			}
+			// Every attempt's creations, the crashed one's included, once each.
+			s, _, _ := ReadState(f.runDir)
+			if want := []string{"label core", "label release", "label docs", "milestone MVP", "milestone Later"}; !slices.Equal(s.Created, want) {
+				t.Errorf("recorded after the resume: %v; want %v", s.Created, want)
 			}
 			labelsOf, _, titles := f.github(t)
 			if len(labelsOf["area"]) != 1 || len(labelsOf["type"]) != 2 || !slices.Equal(titles, []string{"Later", "MVP"}) {

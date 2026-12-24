@@ -235,33 +235,49 @@ func TestStatusSaysDirectPathPlacesNoIssue(t *testing.T) {
 // all there already.
 func TestNewProjectShowsWhatApplyCreated(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	state, err := json.Marshal(inception.State{V: 1, Repo: "o/r", Applied: &inception.Applied{Created: []string{"label release", "milestone v1.0"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFiles(t, dir, map[string]string{
-		filepath.ToSlash(filepath.Join(inception.Dir, inception.StateFile)): string(state),
-		"publish/structure.json": `{"created": []}`,
-	})
-	info := runs.Info{ID: "r1", Workflow: "project-inception", Status: runs.Completed, Dir: dir}
-	o := outputOf(info)
-	if o.publication == nil || !o.publication.SetUp {
-		t.Fatalf("publication %+v; want one that set up GitHub", o.publication)
-	}
-	want := []publish.ResultSetup{{Where: "o/r", Labels: []string{"release"}, Milestones: []string{"v1.0"}, StatusOptions: []string{}}}
-	if !reflect.DeepEqual(o.publication.Setup, want) {
-		t.Errorf("setup %+v; want %+v", o.publication.Setup, want)
-	}
-	var out strings.Builder
-	(&app{out: &out}).printOutput(runView{Info: info, Publication: o.publication})
-	for _, line := range []string{`created in o/r: labels "release"`, `created in o/r: milestones "v1.0"`} {
-		if !strings.Contains(out.String(), line) {
-			t.Errorf("status lacks %q:\n%s", line, out.String())
+	for _, c := range []struct {
+		name  string
+		state inception.State
+		files map[string]string
+	}{
+		{"apply done", inception.State{V: 1, Repo: "o/r", Created: []string{"label release", "milestone v1.0"},
+			Applied: &inception.Applied{Created: []string{"label release", "milestone v1.0"}}}, map[string]string{"publish/structure.json": `{"created": []}`}},
+		// A run from before each creation was recorded as it happened.
+		{"apply done, its last attempt's record only", inception.State{V: 1, Repo: "o/r",
+			Applied: &inception.Applied{Created: []string{"label release", "milestone v1.0"}}}, map[string]string{"publish/structure.json": `{"created": []}`}},
+		// #190 review R4-1: a first attempt created both, then stopped; the
+		// resume found them there and created nothing.
+		{"apply resumed", inception.State{V: 1, Repo: "o/r", Created: []string{"label release", "milestone v1.0"},
+			Applied: &inception.Applied{Created: []string{}}}, map[string]string{"publish/structure.json": `{"created": []}`}},
+		// The attempt stopped, and the run was never resumed.
+		{"apply stopped", inception.State{V: 1, Repo: "o/r", Created: []string{"label release", "milestone v1.0"}}, nil},
+	} {
+		dir := t.TempDir()
+		state, err := json.Marshal(c.state)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if strings.Contains(out.String(), "set up: nothing") {
-		t.Errorf("status says nothing was missing for a run that created it:\n%s", out.String())
+		writeFiles(t, dir, map[string]string{filepath.ToSlash(filepath.Join(inception.Dir, inception.StateFile)): string(state)})
+		writeFiles(t, dir, c.files)
+		info := runs.Info{ID: "r1", Workflow: "project-inception", Status: runs.Completed, Dir: dir}
+		o := outputOf(info)
+		if o.publication == nil || !o.publication.SetUp {
+			t.Fatalf("%s: publication %+v; want one that set up GitHub", c.name, o.publication)
+		}
+		want := []publish.ResultSetup{{Where: "o/r", Labels: []string{"release"}, Milestones: []string{"v1.0"}, StatusOptions: []string{}}}
+		if !reflect.DeepEqual(o.publication.Setup, want) {
+			t.Errorf("%s: setup %+v; want %+v", c.name, o.publication.Setup, want)
+		}
+		var out strings.Builder
+		(&app{out: &out}).printOutput(runView{Info: info, Publication: o.publication})
+		for _, line := range []string{`created in o/r: labels "release"`, `created in o/r: milestones "v1.0"`} {
+			if !strings.Contains(out.String(), line) {
+				t.Errorf("%s: status lacks %q:\n%s", c.name, line, out.String())
+			}
+		}
+		if strings.Contains(out.String(), "set up: nothing") {
+			t.Errorf("%s: status says nothing was missing for a run that created it:\n%s", c.name, out.String())
+		}
 	}
 }
 
