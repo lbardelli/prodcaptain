@@ -1457,6 +1457,7 @@
       "abandon": "The run has already ended.",
       "resume": "An ended run can't resume. Re-run it instead.",
       "stop": "The run has ended: there is nothing to stop."
-    }
+    },
+    "has_output": false
   }
 }

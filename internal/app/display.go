@@ -13,6 +13,7 @@ import (
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/onboarding"
+	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/runs"
 )
@@ -190,6 +191,12 @@ type runFacts struct {
 	// contracts are the project's contracts now, for a completed onboarding
 	// and a run blocked on their setup (#182).
 	contracts *contractsFacts
+	// publication is what the run published, approvedDocs the contract
+	// documents it approved at its gate, and continued whether it recorded
+	// the run its approval continued (#190).
+	publication  *publish.Result
+	approvedDocs []approvedDoc
+	continued    bool
 }
 
 // handoffFacts are what the next step says of an invalid handoff a run is
@@ -226,7 +233,8 @@ func (f runFacts) step() string {
 //	running                none               (Stop)
 //	interrupted or stopped Resume             (Re-run, Abandon)
 //	failed                 Re-run             (Resume, Abandon)
-//	completed              Open output        (Re-run, Delete)
+//	completed              Open output        (Re-run, Delete), only when
+//	                       the run has output (#190)
 //	abandoned              Re-run             (Delete)
 //
 // A main action that is a CLI command is offered only when the run allows it.
@@ -364,6 +372,17 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 			m := main(mainPR, "Open pull request", "Pull request")
 			m.URL = f.summary.PR.URL
 			return nextStep{Headline: "Done. The pull request is open", Line: left, Tone: toneDone, Main: m}
+		}
+		if f.publication != nil && len(f.publication.Issues) > 0 {
+			return publishedStep(f.publication, main(mainOutput, "Open output", "Output"))
+		}
+		if !f.hasOutput() {
+			// Nothing to show: no Open output onto an empty page (#190).
+			return nextStep{Headline: "Done", Line: left, Tone: toneDone}
+		}
+		if n := len(f.approvedDocs); n > 0 && todo == 0 {
+			return nextStep{Headline: "Done. " + plural(n, "document is", "documents are") + " approved", Line: left, Tone: toneDone,
+				Main: main(mainOutput, "Open output", "Output")}
 		}
 		return nextStep{Headline: "Done", Line: left, Tone: toneDone, Main: main(mainOutput, "Open output", "Output")}
 	case runs.Abandoned:

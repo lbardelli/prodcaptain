@@ -1163,6 +1163,8 @@ describe('webview', function () {
       assert.ok(m.container.querySelector('.run-output-empty'));
       const done = fixture('status-completed');
       (done.result as RunView).summary = { handoff: { summary: 'Read the code.', operator_actions: ['read it'] } };
+      // Go says it has output, as for any run with a summary (issue 190).
+      (done.result as RunView).has_output = true;
       // Another run's screen opens on This step.
       deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: done });
       tab(m, 'Output');
@@ -1188,9 +1190,121 @@ describe('webview', function () {
         assert.ok(m.container.querySelector(`.this-step ${panel}`), `${state}: the main action goes back to it`);
         assert.deepEqual(actions(m), [], `${state}: nothing sent`);
       }
-      const { m } = showRun('completed');
+      const { m } = showRun('published');
       click(m.container.querySelector('.next-step .main-action')!);
       assert.equal(m.container.querySelector('[role="tab"][aria-selected="true"]')?.textContent, 'Output');
+    });
+
+    it('shows what a completed publication did: each issue with its link, the Project, what was set up, and what is yours (issue 190)', () => {
+      const { m, view } = showRun('published');
+      const p = view.publication!;
+      assert.equal(m.container.querySelector('.next-step-headline')?.textContent, 'Done. 3 issues are published');
+      assert.match(m.container.querySelector('.next-step-line')?.textContent ?? '', /Yours to do: #9 Verify release readiness for p\./);
+      tab(m, 'Output');
+      const rows = all(m, '.published-issues [data-item]');
+      assert.deepEqual(
+        rows.map((r) => [r.getAttribute('data-item'), r.querySelector('a')?.getAttribute('href'), r.querySelector('a')?.textContent, r.getAttribute('data-status')]),
+        p.issues.map((i) => [i.item_id, i.url, `#${i.number}`, i.status]),
+      );
+      assert.match(rows[0].textContent ?? '', /Build the API.*Created/);
+      assert.equal(m.container.querySelector('.publication-counts')?.textContent, '3 issues on GitHub: 2 created, 1 reused.');
+      const project = m.container.querySelector('.publication-project')!;
+      assert.equal(project.querySelector('a')?.getAttribute('href'), 'https://github.com/users/example/projects/3');
+      assert.match(project.textContent ?? '', /Project 3 of example, with the Status Backlog\./);
+      assert.deepEqual(
+        all(m, '.publication-setup [data-where]').map((li) => li.textContent),
+        ['example/sample Labels: release, feature.', 'example/sample-design Labels: docs. Milestones: Phase 1.', 'Project 3 of example Status options: Backlog.'],
+      );
+      assert.deepEqual(all(m, '.published-yours [data-item]').map((li) => li.getAttribute('data-item')), ['release-p']);
+      assert.ok(m.container.querySelector('.missing-issues') === null, 'nothing is missing');
+      assert.ok(m.container.querySelector('.run-output-empty') === null);
+    });
+
+    it('lists the issues a stopped publication still misses, and the documents an approval approved (issue 190)', () => {
+      const m = mount();
+      const envelope = fixture('status-published');
+      const view = structuredClone(envelope.result as RunView);
+      view.status = 'stopped';
+      view.display_status = 'stopped';
+      const release = view.publication!.issues.find((i) => i.item_id === 'release-p')!;
+      Object.assign(release, { status: 'pending', url: undefined, number: undefined });
+      view.publication!.reused = 0;
+      view.publication!.pending = 1;
+      view.approved = [{ path: 'docs/adr/ADR-001.md', role: 'adr_dir', changed: true }];
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+      tab(m, 'Output');
+      assert.deepEqual(all(m, '.published-issues [data-item]').map((li) => li.getAttribute('data-item')), ['api', 'design-review']);
+      assert.deepEqual(all(m, '.missing-issues [data-item]').map((li) => li.getAttribute('data-item')), ['release-p']);
+      assert.match(m.container.querySelector('.missing-issues')?.previousElementSibling?.textContent ?? '', /1 issue is not on GitHub\. Resume the run/);
+      assert.match(m.container.querySelector('.missing-issues [data-item]')?.textContent ?? '', /release-p Verify release readiness for p Not published/);
+      assert.deepEqual(all(m, '.approved-docs [data-path]').map((li) => li.textContent), ['docs/adr/ADR-001.md adr_dir Changed']);
+      // Plan a new feature's direct path publishes one issue and places none (J2.4).
+      // It runs no setup step either, so it says nothing about what was missing (review R3-1).
+      Object.assign(view.publication!, { kind: 'feature-brief', project: undefined, placed: undefined, set_up: false, setup: [] });
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+      assert.equal(m.container.querySelector('.publication-project')?.textContent, "None: this path doesn't place its issue in a Project.");
+      assert.ok(m.container.querySelector('.publication-setup') === null, 'no setup on the direct path');
+      assert.ok(!all(m, '.publication h3').some((h) => h.textContent === 'Set up on GitHub'), 'no Set up on GitHub heading on the direct path');
+    });
+
+    it('shows only what a run set up on GitHub when it drafted no issue, as onboarding (issue 190, review R1-1)', () => {
+      const m = mount();
+      const envelope = fixture('status-published');
+      const view = structuredClone(envelope.result as RunView);
+      view.workflow = 'onboard-project';
+      view.publication = {
+        drafted: false,
+        set_up: true,
+        issues: [],
+        created: 0,
+        reused: 0,
+        failed: 0,
+        pending: 0,
+        setup: [{ where: 'example/sample', labels: ['release'], milestones: [], status_options: [] }],
+        warnings: [],
+      };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+      tab(m, 'Output');
+      const section = m.container.querySelector('.publication')!;
+      assert.equal(section.getAttribute('aria-label'), 'Set up on GitHub');
+      assert.deepEqual(all(m, '.publication h3').map((h) => h.textContent), ['Set up on GitHub']);
+      assert.deepEqual(all(m, '.publication-setup [data-where]').map((li) => li.textContent), ['example/sample Labels: release.']);
+      assert.ok(m.container.querySelector('.publication-project') === null, 'no Project wording');
+      assert.doesNotMatch(section.textContent ?? '', /issue/i);
+    });
+
+    it('says "no output yet" only while the run can still produce some (issue 190)', () => {
+      for (const [state, text] of [
+        ['running', 'The run has no output yet.'],
+        ['failed', 'The run has no output yet.'],
+        ['completed', 'This run produced no output.'],
+        ['abandoned', 'This run produced no output.'],
+      ]) {
+        const { m, view } = showRun(state);
+        assert.equal(view.has_output, false, state);
+        tab(m, 'Output');
+        assert.equal(m.container.querySelector('.run-output-empty')?.textContent, text, state);
+        if (state === 'completed') {
+          assert.ok(m.container.querySelector('.next-step .main-action') === null, 'a completed run with no output offers no Open output');
+        }
+      }
+    });
+
+    it('Go to current step opens This step on that step from any tab, and only while the run can go on (issue 190)', () => {
+      for (const state of ['running', 'failed', 'stopped']) {
+        const { m, view } = showRun(state);
+        for (const from of ['Output', 'Variables', 'This step']) {
+          pick(m, view.graph.nodes.find((n) => n.id !== view.step && !view.graph.nodes.some((c) => c.parent === n.id))!.id);
+          tab(m, from);
+          click(m.container.querySelector('button.go-current')!);
+          assert.equal(m.container.querySelector('[role="tab"][aria-selected="true"]')?.textContent, 'This step', `${state} from ${from}`);
+          assert.equal(m.container.querySelector('.this-step')?.getAttribute('data-node'), view.park?.step ?? view.step, `${state} from ${from}`);
+        }
+      }
+      for (const state of ['completed', 'abandoned', 'published']) {
+        const { m } = showRun(state);
+        assert.ok(m.container.querySelector('button.go-current') === null, `${state}: no current step to go to`);
+      }
     });
 
     it("opens Start a run prefilled from a completed onboarding's hand-off, and lists every next action in its output (J1b.8)", () => {
@@ -1201,6 +1315,7 @@ describe('webview', function () {
         { id: 'handoff', label: 'Develop issue #9', workflow: 'develop-issue', values: { issue: '9' }, why: 'The issue you chose.' },
         { id: 'doc-triage', label: 'Doc triage', workflow: 'doc-triage', values: {}, why: '1 stale document.' },
       ];
+      view.has_output = true;
       view.next_actions = next;
       view.next_step = { headline: 'Done. Next: Develop issue #9', line: 'The issue you chose.', tone: 'done', main: { id: 'start', label: 'Develop issue #9', short: 'Start', workflow: 'develop-issue', values: { issue: '9' } } };
       deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
@@ -1230,6 +1345,7 @@ describe('webview', function () {
       const envelope = fixture('status-completed');
       const view = structuredClone(envelope.result as RunView);
       const save = { argv: ['run', 'save-contracts'], params: { run: view.run_id } };
+      view.has_output = true;
       view.next_actions = [
         { id: 'save', label: 'Save the contracts', workflow: 'save-contracts', values: { run: view.run_id }, why: 'Onboarding wrote 2 files, left uncommitted: docs/brief.md, docs/journeys.md.' },
         { id: 'handoff', label: 'Develop issue #9', workflow: 'develop-issue', values: { issue: '9' }, why: 'The issue you chose. It waits for the contracts to be saved: Save the contracts first.' },
@@ -1257,6 +1373,7 @@ describe('webview', function () {
       const m = mount();
       const envelope = fixture('status-completed');
       const view = structuredClone(envelope.result as RunView);
+      view.has_output = true;
       view.contracts = [
         { role: 'brief', path: 'docs/brief.md', state: 'not_approved', drafted: true, project: 'design' },
         { role: 'architecture', path: 'docs/architecture.md', state: 'approved', project: 'design' },
@@ -1289,6 +1406,7 @@ describe('webview', function () {
       const goal = "Let operators export the summary, as JSON";
       const start = { screen: 'start', workflow: 'feature-intake', values: { goal } };
       view.next_step = { ...view.next_step, main: { id: 'start', label: 'Plan it in design', short: 'Start', workflow: 'feature-intake', values: { goal }, project: 'design', worktree: '/w/design' } };
+      view.has_output = true;
       view.next_actions = [
         { id: 'contracts', label: 'Plan it in design', workflow: 'feature-intake', values: { goal }, why: 'The contracts of demo are in design.', project: 'design', worktree: '/w/design' },
         { id: 'setup', label: 'Set up contracts in design', workflow: 'onboard-project', values: {}, why: 'They are missing.', project: 'design', worktree: '/w/design' },

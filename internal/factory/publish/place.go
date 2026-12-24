@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/steps"
 )
@@ -27,6 +28,7 @@ type projectItem struct {
 // nothing is placed. A gh failure, such as a token without the project
 // scope, which doctor checks, fails the step: a resume places the rest once
 // it is fixed, and the issues stay published.
+// It records the Project, its link and the Status in PlacementFile (#190).
 // With: kind, and plan and review for a plan. Captures: added, status_set and
 // result (placed, or skipped without a Project).
 func (p *publication) place(ctx context.Context) (steps.Result, error) {
@@ -51,7 +53,18 @@ func (p *publication) place(ctx context.Context) (steps.Result, error) {
 		status = "Backlog"
 	}
 	number := strconv.Itoa(c.Number)
-	out, err := p.gh.Read(ctx, "project", "item-list", number, "--owner", c.Owner, "--format", "json", "--limit", "10000")
+	out, err := p.gh.Read(ctx, "project", "view", number, "--owner", c.Owner, "--format", "json")
+	if err != nil {
+		return steps.Result{}, err
+	}
+	var proj struct {
+		ID  string `json:"id"`
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(out, &proj); err != nil || proj.ID == "" {
+		return steps.Result{}, p.refuse("check `gh project view "+number+" --owner "+c.Owner+"`", "gh printed no Project ID")
+	}
+	out, err = p.gh.Read(ctx, "project", "item-list", number, "--owner", c.Owner, "--format", "json", "--limit", "10000")
 	if err != nil {
 		return steps.Result{}, err
 	}
@@ -86,27 +99,24 @@ func (p *publication) place(ctx context.Context) (steps.Result, error) {
 	}
 	set := 0
 	if len(empty) > 0 {
-		if set, err = p.setStatus(ctx, number, c.Owner, status, empty); err != nil {
+		if set, err = p.setStatus(ctx, number, c.Owner, proj.ID, status, empty); err != nil {
 			return steps.Result{}, err
 		}
+	}
+	// What the Output tab and status show of the placement (#190).
+	placement := Placement{Owner: c.Owner, Number: c.Number, URL: proj.URL, Status: status, Added: added, StatusSet: set}
+	if err := stateio.WriteJSONDurable(p.path(PlacementFile), placement); err != nil {
+		return steps.Result{}, err
 	}
 	captures := map[string]string{"added": strconv.Itoa(added), "status_set": strconv.Itoa(set), "result": "placed"}
 	return ok(captures, nil), nil
 }
 
 // setStatus sets the Status of each item to the option named status.
-func (p *publication) setStatus(ctx context.Context, number, owner, status string, items []string) (int, error) {
-	out, err := p.gh.Read(ctx, "project", "view", number, "--owner", owner, "--format", "json")
+// project is the Project's node ID.
+func (p *publication) setStatus(ctx context.Context, number, owner, project, status string, items []string) (int, error) {
+	out, err := p.gh.Read(ctx, "project", "field-list", number, "--owner", owner, "--format", "json", "--limit", "100")
 	if err != nil {
-		return 0, err
-	}
-	var proj struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal(out, &proj); err != nil || proj.ID == "" {
-		return 0, p.refuse("check `gh project view "+number+" --owner "+owner+"`", "gh printed no Project ID")
-	}
-	if out, err = p.gh.Read(ctx, "project", "field-list", number, "--owner", owner, "--format", "json", "--limit", "100"); err != nil {
 		return 0, err
 	}
 	var fields struct {
@@ -139,7 +149,7 @@ func (p *publication) setStatus(ctx context.Context, number, owner, status strin
 			"the Project has no Status option %q", status)
 	}
 	for _, id := range items {
-		if _, err := p.gh.Do(ctx, ghx.Request{Args: []string{"project", "item-edit", "--project-id", proj.ID, "--id", id,
+		if _, err := p.gh.Do(ctx, ghx.Request{Args: []string{"project", "item-edit", "--project-id", project, "--id", id,
 			"--field-id", fieldID, "--single-select-option-id", optionID}, Write: true}); err != nil {
 			return 0, err
 		}

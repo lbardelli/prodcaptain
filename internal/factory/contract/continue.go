@@ -94,3 +94,35 @@ func (r *run) continueRun(_ context.Context) (steps.Result, error) {
 	c.Line = fmt.Sprintf("The documents are approved, and run %s continues: it checks its contracts again.", id)
 	return done()
 }
+
+// RunApproved are the documents the run in dir approved at its contracts
+// gate (#190): the ones its manifest lists, the copy in the run folder at
+// the sha256 the run's approval names. ok is false when the run approved
+// nothing, or its manifest is no longer the one it approved.
+func RunApproved(dir string) (docs []ManifestDoc, a Approval, ok bool, err error) {
+	data, err := os.ReadFile(filepath.Join(dir, RunApproval)) // #nosec G304 -- the run's own folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, a, false, nil
+	}
+	if err != nil {
+		return nil, a, false, err
+	}
+	if err := json.Unmarshal(data, &a); err != nil {
+		return nil, a, false, fmt.Errorf("%s: %w", filepath.Join(dir, RunApproval), err)
+	}
+	manifest, err := os.ReadFile(filepath.Join(dir, ManifestFile)) // #nosec G304 -- the run's own folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, a, false, nil
+	}
+	if err != nil {
+		return nil, a, false, err
+	}
+	if a.Gate != Gate || a.Decision != "approve" || SHA256(manifest) != a.SHA256 {
+		return nil, a, false, nil
+	}
+	var m Manifest
+	if err := json.Unmarshal(manifest, &m); err != nil {
+		return nil, a, false, fmt.Errorf("%s: %w", filepath.Join(dir, ManifestFile), err)
+	}
+	return m.Docs, a, true, nil
+}

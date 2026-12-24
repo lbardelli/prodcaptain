@@ -71,8 +71,11 @@ func (r *run) apply() (steps.Result, error) {
 		if err := publish.CreateLabel(r.ctx, &gh, s.Repo, l.Name, l.Color, l.Description); err != nil {
 			return steps.Result{}, err
 		}
-		r.written()
 		created = append(created, "label "+l.Name)
+		if err := r.recordCreated(&s, "label "+l.Name); err != nil {
+			return steps.Result{}, err
+		}
+		r.written()
 	}
 	for _, m := range block.Milestones {
 		if have.Milestones[m.Title] {
@@ -81,8 +84,11 @@ func (r *run) apply() (steps.Result, error) {
 		if err := publish.CreateMilestone(r.ctx, &gh, s.Repo, m.Title, m.Description); err != nil {
 			return steps.Result{}, err
 		}
-		r.written()
 		created = append(created, "milestone "+m.Title)
+		if err := r.recordCreated(&s, "milestone "+m.Title); err != nil {
+			return steps.Result{}, err
+		}
+		r.written()
 	}
 
 	// Every item of the block must exist now, so the profile never names one
@@ -132,6 +138,16 @@ func (r *run) apply() (steps.Result, error) {
 }
 
 // written marks the point right after a GitHub write.
+// recordCreated adds item, which GitHub just created, to the run's record
+// of what every attempt created, before anything else can fail: the run's
+// output lists it even when this attempt then stops (J7.4, J8.11).
+func (r *run) recordCreated(s *State, item string) error {
+	if !slices.Contains(s.Created, item) {
+		s.Created = append(s.Created, item)
+	}
+	return r.save(*s)
+}
+
 func (r *run) written() {
 	if r.wrote != nil {
 		r.wrote()

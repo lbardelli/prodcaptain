@@ -37,13 +37,18 @@ func TestNextStepByStatus(t *testing.T) {
 		"stopped-terminal":  {displayStopped, runs.ActionResume},
 		"failed":            {displayFailed, runs.ActionRerun},
 		"failed-terminal":   {displayFailed, runs.ActionRerun},
-		"completed":         {displayCompleted, mainOutput},
-		"abandoned":         {displayAbandoned, runs.ActionRerun},
+		// A completed run with nothing to show offers no Open output (#190).
+		"completed": {displayCompleted, ""},
+		"abandoned": {displayAbandoned, runs.ActionRerun},
 	}
-	for _, state := range runStates {
+	want["published"] = [2]string{displayCompleted, mainOutput}
+	for _, state := range append(slices.Clone(runStates), "published") {
 		var v graphView
 		readFixture(t, "status-"+state, &struct{ Result *graphView }{&v})
 		w := want[state]
+		if (v.NextStep.Main != nil && v.NextStep.Main.ID == mainOutput) && !v.HasOutput {
+			t.Errorf("%s: offers Open output, with no output", state)
+		}
 		main := ""
 		if v.NextStep.Main != nil {
 			main = v.NextStep.Main.ID

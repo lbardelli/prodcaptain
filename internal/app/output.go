@@ -1,0 +1,266 @@
+package app
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
+	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/inception"
+	"prodcaptain/internal/factory/publish"
+	"prodcaptain/internal/profile"
+	"prodcaptain/internal/runs"
+)
+
+// A run's output beyond its summary (#190): what it published on GitHub,
+// and the contract documents it approved. The Output tab and `prodcaptain
+// status` show the same, and a completed run offers Open output only when it
+// has some.
+
+// approvedDoc is a contract document a run approved at its contracts gate.
+type approvedDoc struct {
+	Path    string `json:"path"`
+	Role    string `json:"role"`
+	Changed bool   `json:"changed"`
+}
+
+// runOutput is what a run's folder records of its output besides its
+// summary, read from the files it already has: its publication, and the
+// documents it approved.
+type runOutput struct {
+	publication *publish.Result
+	approved    []approvedDoc
+	// continued is what an approve-contracts run's contract.continue did for
+	// the blocked run it named (J11.3), when it recorded it.
+	continued *contract.Continued
+}
+
+// outputOf reads the run's output from its folder. A file that can't be
+// read counts as no output of that kind.
+func outputOf(info runs.Info) runOutput {
+	var o runOutput
+	if info.Dir == "" {
+		return o
+	}
+	if r, ok, err := publish.ReadResult(info.Dir); err == nil && ok {
+		o.publication = &r
+	}
+	// A New project's inception.apply creates the repository's labels and
+	// milestones before plan-to-issues' publish.structure finds them there
+	// (J8.11, J8.12): they are part of what the run set up.
+	// Each attempt records what it created as GitHub creates it, so an
+	// attempt that then failed counts too; a run from before that record
+	// has only its last attempt's, in Applied.
+	if s, ok, err := inception.ReadState(info.Dir); err == nil && ok && (s.Applied != nil || len(s.Created) > 0) {
+		if o.publication == nil {
+			o.publication = &publish.Result{Issues: []publish.ResultIssue{}, Setup: []publish.ResultSetup{}, Warnings: []string{}}
+		}
+		o.publication.SetUp = true
+		created := slices.Clone(s.Created)
+		if s.Applied != nil {
+			for _, c := range s.Applied.Created {
+				if !slices.Contains(created, c) {
+					created = append(created, c)
+				}
+			}
+		}
+		for _, c := range created {
+			if kind, name, ok := strings.Cut(c, " "); ok {
+				o.publication.AddCreated(s.Repo, kind, name)
+			}
+		}
+	}
+	if docs, _, ok, err := contract.RunApproved(info.Dir); err == nil && ok {
+		o.approved = []approvedDoc{}
+		for _, d := range docs {
+			o.approved = append(o.approved, approvedDoc{Path: d.Path, Role: d.Role, Changed: d.Changed})
+		}
+	}
+	if info.Workflow == approveContracts {
+		if c, ok, err := contract.ReadContinued(info.Dir); err == nil && ok {
+			o.continued = &c
+		}
+	}
+	return o
+}
+
+// withProject gives a publication placed before PlacementFile existed the
+// Project of the run's profile, without its link: it is the one publish.place
+// used, unless the profile changed since.
+func withProject(r *publish.Result, home, project string) {
+	if r == nil || r.Project != nil || r.Placed != "placed" {
+		return
+	}
+	p, err := profile.Load(home, project)
+	if err != nil {
+		return
+	}
+	var shape struct {
+		GitHub struct {
+			Project *struct {
+				Owner  string `json:"owner"`
+				Number int    `json:"number"`
+				Status string `json:"status"`
+			} `json:"project"`
+		} `json:"github"`
+	}
+	if json.Unmarshal(p.Doc, &shape) != nil || shape.GitHub.Project == nil || shape.GitHub.Project.Owner == "" {
+		return
+	}
+	c := shape.GitHub.Project
+	status := c.Status
+	if status == "" {
+		status = "Backlog"
+	}
+	r.Project = &publish.Placement{Owner: c.Owner, Number: c.Number, Status: status}
+}
+
+// hasOutput says whether the Output tab has something to show for the run:
+// its pull request, its skill's handoff or answer, its next actions, a
+// setup run's contracts, its publication, the documents it approved, or the
+// run an approval continued.
+func (f runFacts) hasOutput() bool {
+	if s := f.summary; s != nil && (s.PR != nil && s.PR.URL != "" || s.Handoff != nil || s.Answer != nil) {
+		return true
+	}
+	return len(f.next) > 0 || f.contracts != nil || f.publication != nil || f.approvedDocs != nil || f.continued
+}
+
+// withOutput sets f's output facts to o.
+func (f runFacts) withOutput(o runOutput) runFacts {
+	f.publication, f.approvedDocs, f.continued = o.publication, o.approved, o.continued != nil
+	return f
+}
+
+// projectName is "Project n of owner".
+func projectName(p *publish.Placement) string {
+	return fmt.Sprintf("Project %d of %s", p.Number, p.Owner)
+}
+
+// plural is "1 issue" or "n issues".
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
+// publishedStep is the next step of a completed run that published issues:
+// what it published, and the issues only the operator does, such as the
+// release-readiness one, in place of "Nothing is left for you to do".
+func publishedStep(r *publish.Result, main *mainAction) nextStep {
+	published := r.Created + r.Reused
+	line := plural(published, "issue is", "issues are") + " on GitHub"
+	if r.Created > 0 && r.Reused > 0 {
+		line += fmt.Sprintf(": %d created and %d reused", r.Created, r.Reused)
+	} else if r.Reused > 0 {
+		line += ", all of them found there already"
+	}
+	if p := r.Project; p != nil {
+		line += fmt.Sprintf(", in %s as %s", projectName(p), p.Status)
+	}
+	line += "."
+	if missing := len(r.Missing()); missing > 0 {
+		line += " " + plural(missing, "issue is", "issues are") + " still missing."
+	}
+	var mine []string
+	repo := ""
+	if len(r.Issues) > 0 {
+		repo = r.Issues[0].Repo
+	}
+	for _, i := range r.Operator() {
+		mine = append(mine, publish.IssueRef(i, repo)+" "+i.Title)
+	}
+	switch len(mine) {
+	case 0:
+		line += " Nothing is left for you to do."
+	case 1:
+		line += " Yours to do: " + mine[0] + "."
+	default:
+		line += " Yours to do: " + strings.Join(mine, "; ") + "."
+	}
+	head := "Done. " + plural(published, "issue is", "issues are") + " published"
+	return nextStep{Headline: head, Line: line, Tone: toneDone, Main: main}
+}
+
+// printOutput prints the run's output beyond its summary, as the Output tab
+// shows it.
+func (a *app) printOutput(v runView) {
+	// A run that only set up GitHub drafted no issue: only its setup shows.
+	if r := v.Publication; r != nil && r.Drafted {
+		a.text("  published: %d created, %d reused, %d failed, %d pending", r.Created, r.Reused, r.Failed, r.Pending)
+		for _, i := range r.Issues {
+			ref := i.ItemID
+			if i.URL != "" {
+				ref = i.URL
+			}
+			mark := ""
+			if i.URL == "" && i.Repo != "" {
+				mark = " (in " + i.Repo + ")"
+			}
+			if i.Operator {
+				mark += " (yours to do)"
+			}
+			a.text("  issue %-8s %s %s%s", i.Status, ref, i.Title, mark)
+		}
+		for _, i := range r.Missing() {
+			where := ""
+			if i.Repo != "" {
+				where = " (in " + i.Repo + ")"
+			}
+			a.text("  still missing: %s %s%s", i.ItemID, i.Title, where)
+		}
+		if p := r.Project; p != nil {
+			where := projectName(p)
+			if p.URL != "" {
+				where += " " + p.URL
+			}
+			a.text("  project: %s, Status %s", where, p.Status)
+		} else if r.Placed == "skipped" {
+			a.text("  project: none, as the profile names no GitHub Project")
+		} else if r.Kind == "feature-brief" {
+			// The direct path publishes one issue, and places none (J2.4).
+			a.text("  project: none, as this path doesn't place its issue in a Project")
+		} else {
+			a.text("  project: not placed in a Project yet")
+		}
+	}
+	if r := v.Publication; r != nil {
+		if r.SetUp && len(r.Setup) == 0 {
+			a.text("  set up: nothing, every label, milestone and Status option was there already")
+		}
+		for _, s := range r.Setup {
+			for _, kind := range []struct {
+				name  string
+				items []string
+			}{{"labels", s.Labels}, {"milestones", s.Milestones}, {"Status options", s.StatusOptions}} {
+				if len(kind.items) > 0 {
+					a.text("  created in %s: %s %s", s.Where, kind.name, quoted(kind.items))
+				}
+			}
+		}
+		for _, w := range r.Warnings {
+			a.text("  warning: %s", w)
+		}
+	}
+	for _, d := range v.Approved {
+		state := "unchanged"
+		if d.Changed {
+			state = "changed"
+		}
+		a.text("  approved: %s (%s, %s)", d.Path, d.Role, state)
+	}
+	if c := v.Continued; c != nil {
+		a.text("  continued: %s", c.Line)
+	}
+}
+
+// quoted is the items, each quoted, separated by commas.
+func quoted(items []string) string {
+	q := make([]string, len(items))
+	for i, s := range items {
+		q[i] = fmt.Sprintf("%q", s)
+	}
+	return strings.Join(q, ", ")
+}

@@ -133,12 +133,18 @@ type State struct {
 	BaseGitSHA string `json:"base_git_sha"`
 	Repo       string `json:"repo"`
 	BaseBranch string `json:"base_branch"`
+	// Created is every label and milestone inception.apply created, in any
+	// attempt, each recorded as soon as GitHub created it: a resume after an
+	// attempt that failed finds those already there, and creates only the
+	// rest.
+	Created []string `json:"created,omitempty"`
 	// Applied is set once inception.apply wrote the profile's github fields.
 	Applied *Applied `json:"applied,omitempty"`
 }
 
 // Applied is what inception.apply did: the setup block it applied, by its
-// sha256, and the labels and milestones it created.
+// sha256, and the labels and milestones its last attempt created (State's
+// Created has every attempt's).
 type Applied struct {
 	ShapeSHA256 string   `json:"shape_sha256"`
 	Created     []string `json:"created"`

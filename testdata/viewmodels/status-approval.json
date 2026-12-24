@@ -1614,6 +1614,7 @@
         ]
       },
       "footer": "Not ready? Stop keeps this gate open for later. Abandon closes the run for good."
-    }
+    },
+    "has_output": false
   }
 }

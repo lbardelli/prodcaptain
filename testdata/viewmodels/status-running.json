@@ -1439,6 +1439,7 @@
       "delete": "Delete becomes available once the run is completed or abandoned.",
       "rerun": "Re-run becomes available when the run stops.",
       "resume": "Resume becomes available when the run stops."
-    }
+    },
+    "has_output": false
   }
 }

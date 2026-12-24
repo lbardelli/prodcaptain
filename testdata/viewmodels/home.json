@@ -1634,12 +1634,7 @@
               "next_step": {
                 "headline": "Done",
                 "line": "Nothing is left for you to do.",
-                "tone": "done",
-                "main": {
-                  "id": "output",
-                  "label": "Open output",
-                  "short": "Output"
-                }
+                "tone": "done"
               },
               "open": "Open",
               "actions": [
