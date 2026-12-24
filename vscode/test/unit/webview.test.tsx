@@ -616,10 +616,16 @@ describe('webview', function () {
         assert.equal(button().textContent, 'Reading…');
       };
       const overview = '# Export\n\n- Markdown\n- JSON\n';
+      const status = () => all(m, '.workflow-form[data-workflow="feature-intake"] .long-text [role="status"]');
+      const focused = () => dom.window.document.activeElement === card.querySelector('textarea[name="goal"]');
+      // The live region is on the page, empty, before anything loads, so a screen reader announces the load.
+      assert.equal(status().length, 1);
+      assert.equal(status()[0].textContent, '');
       chooseFile();
       deliver({ type: 'file-chosen', param: 'goal', envelope: { v: 1, result: { name: 'overview.md', text: overview } } });
       assert.equal(goal(), overview, 'an empty box takes the text at once');
-      assert.equal(card.querySelector('.long-text [role="status"]')?.textContent?.includes('overview.md'), true, 'it says which file');
+      assert.equal(status().length, 1, 'the same region');
+      assert.equal(status()[0].textContent?.includes('overview.md'), true, 'it says which file');
       assert.equal(button().disabled, false);
 
       typeText(card.querySelector('textarea[name="goal"]') as HTMLTextAreaElement, 'edited');
@@ -627,13 +633,16 @@ describe('webview', function () {
       deliver({ type: 'file-chosen', param: 'goal', envelope: { v: 1, result: { name: 'other.md', text: 'other\n' } } });
       assert.equal(goal(), 'edited', 'typed text stays until the operator agrees');
       assert.equal(card.querySelector('.replace-offer [role="alert"]')?.textContent, 'Replace the text in the box with the text of other.md?');
+      assert.equal(card.querySelector('.replace-offer')?.getAttribute('aria-labelledby'), card.querySelector('.replace-offer [role="alert"]')?.id, 'the question names the group');
       click(card.querySelector('.replace-offer button.keep')!);
       assert.equal(goal(), 'edited');
+      assert.equal(focused(), true, 'Keep my text leaves focus on the box');
       assert.equal(card.querySelector('.replace-offer') === null, true, 'the question goes');
       chooseFile();
       deliver({ type: 'file-chosen', param: 'goal', envelope: { v: 1, result: { name: 'other.md', text: 'other\n' } } });
       click(card.querySelector('.replace-offer button.replace')!);
       assert.equal(goal(), 'other\n');
+      assert.equal(focused(), true, 'Replace it leaves focus on the box');
 
       chooseFile();
       deliver({
@@ -674,11 +683,15 @@ describe('webview', function () {
       m = mount('panel', kept);
       start(m);
       assert.equal(goal(m), 'A goal\n\n- with a list', 'after the panel loads again');
-      // A hand-off prefills the form in place of what was typed.
+      // A hand-off prefills the form in place of what was typed, and the
+      // prefill is then what comes back after another screen.
       start(m, { goal: 'Handed on' });
       assert.equal(goal(m), 'Handed on');
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: home });
       start(m);
+      assert.equal(goal(m), 'Handed on', 'the hand-off, back from Home');
       submit(m.container.querySelector('.workflow-form[data-workflow="feature-intake"] form')!);
+      assert.equal(actions(m).at(-1)?.params?.goal, 'Handed on', 'Start sends the hand-off');
       deliver({ type: 'result', envelope: { v: 1, run_id: 'r9', result: { workflow: 'feature-intake' } }, id: lastActionId(m) });
       deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: home });
       start(m);

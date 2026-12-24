@@ -6,8 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"prodcaptain/internal/doctor/doctortest"
 )
@@ -65,6 +67,41 @@ func TestReadTextFile(t *testing.T) {
 	if os.Geteuid() != 0 {
 		if _, err := readTextFile(unreadable); err == nil || !strings.Contains(err.Error(), "the file locked.md can't be read") {
 			t.Errorf("an unreadable file: %v; want it refused", err)
+		}
+		// A folder that can't be searched fails the file's stat: the
+		// message names the file, never its folder.
+		closed := filepath.Join(dir, "closed")
+		writeFiles(t, closed, map[string]string{"inside.md": "text\n"})
+		if err := os.Chmod(closed, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(closed, 0o755) })
+		_, err := readTextFile(filepath.Join(closed, "inside.md"))
+		if err == nil || !strings.Contains(err.Error(), "the file inside.md can't be read: permission denied") || strings.Contains(err.Error(), dir) {
+			t.Errorf("a file whose folder can't be searched: %v; want it refused by name only", err)
+		}
+	}
+
+	// A named pipe is refused at once: opening it would wait for a writer.
+	pipe := filepath.Join(dir, "pipe.md")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := readTextFile(pipe)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "the file pipe.md is not a file") {
+			t.Errorf("a named pipe: %v; want it refused as not a file", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Errorf("a named pipe: still waiting after 10s; want it refused without being opened")
+		// Let the blocked open return, so the test can end.
+		if w, err := os.OpenFile(pipe, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = w.Close()
 		}
 	}
 }

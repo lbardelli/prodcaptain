@@ -356,6 +356,14 @@ export function ParamsForm(props: {
   // The latest values, for a change that comes after an await, such as a file's text.
   const current = useRef(values);
   current.current = values;
+  // Values the form opens with, a hand-off's or a kept draft, count as
+  // changed values: leaving the form and coming back shows them again.
+  useEffect(() => {
+    if (props.initial) {
+      props.onChange?.(current.current);
+    }
+    // Only once, as the form opens.
+  }, []);
   return (
     <form
       className="params-form"
@@ -464,10 +472,18 @@ function LongText(props: { id: string; name: string; value: string; error?: stri
   const [file, setFile] = useState<'reading' | { failure: string } | { offer: { name: string; text: string } } | { loaded: string }>();
   const typed = useRef(props.value);
   typed.current = props.value;
+  const box = useRef<HTMLTextAreaElement>(null);
   const status = `${props.id}-file`;
+  const question = `${props.id}-replace`;
+  // After the replace question, focus goes back to the box it was about.
+  const answered = (next: typeof file) => {
+    setFile(next);
+    box.current?.focus();
+  };
   return (
     <div className="long-text">
       <textarea
+        ref={box}
         id={props.id}
         name={props.name}
         rows={10}
@@ -502,14 +518,15 @@ function LongText(props: { id: string; name: string; value: string; error?: stri
         </button>
         <span className="helper">Markdown or plain text. The file is only read.</span>
       </div>
-      {file && file !== 'reading' && 'loaded' in file ? (
-        <p className="helper" id={status} role="status">
-          Loaded the text of {file.loaded}. Check it and edit it here before you start: the run keeps this text, not the file.
-        </p>
-      ) : null}
+      {/* On the page from the start, so a screen reader announces the text when it comes. */}
+      <p className="helper" id={status} role="status">
+        {file && file !== 'reading' && 'loaded' in file
+          ? `Loaded the text of ${file.loaded}. Check it and edit it here before you start: the run keeps this text, not the file.`
+          : ''}
+      </p>
       {file && file !== 'reading' && 'offer' in file ? (
-        <div className="replace-offer" role="group" aria-labelledby={status}>
-          <p id={status} role="alert">
+        <div className="replace-offer" role="group" aria-labelledby={question}>
+          <p id={question} role="alert">
             Replace the text in the box with the text of {file.offer.name}?
           </p>
           <button
@@ -518,12 +535,12 @@ function LongText(props: { id: string; name: string; value: string; error?: stri
             autoFocus
             onClick={() => {
               props.onChange(file.offer.text);
-              setFile({ loaded: file.offer.name });
+              answered({ loaded: file.offer.name });
             }}
           >
             Replace it
           </button>
-          <button type="button" className="keep" onClick={() => setFile(undefined)}>
+          <button type="button" className="keep" onClick={() => answered(undefined)}>
             Keep my text
           </button>
         </div>

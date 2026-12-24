@@ -41,25 +41,41 @@ func readTextFile(path string) (textFile, error) {
 		return &Error{Kind: KindInvalidInput, Message: fmt.Sprintf("the file %s %s", name, why),
 			Next: "choose a Markdown or plain text file of at most 128 KiB, or type the text"}
 	}
-	f, err := os.Open(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return textFile{}, refuse("does not exist")
+	// cantRead says why, without the path an *fs.PathError would name.
+	cantRead := func(err error) error {
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) {
+			err = pathErr.Err
+		}
+		return refuse("can't be read: " + err.Error())
 	}
+	// Anything but a regular file is refused before it is opened: opening a
+	// named pipe would wait for a writer.
+	info, err := os.Stat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return textFile{}, refuse("does not exist")
+	case err != nil:
+		return textFile{}, cantRead(err)
+	case !info.Mode().IsRegular():
+		return textFile{}, refuse("is not a file")
+	}
+	f, err := os.Open(path)
 	if err != nil {
-		return textFile{}, refuse("can't be read: " + strings.TrimPrefix(err.Error(), "open "+path+": "))
+		return textFile{}, cantRead(err)
 	}
 	defer f.Close()
-	info, err := f.Stat()
+	info, err = f.Stat()
 	switch {
 	case err != nil:
-		return textFile{}, refuse("can't be read: " + err.Error())
+		return textFile{}, cantRead(err)
 	case !info.Mode().IsRegular():
 		return textFile{}, refuse("is not a file")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, MaxTextFile+1))
 	switch {
 	case err != nil:
-		return textFile{}, refuse("can't be read: " + err.Error())
+		return textFile{}, cantRead(err)
 	case len(data) > MaxTextFile:
 		return textFile{}, refuse("is larger than 128 KiB")
 	}
