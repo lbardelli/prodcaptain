@@ -440,10 +440,18 @@ func (r *run) linked() (*steps.Result, error) {
 	if !src.Linked() {
 		return nil, nil
 	}
-	a := contract.SetupAction{Label: "Plan it in " + src.ID(), Workflow: "feature-intake", Values: map[string]string{}, Project: src.ID(), Worktree: src.Worktree(), Linked: true,
-		Why: "The contracts of " + r.profile.ID + " are " + src.Where() + ": a design that changes them is planned there, from the brief this run drafted."}
+	goal, err := intake.Goal(r.in.RunDir)
+	if err != nil {
+		return nil, err
+	}
+	values := map[string]string{}
+	if goal != "" {
+		values["goal"] = goal
+	}
+	a := contract.SetupAction{Label: "Plan it in " + src.ID(), Workflow: "feature-intake", Values: values, Project: src.ID(), Worktree: src.Worktree(), Linked: true,
+		Why: "The contracts of " + r.profile.ID + " are " + src.Where() + ": a design that changes them is planned there, from this run's goal."}
 	reason := "the design changes the contract documents, which are " + src.Where() + ", and only a run of that project changes them"
-	next := "plan the feature in " + src.ID() + " from this run's brief: " + a.Command() + "; then end this run with `prodcaptain abandon " + r.in.RunID() + "`"
+	next := "plan the feature in " + src.ID() + " from this run's goal: " + a.Command() + "; then end this run with `prodcaptain abandon " + r.in.RunID() + "`"
 	return &steps.Result{Outcome: steps.Blocked(reason, next), Output: contract.SetupPark{ContractSetup: &a}}, nil
 }
 

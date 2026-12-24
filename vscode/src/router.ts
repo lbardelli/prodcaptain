@@ -70,7 +70,7 @@ export type WebviewMessage =
    * its own (#182): the shim reads `contracts` again and opens only the
    * project it names as their source.
    */
-  | { type: 'open-project'; worktree: string }
+  | { type: 'open-project'; worktree: string; start?: StartRoute }
   | { type: 'host'; command: HostCommand }
   /** The sidebar's action on selected runs: each must allow it in the latest Home. */
   | { type: 'bulk'; action: BulkAction; runs: string[] };
@@ -115,6 +115,9 @@ function runIdOf(v: unknown): string {
   request('status-graph', { run: runId });
   return runId;
 }
+
+/** Start a run on a workflow, prefilled: what an opened project shows first (issue 182). */
+export type StartRoute = { screen: 'start'; workflow: string; values?: Record<string, string> };
 
 /** A route the router can show; refused otherwise. */
 export function parseRoute(v: unknown): Route {
@@ -201,7 +204,14 @@ export function parseMessage(raw: unknown): WebviewMessage {
       if (typeof raw.worktree !== 'string' || !raw.worktree.startsWith('/') || raw.worktree.length > 4096) {
         throw new Refusal('open-project names a project by its absolute checkout path');
       }
-      return { type: 'open-project', worktree: raw.worktree };
+      if (raw.start === undefined) {
+        return { type: 'open-project', worktree: raw.worktree };
+      }
+      const start = parseRoute(raw.start);
+      if (start.screen !== 'start' || start.workflow === undefined) {
+        throw new Refusal('an opened project shows first only Start a run on a workflow');
+      }
+      return { type: 'open-project', worktree: raw.worktree, start: start as StartRoute };
     }
     case 'host': {
       if (!HOST_COMMANDS.includes(raw.command as HostCommand)) {

@@ -243,9 +243,6 @@ type Action struct {
 	// another one: the project that holds the contracts (#182).
 	Project  string `json:"project,omitempty"`
 	Worktree string `json:"worktree,omitempty"`
-	// NeedsContracts marks a Feature intake action, offered only once every
-	// contract document is approved at its current revision (#182).
-	NeedsContracts bool `json:"needs_contracts,omitempty"`
 }
 
 // ContractState is one contract document as the run ended (#182): its role,
@@ -1276,7 +1273,7 @@ func (r *run) finish() (steps.Result, error) {
 			Values: map[string]string{"issue": strconv.Itoa(h.Choice.Issue)}, Why: fmt.Sprintf("The issue you chose at the hand-off: #%d %s.", h.Choice.Issue, issueTitle)})
 	case ChoiceGoal:
 		n.Actions = append(n.Actions, Action{ID: "handoff", Label: "Feature intake", Workflow: FeatureIntake,
-			Values: map[string]string{"goal": h.Choice.Goal}, Why: "The goal you chose at the hand-off: " + h.Choice.Goal, NeedsContracts: true})
+			Values: map[string]string{"goal": h.Choice.Goal}, Why: "The goal you chose at the hand-off: " + h.Choice.Goal})
 	}
 	if len(h.StaleDocuments) > 0 {
 		var paths []string
@@ -1292,7 +1289,7 @@ func (r *run) finish() (steps.Result, error) {
 			why = "A change to the technology set the assessment proposes."
 		}
 		n.Actions = append(n.Actions, Action{ID: fmt.Sprintf("contract-change-%d", i+1), Label: "Feature intake", Workflow: FeatureIntake,
-			Values: map[string]string{"goal": c.Summary}, Why: why + " " + c.Summary, NeedsContracts: true})
+			Values: map[string]string{"goal": c.Summary}, Why: why + " " + c.Summary})
 	}
 	// The contracts as the run ends (#182): when one isn't mapped, is
 	// missing or isn't approved, setting them up is the first action, in the

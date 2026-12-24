@@ -12,6 +12,7 @@ import (
 	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/profile"
+	"prodcaptain/internal/runs"
 )
 
 // setContext replaces the context of profile id, under the approve world's
@@ -100,12 +101,19 @@ func TestContractsScreenLinked(t *testing.T) {
 // Feature intake, which needs them, is not offered; a review of documents
 // that only wait for approval follows the chosen issue; once every document
 // is approved, the recorded setup goes and Feature intake is back.
+//
+// The actions are read from a next.json as a build before #182 wrote it,
+// whose Feature intake is marked in no way: it waits for the contracts too.
 func TestWithContracts(t *testing.T) {
 	t.Parallel()
-	recorded := []nextAction{
-		{ID: "handoff", Workflow: onboarding.DevelopIssue},
-		{ID: onboarding.ContractsID, Workflow: onboardProject},
-		{ID: "contract-change-1", Workflow: onboarding.FeatureIntake, NeedsContracts: true},
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{onboarding.Dir + "/" + onboarding.NextFile: `{"v": 1, "actions": [
+  {"id": "handoff", "label": "Develop issue #7", "workflow": "develop-issue", "values": {"issue": "7"}, "why": "The issue you chose."},
+  {"id": "contracts", "label": "Set up contracts", "workflow": "onboard-project", "values": {}, "why": "None is mapped."},
+  {"id": "contract-change-1", "label": "Feature intake", "workflow": "feature-intake", "values": {"goal": "Export"}, "why": "A contract change."}]}`})
+	recorded := runNext(runs.Info{Status: runs.Completed, Workflow: onboardProject, Dir: dir})
+	if len(recorded) != 3 {
+		t.Fatalf("runNext read %v from the older next.json; want its 3 actions", recorded)
 	}
 	ids := func(c *contractsFacts) []string {
 		var out []string

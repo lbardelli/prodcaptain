@@ -187,17 +187,43 @@ func TestDesignStartParksInALinkedProject(t *testing.T) {
   "context": {"docs": [], "contracts_project": "design", "plans_dir": "docs/plans", "research_dir": "docs/research"},
   "github": {"repo": "o/r", "base_branch": "main"},
   "checks": [{"id": "go-test", "command": "true", "required": true, "timeout_s": 60}]}`)
-	res, err := f.run(t, StartName, "entry", EntryStandard)
-	if err != nil {
-		t.Fatal(err)
+	// The goal goes with the action, quoted as one word where the operator
+	// pastes it (R1-2): from a goal, the goal; from an issue, the issue by
+	// its repository, which names it in design too.
+	const goal = "Let operators export the summary, as JSON"
+	run, _ := json.Marshal(runs.Run{ID: "run-1", Workflow: "feature-intake", Project: "demo", Worktree: f.worktree, Params: map[string]string{"goal": goal}})
+	writeFile(t, filepath.Join(f.runDir, runs.RunFile), string(run))
+	park := func() (steps.Result, contract.SetupPark) {
+		t.Helper()
+		res, err := f.run(t, StartName, "entry", EntryStandard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "only a run of that project changes them") ||
+			!strings.Contains(res.Outcome.Next, "prodcaptain abandon run-1") || !strings.Contains(res.Outcome.Next, "in "+design) {
+			t.Fatalf("design.start: %+v; want blocked, planning it in design and ending this run", res.Outcome)
+		}
+		p, ok := res.Output.(contract.SetupPark)
+		if !ok || p.ContractSetup == nil || p.ContractSetup.Workflow != "feature-intake" || p.ContractSetup.Project != "design" || p.ContractSetup.Worktree != design {
+			t.Fatalf("output %#v; want Feature intake in design", res.Output)
+		}
+		return res, p
 	}
-	if res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "only a run of that project changes them") ||
-		!strings.Contains(res.Outcome.Next, "prodcaptain abandon run-1") || !strings.Contains(res.Outcome.Next, "in "+design) {
-		t.Fatalf("design.start: %+v; want blocked, planning it in design and ending this run", res.Outcome)
+	res, p := park()
+	if got := p.ContractSetup.Values["goal"]; got != goal {
+		t.Errorf("Plan it in design carries goal %q; want the run's goal %q", got, goal)
 	}
-	park, ok := res.Output.(contract.SetupPark)
-	if !ok || park.ContractSetup == nil || park.ContractSetup.Workflow != "feature-intake" || park.ContractSetup.Project != "design" || park.ContractSetup.Worktree != design {
-		t.Errorf("output %#v; want Feature intake in design", res.Output)
+	if !strings.Contains(res.Outcome.Next, "prodcaptain run feature-intake 'goal="+goal+"'") {
+		t.Errorf("next %q; want the goal quoted as one shell word", res.Outcome.Next)
+	}
+
+	ref := "o/r#7"
+	state, _ := json.Marshal(intake.State{V: 1, Source: intake.Source{Kind: "issue", Ref: &ref, Number: 7, URL: "https://github.com/o/r/issues/7"}, Preset: intake.PathAuto,
+		Slug: "export-summary", Brief: "docs/plans/export-summary.brief.json", Written: map[string]string{}, Research: []string{"docs/research/r1.md"}, Path: intake.PathStandardDesign})
+	writeFile(t, filepath.Join(f.runDir, intake.Dir, intake.StateFile), string(state))
+	writeFile(t, filepath.Join(f.runDir, intake.Dir, intake.IssueFile), `{"repo": "o/r", "number": 7, "title": "Export the summary", "url": "https://github.com/o/r/issues/7", "state": "OPEN", "body": "", "comments": []}`)
+	if _, p = park(); p.ContractSetup.Values["goal"] != "o/r#7: Export the summary (https://github.com/o/r/issues/7)" || p.ContractSetup.Values["issue"] != "" {
+		t.Errorf("from an issue, Plan it in design carries %v; want the goal o/r#7 with its title, and no issue number", p.ContractSetup.Values)
 	}
 }
 

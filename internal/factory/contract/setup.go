@@ -47,12 +47,23 @@ type SetupAction struct {
 func (a SetupAction) Command() string {
 	cmd := "prodcaptain run " + a.Workflow
 	for _, k := range slices.Sorted(maps.Keys(a.Values)) {
-		cmd += " " + k + "=" + a.Values[k]
+		cmd += " " + ShellWord(k+"="+a.Values[k])
 	}
 	if a.Linked {
 		return "in " + a.Worktree + ", `" + cmd + "`"
 	}
 	return "`" + cmd + "`"
+}
+
+// ShellWord is s as one shell word: as it is when the shell reads it so,
+// else in single quotes.
+func ShellWord(s string) string {
+	if s != "" && strings.IndexFunc(s, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_-.,/:=@+", r))
+	}) < 0 {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // Setup is what a project's contracts need before a feature can be planned

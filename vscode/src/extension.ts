@@ -10,7 +10,7 @@ import { match, Refusal, request, Request, toArgv } from './commandTable';
 import { homeLacksFields, locate, Located, tooOld } from './binary';
 import { coalesce } from './coalesce';
 import { Connection, PanelManager, startedScreen, VIEW_TYPE } from './panel';
-import { BULK_ACTIONS, BulkAction, HostCommand, parseRoute, Route, Screen, TerminalSpec, terminalSpec, WebviewMessage } from './router';
+import { BULK_ACTIONS, BulkAction, HostCommand, parseRoute, Route, Screen, StartRoute, TerminalSpec, terminalSpec, WebviewMessage } from './router';
 import { CommandFailure, Envelope, Runner } from './runner';
 import { HomeSnapshot, RunRow, Sidebar, SIDEBAR_VIEW, ViewAction } from './sidebar';
 import { WatchLine, WatchSupervisor } from './watch';
@@ -91,7 +91,9 @@ export interface Api {
   /** Opens a contract document `contracts` lists as one to open, and returns its path (J11.1). */
   openContract(path: string): Promise<string>;
   /** Opens the project `contracts` names as the source of its documents, once the operator agrees (#182). */
-  openProject(worktree: string): Promise<boolean>;
+  openProject(worktree: string, start?: StartRoute): Promise<boolean>;
+  /** Shows the Start a run another window left for this one, once (issue 182). */
+  openPending(): Promise<boolean>;
   readonly onDidRefreshRun: vscode.Event<RunRefresh>;
   readonly onWatchLine: vscode.Event<WatchLine>;
   /** How many reads of `home --json` for the sidebar have started, and finished. */
@@ -144,7 +146,7 @@ class Shim implements Api {
       log: (m) => this.log(m),
       openDoc: async (runId, path) => void (await this.openDoc(runId, path)),
       openContract: async (path) => void (await this.openContract(path)),
-      openProject: async (worktree) => void (await this.openProject(worktree)),
+      openProject: async (worktree, start) => void (await this.openProject(worktree, start)),
       hostCommand: (c) => this.hostCommand(c),
       bulk: (action, runs) => this.runsAction(action, runs),
       routed: (route) => this.sidebar.select(route),
@@ -221,6 +223,7 @@ class Shim implements Api {
       { dispose: () => this.watch?.dispose() },
     );
     void this.setUp();
+    void this.openPending().catch((e: Error) => this.log(`the Start a run left for this window failed: ${e.message}`));
   }
 
   /** Registers a command whose refusals and failures are shown, not thrown. */
@@ -647,7 +650,12 @@ class Shim implements Api {
    * contracts (#182): only the one `contracts` names now as their source,
    * and only once the operator agrees. It reports whether it opened it.
    */
-  async openProject(worktree: string): Promise<boolean> {
+  /**
+   * Opens worktree, the project that holds this project's contracts, in a new
+   * window, after the operator confirms. With start, that window shows Start a
+   * run prefilled with it, so a goal planned there needn't be typed again.
+   */
+  async openProject(worktree: string, start?: StartRoute): Promise<boolean> {
     const env = await this.read(request('contracts'));
     if (env.error) {
       throw new CommandFailure(env.error.message);
@@ -663,7 +671,39 @@ class Shim implements Api {
     if (answer !== open) {
       return false;
     }
+    if (start) {
+      const pending: PendingStart = { worktree, route: start, at: Date.now() };
+      await this.context.globalState.update(PENDING_START, pending);
+    }
     await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(worktree), { forceNewWindow: true });
+    return true;
+  }
+
+  /**
+   * Shows the Start a run that openProject left for this window's project,
+   * and forgets it: true when it did. One left for another project, or older
+   * than PENDING_MS, is not shown, and an old one is forgotten.
+   */
+  async openPending(): Promise<boolean> {
+    const pending = this.context.globalState.get<PendingStart>(PENDING_START);
+    if (!pending) {
+      return false;
+    }
+    const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+    const stale = typeof pending.at !== 'number' || Date.now() - pending.at > PENDING_MS;
+    if (!stale && !folders.includes(pending.worktree)) {
+      return false;
+    }
+    await this.context.globalState.update(PENDING_START, undefined);
+    if (stale) {
+      return false;
+    }
+    // Stored by another window: checked again as any route a webview sends.
+    const route = parseRoute(pending.route);
+    if (route.screen !== 'start' || route.workflow === undefined) {
+      return false;
+    }
+    await this.open(route);
     return true;
   }
 
@@ -698,7 +738,7 @@ class Shim implements Api {
           await this.openContract(msg.path);
           return;
         case 'open-project':
-          await this.openProject(msg.worktree);
+          await this.openProject(msg.worktree, msg.start);
           return;
         default:
           await post({ type: 'refused', message: `the sidebar sends no ${msg.type}` });
@@ -870,6 +910,12 @@ class Shim implements Api {
     }
   }
 }
+
+/** Where openProject leaves the Start a run the opened window shows, in globalState. */
+const PENDING_START = 'prodcaptain.pendingStart';
+/** How long a window has to open before what was left for it is dropped. */
+const PENDING_MS = 10 * 60 * 1000;
+type PendingStart = { worktree: string; route: StartRoute; at: number };
 
 export function activate(context: vscode.ExtensionContext): Api {
   const shim = new Shim(context);

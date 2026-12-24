@@ -204,6 +204,25 @@ func TestFeatureIntakeWithoutContracts(t *testing.T) {
 	d.draftedFrom(t, r, goal)
 }
 
+// #182, ADR-018: in a project that takes its contracts from another one,
+// the drafter's brief cites that project's journeys, which feature intake
+// accepts; the design then parks, to be planned there with the same goal.
+func TestFeatureIntakeLinkedCitesTheHolder(t *testing.T) {
+	t.Parallel()
+	d := newIntakeWith(t, "", `[], "contracts_project": "design"`, "")
+	holder := t.TempDir()
+	write(t, filepath.Join(holder, "docs", "journeys.md"), "# Journeys\n", 0o600)
+	w, _ := json.Marshal(holder)
+	write(t, filepath.Join(d.envValue("PRODCAPTAIN_HOME"), "projects", "design.json"), `{"version": 1, "id": "design", "worktree": `+string(w)+`, "lifecycle": "active",
+  "context": {"docs": [{"role": "user_journey", "path": "docs/journeys.md"}]}, "github": {"repo": "o/design", "base_branch": "main"}}`, 0o600)
+	d.designer(t, strings.Replace(intakeBrief("standard_design"), `"journey_changes":[]`,
+		`"journey_changes":[{"role":"user_journey","path":"docs/journeys.md","section":null,"step":"J2.1","change":"changed","description":"Export the summary."}]`, 1))
+	const goal = "Let operators export the summary of a run"
+	r := d.result(t, "run", "feature-intake", "goal="+goal, "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, blocked, "standard/start", "only a run of that project changes them", "in "+holder+", `prodcaptain run feature-intake 'goal="+goal+"'`")
+}
+
 // J2.4: a brief without acceptance criteria, a design path's with the
 // direct path preset, stops the direct path before anything is published;
 // its next action, followed as written in the same worktree, starts a run

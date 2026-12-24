@@ -104,16 +104,14 @@ type mainAction struct {
 // nextAction is one action a completed run hands off to (J1b.8): Start a run
 // on Workflow, its form prefilled with Values, and why. Project and Worktree
 // name the project it opens in, when it isn't the run's (#182).
-// NeedsContracts marks one offered only once every contract is approved.
 type nextAction struct {
-	ID             string            `json:"id"`
-	Label          string            `json:"label"`
-	Workflow       string            `json:"workflow"`
-	Values         map[string]string `json:"values"`
-	Why            string            `json:"why"`
-	Project        string            `json:"project,omitempty"`
-	Worktree       string            `json:"worktree,omitempty"`
-	NeedsContracts bool              `json:"-"`
+	ID       string            `json:"id"`
+	Label    string            `json:"label"`
+	Workflow string            `json:"workflow"`
+	Values   map[string]string `json:"values"`
+	Why      string            `json:"why"`
+	Project  string            `json:"project,omitempty"`
+	Worktree string            `json:"worktree,omitempty"`
 }
 
 // command is the CLI command that starts the next action's run, its values
@@ -122,23 +120,12 @@ type nextAction struct {
 func (n nextAction) command() string {
 	words := []string{"prodcaptain", "run", n.Workflow}
 	for _, k := range slices.Sorted(maps.Keys(n.Values)) {
-		words = append(words, shellWord(k+"="+n.Values[k]))
+		words = append(words, contract.ShellWord(k+"="+n.Values[k]))
 	}
 	if n.Worktree != "" {
-		return "cd " + shellWord(n.Worktree) + " && " + strings.Join(words, " ")
+		return "cd " + contract.ShellWord(n.Worktree) + " && " + strings.Join(words, " ")
 	}
 	return strings.Join(words, " ")
-}
-
-// shellWord is s as one shell word: as it is when the shell reads it so,
-// else in single quotes.
-func shellWord(s string) string {
-	if s != "" && strings.IndexFunc(s, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_-.,/:=@+", r))
-	}) < 0 {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // runNext are the next actions a completed onboard-project run recorded:
@@ -159,7 +146,7 @@ func runNext(info runs.Info) []nextAction {
 			values = map[string]string{}
 		}
 		out = append(out, nextAction{ID: a.ID, Label: a.Label, Workflow: a.Workflow, Values: values, Why: a.Why,
-			Project: a.Project, Worktree: a.Worktree, NeedsContracts: a.NeedsContracts})
+			Project: a.Project, Worktree: a.Worktree})
 	}
 	return out
 }

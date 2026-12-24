@@ -86,7 +86,8 @@ func (a *app) runContracts(info runs.Info) *contractsFacts {
 // onboarding, its next actions to what the contracts allow now (#182): the
 // contract setup first, in the project that holds them, while one isn't
 // mapped, written or approved, and Feature intake only once every one is
-// approved. Without facts, the actions the run recorded stay.
+// approved: any Feature intake action, recorded by this build or an older
+// one. Without facts, the actions the run recorded stay.
 func withContracts(f runFacts, c *contractsFacts) runFacts {
 	f.contracts = c
 	if c == nil || len(f.next) == 0 {
@@ -94,7 +95,7 @@ func withContracts(f runFacts, c *contractsFacts) runFacts {
 	}
 	var next []nextAction
 	for _, n := range f.next {
-		if n.ID == onboarding.ContractsID || n.NeedsContracts && c.setup != nil {
+		if n.ID == onboarding.ContractsID || n.Workflow == onboarding.FeatureIntake && c.setup != nil {
 			continue
 		}
 		next = append(next, n)

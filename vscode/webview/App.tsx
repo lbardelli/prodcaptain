@@ -11,7 +11,7 @@ import { JourneyBuilder, JourneyReview, JourneysScreen, Navigate } from './Journ
 import { ContractsReview, ContractsScreen } from './Contracts';
 import { Run } from './Run';
 import { StartRun } from './Start';
-import type { ConfigView, Connection, ContractsView, Envelope, HomeView, HostCommand, PanelMessage, Picked, Route, RunView, VsCodeApi } from './protocol';
+import type { ConfigView, Connection, ContractsView, Envelope, HomeView, HostCommand, PanelMessage, Picked, Route, RunView, StartRoute, VsCodeApi } from './protocol';
 import { ActionOutcomes, PickerList, Pickers, Send } from './parts';
 import { useNarrow } from './narrow';
 
@@ -26,7 +26,7 @@ export interface Host {
   /** Opens a contract document the Contracts screen lists, in the editor. */
   openContract(path: string): void;
   /** Opens the project that holds this project's contracts, in a window of its own (issue 182). */
-  openProject(worktree: string): void;
+  openProject(worktree: string, start?: StartRoute): void;
   command(c: HostCommand): void;
 }
 
@@ -108,7 +108,7 @@ export function App({ api }: { api: VsCodeApi }) {
     navigate: (route) => api.postMessage({ type: 'navigate', route }),
     openDoc: (runId, path) => api.postMessage({ type: 'open-doc', runId, path }),
     openContract: (path) => api.postMessage({ type: 'open-contract', path }),
-    openProject: (worktree) => api.postMessage({ type: 'open-project', worktree }),
+    openProject: (worktree, start) => api.postMessage(start ? { type: 'open-project', worktree, start } : { type: 'open-project', worktree }),
     command: (command) => api.postMessage({ type: 'host', command }),
   };
 

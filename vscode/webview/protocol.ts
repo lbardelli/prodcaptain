@@ -4,10 +4,10 @@
 // action it can send is one a view model listed, or a config set of a key
 // the config view gave.
 import type { Connection, PanelMessage } from '../src/panel';
-import type { BulkAction, HostCommand, Route } from '../src/router';
+import type { BulkAction, HostCommand, Route, StartRoute } from '../src/router';
 import type { Envelope } from '../src/runner';
 
-export type { BulkAction, Connection, Envelope, HostCommand, PanelMessage, Route };
+export type { BulkAction, Connection, Envelope, HostCommand, PanelMessage, Route, StartRoute };
 
 /** What the webview posts to the shim, which checks it against its router. */
 export type WebviewMessage =
@@ -22,8 +22,11 @@ export type WebviewMessage =
   | { type: 'open-doc'; runId: string; path: string }
   /** Opens a contract document the Contracts screen lists, in the editor (J11.1). */
   | { type: 'open-contract'; path: string }
-  /** Opens the project that holds this project's contracts, in a window of its own (issue 182). */
-  | { type: 'open-project'; worktree: string }
+  /**
+   * Opens the project that holds this project's contracts, in a window of its
+   * own, on Start a run prefilled with start when given (issue 182).
+   */
+  | { type: 'open-project'; worktree: string; start?: StartRoute }
   /** One of the shim's own commands, which are not CLI commands. */
   | { type: 'host'; command: HostCommand }
   /** The sidebar's action on several selected runs (J5.9). */

@@ -17,6 +17,7 @@ import (
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/prompt"
+	"prodcaptain/internal/profile"
 	"prodcaptain/internal/schema"
 	"prodcaptain/internal/steps"
 )
@@ -110,7 +111,11 @@ func (n *intake) brief() (steps.Result, error) {
 	if err := json.Unmarshal(data, &b); err != nil {
 		return steps.Result{}, err
 	}
-	if problems := n.citations(b); len(problems) > 0 {
+	problems, err := n.citations(b)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if len(problems) > 0 {
 		return steps.Result{}, fail("the drafter's brief "+file+" cites documents the profile doesn't give it: "+strings.Join(problems, "; "), n.afresh(n.in.AbandonThenRerun()))
 	}
 	if s.Slug == "" {
@@ -189,21 +194,33 @@ func (n *intake) recorded(data []byte, s State) ([]byte, error) {
 }
 
 // citations are the brief's citations of documents the profile doesn't give
-// it: a journey change's path must be a context.docs path of the same role,
-// and an architecture area's, when it names one, a context.docs path.
-func (n *intake) citations(b Brief) []string {
+// it: a journey change's path must be a contract document's path of the same
+// role, and an architecture area's, when it names one, a contract document's
+// path. The contract documents are those of the project that holds them: the
+// linked project's, when the profile links one (ADR-018), which are the ones
+// the drafter's prompt lists.
+func (n *intake) citations(b Brief) ([]string, error) {
+	home, err := profile.Home(n.getenv)
+	if err != nil {
+		return nil, err
+	}
+	src, err := contract.SourceOf(home, n.profile, n.project)
+	if err != nil {
+		return nil, err
+	}
+	docs := src.Project().Docs
 	var problems []string
 	for i, c := range b.JourneyChanges {
-		if !slices.ContainsFunc(n.project.Docs, func(d profileDoc) bool { return d.Role == c.Role && d.Path == c.Path }) {
+		if !slices.ContainsFunc(docs, func(d profileDoc) bool { return d.Role == c.Role && d.Path == c.Path }) {
 			problems = append(problems, fmt.Sprintf("journey_changes[%d] cites %s as %s", i, c.Path, c.Role))
 		}
 	}
 	for i, a := range b.ArchitectureAreas {
-		if a.Path != nil && !slices.ContainsFunc(n.project.Docs, func(d profileDoc) bool { return d.Path == *a.Path }) {
+		if a.Path != nil && !slices.ContainsFunc(docs, func(d profileDoc) bool { return d.Path == *a.Path }) {
 			problems = append(problems, fmt.Sprintf("architecture_areas[%d] cites %s", i, *a.Path))
 		}
 	}
-	return problems
+	return problems, nil
 }
 
 // writeOwn writes the worktree file rel, unless it holds content this run

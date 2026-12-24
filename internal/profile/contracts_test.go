@@ -63,6 +63,20 @@ func TestContractsHolder(t *testing.T) {
 		}
 	}
 
+	// A link beside documents of its own is refused; following the fix, an
+	// empty context.docs, clears it (R1-4).
+	both := t.TempDir()
+	writeProfile(t, both, "design", contractsProfile("design", checkout(t), `{"docs": [{"role": "architecture", "path": "docs/architecture.md"}]}`))
+	worktree := checkout(t)
+	writeProfile(t, both, "both", contractsProfile("both", worktree, `{"docs": [{"role": "brief", "path": "docs/brief.md"}], "contracts_project": "design"}`))
+	if _, err := Load(both, "both"); err == nil || !strings.Contains(err.Error(), "context.contracts_project") || !strings.Contains(err.Error(), "context.docs must be empty") {
+		t.Errorf("a link beside a mapped document loaded: %v; want it refused, saying to empty context.docs", err)
+	}
+	writeProfile(t, both, "both", contractsProfile("both", worktree, `{"docs": [], "contracts_project": "design"}`))
+	if h, err := holderOf(t, both, "both"); err != nil || h.ID() != "design" {
+		t.Errorf("with context.docs emptied, both's holder = %+v, %v; want design", h, err)
+	}
+
 	list, err := List(home)
 	if err != nil {
 		t.Fatal(err)

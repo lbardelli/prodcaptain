@@ -1053,6 +1053,29 @@ describe('webview', function () {
       assert.deepEqual(actions(m), [], 'nothing runs until the operator starts it');
     });
 
+    it('opens the project that holds the contracts on Start a run with the goal, for a design planned there (issue 182)', () => {
+      const m = mount();
+      const envelope = fixture('status-blocked');
+      const view = structuredClone(envelope.result as RunView);
+      const goal = "Let operators export the summary, as JSON";
+      const start = { screen: 'start', workflow: 'feature-intake', values: { goal } };
+      view.next_step = { ...view.next_step, main: { id: 'start', label: 'Plan it in design', short: 'Start', workflow: 'feature-intake', values: { goal }, project: 'design', worktree: '/w/design' } };
+      view.next_actions = [
+        { id: 'contracts', label: 'Plan it in design', workflow: 'feature-intake', values: { goal }, why: 'The contracts of demo are in design.', project: 'design', worktree: '/w/design' },
+        { id: 'setup', label: 'Set up contracts in design', workflow: 'onboard-project', values: {}, why: 'They are missing.', project: 'design', worktree: '/w/design' },
+      ];
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+      click(m.container.querySelector('.next-step .main-action')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-project', worktree: '/w/design', start });
+      tab(m, 'Output');
+      click(m.container.querySelector('.next-actions [data-next="contracts"] button')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-project', worktree: '/w/design', start });
+      // Only Feature intake's goal is carried: another workflow opens the project alone.
+      click(m.container.querySelector('.next-actions [data-next="setup"] button')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-project', worktree: '/w/design' });
+      assert.deepEqual(actions(m), [], 'nothing runs until the operator starts it');
+    });
+
     it('lists the gate\'s documents, opens each in the editor, and approves exactly the version shown, with no Reject', () => {
       const { m, view } = showRun('approval');
       const panel = m.container.querySelector('.this-step .gate-panel')!;

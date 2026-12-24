@@ -6,7 +6,7 @@
 // draws only what Go decided: a status, a main action, why an action waits.
 import { createContext, useContext, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import type { CheckResult, DisplayStatus, GateScreen, NextStep, Param, Picked, Problem, Route } from './protocol';
+import type { CheckResult, DisplayStatus, GateScreen, NextStep, Param, Picked, Problem, Route, StartRoute } from './protocol';
 
 /** The words of each display status (J5.1). */
 const STATUS_WORDS: Record<DisplayStatus, string> = {
@@ -39,6 +39,15 @@ export function ToneIcon({ tone }: { tone: string }) {
 }
 
 /**
+ * The Start a run that a project opened for an action shows first: Feature
+ * intake's, with the goal the action carries, so it isn't typed again there
+ * (issue 182). None for any other workflow.
+ */
+export function startThere(workflow: string | undefined, values: Record<string, string> | undefined): StartRoute | undefined {
+  return workflow === 'feature-intake' ? { screen: 'start', workflow, values: values ?? {} } : undefined;
+}
+
+/**
  * Carries out a main action Go chose that is no run control and no place on
  * the Run screen: Review and approve, which runs its command with its params
  * (approve-contracts, J9.7, J11.3); Open its gate, which opens the run that
@@ -50,14 +59,14 @@ export function contractsMain(
   main: { id: string; argv?: string[]; params?: Record<string, string>; run_id?: string; screen?: GateScreen; workflow?: string; worktree?: string } | undefined,
   send: (argv: string[], params?: Record<string, string>) => unknown,
   navigate: (route: Route) => void,
-  openProject?: (worktree: string) => void,
+  openProject?: (worktree: string, start?: StartRoute) => void,
 ): boolean {
   if (!main) {
     return false;
   }
   if (main.id === 'setup' && main.workflow) {
     if (main.worktree) {
-      openProject?.(main.worktree);
+      openProject?.(main.worktree, startThere(main.workflow, main.params));
     } else {
       navigate({ screen: 'start', workflow: main.workflow, values: main.params ?? {} });
     }

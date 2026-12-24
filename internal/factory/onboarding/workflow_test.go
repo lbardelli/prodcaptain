@@ -283,9 +283,6 @@ func TestOnboardReassessActiveProfile(t *testing.T) {
 		!strings.Contains(n.Actions[2].Why, "docs/architecture.md, README.md") || !strings.Contains(n.Actions[3].Why, "technology set") {
 		t.Errorf("next = %+v; want why each action is there", n)
 	}
-	if needs := []bool{n.Actions[0].NeedsContracts, n.Actions[3].NeedsContracts, n.Actions[4].NeedsContracts}; !slices.Equal(needs, []bool{false, true, true}) {
-		t.Errorf("NeedsContracts of Develop issue and the two Feature intakes = %v; want only Feature intake to need the contracts", needs)
-	}
 	var states []string
 	for _, c := range n.Contracts {
 		states = append(states, fmt.Sprintf("%s %s %s drafted=%t", c.Role, c.Path, c.State, c.Drafted))
@@ -361,7 +358,7 @@ func TestReassessEditsNoContractDoc(t *testing.T) {
 	// none is, so reviewing them comes first (#182).
 	fin := f.ok(t, FinishName)
 	n, _, _ := ReadNext(f.runDir)
-	if fin["action"] != "approve-contracts" || len(n.Actions) != 2 || n.Actions[1].Workflow != FeatureIntake || !n.Actions[1].NeedsContracts {
+	if fin["action"] != "approve-contracts" || len(n.Actions) != 2 || n.Actions[1].Workflow != FeatureIntake {
 		t.Errorf("finish = %v, next %+v; want the contracts' review, then the goal, opening Feature intake", fin, n.Actions)
 	}
 	if out := gittest.Git(t, f.worktree, "status", "--porcelain"); out != "" {
@@ -748,9 +745,12 @@ func TestOnboardingContractSetup(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t, "active", map[string]string{"docs/architecture.md": "# Architecture\n"})
 			design := t.TempDir()
-			writeFile(t, filepath.Join(f.home, "projects", "demo.json"), fmt.Sprintf(noContractsProfile, f.worktree))
+			// demo lists design's repository, so design is named first,
+			// before chained, which sorts ahead of it.
+			demo := strings.Replace(fmt.Sprintf(noContractsProfile, f.worktree), `"base_branch": "main"`, `"base_branch": "main", "repos": [{"repo": "o/design"}]`, 1)
+			writeFile(t, filepath.Join(f.home, "projects", "demo.json"), demo)
 			writeFile(t, filepath.Join(f.home, "projects", "design.json"), fmt.Sprintf(`{"version": 1, "id": "design", "worktree": %q, "lifecycle": "active",
-  "context": {"docs": [{"role": "architecture", "path": "docs/architecture.md"}]}, "github": {"repo": "o/r", "base_branch": "main"}}`, design))
+  "context": {"docs": [{"role": "architecture", "path": "docs/architecture.md"}]}, "github": {"repo": "o/design", "base_branch": "main"}}`, design))
 			writeFile(t, filepath.Join(f.home, "projects", "chained.json"), fmt.Sprintf(`{"version": 1, "id": "chained", "worktree": %q, "lifecycle": "active",
   "context": {"docs": [], "contracts_project": "design"}, "github": {"repo": "o/other", "base_branch": "main"}}`, t.TempDir()))
 
@@ -760,8 +760,15 @@ func TestOnboardingContractSetup(t *testing.T) {
 				t.Errorf("start captured %v; want no drafts yet, and the assessment asked for the setup, with the profiles", c)
 			}
 			profiles := readFile(t, filepath.Join(f.worktree, ".prodcaptain", "runs", "run-1", Dir, ProfilesFile))
-			if !strings.Contains(profiles, "| design |") || !strings.Contains(profiles, "| chained |") {
-				t.Errorf("the profiles listed:\n%s\nwant design and chained", profiles)
+			var rows []string
+			for _, l := range strings.Split(profiles, "\n") {
+				if strings.HasPrefix(l, "| ") && !strings.HasPrefix(l, "| Profile |") && !strings.HasPrefix(l, "| --- |") {
+					rows = append(rows, l)
+				}
+			}
+			if len(rows) != 2 || !strings.HasPrefix(rows[0], "| design | o/design |") || !strings.HasSuffix(rows[0], "| listed under github.repos of demo |") ||
+				!strings.HasPrefix(rows[1], "| chained | o/other |") || strings.HasSuffix(rows[1], "of demo |") {
+				t.Errorf("the profiles listed:\n%s\nwant design first, related, then chained, and no row for demo", profiles)
 			}
 
 			// Refused setups, each with what to correct.
@@ -776,7 +783,7 @@ func TestOnboardingContractSetup(t *testing.T) {
 				f.setup(t, setup)
 				f.failed(t, ContractsName, says)
 			}
-			if after := readFile(t, filepath.Join(f.home, "projects", "demo.json")); after != fmt.Sprintf(noContractsProfile, f.worktree) {
+			if after := readFile(t, filepath.Join(f.home, "projects", "demo.json")); after != demo {
 				t.Errorf("a refused setup changed the profile:\n%s", after)
 			}
 
@@ -810,7 +817,7 @@ func TestOnboardingContractSetup(t *testing.T) {
 			f.ok(t, FinishName)
 			n, _, _ := ReadNext(f.runDir)
 			if len(n.Actions) != 2 || n.Actions[0].ID != ContractsID || n.Actions[0].Project != "design" || n.Actions[0].Worktree != design ||
-				n.ContractsProject != "design" || !n.Actions[1].NeedsContracts {
+				n.ContractsProject != "design" || n.Actions[1].Workflow != FeatureIntake {
 				t.Errorf("next = %+v; want the contracts set up in design first, then the goal", n)
 			}
 		})

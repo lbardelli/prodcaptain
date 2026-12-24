@@ -43,7 +43,7 @@ When a `FACTORY CONTRACT` block is present, it overrides the rest of this skill:
 
 - Read only. Never edit a contract document, a rules file or any other tracked file. The only files this skill writes are the two brief files in native mode.
 - Never assume a role the profile lacks. List it in `missing_roles[]` and say so in the rendering.
-- Every `journey_changes[].path` must be a `context.docs[]` path with the same role, and every non-null `architecture_areas[].path` must be a `context.docs[]` path. Don't cite any other document there.
+- Every `journey_changes[].path` must be the path of a contract document with the same role, and every non-null `architecture_areas[].path` the path of a contract document. The contract documents are the `context.docs[]` entries, or, when the profile names the project that holds its contracts in `context.contracts_project`, that project's, as the contract block lists them. Don't cite any other document there.
 - Keep the brief about intent and impact, not design. Steps, success conditions and edge states are written later by `contract-doc-update`.
 
 ## Workflow

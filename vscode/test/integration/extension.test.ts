@@ -685,6 +685,38 @@ describe('extension against a real prodcaptain', function () {
     }
   });
 
+  it('shows the Start a run another window left for this project once, and nothing left for another project or long ago (issue 182)', async () => {
+    const a = await api();
+    await a.ready();
+    const state = (a as unknown as { context: vscode.ExtensionContext }).context.globalState;
+    const here = vscode.workspace.workspaceFolders![0].uri.fsPath;
+    const route = { screen: 'start', workflow: 'feature-intake', values: { goal: 'Export the summary, as JSON' } };
+    try {
+      await vscode.commands.executeCommand('prodcaptain.openHome');
+      await state.update('prodcaptain.pendingStart', { worktree: '/elsewhere', route, at: Date.now() });
+      assert.equal(await a.openPending(), false, "another project's");
+      assert.deepEqual(a.panel.current, { screen: 'home' });
+      assert.equal(state.get('prodcaptain.pendingStart') !== undefined, true, "kept for the other project's window");
+
+      await state.update('prodcaptain.pendingStart', { worktree: here, route, at: Date.now() - 11 * 60 * 1000 });
+      assert.equal(await a.openPending(), false, 'left long ago');
+      assert.equal(state.get('prodcaptain.pendingStart') === undefined, true, 'an old one is dropped');
+
+      await state.update('prodcaptain.pendingStart', { worktree: here, route: { screen: 'start', workflow: 'Feature intake' }, at: Date.now() });
+      await assert.rejects(a.openPending(), /names a workflow by its name/);
+      assert.equal(state.get('prodcaptain.pendingStart') === undefined, true, 'a refused one is dropped');
+      assert.deepEqual(a.panel.current, { screen: 'home' });
+
+      await state.update('prodcaptain.pendingStart', { worktree: here, route, at: Date.now() });
+      assert.equal(await a.openPending(), true);
+      assert.deepEqual(a.panel.current, route);
+      assert.equal(state.get('prodcaptain.pendingStart') === undefined, true, 'shown once');
+      assert.equal(await a.openPending(), false);
+    } finally {
+      await state.update('prodcaptain.pendingStart', undefined);
+    }
+  });
+
   for (const [command, one, another] of [
     ['run', 'run-skill', 'review-pr'],
     ['rerun', 'r1', 'r2'],

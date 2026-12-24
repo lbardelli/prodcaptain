@@ -9,10 +9,10 @@
 // problem, with its fix, and the two setup cards: New project and Onboard
 // existing project (J1.1).
 import type { Navigate } from './Journeys';
-import type { HomeView, RunRow, Stage, Workflow } from './protocol';
+import type { HomeView, RunRow, Stage, StartRoute, Workflow } from './protocol';
 import { Check, contractsMain, ProblemItem, SetupProblem, Send, ToneIcon, usePending } from './parts';
 
-export function Home({ view, send: post, navigate, openProject }: { view: HomeView; send: Send; navigate: Navigate; openProject?: (worktree: string) => void }) {
+export function Home({ view, send: post, navigate, openProject }: { view: HomeView; send: Send; navigate: Navigate; openProject?: (worktree: string, start?: StartRoute) => void }) {
   const [pending, send] = usePending(post);
   const project = view.project;
   return (
@@ -60,7 +60,7 @@ export function Home({ view, send: post, navigate, openProject }: { view: HomeVi
 }
 
 /** Home for the folder's project: its runs, its workflows, the journeys' drift and its progress. */
-function ProjectHome({ view, pending, send, navigate, openProject }: { view: HomeView; pending: boolean; send: Send; navigate: Navigate; openProject?: (worktree: string) => void }) {
+function ProjectHome({ view, pending, send, navigate, openProject }: { view: HomeView; pending: boolean; send: Send; navigate: Navigate; openProject?: (worktree: string, start?: StartRoute) => void }) {
   return (
     <>
       <RunSections view={view} pending={pending} send={send} navigate={navigate} />

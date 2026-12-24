@@ -284,14 +284,18 @@ func TestOnboardingActiveProfileWithoutContracts(t *testing.T) {
   "context": {"docs": []},
   "github": {"repo": "o/r", "base_branch": "main"},
   "checks": [{"id": "says-fixed", "command": "grep -q fixed a.txt", "required": true, "timeout_s": 60}]}`, 0o600)
+	// Another project on this machine, which the assessment is shown.
+	write(t, filepath.Join(home, "projects", "design.json"), `{"version": 1, "id": "design", "worktree": "/w/design", "lifecycle": "inception",
+  "context": {"docs": []}, "github": {"repo": "o/design", "base_branch": "main"}}`, 0o600)
 	d.onboardingPhases(t)
 
 	r := d.result(t, "run", "onboard-project", "--wait")
 	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
 	want(t, r, string(model.ParkTerminal), "assess", "is interactive", "--attach")
 	folder := filepath.Join(d.worktree, ".prodcaptain", "runs", filepath.Base(r.Dir), onboarding.Dir)
-	if profiles, err := os.ReadFile(filepath.Join(folder, onboarding.ProfilesFile)); err != nil || !strings.Contains(string(profiles), "demo") {
-		t.Errorf("the run listed the profiles as %q, %v; want demo among them", profiles, err)
+	if profiles, err := os.ReadFile(filepath.Join(folder, onboarding.ProfilesFile)); err != nil ||
+		!strings.Contains(string(profiles), "\n| design | o/design | ") || strings.Contains(string(profiles), "\n| demo |") {
+		t.Errorf("the run listed the profiles as %q, %v; want design's row, and none for demo", profiles, err)
 	}
 	r = d.attach(t, r)
 	want(t, r, string(model.ParkTerminal), "security", "is interactive", "--attach")

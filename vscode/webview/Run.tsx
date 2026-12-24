@@ -10,7 +10,7 @@ import { Controls, Handle, Position, ReactFlow, ReactFlowProvider, useReactFlow 
 import type { Node, NodeChange, NodeProps } from '@xyflow/react';
 import { place } from './layout';
 import { FormPanel, FormPark } from './Form';
-import { ConfirmDialog, contractsMain, GatedButton, NextStepBar, ParamsForm, Send, StatusPill, usePending } from './parts';
+import { ConfirmDialog, contractsMain, GatedButton, NextStepBar, ParamsForm, Send, startThere, StatusPill, usePending } from './parts';
 import type { Action, GateView, GraphNode, MainAction, NextAction, RunContract, RunView } from './protocol';
 import type { Host } from './App';
 
@@ -45,7 +45,7 @@ export function Run({ view, send: post, host, narrow }: { view: RunView; send: S
     if (main.id === 'start' && main.workflow) {
       // In the project that holds the contracts, when it is another one (issue 182).
       if (main.worktree) {
-        host.openProject(main.worktree);
+        host.openProject(main.worktree, startThere(main.workflow, main.values));
       } else {
         host.navigate({ screen: 'start', workflow: main.workflow, values: main.values });
       }
@@ -613,7 +613,7 @@ function Output({ summary, next, contracts, host }: { summary: RunView['summary'
                   <span className="quiet">{a.why}</span>
                 </span>
                 {a.worktree ? (
-                  <button onClick={() => host.openProject(a.worktree!)}>Open project {a.project}</button>
+                  <button onClick={() => host.openProject(a.worktree!, startThere(a.workflow, a.values))}>Open project {a.project}</button>
                 ) : a.workflow === 'approve-contracts' ? (
                   // Hidden from Start a run: the Contracts screen reviews them.
                   <button onClick={() => navigate({ screen: 'contracts' })}>Open Contracts</button>
