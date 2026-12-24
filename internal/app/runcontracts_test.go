@@ -108,6 +108,11 @@ func TestLinkedJourneys(t *testing.T) {
 	w := newApproveWorld(t, profile.LifecycleActive)
 	t.Setenv("PRODCAPTAIN_HOME", w.vars["PRODCAPTAIN_HOME"])
 	w.approveAlone(t, "docs/journeys.md")
+	// A journey-builder run of demo's own, which no agent answers: open, it
+	// is the builder demo's Journeys screen would show, before the link.
+	if d := w.call(t, "run", journeyFlow, "--foreground"); d.RunID == "" {
+		t.Fatalf("journey-builder in demo started no run: %+v", d.Error)
+	}
 	design, _ := gittest.Clone(t)
 	writeFiles(t, design, map[string]string{"docs/journeys.md": strings.Replace(homeJourneysDoc, "J1 — Configure a project", "J1 — Plan in design", 1)})
 	gittest.Git(t, design, "add", "docs")
@@ -133,6 +138,14 @@ func TestLinkedJourneys(t *testing.T) {
 	}
 	if m := a.Main; m == nil || m.ID != journeySetup || m.Workflow != approveContracts || m.Worktree != design || m.Params["documents"] != "docs/journeys.md" {
 		t.Errorf("its review %+v; want approve-contracts in design, never in demo", m)
+	}
+	// They are built in design too (R3-1): no journey-builder is offered
+	// here, and demo's own builder run isn't shown as theirs.
+	if slices.ContainsFunc(v.Workflows, func(w homeWorkflow) bool { return w.Name == journeyFlow }) {
+		t.Error("Home offers journey-builder in demo, whose journeys are design's")
+	}
+	if j.Builder != nil {
+		t.Errorf("journeys builder %+v; want none from demo's runs", j.Builder)
 	}
 }
 

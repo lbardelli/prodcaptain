@@ -94,6 +94,8 @@ func (bl Builder) builtins() map[string]steps.Func {
 type builder struct {
 	in      steps.Input
 	ctx     context.Context
+	home    string
+	profile *profile.Profile
 	project profile.Project
 	pins    profile.Pins
 }
@@ -122,11 +124,22 @@ func open(ctx context.Context, in steps.Input, getenv func(string) string) (*bui
 	if err != nil {
 		return nil, fmt.Errorf("read the run's pins: %w", err)
 	}
-	return &builder{in: in, ctx: ctx, project: pr, pins: pins}, nil
+	return &builder{in: in, ctx: ctx, home: home, profile: p, project: pr, pins: pins}, nil
 }
 
 // doc is the profile's user_journey document, and journeys.json beside it.
+// A project that takes its contracts from another one has none of its own:
+// its journeys are built in that project (#182, ADR-018).
 func (b *builder) doc() (doc, draft string, o *steps.Outcome) {
+	if holder := b.project.ContractsProject; holder != "" {
+		there := "start `prodcaptain run journey-builder` there"
+		if h, err := profile.Contracts(b.home, b.profile, b.project); err == nil {
+			holder, there = h.ID(), "in "+h.Worktree()+", start `prodcaptain run journey-builder`"
+		}
+		f := steps.Failed("the journeys of "+b.profile.ID+" are contracts of "+holder+", which only a run of that project changes",
+			"build them in "+holder+": "+there+"; then end this run with `prodcaptain abandon "+b.in.RunID()+"`")
+		return "", "", &f
+	}
 	d, ok := b.project.Doc("user_journey")
 	if !ok {
 		f := steps.Failed("the profile has no user_journey document, which the journey builder writes",

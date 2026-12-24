@@ -1449,7 +1449,13 @@ describe('webview', function () {
       assert.equal(m.container.querySelector('.journeys-source')?.textContent?.includes('design'), true, 'names the project that holds them');
       click(m.container.querySelector('.journeys-approval .main-action')!);
       assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-project', worktree: '/w/design' });
-      assert.deepEqual(actions(m), [], 'no approve-contracts run of this project');
+      // They are built there too (R3-1), even with journey-builder among the workflows.
+      assert.equal((linked.result as HomeView).workflows.some((w) => w.name === 'journey-builder'), true, 'the fixture ships journey-builder');
+      assert.equal(m.container.querySelector('.start-builder') === null, true, 'no Build journeys here');
+      assert.equal(m.container.querySelector('.build-there')?.textContent, 'Build journeys in design');
+      click(m.container.querySelector('.build-there')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-project', worktree: '/w/design', start: { screen: 'start', workflow: 'journey-builder', values: {} } });
+      assert.deepEqual(actions(m), [], 'no approve-contracts or journey-builder run of this project');
     });
 
     it('says what is wrong and what to do: no document, one read in part, a journey with no steps', () => {

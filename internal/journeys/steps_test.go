@@ -394,6 +394,31 @@ func TestDesignerTurnMustNotWrite(t *testing.T) {
 	}
 }
 
+// #182, ADR-018 (R3-1): in a project that takes its contracts from another
+// one, the builder writes nothing here: its first turn fails, naming that
+// project and how to build the journeys there, never a context.docs edit,
+// which the profile schema refuses beside the link.
+func TestBuilderRefusedInALinkedProject(t *testing.T) {
+	t.Parallel()
+	f := setup(t, nil)
+	design := t.TempDir()
+	w, _ := json.Marshal(f.worktree)
+	writeFile(t, filepath.Join(f.home, "projects", "design.json"), `{"version": 1, "id": "design", "worktree": "`+design+`", "lifecycle": "active",
+  "context": {"docs": [{"role": "user_journey", "path": "docs/journeys.md"}]}, "github": {"repo": "o/design", "base_branch": "main"}}`)
+	writeFile(t, filepath.Join(f.home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
+  "context": {"docs": [], "contracts_project": "design", "plans_dir": "docs/plans"}, "github": {"repo": "o/r", "base_branch": "main"},
+  "checks": [{"id": "t", "command": "true", "required": true, "timeout_s": 60}]}`)
+	res := f.step(t, TurnInputName, "turn", "0")
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "contracts of design") ||
+		!strings.Contains(res.Outcome.Next, "in "+design+", start `prodcaptain run journey-builder`") || !strings.Contains(res.Outcome.Next, "prodcaptain abandon run-1") ||
+		strings.Contains(res.Outcome.Next, "context.docs") {
+		t.Errorf("the first turn in a linked project: %+v; want it failed, building the journeys in design, never a context.docs edit", res.Outcome)
+	}
+	if _, err := os.Stat(filepath.Join(f.worktree, "docs", "journeys.md")); err == nil {
+		t.Error("the refused turn wrote a journeys document here")
+	}
+}
+
 // P17: the turns stop at the pinned budget: the turn that finds it spent
 // fails the run with the slots still empty and a next action.
 func TestTurnBudgetEndsTheRun(t *testing.T) {

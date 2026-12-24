@@ -253,7 +253,11 @@ func (a *app) homeCommand(args []string) (any, error) {
 	}
 	projectRuns := checkoutRuns(all, p, a.env.dir)
 	if p != nil {
-		v.Journeys.Builder = builderRun(projectRuns)
+		// A linked project's journeys are built in the project that holds
+		// them, whose own Journeys screen shows its builder (#182).
+		if !src.Linked() {
+			v.Journeys.Builder = builderRun(projectRuns)
+		}
 		if a := v.Journeys.Approval; a != nil {
 			// Its approval is the holder's, by a run of the holder.
 			gate := contract.ApprovalRunFor(checkoutRuns(all, src.Holder.Profile, src.Worktree()), v.Journeys.Document)
@@ -301,6 +305,11 @@ func (a *app) homeCommand(args []string) (any, error) {
 		// project.new allows it there, as for an inception under way: New
 		// project is for a checkout no profile names (J8).
 		v.Workflows = slices.DeleteFunc(v.Workflows, ruledOutHere)
+	}
+	if src.Linked() {
+		// It writes the journeys, which only a run of the project holding
+		// them changes (ADR-018): the Journeys screen offers it there.
+		v.Workflows = slices.DeleteFunc(v.Workflows, func(w homeWorkflow) bool { return w.Name == journeyFlow })
 	}
 	switch {
 	case v.Project == nil:

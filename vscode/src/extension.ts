@@ -648,14 +648,11 @@ class Shim implements Api {
   }
 
   /**
-   * Opens, in a window of its own, the project that holds this project's
-   * contracts (#182): only the one `contracts` names now as their source,
-   * and only once the operator agrees. It reports whether it opened it.
-   */
-  /**
-   * Opens worktree, the project that holds this project's contracts, in a new
-   * window, after the operator confirms. With start, that window shows Start a
-   * run prefilled with it, so a goal planned there needn't be typed again.
+   * Opens worktree, the project that holds this project's contracts (#182),
+   * in a window of its own: only the one `contracts` names now as their
+   * source, and only once the operator agrees. With start, that window shows
+   * Start a run prefilled with it, so nothing is typed again there. It
+   * reports whether it opened it.
    */
   async openProject(worktree: string, start?: StartRoute): Promise<boolean> {
     const env = await this.read(request('contracts'));

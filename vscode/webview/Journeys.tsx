@@ -58,7 +58,15 @@ export function JourneysScreen({ view, send: post, host }: { view: HomeView; sen
               Open document
             </button>
           ) : null}
-          {builder ? (
+          {journeys.project && journeys.worktree ? (
+            // Another project's journeys are built there (issue 182).
+            <span className="build-journeys">
+              <button className="build-there" onClick={() => host.openProject(journeys.worktree!, { screen: 'start', workflow: 'journey-builder', values: {} })}>
+                Build journeys in {journeys.project}
+              </button>
+              <span className="quiet">Opens {journeys.project}, where its journeys are written and approved.</span>
+            </span>
+          ) : builder ? (
             <button className="open-builder" onClick={() => navigate({ screen: 'journeys', runId: builder.run_id })}>
               Open the journey builder
             </button>
@@ -85,7 +93,7 @@ export function JourneysScreen({ view, send: post, host }: { view: HomeView; sen
             <p className="quiet">{view.journey_drift.line}</p>
           </section>
         ) : null}
-        <JourneysPart journeys={journeys} canBuild={!!start || !!builder} />
+        <JourneysPart journeys={journeys} canBuild={!!start || !!builder || !!journeys.project} />
       </div>
     </div>
   );
@@ -129,7 +137,8 @@ export function JourneysPart({ journeys, canBuild }: { journeys: HomeJourneys; c
     setPicked(id);
     setStep(undefined);
   };
-  const fix = canBuild ? ' Fix the document, or build the journeys with Build journeys.' : ' Fix the document.';
+  const build = journeys.project ? `Build journeys in ${journeys.project}` : 'Build journeys';
+  const fix = canBuild ? ` Fix the document, or build the journeys with ${build}.` : ' Fix the document.';
   return (
     <section className="section journeys">
       {journeys.problem ? (
