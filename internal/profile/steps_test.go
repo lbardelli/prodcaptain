@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -270,7 +271,7 @@ func TestVerifyFailures(t *testing.T) {
 		}
 		path := filepath.Join(home, "projects", "p.json")
 		want := []Problem{
-			{Message: "the user_journey document docs/journeys.md is missing", Fix: "write it, or correct its path under context.docs in " + path},
+			{Message: "the user_journey document docs/journeys.md is missing", Fix: "write docs/journeys.md, or correct its path under context.docs in " + path},
 			{Message: "the adr_dir docs/adr/ is not a folder", Fix: "make it the folder of the ADRs, or correct its path under context.docs in " + path},
 			{Message: "the profile names the repository acme/other, but origin is acme/real", Fix: `set github.repo to "acme/real" in ` + path + ", or point origin at acme/other"},
 			{Message: "origin has no branch gone in this checkout", Fix: "run `git fetch origin` there, or set github.base_branch in " + path + " to origin's default branch"},
@@ -345,16 +346,22 @@ func TestActivate(t *testing.T) {
 		t.Fatalf("Init: %v %v", problems, err)
 	}
 
-	// Not yet: its documents are missing.
+	// Not yet: its documents are missing. The ADR folder that doesn't exist
+	// isn't one: no ADR yet (#191).
 	r, problems, err := Activate(ctx, home, root)
-	if err != nil || r != nil || len(problems) != len(newDocs) {
-		t.Fatalf("Activate before the documents = %+v, %v, %v; want a problem per document", r, problems, err)
+	if err != nil || r != nil || len(problems) != len(newDocs)-1 || slices.ContainsFunc(problems, func(p Problem) bool { return strings.Contains(p.Message, "adr") }) {
+		t.Fatalf("Activate before the documents = %+v, %v, %v; want a problem per document but the ADR folder", r, problems, err)
 	}
 	if p, _ := Load(home, "shop"); p == nil || mustProject(t, p).Lifecycle != LifecycleInception {
 		t.Fatal("a refused Activate changed the lifecycle")
 	}
 
+	// Every document but the ADR folder: no ADR yet, which git can't keep
+	// as an empty folder, still activates (#191).
 	writeDocs(t, root)
+	if err := os.Remove(filepath.Join(root, "docs", "adr")); err != nil {
+		t.Fatal(err)
+	}
 	r, problems, err = Activate(ctx, home, root)
 	if err != nil || problems != nil {
 		t.Fatalf("Activate: %v %v", problems, err)

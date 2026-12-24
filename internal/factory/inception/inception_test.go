@@ -562,10 +562,15 @@ func TestMissingDocsNeverRouteToInception(t *testing.T) {
 					t.Errorf("%s: %+v; want a problem pointing to Onboard existing project", c.ID, c)
 				}
 			case doctor.ProfileDocsCheck:
-				if len(c.Problems) != 4 {
-					t.Errorf("%s: %d problems; want the four missing documents", c.ID, len(c.Problems))
+				// The ADR folder that doesn't exist is no ADR yet, never a
+				// missing document (#191).
+				if len(c.Problems) != 3 {
+					t.Errorf("%s: %d problems; want the three missing documents, and none for the ADR folder", c.ID, len(c.Problems))
 				}
 				for _, p := range c.Problems {
+					if strings.Contains(p.Message, "adr") {
+						t.Errorf("a problem for the ADR folder that doesn't exist: %s", p.Message)
+					}
 					if strings.Contains(p.Fix, "New project") || strings.Contains(p.Fix, "inception") {
 						t.Errorf("a missing document's fix routes to inception: %s", p.Fix)
 					}

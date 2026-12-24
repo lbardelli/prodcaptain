@@ -77,7 +77,8 @@ export function contractsMain(
     }
     return true;
   }
-  if ((main.id === 'approve_contracts' || main.id === 'review') && main.argv) {
+  // Save the contracts (issue 191) starts its hidden workflow, as a review does.
+  if ((main.id === 'approve_contracts' || main.id === 'review' || main.id === 'save_contracts') && main.argv) {
     send(main.argv, main.params);
     return true;
   }

@@ -137,12 +137,16 @@ func withContracts(f runFacts, c *contractsFacts) runFacts {
 	if c == nil || len(f.next) == 0 {
 		return f
 	}
-	var next []nextAction
+	var next, save []nextAction
 	for _, n := range f.next {
-		if n.ID == onboarding.ContractsID || n.Workflow == onboarding.FeatureIntake && c.setup != nil {
-			continue
+		switch {
+		case n.ID == onboarding.SaveID:
+			// Saving the files the run wrote stays first (#191).
+			save = append(save, n)
+		case n.ID == onboarding.ContractsID || n.Workflow == onboarding.FeatureIntake && c.setup != nil:
+		default:
+			next = append(next, n)
 		}
-		next = append(next, n)
 	}
 	if s := c.setup; s != nil {
 		n := nextAction{ID: onboarding.ContractsID, Label: s.Label, Workflow: s.Workflow, Values: s.Values, Why: s.Why + onboarding.CitedFirst(c.cited)}
@@ -156,7 +160,7 @@ func withContracts(f runFacts, c *contractsFacts) runFacts {
 		}
 		next = slices.Insert(next, onboarding.SetupAt(s.Workflow, first, len(c.cited) > 0), n)
 	}
-	f.next = next
+	f.next = append(save, next...)
 	return f
 }
 

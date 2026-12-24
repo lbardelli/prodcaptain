@@ -110,7 +110,7 @@ export function Run({ view, send: post, host, narrow }: { view: RunView; send: S
                 <p className="quiet">Pick a step to see it here.</p>
               )
             ) : null}
-            {shown === 'output' ? <Output summary={view.summary} next={view.next_actions} contracts={view.contracts} host={host} /> : null}
+            {shown === 'output' ? <Output summary={view.summary} next={view.next_actions} contracts={view.contracts} host={host} send={send} /> : null}
             {shown === 'variables' ? <Variables view={view} /> : null}
           </div>
         </section>
@@ -570,7 +570,19 @@ function GatePanel(props: { runId: string; gate: GateView; main?: MainAction; pe
 }
 
 /** What the run's skill produced, from the run's summary (J10.3). */
-function Output({ summary, next, contracts, host }: { summary: RunView['summary']; next?: NextAction[]; contracts?: RunContract[]; host: Host }) {
+function Output({
+  summary,
+  next,
+  contracts,
+  host,
+  send,
+}: {
+  summary: RunView['summary'];
+  next?: NextAction[];
+  contracts?: RunContract[];
+  host: Host;
+  send: Send;
+}) {
   const { handoff, answer, pr } = summary ?? {};
   const navigate = host.navigate;
   if (!handoff && !answer && !pr && !next?.length && !contracts) {
@@ -614,6 +626,13 @@ function Output({ summary, next, contracts, host }: { summary: RunView['summary'
                 </span>
                 {a.worktree ? (
                   <button onClick={() => host.openProject(a.worktree!, startThere(a.workflow, a.values))}>Open project {a.project}</button>
+                ) : a.workflow === 'save-contracts' ? (
+                  // Hidden from Start a run: one confirmation opens the pull request (issue 191).
+                  <button onClick={() => send(['run', 'save-contracts'], a.values)}>{a.label}</button>
+                ) : !a.workflow ? (
+                  a.url ? (
+                    <a href={a.url}>Open pull request</a>
+                  ) : null
                 ) : a.workflow === 'approve-contracts' ? (
                   // Hidden from Start a run: the Contracts screen reviews them.
                   <button onClick={() => navigate({ screen: 'contracts' })}>Open Contracts</button>

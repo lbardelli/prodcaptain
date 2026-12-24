@@ -221,6 +221,8 @@ export interface NextAction {
   /** The project it opens in, when it isn't the run's: the one that holds the contracts. */
   project?: string;
   worktree?: string;
+  /** The pull request an action with no workflow leads to: the contracts', until it is merged (issue 191). */
+  url?: string;
 }
 
 /** The next-step bar: one sentence, its line, its tone and the main action. */

@@ -14,9 +14,14 @@ import (
 	"time"
 
 	"prodcaptain/internal/agentcli"
+	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/handoff"
+	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/ghx"
+	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/profile"
+	"prodcaptain/internal/runs"
 )
 
 // versionTimeout bounds a tool's --version, so a hung tool is a problem
@@ -430,7 +435,7 @@ func checkSandbox(ctx context.Context, e Env) Result {
 
 // checkCleanWorktree: an edit run starts in a worktree with no changes, so
 // its edits are its own.
-func checkCleanWorktree(_ context.Context, e Env) Result {
+func checkCleanWorktree(ctx context.Context, e Env) Result {
 	dir := e.Worktree
 	if dir == "" {
 		dir = e.Dir
@@ -444,5 +449,77 @@ func checkCleanWorktree(_ context.Context, e Env) Result {
 		return ok("the worktree has no changes")
 	}
 	msg := fmt.Sprintf("the worktree %s has %d changed or untracked paths", dir, len(lines))
-	return problem(StatusProblem, msg, "commit, stash or remove the changes git status lists in "+dir+", then resume the run")
+	fix := "commit, stash or remove the changes git status lists in " + dir + ", then resume the run"
+	if m, f := keptChanges(ctx, e, dir); m != "" {
+		msg, fix = msg+m, f
+	}
+	return problem(StatusProblem, msg, fix)
+}
+
+// keptChanges says which of the worktree's uncommitted paths are a
+// completed setup run's own files, the contracts it approved among them, or
+// approved contract documents (#191): the message's addition, which names
+// them, and the fix, which saves or commits them and never removes them,
+// with the other paths' fix as before. Both are "" when none is.
+func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string) {
+	git := gitx.Repo{Dir: dir, Env: append(childEnv(e), "LC_ALL=C")}
+	changed, err := onboarding.Dirty(ctx, git)
+	if err != nil || len(changed) == 0 {
+		return "", ""
+	}
+	kept := map[string]bool{}
+	var msgs, fixes []string
+	all, _ := runs.List(e.Home)
+	for _, r := range all {
+		if r.Status != runs.Completed || !profile.SameFolder(r.Worktree, dir) {
+			continue
+		}
+		f, ok, err := onboarding.ReadFiles(r.Dir)
+		if err != nil || !ok {
+			continue
+		}
+		p, err := onboarding.PendingOf(ctx, git, f)
+		if err != nil || len(p.Uncommitted) == 0 {
+			continue
+		}
+		for _, path := range p.Uncommitted {
+			kept[path] = true
+		}
+		msgs = append(msgs, fmt.Sprintf("%s are what run %s (%s) wrote and left uncommitted, the contracts approved at its gate among them",
+			strings.Join(p.Uncommitted, ", "), r.ID, r.Workflow))
+		fixes = append(fixes, fmt.Sprintf("save them first with Save the contracts on run %s's screen (`prodcaptain run %s run=%s`), which opens a pull request with exactly those files and keeps their approval, or commit them yourself; don't remove them, they are that run's result",
+			r.ID, onboarding.SaveWorkflow, r.ID))
+	}
+	if p, err := runProfile(e); err == nil && e.RunDir != "" {
+		// Only the project's own contracts are in this worktree.
+		if pr, err := p.Project(); err == nil && pr.ContractsProject == "" {
+			if schemas, err := handoff.Content(e.RunDir); err == nil {
+				var approved []string
+				for _, d := range contract.ReadDocuments(ctx, git, schemas, contract.ApprovalsDir(e.Home, p.ID), dir, pr) {
+					if d.State == contract.StateApproved && slices.Contains(changed, d.Path) && !kept[d.Path] {
+						approved = append(approved, d.Path)
+						kept[d.Path] = true
+					}
+				}
+				if len(approved) > 0 {
+					msgs = append(msgs, strings.Join(approved, ", ")+" are approved contract documents, not committed yet")
+					fixes = append(fixes, "commit "+strings.Join(approved, ", ")+" as approved, unchanged: their approval stays; don't remove them")
+				}
+			}
+		}
+	}
+	if len(msgs) == 0 {
+		return "", ""
+	}
+	var others []string
+	for _, path := range changed {
+		if !kept[path] {
+			others = append(others, path)
+		}
+	}
+	if len(others) > 0 {
+		msgs = append(msgs, "the other changes are "+strings.Join(others, ", "))
+		fixes = append(fixes, "commit, stash or remove the other changes")
+	}
+	return ": " + strings.Join(msgs, "; "), strings.Join(fixes, "; ") + ", then resume the run"
 }

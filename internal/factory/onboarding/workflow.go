@@ -141,6 +141,9 @@ func (o Onboarding) Builtins() map[string]steps.Func {
 		ChoiceName:    o.step((*run).choice),
 		PinnedName:    o.step((*run).checkBase),
 		ContractsName: o.step((*run).contracts),
+		FilesName:     o.step((*run).files),
+		SaveName:      o.step((*run).saveFiles),
+		SavedName:     o.step((*run).saved),
 	}
 }
 
@@ -243,6 +246,9 @@ type Action struct {
 	// another one: the project that holds the contracts (#182).
 	Project  string `json:"project,omitempty"`
 	Worktree string `json:"worktree,omitempty"`
+	// URL is the pull request the action leads to, with no workflow: the
+	// contracts' pull request, until it is merged (#191).
+	URL string `json:"url,omitempty"`
 }
 
 // ContractState is one contract document as the run ended (#182): its role,
@@ -290,6 +296,9 @@ type Next struct {
 	// issue cites and that need approval there, as the run ends: the
 	// hand-off's gate can't approve them here (#182, J1b.8).
 	CitedElsewhere []string `json:"cited_elsewhere,omitempty"`
+	// Files are the files the run left uncommitted (#191), which Save the
+	// contracts saves.
+	Files []string `json:"files,omitempty"`
 }
 
 // ReadState reads the run's onboarding record; ok is false before
@@ -1250,7 +1259,9 @@ func (r *run) unchanged(s State) error {
 // the proposed contract changes. It records the next actions in the run
 // folder (Next): the chosen goal or issue first, which opens Feature intake
 // or Develop issue prefilled, then Doc triage for the stale documents and
-// Feature intake for each contract change. It writes nothing else.
+// Feature intake for each contract change. It records the files the run
+// leaves uncommitted (FilesFile): while there are any, Save the contracts
+// comes first (#191). It writes nothing else.
 // Captures: next (its path), choice (issue or goal) and action (the first
 // action's workflow).
 func (r *run) finish() (steps.Result, error) {
@@ -1310,6 +1321,22 @@ func (r *run) finish() (steps.Result, error) {
 		at := SetupAt(setup.Workflow, n.Actions[0].Workflow, len(n.CitedElsewhere) > 0)
 		n.Actions = slices.Insert(n.Actions, at, a)
 	}
+	// The files the run leaves uncommitted (#191): saving them comes first,
+	// and the actions that need a clean checkout wait for it.
+	rec, err := runs.ReadRun(r.in.RunDir)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	files, err := recordFiles(r.ctx, r.git(), r.in.RunDir, r.in.RunID(), rec.Workflow, s.BaseBranch)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	pending, err := PendingOf(r.ctx, r.git(), files)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	n.Files = files.Paths()
+	n.Actions = SaveActions(n.Actions, files, pending, nil)
 	file := filepath.Join(r.in.RunDir, Dir, NextFile)
 	if err := stateio.WriteJSONDurable(file, n); err != nil {
 		return steps.Result{}, err
