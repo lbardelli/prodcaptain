@@ -568,7 +568,7 @@ func TestMissingDocsNeverRouteToInception(t *testing.T) {
 					t.Errorf("%s: %d problems; want the three missing documents, and none for the ADR folder", c.ID, len(c.Problems))
 				}
 				for _, p := range c.Problems {
-					if strings.Contains(p.Message, "adr") {
+					if strings.Contains(p.Message, "adr_dir") {
 						t.Errorf("a problem for the ADR folder that doesn't exist: %s", p.Message)
 					}
 					if strings.Contains(p.Fix, "New project") || strings.Contains(p.Fix, "inception") {

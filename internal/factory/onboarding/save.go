@@ -198,18 +198,9 @@ func PendingOf(ctx context.Context, git gitx.Repo, f Files) (Pending, error) {
 	if len(f.Files) == 0 {
 		return p, nil
 	}
-	onBase := map[string]string{}
-	out, err := git.Run(ctx, append([]string{"ls-tree", "-z", "refs/remotes/origin/" + f.BaseBranch, "--"}, literal(f.Paths())...)...)
+	onBase, err := blobsAt(ctx, git, "refs/remotes/origin/"+f.BaseBranch, f.Paths())
 	if err != nil {
 		return p, err
-	}
-	for _, entry := range strings.Split(out, "\x00") {
-		// Each entry is "<mode> <type> <object>\t<path>".
-		if meta, path, ok := strings.Cut(entry, "\t"); ok {
-			if fields := strings.Fields(meta); len(fields) == 3 {
-				onBase[path] = fields[2]
-			}
-		}
 	}
 	changed, err := dirty(ctx, git, f.Paths())
 	if err != nil {
@@ -235,6 +226,59 @@ func PendingOf(ctx context.Context, git gitx.Repo, f Files) (Pending, error) {
 		}
 	}
 	return p, nil
+}
+
+// blobsAt maps each of paths that ref holds to its blob.
+func blobsAt(ctx context.Context, git gitx.Repo, ref string, paths []string) (map[string]string, error) {
+	out, err := git.Run(ctx, append([]string{"ls-tree", "-z", ref, "--"}, literal(paths)...)...)
+	if err != nil {
+		return nil, err
+	}
+	blobs := map[string]string{}
+	for _, entry := range strings.Split(out, "\x00") {
+		// Each entry is "<mode> <type> <object>\t<path>".
+		if meta, path, ok := strings.Cut(entry, "\t"); ok {
+			if fields := strings.Fields(meta); len(fields) == 3 {
+				blobs[path] = fields[2]
+			}
+		}
+	}
+	return blobs, nil
+}
+
+// onBranch counts each file that is gone from the checkout as unmerged when
+// the branch Save the contracts pushed, here or on origin, holds it as
+// recorded: the checkout left that branch before its pull request merged
+// (R1-1). A branch that is no longer there holds nothing.
+func (p *Pending) onBranch(ctx context.Context, git gitx.Repo, f Files, branch string) {
+	if len(p.Gone) == 0 || branch == "" {
+		return
+	}
+	recorded := map[string]string{}
+	for _, x := range f.Files {
+		recorded[x.Path] = x.Blob
+	}
+	held := map[string]bool{}
+	for _, ref := range []string{"refs/heads/" + branch, "refs/remotes/origin/" + branch} {
+		blobs, err := blobsAt(ctx, git, ref, p.Gone)
+		if err != nil {
+			continue
+		}
+		for path, blob := range blobs {
+			if blob == recorded[path] {
+				held[path] = true
+			}
+		}
+	}
+	var gone []string
+	for _, path := range p.Gone {
+		if held[path] {
+			p.Unmerged = append(p.Unmerged, path)
+		} else {
+			gone = append(gone, path)
+		}
+	}
+	p.Gone = gone
 }
 
 // setupTitle is what the next actions call a setup run of workflow.
@@ -284,6 +328,11 @@ func SaveActions(actions []Action, f Files, p Pending, saved *Saved) []Action {
 				strings.Join(p.Changed, ", "))
 		}
 		first = Action{ID: SaveID, Label: "Save the contracts", Workflow: SaveWorkflow, Values: map[string]string{"run": f.RunID}, Why: why}
+		if len(p.Changed) > 0 {
+			// onboarding.save refuses a changed file: nothing to start
+			// until the run's version is back (R1-3).
+			first.Workflow, first.Values = "", map[string]string{}
+		}
 	default:
 		first = Action{ID: SaveID, Label: "Merge the contracts", Values: map[string]string{},
 			Why: fmt.Sprintf("%s is committed, but origin/%s doesn't have it yet: merge it into %s, then bring the checkout up to date with `git switch %s` and `git pull`.",
@@ -469,13 +518,15 @@ func SetupNext(ctx context.Context, info runs.Info, env []string) ([]Action, boo
 	if err != nil || !ok {
 		return actions, true
 	}
-	p, err := PendingOf(ctx, gitx.Repo{Dir: info.Worktree, Env: env}, f)
+	git := gitx.Repo{Dir: info.Worktree, Env: env}
+	p, err := PendingOf(ctx, git, f)
 	if err != nil {
 		return actions, true
 	}
 	var saved *Saved
 	if s, ok, err := ReadSaved(info.Dir); err == nil && ok {
 		saved = &s
+		p.onBranch(ctx, git, f, s.Branch)
 	}
 	return SaveActions(actions, f, p, saved), true
 }

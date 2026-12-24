@@ -91,6 +91,13 @@ func TestSaveActions(t *testing.T) {
 		unsaved[1].Why != "The issue you chose. It waits for the contracts to be saved: Save the contracts first." || unsaved[2].Why != "Stale." {
 		t.Errorf("unsaved:\n%s\nwant Save the contracts first, and Develop issue waiting for it", strings.Join(ids(unsaved), "\n"))
 	}
+	// A file edited since the run wrote it: Save the contracts would refuse
+	// it, so it stays first, with the reason, but starts nothing (R1-3).
+	changed := SaveActions(base, f, Pending{Uncommitted: []string{"docs/brief.md"}, Changed: []string{"docs/journeys.md"}}, nil)
+	if changed[0].ID != SaveID || changed[0].Workflow != "" || len(changed[0].Values) != 0 ||
+		!strings.Contains(changed[0].Why, "docs/journeys.md changed since the run wrote them, so Save the contracts refuses them") {
+		t.Errorf("a changed file:\n%s\nwant Save the contracts first, with no run to start", strings.Join(ids(changed), "\n"))
+	}
 	if again := SaveActions(unsaved, f, Pending{Uncommitted: []string{"docs/brief.md", "docs/journeys.md"}}, nil); !slices.Equal(ids(again), ids(unsaved)) {
 		t.Errorf("applied again:\n%s\nwant the same", strings.Join(ids(again), "\n"))
 	}

@@ -707,6 +707,20 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 		!strings.Contains(status, "next: Merge the contracts' pull request, at https://github.com/o/r/pull/12.") {
 		t.Errorf("prodcaptain status after the save:\n%s\nwant the brief still approved, and the pull request to merge", status)
 	}
+	// The checkout back on main before the merge, with the files gone from
+	// it: the pull request still comes first, from the branch here and then
+	// from origin's alone (R1-1).
+	d.git(t, "switch", "-q", "main")
+	for _, where := range []string{"the branch here", "origin's branch alone"} {
+		if where == "origin's branch alone" {
+			d.git(t, "branch", "-q", "-D", "docs/contracts-"+r.ID)
+		}
+		status := d.prodcaptain(t, "status", r.ID)
+		if _, after, _ := strings.Cut(status, "\n  next: "); !strings.HasPrefix(after, "Merge the contracts' pull request, at https://github.com/o/r/pull/12.") ||
+			!strings.Contains(status, "waits for the contracts to be saved: Merge the contracts' pull request first.") {
+			t.Errorf("prodcaptain status on main before the merge, with %s:\n%s\nwant the pull request first, and Develop issue waiting for it", where, status)
+		}
+	}
 
 	// Merged, and the checkout up to date: Develop issue is first, and starts.
 	gittest.Git(t, d.remote, "update-ref", "refs/heads/main", head)

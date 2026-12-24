@@ -299,12 +299,16 @@ func TestVerifyApproval(t *testing.T) {
 	}{
 		{1, "docs/absent.md", "found missing"},
 		{2, "docs/architecture.md", "expected a tree, found blob"},
-		{2, "docs/decisions/", "expected a tree, found missing"},
 	} {
 		a.writeProfile(t, func(d []map[string]any) { d[c.i]["path"] = c.path })
 		a.writeRecord(t, assessed, doc(c.i, "path", c.path))
 		a.fails(t, assessed, c.path, c.want)
 	}
+	// An ADR folder no revision holds is no ADR yet, as in every other check
+	// of the mapped documents (#191).
+	a.writeProfile(t, func(d []map[string]any) { d[2]["path"] = "docs/decisions/" })
+	a.writeRecord(t, assessed, doc(2, "path", "docs/decisions/"))
+	a.passes(t, assessed, "an ADR folder no revision holds")
 	a.writeProfile(t, nil)
 
 	// The base moves.
@@ -319,6 +323,10 @@ func TestVerifyApproval(t *testing.T) {
 	a.reset(t, advanced)
 	writeFiles(t, a.w, map[string]string{"docs/adr/ADR-002.md": "# ADR 2\n"})
 	a.fails(t, commitAll(t, a.w, "adr"), "an adr_dir tree changed at base", "the directory differs")
+	a.reset(t, advanced)
+	// The reviewed folder gone at base is no "no ADR yet": it changed.
+	gittest.Git(t, a.w, "rm", "-q", "-r", "docs/adr")
+	a.fails(t, commitAll(t, a.w, "no adr"), "an adr_dir removed at base", "expected a tree, found missing")
 	a.reset(t, advanced)
 	a.writeRecord(t, advanced, nil)
 	a.fails(t, assessed, "a base rolled back below the assessed SHA", "not an ancestor of base")
