@@ -115,7 +115,7 @@ Then produce a review with these sections:
 - Assumptions in the plan that match the codebase
 - Assumptions that don’t match (explain and suggest correction)
 - Contract fit: manifest currency (or "no manifest"), each journey step and the phase that covers it, architecture and ADR fit, missing roles
-- Delivery requirements: the user guide's repository, path and creating phase (or adoption); per increment, its production criteria and usability acceptance check; technology set fit
+- Delivery requirements: the user guide's repository, path and creating phase (or adoption); per increment, its production criteria and usability acceptance check; technology set fit. Each production criterion starts with its own `**P<n> (<name>).**`, unique across the plan, and a phase none applies to says `None apply — <reason>`: an unnumbered or repeated number is a Blocker, as publication can't cite it
 
 ### 4) Review comments (actionable)
 

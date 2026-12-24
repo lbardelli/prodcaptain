@@ -2,7 +2,6 @@ package inception
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,23 +11,11 @@ import (
 
 	"prodcaptain/internal/engine/textfmt"
 	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/steps"
 )
-
-// named is a label or a milestone as GitHub's list endpoints give it.
-type named struct {
-	Name  string `json:"name,omitempty"`
-	Title string `json:"title,omitempty"`
-}
-
-// metadata is what a repository has: its labels by name in lower case, as
-// GitHub compares them, with GitHub's own name; and its milestones' titles.
-type metadata struct {
-	labels     map[string]string
-	milestones map[string]bool
-}
 
 // apply is inception.apply (J8.11), after the plan review passed: it sets the
 // repository up from the project shape's setup block, at the sha256
@@ -78,21 +65,20 @@ func (r *run) apply() (steps.Result, error) {
 	}
 	created := []string{}
 	for _, l := range block.Labels {
-		if have.labels[strings.ToLower(l.Name)] != "" {
+		if have.Labels[strings.ToLower(l.Name)] != "" {
 			continue
 		}
-		// The name goes after --, so one that begins with - is never a flag.
-		if _, err := gh.Write(r.ctx, "label", "create", "--repo", s.Repo, "--color", l.Color, "--description", l.Description, "--", l.Name); err != nil {
+		if err := publish.CreateLabel(r.ctx, &gh, s.Repo, l.Name, l.Color, l.Description); err != nil {
 			return steps.Result{}, err
 		}
 		r.written()
 		created = append(created, "label "+l.Name)
 	}
 	for _, m := range block.Milestones {
-		if have.milestones[m.Title] {
+		if have.Milestones[m.Title] {
 			continue
 		}
-		if _, err := gh.Write(r.ctx, "api", "--method", "POST", "repos/"+s.Repo+"/milestones", "-f", "title="+m.Title, "-f", "description="+m.Description); err != nil {
+		if err := publish.CreateMilestone(r.ctx, &gh, s.Repo, m.Title, m.Description); err != nil {
 			return steps.Result{}, err
 		}
 		r.written()
@@ -107,7 +93,7 @@ func (r *run) apply() (steps.Result, error) {
 	var missing []string
 	families := map[string][]string{}
 	for _, l := range block.Labels {
-		name := have.labels[strings.ToLower(l.Name)]
+		name := have.Labels[strings.ToLower(l.Name)]
 		if name == "" {
 			missing = append(missing, "label "+l.Name)
 			continue
@@ -116,7 +102,7 @@ func (r *run) apply() (steps.Result, error) {
 	}
 	var titles []string
 	for _, m := range block.Milestones {
-		if !have.milestones[m.Title] {
+		if !have.Milestones[m.Title] {
 			missing = append(missing, "milestone "+m.Title)
 			continue
 		}
@@ -133,7 +119,7 @@ func (r *run) apply() (steps.Result, error) {
 	if titles == nil {
 		titles = []string{}
 	}
-	if err := profile.SetGitHub(r.home, r.profile, families, have.labels[strings.ToLower(block.DocsLabel)], titles); err != nil {
+	if err := profile.SetGitHub(r.home, r.profile, families, have.Labels[strings.ToLower(block.DocsLabel)], titles); err != nil {
 		return steps.Result{}, err
 	}
 	s.Applied = &Applied{ShapeSHA256: s.ShapeSHA256, Created: created}
@@ -152,49 +138,14 @@ func (r *run) written() {
 	}
 }
 
-// metadata reads repo's labels and milestones, open and closed, afresh.
-func (r *run) metadata(ctx context.Context, gh *ghx.Client, repo string) (metadata, error) {
-	labels, err := list(ctx, gh, "repos/"+repo+"/labels?per_page=100", func(n named) bool { return n.Name != "" })
-	if err != nil {
-		return metadata{}, err
+// metadata reads repo's labels and milestones, open and closed, afresh. A
+// gh list that printed no list stops the step: one that went on would take
+// a missing item for one to create.
+func (r *run) metadata(ctx context.Context, gh *ghx.Client, repo string) (publish.Metadata, error) {
+	m, err := publish.ReadMetadata(ctx, gh, repo)
+	var none *publish.NoListError
+	if errors.As(err, &none) {
+		return m, fail("gh printed no list for "+none.Path+", so nothing was set up", "check `gh api "+none.Path+"`")
 	}
-	milestones, err := list(ctx, gh, "repos/"+repo+"/milestones?state=all&per_page=100", func(n named) bool { return n.Title != "" })
-	if err != nil {
-		return metadata{}, err
-	}
-	m := metadata{labels: map[string]string{}, milestones: map[string]bool{}}
-	for _, l := range labels {
-		m.labels[strings.ToLower(l.Name)] = l.Name
-	}
-	for _, t := range milestones {
-		m.milestones[t.Title] = true
-	}
-	return m, nil
-}
-
-// list runs gh api --paginate --slurp on path and decodes every page. Even an
-// empty list is one page, so anything less, or an item without want, is no
-// answer: a step that went on would take a missing item for one to create.
-func list(ctx context.Context, gh *ghx.Client, path string, want func(named) bool) ([]named, error) {
-	out, err := gh.Read(ctx, "api", "--paginate", "--slurp", path)
-	if err != nil {
-		return nil, err
-	}
-	var pages [][]named
-	if err := json.Unmarshal(out, &pages); err != nil || len(pages) == 0 {
-		return nil, fail("gh printed no list for "+path+", so nothing was set up", "check `gh api "+path+"`")
-	}
-	var all []named
-	for _, page := range pages {
-		if page == nil {
-			return nil, fail("gh printed no list for "+path+", so nothing was set up", "check `gh api "+path+"`")
-		}
-		for _, x := range page {
-			if !want(x) {
-				return nil, fail("gh printed no list for "+path+", so nothing was set up", "check `gh api "+path+"`")
-			}
-			all = append(all, x)
-		}
-	}
-	return all, nil
+	return m, err
 }

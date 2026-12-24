@@ -37,6 +37,7 @@ import (
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/intake"
 	"prodcaptain/internal/factory/prompt"
+	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -588,6 +589,10 @@ func (r *run) plan() (steps.Result, error) {
 	}
 	if problem != "" {
 		return steps.Result{}, fail(problem, r.resume("write contract_manifest: "+ref+" in the frontmatter of "+s.Plan))
+	}
+	if problems := publish.CriteriaProblems(string(text)); len(problems) > 0 {
+		return steps.Result{}, fail("the plan "+s.Plan+" has production criteria without their own **P<n>, which publication needs: "+strings.Join(problems, "; "),
+			r.resume("number each production criterion of "+s.Plan+" as "+publish.NumberedCriterion+", unique across the plan"))
 	}
 	sum := contract.SHA256(text)
 	for len(s.Reviews) <= turn {

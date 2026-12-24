@@ -75,7 +75,9 @@ func TestFeatureIntakeDesignPaths(t *testing.T) {
 // update writes its summary and edits the architecture document, the gate
 // approves the manifest, and the plan, written against it, is reviewed by a
 // fresh read-only reviewer: a passing review goes on to plan-to-issues with
-// no pause, which publishes the plan's issues. Only publish.issues wrote to
+// no pause. Its first drafts are refused, and a resume from its drafter
+// drafts them again, keeping the design's work (#184); it then publishes
+// the plan's issues. Only publish.issues wrote to
 // GitHub, and nothing was committed. The architecture path runs its design
 // two sub-workflows deep, and resumes there after each attach and the
 // approval.
@@ -128,9 +130,10 @@ echo 'Export writes the summary.' >> docs/architecture.md
 `+handoffDone("Updated the architecture.", "[]"))
 	// The plan cites the approved manifest and names the user guide; the
 	// drafter then drafts its issues, from its sha256, and the reviewer
-	// passes it.
+	// passes it. Its first drafts leave out the release-readiness item, which
+	// publish.validate refuses (#184).
 	backlog, _ := json.Marshal(map[string]any{"source": map[string]string{"kind": "plan", "path": "PLAN_PATH", "sha256": "PLAN_SHA"},
-		"items": []any{designItem("a", false), designItem("release-1-0", true, "a")}})
+		"items": []any{designItem("a", false)}})
 	write(t, filepath.Join(d.stub, "backlog.json"), string(backlog), 0o600)
 	write(t, filepath.Join(d.stub, "plan-review.json"), `{"verdict": "pass", "blockers": [], "review": "No Blocker."}`, 0o600)
 	d.phase(t, "implementation-plan", `plan=$(printf '%s\n' "$args" | sed -n 's/.*Write the implementation plan for the feature brief [^ ]* to \([^,]*\), and no other file.*/\1/p' | head -1)
@@ -199,21 +202,40 @@ sed -e "s|PLAN_PATH|$plan|g" -e "s|PLAN_SHA|$sha|" "$stub/backlog.json" > "$stub
 	r = d.result(t, "status", r.ID)
 	want(t, r, string(model.ParkTerminal), at+"plans/plan", "is interactive", "--attach")
 	r = d.attach(t, r)
-	want(t, r, runs.Completed, "", "", "")
 
-	if got := d.recorded(t, "phases"); got != phases {
-		t.Errorf("phases:\n%s\nwant the research pass, then the interactive steps:\n%s", got, phases)
-	}
-	launches := d.recorded(t, "launches")
-	if strings.Count(launches, "Skill: implementation-plan-review") != 1 || strings.Count(launches, "--json-schema\n") != 3 {
-		t.Errorf("want the intake drafter, one read-only plan review and the backlog drafter; launches:\n%s", launches)
+	// #184: the refused drafts fail the run at its validation, nested in the
+	// design, with a resume from the drafter as the next action, never
+	// abandon. That resume, with drafts that pass, publishes: only
+	// plan-to-issues' steps from prefetch run again, and the design keeps
+	// its research, architecture, contracts, plan and plan review.
+	redraft := "prodcaptain resume " + r.ID + " --from " + at + "plan-to-issues/drafter"
+	want(t, r, runs.Failed, at+"plan-to-issues/validate", "a plan publishes one release-readiness item", redraft)
+	if strings.Contains(r.Next, "abandon") {
+		t.Errorf("next %q suggests abandon", r.Next)
 	}
 	plans, _ := filepath.Glob(filepath.Join(d.worktree, "docs/plans/*-export-summary.review.md"))
 	if len(plans) != 1 {
 		t.Fatalf("reviews = %v; want one", plans)
 	}
+	planPath := strings.TrimSuffix(plans[0], ".review.md") + ".md"
+	planText, _ := os.ReadFile(planPath)
+	rel, _ := filepath.Rel(d.worktree, planPath)
+	drafts, _ := json.Marshal(map[string]any{"source": map[string]string{"kind": "plan", "path": filepath.ToSlash(rel), "sha256": contract.SHA256(planText)},
+		"items": []any{designItem("a", false), designItem("release-1-0", true, "a")}})
+	d.designer(t, string(drafts))
+	d.result(t, append(strings.Fields(redraft)[1:], "--wait")...)
+	r = d.result(t, "status", r.ID)
+	want(t, r, runs.Completed, "", "", "")
+
+	if got := d.recorded(t, "phases"); got != phases {
+		t.Errorf("phases:\n%s\nwant the research pass, then the interactive steps, each once:\n%s", got, phases)
+	}
+	launches := d.recorded(t, "launches")
+	if strings.Count(launches, "Skill: implementation-plan-review") != 1 || strings.Count(launches, "--json-schema\n") != 4 ||
+		strings.Count(launches, "/publish/refused-drafts.md") != 1 {
+		t.Errorf("want the intake drafter, one read-only plan review and the backlog drafter twice, the second told the refused drafts' problems; launches:\n%s", launches)
+	}
 	text, _ := os.ReadFile(plans[0])
-	planText, _ := os.ReadFile(strings.TrimSuffix(plans[0], ".review.md") + ".md")
 	if !strings.HasPrefix(string(text), "---\nplan_sha256: "+contract.SHA256(planText)+"\nverdict: pass\n---\n") {
 		t.Errorf("the review is %q; want it bound to the plan's sha256 with verdict pass", text)
 	}

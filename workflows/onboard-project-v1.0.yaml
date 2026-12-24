@@ -9,8 +9,8 @@ description: >-
   baseline (interactive); the journeys (journey-builder with setup=true);
   the brief (project-intake) and the contract drafts (contract-doc-update),
   both interactive, approved at the contracts gate, the setup's one
-  approval, with no docs pull request (D4); profile.verify and
-  profile.activate; and the hand-off (onboard-project, interactive), which
+  approval, with no docs pull request (D4); profile.verify, the
+  publication structure (publish.structure) and profile.activate; and the hand-off (onboard-project, interactive), which
   ends the run with a next action that opens Feature intake for a goal or
   Develop issue for an issue, prefilled, once every contract document the
   issue cites is approved: the contracts gate opens for those that aren't.
@@ -32,8 +32,10 @@ params:
     required: false
     default: ""
 
-# Nothing writes to git or GitHub: the GitHub evidence and the hand-off's
-# issue are reads, and the documents stay in the worktree. The agents edit
+# Nothing writes to git, and only publish.structure writes to GitHub, adding
+# the labels, milestones and Status option publication needs: the GitHub
+# evidence and the hand-off's issue are reads, and the documents stay in the
+# worktree. The agents edit
 # only the worktree, between the git-move guards; their evidence is in the
 # run's onboarding folder under .prodcaptain/, which git ignores.
 steps:
@@ -403,6 +405,12 @@ steps:
   # active. An active profile is left as it is.
   - id: verify
     builtin: profile.verify
+
+  # J1b.7 (#184): the repository gets the labels, milestones and Project
+  # Status option publication needs, created where missing and never
+  # changed, so a later plan seldom has to create them.
+  - id: structure
+    builtin: publish.structure
 
   - id: activate
     builtin: profile.activate

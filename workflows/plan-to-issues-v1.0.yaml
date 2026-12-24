@@ -7,10 +7,14 @@ description: >-
   parks the run as stale. A design's publication names its approved manifest,
   and the plan must cite it. ProdCaptain reads the profile repositories' labels,
   milestones and issues, and a read-only drafter drafts the issues with the
-  plan-to-issues skill. publish.validate refuses duplicates, unknown
+  plan-to-issues skill. Before it, publish.structure creates the labels,
+  milestones and Project Status option publication needs where they are
+  missing, and refuses a plan whose production criteria lack their own
+  **P<n>. publish.validate refuses duplicates, unknown
   dependencies, missing acceptance criteria, repositories not in the profile,
   a missing guide-review criterion, an incomplete production criterion and a
-  missing release-readiness issue, before any write. publish.issues then
+  missing release-readiness issue, before any issue is created; a resume
+  from the drafter drafts again, keeping the run's work. publish.issues then
   creates each issue not found by its marker, one at a time, under the
   publish lock, and links the dependencies; publish.place puts them in the
   profile's GitHub Project.
@@ -27,7 +31,8 @@ params:
     required: false
     default: ""
 
-# Only built-ins write to GitHub: publish.issues and publish.place. The
+# Only built-ins write to GitHub: publish.structure (only adding labels,
+# milestones and the Status option), publish.issues and publish.place. The
 # drafter only reads, and answers with one JSON document.
 steps:
   # It edits no file of the worktree, so it takes no claim: the publish lock
@@ -41,6 +46,17 @@ steps:
 
   - id: pins
     builtin: pin.verify
+
+  # #184: before the drafter, the labels, milestones and Project Status
+  # option publication needs (the release label, the profile's labels and
+  # milestones, github.project.status) are created where missing. It only
+  # adds, and a refused write stops here, before any issue.
+  - id: structure
+    builtin: publish.structure
+    with:
+      plan: "{{plan}}"
+      review: "{{review}}"
+      manifest: "{{approved_manifest}}"
 
   # The plan's binding first, so a stale plan stops before the drafter runs.
   - id: prefetch
@@ -64,7 +80,9 @@ steps:
         Draft every item of the plan {{plan}} as one schemas/backlog.json
         document, with source {kind: plan, path: {{plan}}, sha256:
         {{fetched.plan_sha256}}}. The GitHub inputs are the labels,
-        milestones and issues each repository has now.
+        milestones and issues each repository has now. When refused-drafts.md
+        is among the inputs, publish.validate refused this run's last drafts
+        for the problems it lists: draft so that none of them recurs.
     capture: draftp
 
   - id: drafter
@@ -84,6 +102,9 @@ steps:
       review: "{{review}}"
       manifest: "{{approved_manifest}}"
       drafts: drafts.json
+      # A refusal's next action is a resume from the drafter step, which
+      # drafts again and keeps the run's earlier work (#184).
+      drafter: drafter
 
   - id: issues
     builtin: publish.issues

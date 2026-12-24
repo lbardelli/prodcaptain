@@ -26,7 +26,8 @@ params:
     default: ""
 
 # Only built-ins write to GitHub: inception.apply (labels and milestones,
-# create only) and plan-to-issues' publish.issues and publish.place. The
+# create only) and plan-to-issues' publish.structure (only adding labels,
+# milestones and the Status option), publish.issues and publish.place. The
 # agents edit only the worktree, between the git-move guards, and the
 # reviewer and the drafters only read.
 steps:

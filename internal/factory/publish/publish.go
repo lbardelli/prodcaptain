@@ -1,5 +1,6 @@
 // Package publish publishes a reviewed plan's issues (J7): the built-ins
-// publish.prefetch, publish.validate, publish.issues and publish.place. It
+// publish.structure, publish.prefetch, publish.validate, publish.issues and
+// publish.place. It
 // ports OldFactory's publish.go and publication.go at a903784 (markers, draft
 // validation, plan binding, the ledger, dependencies and Project placement),
 // with these differences:
@@ -15,6 +16,11 @@
 //     verification, owner and timing on every production criterion, and one
 //     release-readiness item labelled release, blocked by every other item
 //     (OldFactory #124 and #128).
+//   - publish.structure creates, before the drafter, the labels, milestones
+//     and Project Status option publication needs where they are missing,
+//     only adding, as inception.apply does for a new project (#184).
+//   - A refusal of the drafts is drafted again by a resume from the drafter,
+//     not a new run, when the workflow names its step (#184).
 //   - There is no preview gate: a publication follows only its validation.
 //   - Each item's acceptance criteria are rendered as checkboxes, which
 //     develop-gh reads as the issue's acceptance criteria.
@@ -37,11 +43,13 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 
+	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/profile"
@@ -108,10 +116,11 @@ func (p Publisher) Builtin(name string) steps.Func { return p.builtins()[name] }
 
 func (p Publisher) builtins() map[string]steps.Func {
 	return map[string]steps.Func{
-		PrefetchName: p.step((*publication).prefetch),
-		ValidateName: p.step((*publication).validate),
-		IssuesName:   p.step((*publication).issues),
-		PlaceName:    p.step((*publication).place),
+		StructureName: p.step((*publication).structure),
+		PrefetchName:  p.step((*publication).prefetch),
+		ValidateName:  p.step((*publication).validate),
+		IssuesName:    p.step((*publication).issues),
+		PlaceName:     p.step((*publication).place),
 	}
 }
 
@@ -153,6 +162,10 @@ type githubConfig struct {
 		Status string `json:"status"`
 	} `json:"project"`
 	DocsLabel string `json:"docs_label"`
+	// Labels are the profile's labels by family, and Milestones its
+	// milestones: publish.structure creates any a repository lacks.
+	Labels     map[string][]string `json:"labels"`
+	Milestones []string            `json:"milestones"`
 }
 
 // repos is the profile's github.repo, then each github.repos[].repo.
@@ -186,6 +199,45 @@ func (p *publication) again(format string, a ...any) error {
 	return &refusal{reason: fmt.Sprintf(format, a...), next: p.in.AbandonThenRerun()}
 }
 
+// RefusalFile, in Dir of the run folder, holds the problems of the drafts
+// publish.validate refused last; publish.prefetch gives it to the drafter
+// that drafts again.
+const RefusalFile = "refused-drafts.md"
+
+// redraft is a refusal of the drafts. It records the reason in RefusalFile.
+// With with.drafter, the drafter's step ID in this step's scope, the next
+// action is a resume from that step: it drafts again from the plan as it is
+// then, told what was refused, and the run keeps everything before it. A
+// corrected plan goes through its review again first, as publish.prefetch
+// parks a plan changed since its review. Without it, the next action is a
+// new run (again).
+func (p *publication) redraft(format string, a ...any) error {
+	reason := fmt.Sprintf(format, a...)
+	text := "# Refused drafts\n\npublish.validate refused the last drafts. Draft every item again so that none of these problems recurs:\n\n" +
+		"- " + strings.ReplaceAll(reason, "; ", "\n- ") + "\n"
+	if err := stateio.WriteFileDurable(p.path(RefusalFile), []byte(text)); err != nil {
+		return err
+	}
+	drafter := p.in.With["drafter"]
+	if drafter == "" {
+		return p.again("%s", reason)
+	}
+	step := drafter
+	if dir := path.Dir(p.in.Path); p.in.Path != "" && dir != "." {
+		step = path.Join(dir, drafter)
+	}
+	return &refusal{reason: reason, next: "correct the drafts: `prodcaptain resume " + p.in.RunID() + " --from " + step +
+		"` drafts them again from the plan as it is then, told these problems, and the run keeps its earlier work. To correct the plan instead, edit it and review it again with implementation-plan-review in a fresh session first"}
+}
+
+// clearRefusal removes RefusalFile once drafts are accepted.
+func (p *publication) clearRefusal() error {
+	if err := os.Remove(p.path(RefusalFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // blocked parks the run until a person fixes the cause and resumes.
 func (p *publication) blocked(reason, fix string) steps.Result {
 	return steps.Result{Outcome: steps.Blocked(reason, fix+", then `prodcaptain resume "+p.in.RunID()+"`")}
@@ -209,6 +261,15 @@ func (p Publisher) step(op func(*publication, context.Context) (steps.Result, er
 		if err == nil {
 			return res, nil
 		}
+		// A failure after publish.structure created items names them.
+		cause, note := err, ""
+		var made *createdFirst
+		if errors.As(err, &made) {
+			cause, note = made.err, made.note
+		}
+		fail := func(reason, next string) (steps.Result, error) {
+			return steps.Result{Outcome: steps.Failed(reason+note, next)}, nil
+		}
 		var (
 			refused *refusal
 			park    *parked
@@ -217,16 +278,16 @@ func (p Publisher) step(op func(*publication, context.Context) (steps.Result, er
 			ghErr   *ghx.CommandError
 		)
 		switch {
-		case errors.As(err, &park):
+		case errors.As(cause, &park):
 			return park.res, nil
-		case errors.As(err, &refused):
-			return steps.Result{Outcome: steps.Failed(refused.reason, refused.next)}, nil
-		case errors.As(err, &denied):
-			return steps.Result{Outcome: steps.Failed("gh "+strings.Join(denied.Args, " ")+": permission denied: "+denied.Message, denied.Next)}, nil
-		case errors.As(err, &limited):
-			return steps.Result{Outcome: steps.Failed(err.Error(), limited.Next())}, nil
-		case errors.As(err, &ghErr):
-			return steps.Result{Outcome: steps.Failed(err.Error(), "fix what it reports, such as the network or a sign-in, then `prodcaptain resume "+in.RunID()+"`")}, nil
+		case errors.As(cause, &refused):
+			return fail(refused.reason, refused.next)
+		case errors.As(cause, &denied):
+			return fail("gh "+strings.Join(denied.Args, " ")+": permission denied: "+denied.Message, denied.Next)
+		case errors.As(cause, &limited):
+			return fail(cause.Error(), limited.Next())
+		case errors.As(cause, &ghErr):
+			return fail(cause.Error(), "fix what it reports, such as the network or a sign-in, then `prodcaptain resume "+in.RunID()+"`")
 		}
 		return steps.Result{}, err
 	}

@@ -131,7 +131,23 @@ var (
 	itemID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	// journeyRef is a journey or step ID: J7, J1b, J7.2.
 	journeyRef = regexp.MustCompile(`\bJ[0-9]+[a-z]?(?:\.[0-9]+)?\b`)
+	// noProduction is the acceptance criterion of an item no production
+	// criterion applies to, with the reason: its phase's "None apply", or
+	// its own (#184).
+	noProduction = regexp.MustCompile(`(?i)^no production criterion applies\s*:(.*)$`)
+	// criterionHead starts a criterion in a Production criteria section: a
+	// list item, or a line naming a threshold, at the margin. An indented
+	// line continues the one before it.
+	criterionHead = regexp.MustCompile(`^(?:[-*+]|[0-9]+[.)])\s|(?i)^\S.*\bthreshold\s*:`)
+	// leadingID is a criterion's own P-number, in bold, at its start.
+	leadingID = regexp.MustCompile(`^\*\*(P[0-9]+)\b`)
+	// noneApply is a phase's "None apply", with its reason.
+	noneApply = regexp.MustCompile(`(?i)^\[?none apply\b`)
 )
+
+// NumberedCriterion is the form of a plan's production criterion (#184),
+// which plan-to-issues copies into the items.
+const NumberedCriterion = "**P<n> (<name>).** Threshold: … Verification: … Owner: … Timing: …"
 
 // validate is publish.validate (J7.1; ports OldFactory publish.go:633-841): it reads
 // the drafter's drafts, and writes the publication record, with each item's
@@ -165,8 +181,13 @@ var (
 //     anything but one release-readiness item, labelled release, that every
 //     other item blocks (OldFactory #124 and #128).
 //
-// With: kind (plan by default), plan and review for a plan, and drafts.
-// Captures: items, and publication, the record's path.
+// A refusal of the drafts is recorded in RefusalFile, which the drafter
+// reads when it drafts again. With drafter, the ID of the drafter's step in
+// this step's scope, the refusal's next action is a resume from that step,
+// which keeps the run's finished work (#184); without it, a new run.
+//
+// With: kind (plan by default), plan and review for a plan, drafts and
+// drafter. Captures: items, and publication, the record's path.
 func (p *publication) validate(context.Context) (steps.Result, error) {
 	kind, err := p.kind()
 	if err != nil {
@@ -184,7 +205,7 @@ func (p *publication) validate(context.Context) (steps.Result, error) {
 			return steps.Result{}, err
 		}
 		if d.Source.Path != b.Plan || d.Source.SHA256 != b.SHA256 {
-			return steps.Result{}, p.again("the drafts are of %s at sha256 %s, not of the reviewed plan %s at sha256 %s",
+			return steps.Result{}, p.redraft("the drafts are of %s at sha256 %s, not of the reviewed plan %s at sha256 %s",
 				d.Source.Path, short(d.Source.SHA256), b.Plan, short(b.SHA256))
 		}
 		rec.Binding = &b
@@ -221,7 +242,10 @@ func (p *publication) validate(context.Context) (steps.Result, error) {
 		}
 	}
 	if len(problems) > 0 {
-		return steps.Result{}, p.again("the drafts can't be published: %s", strings.Join(problems, "; "))
+		return steps.Result{}, p.redraft("the drafts can't be published: %s", strings.Join(problems, "; "))
+	}
+	if err := p.clearRefusal(); err != nil {
+		return steps.Result{}, err
 	}
 	if err := stateio.WriteJSONDurable(p.path(PublicationFile), rec); err != nil {
 		return steps.Result{}, err
@@ -247,20 +271,20 @@ func (p *publication) readDrafts(kind string) (drafts, error) {
 	file := filepath.Join(p.in.RunDir, prompt.AnswersDir, name)
 	data, err := os.ReadFile(file) // #nosec G304 -- the run's own folder
 	if errors.Is(err, fs.ErrNotExist) {
-		return drafts{}, p.again("the drafter left no drafts at %s", file)
+		return drafts{}, p.redraft("the drafter left no drafts at %s", file)
 	}
 	if err != nil {
 		return drafts{}, err
 	}
 	if err := schema.Validate(p.schemas, "backlog", data); err != nil {
-		return drafts{}, p.again("the drafts %s do not satisfy schemas/backlog.json: %v", file, err)
+		return drafts{}, p.redraft("the drafts %s do not satisfy schemas/backlog.json: %v", file, err)
 	}
 	var d drafts
 	if err := readJSON(file, &d); err != nil {
 		return drafts{}, err
 	}
 	if d.Source.Kind != kind {
-		return drafts{}, p.again("the drafts are of a %s, and this run publishes from a %s", d.Source.Kind, kind)
+		return drafts{}, p.redraft("the drafts are of a %s, and this run publishes from a %s", d.Source.Kind, kind)
 	}
 	return d, nil
 }
@@ -518,8 +542,20 @@ func planProblems(d drafts, b binding, journeys bool) []string {
 				bad("%s: production criterion %q names no %s", it.ItemID, cut(text, 60), strings.Join(missing, ", "))
 			}
 		}
-		if hasProduction && !own && !isRelease && !closeoutID.MatchString(it.ItemID) {
-			bad("%s: no production criterion, and the plan has production criteria: carry those of its phase that its change touches", it.ItemID)
+		none, reason := false, false
+		for _, a := range it.Acceptance {
+			if m := noProduction.FindStringSubmatch(listText(a)); m != nil {
+				none = true
+				reason = reason || strings.TrimFunc(m[1], func(r rune) bool { return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) }) != ""
+			}
+		}
+		switch {
+		case none && own:
+			bad("%s: it carries a production criterion and says none applies: keep one of them", it.ItemID)
+		case none && !reason:
+			bad("%s: it says no production criterion applies, and gives no reason: write `No production criterion applies: <reason>`, with its phase's None apply reason or its own", it.ItemID)
+		case hasProduction && !own && !none && !isRelease && !closeoutID.MatchString(it.ItemID):
+			bad("%s: no production criterion, and the plan has production criteria: carry those of its phase that its change touches, or say why none applies with `No production criterion applies: <reason>`", it.ItemID)
 		}
 	}
 	if b.Guide == "" {
@@ -551,6 +587,44 @@ func productionCriteria(plan string) (ids map[string]bool, has bool) {
 		}
 	}
 	return ids, has
+}
+
+// CriteriaProblems are the production criteria of a plan's sections headed
+// "Production criteria" that don't start with their own **P<n>, unique across
+// the plan (#184), each with its line: plan-to-issues copies a criterion with
+// its P-number, and publish.validate refuses one that names no P-number of
+// the plan. A phase's "None apply", with its reason, has none.
+func CriteriaProblems(plan string) []string {
+	var problems []string
+	first := map[string]int{}
+	in := false
+	lines := strings.Split(plan, "\n")
+	fenced, _ := fencedLines(lines)
+	for i, line := range lines {
+		n := i + 1
+		switch {
+		case fenced[i]:
+		case productionHeading.MatchString(strings.TrimSpace(line)):
+			in = true
+		case anyHeading.MatchString(line):
+			in = false
+		case in && criterionHead.MatchString(line):
+			text := strings.TrimSpace(listItemPrefix.ReplaceAllString(line, ""))
+			if noneApply.MatchString(text) {
+				continue
+			}
+			m := leadingID.FindStringSubmatch(text)
+			switch {
+			case m == nil:
+				problems = append(problems, fmt.Sprintf("line %d: production criterion %q has no **P<n>", n, cut(text, 60)))
+			case first[m[1]] > 0:
+				problems = append(problems, fmt.Sprintf("line %d: %s is the number of line %d too", n, m[1], first[m[1]]))
+			default:
+				first[m[1]] = n
+			}
+		}
+	}
+	return problems
 }
 
 // productionValues are the values a production criterion gives after each

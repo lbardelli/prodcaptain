@@ -53,7 +53,7 @@ Every plan, with or without a manifest, covers the user guide, production eviden
 - Keep routine guide edits outside the contract documents: the guide is never a `context.docs[]` role, since a role's revision is bound by approval.
 - For a multi-repository product, decide which repository owns the guide and how each affected delivery includes its update.
 
-**Production criteria.** Read the `architecture` role document's `## Production requirements` section, the `brief` role's Constraints and Success measures, and the `## Security` `SEC-<n>` requirements. Every requirement that applies to a phase's increment goes in that phase's success criteria, with its threshold, verification method (the test, check, drill or manual step that shows it is met), owner and timing (when the verification runs: PR checks, the phase's end, or before release). A phase none applies to says so, with the reason. An applicable requirement with no threshold or verification method (`Open: …`) is an open question: stop and ask (see No Open Questions in Final Plan).
+**Production criteria.** Read the `architecture` role document's `## Production requirements` section, the `brief` role's Constraints and Success measures, and the `## Security` `SEC-<n>` requirements. Every requirement that applies to a phase's increment goes in that phase's success criteria, with its threshold, verification method (the test, check, drill or manual step that shows it is met), owner and timing (when the verification runs: PR checks, the phase's end, or before release). Each criterion starts with its own number in bold, `**P<n> (<name>).**`, unique across the plan: the issues cite it by that number, and ProdCaptain refuses a plan with an unnumbered or repeated one before its review, naming the lines. A phase none applies to says so, with the reason (`None apply — <reason>`), and its issues then say `No production criterion applies: <reason>`. An applicable requirement with no threshold or verification method (`Open: …`) is an open question: stop and ask (see No Open Questions in Final Plan).
 
 **Usability acceptance.** Each increment has an end-to-end usability acceptance check: the affected user journeys (`path#section — step`), the representative user roles and their starting conditions, the observable outcomes, and the setup and tasks a representative user completes with the guide, without developer help.
 
@@ -303,7 +303,7 @@ contract_manifest: [<manifest path>@<sha256>, or none]
 - [ ] No regressions in related features
 
 #### Production criteria:
-- [ ] [Requirement, from `<architecture path>#production-requirements` or `SEC-<n>`] — threshold: [value] — verification: [test, check, drill or manual step] — owner: [role] — timing: [PR checks / end of this phase / before release]
+- [ ] **P<n> (<name>).** [Requirement, from `<architecture path>#production-requirements` or `SEC-<n>`]. Threshold: [value]. Verification: [test, check, drill or manual step]. Owner: [role]. Timing: [PR checks / end of this phase / before release].
 [or: None apply — reason]
 
 #### Usability acceptance:

@@ -28,6 +28,13 @@ const (
 // gives. The drafter drafts the items given.
 func newPublication(t *testing.T, review string, items ...map[string]any) delivery {
 	t.Helper()
+	return newPublicationOf(t, review, true, items...)
+}
+
+// newPublicationOf is newPublication, with a repository whose first label
+// listing lacks the release label unless release, which gh then creates.
+func newPublicationOf(t *testing.T, review string, release bool, items ...map[string]any) delivery {
+	t.Helper()
 	d := newDelivery(t)
 	w, _ := json.Marshal(d.worktree)
 	write(t, filepath.Join(d.envValue("PRODCAPTAIN_HOME"), "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
@@ -44,6 +51,10 @@ func newPublication(t *testing.T, review string, items ...map[string]any) delive
 	d.designer(t, string(answer))
 
 	page := func(text string) ghtest.Reply { return ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: text} }
+	if !release {
+		d.gh.Once(t, "api --include --paginate repos/o/r/labels", page(`[{"name":"core"}]`))
+		d.gh.Once(t, "label create --repo o/r", ghtest.Reply{Stdout: "https://github.com/o/r/labels/release\n"})
+	}
 	d.gh.On(t, "api --include --paginate repos/o/r/labels", page(`[{"name":"core"},{"name":"release"}]`))
 	d.gh.On(t, "api --include --paginate repos/o/r/milestones", page(`[{"title":"Stage 4"}]`))
 	d.gh.On(t, "api --include --paginate repos/o/r/issues", page(`[]`))
@@ -53,6 +64,7 @@ func newPublication(t *testing.T, review string, items ...map[string]any) delive
 	d.gh.On(t, "project item-list 3 --owner o", ghtest.Reply{Stdout: `{"items":[]}`})
 	d.gh.On(t, "project item-add 3 --owner o", ghtest.Reply{Stdout: `{"id":"I1"}`})
 	d.gh.On(t, "project view 3 --owner o", ghtest.Reply{Stdout: `{"id":"P1"}`})
+	d.gh.On(t, "api --include graphql -f query=query", page(`{"data":{"node":{"field":{"id":"F1","options":[{"id":"O1","name":"Backlog","color":"GRAY","description":""}]}}}}`))
 	d.gh.On(t, "project field-list 3 --owner o", ghtest.Reply{Stdout: `{"fields":[{"id":"F1","name":"Status","options":[{"id":"O1","name":"Backlog"}]}]}`})
 	return d
 }
@@ -117,11 +129,67 @@ func TestPlanToIssuesStalePlan(t *testing.T) {
 	d := newPublication(t, strings.Repeat("0", 64), e2eItem("a", false), e2eItem("release-1-0", true, "a"))
 	r := d.result(t, "run", "plan-to-issues", "plan="+e2ePlan, "review="+e2eReview, "--wait")
 	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
-	want(t, r, blocked, "prefetch", "the plan is stale", "prodcaptain resume")
+	want(t, r, blocked, "structure", "the plan is stale", "prodcaptain resume")
 	if launches := d.recorded(t, "launches"); strings.Contains(launches, "--json-schema") {
 		t.Errorf("the drafter ran on a stale plan:\n%s", launches)
 	}
 	if writes, _ := d.writes(t, r); len(writes) > 0 {
 		t.Errorf("a stale plan wrote:\n%s", strings.Join(writes, "\n"))
+	}
+}
+
+// #184 (3): a repository without the release label gets it from
+// publish.structure, before the drafter, and the plan publishes with no
+// action from the operator. Only the write built-ins wrote (P6).
+func TestPlanToIssuesCreatesTheReleaseLabel(t *testing.T) {
+	t.Parallel()
+	d := newPublicationOf(t, "", false, e2eItem("a", false), e2eItem("release-1-0", true, "a"))
+	r := d.result(t, "run", "plan-to-issues", "plan="+e2ePlan, "review="+e2eReview, "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, runs.Completed, "", "", "")
+	writes, outside := d.writes(t, r)
+	if len(outside) > 0 {
+		t.Errorf("writes outside the write built-ins:\n%s", strings.Join(outside, "\n"))
+	}
+	if !slices.ContainsFunc(writes, func(w string) bool {
+		return strings.HasPrefix(w, "publish.structure: gh label create --repo o/r") && strings.HasSuffix(w, "-- release")
+	}) {
+		t.Errorf("publish.structure didn't create the release label; writes:\n%s", strings.Join(writes, "\n"))
+	}
+}
+
+// #184: drafts publish.validate refuses fail the run with a resume from the
+// drafter as its next action, never abandon; the resume drafts again, told
+// the problems, and publishes, without a new run.
+func TestPlanToIssuesDraftsAgain(t *testing.T) {
+	t.Parallel()
+	d := newPublication(t, "", e2eItem("a", false))
+	r := d.result(t, "run", "plan-to-issues", "plan="+e2ePlan, "review="+e2eReview, "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, runs.Failed, "validate", "a plan publishes one release-readiness item", "prodcaptain resume "+r.ID+" --from drafter")
+	if strings.Contains(r.Next, "abandon") {
+		t.Errorf("next %q suggests abandon", r.Next)
+	}
+
+	sum := sha256.Sum256([]byte(e2eText))
+	answer, _ := json.Marshal(map[string]any{"source": map[string]string{"kind": "plan", "path": e2ePlan, "sha256": hex.EncodeToString(sum[:])},
+		"items": []map[string]any{e2eItem("a", false), e2eItem("release-1-0", true, "a")}})
+	d.designer(t, string(answer))
+	r = d.result(t, "resume", r.ID, "--from", "drafter", "--wait")
+	want(t, r, runs.Completed, "", "", "")
+	launches := d.recorded(t, "launches")
+	// The input's path, which the workflow's note, naming only the file,
+	// doesn't hold.
+	if strings.Count(launches, "--json-schema\n") != 2 || !strings.Contains(launches, "/"+publish.Dir+"/"+publish.RefusalFile) {
+		t.Errorf("the drafter didn't run again, told the refused drafts' problems:\n%s", launches)
+	}
+	created := 0
+	for _, c := range d.gh.Calls(t) {
+		if strings.HasPrefix(strings.Join(c.Args, " "), "issue create") {
+			created++
+		}
+	}
+	if created != 2 {
+		t.Errorf("%d issues created; want the two of the new drafts", created)
 	}
 }

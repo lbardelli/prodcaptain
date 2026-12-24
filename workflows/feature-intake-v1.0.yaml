@@ -36,7 +36,8 @@ params:
     default: auto
 
 # Only built-ins write to GitHub: publish.issues, and on a design path
-# plan-to-issues' publish.place. The drafter only reads, and answers with one
+# plan-to-issues' publish.structure (only adding labels, milestones and the
+# Status option) and publish.place. The drafter only reads, and answers with one
 # JSON document; the research pass writes only its document.
 steps:
   # J2.1: the project has contract roles to read and write, its own or the

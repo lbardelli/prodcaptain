@@ -3,7 +3,10 @@ package publish
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -32,28 +35,14 @@ type named struct {
 	Title string `json:"title,omitempty"`
 }
 
-// pages runs gh api --paginate --slurp on path and decodes every page: a
-// list of T each. Even an empty list is one page, so anything less, or an
-// item without want, is no answer.
+// pages is List of path, with a gh list that printed no list as a refusal.
 func pages[T any](ctx context.Context, p *publication, path string, want func(T) bool) ([]T, error) {
-	out, err := p.gh.Read(ctx, "api", "--paginate", "--slurp", path)
-	if err != nil {
-		return nil, err
-	}
-	var got [][]T
-	unreadable := json.Unmarshal(out, &got) != nil || len(got) == 0
-	var all []T
-	for _, page := range got {
-		unreadable = unreadable || page == nil
-		for _, x := range page {
-			unreadable = unreadable || !want(x)
-			all = append(all, x)
-		}
-	}
-	if unreadable {
+	all, err := List(ctx, &p.gh, path, want)
+	var none *NoListError
+	if errors.As(err, &none) {
 		return nil, p.refuse("check `gh api "+path+"`", "gh printed no list for %s, so nothing is published", path)
 	}
-	return all, nil
+	return all, err
 }
 
 // issuesOf lists every issue of repo, open and closed, afresh: the list
@@ -88,7 +77,10 @@ func githubFile(repo string) string {
 // source (for a plan, bind), then reads each profile repository's labels,
 // milestones and issues. It keeps them in the run folder, which
 // publish.validate reads, and copies them, with the source, into the agents'
-// run folder of the worktree for the drafter, which has no network.
+// run folder of the worktree for the drafter, which has no network; with
+// them, the problems of drafts publish.validate refused (RefusalFile). A
+// plan's production criteria must each have their own **P<n>
+// (bindNumbered).
 // With: kind, and plan and review for a plan. Captures: input, the drafter's
 // inputs as prompt.compose takes them; and plan_sha256 for a plan.
 func (p *publication) prefetch(ctx context.Context) (steps.Result, error) {
@@ -103,7 +95,7 @@ func (p *publication) prefetch(ctx context.Context) (steps.Result, error) {
 	var inputs []string
 	captures := map[string]string{}
 	if kind == KindPlan {
-		b, err := p.bind()
+		b, err := p.bindNumbered()
 		if err != nil {
 			return steps.Result{}, err
 		}
@@ -148,6 +140,19 @@ func (p *publication) prefetch(ctx context.Context) (steps.Result, error) {
 			return steps.Result{}, err
 		}
 		inputs = append(inputs, filepath.ToSlash(rel))
+	}
+	// Drafts this run's validation refused: the drafter that drafts again
+	// reads why (#184).
+	refused, err := os.ReadFile(p.path(RefusalFile))
+	switch {
+	case err == nil:
+		rel := filepath.Join(agentDir, RefusalFile)
+		if err := stateio.WriteFileDurable(p.abs(rel), refused); err != nil {
+			return steps.Result{}, err
+		}
+		inputs = append(inputs, filepath.ToSlash(rel))
+	case !errors.Is(err, fs.ErrNotExist):
+		return steps.Result{}, err
 	}
 	captures["input"] = strings.Join(inputs, ",")
 	captures["repos"] = fmt.Sprint(len(repos))

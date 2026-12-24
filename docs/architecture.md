@@ -234,7 +234,7 @@ See [ADR-004](adr/ADR-004-builtin-steps.md).
 | comment | `comment.post` |
 | gate | `gate.contracts`, a park step |
 | review | `review.select`, `review.prompt`, `review.next`, `review.readiness`, `review.summary` |
-| publish | `publish.validate`, `publish.issues`, `publish.place` |
+| publish | `publish.structure` (creates the labels, milestones and Project Status option publication needs, only adding; #184), `publish.prefetch`, `publish.validate`, `publish.issues`, `publish.place` |
 | intake, design, inception, onboarding | `intake.*`, `design.*`, `inception.apply`, `onboarding.*` (`onboarding.contracts` applies the contract setup the assessment records) |
 | milestone | `milestone.next`, `milestone.deliver`, `milestone.merge` |
 | journeys | `journeys.turn_input`, `journeys.render`, `journeys.write` |
@@ -242,7 +242,7 @@ See [ADR-004](adr/ADR-004-builtin-steps.md).
 
 **Writes to GitHub and git.** Only these built-ins call git write commands or `gh` writes:
 
-- `deliver.*`, `comment.post` and `publish.*`;
+- `deliver.*`, `comment.post` and `publish.*`, `publish.structure` included, in plan-to-issues and onboarding;
 - `inception.apply`;
 - `milestone.merge`.
 
@@ -678,9 +678,9 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | --- | --- | --- |
 | J1 | `doctor`; `profile.init` inside J8 and J1b | `profile.init` → `doctor` checks (CLIs, sign-ins, `gh` access); `install-cli`, `account login` and `profile import` as fix actions |
 | J8 | `project-inception` | `profile.init` → *project-intake* (interactive) → *research* → *project-shape* → *solution-architecture* (interactive) → *security-baseline* (interactive) → `journey-builder` (setup mode) → *contract-doc-update* → `gate.contracts` → *implementation-plan* (interactive) → plan-review loop (*reviewer*, research budget) → `inception.apply` (labels and milestones, create only) → `plan-to-issues` → `profile.activate` |
-| J1b | `onboard-project` | `profile.init` → assessment pinned to a base revision (*research*) → *security-baseline* → `journey-builder` (setup mode) → contract drafts → `gate.contracts` (D4) → `profile.verify` → hand-off to one goal or issue. At the hand-off, for a chosen issue: `contract.check` of the documents it cites, then `contract.manifest` of those not approved → `gate.contracts`, skipped when all are approved. On an active profile, it reassesses: `profile.init` is skipped, no existing contract document is edited, and drafts and their gate run only for a missing role. |
+| J1b | `onboard-project` | `profile.init` → assessment pinned to a base revision (*research*) → *security-baseline* → `journey-builder` (setup mode) → contract drafts → `gate.contracts` (D4) → `profile.verify` → `publish.structure` (the labels, milestones and Status option publication needs, created where missing; #184) → hand-off to one goal or issue. At the hand-off, for a chosen issue: `contract.check` of the documents it cites, then `contract.manifest` of those not approved → `gate.contracts`, skipped when all are approved. On an active profile, it reassesses: `profile.init` is skipped, no existing contract document is edited, and drafts and their gate run only for a missing role. |
 | J2 | `feature-intake`, then `architecture-design`, `standard-design` or direct | *feature-intake* → research loop (research budget) → path (automatic, or preset) → *research-codebase* → *solution-architecture* (interactive, architecture path only) → *contract-doc-update* (interactive) → `gate.contracts` → *implementation-plan* (interactive) → plan-review loop → `plan-to-issues`, with no pause before publication (D5). Direct path: `intake.briefToIssue` → `publish.validate` → `publish.issues`, linking the source issue when there is one. |
-| J7 | `plan-to-issues` | `publish.validate` (plan reviewed at its current sha256; refuses duplicates, unknown dependencies, missing acceptance) → `publish.issues` (one at a time, at least 1 s apart) → `publish.place` |
+| J7 | `plan-to-issues` | `publish.structure` (plan reviewed at its current sha256, each production criterion with its own `**P<n>`; creates the `release` label, the profile's labels and milestones, and the configured Status option where missing, only adding) → `publish.prefetch` → drafter → `publish.validate` (refuses duplicates, unknown dependencies, missing acceptance; a delivery item with no production criterion must say `No production criterion applies: <reason>`) → `publish.issues` (one at a time, at least 1 s apart) → `publish.place` |
 | J3 | `develop-issue` | [Pipeline: develop-issue](#pipeline-develop-issue-j3) |
 | J4 | `review-pr` | `preflight.run` → `claim.take` → `fetch.pr` → `review-cycle` → `review.readiness` → `comment.post` → `claim.release` |
 | J5 | (commands) | `stop`, `resume [--from <node>] [--role/--provider/--model/--account]`, `rerun`, `abandon` |
@@ -748,6 +748,8 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | Contract changed during the run | parked as `blocked` at `contract.check` or `checks.require` | Approve the new contracts (a new design run), then `resume` |
 | A contracts agent blocked, such as on a role the profile doesn't map (#182) | parked as `blocked` at its `handoff.validate`, with `rerun` | Fix the cause, such as mapping the role, then `resume`: the agent step runs again from its prompt, with the profile as it is then, as `--fix-handoff` sends an invalid handoff back. The run keeps its brief, research and architecture. |
 | No contract roles (#182) | parked as `blocked` at `contract.roles`, before the claim | **Set up contracts**, then `resume`, which keeps the goal |
+| Drafts refused at `publish.validate` (#184) | `failed`, with the problems recorded in the run's `publish/refused-drafts.md` | `prodcaptain resume <run> --from <path>/drafter`: the drafter, a read-only step, drafts again from the plan as it is then, told the problems; the run keeps its brief, research, architecture, contracts and plan review. A corrected plan is reviewed again first, as `publish.prefetch` parks a plan changed since its review. |
+| GitHub refuses to create a label, milestone or Status option at `publish.structure` (#184) | `failed` before any issue is created, naming the item and its fix | Create the item or grant the permission, then `resume`: the step reads what exists again and creates only what is still missing |
 | GitHub rate limit (403 or 429) | — | The built-in waits for `retry-after`, else 60 s, backing off up to 15 min. After that the step fails, `resume` continues it, and publication continues from its ledger. |
 | Run folder lost | git and GitHub keep the record | `prodcaptain run` again: everything is reused or skipped by its key (below) |
 | `watch` or extension crash | nothing; runs are unaffected | The extension restarts `watch`, and the webview asks for a fresh snapshot |

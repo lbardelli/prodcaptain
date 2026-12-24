@@ -99,7 +99,7 @@ var afterArchitecture = []string{
 	PlanInputName, "skill:implementation-plan interactive", "guard.no_git_moves", "agent:designer interactive", "guard.no_git_moves", "handoff.validate",
 	PlanName, "skill:implementation-plan-review read-only", "agent:reviewer autonomous", ReviewName,
 	intake.CheckReviewName, "workflow:plan-to-issues-v1.0.yaml",
-	"preflight.run", "pin.verify", "publish.prefetch", "skill:plan-to-issues read-only", "agent:drafter autonomous",
+	"preflight.run", "pin.verify", "publish.structure", "publish.prefetch", "skill:plan-to-issues read-only", "agent:drafter autonomous",
 	"publish.validate", "publish.issues", "publish.place",
 	"claim.release",
 }
@@ -319,6 +319,11 @@ func TestPlanReviewLoop(t *testing.T) {
 	f.fails(t, PlanName, []string{"turn", "0"}, "there is no plan at "+plan, "write the plan to "+plan)
 	f.write(t, plan, "---\ncontract_manifest: docs/plans/other.json@abc\n---\n# Plan\n")
 	f.fails(t, PlanName, []string{"turn", "0"}, "not the approved manifest", "contract_manifest: "+ref)
+	// #184: a production criterion without its own **P<n> is refused before
+	// the review, naming its line.
+	f.write(t, plan, "---\ncontract_manifest: "+ref+"\n---\n# Plan\n\n#### Production criteria:\n- [ ] Deployment replays. Threshold: every migration.\n")
+	f.fails(t, PlanName, []string{"turn", "0"}, "line 7: production criterion \"Deployment replays. Threshold: every migration.\" has no **P<n>",
+		"number each production criterion of "+plan)
 	first := "---\ncontract_manifest: " + ref + "\n---\n# Plan\n"
 	f.write(t, plan, first)
 	planned := f.ok(t, PlanName, "turn", "0")
@@ -430,7 +435,7 @@ func TestDesignPublishesAgainstItsManifest(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"publish.prefetch", "publish.validate", "publish.issues", "publish.place"}; !slices.Equal(publish, want) {
+	if want := []string{"publish.structure", "publish.prefetch", "publish.validate", "publish.issues", "publish.place"}; !slices.Equal(publish, want) {
 		t.Errorf("plan-to-issues' publish steps are %v; want %v", publish, want)
 	}
 }
