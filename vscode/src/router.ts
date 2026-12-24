@@ -53,6 +53,12 @@ export type WebviewMessage =
   /** The launch form wants a picker's list, by the kind the view model names. */
   | { type: 'pick'; kind: string; request: Request }
   /**
+   * The launch form wants the text of a file for a long value, by the
+   * parameter's name: the shim asks the operator to choose the file, and
+   * prodcaptain reads it (#189).
+   */
+  | { type: 'choose-file'; param: string }
+  /**
    * An action a view model offered, as its argv, with the operator's
    * parameter values; id, when given, comes back on the action's outcome.
    */
@@ -98,9 +104,13 @@ const WORKFLOW_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 /** A parameter name of a workflow, as a prefilled value names it. */
 const PARAM_NAME = /^[a-z][a-z0-9_]{0,63}$/;
 
-/** The most values one route prefills, and the longest value. */
+/**
+ * The most values one route prefills, and the longest value: as long as the
+ * longest file a long value is loaded from (MaxTextFile in
+ * internal/app/textfile.go), so a goal loaded from a file can be handed on.
+ */
 const MAX_VALUES = 32;
-const MAX_VALUE = 8192;
+const MAX_VALUE = 128 * 1024;
 
 /** The values a route prefills Start a run's form with; refused otherwise. */
 function routeValues(v: unknown): Record<string, string> {
@@ -187,6 +197,12 @@ export function parseMessage(raw: unknown): WebviewMessage {
     case 'pick': {
       const kind = typeof raw.kind === 'string' ? raw.kind : '';
       return { type: 'pick', kind, request: request('pick', { kind }) };
+    }
+    case 'choose-file': {
+      if (typeof raw.param !== 'string' || !PARAM_NAME.test(raw.param)) {
+        throw new Refusal('choose-file names a workflow parameter');
+      }
+      return { type: 'choose-file', param: raw.param };
     }
     case 'action': {
       const id = messageId(raw);

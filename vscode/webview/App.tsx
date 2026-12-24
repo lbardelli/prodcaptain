@@ -11,8 +11,8 @@ import { JourneyBuilder, JourneyReview, JourneysScreen, Navigate } from './Journ
 import { ContractsReview, ContractsScreen } from './Contracts';
 import { Run } from './Run';
 import { StartRun } from './Start';
-import type { ConfigView, Connection, ContractsView, Envelope, HomeView, HostCommand, PanelMessage, Picked, Route, RunView, StartRoute, VsCodeApi } from './protocol';
-import { ActionOutcomes, PickerList, Pickers, Send } from './parts';
+import type { ConfigView, Connection, ContractsView, Envelope, HomeView, HostCommand, PanelMessage, Picked, Route, RunView, StartRoute, ViewState, VsCodeApi } from './protocol';
+import { ActionOutcomes, Drafts, FileResult, Files, PickerList, Pickers, Send } from './parts';
 import { useNarrow } from './narrow';
 
 /** What the screen draws: the latest snapshot, or why the latest read failed. */
@@ -50,21 +50,42 @@ export function App({ api }: { api: VsCodeApi }) {
   const [start] = useState(firstId);
   const lastId = useRef(start);
   const narrow = useNarrow();
+  // Start a run's values, by workflow, kept with the route so they outlast
+  // another screen and a reload of the hidden panel (issue 189).
+  const kept = useRef<ViewState | undefined>(api.getState());
+  const drafts = useRef<Record<string, Record<string, string>>>(kept.current?.drafts ?? {});
+  // The workflow of each run start sent, by action id: a start drops its values.
+  const starts = useRef(new Map<number, string>());
+  // The form waiting for a file's text, by parameter.
+  const choosing = useRef(new Map<string, (r: FileResult) => void>());
+  const keep = (route?: Route) => {
+    const at = route ?? kept.current?.route;
+    if (at) {
+      kept.current = Object.keys(drafts.current).length > 0 ? { route: at, drafts: drafts.current } : { route: at };
+      api.setState(kept.current);
+    }
+  };
 
   useEffect(() => {
     const onMessage = (e: MessageEvent<PanelMessage>) => {
       const m = e.data;
       switch (m.type) {
         case 'snapshot':
-          api.setState({ route: m.route });
+          keep(m.route);
           setSnapshot({ route: m.route, envelope: m.envelope, connection: m.connection, folders: m.folders });
           break;
         case 'snapshot-failed':
           // Nothing of an earlier snapshot stays drawn: its actions may no
           // longer be allowed. The route is kept all the same, as the shim
           // keeps it, so a restored panel reads it again.
-          api.setState({ route: m.route });
+          keep(m.route);
           setSnapshot({ route: m.route, failure: m.message });
+          break;
+        case 'file-chosen':
+          chosen(m.param, !m.envelope ? undefined : m.envelope.error ? { failure: errorText(m.envelope) } : (m.envelope.result as { name: string; text: string }));
+          break;
+        case 'file-failed':
+          chosen(m.param, { failure: m.message });
           break;
         case 'picked':
           listed(m.kind, m.envelope.error ? { failure: errorText(m.envelope) } : { items: m.envelope.result as Picked[] });
@@ -75,6 +96,11 @@ export function App({ api }: { api: VsCodeApi }) {
         case 'result':
           setNotice(m.envelope.error ? errorText(m.envelope) : '');
           answered(m.id, !m.envelope.error);
+          if (m.id !== undefined && !m.envelope.error && starts.current.has(m.id)) {
+            const { [starts.current.get(m.id)!]: _started, ...rest } = drafts.current;
+            drafts.current = rest;
+            keep();
+          }
           break;
         case 'refused':
         case 'failed':
@@ -90,6 +116,11 @@ export function App({ api }: { api: VsCodeApi }) {
       }
     };
     const listed = (kind: string, list: PickerList) => setLists((l) => new Map(l).set(kind, list));
+    const chosen = (param: string, r: FileResult) => {
+      const done = choosing.current.get(param);
+      choosing.current.delete(param);
+      done?.(r);
+    };
     window.addEventListener('message', onMessage);
     api.postMessage({ type: 'ready' });
     return () => window.removeEventListener('message', onMessage);
@@ -97,8 +128,24 @@ export function App({ api }: { api: VsCodeApi }) {
 
   const send: Send = (argv, params, folder) => {
     const id = ++lastId.current;
+    if (argv[0] === 'run' && argv[1] !== undefined) {
+      starts.current.set(id, argv[1]);
+    }
     api.postMessage({ type: 'action', argv, ...(params ? { params } : {}), id, ...(folder ? { folder } : {}) });
     return id;
+  };
+  const files = {
+    choose: (param: string, done: (r: FileResult) => void) => {
+      choosing.current.set(param, done);
+      api.postMessage({ type: 'choose-file', param });
+    },
+  };
+  const draftsOf = {
+    get: (workflow: string) => drafts.current[workflow],
+    set: (workflow: string, values: Record<string, string>) => {
+      drafts.current = { ...drafts.current, [workflow]: values };
+      keep();
+    },
   };
   const ask = (kind: string) => {
     setLists((l) => new Map(l).set(kind, 'reading'));
@@ -126,15 +173,19 @@ export function App({ api }: { api: VsCodeApi }) {
       ) : (
         <ActionOutcomes.Provider value={outcomes}>
           <Pickers.Provider value={{ lists, ask }}>
-            <Screen
-              route={snapshot.route}
-              envelope={snapshot.envelope}
-              connection={snapshot.connection}
-              folders={snapshot.folders}
-              send={send}
-              host={host}
-              narrow={narrow}
-            />
+            <Files.Provider value={files}>
+              <Drafts.Provider value={draftsOf}>
+                <Screen
+                  route={snapshot.route}
+                  envelope={snapshot.envelope}
+                  connection={snapshot.connection}
+                  folders={snapshot.folders}
+                  send={send}
+                  host={host}
+                  narrow={narrow}
+                />
+              </Drafts.Provider>
+            </Files.Provider>
           </Pickers.Provider>
         </ActionOutcomes.Provider>
       )}

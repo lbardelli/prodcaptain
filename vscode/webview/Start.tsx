@@ -6,10 +6,10 @@
 // allows (P22). It replaces the launch form; the navigation's Workflows opens it.
 // In a multi-root workspace, a setup workflow's form also asks which folder it
 // sets up; the shim runs it there only if it is one of the workspace's.
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import type { Navigate } from './Journeys';
 import type { HomeView, ReadinessItem, Route, Workflow } from './protocol';
-import { Mark, ParamsForm, Send, SetupProblem, usePending } from './parts';
+import { Drafts, Mark, ParamsForm, Send, SetupProblem, usePending } from './parts';
 
 export function StartRun(props: { view: HomeView; route: Route; folders: string[]; send: Send; navigate: Navigate }) {
   const { view, route, folders, send: post, navigate } = props;
@@ -62,7 +62,7 @@ export function StartRun(props: { view: HomeView; route: Route; folders: string[
                   folders={folders}
                   pending={pending}
                   send={send}
-                  initial={flow.name === route.workflow ? route.values : undefined}
+                  initial={flow.name === route.workflow && route.values ? route.values : undefined}
                 />
               ) : null}
             </div>
@@ -96,6 +96,10 @@ function WorkflowForm({
   const ready = flow.ready && !!run;
   const asksFolder = !!flow.setup && folders.length > 1;
   const [folder, setFolder] = useState(folders[0] ?? '');
+  // What was typed here before, on another screen or before the panel was
+  // hidden, unless a hand-off prefills the form (issue 189).
+  const drafts = useContext(Drafts);
+  const [start] = useState(() => initial ?? drafts.get(flow.name));
   return (
     <section className="card workflow-form" data-workflow={flow.name} aria-label={flow.title}>
       <h2>{flow.title}</h2>
@@ -129,7 +133,8 @@ function WorkflowForm({
           label={flow.start}
           disabled={!ready || pending}
           helper={ready ? 'The run opens on its own screen as soon as it starts.' : undefined}
-          initial={initial}
+          initial={start}
+          onChange={(values) => drafts.set(flow.name, values)}
           onSubmit={(values) => send(run.argv, values, asksFolder ? folder : undefined)}
         />
       ) : (

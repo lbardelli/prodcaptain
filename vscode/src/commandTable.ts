@@ -56,6 +56,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: 'contracts', parts: [lit('contracts')] },
   // The same for a run of another project waiting for them: its review leads (J11.3).
   { id: 'contracts-for', parts: [lit('contracts'), { kind: 'value', flag: '--for', name: 'run' }] },
+  // A file the operator chose for a long value, such as a goal: its name and text, or why it can't be used (#189).
+  { id: 'text-file', parts: [lit('text-file'), { kind: 'rest', name: 'path' }] },
   { id: 'watch', parts: [lit('watch')] },
   // Actions.
   { id: 'run', parts: [lit('run'), word('workflow'), { kind: 'params' }] },

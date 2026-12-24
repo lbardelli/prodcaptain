@@ -5,6 +5,7 @@
 import * as assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import { request, Request, toArgv } from '../../src/commandTable';
@@ -208,6 +209,44 @@ describe('extension against a real prodcaptain', function () {
     assert.ok(snap.type === 'snapshot');
     assert.equal(snap.route.screen, 'home');
     assert.equal(snap.envelope.v, 1);
+  });
+
+  it("loads a file the operator chooses for a long value through text-file, and posts nothing to load when none is chosen (#189)", async () => {
+    const a = await api();
+    await a.ready();
+    await vscode.commands.executeCommand('prodcaptain.openHome');
+    const dir = realpathSync(tmpdir());
+    const file = join(dir, `prodcaptain-overview-${process.pid}.md`);
+    writeFileSync(file, '# Export\n\n- Markdown\n- JSON\n');
+    const empty = join(dir, `prodcaptain-empty-${process.pid}.md`);
+    writeFileSync(empty, '');
+    const choose = a.chooseFile.bind(a);
+    let chosen: string | undefined;
+    a.chooseFile = async () => chosen;
+    try {
+      const since = postedSince(a);
+      chosen = file;
+      await a.panel.handleMessage({ type: 'choose-file', param: 'goal' });
+      const loaded = since().find((m) => m.type === 'file-chosen');
+      assert.equal(loaded?.type === 'file-chosen' && loaded.param, 'goal');
+      assert.deepEqual(loaded?.type === 'file-chosen' && loaded.envelope?.result, { name: `prodcaptain-overview-${process.pid}.md`, text: '# Export\n\n- Markdown\n- JSON\n' });
+
+      const refused = postedSince(a);
+      chosen = empty;
+      await a.panel.handleMessage({ type: 'choose-file', param: 'goal' });
+      const why = refused().find((m) => m.type === 'file-chosen');
+      assert.equal(why?.type === 'file-chosen' && why.envelope?.error?.kind, 'invalid_input');
+      assert.equal(why?.type === 'file-chosen' && why.envelope?.error?.message.endsWith('is empty'), true);
+
+      const cancelled = postedSince(a);
+      chosen = undefined;
+      await a.panel.handleMessage({ type: 'choose-file', param: 'goal' });
+      assert.deepEqual(cancelled(), [{ type: 'file-chosen', param: 'goal' }]);
+    } finally {
+      a.chooseFile = choose;
+      rmSync(file, { force: true });
+      rmSync(empty, { force: true });
+    }
   });
 
   it('reads Start a run again on a change of settings, never on a change of runs', async () => {

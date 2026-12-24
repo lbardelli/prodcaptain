@@ -814,6 +814,10 @@ type Param struct {
 	Name     string `yaml:"name" json:"name"`
 	Required *bool  `yaml:"required,omitempty" json:"required,omitempty"`
 	Default  string `yaml:"default,omitempty" json:"default,omitempty"`
+	// Long marks a value of several lines, such as a feature's goal: Start
+	// a run gives it a large box, and the run command also reads it from a
+	// file, as <name>-file=<path> (#189).
+	Long bool `yaml:"long,omitempty" json:"long,omitempty"`
 }
 
 // IsRequired returns whether this param is required (defaults to true).

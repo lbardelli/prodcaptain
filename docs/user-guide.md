@@ -543,7 +543,7 @@ It prints the run's ID and returns while the skill works in the background, so y
 | Parameter | Meaning |
 | --- | --- |
 | `skill` | Required. The skill's name, such as `research-codebase`. |
-| `args` | What you want from the skill: its question or arguments. The agent can't ask you anything during the run, so say all it needs. |
+| `args` | What you want from the skill: its question or arguments. The agent can't ask you anything during the run, so say all it needs. It may run to several lines: Start a run gives it a large box, which can also load a Markdown or text file, as the feature-intake goal does ([Designing a capability](#designing-a-capability)), and the command line takes `args-file=<path>`. |
 | `inputs` | Files in the checkout the skill works from, separated by commas. |
 | `class` | `edit`, the default, `read-only` (see [The read-only class](#the-read-only-class)) or `interactive` (see [The interactive class](#the-interactive-class)). Any other, an empty one included, is refused before the run claims the checkout or starts an agent, and `status` gives the next action. |
 | `schema` | Read-only class only: the kind of document the skill answers with, one of the run's [`schemas/`](../schemas/), such as `findings`. The default is `handoff`. |
@@ -727,10 +727,15 @@ The documents a run was blocked on may be approved elsewhere: on the Contracts o
 
 ```sh
 prodcaptain run feature-intake goal="Let operators export a run's summary"
+prodcaptain run feature-intake goal-file=../notes/export-overview.md
 prodcaptain run feature-intake issue=42 path=direct
 ```
 
-Give `goal` or `issue`, not both. On Start a run, type the goal, or pick the issue from the repository's open issues. `path` presets the path: `auto`, the default, follows the brief's recommendation; `architecture`, `standard_design`, `direct` or `stop` is followed whatever the brief recommends.
+Give one of `goal`, `goal-file` and `issue`: more than one is refused, with a message that names them. On Start a run, describe the feature in the goal box, or pick the issue from the repository's open issues. The goal box takes several paragraphs, with headings and lists: it shows about 10 lines, grows with the text, and can be resized. **Enter** adds a line; only **Start** starts the run.
+
+**A goal from a file.** **Choose a file…**, beside the box, loads a Markdown or plain text file's text into the box, where you can check and edit it before you start. The file can be anywhere, inside or outside the project, and is only read. If the box already holds text, ProdCaptain asks before it replaces it. An empty, unreadable or binary file (such as a Word file or a PDF), or one over 128 KiB, is refused with the reason, and what you typed stays. On the command line, `goal-file=<path>` reads the file the same way. Either way, the run keeps its own copy of the text: changing or deleting the file afterwards changes neither the run, nor its resume or re-run. The run records the file's name, never its path. What you type on Start a run stays when you go to another screen and come back, until the run starts.
+
+`path` presets the path: `auto`, the default, follows the brief's recommendation; `architecture`, `standard_design`, `direct` or `stop` is followed whatever the brief recommends.
 
 **The contracts first.** Before the claim and any agent step, a project with no contract roles, its own or those of the project its profile links (`context.contracts_project`), blocks with **Set up contracts** as its main action. It opens `onboard-project`, whose assessment creates, maps or links them. Then resume the blocked run: it goes on with the same goal or issue, which you don't type again.
 

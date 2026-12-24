@@ -308,6 +308,9 @@ func (a *app) runStart(home string, f runFlags) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := a.readFiles(f.words[0], params); err != nil {
+		return nil, err
+	}
 	spec.Workflow, spec.Params = f.words[0], params
 	if err := a.refuseWorkflow(home, spec, ""); err != nil {
 		return nil, err

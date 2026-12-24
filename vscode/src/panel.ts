@@ -4,7 +4,7 @@
 // snapshot, which the shim reads from prodcaptain. Messages from the webview are
 // checked by the router before anything runs.
 import * as vscode from 'vscode';
-import { Refusal } from './commandTable';
+import { Refusal, request } from './commandTable';
 import { pageHtml, webviewOptions } from './page';
 import { BulkAction, HostCommand, messageId, parseMessage, parseRoute, Route, Screen, snapshotRequest, StartRoute } from './router';
 import { Envelope } from './runner';
@@ -45,6 +45,8 @@ export interface PanelHost {
   connection?(): Connection;
   /** The workspace folders, which a setup workflow's form offers in a multi-root workspace. */
   folders?(): string[];
+  /** Asks the operator for a Markdown or text file, and gives its path; undefined when they cancel (#189). */
+  chooseFile?(): Promise<string | undefined>;
 }
 
 /** What the shim posts to the webview. */
@@ -55,6 +57,12 @@ export type PanelMessage =
   /** A picker's list, or why it could not be read. */
   | { type: 'picked'; kind: string; envelope: Envelope }
   | { type: 'pick-failed'; kind: string; message: string }
+  /**
+   * The file chosen for a long value: `text-file`'s envelope, its name and
+   * text or why it can't be used; no envelope when the operator chose none.
+   */
+  | { type: 'file-chosen'; param: string; envelope?: Envelope }
+  | { type: 'file-failed'; param: string; message: string }
   /** An action's outcome, each with the id the action carried, if any. */
   | { type: 'result'; envelope: Envelope; id?: number }
   | { type: 'refused'; message: string; id?: number }
@@ -245,6 +253,18 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
           await this.post({ type: 'picked', kind: msg.kind, envelope: await this.host.read(msg.request) });
         } catch (e) {
           await this.post({ type: 'pick-failed', kind: msg.kind, message: (e as Error).message });
+        }
+        return;
+      case 'choose-file':
+        try {
+          if (!this.host.chooseFile) {
+            throw new Refusal('this panel has no file dialog');
+          }
+          const path = await this.host.chooseFile();
+          const envelope = path === undefined ? undefined : await this.host.read(request('text-file', { path }));
+          await this.post({ type: 'file-chosen', param: msg.param, ...(envelope ? { envelope } : {}) });
+        } catch (e) {
+          await this.post({ type: 'file-failed', param: msg.param, message: (e as Error).message });
         }
         return;
       case 'action': {

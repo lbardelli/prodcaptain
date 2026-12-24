@@ -149,6 +149,11 @@ describe('command table', () => {
       assert.deepEqual(toArgv(match(['config', 'set', 'roles.reviewer.model', '--', value])), ['config', 'set', 'roles.reviewer.model', '--json', '--', value]);
     }
     assert.deepEqual(toArgv(request('config-set', { key: 'budgets.research', value: '4' })), ['config', 'set', 'budgets.research', '--json', '--', '4']);
+    // A chosen file's path goes after -- too, even one that reads as a flag (#189).
+    for (const path of ['/Users/me/Feature overview.md', '-x.md']) {
+      assert.deepEqual(toArgv(request('text-file', { path })), ['text-file', '--json', '--', path]);
+    }
+    assert.throws(() => match(['text-file', '/etc/passwd']), Refusal, 'a path that is not after --');
     // The value is one argument, after --; the key is a word.
     for (const argv of [
       ['config', 'set', 'k', 'v'],

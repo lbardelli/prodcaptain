@@ -505,7 +505,8 @@ See [ADR-006](adr/ADR-006-cli-json-api-and-watch.md). The extension reaches Go o
   - `prodcaptain runs --json`;
   - `prodcaptain status <run> --json --graph`: the graph view model (nodes, edges, sub-workflow groups, state, iteration against budget, badges) and the actions allowed now;
   - `prodcaptain config get --json` and `prodcaptain doctor --json`;
-  - `prodcaptain pick issues|prs|milestones --json`, which read GitHub through `gh`, with no cache.
+  - `prodcaptain pick issues|prs|milestones --json`, which read GitHub through `gh`, with no cache;
+  - `prodcaptain text-file --json -- <path>` (#189): the name and text of a Markdown or plain text file the operator chose for a long value, such as a goal; an empty, unreadable or binary file, or one over 128 KiB, is refused, and the file is only read.
 - **What the design system needs from Go** ([ADR-017](adr/ADR-017-extension-design-system.md)). Every run in these view models carries:
   - its display status: Waiting for you, Running, Stopped, Failed, Completed or Abandoned;
   - the next-step headline and its supporting line;
@@ -513,6 +514,7 @@ See [ADR-006](adr/ADR-006-cli-json-api-and-watch.md). The extension reaches Go o
   - at a contracts gate, the documents, each with its role (contract or reference) and its change (changed, new or no change).
 
   A parked step carries its own main action. The extension never derives any of these.
+- **Long values** (#189). A workflow parameter marked `long: true`, such as feature-intake's `goal` or run-skill's `args`, comes in the run action's params with `format: "text"`. `prodcaptain run` also takes it as `<name>-file=<path>`: it reads the file as `text-file` does, and the run keeps the text and the file's name, never its path, in its parameters.
 - **Actions:** `run`, `stop`, `resume`, `resume --from <node>`, `rerun`, `abandon`, `delete`, `approve`, `answer`, `config set`, `account login`, `profile import <file>` and `dismiss newer-release <key>`, each with `--json`. `delete` removes the folder of an abandoned or completed run, and nothing in git or on GitHub. `runs --json` takes `--status` to filter by status. `profile import` is offered only as the fix of a checkout no profile names, with the one OldFactory profile in `~/.factory/projects/` that names it as the file (D7); the extension never chooses the file. `dismiss newer-release <key>` is offered only with Home's newer-release warning, its key naming that warning's words.
   - `account login`, and `resume` when the next step is interactive, return a terminal spec.
 - **`prodcaptain watch --json`** writes one JSON object per line, `{"v":1, "type": …}`:
@@ -531,7 +533,7 @@ See [ADR-007](adr/ADR-007-extension-stack.md) and, for the sidebar, the screens 
 The shim:
 
 1. **Finds `prodcaptain`:** the `prodcaptain.path` setting, then `PATH`, then `~/.local/bin`, and checks `prodcaptain version --json`. On a version mismatch or a missing binary, it shows a fix action instead of starting.
-2. **Runs commands** with `child_process.spawn(binary, argv)`, never through a shell, and parses the JSON envelope. `argv` is built only from a fixed command table, free text goes in as `--flag=value` or after `--`, and webview messages are validated against the table.
+2. **Runs commands** with `child_process.spawn(binary, argv)`, never through a shell, and parses the JSON envelope. `argv` is built only from a fixed command table, free text goes in as `--flag=value` or after `--`, and webview messages are validated against the table. For a long value's **Choose a file…**, the webview names only the parameter: the shim opens VS Code's file dialog, and reads the chosen file with `text-file` (#189).
 3. **Starts one `prodcaptain watch --json`** per window, and on each event refreshes with `prodcaptain status <run> --json --graph` or `prodcaptain runs --json`.
 4. **Registers** these, each fed by `prodcaptain home --json`:
    - the commands, each under the "ProdCaptain" category in the command palette;

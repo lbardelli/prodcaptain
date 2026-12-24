@@ -72,6 +72,19 @@ input, select, textarea {
 .field-error { font: var(--pc-helper); color: var(--pc-danger); }
 .field-row { display: flex; gap: var(--pc-space-2); align-items: center; }
 .field-row > select, .field-row > input { flex: 1; min-width: 0; }
+.field.has-error textarea { border-color: var(--pc-danger); }
+/* A long value (issue 189): the form's width, about 10 lines at first, growing
+   with the text, resizable, and wrapping so a narrow panel never scrolls
+   sideways. */
+.long-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--pc-space-2); }
+.long-text textarea {
+  box-sizing: border-box; width: 100%; max-width: 100%;
+  min-height: calc(10lh + 2 * var(--pc-space-2)); field-sizing: content;
+  resize: vertical; overflow-wrap: anywhere; white-space: pre-wrap;
+}
+.long-text .file-row { display: flex; flex-wrap: wrap; gap: var(--pc-space-2); align-items: center; }
+.replace-offer { display: flex; flex-wrap: wrap; gap: var(--pc-space-2); align-items: center; }
+.replace-offer p { flex-basis: 100%; margin: 0; }
 
 /* Cards and sections. */
 .card { background: var(--pc-surface); border: 1px solid var(--pc-line); border-radius: var(--pc-radius-card); padding: var(--pc-space-4); }

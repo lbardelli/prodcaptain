@@ -278,6 +278,24 @@ func Prerequisites(content fs.FS, workflow string) ([]string, error) {
 	return parsePrerequisites(data, file)
 }
 
+// Params returns the parameters the latest version of the workflow in
+// content declares.
+func Params(content fs.FS, workflow string) ([]model.Param, error) {
+	file, err := findWorkflow(content, workflow)
+	if err != nil {
+		return nil, err
+	}
+	data, err := fs.ReadFile(content, file)
+	if err != nil {
+		return nil, fmt.Errorf("read the workflow: %w", err)
+	}
+	w, err := loader.ParseWorkflowSource(data, file, loader.Options{})
+	if err != nil {
+		return nil, fmt.Errorf("workflow %s: %w", file, err)
+	}
+	return w.Params, nil
+}
+
 // Workflow is one workflow a run can start, as Home lists it: the latest
 // version of each one the content ships that is not hidden.
 type Workflow struct {

@@ -21,6 +21,7 @@ var commands = map[string][]string{
 	"home":        nil,
 	"contracts":   nil,
 	"pick":        {"issues", "prs", "milestones"},
+	"text-file":   nil,
 	"install-cli": nil,
 	"account":     {"status", "add", "remove", "login", "order"},
 	"profile":     {"import", "show"},
@@ -107,10 +108,13 @@ type actionParam struct {
 	// Pick is the picker that lists its values, each by its number:
 	// `prodcaptain pick <pick>`.
 	Pick string `json:"pick,omitempty"`
-	// Format is "number" for a value that must be a whole number, and Hint
-	// what a field with another value says to type.
+	// Format is "number" for a value that must be a whole number, and
+	// formatText for a long value of several lines, which also takes a file
+	// (#189); Hint is what a field with another value says to type.
 	Format string `json:"format,omitempty"`
 	Hint   string `json:"hint,omitempty"`
+	// Help is a line under the field, which says what to give.
+	Help string `json:"help,omitempty"`
 }
 
 // runActions are the actions a run's status allows (runs.Info.Actions), each

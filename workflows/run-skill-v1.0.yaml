@@ -17,10 +17,11 @@ params:
   - name: class
     required: false
     default: edit
-  # The skill's arguments.
+  # The skill's arguments, which may run to several lines (#189).
   - name: args
     required: false
     default: ""
+    long: true
   # Files in the worktree the skill works from, separated by commas.
   - name: inputs
     required: false

@@ -425,6 +425,9 @@ func (a *app) homeWorkflows(home, worktree string, hasProject, withSignIns bool)
 				if hint, ok := numberHints[param.Pick]; ok {
 					param.Format, param.Hint = "number", hint
 				}
+				if p.Long {
+					param.Format = formatText
+				}
 				switch p.Name {
 				case "skill":
 					param.Choices = skills
@@ -433,6 +436,12 @@ func (a *app) homeWorkflows(home, worktree string, hasProject, withSignIns bool)
 				case "path":
 					if w.Name == featureIntake {
 						param.Choices = intake.Presets
+					}
+				case "goal", "issue":
+					// Feature intake starts from one source: a goal, typed or
+					// loaded from a file, or an open issue (#189).
+					if w.Name == featureIntake {
+						param.Help = featureIntakeHelp[p.Name]
 					}
 				case "nothing_built_yet":
 					// The operator's confirmation that no product is built and
@@ -454,6 +463,13 @@ func (a *app) homeWorkflows(home, worktree string, hasProject, withSignIns bool)
 		}
 	}
 	return out, results[doctor.NewerReleaseCheck], signIns, nil
+}
+
+// featureIntakeHelp says under feature-intake's goal and issue that it
+// takes one of them (#189).
+var featureIntakeHelp = map[string]string{
+	"goal":  "Describe the feature: paragraphs, headings and lists are kept. Or choose a Markdown or text file to load here, where you can edit it. Give a goal or an issue, not both.",
+	"issue": "Or an open issue, in place of a goal.",
 }
 
 // paramPickers are the pickers of the workflow parameters that name an open
