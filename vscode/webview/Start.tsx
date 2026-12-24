@@ -62,7 +62,8 @@ export function StartRun(props: { view: HomeView; route: Route; folders: string[
                   folders={folders}
                   pending={pending}
                   send={send}
-                  initial={flow.name === route.workflow && route.values ? route.values : undefined}
+                  // A hand-off with no values prefills nothing, so it leaves the draft in place.
+                  initial={flow.name === route.workflow && route.values && Object.keys(route.values).length > 0 ? route.values : undefined}
                 />
               ) : null}
             </div>

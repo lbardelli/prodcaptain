@@ -685,6 +685,12 @@ describe('webview', function () {
       m = mount('panel', kept);
       start(m);
       assert.equal(goal(m), 'A goal\n\n- with a list', 'after the panel loads again');
+      // A hand-off with no values prefills nothing, and leaves the draft in place.
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: home });
+      start(m, {});
+      assert.equal(goal(m), 'A goal\n\n- with a list', 'after a hand-off with no values');
+      submit(m.container.querySelector('.workflow-form[data-workflow="feature-intake"] form')!);
+      assert.equal(actions(m).at(-1)?.params?.goal, 'A goal\n\n- with a list', 'Start sends the draft');
       // A hand-off prefills the form in place of what was typed, and the
       // prefill is then what comes back after another screen.
       start(m, { goal: 'Handed on' });
