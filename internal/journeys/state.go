@@ -200,7 +200,8 @@ func (s *State) Told() string {
 }
 
 // is reports whether text is the reserved answer option, as the operator
-// may type it: any case, with a typographic apostrophe or a final stop.
+// may type it: any case, repeated spaces, a typographic apostrophe, and
+// any full stops or exclamation marks at the end.
 func is(text, option string) bool { return norm(text) == norm(option) }
 
 func norm(t string) string {

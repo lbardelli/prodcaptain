@@ -15,6 +15,7 @@ import (
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/gitx/gittest"
+	"prodcaptain/internal/journeys"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 )
@@ -232,6 +233,12 @@ func TestOnboarding(t *testing.T) {
 	question(t, r)
 	r = d.answer(t, r, "answer", "Operator: runs the tool")
 	r = d.finish(t, r)
+	// The review comes before the brief, so it reads the run's research and
+	// assessment for what no journey covers (J9.5).
+	rel, _ := filepath.Rel(d.worktree, folder)
+	if got, want := reviewResearch(t, d.worktree), []string{filepath.ToSlash(filepath.Join(rel, "research.md")), filepath.ToSlash(filepath.Join(rel, "assessment.md"))}; !slices.Equal(got, want) {
+		t.Errorf("the journeys review reads research %q; want %q", got, want)
+	}
 	want(t, r, string(model.ParkTerminal), "brief/intake", "is interactive", "--attach")
 	r = d.attach(t, r)
 	want(t, r, string(model.ParkTerminal), "drafts/contracts", "is interactive", "--attach")
@@ -735,4 +742,26 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 	if dev.Status == string(model.ParkBlocked) && slices.Contains([]string{"claim", "preflight", "pins", "issue", "contract"}, dev.Step) {
 		t.Errorf("Develop issue blocked at %s: %s; want it to start", dev.Step, dev.Park.Reason)
 	}
+}
+
+// reviewResearch is the research the journey builder's review turn gave the
+// designer, from its input in the worktree.
+func reviewResearch(t *testing.T, worktree string) []string {
+	t.Helper()
+	files, _ := filepath.Glob(filepath.Join(worktree, ".prodcaptain", "runs", "*", journeys.Dir, "turn-*.json"))
+	for _, f := range files {
+		var in journeys.Input
+		data, err := os.ReadFile(f) // #nosec G304 -- a test's worktree
+		if err == nil {
+			err = json.Unmarshal(data, &in)
+		}
+		if err != nil {
+			t.Fatalf("the designer's input %s: %v", f, err)
+		}
+		if in.Slot.Kind == journeys.KindReview {
+			return in.Research
+		}
+	}
+	t.Fatalf("no review turn among %q", files)
+	return nil
 }

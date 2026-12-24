@@ -437,8 +437,11 @@ func TestSeveralEntriesPerList(t *testing.T) {
 	a.answer("Lend an item\nTake an item back\nList the loans")
 	a.reply(form.ActionSkip, "") // goals:P2
 	a.reply(form.ActionSkip, "") // goals:P3
-	if (Slot{Kind: KindTrigger}).IsList() || (Slot{Kind: KindSuccess}).IsList() {
-		t.Error("a trigger or a success takes a list")
+	for kind, list := range map[string]bool{KindPersonas: true, KindMore: true, KindGoals: true, KindSteps: true, KindDecisions: true,
+		KindFailures: true, KindReview: true, KindTrigger: false, KindSuccess: false, KindConvert: false, KindUnclear: false} {
+		if got := (Slot{Kind: kind}).IsList(); got != list {
+			t.Errorf("a %s question takes a list: %v; want %v", kind, got, list)
+		}
 	}
 	a.answer("A friend asks")
 	a.answer("Pick the item\nName the borrower\nSave the loan")
@@ -503,9 +506,11 @@ func TestNoAddsNoPersona(t *testing.T) {
 	b := newAsker(t)
 	b.answer("Owner")
 	b.reply(form.ActionSkip, "")
-	b.answer("Nobody else")
+	if got := b.answer("No one else, just me"); got.Kind != KindUnclear || b.s.Pending == nil {
+		t.Fatalf("an unclear answer: next %s, pending %+v; want the unclear question", got.Key(), b.s.Pending)
+	}
 	if got := b.reply(form.ActionBack, ""); got.Kind != KindMore || b.s.Pending != nil {
-		t.Errorf("Back from the unclear question asks %s, pending %+v; want more again", got.Key(), b.s.Pending)
+		t.Errorf("Back from the unclear question asks %s, pending %+v; want more again, nothing held", got.Key(), b.s.Pending)
 	}
 }
 

@@ -373,6 +373,10 @@
             "name": "setup",
             "required": false,
             "default": "false"
+          },
+          {
+            "name": "research",
+            "required": false
           }
         ],
         "prerequisites": [
@@ -417,6 +421,10 @@
                 "name": "setup",
                 "required": false,
                 "default": "false"
+              },
+              {
+                "name": "research",
+                "required": false
               }
             ]
           }

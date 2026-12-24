@@ -362,7 +362,9 @@ func (b *builder) budget() (int, *steps.Outcome) {
 // Input is the designer's input for one turn: the full state, as each turn
 // is a new session (SA, Human input). Documents are the profile's contract
 // documents, which a review reads with the research and the code for what
-// no journey covers; Pending is the answer the unclear question asks about.
+// no journey covers; Research is the research documents a setup run wrote
+// outside them (with.research). Pending is the answer the unclear question
+// asks about.
 type Input struct {
 	N               int            `json:"n"`
 	Slot            Slot           `json:"slot"`
@@ -374,6 +376,7 @@ type Input struct {
 	History         []Entry        `json:"history"`
 	Conversion      *InputDocument `json:"conversion"`
 	Documents       []profile.Doc  `json:"documents"`
+	Research        []string       `json:"research"`
 	Pending         *Pending       `json:"pending"`
 }
 
@@ -390,7 +393,12 @@ type InputDocument struct {
 func (b *builder) writeInput(s State) (string, error) {
 	in := Input{N: s.Asked, Slot: s.Slot, SlotKey: s.Slot.Key(), Question: s.Question(),
 		ReservedOptions: reserved(s.Slot), Draft: s.Draft, OpenQuestions: s.Draft.OpenQuestions, History: s.History,
-		Documents: b.project.Docs, Pending: s.Pending}
+		Documents: b.project.Docs, Research: []string{}, Pending: s.Pending}
+	for _, p := range strings.Split(b.in.With["research"], ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			in.Research = append(in.Research, p)
+		}
+	}
 	if in.History == nil {
 		in.History = []Entry{}
 	}

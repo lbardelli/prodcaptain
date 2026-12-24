@@ -250,12 +250,14 @@ steps:
 
   # J1b.5: the journeys, in setup mode: Done only writes the document, and
   # the contracts gate below approves it with the others. A reassessment
-  # runs it only when the journeys document is missing.
+  # runs it only when the journeys document is missing. The brief comes
+  # after it, so its review reads the run's research and assessment (J9.5).
   - id: journeys
     skip_if: "{{roles.journeys_step}} == false"
     workflow: journey-builder-v1.0.yaml
     params:
       setup: "true"
+      research: "{{onboarding.research}},{{onboarding.assessment}}"
 
   # J1b.3: the brief and the drafts start at the pinned base commit, also
   # after the journey builder's pauses.
