@@ -73,6 +73,9 @@ type graphView struct {
 	// Continued is what an approve-contracts run's contract.continue did for
 	// the blocked run it named (J11.3).
 	Continued *contract.Continued `json:"continued,omitempty"`
+	// HasOutput says whether the Output tab has something to show: a
+	// completed run without any doesn't offer Open output (#190).
+	HasOutput bool `json:"has_output"`
 }
 
 // runVariable is one captured value: a string, a list, or a map of strings.
@@ -252,7 +255,7 @@ func withPending(f runFacts, pending []string) runFacts {
 // (pendingApprovals).
 func describeGraph(g *graphView, all []runs.Info, pending []string, contracts *contractsFacts) {
 	f := withPending(runFacts{stepLabel: g.Step, summary: g.Summary, next: runNext(g.Info), approve: approvable(g.Info)}, pending)
-	f = withContracts(f, contracts)
+	f = withContracts(f, contracts).withOutput(runOutput{publication: g.Publication, approved: g.Approved})
 	if contracts != nil && g.Status == runs.Completed {
 		g.Contracts = contracts.list
 	}
@@ -262,6 +265,7 @@ func describeGraph(g *graphView, all []runs.Info, pending []string, contracts *c
 			g.Continued = &c
 		}
 	}
+	f.continued = g.Continued != nil
 	g.NextActions = f.next
 	containers := stepFacts(&g.Graph, g.Step, &f)
 	f.handoff = handoffFactsOf(g.Info, &g.Graph)
@@ -293,6 +297,7 @@ func describeGraph(g *graphView, all []runs.Info, pending []string, contracts *c
 	g.Title = workflowTitle(g.Workflow)
 	g.DisplayStatus = displayStatus(g.Status)
 	g.NextStep = nextStepOf(g.Info, f)
+	g.HasOutput = f.hasOutput()
 	g.Unavailable = unavailable(g.Info)
 }
 
@@ -348,7 +353,7 @@ func stepFacts(g *runGraph, step string, f *runFacts) map[string]bool {
 // sidebar, in runs and on its own screen. An ended run's row names no step;
 // one whose graph can't be read names its step by its path, as the CLI does.
 func rowFacts(info runs.Info) runFacts {
-	f := runFacts{stepLabel: info.Step, summary: runSummary(info), next: runNext(info), approve: approvable(info)}
+	f := runFacts{stepLabel: info.Step, summary: runSummary(info), next: runNext(info), approve: approvable(info)}.withOutput(outputOf(info))
 	if info.Status == string(model.ParkApproval) {
 		f.gateDocs = len(gateParkDocs(info.Park))
 	}

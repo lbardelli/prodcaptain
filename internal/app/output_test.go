@@ -1,0 +1,157 @@
+package app
+
+import (
+	"encoding/json"
+	"io/fs"
+	"path"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"prodcaptain"
+	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/runs"
+)
+
+// shippedWorkflows are the names of the workflows ProdCaptain ships.
+func shippedWorkflows(t *testing.T) []string {
+	t.Helper()
+	files, err := fs.Glob(prodcaptain.Content, "workflows/*.yaml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no shipped workflow: %v", err)
+	}
+	var names []string
+	for _, f := range files {
+		name, _, _ := strings.Cut(strings.TrimSuffix(path.Base(f), ".yaml"), "-v")
+		names = append(names, name)
+	}
+	return names
+}
+
+// The files each kind of output leaves in a run folder: a summary, a
+// publication, and a contracts approval.
+var outputFiles = map[string]map[string]string{
+	"none":    {},
+	"summary": {"summary.json": `{"pr": null, "handoff": {"summary": "Read the code.", "db_changes": [], "operator_actions": []}}`},
+	"publication": {
+		"publish/publication.json": `{"source": {"kind": "plan", "path": "p.md", "sha256": "x"}, "binding": null, "items": [
+			{"item_id": "api", "repo": "o/r", "marker": "<!-- factory-item: a/api -->", "title": "Build the API", "body": "", "labels": [], "milestone": null, "depends_on": []},
+			{"item_id": "release-p", "repo": "o/r", "marker": "<!-- factory-item: a/release-p -->", "title": "Verify release readiness", "body": "", "labels": ["release"], "milestone": null, "depends_on": []}]}`,
+		"publish/ledger.json": `{"partial": false, "warnings": [], "items": [
+			{"item_id": "api", "marker": "<!-- factory-item: a/api -->", "status": "created", "url": "https://github.com/o/r/issues/5", "missing": []},
+			{"item_id": "release-p", "marker": "<!-- factory-item: a/release-p -->", "status": "created", "url": "https://github.com/o/r/issues/6", "missing": []}]}`,
+	},
+	"approval": {}, // written by approvalFiles, whose sha256 must match
+}
+
+// approvalFiles writes a run's contracts approval of a manifest listing one
+// document into dir.
+func approvalFiles(t *testing.T, dir string) {
+	t.Helper()
+	manifest := `{"feature_slug": "contracts", "brief": {"path": "docs/adr/ADR-001.md", "sha256": "b"},
+		"docs": [{"role": "adr_dir", "path": "docs/adr/ADR-001.md", "section": null, "sha256": "b", "git_sha": "c", "changed": true}],
+		"base_git_sha": "d", "created_at": "2026-12-24T00:00:00Z"}`
+	approval, err := json.Marshal(contract.Approval{Gate: contract.Gate, Artifact: "m.json", SHA256: contract.SHA256([]byte(manifest)), Decision: "approve",
+		DecidedAt: "2026-12-24T00:00:00Z", Choice: json.RawMessage("null")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, dir, map[string]string{contract.ManifestFile: manifest, filepath.ToSlash(contract.RunApproval): string(approval)})
+}
+
+// #190: no completed run of any shipped workflow offers Open output and then
+// shows an empty page. Whatever it left in its folder, its next step offers
+// Open output only when the Output tab has something to show, and each kind
+// of output it can leave is shown.
+func TestCompletedRunOffersOutputOnlyWithOne(t *testing.T) {
+	t.Parallel()
+	for _, workflow := range shippedWorkflows(t) {
+		for kind, files := range outputFiles {
+			dir := t.TempDir()
+			writeFiles(t, dir, files)
+			if kind == "approval" {
+				approvalFiles(t, dir)
+			}
+			info := runs.Info{Workflow: workflow, Status: runs.Completed, Dir: dir, Actions: []string{runs.ActionRerun, runs.ActionDelete}}
+			f := rowFacts(info)
+			n := nextStepOf(info, f)
+			offers := n.Main != nil && n.Main.ID == mainOutput
+			if offers && !f.hasOutput() {
+				t.Errorf("%s with %s: offers Open output with nothing to show", workflow, kind)
+			}
+			if got, want := f.hasOutput(), kind != "none"; got != want {
+				t.Errorf("%s with %s: has output %v, want %v", workflow, kind, got, want)
+			}
+			if kind != "none" && n.Main == nil {
+				t.Errorf("%s with %s: next step %+v offers nothing", workflow, kind, n)
+			}
+		}
+	}
+}
+
+// #190: a completed publication says what it published and names the issues
+// left to the operator, such as the release-readiness one; a run that
+// approved contract documents says how many.
+func TestCompletedRunSaysWhatItProduced(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFiles(t, dir, outputFiles["publication"])
+	info := runs.Info{Workflow: "plan-to-issues", Status: runs.Completed, Dir: dir, Actions: []string{runs.ActionRerun, runs.ActionDelete}}
+	n := nextStepOf(info, rowFacts(info))
+	if n.Headline != "Done. 2 issues are published" {
+		t.Errorf("headline %q", n.Headline)
+	}
+	if want := "2 issues are on GitHub. Yours to do: #6 Verify release readiness."; n.Line != want {
+		t.Errorf("line %q, want %q", n.Line, want)
+	}
+	if strings.Contains(n.Line, "Nothing is left") {
+		t.Errorf("line %q says nothing is left", n.Line)
+	}
+
+	dir = t.TempDir()
+	approvalFiles(t, dir)
+	info = runs.Info{Workflow: approveContracts, Status: runs.Completed, Dir: dir, Actions: []string{runs.ActionRerun, runs.ActionDelete}}
+	f := rowFacts(info)
+	if n := nextStepOf(info, f); n.Headline != "Done. 1 document is approved" || n.Main == nil || n.Main.ID != mainOutput {
+		t.Errorf("approve-contracts: next step %+v", n)
+	}
+	if len(f.approvedDocs) != 1 || f.approvedDocs[0].Path != "docs/adr/ADR-001.md" {
+		t.Errorf("approved %+v", f.approvedDocs)
+	}
+}
+
+// #190: a run that stopped after publishing some issues shows them, and says
+// which are still missing, in status as on the Output tab.
+func TestStatusShowsPartialPublication(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	files := map[string]string{
+		"publish/publication.json": outputFiles["publication"]["publish/publication.json"],
+		"publish/ledger.json": `{"partial": true, "warnings": ["GitHub rate limit: resume to go on"], "items": [
+			{"item_id": "api", "marker": "<!-- factory-item: a/api -->", "status": "created", "url": "https://github.com/o/r/issues/5", "missing": []}]}`,
+		"publish/structure.json": `{"created": ["label \"release\" in o/r"]}`,
+	}
+	writeFiles(t, dir, files)
+	info := runs.Info{ID: "r1", Workflow: "plan-to-issues", Status: runs.Failed, Dir: dir}
+	o := outputOf(info)
+	if o.publication == nil {
+		t.Fatal("no publication read")
+	}
+	var out strings.Builder
+	a := &app{out: &out}
+	a.printOutput(runView{Info: info, Publication: o.publication})
+	for _, want := range []string{
+		"published: 1 created, 0 reused, 0 failed, 1 pending",
+		"issue created  https://github.com/o/r/issues/5 Build the API",
+		"still missing: release-p Verify release readiness",
+		`created in o/r: labels "release"`,
+		"warning: GitHub rate limit: resume to go on",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("status lacks %q:\n%s", want, out.String())
+		}
+	}
+	if got := len(o.publication.Missing()); got != 1 {
+		t.Errorf("%d missing, want 1", got)
+	}
+}

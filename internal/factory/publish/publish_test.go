@@ -1142,9 +1142,21 @@ func TestPlace(t *testing.T) {
 	for _, n := range []string{"102", "103"} {
 		f.gh.On(t, "project item-add 3 --owner o --url https://github.com/o/r/issues/"+n+" ", ghtest.Reply{Stdout: `{"id":"I` + n + `"}`})
 	}
-	f.gh.On(t, "project view 3 --owner o", ghtest.Reply{Stdout: `{"id":"P1"}`})
+	f.gh.On(t, "project view 3 --owner o", ghtest.Reply{Stdout: `{"id":"P1","url":"https://github.com/users/o/projects/3"}`})
 	f.gh.On(t, "project field-list 3 --owner o", ghtest.Reply{Stdout: `{"fields":[{"id":"F1","name":"Status","options":[{"id":"O1","name":"Backlog"}]}]}`})
 	got := f.ok(t, PlaceName)
+	// #190: what the Output tab shows of it, from the run folder.
+	res, ok, err := ReadResult(f.runDir)
+	if err != nil || !ok {
+		t.Fatalf("ReadResult: ok %v, %v", ok, err)
+	}
+	wantProject := Placement{Owner: "o", Number: 3, URL: "https://github.com/users/o/projects/3", Status: "Backlog", Added: 2, StatusSet: 2}
+	if res.Project == nil || *res.Project != wantProject || res.Placed != "placed" {
+		t.Errorf("project %+v, placed %q; want %+v", res.Project, res.Placed, wantProject)
+	}
+	if res.Created != 3 || len(res.Issues) != 3 || res.Issues[0].Number != 101 || res.Issues[0].URL != "https://github.com/o/r/issues/101" || res.Issues[0].Title == "" {
+		t.Errorf("issues %+v; want the three created, each with its number, link and title", res.Issues)
+	}
 	if got["added"] != "2" || got["status_set"] != "2" || got["result"] != "placed" {
 		t.Errorf("captures = %v; want two added and their Status set", got)
 	}

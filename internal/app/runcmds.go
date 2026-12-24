@@ -20,6 +20,7 @@ import (
 	engine "prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/journeys"
 	"prodcaptain/internal/profile"
@@ -620,6 +621,11 @@ type runView struct {
 	Pins     profile.Pins      `json:"pins"`
 	Snapshot map[string]string `json:"snapshot"`
 	Summary  *review.Summary   `json:"summary,omitempty"`
+	// Publication is what the run published on GitHub, and Approved the
+	// contract documents it approved at its gate, from the files of its
+	// folder (#190).
+	Publication *publish.Result `json:"publication,omitempty"`
+	Approved    []approvedDoc   `json:"approved,omitempty"`
 }
 
 func (a *app) showRun(info runs.Info, dir string) (runView, error) {
@@ -646,6 +652,11 @@ func (a *app) showRun(info runs.Info, dir string) (runView, error) {
 	}
 	a.text("  snapshot: %d files, listed in %s", len(manifest.Files), dir+"/snapshot/"+runs.ManifestFile)
 	view := runView{Info: info, Pins: pins, Snapshot: manifest.Files}
+	out := outputOf(info)
+	view.Publication, view.Approved = out.publication, out.approved
+	if home, err := a.home(); err == nil {
+		withProject(view.Publication, home, info.Project)
+	}
 	contracts := a.runContracts(info)
 	if contracts != nil && info.Status == runs.Completed {
 		// The last onboarding screen's contract list, in the CLI (#182).
@@ -674,6 +685,7 @@ func (a *app) showRun(info runs.Info, dir string) (runView, error) {
 			}
 		}
 	}
+	a.printOutput(view)
 	summary, err := review.Read(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return view, nil

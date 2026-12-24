@@ -11,7 +11,7 @@ import type { Node, NodeChange, NodeProps } from '@xyflow/react';
 import { place } from './layout';
 import { FormPanel, FormPark } from './Form';
 import { ConfirmDialog, contractsMain, GatedButton, NextStepBar, ParamsForm, Send, startThere, StatusPill, usePending } from './parts';
-import type { Action, GateView, GraphNode, MainAction, NextAction, RunContract, RunView } from './protocol';
+import type { Action, GateView, GraphNode, MainAction, Publication, PublishedIssue, RunContract, RunView } from './protocol';
 import type { Host } from './App';
 
 /** The tabs of the right-hand side, and Steps, which is a tab when the panel is narrow. */
@@ -62,8 +62,25 @@ export function Run({ view, send: post, host, narrow }: { view: RunView; send: S
     }
   };
   const tabs: Tab[] = narrow ? ['steps', 'step', 'output', 'variables'] : ['step', 'output', 'variables'];
+  // Go to current step: the step the run is at, followed as the run moves
+  // on, on This step; in a narrow panel the Steps tab stays, with its card in
+  // view (issue 190).
+  const follow = () => {
+    setPicked(undefined);
+    if (!narrow) {
+      setTab('step');
+    }
+  };
   const canvas = (
-    <Steps view={view} selected={selected} current={current} onSelect={(id) => setPicked(id ?? null)} onShow={() => setTab('step')} />
+    <Steps
+      view={view}
+      selected={selected}
+      current={current}
+      ended={ENDED.includes(view.display_status)}
+      onSelect={(id) => setPicked(id ?? null)}
+      onShow={() => setTab('step')}
+      onFollow={follow}
+    />
   );
   return (
     <div className="run-screen" data-display={view.display_status}>
@@ -110,7 +127,7 @@ export function Run({ view, send: post, host, narrow }: { view: RunView; send: S
                 <p className="quiet">Pick a step to see it here.</p>
               )
             ) : null}
-            {shown === 'output' ? <Output summary={view.summary} next={view.next_actions} contracts={view.contracts} host={host} send={send} /> : null}
+            {shown === 'output' ? <Output view={view} host={host} send={send} /> : null}
             {shown === 'variables' ? <Variables view={view} /> : null}
           </div>
         </section>
@@ -286,8 +303,19 @@ export function RunControls({ view, pending, send }: { view: RunView; pending: b
 type StepNode = Node<{ node: GraphNode; container: boolean }, 'step'>;
 const NODE_TYPES = { step: Step };
 
+type StepsProps = {
+  view: RunView;
+  selected?: string;
+  current?: string;
+  /** The run has ended: there is no current step to go to. */
+  ended: boolean;
+  onSelect: (id: string | undefined) => void;
+  onShow: () => void;
+  onFollow: () => void;
+};
+
 /** The steps, top to bottom, with Go to current step. */
-function Steps(props: { view: RunView; selected?: string; current?: string; onSelect: (id: string | undefined) => void; onShow: () => void }) {
+function Steps(props: StepsProps) {
   return (
     <ReactFlowProvider>
       <StepsCanvas {...props} />
@@ -295,9 +323,18 @@ function Steps(props: { view: RunView; selected?: string; current?: string; onSe
   );
 }
 
-function StepsCanvas({ view, selected, current, onSelect, onShow }: { view: RunView; selected?: string; current?: string; onSelect: (id: string | undefined) => void; onShow: () => void }) {
+/** The card of the step id on the canvas in box. */
+function cardIn(box: HTMLElement | null, id: string): Element | null | undefined {
+  return box?.querySelector(`.react-flow__node[data-id="${id.replace(/["\\]/g, '\\$&')}"]`);
+}
+
+function StepsCanvas({ view, selected, current, ended, onSelect, onShow, onFollow }: StepsProps) {
   const { nodes: steps, edges: links } = view.graph;
   const flow = useReactFlow();
+  const box = useRef<HTMLDivElement>(null);
+  // The canvas follows the step the run is at until the operator moves the
+  // canvas or picks another step; Go to current step follows it again.
+  const [following, setFollowing] = useState(true);
   // The graph's shape stays the same through a run, so its layout does too.
   const shape = JSON.stringify([steps.map((n) => [n.id, n.parent]), links]);
   const boxes = useMemo(() => place(view.graph), [shape]);
@@ -321,6 +358,7 @@ function StepsCanvas({ view, selected, current, onSelect, onShow }: { view: RunV
     const picks = changes.filter((c) => c.type === 'select');
     const picked = picks.find((c) => c.selected);
     if (picked) {
+      setFollowing(picked.id === current);
       onSelect(picked.id);
       onShow();
     } else if (picks.some((c) => c.id === selected)) {
@@ -329,26 +367,50 @@ function StepsCanvas({ view, selected, current, onSelect, onShow }: { view: RunV
   };
   // It opens on the step the run is at; Fit view shows them all.
   const at = current ? [{ id: current }] : undefined;
-  const goToCurrent = () => {
-    onSelect(current);
-    if (current) {
-      void flow.fitView({ nodes: [{ id: current }], maxZoom: 1, duration: 200 });
+  const centre = (id: string) => flow.fitView({ nodes: [{ id }], maxZoom: 1, duration: 200 });
+  // As the run moves on, the canvas goes with it, while it follows.
+  const seen = useRef(current);
+  useEffect(() => {
+    if (current === seen.current) {
+      return;
     }
+    seen.current = current;
+    if (following && current && !ended) {
+      void centre(current);
+    }
+  }, [current]);
+  const goToCurrent = async () => {
+    setFollowing(true);
+    onFollow();
+    if (!current) {
+      return;
+    }
+    await centre(current);
+    // The card in view, also when the canvas is taller than the panel.
+    cardIn(box.current, current)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   };
   return (
     <>
       <div className="steps-head">
         <h2>Steps</h2>
-        <button className="go-current" disabled={!current} onClick={goToCurrent}>
-          Go to current step
-        </button>
+        {ended ? null : (
+          <button className="go-current" disabled={!current} onClick={() => void goToCurrent()}>
+            Go to current step
+          </button>
+        )}
       </div>
-      <div className="canvas">
+      <div className="canvas" ref={box}>
         <ReactFlow
           nodes={nodes}
           edges={edges}
           nodeTypes={NODE_TYPES}
           onNodesChange={onNodesChange}
+          onMoveStart={(event) => {
+            // Only the operator's own move: a fit the screen makes has no event.
+            if (event) {
+              setFollowing(false);
+            }
+          }}
           nodesDraggable={false}
           nodesConnectable={false}
           deleteKeyCode={null}
@@ -597,24 +659,27 @@ function GatePanel(props: { runId: string; gate: GateView; main?: MainAction; pe
   );
 }
 
-/** What the run's skill produced, from the run's summary (J10.3). */
-function Output({
-  summary,
-  next,
-  contracts,
-  host,
-  send,
-}: {
-  summary: RunView['summary'];
-  next?: NextAction[];
-  contracts?: RunContract[];
-  host: Host;
-  send: Send;
-}) {
+/** The run display statuses that can produce no more output. */
+const ENDED = ['completed', 'abandoned'];
+
+/**
+ * What the run produced (J10.3): its pull request, its skill's handoff or
+ * answer, what it published on GitHub, the contract documents it approved,
+ * the run its approval continued, a setup run's contracts and next actions.
+ * Go says whether there is any (issue 190); "no output yet" only while the run
+ * can still produce some.
+ */
+function Output({ view, host, send }: { view: RunView; host: Host; send: Send }) {
+  const { summary, next_actions: next, contracts, publication, approved, continued } = view;
   const { handoff, answer, pr } = summary ?? {};
   const navigate = host.navigate;
-  if (!handoff && !answer && !pr && !next?.length && !contracts) {
-    return <p className="quiet run-output-empty">The run has no output yet.</p>;
+  const has = view.has_output ?? !!(handoff || answer || pr || next?.length || contracts || publication || approved || continued);
+  if (!has) {
+    return ENDED.includes(view.display_status) ? (
+      <p className="quiet run-output-empty">This run produced no output.</p>
+    ) : (
+      <p className="quiet run-output-empty">The run has no output yet.</p>
+    );
   }
   const list = (title: string, items: string[] | undefined) =>
     items && items.length > 0 ? (
@@ -640,6 +705,29 @@ function Output({
           </p>
           <pre>{JSON.stringify(answer.document, null, 2)}</pre>
         </>
+      ) : null}
+      {publication ? <Published publication={publication} ended={ENDED.includes(view.display_status)} /> : null}
+      {approved ? (
+        <>
+          <h3>Approved documents</h3>
+          <ul className="approved-docs">
+            {approved.map((d) => (
+              <li key={d.path} data-path={d.path}>
+                <strong className="mono">{d.path}</strong> <span className="quiet">{d.role}</span> <span className="pill">{d.changed ? 'Changed' : 'Unchanged'}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {continued ? (
+        <p className="continued" data-continued={continued.continued}>
+          {continued.line}{' '}
+          {continued.for ? (
+            <button className="open-continued" onClick={() => navigate({ screen: 'run', runId: continued.for })}>
+              Open run {continued.for}
+            </button>
+          ) : null}
+        </p>
       ) : null}
       {contracts ? <RunContracts contracts={contracts} /> : null}
       {next?.length ? (
@@ -670,6 +758,112 @@ function Output({
               </li>
             ))}
           </ul>
+        </>
+      ) : null}
+    </section>
+  );
+}
+
+/** Each issue status in plain words. */
+const ISSUE_STATES: Record<string, string> = { created: 'Created', reused: 'Reused', failed: 'Failed', pending: 'Not published' };
+
+/** "1 issue" or "n issues". */
+const issues = (n: number) => (n === 1 ? '1 issue' : `${n} issues`);
+
+/**
+ * What a run published (issue 190): how many issues were created, reused or
+ * failed, each with its number, title and link; the ones still missing; the
+ * GitHub Project they are in and the Status they were given; what was created
+ * on GitHub, by repository; any warning; and what is left to the operator.
+ */
+function Published({ publication: p, ended }: { publication: Publication; ended: boolean }) {
+  const done = p.issues.filter((i) => i.status === 'created' || i.status === 'reused');
+  const missing = p.issues.filter((i) => i.status !== 'created' && i.status !== 'reused');
+  const mine = p.issues.filter((i) => i.operator);
+  const counts = [`${p.created} created`, `${p.reused} reused`];
+  if (p.failed > 0) {
+    counts.push(`${p.failed} failed`);
+  }
+  if (p.pending > 0) {
+    counts.push(`${p.pending} not published`);
+  }
+  const row = (i: PublishedIssue) => (
+    <li key={i.item_id} data-item={i.item_id} data-status={i.status}>
+      {i.url ? <a href={i.url}>{i.number ? `#${i.number}` : i.url}</a> : <span className="mono">{i.item_id}</span>} <span>{i.title}</span>{' '}
+      <span className="pill">{ISSUE_STATES[i.status] ?? i.status}</span>
+      {i.operator ? <span className="pill yours"> Yours to do</span> : null} <span className="quiet">{i.repo}</span>
+    </li>
+  );
+  return (
+    <section className="publication" aria-label="Published on GitHub">
+      <h3>Issues</h3>
+      {p.issues.length === 0 ? (
+        <p className="quiet">No issue was drafted yet.</p>
+      ) : (
+        <>
+          <p className="publication-counts">
+            {issues(done.length)} on GitHub: {counts.join(', ')}.
+          </p>
+          <ul className="published-issues">{done.map(row)}</ul>
+        </>
+      )}
+      {missing.length > 0 ? (
+        <>
+          <h3>Still missing</h3>
+          <p className="quiet">
+            {issues(missing.length)} {missing.length === 1 ? 'is' : 'are'} not on GitHub.
+            {ended ? '' : ' Resume the run once the cause is fixed: it publishes only what is missing.'}
+          </p>
+          <ul className="missing-issues">{missing.map(row)}</ul>
+        </>
+      ) : null}
+      <h3>GitHub Project</h3>
+      {p.project ? (
+        <p className="publication-project">
+          {p.project.url ? <a href={p.project.url}>{`Project ${p.project.number} of ${p.project.owner}`}</a> : `Project ${p.project.number} of ${p.project.owner}`}
+          , with the Status <strong>{p.project.status}</strong>.
+        </p>
+      ) : p.placed === 'skipped' ? (
+        <p className="quiet publication-project">None: the profile names no GitHub Project.</p>
+      ) : p.kind === 'feature-brief' ? (
+        // The direct path publishes one issue, and places none (J2.4).
+        <p className="quiet publication-project">None: this path doesn&apos;t place its issue in a Project.</p>
+      ) : (
+        <p className="quiet publication-project">The issues are not placed in a Project yet.</p>
+      )}
+      <h3>Set up on GitHub</h3>
+      {p.setup.length === 0 ? (
+        <p className="quiet publication-setup">Nothing: every label, milestone and Status option was there already.</p>
+      ) : (
+        <ul className="publication-setup">
+          {p.setup.map((s) => (
+            <li key={s.where} data-where={s.where}>
+              <strong>{s.where}</strong>
+              {(
+                [
+                  ['Labels', s.labels],
+                  ['Milestones', s.milestones],
+                  ['Status options', s.status_options],
+                ] as [string, string[]][]
+              ).map(([name, items]) => (items.length > 0 ? <span key={name}>{` ${name}: ${items.join(', ')}.`}</span> : null))}
+            </li>
+          ))}
+        </ul>
+      )}
+      {p.warnings.length > 0 ? (
+        <>
+          <h3>Warnings</h3>
+          <ul className="bullets publication-warnings">
+            {p.warnings.map((w, i) => (
+              <li key={i}>{w}</li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {mine.length > 0 ? (
+        <>
+          <h3>For you to do</h3>
+          <ul className="published-yours">{mine.map(row)}</ul>
         </>
       ) : null}
     </section>

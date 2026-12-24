@@ -410,6 +410,40 @@ export interface RunView {
     handoff?: { summary: string; db_changes?: string[]; operator_actions?: string[] };
     answer?: { path: string; document: unknown };
   };
+  /** What the run published on GitHub, from its run folder (issue 190). */
+  publication?: Publication;
+  /** The contract documents the run approved at its contracts gate (issue 190). */
+  approved?: { path: string; role: string; changed: boolean }[];
+  /** Whether the Output tab has something to show; a completed run without any doesn't offer Open output (issue 190). */
+  has_output?: boolean;
+}
+
+/** What a run published: its issues, the Project, and what it created on GitHub (issue 190). */
+export interface Publication {
+  kind?: string;
+  issues: PublishedIssue[];
+  created: number;
+  reused: number;
+  failed: number;
+  pending: number;
+  project?: { owner: string; number: number; url?: string; status: string };
+  /** publish.place's result: placed, skipped without a Project, or absent before it ran. */
+  placed?: string;
+  setup: { where: string; labels: string[]; milestones: string[]; status_options: string[] }[];
+  warnings: string[];
+}
+
+export interface PublishedIssue {
+  item_id: string;
+  repo: string;
+  title: string;
+  /** created, reused, failed or pending. */
+  status: string;
+  url?: string;
+  number?: number;
+  /** Only the operator does it, as the release-readiness issue. */
+  operator: boolean;
+  missing: string[];
 }
 
 /** `prodcaptain config get --json`. */

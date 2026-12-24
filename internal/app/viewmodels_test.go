@@ -230,6 +230,68 @@ func newViewWorld(t *testing.T) *viewWorld {
 	return w
 }
 
+// publishedRun creates a completed plan-to-issues run with the files its
+// publication leaves (#190): two issues created and the release-readiness
+// one reused, placed in Project 3 of example, after labels in two
+// repositories and the Status option were created. It returns its folder.
+func (w *viewWorld) publishedRun(t *testing.T) string {
+	t.Helper()
+	bfHome := filepath.Join(w.vars["HOME"], ".prodcaptain")
+	a := &app{out: io.Discard, errOut: io.Discard, env: w.env(w.repo)}
+	spec, err := a.runSpec(bfHome, "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Prerequisites, spec.Version, spec.Commit = nil, "v0.0.0-fixture", ""
+	spec.Workflow = "plan-to-issues"
+	spec.Params = map[string]string{"plan": "docs/plans/p.md", "review": "docs/plans/p.review.md", "approved_manifest": "docs/plans/p.contracts.json"}
+	dir, r, err := runs.Create(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.ids["published"] = r.ID
+	item := func(id, repo, title string, labels ...string) map[string]any {
+		return map[string]any{"item_id": id, "repo": repo, "marker": "<!-- factory-item: abc1234/" + id + " -->", "title": title, "body": "",
+			"labels": labels, "milestone": nil, "depends_on": []any{}}
+	}
+	entry := func(id, status, url string) map[string]any {
+		return map[string]any{"item_id": id, "marker": "<!-- factory-item: abc1234/" + id + " -->", "status": status, "url": url, "missing": []any{}}
+	}
+	files := map[string]any{
+		"publication.json": map[string]any{"source": map[string]any{"kind": "plan", "path": "docs/plans/p.md", "sha256": strings.Repeat("5", 64)}, "binding": nil,
+			"items": []any{
+				item("api", "example/sample", "Build the API", "feature"),
+				item("design-review", "example/sample-design", "Review the design", "docs"),
+				item("release-p", "example/sample", "Verify release readiness for p", "release"),
+			}},
+		"ledger.json": map[string]any{"partial": false, "warnings": []any{},
+			"items": []any{
+				entry("api", "created", "https://github.com/example/sample/issues/10"),
+				entry("design-review", "created", "https://github.com/example/sample-design/issues/4"),
+				entry("release-p", "reused", "https://github.com/example/sample/issues/9"),
+			}},
+		"structure.json": map[string]any{"created": []any{`label "release" in example/sample`, `label "feature" in example/sample`,
+			`label "docs" in example/sample-design`, `milestone "Phase 1" in example/sample-design`, `Status option "Backlog" in Project 3 of example`}},
+		"placement.json": map[string]any{"owner": "example", "number": 3, "url": "https://github.com/users/example/projects/3", "status": "Backlog", "added": 3, "status_set": 3},
+	}
+	for name, v := range files {
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFiles(t, filepath.Join(dir, "publish"), map[string]string{name: string(data)})
+	}
+	state := model.RunState{RunID: r.ID, WorkflowFile: filepath.Join(dir, stateio.SnapshotDir, filepath.FromSlash(r.WorkflowFile)),
+		WorkflowName: r.Workflow, CurrentStep: model.CurrentStep{Nested: &model.NestedStepState{StepID: "place"}}, Params: r.Params, Completed: true}
+	if err := stateio.WriteState(&state, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status = model.StatusCompleted }); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // setupRun creates the named New project run under the project id in
 // worktree, as a run started there before profile.init, and stops it at its
 // prerequisites step: parked, or failed with the reason.
@@ -586,6 +648,13 @@ func TestViewModelFixtures(t *testing.T) {
 	for n := 1; n <= journeyQuestions; n++ {
 		setJourneyState(t, n, w.journeysDir, w.journeys)
 		record(fmt.Sprintf("status-journeys-%d", n), w.repo, "status", w.ids["journeys"], "--graph")
+	}
+	// A completed plan-to-issues run, with what it published (#190). Its
+	// folder goes once it is recorded, so the other reads don't list it.
+	published := w.publishedRun(t)
+	record("status-published", w.repo, "status", w.ids["published"], "--graph")
+	if err := os.RemoveAll(published); err != nil {
+		t.Fatal(err)
 	}
 	record("runs", w.repo, "runs")
 	// Home on the content ProdCaptain ships, whose skills run-skill offers, with

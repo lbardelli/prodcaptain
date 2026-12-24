@@ -1427,17 +1427,13 @@
     "next_step": {
       "headline": "Done",
       "line": "Nothing is left for you to do.",
-      "tone": "done",
-      "main": {
-        "id": "output",
-        "label": "Open output",
-        "short": "Output"
-      }
+      "tone": "done"
     },
     "unavailable": {
       "abandon": "The run has already ended.",
       "resume": "An ended run can't resume. Re-run it instead.",
       "stop": "The run has ended: there is nothing to stop."
-    }
+    },
+    "has_output": false
   }
 }

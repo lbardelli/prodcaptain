@@ -250,6 +250,104 @@ describe('the Run screen against a real run', function () {
     await shows(id, 'abandoned');
   });
 
+  /**
+   * Sizes VS Code's window so the panel's page is width by height pixels, or
+   * back to its own size without them.
+   */
+  async function panelSize(width?: number, height?: number): Promise<void> {
+    const top = browser.contexts().flatMap((c) => c.pages()).find((p) => p.frames().includes(page))!;
+    const cdp = await top.context().newCDPSession(top);
+    try {
+      await cdp.send('Emulation.clearDeviceMetricsOverride');
+      if (width === undefined || height === undefined) {
+        return;
+      }
+      // What VS Code draws around the panel stays; the panel takes the rest.
+      for (let i = 0; i < 3; i++) {
+        const [w, h] = await page.evaluate(() => [innerWidth, innerHeight]);
+        const [ow, oh] = await top.evaluate(() => [innerWidth, innerHeight]);
+        if (w === width && h === height) {
+          return;
+        }
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: ow + width - w, height: oh + height - h, deviceScaleFactor: 0, mobile: false });
+        await until(async () => (await page.evaluate(() => [innerWidth, innerHeight])).join() !== [w, h].join(), 5000, 'the panel to resize').catch(() => undefined);
+      }
+    } finally {
+      await cdp.detach();
+    }
+  }
+
+  /** Where the card of step is: wholly inside the panel and the canvas, and how far its centre is from the canvas's. */
+  function cardPlace(step: string): Promise<{ visible: boolean; off: number }> {
+    return page.evaluate((id) => {
+      const card = document.querySelector(`.react-flow__node[data-id="${id}"]`)!.getBoundingClientRect();
+      const canvas = document.querySelector('.canvas')!.getBoundingClientRect();
+      const inside = (r: DOMRect, b: { left: number; top: number; right: number; bottom: number }) =>
+        r.left >= b.left - 0.5 && r.top >= b.top - 0.5 && r.right <= b.right + 0.5 && r.bottom <= b.bottom + 0.5;
+      const visible = inside(card, { left: 0, top: 0, right: innerWidth, bottom: innerHeight }) && inside(card, canvas);
+      const off = Math.hypot(card.x + card.width / 2 - (canvas.x + canvas.width / 2), card.y + card.height / 2 - (canvas.y + canvas.height / 2));
+      return { visible, off };
+    }, step);
+  }
+
+  /** Drags the canvas from the top left of its visible part, as the operator moves it. */
+  async function moveCanvas(): Promise<void> {
+    const [x, y] = await page.evaluate(() => {
+      const c = document.querySelector('.canvas')!.getBoundingClientRect();
+      return [Math.max(c.left, 0) + 8, Math.max(c.top, 0) + 8];
+    });
+    const frame = (await (await page.frameElement()).boundingBox())!;
+    const mouse = page.page().mouse;
+    await mouse.move(frame.x + x, frame.y + y);
+    await mouse.down();
+    await mouse.move(frame.x + x + 120, frame.y + y + 120, { steps: 8 });
+    await mouse.up();
+    await until(async () => (await cardPlace(DRAFT)).off > 50, 5000, 'the canvas to move away');
+  }
+
+  it('goToCurrent: Go to current step opens This step on the step, its card in view, and the canvas follows the run (issue 190)', async () => {
+    const id = await launch();
+    try {
+      // The screen opened as the run started; the canvas went with it to the agent's step.
+      await until(async () => (await cardPlace(DRAFT)).off < 2, 10000, 'the canvas to follow the run to its step');
+
+      // From the Output tab, in a panel 300 px high, then in a narrow one.
+      for (const [width, height, narrow] of [
+        [1000, 300, false],
+        [480, 300, true],
+        [480, 700, true],
+        [1000, 700, false],
+      ] as const) {
+        await panelSize(width, height);
+        await until(async () => (await page.locator('main.narrow').count()) === (narrow ? 1 : 0), 10000, `the panel at ${width}×${height}`);
+        assert.deepEqual(await page.evaluate(() => [innerWidth, innerHeight]), [width, height], 'the panel took the size');
+        await page.locator(`[role="tab"]:text-is("${narrow ? 'Steps' : 'Output'}")`).click();
+        await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
+        // Moved away, as the operator does.
+        await moveCanvas();
+        await page.locator('button.go-current').click();
+        if (!narrow) {
+          await until(async () => (await page.locator('[role="tab"][aria-selected="true"]').textContent()) === 'This step', 5000, 'This step to open');
+          assert.equal(await page.locator('.this-step').getAttribute('data-node'), DRAFT);
+        }
+        await until(async () => (await cardPlace(DRAFT)).visible, 5000, `the card in view at ${width}×${height}`);
+      }
+
+      // Moved away, the canvas stays where the operator put it while the run changes.
+      await moveCanvas();
+      const before = await page.locator('.react-flow__viewport').getAttribute('style');
+      await click('controls', 'stop');
+      await shows(id, 'stopped');
+      assert.equal(await page.locator('.react-flow__viewport').getAttribute('style'), before, 'the canvas stayed where the operator moved it');
+      assert.equal(await page.locator('button.go-current').count(), 1, 'a stopped run still offers it');
+      await click('controls', 'abandon');
+      await shows(id, 'abandoned');
+      assert.equal(await page.locator('button.go-current').count(), 0, 'an abandoned run has no current step');
+    } finally {
+      await panelSize();
+    }
+  });
+
   it('survivesWatchRestart: the run and the canvas go on after watch is killed', async () => {
     const id = await launch();
     const driver = (await status(id)) as RunView & { pid: number };
@@ -265,6 +363,7 @@ describe('the Run screen against a real run', function () {
       await shows(id, 'completed');
       await page.locator('[role="tab"]:text-is("Output")').click();
       assert.match((await page.locator('.run-output').textContent()) ?? '', /Read the code\./);
+      assert.equal(await page.locator('button.go-current').count(), 0, 'a completed run has no current step to go to');
       assert.equal(await page.locator(`.step[data-step="${DRAFT}"] .step-status`).textContent(), '✓ Done');
     } finally {
       rmSync(join(work, 'finish'));
