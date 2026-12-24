@@ -726,6 +726,11 @@ describe('extension against a real prodcaptain', function () {
       await state.update('prodcaptain.pendingStart', { worktree: here, route: { screen: 'contracts' }, at: Date.now() });
       assert.equal(await a.openPending(), true);
       assert.deepEqual(a.panel.current, { screen: 'contracts' });
+      // For the run whose review opened it, which its main action then reviews (R5-1).
+      const forRun = { screen: 'contracts', for: '20261224-000000-abcdef' };
+      await state.update('prodcaptain.pendingStart', { worktree: here, route: forRun, at: Date.now() });
+      assert.equal(await a.openPending(), true);
+      assert.deepEqual(a.panel.current, forRun);
     } finally {
       await state.update('prodcaptain.pendingStart', undefined);
     }

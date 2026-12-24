@@ -17,13 +17,16 @@ export type Screen = (typeof SCREENS)[number];
  * journeys screen shows the journeys, or, with a run, that journey-builder
  * run's question beside its journey graph, or that approve-contracts run's
  * contracts gate (J9.7). The contracts screen shows the contract documents,
- * or, with a run, that approve-contracts run's gate (J11.1, J11.2). Start a
+ * or, with a run, that approve-contracts run's gate (J11.1, J11.2); for a
+ * run of another project blocked on them, its main action is the review
+ * that continues that run (J11.3, issue 182). Start a
  * run may name the workflow it opens on, and the values its form is
  * prefilled with, as a run's hand-off gives them (J1b.8).
  */
 export interface Route {
   screen: Screen;
   runId?: string;
+  for?: string;
   workflow?: string;
   values?: Record<string, string>;
 }
@@ -118,10 +121,10 @@ function runIdOf(v: unknown): string {
 
 /**
  * What an opened project shows first (issue 182): Start a run on a workflow,
- * prefilled, or its Contracts screen, where a review that continues a run of
- * this project starts.
+ * prefilled, or its Contracts screen, whose main action is then the review
+ * that continues the run it is for, a run of the project that opened it.
  */
-export type StartRoute = { screen: 'start'; workflow: string; values?: Record<string, string> } | { screen: 'contracts' };
+export type StartRoute = { screen: 'start'; workflow: string; values?: Record<string, string> } | { screen: 'contracts'; for?: string };
 
 /** Whether route is one an opened project may show first (StartRoute). */
 export function isStartRoute(route: Route): route is StartRoute {
@@ -134,6 +137,9 @@ export function parseRoute(v: unknown): Route {
     throw new Refusal(`a route names one of the screens ${SCREENS.join(', ')}`);
   }
   const screen = v.screen as Screen;
+  if (v.for !== undefined && (screen !== 'contracts' || v.runId !== undefined)) {
+    throw new Refusal('only the Contracts screen, without a run, is for a run waiting for its documents');
+  }
   if (screen === 'start') {
     if (v.workflow === undefined) {
       if (v.values !== undefined) {
@@ -145,6 +151,9 @@ export function parseRoute(v: unknown): Route {
       throw new Refusal('Start a run names a workflow by its name');
     }
     return v.values === undefined ? { screen, workflow: v.workflow } : { screen, workflow: v.workflow, values: routeValues(v.values) };
+  }
+  if (v.for !== undefined) {
+    return { screen, for: runIdOf(v.for) };
   }
   if ((screen === 'journeys' || screen === 'contracts') && v.runId === undefined) {
     return { screen };
@@ -253,7 +262,10 @@ export function snapshotRequest(route: Route): Request {
     case 'journeys':
       return route.runId === undefined ? request('home') : request('status-graph', { run: route.runId });
     case 'contracts':
-      return route.runId === undefined ? request('contracts') : request('status-graph', { run: route.runId });
+      if (route.runId !== undefined) {
+        return request('status-graph', { run: route.runId });
+      }
+      return route.for === undefined ? request('contracts') : request('contracts-for', { run: route.for });
     case 'settings':
       return request('config-get');
     case 'run':

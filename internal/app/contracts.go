@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/contract"
@@ -162,10 +163,19 @@ func (a *app) homeContractsOf(home string, p *profile.Profile) *homeContracts {
 }
 
 // contractsCommand runs `prodcaptain contracts`, for the checkout's project.
+// With --for=<run>, a blocked run of a project whose contracts these are, its
+// main action is the review that continues that run while the run waits for
+// any of them (J11.3): the screen that run's Review and approve in this
+// project opens.
 func (a *app) contractsCommand(args []string) (any, error) {
+	forRun := ""
 	for _, s := range args {
-		if s != "--json" {
-			return nil, errf(KindInvalidInput, "contracts takes no arguments")
+		switch {
+		case s == "--json":
+		case strings.HasPrefix(s, "--for=") && len(s) > len("--for=") && forRun == "":
+			forRun = strings.TrimPrefix(s, "--for=")
+		default:
+			return nil, errf(KindInvalidInput, "contracts takes only --for=<run>, a run waiting for these contracts")
 		}
 	}
 	home, err := a.home()
@@ -244,6 +254,7 @@ func (a *app) contractsCommand(args []string) (any, error) {
 	v.Need = len(need)
 	v.Line = needLine(v.Need)
 	waiting := linkedWaiting(home, p.ID, all, docs)
+	named, namedDocs := waitingRun(home, p.ID, all, docs, forRun)
 	switch {
 	case v.Need == 0:
 	case src.Linked():
@@ -251,6 +262,30 @@ func (a *app) contractsCommand(args []string) (any, error) {
 		v.Main = setupMain(contract.Setup(src, docs))
 	case pr.Lifecycle != profile.LifecycleActive:
 		v.Line = "The project is being set up: the setup's contracts gate approves the contract documents."
+	case named != nil:
+		// The run whose Review and approve in this project opened this
+		// screen comes first, whatever else waits or is under review.
+		there := append(slices.Clone(projectRuns), *named)
+		var gate *runs.Info
+		for _, d := range namedDocs {
+			if gate = contract.ApprovalRunFor(there, d); gate != nil {
+				break
+			}
+		}
+		switch {
+		case gate == nil:
+			v.Main = reviewFor(named, len(namedDocs))
+			v.Line += fmt.Sprintf(" Run %s (%s) of project %s waits for %d of them: their review continues it.", named.ID, workflowTitle(named.Workflow), named.Project, len(namedDocs))
+		case continuesRun(*named, gate):
+			v.Main = &journeyMain{ID: journeyOpenGate, Label: "Open its review", RunID: gate.ID, Screen: gateScreen(gate, "contracts")}
+			v.Line += fmt.Sprintf(" Run %s of project %s waits for %d of them: run %s reviews them for it, and approving them there continues it.", named.ID, named.Project, len(namedDocs), gate.ID)
+		default:
+			v.Main = &journeyMain{ID: journeyOpenGate, Label: "Open its review", RunID: gate.ID, Screen: gateScreen(gate, "contracts")}
+			if gate.Workflow != approveContracts {
+				v.Main.Label = "Open its gate"
+			}
+			v.Line += fmt.Sprintf(" Run %s of project %s waits for %d of them: run %s (%s) already reviews them, so approve them there, then resume run %s.", named.ID, named.Project, len(namedDocs), gate.ID, workflowTitle(gate.Workflow), named.ID)
+		}
 	case lead != nil:
 		v.Main = &journeyMain{ID: journeyOpenGate, Label: "Open the review", RunID: lead.ID, Screen: gateScreen(lead, "contracts")}
 		if lead.Workflow != approveContracts {
@@ -261,13 +296,8 @@ func (a *app) contractsCommand(args []string) (any, error) {
 		// A run of a project whose contracts these are waits for some of
 		// them (#182): its review continues it (J11.3).
 		r := waiting
-		blocked, _ := contract.BlockedOn(home, p.ID, *r)
-		waits := len(contract.Pending(blocked, docs))
-		label := "Review and approve 1 document"
-		if waits > 1 {
-			label = fmt.Sprintf("Review and approve %d documents", waits)
-		}
-		v.Main = &journeyMain{ID: journeyReview, Label: label + " for run " + r.ID, Argv: []string{"run", approveContracts}, Params: map[string]string{"for": r.ID}}
+		waits := len(waitsFor(home, p.ID, *r, docs))
+		v.Main = reviewFor(r, waits)
 		v.Line += fmt.Sprintf(" Run %s (%s) of project %s waits for %d of them: their review continues it.", r.ID, workflowTitle(r.Workflow), r.Project, waits)
 	default:
 		label := "Review and approve 1 document"
@@ -362,12 +392,49 @@ func linkedReview(src contract.Source, doc string, gate *runs.Info) *journeyMain
 // that still need approval (#182), or nil.
 func linkedWaiting(home, holder string, all []runs.Info, docs []contract.Doc) *runs.Info {
 	for i, r := range all {
-		if r.Project == holder || r.Status != string(model.ParkBlocked) || len(contract.Linked(r.Park)) == 0 {
-			continue
-		}
-		if blocked, err := contract.BlockedOn(home, holder, r); err == nil && len(contract.Pending(blocked, docs)) > 0 {
+		if len(waitsFor(home, holder, r, docs)) > 0 {
 			return &all[i]
 		}
 	}
 	return nil
+}
+
+// waitingRun is the run id of all, with the documents of holder it waits
+// for, when it is a blocked run of a project whose contracts holder holds
+// and some of them still need approval; nil otherwise, as for no id.
+func waitingRun(home, holder string, all []runs.Info, docs []contract.Doc, id string) (*runs.Info, []string) {
+	if id == "" {
+		return nil, nil
+	}
+	i := slices.IndexFunc(all, func(r runs.Info) bool { return r.ID == id })
+	if i < 0 {
+		return nil, nil
+	}
+	if waits := waitsFor(home, holder, all[i], docs); len(waits) > 0 {
+		return &all[i], waits
+	}
+	return nil, nil
+}
+
+// waitsFor are the documents of holder, among docs, that still need approval
+// and that run r, of a project whose contracts holder holds, is blocked on.
+func waitsFor(home, holder string, r runs.Info, docs []contract.Doc) []string {
+	if r.Project == holder || r.Status != string(model.ParkBlocked) || len(contract.Linked(r.Park)) == 0 {
+		return nil
+	}
+	blocked, err := contract.BlockedOn(home, holder, r)
+	if err != nil {
+		return nil
+	}
+	return contract.Pending(blocked, docs)
+}
+
+// reviewFor is the main action that reviews the n documents run r waits for,
+// for r, so that their approval continues it (J11.3).
+func reviewFor(r *runs.Info, n int) *journeyMain {
+	label := "Review and approve 1 document"
+	if n > 1 {
+		label = fmt.Sprintf("Review and approve %d documents", n)
+	}
+	return &journeyMain{ID: journeyReview, Label: label + " for run " + r.ID, Argv: []string{"run", approveContracts}, Params: map[string]string{"for": r.ID}}
 }

@@ -1080,7 +1080,7 @@ describe('webview', function () {
       blocked.next_step = { ...view.next_step, main: { id: 'start', label: 'Review and approve 1 document in design', short: 'Approve', workflow: 'approve-contracts', values: { for: view.run_id }, project: 'design', worktree: '/w/design' } };
       deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: blocked } });
       click(m.container.querySelector('.next-step .main-action')!);
-      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-project', worktree: '/w/design', start: { screen: 'contracts' } });
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-project', worktree: '/w/design', start: { screen: 'contracts', for: view.run_id } });
       assert.deepEqual(actions(m), [], 'no approve-contracts run of this project');
     });
 

@@ -254,6 +254,54 @@ func TestLinkedRunsApproveInTheHolder(t *testing.T) {
 		t.Errorf("design's contracts main %+v, line %q; want the review for %s", v.Main, v.Line, id)
 	}
 
+	// R5-1: the screen a run's review in design opens leads with that run's
+	// review, though another run waits for design's roadmap, which design
+	// already reviews on its own.
+	const roadmap = "docs/roadmap.md"
+	other := w.parked(t, "develop-issue", func(id string) *model.Park {
+		return &model.Park{Kind: model.ParkBlocked, Step: "contract", Reason: "the cited contract " + roadmap + " is not approved at its current revision in project design",
+			Next: "approve " + roadmap + " in project design: open that project, and run `" + contract.ApproveCommand(id) + "` there, which then continues this run",
+			Data: map[string]any{"v": 1, "linked": []any{roadmap}}}
+	})
+	reviewsFor := func(v contractsView, run string) bool {
+		return v.Main != nil && v.Main.ID == journeyReview && v.Main.Label == "Review and approve 1 document for run "+run && v.Main.Params["for"] == run
+	}
+	for _, run := range []string{id, other} {
+		if v := there.contracts(t, "--for="+run); !reviewsFor(v, run) {
+			t.Errorf("design's contracts for %s: main %+v; want the review for %s, whichever run waits too", run, v.Main, run)
+		}
+	}
+	unrelated := there.call(t, "run", approveContracts, "documents="+roadmap, "--foreground")
+	if unrelated.Error != nil || unrelated.RunID == "" {
+		t.Fatalf("approve-contracts documents=%s in design: %+v", roadmap, unrelated.Error)
+	}
+	if v := there.contracts(t); v.Main == nil || v.Main.RunID != unrelated.RunID {
+		t.Errorf("design's contracts while %s reviews the roadmap: main %+v; want that review", unrelated.RunID, v.Main)
+	}
+	if v := there.contracts(t, "--for="+id); !reviewsFor(v, id) {
+		t.Errorf("design's contracts for %s while %s reviews the roadmap: main %+v; want the review for %s", id, unrelated.RunID, v.Main, id)
+	}
+	// The roadmap's review doesn't continue the other run: it is opened,
+	// and the run is resumed after.
+	if v := there.contracts(t, "--for="+other); v.Main == nil || v.Main.ID != journeyOpenGate || v.Main.RunID != unrelated.RunID || !strings.Contains(v.Line, "then resume run "+other) {
+		t.Errorf("design's contracts for %s while %s reviews the roadmap: main %+v, line %q; want that review, then Resume", other, unrelated.RunID, v.Main, v.Line)
+	}
+	if a := there.call(t, "abandon", unrelated.RunID); a.Error != nil {
+		t.Fatalf("abandon %s: %+v", unrelated.RunID, a.Error)
+	}
+	if a := w.call(t, "abandon", other); a.Error != nil {
+		t.Fatalf("abandon %s: %+v", other, a.Error)
+	}
+	// A run that no longer waits, or that is no run, leaves the screen as it is.
+	for _, run := range []string{other, "no-such-run"} {
+		if v := there.contracts(t, "--for="+run); !reviewsFor(v, id) {
+			t.Errorf("design's contracts for %s: main %+v; want the review for %s, which still waits", run, v.Main, id)
+		}
+	}
+	if d := there.call(t, "contracts", "--for="); d.Error == nil || d.Error.Kind != KindInvalidInput {
+		t.Errorf("contracts --for= with no run: %+v; want it refused", d.Error)
+	}
+
 	// While design reviews them for this run, the run leads to it.
 	d := there.call(t, "run", approveContracts, "for="+id, "--foreground")
 	if d.Error != nil || d.RunID == "" {
@@ -261,6 +309,17 @@ func TestLinkedRunsApproveInTheHolder(t *testing.T) {
 	}
 	if s := w.stepOf(t, id); !review(s.Main, "Open its review in design") || strings.Contains(s.Line, "then resume") {
 		t.Errorf("while %s reviews it: %+v; want its review, which continues this run", d.RunID, s)
+	}
+	if v := there.contracts(t, "--for="+id); v.Main == nil || v.Main.ID != journeyOpenGate || v.Main.RunID != d.RunID || v.Main.Label != "Open its review" ||
+		!strings.Contains(v.Line, "approving them there continues it") {
+		t.Errorf("design's contracts for %s while %s reviews them for it: main %+v, line %q; want that review", id, d.RunID, v.Main, v.Line)
+	}
+	// Stopped before its gate lists them, it still reviews them for the run.
+	if st := there.call(t, "stop", d.RunID); st.Error != nil {
+		t.Fatalf("stop %s: %+v", d.RunID, st.Error)
+	}
+	if v := there.contracts(t, "--for="+id); v.Main == nil || v.Main.ID != journeyOpenGate || v.Main.RunID != d.RunID {
+		t.Errorf("design's contracts for %s once %s stopped: main %+v; want that review still", id, d.RunID, v.Main)
 	}
 	if a := there.call(t, "abandon", d.RunID); a.Error != nil {
 		t.Fatalf("abandon %s: %+v", d.RunID, a.Error)

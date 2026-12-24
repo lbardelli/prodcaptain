@@ -427,12 +427,12 @@ func TestSinceApprovedDocNotes(t *testing.T) {
 }
 
 // contracts is the Contracts screen's view model.
-func (w approveWorld) contracts(t *testing.T) contractsView {
+func (w approveWorld) contracts(t *testing.T, args ...string) contractsView {
 	t.Helper()
 	var v contractsView
-	d := w.call(t, "contracts")
+	d := w.call(t, append([]string{"contracts"}, args...)...)
 	if err := json.Unmarshal(d.Result, &v); d.Error != nil || err != nil {
-		t.Fatalf("contracts: %+v, %v", d.Error, err)
+		t.Fatalf("contracts %v: %+v, %v", args, d.Error, err)
 	}
 	return v
 }
