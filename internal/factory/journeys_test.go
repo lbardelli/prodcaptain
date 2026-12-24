@@ -34,7 +34,7 @@ func newJourneys(t *testing.T, budgets string) delivery {
 	write(t, filepath.Join(d.envValue("PRODCAPTAIN_HOME"), "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active", `+budgets+`
   "context": {"docs": [{"role": "user_journey", "path": "docs/journeys.md"}], "plans_dir": "docs/plans"}, "github": {"repo": "o/r", "base_branch": "main"},
   "checks": [{"id": "ok", "command": "true", "required": true, "timeout_s": 60}]}`, 0o600)
-	d.designer(t, `{"question": "Who uses the product?", "suggestions": ["Operator: runs the factory"], "draft": null}`)
+	d.designer(t, `{"question": "Who uses the product?", "suggestions": ["Operator: runs the factory"], "draft": null, "uncovered": []}`)
 	return d
 }
 
@@ -66,6 +66,26 @@ func (d delivery) answer(t *testing.T, r result, action, text string) result {
 	}
 	d.prodcaptain(t, "answer", r.ID, "--wait", "--json", "--", string(reply))
 	return d.result(t, "status", r.ID)
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// finish answers Done, then Done again at the review it asks first
+// (#192): the questions end.
+func (d delivery) finish(t *testing.T, r result) result {
+	t.Helper()
+	r = d.answer(t, r, "answer", journeys.OptionDone)
+	if q := question(t, r); !strings.Contains(q["question"].(string), "Personas and their journeys:") {
+		t.Fatalf("after Done, question %v; want the review", q["question"])
+	}
+	return d.answer(t, r, "answer", journeys.OptionDone)
 }
 
 // question is the question a run parked at a form waits on.
@@ -135,7 +155,20 @@ func TestJourneyBuilder(t *testing.T) {
 	if err != nil || len(state.History) != 5 || state.Slot.Key() != "failures:J1" {
 		t.Fatalf("state = %+v (%v); want five answers recorded and J1's failures asked next", state, err)
 	}
-	r = d.answer(t, r, "answer", journeys.OptionDone)
+	// #192: the question lists what can be removed; the CLI takes a step
+	// out by its ID, and Back brings it back.
+	if q := question(t, r); q["multiple"] != true || !strings.Contains(string(mustJSON(t, q["removable"])), `"id":"J1.2"`) {
+		t.Errorf("question %v; want a list, with J1.2 removable", q)
+	}
+	r = d.answer(t, r, "remove", "J1.2")
+	if s, _, err := journeys.ReadState(r.Dir); err != nil || len(s.Draft.Journeys[0].Steps) != 1 || !slices.Contains(s.Draft.Retired, "J1.2") {
+		t.Fatalf("after remove J1.2: %+v (%v); want one step left and J1.2 retired", s.Draft, err)
+	}
+	r = d.answer(t, r, "back", "")
+	if s, _, err := journeys.ReadState(r.Dir); err != nil || len(s.Draft.Journeys[0].Steps) != 2 {
+		t.Fatalf("after Back: %+v (%v); want J1.2 back", s.Draft, err)
+	}
+	r = d.finish(t, r)
 
 	r = d.approve(t, r)
 	want(t, r, runs.Completed, "", "", "")
@@ -202,8 +235,9 @@ func TestJourneyBuilder(t *testing.T) {
 
 	// P6: each designer turn ran read-only, in its own session.
 	launches := d.recorded(t, "launches")
-	if n := strings.Count(launches, "--json-schema\n"); n != 6 {
-		t.Errorf("%d read-only launches; want one per question, 6", n)
+	// Nine questions: five answers, a remove, Back, Done and the review.
+	if n := strings.Count(launches, "--json-schema\n"); n != 9 {
+		t.Errorf("%d read-only launches; want one per question, 9", n)
 	}
 	if strings.Contains(launches, "--resume\n") || strings.Contains(launches, "acceptEdits") {
 		t.Errorf("a designer turn resumed a session or could edit:\n%s", launches)
@@ -253,7 +287,7 @@ func TestJourneyDocsPRRunsSecretScan(t *testing.T) {
 	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
 	question(t, r)
 	r = d.answer(t, r, "answer", "Operator: key AKIA"+strings.Repeat("Q", 16))
-	r = d.answer(t, r, "answer", journeys.OptionDone)
+	r = d.finish(t, r)
 	r = d.approve(t, r)
 	want(t, r, runs.Failed, "docs/commit", "secret-scan", "")
 
@@ -360,7 +394,7 @@ func TestJourneyBuilderSetupMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = d.answer(t, r, "answer", "Operator")
-	r = d.answer(t, r, "answer", journeys.OptionDone)
+	r = d.finish(t, r)
 	want(t, r, runs.Completed, "", "", "")
 	if _, err := os.Stat(filepath.Join(d.worktree, "docs", "journeys.json")); err != nil {
 		t.Errorf("journeys.json: %v", err)
@@ -391,7 +425,7 @@ func TestJourneyBuilderSetupModeNeedsTheClaim(t *testing.T) {
 	r := d.result(t, "run", "journey-builder", "setup=true", "--wait")
 	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
 	question(t, r)
-	r = d.answer(t, r, "answer", journeys.OptionDone)
+	r = d.finish(t, r)
 	want(t, r, blocked, "write", "no run holds the worktree's claim", "without setup=true")
 	if _, err := os.Stat(filepath.Join(d.worktree, "docs", "journeys.md")); err == nil {
 		t.Error("the document was written without the claim")
@@ -404,7 +438,7 @@ func TestJourneyBuilderSetupModeNeedsTheClaim(t *testing.T) {
 	if owner := d.claimedBy(t); owner != again.ID {
 		t.Errorf("the run without setup=true has no claim: %q", owner)
 	}
-	again = d.answer(t, again, "answer", journeys.OptionDone)
+	again = d.finish(t, again)
 	if _, err := os.Stat(filepath.Join(d.worktree, "docs", "journeys.md")); err != nil {
 		t.Errorf("the run without setup=true wrote no document: %v (status %s at %s)", err, again.Status, again.Step)
 	}

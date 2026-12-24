@@ -95,6 +95,7 @@ var (
 		"journeys.duplicate-suggestion":                   "$.suggestions[1]",
 		"journeys.extra-key":                              "$.personas",
 		"journeys.multiline-suggestion":                   "$.suggestions[0]",
+		"journeys.multiline-uncovered":                    "$.uncovered[0]",
 		"journeys.step-id":                                "$.draft.journeys[0].steps[0].id",
 		"journeys.unknown-persona":                        "$.draft.journeys[0].persona",
 		"plan-review.blank-review":                        "$.review",
@@ -559,7 +560,7 @@ func TestJourneysSchema(t *testing.T) {
 			wantPath(t, Validate(prodcaptain.Content, "journeys", []byte(strings.Replace(valid, tc.old, tc.new, 1))), tc.path)
 		})
 	}
-	long := `{"question": "q", "suggestions": ["` + strings.Repeat("x", 201) + `"], "draft": null}`
+	long := `{"question": "q", "suggestions": ["` + strings.Repeat("x", 201) + `"], "draft": null, "uncovered": []}`
 	wantPath(t, Validate(prodcaptain.Content, "journeys", []byte(long)), "$.suggestions[0]")
 }
 

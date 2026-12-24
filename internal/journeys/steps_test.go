@@ -144,7 +144,7 @@ func (f *fixture) state(t *testing.T) State {
 	return s
 }
 
-const ask = `{"question": "Who uses it?", "suggestions": [], "draft": null}`
+const ask = `{"question": "Who uses it?", "suggestions": [], "draft": null, "uncovered": []}`
 
 // J9.4: a suggestion enters the document only when the operator picks it.
 // The designer phrases and suggests; it can't put anything in the draft, and
@@ -164,11 +164,11 @@ func TestSuggestionCountsOnlyWhenPicked(t *testing.T) {
 	}
 
 	// A draft outside a conversion is invalid: the designer can't fill it.
-	f.designer(t, 0, `{"question": "Who uses it?", "suggestions": [], "draft": {"personas": [{"id": "P1", "name": "Admin", "description": null}], "journeys": [], "open_questions": []}}`)
+	f.designer(t, 0, `{"question": "Who uses it?", "suggestions": [], "draft": {"personas": [{"id": "P1", "name": "Admin", "description": null}], "journeys": [], "open_questions": []}, "uncovered": []}`)
 	if res := f.render(t, 0, 0); res.Captures["ok"] != "false" {
 		t.Fatalf("a turn that fills the draft is accepted: %+v", res)
 	}
-	f.designer(t, 0, `{"question": "Who uses the product?", "suggestions": ["Admin: manages accounts", "done", "Operator"], "draft": null}`)
+	f.designer(t, 0, `{"question": "Who uses the product?", "suggestions": ["Admin: manages accounts", "done", "Operator"], "draft": null, "uncovered": []}`)
 	rendered := f.render(t, 0, 1)
 	if got := options(t, rendered); !slices.Equal(got, []string{"Admin: manages accounts", "Operator", OptionDontKnow, OptionDone}) {
 		t.Errorf("options = %v; want the suggestions but the reserved one, then Don't know and Done", got)
@@ -183,7 +183,7 @@ func TestSuggestionCountsOnlyWhenPicked(t *testing.T) {
 	}
 
 	// Picked, a suggestion is the answer.
-	f.designer(t, 1, `{"question": "What does Maintainer want?", "suggestions": ["Keep the build green", "Ship releases"], "draft": null}`)
+	f.designer(t, 1, `{"question": "What does Maintainer want?", "suggestions": ["Keep the build green", "Ship releases"], "draft": null, "uncovered": []}`)
 	rendered = f.render(t, 1, 0)
 	f.reply(t, rendered, form.ActionAnswer, "Ship releases")
 	f.turn(t, 2)
@@ -214,7 +214,7 @@ func TestBackUndoesConversionCorrection(t *testing.T) {
 	f := setup(t, nil)
 	writeFile(t, filepath.Join(f.worktree, "docs", "journeys.md"), "# Journeys\n\n## J1 — Install\nBuild it.\n")
 	proposal := `{"question": "Is this right?", "suggestions": [], "draft": {"personas": [], "journeys": [{"id": "J1", "title": "Install",
-  "persona": null, "trigger": null, "steps": [{"id": "J1.1", "text": "Build it"}], "decisions": [], "failures": [], "success": null}], "open_questions": []}}`
+  "persona": null, "trigger": null, "steps": [{"id": "J1.1", "text": "Build it"}], "decisions": [], "failures": [], "success": null}], "open_questions": []}, "uncovered": []}`
 	f.turn(t, 0)
 	f.designer(t, 0, proposal)
 	f.reply(t, f.render(t, 0, 0), form.ActionAnswer, "Call J1 Setup")
@@ -267,7 +267,7 @@ func TestConvertHandWritten(t *testing.T) {
 		return `{"question": "Is this right?", "suggestions": [], "draft": {"personas": [{"id": "P1", "name": "Operator", "description": null}],
   "journeys": [{"id": "J1", "title": "` + title + `", "persona": "P1", "trigger": null, "steps": [{"id": "J1.1", "text": "Build it"}, {"id": "J1.2", "text": "Install it"}], "decisions": [], "failures": [], "success": null},
     {"id": "J1b", "title": "Onboard", "persona": null, "trigger": null, "steps": [{"id": "J1b.1", "text": "Pick the project"}], "decisions": [], "failures": [], "success": null}],
-  "open_questions": ["Who onboards?"]}}`
+  "open_questions": ["Who onboards?"]}, "uncovered": []}`
 	}
 	f.designer(t, 0, proposal("Install ProdCaptain"))
 	rendered := f.render(t, 0, 1)
@@ -300,9 +300,7 @@ func TestConvertHandWritten(t *testing.T) {
 	f.designer(t, 2, ask)
 	rendered = f.render(t, 2, 0)
 	f.reply(t, rendered, form.ActionAnswer, OptionDone)
-	if res := f.step(t, TurnInputName, "turn", "3"); res.Captures["done"] != "true" {
-		t.Fatalf("Done: %+v; want the loop to end", res)
-	}
+	f.finish(t, 3)
 	written := f.step(t, WriteName, "setup", "true")
 	if written.Outcome.Status != steps.StatusOK || written.Captures["path"] != "docs/journeys.md" || written.Captures["json"] != "docs/journeys.json" {
 		t.Fatalf("write: %+v", written)
@@ -355,7 +353,7 @@ func TestWriteHandoffOutsideSetup(t *testing.T) {
 		f.designer(t, 0, ask)
 		rendered := f.render(t, 0, 0)
 		f.reply(t, rendered, form.ActionAnswer, OptionDone)
-		f.step(t, TurnInputName, "turn", "1")
+		f.finish(t, 1)
 		written := f.step(t, WriteName, "setup", setupMode)
 		_, err := os.Stat(filepath.Join(f.runDir, handoff.File))
 		if setupMode == "true" {
@@ -452,6 +450,20 @@ func TestTurnBudgetEndsTheRun(t *testing.T) {
 	}
 }
 
+// finish asks the review at turn n, which Done asked for, and answers it
+// with Done: the loop then ends.
+func (f *fixture) finish(t *testing.T, n int) {
+	t.Helper()
+	if in := f.turn(t, n); in["slot"] != KindReview {
+		t.Fatalf("after Done, the question is about %s; want the review", in["slot"])
+	}
+	f.designer(t, n, ask)
+	f.reply(t, f.render(t, n, 0), form.ActionAnswer, OptionDone)
+	if res := f.step(t, TurnInputName, "turn", strconv.Itoa(n+1)); res.Captures["done"] != "true" {
+		t.Fatalf("Done at the review: %+v; want the loop to end", res)
+	}
+}
+
 // asked runs turns from turn 0 with the designer asking each time, replying
 // each answer in turn; it returns the next turn's index.
 func (f *fixture) asked(t *testing.T, answers ...string) int {
@@ -471,7 +483,7 @@ func (f *fixture) asked(t *testing.T, answers ...string) int {
 func TestDoneKeepsEditsMadeSinceStart(t *testing.T) {
 	t.Parallel()
 	f := setup(t, nil)
-	n := f.asked(t, "Operator", OptionDone)
+	n := f.asked(t, "Operator", OptionDone, OptionDone)
 	f.step(t, TurnInputName, "turn", strconv.Itoa(n))
 	doc := filepath.Join(f.worktree, "docs", "journeys.md")
 	writeFile(t, doc, "# My own journeys\n")
@@ -504,7 +516,7 @@ func TestDoneKeepsEditsMadeSinceStart(t *testing.T) {
 	if err := claimFor(f.worktree, "run-2"); err != nil {
 		t.Fatal(err)
 	}
-	m := next.asked(t, OptionDone)
+	m := next.asked(t, OptionDone, OptionDone)
 	next.step(t, TurnInputName, "turn", strconv.Itoa(m))
 	jsonPath := filepath.Join(f.worktree, "docs", "journeys.json")
 	writeFile(t, jsonPath, string(mustRead(t, jsonPath))+" ")
@@ -548,7 +560,7 @@ func TestWriteNeedsTheClaim(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := setup(t, nil)
-			n := f.asked(t, "Operator", OptionDone)
+			n := f.asked(t, "Operator", OptionDone, OptionDone)
 			f.step(t, TurnInputName, "turn", strconv.Itoa(n))
 			gitDir, err := claim.GitDir(f.worktree)
 			if err != nil {
@@ -581,7 +593,7 @@ func TestConversionKeepsRetiredIDs(t *testing.T) {
 	f := setup(t, nil)
 	writeFile(t, filepath.Join(f.worktree, "docs", "journeys.md"), "# Journeys\n\n## J1 — Install\n")
 	proposal := `{"question": "Right?", "suggestions": [], "draft": {"personas": [], "journeys": [{"id": "J1", "title": "Install", "persona": null, "trigger": null,
-  "steps": [], "decisions": [], "failures": [], "success": null}], "open_questions": []}}`
+  "steps": [], "decisions": [], "failures": [], "success": null}], "open_questions": []}, "uncovered": []}`
 	f.turn(t, 0)
 	f.designer(t, 0, proposal)
 	f.reply(t, f.render(t, 0, 0), form.ActionAnswer, OptionConfirm)
@@ -638,7 +650,7 @@ func TestReconversionKeepsRetiredIDs(t *testing.T) {
 	}
 	f.designer(t, 0, `{"question": "Right?", "suggestions": [], "draft": {"personas": [{"id": "P1", "name": "Operator", "description": null}],
   "journeys": [{"id": "J1", "title": "Install", "persona": "P1", "trigger": null, "steps": [{"id": "J1.1", "text": "Build"}, {"id": "J1.2", "text": "Install"}],
-    "decisions": [], "failures": [], "success": null}], "open_questions": []}}`)
+    "decisions": [], "failures": [], "success": null}], "open_questions": []}, "uncovered": []}`)
 	f.reply(t, f.render(t, 0, 0), form.ActionAnswer, OptionConfirm)
 	f.turn(t, 1)
 	d := f.state(t).Draft
@@ -659,7 +671,7 @@ func TestReconversionKeepsRetiredIDs(t *testing.T) {
 	writeFile(t, filepath.Join(f2.worktree, "docs", "journeys.md"), written.Markdown())
 	f2.turn(t, 0)
 	f2.designer(t, 0, `{"question": "Right?", "suggestions": [], "draft": {"personas": [], "journeys": [{"id": "J2", "title": "Upgrade", "persona": null,
-  "trigger": null, "steps": [], "decisions": [], "failures": [], "success": null}], "open_questions": []}}`)
+  "trigger": null, "steps": [], "decisions": [], "failures": [], "success": null}], "open_questions": []}, "uncovered": []}`)
 	if res := f2.render(t, 0, 0); res.Captures["ok"] != "false" {
 		t.Errorf("a proposal giving the document's retired J2: %+v; want a retry", res)
 	}
@@ -679,5 +691,65 @@ func TestGraphShowsAnswerWhenNextTurnFails(t *testing.T) {
 	}
 	if graph := string(mustRead(t, filepath.Join(f.runDir, Dir, "graph.json"))); !strings.Contains(graph, `"label":"P1 Operator: runs the factory"`) {
 		t.Errorf("graph.json = %s; want the saved answer, P1 Operator", graph)
+	}
+}
+
+// #192: the form knows a list question, so the operator picks several
+// suggestions; each reserved option stays a whole answer; and the draft's
+// items can be removed. A suggestion that is a "no" is dropped, as picking
+// it would act as No, that's all. The review shows what the designer found
+// no journey covers, and Done there writes it among the open questions.
+func TestFormListsAndReview(t *testing.T) {
+	t.Parallel()
+	f := setup(t, nil)
+	f.turn(t, 0)
+	f.designer(t, 0, `{"question": "Who uses it?", "suggestions": ["Owner: lends things", "Nobody", "Borrower"], "draft": null, "uncovered": []}`)
+	rendered := f.render(t, 0, 0)
+	if c := rendered.Captures; c["multiple"] != "true" || c["single"] != `["Don't know","Done"]` || c["removable"] != "[]" {
+		t.Errorf("captures %v; want a list, with Don't know and Done whole answers, and nothing to remove", c)
+	}
+	if got := options(t, rendered); !slices.Equal(got, []string{"Owner: lends things", "Borrower", OptionDontKnow, OptionDone}) {
+		t.Errorf("options %v; want the suggestions but Nobody", got)
+	}
+	f.reply(t, rendered, form.ActionAnswer, "Owner: lends things\nBorrower")
+	f.turn(t, 1)
+	f.designer(t, 1, ask)
+	rendered = f.render(t, 1, 0)
+	var items []form.Item
+	if err := json.Unmarshal([]byte(rendered.Captures["removable"]), &items); err != nil || len(items) != 2 || items[0].ID != "P1" || items[1].Label != "P2 Borrower" {
+		t.Errorf("removable %s (%v); want P1 and P2", rendered.Captures["removable"], err)
+	}
+	f.reply(t, rendered, form.ActionAnswer, "Lend an item")
+	in := f.turn(t, 2) // goals:P2
+	f.designer(t, 2, ask)
+	f.reply(t, f.render(t, 2, 0), form.ActionAnswer, OptionDone)
+
+	in = f.turn(t, 3)
+	if in["slot"] != KindReview {
+		t.Fatalf("after Done, the question is about %s; want the review", in["slot"])
+	}
+	var input Input
+	if err := json.Unmarshal(mustRead(t, filepath.Join(f.worktree, in["input"])), &input); err != nil || len(input.Documents) != 1 || input.Documents[0].Role != "user_journey" {
+		t.Errorf("the review's input names documents %+v (%v); want the profile's", input.Documents, err)
+	}
+	f.designer(t, 3, `{"question": "Anything missing?", "suggestions": ["P1: Take an item back"], "draft": null, "uncovered": ["lending history"]}`)
+	rendered = f.render(t, 3, 0)
+	q := rendered.Captures["question"]
+	for _, part := range []string{"Anything missing?", "- P1 Owner: J1 Lend an item", "P2 Borrower has no journey", "No journey covers: lending history."} {
+		if !strings.Contains(q, part) {
+			t.Errorf("the review question lacks %q:\n%s", part, q)
+		}
+	}
+	if got := options(t, rendered); !slices.Equal(got, []string{"P1: Take an item back", OptionDone}) {
+		t.Errorf("review options %v", got)
+	}
+	f.reply(t, rendered, form.ActionAnswer, OptionDone)
+	if res := f.step(t, TurnInputName, "turn", "4"); res.Captures["done"] != "true" {
+		t.Fatalf("Done at the review: %+v", res)
+	}
+	f.step(t, WriteName, "setup", "true")
+	doc := string(mustRead(t, filepath.Join(f.worktree, "docs", "journeys.md")))
+	if !strings.Contains(doc, "- No journey covers: lending history\n") || strings.Count(doc, "lending history") != 1 || !strings.Contains(doc, "- What does Borrower want to achieve") {
+		t.Errorf("the document's open questions lack what no journey covers, or Borrower's goals:\n%s", doc)
 	}
 }

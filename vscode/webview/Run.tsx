@@ -519,6 +519,33 @@ export function ParkPanel({ view, main, pending, send, host, done }: { view: Run
 /** What each document's change reads as. */
 const CHANGES: Record<string, string> = { changed: 'Changed', new: 'New', unchanged: 'Unchanged' };
 
+/** Beside the journeys document: what it leaves open, and what no journey covers. */
+function DocPending({ doc }: { doc: GateView['documents'][number] }) {
+  const parts: [string, string, string[] | undefined][] = [
+    ['not-covered', 'Not covered by any journey', doc.not_covered],
+    ['open-questions', 'Open questions', doc.open_questions],
+  ];
+  if (!parts.some(([, , list]) => list && list.length > 0)) {
+    return null;
+  }
+  return (
+    <div className="doc-pending">
+      {parts.map(([cls, title, list]) =>
+        list && list.length > 0 ? (
+          <div key={cls} className={`doc-${cls}`}>
+            <h4>{title}</h4>
+            <ul>
+              {list.map((q, i) => (
+                <li key={i}>{q}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null,
+      )}
+    </div>
+  );
+}
+
 function GatePanel(props: { runId: string; gate: GateView; main?: MainAction; pending: boolean; send: Send; host?: Host; diff?: string }) {
   const { gate, host } = props;
   const contracts = gate.documents.filter((d) => d.kind === 'contract');
@@ -541,6 +568,7 @@ function GatePanel(props: { runId: string; gate: GateView; main?: MainAction; pe
                   {d.open === 'diff' ? 'Open diff' : 'Open'}
                 </button>
               ) : null}
+              <DocPending doc={d} />
             </li>
           ))}
         </ul>

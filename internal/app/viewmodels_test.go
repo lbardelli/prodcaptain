@@ -270,21 +270,26 @@ func setJourneyState(t *testing.T, n int, dir string, r runs.Run) {
 	t.Helper()
 	runsBy, persona := "runs the factory", "P1"
 	draft := journeys.Draft{Personas: []journeys.Persona{}, Journeys: []journeys.Journey{}}
-	question := map[string]any{"n": n, "options": []any{}, "open_questions": []any{}}
+	// A list question takes several picks (#192); Don't know and Done are
+	// whole answers, and the draft's items can be removed.
+	question := map[string]any{"n": n, "options": []any{}, "open_questions": []any{}, "multiple": true, "single": []any{"Don't know", "Done"}}
 	switch n {
 	case 1:
 		question["question"] = "Who uses the product? Name each persona and what they do."
-		question["options"] = []any{"Operator: runs the factory", "Don't know", "Done"}
+		question["options"] = []any{"Operator: runs the factory", "Reviewer: reads the pull requests", "Don't know", "Done"}
 	case 2:
 		draft.Personas = []journeys.Persona{{ID: "P1", Name: "Operator", Description: &runsBy}}
 		question["question"] = "What does the Operator want to achieve?"
-		question["options"] = []any{"Deliver an issue", "Don't know", "Done"}
+		question["options"] = []any{"Deliver an issue", "Review a pull request", "Don't know", "Done"}
+		question["removable"] = []any{map[string]any{"id": "P1", "label": "P1 Operator"}}
 	default:
 		draft.Personas = []journeys.Persona{{ID: "P1", Name: "Operator", Description: &runsBy}}
 		draft.Journeys = []journeys.Journey{{ID: "J1", Title: "Deliver an issue", Persona: &persona, Steps: []journeys.Step{}, Decisions: []string{}, Failures: []string{}}}
 		question["question"] = "What starts J1, Deliver an issue?"
 		question["options"] = []any{"An issue is ready", "Don't know", "Done"}
 		question["open_questions"] = []any{"Who else uses the product?"}
+		question["multiple"] = false
+		question["removable"] = []any{map[string]any{"id": "P1", "label": "P1 Operator"}, map[string]any{"id": "J1", "label": "J1 Deliver an issue"}}
 	}
 	graph, err := json.Marshal(draft.Graph())
 	if err != nil {
@@ -525,6 +530,11 @@ const journeysDoc = `# Sample — User journeys
 | ID | Step | Success condition | Trust and edge states | Priority |
 | --- | --- | --- | --- | --- |
 | J5.1 | See the run's state and the actions it allows | One state, its actions enabled | — | must |
+
+## Open questions
+
+- Who reviews the docs?
+- No journey covers: billing
 `
 
 var (

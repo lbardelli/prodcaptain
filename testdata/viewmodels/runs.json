@@ -20,6 +20,7 @@
         "reason": "question 3 waits for an answer: What starts J1, Deliver an issue?",
         "next": "answer it with `prodcaptain answer run-journeys -- <answer>`",
         "data": {
+          "multiple": false,
           "n": 3,
           "open_questions": [
             "Who else uses the product?"
@@ -29,7 +30,21 @@
             "Don't know",
             "Done"
           ],
-          "question": "What starts J1, Deliver an issue?"
+          "question": "What starts J1, Deliver an issue?",
+          "removable": [
+            {
+              "id": "P1",
+              "label": "P1 Operator"
+            },
+            {
+              "id": "J1",
+              "label": "J1 Deliver an issue"
+            }
+          ],
+          "single": [
+            "Don't know",
+            "Done"
+          ]
         }
       },
       "step": "turns/ask",

@@ -399,7 +399,7 @@ Exactly one gate exists. All other human input is input, not approval.
 | Kind | Step | What parks | How it continues | CLI |
 | --- | --- | --- | --- | --- |
 | Contracts gate | `gate.contracts` | `approval{manifest, manifest_sha256, git_sha}`, when no approval matches | The operator reads the diff in the node panel, or on the Journeys or Contracts screen (J9.5, J9.7, J11), and presses **Approve**. Go then: (1) recomputes every document's sha256 and HEAD; (2) writes `<run>/approvals/contracts.json` and `~/.prodcaptain/approvals/<project>/<manifest-sha>.contracts.json`; (3) starts the driver. A later edit changes a sha256, so the gate opens again on resume. | `prodcaptain approve <run> --sha256 <manifest-sha>` |
-| Form question | `form.ask` (journey builder) | `form{question, options[], open_questions[]}` | **Answer**, **Back** or **Skip** writes `<run>/answers/<n>.json`, then starts the driver | `prodcaptain answer <run> --json …` |
+| Form question | `form.ask` (journey builder) | `form{question, options[], open_questions[], multiple, single[], removable[]}`: with `multiple`, the question takes one entry per line and several options can be picked, each of `single` still a whole answer; `removable` are the draft's items by ID | **Answer**, **Back**, **Skip** or **Remove** (one of `removable`, by its ID) writes `<run>/answers/<n>.json`, then starts the driver | `prodcaptain answer <run> --json …` |
 | Interactive step | an agent step with `mode: interactive` | `terminal{step}`. The driver never has a TTY, so it always parks here. | The extension opens a transient terminal running `prodcaptain resume <run> --attach` ([ADR-009](adr/ADR-009-interactive-steps-attach.md)). The step ends when the agent calls `prodcaptain step complete` over the control socket. The attach process then validates the output, stops after that step (E3), starts the detached driver and exits. | `prodcaptain resume <run> --attach`, in any terminal |
 | Blocked | any built-in | `blocked{reason, next}` | The operator fixes the cause and runs Resume, which re-runs the step | `prodcaptain resume <run>` |
 
@@ -488,7 +488,9 @@ See [ADR-005](adr/ADR-005-schema-validation-in-go.md).
   1. a headless designer turn, in a fresh session given the full state, returning JSON validated against the `journeys` schema;
   2. `journeys.render`;
   3. `form.ask`.
-- **Suggestions.** A suggestion enters the document only when the operator picks it. "Don't know", or a slot still empty at **Done**, becomes an open question.
+- **Suggestions.** A suggestion enters the document only when the operator picks it. "Don't know", or a slot still empty at **Done**, becomes an open question. A list slot takes several picks, one per line.
+- **No answers and removal.** At "anyone else?", **No, that's all**, or a "no" such as "none" or "nobody" in any case, adds no persona; an answer that may be a "no" but says more waits for an `unclear` question before it is added. A **Remove** takes a persona with its journeys, a journey with its steps, a step or an entry out of the draft, and retires its IDs.
+- **Review.** **Done** first asks a `review` question: Go lists each persona with its journeys and each persona with none, and the designer's turn returns `uncovered`, what the brief, the research or the code describes that no journey covers. A `persona: goal` answer adds journeys, and one that may be a "no" but says more waits for an `unclear` question; **Done** or a "no" there finishes, each uncovered part an open question starting "No journey covers: ". The contracts gate shows the journeys document's open questions and those parts beside it.
 - **Failure.** An invalid turn output is retried once in a new session, then the run fails. Resume continues at the same question.
 
 ### Extension interface (CLI commands and watch)

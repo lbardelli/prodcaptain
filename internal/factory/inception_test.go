@@ -11,7 +11,6 @@ import (
 
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/ghx/ghtest"
-	"prodcaptain/internal/journeys"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 )
@@ -92,7 +91,7 @@ printf -- '---\ncontract_manifest: %s\n---\n# Plan: the first release\n\n## User
 sha=$(shasum -a 256 "$plan" | cut -d' ' -f1)
 sed -e "s|PLAN_PATH|$plan|g" -e "s|PLAN_SHA|$sha|" "$stub/backlog.json" > "$stub/drafter.json"
 `+handoffDone("Wrote the plan.", "[]"))
-	d.designer(t, `{"question": "Who uses the product?", "suggestions": ["Operator: runs the tool"], "draft": null}`)
+	d.designer(t, `{"question": "Who uses the product?", "suggestions": ["Operator: runs the tool"], "draft": null, "uncovered": []}`)
 
 	// GitHub has none of the labels or the milestone before the setup.
 	d.gh.Once(t, "api --include --paginate repos/o/r/labels", page(`[]`))
@@ -125,7 +124,7 @@ sed -e "s|PLAN_PATH|$plan|g" -e "s|PLAN_SHA|$sha|" "$stub/backlog.json" > "$stub
 	r = d.attach(t, r)
 	question(t, r)
 	r = d.answer(t, r, "answer", "Operator: runs the tool")
-	r = d.answer(t, r, "answer", journeys.OptionDone)
+	r = d.finish(t, r)
 	want(t, r, string(model.ParkTerminal), "contracts", "is interactive", "--attach")
 	r = d.attach(t, r)
 

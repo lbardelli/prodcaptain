@@ -1126,6 +1126,13 @@ describe('webview', function () {
         'docs/adr/ADR-001-new.md new',
       ]);
       assert.deepEqual([...(docs('For reference') ?? [])].map((d) => d.getAttribute('data-doc')), ['docs/journeys.md']);
+      // #192: the journeys document has its open questions and what no journey covers beside it.
+      const journeysRow = panel.querySelector('[data-doc="docs/journeys.md"]')!;
+      assert.deepEqual([...journeysRow.querySelectorAll('.doc-not-covered li')].map((l) => l.textContent), ['billing']);
+      assert.deepEqual([...journeysRow.querySelectorAll('.doc-open-questions li')].map((l) => l.textContent), ['Who reviews the docs?']);
+      // The lists' titles are h4, which the stylesheet sets to the label token: no text under 12px (ADR-017).
+      assert.deepEqual([...journeysRow.querySelectorAll('.doc-pending h4')].map((h) => h.textContent), ['Not covered by any journey', 'Open questions']);
+      assert.ok(panel.querySelector('[data-doc="docs/architecture.md"] .doc-pending') === null, 'another document lists none');
       for (const d of view.gate!.documents) {
         const open = panel.querySelector(`[data-doc="${d.path}"] button.open-doc`)!;
         assert.equal(open.textContent, d.open === 'diff' ? 'Open diff' : 'Open');
@@ -1284,6 +1291,41 @@ describe('webview', function () {
       }
       click(m.container.querySelector('.open-run')!);
       assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'run', runId: 'run-journeys' } });
+    });
+
+    it('picks several suggestions for a list, each a line the operator can change, and removes an item from the draft (#192)', () => {
+      const { m, view } = showBuilder(2);
+      const answer = view.allowed.find((a) => a.id === 'answer')!;
+      const box = () => m.container.querySelector('.builder-question textarea[name="form-text"]') as HTMLTextAreaElement;
+      const option = (value: string) => m.container.querySelector(`.builder-question .form-options input[value="${value}"]`) as HTMLInputElement;
+      assert.equal(option('Deliver an issue').type, 'checkbox');
+      assert.equal(option("Don't know").type, 'radio', "Don't know is a whole answer");
+      click(option('Deliver an issue'));
+      click(option('Review a pull request'));
+      assert.equal(box().value, 'Deliver an issue\nReview a pull request');
+      click(option('Deliver an issue'));
+      assert.equal(box().value, 'Review a pull request', 'unchecked, its line goes');
+      click(option("Don't know"));
+      assert.equal(box().value, "Don't know");
+      click(option('Deliver an issue'));
+      assert.equal(box().value, 'Deliver an issue', "a suggestion replaces Don't know");
+      click(option('Review a pull request'));
+      click(m.container.querySelector('.builder-question [data-reply="answer"]')!);
+      assert.deepEqual(actions(m).pop(), { type: 'action', argv: answer.argv, params: { answer: JSON.stringify({ action: 'answer', text: 'Deliver an issue\nReview a pull request' }) } });
+      deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
+
+      const remove = m.container.querySelector('.builder-question [data-reply="remove"]') as HTMLButtonElement;
+      assert.ok(remove.disabled, 'Remove waits for an item');
+      const select = m.container.querySelector('.builder-question select[name="form-remove"]') as HTMLSelectElement;
+      assert.deepEqual([...select.options].map((o) => o.value), ['', 'P1']);
+      choose(select, 'P1');
+      click(remove);
+      assert.deepEqual(spawned(actions(m).pop()), ['answer', view.run_id, '--json', '--', '{"action":"remove","text":"P1"}']);
+      deliver({ type: 'result', envelope: { v: 1, result: {} }, id: lastActionId(m) });
+
+      // A question that takes one value keeps one choice.
+      const one = showBuilder(3).m;
+      assert.equal((one.container.querySelector('.builder-question .form-options input[value="An issue is ready"]') as HTMLInputElement).type, 'radio');
     });
 
     it('approves at the gate from the Journey builder, stops or abandons the run there, and shows its pull request once done (J9.5)', () => {

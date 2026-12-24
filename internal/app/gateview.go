@@ -9,6 +9,7 @@ import (
 
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/gitx"
+	"prodcaptain/internal/journeys"
 	"prodcaptain/internal/runs"
 )
 
@@ -43,17 +44,36 @@ const (
 // gateDoc is one document the gate lists. File is its path on disk, which
 // Open diff shows on the right; Open is "diff" only when Base holds its real
 // text at the manifest's base commit (empty for a new one), else "file", and
-// Note then says why a changed one opens without its diff.
+// Note then says why a changed one opens without its diff. The journeys
+// document also has its open questions and what no journey covers, as the
+// document says them, beside it (#192).
 type gateDoc struct {
-	Path   string  `json:"path"`
-	Name   string  `json:"name"`
-	Role   string  `json:"role"`
-	Kind   string  `json:"kind"`
-	Change string  `json:"change"`
-	File   string  `json:"file"`
-	Open   string  `json:"open"`
-	Base   *string `json:"base,omitempty"`
-	Note   string  `json:"note,omitempty"`
+	Path          string   `json:"path"`
+	Name          string   `json:"name"`
+	Role          string   `json:"role"`
+	Kind          string   `json:"kind"`
+	Change        string   `json:"change"`
+	File          string   `json:"file"`
+	Open          string   `json:"open"`
+	Base          *string  `json:"base,omitempty"`
+	Note          string   `json:"note,omitempty"`
+	OpenQuestions []string `json:"open_questions,omitempty"`
+	NotCovered    []string `json:"not_covered,omitempty"`
+}
+
+// pending adds the open questions and what no journey covers to a journeys
+// document the gate lists, read from its file as it stands: what the
+// operator approves.
+func (d *gateDoc) pending() {
+	if d.Role != "user_journey" {
+		return
+	}
+	data, err := os.ReadFile(d.File) // #nosec G304 -- a document the run's gate lists
+	if err != nil {
+		return
+	}
+	doc := journeys.ReadDocument(data, nil)
+	d.OpenQuestions, d.NotCovered = doc.OpenQuestions, doc.NotCovered
 }
 
 // noBase is the note of a changed document whose base text can't be read.
@@ -104,7 +124,9 @@ func gateViewOf(info runs.Info, allowed []action) *gateView {
 		g.Line = "Read what changed since you last approved it. You approve exactly this version."
 		g.BaseGitSHA = ""
 		for _, d := range docs {
-			g.Documents = append(g.Documents, sinceApprovedDoc(ctx, git, worktree, d))
+			doc := sinceApprovedDoc(ctx, git, worktree, d)
+			doc.pending()
+			g.Documents = append(g.Documents, doc)
 		}
 		return g
 	}
@@ -126,6 +148,7 @@ func gateViewOf(info runs.Info, allowed []action) *gateView {
 				}
 			}
 		}
+		doc.pending()
 		g.Documents = append(g.Documents, doc)
 	}
 	return g
