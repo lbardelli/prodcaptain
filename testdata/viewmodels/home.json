@@ -178,7 +178,7 @@
       ],
       "approval": {
         "state": "not_approved",
-        "sha256": "bd6ee7e43a8ec6a538910685d47b45b99cc7eb7adf42295558bb34eec782c00b",
+        "sha256": "dc84e67fbbd99ee17623373cb442a12ee55240bbfa63d29a8d5f41fe5eb48a0a",
         "line": "Run run-approval (Develop an issue) waits at its contracts gate, which approves this document with the others it lists: approve it there.",
         "main": {
           "id": "open_gate",
@@ -456,7 +456,7 @@
       {
         "name": "journey-builder",
         "file": "workflows/journey-builder-v1.0.yaml",
-        "description": "Write the project's user journeys through guided questions (J9). Go sets the order: personas first, then each persona's goals, then a journey for each goal (what starts it, the steps, the decisions, what can go wrong, what success looks like). Each turn, a fresh read-only designer phrases the next question and suggests answers, ProdCaptain renders the journey graph, and the run asks the operator. A suggestion enters the document only when picked, and \"Don't know\", or a slot still empty at Done, becomes an open question. At Done, ProdCaptain writes the journeys document and journeys.json beside it; then the contracts gate opens, and its approval opens a docs pull request. With setup=true, from project inception or onboarding, Done only writes the document, and the setup's own gate approves it.",
+        "description": "Write the project's user journeys through guided questions (J9). Go sets the order: personas first, then each persona's goals, then a journey for each goal (what starts it, the steps, the decisions, what can go wrong, what success looks like). Each turn, a fresh read-only designer phrases the next question and suggests answers, ProdCaptain renders the journey graph, and the run asks the operator. A suggestion enters the document only when picked, and \"Don't know\", or a slot still empty at Done, becomes an open question. Done first asks a review of each persona's journeys and of what no journey covers; Done there finishes. ProdCaptain writes the journeys document and journeys.json beside it; then the contracts gate opens, and its approval opens a docs pull request. With setup=true, from project inception or onboarding, Done only writes the document, and the setup's own gate approves it.",
         "params": [
           {
             "name": "setup",

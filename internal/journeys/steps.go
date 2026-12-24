@@ -85,8 +85,9 @@ func (bl Builder) builtins() map[string]steps.Func {
 	}
 	return map[string]steps.Func{
 		TurnInputName: wrap(turnInput, map[string]string{"done": "false", "n": "", "slot": "", "input": ""}),
-		RenderName:    wrap(render, map[string]string{"ok": "false", "n": "", "question": "", "options": "[]", "open_questions": "[]"}),
-		WriteName:     wrap(write, nil),
+		RenderName: wrap(render, map[string]string{"ok": "false", "n": "", "question": "", "options": "[]", "open_questions": "[]",
+			"multiple": "false", "single": "[]", "removable": "[]"}),
+		WriteName: wrap(write, nil),
 	}
 }
 
@@ -359,7 +360,9 @@ func (b *builder) budget() (int, *steps.Outcome) {
 }
 
 // Input is the designer's input for one turn: the full state, as each turn
-// is a new session (SA, Human input).
+// is a new session (SA, Human input). Documents are the profile's contract
+// documents, which a review reads with the research and the code for what
+// no journey covers; Pending is the answer the unclear question asks about.
 type Input struct {
 	N               int            `json:"n"`
 	Slot            Slot           `json:"slot"`
@@ -370,6 +373,8 @@ type Input struct {
 	OpenQuestions   []OpenQuestion `json:"open_questions"`
 	History         []Entry        `json:"history"`
 	Conversion      *InputDocument `json:"conversion"`
+	Documents       []profile.Doc  `json:"documents"`
+	Pending         *Pending       `json:"pending"`
 }
 
 // InputDocument is the hand-written document to convert, with the operator's
@@ -383,10 +388,14 @@ type InputDocument struct {
 // writeInput writes the designer's input for the state's next question, and
 // returns its path in the worktree.
 func (b *builder) writeInput(s State) (string, error) {
-	in := Input{N: s.Asked, Slot: s.Slot, SlotKey: s.Slot.Key(), Question: s.Draft.Question(s.Slot),
-		ReservedOptions: reserved(s.Slot), Draft: s.Draft, OpenQuestions: s.Draft.OpenQuestions, History: s.History}
+	in := Input{N: s.Asked, Slot: s.Slot, SlotKey: s.Slot.Key(), Question: s.Question(),
+		ReservedOptions: reserved(s.Slot), Draft: s.Draft, OpenQuestions: s.Draft.OpenQuestions, History: s.History,
+		Documents: b.project.Docs, Pending: s.Pending}
 	if in.History == nil {
 		in.History = []Entry{}
+	}
+	if in.Documents == nil {
+		in.Documents = []profile.Doc{}
 	}
 	if s.Slot.Kind == KindConvert {
 		text, err := os.ReadFile(b.abs(s.Conversion.Path)) // #nosec G304 -- a worktree file
@@ -406,15 +415,31 @@ func (b *builder) writeInput(s State) (string, error) {
 	return filepath.ToSlash(rel), nil
 }
 
-// reserved are the options Go adds to a slot's question.
+// reserved are the options Go adds to a slot's question, each a whole
+// answer on its own.
 func reserved(s Slot) []string {
 	switch s.Kind {
 	case KindConvert:
 		return []string{OptionConfirm}
 	case KindMore:
+		return []string{OptionNoMore, OptionDone}
+	case KindReview:
 		return []string{OptionDone}
+	case KindUnclear:
+		return []string{OptionAdd, OptionDontAdd}
 	}
 	return []string{OptionDontKnow, OptionDone}
+}
+
+// acts reports whether a suggestion would act as a reserved option, or as a
+// "no", when picked.
+func acts(text string) bool {
+	for _, o := range []string{OptionDone, OptionDontKnow, OptionConfirm, OptionNoMore, OptionAdd, OptionDontAdd} {
+		if is(text, o) {
+			return true
+		}
+	}
+	return isNo(text)
 }
 
 func readAnswer(runDir string, n int) (form.Answer, error) {
@@ -439,11 +464,14 @@ func worktree(ctx context.Context, dir string) (Worktree, error) {
 	return Worktree{Head: w.Head, Status: w.Status}, err
 }
 
-// Turn is the designer's answer, per schemas/journeys.json.
+// Turn is the designer's answer, per schemas/journeys.json. Uncovered, at
+// the review, is what the brief, the research or the code describes and no
+// journey covers.
 type Turn struct {
 	Question    string     `json:"question"`
 	Suggestions []string   `json:"suggestions"`
 	Draft       *TurnDraft `json:"draft"`
+	Uncovered   []string   `json:"uncovered"`
 }
 
 // TurnDraft is a conversion's draft, as the designer gives it.
@@ -503,15 +531,25 @@ func render(b *builder) (steps.Result, error) {
 			"see the designer's output in the run folder, then "+in.AbandonThenRerun())}, nil
 	}
 	preview := s.Shown()
-	q := form.Question{N: s.Asked, Question: strings.TrimSpace(t.Question), Options: []string{}, OpenQuestions: []string{}}
+	q := form.Question{N: s.Asked, Question: strings.TrimSpace(t.Question), Options: []string{}, OpenQuestions: []string{},
+		Multiple: s.Slot.IsList(), Single: reserved(s.Slot), Removable: []form.Item{}}
 	if proposed != nil {
 		s.Conversion.Proposed, preview = proposed, *proposed
 		q.Question += "\n\nThe proposed journeys are in " + filepath.Join(in.RunDir, Dir, "preview.md") + ". Pick Confirm to keep them, or answer with what to change."
+	} else {
+		q.Removable = s.Draft.Items()
 	}
-	// A suggestion that is a reserved option would act as one when picked.
+	if s.Slot.Kind == KindReview {
+		s.Uncovered = slices.Clone(t.Uncovered)
+	}
+	if told := s.Told(); told != "" {
+		q.Question += "\n\n" + told
+	}
+	// A suggestion that is a reserved option, or a "no", would act as one
+	// when picked.
 	for _, o := range t.Suggestions {
 		o = strings.TrimSpace(o)
-		if !is(o, OptionDone) && !is(o, OptionDontKnow) && !is(o, OptionConfirm) && !slices.Contains(q.Options, o) {
+		if !acts(o) && !slices.Contains(q.Options, o) {
 			q.Options = append(q.Options, o)
 		}
 	}
@@ -529,9 +567,10 @@ func render(b *builder) (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	captures := map[string]string{"ok": "true", "n": strconv.Itoa(q.N), "question": q.Question,
-		"options": string(mustJSON(q.Options)), "open_questions": string(mustJSON(q.OpenQuestions))}
+		"options": string(mustJSON(q.Options)), "open_questions": string(mustJSON(q.OpenQuestions)),
+		"multiple": strconv.FormatBool(q.Multiple), "single": string(mustJSON(q.Single)), "removable": string(mustJSON(q.Removable))}
 	out := map[string]any{"ok": true, "n": q.N, "slot": s.Slot.Key(), "question": q.Question, "options": q.Options,
-		"open_questions": q.OpenQuestions, "graph": graph}
+		"open_questions": q.OpenQuestions, "multiple": q.Multiple, "single": q.Single, "removable": q.Removable, "graph": graph}
 	return steps.Result{Outcome: steps.OK(), Output: out, Captures: captures}, nil
 }
 

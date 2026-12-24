@@ -13,6 +13,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"prodcaptain/internal/factory/form"
 )
 
 // Version is the version of journeys.json this package writes.
@@ -75,8 +78,11 @@ func New() Draft {
 
 // The kinds of slot, in the fixed question order: personas first, then each
 // persona's goals, then a journey for each goal, field by field (J9.2). More
-// asks for anything to add once every slot is resolved; convert asks the
+// asks for anyone else once every slot is resolved; convert asks the
 // operator to confirm the conversion of a hand-written document (J9.1).
+// Review shows the draft, and what no journey covers, before Done ends the
+// questions; unclear asks whether to add an answer that reads like a "no"
+// (#192).
 const (
 	KindConvert   = "convert"
 	KindPersonas  = "personas"
@@ -87,6 +93,8 @@ const (
 	KindFailures  = "failures"
 	KindSuccess   = "success"
 	KindMore      = "more"
+	KindReview    = "review"
+	KindUnclear   = "unclear"
 )
 
 // journeyFields are a journey's slots, in the order they are asked.
@@ -115,7 +123,7 @@ func (s Slot) Key() string {
 func ParseSlot(key string) (Slot, error) {
 	kind, id, _ := strings.Cut(key, ":")
 	switch {
-	case (kind == KindPersonas || kind == KindMore || kind == KindConvert) && id == "":
+	case slices.Contains([]string{KindPersonas, KindMore, KindConvert, KindReview, KindUnclear}, kind) && id == "":
 		return Slot{Kind: kind}, nil
 	case kind == KindGoals && personaRe.MatchString(id):
 		return Slot{Kind: kind, Persona: id}, nil
@@ -125,8 +133,16 @@ func ParseSlot(key string) (Slot, error) {
 	return Slot{}, fmt.Errorf("%q is not a slot of the journeys draft", key)
 }
 
-// IsList reports whether the slot takes one item per line of the answer.
-func (s Slot) IsList() bool { return s.Kind != KindTrigger && s.Kind != KindSuccess }
+// IsList reports whether the slot takes one item per line of the answer, so
+// the operator may pick several suggestions: personas, goals, steps,
+// decisions, failures, and at the review the goals to add.
+func (s Slot) IsList() bool {
+	switch s.Kind {
+	case KindTrigger, KindSuccess, KindConvert, KindUnclear:
+		return false
+	}
+	return true
+}
 
 var (
 	personaRe = regexp.MustCompile(`^P[1-9][0-9]*$`)
@@ -144,7 +160,11 @@ func (d *Draft) Question(s Slot) string {
 	case KindPersonas:
 		return "Who uses the product? One persona per line, as name: description."
 	case KindMore:
-		return "Is there another persona to add? One per line, as name: description; or pick Done."
+		return "Does anyone else use the product? One persona per line, as name: description; or pick No, that's all."
+	case KindReview:
+		return "Before finishing: is a journey missing? Add each as persona: goal, one per line; remove what is wrong; or pick Done to finish anyway."
+	case KindUnclear:
+		return "The last answer reads like a \"no\". Add it as written?"
 	case KindGoals:
 		return "What does " + d.personaName(s.Persona) + " want to achieve with the product? One goal per line."
 	}
@@ -369,7 +389,9 @@ func (d *Draft) Restore(prev Draft) Draft {
 		}
 	}
 	kept := prev.IDs()
-	retired := slices.Clone(d.Retired)
+	// An ID that prev holds and d retired was removed since, and Back
+	// brings it back: it is the same item, not an ID given again.
+	retired := slices.DeleteFunc(slices.Clone(d.Retired), func(id string) bool { return slices.Contains(kept, id) })
 	for _, id := range prev.Retired {
 		if !slices.Contains(retired, id) {
 			retired = append(retired, id)
@@ -382,6 +404,166 @@ func (d *Draft) Restore(prev Draft) Draft {
 		}
 	}
 	return prev
+}
+
+// Remove takes the item id out of the draft (#192): a persona with its
+// journeys, a journey with its steps, a step, or one of a journey's
+// entries: its trigger (J<n>.trigger), its success (J<n>.success), a
+// decision (J<n>.d<i>) or a failure (J<n>.f<i>), counted from 1. Each
+// persona, journey and step ID it takes out is retired, never given again
+// (J9.5), and the open questions about what it took out go too. A slot it
+// empties is asked again.
+func (d *Draft) Remove(id string) error {
+	var gone, slots []string
+	dropJourney := func(j Journey) {
+		gone = append(gone, j.ID)
+		for _, st := range j.Steps {
+			gone = append(gone, st.ID)
+		}
+		for _, f := range journeyFields {
+			slots = append(slots, Slot{Kind: f, Journey: j.ID}.Key())
+		}
+	}
+	switch {
+	case personaRe.MatchString(id):
+		i := slices.IndexFunc(d.Personas, func(p Persona) bool { return p.ID == id })
+		if i < 0 {
+			return fmt.Errorf("the draft has no persona %s", id)
+		}
+		d.Personas = slices.Delete(d.Personas, i, i+1)
+		gone, slots = append(gone, id), append(slots, Slot{Kind: KindGoals, Persona: id}.Key())
+		d.Journeys = slices.DeleteFunc(d.Journeys, func(j Journey) bool {
+			if j.Persona != nil && *j.Persona == id {
+				dropJourney(j)
+				return true
+			}
+			return false
+		})
+	case journeyRe.MatchString(id):
+		i := slices.IndexFunc(d.Journeys, func(j Journey) bool { return j.ID == id })
+		if i < 0 {
+			return fmt.Errorf("the draft has no journey %s", id)
+		}
+		dropJourney(d.Journeys[i])
+		d.Journeys = slices.Delete(d.Journeys, i, i+1)
+	default:
+		base, part, _ := strings.Cut(id, ".")
+		j := d.journey(base)
+		if j == nil {
+			return fmt.Errorf("the draft has no item %s", id)
+		}
+		entry := func(list *[]string, prefix string) bool {
+			n, err := strconv.Atoi(strings.TrimPrefix(part, prefix))
+			if !strings.HasPrefix(part, prefix) || err != nil || n < 1 || n > len(*list) || strconv.Itoa(n) != part[len(prefix):] {
+				return false
+			}
+			*list = slices.Delete(*list, n-1, n)
+			return true
+		}
+		switch {
+		case part == "trigger" && j.Trigger != nil:
+			j.Trigger = nil
+		case part == "success" && j.Success != nil:
+			j.Success = nil
+		case entry(&j.Decisions, "d"), entry(&j.Failures, "f"):
+		default:
+			i := slices.IndexFunc(j.Steps, func(st Step) bool { return st.ID == id })
+			if i < 0 {
+				return fmt.Errorf("the draft has no item %s", id)
+			}
+			j.Steps = slices.Delete(j.Steps, i, i+1)
+			gone = append(gone, id)
+		}
+	}
+	d.retire(gone)
+	d.OpenQuestions = slices.DeleteFunc(d.OpenQuestions, func(q OpenQuestion) bool { return slices.Contains(slots, q.Slot) })
+	return nil
+}
+
+// maxLabel is the longest an item's label is, in characters.
+const maxLabel = 80
+
+// Items are what the operator may remove from the draft, by the IDs Remove
+// takes, each with how it reads.
+func (d *Draft) Items() []form.Item {
+	items := []form.Item{}
+	add := func(id, text string) {
+		text = inline(text)
+		if utf8.RuneCountInString(text) > maxLabel {
+			text = string([]rune(text)[:maxLabel-1]) + "…"
+		}
+		items = append(items, form.Item{ID: id, Label: text})
+	}
+	for _, p := range d.Personas {
+		add(p.ID, p.ID+" "+p.Name)
+	}
+	for _, j := range d.Journeys {
+		add(j.ID, j.ID+" "+j.Title)
+		if j.Trigger != nil {
+			add(j.ID+".trigger", j.ID+" starts when: "+*j.Trigger)
+		}
+		for _, st := range j.Steps {
+			add(st.ID, st.ID+" "+st.Text)
+		}
+		for i, text := range j.Decisions {
+			add(j.ID+".d"+strconv.Itoa(i+1), j.ID+" decision: "+text)
+		}
+		for i, text := range j.Failures {
+			add(j.ID+".f"+strconv.Itoa(i+1), j.ID+" can go wrong: "+text)
+		}
+		if j.Success != nil {
+			add(j.ID+".success", j.ID+" success: "+*j.Success)
+		}
+	}
+	return items
+}
+
+// CoveragePrefix starts each open question about what no journey covers,
+// which the review found and the operator finished without (#192).
+const CoveragePrefix = "No journey covers: "
+
+// coverageSlot is the slot of the open questions about coverage.
+const coverageSlot = "coverage"
+
+// Cover makes each of uncovered an open question, in place of those an
+// earlier review left.
+func (d *Draft) Cover(uncovered []string) {
+	d.OpenQuestions = slices.DeleteFunc(d.OpenQuestions, func(q OpenQuestion) bool { return q.Slot == coverageSlot })
+	for _, u := range uncovered {
+		if u = inline(u); u != "" {
+			d.OpenQuestions = append(d.OpenQuestions, OpenQuestion{Slot: coverageSlot, Text: CoveragePrefix + u})
+		}
+	}
+}
+
+// Unused are the personas no journey belongs to.
+func (d *Draft) Unused() []Persona {
+	var out []Persona
+	for _, p := range d.Personas {
+		if !slices.ContainsFunc(d.Journeys, func(j Journey) bool { return j.Persona != nil && *j.Persona == p.ID }) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// goalOf reads a review answer's line, "<persona>: <goal>", the persona by
+// its ID or its name, in any case. With one persona, a line that names
+// none is a goal of that persona. id is empty when the line names no
+// persona of the draft.
+func (d *Draft) goalOf(line string) (id, goal string) {
+	if who, rest, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(rest) != "" {
+		who = strings.TrimSpace(who)
+		for _, p := range d.Personas {
+			if strings.EqualFold(who, p.ID) || strings.EqualFold(who, inline(p.Name)) {
+				return p.ID, strings.TrimSpace(rest)
+			}
+		}
+	}
+	if len(d.Personas) == 1 {
+		return d.Personas[0].ID, line
+	}
+	return "", ""
 }
 
 // IDs are every persona, journey and step ID the draft holds.

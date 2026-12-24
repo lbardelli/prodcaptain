@@ -329,6 +329,9 @@ export interface GateDoc {
   base?: string;
   /** Why a changed document opens without its diff. */
   note?: string;
+  /** The journeys document's open questions, and what no journey covers. */
+  open_questions?: string[];
+  not_covered?: string[];
 }
 
 /** The contracts gate a run waits at (J8.9). */

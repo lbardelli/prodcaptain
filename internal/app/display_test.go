@@ -14,6 +14,7 @@ import (
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/factory/review"
+	"prodcaptain/internal/journeys"
 	"prodcaptain/internal/runs"
 )
 
@@ -339,6 +340,38 @@ func TestGateWithoutItsBase(t *testing.T) {
 	d := g.Documents[0]
 	if d.Open != "file" || d.Base != nil || d.Note != noBase || d.Change != docChanged || g.BaseGitSHA != "" {
 		t.Errorf("document %+v, base %q; want a changed one that opens as a file with the reason", d, g.BaseGitSHA)
+	}
+}
+
+// #192: at the contracts gate, the journeys document has its open questions
+// and what no journey covers beside it, as the document says them; another
+// document has neither.
+func TestGateShowsJourneysOpenQuestions(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	doc := "# User journeys\n\n## J1 — Lend\n\n## Open questions\n\n- Who returns the item?\n- " + journeys.CoveragePrefix + "listing the loans\n"
+	for path, text := range map[string]string{"docs/journeys.md": doc, "docs/architecture.md": "## Open questions\n\n- Not a journey's\n"} {
+		if err := os.MkdirAll(filepath.Join(dir, "docs"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	park := &model.Park{Kind: model.ParkApproval, Data: map[string]any{"docs": []any{
+		map[string]any{"role": "user_journey", "path": "docs/journeys.md", "changed": true},
+		map[string]any{"role": "architecture", "path": "docs/architecture.md", "changed": true},
+	}}}
+	for _, since := range []string{"", "approved"} {
+		park.Data.(map[string]any)["since"] = since
+		g := gateViewOf(runs.Info{Worktree: dir, Park: park}, nil)
+		j, a := g.Documents[0], g.Documents[1]
+		if !slices.Equal(j.OpenQuestions, []string{"Who returns the item?"}) || !slices.Equal(j.NotCovered, []string{"listing the loans"}) {
+			t.Errorf("since %q: the journeys document has open questions %v and not covered %v", since, j.OpenQuestions, j.NotCovered)
+		}
+		if a.OpenQuestions != nil || a.NotCovered != nil {
+			t.Errorf("since %q: the architecture has %v and %v; want neither", since, a.OpenQuestions, a.NotCovered)
+		}
 	}
 }
 

@@ -15,7 +15,6 @@ import (
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/gitx/gittest"
-	"prodcaptain/internal/journeys"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 )
@@ -101,7 +100,7 @@ echo '# Architecture: the existing CLI' > docs/architecture.md
 echo '# ADR-001: one CLI' > docs/adr/ADR-001-one-cli.md
 echo '# Contract changes: drafted' > "$out"
 `+handoffFromPrompt)
-	d.designer(t, `{"question": "Who uses the product?", "suggestions": ["Operator: runs the tool"], "draft": null}`)
+	d.designer(t, `{"question": "Who uses the product?", "suggestions": ["Operator: runs the tool"], "draft": null, "uncovered": []}`)
 	d.citing(t)
 }
 
@@ -232,7 +231,7 @@ func TestOnboarding(t *testing.T) {
 	r = d.attach(t, r)
 	question(t, r)
 	r = d.answer(t, r, "answer", "Operator: runs the tool")
-	r = d.answer(t, r, "answer", journeys.OptionDone)
+	r = d.finish(t, r)
 	want(t, r, string(model.ParkTerminal), "brief/intake", "is interactive", "--attach")
 	r = d.attach(t, r)
 	want(t, r, string(model.ParkTerminal), "drafts/contracts", "is interactive", "--attach")
@@ -331,7 +330,7 @@ func TestOnboardingActiveProfileWithoutContracts(t *testing.T) {
 	r = d.attach(t, r)
 	question(t, r)
 	r = d.answer(t, r, "answer", "Operator: runs the tool")
-	r = d.answer(t, r, "answer", journeys.OptionDone)
+	r = d.finish(t, r)
 	want(t, r, string(model.ParkTerminal), "brief/intake", "is interactive", "--attach")
 	r = d.attach(t, r)
 	want(t, r, string(model.ParkTerminal), "drafts/contracts", "is interactive", "--attach")
@@ -617,7 +616,7 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 	}
 	question(t, r)
 	r = d.answer(t, r, "answer", "Operator: runs the tool")
-	r = d.answer(t, r, "answer", journeys.OptionDone)
+	r = d.finish(t, r)
 	for _, step := range []string{"brief/intake", "drafts/contracts"} {
 		want(t, r, string(model.ParkTerminal), step, "is interactive", "--attach")
 		r = d.attach(t, r)

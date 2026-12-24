@@ -18,6 +18,11 @@ type Document struct {
 	// document: the graphs then have the journeys' triggers, decisions,
 	// failures and success.
 	Structured bool
+	// OpenQuestions are the items of its "## Open questions" section, but
+	// those that say what no journey covers, which are NotCovered, without
+	// their CoveragePrefix (#192).
+	OpenQuestions []string
+	NotCovered    []string
 }
 
 // DocJourney is one journey of the document.
@@ -54,19 +59,31 @@ const maxLine = 1024 * 1024
 // one edited since, a journey's graph is its steps in order, with nothing
 // inferred from the prose: no trigger, decision, failure or success.
 func ReadDocument(data []byte, draft *Draft) Document {
-	d := Document{Journeys: []DocJourney{}}
+	d := Document{Journeys: []DocJourney{}, OpenQuestions: []string{}, NotCovered: []string{}}
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 0, 64*1024), maxLine)
 	in := false       // inside a journey's section
+	open := false     // inside the open questions
 	var cols []string // the column names of the journey's table, lower-case
 	for sc.Scan() {
 		line := sc.Text()
 		if strings.HasPrefix(line, "## ") {
 			// Any other section ends the journey before it.
 			m := docHeading.FindStringSubmatch(line)
+			open = strings.EqualFold(strings.TrimSpace(line), "## Open questions")
 			if in = m != nil; in {
 				d.Journeys = append(d.Journeys, DocJourney{ID: m[1], Title: strings.TrimSpace(m[2]), Steps: []DocStep{}})
 				cols = nil
+			}
+			continue
+		}
+		if open {
+			if item, ok := strings.CutPrefix(strings.TrimSpace(line), "- "); ok && strings.TrimSpace(item) != "" {
+				if rest, ok := strings.CutPrefix(item, CoveragePrefix); ok {
+					d.NotCovered = append(d.NotCovered, strings.TrimSpace(rest))
+				} else {
+					d.OpenQuestions = append(d.OpenQuestions, strings.TrimSpace(item))
+				}
 			}
 			continue
 		}

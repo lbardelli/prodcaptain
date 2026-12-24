@@ -4,5 +4,6 @@
     "Operator: runs the factory on their own projects",
     "Reviewer: reads the pull requests it opens"
   ],
-  "draft": null
+  "draft": null,
+  "uncovered": []
 }

@@ -143,3 +143,37 @@ func TestFormAskInputs(t *testing.T) {
 		}
 	}
 }
+
+// #192: a list question parks with multiple and its whole-answer options,
+// and remove takes only an item the question lists, by its ID.
+func TestFormRemove(t *testing.T) {
+	t.Parallel()
+	dir := newRun(t)
+	with := map[string]string{"n": "1", "question": "Goals?", "options": `["Lend","Don't know"]`, "multiple": "true", "single": `["Don't know"]`,
+		"removable": `[{"id": "P1", "label": "P1 Owner"}]`}
+	res, err := askIn(dir, with)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, _ := res.Output.(Question)
+	if !q.Multiple || !slices.Equal(q.Single, []string{"Don't know"}) || len(q.Removable) != 1 || q.Removable[0].ID != "P1" {
+		t.Fatalf("parked with %+v", res.Output)
+	}
+	park(t, dir, res)
+	for _, reply := range []string{`{"action": "remove", "text": "P2"}`, `{"action": "remove"}`} {
+		if _, _, _, err := Record(dir, []byte(reply)); err == nil {
+			t.Errorf("%s: recorded; want it refused", reply)
+		}
+	}
+	if _, _, _, err := Record(dir, []byte(`{"action": "remove", "text": " P1 "}`)); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := askIn(dir, with); err != nil || res.Captures["action"] != ActionRemove || res.Captures["text"] != "P1" {
+		t.Errorf("form.ask after remove: %+v, %v", res, err)
+	}
+	for _, bad := range []map[string]string{{"n": "1", "question": "q", "multiple": "yes"}, {"n": "1", "question": "q", "removable": `[{"label": "x"}]`}} {
+		if _, err := askIn(dir, bad); err == nil {
+			t.Errorf("form.ask with %v: no error", bad)
+		}
+	}
+}

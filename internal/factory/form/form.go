@@ -29,11 +29,13 @@ const AskName = "form.ask"
 // AnswersDir is the run folder's folder of answers, answers/<n>.json.
 const AnswersDir = "answers"
 
-// The actions an answer takes: the form's Answer, Back and Skip.
+// The actions an answer takes: the form's Answer, Back, Skip and Remove.
+// Remove's text is the ID of one of the question's removable items.
 const (
 	ActionAnswer = "answer"
 	ActionBack   = "back"
 	ActionSkip   = "skip"
+	ActionRemove = "remove"
 )
 
 // maxAnswer is the longest answer text, in characters.
@@ -52,12 +54,24 @@ func Register() {
 
 // Question is what form.ask parks with, as the form park's data: the
 // question's number in the run, its text, the suggestions the operator may
-// pick, and the questions still open.
+// pick, and the questions still open. With Multiple, the question takes a
+// list, one entry per line, and the operator may pick several options; each
+// of Single is still a whole answer on its own. Removable are the items an
+// answer with the remove action may take out, by ID.
 type Question struct {
 	N             int      `json:"n"`
 	Question      string   `json:"question"`
 	Options       []string `json:"options"`
 	OpenQuestions []string `json:"open_questions"`
+	Multiple      bool     `json:"multiple,omitempty"`
+	Single        []string `json:"single,omitempty"`
+	Removable     []Item   `json:"removable,omitempty"`
+}
+
+// Item is one thing an answer may remove: its ID, and how it reads.
+type Item struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
 }
 
 // Answer is answers/<n>.json: the operator's answer to question n. Text is
@@ -76,8 +90,9 @@ func File(runDir string, n int) string {
 }
 
 // ask is form.ask. Its inputs: n, the question's number in the run (from 1);
-// question, its text; options and open_questions (optional), JSON arrays of
-// strings. Once answers/<n>.json answers this question, it passes, with the
+// question, its text; options, open_questions and single (optional), JSON
+// arrays of strings; multiple (optional), true when the question takes a
+// list; removable (optional), a JSON array of {id, label}. Once answers/<n>.json answers this question, it passes, with the
 // captures action (answer, back or skip) and text. Otherwise it parks the run
 // as form{question, options[], open_questions[]}.
 func ask(_ context.Context, in steps.Input) (steps.Result, error) {
@@ -94,8 +109,14 @@ func ask(_ context.Context, in steps.Input) (steps.Result, error) {
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return steps.Result{}, err
 	}
-	o := steps.Blocked("question "+strconv.Itoa(q.N)+" waits for an answer: "+q.Question,
-		"answer it with `prodcaptain answer "+in.RunID()+" -- <answer>`")
+	next := "answer it with `prodcaptain answer " + in.RunID() + " -- <answer>`"
+	if q.Multiple {
+		next += ", one entry per line of its text"
+	}
+	if len(q.Removable) > 0 {
+		next += `, or take an item out with {"action": "remove", "text": "<ID>"}`
+	}
+	o := steps.Blocked("question "+strconv.Itoa(q.N)+" waits for an answer: "+q.Question, next)
 	o.ParkKind = steps.ParkForm
 	return steps.Result{Outcome: o, Output: q}, nil
 }
@@ -110,10 +131,27 @@ func question(with map[string]string) (Question, error) {
 	if q.Question == "" {
 		return Question{}, errors.New("with.question is required")
 	}
-	for name, list := range map[string]*[]string{"options": &q.Options, "open_questions": &q.OpenQuestions} {
+	for name, list := range map[string]*[]string{"options": &q.Options, "open_questions": &q.OpenQuestions, "single": &q.Single} {
 		if text := strings.TrimSpace(with[name]); text != "" {
 			if err := json.Unmarshal([]byte(text), list); err != nil || *list == nil {
 				return Question{}, fmt.Errorf("with.%s must be a JSON array of strings: %v", name, err)
+			}
+		}
+	}
+	switch m := strings.TrimSpace(with["multiple"]); m {
+	case "", "false":
+	case "true":
+		q.Multiple = true
+	default:
+		return Question{}, fmt.Errorf("with.multiple must be true or false, not %q", m)
+	}
+	if text := strings.TrimSpace(with["removable"]); text != "" {
+		if err := json.Unmarshal([]byte(text), &q.Removable); err != nil || q.Removable == nil {
+			return Question{}, fmt.Errorf("with.removable must be a JSON array of {id, label}: %v", err)
+		}
+		for _, it := range q.Removable {
+			if strings.TrimSpace(it.ID) == "" {
+				return Question{}, errors.New("with.removable: each item needs its ID")
 			}
 		}
 	}
@@ -136,7 +174,8 @@ func readAnswer(runDir string, n int) (Answer, error) {
 }
 
 // Reply is what `prodcaptain answer` is given: the form's action, and for an
-// answer its text: the option picked or the operator's own words.
+// answer its text: the option picked or the operator's own words, one entry
+// per line for a list; for a remove, the ID of the item to take out.
 type Reply struct {
 	Action string `json:"action"`
 	Text   string `json:"text,omitempty"`
@@ -151,12 +190,16 @@ func validate(action, text string) error {
 		case !utf8.ValidString(text) || utf8.RuneCountInString(text) > maxAnswer:
 			return fmt.Errorf("an answer is at most %d characters of UTF-8", maxAnswer)
 		}
+	case ActionRemove:
+		if strings.TrimSpace(text) == "" {
+			return errors.New("remove needs the ID of the item to take out")
+		}
 	case ActionBack, ActionSkip:
 		if text != "" {
 			return fmt.Errorf("%s takes no text", action)
 		}
 	default:
-		return fmt.Errorf("the action must be answer, back or skip, not %q", action)
+		return fmt.Errorf("the action must be answer, back, skip or remove, not %q", action)
 	}
 	return nil
 }
@@ -172,7 +215,7 @@ func Record(runDir string, reply []byte) (Answer, string, runs.Info, error) {
 	dec := json.NewDecoder(strings.NewReader(string(reply)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&r); err != nil {
-		return Answer{}, "", runs.Info{}, fmt.Errorf(`the answer must be a JSON object {"action": "answer"|"back"|"skip", "text": …}: %w`, err)
+		return Answer{}, "", runs.Info{}, fmt.Errorf(`the answer must be a JSON object {"action": "answer"|"back"|"skip"|"remove", "text": …}: %w`, err)
 	}
 	// Nothing but white space may follow the object.
 	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
@@ -188,6 +231,12 @@ func Record(runDir string, reply []byte) (Answer, string, runs.Info, error) {
 	q, ok := waiting(info)
 	if !ok {
 		return Answer{}, "", info, fmt.Errorf("%w: run %s is %s", ErrNotWaiting, info.ID, info.Status)
+	}
+	if r.Action == ActionRemove {
+		r.Text = strings.TrimSpace(r.Text)
+		if err := removable(q, r.Text); err != nil {
+			return Answer{}, "", info, err
+		}
 	}
 	a := Answer{N: q.N, Question: q.Question, Action: r.Action, Text: r.Text, AnsweredAt: time.Now().UTC().Format(time.RFC3339)}
 	data, err := json.MarshalIndent(a, "", "  ")
@@ -205,6 +254,22 @@ func Record(runDir string, reply []byte) (Answer, string, runs.Info, error) {
 		return Answer{}, "", info, err
 	}
 	return a, path, info, nil
+}
+
+// removable refuses a remove of an item the question doesn't offer to take
+// out.
+func removable(q Question, id string) error {
+	var ids []string
+	for _, it := range q.Removable {
+		if it.ID == id {
+			return nil
+		}
+		ids = append(ids, it.ID)
+	}
+	if len(ids) == 0 {
+		return fmt.Errorf("question %d has nothing to remove", q.N)
+	}
+	return fmt.Errorf("question %d can't remove %q: it can remove %s", q.N, id, strings.Join(ids, ", "))
 }
 
 // waiting is the question a run parked at a form waits on.

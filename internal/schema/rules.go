@@ -274,7 +274,8 @@ var (
 )
 
 // journeys checks a designer turn of the journey builder (J9): the question,
-// suggestions of one line each, none twice, and a draft only from a
+// suggestions of one line each, none twice, what no journey covers the same
+// way (#192), and a draft only from a
 // conversion, whose IDs are well formed and distinct, each step's under its
 // journey's and each journey's persona one of the draft's.
 func journeys(c *checker, n node) {
@@ -287,6 +288,11 @@ func journeys(c *checker, n node) {
 		c.oneLine(s, 200)
 	}
 	c.distinct(suggestions)
+	uncovered := n.at("uncovered").items()
+	for _, u := range uncovered {
+		c.oneLine(u, 200)
+	}
+	c.distinct(uncovered)
 	draft := n.at("draft")
 	if draft.value == nil {
 		return

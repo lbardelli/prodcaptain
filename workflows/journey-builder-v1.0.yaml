@@ -7,9 +7,10 @@ description: >-
   next question and suggests answers, ProdCaptain renders the journey graph, and
   the run asks the operator. A suggestion enters the document only when
   picked, and "Don't know", or a slot still empty at Done, becomes an open
-  question. At Done, ProdCaptain writes the journeys document and journeys.json
-  beside it; then the contracts gate opens, and its approval opens a docs
-  pull request. With setup=true, from project inception or onboarding, Done
+  question. Done first asks a review of each persona's journeys and of what
+  no journey covers; Done there finishes. ProdCaptain writes the journeys
+  document and journeys.json beside it; then the contracts gate opens, and
+  its approval opens a docs pull request. With setup=true, from project inception or onboarding, Done
   only writes the document, and the setup's own gate approves it.
 # Checked by run start from doctor's registry, before the run has a folder.
 prerequisites: [platform, tool.git, profiles]
@@ -103,6 +104,9 @@ steps:
           question: "{{rendered.question}}"
           options: "{{rendered.options}}"
           open_questions: "{{rendered.open_questions}}"
+          multiple: "{{rendered.multiple}}"
+          single: "{{rendered.single}}"
+          removable: "{{rendered.removable}}"
 
   # Done: the document and journeys.json, each empty slot an open question.
   - id: write

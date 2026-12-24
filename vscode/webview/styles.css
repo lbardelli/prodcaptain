@@ -187,6 +187,10 @@ input, select, textarea {
 .gate-docs > li { display: flex; align-items: center; gap: var(--pc-space-3); padding: var(--pc-space-3) var(--pc-space-4); }
 .gate-docs > li + li { border-top: 1px solid var(--pc-line); }
 .gate-docs .doc-note { font: var(--pc-helper); }
+.gate-docs > li:has(.doc-pending) { flex-wrap: wrap; }
+.gate-docs .doc-pending { flex-basis: 100%; font: var(--pc-helper); }
+.gate-docs .doc-pending h5 { margin: var(--pc-space-2) 0 var(--pc-space-1); }
+.gate-docs .doc-pending ul { margin: 0; padding-left: var(--pc-space-4); }
 .ready-problem { display: flex; align-items: center; gap: var(--pc-space-2); flex-wrap: wrap; }
 .run-header .resume-with { flex-basis: 100%; border: 1px solid var(--pc-line); border-radius: var(--pc-radius-card); padding: var(--pc-space-4); }
 .this-step .step-actions { margin-top: var(--pc-space-4); }
@@ -198,6 +202,7 @@ input, select, textarea {
 .form-options label { display: block; margin-bottom: var(--pc-space-1); }
 .form-panel textarea { width: 100%; min-height: 6em; }
 .form-actions { display: flex; gap: var(--pc-space-2); flex-wrap: wrap; }
+.form-remove { display: flex; gap: var(--pc-space-2); margin-top: var(--pc-space-3); }
 
 /* Dialog. */
 .dialog-backdrop { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; background: var(--pc-shadow); }
