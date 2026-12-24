@@ -721,6 +721,11 @@ describe('extension against a real prodcaptain', function () {
       assert.deepEqual(a.panel.current, route);
       assert.equal(state.get('prodcaptain.pendingStart') === undefined, true, 'shown once');
       assert.equal(await a.openPending(), false);
+
+      // Or the Contracts screen, where a review for a run of the linked project starts (R4-1).
+      await state.update('prodcaptain.pendingStart', { worktree: here, route: { screen: 'contracts' }, at: Date.now() });
+      assert.equal(await a.openPending(), true);
+      assert.deepEqual(a.panel.current, { screen: 'contracts' });
     } finally {
       await state.update('prodcaptain.pendingStart', undefined);
     }

@@ -6,7 +6,7 @@ description: >-
   Approve chosen contract documents of an active project at the one
   contracts gate, outside a design or setup run (J9.7, J11): with
   documents=<path>,… those documents; with for=<run> the documents that
-  block that run; with neither, every contract document that isn't approved
+  block that run, of this project or of one whose contracts it holds; with neither, every contract document that isn't approved
   at its current revision. Only the profile's context.docs and the files
   under its adr_dir can be chosen, changed or not. ProdCaptain writes a
   contract manifest that lists only them, in the agents' run folder git

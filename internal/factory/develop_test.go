@@ -399,6 +399,87 @@ func TestDevelopIssueContinuesAfterApproval(t *testing.T) {
 	}
 }
 
+// #182, J11.3, ADR-018 (R4-1): in a project that takes its contracts from
+// another one, a develop-issue run blocked at its preflight on a cited ADR
+// of that project is not offered Resume, which can't pass: its main action
+// reviews the ADR in that project, for this run. That project's Contracts
+// screen offers the same review, and approving it there continues the run,
+// to completion.
+func TestDevelopIssueContinuesAfterApprovalInTheHolder(t *testing.T) {
+	t.Parallel()
+	d := newDelivery(t)
+	home := d.envValue("PRODCAPTAIN_HOME")
+	design, _ := gittest.Clone(t)
+	design, err := filepath.EvalSymlinks(design)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const adr = "docs/adr/ADR-001-old.md"
+	write(t, filepath.Join(design, adr), "# ADR-001: an old decision\n", 0o644)
+	gittest.Git(t, design, "add", "docs")
+	gittest.Git(t, design, "commit", "-q", "-m", "an old ADR")
+	dw, _ := json.Marshal(design)
+	write(t, filepath.Join(home, "projects", "design.json"), `{"version": 1, "id": "design", "worktree": `+string(dw)+`, "lifecycle": "active",
+  "context": {"docs": [{"role": "adr_dir", "path": "docs/adr/"}]}, "github": {"repo": "o/design", "base_branch": "main"}}`, 0o600)
+	file := filepath.Join(home, "projects", "demo.json")
+	profileDoc, _ := os.ReadFile(file)
+	write(t, file, strings.Replace(string(profileDoc), `"docs": []`, `"docs": [], "contracts_project": "design"`, 1), 0o600)
+	sum := sha256.Sum256([]byte("# ADR-001: an old decision\n"))
+	issue, _ := json.Marshal(map[string]any{"number": 8, "title": "Add a thing", "url": "https://github.com/o/r/issues/8", "labels": []any{},
+		"body": "Make a.txt say fixed.\n\n## Contract refs\n- adr_dir `" + adr + "` sha256:" + hex.EncodeToString(sum[:]) + "\n"})
+	d.gh.On(t, "issue view 8 --repo o/r --json", ghtest.Reply{Stdout: string(issue)})
+	d.phase(t, "implement", implementBroken+handoffDone("Made a.txt say it.", "[]"))
+	d.phase(t, "repair", repairFixed+handoffDone("Repaired the check.", "[]"))
+	d.phase(t, "remediate", remediate)
+
+	r := d.result(t, "run", "develop-issue", "issue=8", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, blocked, "preflight", adr+" is not approved", "prodcaptain run approve-contracts for="+r.ID+"` there")
+	n := d.nextStep(t, r.ID)
+	if m := n.Main; m == nil || m.ID != "start" || m.Label != "Review and approve 1 document in design" || m.Workflow != "approve-contracts" ||
+		m.Worktree != design || m.Values["for"] != r.ID || !strings.Contains(n.Line, "continues this run") {
+		t.Fatalf("next step %+v (main %+v); want the review in design, for this run, which continues it", n, n.Main)
+	}
+
+	// design's Contracts screen offers the review for this run.
+	there := d.project
+	there.worktree = design
+	var screen struct {
+		Result struct {
+			Main *struct {
+				ID     string            `json:"id"`
+				Params map[string]string `json:"params"`
+			} `json:"main"`
+		}
+	}
+	if out := there.prodcaptain(t, "contracts", "--json"); json.Unmarshal([]byte(out), &screen) != nil || screen.Result.Main == nil ||
+		screen.Result.Main.ID != "review" || screen.Result.Main.Params["for"] != r.ID {
+		t.Fatalf("design's contracts main %+v; want the review for %s", screen.Result.Main, r.ID)
+	}
+	a := there.result(t, "run", "approve-contracts", "for="+r.ID, "--wait")
+	t.Cleanup(func() { there.prodcaptain(t, "stop", a.ID) })
+	want(t, a, string(model.ParkApproval), "gate", "", "prodcaptain approve")
+	listed, manifest := gateDocs(t, a)
+	if !slices.Equal(listed, []string{adr}) {
+		t.Errorf("the gate lists %v; want the blocking ADR alone", listed)
+	}
+	there.result(t, "approve", a.ID, "--sha256", manifest, "--wait")
+	want(t, there.result(t, "status", a.ID), runs.Completed, "", "", "")
+	c, ok, err := contract.ReadContinued(a.Dir)
+	if err != nil || !ok || !c.Continued || c.For != r.ID {
+		t.Fatalf("contract.continue recorded %+v (%v, %v); want run %s continued", c, ok, err, r.ID)
+	}
+	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(100 * time.Millisecond) {
+		if r = d.result(t, "status", r.ID); r.Status != runs.Running && r.Status != runs.Interrupted && r.Status != blocked {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run %s is still %s at %s after 2 minutes", r.ID, r.Status, r.Step)
+		}
+	}
+	want(t, r, runs.Completed, "", "", "")
+}
+
 // P16 (J3.2): a second run on a claimed worktree is refused, naming the run
 // that holds it, before it checks or changes anything.
 func TestDevelopIssueSecondRunRefused(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/gitx/gittest"
@@ -147,6 +148,15 @@ func TestLinkedJourneys(t *testing.T) {
 	if j.Builder != nil {
 		t.Errorf("journeys builder %+v; want none from demo's runs", j.Builder)
 	}
+	// R4-3: so does a link that can't be followed.
+	w.setContext(t, "demo", `{"docs": [], "contracts_project": "nowhere"}`)
+	var broken homeView
+	if d := w.call(t, "home"); d.Error != nil || json.Unmarshal(d.Result, &broken) != nil {
+		t.Fatalf("home with a broken link: %+v", d.Error)
+	}
+	if slices.ContainsFunc(broken.Workflows, func(w homeWorkflow) bool { return w.Name == journeyFlow }) || broken.Journeys.Builder != nil {
+		t.Errorf("with a link to nowhere: workflows %v, builder %+v; want no journey-builder here", broken.Workflows, broken.Journeys.Builder)
+	}
 }
 
 // J1b.8, #182: a completed onboarding's next actions follow the contracts as
@@ -192,5 +202,102 @@ func TestWithContracts(t *testing.T) {
 	}
 	if got := ids(nil); len(got) != 3 {
 		t.Errorf("no facts: %v; want the recorded actions", got)
+	}
+}
+
+// J11.3, J1b.8, ADR-018 (R4-1, R4-2): in a project that takes its contracts
+// from another one, a run blocked on documents of that project is never
+// offered Resume while they wait: its main action, on its screen and Home,
+// reviews them in that project, for this run, whose Contracts screen offers
+// the same review; once they are approved there, Resume checks again. A
+// completed onboarding whose chosen issue cites them offers their review
+// there first, and Develop issue first once they are approved.
+//
+// Not parallel, as TestBlockedRunAfterApprovalElsewhere.
+func TestLinkedRunsApproveInTheHolder(t *testing.T) {
+	w := newApproveWorld(t, profile.LifecycleActive)
+	t.Setenv("PRODCAPTAIN_HOME", w.vars["PRODCAPTAIN_HOME"])
+	design, _ := gittest.Clone(t)
+	// design's roadmap is never approved: its review stays among the
+	// onboarding's actions, wherever design's architecture puts it.
+	writeFiles(t, design, map[string]string{"docs/architecture.md": "the design's architecture\n", "docs/roadmap.md": "the roadmap\n"})
+	gittest.Git(t, design, "add", "docs")
+	gittest.Git(t, design, "commit", "-q", "-m", "contracts")
+	writeFiles(t, filepath.Join(w.vars["PRODCAPTAIN_HOME"], "projects"), map[string]string{"design.json": `{"version": 1, "id": "design", "worktree": "` + design + `", "lifecycle": "active",
+  "context": {"docs": [{"role": "architecture", "path": "docs/architecture.md"}, {"role": "roadmap", "path": "docs/roadmap.md"}]}, "github": {"repo": "o/design", "base_branch": "main"}}`})
+	w.setContext(t, "demo", `{"docs": [], "contracts_project": "design"}`)
+	there := w
+	there.repo = design
+	const arch = "docs/architecture.md"
+
+	id := w.parked(t, "develop-issue", func(id string) *model.Park {
+		return &model.Park{Kind: model.ParkBlocked, Step: "contract", Reason: "the cited contract " + arch + " is not approved at its current revision in project design",
+			Next: "approve " + arch + " in project design: open that project, and run `" + contract.ApproveCommand(id) + "` there, which then continues this run",
+			Data: map[string]any{"v": 1, "linked": []any{arch}}}
+	})
+	review := func(m *mainAction, label string) bool {
+		return m != nil && m.ID == mainStart && m.Label == label && m.Workflow == approveContracts && m.Worktree == design && m.Values["for"] == id
+	}
+	if s := w.stepOf(t, id); !review(s.Main, "Review and approve 1 document in design") || !strings.Contains(s.Line, "that approval continues this run") ||
+		strings.Contains(s.Line, "It still needs you") {
+		t.Errorf("blocked on design's architecture: %+v; want its review in design, for this run", s)
+	}
+	var home homeView
+	if h := w.call(t, "home"); json.Unmarshal(h.Result, &home) != nil {
+		t.Fatalf("home: %+v", h.Error)
+	}
+	if i := slices.IndexFunc(home.Runs.Waiting, func(r runRow) bool { return r.RunID == id }); i < 0 ||
+		!review(home.Runs.Waiting[i].NextStep.Main, "Review and approve 1 document in design") || home.Runs.Waiting[i].State != "Blocked: 1 document needs approval in design" {
+		t.Errorf("Home's waiting runs %+v; want %s with the review in design", home.Runs.Waiting, id)
+	}
+	if v := there.contracts(t); v.Main == nil || v.Main.ID != journeyReview || v.Main.Params["for"] != id || !strings.Contains(v.Line, "their review continues it") {
+		t.Errorf("design's contracts main %+v, line %q; want the review for %s", v.Main, v.Line, id)
+	}
+
+	// While design reviews them for this run, the run leads to it.
+	d := there.call(t, "run", approveContracts, "for="+id, "--foreground")
+	if d.Error != nil || d.RunID == "" {
+		t.Fatalf("approve-contracts for=%s in design: %+v", id, d.Error)
+	}
+	if s := w.stepOf(t, id); !review(s.Main, "Open its review in design") || strings.Contains(s.Line, "then resume") {
+		t.Errorf("while %s reviews it: %+v; want its review, which continues this run", d.RunID, s)
+	}
+	if a := there.call(t, "abandon", d.RunID); a.Error != nil {
+		t.Fatalf("abandon %s: %+v", d.RunID, a.Error)
+	}
+	// Approved there, by another review, Resume checks again.
+	there.approveAlone(t, arch)
+	if m := w.mainOf(t, id); m == nil || m.ID != runs.ActionResume {
+		t.Errorf("approved in design: main %+v; want Resume", m)
+	}
+	if a := w.call(t, "abandon", id); a.Error != nil {
+		t.Fatalf("abandon %s: %+v", id, a.Error)
+	}
+
+	// R4-2: the onboarding's chosen issue cites design's architecture.
+	writeFiles(t, design, map[string]string{arch: "the design's architecture, v2\n"})
+	onboarded := w.parked(t, onboardProject, func(string) *model.Park { return nil })
+	var info struct {
+		Dir string `json:"dir"`
+	}
+	if d := w.call(t, "status", onboarded); json.Unmarshal(d.Result, &info) != nil || info.Dir == "" {
+		t.Fatalf("status %s: %+v", onboarded, d.Error)
+	}
+	writeFiles(t, filepath.Join(info.Dir, onboarding.Dir), map[string]string{onboarding.NextFile: `{"v": 1, "contracts_project": "design", "cited_elsewhere": ["` + arch + `"], "actions": [
+  {"id": "handoff", "label": "Develop issue #7", "workflow": "develop-issue", "values": {"issue": "7"}, "why": "The issue you chose."},
+  {"id": "contracts", "label": "Review and approve the contracts", "workflow": "approve-contracts", "values": {}, "why": "Not approved.", "project": "design", "worktree": "` + design + `"}]}`})
+	first := func() nextAction {
+		var g graphView
+		if d := w.call(t, "status", onboarded, "--graph"); d.Error != nil || json.Unmarshal(d.Result, &g) != nil || len(g.NextActions) == 0 {
+			t.Fatalf("status %s --graph: %+v", onboarded, d.Error)
+		}
+		return g.NextActions[0]
+	}
+	if n := first(); n.ID != onboarding.ContractsID || n.Worktree != design || !strings.Contains(n.Why, "Develop issue follows once they are approved there") {
+		t.Errorf("first action %+v; want the review in design, before Develop issue", n)
+	}
+	there.approveAlone(t, arch)
+	if n := first(); n.Workflow != onboarding.DevelopIssue {
+		t.Errorf("first action %+v once design approved it; want Develop issue, then the roadmap's review", n)
 	}
 }

@@ -126,8 +126,9 @@ func leadOf(info runs.Info, docs []string, all []runs.Info) *runs.Info {
 // refuseApproveContracts refuses `prodcaptain run approve-contracts` in the
 // cases the app doesn't offer it, each with the next action (J9.7, J11): a
 // project being set up; both documents= and for=; a document that isn't one
-// of the project's contract documents; for= a run that isn't this project's
-// or isn't blocked on approvals; a document a run already approves
+// of the project's contract documents; for= a run that is neither this
+// project's nor one of a project whose contracts it holds (#182), or isn't
+// blocked on approvals; a document a run already approves
 // (contract.ApprovalRunFor, among the runs Home lists, whatever the lifecycle); and
 // documents approved at their current revision, or whose approval can't be
 // read. replaces is the run a rerun replaces, which the rerun abandons, so it
@@ -184,12 +185,19 @@ func (a *app) refuseApproveContracts(home string, p *profile.Profile, params map
 			chosen = append(chosen, d)
 		}
 	case blocked != "":
-		i := slices.IndexFunc(mine, func(r runs.Info) bool { return r.ID == blocked })
-		if i < 0 {
+		// A run of this project, or of one whose contracts it holds (#182).
+		var r runs.Info
+		if i := slices.IndexFunc(mine, func(r runs.Info) bool { return r.ID == blocked }); i >= 0 {
+			r = mine[i]
+		} else if i := slices.IndexFunc(all, func(r runs.Info) bool { return r.ID == blocked && r.Project != p.ID }); i >= 0 {
+			r = all[i]
+		} else {
 			return refuse("prodcaptain runs", "run %s is not a run of this project", blocked)
 		}
-		r := mine[i]
-		recorded := contract.Approvable(r.Park)
+		recorded, err := contract.BlockedOn(home, p.ID, r)
+		if err != nil {
+			return refuse("prodcaptain runs", "%v", err)
+		}
 		if r.Status != string(model.ParkBlocked) || len(recorded) == 0 {
 			return refuse("prodcaptain status "+blocked, "run %s is %s, not blocked on contract approvals", blocked, r.Status)
 		}

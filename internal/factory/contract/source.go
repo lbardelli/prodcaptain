@@ -65,23 +65,30 @@ func (s Source) Where() string {
 }
 
 // ApproveThere is the next action that approves path, a linked document, in
-// the project that holds it: only a run there approves it (#182).
-func (s Source) ApproveThere(path string) string {
+// the project that holds it: only a run there approves it (#182). For the run
+// runID, that run approves the documents it is blocked on, and then continues
+// it (J11.3).
+func (s Source) ApproveThere(path, runID string) string {
+	if runID != "" {
+		return "approve " + path + " " + s.Where() + ": open that project, and run `" + ApproveCommand(runID) + "` there, which then continues this run"
+	}
 	return "approve " + path + " " + s.Where() + ": open that project, and run `prodcaptain run " + ApproveWorkflow + " documents=" + path + "` there"
 }
 
 // Elsewhere makes each blocker an approval resolves, of linked documents, one
-// whose action is approving it in the project that holds it: an
-// approve-contracts run of this project can't approve another project's
-// documents. Blockers of a project's own documents are kept as they are.
-func (s Source) Elsewhere(blockers []Blocker) []Blocker {
+// whose action is approving it in the project that holds it, for the run
+// runID: an approve-contracts run of this project can't approve another
+// project's documents. Linked keeps the document, which that approval
+// resolves (#182). Blockers of a project's own documents are kept as they
+// are.
+func (s Source) Elsewhere(blockers []Blocker, runID string) []Blocker {
 	if !s.Linked() {
 		return blockers
 	}
 	out := make([]Blocker, 0, len(blockers))
 	for _, b := range blockers {
 		if b.Approve != "" {
-			b = Blocker{Reason: b.Reason + " " + s.Where(), Next: s.ApproveThere(b.Approve)}
+			b = Blocker{Reason: b.Reason + " " + s.Where(), Next: s.ApproveThere(b.Approve, runID), Linked: b.Approve}
 		}
 		out = append(out, b)
 	}

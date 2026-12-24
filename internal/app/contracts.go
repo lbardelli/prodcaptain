@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 
+	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/profile"
@@ -242,6 +243,7 @@ func (a *app) contractsCommand(args []string) (any, error) {
 	}
 	v.Need = len(need)
 	v.Line = needLine(v.Need)
+	waiting := linkedWaiting(home, p.ID, all, docs)
 	switch {
 	case v.Need == 0:
 	case src.Linked():
@@ -255,6 +257,18 @@ func (a *app) contractsCommand(args []string) (any, error) {
 			v.Main.Label = "Open its gate"
 		}
 		v.Line += fmt.Sprintf(" Run %s (%s) already reviews some of them: approve them there.", lead.ID, workflowTitle(lead.Workflow))
+	case waiting != nil:
+		// A run of a project whose contracts these are waits for some of
+		// them (#182): its review continues it (J11.3).
+		r := waiting
+		blocked, _ := contract.BlockedOn(home, p.ID, *r)
+		waits := len(contract.Pending(blocked, docs))
+		label := "Review and approve 1 document"
+		if waits > 1 {
+			label = fmt.Sprintf("Review and approve %d documents", waits)
+		}
+		v.Main = &journeyMain{ID: journeyReview, Label: label + " for run " + r.ID, Argv: []string{"run", approveContracts}, Params: map[string]string{"for": r.ID}}
+		v.Line += fmt.Sprintf(" Run %s (%s) of project %s waits for %d of them: their review continues it.", r.ID, workflowTitle(r.Workflow), r.Project, waits)
 	default:
 		label := "Review and approve 1 document"
 		if v.Need > 1 {
@@ -273,6 +287,8 @@ func (a *app) contractsCommand(args []string) (any, error) {
 		a.text("  %-12s %-12s %s", d.State, d.Role, d.Path)
 	}
 	switch {
+	case v.Main != nil && v.Main.ID == journeyReview && v.Main.Params["for"] != "":
+		a.text("  next: %s", contract.ApproveCommand(v.Main.Params["for"]))
 	case v.Main != nil && v.Main.ID == journeyReview:
 		a.text("  next: prodcaptain run %s", approveContracts)
 	case v.Main != nil && v.Main.ID == journeySetup:
@@ -339,4 +355,19 @@ func linkedReview(src contract.Source, doc string, gate *runs.Info) *journeyMain
 	}
 	return setupMain(&contract.SetupAction{Label: "Review and approve", Workflow: contract.ApproveWorkflow,
 		Values: map[string]string{"documents": doc}, Project: src.ID(), Worktree: src.Worktree(), Linked: true})
+}
+
+// linkedWaiting is the newest run of a project whose contracts the project
+// holder holds that is blocked on documents of docs, holder's contracts,
+// that still need approval (#182), or nil.
+func linkedWaiting(home, holder string, all []runs.Info, docs []contract.Doc) *runs.Info {
+	for i, r := range all {
+		if r.Project == holder || r.Status != string(model.ParkBlocked) || len(contract.Linked(r.Park)) == 0 {
+			continue
+		}
+		if blocked, err := contract.BlockedOn(home, holder, r); err == nil && len(contract.Pending(blocked, docs)) > 0 {
+			return &all[i]
+		}
+	}
+	return nil
 }

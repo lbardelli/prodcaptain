@@ -116,8 +116,17 @@ function runIdOf(v: unknown): string {
   return runId;
 }
 
-/** Start a run on a workflow, prefilled: what an opened project shows first (issue 182). */
-export type StartRoute = { screen: 'start'; workflow: string; values?: Record<string, string> };
+/**
+ * What an opened project shows first (issue 182): Start a run on a workflow,
+ * prefilled, or its Contracts screen, where a review that continues a run of
+ * this project starts.
+ */
+export type StartRoute = { screen: 'start'; workflow: string; values?: Record<string, string> } | { screen: 'contracts' };
+
+/** Whether route is one an opened project may show first (StartRoute). */
+export function isStartRoute(route: Route): route is StartRoute {
+  return (route.screen === 'start' && route.workflow !== undefined) || (route.screen === 'contracts' && route.runId === undefined);
+}
 
 /** A route the router can show; refused otherwise. */
 export function parseRoute(v: unknown): Route {
@@ -208,10 +217,10 @@ export function parseMessage(raw: unknown): WebviewMessage {
         return { type: 'open-project', worktree: raw.worktree };
       }
       const start = parseRoute(raw.start);
-      if (start.screen !== 'start' || start.workflow === undefined) {
-        throw new Refusal('an opened project shows first only Start a run on a workflow');
+      if (!isStartRoute(start)) {
+        throw new Refusal('an opened project shows first only Start a run on a workflow, or its Contracts screen');
       }
-      return { type: 'open-project', worktree: raw.worktree, start: start as StartRoute };
+      return { type: 'open-project', worktree: raw.worktree, start };
     }
     case 'host': {
       if (!HOST_COMMANDS.includes(raw.command as HostCommand)) {

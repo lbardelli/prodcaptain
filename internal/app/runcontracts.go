@@ -39,16 +39,35 @@ type contractsFacts struct {
 	// whose step runs again, when another project holds the contracts now:
 	// the step, which changes them, can't succeed here.
 	planThere *contract.SetupAction
+	// elsewhere are the documents of the project holding the contracts that
+	// a blocked run waits for that project to approve (J11.3).
+	elsewhere *elsewhereFacts
+	// cited are the documents a completed onboarding's chosen issue cites
+	// that still need approval in the project holding them (J1b.8).
+	cited []string
+}
+
+// elsewhereFacts are the documents of the project that holds a run's
+// contracts (src) whose approval there would unblock the run, only the ones
+// that still need it; none when they were all approved since. lead is the
+// run of that project already reviewing one of them, if any.
+type elsewhereFacts struct {
+	src  contract.Source
+	docs []string
+	lead *runs.Info
 }
 
 // runContracts are the contracts facts of the run info: those of a
-// completed onboarding, of a run parked on the contract setup, and of a run
-// blocked by an agent whose step runs again; nil for any other run, or when
-// the project's contracts can't be read, so the run's own record is shown.
+// completed onboarding, of a run parked on the contract setup, of a run
+// blocked by an agent whose step runs again, and of a run blocked on
+// documents of the project that holds its contracts; nil for any other run,
+// or when the project's contracts can't be read, so the run's own record is
+// shown.
 func (a *app) runContracts(info runs.Info) *contractsFacts {
 	_, parkSetup := contract.SetupOf(info.Park)
 	_, rerun := handoff.RerunOf(info.Park)
-	blocked := info.Status == string(model.ParkBlocked) && (parkSetup || rerun)
+	linked := contract.Linked(info.Park)
+	blocked := info.Status == string(model.ParkBlocked) && (parkSetup || rerun || len(linked) > 0)
 	completed := info.Status == runs.Completed && info.Workflow == onboardProject && info.Dir != ""
 	if !blocked && !completed {
 		return nil
@@ -75,12 +94,27 @@ func (a *app) runContracts(info runs.Info) *contractsFacts {
 			c.planThere = &a
 		}
 	}
+	if len(linked) > 0 && src.Linked() {
+		c.elsewhere = &elsewhereFacts{src: src, docs: contract.Pending(linked, docs)}
+		if all, err := runs.List(home); err == nil {
+			// The blocked run is among them, so a review for it is found.
+			there := append(checkoutRuns(all, src.Holder.Profile, src.Worktree()), info)
+			for _, d := range c.elsewhere.docs {
+				if c.elsewhere.lead = contract.ApprovalRunFor(there, d); c.elsewhere.lead != nil {
+					break
+				}
+			}
+		}
+	}
 	if !completed {
 		return c
 	}
 	n, ok, err := onboarding.ReadNext(info.Dir)
 	if err != nil || !ok {
 		return nil
+	}
+	if src.Linked() {
+		c.cited = contract.Pending(n.CitedElsewhere, docs)
 	}
 	drafted := map[string]bool{}
 	for _, d := range n.Contracts {
@@ -111,7 +145,7 @@ func withContracts(f runFacts, c *contractsFacts) runFacts {
 		next = append(next, n)
 	}
 	if s := c.setup; s != nil {
-		n := nextAction{ID: onboarding.ContractsID, Label: s.Label, Workflow: s.Workflow, Values: s.Values, Why: s.Why}
+		n := nextAction{ID: onboarding.ContractsID, Label: s.Label, Workflow: s.Workflow, Values: s.Values, Why: s.Why + onboarding.CitedFirst(c.cited)}
 		if s.Linked {
 			n.Project, n.Worktree = s.Project, s.Worktree
 			n.Label += " in " + s.Project
@@ -120,7 +154,7 @@ func withContracts(f runFacts, c *contractsFacts) runFacts {
 		if len(next) > 0 {
 			first = next[0].Workflow
 		}
-		next = slices.Insert(next, onboarding.SetupAt(s.Workflow, first), n)
+		next = slices.Insert(next, onboarding.SetupAt(s.Workflow, first, len(c.cited) > 0), n)
 	}
 	f.next = next
 	return f

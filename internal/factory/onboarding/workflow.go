@@ -286,6 +286,10 @@ type Next struct {
 	Contracts        []ContractState `json:"contracts"`
 	ContractsProject string          `json:"contracts_project,omitempty"`
 	NoContracts      bool            `json:"no_contracts,omitempty"`
+	// CitedElsewhere are the documents of ContractsProject that the chosen
+	// issue cites and that need approval there, as the run ends: the
+	// hand-off's gate can't approve them here (#182, J1b.8).
+	CitedElsewhere []string `json:"cited_elsewhere,omitempty"`
 }
 
 // ReadState reads the run's onboarding record; ok is false before
@@ -1299,11 +1303,11 @@ func (r *run) finish() (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	if setup != nil {
-		a := Action{ID: ContractsID, Label: setup.Label, Workflow: setup.Workflow, Values: setup.Values, Why: setup.Why}
+		a := Action{ID: ContractsID, Label: setup.Label, Workflow: setup.Workflow, Values: setup.Values, Why: setup.Why + CitedFirst(n.CitedElsewhere)}
 		if setup.Linked {
 			a.Project, a.Worktree = setup.Project, setup.Worktree
 		}
-		at := SetupAt(setup.Workflow, n.Actions[0].Workflow)
+		at := SetupAt(setup.Workflow, n.Actions[0].Workflow, len(n.CitedElsewhere) > 0)
 		n.Actions = slices.Insert(n.Actions, at, a)
 	}
 	file := filepath.Join(r.in.RunDir, Dir, NextFile)
@@ -1317,12 +1321,24 @@ func (r *run) finish() (steps.Result, error) {
 // SetupAt is where the contract setup, of workflow setup, goes among the next
 // actions, whose first is of workflow first (#182): first, unless the
 // contracts only wait for approval and the chosen issue comes first, as
-// J1b.8 has approved what it cites.
-func SetupAt(setup, first string) int {
-	if setup == contract.ApproveWorkflow && first == DevelopIssue {
+// J1b.8 has approved what it cites. cited tells that documents the chosen
+// issue cites still need approval in the project that holds them, where no
+// gate of this run approves them: the setup goes first then too.
+func SetupAt(setup, first string, cited bool) int {
+	if setup == contract.ApproveWorkflow && first == DevelopIssue && !cited {
 		return 1
 	}
 	return 0
+}
+
+// CitedFirst is what the contract setup's reason adds when the chosen issue
+// cites documents that still need approval in the project that holds them
+// (SetupAt): Develop issue follows their approval. "" for none.
+func CitedFirst(docs []string) string {
+	if len(docs) == 0 {
+		return ""
+	}
+	return " The chosen issue cites " + strings.Join(docs, ", ") + ": Develop issue follows once they are approved there."
 }
 
 // contractStates records in n the contract documents as the run ends, read
@@ -1353,6 +1369,12 @@ func (r *run) contractStates(s State, n *Next) (*contract.SetupAction, error) {
 	}
 	if src.Linked() {
 		n.ContractsProject = src.ID()
+		// What the hand-off's check found the chosen issue cites there.
+		if c, ok, err := contract.ReadCheck(r.in.RunDir); err != nil {
+			return nil, err
+		} else if ok && n.Choice.Kind == ChoiceIssue {
+			n.CitedElsewhere = contract.Pending(c.Linked, docs)
+		}
 	}
 	n.NoContracts = !src.Mapped()
 	return contract.Setup(src, docs), nil

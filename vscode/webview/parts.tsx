@@ -39,11 +39,15 @@ export function ToneIcon({ tone }: { tone: string }) {
 }
 
 /**
- * The Start a run that a project opened for an action shows first: Feature
- * intake's, with the goal the action carries, so it isn't typed again there
- * (issue 182). None for any other workflow.
+ * The screen that a project opened for an action shows first (issue 182):
+ * Feature intake's Start a run, with the goal the action carries, so it isn't
+ * typed again there; for a review of its contracts, its Contracts screen,
+ * whose main action is that review. None for any other workflow.
  */
 export function startThere(workflow: string | undefined, values: Record<string, string> | undefined): StartRoute | undefined {
+  if (workflow === 'approve-contracts') {
+    return { screen: 'contracts' };
+  }
   return workflow === 'feature-intake' ? { screen: 'start', workflow, values: values ?? {} } : undefined;
 }
 

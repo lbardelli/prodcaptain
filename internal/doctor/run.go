@@ -197,10 +197,10 @@ func checkContracts(ctx context.Context, e Env) Result {
 	if err != nil {
 		return problem(StatusProblem, "cannot read a cited contract: "+err.Error(), "make the cited contract documents readable")
 	}
-	blockers = src.Elsewhere(blockers)
+	blockers = src.Elsewhere(blockers, filepath.Base(e.RunDir))
 	res := Result{Status: StatusOK, Problems: []Problem{}}
 	for _, b := range blockers {
-		res.Problems = append(res.Problems, Problem{Message: b.Reason, Fix: b.Next, Approve: b.Approve})
+		res.Problems = append(res.Problems, Problem{Message: b.Reason, Fix: b.Next, Approve: b.Approve, Linked: b.Linked})
 	}
 	if pr.RequireContractApproval && len(refs) == 0 {
 		res.Problems = append(res.Problems, Problem{Message: "missing contract: issue #" + issue + " cites none, and " + p.Path + " requires an approved one",

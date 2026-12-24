@@ -254,8 +254,9 @@ func (a *app) homeCommand(args []string) (any, error) {
 	projectRuns := checkoutRuns(all, p, a.env.dir)
 	if p != nil {
 		// A linked project's journeys are built in the project that holds
-		// them, whose own Journeys screen shows its builder (#182).
-		if !src.Linked() {
+		// them, whose own Journeys screen shows its builder (#182): even
+		// while the link can't be followed, as no run here writes them.
+		if !linksContracts(p) {
 			v.Journeys.Builder = builderRun(projectRuns)
 		}
 		if a := v.Journeys.Approval; a != nil {
@@ -306,7 +307,7 @@ func (a *app) homeCommand(args []string) (any, error) {
 		// project is for a checkout no profile names (J8).
 		v.Workflows = slices.DeleteFunc(v.Workflows, ruledOutHere)
 	}
-	if src.Linked() {
+	if linksContracts(p) {
 		// It writes the journeys, which only a run of the project holding
 		// them changes (ADR-018): the Journeys screen offers it there.
 		v.Workflows = slices.DeleteFunc(v.Workflows, func(w homeWorkflow) bool { return w.Name == journeyFlow })
@@ -665,6 +666,17 @@ func (a *app) homeText(v homeView) {
 			}
 		}
 	}
+}
+
+// linksContracts tells whether the profile p takes its contracts from
+// another project (context.contracts_project), whether or not the link can
+// be followed (#182).
+func linksContracts(p *profile.Profile) bool {
+	if p == nil {
+		return false
+	}
+	pr, err := p.Project()
+	return err == nil && pr.ContractsProject != ""
 }
 
 // journeysSource is the source of p's contract documents, the journeys among

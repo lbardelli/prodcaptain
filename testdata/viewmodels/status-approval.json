@@ -114,7 +114,7 @@
     },
     "snapshot": {
       "workflows/README.md": "9f25f9495e98766b464dd29d914dfb4642df3595c2062209db5ac14c71658bcb",
-      "workflows/approve-contracts-v1.0.yaml": "9dc61e0e6e892f88f6a07880c57e25a8b9f25b46369d890947dcf76dee11faa6",
+      "workflows/approve-contracts-v1.0.yaml": "2e8688b954af9815e9688e6ca84f3737f3b93ab460ed05bc7c11ca491c3a6446",
       "workflows/architecture-design-v1.0.yaml": "5ba9165c909e7f84f11dc8c88b7f5573d43426eb297ae5739c6357cd499824ad",
       "workflows/develop-issue-v1.0.yaml": "95f656f2e54ab4b1dbc063e7f0d1e977954d140172dcd160f9006b47e7d2bccd",
       "workflows/feature-intake-v1.0.yaml": "f783c946d88a024f6444969228eb5fb5722b39e00d1fcb933fa440748827be9c",

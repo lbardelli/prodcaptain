@@ -4,10 +4,14 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/fetch"
+	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
 )
 
@@ -64,10 +68,39 @@ func TestLinkedContracts(t *testing.T) {
 	data, _ := json.Marshal(fetch.Issue{Number: 7, Title: "t", Body: body, URL: "u", Labels: []fetch.Label{}})
 	writeFile(t, filepath.Join(x.runDir, fetch.IssueFile), string(data))
 	res := x.run(t, CheckName)
-	says(t, "unapproved in design", res, steps.StatusBlocked, "the cited contract "+arch+" is not approved", "design", "run approve-contracts documents="+arch+"` there")
-	if strings.Contains(res.Outcome.Next, "for=run-1") {
-		t.Errorf("next %q; want no approve-contracts run of this project", res.Outcome.Next)
+	says(t, "unapproved in design", res, steps.StatusBlocked, "the cited contract "+arch+" is not approved", "design",
+		"`prodcaptain run approve-contracts for=run-1` there, which then continues this run")
+	// R4-1: the park keeps design's document apart, for design's review of
+	// it for run-1, which no approve-contracts run of demo approves.
+	if out := res.Output.(*CheckOutput); len(out.Approve) != 0 || !slices.Equal(out.Linked, []string{arch}) {
+		t.Errorf("approve %v, linked %v; want design's architecture linked, none to approve here", out.Approve, out.Linked)
 	}
+	var parkData any
+	text, _ := json.Marshal(res.Output)
+	_ = json.Unmarshal(text, &parkData)
+	park := &model.Park{Kind: model.ParkBlocked, Step: "contract", Reason: res.Outcome.Reason, Next: res.Outcome.Next, Data: parkData}
+	if len(Approvable(park)) != 0 || !slices.Equal(Linked(park), []string{arch}) {
+		t.Fatalf("Approvable %v, Linked %v; want design's architecture linked", Approvable(park), Linked(park))
+	}
+	x.park(t, park)
+	y := x
+	y.worktree, y.runDir = design.worktree, filepath.Join(x.home, "runs", "design", "run-2")
+	run, _ := json.Marshal(runs.Run{ID: "run-2", Workflow: ApproveWorkflow, Project: "design", Worktree: design.worktree})
+	writeFile(t, filepath.Join(y.runDir, runs.RunFile), string(run))
+	for _, name := range []string{"approval", "contract-manifest"} {
+		schema, err := os.ReadFile(filepath.Join(x.runDir, stateio.SnapshotDir, "schemas", name+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(y.runDir, stateio.SnapshotDir, "schemas", name+".json"), string(schema))
+	}
+	if m := y.run(t, ManifestName, "chosen", "true", "for", "run-1"); m.Outcome.Status != steps.StatusOK || m.Captures["documents"] != arch {
+		t.Fatalf("design's manifest for=run-1: %+v; want design's architecture", m)
+	}
+	// A run of a project whose contracts design doesn't hold is refused.
+	profileAt(t, x.home, "demo", x.worktree, `{"docs": []}`)
+	says(t, "for= a run of an unlinked project", y.run(t, ManifestName, "chosen", "true", "for", "run-1"), steps.StatusFailed, "whose contracts design doesn't hold")
+	profileAt(t, x.home, "demo", x.worktree, `{"docs": [], "contracts_project": "design"}`)
 
 	// Approved in design's approvals, it passes; an approval in this
 	// project's own approvals counts for nothing.
@@ -88,6 +121,16 @@ func TestLinkedContracts(t *testing.T) {
 	if res := x.run(t, CheckName); res.Outcome.Status != steps.StatusOK {
 		t.Fatalf("approved in design: %+v; want ok", res.Outcome)
 	}
+	// R4-1: changed in design while the implementer worked, the document goes
+	// back to its revision. Approving the new one there wouldn't let the
+	// commit through, so its approval isn't offered.
+	design.write(t, arch, "the design's architecture, v2\n")
+	res = x.run(t, CheckName, "implemented", "true")
+	says(t, "changed in design", res, steps.StatusBlocked, "the contract "+arch+" changed while the implementer worked")
+	if out := res.Output.(*CheckOutput); len(out.Linked) != 0 || strings.Contains(res.Outcome.Next, "for=run-1") {
+		t.Errorf("linked %v, next %q; want no approval offered for the drifted document", out.Linked, res.Outcome.Next)
+	}
+	design.write(t, arch, "the design's architecture\n")
 
 	profileAt(t, x.home, "design", design.worktree, `{"docs": []}`)
 	res = x.run(t, RolesName)

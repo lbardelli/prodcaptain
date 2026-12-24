@@ -10,7 +10,7 @@ import { match, Refusal, request, Request, toArgv } from './commandTable';
 import { homeLacksFields, locate, Located, tooOld } from './binary';
 import { coalesce } from './coalesce';
 import { Connection, PanelManager, startedScreen, VIEW_TYPE } from './panel';
-import { BULK_ACTIONS, BulkAction, HostCommand, parseRoute, Route, Screen, StartRoute, TerminalSpec, terminalSpec, WebviewMessage } from './router';
+import { BULK_ACTIONS, BulkAction, HostCommand, isStartRoute, parseRoute, Route, Screen, StartRoute, TerminalSpec, terminalSpec, WebviewMessage } from './router';
 import { CommandFailure, Envelope, Runner } from './runner';
 import { HomeSnapshot, RunRow, Sidebar, SIDEBAR_VIEW, ViewAction } from './sidebar';
 import { WatchLine, WatchSupervisor } from './watch';
@@ -651,8 +651,8 @@ class Shim implements Api {
    * Opens worktree, the project that holds this project's contracts (#182),
    * in a window of its own: only the one `contracts` names now as their
    * source, and only once the operator agrees. With start, that window shows
-   * Start a run prefilled with it, so nothing is typed again there. It
-   * reports whether it opened it.
+   * it first: Start a run prefilled, so nothing is typed again there, or the
+   * Contracts screen. It reports whether it opened it.
    */
   async openProject(worktree: string, start?: StartRoute): Promise<boolean> {
     const env = await this.read(request('contracts'));
@@ -679,7 +679,7 @@ class Shim implements Api {
   }
 
   /**
-   * Shows the Start a run that openProject left for this window's project,
+   * Shows the screen that openProject left for this window's project,
    * and forgets it: true when it did. One left for another project, or older
    * than PENDING_MS, is not shown, and an old one is forgotten.
    */
@@ -699,7 +699,7 @@ class Shim implements Api {
     }
     // Stored by another window: checked again as any route a webview sends.
     const route = parseRoute(pending.route);
-    if (route.screen !== 'start' || route.workflow === undefined) {
+    if (!isStartRoute(route)) {
       return false;
     }
     await this.open(route);

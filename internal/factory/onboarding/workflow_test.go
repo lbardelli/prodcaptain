@@ -13,6 +13,7 @@ import (
 
 	"prodcaptain"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/guard"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/gitx/gittest"
@@ -819,6 +820,32 @@ func TestOnboardingContractSetup(t *testing.T) {
 			if len(n.Actions) != 2 || n.Actions[0].ID != ContractsID || n.Actions[0].Project != "design" || n.Actions[0].Worktree != design ||
 				n.ContractsProject != "design" || n.Actions[1].Workflow != FeatureIntake {
 				t.Errorf("next = %+v; want the contracts set up in design first, then the goal", n)
+			}
+
+			// J1b.8 (R4-2): design holds an architecture that isn't approved.
+			// An issue that cites it is never offered first: no gate of this
+			// run approves design's documents, so their review in design is.
+			gittest.Git(t, design, "init", "-q")
+			writeFile(t, filepath.Join(design, "docs", "architecture.md"), "# Architecture\n")
+			gittest.Git(t, design, "add", "docs")
+			gittest.Git(t, design, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "contracts")
+			f.gh.On(t, "issue view 12 --repo o/r", ghtest.Reply{Stdout: `{"number":12,"title":"Export as CSV","state":"OPEN"}`})
+			f.handoff(t, `{"choice": {"kind": "issue", "issue": 12}}`)
+			for _, tc := range []struct {
+				cited string
+				first string
+			}{
+				{`[]`, DevelopIssue},
+				{`["docs/architecture.md"]`, contract.ApproveWorkflow},
+			} {
+				// As the hand-off's contract.check left it.
+				writeFile(t, filepath.Join(f.runDir, contract.CheckFile), `{"v": 1, "checked_at": "2026-12-24T00:00:00Z", "contract": null, "contract_refs": [], "blocked": null, "linked": `+tc.cited+`}`)
+				f.ok(t, FinishName)
+				n, _, _ := ReadNext(f.runDir)
+				if len(n.Actions) < 2 || n.Actions[0].Workflow != tc.first || n.Actions[0].Workflow == contract.ApproveWorkflow &&
+					(n.Actions[0].Worktree != design || !strings.Contains(n.Actions[0].Why, "Develop issue follows once they are approved there")) {
+					t.Errorf("cited in design %s: next = %+v; want %s first", tc.cited, n.Actions, tc.first)
+				}
 			}
 		})
 	}

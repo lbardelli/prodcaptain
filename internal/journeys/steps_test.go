@@ -417,6 +417,16 @@ func TestBuilderRefusedInALinkedProject(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.worktree, "docs", "journeys.md")); err == nil {
 		t.Error("the refused turn wrote a journeys document here")
 	}
+	// R4-3: a link that can't be followed names the key to correct, never a
+	// project that doesn't exist.
+	writeFile(t, filepath.Join(f.home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
+  "context": {"docs": [], "contracts_project": "nowhere", "plans_dir": "docs/plans"}, "github": {"repo": "o/r", "base_branch": "main"},
+  "checks": [{"id": "t", "command": "true", "required": true, "timeout_s": 60}]}`)
+	res = f.step(t, TurnInputName, "turn", "0")
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Next, "correct context.contracts_project in "+filepath.Join(f.home, "projects", "demo.json")) ||
+		strings.Contains(res.Outcome.Next, "build them in nowhere") {
+		t.Errorf("the first turn with a link to nowhere: %+v; want the profile key to correct", res.Outcome)
+	}
 }
 
 // P17: the turns stop at the pinned budget: the turn that finds it spent

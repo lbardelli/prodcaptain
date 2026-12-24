@@ -131,13 +131,14 @@ func open(ctx context.Context, in steps.Input, getenv func(string) string) (*bui
 // A project that takes its contracts from another one has none of its own:
 // its journeys are built in that project (#182, ADR-018).
 func (b *builder) doc() (doc, draft string, o *steps.Outcome) {
-	if holder := b.project.ContractsProject; holder != "" {
-		there := "start `prodcaptain run journey-builder` there"
-		if h, err := profile.Contracts(b.home, b.profile, b.project); err == nil {
-			holder, there = h.ID(), "in "+h.Worktree()+", start `prodcaptain run journey-builder`"
+	if b.project.ContractsProject != "" {
+		h, err := profile.Contracts(b.home, b.profile, b.project)
+		if err != nil {
+			f := steps.Failed(err.Error(), "correct context.contracts_project in "+b.profile.Path+"; then end this run with `prodcaptain abandon "+b.in.RunID()+"`")
+			return "", "", &f
 		}
-		f := steps.Failed("the journeys of "+b.profile.ID+" are contracts of "+holder+", which only a run of that project changes",
-			"build them in "+holder+": "+there+"; then end this run with `prodcaptain abandon "+b.in.RunID()+"`")
+		f := steps.Failed("the journeys of "+b.profile.ID+" are contracts of "+h.ID()+", which only a run of that project changes",
+			"build them in "+h.ID()+": in "+h.Worktree()+", start `prodcaptain run journey-builder`; then end this run with `prodcaptain abandon "+b.in.RunID()+"`")
 		return "", "", &f
 	}
 	d, ok := b.project.Doc("user_journey")

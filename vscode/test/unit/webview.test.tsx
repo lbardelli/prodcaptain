@@ -1074,6 +1074,14 @@ describe('webview', function () {
       click(m.container.querySelector('.next-actions [data-next="setup"] button')!);
       assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-project', worktree: '/w/design' });
       assert.deepEqual(actions(m), [], 'nothing runs until the operator starts it');
+
+      // A review of documents there, for this run, opens that project's Contracts screen (R4-1).
+      const blocked = structuredClone(view);
+      blocked.next_step = { ...view.next_step, main: { id: 'start', label: 'Review and approve 1 document in design', short: 'Approve', workflow: 'approve-contracts', values: { for: view.run_id }, project: 'design', worktree: '/w/design' } };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: blocked } });
+      click(m.container.querySelector('.next-step .main-action')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-project', worktree: '/w/design', start: { screen: 'contracts' } });
+      assert.deepEqual(actions(m), [], 'no approve-contracts run of this project');
     });
 
     it('lists the gate\'s documents, opens each in the editor, and approves exactly the version shown, with no Reject', () => {
@@ -1448,7 +1456,7 @@ describe('webview', function () {
       deliver({ type: 'snapshot', route: { screen: 'journeys' }, envelope: linked });
       assert.equal(m.container.querySelector('.journeys-source')?.textContent?.includes('design'), true, 'names the project that holds them');
       click(m.container.querySelector('.journeys-approval .main-action')!);
-      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-project', worktree: '/w/design' });
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-project', worktree: '/w/design', start: { screen: 'contracts' } });
       // They are built there too (R3-1), even with journey-builder among the workflows.
       assert.equal((linked.result as HomeView).workflows.some((w) => w.name === 'journey-builder'), true, 'the fixture ships journey-builder');
       assert.equal(m.container.querySelector('.start-builder') === null, true, 'no Build journeys here');
@@ -1608,9 +1616,9 @@ describe('webview', function () {
       assert.equal(row.querySelector('.contract-project')?.textContent, 'in design');
       assert.equal(row.querySelector('input[type="checkbox"]') === null, true, 'not selectable here');
       click(m.container.querySelector('.next-step .main-action')!);
-      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-project', worktree: '/w/design' });
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-project', worktree: '/w/design', start: { screen: 'contracts' } });
       click(row.querySelector('button.doc-main')!);
-      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-project', worktree: '/w/design' });
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'open-project', worktree: '/w/design', start: { screen: 'contracts' } });
       assert.deepEqual(actions(m), [], 'no approve-contracts run of this project');
     });
 

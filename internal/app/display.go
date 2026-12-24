@@ -267,13 +267,16 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 		return nextStep{Headline: "This step runs in a terminal", Line: f.position() + "Open the terminal to work on " + f.step() + " with the agent.",
 			Tone: toneAttention, Main: main(runs.ActionResume, "Open terminal", "Terminal")}
 	case string(model.ParkBlocked):
+		if e := f.elsewhere(); e != nil && len(e.docs) > 0 {
+			return approveThereStep(info, e, reason)
+		}
 		if len(f.approve) > 0 {
 			return approveStep(info, f, reason)
 		}
 		if n, ok := setupStep(info, f, reason); ok {
 			return n
 		}
-		if f.approved {
+		if f.approved || f.elsewhere() != nil {
 			line := "None of the contract documents it was blocked on needs approval any more: each is approved, gone, or no longer a contract document. Resume checks its contracts again."
 			if other := otherActions(info); len(other) > 0 {
 				line += " It still needs you to " + strings.Join(other, "; ") + "."
@@ -362,7 +365,9 @@ func otherActions(info runs.Info) []string {
 	var other []string
 	if info.Park != nil {
 		for _, a := range strings.Split(info.Park.Next, "; ") {
-			if a != "" && a != contract.ApproveNext(info.ID) {
+			// The approval for this run, here or in the project that holds
+			// its contracts, continues it by itself.
+			if a != "" && !strings.Contains(a, "`"+contract.ApproveCommand(info.ID)+"`") {
 				other = append(other, a)
 			}
 		}
@@ -500,6 +505,44 @@ func approveStep(info runs.Info, f runFacts, reason string) nextStep {
 	return step
 }
 
+// elsewhere are the facts of the documents of another project a blocked run
+// waits for, or nil.
+func (f runFacts) elsewhere() *elsewhereFacts {
+	if f.contracts == nil {
+		return nil
+	}
+	return f.contracts.elsewhere
+}
+
+// approveThereStep is the next step of a run blocked on documents of the
+// project that holds its contracts (#182, J11.3): reviewing them there, by an
+// approve-contracts run for this run, which then continues it; or the review
+// that project already has under way. Its line keeps the other blockers.
+func approveThereStep(info runs.Info, e *elsewhereFacts, reason string) nextStep {
+	n, holder := len(e.docs), e.src.ID()
+	docs := "1 contract document isn't"
+	label := "Review and approve 1 document"
+	if n > 1 {
+		docs = fmt.Sprintf("%d contract documents aren't", n)
+		label = fmt.Sprintf("Review and approve %d documents", n)
+	}
+	after := " Approve them there: that approval continues this run, which checks its contracts again."
+	other := otherActions(info)
+	if lead := e.lead; lead != nil {
+		label = "Open its review"
+		other = withoutLead(other, lead)
+		if !continuesRun(info, lead) {
+			after = fmt.Sprintf(" Run %s (%s) of %s already reviews them: approve them there, then resume this run, which checks its contracts again.", lead.ID, workflowTitle(lead.Workflow), holder)
+		}
+	}
+	if len(other) > 0 {
+		after += " It still needs you to " + strings.Join(other, "; ") + "."
+	}
+	return nextStep{Headline: "This run is blocked: " + docs + " approved in " + holder, Tone: toneAttention, Line: strings.TrimSpace(reason + after),
+		Main: &mainAction{ID: mainStart, Label: label + " in " + holder, Short: "Approve", Workflow: approveContracts,
+			Values: map[string]string{"for": info.ID}, Project: holder, Worktree: e.src.Worktree()}}
+}
+
 // stateLine is a run's one-line state in the sidebar.
 func stateLine(info runs.Info, f runFacts) string {
 	switch info.Status {
@@ -513,6 +556,11 @@ func stateLine(info runs.Info, f runFacts) string {
 	case string(model.ParkTerminal):
 		return "Open the terminal at " + f.step()
 	case string(model.ParkBlocked):
+		if e := f.elsewhere(); e != nil && len(e.docs) == 1 {
+			return "Blocked: 1 document needs approval in " + e.src.ID()
+		} else if e != nil && len(e.docs) > 1 {
+			return fmt.Sprintf("Blocked: %d documents need approval in %s", len(e.docs), e.src.ID())
+		}
 		if n := len(f.approve); n == 1 {
 			return "Blocked: 1 document needs approval"
 		} else if n > 1 {
