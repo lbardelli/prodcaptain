@@ -551,14 +551,17 @@ func (d *Draft) Unused() []Persona {
 // goalOf reads a review answer's line, "<persona>: <goal>", the persona by
 // its ID or its name, in any case. With one persona, a line that names
 // none is a goal of that persona, but a line that names a persona ID the
-// draft doesn't hold is never another persona's goal. id is empty when the
-// line names no persona of the draft.
+// draft doesn't hold, or names a persona and gives no goal, is never a
+// goal. id is empty when the line names no persona of the draft, or no goal.
 func (d *Draft) goalOf(line string) (id, goal string) {
-	if who, rest, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(rest) != "" {
-		who = strings.TrimSpace(who)
+	if who, rest, ok := strings.Cut(line, ":"); ok {
+		who, rest = strings.TrimSpace(who), strings.TrimSpace(rest)
 		for _, p := range d.Personas {
 			if strings.EqualFold(who, p.ID) || strings.EqualFold(who, inline(p.Name)) {
-				return p.ID, strings.TrimSpace(rest)
+				if rest == "" {
+					return "", ""
+				}
+				return p.ID, rest
 			}
 		}
 		if personaRe.MatchString(strings.ToUpper(who)) {
