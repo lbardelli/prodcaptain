@@ -836,25 +836,30 @@ function Published({ publication: p, ended }: { publication: Publication; ended:
           )}
         </>
       ) : null}
-      <h3>Set up on GitHub</h3>
-      {p.setup.length === 0 ? (
-        <p className="quiet publication-setup">Nothing: every label, milestone and Status option was there already.</p>
-      ) : (
-        <ul className="publication-setup">
-          {p.setup.map((s) => (
-            <li key={s.where} data-where={s.where}>
-              <strong>{s.where}</strong>
-              {(
-                [
-                  ['Labels', s.labels],
-                  ['Milestones', s.milestones],
-                  ['Status options', s.status_options],
-                ] as [string, string[]][]
-              ).map(([name, items]) => (items.length > 0 ? <span key={name}>{` ${name}: ${items.join(', ')}.`}</span> : null))}
-            </li>
-          ))}
-        </ul>
-      )}
+      {p.set_up ? (
+        // Only a step that set up GitHub can say what was missing: the direct path has none (J2.4).
+        <>
+          <h3>Set up on GitHub</h3>
+          {p.setup.length === 0 ? (
+            <p className="quiet publication-setup">Nothing: every label, milestone and Status option was there already.</p>
+          ) : (
+            <ul className="publication-setup">
+              {p.setup.map((s) => (
+                <li key={s.where} data-where={s.where}>
+                  <strong>{s.where}</strong>
+                  {(
+                    [
+                      ['Labels', s.labels],
+                      ['Milestones', s.milestones],
+                      ['Status options', s.status_options],
+                    ] as [string, string[]][]
+                  ).map(([name, items]) => (items.length > 0 ? <span key={name}>{` ${name}: ${items.join(', ')}.`}</span> : null))}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      ) : null}
       {p.warnings.length > 0 ? (
         <>
           <h3>Warnings</h3>

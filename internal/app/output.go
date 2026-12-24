@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/inception"
 	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -43,6 +44,20 @@ func outputOf(info runs.Info) runOutput {
 	}
 	if r, ok, err := publish.ReadResult(info.Dir); err == nil && ok {
 		o.publication = &r
+	}
+	// A New project's inception.apply creates the repository's labels and
+	// milestones before plan-to-issues' publish.structure finds them there
+	// (J8.11, J8.12): they are part of what the run set up.
+	if s, ok, err := inception.ReadState(info.Dir); err == nil && ok && s.Applied != nil {
+		if o.publication == nil {
+			o.publication = &publish.Result{Issues: []publish.ResultIssue{}, Setup: []publish.ResultSetup{}, Warnings: []string{}}
+		}
+		o.publication.SetUp = true
+		for _, c := range s.Applied.Created {
+			if kind, name, ok := strings.Cut(c, " "); ok {
+				o.publication.AddCreated(s.Repo, kind, name)
+			}
+		}
 	}
 	if docs, _, ok, err := contract.RunApproved(info.Dir); err == nil && ok {
 		o.approved = []approvedDoc{}
@@ -169,13 +184,20 @@ func (a *app) printOutput(v runView) {
 				ref = i.URL
 			}
 			mark := ""
+			if i.URL == "" && i.Repo != "" {
+				mark = " (in " + i.Repo + ")"
+			}
 			if i.Operator {
-				mark = " (yours to do)"
+				mark += " (yours to do)"
 			}
 			a.text("  issue %-8s %s %s%s", i.Status, ref, i.Title, mark)
 		}
 		for _, i := range r.Missing() {
-			a.text("  still missing: %s %s", i.ItemID, i.Title)
+			where := ""
+			if i.Repo != "" {
+				where = " (in " + i.Repo + ")"
+			}
+			a.text("  still missing: %s %s%s", i.ItemID, i.Title, where)
 		}
 		if p := r.Project; p != nil {
 			where := projectName(p)
@@ -193,7 +215,7 @@ func (a *app) printOutput(v runView) {
 		}
 	}
 	if r := v.Publication; r != nil {
-		if len(r.Setup) == 0 {
+		if r.SetUp && len(r.Setup) == 0 {
 			a.text("  set up: nothing, every label, milestone and Status option was there already")
 		}
 		for _, s := range r.Setup {

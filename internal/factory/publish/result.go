@@ -41,6 +41,10 @@ type Result struct {
 	// onboard-project's publish.structure does, has neither, and its result
 	// is only Setup.
 	Drafted bool `json:"drafted"`
+	// SetUp is true once a step that sets up GitHub ran: publish.structure,
+	// or a New project's inception.apply. Setup is what they created; only
+	// with SetUp does an empty Setup mean nothing was missing.
+	SetUp bool `json:"set_up"`
 	// Issues are the record's items, in its order, each with its status in
 	// the ledger: created, reused, failed or pending.
 	Issues []ResultIssue `json:"issues"`
@@ -102,6 +106,25 @@ func (r Result) Operator() []ResultIssue {
 	return slices.DeleteFunc(slices.Clone(r.Issues), func(i ResultIssue) bool { return !i.Operator })
 }
 
+// AddCreated adds what a setup step created in where: a "label", a
+// "milestone" or a "Status option" named name.
+func (r *Result) AddCreated(where, kind, name string) {
+	at := slices.IndexFunc(r.Setup, func(s ResultSetup) bool { return s.Where == where })
+	if at < 0 {
+		r.Setup = append(r.Setup, ResultSetup{Where: where, Labels: []string{}, Milestones: []string{}, StatusOptions: []string{}})
+		at = len(r.Setup) - 1
+	}
+	s := &r.Setup[at]
+	switch kind {
+	case "label":
+		s.Labels = append(s.Labels, name)
+	case "milestone":
+		s.Milestones = append(s.Milestones, name)
+	default:
+		s.StatusOptions = append(s.StatusOptions, name)
+	}
+}
+
 // createdItem is one entry of StructureFile, as publish.structure words it.
 var createdItem = regexp.MustCompile(`^(label|milestone|Status option) ("(?:[^"\\]|\\.)*") in (.+)$`)
 
@@ -135,7 +158,7 @@ func ReadResult(runDir string) (r Result, ok bool, err error) {
 	if !hasRecord && !hasLedger && !hasStructure && !hasPlacement {
 		return r, false, nil
 	}
-	r = Result{Kind: rec.Source.Kind, Drafted: hasRecord || hasLedger, Issues: []ResultIssue{}, Setup: []ResultSetup{}, Warnings: nonNil(led.Warnings)}
+	r = Result{Kind: rec.Source.Kind, Drafted: hasRecord || hasLedger, SetUp: hasStructure, Issues: []ResultIssue{}, Setup: []ResultSetup{}, Warnings: nonNil(led.Warnings)}
 	for _, it := range rec.Items {
 		ri := ResultIssue{ItemID: it.ItemID, Repo: it.Repo, Title: it.Title, Status: StatusPending, Missing: []string{},
 			Operator: slices.Contains(it.Labels, ReleaseLabel)}
@@ -172,20 +195,7 @@ func ReadResult(runDir string) (r Result, ok bool, err error) {
 		if err != nil {
 			continue
 		}
-		at := slices.IndexFunc(r.Setup, func(s ResultSetup) bool { return s.Where == m[3] })
-		if at < 0 {
-			r.Setup = append(r.Setup, ResultSetup{Where: m[3], Labels: []string{}, Milestones: []string{}, StatusOptions: []string{}})
-			at = len(r.Setup) - 1
-		}
-		s := &r.Setup[at]
-		switch m[1] {
-		case "label":
-			s.Labels = append(s.Labels, name)
-		case "milestone":
-			s.Milestones = append(s.Milestones, name)
-		default:
-			s.StatusOptions = append(s.StatusOptions, name)
-		}
+		r.AddCreated(m[3], m[1], name)
 	}
 	if hasPlacement {
 		r.Project, r.Placed = &placement, "placed"

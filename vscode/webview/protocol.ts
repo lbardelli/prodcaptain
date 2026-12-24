@@ -423,6 +423,8 @@ export interface Publication {
   kind?: string;
   /** The run drafted issues to publish; without, as after onboarding's setup alone, only setup shows. */
   drafted: boolean;
+  /** A step that sets up GitHub ran; only then does an empty setup mean nothing was missing. */
+  set_up: boolean;
   issues: PublishedIssue[];
   created: number;
   reused: number;

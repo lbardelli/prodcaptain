@@ -5,11 +5,14 @@ import (
 	"io/fs"
 	"path"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"prodcaptain"
 	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/inception"
+	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/runs"
 )
 
@@ -145,7 +148,9 @@ func TestStatusShowsPartialPublication(t *testing.T) {
 	for _, want := range []string{
 		"published: 1 created, 0 reused, 0 failed, 1 pending",
 		"issue created  https://github.com/o/r/issues/5 Build the API",
-		"still missing: release-p Verify release readiness",
+		// #190 review R2-1: an issue not on GitHub says which repository it is for.
+		"issue pending  release-p Verify release readiness (in o/r)",
+		"still missing: release-p Verify release readiness (in o/r)",
 		`created in o/r: labels "release"`,
 		"warning: GitHub rate limit: resume to go on",
 		// #190 review R2-1: as the Output tab says, before publish.place ran.
@@ -212,6 +217,51 @@ func TestStatusSaysDirectPathPlacesNoIssue(t *testing.T) {
 	(&app{out: &out}).printOutput(runView{Info: info, Publication: o.publication})
 	if want := "project: none, as this path doesn't place its issue in a Project"; !strings.Contains(out.String(), want) {
 		t.Errorf("status lacks %q:\n%s", want, out.String())
+	}
+	// #190 review R3-1: it runs no setup step, so it says nothing of one.
+	if o.publication.SetUp {
+		t.Errorf("--json set_up true on a path with no setup step")
+	}
+	for _, unwanted := range []string{"set up:", "created in"} {
+		if strings.Contains(out.String(), unwanted) {
+			t.Errorf("status says %q on a path with no setup step:\n%s", unwanted, out.String())
+		}
+	}
+}
+
+// #190 review R3-2: a New project run's inception.apply creates the labels
+// and milestones that its plan-to-issues' publish.structure then finds there
+// (J8.11, J8.12). Its output says what the run created, never that it was
+// all there already.
+func TestNewProjectShowsWhatApplyCreated(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	state, err := json.Marshal(inception.State{V: 1, Repo: "o/r", Applied: &inception.Applied{Created: []string{"label release", "milestone v1.0"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, dir, map[string]string{
+		filepath.ToSlash(filepath.Join(inception.Dir, inception.StateFile)): string(state),
+		"publish/structure.json": `{"created": []}`,
+	})
+	info := runs.Info{ID: "r1", Workflow: "project-inception", Status: runs.Completed, Dir: dir}
+	o := outputOf(info)
+	if o.publication == nil || !o.publication.SetUp {
+		t.Fatalf("publication %+v; want one that set up GitHub", o.publication)
+	}
+	want := []publish.ResultSetup{{Where: "o/r", Labels: []string{"release"}, Milestones: []string{"v1.0"}, StatusOptions: []string{}}}
+	if !reflect.DeepEqual(o.publication.Setup, want) {
+		t.Errorf("setup %+v; want %+v", o.publication.Setup, want)
+	}
+	var out strings.Builder
+	(&app{out: &out}).printOutput(runView{Info: info, Publication: o.publication})
+	for _, line := range []string{`created in o/r: labels "release"`, `created in o/r: milestones "v1.0"`} {
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("status lacks %q:\n%s", line, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "set up: nothing") {
+		t.Errorf("status says nothing was missing for a run that created it:\n%s", out.String())
 	}
 }
 

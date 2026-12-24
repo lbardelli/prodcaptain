@@ -1239,9 +1239,12 @@ describe('webview', function () {
       assert.match(m.container.querySelector('.missing-issues [data-item]')?.textContent ?? '', /release-p Verify release readiness for p Not published/);
       assert.deepEqual(all(m, '.approved-docs [data-path]').map((li) => li.textContent), ['docs/adr/ADR-001.md adr_dir Changed']);
       // Plan a new feature's direct path publishes one issue and places none (J2.4).
-      Object.assign(view.publication!, { kind: 'feature-brief', project: undefined, placed: undefined });
+      // It runs no setup step either, so it says nothing about what was missing (review R3-1).
+      Object.assign(view.publication!, { kind: 'feature-brief', project: undefined, placed: undefined, set_up: false, setup: [] });
       deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
       assert.equal(m.container.querySelector('.publication-project')?.textContent, "None: this path doesn't place its issue in a Project.");
+      assert.ok(m.container.querySelector('.publication-setup') === null, 'no setup on the direct path');
+      assert.ok(!all(m, '.publication h3').some((h) => h.textContent === 'Set up on GitHub'), 'no Set up on GitHub heading on the direct path');
     });
 
     it('shows only what a run set up on GitHub when it drafted no issue, as onboarding (issue 190, review R1-1)', () => {
@@ -1251,6 +1254,7 @@ describe('webview', function () {
       view.workflow = 'onboard-project';
       view.publication = {
         drafted: false,
+        set_up: true,
         issues: [],
         created: 0,
         reused: 0,
