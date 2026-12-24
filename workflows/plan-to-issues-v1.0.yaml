@@ -31,7 +31,8 @@ params:
     required: false
     default: ""
 
-# Only built-ins write to GitHub: publish.issues and publish.place. The
+# Only built-ins write to GitHub: publish.structure (only adding labels,
+# milestones and the Status option), publish.issues and publish.place. The
 # drafter only reads, and answers with one JSON document.
 steps:
   # It edits no file of the worktree, so it takes no claim: the publish lock

@@ -135,6 +135,13 @@ func TestNoneApplyPhasePublishes(t *testing.T) {
 // and its Project's Status options Todo and Done, until the reads after.
 func structured(t *testing.T) fixture {
 	t.Helper()
+	return structuredAfter(t, `{"id":"O1","name":"Todo","color":"GREEN","description":"Ready"},{"id":"O2","name":"Done","color":"PURPLE","description":""},{"id":"O3","name":"Backlog","color":"GRAY","description":""}`)
+}
+
+// structuredAfter is structured, whose Status field has the options after,
+// a JSON list's items, once the option is added.
+func structuredAfter(t *testing.T, after string) fixture {
+	t.Helper()
 	f := setup(t)
 	w, _ := json.Marshal(f.worktree)
 	writeFile(t, filepath.Join(f.home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
@@ -150,8 +157,7 @@ func structured(t *testing.T) fixture {
 		gh.On(t, "project view 3 --owner o", ghtest.Reply{Stdout: `{"id":"P1"}`})
 		gh.Once(t, "api --include graphql -f query=query", page(`{"data":{"node":{"field":{"id":"F1","options":[`+
 			`{"id":"O1","name":"Todo","color":"GREEN","description":"Ready"},{"id":"O2","name":"Done","color":"PURPLE","description":""}]}}}}`))
-		gh.On(t, "api --include graphql -f query=query", page(`{"data":{"node":{"field":{"id":"F1","options":[`+
-			`{"id":"O1","name":"Todo","color":"GREEN","description":"Ready"},{"id":"O2","name":"Done","color":"PURPLE","description":""},{"id":"O3","name":"Backlog","color":"GRAY","description":""}]}}}}`))
+		gh.On(t, "api --include graphql -f query=query", page(`{"data":{"node":{"field":{"id":"F1","options":[`+after+`]}}}}`))
 		gh.Once(t, "api --include graphql --input -", page(`{"data":{"updateProjectV2Field":{"projectV2Field":{"id":"F1"}}}}`))
 	})
 	return f
@@ -242,6 +248,25 @@ func TestStructureCreatesWhatPublicationNeeds(t *testing.T) {
 	f.ok(t, PrefetchName)
 	f.drafts(t, good()...)
 	f.ok(t, ValidateName)
+}
+
+// J7.4: when the Status options read after the write are not the earlier
+// ones with their IDs, as when GitHub made the options anew and the items
+// that used them lost their Status, the step fails before any issue is
+// created, naming the Project.
+func TestStructureRefusesChangedStatusOptions(t *testing.T) {
+	t.Parallel()
+	f := structuredAfter(t, `{"id":"O7","name":"Todo","color":"GREEN","description":"Ready"},{"id":"O8","name":"Done","color":"PURPLE","description":""},{"id":"O9","name":"Backlog","color":"GRAY","description":""}`)
+	res := f.run(t, StructureName)
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "Project 3 of o's Status options are not its earlier ones") ||
+		!strings.Contains(res.Outcome.Next, "check the Status field of Project 3 of o") {
+		t.Fatalf("publish.structure with the options made anew: %+v; want failed, naming the Project", res.Outcome)
+	}
+	for _, c := range f.gh.Calls(t) {
+		if strings.HasPrefix(strings.Join(c.Args, " "), "issue create") {
+			t.Errorf("an issue was created: %q", c.Args)
+		}
+	}
 }
 
 // #184 (3): when GitHub refuses to create an item, the step fails before

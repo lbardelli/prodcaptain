@@ -18,7 +18,8 @@ params:
     required: false
     default: standard
 
-# Only built-ins write to GitHub: plan-to-issues' publish.issues and
+# Only built-ins write to GitHub: plan-to-issues' publish.structure (only
+# adding labels, milestones and the Status option), publish.issues and
 # publish.place. The designer edits only the worktree, between the git-move
 # guards, and the reviewer only reads. The run is feature-intake's, under its
 # claim.
