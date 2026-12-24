@@ -92,9 +92,11 @@ func File(runDir string, n int) string {
 // ask is form.ask. Its inputs: n, the question's number in the run (from 1);
 // question, its text; options, open_questions and single (optional), JSON
 // arrays of strings; multiple (optional), true when the question takes a
-// list; removable (optional), a JSON array of {id, label}. Once answers/<n>.json answers this question, it passes, with the
-// captures action (answer, back or skip) and text. Otherwise it parks the run
-// as form{question, options[], open_questions[]}.
+// list; removable (optional), a JSON array of {id, label}. Once
+// answers/<n>.json answers this question, it passes, with the captures
+// action (answer, back, skip or remove) and text. Otherwise it parks the run
+// as form{question, options[], open_questions[], multiple, single[],
+// removable[]}.
 func ask(_ context.Context, in steps.Input) (steps.Result, error) {
 	if in.RunDir == "" {
 		return steps.Result{}, errors.New("form.ask needs a run")

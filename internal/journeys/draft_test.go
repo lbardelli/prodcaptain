@@ -691,4 +691,16 @@ func TestReviewBeforeFinishing(t *testing.T) {
 	if j := one.s.Draft.Journeys; len(j) != 2 || j[1].Title != "No thanks" || one.s.Reviewing {
 		t.Errorf("Add it: journeys %+v, reviewing %v; want journey No thanks added, and its questions next", j, one.s.Reviewing)
 	}
+
+	// Don't know at the review adds no journey: it finishes as Done does,
+	// what no journey covers left open (J9.4).
+	dk := newAsker(t)
+	dk.answer("Owner")
+	dk.answer("Add an item")
+	dk.answer(OptionDone)
+	dk.s.Uncovered = []string{"lending an item"}
+	dk.answer("don't know")
+	if len(dk.s.Draft.Journeys) != 1 || !dk.s.Done || !slices.ContainsFunc(dk.s.Draft.OpenQuestions, func(q OpenQuestion) bool { return q.Text == CoveragePrefix+"lending an item" }) {
+		t.Errorf("Don't know at the review: journeys %d, done %v, open %+v; want no journey added, finished, and lending an item open", len(dk.s.Draft.Journeys), dk.s.Done, dk.s.Draft.OpenQuestions)
+	}
 }

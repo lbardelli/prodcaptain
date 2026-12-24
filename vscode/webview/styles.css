@@ -189,7 +189,7 @@ input, select, textarea {
 .gate-docs .doc-note { font: var(--pc-helper); }
 .gate-docs > li:has(.doc-pending) { flex-wrap: wrap; }
 .gate-docs .doc-pending { flex-basis: 100%; font: var(--pc-helper); }
-.gate-docs .doc-pending h5 { margin: var(--pc-space-2) 0 var(--pc-space-1); }
+.gate-docs .doc-pending h4 { margin: var(--pc-space-2) 0 var(--pc-space-1); }
 .gate-docs .doc-pending ul { margin: 0; padding-left: var(--pc-space-4); }
 .ready-problem { display: flex; align-items: center; gap: var(--pc-space-2); flex-wrap: wrap; }
 .run-header .resume-with { flex-basis: 100%; border: 1px solid var(--pc-line); border-radius: var(--pc-radius-card); padding: var(--pc-space-4); }

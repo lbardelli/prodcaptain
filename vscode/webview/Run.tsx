@@ -533,7 +533,7 @@ function DocPending({ doc }: { doc: GateView['documents'][number] }) {
       {parts.map(([cls, title, list]) =>
         list && list.length > 0 ? (
           <div key={cls} className={`doc-${cls}`}>
-            <h5>{title}</h5>
+            <h4>{title}</h4>
             <ul>
               {list.map((q, i) => (
                 <li key={i}>{q}</li>

@@ -1130,6 +1130,8 @@ describe('webview', function () {
       const journeysRow = panel.querySelector('[data-doc="docs/journeys.md"]')!;
       assert.deepEqual([...journeysRow.querySelectorAll('.doc-not-covered li')].map((l) => l.textContent), ['billing']);
       assert.deepEqual([...journeysRow.querySelectorAll('.doc-open-questions li')].map((l) => l.textContent), ['Who reviews the docs?']);
+      // The lists' titles are h4, which the stylesheet sets to the label token: no text under 12px (ADR-017).
+      assert.deepEqual([...journeysRow.querySelectorAll('.doc-pending h4')].map((h) => h.textContent), ['Not covered by any journey', 'Open questions']);
       assert.ok(panel.querySelector('[data-doc="docs/architecture.md"] .doc-pending') === null, 'another document lists none');
       for (const d of view.gate!.documents) {
         const open = panel.querySelector(`[data-doc="${d.path}"] button.open-doc`)!;

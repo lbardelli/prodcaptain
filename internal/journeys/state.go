@@ -339,7 +339,9 @@ func (s *State) answer(slot Slot, text string) (changed bool, err error) {
 		_, err := s.answer(p.Slot, text)
 		return true, err
 	case KindReview:
-		if is(text, OptionDone) || isNo(text) {
+		// Don't know finishes as Done does: what no journey covers stays
+		// open (J9.4).
+		if is(text, OptionDone) || is(text, OptionDontKnow) || isNo(text) {
 			s.Done, s.Reviewing = true, false
 			s.Draft.Cover(s.Uncovered)
 			return false, nil
