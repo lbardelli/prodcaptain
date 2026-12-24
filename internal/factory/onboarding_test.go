@@ -39,7 +39,24 @@ exec `+quote(filepath.Join(bin, "git-recorded"))+` "$@"
 `, 0o755)
 	d.git(t, "remote", "set-url", "origin", "https://github.com/o/r.git")
 	d.git(t, "remote", "set-head", "origin", "main")
+	// The repository lacks the release label, which publish.structure
+	// creates (#184), and has the milestone a reassessed profile names.
+	page := func(text string) ghtest.Reply { return ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: text} }
+	d.gh.Once(t, "api --include --paginate repos/o/r/labels", page(`[{"name":"core"}]`))
+	d.gh.On(t, "api --include --paginate repos/o/r/labels", page(`[{"name":"core"},{"name":"release"}]`))
+	d.gh.On(t, "api --include --paginate repos/o/r/milestones", page(`[{"title":"Stage 1"}]`))
+	d.gh.On(t, "label create --repo o/r", ghtest.Reply{Stdout: "https://github.com/o/r/labels/release\n"})
 	return d
+}
+
+// onlyStructure fails t unless the run r's one git or GitHub write is
+// publish.structure's creation of the missing release label (J1b.7, #184).
+func (d delivery) onlyStructure(t *testing.T, r result) {
+	t.Helper()
+	writes, _ := d.writes(t, r)
+	if len(writes) != 1 || !strings.HasPrefix(writes[0], "publish.structure: gh label create --repo o/r") || !strings.HasSuffix(writes[0], "-- release") {
+		t.Errorf("onboarding wrote to git or GitHub:\n%s\nwant only publish.structure's release label", strings.Join(writes, "\n"))
+	}
 }
 
 // The onboard-project skill's two steps: the assessment, which names the
@@ -248,9 +265,7 @@ func TestOnboarding(t *testing.T) {
 	if got, want := nextActions(t, r), []string{`develop-issue {"issue":"9"}`, `doc-triage {}`, `feature-intake {"goal":"Approve the technology set"}`}; !slices.Equal(got, want) {
 		t.Errorf("next actions %v; want %v", got, want)
 	}
-	if writes, _ := d.writes(t, r); len(writes) > 0 {
-		t.Errorf("onboarding wrote to git or GitHub:\n%s", strings.Join(writes, "\n"))
-	}
+	d.onlyStructure(t, r)
 	if p, err = profile.Load(home, "demo"); err != nil {
 		t.Fatal(err)
 	}
@@ -434,9 +449,7 @@ func TestOnboardingReassessesActiveProject(t *testing.T) {
 	if strings.Contains(status, "prodcaptain run doc-triage") || strings.Contains(status, "Feature intake") {
 		t.Errorf("prodcaptain status:\n%s\nwant no command for a workflow this build doesn't ship, and no Feature intake before the approval", status)
 	}
-	if writes, _ := d.writes(t, r); len(writes) > 0 {
-		t.Errorf("the reassessment wrote to git or GitHub:\n%s", strings.Join(writes, "\n"))
-	}
+	d.onlyStructure(t, r)
 
 	// Once the operator approves them, the run offers Feature intake, and no
 	// review.

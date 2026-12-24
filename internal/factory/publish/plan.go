@@ -88,6 +88,21 @@ func (p *publication) bind() (binding, error) {
 	return b, nil
 }
 
+// bindNumbered is bind, for the steps before the drafter: it also refuses a
+// plan whose production criteria are not numbered, each with its own
+// **P<n> (CriteriaProblems), so no drafter has to make the numbers up (#184).
+func (p *publication) bindNumbered() (binding, error) {
+	b, err := p.bind()
+	if err != nil {
+		return b, err
+	}
+	if problems := CriteriaProblems(b.text); len(problems) > 0 {
+		return b, &parked{p.blocked("the plan "+b.Plan+" has production criteria without their own **P<n>: "+strings.Join(problems, "; "),
+			"number each production criterion of "+b.Plan+" as "+NumberedCriterion+", unique across the plan, then review it again with implementation-plan-review in a fresh session and save the review to "+b.Review)}
+	}
+	return b, nil
+}
+
 // bindManifest checks the manifest the plan's frontmatter cites as
 // `contract_manifest: <path>@<sha256>`; `none`, or no such line, cites none.
 // With with.manifest, a design's publication, the plan must cite that
