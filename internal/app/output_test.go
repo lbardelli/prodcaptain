@@ -148,6 +148,8 @@ func TestStatusShowsPartialPublication(t *testing.T) {
 		"still missing: release-p Verify release readiness",
 		`created in o/r: labels "release"`,
 		"warning: GitHub rate limit: resume to go on",
+		// #190 review R2-1: as the Output tab says, before publish.place ran.
+		"project: not placed in a Project yet",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("status lacks %q:\n%s", want, out.String())
@@ -161,24 +163,55 @@ func TestStatusShowsPartialPublication(t *testing.T) {
 // #190 review R1-1: a run that only set up GitHub, as onboarding's
 // publish.structure does, drafted no issue. It shows what it created, and no
 // issues or Project, in status as on the Output tab.
+//
+// #190 review R2-1: a setup that found everything in place says so, as the
+// Output tab does.
 func TestSetupOnlyShowsNoIssues(t *testing.T) {
 	t.Parallel()
+	for _, c := range []struct {
+		name, structure, want string
+	}{
+		{"created", outputFiles["setup"]["publish/structure.json"], `created in o/r: labels "release"`},
+		{"nothing created", `{"created": []}`, "set up: nothing, every label, milestone and Status option was there already"},
+	} {
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{"publish/structure.json": c.structure})
+		info := runs.Info{ID: "r1", Workflow: "onboard-project", Status: runs.Completed, Dir: dir}
+		o := outputOf(info)
+		if o.publication == nil || o.publication.Drafted {
+			t.Fatalf("%s: publication %+v; want one that drafted nothing", c.name, o.publication)
+		}
+		var out strings.Builder
+		(&app{out: &out}).printOutput(runView{Info: info, Publication: o.publication})
+		if !strings.Contains(out.String(), c.want) {
+			t.Errorf("%s: status lacks %q:\n%s", c.name, c.want, out.String())
+		}
+		for _, unwanted := range []string{"published:", "project:", "issue "} {
+			if strings.Contains(out.String(), unwanted) {
+				t.Errorf("%s: status says %q for a run that drafted no issue:\n%s", c.name, unwanted, out.String())
+			}
+		}
+	}
+}
+
+// #190 review R2-1: the direct path's one issue is in no Project, and status
+// says so as the Output tab does (J2.4).
+func TestStatusSaysDirectPathPlacesNoIssue(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
-	writeFiles(t, dir, outputFiles["setup"])
-	info := runs.Info{ID: "r1", Workflow: "onboard-project", Status: runs.Completed, Dir: dir}
+	writeFiles(t, dir, map[string]string{
+		"publish/publication.json": strings.Replace(outputFiles["publication"]["publish/publication.json"], `"kind": "plan"`, `"kind": "feature-brief"`, 1),
+		"publish/ledger.json":      outputFiles["publication"]["publish/ledger.json"],
+	})
+	info := runs.Info{ID: "r1", Workflow: "feature-intake", Status: runs.Completed, Dir: dir}
 	o := outputOf(info)
-	if o.publication == nil || o.publication.Drafted {
-		t.Fatalf("publication %+v; want one that drafted nothing", o.publication)
+	if o.publication == nil {
+		t.Fatal("no publication read")
 	}
 	var out strings.Builder
 	(&app{out: &out}).printOutput(runView{Info: info, Publication: o.publication})
-	if !strings.Contains(out.String(), `created in o/r: labels "release"`) {
-		t.Errorf("status lacks what it set up:\n%s", out.String())
-	}
-	for _, unwanted := range []string{"published:", "project:", "issue "} {
-		if strings.Contains(out.String(), unwanted) {
-			t.Errorf("status says %q for a run that drafted no issue:\n%s", unwanted, out.String())
-		}
+	if want := "project: none, as this path doesn't place its issue in a Project"; !strings.Contains(out.String(), want) {
+		t.Errorf("status lacks %q:\n%s", want, out.String())
 	}
 }
 
@@ -200,6 +233,10 @@ func TestStatusShowsContinuedRun(t *testing.T) {
 	(&app{out: &out}).printOutput(view)
 	if !strings.Contains(out.String(), "continued: "+line) {
 		t.Errorf("status lacks the continued run:\n%s", out.String())
+	}
+	// #190 review R2-1: whether each document changed, as the Output tab marks it.
+	if want := "approved: docs/adr/ADR-001.md (adr_dir, changed)"; !strings.Contains(out.String(), want) {
+		t.Errorf("status lacks %q:\n%s", want, out.String())
 	}
 	data, err := json.Marshal(view)
 	if err != nil {

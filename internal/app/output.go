@@ -185,9 +185,17 @@ func (a *app) printOutput(v runView) {
 			a.text("  project: %s, Status %s", where, p.Status)
 		} else if r.Placed == "skipped" {
 			a.text("  project: none, as the profile names no GitHub Project")
+		} else if r.Kind == "feature-brief" {
+			// The direct path publishes one issue, and places none (J2.4).
+			a.text("  project: none, as this path doesn't place its issue in a Project")
+		} else {
+			a.text("  project: not placed in a Project yet")
 		}
 	}
 	if r := v.Publication; r != nil {
+		if len(r.Setup) == 0 {
+			a.text("  set up: nothing, every label, milestone and Status option was there already")
+		}
 		for _, s := range r.Setup {
 			for _, kind := range []struct {
 				name  string
@@ -203,7 +211,11 @@ func (a *app) printOutput(v runView) {
 		}
 	}
 	for _, d := range v.Approved {
-		a.text("  approved: %s (%s)", d.Path, d.Role)
+		state := "unchanged"
+		if d.Changed {
+			state = "changed"
+		}
+		a.text("  approved: %s (%s, %s)", d.Path, d.Role, state)
 	}
 	if c := v.Continued; c != nil {
 		a.text("  continued: %s", c.Line)
