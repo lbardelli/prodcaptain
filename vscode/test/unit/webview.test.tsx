@@ -585,7 +585,8 @@ describe('webview', function () {
       assert.equal(goal.closest('.param')?.querySelector('button.choose-file')?.textContent, 'Choose a file…');
       assert.equal(goal.closest('.param')?.querySelector('button.choose-file')?.getAttribute('type'), 'button', 'the file button never starts the run');
       assert.equal(form.querySelector('input[name="issue"]') !== null, true, 'an issue number stays on one line');
-      assert.equal(form.querySelector('#param-issue')?.closest('.param')?.querySelector('.helper')?.textContent, params.find((p) => p.name === 'issue')!.help);
+      const describedBy = (form.querySelector('input[name="issue"]') as HTMLInputElement).getAttribute('aria-describedby') ?? '';
+      assert.equal(dom.window.document.getElementById(describedBy)?.textContent, params.find((p) => p.name === 'issue')!.help, "Go's help, read with the issue field");
       const text = "# Export\n\nLet operators export a run's summary.\n\n## Scope\n- Markdown\n- JSON\n";
       typeText(goal, text);
       submit(form);

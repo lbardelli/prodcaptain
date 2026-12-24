@@ -446,14 +446,14 @@ function ParamField({ param: p, value, error, onChange }: { param: Param; value:
         {p.format === 'text' ? (
           <LongText id={id} name={p.name} value={value} error={error} describedBy={help} onChange={onChange} />
         ) : p.choices ? (
-          <select id={id} name={p.name} value={value} aria-invalid={error ? true : undefined} onChange={(e) => onChange(e.target.value)}>
+          <select id={id} name={p.name} value={value} aria-invalid={error ? true : undefined} aria-describedby={help} onChange={(e) => onChange(e.target.value)}>
             {p.default ? null : <option value="">{p.required ? 'Choose…' : 'not set'}</option>}
             {p.choices.map((c) => (
               <option key={c}>{c}</option>
             ))}
           </select>
         ) : (
-          <input id={id} name={p.name} value={value} aria-invalid={error ? true : undefined} onChange={(e) => onChange(e.target.value)} />
+          <input id={id} name={p.name} value={value} aria-invalid={error ? true : undefined} aria-describedby={help} onChange={(e) => onChange(e.target.value)} />
         )}
       </div>
       {p.pick ? <Picker kind={p.pick} value={value} onChange={onChange} /> : null}
