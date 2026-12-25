@@ -77,7 +77,9 @@ func TestDocTriage(t *testing.T) {
 
 	launches := d.recorded(t, "launches")
 	for _, w := range []string{"Skill: project-status-doc-triage", "Role: drafter\nPermission class: read-only\n",
-		"{kind: docs, path: .prodcaptain/runs/" + r.ID + "/publish/github/o/r.json, sha256: ", "Draft at most 20 items"} {
+		"{kind: docs, path: .prodcaptain/runs/" + r.ID + "/publish/github/o/r.json, sha256: ", "Draft at most 20 items",
+		// Each rule publish.validate applies per kind reaches the drafter.
+		"An item of kind issue, for code that contradicts an approved journey, needs at least one acceptance criterion"} {
 		if !strings.Contains(launches, w) {
 			t.Errorf("the drafter's launch lacks %q:\n%s", w, launches)
 		}

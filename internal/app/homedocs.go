@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,9 +26,10 @@ const neverTriaged = "never"
 // profile's docs label, and the date of the last completed doc-triage run,
 // with the workflows whose cards the part shows.
 type homeDocs struct {
-	// Label is github.docs_label. OpenIssues counts the repository's open
-	// issues that carry it; it is null when they couldn't be counted, and
-	// Problem then says why.
+	// Label is github.docs_label. OpenIssues counts the open issues that
+	// carry it in every profile repository doc triage publishes to,
+	// github.repo and each github.repos[]; it is null when any of them
+	// couldn't be read, and Problem then says which and why.
 	Label      string `json:"label,omitempty"`
 	OpenIssues *int   `json:"open_issues"`
 	Problem    string `json:"problem,omitempty"`
@@ -39,9 +41,10 @@ type homeDocs struct {
 	Cards         []string `json:"cards"`
 }
 
-// docsProgress is the Docs progress of p's project, from its runs and Home's
-// one read of the repository's issues, which it asks for only when the
-// profile names a docs label.
+// docsProgress is the Docs progress of p's project, from its runs and a read
+// of each profile repository's issues, which it asks for only when the
+// profile names a docs label. github.repo's read is read, Home's one read of
+// it, which the citations share.
 func docsProgress(p *profile.Profile, projectRuns []runs.Info, read *issueRead) *homeDocs {
 	d := &homeDocs{LastTriage: neverTriaged, Cards: []string{docTriage}}
 	var last time.Time
@@ -59,6 +62,9 @@ func docsProgress(p *profile.Profile, projectRuns []runs.Info, read *issueRead) 
 	var shape struct {
 		GitHub struct {
 			DocsLabel string `json:"docs_label"`
+			Repos     []struct {
+				Repo string `json:"repo"`
+			} `json:"repos"`
 		} `json:"github"`
 	}
 	if err := json.Unmarshal(p.Doc, &shape); err != nil {
@@ -69,16 +75,33 @@ func docsProgress(p *profile.Profile, projectRuns []runs.Info, read *issueRead) 
 		d.Problem = "the profile names no docs label (github.docs_label)"
 		return d
 	}
-	pages, problem := read.issues()
-	if read.noGH {
-		problem += ": install GitHub's CLI to count the open documentation issues"
+	// The repositories publish.issues may file a docs issue in: github.repo,
+	// then each github.repos[], as publish reads them.
+	reads := []*issueRead{read}
+	seen := []string{read.repo}
+	for _, r := range shape.GitHub.Repos {
+		if r.Repo != "" && !slices.Contains(seen, r.Repo) {
+			seen = append(seen, r.Repo)
+			reads = append(reads, &issueRead{a: read.a, worktree: read.worktree, repo: r.Repo})
+		}
 	}
-	if problem != "" {
-		d.Problem = problem
-		return d
+	var all [][]ghIssue
+	for _, r := range reads {
+		if r.repo == "" && len(reads) > 1 {
+			continue // github.repos[] alone names the repositories
+		}
+		pages, problem := r.issues()
+		if r.noGH {
+			problem += ": install GitHub's CLI to count the open documentation issues"
+		}
+		if problem != "" {
+			d.Problem = problem
+			return d
+		}
+		all = append(all, pages...)
 	}
 	n := 0
-	for _, page := range pages {
+	for _, page := range all {
 		for _, it := range page {
 			if it.PR != nil || !strings.EqualFold(it.State, "open") {
 				continue

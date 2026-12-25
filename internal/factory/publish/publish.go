@@ -193,6 +193,18 @@ func (p *publication) refuse(fix, format string, a ...any) error {
 	return &refusal{reason: fmt.Sprintf(format, a...), next: fix + ", then `prodcaptain resume " + p.in.RunID() + "`"}
 }
 
+// noDocsLabel refuses doc triage's publication (kind docs) when the profile
+// names no github.docs_label: every docs item carries it, and Home counts the
+// documentation issues by it (J6.3). next is how the step's refusal clears,
+// after the label is set.
+func (p *publication) noDocsLabel(kind, next string) error {
+	if kind != KindDocs || strings.TrimSpace(p.github.DocsLabel) != "" {
+		return nil
+	}
+	return &refusal{reason: "the profile names no docs label (github.docs_label), which every documentation issue carries, so nothing was created",
+		next: "set github.docs_label in " + p.profile.Path + ", then " + next}
+}
+
 // again is a refusal that a new run fixes: the drafts are wrong, or the run
 // is bound to a revision that is gone.
 func (p *publication) again(format string, a ...any) error {

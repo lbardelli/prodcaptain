@@ -193,6 +193,11 @@ func (p *publication) validate(context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
+	// The label must exist in each repository and in what the drafter read:
+	// a new run creates it (publish.structure) and reads it again.
+	if err := p.noDocsLabel(kind, p.in.AbandonThenRerun()); err != nil {
+		return steps.Result{}, err
+	}
 	d, err := p.readDrafts(kind)
 	if err != nil {
 		return steps.Result{}, err

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"prodcaptain"
 	"prodcaptain/internal/engine/model"
@@ -46,16 +47,30 @@ func endRun(t *testing.T, dir, ts string, completed bool) {
 
 // P29 (D2): Home's Docs progress shows the date of the last completed
 // doc-triage run, or never, and counts the open issues with the profile's
-// docs label from Home's one read of GitHub. Without a docs label it says
+// docs label in every profile repository doc triage publishes to: github.repo,
+// from Home's one read of GitHub, and each github.repos[]. A repository it
+// couldn't read leaves no count, and says which. Without a docs label it says
 // so, and reads nothing for it.
 func TestHomeShowsLastTriageDate(t *testing.T) {
 	t.Parallel()
-	w := newHomeWorldOf(t, homeJourneysDoc, `, "docs_label": "docs"`)
-	w.gh.On(t, "api --include --paginate repos/o/r/issues?state=all&per_page=100", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: docIssues})
+	const second = `, "docs_label": "docs", "repos": [{"repo": "o/r"}, {"repo": "o/s"}]`
+	page := func(text string) ghtest.Reply { return ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: text} }
+	w := newHomeWorldOf(t, homeJourneysDoc, second)
+	w.gh.On(t, "api --include --paginate repos/o/r/issues?state=all&per_page=100", page(docIssues))
+	w.gh.On(t, "api --include --paginate repos/o/s/issues?state=all&per_page=100", page(`[{"number": 7, "title": "API", "body": "", "html_url": "https://github.com/o/s/issues/7", "state": "open", "labels": [{"name": "docs"}]}]`))
 	v := w.home(t)
-	if d := v.Docs; d == nil || d.LastTriage != "never" || d.LastTriageRun != "" || d.Label != "docs" || d.OpenIssues == nil || *d.OpenIssues != 2 || d.Problem != "" ||
+	if d := v.Docs; d == nil || d.LastTriage != "never" || d.LastTriageRun != "" || d.Label != "docs" || d.OpenIssues == nil || *d.OpenIssues != 3 || d.Problem != "" ||
 		!slices.Equal(d.Cards, []string{"doc-triage"}) {
-		t.Fatalf("docs = %+v; want never triaged, 2 open docs issues, and the Doc triage card", d)
+		t.Fatalf("docs = %+v; want never triaged, 3 open docs issues (2 in o/r, 1 in o/s), and the Doc triage card", d)
+	}
+	var reads []string
+	for _, c := range w.gh.Calls(t) {
+		if len(c.Args) > 0 && c.Args[0] == "api" {
+			reads = append(reads, c.Args[len(c.Args)-1])
+		}
+	}
+	if !slices.Equal(reads, []string{"repos/o/r/issues?state=all&per_page=100", "repos/o/s/issues?state=all&per_page=100"}) {
+		t.Errorf("gh reads %q; want o/r once, shared with the citations, then o/s", reads)
 	}
 	if !slices.ContainsFunc(v.Workflows, func(wf homeWorkflow) bool { return wf.Name == "doc-triage" && wf.Title == "Doc triage" }) {
 		t.Error("workflows lack the Doc triage card")
@@ -72,12 +87,26 @@ func TestHomeShowsLastTriageDate(t *testing.T) {
 	failed := createRun(t, a, bfHome, "doc-triage", nil)
 	endRun(t, failed, "2026-12-24T12:00:00Z", false)
 	v = w.home(t)
-	// The run ended at noon UTC: its local date in any zone within 11 hours.
-	if d := v.Docs; d == nil || d.LastTriage != "2026-12-20" || d.LastTriageRun != filepath.Base(last) {
-		t.Errorf("docs = %+v; want the last completed run %s, ended 2026-12-20", d, filepath.Base(last))
+	// The date is the end's in the machine's zone, as Home shows it.
+	ended, err := time.Parse(time.RFC3339, "2026-12-20T12:00:00Z")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if code, stdout, _ := invoke(t, "darwin", "arm64", w.vars, w.repo, "home"); code != 0 || !strings.Contains(stdout, "docs: 2 open documentation issues; last doc triage: 2026-12-20\n") {
+	date := ended.Local().Format(time.DateOnly)
+	if d := v.Docs; d == nil || d.LastTriage != date || d.LastTriageRun != filepath.Base(last) {
+		t.Errorf("docs = %+v; want the last completed run %s, ended %s", d, filepath.Base(last), date)
+	}
+	if code, stdout, _ := invoke(t, "darwin", "arm64", w.vars, w.repo, "home"); code != 0 || !strings.Contains(stdout, "docs: 3 open documentation issues; last doc triage: "+date+"\n") {
 		t.Errorf("home: exit %d\n%s\nwant the docs line", code, stdout)
+	}
+
+	// A repository that couldn't be read leaves no count, and the problem
+	// names it: the count never leaves one out.
+	split := newHomeWorldOf(t, homeJourneysDoc, second)
+	split.gh.On(t, "api --include --paginate repos/o/r/issues?state=all&per_page=100", page(docIssues))
+	split.gh.On(t, "api --include --paginate repos/o/s/issues", ghtest.Reply{Header: ghtest.Head("404 Not Found"), Stdout: `{"message": "Not Found"}`, Code: 1})
+	if d := split.home(t).Docs; d == nil || d.OpenIssues != nil || !strings.Contains(d.Problem, "gh could not read repos/o/s/issues") {
+		t.Errorf("docs = %+v; want no count, and the problem naming o/s", d)
 	}
 
 	// Without a docs label, the issues aren't counted, and Home says why.

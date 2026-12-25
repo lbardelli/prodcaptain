@@ -2,8 +2,10 @@ name: doc-triage
 description: >-
   Reconcile documentation (J6). It runs on demand only, started from Home,
   the command palette or prodcaptain run doc-triage: nothing schedules it (D2).
-  ProdCaptain first creates the labels and milestones the profile names, its
-  docs label among them, where a repository lacks them, only adding. It
+  It needs the profile's github.docs_label, which every documentation issue
+  gets: without one, it stops before any write. ProdCaptain first creates the
+  labels and milestones the profile names, its docs label among them, where
+  a repository lacks them, only adding. It
   reads each profile repository's labels, milestones and issues, and a
   read-only drafter, which may read the worktree but neither write nor read
   a credential, finds the stale documentation with the
@@ -71,7 +73,9 @@ steps:
         {kind: docs, path: {{fetched.source_path}}, sha256:
         {{fetched.source_sha256}}}: the GitHub state ProdCaptain read for you.
         Draft at most {{fetched.max_items}} items, each with its evidence.
-        The GitHub inputs are the labels, milestones and issues each
+        An item of kind issue, for code that contradicts an approved
+        journey, needs at least one acceptance criterion; a docs item may
+        have none. The GitHub inputs are the labels, milestones and issues each
         repository has now: draft no item an open or closed issue already
         covers. When refused-drafts.md is among the inputs,
         publish.validate refused this run's last drafts for the problems it

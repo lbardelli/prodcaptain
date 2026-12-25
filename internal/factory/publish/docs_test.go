@@ -29,13 +29,20 @@ func docsSetup(t *testing.T, max int) fixture {
 // max set, doc_triage_max_items is max.
 func (f fixture) docsProfile(t *testing.T, max int) {
 	t.Helper()
+	f.docsProfileWith(t, max, `, "docs_label": "docs"`)
+}
+
+// docsProfileWith writes the project's profile with these github fields
+// after its repo and base branch.
+func (f fixture) docsProfileWith(t *testing.T, max int, github string) {
+	t.Helper()
 	w, _ := json.Marshal(f.worktree)
 	limit := ""
 	if max > 0 {
 		limit = fmt.Sprintf(`, "doc_triage_max_items": %d`, max)
 	}
 	writeFile(t, filepath.Join(f.home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
-  "context": {"docs": []}, "github": {"repo": "o/r", "base_branch": "main", "docs_label": "docs"}`+limit+`,
+  "context": {"docs": []}, "github": {"repo": "o/r", "base_branch": "main"`+github+`}`+limit+`,
   "checks": [{"id": "go-test", "command": "true", "required": true, "timeout_s": 60}]}`)
 }
 
@@ -169,6 +176,60 @@ func TestDocTriageStructure(t *testing.T) {
 	}
 	f.issues(t)
 	captures := f.docOK(t, PrefetchName)
+	f.docDrafts(t, captures, docItem("guide", "Update the guide", "docs/user-guide.md"))
+	f.docOK(t, ValidateName)
+}
+
+// J6.3: every documentation issue carries the profile's docs label, which
+// Home counts by, so doc triage writes nothing while the profile names none.
+// publish.structure refuses first, and a resume once the label is set
+// creates it and goes on. publish.validate refuses too, for a label removed
+// after publish.structure ran; its recovery, a new run, sets the label up
+// and reads it again, and the drafts then publish.
+func TestDocTriageNeedsDocsLabel(t *testing.T) {
+	t.Parallel()
+	f := docsSetup(t, 0)
+	f.docsProfileWith(t, 0, "")
+	writes := func() int {
+		n := 0
+		for _, c := range f.gh.Calls(t) {
+			if line := strings.Join(c.Args, " "); strings.HasPrefix(line, "label create") || strings.HasPrefix(line, "issue create") || strings.Contains(line, "--method POST") {
+				n++
+			}
+		}
+		return n
+	}
+	profilePath := filepath.Join(f.home, "projects", "demo.json")
+	res := f.docRun(t, StructureName)
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "the profile names no docs label (github.docs_label)") ||
+		res.Outcome.Next != "set github.docs_label in "+profilePath+", then `prodcaptain resume run-1`" {
+		t.Fatalf("publish.structure: %+v; want refused, set the docs label then resume", res.Outcome)
+	}
+	if n := writes(); n != 0 {
+		t.Errorf("%d writes; want none without a docs label", n)
+	}
+	// The recovery: set it, and resume, which runs the step again.
+	f.docsProfile(t, 0)
+	f.docOK(t, StructureName)
+	f.issues(t)
+	captures := f.docOK(t, PrefetchName)
+	f.docDrafts(t, captures, docItem("guide", "Update the guide", "docs/user-guide.md"))
+
+	// Removed before publish.validate: refused, with nothing written.
+	f.docsProfileWith(t, 0, "")
+	res = f.docRun(t, ValidateName)
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "the profile names no docs label") ||
+		res.Outcome.Next != "set github.docs_label in "+profilePath+", then end the run with `prodcaptain abandon run-1`, then run it again with `prodcaptain rerun run-1`" {
+		t.Fatalf("publish.validate: %+v; want refused, set the docs label then a new run", res.Outcome)
+	}
+	if n := writes(); n != 0 {
+		t.Errorf("%d writes; want none without a docs label", n)
+	}
+	// The recovery: set it, then a new run, whose steps go through.
+	f.docsProfile(t, 0)
+	f.docOK(t, StructureName)
+	f.issues(t)
+	captures = f.docOK(t, PrefetchName)
 	f.docDrafts(t, captures, docItem("guide", "Update the guide", "docs/user-guide.md"))
 	f.docOK(t, ValidateName)
 }
