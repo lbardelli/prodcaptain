@@ -154,7 +154,8 @@ var (
 		"test-audit-review.actionable-no-effort":          "$.findings[0].effort",
 		"test-audit-review.duplicate-inspected":           "$.inspected[1]",
 		"test-audit-review.extra-key":                     "$.candidates",
-		"test-audit-review.finding-not-inspected":         "$.findings[0].key",
+		"test-audit-review.finding-not-inspected":         "$.findings[1].key",
+		"test-audit-review.inspected-without-finding":     "$.inspected[0]",
 		"verification.needs-human":                        "$.needs_human",
 		"verification.verdict":                            "$.results[0].verdict",
 	}

@@ -1,5 +1,7 @@
 {
-  "inspected": ["runner", "scenario:grow"],
+  "inspected": [
+    "scenario:grow"
+  ],
   "findings": [
     {
       "key": "scenario:grow",

@@ -46,9 +46,15 @@ const (
 func (p *publication) auditLabel() (string, error) {
 	label := strings.TrimSpace(p.in.With["label"])
 	if label == "" {
-		return "", p.again("the test audit names no label for its issues: start it with label=<name>")
+		return "", p.newRun("the test audit names no label for its issues", "with label=<name>, or without label for the default")
 	}
 	return label, nil
+}
+
+// newRun refuses a run parameter's value: a rerun would repeat it, so the
+// next action is a new run with the value it names.
+func (p *publication) newRun(reason, with string) error {
+	return &refusal{reason: reason, next: "end the run with `prodcaptain abandon " + p.in.RunID() + "`, then start a new run " + with}
 }
 
 // prefetchTestAudit is publish.prefetch for the test audit: `prodcaptain
@@ -72,15 +78,14 @@ func (p *publication) prefetchTestAudit(ctx context.Context) (steps.Result, erro
 		paths = append(paths, r)
 	}
 	if len(paths) == 0 {
-		return steps.Result{}, p.again("the test audit names no timing report: start it with reports=<report.json or folder>,…")
+		return steps.Result{}, p.newRun("the test audit names no timing report", "with reports=<report.json or folder>,… naming timing reports that exist")
 	}
 	o := testaudit.DefaultOptions()
 	o.Mode = "scheduled"
 	draft, err := testaudit.Rank(paths, o)
 	var usage *testaudit.UsageError
 	if errors.As(err, &usage) {
-		return steps.Result{}, &refusal{reason: usage.Message,
-			next: "end the run with `prodcaptain abandon " + p.in.RunID() + "`, then start a new run whose reports name timing reports that exist"}
+		return steps.Result{}, p.newRun(usage.Message, "with reports=<report.json or folder>,… naming timing reports that exist")
 	}
 	if err != nil {
 		return steps.Result{}, err
@@ -163,6 +168,18 @@ func (p *publication) validateTestAudit(context.Context) (steps.Result, error) {
 		}
 		if err != nil {
 			return steps.Result{}, err
+		}
+		// The engine saved the answer once it met schemas/test-audit-review.json,
+		// one finding for each inspected key included; a draft with candidates
+		// to review needs at least one inspected.
+		var r struct {
+			Inspected []string `json:"inspected"`
+		}
+		if err := json.Unmarshal(review, &r); err != nil {
+			return steps.Result{}, p.refuseReview("the review %s is not readable: %v", file, err)
+		}
+		if len(r.Inspected) == 0 {
+			return steps.Result{}, p.refuseReview("the review inspected no candidate, and the draft has %d to review", reviewable(&draft))
 		}
 		if report, err = testaudit.Merge(p.schemas, data, testaudit.StatusDone, review, ""); err != nil {
 			return steps.Result{}, p.refuseReview("the review can't be merged into the report: %v", err)

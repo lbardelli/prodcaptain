@@ -1,6 +1,5 @@
 {
   "inspected": [
-    "runner",
     "scenario:grow"
   ],
   "findings": [

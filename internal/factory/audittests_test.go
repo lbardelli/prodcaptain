@@ -191,42 +191,70 @@ func TestAuditTestsRoleReadOnly(t *testing.T) {
 }
 
 // A review that fails the report's checks, as one of a key the draft didn't
-// rank, publishes nothing: the run stops at the merge, whose next action is
-// a resume from the review step, which reviews again, told why; a corrected
-// review then publishes. Reports with no candidate need no review, and
-// publish nothing.
+// rank or one that inspected nothing, publishes nothing: the run stops at
+// the merge, whose next action is a resume from the review step, which
+// reviews again, told why; a corrected review then publishes. No reports is
+// refused with a new run as its next action. Reports with no candidate need
+// no review, and publish nothing.
 func TestAuditTestsReviewRefused(t *testing.T) {
 	t.Parallel()
-	t.Run("a refused review is reviewed again", func(t *testing.T) {
-		t.Parallel()
+	for _, c := range []struct{ name, review, why string }{
 		// The review meets its schema, but inspected a key the draft ranks
 		// no candidate under.
-		d, reports := newAuditTests(t, strings.ReplaceAll(auditReview, "scenario:slow", "scenario:other"))
-		r := d.result(t, "run", "audit-tests", "reports="+reports, "--wait")
+		{"a key the draft didn't rank", strings.ReplaceAll(auditReview, "scenario:slow", "scenario:other"), "must be the key of a candidate within the limit"},
+		// The review meets its schema, but inspected nothing of the one
+		// candidate the draft has to review.
+		{"no candidate inspected", `{"inspected": [], "findings": []}`, "the review inspected no candidate, and the draft has 1 to review"},
+	} {
+		t.Run(c.name+" is reviewed again", func(t *testing.T) {
+			t.Parallel()
+			d, reports := newAuditTests(t, c.review)
+			r := d.result(t, "run", "audit-tests", "reports="+reports, "--wait")
+			t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+			want(t, r, runs.Failed, "merge", c.why, "--from audit")
+			// The next review reads why, in the agents' run folder.
+			refused := filepath.Join(d.worktree, ".prodcaptain", "runs", r.ID, "publish", publish.RefusalFile)
+			if data, err := os.ReadFile(refused); err != nil || !strings.Contains(string(data), c.why) {
+				t.Errorf("%s = %q (%v); want why the review was refused", refused, data, err)
+			}
+			if bodies := d.created(t, 0); len(bodies) != 0 {
+				t.Errorf("a refused review created %d issues", len(bodies))
+			}
+			d.designer(t, auditReview)
+			d.gh.On(t, "issue list --repo o/r --label test-audit", ghtest.Reply{Stdout: "[]"})
+			d.gh.On(t, "issue create --repo o/r", ghtest.Reply{Stdout: "https://github.com/o/r/issues/41\n"})
+			r = d.result(t, "resume", r.ID, "--from", "audit", "--wait")
+			want(t, r, runs.Completed, "", "", "")
+			if launches := d.recorded(t, "launches"); !strings.Contains(launches, "When .prodcaptain/runs/"+r.ID+"/publish/"+publish.RefusalFile+" exists") {
+				t.Errorf("the review was not told where to read why a review was refused:\n%s", launches)
+			}
+			if _, err := os.Stat(refused); err == nil {
+				t.Errorf("%s is still there after the review was accepted", refused)
+			}
+			if bodies := d.created(t, 0); len(bodies) != 1 {
+				t.Errorf("created %d issues after the corrected review; want 1", len(bodies))
+			}
+		})
+	}
+
+	// An empty reports parameter is refused before any review, with a new
+	// run as the next action: a rerun would repeat it. The new run, with
+	// reports, completes.
+	t.Run("no reports names a new run", func(t *testing.T) {
+		t.Parallel()
+		d, reports := newAuditTests(t, auditReview)
+		r := d.result(t, "run", "audit-tests", "reports=", "--wait")
 		t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
-		want(t, r, runs.Failed, "merge", "must be the key of a candidate within the limit", "--from audit")
-		// The next review reads why, in the agents' run folder.
-		refused := filepath.Join(d.worktree, ".prodcaptain", "runs", r.ID, "publish", publish.RefusalFile)
-		if data, err := os.ReadFile(refused); err != nil || !strings.Contains(string(data), "must be the key of a candidate within the limit") {
-			t.Errorf("%s = %q (%v); want why the review was refused", refused, data, err)
+		want(t, r, runs.Failed, "rank", "the test audit names no timing report", "then start a new run with reports=")
+		if strings.Contains(r.Next, "rerun") {
+			t.Errorf("next %q; want a new run, not a rerun of the same reports", r.Next)
 		}
-		if bodies := d.created(t, 0); len(bodies) != 0 {
-			t.Errorf("a refused review created %d issues", len(bodies))
-		}
-		d.designer(t, auditReview)
+		d.prodcaptain(t, "abandon", r.ID)
 		d.gh.On(t, "issue list --repo o/r --label test-audit", ghtest.Reply{Stdout: "[]"})
 		d.gh.On(t, "issue create --repo o/r", ghtest.Reply{Stdout: "https://github.com/o/r/issues/41\n"})
-		r = d.result(t, "resume", r.ID, "--from", "audit", "--wait")
-		want(t, r, runs.Completed, "", "", "")
-		if launches := d.recorded(t, "launches"); !strings.Contains(launches, "When .prodcaptain/runs/"+r.ID+"/publish/"+publish.RefusalFile+" exists") {
-			t.Errorf("the review was not told where to read why a review was refused:\n%s", launches)
-		}
-		if _, err := os.Stat(refused); err == nil {
-			t.Errorf("%s is still there after the review was accepted", refused)
-		}
-		if bodies := d.created(t, 0); len(bodies) != 1 {
-			t.Errorf("created %d issues after the corrected review; want 1", len(bodies))
-		}
+		again := d.result(t, "run", "audit-tests", "reports="+reports, "--wait")
+		t.Cleanup(func() { d.prodcaptain(t, "stop", again.ID) })
+		want(t, again, runs.Completed, "", "", "")
 	})
 
 	t.Run("no candidate needs no review", func(t *testing.T) {

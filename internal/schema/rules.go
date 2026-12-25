@@ -502,17 +502,20 @@ func testAudit(c *checker, n node) {
 }
 
 // testAuditReview is the test audit's review (J10): the candidates it
-// inspected, each once, and a finding for an inspected one only. The merge
+// inspected, each once, and exactly one finding for each of them. The merge
 // checks them against the draft's candidates (testAudit).
 func testAuditReview(c *checker, n node) {
-	inspected := n.at("inspected")
+	inspected, findings := n.at("inspected"), n.at("findings")
 	var seen []string
 	for _, key := range inspected.items() {
 		c.nonblank(key)
 		seen = append(seen, key.text())
+		if !slices.ContainsFunc(findings.items(), func(f node) bool { return f.at("key").text() == key.text() }) {
+			c.fail(key, "must have a finding")
+		}
 	}
 	c.distinct(inspected.items())
-	c.auditFindings(n.at("findings"), seen)
+	c.auditFindings(findings, seen)
 }
 
 // auditFindings checks a test audit's findings: each of an inspected
