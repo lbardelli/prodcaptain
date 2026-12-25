@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -280,10 +281,12 @@ func TestDocTriageChangedDocsLabel(t *testing.T) {
 }
 
 // A repository has the docs label by one rule in every doc-triage step: the
-// trimmed name, in any case, as GitHub matches label names. A repository
-// whose label is Docs, with the profile naming "docs ", gets no second label
-// from publish.structure, passes publish.validate, and its issue carries the
-// label as the repository spells it.
+// trimmed name, in any case, as GitHub matches label names, whoever wrote
+// it. A repository whose label is Docs, with the profile naming "docs ", gets
+// no second label from publish.structure, and passes publish.validate,
+// whether ProdCaptain adds the label or the drafter wrote it as docs or "Docs ",
+// on a docs item or an issue item; each issue carries the label once, as the
+// repository spells it.
 func TestDocTriageDocsLabelCase(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
@@ -296,24 +299,42 @@ func TestDocTriageDocsLabelCase(t *testing.T) {
 	}
 	f.issues(t)
 	captures := f.docOK(t, PrefetchName)
-	f.docDrafts(t, captures, docItem("guide", "Update the guide", "docs/user-guide.md"))
+	added := docItem("guide", "Update the guide", "docs/user-guide.md")
+	lower := docItem("readme", "README names a removed flag", "README.md")
+	lower.Labels = []string{"docs"}
+	spaced := docItem("api", "API docs are stale", "docs/api.md")
+	spaced.Labels = []string{"Docs ", "core", "docs"}
+	bug := docItem("bug", "The CLI contradicts J6", "cmd/x/main.go")
+	bug.Kind, bug.Labels, bug.Acceptance = "issue", []string{"docs"}, []string{"The CLI does what J6 says"}
+	f.docDrafts(t, captures, added, lower, spaced, bug)
 	f.docOK(t, ValidateName)
+	want := map[string]string{"guide": "Docs", "readme": "Docs", "api": "Docs,core", "bug": "Docs"}
 	for _, it := range f.record(t).Items {
-		if strings.Join(it.Labels, ",") != "Docs" {
-			t.Errorf("%s: labels %q; want the docs label as o/r spells it", it.ItemID, it.Labels)
+		if got := strings.Join(it.Labels, ","); got != want[it.ItemID] {
+			t.Errorf("%s: labels %q; want %q: the docs label once, as o/r spells it", it.ItemID, got, want[it.ItemID])
 		}
 	}
-	f.listings(t, 1)
-	f.creates(t, 101, 1)
-	if got := f.docOK(t, IssuesName); got["created"] != "1" {
-		t.Fatalf("captures = %v; want the issue created", got)
+	f.listings(t, 4)
+	f.creates(t, 101, 4)
+	if got := f.docOK(t, IssuesName); got["created"] != "4" {
+		t.Fatalf("captures = %v; want the four issues created", got)
 	}
 	var creates []string
 	for _, c := range f.writes(t) {
-		creates = append(creates, strings.Join(c.Args, " "))
+		line := strings.Join(c.Args, " ")
+		creates = append(creates, line)
+		var docs []string
+		for i, a := range c.Args {
+			if a == "--label" && i+1 < len(c.Args) && strings.EqualFold(strings.TrimSpace(c.Args[i+1]), "docs") {
+				docs = append(docs, c.Args[i+1])
+			}
+		}
+		if !strings.HasPrefix(line, "issue create --repo o/r") || !slices.Equal(docs, []string{"Docs"}) {
+			t.Errorf("gh %q; want an issue created with the docs label once, as Docs", c.Args)
+		}
 	}
-	if len(creates) != 1 || !strings.Contains(creates[0], "issue create --repo o/r") || !strings.Contains(creates[0], "--label Docs") {
-		t.Errorf("writes %q; want one issue created with the label Docs, and no label created", creates)
+	if len(creates) != 4 {
+		t.Errorf("writes %q; want the four issues created, and no label created", creates)
 	}
 }
 

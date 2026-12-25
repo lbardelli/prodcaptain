@@ -677,19 +677,32 @@ func productionValues(text string) map[string]string {
 	return values
 }
 
-// labels are the labels an item is published with: a docs item of doc triage
-// gets the profile's docs_label too, spelt as have, its repository's labels
-// as publish.prefetch read them, spells it.
+// labels are the labels an item is published with. In doc triage's
+// publication, every label that is the profile's docs_label by the rule
+// docsLabelIn applies, whoever wrote it, is the docs label as have, its
+// repository's labels as publish.prefetch read them, spells it, once; and a
+// docs item gets it when its drafter left it out.
 func (p *publication) labels(kind string, it draftItem, have []string) []string {
-	labels := slices.Clone(it.Labels)
-	if kind != KindDocs || it.Kind != KindDocs || strings.TrimSpace(p.github.DocsLabel) == "" {
-		return nonNil(labels)
+	want := strings.TrimSpace(p.github.DocsLabel)
+	if kind != KindDocs || want == "" {
+		return nonNil(slices.Clone(it.Labels))
 	}
 	docs, ok := p.docsLabelIn(have)
 	if !ok {
-		docs = strings.TrimSpace(p.github.DocsLabel)
+		docs = want
 	}
-	if !slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(strings.TrimSpace(l), docs) }) {
+	var labels []string
+	found := false
+	for _, l := range it.Labels {
+		if strings.EqualFold(strings.TrimSpace(l), want) {
+			if !found {
+				labels, found = append(labels, docs), true
+			}
+			continue
+		}
+		labels = append(labels, l)
+	}
+	if !found && it.Kind == KindDocs {
 		labels = append(labels, docs)
 	}
 	return nonNil(labels)
