@@ -915,9 +915,11 @@ func TestCrashAfterPREdit(t *testing.T) {
 // An open pull request on the base is reused, and the block of its body that
 // deliver.pr writes becomes the run's handoff when it differs, as after a
 // rerun, keeping everything outside it: once, and not again when it is the
-// handoff's. One on another base, or a closed or merged one, is refused, as
-// is a list that can't be read. A fork's counts for nothing. A new one names
-// its base and head, and its body is the handoff.
+// handoff's. One on another base is refused, as is a list that can't be read.
+// A fork's counts for nothing, and so does a closed or merged one: the issue's
+// branch name is every delivery's, and a new delivery after an earlier pull
+// request was closed opens a new one (#217). A new one names its base and
+// head, and its body is the handoff.
 func TestPRReuse(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
@@ -964,10 +966,6 @@ func TestPRReuse(t *testing.T) {
 	}
 	once(listed(4, "OPEN", "dev", false))
 	f.refused(t, PRName, in, "#4", "targets dev, not main")
-	once(listed(5, "CLOSED", "main", false))
-	f.refused(t, PRName, in, "#5", "closed")
-	once(listed(6, "MERGED", "main", false))
-	f.refused(t, PRName, in, "#6", "merged")
 	once("")
 	f.refused(t, PRName, in, "no list of pull requests")
 	f.gh.Once(t, "pr list", ghtest.Reply{Stderr: "HTTP 403: Forbidden (https://api.github.com/graphql)\n", Code: 1})
@@ -987,6 +985,20 @@ func TestPRReuse(t *testing.T) {
 	recorded(t, handoffBody)
 	if last.Stdin != handoffBody {
 		t.Errorf("body %q; want %q", last.Stdin, handoffBody)
+	}
+	// Only open pull requests are asked for: GitHub keeps a closed one's head
+	// branch name after the branch is deleted.
+	for _, c := range calls {
+		if args := strings.Join(c.Args, " "); strings.HasPrefix(args, "pr list") && !strings.Contains(args, " --state open ") {
+			t.Errorf("gh %s; want only the open pull requests listed", args)
+		}
+	}
+	for i, state := range []string{"CLOSED", "MERGED"} {
+		once(listed(5+i, state, "main", false))
+		f.ok(t, PRName, in, "created")
+	}
+	if n := f.count(t, "pr create"); n != 3 {
+		t.Errorf("gh pr create ran %d times; want a new pull request beside the fork's, the closed and the merged one", n)
 	}
 }
 

@@ -501,8 +501,8 @@ func (m *milestoneRun) exhaustedNext(number int) string {
 // about the pull requests this run left at readiness, ending in "; ". A new
 // run's ledger starts empty, and it picks again each issue still open. With
 // auto-merge off, merging a pull request closes its issue; an issue whose
-// pull request is only closed stays open, and its new child stops on the
-// closed pull request of its branch. With auto-merge on, this run merged each
+// pull request is only closed stays open, and its new child delivers it again
+// with a new pull request (#217). With auto-merge on, this run merged each
 // pull request it left at readiness, and readyNext is empty.
 func (m *milestoneRun) readyNext() string {
 	if m.run.Params["auto_merge"] == "true" {
