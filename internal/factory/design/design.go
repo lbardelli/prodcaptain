@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/intake"
@@ -538,7 +539,8 @@ func briefKind(s State) string {
 
 // planInput is design.plan_input (J2.7), at the turn of the plan reviews.
 // The first turn writes the plan; a later one revises it to resolve every
-// Blocker of the last review. Captures: inputs and args, the plan step's.
+// Blocker of the last review. With.checks (optional), the file the plan's
+// test commands go to (#198). Captures: inputs and args, the plan step's.
 func (r *run) planInput() (steps.Result, error) {
 	s, err := r.state()
 	if err != nil {
@@ -553,11 +555,24 @@ func (r *run) planInput() (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	inputs := r.planBase(s)
-	args := "Write the implementation plan for the " + briefKind(s) + " " + s.Brief + " to " + s.Plan + ", and no other file. Its frontmatter cites the approved contract manifest: contract_manifest: " + ref + "."
+	// New project's plan also names the project's test commands, which the
+	// operator then confirms as its checks (J8.10, #198).
+	tests := r.in.With["checks"]
+	files := s.Plan + ", and no other file"
+	if tests != "" {
+		files = s.Plan + ", the test commands it names to " + tests + ", and no other file"
+	}
+	// The test commands' format goes before the manifest, which stays the
+	// arguments' last sentence.
+	format := ""
+	if tests != "" {
+		format = " " + checks.CandidatesFormat + " The code doesn't exist yet, so a command need not pass now."
+	}
+	args := "Write the implementation plan for the " + briefKind(s) + " " + s.Brief + " to " + files + "." + format + " Its frontmatter cites the approved contract manifest: contract_manifest: " + ref + "."
 	if turn > 0 && r.exists(s.Plan) && r.exists(s.Review) {
 		inputs = append(inputs, s.Plan, s.Review)
-		args = "Revise the implementation plan " + s.Plan + ", and no other file, to resolve every Blocker of its review " + s.Review +
-			". Keep contract_manifest: " + ref + " in its frontmatter."
+		args = "Revise the implementation plan " + files + ", to resolve every Blocker of its review " + s.Review + "." + format +
+			" Keep contract_manifest: " + ref + " in its frontmatter."
 	}
 	captures := map[string]string{"inputs": strings.Join(inputs, ","), "args": args}
 	return steps.Result{Outcome: steps.OK(), Captures: captures, Output: captures}, nil

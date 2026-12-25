@@ -85,7 +85,10 @@ echo '# Contract changes: created' > "$out"
 		"items": []any{journeyItem(designItem("a", false)), designItem("release-1-0", true, "a")}})
 	write(t, filepath.Join(d.stub, "backlog.json"), string(backlog), 0o600)
 	write(t, filepath.Join(d.stub, "plan-review.json"), `{"verdict": "pass", "blockers": [], "review": "No Blocker."}`, 0o600)
-	d.phase(t, "implementation-plan", `plan=$(printf '%s\n' "$args" | sed -n 's/.*Write the implementation plan for the product brief [^ ]* to \([^,]*\), and no other file.*/\1/p' | head -1)
+	d.phase(t, "implementation-plan", `plan=$(printf '%s\n' "$args" | sed -n 's/.*Write the implementation plan for the product brief [^ ]* to \([^,]*\), the test commands it names to .*/\1/p' | head -1)
+tests=$(printf '%s\n' "$args" | sed -n 's/.*the test commands it names to \([^,]*\), and no other file.*/\1/p' | head -1)
+mkdir -p "$(dirname "$tests")"
+printf '%s' '{"v": 1, "candidates": [{"id": "test", "command": "go test ./...", "timeout_s": 600, "required": true, "network": false, "source": "the plan, Phase 1"}]}' > "$tests"
 ref=$(printf '%s\n' "$args" | sed -n 's/.*contract_manifest: \([^ ]*\)\.$/\1/p' | head -1)
 printf -- '---\ncontract_manifest: %s\n---\n# Plan: the first release\n\n## User guide\n\n- Path: `+"`docs/user-guide.md`"+`\n' "$ref" > "$plan"
 sha=$(shasum -a 256 "$plan" | cut -d' ' -f1)
@@ -154,7 +157,15 @@ sed -e "s|PLAN_PATH|$plan|g" -e "s|PLAN_SHA|$sha|" "$stub/backlog.json" > "$stub
 	r = d.result(t, "status", r.ID)
 	want(t, r, string(model.ParkTerminal), "plans/plan", "is interactive", "--attach")
 	r = d.attach(t, r)
+	// The plan's test command waits for the operator, who keeps it: the
+	// new project ends with a required check (J8, #198).
+	r = d.confirmChecks(t, r, `[{"id": "test", "command": "go test ./...", "timeout_s": 600, "required": true, "network": false}]`)
 	want(t, r, runs.Completed, "", "", "")
+	if p, err := profile.Load(home, "demo"); err != nil {
+		t.Fatal(err)
+	} else if ok, _ := p.HasRequiredCheck(); !ok {
+		t.Error("the new project's profile requires no check after the operator confirmed the plan's test")
+	}
 
 	const phases = "interactive project-intake\nimplement\nimplement\ninteractive solution-architecture\ninteractive security-baseline\ninteractive contract-doc-update\ninteractive implementation-plan\n"
 	if got := d.recorded(t, "phases"); got != phases {

@@ -9,7 +9,9 @@ description: >-
   baseline (interactive); the journeys (journey-builder with setup=true);
   the contract documents (contract-doc-update, interactive), approved at the
   contracts gate, the setup's one approval; the plan and its independent
-  review, within budgets.research; then inception.apply creates the
+  review, within budgets.research; the project's checks, the plan's test
+  commands as the operator confirms them (checks.confirm, #198); then
+  inception.apply creates the
   labels and milestones the project shape names that the repository lacks,
   plan-to-issues publishes the first backlog with no pause,
   profile.activate makes the profile active, and onboarding.files records
@@ -326,6 +328,7 @@ steps:
         builtin: design.plan_input
         with:
           turn: "{{turn}}"
+          checks: "{{inception.checks}}"
         capture: planin
 
       - id: plan-prompt
@@ -408,6 +411,15 @@ steps:
     with:
       plan: "{{inception.plan}}"
       review: "{{inception.review}}"
+
+  # J8.10 (#198): the operator confirms the test commands the plan names as
+  # the project's checks, each with its exact command; ProdCaptain writes the
+  # confirmed ones to the profile. None is run: the code doesn't exist yet.
+  - id: checks
+    builtin: checks.confirm
+    with:
+      candidates: "{{inception.checks}}"
+      source: the plan
 
   # J8.11: the labels and milestones the repository lacks, created once
   # each and never deleted, then recorded in the profile.

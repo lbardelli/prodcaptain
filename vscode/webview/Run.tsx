@@ -12,6 +12,7 @@ import { place } from './layout';
 import { AskPanel, isAskPark } from './Ask';
 import { FormPanel, FormPark } from './Form';
 import { ConfirmDialog, contractsMain, GatedButton, NextStepBar, ParamsForm, Send, startThere, StatusPill, usePending } from './parts';
+import { AddCheckForm, ChecksPanel, isChecksPark } from './Checks';
 import type { Action, GateView, GraphNode, MainAction, Publication, PublishedIssue, RunContract, RunView } from './protocol';
 import type { Host } from './App';
 
@@ -22,12 +23,36 @@ const TAB_LABELS: Record<Tab, string> = { steps: 'Steps', step: 'This step', out
 /** The places a main action opens on this screen, and the tab each is on. */
 const PLACES: Record<string, Tab> = { review: 'step', question: 'step', output: 'output' };
 
-export function Run({ view, send: post, host, narrow }: { view: RunView; send: Send; host: Host; narrow: boolean }) {
+export function Run({
+  view,
+  send: post,
+  host,
+  narrow,
+  form,
+  onOpened,
+}: {
+  view: RunView;
+  send: Send;
+  host: Host;
+  narrow: boolean;
+  form?: 'add_check';
+  /** Called once the screen is built on its route's form, so no reload opens it again. */
+  onOpened?: () => void;
+}) {
   // The step the operator picked: none yet (undefined), a step, or none
   // once they unpicked one (null). Until then it is the step the run is at.
   const [picked, setPicked] = useState<string | null>();
   const [tab, setTab] = useState<Tab>('step');
   const [pending, send] = usePending(post);
+  // Add a check's form, once its button is pressed, or from the start when
+  // the route asks for it, as the sidebar's Add a check does (J1.4, issue 198).
+  const [adding, setAdding] = useState<MainAction | undefined>(() => (form === 'add_check' ? addCheckOf(view) : undefined));
+  // Only when the screen is built: form is read then, as adding is.
+  useEffect(() => {
+    if (form !== undefined) {
+      onOpened?.();
+    }
+  }, []);
   const current = currentStep(view);
   const selected = picked === undefined ? current : (picked ?? undefined);
   const node = view.graph.nodes.find((n) => n.id === selected);
@@ -41,6 +66,10 @@ export function Run({ view, send: post, host, narrow }: { view: RunView; send: S
   };
   const onMain = () => {
     if (!main) {
+      return;
+    }
+    if (main.id === 'add_check') {
+      setAdding(main);
       return;
     }
     if (main.id === 'start' && main.workflow) {
@@ -104,7 +133,14 @@ export function Run({ view, send: post, host, narrow }: { view: RunView; send: S
           <RunControls view={view} pending={pending} send={send} />
         </div>
       </header>
-      <NextStepBar next={view.next_step} onMain={onMain} mainDisabled={pending && !!main && !PLACES[main.id] && main.id !== 'open_gate'} short={narrow} />
+      <NextStepBar next={view.next_step} onMain={onMain} mainDisabled={pending && !!main && !PLACES[main.id] && main.id !== 'open_gate' && main.id !== 'add_check'} short={narrow}>
+        {view.next_step.also?.id === 'add_check' ? (
+          <button className="also-action" data-also={view.next_step.also.id} onClick={() => setAdding(view.next_step.also)}>
+            {narrow ? view.next_step.also.short : view.next_step.also.label}
+          </button>
+        ) : null}
+      </NextStepBar>
+      {adding ? <AddCheckForm main={adding} pending={pending} send={send} onDone={() => setAdding(undefined)} /> : null}
       <div className="run-body">
         {narrow ? null : (
           <section className="steps-side" aria-label="Steps">
@@ -128,7 +164,7 @@ export function Run({ view, send: post, host, narrow }: { view: RunView; send: S
                 <p className="quiet">Pick a step to see it here.</p>
               )
             ) : null}
-            {shown === 'output' ? <Output view={view} host={host} send={send} /> : null}
+            {shown === 'output' ? <Output view={view} host={host} send={send} onAddCheck={setAdding} /> : null}
             {shown === 'variables' ? <Variables view={view} /> : null}
           </div>
         </section>
@@ -559,6 +595,12 @@ function Why({ reason, next }: { reason?: string; next?: string }) {
   );
 }
 
+/** The run's Add a check action: its main action, or the one beside it. */
+function addCheckOf(view: RunView): MainAction | undefined {
+  const { main, also } = view.next_step;
+  return main?.id === 'add_check' ? main : also?.id === 'add_check' ? also : undefined;
+}
+
 /**
  * The parked step's own part. At the contracts gate: the documents, each
  * opened in the editor, and Approve this version, which approves exactly
@@ -572,6 +614,10 @@ export function ParkPanel({ view, main, pending, send, host, done }: { view: Run
   const answer = view.allowed.find((a) => a.id === 'answer');
   if (park.kind === 'approval' && view.gate) {
     return <GatePanel runId={view.run_id} gate={view.gate} main={main} pending={pending} send={send} host={host} diff={(park.data as { diff?: string } | undefined)?.diff} />;
+  }
+  if (park.kind === 'form' && answer && isChecksPark(park.data)) {
+    // The checks a setup run found (issue 198).
+    return <ChecksPanel key={park.data.step} park={park.data} answer={answer} pending={pending} send={send} />;
   }
   if (park.kind === 'form' && answer && isAskPark(park.data)) {
     // An interactive step's pause in the box: a new pause starts with empty answers.
@@ -676,7 +722,7 @@ const ENDED = ['completed', 'abandoned'];
  * Go says whether there is any (issue 190); "no output yet" only while the run
  * can still produce some.
  */
-function Output({ view, host, send }: { view: RunView; host: Host; send: Send }) {
+function Output({ view, host, send, onAddCheck }: { view: RunView; host: Host; send: Send; onAddCheck: (m: MainAction) => void }) {
   const { summary, next_actions: next, contracts, publication, approved, continued } = view;
   const { handoff, answer, pr } = summary ?? {};
   const navigate = host.navigate;
@@ -747,7 +793,12 @@ function Output({ view, host, send }: { view: RunView; host: Host; send: Send })
                   <strong>{a.label}</strong>
                   <span className="quiet">{a.why}</span>
                 </span>
-                {a.worktree ? (
+                {a.id === 'add_check' ? (
+                  // The setup ended with no required check (issue 198).
+                  <button className="add-check" onClick={() => onAddCheck({ id: 'add_check', label: a.label, short: a.label, argv: ['profile', 'add-check'], check: a.check })}>
+                    {a.label}
+                  </button>
+                ) : a.worktree ? (
                   <button onClick={() => host.openProject(a.worktree!, startThere(a.workflow, a.values))}>Open project {a.project}</button>
                 ) : a.workflow === 'save-contracts' ? (
                   // Hidden from Start a run: one confirmation opens the pull request (issue 191).

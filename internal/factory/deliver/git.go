@@ -456,10 +456,11 @@ func (d *delivery) earlierRuns(ctx context.Context, head, carried, step string) 
 }
 
 // certified is checks.require's result on the worktree, whose tree must be
-// tree, with the secret scan always required.
+// tree, with the secret scan always required. With.documents, which only
+// save-contracts may give, requires the secret scan alone (#198).
 func (d *delivery) certified(ctx context.Context, tree string) (steps.Result, error) {
 	in := d.in
-	in.With = map[string]string{"checks": secretscan.CheckID}
+	in.With = map[string]string{"checks": secretscan.CheckID, "documents": d.in.With["documents"]}
 	required, err := checks.Runner{Getenv: d.getenv}.Require(ctx, in)
 	if err != nil || required.Outcome.Status != steps.StatusOK {
 		return required, err

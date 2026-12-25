@@ -6,8 +6,10 @@ import (
 	"os"
 	"strings"
 
+	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/form"
+	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 )
 
@@ -17,7 +19,8 @@ const humanInputUsage = `usage:
   A list takes one entry per line of its text, as "a\nb"; remove takes the ID of an item the question lists.
   An interactive step's question in the box takes '{"action": "answer", "answers": {"<question>": "<answer>"}}',
   and its proposal to finish '{"action": "accept"}' or '{"action": "change", "text": "…"}'; "revised": {"<question>": "<answer>"}
-  changes an earlier answer.`
+  changes an earlier answer. The project's checks take '{"action": "confirm", "checks": [{"id": "…", "command": "…",
+  "timeout_s": 120, "required": true, "network": false}]}', the whole list as you leave it, [] for none.`
 
 // Error kinds of approve and answer.
 const (
@@ -140,6 +143,9 @@ func (a *app) answer(args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if info, err := runs.Status(dir); err == nil && checks.Waiting(info) {
+		return a.confirmChecks(id, dir, words[1], launch)
+	}
 	ans, path, seen, err := form.Record(dir, []byte(words[1]))
 	switch {
 	case errors.Is(err, form.ErrNotWaiting):
@@ -156,6 +162,44 @@ func (a *app) answer(args []string) (any, error) {
 	}
 	a.report(info)
 	return answered{Answer: ans, Path: path, Run: info}, nil
+}
+
+// confirmChecks records the operator's answer to the checks form the run id
+// waits at (#198): Go validates every check, writes the confirmed ones to the
+// profile, then starts the driver. An invalid check is refused with its fix,
+// the profile is unchanged, and the run keeps waiting.
+func (a *app) confirmChecks(id, dir, reply string, launch runs.LaunchOptions) (any, error) {
+	home, err := a.home()
+	if err != nil {
+		return nil, err
+	}
+	c, path, seen, err := checks.RecordConfirm(home, dir, []byte(reply))
+	var refused *profile.CheckError
+	switch {
+	case errors.Is(err, checks.ErrNotWaiting):
+		return nil, &Error{Kind: KindNotWaiting, Message: err.Error(), Next: "prodcaptain status " + id}
+	case errors.As(err, &refused):
+		return nil, &Error{Kind: KindInvalidInput, Message: refused.Message, Next: refused.Fix + "; the run keeps waiting for the checks"}
+	case errors.Is(err, runs.ErrNotFound):
+		return nil, runError(err, id)
+	case err != nil:
+		return nil, errf(KindInvalidInput, "%v", err)
+	}
+	ids := make([]string, 0, len(c.Checks))
+	for _, x := range c.Checks {
+		ids = append(ids, x.ID)
+	}
+	text := "no check"
+	if len(ids) > 0 {
+		text = strings.Join(ids, ", ")
+	}
+	a.text("confirmed the checks %s: %s", text, path)
+	info, err := runs.ResumeAt(seen, runs.Changes{}, launch)
+	if err != nil {
+		return nil, runError(err, id)
+	}
+	a.report(info)
+	return answered{Answer: form.Answer{Question: "the project's checks", Action: checks.ActionConfirm, Text: text, AnsweredAt: c.ConfirmedAt}, Path: path, Run: info}, nil
 }
 
 // runDir is the folder of the run id, under this command's home.

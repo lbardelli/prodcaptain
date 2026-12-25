@@ -73,6 +73,9 @@ type Problem struct {
 	// Linked is, in its place, the document of the project that holds the
 	// contracts whose approval there fixes the problem (#182).
 	Linked string `json:"linked,omitempty"`
+	// AddCheck marks the problem a required check added to the profile
+	// fixes (J1.4, #198), as checks.required finds it.
+	AddCheck bool `json:"add_check,omitempty"`
 }
 
 // commandProblem is a problem whose fix is the prodcaptain command args, which
@@ -188,6 +191,10 @@ type Report struct {
 	// Linked are, in their place, those of the project that holds the
 	// contracts, which a run of that project approves (#182).
 	Linked []string `json:"linked,omitempty"`
+	// AddCheck tells that a required check added to the profile fixes a
+	// problem: a blocked run's park carries it, apart from the other
+	// problems, and its action is Add a check (J1.4, #198).
+	AddCheck bool `json:"add_check,omitempty"`
 }
 
 // Prerequisites runs a workflow's prerequisites at run start, before the run
@@ -271,6 +278,7 @@ func newReport(results []Result) Report {
 				if p.Linked != "" && !slices.Contains(rep.Linked, p.Linked) {
 					rep.Linked = append(rep.Linked, p.Linked)
 				}
+				rep.AddCheck = rep.AddCheck || p.AddCheck
 			}
 		case StatusWarning:
 			rep.Warnings += len(res.Problems)

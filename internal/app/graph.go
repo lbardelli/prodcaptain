@@ -195,7 +195,7 @@ func (a *app) graphView(view runView, dir string, state model.RunState, journeyG
 	if home, err := a.home(); err == nil {
 		all, _ = runs.List(home)
 	}
-	describeGraph(&g, all, a.pendingApprovals(g.Info), a.runContracts(g.Info))
+	describeGraph(&g, all, a.pendingApprovals(g.Info), a.runContracts(g.Info), a.checkFactsOf(g.Info))
 	for _, n := range g.Graph.Nodes {
 		a.text("  %-9s %s", n.State, n.ID)
 	}
@@ -250,8 +250,8 @@ func withPending(f runFacts, pending []string) runFacts {
 // ProdCaptain knows, among which a run blocked on approvals finds the one that
 // already approves them; pending are the documents that still need approval
 // (pendingApprovals).
-func describeGraph(g *graphView, all []runs.Info, pending []string, contracts *contractsFacts) {
-	f := withPending(runFacts{stepLabel: g.Step, summary: g.Summary, next: runNext(g.Info), approve: approvable(g.Info), doing: runs.Doing(g.Info)}, pending)
+func describeGraph(g *graphView, all []runs.Info, pending []string, contracts *contractsFacts, checks *checkFacts) {
+	f := withPending(runFacts{stepLabel: g.Step, summary: g.Summary, next: runNext(g.Info), approve: approvable(g.Info), doing: runs.Doing(g.Info), checks: checks}, pending)
 	f = withContracts(f, contracts).withOutput(runOutput{publication: g.Publication, approved: g.Approved, continued: g.Continued})
 	if contracts != nil && g.Status == runs.Completed {
 		g.Contracts = contracts.list

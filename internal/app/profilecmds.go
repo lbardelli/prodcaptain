@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -12,13 +13,18 @@ import (
 
 	"prodcaptain/internal/accounts"
 	"prodcaptain/internal/doctor"
+	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/profile"
+	"prodcaptain/internal/runs"
 	"prodcaptain/internal/schema"
 )
 
 const (
-	profileUsage = "usage: prodcaptain profile import <oldfactory-profile.json> [--network <id,...>] [--json], or prodcaptain profile show [<id>] [--json]"
-	configUsage  = "usage: prodcaptain config get [<key>] [--json], or prodcaptain config set <key> [--] <value> [--json]; a key is roles.<role>.<cli|model|effort|label>, budgets.<name> or models.<claude|codex>.<id>.<label|efforts|family>"
+	profileUsage = "usage: prodcaptain profile import <oldfactory-profile.json> [--network <id,...>] [--json], prodcaptain profile show [<id>] [--json], " +
+		"or " + addCheckUsage
+	addCheckUsage = "prodcaptain profile add-check <id> [<profile>] --command=<command> [--timeout=<seconds>] [--optional] [--network] [--for=<run>] [--json]"
+	configUsage   = "usage: prodcaptain config get [<key>] [--json], or prodcaptain config set <key> [--] <value> [--json]; a key is roles.<role>.<cli|model|effort|label>, budgets.<name> or models.<claude|codex>.<id>.<label|efforts|family>"
 )
 
 // profileError gives an error of the profile package its kind. A fault in a
@@ -43,8 +49,17 @@ func profileError(err error) error {
 	}
 }
 
-// profile runs `prodcaptain profile import` and `prodcaptain profile show`.
+// profile runs `prodcaptain profile import`, `prodcaptain profile show` and
+// `prodcaptain profile add-check`.
 func (a *app) profile(args []string) (any, error) {
+	for _, s := range args {
+		if s == "add-check" {
+			return a.profileAddCheck(args)
+		}
+		if !strings.HasPrefix(s, "-") {
+			break
+		}
+	}
 	var words, network []string
 	for i := 0; i < len(args); i++ {
 		s := args[i]
@@ -301,4 +316,185 @@ func (a *app) dismiss(args []string) (any, error) {
 	}
 	a.text("Home no longer shows this newer-release warning; doctor and every run start still give it")
 	return map[string]string{"dismissed": "newer_release", "key": words[1]}, nil
+}
+
+// checkAdded is `prodcaptain profile add-check`'s result: the profile, the check
+// as it holds it, whether it was added (false when the profile already held
+// it), and, with --for, the run and whether it continued.
+type checkAdded struct {
+	Profile   string        `json:"profile"`
+	Check     profile.Check `json:"check"`
+	Added     bool          `json:"added"`
+	For       string        `json:"for,omitempty"`
+	Continued bool          `json:"continued"`
+	Run       *runs.Info    `json:"run,omitempty"`
+	Line      string        `json:"line"`
+}
+
+// flagBool reads an on-off flag given as --name or --name=<true|false>.
+func flagBool(s, name string) (value, ok bool, err error) {
+	switch {
+	case s == "--"+name:
+		return true, true, nil
+	case strings.HasPrefix(s, "--"+name+"="):
+		v, err := strconv.ParseBool(strings.TrimPrefix(s, "--"+name+"="))
+		if err != nil {
+			return false, true, errf(KindInvalidInput, "--%s takes true or false, not %q\nusage: %s", name, strings.TrimPrefix(s, "--"+name+"="), addCheckUsage)
+		}
+		return v, true, nil
+	}
+	return false, false, nil
+}
+
+// profileAddCheck runs `prodcaptain profile add-check` (J1.4, #198): it adds one
+// check to the profile, by default the current checkout's, required unless
+// --optional. It only adds: the same check again changes nothing, and an
+// invalid check, or an ID the profile holds with other values, is refused
+// with its fix, the file unchanged. With --for, it then resumes that run,
+// when it is still blocked because no check is required: the check is saved
+// first, so it stays when the run can't continue.
+func (a *app) profileAddCheck(args []string) (any, error) {
+	var words []string
+	c := profile.Check{Required: true, TimeoutS: profile.DefaultTimeoutS}
+	var forRun string
+	var hasCommand bool
+	for i := 0; i < len(args); i++ {
+		s := args[i]
+		if v, ok, err := flagBool(s, "optional"); ok {
+			if err != nil {
+				return nil, err
+			}
+			c.Required = !v
+			continue
+		}
+		if v, ok, err := flagBool(s, "network"); ok {
+			if err != nil {
+				return nil, err
+			}
+			c.Network = v
+			continue
+		}
+		switch {
+		case s == "--json":
+		case strings.HasPrefix(s, "--command="):
+			c.Command, hasCommand = strings.TrimPrefix(s, "--command="), true
+		case s == "--command" && i+1 < len(args):
+			i++
+			c.Command, hasCommand = args[i], true
+		case strings.HasPrefix(s, "--timeout="), s == "--timeout" && i+1 < len(args):
+			v := strings.TrimPrefix(s, "--timeout=")
+			if s == "--timeout" {
+				i++
+				v = args[i]
+			}
+			n, err := strconv.Atoi(strings.TrimSpace(v))
+			if err != nil {
+				return nil, errf(KindInvalidInput, "--timeout takes a whole number of seconds, not %q\nusage: %s", v, addCheckUsage)
+			}
+			c.TimeoutS = n
+		case strings.HasPrefix(s, "--for="):
+			forRun = strings.TrimPrefix(s, "--for=")
+		case s == "--for" && i+1 < len(args):
+			i++
+			forRun = args[i]
+		case strings.HasPrefix(s, "-"):
+			return nil, errf(KindInvalidInput, "add-check does not take %s\nusage: %s", s, addCheckUsage)
+		default:
+			words = append(words, s)
+		}
+	}
+	if len(words) < 2 || len(words) > 3 || words[0] != "add-check" {
+		return nil, errf(KindInvalidInput, "add-check takes the check's ID, and optionally the profile's\nusage: %s", addCheckUsage)
+	}
+	if !hasCommand {
+		return nil, &Error{Kind: KindInvalidInput, Message: "add-check needs the check's command", Next: "give it with --command=<command>, exactly as you would type it in the project's folder"}
+	}
+	c.ID = words[1]
+	if err := profile.ValidateCheck(c); err != nil {
+		return nil, checkRefused(err)
+	}
+	home, err := a.home()
+	if err != nil {
+		return nil, err
+	}
+	var p *profile.Profile
+	if len(words) == 3 {
+		p, err = profile.Load(home, words[2])
+	} else {
+		top, gitErr := profile.Toplevel(a.env.dir)
+		if gitErr != nil {
+			return nil, errf(KindInvalidInput, "the current folder is not in a git checkout: name the profile with %s", addCheckUsage)
+		}
+		p, err = profile.ForWorktree(home, top)
+	}
+	if err != nil {
+		return nil, profileError(err)
+	}
+	// The run is checked first: a run of another project is refused
+	// before anything is written.
+	var runDir string
+	if forRun != "" {
+		if runDir, err = a.runDir(forRun); err != nil {
+			return nil, err
+		}
+		info, err := runs.Status(runDir)
+		if err != nil {
+			return nil, runError(err, forRun)
+		}
+		if info.Project != p.ID {
+			return nil, &Error{Kind: KindInvalidInput, Message: "run " + forRun + " is a run of " + info.Project + ", not of " + p.ID,
+				Next: "add the check to " + info.Project + "'s profile: " + addCheckUsage}
+		}
+	}
+	added, err := profile.AddChecks(home, p, []profile.Check{c})
+	if err != nil {
+		return nil, checkRefused(err)
+	}
+	out := checkAdded{Profile: p.Path, Check: c, Added: len(added) == 1, For: forRun}
+	out.Line = "The profile " + p.Path + " holds the check " + c.ID + "."
+	if !out.Added {
+		out.Line = "The profile " + p.Path + " already holds the check " + c.ID + ": nothing changed."
+	}
+	a.text("%s", out.Line)
+	if forRun == "" {
+		return out, nil
+	}
+	info, err := runs.Status(runDir)
+	if err != nil {
+		return nil, runError(err, forRun)
+	}
+	if info.Status != string(model.ParkBlocked) || !checks.NeedsCheck(info.Park) {
+		out.Run = &info
+		out.Line += fmt.Sprintf(" Run %s is %s, no longer blocked because no check is required, so nothing more was needed.", forRun, info.Status)
+		a.text("run %s is %s, not blocked on its checks: nothing more to do", forRun, info.Status)
+		return out, nil
+	}
+	after, err := runs.Resume(runDir, runs.LaunchOptions{Out: a.errOut, Asking: a.asking()})
+	if err != nil {
+		e := toError(runError(err, forRun))
+		e.Message = "the check " + c.ID + " is saved in " + p.Path + ", but run " + forRun + " could not continue: " + e.Message
+		return nil, e
+	}
+	out.Run, out.Continued = &after, true
+	out.Line += " Run " + forRun + " continues: it runs its preflight again, with the profile as it is now."
+	a.report(after)
+	return out, nil
+}
+
+// checkRefused gives a refused check its kind, its message and its fix.
+func checkRefused(err error) error {
+	var refused *profile.CheckError
+	if errors.As(err, &refused) {
+		return &Error{Kind: KindInvalidInput, Message: refused.Message, Next: refused.Fix}
+	}
+	return profileError(err)
+}
+
+// toError is err as an *Error, an internal one when it isn't.
+func toError(err error) *Error {
+	var e *Error
+	if errors.As(err, &e) {
+		return e
+	}
+	return &Error{Kind: KindInternal, Message: err.Error()}
 }

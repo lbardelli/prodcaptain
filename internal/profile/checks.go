@@ -4,7 +4,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"prodcaptain/internal/schema"
 )
 
 // Check is one of a profile's checks. Load has validated it.
@@ -35,4 +42,155 @@ func (p *Profile) Checks() ([]Check, error) {
 func (p *Profile) SHA256() string {
 	sum := sha256.Sum256(p.Doc)
 	return hex.EncodeToString(sum[:])
+}
+
+// ReservedCheckID is the secret scan's check, which ProdCaptain runs on every
+// delivery whatever the profile says (D13): no profile check takes its ID.
+const ReservedCheckID = "secret-scan"
+
+// DefaultTimeoutS is the timeout of a check added with none given.
+const DefaultTimeoutS = 600
+
+// checkIDRe is a check's ID: it names its record file, and is one word on a
+// command line.
+var checkIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// CheckError is a check the operator gave that can't be added, with the fix.
+type CheckError struct {
+	ID      string
+	Message string
+	Fix     string
+}
+
+func (e *CheckError) Error() string { return e.Message + ": " + e.Fix }
+
+// ValidateCheck refuses a check the operator gives that no profile may hold
+// (#198): an ID that isn't one word of letters, digits, dots, hyphens and
+// underscores, or is the reserved secret-scan; an empty command; a timeout
+// under 1 second. The rest is the profile's schema.
+func ValidateCheck(c Check) error {
+	refuse := func(message, fix string) error { return &CheckError{ID: c.ID, Message: message, Fix: fix} }
+	switch {
+	case strings.TrimSpace(c.ID) == "":
+		return refuse("the check has no ID", "give it a short ID, such as test")
+	case !checkIDRe.MatchString(c.ID):
+		return refuse(fmt.Sprintf("the check ID %q is not one word", c.ID), "use only letters, digits, dots, hyphens and underscores, starting with a letter or digit")
+	case strings.EqualFold(c.ID, ReservedCheckID):
+		// In any case: on most Macs its record would replace the scan's, as
+		// checks.run refuses it.
+		return refuse("the check ID "+ReservedCheckID+" is reserved: ProdCaptain runs its own secret scan on every delivery", "choose another ID")
+	case strings.TrimSpace(c.Command) == "":
+		return refuse("the check "+c.ID+" has no command", "give the exact command that runs it, as you would type it in the project's folder")
+	case c.TimeoutS < 1:
+		return refuse(fmt.Sprintf("the check %s has the timeout %d", c.ID, c.TimeoutS), "give its timeout as a whole number of seconds, at least 1")
+	}
+	return nil
+}
+
+// sameCheck tells whether a check the profile holds is c, as the operator
+// gives it: the same ID, command, timeout, required and network, and run.
+func sameCheck(have, c Check) bool {
+	return have.ID == c.ID && have.Command == c.Command && have.TimeoutS == c.TimeoutS &&
+		have.Required == c.Required && have.Network == c.Network && have.NotApplicableReason == nil
+}
+
+// AddChecks adds the checks add to the profile p, in order, after its own
+// (#198). It only adds: a check the profile already holds, the same in every
+// value, is left as it is, and a check whose ID the profile holds with other
+// values is refused, as are an invalid check and two of add with one ID. Any
+// refusal leaves the file as it was. It returns the checks it added, and
+// refreshes p.
+func AddChecks(home string, p *Profile, add []Check) ([]Check, error) {
+	var added []Check
+	var written []byte
+	err := update(p.Path, filepath.Join(projectsDir(home), ".lock"), func(old []byte) ([]byte, error) {
+		added = nil
+		if old == nil {
+			return nil, fmt.Errorf("profile %s: %w", p.Path, fs.ErrNotExist)
+		}
+		current := &Profile{Path: p.Path, Doc: old}
+		have, err := current.Checks()
+		if err != nil {
+			return nil, err
+		}
+		seen := map[string]bool{}
+		for _, c := range add {
+			if err := ValidateCheck(c); err != nil {
+				return nil, err
+			}
+			// IDs are compared in any letter case: a check's record is a file
+			// named after its ID, and on most Macs Test's would replace test's.
+			key := strings.ToLower(c.ID)
+			if seen[key] {
+				return nil, &CheckError{ID: c.ID, Message: "two checks have the ID " + c.ID, Fix: "give each check its own ID"}
+			}
+			seen[key] = true
+			same, other, taken := false, false, c.ID
+			for _, h := range have {
+				if strings.EqualFold(h.ID, c.ID) {
+					same, other, taken = sameCheck(h, c), !sameCheck(h, c), h.ID
+				}
+			}
+			switch {
+			case other:
+				return nil, &CheckError{ID: c.ID, Message: "the profile " + p.Path + " already has a check " + taken + " with other values",
+					Fix: "choose another ID; to change that check, edit it in " + p.Path}
+			case !same:
+				c.NotApplicableReason = nil
+				added = append(added, c)
+			}
+		}
+		if len(added) == 0 {
+			// Nothing to add: the file stays byte for byte.
+			written = old
+			return old, nil
+		}
+		dec := json.NewDecoder(strings.NewReader(string(old)))
+		dec.UseNumber()
+		var doc map[string]any
+		if err := dec.Decode(&doc); err != nil {
+			return nil, fmt.Errorf("profile %s: %w", p.Path, err)
+		}
+		list, _ := doc["checks"].([]any)
+		for _, c := range added {
+			list = append(list, map[string]any{"id": c.ID, "command": c.Command, "required": c.Required, "timeout_s": c.TimeoutS, "network": c.Network})
+		}
+		doc["checks"] = list
+		out, err := encode(doc)
+		if err != nil {
+			return nil, err
+		}
+		if err := schema.Validate(nil, "profile-1", out); err != nil {
+			return nil, fmt.Errorf("profile %s: %w", p.Path, err)
+		}
+		written = out
+		return out, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	p.Doc = written
+	return added, nil
+}
+
+// HasRequiredCheck tells whether the profile requires at least one check: a
+// delivery needs one, since a missing check is never a pass (P8).
+func (p *Profile) HasRequiredCheck() (bool, error) {
+	list, err := p.Checks()
+	if err != nil {
+		return false, err
+	}
+	for _, c := range list {
+		if c.Required {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// IsCheckError tells whether err refuses a check the operator gave, and so is
+// theirs to fix, not a fault of the file.
+func IsCheckError(err error) bool {
+	var c *CheckError
+	return errors.As(err, &c)
 }

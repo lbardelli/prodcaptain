@@ -115,3 +115,38 @@ func TestSaveActions(t *testing.T) {
 		t.Errorf("New project: %+v; want Save the contracts alone", inception)
 	}
 }
+
+// #198, J1b.8, J8.12: while the profile requires no check, Add a check comes
+// before Develop issue, which says it waits for it; with no Develop issue it
+// comes last. Once a check is required, it is gone, and Develop issue waits
+// for nothing more. A second call replaces what the first added.
+func TestCheckActions(t *testing.T) {
+	t.Parallel()
+	save := Action{ID: SaveID, Label: "Save the contracts", Workflow: SaveWorkflow}
+	develop := Action{ID: "issue", Label: "Develop issue #9", Workflow: DevelopIssue, Why: "The issue you chose."}
+	triage := Action{ID: "triage", Label: "Doc triage", Workflow: DocTriage}
+	ids := func(actions []Action) []string {
+		var out []string
+		for _, a := range actions {
+			out = append(out, a.ID)
+		}
+		return out
+	}
+	got := CheckActions([]Action{save, develop, triage}, true)
+	if want := []string{SaveID, AddCheckID, "issue", "triage"}; !slices.Equal(ids(got), want) {
+		t.Fatalf("with no required check: %v; want %v", ids(got), want)
+	}
+	if !strings.HasSuffix(got[2].Why, "It waits for a required check: Add a check first.") || !strings.Contains(got[1].Why, "prodcaptain profile add-check") {
+		t.Errorf("with no required check: %+v; want Develop issue waiting for Add a check, which gives its command", got)
+	}
+	again := CheckActions(got, true)
+	if !slices.Equal(ids(again), ids(got)) || strings.Count(again[2].Why, "waits for a required check") != 1 {
+		t.Errorf("a second call: %+v; want the same actions, said once", again)
+	}
+	if done := CheckActions(got, false); !slices.Equal(ids(done), []string{SaveID, "issue", "triage"}) || done[1].Why != develop.Why {
+		t.Errorf("with a required check: %+v; want no Add a check, and Develop issue as it was", done)
+	}
+	if last := CheckActions([]Action{save}, true); !slices.Equal(ids(last), []string{SaveID, AddCheckID}) {
+		t.Errorf("with no Develop issue: %v; want Add a check last", ids(last))
+	}
+}

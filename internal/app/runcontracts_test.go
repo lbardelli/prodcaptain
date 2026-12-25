@@ -356,18 +356,25 @@ func TestLinkedRunsApproveInTheHolder(t *testing.T) {
 	writeFiles(t, filepath.Join(info.Dir, onboarding.Dir), map[string]string{onboarding.NextFile: `{"v": 1, "contracts_project": "design", "cited_elsewhere": ["` + arch + `"], "actions": [
   {"id": "handoff", "label": "Develop issue #7", "workflow": "develop-issue", "values": {"issue": "7"}, "why": "The issue you chose."},
   {"id": "contracts", "label": "Review and approve the contracts", "workflow": "approve-contracts", "values": {}, "why": "Not approved.", "project": "design", "worktree": "` + design + `"}]}`})
-	first := func() nextAction {
+	actions := func() []nextAction {
 		var g graphView
 		if d := w.call(t, "status", onboarded, "--graph"); d.Error != nil || json.Unmarshal(d.Result, &g) != nil || len(g.NextActions) == 0 {
 			t.Fatalf("status %s --graph: %+v", onboarded, d.Error)
 		}
-		return g.NextActions[0]
+		return g.NextActions
 	}
+	first := func() nextAction { return actions()[0] }
 	if n := first(); n.ID != onboarding.ContractsID || n.Worktree != design || !strings.Contains(n.Why, "Develop issue follows once they are approved there") {
 		t.Errorf("first action %+v; want the review in design, before Develop issue", n)
 	}
 	there.approveAlone(t, arch)
-	if n := first(); n.Workflow != onboarding.DevelopIssue {
-		t.Errorf("first action %+v once design approved it; want Develop issue, then the roadmap's review", n)
+	// The profile requires no check: Add a check comes with Develop issue,
+	// just before it (#198), and the roadmap's review still follows.
+	var order []string
+	for _, n := range actions() {
+		order = append(order, n.ID+" "+n.Workflow)
+	}
+	if want := []string{onboarding.AddCheckID + " ", "handoff " + onboarding.DevelopIssue, onboarding.ContractsID + " " + approveContracts}; !slices.Equal(order, want) {
+		t.Errorf("next actions %v once design approved it; want Add a check, Develop issue, then the roadmap's review", order)
 	}
 }

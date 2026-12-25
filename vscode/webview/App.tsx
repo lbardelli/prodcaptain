@@ -16,7 +16,7 @@ import { ActionOutcomes, Drafts, FileResult, Files, PickerList, Pickers, Send } 
 import { useNarrow } from './narrow';
 
 /** What the screen draws: the latest snapshot, or why the latest read failed. */
-type Shown = { route: Route; envelope: Envelope; connection?: Connection; folders?: string[] } | { route: Route; failure: string };
+type Shown = { route: Route; envelope: Envelope; connection?: Connection; folders?: string[]; navigation?: number } | { route: Route; failure: string };
 
 /** The panel's host: messages to the shim beyond actions. */
 export interface Host {
@@ -59,6 +59,9 @@ export function App({ api }: { api: VsCodeApi }) {
   // The workflow of each run start sent and not yet answered, by action id:
   // a start drops its values, even when its outcome comes after a reload.
   const starts = useRef(new Map<number, string>(Object.entries(kept.current?.starts ?? {}).map(([id, workflow]) => [Number(id), workflow])));
+  // The navigation whose form the panel last opened: each navigation opens
+  // its form once, and a reload of the hidden panel doesn't again (issue 198).
+  const opened = useRef<number | undefined>(kept.current?.opened);
   // The form waiting for a file's text, by parameter.
   const choosing = useRef(new Map<string, (r: FileResult) => void>());
   const keep = (route?: Route) => {
@@ -69,6 +72,7 @@ export function App({ api }: { api: VsCodeApi }) {
         ...(Object.keys(drafts.current).length > 0 ? { drafts: drafts.current } : {}),
         ...(Object.keys(handoffs.current).length > 0 ? { handoffs: handoffs.current } : {}),
         ...(starts.current.size > 0 ? { starts: Object.fromEntries(starts.current) } : {}),
+        ...(opened.current !== undefined ? { opened: opened.current } : {}),
       };
       api.setState(kept.current);
     }
@@ -78,10 +82,11 @@ export function App({ api }: { api: VsCodeApi }) {
     const onMessage = (e: MessageEvent<PanelMessage>) => {
       const m = e.data;
       switch (m.type) {
-        case 'snapshot':
+        case 'snapshot': {
           keep(m.route);
-          setSnapshot({ route: m.route, envelope: m.envelope, connection: m.connection, folders: m.folders });
+          setSnapshot({ route: m.route, envelope: m.envelope, connection: m.connection, folders: m.folders, navigation: m.navigation });
           break;
+        }
         case 'snapshot-failed':
           // Nothing of an earlier snapshot stays drawn: its actions may no
           // longer be allowed. The route is kept all the same, as the shim
@@ -206,6 +211,12 @@ export function App({ api }: { api: VsCodeApi }) {
                   envelope={snapshot.envelope}
                   connection={snapshot.connection}
                   folders={snapshot.folders}
+                  navigation={snapshot.navigation}
+                  opened={opened.current}
+                  onOpened={(n) => {
+                    opened.current = n;
+                    keep();
+                  }}
                   send={send}
                   host={host}
                   narrow={narrow}
@@ -245,7 +256,18 @@ function Failure({ route, text, host }: { route: Route; text: string; host: Host
   );
 }
 
-function Screen(props: { route: Route; envelope: Envelope; connection?: Connection; folders?: string[]; send: Send; host: Host; narrow: boolean }) {
+function Screen(props: {
+  route: Route;
+  envelope: Envelope;
+  connection?: Connection;
+  folders?: string[];
+  navigation?: number;
+  opened?: number;
+  onOpened: (navigation: number) => void;
+  send: Send;
+  host: Host;
+  narrow: boolean;
+}) {
   const { route, envelope, send, host, narrow } = props;
   if (envelope.error) {
     return <Failure route={route} text={errorText(envelope)} host={host} />;
@@ -259,7 +281,26 @@ function Screen(props: { route: Route; envelope: Envelope; connection?: Connecti
       return <Settings view={envelope.result as ConfigView} send={send} host={host} connection={props.connection} />;
     case 'run': {
       const view = envelope.result as RunView;
-      return <Run key={view.run_id} view={view} send={send} host={host} narrow={narrow} />;
+      // Opened on its Add a check form (issue 198), it opens anew on each
+      // navigation that asks for it, and not on a refresh or a reload of
+      // the same one.
+      const form = route.form ? `${route.form}:${props.navigation ?? 0}` : '';
+      // The navigation counts as opened once a Run screen is built on its
+      // form, not when its snapshot comes: one that failed, or that a later
+      // snapshot replaced before it was drawn, leaves the form to open.
+      const { navigation } = props;
+      const open = route.form !== undefined && (navigation === undefined || navigation !== props.opened);
+      return (
+        <Run
+          key={`${view.run_id}:${form}`}
+          view={view}
+          send={send}
+          host={host}
+          narrow={narrow}
+          form={open ? route.form : undefined}
+          onOpened={navigation === undefined ? undefined : () => props.onOpened(navigation)}
+        />
+      );
     }
     case 'journeys': {
       if (route.runId !== undefined) {

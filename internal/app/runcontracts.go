@@ -160,18 +160,31 @@ func withContracts(f runFacts, c *contractsFacts) runFacts {
 			n.Project, n.Worktree = s.Project, s.Worktree
 			n.Label += " in " + s.Project
 		}
-		first := ""
-		if len(next) > 0 {
-			first = next[0].Workflow
+		// Add a check, before Develop issue, goes with it (#198): the
+		// review of the contracts follows Develop issue as without it.
+		lead := 0
+		for lead < len(next) && next[lead].ID == onboarding.AddCheckID {
+			lead++
 		}
-		next = slices.Insert(next, onboarding.SetupAt(s.Workflow, first, len(c.cited) > 0), n)
+		first := ""
+		if lead < len(next) {
+			first = next[lead].Workflow
+		}
+		at := onboarding.SetupAt(s.Workflow, first, len(c.cited) > 0)
+		if at > 0 {
+			at += lead
+		}
+		next = slices.Insert(next, at, n)
 	}
 	f.next = append(save, next...)
 	return f
 }
 
 // facts are the run info's facts beyond its row (rowFacts): the documents it
-// still needs approved, and its project's contracts now.
+// still needs approved, its project's contracts now, and whether it needs a
+// required check (#198).
 func (a *app) facts(f runFacts, info runs.Info) runFacts {
-	return withContracts(withPending(f, a.pendingApprovals(info)), a.runContracts(info))
+	f = withContracts(withPending(f, a.pendingApprovals(info)), a.runContracts(info))
+	f.checks = a.checkFactsOf(info)
+	return f
 }

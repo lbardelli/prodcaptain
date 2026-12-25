@@ -51,7 +51,7 @@ export interface PanelHost {
 
 /** What the shim posts to the webview. */
 export type PanelMessage =
-  | { type: 'snapshot'; route: Route; envelope: Envelope; connection?: Connection; folders?: string[] }
+  | { type: 'snapshot'; route: Route; envelope: Envelope; connection?: Connection; folders?: string[]; navigation?: number }
   /** The route's read failed, so there is no snapshot of it to draw. */
   | { type: 'snapshot-failed'; route: Route; message: string }
   /** A picker's list, or why it could not be read. */
@@ -112,6 +112,12 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
   private route: Route = { screen: 'home' };
   /** Counts snapshot requests, so only the latest one's answer is posted. */
   private snapshots = 0;
+  /**
+   * Counts the navigations: a route that opens a form (issue 198) opens it
+   * once per navigation, never again on a refresh or a reload of the same
+   * one. It starts from the clock, so no number recurs after a restart.
+   */
+  private navigations = Date.now();
   /** The number of the snapshot request whose answer was posted last. */
   private postedRequest = 0;
   /** How many snapshot requests have had their answer, posted or not. */
@@ -168,6 +174,7 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
   /** Shows the panel at route, creating it the first time. */
   show(route: Route): void {
     this.route = route;
+    this.navigations++;
     if (this.panel) {
       this.panel.reveal();
       void this.sendSnapshot();
@@ -180,7 +187,9 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
   /** The serializer: restores the panel VS Code reopens with the window. */
   async deserializeWebviewPanel(panel: vscode.WebviewPanel, state: { route?: unknown } | undefined): Promise<void> {
     try {
-      this.route = parseRoute(state?.route);
+      // A restored panel shows its screen, not a form it opened before.
+      const { form: _form, ...route } = parseRoute(state?.route);
+      this.route = route;
     } catch {
       this.route = { screen: 'home' };
     }
@@ -240,6 +249,7 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
       }
       case 'navigate':
         this.route = msg.route;
+        this.navigations++;
         await this.sendSnapshot();
         return;
       case 'open-doc':
@@ -369,7 +379,14 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
       const connection = route.screen === 'settings' ? this.host.connection?.() : undefined;
       // Start a run's setup forms ask which folder in a multi-root workspace.
       const folders = route.screen === 'start' ? this.host.folders?.() : undefined;
-      m = { type: 'snapshot', route, envelope, ...(connection ? { connection } : {}), ...(folders && folders.length > 1 ? { folders } : {}) };
+      m = {
+        type: 'snapshot',
+        route,
+        envelope,
+        ...(connection ? { connection } : {}),
+        ...(folders && folders.length > 1 ? { folders } : {}),
+        ...(route.form ? { navigation: this.navigations } : {}),
+      };
     } catch (e) {
       m = { type: 'snapshot-failed', route, message: (e as Error).message };
     }

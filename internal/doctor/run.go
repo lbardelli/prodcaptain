@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/ghx"
@@ -136,9 +137,40 @@ func checkRequiredChecks(_ context.Context, e Env) Result {
 		}
 	}
 	if len(ids) == 0 {
-		return problem(StatusProblem, "no check is required in "+p.Path+", and a missing check is never a pass", "mark at least one check required in "+p.Path)
+		// The park records it apart from the other blockers, so the run's
+		// action is Add a check, which then continues it (J1.4, #198).
+		fix := "add one with `prodcaptain profile add-check <id> --command=<command>`"
+		if e.RunDir != "" {
+			cmd := AddCheckCommand(filepath.Base(e.RunDir))
+			// The check the project's last setup run found makes a command
+			// that works as printed.
+			if c, ok := checks.LastCandidate(e.Home, p.ID, list); ok {
+				cmd = AddCandidateCommand(c, filepath.Base(e.RunDir))
+			}
+			fix = "add one with `" + cmd + "`, which then continues this run"
+		}
+		return Result{Status: StatusProblem, Summary: "no check is required", Problems: []Problem{{
+			Message: "no check is required in " + p.Path + ", and a missing check is never a pass", Fix: fix, AddCheck: true}}}
 	}
 	return ok(fmt.Sprintf("%d required: %s", len(ids), strings.Join(ids, ", ")))
+}
+
+// AddCheckCommand is the command that adds a required check to the profile
+// of the run id and then continues it (J1.4), with its values to give.
+func AddCheckCommand(runID string) string {
+	return "prodcaptain profile add-check <id> --command=<command> --for=" + runID
+}
+
+// AddCandidateCommand is the command that adds the candidate c to the
+// profile of the run id as a required check, then continues the run, each
+// word quoted for the shell as it needs.
+func AddCandidateCommand(c checks.Candidate, runID string) string {
+	words := []string{"prodcaptain", "profile", "add-check", contract.ShellWord(c.ID), contract.ShellWord("--command=" + c.Command),
+		"--timeout=" + strconv.Itoa(c.TimeoutS)}
+	if c.Network {
+		words = append(words, "--network")
+	}
+	return strings.Join(append(words, "--for="+runID), " ")
 }
 
 // checkContracts: every contract the run's issue (Env.Issue) cites is

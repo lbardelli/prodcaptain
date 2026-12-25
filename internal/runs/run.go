@@ -96,6 +96,16 @@ type Warning struct {
 // RunsDir is the folder of every project's runs.
 func RunsDir(home string) string { return filepath.Join(home, "runs") }
 
+// HomeOf is the ProdCaptain home that holds the run folder dir, as
+// <home>/runs/<project>/<id>; ok is false for a folder elsewhere.
+func HomeOf(dir string) (string, bool) {
+	if dir == "" {
+		return "", false
+	}
+	home := filepath.Dir(filepath.Dir(filepath.Dir(dir)))
+	return home, filepath.Dir(filepath.Dir(dir)) == RunsDir(home)
+}
+
 // start refuses a spec no run can start from, then runs the workflow's
 // prerequisites. It writes nothing, and returns the workflow's path in the
 // content and the warnings the new run records.

@@ -17,6 +17,7 @@ import (
 	"unicode"
 
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/guard"
 	"prodcaptain/internal/factory/handoff"
@@ -800,6 +801,10 @@ func (s State) stubRoles() []string {
 	return out
 }
 
+// ChecksFile is the file of the agents' onboarding folder where the
+// assessment writes the checks it found (#198), which checks.confirm shows.
+const ChecksFile = "checks.json"
+
 // started is onboarding.start's result for the record s, and
 // onboarding.contracts' once the contract setup is applied.
 func (r *run) started(s State) steps.Result {
@@ -836,8 +841,10 @@ func (r *run) started(s State) steps.Result {
 			", from the intent the operator confirms, and edit no other contract document."
 	}
 	contracts += " Write the summary of what changed and why to " + s.Contracts + "."
+	checksFile := s.Folder + "/" + ChecksFile
 	assessArgs := "assess: Assess " + pinned + ", for onboarding run " + r.in.RunID() + ": " + kind + ". Its research is " + s.Research +
-		" and the GitHub evidence ProdCaptain read is " + s.Evidence + ". Write the assessment to " + s.Assessment + only
+		" and the GitHub evidence ProdCaptain read is " + s.Evidence + ". Write the assessment to " + s.Assessment + ", the checks you found to " + checksFile + only +
+		" " + checks.CandidatesFormat
 	assessInputs := []string{s.Research, s.Evidence}
 	switch {
 	case s.NoContracts:
@@ -852,7 +859,7 @@ func (r *run) started(s State) steps.Result {
 	captures := map[string]string{
 		"reassess": strconv.FormatBool(s.Reassess), "base_git_sha": s.BaseGitSHA, "repo": s.Repo, "base": s.BaseBranch, "folder": s.Folder,
 		"research": s.Research, "evidence": s.Evidence, "scan": s.Scan, "assessment": s.Assessment, "security": s.Security,
-		"contracts": s.Contracts, "handoff": s.Handoff, "brief": s.Brief, "journeys": s.Journeys,
+		"contracts": s.Contracts, "handoff": s.Handoff, "brief": s.Brief, "journeys": s.Journeys, "checks": checksFile,
 		"brief_step": strconv.FormatBool(briefStep), "journeys_step": strconv.FormatBool(journeysStep),
 		"contracts_step": strconv.FormatBool(contractsStep), "gate_step": strconv.FormatBool(gateStep),
 		// The contract manifest's: a reassessment names the assessment as

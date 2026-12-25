@@ -24,7 +24,7 @@ var commands = map[string][]string{
 	"text-file":   nil,
 	"install-cli": nil,
 	"account":     {"status", "add", "remove", "login", "order"},
-	"profile":     {"import", "show"},
+	"profile":     {"import", "show", "add-check"},
 	"config":      {"get", "set"},
 	"dismiss":     {"newer-release"},
 	"run":         nil,

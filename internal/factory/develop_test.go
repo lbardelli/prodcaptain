@@ -399,6 +399,57 @@ func TestDevelopIssueContinuesAfterApproval(t *testing.T) {
 	}
 }
 
+// J1.4, #198: a develop-issue run blocked at its preflight because the
+// profile requires no check shows Add a check as its main action. The
+// command its block prints, with the check's own ID and command, adds the
+// check to the profile and continues the run, which then completes.
+func TestDevelopIssueContinuesAfterAddCheck(t *testing.T) {
+	t.Parallel()
+	d := newDelivery(t)
+	file := filepath.Join(d.envValue("PRODCAPTAIN_HOME"), "projects", "demo.json")
+	profileDoc, _ := os.ReadFile(file)
+	unchecked, _, _ := strings.Cut(string(profileDoc), `,
+  "checks"`)
+	write(t, file, unchecked+"}", 0o600)
+	issue, _ := json.Marshal(map[string]any{"number": 8, "title": "Add a thing", "url": "https://github.com/o/r/issues/8", "labels": []any{}, "body": "Make a.txt say fixed.\n"})
+	d.gh.On(t, "issue view 8 --repo o/r --json", ghtest.Reply{Stdout: string(issue)})
+	d.phase(t, "implement", implementBroken+handoffDone("Made a.txt say it.", "[]"))
+	d.phase(t, "repair", repairFixed+handoffDone("Repaired the check.", "[]"))
+	d.phase(t, "remediate", remediate)
+
+	r := d.result(t, "run", "develop-issue", "issue=8", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	printed := "prodcaptain profile add-check <id> --command=<command> --for=" + r.ID
+	want(t, r, blocked, "preflight", "checks.required", printed)
+	if n := d.nextStep(t, r.ID); n.Main == nil || n.Main.ID != "add_check" || n.Main.Label != "Add a check" {
+		t.Fatalf("next step %+v; want Add a check", n)
+	}
+	if d.recorded(t, "phases") != "" {
+		t.Fatal("an agent ran before the profile required a check")
+	}
+
+	// The printed command, with the check filled in.
+	added := d.prodcaptain(t, "profile", "add-check", "says-fixed", "--command=grep -q fixed a.txt", "--timeout=60", "--for="+r.ID)
+	if !strings.Contains(added, "says-fixed") || !strings.Contains(added, r.ID) {
+		t.Errorf("profile add-check said:\n%s\nwant the check added and the run continued", added)
+	}
+	if doc, _ := os.ReadFile(file); !strings.Contains(string(doc), `"command": "grep -q fixed a.txt"`) {
+		t.Errorf("the profile is\n%s\nwant the check in it", doc)
+	}
+	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(100 * time.Millisecond) {
+		if r = d.result(t, "status", r.ID); r.Status != runs.Running && r.Status != runs.Interrupted && r.Status != blocked {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run %s is still %s at %s after 2 minutes", r.ID, r.Status, r.Step)
+		}
+	}
+	want(t, r, runs.Completed, "", "", "")
+	if got := d.recorded(t, "phases"); got != "implement\nrepair\nremediate\n" {
+		t.Errorf("agent phases = %q; want the whole delivery after the check was added", got)
+	}
+}
+
 // #182, J11.3, ADR-018 (R4-1): in a project that takes its contracts from
 // another one, a develop-issue run blocked at its preflight on a cited ADR
 // of that project is not offered Resume, which can't pass: its main action

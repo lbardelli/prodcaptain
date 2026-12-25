@@ -61,14 +61,17 @@ func (d delivery) onlyStructure(t *testing.T, r result) {
 }
 
 // The onboard-project skill's two steps: the assessment, which names the
-// repository and the base commit, and, when its arguments ask for the
+// repository and the base commit, writes the checks it found ($stub/
+// candidates.json, else none; #198), and, when its arguments ask for the
 // contract setup, records the operator's choice to create them (#182); and
 // the hand-off, here issue 9 with one stale document and one contract
 // change.
 const onboardStub = `case "$args" in
 *"Arguments: assess:"*)
-  out=$(printf '%s\n' "$args" | sed -n 's/.*Write the assessment to \([^,]*\), and no other file.*/\1/p' | head -1)
+  out=$(printf '%s\n' "$args" | sed -n 's/.*Write the assessment to \([^,]*\), the checks you found to .*/\1/p' | head -1)
   printf '# Onboarding assessment — demo\n\nRepository: o/r\nBase: main @ %s\n' "$(git rev-parse HEAD)" > "$out"
+  checks=$(printf '%s\n' "$args" | sed -n 's/.*the checks you found to \([^,]*\), and no other file.*/\1/p' | head -1)
+  if [ -f "$stub/candidates.json" ]; then cp "$stub/candidates.json" "$checks"; else printf '%s' '{"v": 1, "candidates": []}' > "$checks"; fi
   setup=$(printf '%s\n' "$args" | sed -n 's/.*and write it to \([^ ]*\) as Factory Mode.s contract setup says.*/\1/p' | head -1)
   if [ -n "$setup" ]; then printf '%s' '{"choice":"create"}' > "$setup"; fi ;;
 *"Arguments: handoff:"*)
@@ -171,6 +174,15 @@ func (d delivery) handoffsFromPrompts(t *testing.T, n int) {
 	}
 }
 
+// confirmChecks answers the checks form run r waits at with the checks given,
+// as the extension's Confirm sends them (#198), and returns the run after.
+func (d delivery) confirmChecks(t *testing.T, r result, checks string) result {
+	t.Helper()
+	want(t, r, string(model.ParkForm), "checks", "the project's checks wait for you", `"action": "confirm"`)
+	d.prodcaptain(t, "answer", r.ID, "--wait", "--json", "--", `{"action": "confirm", "checks": `+checks+`}`)
+	return d.result(t, "status", r.ID)
+}
+
 // nextActions are the next actions run r ended with, each as
 // "<workflow> <values>".
 func nextActions(t *testing.T, r result) []string {
@@ -210,6 +222,10 @@ func TestOnboarding(t *testing.T) {
 	base := strings.TrimSpace(d.git(t, "rev-parse", "HEAD"))
 	d.citing(t, "docs/adr/ADR-000-old.md")
 	d.onboardingPhases(t)
+	// The assessment found the project's test and a lint (#198).
+	write(t, filepath.Join(d.stub, "candidates.json"), `{"v": 1, "candidates": [
+  {"id": "says-fixed", "command": "grep -q fixed a.txt", "timeout_s": 60, "required": true, "network": false, "source": "README.md:3"},
+  {"id": "lint", "command": "make lint", "timeout_s": 120, "required": false, "network": false, "source": "Makefile:7"}]}`, 0o600)
 
 	r := d.result(t, "run", "onboard-project", "id=demo", "--wait")
 	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
@@ -228,7 +244,26 @@ func TestOnboarding(t *testing.T) {
 		}
 	}
 	r = d.attach(t, r)
+	// The checks it found wait for the operator, and none is in the profile
+	// before they confirm it. A check with no command is refused, and the
+	// run keeps waiting; they keep the test, with a longer timeout, and
+	// refuse the lint (#198).
+	if c, _ := profile.Load(home, "demo"); c == nil {
+		t.Fatal("no profile demo")
+	} else if list, _ := c.Checks(); len(list) != 0 {
+		t.Fatalf("the profile has checks %+v before the operator confirmed any", list)
+	}
+	bad, err := d.prodcaptainErr(t, "answer", r.ID, "--json", "--", `{"action": "confirm", "checks": [{"id": "says-fixed", "command": " ", "timeout_s": 60, "required": true}]}`)
+	if err == nil || !strings.Contains(bad, "has no command") || !strings.Contains(bad, "the run keeps waiting for the checks") {
+		t.Errorf("a check with no command: %s (%v); want it refused, the run still waiting", bad, err)
+	}
+	r = d.confirmChecks(t, r, `[{"id": "says-fixed", "command": "grep -q fixed a.txt", "timeout_s": 90, "required": true, "network": false}]`)
 	want(t, r, string(model.ParkTerminal), "security", "is interactive", "--attach")
+	if p, _ = profile.Load(home, "demo"); p == nil {
+		t.Fatal("no profile demo")
+	} else if list, _ := p.Checks(); !slices.Equal(list, []profile.Check{{ID: "says-fixed", Command: "grep -q fixed a.txt", Required: true, TimeoutS: 90}}) {
+		t.Errorf("the profile has checks %+v; want the test the operator confirmed, and no lint", list)
+	}
 	r = d.attach(t, r)
 	question(t, r)
 	r = d.answer(t, r, "answer", "Operator: runs the tool")
@@ -289,6 +324,31 @@ func TestOnboarding(t *testing.T) {
 	if d.claimedBy(t) != "" {
 		t.Error("the run kept the worktree's claim")
 	}
+
+	// #198, end to end: with no file edited by hand, the contracts are saved
+	// and merged, and Develop issue passes its preflight on the check the
+	// operator confirmed (R1-2). Delivery reaches origin itself, the bare
+	// repository gh says o/r is, as in TestOnboardingWithNoADRSavesItsContracts.
+	d.git(t, "remote", "set-url", "origin", d.remote)
+	s := d.result(t, "run", "save-contracts", "run="+r.ID, "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", s.ID) })
+	want(t, s, runs.Completed, "", "", "")
+	saved := strings.TrimSpace(d.git(t, "rev-parse", "HEAD"))
+	gittest.Git(t, d.remote, "update-ref", "refs/heads/main", saved)
+	d.git(t, "fetch", "-q", "origin")
+	d.git(t, "switch", "-q", "main")
+	d.git(t, "merge", "-q", "--ff-only", "origin/main")
+	dev := d.result(t, "run", "develop-issue", "issue=9", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", dev.ID) })
+	// Stopped at any of these steps, blocked or failed, it didn't pass its
+	// preflight (S1).
+	if slices.Contains([]string{"claim", "preflight", "pins", "issue", "contract"}, dev.Step) {
+		why := dev.Reason
+		if dev.Park != nil {
+			why = dev.Park.Reason
+		}
+		t.Errorf("Develop issue is %s at %s (%s); want it past its preflight, on the confirmed check", dev.Status, dev.Step, why)
+	}
 }
 
 // J1b.6, J1b.8, #182: Onboard existing project on an active profile whose
@@ -303,10 +363,11 @@ func TestOnboardingActiveProfileWithoutContracts(t *testing.T) {
 	d := newOnboarding(t)
 	home := d.envValue("PRODCAPTAIN_HOME")
 	w, _ := json.Marshal(d.worktree)
+	// No check is required: the run asks, the operator confirms none, and
+	// the hand-off offers Add a check before Develop issue (#198).
 	write(t, filepath.Join(home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
   "context": {"docs": []},
-  "github": {"repo": "o/r", "base_branch": "main"},
-  "checks": [{"id": "says-fixed", "command": "grep -q fixed a.txt", "required": true, "timeout_s": 60}]}`, 0o600)
+  "github": {"repo": "o/r", "base_branch": "main"}}`, 0o600)
 	// Another project on this machine, which the assessment is shown.
 	write(t, filepath.Join(home, "projects", "design.json"), `{"version": 1, "id": "design", "worktree": "/w/design", "lifecycle": "inception",
   "context": {"docs": []}, "github": {"repo": "o/design", "base_branch": "main"}}`, 0o600)
@@ -321,6 +382,7 @@ func TestOnboardingActiveProfileWithoutContracts(t *testing.T) {
 		t.Errorf("the run listed the profiles as %q, %v; want design's row, and none for demo", profiles, err)
 	}
 	r = d.attach(t, r)
+	r = d.confirmChecks(t, r, `[]`)
 	want(t, r, string(model.ParkTerminal), "security", "is interactive", "--attach")
 	p, err := profile.Load(home, "demo")
 	if err != nil {
@@ -366,6 +428,22 @@ func TestOnboardingActiveProfileWithoutContracts(t *testing.T) {
 	if got := nextActions(t, r); len(got) < 2 || got[0] != `save-contracts {"run":"`+r.ID+`"}` || got[1] != `develop-issue {"issue":"9"}` ||
 		slices.ContainsFunc(got, func(a string) bool { return strings.HasPrefix(a, "approve-contracts") }) {
 		t.Errorf("next actions %v; want Save the contracts, then Develop issue #9, and no review left", got)
+	}
+	// What the screens show: Add a check before Develop issue, which waits
+	// for it, while the profile requires no check (#198).
+	var screen struct {
+		Result struct {
+			NextActions []onboarding.Action `json:"next_actions"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(d.prodcaptain(t, "status", r.ID, "--graph", "--json")), &screen); err != nil {
+		t.Fatal(err)
+	}
+	shown := screen.Result.NextActions
+	if len(shown) < 3 || shown[0].ID != onboarding.SaveID || shown[1].ID != onboarding.AddCheckID || !strings.Contains(shown[1].Why, "No check is required") ||
+		!strings.Contains(shown[1].Why, "prodcaptain profile add-check <id> --command=<command>") || shown[2].Workflow != onboarding.DevelopIssue ||
+		!strings.Contains(shown[2].Why, "It waits for a required check") {
+		t.Errorf("the Run screen's next actions %+v; want Save the contracts, Add a check, saying why and how, then Develop issue, which waits for it", shown)
 	}
 	n, _, _ := onboarding.ReadNext(r.Dir)
 	for _, c := range n.Contracts {
@@ -602,11 +680,13 @@ func TestOnboardingWithNoADRSavesItsContracts(t *testing.T) {
 	w, _ := json.Marshal(d.worktree)
 	write(t, filepath.Join(home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
   "context": {"docs": []},
-  "github": {"repo": "o/r", "base_branch": "main"},
-  "checks": [{"id": "says-fixed", "command": "grep -q fixed a.txt", "required": true, "timeout_s": 60}]}`, 0o600)
-	write(t, filepath.Join(d.worktree, "a.txt"), "fixed\n", 0o644)
-	d.git(t, "commit", "-q", "-am", "fixed")
-	d.git(t, "push", "-q", d.remote, "main")
+  "github": {"repo": "o/r", "base_branch": "main"}}`, 0o600)
+	// The profile requires no check: the operator confirms the test the
+	// assessment found, which fails on a.txt as it is, and the contracts are
+	// saved all the same: save-contracts requires the secret scan alone
+	// (#198).
+	write(t, filepath.Join(d.stub, "candidates.json"), `{"v": 1, "candidates": [
+  {"id": "says-fixed", "command": "grep -q fixed a.txt", "timeout_s": 60, "required": true, "network": false, "source": "README.md:3"}]}`, 0o600)
 	d.onboardingPhases(t)
 	// The drafts agree to no architecture decision: no ADR, and no folder.
 	d.phase(t, "contract-doc-update", `out=$(printf '%s\n' "$args" | sed -n 's/.*Write the summary of what changed and why to \([^ ]*\)\.$/\1/p' | head -1)
@@ -617,10 +697,11 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 
 	r := d.result(t, "run", "onboard-project", "--wait")
 	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
-	for _, step := range []string{"assess", "security"} {
-		want(t, r, string(model.ParkTerminal), step, "is interactive", "--attach")
-		r = d.attach(t, r)
-	}
+	want(t, r, string(model.ParkTerminal), "assess", "is interactive", "--attach")
+	r = d.attach(t, r)
+	r = d.confirmChecks(t, r, `[{"id": "says-fixed", "command": "grep -q fixed a.txt", "timeout_s": 60, "required": true, "network": false}]`)
+	want(t, r, string(model.ParkTerminal), "security", "is interactive", "--attach")
+	r = d.attach(t, r)
 	question(t, r)
 	r = d.answer(t, r, "answer", "Operator: runs the tool")
 	r = d.finish(t, r)
