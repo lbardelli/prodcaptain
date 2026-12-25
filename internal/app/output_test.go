@@ -376,9 +376,11 @@ func TestStatusShowsMilestone(t *testing.T) {
 
 // #203: a completed milestone run's headline counts the issues it delivered
 // and merged; its line says what is left: the pull requests to merge, with
-// auto-merge off; the issues set aside or skipped; and the issues that wait.
-// status lists each issue with its pull request and result, and each issue
-// that waits with why.
+// auto-merge off; the ones that wait for Approve and merge, which is then
+// its main action (J3b.7), until Approve and merge merged them; the issues
+// set aside or skipped; and the issues that wait. Only a run that leaves
+// none of these says nothing is left for you to do. status lists each issue
+// with its pull request and result, and each issue that waits with why.
 func TestMilestoneDelivered(t *testing.T) {
 	t.Parallel()
 	item := func(issue int, state string, pr int) string {
@@ -391,8 +393,14 @@ func TestMilestoneDelivered(t *testing.T) {
 	for _, c := range []struct {
 		name, autoMerge string
 		items, waiting  []string
-		head, line      string
-		lines           []string
+		// approved is the pull request an approve-contracts run merged with
+		// Approve and merge, or 0.
+		approved   int
+		head, line string
+		// pr is the pull request the main action, Approve and merge,
+		// starts; "" is Open output.
+		pr    string
+		lines []string
 	}{
 		{name: "three merged", autoMerge: "true",
 			items: []string{item(4, "merged", 8), item(6, "merged", 9), item(7, "merged", 10)},
@@ -413,22 +421,53 @@ func TestMilestoneDelivered(t *testing.T) {
 		{name: "a waiting issue", autoMerge: "true",
 			items:   []string{item(4, "merged", 8)},
 			waiting: []string{`{"issue": 4, "title": "Issue 4", "reason": "delivered by this run: pull request #8"}`, `{"issue": 5, "title": "Issue 5", "reason": "blocked by #9"}`},
-			head:    "Done. 1 issue delivered, 1 merged", line: "1 issue waits: each one's line says why. Nothing is left for you to do.",
+			head:    "Done. 1 issue delivered, 1 merged", line: "1 issue waits: each one's line says why.",
 			lines: []string{"waits #5 Issue 5: blocked by #9"}},
 		{name: "a set-aside issue", autoMerge: "true",
 			items: []string{item(4, "set_aside", 0)},
 			head:  "Done. 0 issues delivered, 0 merged", line: "1 issue was set aside: each one's line says why, and what to do."},
+		{name: "a waiting issue that needs you", autoMerge: "true",
+			items:   []string{item(4, "merged", 8)},
+			waiting: []string{`{"issue": 5, "title": "Issue 5", "reason": "pull request #3 from an earlier run is still open: merge or close it, and a new run delivers #5 only once it is closed"}`},
+			head:    "Done. 1 issue delivered, 1 merged", line: "1 issue waits: each one's line says why.",
+			lines: []string{"waits #5 Issue 5: pull request #3 from an earlier run is still open"}},
+		{name: "a pull request that waits for approval", autoMerge: "true",
+			items: []string{item(4, "merged", 8), item(6, "waiting_approval", 9)},
+			head:  "Done. 2 issues delivered, 1 merged", line: "1 pull request waits for you to approve its contract changes: Approve and merge.",
+			pr: "9", lines: []string{"issue #6 Issue 6: waits for approval, pull request #9 https://github.com/o/r/pull/9"}},
+		{name: "a pull request Approve and merge merged", autoMerge: "true",
+			items:    []string{item(4, "merged", 8), item(6, "waiting_approval", 9)},
+			approved: 9,
+			head:     "Done. 2 issues delivered, 2 merged", line: "Nothing is left for you to do.",
+			lines: []string{"issue #6 Issue 6: merged, pull request #9 https://github.com/o/r/pull/9"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			dir := t.TempDir()
-			writeFiles(t, dir, map[string]string{milestone.LedgerFile: `{"v": 1, "repo": "o/r", "milestone": {"number": 6, "title": "M6", "url": ""}, "set_aside_in_a_row": 0,
+			// The run is in a home, where an approve-contracts run can have
+			// merged its pull request.
+			home := t.TempDir()
+			dir := filepath.Join(runs.RunsDir(home), "demo", "m1")
+			writeFiles(t, dir, map[string]string{
+				runs.RunFile: `{"run_id": "m1", "workflow": "deliver-milestone", "project": "demo"}`,
+				milestone.LedgerFile: `{"v": 1, "repo": "o/r", "milestone": {"number": 6, "title": "M6", "url": ""}, "set_aside_in_a_row": 0,
 				"items": [` + strings.Join(c.items, ", ") + `], "waiting": [` + strings.Join(c.waiting, ", ") + `]}`})
-			info := runs.Info{Run: runs.Run{ID: "m1", Workflow: milestone.Workflow, Params: map[string]string{"milestone": "6", "auto_merge": c.autoMerge}},
+			if c.approved > 0 {
+				writeFiles(t, filepath.Join(runs.RunsDir(home), "demo", "a1"), map[string]string{
+					runs.RunFile:        fmt.Sprintf(`{"run_id": "a1", "workflow": "approve-contracts", "project": "demo", "params": {"pr": "%d"}}`, c.approved),
+					contract.MergedFile: fmt.Sprintf(`{"pr": %d, "head": "abc", "at": "2026-12-25T00:00:00Z"}`, c.approved),
+				})
+			}
+			info := runs.Info{Run: runs.Run{ID: "m1", Workflow: milestone.Workflow, Project: "demo", Params: map[string]string{"milestone": "6", "auto_merge": c.autoMerge}},
 				Status: runs.Completed, Dir: dir, Actions: []string{runs.ActionRerun, runs.ActionDelete}}
 			n := nextStepOf(info, rowFacts(info))
-			if n.Headline != c.head || n.Line != c.line || n.Main == nil || n.Main.ID != mainOutput {
-				t.Errorf("next step %+v; want %q, %q, with Open output", n, c.head, c.line)
+			if n.Headline != c.head || n.Line != c.line {
+				t.Errorf("next step %+v; want %q, %q", n, c.head, c.line)
+			}
+			switch {
+			case c.pr == "" && (n.Main == nil || n.Main.ID != mainOutput):
+				t.Errorf("main action %+v, want Open output", n.Main)
+			case c.pr != "" && (n.Main == nil || n.Main.ID != mainApprove || n.Main.Label != "Approve and merge" || n.Main.Params["pr"] != c.pr):
+				t.Errorf("main action %+v, want Approve and merge of #%s", n.Main, c.pr)
 			}
 			o := outputOf(info)
 			var out strings.Builder

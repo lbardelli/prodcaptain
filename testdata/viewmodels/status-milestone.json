@@ -108,7 +108,7 @@
           "issue": 4,
           "title": "Issue 4",
           "state": "merged",
-          "child": "child-4",
+          "child": "run-milestone-child",
           "pr": {
             "number": 8,
             "url": "https://github.com/example/sample/pull/8"
@@ -502,7 +502,7 @@
     "display_status": "completed",
     "next_step": {
       "headline": "Done. 3 issues delivered, 3 merged",
-      "line": "1 issue waits: each one's line says why. Nothing is left for you to do.",
+      "line": "1 issue waits: each one's line says why.",
       "tone": "done",
       "main": {
         "id": "output",

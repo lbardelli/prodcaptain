@@ -35,6 +35,7 @@ import (
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/guard"
 	"prodcaptain/internal/factory/milestone"
+	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/gitx/gittest"
@@ -308,8 +309,10 @@ func (w *viewWorld) publishedRun(t *testing.T) string {
 }
 
 // milestoneRun creates a completed deliver-milestone run with auto-merge on
-// (#203): it delivered and merged three issues, and a fourth waits.
-func (w *viewWorld) milestoneRun(t *testing.T) string {
+// (#203): it delivered and merged three issues, and a fourth waits. #4's
+// child is a completed develop-issue run within it, whose summary names
+// pull request #8: the child's folder is the second one returned.
+func (w *viewWorld) milestoneRun(t *testing.T) (string, string) {
 	t.Helper()
 	bfHome := filepath.Join(w.vars["HOME"], ".prodcaptain")
 	a := &app{out: io.Discard, errOut: io.Discard, env: w.env(w.repo)}
@@ -325,6 +328,26 @@ func (w *viewWorld) milestoneRun(t *testing.T) string {
 		t.Fatal(err)
 	}
 	w.ids["milestone"] = r.ID
+	complete := func(dir string, r runs.Run, step string) {
+		t.Helper()
+		state := model.RunState{RunID: r.ID, WorkflowFile: filepath.Join(dir, stateio.SnapshotDir, filepath.FromSlash(r.WorkflowFile)),
+			WorkflowName: r.Workflow, CurrentStep: model.CurrentStep{Nested: &model.NestedStepState{StepID: step}}, Params: r.Params, Completed: true}
+		if err := stateio.WriteState(&state, dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status = model.StatusCompleted }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	childSpec := spec
+	childSpec.Workflow, childSpec.Params, childSpec.Within = "develop-issue", map[string]string{"issue": "4"}, r.ID
+	childDir, child, err := runs.Create(childSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.ids["milestone-child"] = child.ID
+	writeFiles(t, childDir, map[string]string{review.SummaryFile: `{"pr": {"number": 8, "url": "https://github.com/example/sample/pull/8"}, "outcome": "done"}`})
+	complete(childDir, child, "release")
 	merged := func(issue, pr int) milestone.Item {
 		return milestone.Item{Issue: issue, Title: fmt.Sprintf("Issue %d", issue), State: milestone.StateMerged, Child: fmt.Sprintf("child-%d", issue),
 			PR:   &milestone.PR{Number: pr, URL: fmt.Sprintf("https://github.com/example/sample/pull/%d", pr)},
@@ -333,18 +356,54 @@ func (w *viewWorld) milestoneRun(t *testing.T) string {
 	led := milestone.Ledger{V: 1, Repo: "example/sample", Milestone: milestone.Milestone{Number: 1, Title: "v0.2", URL: "https://github.com/example/sample/milestone/1"},
 		Items:   []milestone.Item{merged(4, 8), merged(6, 9), merged(7, 10)},
 		Waiting: []milestone.Waiting{{Issue: 4, Title: "Issue 4", Reason: "delivered by this run: pull request #8"}, {Issue: 11, Title: "Issue 11", Reason: "label release"}}}
+	led.Items[0].Child = child.ID
 	if err := stateio.WriteJSONDurable(filepath.Join(dir, milestone.LedgerFile), led); err != nil {
 		t.Fatal(err)
 	}
-	state := model.RunState{RunID: r.ID, WorkflowFile: filepath.Join(dir, stateio.SnapshotDir, filepath.FromSlash(r.WorkflowFile)),
-		WorkflowName: r.Workflow, CurrentStep: model.CurrentStep{Nested: &model.NestedStepState{StepID: "release"}}, Params: r.Params, Completed: true}
-	if err := stateio.WriteState(&state, dir); err != nil {
+	complete(dir, r, "release")
+	return dir, childDir
+}
+
+// checkMergedChild checks that the milestone run's child, whose pull request
+// the milestone run merged, says so wherever its run shows (#203): its Run
+// screen, from status --graph (describeGraph), whose view is child; its row
+// in runs (rowFacts), as Home and the sidebar show it; and status's text.
+func (w *viewWorld) checkMergedChild(t *testing.T, child []byte) {
+	t.Helper()
+	var screen struct {
+		Result struct {
+			NextStep nextStep `json:"next_step"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(child, &screen); err != nil {
 		t.Fatal(err)
 	}
-	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status = model.StatusCompleted }); err != nil {
+	if n := screen.Result.NextStep; n.Headline != "Done. The pull request is merged" || n.Main == nil || n.Main.Label != "View pull request" {
+		t.Errorf("the child's Run screen says %+v, want the pull request merged, with View pull request", n)
+	}
+	var list struct {
+		Result []struct {
+			RunID string `json:"run_id"`
+			State string `json:"state"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(w.call(t, w.repo, "runs")), &list); err != nil {
 		t.Fatal(err)
 	}
-	return dir
+	row := ""
+	for _, r := range list.Result {
+		if r.RunID == w.ids["milestone-child"] {
+			row = r.State
+		}
+	}
+	if row != "Pull request merged" {
+		t.Errorf("the child's row says %q, want Pull request merged", row)
+	}
+	var text, errText bytes.Buffer
+	run([]string{"status", w.ids["milestone-child"]}, &text, &errText, w.env(w.repo))
+	if want := "pull request: #8 https://github.com/example/sample/pull/8 (merged)"; !strings.Contains(text.String(), want) {
+		t.Errorf("status of the child lacks %q:\n%s%s", want, text.String(), errText.String())
+	}
 }
 
 // setupRun creates the named New project run under the project id in
@@ -730,12 +789,17 @@ func TestViewModelFixtures(t *testing.T) {
 	if err := os.RemoveAll(published); err != nil {
 		t.Fatal(err)
 	}
-	// A completed milestone run, with what it delivered (#203); its folder
-	// goes too.
-	delivered := w.milestoneRun(t)
+	// A completed milestone run, with what it delivered, and the child that
+	// delivered #4, whose pull request it merged (#203); their folders go
+	// too.
+	delivered, childDir := w.milestoneRun(t)
 	record("status-milestone", w.repo, "status", w.ids["milestone"], "--graph")
-	if err := os.RemoveAll(delivered); err != nil {
-		t.Fatal(err)
+	record("status-milestone-child", w.repo, "status", w.ids["milestone-child"], "--graph")
+	w.checkMergedChild(t, got["status-milestone-child"])
+	for _, dir := range []string{delivered, childDir} {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
 	}
 	record("runs", w.repo, "runs")
 	// Home on the content ProdCaptain ships, whose skills run-skill offers, with

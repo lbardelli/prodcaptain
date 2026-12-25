@@ -1,0 +1,1458 @@
+{
+  "v": 1,
+  "run_id": "run-milestone-child",
+  "result": {
+    "run_id": "run-milestone-child",
+    "workflow": "develop-issue",
+    "workflow_file": "workflows/develop-issue-v1.0.yaml",
+    "params": {
+      "issue": "4"
+    },
+    "version": "v0.0.0-fixture",
+    "project": "sample",
+    "worktree": "/fixture/sample",
+    "within": "run-milestone",
+    "created_at": "2026-01-01T00:00:00Z",
+    "dir": "/fixture/home/.prodcaptain/runs/sample/run-milestone-child",
+    "status": "completed",
+    "step": "release",
+    "actions": [
+      "rerun",
+      "delete"
+    ],
+    "pins": {
+      "roles": {
+        "challenger": {
+          "provider": "claude"
+        },
+        "designer": {
+          "provider": "claude"
+        },
+        "drafter": {
+          "provider": "claude"
+        },
+        "implementer": {
+          "provider": "claude"
+        },
+        "reviewer": {
+          "provider": "codex"
+        },
+        "verifier": {
+          "provider": "claude"
+        }
+      },
+      "budgets": {
+        "check_repair": 2,
+        "journey_turns": 200,
+        "milestone_issues": 100,
+        "quota_retries": 3,
+        "remediation": 2,
+        "research": 3
+      },
+      "profile_sha256": "<sha256>",
+      "clis": {
+        "claude": {
+          "path": "/fixture/bin/claude",
+          "version": "2.1.332",
+          "source": "path"
+        },
+        "codex": {
+          "path": "/fixture/bin/codex",
+          "version": "0.177.4",
+          "source": "path"
+        }
+      },
+      "accounts": {
+        "claude": [
+          {
+            "n": 1,
+            "billing": "subscription"
+          }
+        ],
+        "codex": [
+          {
+            "n": 1,
+            "billing": "subscription"
+          }
+        ]
+      },
+      "changes": []
+    },
+    "snapshot": {
+      "workflows/README.md": "436fd0b49b322024e6754e2964be44c21ecc111c7cdf30f5297a1f513b6a1c87",
+      "workflows/approve-contracts-v1.0.yaml": "cf8bf3e3958e3d58d78e7042bf1d414160a5e1a4791373a917df632320d69aae",
+      "workflows/architecture-design-v1.0.yaml": "5ba9165c909e7f84f11dc8c88b7f5573d43426eb297ae5739c6357cd499824ad",
+      "workflows/audit-tests-v1.0.yaml": "5e7f16414081572009ecb219191f6156c2cb9d3f95ed1d4e2671677ba18c0228",
+      "workflows/deliver-milestone-v1.0.yaml": "8c8075573ea6bd50a60389775e0e966d12453f6cc0f65e2bc59aa003064c5bc2",
+      "workflows/develop-issue-v1.0.yaml": "95f656f2e54ab4b1dbc063e7f0d1e977954d140172dcd160f9006b47e7d2bccd",
+      "workflows/doc-triage-v1.0.yaml": "af0a1c2cc67668349a70b9191e877a60efc218c69adfb3e76a2f0ed6ffa7d554",
+      "workflows/feature-intake-v1.0.yaml": "c798b5d1694e119498ec263405de0bce39f8b015e14096795c6bd06ac006711b",
+      "workflows/journey-builder-v1.0.yaml": "7185f726edace3a725fb3ca17a4e563f3230d9e9938e3782faf539783f800463",
+      "workflows/onboard-project-v1.0.yaml": "99c60b5b1fff468df6153f2458ee8d1442d647efbd719a3d39b2ca471235d32e",
+      "workflows/plan-to-issues-v1.0.yaml": "e6a3ca2fa68932847b14f7a402f6bf9a7a87d66330c610c6a7031ad0c1b77976",
+      "workflows/project-inception-v1.0.yaml": "6d7d022add50f03435c85386158fd02d71298e9e47825c69f5f24daa63838749",
+      "workflows/review-cycle-v1.0.yaml": "7795e78d7325a0ec0bd051369f5bfc8f51d7a0ac6d03d9e2ab91ff677e743cba",
+      "workflows/review-pr-v1.0.yaml": "48dff406fce35b221f6fbf11900b6f2668d0841adfa798eba6b3ea5b63d5850d",
+      "workflows/run-skill-v1.0.yaml": "67a61954e90c88a2d3dd24bec6b5a79f11b39e39d71ee70bdf6b8db7bb4eb2f0",
+      "workflows/save-contracts-v1.0.yaml": "28320c26ff888ad39e413b307deb357249f6ce726f97a5930f42dc62fab99c66",
+      "workflows/standard-design-v1.0.yaml": "ca385bd4003db8e4b277c65893a17526838b6aaf895be22e4b77e156d4028922"
+    },
+    "summary": {
+      "run": {
+        "run_id": "",
+        "project_id": "",
+        "workflow": ""
+      },
+      "pr": {
+        "number": 8,
+        "url": "https://github.com/example/sample/pull/8"
+      },
+      "head_sha": null,
+      "check_refs": null,
+      "finding_refs": null,
+      "approval_refs": null,
+      "usage": null,
+      "outcome": "done",
+      "reason": null,
+      "unresolved_ids": null
+    },
+    "allowed": [
+      {
+        "id": "rerun",
+        "argv": [
+          "rerun",
+          "run-milestone-child"
+        ]
+      },
+      {
+        "id": "delete",
+        "argv": [
+          "delete",
+          "run-milestone-child"
+        ]
+      }
+    ],
+    "graph": {
+      "nodes": [
+        {
+          "id": "claim",
+          "step": "claim",
+          "kind": "builtin",
+          "label": "claim",
+          "state": "done",
+          "badges": [
+            "claim.take"
+          ],
+          "actions": [],
+          "number": 1,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "preflight",
+          "step": "preflight",
+          "kind": "builtin",
+          "label": "preflight",
+          "state": "done",
+          "badges": [
+            "preflight.run"
+          ],
+          "actions": [],
+          "number": 2,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "pins",
+          "step": "pins",
+          "kind": "builtin",
+          "label": "pins",
+          "state": "done",
+          "badges": [
+            "pin.verify"
+          ],
+          "actions": [],
+          "number": 3,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "issue",
+          "step": "issue",
+          "kind": "builtin",
+          "label": "issue",
+          "state": "done",
+          "badges": [
+            "fetch.issue"
+          ],
+          "actions": [],
+          "number": 4,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "contract",
+          "step": "contract",
+          "kind": "builtin",
+          "label": "contract",
+          "state": "done",
+          "badges": [
+            "contract.check"
+          ],
+          "actions": [],
+          "number": 5,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "branch",
+          "step": "branch",
+          "kind": "builtin",
+          "label": "branch",
+          "state": "done",
+          "badges": [
+            "deliver.branch"
+          ],
+          "actions": [],
+          "number": 6,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "prompt",
+          "step": "prompt",
+          "kind": "builtin",
+          "label": "prompt",
+          "state": "done",
+          "badges": [
+            "prompt.compose"
+          ],
+          "actions": [],
+          "number": 7,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "guard-before",
+          "step": "guard-before",
+          "kind": "builtin",
+          "label": "guard-before",
+          "state": "done",
+          "badges": [
+            "guard.no_git_moves"
+          ],
+          "actions": [],
+          "number": 8,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "implement",
+          "step": "implement",
+          "kind": "agent",
+          "label": "implement",
+          "state": "done",
+          "role": "implementer",
+          "agent": {
+            "role": "implementer",
+            "provider": "claude",
+            "account": 1
+          },
+          "badges": [],
+          "actions": [],
+          "number": 9,
+          "card": {
+            "who": "Implementer · claude",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "checks",
+          "step": "checks",
+          "kind": "loop",
+          "label": "checks",
+          "state": "done",
+          "badges": [],
+          "actions": [],
+          "card": {
+            "status": "✓ Done",
+            "tone": "done",
+            "group": "checks loop"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "checks/run-checks",
+          "step": "run-checks",
+          "parent": "checks",
+          "kind": "builtin",
+          "label": "run-checks",
+          "state": "skipped",
+          "badges": [
+            "checks.run"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "checks/repair-gate",
+          "step": "repair-gate",
+          "parent": "checks",
+          "kind": "builtin",
+          "label": "repair-gate",
+          "state": "skipped",
+          "badges": [
+            "checks.repair"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "checks/repair",
+          "step": "repair",
+          "parent": "checks",
+          "kind": "agent",
+          "label": "repair",
+          "state": "skipped",
+          "badges": [],
+          "actions": [],
+          "card": {
+            "who": "Agent",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "guard-after",
+          "step": "guard-after",
+          "kind": "builtin",
+          "label": "guard-after",
+          "state": "done",
+          "badges": [
+            "guard.no_git_moves"
+          ],
+          "actions": [],
+          "number": 10,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "scope",
+          "step": "scope",
+          "kind": "builtin",
+          "label": "scope",
+          "state": "done",
+          "badges": [
+            "guard.scope"
+          ],
+          "actions": [],
+          "number": 11,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "handoff",
+          "step": "handoff",
+          "kind": "builtin",
+          "label": "handoff",
+          "state": "done",
+          "badges": [
+            "handoff.validate"
+          ],
+          "actions": [],
+          "number": 12,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "contract-implemented",
+          "step": "contract-implemented",
+          "kind": "builtin",
+          "label": "contract-implemented",
+          "state": "done",
+          "badges": [
+            "contract.check"
+          ],
+          "actions": [],
+          "number": 13,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "commit",
+          "step": "commit",
+          "kind": "builtin",
+          "label": "commit",
+          "state": "done",
+          "badges": [
+            "deliver.commit"
+          ],
+          "actions": [],
+          "number": 14,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "push",
+          "step": "push",
+          "kind": "builtin",
+          "label": "push",
+          "state": "done",
+          "badges": [
+            "deliver.push"
+          ],
+          "actions": [],
+          "number": 15,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "pr",
+          "step": "pr",
+          "kind": "builtin",
+          "label": "pr",
+          "state": "done",
+          "badges": [
+            "deliver.pr"
+          ],
+          "actions": [],
+          "number": 16,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review",
+          "step": "review",
+          "kind": "sub-workflow",
+          "label": "review",
+          "state": "done",
+          "badges": [],
+          "actions": [],
+          "card": {
+            "status": "✓ Done",
+            "tone": "done",
+            "group": "review sub-workflow"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/review-inputs",
+          "step": "review-inputs",
+          "parent": "review",
+          "kind": "builtin",
+          "label": "review-inputs",
+          "state": "done",
+          "badges": [
+            "review.inputs"
+          ],
+          "actions": [],
+          "number": 17,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/review-prompt",
+          "step": "review-prompt",
+          "parent": "review",
+          "kind": "builtin",
+          "label": "review-prompt",
+          "state": "done",
+          "badges": [
+            "prompt.compose"
+          ],
+          "actions": [],
+          "number": 18,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/review",
+          "step": "review",
+          "parent": "review",
+          "kind": "agent",
+          "label": "review",
+          "state": "done",
+          "role": "reviewer",
+          "agent": {
+            "role": "reviewer",
+            "provider": "codex",
+            "account": 1
+          },
+          "badges": [
+            "read-only"
+          ],
+          "actions": [],
+          "number": 19,
+          "card": {
+            "who": "Reviewer · codex",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "An ended run can't go back to a step. Re-run it instead."
+          }
+        },
+        {
+          "id": "review/bind",
+          "step": "bind",
+          "parent": "review",
+          "kind": "builtin",
+          "label": "bind",
+          "state": "done",
+          "badges": [
+            "review.bind"
+          ],
+          "actions": [],
+          "number": 20,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/challenge-inputs",
+          "step": "challenge-inputs",
+          "parent": "review",
+          "kind": "builtin",
+          "label": "challenge-inputs",
+          "state": "done",
+          "badges": [
+            "review.inputs"
+          ],
+          "actions": [],
+          "number": 21,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/challenge-prompt",
+          "step": "challenge-prompt",
+          "parent": "review",
+          "kind": "builtin",
+          "label": "challenge-prompt",
+          "state": "done",
+          "badges": [
+            "prompt.compose"
+          ],
+          "actions": [],
+          "number": 22,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/challenge",
+          "step": "challenge",
+          "parent": "review",
+          "kind": "agent",
+          "label": "challenge",
+          "state": "done",
+          "role": "challenger",
+          "agent": {
+            "role": "challenger",
+            "provider": "claude",
+            "account": 1
+          },
+          "badges": [
+            "read-only"
+          ],
+          "actions": [],
+          "number": 23,
+          "card": {
+            "who": "Challenger · claude",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "An ended run can't go back to a step. Re-run it instead."
+          }
+        },
+        {
+          "id": "review/select",
+          "step": "select",
+          "parent": "review",
+          "kind": "builtin",
+          "label": "select",
+          "state": "done",
+          "badges": [
+            "review.select"
+          ],
+          "actions": [],
+          "number": 24,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/remediation",
+          "step": "remediation",
+          "parent": "review",
+          "kind": "loop",
+          "label": "remediation",
+          "state": "done",
+          "badges": [],
+          "actions": [],
+          "card": {
+            "status": "✓ Done",
+            "tone": "done",
+            "group": "remediation loop"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/remediation/remediation-input",
+          "step": "remediation-input",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "remediation-input",
+          "state": "skipped",
+          "badges": [
+            "review.prompt"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/remediation/remediate-prompt",
+          "step": "remediate-prompt",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "remediate-prompt",
+          "state": "skipped",
+          "badges": [
+            "prompt.compose"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/remediation/guard-before",
+          "step": "guard-before",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "guard-before",
+          "state": "skipped",
+          "badges": [
+            "guard.no_git_moves"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/remediation/remediate",
+          "step": "remediate",
+          "parent": "review/remediation",
+          "kind": "agent",
+          "label": "remediate",
+          "state": "skipped",
+          "role": "implementer",
+          "agent": {
+            "role": "implementer",
+            "provider": "claude",
+            "account": 1
+          },
+          "badges": [],
+          "actions": [],
+          "card": {
+            "who": "Implementer · claude",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/remediation/checks",
+          "step": "checks",
+          "parent": "review/remediation",
+          "kind": "loop",
+          "label": "checks",
+          "state": "skipped",
+          "badges": [],
+          "actions": [],
+          "card": {
+            "status": "Skipped",
+            "tone": "skipped",
+            "group": "checks loop"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/remediation/checks/run-checks",
+          "step": "run-checks",
+          "parent": "review/remediation/checks",
+          "kind": "builtin",
+          "label": "run-checks",
+          "state": "skipped",
+          "badges": [
+            "checks.run"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/remediation/checks/repair-gate",
+          "step": "repair-gate",
+          "parent": "review/remediation/checks",
+          "kind": "builtin",
+          "label": "repair-gate",
+          "state": "skipped",
+          "badges": [
+            "checks.repair"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/remediation/checks/repair",
+          "step": "repair",
+          "parent": "review/remediation/checks",
+          "kind": "agent",
+          "label": "repair",
+          "state": "skipped",
+          "badges": [],
+          "actions": [],
+          "card": {
+            "who": "Agent",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/remediation/guard-after",
+          "step": "guard-after",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "guard-after",
+          "state": "skipped",
+          "badges": [
+            "guard.no_git_moves"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/remediation/scope",
+          "step": "scope",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "scope",
+          "state": "skipped",
+          "badges": [
+            "guard.scope"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/remediation/handoff",
+          "step": "handoff",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "handoff",
+          "state": "skipped",
+          "badges": [
+            "handoff.validate"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/remediation/contract-implemented",
+          "step": "contract-implemented",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "contract-implemented",
+          "state": "skipped",
+          "badges": [
+            "contract.check"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/remediation/remediation-commit",
+          "step": "remediation-commit",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "remediation-commit",
+          "state": "skipped",
+          "badges": [
+            "deliver.commit"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/remediation/remediation-push",
+          "step": "remediation-push",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "remediation-push",
+          "state": "skipped",
+          "badges": [
+            "deliver.push"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/remediation/remediation-record",
+          "step": "remediation-record",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "remediation-record",
+          "state": "skipped",
+          "badges": [
+            "review.remediation"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/remediation/remediation-comment",
+          "step": "remediation-comment",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "remediation-comment",
+          "state": "skipped",
+          "badges": [
+            "comment.post"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/remediation/verify-inputs",
+          "step": "verify-inputs",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "verify-inputs",
+          "state": "skipped",
+          "badges": [
+            "review.inputs"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/remediation/verify-prompt",
+          "step": "verify-prompt",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "verify-prompt",
+          "state": "skipped",
+          "badges": [
+            "prompt.compose"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "review/remediation/verify",
+          "step": "verify",
+          "parent": "review/remediation",
+          "kind": "agent",
+          "label": "verify",
+          "state": "skipped",
+          "role": "verifier",
+          "agent": {
+            "role": "verifier",
+            "provider": "claude",
+            "account": 1
+          },
+          "badges": [
+            "read-only"
+          ],
+          "actions": [],
+          "card": {
+            "who": "Verifier · claude",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "An ended run can't go back to a step. Re-run it instead."
+          }
+        },
+        {
+          "id": "review/remediation/next",
+          "step": "next",
+          "parent": "review/remediation",
+          "kind": "builtin",
+          "label": "next",
+          "state": "skipped",
+          "badges": [
+            "review.next"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "readiness",
+          "step": "readiness",
+          "kind": "builtin",
+          "label": "readiness",
+          "state": "done",
+          "badges": [
+            "review.readiness"
+          ],
+          "actions": [],
+          "number": 25,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "ready-comment",
+          "step": "ready-comment",
+          "kind": "builtin",
+          "label": "ready-comment",
+          "state": "done",
+          "badges": [
+            "comment.post"
+          ],
+          "actions": [],
+          "number": 26,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "summary",
+          "step": "summary",
+          "kind": "builtin",
+          "label": "summary",
+          "state": "done",
+          "badges": [
+            "review.summary"
+          ],
+          "actions": [],
+          "number": 27,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "release",
+          "step": "release",
+          "kind": "builtin",
+          "label": "release",
+          "state": "done",
+          "badges": [
+            "claim.release"
+          ],
+          "actions": [],
+          "number": 28,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        }
+      ],
+      "edges": [
+        {
+          "from": "claim",
+          "to": "preflight"
+        },
+        {
+          "from": "preflight",
+          "to": "pins"
+        },
+        {
+          "from": "pins",
+          "to": "issue"
+        },
+        {
+          "from": "issue",
+          "to": "contract"
+        },
+        {
+          "from": "contract",
+          "to": "branch"
+        },
+        {
+          "from": "branch",
+          "to": "prompt"
+        },
+        {
+          "from": "prompt",
+          "to": "guard-before"
+        },
+        {
+          "from": "guard-before",
+          "to": "implement"
+        },
+        {
+          "from": "implement",
+          "to": "checks"
+        },
+        {
+          "from": "checks/run-checks",
+          "to": "checks/repair-gate"
+        },
+        {
+          "from": "checks/repair-gate",
+          "to": "checks/repair"
+        },
+        {
+          "from": "checks",
+          "to": "guard-after"
+        },
+        {
+          "from": "guard-after",
+          "to": "scope"
+        },
+        {
+          "from": "scope",
+          "to": "handoff"
+        },
+        {
+          "from": "handoff",
+          "to": "contract-implemented"
+        },
+        {
+          "from": "contract-implemented",
+          "to": "commit"
+        },
+        {
+          "from": "commit",
+          "to": "push"
+        },
+        {
+          "from": "push",
+          "to": "pr"
+        },
+        {
+          "from": "pr",
+          "to": "review"
+        },
+        {
+          "from": "review/review-inputs",
+          "to": "review/review-prompt"
+        },
+        {
+          "from": "review/review-prompt",
+          "to": "review/review"
+        },
+        {
+          "from": "review/review",
+          "to": "review/bind"
+        },
+        {
+          "from": "review/bind",
+          "to": "review/challenge-inputs"
+        },
+        {
+          "from": "review/challenge-inputs",
+          "to": "review/challenge-prompt"
+        },
+        {
+          "from": "review/challenge-prompt",
+          "to": "review/challenge"
+        },
+        {
+          "from": "review/challenge",
+          "to": "review/select"
+        },
+        {
+          "from": "review/select",
+          "to": "review/remediation"
+        },
+        {
+          "from": "review/remediation/remediation-input",
+          "to": "review/remediation/remediate-prompt"
+        },
+        {
+          "from": "review/remediation/remediate-prompt",
+          "to": "review/remediation/guard-before"
+        },
+        {
+          "from": "review/remediation/guard-before",
+          "to": "review/remediation/remediate"
+        },
+        {
+          "from": "review/remediation/remediate",
+          "to": "review/remediation/checks"
+        },
+        {
+          "from": "review/remediation/checks/run-checks",
+          "to": "review/remediation/checks/repair-gate"
+        },
+        {
+          "from": "review/remediation/checks/repair-gate",
+          "to": "review/remediation/checks/repair"
+        },
+        {
+          "from": "review/remediation/checks",
+          "to": "review/remediation/guard-after"
+        },
+        {
+          "from": "review/remediation/guard-after",
+          "to": "review/remediation/scope"
+        },
+        {
+          "from": "review/remediation/scope",
+          "to": "review/remediation/handoff"
+        },
+        {
+          "from": "review/remediation/handoff",
+          "to": "review/remediation/contract-implemented"
+        },
+        {
+          "from": "review/remediation/contract-implemented",
+          "to": "review/remediation/remediation-commit"
+        },
+        {
+          "from": "review/remediation/remediation-commit",
+          "to": "review/remediation/remediation-push"
+        },
+        {
+          "from": "review/remediation/remediation-push",
+          "to": "review/remediation/remediation-record"
+        },
+        {
+          "from": "review/remediation/remediation-record",
+          "to": "review/remediation/remediation-comment"
+        },
+        {
+          "from": "review/remediation/remediation-comment",
+          "to": "review/remediation/verify-inputs"
+        },
+        {
+          "from": "review/remediation/verify-inputs",
+          "to": "review/remediation/verify-prompt"
+        },
+        {
+          "from": "review/remediation/verify-prompt",
+          "to": "review/remediation/verify"
+        },
+        {
+          "from": "review/remediation/verify",
+          "to": "review/remediation/next"
+        },
+        {
+          "from": "review",
+          "to": "readiness"
+        },
+        {
+          "from": "readiness",
+          "to": "ready-comment"
+        },
+        {
+          "from": "ready-comment",
+          "to": "summary"
+        },
+        {
+          "from": "summary",
+          "to": "release"
+        }
+      ]
+    },
+    "variables": [],
+    "title": "Develop an issue",
+    "display_status": "completed",
+    "next_step": {
+      "headline": "Done. The pull request is merged",
+      "line": "Nothing is left for you to do.",
+      "tone": "done",
+      "main": {
+        "id": "pull_request",
+        "label": "View pull request",
+        "short": "Pull request",
+        "url": "https://github.com/example/sample/pull/8"
+      }
+    },
+    "unavailable": {
+      "abandon": "The run has already ended.",
+      "resume": "An ended run can't resume. Re-run it instead.",
+      "stop": "The run has ended: there is nothing to stop."
+    },
+    "has_output": true
+  }
+}

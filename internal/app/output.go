@@ -135,7 +135,8 @@ func prMerged(info runs.Info) bool {
 // many issues it delivered and merged, then what is left: the pull requests
 // to merge, with auto-merge off or left ready with it on; the ones that wait
 // for the approval of their contract changes; the issues set aside or
-// skipped; and the issues that wait. main is its main action.
+// skipped; and the issues that wait. Only a run that leaves none of these
+// says nothing is left for you to do. main is its main action.
 func milestoneDone(info runs.Info, m *milestoneOutput, main *mainAction) nextStep {
 	var delivered, merged, ready, approval, setAside, skipped int
 	for _, it := range m.Issues {
@@ -177,7 +178,9 @@ func milestoneDone(info runs.Info, m *milestoneOutput, main *mainAction) nextSte
 	if n := len(m.Waiting); n > 0 {
 		line = append(line, plural(n, "issue waits", "issues wait")+": each one's line says why.")
 	}
-	if ready == 0 && approval == 0 && setAside == 0 {
+	// An issue that waits may need you, such as one whose pull request from
+	// an earlier run is still open: only a run with none says nothing is left.
+	if ready == 0 && approval == 0 && setAside == 0 && len(m.Waiting) == 0 {
 		line = append(line, "Nothing is left for you to do.")
 	}
 	head := fmt.Sprintf("Done. %s delivered, %d merged", plural(delivered, "issue", "issues"), merged)
