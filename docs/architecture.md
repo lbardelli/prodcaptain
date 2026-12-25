@@ -453,8 +453,15 @@ OldFactory's ported logic, split by concern:
 - `publish`: the publish lock, plan binding, markers, ledger, dependencies, Project placement and GitHub rate-limit handling;
 - `contract`, `intake`, `design`, `inception` and `onboarding`;
 - `milestone`: the report on the issues, selection, failure classification, setting issues aside, the contract check before a merge, auto-merge at the approved head, the quota wait, and keeping the Mac awake;
-- `acceptance`;
-- `selection`: roles, billing and independence.
+- `acceptance`, decided for Stage 7 and not built yet;
+- `selection`: roles, billing and independence;
+- `fetch`: `fetch.issue` and `fetch.pr`, which read a run's issue or pull request from GitHub into the run folder;
+- `form`: `form.ask`, which parks the run until `prodcaptain answer`;
+- `guard`: `guard.no_git_moves` and `guard.scope` around an edit step;
+- `handoff`: where an agent writes its handoff, and `handoff.validate`;
+- `prompt`: `prompt.compose`, the pinned skill and its FACTORY CONTRACT block;
+- `secretscan`: the secret scan behind `prodcaptain secret-scan` and the `secret-scan` check;
+- `testaudit`: the audit's rank, merge, render, time and publish, behind `prodcaptain audit-tests`.
 
 Notes:
 
@@ -682,7 +689,7 @@ The release tool is repository tooling and is not shipped ([ADR-010](adr/ADR-010
 
 See [ADR-013](adr/ADR-013-native-skill-distribution.md).
 
-- **What is embedded:** the 17 OldFactory skills plus `user-journeys`, the workflows (`workflows/<name>-vX.Y.yaml`), and 15 schemas (OldFactory's 14 plus `journeys`), embedded by `embed.go`.
+- **What is embedded:** the skills, the workflows (`workflows/<name>-vX.Y.yaml`) and the schemas, embedded by `embed.go`. The skills are OldFactory's 17 plus ProdCaptain's own `user-journeys` and `milestone-report`. The schemas are OldFactory's 14 plus ProdCaptain's own `journeys`, `plan-review`, `issue-report` and `test-audit-review`. [Imports](imports.md#imports) lists which files are OldFactory's and which are ProdCaptain's own.
 - **What changes from OldFactory.** Only the Factory Mode text that names scripts, gates or `factory` commands.
 - **`prodcaptain skills link`:**
   - extracts the binary's `skills/` into `~/.prodcaptain/skills/<version>/`, and points `~/.prodcaptain/skills/current` at it;
@@ -905,7 +912,7 @@ ProdCaptain/
 │   ├── accounts/           account registry, sign-in status, quota.json, rotation, path guard
 │   ├── install/            install-cli
 │   ├── steps/              built-in registry types only; versioned names
-│   ├── factory/            each registers its own built-ins: claim/ sandbox/ checks/ deliver/ review/ publish/ contract/ intake/ design/ inception/ onboarding/ milestone/ acceptance/ selection/
+│   ├── factory/            each of these registers its own built-ins: checks/ claim/ contract/ deliver/ design/ fetch/ form/ guard/ handoff/ inception/ intake/ milestone/ onboarding/ prompt/ publish/ review/; these register none: sandbox/ secretscan/ selection/ testaudit/; acceptance/ (Stage 7)
 │   ├── profile/            profiles, user settings, merge and pins, format version and import
 │   ├── schema/             JSON Schema subset validator + per-schema rules
 │   ├── journeys/           journeys draft model, IDs, rendering, graph model
@@ -913,9 +920,9 @@ ProdCaptain/
 │   ├── ghx/ gitx/          gh and git wrappers: write pacing, rate-limit handling, test stubs
 │   ├── extension/          embedded VSIX (release build tag) and extension install
 │   └── update/             prodcaptain update
-├── skills/<name>/          17 OldFactory skills + user-journeys (embedded)
+├── skills/<name>/          OldFactory's skills + ProdCaptain's own (embedded; see imports.md)
 ├── workflows/              <name>-vX.Y.yaml (embedded)
-├── schemas/                15 handoff schemas, draft-07, Codex-strict where agents write them
+├── schemas/                OldFactory's handoff schemas + ProdCaptain's own, draft-07, Codex-strict where agents write them
 ├── testdata/snapshots/     workflow trees of shipped releases
 ├── vscode/                 package.json, package-lock.json, src/ (shim), webview/ (React), esbuild config, tests
 ├── tools/release/          release tool (not shipped)
