@@ -1882,3 +1882,56 @@ func mustDo(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+// #218: while a run runs, its status names the step it is in, as its event
+// log's last step_start says, even when the state still records the step
+// before as done, as a milestone run's while it delivers an issue; a log read
+// from its end finds that step past a window of other events. Between two
+// steps, and when the log names none, the state's position stands.
+func TestRunningStepFromEventLog(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	dir := f.create(t, gateFlow("unused"), nil)
+	if err := stateio.WriteJSONAtomic(filepath.Join(dir, StateFile), &model.RunState{CurrentStep: model.CurrentStep{Nested: &model.NestedStepState{
+		StepID: "issues", Child: &model.NestedStepState{StepID: "next", Completed: true}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runlock.Acquire(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer runlock.Delete(dir)
+	step := func() string {
+		t.Helper()
+		info, err := Status(dir)
+		if err != nil || info.Status != Running {
+			t.Fatalf("status %+v (%v); want running", info, err)
+		}
+		return info.Step
+	}
+	if got := step(); got != "issues/next" {
+		t.Errorf("with no event log, step %q; want the state's issues/next", got)
+	}
+	log, err := audit.NewLogger(filepath.Join(dir, audit.EventsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	log.Emit(audit.Event{Type: audit.EventStepStart, Prefix: "[issues]"})
+	log.Emit(audit.Event{Type: audit.EventStepStart, Prefix: "[issues:0, next]"})
+	log.Emit(audit.Event{Type: audit.EventStepEnd, Prefix: "[issues:0, next]"})
+	if got := step(); got != "issues/next" {
+		t.Errorf("between two steps, step %q; want the state's issues/next", got)
+	}
+	log.Emit(audit.Event{Type: audit.EventStepStart, Prefix: "[issues:0, deliver]"})
+	for range 2000 { // more than one window of the log's end
+		log.Emit(audit.Event{Type: audit.EventError, Prefix: "[issues:0, deliver]", Data: map[string]any{"error": strings.Repeat("x", 100)}})
+	}
+	if got := step(); got != "issues/deliver" {
+		t.Errorf("while deliver runs, step %q; want issues/deliver", got)
+	}
+	log.Emit(audit.Event{Type: audit.EventStepEnd, Prefix: "[issues:0, deliver]"})
+	log.Emit(audit.Event{Type: audit.EventStepStart, Prefix: "[issues:0, merge]"})
+	if got := step(); got != "issues/merge" {
+		t.Errorf("while merge runs, step %q; want issues/merge", got)
+	}
+}

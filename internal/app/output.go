@@ -50,6 +50,9 @@ type milestoneOutput struct {
 	Waiting   []milestone.Waiting `json:"waiting"`
 	Warnings  []string            `json:"warnings"`
 	Report    *milestone.Report   `json:"report,omitempty"`
+	// QuotaWait is the run's wait for its account's usage limit to reset,
+	// while it waits (J3b.3, #218).
+	QuotaWait *quotaWait `json:"quota_wait,omitempty"`
 }
 
 // settled is items as they are now, when one waits for approval: Approve
@@ -82,6 +85,15 @@ func milestoneOf(info runs.Info) *milestoneOutput {
 	o := &milestoneOutput{Milestone: led.Milestone, Issues: settled(info, led.Items), Waiting: []milestone.Waiting{}, Warnings: led.Warnings}
 	if o.Warnings == nil {
 		o.Warnings = []string{}
+	}
+	// The issue it waits on says so, in place of "being delivered" alone.
+	if o.QuotaWait = quotaWaitOf(info, o.Issues); o.QuotaWait != nil {
+		o.Issues = slices.Clone(o.Issues)
+		for i := range o.Issues {
+			if o.Issues[i].Child == o.QuotaWait.Child {
+				o.Issues[i].Reason = o.QuotaWait.reason()
+			}
+		}
 	}
 	// The last selection's reasons for the issues the run picked are the
 	// issues' own lines: only the others wait.

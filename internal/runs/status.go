@@ -1,6 +1,7 @@
 package runs
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -184,6 +185,11 @@ func describe(run Run, dir string, s observation) Info {
 		if l.Driver != nil {
 			info.PID = l.Driver.PID
 		}
+		if s.eventsErr == nil {
+			if step := runningStep(dir, s.events); step != "" {
+				info.Step = step
+			}
+		}
 	case s.state.Completed || l.Status == model.StatusCompleted:
 		info.Status, info.Reason = Completed, ""
 	case s.closed || l.Status == model.StatusAbandoned:
@@ -303,6 +309,54 @@ func currentStep(state *model.RunState) string {
 		}
 	}
 	return strings.Join(ids, "/")
+}
+
+// runningStep is the step a running run is in, as the first size bytes of
+// its event log record it: the step of the log's last step event, when that
+// is a step_start. The state records the run's position at a step's end or a
+// flush inside it, so while a step runs it may still name the step before,
+// as a milestone run's issues/next while it delivers the issue (#218). It is
+// "" when the last step event is a step_end, or the log has none or can't be
+// read. The log is read from its end, a window at a time.
+func runningStep(dir string, size int64) string {
+	if size <= 0 {
+		return ""
+	}
+	f, err := os.Open(filepath.Join(dir, audit.EventsFile)) // #nosec G304 -- the run's own folder
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	for window := int64(64 << 10); ; window *= 4 {
+		start := max(size-window, 0)
+		buf := make([]byte, size-start)
+		if _, err := f.ReadAt(buf, start); err != nil {
+			return ""
+		}
+		lines := bytes.Split(bytes.TrimSuffix(buf, []byte("\n")), []byte("\n"))
+		if start > 0 {
+			lines = lines[1:] // the window cut the first one short
+		}
+		for _, line := range slices.Backward(lines) {
+			r, err := audit.ParseRecord(line)
+			if err != nil {
+				continue
+			}
+			switch r.Type {
+			case audit.EventStepStart:
+				ids := make([]string, 0, len(r.Path))
+				for _, s := range r.Steps() {
+					ids = append(ids, s.ID)
+				}
+				return strings.Join(ids, "/")
+			case audit.EventStepEnd:
+				return ""
+			}
+		}
+		if start == 0 {
+			return ""
+		}
+	}
 }
 
 // stateStamp names the run's state file as it is now. Every write of the state

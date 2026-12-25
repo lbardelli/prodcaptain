@@ -33,10 +33,13 @@ func (p pullRequest) open() bool { return strings.EqualFold(p.State, "open") }
 
 var createdRE = regexp.MustCompile(`(https?://\S+/pull/([0-9]+))\s*$`)
 
-// pr is deliver.pr: the branch's open pull request on the base is reused, one
-// on another base or a closed one is refused, and otherwise one is created. An
-// origin that isn't github.repo is refused first: a branch of that name there
-// would be another one.
+// pr is deliver.pr: the branch's open pull request on the base is reused, an
+// open one on another base is refused, and otherwise one is created. A closed
+// or merged one counts for nothing: the branch name is the issue's, so every
+// delivery of the issue has it, and GitHub keeps a closed pull request's head
+// name after its branch is deleted (#217). An origin that
+// isn't github.repo is refused first: a branch of that name there would be
+// another one.
 // Its inputs: title; issue (optional), which the pull request closes; and
 // branch (optional), the run's by default. Its body is the run's handoff,
 // between bodyStart and bodyEnd: a reused one whose block differs, as after a
@@ -64,7 +67,7 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 		return steps.Result{}, fmt.Errorf("the pull request's body needs the run's validated handoff: %w", err)
 	}
 	text := body(issue, h)
-	out, err := d.gh.Read(ctx, "pr", "list", "--repo", d.repo, "--head", branch, "--state", "all", "--limit", "1000",
+	out, err := d.gh.Read(ctx, "pr", "list", "--repo", d.repo, "--head", branch, "--state", "open", "--limit", "1000",
 		"--json", "number,url,state,baseRefName,isCrossRepository,body")
 	if err != nil {
 		return steps.Result{}, err
@@ -73,11 +76,11 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 	if err := json.Unmarshal(out, &prs); err != nil || prs == nil {
 		return steps.Result{}, d.refuse("check `gh pr list --repo "+d.repo+"`", "gh printed no list of pull requests, so none is created")
 	}
-	var elsewhere, closed *pullRequest
+	var elsewhere *pullRequest
 	for i, p := range prs {
 		switch {
-		case p.IsCrossRepository:
-		case p.open() && p.BaseRefName == d.base:
+		case p.IsCrossRepository, !p.open():
+		case p.BaseRefName == d.base:
 			next, changed := reconciled(p.Body, text)
 			if changed {
 				if _, err := d.gh.Do(ctx, ghx.Request{
@@ -89,18 +92,12 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 				d.written()
 			}
 			return d.delivered(PR{Number: p.Number, URL: p.URL}, "reused", next)
-		case p.open():
+		default:
 			elsewhere = &prs[i]
-		case closed == nil:
-			closed = &prs[i]
 		}
 	}
 	if elsewhere != nil {
 		return steps.Result{}, d.refuse("retarget or close it", "pull request #%d of %s targets %s, not %s", elsewhere.Number, branch, elsewhere.BaseRefName, d.base)
-	}
-	if closed != nil {
-		return steps.Result{}, d.refuse("reopen it, or delete the branch to deliver again from a new one",
-			"pull request #%d of %s is %s", closed.Number, branch, strings.ToLower(closed.State))
 	}
 
 	out, err = d.gh.Do(ctx, ghx.Request{

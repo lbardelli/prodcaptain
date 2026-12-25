@@ -243,6 +243,7 @@ See [ADR-004](adr/ADR-004-builtin-steps.md).
 **Writes to GitHub and git.** Only these built-ins call git write commands or `gh` writes:
 
 - `deliver.*`, `comment.post` and `publish.*`, `publish.structure` included, in plan-to-issues and onboarding, and `deliver.*` in `save-contracts`, which an operator starts from a completed setup run (#191);
+- `publish.structure` and `publish.issues` in `doc-triage` and `audit-tests`, which edit no file of the worktree: `publish.structure` only adds the labels and milestones the run needs. In `doc-triage`, `publish.issues` opens the run's issues and writes each one's `## Dependencies` section where it differs, an issue reused by its marker included; in `audit-tests`, it opens an issue for each actionable finding, or updates the open one found by its marker;
 - `inception.apply`;
 - `milestone.merge`, and `milestone.deliver`, which only cleans the worktree between issues, after saving what it holds ([Milestone runs](#factory-core-internalfactory));
 - `contract.merge`, only after the operator's approval at the gate (J3b.7).
@@ -452,8 +453,15 @@ OldFactory's ported logic, split by concern:
 - `publish`: the publish lock, plan binding, markers, ledger, dependencies, Project placement and GitHub rate-limit handling;
 - `contract`, `intake`, `design`, `inception` and `onboarding`;
 - `milestone`: the report on the issues, selection, failure classification, setting issues aside, the contract check before a merge, auto-merge at the approved head, the quota wait, and keeping the Mac awake;
-- `acceptance`;
-- `selection`: roles, billing and independence.
+- `acceptance`, decided for Stage 7 and not built yet;
+- `selection`: roles, billing and independence;
+- `fetch`: `fetch.issue` and `fetch.pr`, which read a run's issue or pull request from GitHub into the run folder;
+- `form`: `form.ask`, which parks the run until `prodcaptain answer`;
+- `guard`: `guard.no_git_moves` and `guard.scope` around an edit step;
+- `handoff`: where an agent writes its handoff, and `handoff.validate`;
+- `prompt`: `prompt.compose`, the pinned skill and its FACTORY CONTRACT block;
+- `secretscan`: the secret scan behind `prodcaptain secret-scan` and the `secret-scan` check;
+- `testaudit`: the audit's rank, merge, render, time and publish, behind `prodcaptain audit-tests`.
 
 Notes:
 
@@ -530,6 +538,7 @@ See [ADR-006](adr/ADR-006-cli-json-api-and-watch.md). The extension reaches Go o
   - `prodcaptain home --json`: the project, progress, journeys, workflows with prerequisites evaluated in Go, each workflow's Start a run readiness checklist, the sidebar's runs grouped by display status, and the count of runs waiting for the operator;
     - it also carries how many contract documents need approval (J11.1);
     - its journeys part carries, for J9.6 and J9.7: each journey's graph and step details, what cites each step, and the document's approval state, with a sentence that says what it means and the main action;
+    - its `docs` part carries, for J6.3 (D2): the profile's docs label; `open_issues`, the count of open issues with that label in every profile repository doc triage publishes to, `github.repo` and each `github.repos[]`, or null with the problem when the profile names no docs label or one of them couldn't be read; and `last_triage`, the local date the last completed `doc-triage` run ended, or `never`;
   - `prodcaptain contracts [--for=<run>] --json` (J11.1): each contract document and ADR, with its role, approval state, what that state means, the open issues whose Contract refs cite it, and the actions allowed now; with `--for`, a blocked run of a project whose contracts these are, the main action is that run's review (J11.3);
   - `prodcaptain runs --json`;
   - `prodcaptain status <run> --json --graph`: the graph view model (nodes, edges, sub-workflow groups, state, iteration against budget, badges) and the actions allowed now;
@@ -680,7 +689,7 @@ The release tool is repository tooling and is not shipped ([ADR-010](adr/ADR-010
 
 See [ADR-013](adr/ADR-013-native-skill-distribution.md).
 
-- **What is embedded:** the 17 OldFactory skills plus `user-journeys`, the workflows (`workflows/<name>-vX.Y.yaml`), and 15 schemas (OldFactory's 14 plus `journeys`), embedded by `embed.go`.
+- **What is embedded:** the skills, the workflows (`workflows/<name>-vX.Y.yaml`) and the schemas, embedded by `embed.go`. The skills are OldFactory's 17 plus ProdCaptain's own `user-journeys` and `milestone-report`. The schemas are OldFactory's 14 plus ProdCaptain's own `journeys`, `plan-review`, `issue-report` and `test-audit-review`. [Imports](imports.md#imports) lists which files are OldFactory's and which are ProdCaptain's own.
 - **What changes from OldFactory.** Only the Factory Mode text that names scripts, gates or `factory` commands.
 - **`prodcaptain skills link`:**
   - extracts the binary's `skills/` into `~/.prodcaptain/skills/<version>/`, and points `~/.prodcaptain/skills/current` at it;
@@ -695,13 +704,13 @@ See [ADR-013](adr/ADR-013-native-skill-distribution.md).
   | greenfield-guard.sh | `prodcaptain guard greenfield` |
   | verify-approval.sh | `prodcaptain onboarding verify-approval` |
   | check-citations.sh | `prodcaptain onboarding check-citations` |
-  | audit.sh | `prodcaptain audit-tests rank` |
+  | audit.sh | `prodcaptain audit-tests rank`, `merge`, `render` and `time` |
   | publish.sh | `prodcaptain audit-tests publish` |
 
 **Names kept from OldFactory, for reconciliation:**
 
 - the commit trailers `Factory-Run`, `Factory-Step` and `Factory-Issue` or `Factory-PR`;
-- the issue markers `factory-item:`, `factory-intake:` and `factory-doc:`;
+- the issue markers `factory-item:`, `factory-intake:`, `factory-doc:` and `test-audit-key:`;
 - the comment marker `<!-- factory:… -->`;
 - the worktree claim folder `<git-dir>/factory-claim/`.
 
@@ -722,13 +731,14 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | J3 | `develop-issue` | [Pipeline: develop-issue](#pipeline-develop-issue-j3) |
 | J4 | `review-pr` | `preflight.run` → `claim.take` → `fetch.pr` → `review-cycle` → `review.readiness` → `comment.post` → `claim.release` |
 | J5 | (commands) | `stop`, `resume [--from <node>] [--role/--provider/--model/--account]`, `rerun`, `abandon` |
-| J6 | `doc-triage` | on demand only, with nothing scheduling it (D2) → *doc triage* (read-only) → `publish.issues` with `factory-doc:` markers, at most `doc_triage_max_items`. Home shows the date of the last run. |
+| J6 | `doc-triage` | on demand only, with nothing scheduling it (D2), and no worktree claim → `preflight.run` (read-only class) → `pin.verify` → `publish.structure` (`kind: docs`: the profile's labels, its docs label among them, and its milestones, created where missing, only adding) → `publish.prefetch` (each profile repository's labels, milestones and issues) → *drafter* (read-only, `project-status-doc-triage`) → `publish.validate` (refuses an item without evidence, or more than `doc_triage_max_items` items, before any issue; its next action resumes from the drafter) → `publish.issues` (one issue per item, with its `factory-doc:` marker and the docs label; an issue found by its marker is reused). Home shows the date of the last completed run. |
 | J3b | `deliver-milestone` | `claim.take` → `preflight.run` → `milestone.awake` → `milestone.issues` → *report* (drafter, read-only) → `milestone.report` → loop (at most 100 issues) { `milestone.next` → `milestone.deliver` (child `develop-issue`; sets it aside when it can't be delivered) → `milestone.merge` when auto-merge is on, which leaves a contract change waiting for approval } → `claim.release`. A failure of `milestone.awake` or of the report's three steps is a warning, and the run goes on. |
 | J3b.7 | `approve-contracts` with `pr=<number>` | `contract.manifest` (the contract documents the pull request changes) → `gate.contracts` → `contract.merge`. No agent and no worktree claim; its one write is the merge. |
 | J9.1–J9.5 | `journey-builder` | loop (at most 200 turns) { *designer* turn → `journeys.render` → `form.ask` } → `journeys.write` → `gate.contracts` → `deliver.branch`, `deliver.commit`, `deliver.push`, `deliver.pr` (docs PR). In setup mode (`setup: true`, from J8 and J1b), **Done** runs only `journeys.write`, and the setup's gate approves the document. |
 | J9.6 | (command) | `home --json`, which reads the document and draws each journey; no run |
 | J9.7, J11 | `approve-contracts`, without `pr` | `contract.manifest` (the chosen documents only) → `gate.contracts` → `contract.continue`, only for a blocked run. No agent, no worktree claim, and no write to git or GitHub. |
-| J10 | `run-skill`, `audit-tests` | `prompt.compose` → the chosen skill's role (edit class under the claim, with `guard.no_git_moves` around it; or read-only) → `handoff.validate` → `review.summary` |
+| J10 | `run-skill` | `prompt.compose` → the chosen skill's role (edit class under the claim, with `guard.no_git_moves` around it; or read-only) → `handoff.validate` → `review.summary` |
+| J10 (test audit) | `audit-tests` | no worktree claim → `preflight.run` (read-only class) → `pin.verify` → `publish.structure` (the run's label, created where `github.repo` lacks it, only adding) → `publish.prefetch` (`prodcaptain audit-tests rank` of the named reports) → *drafter* (read-only) reviews the top-ranked candidates per `test-audit-review`, skipped with no candidate → `publish.validate` (`prodcaptain audit-tests merge` and `render`; the report must pass `schemas/test-audit.json`, and a refusal's next action resumes from the review) → `publish.issues` (`prodcaptain audit-tests publish`: one issue per actionable finding, with its `test-audit-key:` marker; an open one found by its marker is updated or left alone) → `review.summary` (the report). No `handoff.validate`. |
 
 ### Generic run
 
@@ -806,8 +816,9 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | --- | --- | --- |
 | Commit | `Factory-Step: <run>/<step>/<attempt>` | Skip when HEAD already carries this step's trailer |
 | Push | the SHA that was read | Push that SHA, never force, and check that the push URL matches the fetch identity |
-| PR | the head branch | Reuse an open PR on the right base; refuse a closed one |
+| PR | the head branch | Reuse an open PR on the right base; a closed or merged one counts for nothing, and a new PR is opened (#217) |
 | Issue | `factory-item: <sha7(plan)>/<item_id>`, `factory-intake:` or `factory-doc:` | Search a fresh `gh issue list`, under the publish lock in `~/.prodcaptain/locks/` |
+| Issue (test audit) | `test-audit-key: <key>` | Search a fresh `gh issue list` of the open issues with the run's label, under the publish lock; update the issue that carries the marker, or leave it alone when it already says the same |
 | Comment | `<!-- factory:<run>:<step>:<attempt> -->` | The list fails closed. After posting, the comment's ID is stored in `delivery.json`. |
 
 ## Storage and data
@@ -901,7 +912,7 @@ ProdCaptain/
 │   ├── accounts/           account registry, sign-in status, quota.json, rotation, path guard
 │   ├── install/            install-cli
 │   ├── steps/              built-in registry types only; versioned names
-│   ├── factory/            each registers its own built-ins: claim/ sandbox/ checks/ deliver/ review/ publish/ contract/ intake/ design/ inception/ onboarding/ milestone/ acceptance/ selection/
+│   ├── factory/            each of these registers its own built-ins: checks/ claim/ contract/ deliver/ design/ fetch/ form/ guard/ handoff/ inception/ intake/ milestone/ onboarding/ prompt/ publish/ review/; these register none: sandbox/ secretscan/ selection/ testaudit/; acceptance/ (Stage 7)
 │   ├── profile/            profiles, user settings, merge and pins, format version and import
 │   ├── schema/             JSON Schema subset validator + per-schema rules
 │   ├── journeys/           journeys draft model, IDs, rendering, graph model
@@ -909,9 +920,9 @@ ProdCaptain/
 │   ├── ghx/ gitx/          gh and git wrappers: write pacing, rate-limit handling, test stubs
 │   ├── extension/          embedded VSIX (release build tag) and extension install
 │   └── update/             prodcaptain update
-├── skills/<name>/          17 OldFactory skills + user-journeys (embedded)
+├── skills/<name>/          OldFactory's skills + ProdCaptain's own (embedded; see imports.md)
 ├── workflows/              <name>-vX.Y.yaml (embedded)
-├── schemas/                15 handoff schemas, draft-07, Codex-strict where agents write them
+├── schemas/                OldFactory's handoff schemas + ProdCaptain's own, draft-07, Codex-strict where agents write them
 ├── testdata/snapshots/     workflow trees of shipped releases
 ├── vscode/                 package.json, package-lock.json, src/ (shim), webview/ (React), esbuild config, tests
 ├── tools/release/          release tool (not shipped)
