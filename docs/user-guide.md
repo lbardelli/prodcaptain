@@ -690,7 +690,7 @@ prodcaptain run deliver-milestone milestone="Stage 6 — Milestone Runner and do
 
 - **`ready_statuses`** are names of options of the Status field of the profile's `github.project`, as the Project shows them; case doesn't matter. With them set, the run picks only an issue that is on that Project with one of these Statuses, and the profile needs `github.project`. Leave the key out, or give an empty list, to pick issues whatever their Status, and whether they are on a Project or not.
 - **`exclude_labels`** are labels the run never picks, in any case. `release` is excluded whether you list it or not.
-- **`merge_method`** is how auto-merge merges: `merge` (the default), `squash` or `rebase`.
+- **`merge_method`** is how the run's auto-merge and **Approve and merge** merge a pull request: `merge` (the default), `squash` or `rebase`.
 
 No name may be blank. `prodcaptain profile show` prints the section as the run will read it, and `prodcaptain run` refuses an invalid value, naming its path, before the run exists.
 
