@@ -703,7 +703,7 @@ See [ADR-013](adr/ADR-013-native-skill-distribution.md).
 **Names kept from OldFactory, for reconciliation:**
 
 - the commit trailers `Factory-Run`, `Factory-Step` and `Factory-Issue` or `Factory-PR`;
-- the issue markers `factory-item:`, `factory-intake:` and `factory-doc:`;
+- the issue markers `factory-item:`, `factory-intake:`, `factory-doc:` and `test-audit-key:`;
 - the comment marker `<!-- factory:… -->`;
 - the worktree claim folder `<git-dir>/factory-claim/`.
 
@@ -811,6 +811,7 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | Push | the SHA that was read | Push that SHA, never force, and check that the push URL matches the fetch identity |
 | PR | the head branch | Reuse an open PR on the right base; refuse a closed one |
 | Issue | `factory-item: <sha7(plan)>/<item_id>`, `factory-intake:` or `factory-doc:` | Search a fresh `gh issue list`, under the publish lock in `~/.prodcaptain/locks/` |
+| Issue (test audit) | `test-audit-key: <key>` | Search a fresh `gh issue list` of the open issues with the run's label, under the publish lock; update the issue that carries the marker, or leave it alone when it already says the same |
 | Comment | `<!-- factory:<run>:<step>:<attempt> -->` | The list fails closed. After posting, the comment's ID is stored in `delivery.json`. |
 
 ## Storage and data
