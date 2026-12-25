@@ -143,19 +143,33 @@ func TestQuotaStateLine(t *testing.T) {
 	}
 }
 
-// A completed run whose summary names a pull request opens it; one left with
-// things to do says how many.
+// A completed run whose summary names a pull request views it; one left with
+// things to do says how many. ProdCaptain doesn't know whether the pull request
+// is still open, so nothing says it is; a merge it knows of says merged
+// (#203).
 func TestNextStepCompletedWithPR(t *testing.T) {
 	t.Parallel()
 	info := runs.Info{Status: runs.Completed, Actions: []string{runs.ActionRerun, runs.ActionDelete}}
 	s := &review.Summary{PR: &review.PR{Number: 8, URL: "https://github.com/example/sample/pull/8"}}
 	s.Handoff = &review.HandoffOutput{OperatorActions: []string{"merge it", "tell the team"}}
-	n := nextStepOf(info, runFacts{summary: s})
-	if n.Main == nil || n.Main.ID != mainPR || n.Main.URL != s.PR.URL || n.Line != "2 things are left for you to do." {
-		t.Errorf("next step %+v; want Open pull request with its URL, and 2 things to do", n)
-	}
-	if got := stateLine(info, runFacts{summary: s}); got != "Pull request opened" {
-		t.Errorf("state line %q", got)
+	for _, c := range []struct {
+		merged      bool
+		head, state string
+	}{
+		{false, "Done. It opened pull request #8", "Opened pull request #8"},
+		{true, "Done. The pull request is merged", "Pull request merged"},
+	} {
+		f := runFacts{summary: s, merged: c.merged}
+		n := nextStepOf(info, f)
+		if n.Main == nil || n.Main.ID != mainPR || n.Main.Label != "View pull request" || n.Main.URL != s.PR.URL || n.Headline != c.head || n.Line != "2 things are left for you to do." {
+			t.Errorf("merged %v: next step %+v; want %q, View pull request with its URL, and 2 things to do", c.merged, n, c.head)
+		}
+		if got := stateLine(info, f); got != c.state {
+			t.Errorf("merged %v: state line %q, want %q", c.merged, got, c.state)
+		}
+		if strings.Contains(strings.ToLower(n.Headline+" "+n.Line+" "+stateLine(info, f)), "is open") {
+			t.Errorf("merged %v: %q says the pull request is open", c.merged, n.Headline)
+		}
 	}
 }
 

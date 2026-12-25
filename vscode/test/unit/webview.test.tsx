@@ -1425,6 +1425,28 @@ describe('webview', function () {
       assert.deepEqual(actions(m), [{ type: 'action', argv: ['run', 'approve-contracts'], params: { pr: '7' } }], 'it starts the review of #7');
     });
 
+    it('shows what a completed milestone run delivered: its counts, each issue with its pull request and result, and each issue that waits (issue 203)', () => {
+      const m = mount();
+      const envelope = fixture('status-milestone');
+      const view = envelope.result as RunView;
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope });
+      const text = (sel: string) => m.container.querySelector(sel)?.textContent ?? '';
+      assert.equal(text('.next-step-headline'), 'Done. 3 issues delivered, 3 merged', "Go's counts head the bar");
+      tab(m, 'Output');
+      assert.deepEqual(
+        all(m, '.milestone-issues [data-issue]').map((li) => [li.getAttribute('data-issue'), li.getAttribute('data-state'), li.querySelector('a')?.textContent, li.querySelector('a')?.getAttribute('href')]),
+        [
+          ['4', 'merged', 'Pull request #8', 'https://github.com/example/sample/pull/8'],
+          ['6', 'merged', 'Pull request #9', 'https://github.com/example/sample/pull/9'],
+          ['7', 'merged', 'Pull request #10', 'https://github.com/example/sample/pull/10'],
+        ],
+      );
+      assert.equal(text('.milestone-issues [data-issue="4"] .pill'), 'Merged');
+      assert.deepEqual(all(m, '.milestone-waiting [data-issue]').map((li) => li.getAttribute('data-issue')), ['11'], 'only the issue the run never picked waits');
+      assert.equal(text('.milestone-waiting [data-issue="11"]').includes('label release'), true, 'with why');
+      assert.equal(m.container.textContent?.includes('Open pull request'), false, 'no button asks to open a pull request that exists');
+    });
+
     it("lists a completed onboarding's contracts, and opens their setup where they are (#182)", () => {
       const m = mount();
       const envelope = fixture('status-completed');

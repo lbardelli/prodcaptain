@@ -42,17 +42,15 @@ type issue struct {
 // carries on with it. Once the run has picked budgets.milestone_issues
 // issues, an eligible issue left fails the step, naming each one.
 //
-// With: milestone, its number. Captures: done (true when no issue is
-// eligible), issue, title, picked (the issues picked so far) and waiting.
+// With: milestone, its number or its title (milestoneNumber). Captures: done
+// (true when no issue is eligible), issue, title, picked (the issues picked
+// so far) and waiting.
 func (m *milestoneRun) next(ctx context.Context) (steps.Result, error) {
 	if n := len(m.ledger.Items); n > 0 && m.ledger.Items[n-1].State == StateDelivering {
 		return m.pick(&m.ledger.Items[n-1]), nil
 	}
-	number, err := m.number("milestone")
+	number, err := m.milestoneNumber(ctx)
 	if err != nil {
-		return steps.Result{}, err
-	}
-	if err := m.readMilestone(ctx, number); err != nil {
 		return steps.Result{}, err
 	}
 	issues, err := m.openIssues(ctx, number)
@@ -137,19 +135,96 @@ func (m *milestoneRun) pick(it *Item) steps.Result {
 	}
 }
 
-// readMilestone records the milestone number names, once: a milestone
-// GitHub doesn't have, or one that is closed, is refused.
-func (m *milestoneRun) readMilestone(ctx context.Context, number int) error {
-	if m.ledger.Milestone.Number == number {
-		return nil
+// milestoneNumber is the number of the milestone with.milestone names, by
+// its number or its title (#203), which the ledger records when the run first
+// finds it: from then on, the run uses that number, so a milestone renamed
+// during the run is the same one. A value of digits, with or without a
+// leading #, is a number, even when a milestone has it as its title; any
+// other is the whole title of an open milestone, its case included, with the
+// spaces around it ignored.
+func (m *milestoneRun) milestoneNumber(ctx context.Context) (int, error) {
+	if n := m.ledger.Milestone.Number; n > 0 {
+		return n, nil
 	}
+	value := strings.TrimSpace(m.in.With["milestone"])
+	if value == "" {
+		return 0, errors.New("with.milestone must name a milestone, by its number or its title")
+	}
+	if digits.MatchString(value) {
+		number, err := m.number("milestone")
+		if err != nil {
+			return 0, err
+		}
+		if err := m.readMilestone(ctx, number); err != nil {
+			return 0, err
+		}
+	} else if err := m.titled(ctx, value); err != nil {
+		return 0, err
+	}
+	if err := m.save(); err != nil {
+		return 0, err
+	}
+	return m.ledger.Milestone.Number, nil
+}
+
+// digits is a milestone named by its number.
+var digits = regexp.MustCompile(`^#?[0-9]+$`)
+
+// openMilestone is an open milestone, as GitHub's REST API lists it.
+type openMilestone struct {
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+	URL    string `json:"html_url"`
+}
+
+// titled records the open milestone whose whole title is title. When none
+// is, the step fails, listing the repository's open milestones with their
+// numbers.
+func (m *milestoneRun) titled(ctx context.Context, title string) error {
+	out, err := m.gh.Read(ctx, "api", "--paginate", "--slurp", "repos/"+m.ledger.Repo+"/milestones?state=open&per_page=100")
+	if err != nil {
+		return err
+	}
+	var pages [][]openMilestone
+	if err := json.Unmarshal(out, &pages); err != nil {
+		return fmt.Errorf("gh api open milestones: %w", err)
+	}
+	var open []openMilestone
+	for _, p := range pages {
+		open = append(open, p...)
+	}
+	sort.Slice(open, func(a, b int) bool { return open[a].Number < open[b].Number })
+	for _, ms := range open {
+		if ms.Title == title {
+			m.ledger.Milestone = Milestone(ms)
+			return nil
+		}
+	}
+	list := "it has none"
+	if len(open) > 0 {
+		names := make([]string, len(open))
+		for i, ms := range open {
+			names[i] = fmt.Sprintf("#%d %s", ms.Number, ms.Title)
+		}
+		list = "they are " + strings.Join(names, ", ")
+	}
+	// A resume, or a rerun, asks for the same title again.
+	return &refusal{
+		reason: fmt.Sprintf("%s has no open milestone titled %q: %s", m.ledger.Repo, title, list),
+		next:   "end the run with `prodcaptain abandon " + m.in.RunID() + "`, then start one for an open milestone of " + m.ledger.Repo + ", by its number or its whole title: `prodcaptain run deliver-milestone milestone=<number>`",
+	}
+}
+
+// readMilestone records the milestone number names: a milestone GitHub
+// doesn't have, or one that is closed, is refused.
+func (m *milestoneRun) readMilestone(ctx context.Context, number int) error {
 	out, err := m.gh.Read(ctx, "api", "repos/"+m.ledger.Repo+"/milestones/"+strconv.Itoa(number))
 	var ce *ghx.CommandError
 	if errors.As(err, &ce) && strings.Contains(ce.Output(), "404") {
 		// A resume, or a rerun, asks for the same milestone again.
 		return &refusal{
 			reason: fmt.Sprintf("%s has no milestone %d", m.ledger.Repo, number),
-			next:   "end the run with `prodcaptain abandon " + m.in.RunID() + "`, then start one with the number of an open milestone of " + m.ledger.Repo + ", which `prodcaptain pick milestones` lists: `prodcaptain run deliver-milestone milestone=<number>`",
+			next:   "end the run with `prodcaptain abandon " + m.in.RunID() + "`, then start one for an open milestone of " + m.ledger.Repo + ", by its number or its whole title, which `prodcaptain pick milestones` lists: `prodcaptain run deliver-milestone milestone=<number>`",
 		}
 	}
 	if err != nil {

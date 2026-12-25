@@ -582,10 +582,12 @@ export interface ContractsView {
   problem?: string;
 }
 
-/** A milestone run's output (J3b): each issue it picked and what became of it, its warnings, and its report. */
+/** A milestone run's output (J3b): each issue it picked and what became of it, each other open issue that waits and why (issue 203), its warnings, and its report. */
 export interface MilestoneOutput {
   milestone: { number: number; title: string; url: string };
   issues: MilestoneIssue[];
+  /** Absent from a view of a build before issue 203. */
+  waiting?: { issue: number; title: string; reason: string }[];
   warnings: string[];
   /** The report on each open issue, before the first started (J3b.5). */
   report?: {

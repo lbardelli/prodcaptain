@@ -41,12 +41,13 @@ type runOutput struct {
 }
 
 // milestoneOutput is a milestone run's output (J3b): each issue it picked,
-// what became of it, with its reason and next action; what it warns of; and
-// its report on the milestone's open issues, before the first started
-// (J3b.5).
+// what became of it, with its reason and next action; each other open issue
+// that waits, with why (#203); what it warns of; and its report on the
+// milestone's open issues, before the first started (J3b.5).
 type milestoneOutput struct {
 	Milestone milestone.Milestone `json:"milestone"`
 	Issues    []milestone.Item    `json:"issues"`
+	Waiting   []milestone.Waiting `json:"waiting"`
 	Warnings  []string            `json:"warnings"`
 	Report    *milestone.Report   `json:"report,omitempty"`
 }
@@ -78,9 +79,16 @@ func milestoneOf(info runs.Info) *milestoneOutput {
 	if err != nil {
 		return nil
 	}
-	o := &milestoneOutput{Milestone: led.Milestone, Issues: settled(info, led.Items), Warnings: led.Warnings}
+	o := &milestoneOutput{Milestone: led.Milestone, Issues: settled(info, led.Items), Waiting: []milestone.Waiting{}, Warnings: led.Warnings}
 	if o.Warnings == nil {
 		o.Warnings = []string{}
+	}
+	// The last selection's reasons for the issues the run picked are the
+	// issues' own lines: only the others wait.
+	for _, w := range led.Waiting {
+		if !slices.ContainsFunc(led.Items, func(it milestone.Item) bool { return it.Issue == w.Issue }) {
+			o.Waiting = append(o.Waiting, w)
+		}
 	}
 	if r, ok, err := milestone.ReadReport(info.Dir); err == nil && ok {
 		o.Report = &r
@@ -88,10 +96,92 @@ func milestoneOf(info runs.Info) *milestoneOutput {
 			o.Milestone = r.Milestone
 		}
 	}
-	if len(o.Issues) == 0 && len(o.Warnings) == 0 && o.Report == nil {
+	if len(o.Issues) == 0 && len(o.Waiting) == 0 && len(o.Warnings) == 0 && o.Report == nil {
 		return nil
 	}
 	return o
+}
+
+// prMerged tells whether the pull request of the completed run info is known
+// to be merged (#203): only a child of a milestone run knows it, from the
+// milestone run's milestone.json, Approve and merge included. ProdCaptain
+// doesn't ask GitHub, so for any other run the state is unknown.
+func prMerged(info runs.Info) bool {
+	if info.Within == "" || info.Status != runs.Completed {
+		return false
+	}
+	home, ok := runs.HomeOf(info.Dir)
+	if !ok {
+		return false
+	}
+	dir, err := runs.Find(home, info.Within)
+	if err != nil {
+		return false
+	}
+	led, err := milestone.ReadLedger(dir)
+	if err != nil {
+		return false
+	}
+	parent := runs.Info{Run: runs.Run{ID: info.Within, Workflow: milestone.Workflow, Project: info.Project}, Dir: dir}
+	for _, it := range settled(parent, led.Items) {
+		if it.Child == info.ID {
+			return it.State == milestone.StateMerged
+		}
+	}
+	return false
+}
+
+// milestoneDone is the next step of a completed milestone run (#203): how
+// many issues it delivered and merged, then what is left: the pull requests
+// to merge, with auto-merge off or left ready with it on; the ones that wait
+// for the approval of their contract changes; the issues set aside or
+// skipped; and the issues that wait. main is its main action.
+func milestoneDone(info runs.Info, m *milestoneOutput, main *mainAction) nextStep {
+	var delivered, merged, ready, approval, setAside, skipped int
+	for _, it := range m.Issues {
+		switch it.State {
+		case milestone.StateMerged:
+			delivered++
+			merged++
+		case milestone.StateReady:
+			delivered++
+			ready++
+		case milestone.StateWaitingApproval:
+			delivered++
+			approval++
+		case milestone.StateSetAside:
+			setAside++
+		case milestone.StateSkipped:
+			skipped++
+		}
+	}
+	var line []string
+	switch {
+	case ready > 0:
+		line = append(line, plural(ready, "pull request is", "pull requests are")+" left for you to merge.")
+	case info.Params["auto_merge"] != "true" && delivered > 0:
+		line = append(line, "No pull request is left for you to merge.")
+	}
+	switch {
+	case approval == 1:
+		line = append(line, "1 pull request waits for you to approve its contract changes: Approve and merge.")
+	case approval > 1:
+		line = append(line, fmt.Sprintf("%d pull requests wait for you to approve their contract changes: Approve and merge.", approval))
+	}
+	if setAside > 0 {
+		line = append(line, plural(setAside, "issue was", "issues were")+" set aside: each one's line says why, and what to do.")
+	}
+	if skipped > 0 {
+		line = append(line, plural(skipped, "issue was", "issues were")+" skipped.")
+	}
+	if n := len(m.Waiting); n > 0 {
+		line = append(line, plural(n, "issue waits", "issues wait")+": each one's line says why.")
+	}
+	if ready == 0 && approval == 0 && setAside == 0 {
+		line = append(line, "Nothing is left for you to do.")
+	}
+	head := fmt.Sprintf("Done. %s delivered, %d merged", plural(delivered, "issue", "issues"), merged)
+	return nextStep{Headline: head, Line: strings.Join(line, " "), Tone: toneDone, Main: main}
 }
 
 // outputOf reads the run's output from its folder. A file that can't be
@@ -183,12 +273,12 @@ func (f runFacts) hasOutput() bool {
 	if s := f.summary; s != nil && (s.PR != nil && s.PR.URL != "" || s.Handoff != nil || s.Answer != nil) {
 		return true
 	}
-	return len(f.next) > 0 || f.contracts != nil || f.publication != nil || f.approvedDocs != nil || f.continued || f.milestone
+	return len(f.next) > 0 || f.contracts != nil || f.publication != nil || f.approvedDocs != nil || f.continued || f.milestone != nil
 }
 
 // withOutput sets f's output facts to o.
 func (f runFacts) withOutput(o runOutput) runFacts {
-	f.publication, f.approvedDocs, f.continued, f.milestone = o.publication, o.approved, o.continued != nil, o.milestone != nil
+	f.publication, f.approvedDocs, f.continued, f.milestone = o.publication, o.approved, o.continued != nil, o.milestone
 	return f
 }
 
@@ -320,7 +410,7 @@ func (a *app) printOutput(v runView) {
 
 // milestoneStates are a milestone item's states in plain words.
 var milestoneStates = map[string]string{
-	milestone.StateDelivering:      "delivering",
+	milestone.StateDelivering:      "being delivered",
 	milestone.StateReady:           "ready to merge",
 	milestone.StateMerged:          "merged",
 	milestone.StateSkipped:         "skipped",
@@ -369,6 +459,9 @@ func (a *app) printMilestone(m *milestoneOutput) {
 		if it.Next != "" {
 			a.text("    next: %s", it.Next)
 		}
+	}
+	for _, w := range m.Waiting {
+		a.text("  waits #%d %s: %s", w.Issue, w.Title, w.Reason)
 	}
 }
 

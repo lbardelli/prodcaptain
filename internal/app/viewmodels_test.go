@@ -34,6 +34,7 @@ import (
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/guard"
+	"prodcaptain/internal/factory/milestone"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/gitx/gittest"
@@ -297,6 +298,46 @@ func (w *viewWorld) publishedRun(t *testing.T) string {
 	}
 	state := model.RunState{RunID: r.ID, WorkflowFile: filepath.Join(dir, stateio.SnapshotDir, filepath.FromSlash(r.WorkflowFile)),
 		WorkflowName: r.Workflow, CurrentStep: model.CurrentStep{Nested: &model.NestedStepState{StepID: "place"}}, Params: r.Params, Completed: true}
+	if err := stateio.WriteState(&state, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status = model.StatusCompleted }); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// milestoneRun creates a completed deliver-milestone run with auto-merge on
+// (#203): it delivered and merged three issues, and a fourth waits.
+func (w *viewWorld) milestoneRun(t *testing.T) string {
+	t.Helper()
+	bfHome := filepath.Join(w.vars["HOME"], ".prodcaptain")
+	a := &app{out: io.Discard, errOut: io.Discard, env: w.env(w.repo)}
+	spec, err := a.runSpec(bfHome, "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Prerequisites, spec.Version, spec.Commit = nil, "v0.0.0-fixture", ""
+	spec.Workflow = milestone.Workflow
+	spec.Params = map[string]string{"milestone": "v0.2", "auto_merge": "true"}
+	dir, r, err := runs.Create(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.ids["milestone"] = r.ID
+	merged := func(issue, pr int) milestone.Item {
+		return milestone.Item{Issue: issue, Title: fmt.Sprintf("Issue %d", issue), State: milestone.StateMerged, Child: fmt.Sprintf("child-%d", issue),
+			PR:   &milestone.PR{Number: pr, URL: fmt.Sprintf("https://github.com/example/sample/pull/%d", pr)},
+			Head: strings.Repeat("a", 40), Merge: &milestone.Merge{Head: strings.Repeat("a", 40), Commit: strings.Repeat("b", 40), By: "prodcaptain"}}
+	}
+	led := milestone.Ledger{V: 1, Repo: "example/sample", Milestone: milestone.Milestone{Number: 1, Title: "v0.2", URL: "https://github.com/example/sample/milestone/1"},
+		Items:   []milestone.Item{merged(4, 8), merged(6, 9), merged(7, 10)},
+		Waiting: []milestone.Waiting{{Issue: 4, Title: "Issue 4", Reason: "delivered by this run: pull request #8"}, {Issue: 11, Title: "Issue 11", Reason: "label release"}}}
+	if err := stateio.WriteJSONDurable(filepath.Join(dir, milestone.LedgerFile), led); err != nil {
+		t.Fatal(err)
+	}
+	state := model.RunState{RunID: r.ID, WorkflowFile: filepath.Join(dir, stateio.SnapshotDir, filepath.FromSlash(r.WorkflowFile)),
+		WorkflowName: r.Workflow, CurrentStep: model.CurrentStep{Nested: &model.NestedStepState{StepID: "release"}}, Params: r.Params, Completed: true}
 	if err := stateio.WriteState(&state, dir); err != nil {
 		t.Fatal(err)
 	}
@@ -689,6 +730,13 @@ func TestViewModelFixtures(t *testing.T) {
 	if err := os.RemoveAll(published); err != nil {
 		t.Fatal(err)
 	}
+	// A completed milestone run, with what it delivered (#203); its folder
+	// goes too.
+	delivered := w.milestoneRun(t)
+	record("status-milestone", w.repo, "status", w.ids["milestone"], "--graph")
+	if err := os.RemoveAll(delivered); err != nil {
+		t.Fatal(err)
+	}
 	record("runs", w.repo, "runs")
 	// Home on the content ProdCaptain ships, whose skills run-skill offers, with
 	// the issues and pull requests GitHub has: one citing a step of J1, a
@@ -790,6 +838,14 @@ func TestViewModelFixtures(t *testing.T) {
 	for _, kind := range []string{"issues", "prs", "milestones"} {
 		record("pick-"+kind, w.repo, "pick", kind)
 	}
+	// Without --json, each milestone shows its number, as issues and pull
+	// requests do: deliver-milestone takes it (#203). The --json output is
+	// pick-milestones.json, unchanged.
+	var text, textErr bytes.Buffer
+	run([]string{"pick", "milestones"}, &text, &textErr, w.env(w.repo))
+	if want := "#3 Stage 3: 4 open, 2 closed\n"; text.String() != want {
+		t.Errorf("pick milestones printed %q (stderr %q), want %q", text.String(), textErr.String(), want)
+	}
 	delete(w.vars, "PRODCAPTAIN_GH")
 	// Each picker reads exactly its endpoint's open items, every page in one
 	// paginated call, with no other argument.
@@ -797,7 +853,7 @@ func TestViewModelFixtures(t *testing.T) {
 	// extra one, fails.
 	calls := gh.Calls(t)
 	var wantCalls [][]string
-	for _, kind := range []string{"issues", "pulls", "milestones"} {
+	for _, kind := range []string{"issues", "pulls", "milestones", "milestones"} {
 		wantCalls = append(wantCalls, []string{"api", "--include", "--paginate", "repos/example/sample/" + kind + "?state=open&per_page=100"})
 	}
 	if len(calls) != len(wantCalls) {

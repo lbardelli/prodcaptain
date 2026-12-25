@@ -112,15 +112,9 @@ func (m *milestoneRun) issues(ctx context.Context) (steps.Result, error) {
 		}
 		return steps.Result{Outcome: steps.OK(), Captures: map[string]string{"ok": "false", "input": "", "issues": "0"}}, nil
 	}
-	number, err := m.number("milestone")
+	number, err := m.milestoneNumber(ctx)
 	if err != nil {
-		return none(err.Error())
-	}
-	if err := m.readMilestone(ctx, number); err != nil {
 		return none("the milestone can't be read: " + err.Error())
-	}
-	if err := m.save(); err != nil {
-		return steps.Result{}, err
 	}
 	open, err := m.openIssues(ctx, number)
 	if err != nil {

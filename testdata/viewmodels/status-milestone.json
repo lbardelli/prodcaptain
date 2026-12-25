@@ -1,0 +1,520 @@
+{
+  "v": 1,
+  "run_id": "run-milestone",
+  "result": {
+    "run_id": "run-milestone",
+    "workflow": "deliver-milestone",
+    "workflow_file": "workflows/deliver-milestone-v1.0.yaml",
+    "params": {
+      "auto_merge": "true",
+      "milestone": "v0.2"
+    },
+    "version": "v0.0.0-fixture",
+    "project": "sample",
+    "worktree": "/fixture/sample",
+    "created_at": "2026-01-01T00:00:00Z",
+    "dir": "/fixture/home/.prodcaptain/runs/sample/run-milestone",
+    "status": "completed",
+    "step": "release",
+    "actions": [
+      "rerun",
+      "delete"
+    ],
+    "pins": {
+      "roles": {
+        "challenger": {
+          "provider": "claude"
+        },
+        "designer": {
+          "provider": "claude"
+        },
+        "drafter": {
+          "provider": "claude"
+        },
+        "implementer": {
+          "provider": "claude"
+        },
+        "reviewer": {
+          "provider": "codex"
+        },
+        "verifier": {
+          "provider": "claude"
+        }
+      },
+      "budgets": {
+        "check_repair": 2,
+        "journey_turns": 200,
+        "milestone_issues": 100,
+        "quota_retries": 3,
+        "remediation": 2,
+        "research": 3
+      },
+      "profile_sha256": "<sha256>",
+      "clis": {
+        "claude": {
+          "path": "/fixture/bin/claude",
+          "version": "2.1.332",
+          "source": "path"
+        },
+        "codex": {
+          "path": "/fixture/bin/codex",
+          "version": "0.177.4",
+          "source": "path"
+        }
+      },
+      "accounts": {
+        "claude": [
+          {
+            "n": 1,
+            "billing": "subscription"
+          }
+        ],
+        "codex": [
+          {
+            "n": 1,
+            "billing": "subscription"
+          }
+        ]
+      },
+      "changes": []
+    },
+    "snapshot": {
+      "workflows/README.md": "436fd0b49b322024e6754e2964be44c21ecc111c7cdf30f5297a1f513b6a1c87",
+      "workflows/approve-contracts-v1.0.yaml": "cf8bf3e3958e3d58d78e7042bf1d414160a5e1a4791373a917df632320d69aae",
+      "workflows/architecture-design-v1.0.yaml": "5ba9165c909e7f84f11dc8c88b7f5573d43426eb297ae5739c6357cd499824ad",
+      "workflows/audit-tests-v1.0.yaml": "5e7f16414081572009ecb219191f6156c2cb9d3f95ed1d4e2671677ba18c0228",
+      "workflows/deliver-milestone-v1.0.yaml": "8c8075573ea6bd50a60389775e0e966d12453f6cc0f65e2bc59aa003064c5bc2",
+      "workflows/develop-issue-v1.0.yaml": "95f656f2e54ab4b1dbc063e7f0d1e977954d140172dcd160f9006b47e7d2bccd",
+      "workflows/doc-triage-v1.0.yaml": "af0a1c2cc67668349a70b9191e877a60efc218c69adfb3e76a2f0ed6ffa7d554",
+      "workflows/feature-intake-v1.0.yaml": "c798b5d1694e119498ec263405de0bce39f8b015e14096795c6bd06ac006711b",
+      "workflows/journey-builder-v1.0.yaml": "7185f726edace3a725fb3ca17a4e563f3230d9e9938e3782faf539783f800463",
+      "workflows/onboard-project-v1.0.yaml": "99c60b5b1fff468df6153f2458ee8d1442d647efbd719a3d39b2ca471235d32e",
+      "workflows/plan-to-issues-v1.0.yaml": "e6a3ca2fa68932847b14f7a402f6bf9a7a87d66330c610c6a7031ad0c1b77976",
+      "workflows/project-inception-v1.0.yaml": "6d7d022add50f03435c85386158fd02d71298e9e47825c69f5f24daa63838749",
+      "workflows/review-cycle-v1.0.yaml": "7795e78d7325a0ec0bd051369f5bfc8f51d7a0ac6d03d9e2ab91ff677e743cba",
+      "workflows/review-pr-v1.0.yaml": "48dff406fce35b221f6fbf11900b6f2668d0841adfa798eba6b3ea5b63d5850d",
+      "workflows/run-skill-v1.0.yaml": "67a61954e90c88a2d3dd24bec6b5a79f11b39e39d71ee70bdf6b8db7bb4eb2f0",
+      "workflows/save-contracts-v1.0.yaml": "28320c26ff888ad39e413b307deb357249f6ce726f97a5930f42dc62fab99c66",
+      "workflows/standard-design-v1.0.yaml": "ca385bd4003db8e4b277c65893a17526838b6aaf895be22e4b77e156d4028922"
+    },
+    "milestone": {
+      "milestone": {
+        "number": 1,
+        "title": "v0.2",
+        "url": "https://github.com/example/sample/milestone/1"
+      },
+      "issues": [
+        {
+          "issue": 4,
+          "title": "Issue 4",
+          "state": "merged",
+          "child": "child-4",
+          "pr": {
+            "number": 8,
+            "url": "https://github.com/example/sample/pull/8"
+          },
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "merge": {
+            "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "by": "prodcaptain"
+          },
+          "quota_waits": 0,
+          "resumed": 0
+        },
+        {
+          "issue": 6,
+          "title": "Issue 6",
+          "state": "merged",
+          "child": "child-6",
+          "pr": {
+            "number": 9,
+            "url": "https://github.com/example/sample/pull/9"
+          },
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "merge": {
+            "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "by": "prodcaptain"
+          },
+          "quota_waits": 0,
+          "resumed": 0
+        },
+        {
+          "issue": 7,
+          "title": "Issue 7",
+          "state": "merged",
+          "child": "child-7",
+          "pr": {
+            "number": 10,
+            "url": "https://github.com/example/sample/pull/10"
+          },
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "merge": {
+            "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "by": "prodcaptain"
+          },
+          "quota_waits": 0,
+          "resumed": 0
+        }
+      ],
+      "waiting": [
+        {
+          "issue": 11,
+          "title": "Issue 11",
+          "reason": "label release"
+        }
+      ],
+      "warnings": []
+    },
+    "allowed": [
+      {
+        "id": "rerun",
+        "argv": [
+          "rerun",
+          "run-milestone"
+        ]
+      },
+      {
+        "id": "delete",
+        "argv": [
+          "delete",
+          "run-milestone"
+        ]
+      }
+    ],
+    "graph": {
+      "nodes": [
+        {
+          "id": "claim",
+          "step": "claim",
+          "kind": "builtin",
+          "label": "claim",
+          "state": "done",
+          "badges": [
+            "claim.take"
+          ],
+          "actions": [],
+          "number": 1,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "preflight",
+          "step": "preflight",
+          "kind": "builtin",
+          "label": "preflight",
+          "state": "done",
+          "badges": [
+            "preflight.run"
+          ],
+          "actions": [],
+          "number": 2,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "pins",
+          "step": "pins",
+          "kind": "builtin",
+          "label": "pins",
+          "state": "done",
+          "badges": [
+            "pin.verify"
+          ],
+          "actions": [],
+          "number": 3,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "awake",
+          "step": "awake",
+          "kind": "builtin",
+          "label": "awake",
+          "state": "done",
+          "badges": [
+            "milestone.awake"
+          ],
+          "actions": [],
+          "number": 4,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "report-issues",
+          "step": "report-issues",
+          "kind": "builtin",
+          "label": "report-issues",
+          "state": "done",
+          "badges": [
+            "milestone.issues"
+          ],
+          "actions": [],
+          "number": 5,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "report-prompt",
+          "step": "report-prompt",
+          "kind": "builtin",
+          "label": "report-prompt",
+          "state": "done",
+          "badges": [
+            "prompt.compose"
+          ],
+          "actions": [],
+          "number": 6,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "report",
+          "step": "report",
+          "kind": "agent",
+          "label": "report",
+          "state": "done",
+          "role": "drafter",
+          "agent": {
+            "role": "drafter",
+            "provider": "claude",
+            "account": 1
+          },
+          "badges": [
+            "read-only"
+          ],
+          "actions": [],
+          "number": 7,
+          "card": {
+            "who": "Drafter · claude",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "An ended run can't go back to a step. Re-run it instead."
+          }
+        },
+        {
+          "id": "report-check",
+          "step": "report-check",
+          "kind": "builtin",
+          "label": "report-check",
+          "state": "done",
+          "badges": [
+            "milestone.report"
+          ],
+          "actions": [],
+          "number": 8,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "issues",
+          "step": "issues",
+          "kind": "loop",
+          "label": "issues",
+          "state": "done",
+          "badges": [],
+          "actions": [],
+          "card": {
+            "status": "✓ Done",
+            "tone": "done",
+            "group": "issues loop"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "issues/next",
+          "step": "next",
+          "parent": "issues",
+          "kind": "builtin",
+          "label": "next",
+          "state": "skipped",
+          "badges": [
+            "milestone.next"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "issues/deliver",
+          "step": "deliver",
+          "parent": "issues",
+          "kind": "builtin",
+          "label": "deliver",
+          "state": "skipped",
+          "badges": [
+            "milestone.deliver"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "issues/merge",
+          "step": "merge",
+          "parent": "issues",
+          "kind": "builtin",
+          "label": "merge",
+          "state": "skipped",
+          "badges": [
+            "milestone.merge"
+          ],
+          "actions": [],
+          "card": {
+            "who": "ProdCaptain",
+            "status": "Skipped",
+            "tone": "skipped"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "release",
+          "step": "release",
+          "kind": "builtin",
+          "label": "release",
+          "state": "done",
+          "badges": [
+            "claim.release"
+          ],
+          "actions": [],
+          "number": 9,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        }
+      ],
+      "edges": [
+        {
+          "from": "claim",
+          "to": "preflight"
+        },
+        {
+          "from": "preflight",
+          "to": "pins"
+        },
+        {
+          "from": "pins",
+          "to": "awake"
+        },
+        {
+          "from": "awake",
+          "to": "report-issues"
+        },
+        {
+          "from": "report-issues",
+          "to": "report-prompt"
+        },
+        {
+          "from": "report-prompt",
+          "to": "report"
+        },
+        {
+          "from": "report",
+          "to": "report-check"
+        },
+        {
+          "from": "report-check",
+          "to": "issues"
+        },
+        {
+          "from": "issues/next",
+          "to": "issues/deliver"
+        },
+        {
+          "from": "issues/deliver",
+          "to": "issues/merge"
+        },
+        {
+          "from": "issues",
+          "to": "release"
+        }
+      ]
+    },
+    "variables": [],
+    "title": "Deliver milestone",
+    "display_status": "completed",
+    "next_step": {
+      "headline": "Done. 3 issues delivered, 3 merged",
+      "line": "1 issue waits: each one's line says why. Nothing is left for you to do.",
+      "tone": "done",
+      "main": {
+        "id": "output",
+        "label": "Open output",
+        "short": "Output"
+      }
+    },
+    "unavailable": {
+      "abandon": "The run has already ended.",
+      "resume": "An ended run can't resume. Re-run it instead.",
+      "stop": "The run has ended: there is nothing to stop."
+    },
+    "has_output": true
+  }
+}
