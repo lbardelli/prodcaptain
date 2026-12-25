@@ -44,7 +44,7 @@ Before the profile existed, each skill asked for these values, and the design st
 
 ## 2. How the project was designed
 
-These steps ran once, in this order, from 2026-12-14, before the first issue. They are the record of how the project started, not a next step: their outputs are committed, and the issues they produced are being delivered through section 3. To change the design now, see section 4.
+These steps ran from 2026-12-14, before the first issue. Steps 6 to 8 ran in the order D1 gives, and steps 4 and 5 ran again for the `install-cli` design, D10 ([Release 1 plan, Decisions](plans/2026-12-14-prodcaptain-release-1.md#decisions)). They are the record of how the project started, not a next step: their outputs are committed, and the issues they produced are being delivered through section 3. To change the design now, see section 4.
 
 | # | Skill | What it produced |
 | --- | --- | --- |
