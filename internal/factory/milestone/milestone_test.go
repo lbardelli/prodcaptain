@@ -757,37 +757,58 @@ func TestChildEdgeStates(t *testing.T) {
 		}
 	})
 
-	t.Run("a child with no run folder stops the run", func(t *testing.T) {
-		f := newFixture(t, "", nil)
-		f.gh.On(t, "api --include repos/o/r/issues/12", ok(`{"number": 12, "state": "open"}`))
-		f.setLedger(t, Ledger{V: 1, Repo: "o/r", Milestone: Milestone{Number: 6}, Items: []Item{{Issue: 12, Title: "Issue 12", State: StateDelivering, Child: "child-12"}}})
-		res, err := f.deliver(t, context.Background())
-		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "child-12, which delivers #12, has no run folder") {
-			t.Fatalf("deliver = %+v, %v; want failed, child-12's folder gone", res.Outcome, err)
+	// Its own run's resume can't go on: the next action ends it, and a rerun,
+	// whose ledger starts empty, picks again each issue still open, so with
+	// auto-merge off it first says what to do with the pull requests left at
+	// readiness.
+	for _, autoMerge := range []string{"false", "true"} {
+		ready := ""
+		if autoMerge == "false" {
+			ready = readyNext
 		}
-		// Its own run's resume can't go on: the next action ends it.
-		if want := "end the run with `prodcaptain abandon m-1`, then run it again with `prodcaptain rerun m-1`, which delivers #12 with a new run"; res.Outcome.Next != want {
-			t.Errorf("next = %q, want %q", res.Outcome.Next, want)
-		}
-		if it := f.ledger(t).Items[0]; it.State != StateDelivering || it.Child != "child-12" || f.children.count() != 0 {
-			t.Errorf("ledger item = %+v after %d drives, want still delivering by child-12, not driven", it, f.children.count())
-		}
-	})
+		t.Run("a child with no run folder stops the run, auto_merge="+autoMerge, func(t *testing.T) {
+			f := newFixture(t, "", nil)
+			f.autoMerge(t, autoMerge)
+			f.gh.On(t, "api --include repos/o/r/issues/12", ok(`{"number": 12, "state": "open"}`))
+			f.setLedger(t, Ledger{V: 1, Repo: "o/r", Milestone: Milestone{Number: 6}, Items: []Item{{Issue: 12, Title: "Issue 12", State: StateDelivering, Child: "child-12"}}})
+			res, err := f.deliver(t, context.Background())
+			if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "child-12, which delivers #12, has no run folder") {
+				t.Fatalf("deliver = %+v, %v; want failed, child-12's folder gone", res.Outcome, err)
+			}
+			if want := ready + "end the run with `prodcaptain abandon m-1`, then run it again with `prodcaptain rerun m-1`, which delivers #12 with a new run"; res.Outcome.Next != want {
+				t.Errorf("next = %q, want %q", res.Outcome.Next, want)
+			}
+			if it := f.ledger(t).Items[0]; it.State != StateDelivering || it.Child != "child-12" || f.children.count() != 0 {
+				t.Errorf("ledger item = %+v after %d drives, want still delivering by child-12, not driven", it, f.children.count())
+			}
+		})
 
-	t.Run("a child completed with no readiness stops the run", func(t *testing.T) {
-		f := newFixture(t, "", nil)
-		f.delivering(t, runs.Info{Status: runs.Completed})
-		res, err := f.deliver(t, context.Background())
-		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "completed with no pull request at readiness") {
-			t.Fatalf("deliver = %+v, %v; want failed, no readiness", res.Outcome, err)
-		}
-		if want := "see what child-12 left with `prodcaptain status child-12`; deliver #12 by hand and close it; then end the run with `prodcaptain abandon m-1`, then run it again with `prodcaptain rerun m-1`, which no longer picks #12"; res.Outcome.Next != want {
-			t.Errorf("next = %q, want %q", res.Outcome.Next, want)
-		}
-		if it := f.ledger(t).Items[0]; it.State != StateDelivering || it.PR != nil || f.children.count() != 0 {
-			t.Errorf("ledger item = %+v after %d drives, want still delivering, with no pull request, not driven", it, f.children.count())
-		}
-	})
+		t.Run("a child completed with no readiness stops the run, auto_merge="+autoMerge, func(t *testing.T) {
+			f := newFixture(t, "", nil)
+			f.autoMerge(t, autoMerge)
+			f.delivering(t, runs.Info{Status: runs.Completed})
+			res, err := f.deliver(t, context.Background())
+			if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "completed with no pull request at readiness") {
+				t.Fatalf("deliver = %+v, %v; want failed, no readiness", res.Outcome, err)
+			}
+			if want := "see what child-12 left with `prodcaptain status child-12`; deliver #12 by hand and close it; " + ready + "then end the run with `prodcaptain abandon m-1`, then run it again with `prodcaptain rerun m-1`, which no longer picks #12"; res.Outcome.Next != want {
+				t.Errorf("next = %q, want %q", res.Outcome.Next, want)
+			}
+			if it := f.ledger(t).Items[0]; it.State != StateDelivering || it.PR != nil || f.children.count() != 0 {
+				t.Errorf("ledger item = %+v after %d drives, want still delivering, with no pull request, not driven", it, f.children.count())
+			}
+		})
+	}
+}
+
+// readyNext is what m-1's next action, with auto-merge off, says first about
+// the pull requests it left at readiness, before a new milestone run.
+const readyNext = "merge the pull requests this run left at readiness, which milestone.json in its run folder lists, or close the issue of each one you don't merge, which a new run would deliver again; "
+
+// autoMerge makes f's run m-1 one started with auto_merge=value.
+func (f *fixture) autoMerge(t *testing.T, value string) {
+	t.Helper()
+	writeRun(t, f.dir, runs.Run{ID: "m-1", Workflow: "deliver-milestone", Project: "demo", Worktree: f.worktree, Params: map[string]string{"milestone": "6", "auto_merge": value}})
 }
 
 // childNext is the next action of the milestone run m-1 that child-12, which
@@ -960,12 +981,12 @@ func TestIssueBudget(t *testing.T) {
 	// auto-merge off, it would deliver again the issues whose pull requests
 	// are still open.
 	for autoMerge, want := range map[string]string{
-		"false": "end this run with `prodcaptain abandon m-1`; merge or close the pull requests it delivered, which milestone.json in its run folder lists; then deliver the rest with a new run: `prodcaptain run deliver-milestone milestone=6`",
+		"false": "end this run with `prodcaptain abandon m-1`; " + readyNext + "then deliver the rest with a new run: `prodcaptain run deliver-milestone milestone=6`",
 		"true":  "end this run with `prodcaptain abandon m-1`; then deliver the rest with a new run: `prodcaptain run deliver-milestone milestone=6`",
 	} {
 		t.Run("eligible issues left, auto_merge="+autoMerge, func(t *testing.T) {
 			f := newFixture(t, "", map[string]int{"milestone_issues": 2})
-			writeRun(t, f.dir, runs.Run{ID: "m-1", Workflow: "deliver-milestone", Project: "demo", Worktree: f.worktree, Params: map[string]string{"milestone": "6", "auto_merge": autoMerge}})
+			f.autoMerge(t, autoMerge)
 			f.setLedger(t, delivered)
 			f.milestone(t, page(openIssue(2, ""), openIssue(7, ""), openIssue(8, "")))
 			res, err := f.call(t, context.Background(), NextName, map[string]string{"milestone": "6"})

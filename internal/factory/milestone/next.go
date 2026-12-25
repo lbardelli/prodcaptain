@@ -359,13 +359,23 @@ func Blockers(body, repo string) []Blocker {
 
 // exhaustedNext is the next action of a run that spent its
 // budgets.milestone_issues: a new run delivers the issues left, once this
-// one, which holds the worktree, has ended. With auto-merge off, the pull
-// requests this run delivered are merged or closed first, or the new run,
-// whose ledger starts empty, delivers their issues again.
+// one, which holds the worktree, has ended, and once readyNext is done.
 func (m *milestoneRun) exhaustedNext(number int) string {
-	next := "end this run with `prodcaptain abandon " + m.in.RunID() + "`; "
-	if m.run.Params["auto_merge"] != "true" {
-		next += "merge or close the pull requests it delivered, which " + LedgerFile + " in its run folder lists; "
+	return "end this run with `prodcaptain abandon " + m.in.RunID() + "`; " + m.readyNext() +
+		"then deliver the rest with a new run: `prodcaptain run deliver-milestone milestone=" + strconv.Itoa(number) + "`"
+}
+
+// readyNext is what a next action that starts a new milestone run says first
+// about the pull requests this run left at readiness, ending in "; ". A new
+// run's ledger starts empty, and it picks again each issue still open. With
+// auto-merge off, merging a pull request closes its issue; an issue whose
+// pull request is only closed stays open, and its new child stops on the
+// closed pull request of its branch. With auto-merge on, this run merged each
+// pull request it left at readiness, and readyNext is empty.
+func (m *milestoneRun) readyNext() string {
+	if m.run.Params["auto_merge"] == "true" {
+		return ""
 	}
-	return next + "then deliver the rest with a new run: `prodcaptain run deliver-milestone milestone=" + strconv.Itoa(number) + "`"
+	return "merge the pull requests this run left at readiness, which " + LedgerFile +
+		" in its run folder lists, or close the issue of each one you don't merge, which a new run would deliver again; "
 }

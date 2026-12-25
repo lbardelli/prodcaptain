@@ -143,7 +143,7 @@ func (m *milestoneRun) child(it *Item) (string, error) {
 			// This run can't go on without it: a new one delivers #N again.
 			return "", &refusal{
 				reason: fmt.Sprintf("the run %s, which delivers #%d, has no run folder: %v", it.Child, it.Issue, err),
-				next:   m.in.AbandonThenRerun() + ", which delivers #" + strconv.Itoa(it.Issue) + " with a new run",
+				next:   m.readyNext() + m.in.AbandonThenRerun() + ", which delivers #" + strconv.Itoa(it.Issue) + " with a new run",
 			}
 		}
 		return dir, claim.Lend(gitDir, m.in.RunID(), it.Child)
@@ -268,8 +268,8 @@ func (m *milestoneRun) completed(ctx context.Context, it *Item, dir string) (ste
 		// folder: only a new milestone run goes on, once #N is closed.
 		return steps.Result{}, &refusal{
 			reason: fmt.Sprintf("the run %s, which delivers #%d, completed with no pull request at readiness: %v", it.Child, it.Issue, err),
-			next: fmt.Sprintf("see what %s left with `prodcaptain status %s`; deliver #%d by hand and close it; then %s, which no longer picks #%d",
-				it.Child, it.Child, it.Issue, m.in.AbandonThenRerun(), it.Issue),
+			next: fmt.Sprintf("see what %s left with `prodcaptain status %s`; deliver #%d by hand and close it; %sthen %s, which no longer picks #%d",
+				it.Child, it.Child, it.Issue, m.readyNext(), m.in.AbandonThenRerun(), it.Issue),
 		}
 	}
 	it.PR, it.Head = &PR{Number: ready.PR.Number, URL: ready.PR.URL}, *ready.HeadSHA
