@@ -912,7 +912,7 @@ ProdCaptain/
 │   ├── accounts/           account registry, sign-in status, quota.json, rotation, path guard
 │   ├── install/            install-cli
 │   ├── steps/              built-in registry types only; versioned names
-│   ├── factory/            each registers its own built-ins: checks/ claim/ contract/ deliver/ design/ fetch/ form/ guard/ handoff/ inception/ intake/ milestone/ onboarding/ prompt/ publish/ review/ sandbox/ secretscan/ selection/ testaudit/; acceptance/ (Stage 7)
+│   ├── factory/            each of these registers its own built-ins: checks/ claim/ contract/ deliver/ design/ fetch/ form/ guard/ handoff/ inception/ intake/ milestone/ onboarding/ prompt/ publish/ review/; these register none: sandbox/ secretscan/ selection/ testaudit/; acceptance/ (Stage 7)
 │   ├── profile/            profiles, user settings, merge and pins, format version and import
 │   ├── schema/             JSON Schema subset validator + per-schema rules
 │   ├── journeys/           journeys draft model, IDs, rendering, graph model
