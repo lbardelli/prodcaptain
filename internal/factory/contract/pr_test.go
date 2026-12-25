@@ -294,6 +294,35 @@ func TestMergeWithNothingToApprove(t *testing.T) {
 	}
 }
 
+// R5-1 (J3b.4, J3b.7): contract.merge never merges, without approval, a
+// pull request whose merge, read again at merge time, changes a contract
+// document: here main is rewritten to before the commit the pull request
+// was branched from, so its changes now include that commit's edit of the
+// architecture.
+func TestMergeWithNothingToApproveNowChanges(t *testing.T) {
+	t.Parallel()
+	x := &prFixture{fixture: setup(t, false), gh: ghtest.New(t)}
+	x.c.Env = append(x.c.Env, x.gh.Env())
+	x.write(t, arch, "architecture on main\n")
+	gittest.Git(t, x.worktree, "commit", "-q", "-am", "main edits the architecture")
+	gittest.Git(t, x.worktree, "push", "-q", "origin", "main")
+	x.head = x.pushPR(t, map[string]string{"src.go": "code\n"})
+	x.view(t, "OPEN", x.head)
+	if res := x.manifest(t); res.Outcome.Status != steps.StatusOK || res.Captures["manifest"] != "" {
+		t.Fatalf("manifest = %+v; want ok, with nothing to approve", res)
+	}
+
+	gittest.Git(t, x.worktree, "push", "-q", "-f", "origin", "main^:main")
+	x.views(t, 2, "OPEN", x.head) // contract.merge's read, and the merge's check
+	says(t, "a merge that now changes a contract document", x.run(t, MergeName), steps.StatusFailed, "now changes the contract documents "+arch, "pr=7")
+	if n := strings.Count(fmt.Sprint(x.gh.Calls(t)), "/merge"); n != 0 {
+		t.Errorf("%d merges requested, want none", n)
+	}
+	if _, ok, err := ReadMerged(x.runDir); err != nil || ok {
+		t.Errorf("a merge record was written (%v, %v); want none", ok, err)
+	}
+}
+
 // J3b.7: a pull request that doesn't merge cleanly blocks the run, with
 // resolving its conflicts as the next action; one that changes no contract
 // document has nothing to approve, and without the head its readiness
