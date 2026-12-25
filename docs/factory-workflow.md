@@ -17,9 +17,9 @@ For the skills themselves, see the [skill catalog](../../oldfactory/skills/READM
 
 ## 1. Before you start
 
-Nothing needs installing: the skills are already linked into `~/.claude/skills/` and `~/.codex/skills/`, pointing at `~/projects/oldfactory/skills/`. To get newer skills, run `git pull` in that folder.
+The skills need no install: they are already linked into `~/.claude/skills/` and `~/.codex/skills/`, pointing at `~/projects/oldfactory/skills/`. To get newer skills, run `git pull` in that folder.
 
-You only need these signed in:
+These must be signed in:
 
 - `gh`, with the `project` scope (`gh auth status`);
 - Claude Code (`claude auth status`);
@@ -29,7 +29,7 @@ The skills take what they need from the OldFactory-format profile `~/.factory/pr
 
 - the repository, `lbardelli/ProdCaptain`, and the base branch, `main`;
 - the documents in the table below;
-- the six required checks: `deps`, `go-vet`, `go-test`, `govulncheck`, `leak-check` and `vscode-test`. The secret scan runs as well.
+- the six required checks: `deps`, `go-vet`, `go-test`, `govulncheck`, `leak-check` and `vscode-test`. The secret scan runs as well. The checks need the toolchain in [README, Developer setup](../README.md#developer-setup).
 
 Before the profile existed, each skill asked for these values, and the design steps of section 2 were answered by hand with the paths below. If the profile is missing, the skills ask again; give the same answers.
 
