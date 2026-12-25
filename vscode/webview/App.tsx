@@ -16,7 +16,7 @@ import { ActionOutcomes, Drafts, FileResult, Files, PickerList, Pickers, Send } 
 import { useNarrow } from './narrow';
 
 /** What the screen draws: the latest snapshot, or why the latest read failed. */
-type Shown = { route: Route; envelope: Envelope; connection?: Connection; folders?: string[]; navigation?: number; open?: boolean } | { route: Route; failure: string };
+type Shown = { route: Route; envelope: Envelope; connection?: Connection; folders?: string[]; navigation?: number } | { route: Route; failure: string };
 
 /** The panel's host: messages to the shim beyond actions. */
 export interface Host {
@@ -83,12 +83,8 @@ export function App({ api }: { api: VsCodeApi }) {
       const m = e.data;
       switch (m.type) {
         case 'snapshot': {
-          const open = m.route.form !== undefined && (m.navigation === undefined || m.navigation !== opened.current);
-          if (open && m.navigation !== undefined) {
-            opened.current = m.navigation;
-          }
           keep(m.route);
-          setSnapshot({ route: m.route, envelope: m.envelope, connection: m.connection, folders: m.folders, navigation: m.navigation, open });
+          setSnapshot({ route: m.route, envelope: m.envelope, connection: m.connection, folders: m.folders, navigation: m.navigation });
           break;
         }
         case 'snapshot-failed':
@@ -216,7 +212,11 @@ export function App({ api }: { api: VsCodeApi }) {
                   connection={snapshot.connection}
                   folders={snapshot.folders}
                   navigation={snapshot.navigation}
-                  open={snapshot.open}
+                  opened={opened.current}
+                  onOpened={(n) => {
+                    opened.current = n;
+                    keep();
+                  }}
                   send={send}
                   host={host}
                   narrow={narrow}
@@ -256,7 +256,18 @@ function Failure({ route, text, host }: { route: Route; text: string; host: Host
   );
 }
 
-function Screen(props: { route: Route; envelope: Envelope; connection?: Connection; folders?: string[]; navigation?: number; open?: boolean; send: Send; host: Host; narrow: boolean }) {
+function Screen(props: {
+  route: Route;
+  envelope: Envelope;
+  connection?: Connection;
+  folders?: string[];
+  navigation?: number;
+  opened?: number;
+  onOpened: (navigation: number) => void;
+  send: Send;
+  host: Host;
+  narrow: boolean;
+}) {
   const { route, envelope, send, host, narrow } = props;
   if (envelope.error) {
     return <Failure route={route} text={errorText(envelope)} host={host} />;
@@ -274,7 +285,22 @@ function Screen(props: { route: Route; envelope: Envelope; connection?: Connecti
       // navigation that asks for it, and not on a refresh or a reload of
       // the same one.
       const form = route.form ? `${route.form}:${props.navigation ?? 0}` : '';
-      return <Run key={`${view.run_id}:${form}`} view={view} send={send} host={host} narrow={narrow} form={props.open ? route.form : undefined} />;
+      // The navigation counts as opened once a Run screen is built on its
+      // form, not when its snapshot comes: one that failed, or that a later
+      // snapshot replaced before it was drawn, leaves the form to open.
+      const { navigation } = props;
+      const open = route.form !== undefined && (navigation === undefined || navigation !== props.opened);
+      return (
+        <Run
+          key={`${view.run_id}:${form}`}
+          view={view}
+          send={send}
+          host={host}
+          narrow={narrow}
+          form={open ? route.form : undefined}
+          onOpened={navigation === undefined ? undefined : () => props.onOpened(navigation)}
+        />
+      );
     }
     case 'journeys': {
       if (route.runId !== undefined) {

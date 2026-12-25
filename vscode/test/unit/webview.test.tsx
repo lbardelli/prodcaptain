@@ -1764,6 +1764,31 @@ describe('webview', function () {
       assert.equal(field(reloaded, '.add-check-form', 0, 'check-id').value, 'unit');
     });
 
+    it("opens the sidebar's form once its run is drawn: not used up by a failed read, nor by a snapshot replaced before it was drawn (R4-1)", () => {
+      const route = { screen: 'run', runId: 'run-blocked', form: 'add_check' } as Route;
+      const good = fixture('status-blocked');
+      (good.result as RunView).next_step.main = addCheck('run-blocked');
+      const failed = { v: 1, error: { kind: 'internal', message: 'prodcaptain could not read the run' } } as Envelope;
+      const m = mount();
+      deliver({ type: 'snapshot', route, envelope: failed, navigation: 7 });
+      assert.equal(m.container.querySelector('.add-check-form') === null, true);
+      deliver({ type: 'snapshot', route, envelope: good, navigation: 7 });
+      assert.equal(field(m, '.add-check-form', 0, 'check-id').value, 'unit');
+      // The navigation is used up once drawn: cancelled, a refresh leaves it closed.
+      click(m.container.querySelector('.add-check-form button.keep')!);
+      deliver({ type: 'snapshot', route, envelope: good, navigation: 7 });
+      assert.equal(m.container.querySelector('.add-check-form') === null, true);
+
+      // The navigation's read and a refresh both come before React draws.
+      const n = mount();
+      act(() => {
+        for (let i = 0; i < 2; i++) {
+          dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: { type: 'snapshot', route, envelope: good, navigation: 8 } }));
+        }
+      });
+      assert.equal(field(n, '.add-check-form', 0, 'check-id').value, 'unit');
+    });
+
     it("shows Add a check beside the review on Home's row of a run blocked on both (R1-4)", () => {
       const envelope = fixture('home');
       const view = envelope.result as HomeView;

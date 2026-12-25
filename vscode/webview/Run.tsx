@@ -23,7 +23,22 @@ const TAB_LABELS: Record<Tab, string> = { steps: 'Steps', step: 'This step', out
 /** The places a main action opens on this screen, and the tab each is on. */
 const PLACES: Record<string, Tab> = { review: 'step', question: 'step', output: 'output' };
 
-export function Run({ view, send: post, host, narrow, form }: { view: RunView; send: Send; host: Host; narrow: boolean; form?: 'add_check' }) {
+export function Run({
+  view,
+  send: post,
+  host,
+  narrow,
+  form,
+  onOpened,
+}: {
+  view: RunView;
+  send: Send;
+  host: Host;
+  narrow: boolean;
+  form?: 'add_check';
+  /** Called once the screen is built on its route's form, so no reload opens it again. */
+  onOpened?: () => void;
+}) {
   // The step the operator picked: none yet (undefined), a step, or none
   // once they unpicked one (null). Until then it is the step the run is at.
   const [picked, setPicked] = useState<string | null>();
@@ -32,6 +47,12 @@ export function Run({ view, send: post, host, narrow, form }: { view: RunView; s
   // Add a check's form, once its button is pressed, or from the start when
   // the route asks for it, as the sidebar's Add a check does (J1.4, issue 198).
   const [adding, setAdding] = useState<MainAction | undefined>(() => (form === 'add_check' ? addCheckOf(view) : undefined));
+  // Only when the screen is built: form is read then, as adding is.
+  useEffect(() => {
+    if (form !== undefined) {
+      onOpened?.();
+    }
+  }, []);
   const current = currentStep(view);
   const selected = picked === undefined ? current : (picked ?? undefined);
   const node = view.graph.nodes.find((n) => n.id === selected);
