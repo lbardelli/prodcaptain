@@ -593,8 +593,8 @@ func TestMilestoneQuotaWait(t *testing.T) {
 			t.Errorf("status lacks %q:\n%s", want, out.String())
 		}
 	}
-	if strings.Contains(out.String(), "why: the run waits for the account's usage limit to reset, until "+at+"; then it resumes c23") {
-		t.Errorf("status says the merged #23 waits:\n%s", out.String())
+	if o := outputOf(m).milestone; o == nil || o.Issues[0].Issue != 23 || strings.Contains(o.Issues[0].Reason, "usage limit") {
+		t.Errorf("milestone output %+v; want the merged #23 with no wait in its reason", o)
 	}
 
 	c, err := runs.Status(childDir)
@@ -614,8 +614,10 @@ func TestMilestoneQuotaWait(t *testing.T) {
 	if !strings.Contains(next, "until "+at) || cn.Main != nil || g.NextStep.Main != nil {
 		t.Errorf("child's next %q, main %+v, %+v; want the reset time and no main action", next, cn.Main, g.NextStep.Main)
 	}
-	if got := rowOf(c, cf).DisplayStatus; got != displayRunning || g.DisplayStatus != displayRunning {
-		t.Errorf("child shows as %q and %q, want running: the milestone run resumes it, not you", got, g.DisplayStatus)
+	if row := rowOf(c, cf); row.DisplayStatus != displayRunning || g.DisplayStatus != displayRunning {
+		t.Errorf("child shows as %q and %q, want running: the milestone run resumes it, not you", row.DisplayStatus, g.DisplayStatus)
+	} else if row.Inline != "" {
+		t.Errorf("child's row offers %q inline: its own Stop stops it, not the wait, and leaves it to be resumed by hand", row.Inline)
 	}
 	if c.Park.Next != "after 2026-12-25 18:06 WET, run prodcaptain resume c24" {
 		t.Errorf("the screen changed the child's own park: %q", c.Park.Next)

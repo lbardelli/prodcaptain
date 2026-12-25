@@ -937,7 +937,10 @@ func rowOf(info runs.Info, f runFacts) runRow {
 		Open: "Open", Actions: runActions(info)}
 	switch r.DisplayStatus {
 	case displayRunning:
-		if slices.Contains(info.Actions, runs.ActionStop) {
+		// A run a milestone run waits on shows no Stop of its own: that
+		// Stop would stop it, not the wait, and leave it to be resumed by
+		// hand. The milestone run's Stop ends the wait.
+		if f.waitedBy == "" && slices.Contains(info.Actions, runs.ActionStop) {
 			r.Inline = runs.ActionStop
 		}
 	case displayStopped, displayFailed:
