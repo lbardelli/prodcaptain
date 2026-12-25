@@ -15,6 +15,7 @@ import (
 
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/factory/secretscan"
+	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
 )
 
@@ -26,12 +27,13 @@ const (
 
 var registerOnce sync.Once
 
-// Register adds checks.run and checks.require to the step registry, on the
+// Register adds checks.run, checks.require and checks.confirm to the step registry, on the
 // process's own environment. It is safe to call more than once.
 func Register() {
 	registerOnce.Do(func() {
 		steps.Register(RunName, Runner{}.Run)
 		steps.Register(RequireName, Runner{}.Require)
+		steps.Register(ConfirmName, Runner{}.Confirm)
 	})
 }
 
@@ -80,6 +82,15 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 	p, list, err := project(home, in.RunDir)
 	if err != nil {
 		return steps.Result{}, err
+	}
+	docs, err := documentsOnly(in)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if docs {
+		// Only the secret scan: the commit holds documents, and a new
+		// project's checks can't pass before its code exists (#198).
+		list = nil
 	}
 	specs := map[string]sandbox.Spec{}
 	for _, c := range list {
@@ -163,6 +174,32 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 			"next":       strings.Join(nexts, "; "),
 		},
 	}, nil
+}
+
+// DocumentsWorkflow is the one workflow whose checks.run and checks.require
+// take with.documents (#198): save-contracts, whose commit holds only the
+// documents a setup run recorded.
+const DocumentsWorkflow = "save-contracts"
+
+// documentsOnly reads with.documents: "true" runs and requires the secret
+// scan alone, and only a run of DocumentsWorkflow may ask for it, so no other
+// workflow can leave out a required check.
+func documentsOnly(in steps.Input) (bool, error) {
+	switch in.With["documents"] {
+	case "", "false":
+		return false, nil
+	case "true":
+	default:
+		return false, fmt.Errorf("with.documents must be true or false, not %q", in.With["documents"])
+	}
+	run, err := runs.ReadRun(in.RunDir)
+	if err != nil {
+		return false, fmt.Errorf("read the run: %w", err)
+	}
+	if run.Workflow != DocumentsWorkflow {
+		return false, fmt.Errorf("with.documents is only for %s, whose commit holds only a setup run's documents: a %s run must pass every required check", DocumentsWorkflow, run.Workflow)
+	}
+	return true, nil
 }
 
 // scanSecrets runs the reserved secret scan on tree and records it in dir. Its
@@ -259,9 +296,13 @@ func (r Runner) Require(ctx context.Context, in steps.Input) (steps.Result, erro
 	if err != nil {
 		return steps.Result{}, err
 	}
+	docs, err := documentsOnly(in)
+	if err != nil {
+		return steps.Result{}, err
+	}
 	var ids []string
 	for _, c := range list {
-		if c.Required {
+		if c.Required && !docs {
 			ids = append(ids, c.ID)
 		}
 	}
@@ -275,7 +316,7 @@ func (r Runner) Require(ctx context.Context, in steps.Input) (steps.Result, erro
 	}
 	if len(ids) == 0 {
 		return steps.Result{Outcome: steps.Failed("no check is required, and a missing check is never a pass",
-			"mark at least one check required in "+p.Path+", then "+in.AbandonThenRerun())}, nil
+			"add one with `prodcaptain profile add-check <id> --command=<command>`, or mark one required in "+p.Path+", then "+in.AbandonThenRerun())}, nil
 	}
 	_, tree, err := candidate(ctx, in.ProjectRoot)
 	if err != nil {

@@ -883,6 +883,11 @@ func TestPromptComposeShowsTheHandoffSchemaInEveryShippedStep(t *testing.T) {
 					if strings.Contains(text, "schemas/handoff.json") {
 						t.Error("the prompt names schemas/handoff.json, a file of ProdCaptain's repository, not of the worktree")
 					}
+					// Only the operator adds a check to a profile (#198): no
+					// agent is told of the command, as of approve and answer.
+					if strings.Contains(text, "add-check") {
+						t.Error("the prompt names add-check, which only the operator runs")
+					}
 					if s.With["class"] != ClassReadOnly && !strings.Contains(text, " handoff validate "+handoff.Rel(filepath.Base(in.RunDir))+" --run ") {
 						t.Error("the prompt doesn't give the handoff check command")
 					}

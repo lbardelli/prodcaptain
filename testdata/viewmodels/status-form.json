@@ -97,19 +97,19 @@
       "changes": []
     },
     "snapshot": {
-      "workflows/README.md": "1d2fe0ebc5f7d9e26a89231cdb3dcb2c904a90c138be7db495cc12b88701b2e0",
+      "workflows/README.md": "5fcd6297d298f01138d4081eb2ae8fa4c342c3556a14181ca8883328aa2ba84b",
       "workflows/approve-contracts-v1.0.yaml": "2e8688b954af9815e9688e6ca84f3737f3b93ab460ed05bc7c11ca491c3a6446",
       "workflows/architecture-design-v1.0.yaml": "5ba9165c909e7f84f11dc8c88b7f5573d43426eb297ae5739c6357cd499824ad",
       "workflows/develop-issue-v1.0.yaml": "95f656f2e54ab4b1dbc063e7f0d1e977954d140172dcd160f9006b47e7d2bccd",
       "workflows/feature-intake-v1.0.yaml": "c798b5d1694e119498ec263405de0bce39f8b015e14096795c6bd06ac006711b",
       "workflows/journey-builder-v1.0.yaml": "7185f726edace3a725fb3ca17a4e563f3230d9e9938e3782faf539783f800463",
-      "workflows/onboard-project-v1.0.yaml": "bf22ced49cb96d93b4094c670e2d8b820cbe6f9842924429c2e81902ffb8feb6",
+      "workflows/onboard-project-v1.0.yaml": "99c60b5b1fff468df6153f2458ee8d1442d647efbd719a3d39b2ca471235d32e",
       "workflows/plan-to-issues-v1.0.yaml": "e6a3ca2fa68932847b14f7a402f6bf9a7a87d66330c610c6a7031ad0c1b77976",
-      "workflows/project-inception-v1.0.yaml": "ac38548fc80ae8be9a52854f081885f9ad507122496f7e1e6656dbaf1958f378",
+      "workflows/project-inception-v1.0.yaml": "6d7d022add50f03435c85386158fd02d71298e9e47825c69f5f24daa63838749",
       "workflows/review-cycle-v1.0.yaml": "7795e78d7325a0ec0bd051369f5bfc8f51d7a0ac6d03d9e2ab91ff677e743cba",
       "workflows/review-pr-v1.0.yaml": "48dff406fce35b221f6fbf11900b6f2668d0841adfa798eba6b3ea5b63d5850d",
       "workflows/run-skill-v1.0.yaml": "67a61954e90c88a2d3dd24bec6b5a79f11b39e39d71ee70bdf6b8db7bb4eb2f0",
-      "workflows/save-contracts-v1.0.yaml": "bf53884fa1e02a6b143218a1b5ab69db5b80ba99f0ba44369441c9bea3fab0b4",
+      "workflows/save-contracts-v1.0.yaml": "28320c26ff888ad39e413b307deb357249f6ce726f97a5930f42dc62fab99c66",
       "workflows/standard-design-v1.0.yaml": "ca385bd4003db8e4b277c65893a17526838b6aaf895be22e4b77e156d4028922"
     },
     "allowed": [

@@ -8,9 +8,11 @@
 // Start a run. In a folder no profile names, Home offers only the setup
 // problem, with its fix, and the two setup cards: New project and Onboard
 // existing project (J1.1).
+import { useState } from 'react';
 import type { Navigate } from './Journeys';
 import type { HomeView, RunRow, Stage, StartRoute, Workflow } from './protocol';
 import { Check, contractsMain, ProblemItem, SetupProblem, Send, ToneIcon, usePending } from './parts';
+import { AddCheckForm } from './Checks';
 
 export function Home({ view, send: post, navigate, openProject }: { view: HomeView; send: Send; navigate: Navigate; openProject?: (worktree: string, start?: StartRoute) => void }) {
   const [pending, send] = usePending(post);
@@ -199,6 +201,8 @@ function RunItem({ row, pending, send, navigate }: { row: RunRow; pending: boole
   const open = () => navigate({ screen: row.workflow === 'journey-builder' && row.display_status === 'waiting' ? 'journeys' : 'run', runId: row.run_id });
   const main = row.next_step.main;
   const inline = row.inline ? row.actions.find((a) => a.id === row.inline) : undefined;
+  // Add a check's form, under the run, once its button is pressed (J1.4, issue 198).
+  const [adding, setAdding] = useState(false);
   return (
     <li data-run={row.run_id} data-display={row.display_status}>
       <ToneIcon tone={row.next_step.tone} />
@@ -209,7 +213,7 @@ function RunItem({ row, pending, send, navigate }: { row: RunRow; pending: boole
         <p className="quiet">{row.next_step.headline}. {row.next_step.line}</p>
       </div>
       <div className="row-actions">
-        {row.display_status === 'waiting' && main ? <MainButton row={row} pending={pending} send={send} open={open} navigate={navigate} /> : null}
+        {row.display_status === 'waiting' && main ? <MainButton row={row} pending={pending} send={send} open={open} navigate={navigate} onAddCheck={() => setAdding(true)} /> : null}
         {row.display_status !== 'waiting' && inline ? (
           <button className={`action-${inline.id}`} data-action={inline.id} disabled={pending} onClick={() => send(inline.argv)}>
             {inline.id === 'stop' ? 'Stop' : main?.id === inline.id ? main.label : inline.id}
@@ -219,6 +223,7 @@ function RunItem({ row, pending, send, navigate }: { row: RunRow; pending: boole
           {row.open}
         </button>
       </div>
+      {adding && main?.id === 'add_check' ? <AddCheckForm main={main} pending={pending} send={send} onDone={() => setAdding(false)} /> : null}
     </li>
   );
 }
@@ -228,9 +233,18 @@ function RunItem({ row, pending, send, navigate }: { row: RunRow; pending: boole
  * place on the Run screen (the documents, the question, the output) opens
  * the run there.
  */
-export function MainButton({ row, pending, send, open, navigate }: { row: RunRow; pending: boolean; send: Send; open: () => void; navigate: Navigate }) {
+export function MainButton({ row, pending, send, open, navigate, onAddCheck }: { row: RunRow; pending: boolean; send: Send; open: () => void; navigate: Navigate; onAddCheck?: () => void }) {
   const main = row.next_step.main!;
   const action = row.actions.find((a) => a.id === main.id);
+  // A run blocked for want of a required check: Add a check opens its form
+  // here, or the run's screen, which has it (J1.4, issue 198).
+  if (main.id === 'add_check') {
+    return (
+      <button className="primary main-action" data-main={main.id} onClick={onAddCheck ?? open}>
+        {main.label}
+      </button>
+    );
+  }
   // A run blocked on contract approvals: Review and approve n documents, or
   // the gate of the run that already approves them (J11.3).
   if (main.argv || main.id === 'open_gate') {

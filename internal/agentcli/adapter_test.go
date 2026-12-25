@@ -1118,3 +1118,25 @@ func unsetTestEnv(t *testing.T, key string) {
 		t.Fatal(err)
 	}
 }
+
+// #198: an agent step is granted only the runner commands it needs: no grant
+// covers `prodcaptain profile`, so no agent adds a check to a profile, as none
+// approves a gate or answers a question.
+func TestNoRunnerCommandEditsTheProfile(t *testing.T) {
+	t.Parallel()
+	for kind := RunnerCommandKind(0); ; kind++ {
+		c := RunnerCommand{Kind: kind, Executable: "/usr/local/bin/prodcaptain"}
+		args := c.Args()
+		if args == nil {
+			if kind == 0 {
+				t.Fatal("no runner command kind")
+			}
+			break
+		}
+		for _, banned := range []string{"profile", "approve", "answer"} {
+			if args[0] == banned || strings.Contains(c.claudeRule(), " "+banned) {
+				t.Errorf("runner command %d grants %q (%s)", kind, banned, c.claudeRule())
+			}
+		}
+	}
+}

@@ -45,15 +45,20 @@ steps:
       branch: "{{save.branch}}"
       carry: "{{save.carry}}"
 
-  # The secret scan always runs first, and deliver.commit requires it and
-  # every required check to have passed on the tree it commits (D13).
+  # Only the secret scan runs, and deliver.commit requires it to have passed
+  # on the tree it commits (D13): the commit holds only the documents the
+  # setup run recorded, and a new project's checks can't pass before its code
+  # exists (#198). No other workflow may give documents.
   - id: checks
     builtin: checks.run
+    with:
+      documents: "true"
 
   - id: commit
     builtin: deliver.commit
     with:
       subject: "{{save.subject}}"
+      documents: "true"
 
   - id: push
     builtin: deliver.push

@@ -171,8 +171,13 @@ func TestPreflightRunChecks(t *testing.T) {
 	profileDoc(`{"id": "t", "command": "true", "required": false, "timeout_s": 60}`)
 	res, err = pre(context.Background(), in)
 	if err != nil || res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "checks.required: no check is required") ||
-		!strings.Contains(res.Outcome.Next, "mark at least one check required") || strings.Contains(res.Outcome.Reason, ContractsCheck) {
-		t.Fatalf("no required check: %+v, %v; want blocked by checks.required alone", res, err)
+		!strings.Contains(res.Outcome.Next, "`prodcaptain profile add-check <id> --command=<command> --for=run-1`, which then continues this run") ||
+		strings.Contains(res.Outcome.Reason, ContractsCheck) {
+		t.Fatalf("no required check: %+v, %v; want blocked by checks.required alone, with Add a check for this run as its fix", res, err)
+	}
+	// The park records it apart from the other problems (J1.4, #198).
+	if rep, _ := res.Output.(Report); !rep.AddCheck || len(rep.Approve) != 0 {
+		t.Errorf("no required check: report %+v; want add_check, and nothing to approve", rep)
 	}
 
 	profileDoc(`{"id": "t", "command": "true", "required": true, "timeout_s": 60}`)

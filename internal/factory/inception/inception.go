@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -40,6 +41,7 @@ import (
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/design"
 	"prodcaptain/internal/factory/guard"
+	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/gitx"
@@ -541,6 +543,10 @@ func ignoreFactoryDir(ctx context.Context, repo gitx.Repo) error {
 	return werr
 }
 
+// ChecksFile is the file of the agents' folder where the plan's test
+// commands go (#198), which checks.confirm shows.
+const ChecksFile = "checks.json"
+
 // started is inception.start's result for the record s.
 func (r *run) started(s State) steps.Result {
 	journeysJSON := strings.TrimSuffix(s.Journeys, ".md") + ".json"
@@ -550,6 +556,9 @@ func (r *run) started(s State) steps.Result {
 		"brief": s.Brief, "journeys": s.Journeys, "research": s.Research, "shape": s.Shape, "architecture": s.Architecture,
 		"security": s.Security, "contracts": s.Contracts, "manifest": s.Manifest, "plan": s.Plan, "review": s.Review,
 		"base_git_sha": s.BaseGitSHA, "repo": s.Repo, "base": s.BaseBranch,
+		// The plan's test commands, which the operator confirms as the
+		// project's checks (J8.10, #198), in the agents' folder git ignores.
+		"checks": path.Join(path.Dir(filepath.ToSlash(handoff.Rel(r.in.RunID()))), ChecksFile),
 		// What the agent steps write besides the contract documents, which
 		// the contract manifest allows: the journey builder writes
 		// journeys.json beside the journeys document.

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/onboarding"
@@ -104,6 +105,9 @@ type mainAction struct {
 	// the run's: the project that holds its contracts (#182).
 	Project  string `json:"project,omitempty"`
 	Worktree string `json:"worktree,omitempty"`
+	// Check is the check mainAddCheck's form starts with, when the project's
+	// last setup run found one (J1.4).
+	Check *checkPrefill `json:"check,omitempty"`
 }
 
 // nextAction is one action a completed run hands off to (J1b.8): Start a run
@@ -120,6 +124,8 @@ type nextAction struct {
 	// URL is the pull request an action with no workflow leads to: the
 	// contracts', until it is merged (#191).
 	URL string `json:"url,omitempty"`
+	// Check is the check Add a check's form starts with (#198).
+	Check *checkPrefill `json:"check,omitempty"`
 }
 
 // command is the CLI command that starts the next action's run, its values
@@ -152,8 +158,14 @@ func runNext(info runs.Info) []nextAction {
 		if values == nil {
 			values = map[string]string{}
 		}
-		out = append(out, nextAction{ID: a.ID, Label: a.Label, Workflow: a.Workflow, Values: values, Why: a.Why,
-			Project: a.Project, Worktree: a.Worktree, URL: a.URL})
+		n := nextAction{ID: a.ID, Label: a.Label, Workflow: a.Workflow, Values: values, Why: a.Why,
+			Project: a.Project, Worktree: a.Worktree, URL: a.URL}
+		if a.ID == onboarding.AddCheckID {
+			if home, ok := runs.HomeOf(info.Dir); ok {
+				n.Check = prefillOf(home, info.Project)
+			}
+		}
+		out = append(out, n)
 	}
 	return out
 }
@@ -165,6 +177,9 @@ type nextStep struct {
 	Line     string      `json:"line"`
 	Tone     string      `json:"tone"`
 	Main     *mainAction `json:"main,omitempty"`
+	// Also is the one button beside the main one: Add a check, when a run
+	// blocked on documents to approve also needs a required check (J1.4).
+	Also *mainAction `json:"also,omitempty"`
 }
 
 // runFacts are what the next step reads beyond the run's status: the step
@@ -200,6 +215,9 @@ type runFacts struct {
 	// doing is what the agent of a running step that asks in the box is
 	// doing (ADR-019).
 	doing string
+	// checks are the facts of a run blocked because no check is required
+	// (J1.4, #198), nil for any other.
+	checks *checkFacts
 }
 
 // handoffFacts are what the next step says of an invalid handoff a run is
@@ -282,6 +300,16 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 			}
 			return n
 		}
+		if form, ok := checks.FormOf(info.Park); ok {
+			// The project's checks (#198): a command runs only once confirmed.
+			n := nextStep{Headline: "Confirm the project's checks", Tone: toneAttention,
+				Line: fmt.Sprintf("%s found %s. Keep, change, add or remove each one, then confirm: ProdCaptain runs only the checks you confirm, and a delivery needs at least one required.",
+					capitalized(orText(form.Source, "the setup run")), plural(len(form.Candidates), "check", "checks"))}
+			if allows(runs.ActionAnswer) {
+				n.Main = main(mainQuestion, "Confirm the checks", "Confirm")
+			}
+			return n
+		}
 		q, open := formFacts(info.Park)
 		n := nextStep{Headline: "Answer question " + q, Line: openQuestions(open), Tone: toneAttention}
 		if q == "" {
@@ -296,11 +324,24 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 		return nextStep{Headline: "This step waits for you", Line: f.position() + "Continue to work on " + f.step() + " with the agent: its questions show here.",
 			Tone: toneAttention, Main: main(runs.ActionResume, "Continue here", "Continue")}
 	case string(model.ParkBlocked):
+		// Documents to approve lead, and Add a check shows beside the
+		// review while no check is required (J1.4).
+		var also *mainAction
+		if c := f.checks; c != nil && c.needs {
+			also = addCheckAction(info.ID, c.prefill)
+		}
 		if e := f.elsewhere(); e != nil && len(e.docs) > 0 {
-			return approveThereStep(info, e, reason)
+			n := approveThereStep(info, e, reason)
+			n.Also = also
+			return n
 		}
 		if len(f.approve) > 0 {
-			return approveStep(info, f, reason)
+			n := approveStep(info, f, reason)
+			n.Also = also
+			return n
+		}
+		if f.checks != nil {
+			return addCheckStep(info, f, reason)
 		}
 		if n, ok := setupStep(info, f, reason); ok {
 			return n
@@ -375,6 +416,8 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 				m = &mainAction{ID: mainPR, Label: first.Label, Short: "Pull request", URL: first.URL}
 			case first.ID == onboarding.SaveID:
 				m = main(mainOutput, "Open output", "Output")
+			case first.ID == onboarding.AddCheckID:
+				m = addCheckAction("", first.Check)
 			}
 			line := first.Why
 			if first.ID == onboarding.ContractsID {
@@ -608,6 +651,9 @@ func stateLine(info runs.Info, f runFacts) string {
 			}
 			return "Answer " + f.step() + "'s question"
 		}
+		if _, ok := checks.FormOf(info.Park); ok {
+			return "Confirm the project's checks"
+		}
 		if q, _ := formFacts(info.Park); q != "" {
 			return "Answer question " + q
 		}
@@ -627,6 +673,9 @@ func stateLine(info runs.Info, f runFacts) string {
 		}
 		if f.handoff != nil {
 			return "Blocked at " + f.handoff.agent + ": invalid handoff"
+		}
+		if f.checks != nil && f.checks.needs {
+			return "Blocked: no check is required"
 		}
 		return "Blocked at " + f.step()
 	case string(model.ParkQuota):

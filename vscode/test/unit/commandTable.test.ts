@@ -120,6 +120,17 @@ describe('command table', () => {
     assert.throws(() => match(['resume', 'r1', '--from', 'n'], { role: 'reviewer' }), Refusal, 'options on resume --from');
   });
 
+  // Issue 198: Add a check sends the check as options, each one element, so
+  // a command with spaces or quotes stays one value.
+  it('sends Add a check with the check as options, and refuses any other', () => {
+    assert.deepEqual(
+      toArgv(match(['profile', 'add-check', 'unit'], { command: "go test ./... && echo 'ok'", timeout: '120', optional: 'false', network: 'false', for: 'r1' })),
+      ['profile', 'add-check', 'unit', "--command=go test ./... && echo 'ok'", '--timeout=120', '--optional=false', '--network=false', '--for=r1', '--json'],
+    );
+    assert.throws(() => match(['profile', 'add-check', 'unit'], { profile: 'other' }), Refusal, 'no other option');
+    assert.throws(() => match(['profile', 'add-check', '--command=x']), Refusal, 'an ID that reads as a flag');
+  });
+
   it("sends a resume's changes as --<name>=<value>, each one element", () => {
     assert.deepEqual(toArgv(match(['resume', 'r1'], { role: 'reviewer', model: '--json' })), ['resume', 'r1', '--role=reviewer', '--model=--json', '--json']);
   });

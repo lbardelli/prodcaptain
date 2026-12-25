@@ -278,6 +278,11 @@ function Inline({ row, act, open, navigate }: { row: RunRow; act: (argv: string[
         data-action={main.id}
         onClick={(e) => {
           e.stopPropagation();
+          // Add a check's form is on the run's screen (J1.4, issue 198).
+          if (main.id === 'add_check') {
+            open();
+            return;
+          }
           if (contractsMain(main, act, navigate)) {
             return;
           }

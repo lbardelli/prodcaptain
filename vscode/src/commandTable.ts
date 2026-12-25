@@ -75,6 +75,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: 'account-login', parts: [lit('account'), lit('login'), word('provider'), word('n')] },
   // A checkout no profile names: import the OldFactory profile Go found for it (J1.1).
   { id: 'profile-import', parts: [lit('profile'), lit('import'), word('file')] },
+  // Add a check, as the operator confirmed it, then continue the run it names (J1.4, issue 198).
+  { id: 'profile-add-check', parts: [lit('profile'), lit('add-check'), word('id'), { kind: 'options', names: ['command', 'timeout', 'optional', 'network', 'for'] }] },
   // Home stops showing the newer-release warning Go names by key, until its words change (SEC-2).
   { id: 'dismiss-newer-release', parts: [lit('dismiss'), lit('newer-release'), word('key')] },
   { id: 'config-set', parts: [lit('config'), lit('set'), word('key'), { kind: 'rest', name: 'value' }] },

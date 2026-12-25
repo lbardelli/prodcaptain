@@ -215,7 +215,9 @@ export interface Workflow {
 /**
  * The one blue button Go chose: an allowed action's ID, or a place on the
  * Run screen. approve_contracts, a run blocked on contract approvals, runs
- * argv with params; open_gate opens run_id's gate on screen (J11.3).
+ * argv with params; open_gate opens run_id's gate on screen (J11.3);
+ * add_check opens the checks form, then runs argv with the check and params
+ * (J1.4).
  */
 export interface MainAction {
   id: string;
@@ -232,6 +234,31 @@ export interface MainAction {
   /** For start: the project it opens in, when it isn't this one, such as the project that holds the contracts. */
   project?: string;
   worktree?: string;
+  /** For add_check: the check its form starts with, which the project's last setup run found (issue 198). */
+  check?: CheckDraft;
+}
+
+/**
+ * One check as the checks form shows it (issue 198): its ID, the exact
+ * command, the timeout in seconds, whether a delivery must pass it and
+ * whether it needs the network; and, for one a setup run found, where.
+ */
+export interface CheckDraft {
+  id: string;
+  command: string;
+  timeout_s: number;
+  required: boolean;
+  network: boolean;
+  source?: string;
+}
+
+/** What checks.confirm parks with: the checks a setup run found, where, and the entries Go left out. */
+export interface ChecksPark {
+  kind: 'checks';
+  step: string;
+  source: string;
+  candidates: CheckDraft[];
+  problems: string[];
 }
 
 /** An action a completed run hands off to: Start a run on its workflow, prefilled, and why (J1b.8). */
@@ -246,6 +273,8 @@ export interface NextAction {
   worktree?: string;
   /** The pull request an action with no workflow leads to: the contracts', until it is merged (issue 191). */
   url?: string;
+  /** For Add a check: the check its form starts with (issue 198). */
+  check?: CheckDraft;
 }
 
 /** The next-step bar: one sentence, its line, its tone and the main action. */
@@ -254,6 +283,8 @@ export interface NextStep {
   line: string;
   tone: 'attention' | 'working' | 'problem' | 'stopped' | 'done';
   main?: MainAction;
+  /** The one button beside the main one: Add a check, beside a review of documents (issue 198). */
+  also?: MainAction;
 }
 
 /** The six display statuses (J5.1). */

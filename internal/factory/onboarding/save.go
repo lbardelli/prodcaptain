@@ -504,7 +504,9 @@ func (r *run) saved() (steps.Result, error) {
 
 // SetupNext are the next actions of the completed setup run info as they
 // stand now: those its onboarding.finish recorded, with Save the contracts
-// first while the files it recorded aren't on origin's base branch (#191).
+// first while the files it recorded aren't on origin's base branch (#191),
+// and Add a check before Develop issue while the profile requires no check
+// (#198).
 // ok is false for any other run.
 func SetupNext(ctx context.Context, info runs.Info, env []string) ([]Action, bool) {
 	if info.Status != runs.Completed || info.Dir == "" || info.Workflow != "onboard-project" && info.Workflow != "project-inception" {
@@ -514,19 +516,75 @@ func SetupNext(ctx context.Context, info runs.Info, env []string) ([]Action, boo
 	if n, ok, err := ReadNext(info.Dir); err == nil && ok {
 		actions = n.Actions
 	}
+	needs := needsCheck(info)
 	f, ok, err := ReadFiles(info.Dir)
 	if err != nil || !ok {
-		return actions, true
+		return CheckActions(actions, needs), true
 	}
 	git := gitx.Repo{Dir: info.Worktree, Env: env}
 	p, err := PendingOf(ctx, git, f)
 	if err != nil {
-		return actions, true
+		return CheckActions(actions, needs), true
 	}
 	var saved *Saved
 	if s, ok, err := ReadSaved(info.Dir); err == nil && ok {
 		saved = &s
 		p.onBranch(ctx, git, f, s.Branch)
 	}
-	return SaveActions(actions, f, p, saved), true
+	return CheckActions(SaveActions(actions, f, p, saved), needs), true
+}
+
+// AddCheckID is the ID of the next action Add a check (J1.4, #198).
+const AddCheckID = "add_check"
+
+// waitsCheck ends the reason of Develop issue while the profile requires no
+// check.
+const waitsCheck = " It waits for a required check: Add a check first."
+
+// needsCheck tells whether the profile of the setup run info requires no
+// check: its home is the one the run's folder is in.
+func needsCheck(info runs.Info) bool {
+	home, ok := runs.HomeOf(info.Dir)
+	if !ok {
+		return false
+	}
+	p, err := profile.Load(home, info.Project)
+	if err != nil {
+		return false
+	}
+	has, err := p.HasRequiredCheck()
+	return err == nil && !has
+}
+
+// CheckActions are a setup run's next actions with Add a check before
+// Develop issue while the profile requires no check, which Develop issue
+// then says it waits for (J1b.8, J8.12, #198); with no Develop issue, Add a
+// check comes last. Once a check is required, there is no Add a check.
+// actions may hold what an earlier call added: it is replaced.
+func CheckActions(actions []Action, needs bool) []Action {
+	var out []Action
+	for _, a := range actions {
+		if a.ID == AddCheckID {
+			continue
+		}
+		a.Why = strings.Replace(a.Why, waitsCheck, "", 1)
+		out = append(out, a)
+	}
+	if !needs {
+		return out
+	}
+	add := Action{ID: AddCheckID, Label: "Add a check", Values: map[string]string{},
+		Why: "No check is required in the profile, so Develop issue would block at its preflight: a missing check is never a pass. " +
+			"Add the command that runs the project's tests, with Add a check or `prodcaptain profile add-check <id> --command=<command>`."}
+	for i, a := range out {
+		if a.Workflow == DevelopIssue {
+			for j := i; j < len(out); j++ {
+				if out[j].Workflow == DevelopIssue {
+					out[j].Why += waitsCheck
+				}
+			}
+			return slices.Insert(out, i, add)
+		}
+	}
+	return append(out, add)
 }

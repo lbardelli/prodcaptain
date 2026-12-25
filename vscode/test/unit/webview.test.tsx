@@ -15,7 +15,7 @@ import { parseMessage } from '../../src/router';
 import { App } from '../../webview/App';
 import { Sidebar } from '../../webview/Sidebar';
 import { place } from '../../webview/layout';
-import type { Action, ConfigView, ContractsView, Envelope, HomeView, JourneyMain, NextAction, PanelMessage, Route, RunRow, RunView, SidebarMessage, ViewState, WebviewMessage } from '../../webview/protocol';
+import type { Action, ConfigView, ContractsView, Envelope, HomeView, JourneyMain, MainAction, NextAction, PanelMessage, Route, RunRow, RunView, SidebarMessage, ViewState, WebviewMessage } from '../../webview/protocol';
 
 // The recorded view models, from out/test/unit.
 const viewModels = join(__dirname, '..', '..', '..', '..', 'testdata', 'viewmodels');
@@ -1595,6 +1595,151 @@ describe('webview', function () {
       // A pick goes to This step.
       pick(m, view.graph.nodes[0].id);
       assert.equal(m.container.querySelector('[role="tab"][aria-selected="true"]')?.textContent, 'This step');
+    });
+  });
+
+  // Issue 198: the checks a setup run found, and Add a check, drawn from
+  // what Go gives. The view models here are recorded ones with Go's checks
+  // park or Add a check put in. Asserts compare strings and booleans, never
+  // elements.
+  describe('Checks', () => {
+    const unit = { id: 'unit', command: "go test ./... && echo 'ok'", timeout_s: 600, required: true, network: false, source: 'README.md:3' };
+    const addCheck = (forRun?: string): MainAction => ({
+      id: 'add_check',
+      label: 'Add a check',
+      short: 'Add check',
+      argv: ['profile', 'add-check'],
+      params: forRun ? { for: forRun } : ({} as Record<string, string>),
+      check: { ...unit, timeout_s: 120 },
+    });
+
+    /** Shows the recorded run in state, with change made to its view model. */
+    function showChanged(state: string, change: (v: RunView) => void): Mounted {
+      const m = mount();
+      const envelope = fixture(`status-${state}`);
+      const view = envelope.result as RunView;
+      change(view);
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope });
+      return m;
+    }
+
+    /** Sets a check field of the form in where, the n-th check's. */
+    function field(m: Mounted, where: string, n: number, name: string): HTMLInputElement {
+      return m.container.querySelector(`${where} [data-check="${n}"] [name="${name}"]`) as HTMLInputElement;
+    }
+
+    it('shows the checks a setup run found, each changed, removed or added, and confirms them with one answer', () => {
+      const m = showChanged('form', (v) => {
+        v.park!.step = 'checks';
+        v.park!.data = {
+          kind: 'checks',
+          step: 'checks',
+          source: 'the assessment',
+          candidates: [unit, { id: 'lint', command: 'make lint', timeout_s: 120, required: false, network: false, source: 'Makefile:7' }],
+          problems: ['candidate 3 has no command: ProdCaptain left it out'],
+        };
+      });
+      const where = '.this-step .checks-panel';
+      assert.ok(m.container.querySelector(where) !== null, 'the checks panel');
+      assert.ok(m.container.querySelector('.this-step .form-panel:not(.checks-panel)') === null, 'no question panel');
+      assert.equal(field(m, where, 0, 'check-command').value, "go test ./... && echo 'ok'");
+      assert.deepEqual(all(m, `${where} .check-source`).map((s) => s.textContent), ['Found in README.md:3', 'Found in Makefile:7']);
+      assert.deepEqual(all(m, `${where} .checks-problems li`).map((l) => l.textContent), ['candidate 3 has no command: ProdCaptain left it out']);
+      assert.equal(actions(m).length, 0, 'nothing is sent before Confirm');
+      // The lint is refused, the test's timeout raised, one more added.
+      click(m.container.querySelector(`${where} [data-check="1"] .check-remove`)!);
+      type(field(m, where, 0, 'check-timeout'), '900');
+      click(m.container.querySelector(`${where} button.add-check`)!);
+      type(field(m, where, 1, 'check-id'), 'e2e');
+      type(field(m, where, 1, 'check-command'), 'make e2e');
+      click(field(m, where, 1, 'check-required'));
+      click(field(m, where, 1, 'check-network'));
+      click(m.container.querySelector(`${where} [data-reply="confirm"]`)!);
+      const sent = actions(m);
+      assert.equal(sent.length, 1);
+      const argv = spawned(sent[0]);
+      assert.deepEqual(argv.slice(0, 4), ['answer', 'run-form', '--json', '--']);
+      assert.deepEqual(JSON.parse(argv[4]), {
+        action: 'confirm',
+        checks: [
+          { id: 'unit', command: "go test ./... && echo 'ok'", timeout_s: 900, required: true, network: false },
+          { id: 'e2e', command: 'make e2e', timeout_s: 600, required: false, network: true },
+        ],
+      });
+    });
+
+    it('says what confirming no required check means, and confirms none', () => {
+      const m = showChanged('form', (v) => {
+        v.park!.data = { kind: 'checks', step: 'checks', source: 'the plan', candidates: [], problems: [] };
+      });
+      assert.ok(m.container.querySelector('.this-step .checks-none') !== null, 'no issue can be developed yet');
+      click(m.container.querySelector('.this-step .checks-panel [data-reply="confirm"]')!);
+      assert.deepEqual(JSON.parse(spawned(actions(m)[0])[4]), { action: 'confirm', checks: [] });
+    });
+
+    it("adds a check from a blocked run's main action, prefilled, and continues that run", () => {
+      const m = showChanged('blocked', (v) => {
+        v.next_step.main = addCheck(v.run_id);
+      });
+      assert.ok(m.container.querySelector('.add-check-form') === null, 'no form before the button');
+      click(m.container.querySelector('.next-step [data-main="add_check"]')!);
+      assert.equal(field(m, '.add-check-form', 0, 'check-command').value, "go test ./... && echo 'ok'");
+      assert.equal(field(m, '.add-check-form', 0, 'check-required').checked, true);
+      click(field(m, '.add-check-form', 0, 'check-network'));
+      click(m.container.querySelector('.add-check-form button.save-check')!);
+      assert.deepEqual(spawned(actions(m)[0]), [
+        'profile',
+        'add-check',
+        'unit',
+        "--command=go test ./... && echo 'ok'",
+        '--timeout=120',
+        '--optional=false',
+        '--network=true',
+        '--for=run-blocked',
+        '--json',
+      ]);
+      assert.ok(m.container.querySelector('.add-check-form') === null, 'the form closes once sent');
+    });
+
+    it('keeps the review as the main action, with Add a check beside it, when both block the run', () => {
+      const m = showChanged('blocked-approvals', (v) => {
+        v.next_step.also = addCheck(v.run_id);
+      });
+      assert.equal(m.container.querySelector('.next-step .main-action')?.getAttribute('data-main'), 'approve_contracts');
+      click(m.container.querySelector('.next-step .also-action')!);
+      assert.equal(field(m, '.add-check-form', 0, 'check-id').value, 'unit');
+    });
+
+    it("offers Add a check among a setup run's next actions", () => {
+      const m = showChanged('completed', (v) => {
+        v.next_actions = [{ id: 'add_check', label: 'Add a check', workflow: '', values: {}, why: 'No check is required.', check: unit } as NextAction];
+        v.has_output = true;
+      });
+      tab(m, 'Output');
+      click(m.container.querySelector('[data-next="add_check"] button.add-check')!);
+      type(field(m, '.add-check-form', 0, 'check-timeout'), '60');
+      click(m.container.querySelector('.add-check-form button.save-check')!);
+      assert.deepEqual(spawned(actions(m)[0]).slice(0, 5), ['profile', 'add-check', 'unit', "--command=go test ./... && echo 'ok'", '--timeout=60']);
+      assert.equal(spawned(actions(m)[0]).some((a) => a.startsWith('--for=')), false, 'no run to continue');
+    });
+
+    it("adds a check from Home's row, and the sidebar's opens the run", () => {
+      const envelope = fixture('home');
+      const view = envelope.result as HomeView;
+      const row = view.runs.waiting.find((r) => r.run_id === 'run-blocked')!;
+      row.next_step.main = addCheck('run-blocked');
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope });
+      click(m.container.querySelector('[data-run="run-blocked"] [data-main="add_check"]')!);
+      click(m.container.querySelector('[data-run="run-blocked"] .add-check-form button.save-check')!);
+      assert.equal(spawned(actions(m)[0]).includes('--for=run-blocked'), true);
+
+      const s = mount('sidebar');
+      const home = fixture('home').result as HomeView;
+      home.sidebar.groups.find((g) => g.id === 'waiting')!.runs.find((r) => r.run_id === 'run-blocked')!.next_step.main = addCheck('run-blocked');
+      deliver({ type: 'home', home, live: 'on' });
+      click(s.container.querySelector('[data-run="run-blocked"] [data-action="add_check"]')!);
+      assert.deepEqual(s.posted[s.posted.length - 1], { type: 'navigate', route: { screen: 'run', runId: 'run-blocked' } });
     });
   });
 

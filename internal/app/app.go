@@ -107,6 +107,7 @@ const usage = `usage:
   prodcaptain account login <provider> <n> [--json]   (runs the CLI's own login for that account; --json answers with the terminal to run it in)
   prodcaptain profile import <oldfactory-profile.json> [--network <id,...>] [--json]
   prodcaptain profile show [<id>] [--json]
+  prodcaptain profile add-check <id> [<profile>] --command=<command> [--timeout=<seconds>] [--optional] [--network] [--for=<run>] [--json]   (adds one check, required unless --optional; with --for, then continues that run if it is blocked because no check is required)
   prodcaptain config get [<key>] [--json]
   prodcaptain config set <key> [--] <value> [--json]   (an empty value removes the setting; after --, the value is taken as given)
   prodcaptain dismiss newer-release <key> [--json]   (Home stops showing the newer-release warning with that key, which Home gives, until its words change; doctor and run start still give it)
