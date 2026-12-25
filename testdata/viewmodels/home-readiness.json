@@ -176,6 +176,123 @@
     },
     "workflows": [
       {
+        "name": "audit-tests",
+        "file": "workflows/audit-tests-v1.0.yaml",
+        "description": "Audit the project's tests (J10), from the timing reports the run names. It needs a reports input: timing reports, or folders of them, separated by commas, in the worktree or absolute. ProdCaptain first creates the run's label (test-audit by default) where github.repo lacks it, only adding. It ranks the reports as prodcaptain audit-tests rank does, and a read-only drafter, which may read the worktree but neither write nor read a credential, reviews the top-ranked candidates with the audit-tests skill; with no candidate, there is no review. ProdCaptain merges the review into the report, which must pass schemas/test-audit.json, and a refused review is reviewed again by a resume. It then opens one issue per actionable finding in github.repo, as prodcaptain audit-tests publish does, with the label: an open issue found by the finding's test-audit-key marker is updated, or left alone when it already says the same, never opened again. The run's summary shows the report. It edits no file of the worktree, so it takes no claim and runs beside a run that edits files.",
+        "params": [
+          {
+            "name": "reports"
+          },
+          {
+            "name": "label",
+            "required": false,
+            "default": "test-audit"
+          }
+        ],
+        "prerequisites": [
+          "platform",
+          "tool.gh",
+          "profiles"
+        ],
+        "checks": [
+          {
+            "id": "platform",
+            "status": "ok",
+            "summary": "macOS on Apple silicon (darwin/arm64)",
+            "problems": []
+          },
+          {
+            "id": "tool.gh",
+            "status": "ok",
+            "summary": "gh version 2.107.0 at /fixture/bin-with-claude/gh",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin-with-claude/gh",
+              "version": "gh version 2.107.0"
+            }
+          },
+          {
+            "id": "profiles",
+            "status": "ok",
+            "summary": "1 valid, each worktree present",
+            "problems": []
+          }
+        ],
+        "ready": true,
+        "actions": [
+          {
+            "id": "run",
+            "argv": [
+              "run",
+              "audit-tests"
+            ],
+            "params": [
+              {
+                "name": "reports",
+                "required": true
+              },
+              {
+                "name": "label",
+                "required": false,
+                "default": "test-audit"
+              }
+            ]
+          }
+        ],
+        "title": "Audit tests",
+        "summary": "Ranks the slowest tests from the project's timing reports, has the top ones reviewed, and opens one issue for each actionable finding.",
+        "readiness": [
+          {
+            "id": "project",
+            "label": "Project profile found",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "platform",
+            "label": "This Mac can run ProdCaptain",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "tool.gh",
+            "label": "gh is installed",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "profiles",
+            "label": "Project profiles are valid",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "gh.auth",
+            "label": "GitHub is connected",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "accounts.signin",
+            "label": "Your agent accounts are signed in",
+            "status": "problem",
+            "problems": [
+              {
+                "message": "claude 1: Claude Code is not signed in with a Claude subscription (`claude auth status` exited 1, authMethod none)",
+                "fix": "prodcaptain account login claude 1",
+                "action": [
+                  "account",
+                  "login",
+                  "claude",
+                  "1"
+                ]
+              }
+            ]
+          }
+        ],
+        "start": "Start"
+      },
+      {
         "name": "deliver-milestone",
         "file": "workflows/deliver-milestone-v1.0.yaml",
         "description": "Deliver a milestone's eligible issues one at a time (J3b). The run claims the worktree, then picks the milestone's first eligible open issue and delivers it with a child develop-issue run, in its own run folder, under this run's claim; then the next, at most budgets.milestone_issues issues. Before the first, a read-only agent reports on each open issue (J3b.5), and the Mac is kept awake while the run works (J3b.6); neither stops the run. A child that fails, blocks or asks is set aside with its reason and next action, its uncommitted changes saved in its run folder, and the worktree is left clean at origin/<base> for the next issue; the run stops only when going on is pointless: three set aside in a row, a worktree that can't be cleaned, or a cause that affects every issue. An issue labelled release, or with one of milestone_runner.exclude_labels, is never picked; one whose Project Status is not in milestone_runner.ready_statuses, or that an open issue blocks, waits. A child parked on quota is waited out, up to budgets.quota_retries times, and Stop cancels the wait. Merging stays manual, unless auto_merge=true: each pull request that changes no contract document is then merged at the head its readiness approved; one that changes one waits for Approve and merge (J3b.7), and one whose head moved is left ready to merge.",

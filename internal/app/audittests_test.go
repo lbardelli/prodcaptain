@@ -460,6 +460,39 @@ func TestAuditPublish(t *testing.T) {
 	}
 }
 
+// prodcaptain audit-tests publish leaves an open issue alone when it already
+// has the title and body the finding gives it: publishing one report again
+// writes nothing (P15).
+func TestAuditPublishUnchanged(t *testing.T) {
+	t.Parallel()
+	w := newAuditWorld(t)
+	draft := comparableHistory(t, w)
+	writeFiles(t, w.dir, map[string]string{"review.json": `{"inspected": ["runner", "scenario:grow"], "findings": [` + growFinding + `]}`})
+	_, report, _ := w.run(t, "merge", draft, "--review", "review.json")
+	writeFiles(t, w.dir, map[string]string{"report.json": report})
+	gh := ghtest.New(t)
+	w.vars["PRODCAPTAIN_GH"] = gh.Path
+	gh.Once(t, "issue list", ghtest.Reply{Stdout: "[]"})
+	gh.Once(t, "issue create", ghtest.Reply{Stdout: "https://github.example/o/r/issues/7\n"})
+	publish := func() (int, string) {
+		code, stdout, _ := w.run(t, "publish", "report.json", "--repo", "o/r", "--label", "tests-audit")
+		return code, stdout
+	}
+	if code, stdout := publish(); code != 0 || stdout != "CREATED scenario:grow https://github.example/o/r/issues/7\n" {
+		t.Fatalf("first publish: exit %d, %q", code, stdout)
+	}
+	calls := gh.Calls(t)
+	created := calls[len(calls)-1]
+	open, _ := json.Marshal([]map[string]any{{"number": 7, "title": "Test audit: simplify grow", "body": created.Stdin}})
+	gh.On(t, "issue list", ghtest.Reply{Stdout: string(open)})
+	if code, stdout := publish(); code != 0 || stdout != "UNCHANGED scenario:grow #7\n" {
+		t.Errorf("the same report again: exit %d, %q; want UNCHANGED", code, stdout)
+	}
+	if calls := gh.Calls(t)[len(calls):]; len(calls) != 1 || calls[0].Args[1] != "list" {
+		t.Errorf("the same report again ran gh %+v; want only the list", calls)
+	}
+}
+
 // prodcaptain audit-tests time writes a bounded-run report that rank reads, in
 // which a failing command makes the run non-comparable, and stops a timed-out
 // check with every process it started, as audit.sh time does.

@@ -22,11 +22,14 @@ func Marker(key string) string { return "<!-- test-audit-key: " + key + " -->" }
 
 // Publish opens one issue per actionable finding of a, by its stable key
 // (scenario:<id>, suite or runner), and returns one line per key: CREATED
-// <key> <url> or UPDATED <key> #<n>, or with DryRun WOULD-CREATE <key> or
-// WOULD-UPDATE <key> #<n>; with no actionable finding, NONE and no writes.
+// <key> <url>, UPDATED <key> #<n> or UNCHANGED <key> #<n>, or with DryRun
+// WOULD-CREATE <key> or WOULD-UPDATE <key> #<n>; with no actionable finding,
+// NONE and no writes.
 //
-// An open issue with the label and the key's marker is updated in place;
-// otherwise a new issue is opened with the label. Closed issues are left
+// An open issue with the label and the key's marker is updated in place,
+// and left alone when its title and body already say the same, so a
+// repeated publication of one report writes nothing; otherwise a new issue
+// is opened with the label. Closed issues are left
 // alone, so a finding that returns after its issue was closed opens a new
 // one.
 func Publish(ctx context.Context, gh *ghx.Client, a *Audit, o PublishOptions) ([]string, error) {
@@ -39,12 +42,13 @@ func Publish(ctx context.Context, gh *ghx.Client, a *Audit, o PublishOptions) ([
 	if len(keys) == 0 {
 		return []string{"NONE no actionable findings"}, nil
 	}
-	data, err := gh.Read(ctx, "issue", "list", "--repo", o.Repo, "--label", o.Label, "--state", "open", "--limit", "500", "--json", "number,body")
+	data, err := gh.Read(ctx, "issue", "list", "--repo", o.Repo, "--label", o.Label, "--state", "open", "--limit", "500", "--json", "number,title,body")
 	if err != nil {
 		return nil, fmt.Errorf("could not list open issues in %s: %w", o.Repo, err)
 	}
 	var open []struct {
 		Number int    `json:"number"`
+		Title  string `json:"title"`
 		Body   string `json:"body"`
 	}
 	if err := json.Unmarshal(data, &open); err != nil {
@@ -55,12 +59,16 @@ func Publish(ctx context.Context, gh *ghx.Client, a *Audit, o PublishOptions) ([
 		marker := Marker(key)
 		body, title := issueBody(a, key, o.RunURL), issueTitle(key)
 		var numbers []int
+		same := map[int]bool{}
 		for _, i := range open {
 			if strings.Contains(i.Body, marker) {
 				numbers = append(numbers, i.Number)
+				same[i.Number] = i.Title == title && strings.TrimSpace(i.Body) == strings.TrimSpace(body)
 			}
 		}
 		switch {
+		case len(numbers) > 0 && same[slices.Min(numbers)]:
+			out = append(out, fmt.Sprintf("UNCHANGED %s #%d", key, slices.Min(numbers)))
 		case len(numbers) > 0 && o.DryRun:
 			out = append(out, fmt.Sprintf("WOULD-UPDATE %s #%d", key, slices.Min(numbers)))
 		case len(numbers) > 0:

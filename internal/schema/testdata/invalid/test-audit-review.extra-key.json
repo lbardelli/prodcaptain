@@ -1,0 +1,17 @@
+{
+  "inspected": [
+    "scenario:grow"
+  ],
+  "findings": [
+    {
+      "key": "scenario:grow",
+      "actionable": true,
+      "effort": "code",
+      "timing_evidence": "median 4.2 s over 6 runs; older half 3.1 s, newer half 4.9 s",
+      "simplification": "Build the fixture repository once in TestMain and copy it per test.",
+      "preserve": "Both checks stay asserted in grow_test.go.",
+      "verify": "go test ./grow -run TestGrow -count 6 before and after, on the same runner."
+    }
+  ],
+  "candidates": []
+}

@@ -163,8 +163,16 @@ func (p *publication) lock() (func(), error) {
 // out a rate limit; a limit that outlasts the wait fails the step with the
 // ledger partial, and a resume continues from it.
 // With: kind, and plan and review for a plan. Captures: created, reused and
-// linked.
+// linked. The test audit's (kind test-audit) publishes its report's findings
+// instead (issuesTestAudit).
 func (p *publication) issues(ctx context.Context) (steps.Result, error) {
+	kind, err := p.kind()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if kind == KindTestAudit {
+		return p.issuesTestAudit(ctx)
+	}
 	unlock, err := p.lock()
 	if err != nil {
 		return steps.Result{}, err

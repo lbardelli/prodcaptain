@@ -34,6 +34,9 @@ const (
 // creates, as project-shape's setup block gives it.
 const releaseDescription = "Release readiness"
 
+// testAuditDescription is the description of the test audit's label.
+const testAuditDescription = "Test audit findings"
+
 // NoListError is a gh list that printed no list: a step that went on would
 // take a missing label or milestone for one to create.
 type NoListError struct{ Path string }
@@ -110,7 +113,7 @@ type wantLabel struct{ name, description string }
 // needs are the labels and milestones the publication of kind needs in each
 // profile repository: the profile's labels, of every family, its docs label
 // and its milestones, and for a plan the release label (OldFactory #128). Nothing a
-// drafter names is in it.
+// drafter names is in it. The test audit's needs only its label.
 func (p *publication) needs(kind string) ([]wantLabel, []string) {
 	var labels []wantLabel
 	add := func(name, description string) {
@@ -118,6 +121,10 @@ func (p *publication) needs(kind string) ([]wantLabel, []string) {
 		if name != "" && !slices.ContainsFunc(labels, func(l wantLabel) bool { return strings.EqualFold(l.name, name) }) {
 			labels = append(labels, wantLabel{name, description})
 		}
+	}
+	if kind == KindTestAudit {
+		add(p.in.With["label"], testAuditDescription)
+		return labels, nil
 	}
 	if kind == KindPlan {
 		add(ReleaseLabel, releaseDescription)
@@ -152,7 +159,8 @@ func (p *publication) needs(kind string) ([]wantLabel, []string) {
 // binding and numbering, so a stale plan stops before any write; onboarding
 // runs it with none (J1b.7), for the structure every plan needs, and doc
 // triage with kind docs (J6), which needs no Status option and refuses a
-// profile with no docs label before any write. When GitHub refuses a
+// profile with no docs label before any write, and the test audit with kind
+// test-audit (J10), which needs only its label. When GitHub refuses a
 // write, the step fails before any issue is created, naming the item and its
 // fix; a resume reads what exists again, so nothing is created twice (P15).
 // It records each item it created in StructureFile once GitHub accepts it,
@@ -166,6 +174,10 @@ func (p *publication) structure(ctx context.Context) (res steps.Result, err erro
 		return steps.Result{}, err
 	}
 	repos := p.github.repos()
+	if kind == KindTestAudit {
+		// The test audit publishes to github.repo alone.
+		repos = slices.DeleteFunc(repos, func(r string) bool { return r != p.github.Repo })
+	}
 	if len(repos) == 0 {
 		return steps.Result{}, p.refuse("set github.repo in "+p.profile.Path, "the profile names no repository to publish to")
 	}
@@ -175,6 +187,11 @@ func (p *publication) structure(ctx context.Context) (res steps.Result, err erro
 	}
 	if kind == KindPlan && p.in.With["plan"] != "" {
 		if _, err := p.bindNumbered(); err != nil {
+			return steps.Result{}, err
+		}
+	}
+	if kind == KindTestAudit {
+		if _, err := p.auditLabel(); err != nil {
 			return steps.Result{}, err
 		}
 	}
@@ -245,9 +262,9 @@ func (p *publication) structure(ctx context.Context) (res steps.Result, err erro
 				"%s still lacks %s after its setup, so no issue was created", repo, strings.Join(missing, ", "))
 		}
 	}
-	// Doc triage places no issue on the Project (J6): its publication needs
-	// no Status option.
-	if kind != KindDocs {
+	// Doc triage and the test audit place no issue on the Project (J6,
+	// J10): their publication needs no Status option.
+	if kind != KindDocs && kind != KindTestAudit {
 		if err := p.statusOption(ctx, record); err != nil {
 			return steps.Result{}, err
 		}

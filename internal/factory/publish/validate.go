@@ -188,10 +188,13 @@ const NumberedCriterion = "**P<n> (<name>).** Threshold: … Verification: … O
 //
 // With: kind (plan by default), plan and review for a plan, drafts and
 // drafter. Captures: items, and publication, the record's path.
-func (p *publication) validate(context.Context) (steps.Result, error) {
+func (p *publication) validate(ctx context.Context) (steps.Result, error) {
 	kind, err := p.kind()
 	if err != nil {
 		return steps.Result{}, err
+	}
+	if kind == KindTestAudit {
+		return p.validateTestAudit(ctx)
 	}
 	// The label must exist in each repository and in what the drafter read:
 	// a new run creates it (publish.structure) and reads it again.

@@ -36,6 +36,7 @@ var kinds = map[string]kind{
 	"remediation":         {rules: remediation},
 	"summary":             {rules: summary},
 	"test-audit":          {rules: testAudit},
+	"test-audit-review":   {rules: testAuditReview},
 	"verification":        {rules: verification},
 
 	"profile":             {noSchema: true, rules: bfProfile},
@@ -497,6 +498,30 @@ func testAudit(c *checker, n node) {
 			}
 		}
 	}
+	c.auditFindings(list, seen)
+}
+
+// testAuditReview is the test audit's review (J10): the candidates it
+// inspected, each once, and exactly one finding for each of them. The merge
+// checks them against the draft's candidates (testAudit).
+func testAuditReview(c *checker, n node) {
+	inspected, findings := n.at("inspected"), n.at("findings")
+	var seen []string
+	for _, key := range inspected.items() {
+		c.nonblank(key)
+		seen = append(seen, key.text())
+		if !slices.ContainsFunc(findings.items(), func(f node) bool { return f.at("key").text() == key.text() }) {
+			c.fail(key, "must have a finding")
+		}
+	}
+	c.distinct(inspected.items())
+	c.auditFindings(findings, seen)
+}
+
+// auditFindings checks a test audit's findings: each of an inspected
+// candidate, once, and an actionable one with its evidence, how to preserve
+// and verify it, and its effort.
+func (c *checker) auditFindings(list node, seen []string) {
 	for _, f := range list.items() {
 		if key := f.at("key"); !slices.Contains(seen, key.text()) {
 			c.fail(key, "must be an inspected candidate")

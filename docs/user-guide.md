@@ -916,6 +916,29 @@ It reads your worktree and edits nothing in it, so it takes no claim: it runs be
 
 Home's **Docs** part counts the open issues with the docs label in each repository of the profile (`github.repo` and `github.repos[]`), and shows the date of the last completed doc triage, or never. A profile with no docs label, or a repository Home couldn't read, says so in place of the count.
 
+## Auditing tests
+
+`audit-tests` finds what makes your test suite slow, from timing reports your test runs wrote, and opens one issue for each change that would make it cheaper without losing coverage (J10). Start it from **Audit tests** on Home, the command palette's **ProdCaptain: Start a Run**, or the command line, naming the reports:
+
+```sh
+prodcaptain run audit-tests reports=test-reports/
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `reports` | Required. Timing reports in the version 1 format the `audit-tests` skill describes, or folders of them, separated by commas: in the checkout, or absolute paths. |
+| `label` | The label every test-audit issue carries: `test-audit` by default. |
+
+It reads your worktree and edits nothing in it, so it takes no claim: it runs beside a run that edits files, and needs no clean worktree. It needs `gh` signed in, and the profile's `github.repo`, where the issues go.
+
+1. **The label is created** (`publish.structure`) where `github.repo` lacks it, only adding.
+2. **The reports are ranked** (`publish.prefetch`), as `prodcaptain audit-tests rank` ranks them: the runner settings and the slow tests, and, with at least 4 comparable runs, regressions and suite growth. A path that doesn't exist stops the run: start a new one with reports that do.
+3. **The drafter reviews** (`audit-tests`, read-only) the top-ranked candidates, at most 5, and answers with one finding for each: whether it is actionable, and if so the change, its effort, the timing evidence, the behavior to preserve and how to verify it. With no candidate, there is no review.
+4. **The review is merged** (`publish.validate`) into the report, as `prodcaptain audit-tests merge` merges it: the report must pass `schemas/test-audit.json`. A review that doesn't stops the run before any issue is created, and its next action resumes the run from the review, which reviews again, told why.
+5. **The issues are published** (`publish.issues`), as `prodcaptain audit-tests publish` publishes them, under the project's publish lock: one issue per actionable finding in `github.repo`, with the label and a `test-audit-key:` marker for the finding's key. An open issue with the label and that marker is updated, or left alone when it already says the same, so running the audit again on the same reports opens no second issue. A closed one is left alone: a finding that comes back after you closed its issue opens a new one.
+
+The run's summary shows the report, and its folder holds it rendered as Markdown, `publish/test-audit.md`, and what was done for each finding, `publish/test-audit-issues.json`. Act on an issue through the regular pull request workflow, such as [Delivering an issue](#delivering-an-issue).
+
 ## Runs
 
 A run is one workflow executed on one project. Start it from the project's checkout:
@@ -1093,7 +1116,7 @@ The skills ProdCaptain ships run these commands where they used to run a script 
 - **`prodcaptain guard greenfield <profile-path>`**, from the worktree root. The inception skills (`project-intake`, `project-shape`, `research-codebase` and `contract-doc-update`) run it on a profile whose `lifecycle` is `inception`. It exits 0 only when `.factory/inception/selection.json` records a greenfield decision for that profile and worktree, with a starting commit that HEAD descends from. Otherwise it fails with the kind `greenfield_refused` and the message `no greenfield selection for <id>: run /project-intake --greenfield for a new project, or /onboard-project for an existing one`, then why.
 - **`prodcaptain onboarding check-citations <base-sha> <head-sha>`**, in the project's checkout. `onboard-project` runs it on a docs pull request: it prints each line, as `path:line`, where a file the PR changes cites the ignored `.factory/onboarding/` folder, as committed at the head. It exits 0 with none, 1 with some (`citations_found`), and 2 when it can't check (`onboarding_check_error`), such as when a commit isn't fetched.
 - **`prodcaptain onboarding verify-approval <approval-record> <profile> <base-sha>`**, in the project's checkout. It checks an onboarding approval record against the profile, the approved documents at the reviewed, merge and base commits, each mapped section, and the profile's checkout. It exits 0 when verified, printing the commits since the assessment when the base has moved. It exits 1 when not (`approval_not_verified`), with one line per failure on stderr: an `approval:` failure means the evidence doesn't hold, and a `checkout:` failure is fixed in your checkout. A usage error exits 2.
-- **`prodcaptain audit-tests`** is the deterministic half of the `audit-tests` skill. `rank <report.json|dir>...` prints the draft report of the timing reports, with the ranked candidates. `merge <draft.json> --review <file>` adds the review, and `--not-run <reason>` or `--failed <reason>` says why there is none; the result must pass `schemas/test-audit.json`. `render <report.json>` prints the report as Markdown. `time [--timeout <s>] <out.json> <id>=<command>...` times each command once into a timing report, for a project with no per-test timing report. `publish <report.json> --repo <owner/repo> --label <label>` opens or updates one issue per actionable finding, and `--dry-run` only says what it would do. A refusal or failure has the kind `test_audit_error`.
+- **`prodcaptain audit-tests`** is the deterministic half of the `audit-tests` skill. `rank <report.json|dir>...` prints the draft report of the timing reports, with the ranked candidates. `merge <draft.json> --review <file>` adds the review, and `--not-run <reason>` or `--failed <reason>` says why there is none; the result must pass `schemas/test-audit.json`. `render <report.json>` prints the report as Markdown. `time [--timeout <s>] <out.json> <id>=<command>...` times each command once into a timing report, for a project with no per-test timing report. `publish <report.json> --repo <owner/repo> --label <label>` opens or updates one issue per actionable finding, and `--dry-run` only says what it would do. A refusal or failure has the kind `test_audit_error`. The `audit-tests` workflow runs the same ranking, merge and publication (see [Auditing tests](#auditing-tests)).
 
 ### The records
 

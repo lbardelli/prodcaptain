@@ -1,0 +1,65 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "findings",
+    "inspected"
+  ],
+  "properties": {
+    "inspected": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "actionable",
+          "effort",
+          "key",
+          "preserve",
+          "simplification",
+          "timing_evidence",
+          "verify"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "actionable": {
+            "type": "boolean"
+          },
+          "timing_evidence": {
+            "type": "string"
+          },
+          "simplification": {
+            "type": "string"
+          },
+          "preserve": {
+            "type": "string"
+          },
+          "verify": {
+            "type": "string"
+          },
+          "effort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "config",
+              "code",
+              "refactor",
+              null
+            ]
+          }
+        }
+      }
+    }
+  }
+}

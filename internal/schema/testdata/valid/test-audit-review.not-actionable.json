@@ -1,0 +1,14 @@
+{
+  "inspected": ["runner"],
+  "findings": [
+    {
+      "key": "runner",
+      "actionable": false,
+      "effort": null,
+      "timing_evidence": "",
+      "simplification": "The serial group holds the git tests, which share one HOME: they must stay serial.",
+      "preserve": "",
+      "verify": ""
+    }
+  ]
+}
