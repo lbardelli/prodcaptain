@@ -55,7 +55,7 @@ Once released, ProdCaptain will need:
 | [docs/brief.md](docs/brief.md) | The product brief: problem, personas, goals, scope and success measures |
 | [docs/journeys.md](docs/journeys.md) | The user journeys and their step IDs (contract) |
 | [docs/architecture.md](docs/architecture.md) | The architecture, technology set, production requirements and security (contract) |
-| [docs/adr/](docs/adr/) | Architecture decision records ADR-001 to ADR-017 (contract) |
+| [docs/adr/](docs/adr/) | Architecture decision records ADR-001 to ADR-021 (contract) |
 | [docs/2026-12-14-prodcaptain-solution-architecture.md](docs/2026-12-14-prodcaptain-solution-architecture.md) | The full solution architecture, with research and alternatives |
 | [docs/2026-12-14-security.md](docs/2026-12-14-security.md) | The security baseline (SEC-1, SEC-2) |
 | [docs/plans/2026-12-14-prodcaptain-release-1.md](docs/plans/2026-12-14-prodcaptain-release-1.md) | The Release 1 implementation plan |
