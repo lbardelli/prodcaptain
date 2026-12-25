@@ -116,6 +116,14 @@ func TestReadCandidatesRefusesWhatIsNotACandidatesFile(t *testing.T) {
 	if c := ReadCandidates(reserved); len(c.Candidates) != 1 || c.Candidates[0].ID != "unit" || len(c.Problems) != 1 || !strings.Contains(c.Problems[0], "reserved") {
 		t.Errorf("a candidate named Secret-Scan: %+v; want it left out as reserved, and unit kept", c)
 	}
+	// Two candidates whose IDs differ only in letter case: the later one is
+	// left out, as the profile would refuse it (R2-1).
+	twice := filepath.Join(dir, "twice.json")
+	writeFile(t, twice, `{"v": 1, "candidates": [{"id": "unit", "command": "make test", "timeout_s": 60, "required": true, "network": false, "source": "Makefile"},
+  {"id": "Unit", "command": "make unit", "timeout_s": 60, "required": true, "network": false, "source": "README.md"}]}`)
+	if c := ReadCandidates(twice); len(c.Candidates) != 1 || c.Candidates[0].ID != "unit" || len(c.Problems) != 1 || !strings.Contains(c.Problems[0], "taken by an earlier one") {
+		t.Errorf("candidates unit and Unit: %+v; want Unit left out, as taken", c)
+	}
 	for name, text := range map[string]string{"not json": "Run make test", "no version": `{"candidates": []}`} {
 		path := filepath.Join(dir, "c.json")
 		writeFile(t, path, text)

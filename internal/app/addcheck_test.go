@@ -94,6 +94,14 @@ func TestBlockedRunOffersAddACheck(t *testing.T) {
 			t.Errorf("Add a check after %s: %+v; want Add a check with nothing prefilled", after, m)
 		}
 	}
+	// A newer setup run that found only optional checks: none is prefilled,
+	// as the form would make it required (R2-3).
+	optional := w.parked(t, "onboard-project", func(string) *model.Park { return nil })
+	writeFiles(t, w.runDirOf(t, optional), map[string]string{checks.CandidatesFile: `{"v": 1, "candidates": [
+  {"id": "lint", "command": "ruff check .", "timeout_s": 60, "required": false, "network": false, "source": "Makefile:3"}]}`})
+	if m := w.mainOf(t, id); m == nil || m.ID != mainAddCheck || m.Check != nil {
+		t.Errorf("Add a check after a setup run that found only optional checks: %+v; want nothing prefilled", m)
+	}
 
 	// Blocked on documents as well: the review leads, Add a check beside it.
 	both := w.parked(t, "develop-issue", func(id string) *model.Park {

@@ -340,8 +340,14 @@ func TestOnboarding(t *testing.T) {
 	d.git(t, "merge", "-q", "--ff-only", "origin/main")
 	dev := d.result(t, "run", "develop-issue", "issue=9", "--wait")
 	t.Cleanup(func() { d.prodcaptain(t, "stop", dev.ID) })
-	if dev.Status == string(model.ParkBlocked) && slices.Contains([]string{"claim", "preflight", "pins", "issue", "contract"}, dev.Step) {
-		t.Errorf("Develop issue blocked at %s: %s; want it past its preflight, on the confirmed check", dev.Step, dev.Park.Reason)
+	// Stopped at any of these steps, blocked or failed, it didn't pass its
+	// preflight (S1).
+	if slices.Contains([]string{"claim", "preflight", "pins", "issue", "contract"}, dev.Step) {
+		why := dev.Reason
+		if dev.Park != nil {
+			why = dev.Park.Reason
+		}
+		t.Errorf("Develop issue is %s at %s (%s); want it past its preflight, on the confirmed check", dev.Status, dev.Step, why)
 	}
 }
 

@@ -65,6 +65,9 @@ func TestAddChecks(t *testing.T) {
 		{"bad timeout", []Check{{ID: "unit", Command: "make", TimeoutS: 0}}, "at least 1"},
 		{"taken ID", []Check{{ID: "test", Command: "make test", Required: true, TimeoutS: 120}}, "already has a check test with other values"},
 		{"duplicate ID", []Check{{ID: "unit", Command: "a", TimeoutS: 1}, {ID: "unit", Command: "b", TimeoutS: 1}}, "give each check its own ID"},
+		// IDs in any letter case: on most Macs their records would collide (R2-1).
+		{"taken ID in another case", []Check{{ID: "Test", Command: "make test", Required: true, TimeoutS: 120}}, "already has a check test with other values"},
+		{"duplicate ID in another case", []Check{{ID: "unit", Command: "a", TimeoutS: 1}, {ID: "Unit", Command: "a", TimeoutS: 1}}, "give each check its own ID"},
 		// One good check with a bad one adds neither.
 		{"good then bad", []Check{{ID: "vet", Command: "go vet", TimeoutS: 60}, {ID: "x", Command: "", TimeoutS: 60}}, "has no command"},
 	} {

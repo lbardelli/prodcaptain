@@ -1745,7 +1745,14 @@ describe('webview', function () {
       const p = mount();
       const envelope2 = fixture('status-blocked');
       (envelope2.result as RunView).next_step.main = addCheck('run-blocked');
-      deliver({ type: 'snapshot', route, envelope: envelope2 });
+      deliver({ type: 'snapshot', route, envelope: envelope2, navigation: 1 });
+      assert.equal(field(p, '.add-check-form', 0, 'check-id').value, 'unit');
+      // Cancelled, a refresh of the same navigation leaves it closed, and the
+      // sidebar's next press opens it again (R2-2).
+      click(p.container.querySelector('.add-check-form button.keep')!);
+      deliver({ type: 'snapshot', route, envelope: envelope2, navigation: 1 });
+      assert.equal(p.container.querySelector('.add-check-form') === null, true);
+      deliver({ type: 'snapshot', route, envelope: envelope2, navigation: 2 });
       assert.equal(field(p, '.add-check-form', 0, 'check-id').value, 'unit');
     });
 

@@ -213,6 +213,16 @@ func TestPreflightRunChecks(t *testing.T) {
 		!slices.Equal(strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00"), want) {
 		t.Errorf("the printed command gave prodcaptain %q (%v); want %q", args, err, want)
 	}
+	// A newer setup run that found only optional checks: the command to fill
+	// in, never one of them as required (R2-3).
+	optional, _ := json.Marshal(map[string]any{"v": 1, "candidates": []any{
+		map[string]any{"id": "lint", "command": "make lint", "timeout_s": 30, "required": false, "network": false, "source": "Makefile:2"}}})
+	newer, _ := json.Marshal(map[string]any{"run_id": "setup-2", "workflow": "onboard-project", "workflow_file": "workflows/onboard-project-v1.0.yaml",
+		"params": map[string]string{}, "version": "v0", "project": "demo", "worktree": root, "created_at": "2026-01-02T00:00:00Z"})
+	write(t, filepath.Join(e.Home, "runs", "demo", "setup-2"), map[string]string{"run.json": string(newer), "checks-candidates.json": string(optional)})
+	if res, err := pre(context.Background(), in); err != nil || !strings.Contains(res.Outcome.Next, "`prodcaptain profile add-check <id> --command=<command> --for=run-1`") {
+		t.Errorf("no required check, after a setup run that found only optional ones: %+v, %v; want the command to fill in", res.Outcome, err)
+	}
 
 	profileDoc(`{"id": "t", "command": "true", "required": true, "timeout_s": 60}`)
 	if res, err := pre(context.Background(), in); err != nil || res.Outcome.Status != steps.StatusOK {

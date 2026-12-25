@@ -63,7 +63,7 @@ func (a *app) checkFactsOf(info runs.Info) *checkFacts {
 }
 
 // prefillOf is the check Add a check starts with for the project: the first
-// required candidate of its last setup run, else its first, else none.
+// required candidate of its last setup run, else none (checks.LastCandidate).
 func prefillOf(home, project string) *checkPrefill {
 	cand, ok := checks.LastCandidate(home, project)
 	if !ok {

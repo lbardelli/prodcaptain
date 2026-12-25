@@ -118,19 +118,22 @@ func AddChecks(home string, p *Profile, add []Check) ([]Check, error) {
 			if err := ValidateCheck(c); err != nil {
 				return nil, err
 			}
-			if seen[c.ID] {
+			// IDs are compared in any letter case: a check's record is a file
+			// named after its ID, and on most Macs Test's would replace test's.
+			key := strings.ToLower(c.ID)
+			if seen[key] {
 				return nil, &CheckError{ID: c.ID, Message: "two checks have the ID " + c.ID, Fix: "give each check its own ID"}
 			}
-			seen[c.ID] = true
-			same, other := false, false
+			seen[key] = true
+			same, other, taken := false, false, c.ID
 			for _, h := range have {
-				if h.ID == c.ID {
-					same, other = sameCheck(h, c), !sameCheck(h, c)
+				if strings.EqualFold(h.ID, c.ID) {
+					same, other, taken = sameCheck(h, c), !sameCheck(h, c), h.ID
 				}
 			}
 			switch {
 			case other:
-				return nil, &CheckError{ID: c.ID, Message: "the profile " + p.Path + " already has a check " + c.ID + " with other values",
+				return nil, &CheckError{ID: c.ID, Message: "the profile " + p.Path + " already has a check " + taken + " with other values",
 					Fix: "choose another ID; to change that check, edit it in " + p.Path}
 			case !same:
 				c.NotApplicableReason = nil

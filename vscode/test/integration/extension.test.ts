@@ -738,6 +738,30 @@ describe('extension against a real prodcaptain', function () {
     assert.deepEqual(p.current, { screen: 'home' });
   });
 
+  it('numbers each navigation to a form, so each opens the form again and a refresh of it does not (R2-2)', async () => {
+    const p = new PanelManager(vscode.Uri.file(process.cwd()), {
+      read: () => Promise.resolve({ v: 1, result: {} }),
+      act: () => Promise.resolve({ v: 1, result: {} }),
+      log: () => undefined,
+    });
+    const route = { screen: 'run', runId: 'r1', form: 'add_check' } as const;
+    const navigation = () => {
+      const last = p.posted.at(-1);
+      return last?.type === 'snapshot' ? last.navigation : undefined;
+    };
+    await p.handleMessage({ type: 'navigate', route });
+    const first = navigation();
+    const before = p.posted.length;
+    // A reloaded webview reads the same route again: no new navigation.
+    await p.handleMessage({ type: 'ready' });
+    assert.equal(p.posted.length > before, true, 'a snapshot after ready');
+    const refreshed = navigation();
+    await p.handleMessage({ type: 'navigate', route });
+    assert.deepEqual([first !== undefined, refreshed === first, navigation() !== first], [true, true, true], `navigations ${first}, ${refreshed}, ${navigation()}`);
+    await p.handleMessage({ type: 'navigate', route: { screen: 'run', runId: 'r1' } });
+    assert.equal(navigation(), undefined, 'a route with no form carries no navigation');
+  });
+
   it('goes back to Home from the screen of a run prodcaptain no longer finds, deleted from a terminal or gone any other way', async () => {
     const a = await api();
     await a.ready();

@@ -16,7 +16,7 @@ import { ActionOutcomes, Drafts, FileResult, Files, PickerList, Pickers, Send } 
 import { useNarrow } from './narrow';
 
 /** What the screen draws: the latest snapshot, or why the latest read failed. */
-type Shown = { route: Route; envelope: Envelope; connection?: Connection; folders?: string[] } | { route: Route; failure: string };
+type Shown = { route: Route; envelope: Envelope; connection?: Connection; folders?: string[]; navigation?: number } | { route: Route; failure: string };
 
 /** The panel's host: messages to the shim beyond actions. */
 export interface Host {
@@ -80,7 +80,7 @@ export function App({ api }: { api: VsCodeApi }) {
       switch (m.type) {
         case 'snapshot':
           keep(m.route);
-          setSnapshot({ route: m.route, envelope: m.envelope, connection: m.connection, folders: m.folders });
+          setSnapshot({ route: m.route, envelope: m.envelope, connection: m.connection, folders: m.folders, navigation: m.navigation });
           break;
         case 'snapshot-failed':
           // Nothing of an earlier snapshot stays drawn: its actions may no
@@ -206,6 +206,7 @@ export function App({ api }: { api: VsCodeApi }) {
                   envelope={snapshot.envelope}
                   connection={snapshot.connection}
                   folders={snapshot.folders}
+                  navigation={snapshot.navigation}
                   send={send}
                   host={host}
                   narrow={narrow}
@@ -245,7 +246,7 @@ function Failure({ route, text, host }: { route: Route; text: string; host: Host
   );
 }
 
-function Screen(props: { route: Route; envelope: Envelope; connection?: Connection; folders?: string[]; send: Send; host: Host; narrow: boolean }) {
+function Screen(props: { route: Route; envelope: Envelope; connection?: Connection; folders?: string[]; navigation?: number; send: Send; host: Host; narrow: boolean }) {
   const { route, envelope, send, host, narrow } = props;
   if (envelope.error) {
     return <Failure route={route} text={errorText(envelope)} host={host} />;
@@ -259,8 +260,10 @@ function Screen(props: { route: Route; envelope: Envelope; connection?: Connecti
       return <Settings view={envelope.result as ConfigView} send={send} host={host} connection={props.connection} />;
     case 'run': {
       const view = envelope.result as RunView;
-      // Opened on its Add a check form (issue 198), it opens anew.
-      return <Run key={`${view.run_id}:${route.form ?? ''}`} view={view} send={send} host={host} narrow={narrow} form={route.form} />;
+      // Opened on its Add a check form (issue 198), it opens anew on each
+      // navigation that asks for it, and not on a refresh of the same one.
+      const form = route.form ? `${route.form}:${props.navigation ?? 0}` : '';
+      return <Run key={`${view.run_id}:${form}`} view={view} send={send} host={host} narrow={narrow} form={route.form} />;
     }
     case 'journeys': {
       if (route.runId !== undefined) {

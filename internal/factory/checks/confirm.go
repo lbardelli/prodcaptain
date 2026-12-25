@@ -133,11 +133,12 @@ func ReadCandidates(path string) Candidates {
 			out.Problems = append(out.Problems, fmt.Sprintf("check %d found is left out: %v", i+1, err))
 			continue
 		}
-		if seen[c.ID] {
+		// In any letter case, as the profile takes them (profile.AddChecks).
+		if seen[strings.ToLower(c.ID)] {
 			out.Problems = append(out.Problems, fmt.Sprintf("check %d found is left out: the ID %s is taken by an earlier one", i+1, c.ID))
 			continue
 		}
-		seen[c.ID] = true
+		seen[strings.ToLower(c.ID)] = true
 		out.Candidates = append(out.Candidates, c)
 	}
 	return out
@@ -336,12 +337,14 @@ func RecordConfirm(home, runDir string, reply []byte) (Confirmed, string, runs.I
 }
 
 // LastCandidate is the check Add a check is prefilled with for the project
-// (J1.4): the first required candidate the project's last setup run found,
-// else its first one. The last setup run is the newest that asked for its
+// (J1.4): the first required candidate the project's last setup run found.
+// An optional one never is, as the form and the printed command would make
+// it required. The last setup run is the newest that asked for its
 // checks, as checks.confirm records its candidates every time it asks: when
-// that run found none, or its file can't be read, nothing is prefilled, and
-// an older run's candidate, which the operator may have refused, never is.
-// ok is false then, and when no setup run of the project asked.
+// that run found no required one, or its file can't be read, nothing is
+// prefilled, and an older run's candidate, which the operator may have
+// refused, never is. ok is false then, and when no setup run of the project
+// asked.
 func LastCandidate(home, project string) (Candidate, bool) {
 	all, err := runs.List(home)
 	if err != nil {
@@ -364,7 +367,7 @@ func LastCandidate(home, project string) (Candidate, bool) {
 				return x, true
 			}
 		}
-		return c.Candidates[0], true
+		return Candidate{}, false
 	}
 	return Candidate{}, false
 }
