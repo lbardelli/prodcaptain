@@ -1538,6 +1538,36 @@ describe('webview', function () {
       assert.equal(row.querySelector('button.open-doc')?.textContent, 'Open');
     });
 
+    it("names a pull request's gate, the commits added since the head readiness approved, and the documents it deletes, and opens nothing it can't read (J3b.7)", () => {
+      const envelope = fixture('status-approval');
+      const view = envelope.result as RunView;
+      const note = "Its text as the merge would leave it can't be read, or is too long to show: read it in the version you approve, below.";
+      view.gate!.documents = view.gate!.documents.map((d) => (d.path === 'docs/journeys.md' ? { ...d, file: '', open: 'none', note } : d));
+      view.gate!.pr = {
+        number: 7,
+        url: 'https://github.com/o/r/pull/7',
+        head: 'b'.repeat(40),
+        ready_head: 'a'.repeat(40),
+        since: ['bbbbbbb Edit the journeys again'],
+        deleted: ['docs/old.md'],
+      };
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope });
+      const pr = m.container.querySelector('.gate-panel .gate-pr')!;
+      assert.equal(pr.querySelector('a')?.getAttribute('href'), 'https://github.com/o/r/pull/7');
+      assert.match(pr.textContent ?? '', new RegExp(`Pull request #7, at head ${'b'.repeat(40)}`));
+      assert.match(pr.querySelector('.gate-pr-since')?.textContent ?? '', new RegExp(`isn't the one its readiness approved, ${'a'.repeat(40)}`));
+      assert.deepEqual([...pr.querySelectorAll('.gate-pr-since li')].map((l) => l.textContent), ['bbbbbbb Edit the journeys again']);
+      assert.deepEqual([...pr.querySelectorAll('.gate-deleted [data-doc]')].map((d) => `${d.getAttribute('data-doc')} ${d.getAttribute('data-change')}`), ['docs/old.md deleted']);
+      const row = m.container.querySelector('.gate-docs [data-doc="docs/journeys.md"]')!;
+      assert.equal(row.querySelector('.doc-note')?.textContent, note);
+      assert.equal(row.querySelector('button.open-doc') === null, true, 'a document whose text it can\'t read has no Open');
+      // The head readiness approved: nothing about commits added since.
+      view.gate!.pr = { ...view.gate!.pr, ready_head: 'b'.repeat(40), since: undefined };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope });
+      assert.equal(m.container.querySelector('.gate-pr-since') === null, true, 'no line about another head');
+    });
+
     it('answers a question with the option picked, or goes back or skips it', () => {
       const { m } = showRun('form');
       const panel = () => m.container.querySelector('.this-step .form-panel')!;

@@ -13,7 +13,7 @@ import { AskPanel, isAskPark } from './Ask';
 import { FormPanel, FormPark } from './Form';
 import { ConfirmDialog, contractsMain, GatedButton, NextStepBar, ParamsForm, Send, startThere, StatusPill, usePending } from './parts';
 import { AddCheckForm, ChecksPanel, isChecksPark } from './Checks';
-import type { Action, GateView, GraphNode, MainAction, MilestoneOutput, Publication, PublishedIssue, RunContract, RunView } from './protocol';
+import type { Action, GatePR, GateView, GraphNode, MainAction, MilestoneOutput, Publication, PublishedIssue, RunContract, RunView } from './protocol';
 import type { Host } from './App';
 
 /** The tabs of the right-hand side, and Steps, which is a tab when the panel is narrow. */
@@ -661,6 +661,49 @@ function DocPending({ doc }: { doc: GateView['documents'][number] }) {
   );
 }
 
+/**
+ * The pull request whose contract changes the gate approves (J3b.7): the
+ * head it would merge, the commits added since the head its readiness
+ * approved when that differs, and each document it deletes.
+ */
+function GatePullRequest({ pr }: { pr: GatePR }) {
+  const moved = !!pr.ready_head && pr.ready_head !== pr.head;
+  return (
+    <div className="gate-pr">
+      <p>
+        <a href={pr.url}>Pull request #{pr.number}</a>, at head <code>{pr.head}</code>
+      </p>
+      {moved ? (
+        <div className="gate-pr-since">
+          <p>
+            This head isn't the one its readiness approved, <code>{pr.ready_head}</code>. Commits added since:
+          </p>
+          <ul className="bullets">
+            {(pr.since ?? []).map((c, i) => (
+              <li key={i}>
+                <code>{c}</code>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {pr.deleted && pr.deleted.length > 0 ? (
+        <>
+          <h4>Deleted documents</h4>
+          <ul className="gate-docs gate-deleted">
+            {pr.deleted.map((p) => (
+              <li key={p} data-doc={p} data-change="deleted">
+                <span className="quiet mono">{p}</span>
+                <span className="doc-change-deleted">Deleted</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 function GatePanel(props: { runId: string; gate: GateView; main?: MainAction; pending: boolean; send: Send; host?: Host; diff?: string }) {
   const { gate, host } = props;
   const contracts = gate.documents.filter((d) => d.kind === 'contract');
@@ -678,7 +721,7 @@ function GatePanel(props: { runId: string; gate: GateView; main?: MainAction; pe
                 {d.note ? <span className="doc-note quiet">{d.note}</span> : null}
               </div>
               <span className={`doc-change-${d.change}`}>{CHANGES[d.change] ?? d.change}</span>
-              {host ? (
+              {host && d.open !== 'none' ? (
                 <button className="open-doc" data-open={d.open} onClick={() => host.openDoc(props.runId, d.path)}>
                   {d.open === 'diff' ? 'Open diff' : 'Open'}
                 </button>
@@ -693,6 +736,7 @@ function GatePanel(props: { runId: string; gate: GateView; main?: MainAction; pe
     <section className="gate-panel" aria-label={gate.title}>
       <h3>{gate.title}</h3>
       <p>{gate.line}</p>
+      {gate.pr ? <GatePullRequest pr={gate.pr} /> : null}
       {list('Contract documents', contracts)}
       {list('For reference', references)}
       <details className="gate-version">

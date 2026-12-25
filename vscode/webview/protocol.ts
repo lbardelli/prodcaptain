@@ -393,13 +393,28 @@ export interface GateDoc {
   kind: 'contract' | 'reference';
   change: 'changed' | 'new' | 'unchanged';
   file: string;
-  open: 'diff' | 'file';
+  open: 'diff' | 'file' | 'none';
   base?: string;
-  /** Why a changed document opens without its diff. */
+  /** In a pull request's gate, its text as the merge would leave it. */
+  text?: string;
+  /** Why a changed document opens without its diff, or opens nothing. */
   note?: string;
   /** The journeys document's open questions, and what no journey covers. */
   open_questions?: string[];
   not_covered?: string[];
+}
+
+/** The pull request whose contract changes a gate approves (J3b.7). */
+export interface GatePR {
+  number: number;
+  url: string;
+  head: string;
+  /** The head its readiness approved, when it differs from head. */
+  ready_head?: string;
+  /** The commits added since ready_head. */
+  since?: string[];
+  /** The contract documents it deletes. */
+  deleted?: string[];
 }
 
 /** The contracts gate a run waits at (J8.9). */
@@ -410,6 +425,7 @@ export interface GateView {
   manifest_sha256: string;
   git_sha: string;
   base_git_sha?: string;
+  pr?: GatePR;
   documents: GateDoc[];
   approve?: Action;
   footer: string;

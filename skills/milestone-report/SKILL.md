@@ -18,9 +18,9 @@ Read each open issue of a milestone, with the project's contract documents, and 
 
 Give each open issue exactly one result, with the first that applies:
 
-1. `contract_approval`: delivering it needs an edit to a contract document (a `context.docs[]` document or an ADR), or contradicts a cited journey step, or changes or drops a `SEC-<n>`. Name the document and section in `why`. Its pull request will wait for the operator's approval before it is merged.
+1. `contract_approval`: delivering it needs an edit to a contract document (a `context.docs[]` document or an ADR) that contradicts no cited journey step and changes or drops no `SEC-<n>`. Name the document and section in `why`. Its pull request will wait for the operator's approval before it is merged.
 2. `hidden_dependency`: it needs code, data or a decision that another open issue of the milestone delivers, and doesn't say so, such as a "Blocked by" line or a task list. Name that issue in `why`.
-3. `unclear`: an implementer can't tell what is done from the body: no acceptance criteria, criteria that contradict each other or the contract, or a requirement with two readings that lead to different code. Say what is missing in `why`.
+3. `unclear`: an implementer can't tell what is done from the body: no acceptance criteria, criteria that contradict each other or the contract, or a requirement with two readings that lead to different code. Work that contradicts a cited journey step, or changes or drops a `SEC-<n>`, is `unclear` too: say in `why` that its delivery will block and the run will set it aside. Otherwise say what is missing in `why`.
 4. `ready`: none of these. Say in `why` what makes it clear, in a few words.
 
 You can't foresee an edit that a review finding causes later: judge from the issue as written.

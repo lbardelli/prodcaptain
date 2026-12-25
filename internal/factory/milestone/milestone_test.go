@@ -952,8 +952,10 @@ func TestMergeChecksContracts(t *testing.T) {
 		if err != nil || res.Captures["merged"] != "false" {
 			t.Fatalf("merge = %+v %v, %v; want not merged", res.Outcome, res.Captures, err)
 		}
-		if it := f.ledger(t).Items[0]; it.State != StateReady || !strings.Contains(it.Reason, "can't be listed") {
-			t.Errorf("ledger item = %+v, want ready, not merged, as its files can't be listed", it)
+		// R3-3, ADR-020: a list it can't read waits for approval, like a
+		// contract document, never ready to merge by hand.
+		if it := f.ledger(t).Items[0]; it.State != StateWaitingApproval || !strings.Contains(it.Reason, "can't be listed") || it.Next != "Approve and merge: `"+ApproveMergeCommand(it.PR.Number)+"`" {
+			t.Errorf("ledger item = %+v, want waiting for approval, not merged, as its files can't be listed", it)
 		}
 		if got := f.merges(t); len(got) > 0 {
 			t.Errorf("merges = %q, want none", got)

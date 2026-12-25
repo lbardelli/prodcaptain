@@ -68,8 +68,8 @@ func ApproveMergeCommand(pr int) string {
 //
 //   - A pull request that changes a contract document, the profile's
 //     context.docs or a file under its adr_dir, whichever step made the
-//     edit, is not merged: the issue waits for approval (J3b.7). Nor is one
-//     whose changed files can't be listed.
+//     edit, is not merged: the issue waits for approval (J3b.7). So does
+//     one whose changed files can't be listed (ADR-020).
 //   - A pull request whose head moved since readiness, that targets another
 //     base, comes from another repository, or that GitHub refuses to merge,
 //     is not merged: the issue stays ready to merge, with the reason.
@@ -123,15 +123,20 @@ func (m *milestoneRun) merge(ctx context.Context) (steps.Result, error) {
 	case pr.IsCrossRepository:
 		return ready("pull request #%d of #%d comes from another repository", pr.Number, it.Issue)
 	}
-	files, err := m.changedFiles(ctx, pr.Number, it.Head)
-	if err != nil {
-		return ready("the files pull request #%d of #%d changes can't be listed, so whether it changes a contract document can't be told: %v", pr.Number, it.Issue, err)
-	}
-	if docs := m.contractDocs(files); len(docs) > 0 {
+	waits := func(format string, a ...any) (steps.Result, error) {
 		it.State = StateWaitingApproval
-		it.Reason = fmt.Sprintf("pull request #%d of #%d changes the contract documents %s, which need approval before it is merged", pr.Number, it.Issue, strings.Join(docs, ", "))
+		it.Reason = fmt.Sprintf(format, a...)
 		it.Next = fmt.Sprintf("Approve and merge: `%s`", ApproveMergeCommand(pr.Number))
 		return m.leftUnmerged(it)
+	}
+	// A list it can't read, like a contract document, waits for approval
+	// (ADR-020): Approve and merge reads the merge's changes itself.
+	files, err := m.changedFiles(ctx, pr.Number, it.Head)
+	if err != nil {
+		return waits("the files pull request #%d of #%d changes can't be listed, so whether it changes a contract document can't be told: %v", pr.Number, it.Issue, err)
+	}
+	if docs := m.contractDocs(files); len(docs) > 0 {
+		return waits("pull request #%d of #%d changes the contract documents %s, which need approval before it is merged", pr.Number, it.Issue, strings.Join(docs, ", "))
 	}
 	method := m.settings.Runner.MergeMethod
 	if method == "" {

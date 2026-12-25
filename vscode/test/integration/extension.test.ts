@@ -660,7 +660,7 @@ describe('extension against a real prodcaptain', function () {
     assert.equal((a.sidebar.posted.at(-1) as { type: string }).type, 'refused');
   });
 
-  it("opens a gate document in the editor: a changed one as a diff against the manifest's base, and refuses a path the gate doesn't list or a diff without its base", async () => {
+  it("opens a gate document in the editor: a changed one as a diff against the manifest's base, a pull request's against the merge's text, and refuses a path the gate doesn't list, a diff without its base or a document with no text", async () => {
     const a = await api();
     await a.ready();
     const read = (a as unknown as { read: (r: Request) => Promise<Envelope> }).read;
@@ -671,6 +671,10 @@ describe('extension against a real prodcaptain', function () {
         { path: 'docs/journeys.md', name: 'journeys.md', file, open: 'file' },
         // A diff Go gives no base text for would show the document as new.
         { path: 'docs/nobase.md', name: 'nobase.md', file, open: 'diff' },
+        // A pull request's gate (J3b.7): the merge's text, never a worktree file.
+        { path: 'docs/merged.md', name: 'merged.md', file: '', open: 'diff', base: 'the base text\n', text: 'the merge text\n' },
+        { path: 'docs/added.md', name: 'added.md', file: '', open: 'file', text: 'only in the merge\n' },
+        { path: 'docs/unread.md', name: 'unread.md', file: '', open: 'none' },
       ],
     };
     (a as unknown as { read: unknown }).read = () => Promise.resolve({ v: 1, result: { gate } });
@@ -684,12 +688,29 @@ describe('extension against a real prodcaptain', function () {
       assert.equal(await a.openDoc('r1', 'docs/journeys.md'), 'file');
       await assert.rejects(a.openDoc('r1', 'docs/elsewhere.md'), /lists no document docs\/elsewhere\.md/);
       await assert.rejects(a.openDoc('r1', 'docs/nobase.md'), /gives no base text for docs\/nobase\.md/);
+      // R3-1: a pull request's document opens against the merge's text, read-only.
+      assert.equal(await a.openDoc('r1', 'docs/merged.md'), 'diff');
+      const merged = await until(() => {
+        const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+        return input instanceof vscode.TabInputTextDiff && input.modified.path === '/docs/merged.md' ? input : undefined;
+      });
+      assert.equal(merged.modified.scheme, BASE_SCHEME);
+      assert.equal((await vscode.workspace.openTextDocument(merged.original)).getText(), 'the base text\n');
+      assert.equal((await vscode.workspace.openTextDocument(merged.modified)).getText(), 'the merge text\n');
+      assert.equal(await a.openDoc('r1', 'docs/added.md'), 'file');
+      const added = vscode.window.activeTextEditor?.document;
+      assert.equal(added?.uri.scheme, BASE_SCHEME);
+      assert.equal(added?.getText(), 'only in the merge\n');
+      await assert.rejects(a.openDoc('r1', 'docs/unread.md'), /has no text of docs\/unread\.md to open/);
       // A base the shim no longer holds, as after a window reload, is read
       // again from the run's gate, never shown empty.
       const lost = (path: string) => vscode.Uri.from({ scheme: BASE_SCHEME, path: `/${path}`, query: 'run=r1&n=999999' });
       assert.equal((await vscode.workspace.openTextDocument(lost('docs/architecture.md'))).getText(), 'the base text\n');
       await assert.rejects(Promise.resolve(vscode.workspace.openTextDocument(lost('docs/nobase.md'))));
       await assert.rejects(Promise.resolve(vscode.workspace.openTextDocument(lost('docs/elsewhere.md'))));
+      const lostMerge = (path: string) => vscode.Uri.from({ scheme: BASE_SCHEME, path: `/${path}`, query: 'run=r1&side=merge&n=999998' });
+      assert.equal((await vscode.workspace.openTextDocument(lostMerge('docs/merged.md'))).getText(), 'the merge text\n');
+      await assert.rejects(Promise.resolve(vscode.workspace.openTextDocument(lostMerge('docs/architecture.md'))));
     } finally {
       (a as unknown as { read: unknown }).read = read;
       await vscode.commands.executeCommand('workbench.action.closeAllEditors');

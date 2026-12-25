@@ -12,8 +12,10 @@ import (
 
 	"prodcaptain/internal/doctor"
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/factory/review"
+	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/journeys"
 	"prodcaptain/internal/runs"
 )
@@ -349,6 +351,79 @@ func TestGateWithoutItsBase(t *testing.T) {
 	d := g.Documents[0]
 	if d.Open != "file" || d.Base != nil || d.Note != noBase || d.Change != docChanged || g.BaseGitSHA != "" {
 		t.Errorf("document %+v, base %q; want a changed one that opens as a file with the reason", d, g.BaseGitSHA)
+	}
+}
+
+// R3-1, R3-2 (J3b.7): the gate of Approve and merge shows each document as
+// the merge would leave it, against the base branch, never the worktree's
+// file, which is the milestone run's: here it holds another text, and lacks
+// a document the pull request adds. A document whose text can't be read
+// opens nothing. The view names the pull request, the commits added since
+// the head readiness approved, and the documents it deletes.
+func TestGateOfAPullRequest(t *testing.T) {
+	t.Parallel()
+	worktree, _ := gittest.Clone(t)
+	write := func(p, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(worktree, p)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(worktree, p), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("docs/journeys.md", "# User journeys\n\n## Open questions\n\n- On the base branch?\n")
+	gittest.Git(t, worktree, "add", "docs")
+	gittest.Git(t, worktree, "commit", "-q", "-m", "base")
+	base := strings.TrimSpace(gittest.Git(t, worktree, "rev-parse", "HEAD"))
+	merged := "# User journeys\n\n## Open questions\n\n- In the merge?\n"
+	write("docs/journeys.md", merged)
+	write("docs/adr/ADR-9.md", "# ADR-9\n")
+	gittest.Git(t, worktree, "add", "docs")
+	gittest.Git(t, worktree, "commit", "-q", "-m", "the pull request")
+	tree := strings.TrimSpace(gittest.Git(t, worktree, "rev-parse", "HEAD^{tree}"))
+	// The worktree is the milestone run's: back on the base branch, with an
+	// edit of its own.
+	gittest.Git(t, worktree, "checkout", "-q", "--detach", base)
+	write("docs/journeys.md", "the worktree's own text\n")
+
+	dir := t.TempDir()
+	rev := `{"pr": 7, "url": "https://github.com/o/r/pull/7", "repo": "o/r", "base": "main", "base_sha": "` + base + `", "head": "` + strings.Repeat("b", 40) + `", "tree": "` + tree + `", "docs": ["docs/journeys.md", "docs/adr/ADR-9.md"], "deleted": ["docs/old.md"]}`
+	if err := os.WriteFile(filepath.Join(dir, contract.PRFile), []byte(rev), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	park := &model.Park{Kind: model.ParkApproval, Data: map[string]any{
+		"manifest": "m.json", "since": "approved", "git_sha": strings.Repeat("b", 40),
+		"docs": []any{
+			map[string]any{"role": "user_journey", "path": "docs/journeys.md", "changed": true},
+			map[string]any{"role": "adr", "path": "docs/adr/ADR-9.md", "changed": true},
+			map[string]any{"role": "architecture", "path": "docs/gone.md", "changed": true},
+		},
+		"pr": map[string]any{"number": 7, "url": "https://github.com/o/r/pull/7", "head": strings.Repeat("b", 40), "ready_head": strings.Repeat("a", 40),
+			"since": []any{"bbbbbbb Edit the journeys again"}, "deleted": []any{"docs/old.md"}},
+	}}
+	g := gateViewOf(runs.Info{Dir: dir, Worktree: worktree, Park: park}, nil)
+	if len(g.Documents) != 3 {
+		t.Fatalf("documents = %+v, want 3", g.Documents)
+	}
+	j, adr, gone := g.Documents[0], g.Documents[1], g.Documents[2]
+	if j.Open != "diff" || j.Change != docChanged || j.File != "" || j.Text == nil || *j.Text != merged || j.Base == nil || !strings.Contains(*j.Base, "On the base branch?") {
+		t.Errorf("journeys = %+v; want a diff of the base branch's text against the merge's, with no worktree file", j)
+	}
+	if !slices.Equal(j.OpenQuestions, []string{"In the merge?"}) {
+		t.Errorf("open questions = %q, want the merge's", j.OpenQuestions)
+	}
+	if adr.Open != "diff" || adr.Change != docNew || adr.Text == nil || *adr.Text != "# ADR-9\n" || adr.Base == nil || *adr.Base != "" {
+		t.Errorf("ADR-9 = %+v; want a new document, opened from the merge", adr)
+	}
+	if gone.Open != "none" || gone.File != "" || gone.Text != nil || gone.Note != noMerge {
+		t.Errorf("a document the merge lacks = %+v; want it to open nothing, saying why", gone)
+	}
+	if g.PR == nil || g.PR.Number != 7 || g.PR.ReadyHead != strings.Repeat("a", 40) || !slices.Equal(g.PR.Since, []string{"bbbbbbb Edit the journeys again"}) || !slices.Equal(g.PR.Deleted, []string{"docs/old.md"}) {
+		t.Errorf("pr = %+v; want #7 with the commits since its ready head and the deleted document", g.PR)
+	}
+	if strings.Contains(g.Line, "since you last approved") || g.BaseGitSHA != base {
+		t.Errorf("line %q, base %q; want the merge's line, against %s", g.Line, g.BaseGitSHA, base)
 	}
 }
 
