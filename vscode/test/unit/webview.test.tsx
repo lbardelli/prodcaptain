@@ -1392,6 +1392,8 @@ describe('webview', function () {
       merge.next_step = { headline: "Done. Next: Merge the contracts' pull request", line: 'Merge it.', tone: 'done', main: { id: 'pull_request', label: "Merge the contracts' pull request", short: 'Pull request', url } };
       deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: merge } });
       assert.equal(m.container.querySelector('.next-actions [data-next="save"] a')?.getAttribute('href'), url);
+      // It links to a pull request that exists: it views it (issue 203).
+      assert.equal(m.container.querySelector('.next-actions [data-next="save"] a')?.textContent, 'View pull request');
       assert.equal(m.container.querySelector('.next-actions [data-next="save"] button') === null, true, 'no run to start');
     });
 
@@ -1444,7 +1446,6 @@ describe('webview', function () {
       assert.equal(text('.milestone-issues [data-issue="4"] .pill'), 'Merged');
       assert.deepEqual(all(m, '.milestone-waiting [data-issue]').map((li) => li.getAttribute('data-issue')), ['11'], 'only the issue the run never picked waits');
       assert.equal(text('.milestone-waiting [data-issue="11"]').includes('label release'), true, 'with why');
-      assert.equal(m.container.textContent?.includes('Open pull request'), false, 'no button asks to open a pull request that exists');
     });
 
     it("lists a completed onboarding's contracts, and opens their setup where they are (#182)", () => {
