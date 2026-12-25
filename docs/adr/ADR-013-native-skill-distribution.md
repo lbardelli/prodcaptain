@@ -35,7 +35,7 @@ Six of the skills' bundled files are shell scripts. The brief asks for Go only, 
   - `greenfield-guard.sh` becomes `prodcaptain guard greenfield`;
   - `verify-approval.sh` becomes `prodcaptain onboarding verify-approval`;
   - `check-citations.sh` becomes `prodcaptain onboarding check-citations`;
-  - `audit.sh` becomes `prodcaptain audit-tests rank`;
+  - `audit.sh`'s four commands become `prodcaptain audit-tests rank`, `merge`, `render` and `time`;
   - `publish.sh` becomes `prodcaptain audit-tests publish`.
 
   The skills that call them are updated, and `scripts/*.sh` is deleted from `skills/`.

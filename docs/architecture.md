@@ -243,6 +243,7 @@ See [ADR-004](adr/ADR-004-builtin-steps.md).
 **Writes to GitHub and git.** Only these built-ins call git write commands or `gh` writes:
 
 - `deliver.*`, `comment.post` and `publish.*`, `publish.structure` included, in plan-to-issues and onboarding, and `deliver.*` in `save-contracts`, which an operator starts from a completed setup run (#191);
+- `publish.structure` and `publish.issues` in `doc-triage` and `audit-tests`, which edit no file of the worktree: `publish.structure` only adds the labels and milestones the run needs, and `publish.issues` opens the run's issues, or in `audit-tests` updates them;
 - `inception.apply`;
 - `milestone.merge`, and `milestone.deliver`, which only cleans the worktree between issues, after saving what it holds ([Milestone runs](#factory-core-internalfactory));
 - `contract.merge`, only after the operator's approval at the gate (J3b.7).
@@ -530,6 +531,7 @@ See [ADR-006](adr/ADR-006-cli-json-api-and-watch.md). The extension reaches Go o
   - `prodcaptain home --json`: the project, progress, journeys, workflows with prerequisites evaluated in Go, each workflow's Start a run readiness checklist, the sidebar's runs grouped by display status, and the count of runs waiting for the operator;
     - it also carries how many contract documents need approval (J11.1);
     - its journeys part carries, for J9.6 and J9.7: each journey's graph and step details, what cites each step, and the document's approval state, with a sentence that says what it means and the main action;
+    - its `docs` part carries, for J6.3 (D2): the profile's docs label; `open_issues`, the count of open issues with that label in every profile repository doc triage publishes to, `github.repo` and each `github.repos[]`, or null with the problem when the profile names no docs label or one of them couldn't be read; and `last_triage`, the local date the last completed `doc-triage` run ended, or `never`;
   - `prodcaptain contracts [--for=<run>] --json` (J11.1): each contract document and ADR, with its role, approval state, what that state means, the open issues whose Contract refs cite it, and the actions allowed now; with `--for`, a blocked run of a project whose contracts these are, the main action is that run's review (J11.3);
   - `prodcaptain runs --json`;
   - `prodcaptain status <run> --json --graph`: the graph view model (nodes, edges, sub-workflow groups, state, iteration against budget, badges) and the actions allowed now;
@@ -695,7 +697,7 @@ See [ADR-013](adr/ADR-013-native-skill-distribution.md).
   | greenfield-guard.sh | `prodcaptain guard greenfield` |
   | verify-approval.sh | `prodcaptain onboarding verify-approval` |
   | check-citations.sh | `prodcaptain onboarding check-citations` |
-  | audit.sh | `prodcaptain audit-tests rank` |
+  | audit.sh | `prodcaptain audit-tests rank`, `merge`, `render` and `time` |
   | publish.sh | `prodcaptain audit-tests publish` |
 
 **Names kept from OldFactory, for reconciliation:**
@@ -722,13 +724,14 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | J3 | `develop-issue` | [Pipeline: develop-issue](#pipeline-develop-issue-j3) |
 | J4 | `review-pr` | `preflight.run` → `claim.take` → `fetch.pr` → `review-cycle` → `review.readiness` → `comment.post` → `claim.release` |
 | J5 | (commands) | `stop`, `resume [--from <node>] [--role/--provider/--model/--account]`, `rerun`, `abandon` |
-| J6 | `doc-triage` | on demand only, with nothing scheduling it (D2) → *doc triage* (read-only) → `publish.issues` with `factory-doc:` markers, at most `doc_triage_max_items`. Home shows the date of the last run. |
+| J6 | `doc-triage` | on demand only, with nothing scheduling it (D2), and no worktree claim → `preflight.run` (read-only class) → `pin.verify` → `publish.structure` (`kind: docs`: the profile's labels, its docs label among them, and its milestones, created where missing, only adding) → `publish.prefetch` (each profile repository's labels, milestones and issues) → *drafter* (read-only, `project-status-doc-triage`) → `publish.validate` (refuses an item without evidence, or more than `doc_triage_max_items` items, before any issue; its next action resumes from the drafter) → `publish.issues` (one issue per item, with its `factory-doc:` marker and the docs label; an issue found by its marker is reused). Home shows the date of the last completed run. |
 | J3b | `deliver-milestone` | `claim.take` → `preflight.run` → `milestone.awake` → `milestone.issues` → *report* (drafter, read-only) → `milestone.report` → loop (at most 100 issues) { `milestone.next` → `milestone.deliver` (child `develop-issue`; sets it aside when it can't be delivered) → `milestone.merge` when auto-merge is on, which leaves a contract change waiting for approval } → `claim.release`. A failure of `milestone.awake` or of the report's three steps is a warning, and the run goes on. |
 | J3b.7 | `approve-contracts` with `pr=<number>` | `contract.manifest` (the contract documents the pull request changes) → `gate.contracts` → `contract.merge`. No agent and no worktree claim; its one write is the merge. |
 | J9.1–J9.5 | `journey-builder` | loop (at most 200 turns) { *designer* turn → `journeys.render` → `form.ask` } → `journeys.write` → `gate.contracts` → `deliver.branch`, `deliver.commit`, `deliver.push`, `deliver.pr` (docs PR). In setup mode (`setup: true`, from J8 and J1b), **Done** runs only `journeys.write`, and the setup's gate approves the document. |
 | J9.6 | (command) | `home --json`, which reads the document and draws each journey; no run |
 | J9.7, J11 | `approve-contracts`, without `pr` | `contract.manifest` (the chosen documents only) → `gate.contracts` → `contract.continue`, only for a blocked run. No agent, no worktree claim, and no write to git or GitHub. |
-| J10 | `run-skill`, `audit-tests` | `prompt.compose` → the chosen skill's role (edit class under the claim, with `guard.no_git_moves` around it; or read-only) → `handoff.validate` → `review.summary` |
+| J10 | `run-skill` | `prompt.compose` → the chosen skill's role (edit class under the claim, with `guard.no_git_moves` around it; or read-only) → `handoff.validate` → `review.summary` |
+| J10 (test audit) | `audit-tests` | no worktree claim → `preflight.run` (read-only class) → `pin.verify` → `publish.structure` (the run's label, created where `github.repo` lacks it, only adding) → `publish.prefetch` (`prodcaptain audit-tests rank` of the named reports) → *drafter* (read-only) reviews the top-ranked candidates per `test-audit-review`, skipped with no candidate → `publish.validate` (`prodcaptain audit-tests merge` and `render`; the report must pass `schemas/test-audit.json`, and a refusal's next action resumes from the review) → `publish.issues` (`prodcaptain audit-tests publish`: one issue per actionable finding, with its `test-audit-key:` marker; an open one found by its marker is updated or left alone) → `review.summary` (the report). No `handoff.validate`. |
 
 ### Generic run
 
