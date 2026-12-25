@@ -1386,6 +1386,9 @@ func TestKeepAwake(t *testing.T) {
 		f := newFixture(t, "", nil)
 		f.dir = filepath.Join(filepath.Dir(f.dir), "m-awake-1")
 		writeRun(t, f.dir, runs.Run{ID: "m-awake-1", Workflow: "deliver-milestone", Project: "demo", Worktree: f.worktree})
+		// awake holds each driver's run ID for the process: a repeated run of
+		// the test starts from none (R2-2).
+		t.Cleanup(func() { awake.Delete("m-awake-1") })
 		if err := profile.WritePins(f.dir, profile.Pins{}); err != nil {
 			t.Fatal(err)
 		}
@@ -1404,6 +1407,9 @@ func TestKeepAwake(t *testing.T) {
 		f := newFixture(t, "", nil)
 		f.dir = filepath.Join(filepath.Dir(f.dir), "m-awake-2")
 		writeRun(t, f.dir, runs.Run{ID: "m-awake-2", Workflow: "deliver-milestone", Project: "demo", Worktree: f.worktree})
+		// awake holds each driver's run ID for the process: a repeated run of
+		// the test starts from none (R2-2).
+		t.Cleanup(func() { awake.Delete("m-awake-2") })
 		if err := profile.WritePins(f.dir, profile.Pins{}); err != nil {
 			t.Fatal(err)
 		}
@@ -1419,6 +1425,9 @@ func TestKeepAwake(t *testing.T) {
 		f := newFixture(t, "", nil)
 		f.dir = filepath.Join(filepath.Dir(f.dir), "m-awake-3")
 		writeRun(t, f.dir, runs.Run{ID: "m-awake-3", Workflow: "deliver-milestone", Project: "demo", Worktree: f.worktree})
+		// awake holds each driver's run ID for the process: a repeated run of
+		// the test starts from none (R2-2).
+		t.Cleanup(func() { awake.Delete("m-awake-3") })
 		if err := profile.WritePins(f.dir, profile.Pins{}); err != nil {
 			t.Fatal(err)
 		}

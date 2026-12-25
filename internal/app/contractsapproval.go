@@ -133,9 +133,10 @@ func leadOf(info runs.Info, docs []string, all []runs.Info) *runs.Info {
 // ended, and that is still open on GitHub, not merged by Approve and merge
 // or by hand, nor closed; with documents= or for=; in a project being set
 // up, or whose contracts another project holds; and while another run
-// approves that pull request. It sets ready_head, the head the issue's
-// readiness approved, which the gate compares the pull request's head with.
-func (a *app) refusePR(refuse func(next, format string, args ...any) error, all []runs.Info, p *profile.Profile, pr profile.Project, number string, other bool, params map[string]string) error {
+// approves that pull request, other than replaces, the run a rerun
+// replaces. It sets ready_head, the head the issue's readiness approved,
+// which the gate compares the pull request's head with.
+func (a *app) refusePR(refuse func(next, format string, args ...any) error, all []runs.Info, p *profile.Profile, pr profile.Project, number string, other bool, params map[string]string, replaces string) error {
 	n, err := strconv.Atoi(number)
 	switch {
 	case err != nil || n <= 0:
@@ -155,7 +156,7 @@ func (a *app) refusePR(refuse func(next, format string, args ...any) error, all 
 		return refuse("review and merge pull request #"+number+" on GitHub", "no milestone run of %s waits for the approval of pull request #%d's contract changes", p.ID, n)
 	}
 	for _, r := range all {
-		if r.Workflow == approveContracts && r.Project == p.ID && strings.TrimPrefix(strings.TrimSpace(r.Params["pr"]), "#") == number && !slices.Contains([]string{runs.Completed, runs.Failed, runs.Abandoned}, r.Status) {
+		if r.Workflow == approveContracts && r.Project == p.ID && r.ID != replaces && strings.TrimPrefix(strings.TrimSpace(r.Params["pr"]), "#") == number && !slices.Contains([]string{runs.Completed, runs.Failed, runs.Abandoned}, r.Status) {
 			return refuse("prodcaptain status "+r.ID, "run %s already approves pull request #%d's contract changes", r.ID, n)
 		}
 	}
@@ -207,7 +208,7 @@ func (a *app) refuseApproveContracts(home string, p *profile.Profile, params map
 	}
 	given, blocked := strings.TrimSpace(params["documents"]), strings.TrimSpace(params["for"])
 	if number := strings.TrimPrefix(strings.TrimSpace(params["pr"]), "#"); number != "" {
-		return a.refusePR(refuse, all, p, pr, number, given != "" || blocked != "", params)
+		return a.refusePR(refuse, all, p, pr, number, given != "" || blocked != "", params, replaces)
 	}
 	if strings.TrimSpace(params["ready_head"]) != "" {
 		return refuse("give pr=<number>, the pull request whose contract changes a milestone run waits on", "ready_head= goes only with pr=, and ProdCaptain sets it")

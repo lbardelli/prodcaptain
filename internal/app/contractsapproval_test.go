@@ -728,6 +728,19 @@ func TestApproveAndMergeRefusals(t *testing.T) {
 	// Another review of the same pull request, under way.
 	id := filepath.Base(createRun(t, a, bfHome, approveContracts, map[string]string{"pr": "7"}))
 	refused(map[string]string{"pr": "7"}, "run "+id+" already approves pull request #7")
+	// R2-1: a rerun replaces it, as `prodcaptain rerun` of the stopped review
+	// passes it, so it is no other review under way; a second, separate one
+	// still is.
+	if err := a.refuseApproveContracts(bfHome, p, map[string]string{"pr": "7"}, id); err != nil {
+		t.Errorf("rerun of %s: %v; want it allowed", id, err)
+	}
+	other := filepath.Base(createRun(t, a, bfHome, approveContracts, map[string]string{"pr": "7"}))
+	if err := a.refuseApproveContracts(bfHome, p, map[string]string{"pr": "7"}, id); err == nil || !strings.Contains(err.Error(), "run "+other+" already approves pull request #7") {
+		t.Errorf("rerun of %s while %s reviews #7 too: %v; want it refused, naming %s", id, other, err, other)
+	}
+	if d := w.call(t, "abandon", other); d.Error != nil {
+		t.Fatalf("abandon %s: %+v", other, d.Error)
+	}
 	if d := w.call(t, "abandon", id); d.Error != nil {
 		t.Fatalf("abandon %s: %+v", id, d.Error)
 	}
