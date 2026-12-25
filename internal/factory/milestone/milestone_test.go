@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -372,7 +373,7 @@ func TestMilestoneRefused(t *testing.T) {
 	t.Run("a milestone GitHub doesn't have", func(t *testing.T) {
 		f := newFixture(t, "", nil)
 		f.gh.On(t, "api --include repos/o/r/milestones/6", ghtest.Reply{Header: ghtest.Head("404 Not Found"), Stdout: `{"message": "Not Found"}`, Stderr: "gh: Not Found (HTTP 404)", Code: 1})
-		want := "end the run with `prodcaptain abandon m-1`, then start one with the number of an open milestone of o/r, which `prodcaptain pick milestones` lists: `prodcaptain run deliver-milestone milestone=<number>`"
+		want := "end the run with `prodcaptain abandon m-1`, then start one for an open milestone of o/r, by its number or its whole title, which `prodcaptain pick milestones` lists: `prodcaptain run deliver-milestone milestone=<number>`"
 		for range 2 { // the resume asks for milestone 6 again
 			res, err := f.call(t, context.Background(), NextName, map[string]string{"milestone": "6"})
 			if err != nil || res.Outcome.Status != steps.StatusFailed || res.Outcome.Reason != "o/r has no milestone 6" || res.Outcome.Next != want {
@@ -395,6 +396,124 @@ func TestMilestoneRefused(t *testing.T) {
 			t.Fatalf("resumed next = %+v %v, %v; want #1", res.Outcome, res.Captures, err)
 		}
 	})
+}
+
+// openMilestones makes the stub list the repository's open milestones:
+// v0.2, number 1; Stage 6 — Milestone Runner and doc triage, number 6; and
+// one titled 7, number 2. Milestone 8, titled Old, is closed: GitHub
+// doesn't list it.
+func (f *fixture) openMilestones(t *testing.T) {
+	t.Helper()
+	f.gh.On(t, "api --include --paginate repos/o/r/milestones?state=open&per_page=100", ok(`[
+		{"number": 1, "title": "v0.2", "html_url": "https://github.com/o/r/milestone/1"},
+		{"number": 6, "title": "Stage 6 — Milestone Runner and doc triage", "html_url": "https://github.com/o/r/milestone/6"},
+		{"number": 2, "title": "7", "html_url": "https://github.com/o/r/milestone/2"}]`))
+}
+
+// TestMilestoneByTitle: with.milestone names the milestone by its number or
+// by the whole title of an open milestone, its case included, with the
+// spaces around it ignored; digits are always a number (#203). The run
+// records the number it found, which the issues are read by.
+func TestMilestoneByTitle(t *testing.T) {
+	for _, c := range []struct {
+		name, value string
+		number      int
+		// list is whether the run reads the open milestones, as only a
+		// title needs.
+		list bool
+	}{
+		{"a title", "v0.2", 1, true},
+		{"a title with spaces in it, and around it", "  Stage 6 — Milestone Runner and doc triage ", 6, true},
+		{"digits a milestone has as its title", "7", 7, false},
+		{"a number with #", "#6", 6, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t, "", nil)
+			f.openMilestones(t)
+			n := strconv.Itoa(c.number)
+			f.gh.On(t, "api --include repos/o/r/milestones/"+n, ok(`{"number": `+n+`, "title": "By number", "html_url": "https://github.com/o/r/milestone/`+n+`", "state": "open"}`))
+			f.gh.On(t, "api --include --paginate repos/o/r/issues?milestone="+n+"&state=open&per_page=100", ok(page(openIssue(3, ""))))
+			res, err := f.call(t, context.Background(), NextName, map[string]string{"milestone": c.value})
+			if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["issue"] != "3" {
+				t.Fatalf("next = %+v %v, %v; want #3 of milestone %d picked", res.Outcome, res.Captures, err, c.number)
+			}
+			if got := f.ledger(t).Milestone.Number; got != c.number {
+				t.Errorf("the ledger records milestone %d, want %d", got, c.number)
+			}
+			listed := slices.ContainsFunc(f.ghCalls(t), func(call string) bool { return strings.Contains(call, "milestones?state=open") })
+			if listed != c.list {
+				t.Errorf("read the open milestones: %v, want %v (calls %q)", listed, c.list, f.ghCalls(t))
+			}
+		})
+	}
+}
+
+// TestMilestoneTitleRefused: a title no open milestone has, a closed
+// milestone's included, or one that differs in case, fails the step; its
+// message lists the open milestones with their numbers, and its next action,
+// a new run with one of them, delivers it.
+func TestMilestoneTitleRefused(t *testing.T) {
+	for _, value := range []string{"v0.9", "Old", "V0.2"} {
+		t.Run(value, func(t *testing.T) {
+			f := newFixture(t, "", nil)
+			f.openMilestones(t)
+			for range 2 { // the resume asks for the same title again
+				res, err := f.call(t, context.Background(), NextName, map[string]string{"milestone": value})
+				wantReason := fmt.Sprintf("o/r has no open milestone titled %q: they are #1 v0.2, #2 7, #6 Stage 6 — Milestone Runner and doc triage", value)
+				wantNext := "end the run with `prodcaptain abandon m-1`, then start one for an open milestone of o/r, by its number or its whole title: `prodcaptain run deliver-milestone milestone=<number>`"
+				if err != nil || res.Outcome.Status != steps.StatusFailed || res.Outcome.Reason != wantReason || res.Outcome.Next != wantNext {
+					t.Fatalf("next = %+v, %v; want failed with %q, next %q", res.Outcome, err, wantReason, wantNext)
+				}
+				if led := f.ledger(t); led.Milestone.Number != 0 {
+					t.Fatalf("the ledger records milestone %+v for a title that matched none", led.Milestone)
+				}
+			}
+			// The next action: a new run, with a milestone the message lists.
+			again := newFixture(t, "", nil)
+			again.openMilestones(t)
+			again.gh.On(t, "api --include --paginate repos/o/r/issues?milestone=1&state=open&per_page=100", ok(page(openIssue(3, ""))))
+			if res, err := again.call(t, context.Background(), NextName, map[string]string{"milestone": "v0.2"}); err != nil || res.Captures["issue"] != "3" {
+				t.Fatalf("the new run's next = %+v %v, %v; want #3", res.Outcome, res.Captures, err)
+			}
+		})
+	}
+}
+
+// TestMilestoneRenamed: the run records the milestone's number when it
+// first finds it; renamed between a stop and a resume, the milestone is the
+// same one, and the resumed run reads no title again (#203).
+func TestMilestoneRenamed(t *testing.T) {
+	f := newFixture(t, "", nil)
+	f.gh.Once(t, "api --include --paginate repos/o/r/milestones?state=open&per_page=100", ok(`[{"number": 1, "title": "v0.2", "html_url": "https://github.com/o/r/milestone/1"}]`))
+	f.gh.On(t, "api --include --paginate repos/o/r/issues?milestone=1&state=open&per_page=100", ok(page(openIssue(3, ""), openIssue(5, ""))))
+	with := map[string]string{"milestone": "v0.2"}
+	// The report's step finds it first, then the run stops.
+	if res, err := f.call(t, context.Background(), IssuesName, with); err != nil || res.Captures["issues"] != "2" {
+		t.Fatalf("issues = %+v %v, %v; want the 2 open issues", res.Outcome, res.Captures, err)
+	}
+	if got := f.ledger(t).Milestone; got.Number != 1 || got.Title != "v0.2" {
+		t.Fatalf("the ledger records %+v, want milestone 1, v0.2", got)
+	}
+	// Renamed on GitHub: a title read now would find no v0.2.
+	f.gh.On(t, "api --include --paginate repos/o/r/milestones?state=open&per_page=100", ok(`[{"number": 1, "title": "v0.3", "html_url": "https://github.com/o/r/milestone/1"}]`))
+	for _, want := range []string{"3", "5"} {
+		res, err := f.call(t, context.Background(), NextName, with)
+		if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["issue"] != want {
+			t.Fatalf("resumed next = %+v %v, %v; want #%s of milestone 1", res.Outcome, res.Captures, err, want)
+		}
+		led := f.ledger(t)
+		led.Items[len(led.Items)-1].State = StateMerged
+		f.setLedger(t, led)
+	}
+	lists := 0
+	for _, call := range f.ghCalls(t) {
+		if strings.Contains(call, "milestones?state=open") {
+			lists++
+		}
+	}
+	if lists != 1 {
+		t.Errorf("the run read the open milestones %d times, want once, before the rename", lists)
+	}
 }
 
 // TestProjectStatusWaits: with ready_statuses, an issue waits while its

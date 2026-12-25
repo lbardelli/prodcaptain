@@ -855,7 +855,7 @@ function Output({ view, host, send, onAddCheck }: { view: RunView; host: Host; s
                   <button onClick={() => send(['run', 'save-contracts'], a.values)}>{a.label}</button>
                 ) : !a.workflow ? (
                   a.url ? (
-                    <a href={a.url}>Open pull request</a>
+                    <a href={a.url}>View pull request</a>
                   ) : null
                 ) : a.workflow === 'approve-contracts' ? (
                   // Hidden from Start a run: the Contracts screen reviews them.
@@ -874,7 +874,7 @@ function Output({ view, host, send, onAddCheck }: { view: RunView; host: Host; s
 
 /** A milestone issue's states in plain words (J3b). */
 const MILESTONE_STATES: Record<string, string> = {
-  delivering: 'Delivering',
+  delivering: 'Being delivered',
   ready: 'Ready to merge',
   merged: 'Merged',
   skipped: 'Skipped',
@@ -892,11 +892,13 @@ const REPORT_RESULTS: Record<string, string> = {
 
 /**
  * A milestone run's output (J3b): what it warns of, its report on each open
- * issue, and each issue it picked, with its state, pull request, reason,
- * saved changes and next action.
+ * issue, each issue it picked, with its state, pull request, reason, saved
+ * changes and next action, and each other open issue that waits, with why
+ * (issue 203).
  */
 function Milestone({ milestone, navigate }: { milestone: MilestoneOutput; navigate: Host['navigate'] }) {
   const { report, issues, warnings } = milestone;
+  const waiting = milestone.waiting ?? [];
   return (
     <>
       {warnings.length > 0 ? (
@@ -952,6 +954,23 @@ function Milestone({ milestone, navigate }: { milestone: MilestoneOutput; naviga
                 </span>
                 {i.pr ? <a href={i.pr.url}>Pull request #{i.pr.number}</a> : null}
                 {i.child ? <button onClick={() => navigate({ screen: 'run', runId: i.child })}>Open run</button> : null}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {waiting.length > 0 ? (
+        <>
+          <h3>Issues that wait</h3>
+          <ul className="milestone-waiting">
+            {waiting.map((w) => (
+              <li key={w.issue} data-issue={w.issue}>
+                <span className="row-main">
+                  <strong>
+                    #{w.issue} {w.title}
+                  </strong>
+                  <span className="quiet">{w.reason}</span>
+                </span>
               </li>
             ))}
           </ul>

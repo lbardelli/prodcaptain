@@ -237,8 +237,12 @@ type runFacts struct {
 	publication  *publish.Result
 	approvedDocs []approvedDoc
 	continued    bool
-	// milestone is whether a milestone run recorded its issues or report.
-	milestone bool
+	// milestone is what a milestone run recorded of its issues and report,
+	// or nil.
+	milestone *milestoneOutput
+	// merged is whether the run's pull request is known to be merged
+	// (prMerged).
+	merged bool
 	// doing is what the agent of a running step that asks in the box is
 	// doing (ADR-019).
 	doing string
@@ -423,6 +427,16 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 		case todo > 1:
 			left = fmt.Sprintf("%d things are left for you to do.", todo)
 		}
+		if m := f.milestone; m != nil && info.Workflow == milestone.Workflow {
+			// What the run delivered (#203), and Approve and merge first
+			// when a pull request waits for it (J3b.7).
+			main := main(mainOutput, "Open output", "Output")
+			if len(f.next) > 0 {
+				first := f.next[0]
+				main = &mainAction{ID: mainApprove, Label: first.Label, Short: "Approve", Argv: []string{"run", approveContracts}, Params: first.Values}
+			}
+			return milestoneDone(info, m, main)
+		}
 		if len(f.next) > 0 {
 			// The hand-off: Start a run on the chosen goal or issue, prefilled;
 			// or first the contracts' setup, in the project that holds them.
@@ -458,9 +472,16 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 			return nextStep{Headline: "Done. Next: " + first.Label, Line: line, Tone: toneDone, Main: m}
 		}
 		if f.summary != nil && f.summary.PR != nil && f.summary.PR.URL != "" {
-			m := main(mainPR, "Open pull request", "Pull request")
+			// The pull request exists: the button views it (#203). Only a
+			// merge ProdCaptain knows of is said; otherwise the headline says
+			// what the run did, not that the pull request is still open.
+			m := main(mainPR, "View pull request", "Pull request")
 			m.URL = f.summary.PR.URL
-			return nextStep{Headline: "Done. The pull request is open", Line: left, Tone: toneDone, Main: m}
+			head := "Done. It opened " + prName(f.summary.PR)
+			if f.merged {
+				head = "Done. The pull request is merged"
+			}
+			return nextStep{Headline: head, Line: left, Tone: toneDone, Main: m}
 		}
 		if f.publication != nil && len(f.publication.Issues) > 0 {
 			return publishedStep(f.publication, main(mainOutput, "Open output", "Output"))
@@ -720,13 +741,25 @@ func stateLine(info runs.Info, f runFacts) string {
 		return "Failed at " + f.step()
 	case runs.Completed:
 		if f.summary != nil && f.summary.PR != nil {
-			return "Pull request opened"
+			if f.merged {
+				return "Pull request merged"
+			}
+			return "Opened " + prName(f.summary.PR)
 		}
 		return "Completed"
 	case runs.Abandoned:
 		return "Abandoned"
 	}
 	return info.Status
+}
+
+// prName is "pull request #n", or "a pull request" when its number is
+// unknown.
+func prName(pr *review.PR) string {
+	if pr.Number <= 0 {
+		return "a pull request"
+	}
+	return fmt.Sprintf("pull request #%d", pr.Number)
 }
 
 // quotaReset is when the account a quota park waits on resets, in local

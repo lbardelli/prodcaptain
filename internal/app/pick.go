@@ -133,7 +133,7 @@ func (a *app) pick(args []string) (any, error) {
 		}
 		out := []pickMilestone{}
 		for _, r := range raw {
-			a.text("%s: %d open, %d closed", r.Title, r.OpenIssues, r.ClosedIssues)
+			a.text("#%d %s: %d open, %d closed", r.Number, r.Title, r.OpenIssues, r.ClosedIssues)
 			out = append(out, pickMilestone(r))
 		}
 		return out, nil

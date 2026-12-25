@@ -22,7 +22,9 @@ description: >-
 # Checked by run start from doctor's registry, before the run has a folder.
 prerequisites: [platform, tool.git, tool.gh, profiles]
 params:
-  # The milestone's number, in the profile's github.repo.
+  # The milestone's number, or the whole title of an open milestone, in
+  # the profile's github.repo. Digits, with or without a leading #, are a
+  # number.
   - name: milestone
   # true merges each pull request at its approved head (J3b.4); anything
   # else leaves merging to the operator.

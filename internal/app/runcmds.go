@@ -694,6 +694,11 @@ func (a *app) showRun(info runs.Info, dir string) (runView, error) {
 			}
 		}
 	}
+	if m := view.Milestone; m != nil && info.Status == runs.Completed {
+		// What the run delivered, as its headline says it (#203).
+		done := milestoneDone(info, m, nil)
+		a.text("  %s. %s", done.Headline, done.Line)
+	}
 	a.printOutput(view)
 	summary, err := review.Read(dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -704,7 +709,11 @@ func (a *app) showRun(info runs.Info, dir string) (runView, error) {
 	}
 	view.Summary = &summary
 	if pr := summary.PR; pr != nil {
-		a.text("  pull request: #%d %s", pr.Number, pr.URL)
+		merged := ""
+		if prMerged(info) {
+			merged = " (merged)"
+		}
+		a.text("  pull request: #%d %s%s", pr.Number, pr.URL, merged)
 	}
 	if h := summary.Handoff; h != nil {
 		a.text("  output: %s", h.Summary)
