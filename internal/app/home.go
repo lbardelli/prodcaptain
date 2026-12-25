@@ -443,6 +443,12 @@ func (a *app) homeWorkflows(home, worktree string, hasProject, withSignIns bool)
 					if w.Name == featureIntake {
 						param.Help = featureIntakeHelp[p.Name]
 					}
+				case "auto_merge":
+					// Merging stays manual unless the operator turns it on
+					// (J3b.4).
+					if w.Name == deliverMilestone {
+						param.Choices = []string{"false", "true"}
+					}
 				case "nothing_built_yet":
 					// The operator's confirmation that no product is built and
 					// there is no delivery history (J8.1).
@@ -472,12 +478,15 @@ var featureIntakeHelp = map[string]string{
 	"issue": "Or an open issue, in place of a goal.",
 }
 
+// deliverMilestone is the Milestone Runner's workflow (J3b).
+const deliverMilestone = "deliver-milestone"
+
 // paramPickers are the pickers of the workflow parameters that name an open
-// issue or pull request (J3.1, J4.1), by parameter.
-var paramPickers = map[string]string{"issue": "issues", "pr": "prs"}
+// issue, pull request or milestone (J3.1, J4.1, J3b.1), by parameter.
+var paramPickers = map[string]string{"issue": "issues", "pr": "prs", "milestone": "milestones"}
 
 // numberHints say what to type in a field whose picker lists numbers.
-var numberHints = map[string]string{"issues": "Type an issue number, like 62.", "prs": "Type a pull request number, like 8."}
+var numberHints = map[string]string{"issues": "Type an issue number, like 62.", "prs": "Type a pull request number, like 8.", "milestones": "Type a milestone number, like 6."}
 
 // skillNames are the skills content ships, which run-skill runs (J10.1).
 func skillNames(content fs.FS) ([]string, error) {

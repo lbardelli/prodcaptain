@@ -1826,3 +1826,59 @@ func TestStepStartedRewritesIndependence(t *testing.T) {
 		t.Fatalf("independence once the review ran again on claude = %s; want %s", got, selection.Reduced)
 	}
 }
+
+// A run within another, as a milestone run's child, is driven in the calling
+// process by DriveHere only while the worktree's claim is lent to it: once
+// its milestone run no longer lends it, nothing runs, and the run stays as it
+// was (J3b.2).
+func TestDriveHereNeedsTheLentClaim(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	gitDir := gitWorktree(t, f)
+	spec := f.spec(gateFlow("child"), nil)
+	spec.Within = "m-1"
+	dir, run, err := Create(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopOnCleanup(t, dir)
+	if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// In order: each case starts from the claim the one before left.
+	for _, c := range []struct {
+		name  string
+		setup func()
+	}{
+		{"no claim", func() {}},
+		{"another run holds", func() { mustDo(t, claim.Take(gitDir, "other")) }},
+		{"lent elsewhere", func() {
+			_, err := claim.Release(gitDir, "other")
+			mustDo(t, err)
+			mustDo(t, claim.Take(gitDir, "m-1"))
+			mustDo(t, claim.Lend(gitDir, "m-1", "child-2"))
+		}},
+	} {
+		name := c.name
+		c.setup()
+		info, err := DriveHere(context.Background(), dir)
+		if !errors.Is(err, ErrNotLent) {
+			t.Fatalf("%s: DriveHere = %q, %v; want ErrNotLent", name, info.Status, err)
+		}
+		if info, err := Status(dir); err != nil || info.Status != Interrupted {
+			t.Fatalf("%s: the run is %q (%v), want it as it was", name, info.Status, err)
+		}
+		wantOut(t, f, "")
+	}
+	mustDo(t, claim.Lend(gitDir, "m-1", run.ID))
+	info, err := DriveHere(context.Background(), dir)
+	wantStatus(t, info, err, Completed)
+	wantOut(t, f, "child\n")
+}
+
+func mustDo(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}

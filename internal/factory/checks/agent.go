@@ -49,9 +49,15 @@ func (r Runner) Agent(ctx context.Context, dir, id string) (AgentRecord, string,
 	if err != nil {
 		return AgentRecord{}, "", err
 	}
-	runDir, err := runs.Find(home, owner.RunID)
+	// A milestone run edits nothing itself: the edit step is its child's,
+	// which works under the claim the milestone run lent it (claim.Lend).
+	worker := owner.RunID
+	if owner.Child != "" {
+		worker = owner.Child
+	}
+	runDir, err := runs.Find(home, worker)
 	if err != nil {
-		return AgentRecord{}, "", fmt.Errorf("the run %s that holds the worktree %s: %w", owner.RunID, top, err)
+		return AgentRecord{}, "", fmt.Errorf("the run %s that works in the worktree %s: %w", worker, top, err)
 	}
 	p, list, err := project(home, runDir)
 	if err != nil {

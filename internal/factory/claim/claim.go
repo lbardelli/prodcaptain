@@ -37,6 +37,16 @@ type Owner struct {
 	// are kept here, outside the run folder, so a claim whose run folder is
 	// lost is released only once they have ended.
 	Processes []Process `json:"processes,omitempty"`
+	// Child is the run the holder runs under its claim (Lend), as a milestone
+	// run runs each child develop-issue run (J3b): the child works in the
+	// worktree as the holder would. "" when there is none.
+	Child string `json:"child,omitempty"`
+}
+
+// Works reports whether runID may work in the worktree under the claim: it
+// holds the claim, or the holder lent it to runID (Lend).
+func (o Owner) Works(runID string) bool {
+	return runID != "" && (o.RunID == runID || o.Child == runID)
 }
 
 // Process names one process across PID reuse: its PID and its start time, as
@@ -91,8 +101,9 @@ func (e *HeldError) Error() string {
 
 // Take claims the worktree whose git folder is gitDir for runID, with holders
 // among its processes (Track). A claim the same run holds already is kept, so
-// taking again is not an error, and holders are added to it; one another run
-// holds is a *HeldError naming that run.
+// taking again is not an error, and holders are added to it; so is one its
+// holder lent runID (Lend). One another run holds is a *HeldError naming that
+// run.
 func Take(gitDir, runID string, holders ...Process) error {
 	if runID == "" {
 		return errors.New("take the worktree claim: no run ID")
@@ -104,7 +115,7 @@ func Take(gitDir, runID string, holders ...Process) error {
 	defer unlock()
 	owner, err := readOwner(gitDir)
 	switch {
-	case err == nil && owner.RunID == runID:
+	case err == nil && owner.Works(runID):
 		for _, p := range holders {
 			owner.Processes = withProcess(owner.Processes, p, true)
 		}
@@ -146,7 +157,8 @@ func Take(gitDir, runID string, holders ...Process) error {
 
 // Track records p among the processes of the run runID while running, and
 // removes it once it has ended, when runID holds the claim of the worktree
-// whose git folder is gitDir. Otherwise it changes nothing.
+// whose git folder is gitDir, or works under it (Lend). Otherwise it changes
+// nothing.
 func Track(gitDir, runID string, p Process, running bool) error {
 	unlock, err := lockedfile.MutexAt(lockPath(gitDir)).Lock()
 	if err != nil {
@@ -154,13 +166,41 @@ func Track(gitDir, runID string, p Process, running bool) error {
 	}
 	defer unlock()
 	owner, err := readOwner(gitDir)
-	if errors.Is(err, fs.ErrNotExist) || (err == nil && owner.RunID != runID) {
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && !owner.Works(runID)) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
 	owner.Processes = withProcess(owner.Processes, p, running)
+	return writeOwner(gitDir, owner)
+}
+
+// ErrNotHolder refuses to lend a claim the run doesn't hold.
+var ErrNotHolder = errors.New("the run does not hold the worktree claim")
+
+// Lend lets the run child work under the claim runID holds on the worktree
+// whose git folder is gitDir, in place of any run it lent it before: child's
+// own claim.take then keeps the claim as it is, and child's processes are
+// recorded in it. runID keeps the claim, which child never releases. A claim
+// runID doesn't hold is ErrNotHolder.
+func Lend(gitDir, runID, child string) error {
+	unlock, err := lockedfile.MutexAt(lockPath(gitDir)).Lock()
+	if err != nil {
+		return fmt.Errorf("lock the worktree claim: %w", err)
+	}
+	defer unlock()
+	owner, err := readOwner(gitDir)
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && owner.RunID != runID) {
+		return fmt.Errorf("%w: %s", ErrNotHolder, runID)
+	}
+	if err != nil {
+		return err
+	}
+	if owner.Child == child {
+		return nil
+	}
+	owner.Child = child
 	return writeOwner(gitDir, owner)
 }
 

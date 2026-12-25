@@ -1,0 +1,346 @@
+package milestone
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+
+	"prodcaptain/internal/ghx"
+	"prodcaptain/internal/steps"
+)
+
+// issue is an open issue of the milestone, as GitHub's REST API lists it.
+type issue struct {
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+	Body   string `json:"body"`
+	URL    string `json:"html_url"`
+	State  string `json:"state"`
+	Labels []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
+	PullRequest *json.RawMessage `json:"pull_request"`
+}
+
+// next is milestone.next (J3b.1, J3b.2): the milestone's first eligible open
+// issue, by number, which the ledger then records as delivering. An issue
+// waits when the run already picked it, when it has an excluded label, the
+// release label always among them, when its Project Status is not one of
+// milestone_runner.ready_statuses, or while a "Blocked by" issue of its
+// Dependencies section is open (OldFactory milestone.go:1085-1191). The ledger
+// records why each one waits.
+//
+// An issue the ledger records as delivering is picked again, so a resumed run
+// carries on with it. Once the run has picked budgets.milestone_issues
+// issues, an eligible issue left fails the step, naming each one.
+//
+// With: milestone, its number. Captures: done (true when no issue is
+// eligible), issue, title, picked (the issues picked so far) and waiting.
+func (m *milestoneRun) next(ctx context.Context) (steps.Result, error) {
+	if n := len(m.ledger.Items); n > 0 && m.ledger.Items[n-1].State == StateDelivering {
+		return m.pick(&m.ledger.Items[n-1]), nil
+	}
+	number, err := m.number("milestone")
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if err := m.readMilestone(ctx, number); err != nil {
+		return steps.Result{}, err
+	}
+	issues, err := m.openIssues(ctx, number)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	statuses, err := m.boardStatuses(ctx)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	states := map[string]string{}
+	for _, i := range issues {
+		states[m.ledger.Repo+"#"+strconv.Itoa(i.Number)] = "open"
+	}
+	var eligible []issue
+	m.ledger.Waiting = []Waiting{}
+	for _, i := range issues {
+		reason, err := m.waits(ctx, i, statuses, states)
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if reason == "" && len(eligible) > 0 {
+			reason = "eligible, after #" + strconv.Itoa(eligible[0].Number)
+		}
+		if reason == "" || strings.HasPrefix(reason, "eligible") {
+			eligible = append(eligible, i)
+		}
+		if reason != "" {
+			m.ledger.Waiting = append(m.ledger.Waiting, Waiting{Issue: i.Number, Title: i.Title, Reason: reason})
+		}
+	}
+	budget, err := m.budget("milestone_issues")
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if len(eligible) > 0 && len(m.ledger.Items) >= budget {
+		if err := m.save(); err != nil {
+			return steps.Result{}, err
+		}
+		left := make([]string, len(eligible))
+		for i, e := range eligible {
+			left[i] = "#" + strconv.Itoa(e.Number)
+		}
+		return steps.Result{
+			Outcome: steps.Failed(
+				fmt.Sprintf("milestone_issues_exhausted: the run picked %d issues, its budgets.milestone_issues, and these are still eligible: %s", len(m.ledger.Items), strings.Join(left, ", ")),
+				"deliver them with a new run, `prodcaptain run deliver-milestone milestone="+strconv.Itoa(number)+"`"),
+			Output:   map[string]any{"unresolved": left, "waiting": m.ledger.Waiting},
+			Captures: map[string]string{"done": "false"},
+		}, nil
+	}
+	if len(eligible) == 0 {
+		if err := m.save(); err != nil {
+			return steps.Result{}, err
+		}
+		return steps.Result{
+			Outcome: steps.OK(),
+			Output:  map[string]any{"done": true, "picked": len(m.ledger.Items), "waiting": m.ledger.Waiting},
+			Captures: map[string]string{"done": "true", "picked": strconv.Itoa(len(m.ledger.Items)),
+				"waiting": strconv.Itoa(len(m.ledger.Waiting))},
+		}, nil
+	}
+	first := eligible[0]
+	m.ledger.Items = append(m.ledger.Items, Item{Issue: first.Number, Title: first.Title, State: StateDelivering})
+	if err := m.save(); err != nil {
+		return steps.Result{}, err
+	}
+	return m.pick(&m.ledger.Items[len(m.ledger.Items)-1]), nil
+}
+
+// pick is next's result for the item it picked.
+func (m *milestoneRun) pick(it *Item) steps.Result {
+	return steps.Result{
+		Outcome: steps.OK(),
+		Output:  map[string]any{"done": false, "issue": it.Issue, "title": it.Title, "picked": len(m.ledger.Items), "waiting": m.ledger.Waiting},
+		Captures: map[string]string{"done": "false", "issue": strconv.Itoa(it.Issue), "title": it.Title,
+			"picked": strconv.Itoa(len(m.ledger.Items)), "waiting": strconv.Itoa(len(m.ledger.Waiting))},
+	}
+}
+
+// readMilestone records the milestone number names, once: a milestone
+// GitHub doesn't have, or one that is closed, is refused.
+func (m *milestoneRun) readMilestone(ctx context.Context, number int) error {
+	if m.ledger.Milestone.Number == number {
+		return nil
+	}
+	out, err := m.gh.Read(ctx, "api", "repos/"+m.ledger.Repo+"/milestones/"+strconv.Itoa(number))
+	var ce *ghx.CommandError
+	if errors.As(err, &ce) && strings.Contains(ce.Output(), "404") {
+		return m.refuse("start the run again with the number of an open milestone of "+m.ledger.Repo+", which `prodcaptain pick milestones` lists", "%s has no milestone %d", m.ledger.Repo, number)
+	}
+	if err != nil {
+		return err
+	}
+	var ms struct {
+		Number int    `json:"number"`
+		Title  string `json:"title"`
+		URL    string `json:"html_url"`
+		State  string `json:"state"`
+	}
+	if err := json.Unmarshal(out, &ms); err != nil || ms.Number != number {
+		return fmt.Errorf("gh api milestones/%d printed no milestone", number)
+	}
+	if !strings.EqualFold(ms.State, "open") {
+		return m.refuse("reopen it on GitHub, or start a run for an open milestone", "milestone %d, %q, is %s", number, ms.Title, ms.State)
+	}
+	m.ledger.Milestone = Milestone{Number: ms.Number, Title: ms.Title, URL: ms.URL}
+	return nil
+}
+
+// openIssues are the milestone's open issues, by number, through every page;
+// pull requests are left out.
+func (m *milestoneRun) openIssues(ctx context.Context, number int) ([]issue, error) {
+	out, err := m.gh.Read(ctx, "api", "--paginate", "--slurp",
+		"repos/"+m.ledger.Repo+"/issues?milestone="+strconv.Itoa(number)+"&state=open&per_page=100")
+	if err != nil {
+		return nil, err
+	}
+	var pages [][]issue
+	if err := json.Unmarshal(out, &pages); err != nil {
+		return nil, fmt.Errorf("gh api issues of milestone %d: %w", number, err)
+	}
+	var issues []issue
+	for _, page := range pages {
+		for _, i := range page {
+			if i.PullRequest == nil {
+				issues = append(issues, i)
+			}
+		}
+	}
+	sort.Slice(issues, func(a, b int) bool { return issues[a].Number < issues[b].Number })
+	return issues, nil
+}
+
+// excluded are the labels whose issues the runner never picks: the profile's
+// milestone_runner.exclude_labels, and the release label always (OldFactory #128).
+func (m *milestoneRun) excluded() []string {
+	return append([]string{ReleaseLabel}, m.settings.Runner.ExcludeLabels...)
+}
+
+// waits says why the open issue i is not eligible now, or "" when it is.
+// statuses are the Project Status of each issue, by URL, or nil when the
+// profile selects by none; states are the issues' states by
+// "<owner>/<repo>#<n>", which it adds to.
+func (m *milestoneRun) waits(ctx context.Context, i issue, statuses map[string]string, states map[string]string) (string, error) {
+	if it := m.ledger.item(i.Number); it != nil {
+		switch {
+		case it.State == StateSkipped:
+			return "skipped by this run: " + it.Reason, nil
+		case it.PR != nil:
+			return fmt.Sprintf("delivered by this run: pull request #%d", it.PR.Number), nil
+		}
+		return "delivered by this run", nil
+	}
+	for _, l := range i.Labels {
+		if slices.ContainsFunc(m.excluded(), func(x string) bool { return strings.EqualFold(x, l.Name) }) {
+			return "label " + l.Name, nil
+		}
+	}
+	if statuses != nil {
+		s, ok := statuses[i.URL]
+		if !ok {
+			return "not on the Project", nil
+		}
+		if !slices.ContainsFunc(m.settings.Runner.ReadyStatuses, func(x string) bool { return strings.EqualFold(x, s) }) {
+			if s == "" {
+				s = "empty"
+			}
+			return "Project Status " + s, nil
+		}
+	}
+	var open []string
+	for _, b := range Blockers(i.Body, m.ledger.Repo) {
+		key := b.Repo + "#" + strconv.Itoa(b.Number)
+		state, known := states[key]
+		if !known {
+			var err error
+			if state, err = m.issueState(ctx, b.Repo, b.Number); err != nil {
+				return "", err
+			}
+			states[key] = state
+		}
+		if state != "closed" {
+			if b.Repo == m.ledger.Repo {
+				key = "#" + strconv.Itoa(b.Number)
+			}
+			if state != "open" {
+				key += " (" + state + ")"
+			}
+			open = append(open, key)
+		}
+	}
+	if len(open) > 0 {
+		return "blocked by " + strings.Join(open, ", "), nil
+	}
+	return "", nil
+}
+
+// issueState is the state of issue number of repo: open, closed, or, when
+// GitHub won't say, such as for an issue that doesn't exist, "state unknown".
+// A rate limit or a refused permission is an error.
+func (m *milestoneRun) issueState(ctx context.Context, repo string, number int) (string, error) {
+	out, err := m.gh.Read(ctx, "api", "repos/"+repo+"/issues/"+strconv.Itoa(number))
+	var ce *ghx.CommandError
+	if errors.As(err, &ce) {
+		return "state unknown", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var i struct {
+		State string `json:"state"`
+	}
+	if json.Unmarshal(out, &i) != nil || i.State == "" {
+		return "state unknown", nil
+	}
+	return strings.ToLower(i.State), nil
+}
+
+// boardStatuses maps each item of the profile's Project to its Status, by
+// URL, or is nil when the profile sets no milestone_runner.ready_statuses.
+func (m *milestoneRun) boardStatuses(ctx context.Context) (map[string]string, error) {
+	if len(m.settings.Runner.ReadyStatuses) == 0 {
+		return nil, nil
+	}
+	p := m.settings.GitHub.Project
+	if p == nil || p.Owner == "" || p.Number < 1 {
+		return nil, m.refuse("set github.project in the profile, or remove milestone_runner.ready_statuses", "milestone_runner.ready_statuses selects issues by their Project Status, and the profile names no github.project")
+	}
+	number := strconv.Itoa(p.Number)
+	out, err := m.gh.Read(ctx, "project", "item-list", number, "--owner", p.Owner, "--format", "json", "--limit", "10000")
+	if err != nil {
+		return nil, err
+	}
+	var list struct {
+		Items []struct {
+			Status  string `json:"status"`
+			Content struct {
+				URL string `json:"url"`
+			} `json:"content"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(out, &list); err != nil || list.Items == nil {
+		return nil, m.refuse("check `gh project item-list "+number+" --owner "+p.Owner+"`", "gh printed no list of the Project's items")
+	}
+	statuses := make(map[string]string, len(list.Items))
+	for _, it := range list.Items {
+		statuses[it.Content.URL] = it.Status
+	}
+	return statuses, nil
+}
+
+// Blocker is an issue another one is blocked by.
+type Blocker struct {
+	Repo   string
+	Number int
+}
+
+var (
+	dependencyHeading = regexp.MustCompile(`^#{2,3}\s+Dependencies`)
+	anyHeading        = regexp.MustCompile(`^#{1,6}\s`)
+	blockedByRef      = regexp.MustCompile(`(?i)\bblocked by\s+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#([0-9]+)`)
+)
+
+// Blockers are the "Blocked by [owner/repo]#N" references of an issue body's
+// Dependencies section, as plan-to-issues writes it; a reference without a
+// repository is to repo.
+func Blockers(body, repo string) []Blocker {
+	var out []Blocker
+	in := false
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimRight(line, "\r")
+		switch {
+		case dependencyHeading.MatchString(line):
+			in = true
+		case anyHeading.MatchString(line):
+			in = false
+		case in:
+			for _, mm := range blockedByRef.FindAllStringSubmatch(line, -1) {
+				n, err := strconv.Atoi(mm[2])
+				if err != nil {
+					continue
+				}
+				r := mm[1]
+				if r == "" {
+					r = repo
+				}
+				out = append(out, Blocker{Repo: r, Number: n})
+			}
+		}
+	}
+	return out
+}

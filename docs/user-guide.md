@@ -661,6 +661,31 @@ The run does this:
 7. The review cycle runs (see [The review cycle](#the-review-cycle)).
 8. It posts the readiness comment on the pull request, writes the summary and releases the worktree.
 
+## Delivering a milestone
+
+`deliver-milestone` delivers a milestone's issues one at a time, each as `develop-issue` would (J3b). It needs what `develop-issue` needs (see [Delivering an issue](#delivering-an-issue)), and the milestone's number, which **Deliver milestone** on Home lets you pick, as `prodcaptain pick milestones` lists them:
+
+```sh
+prodcaptain run deliver-milestone milestone=6
+prodcaptain run deliver-milestone milestone=6 auto_merge=true
+```
+
+The run claims the worktree, checks what `develop-issue` checks before it starts, then repeats these steps:
+
+1. **It picks the next issue:** the milestone's open issue with the lowest number that nothing holds. The run folder's `milestone.json` lists each issue that waits, and why:
+   - an issue labelled `release` is never picked, whatever the profile says: the release-readiness issue is yours;
+   - nor is one with a label in the profile's `milestone_runner.exclude_labels`, in any case;
+   - with `milestone_runner.ready_statuses` set, an issue waits while its Status on the profile's `github.project` is not one of them, or while it isn't on the Project;
+   - an issue waits while an issue its `Dependencies` section says it is `Blocked by` is open, or GitHub can't say whether it is;
+   - an issue this run has already delivered is not picked again.
+2. **It delivers the issue** with a child `develop-issue` run, in its own run folder, which runs in the milestone run's driver, under its claim. `prodcaptain status <child>` shows it, with `within` naming the milestone run.
+   - **Quota.** When the child parks on quota (see [When a run stops on quota](#when-a-run-stops-on-quota)), the milestone run waits until the reset the CLI reported, or, with none, 15 minutes, then 30, then 60, and resumes the child. After `budgets.quota_retries` waits (default 3, ceiling 10) it fails with `quota_retries_exhausted`; resume it once the limit resets. **Stop** ends the wait at once.
+   - **A child that stops.** One that fails, waits for you (a gate, a question, a blocker) or was stopped stops the milestone run too, with what the child needs. Do that, then `prodcaptain resume <milestone run>`, which resumes the child. Abandon the child instead to go on without its issue. A child interrupted by a crash is resumed once by itself. A child runs only while its milestone run holds the worktree: once that run has ended or been abandoned, `resume` refuses the child, and you abandon it.
+   - **A closed issue.** An issue closed on GitHub while it was delivered stops the run, unless its pull request was merged: reopen it, then resume.
+3. **Merging stays yours,** unless you start the run with `auto_merge=true`. Each pull request is then merged as soon as its child is ready, through GitHub's API at the head its readiness comment names, with the profile's `milestone_runner.merge_method` (`merge` by default, or `squash` or `rebase`), so the next issue starts from it. ProdCaptain never uses GitHub's auto-merge. A pull request whose head moved since its readiness is not merged: the run fails, and once you have reviewed and merged it by hand, resume records your merge. A resume never merges a pull request twice.
+
+The run ends when no issue is eligible, and releases the worktree. It delivers at most `budgets.milestone_issues` issues (default and ceiling 100): with eligible issues still left, it fails with `milestone_issues_exhausted`, naming them, and a new run delivers them. With auto-merge off, the pull requests at readiness stay open, and their issues with them: merge them before you start another run for the milestone, which would deliver those issues again.
+
 ## Reviewing a pull request
 
 `review-pr` reviews an open pull request of the profile's repository, and remediates it on its own branch.
@@ -1070,10 +1095,10 @@ prodcaptain watch --json                            # a line each time a run or 
 ## What this build doesn't do yet
 
 - Run your profile's checks after `run-skill`.
-- Resume by itself when a quota resets.
+- Resume by itself when a quota resets, except a child of a milestone run (see [Delivering a milestone](#delivering-a-milestone)).
 - Qualify Claude Code or Codex for several accounts: until a pinned version is, runs use account 1 only, and never switch.
 - Commit a design run's documents, or open a pull request for them: commit them yourself (see [Designing a capability](#designing-a-capability)). A setup run's documents have **Save the contracts** (see [Saving the contracts](#saving-the-contracts)), and the journey builder opens its own pull request, but not when a setup run runs it.
-- Run the Milestone Runner (J3b), or run doc triage (J6). These come in Stage 6.
+- Run doc triage (J6). It comes in Stage 6.
 
 ## Commands you don't run yourself
 
