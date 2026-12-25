@@ -679,6 +679,22 @@ prodcaptain run deliver-milestone milestone="Stage 6 — Milestone Runner and do
 - **A title** is the whole title of an open milestone, its case included; spaces around it are ignored. Quote a title that has spaces in it, as above. When no open milestone has that title, the run fails, and its message lists the repository's open milestones with their numbers.
 - The run records the milestone's number in `milestone.json` when it first finds it, and uses that number from then on: renaming the milestone while the run works, or before you resume it, changes nothing. A next action that starts a new run for the milestone names it by its number.
 
+**Which issues it may pick** is set in the profile's `milestone_runner` section. `prodcaptain config` doesn't set it: edit the profile, `~/.prodcaptain/projects/<id>.json`, and add the section at its top level, for example:
+
+```json
+"milestone_runner": {
+  "ready_statuses": ["Todo", "In Progress"],
+  "exclude_labels": ["release"],
+  "merge_method": "merge"
+}
+```
+
+- **`ready_statuses`** are names of options of the Status field of the profile's `github.project`, as the Project shows them; case doesn't matter. With them set, the run picks only an issue that is on that Project with one of these Statuses, and the profile needs `github.project`. Leave the key out, or give an empty list, to pick issues whatever their Status, and whether they are on a Project or not.
+- **`exclude_labels`** are labels the run never picks, in any case. `release` is excluded whether you list it or not.
+- **`merge_method`** is how the run's auto-merge and **Approve and merge** merge a pull request: `merge` (the default), `squash` or `rebase`.
+
+No name may be blank. `prodcaptain profile show` prints the section as the run will read it, and `prodcaptain run` refuses an invalid value, naming its path, before the run exists.
+
 The run is made to work unattended, overnight for example: an issue that fails or needs you is set aside, and the run goes on with the next one. It claims the worktree, checks what `develop-issue` checks before it starts, and then:
 
 - **It keeps the Mac awake** (J3b.6) until the run ends or stops, with `caffeinate`. When that can't start, the run goes on and warns that the Mac may sleep. A run that starts on battery warns that the Mac needs power and an open lid: closing the lid puts it to sleep even while the run works.
@@ -709,7 +725,7 @@ prodcaptain run approve-contracts pr=12
 
 The run opens [the contracts gate](#approving-contracts-and-answering-questions) with the pull request's contract changes, as the merge would leave them on the base branch, with the documents it deletes, and the head it would merge. **Open diff** shows each document as the merge would leave it, read-only, against the base branch, never the file in the checkout, which is the milestone run's; a document whose text can't be read opens nothing, and the version you approve, below, has its diff. Approving records each document's sha256 and merges the pull request at that head. When its head, or the result of the merge, changed since you opened the review, nothing is recorded or merged, and the gate shows the new changes; a head other than the one its readiness approved says so, with the commits added since. When GitHub refuses the merge, the approval stays: fix what GitHub reports, then resume the run, which tries again. A pull request that waits because its files couldn't be listed, and whose merge turns out to change no contract document, has nothing to approve: it is merged at the head its readiness approved, with no gate, unless that head moved, which leaves it for you to review and merge on GitHub. Stopping or abandoning the review leaves the pull request open. Once Approve and merge has merged it, its issue shows as merged, and the action is no longer offered. `prodcaptain run` refuses `pr=` for a pull request no milestone run waits on, one that is no longer open on GitHub, merged by hand or closed, and while another review of it is under way.
 
-The run ends when no issue is eligible, and releases the worktree. It delivers at most `budgets.milestone_issues` issues (default and ceiling 100): with eligible issues still left, it fails with `milestone_issues_exhausted`, naming them. End it with `prodcaptain abandon`, which releases the worktree, then start a new run to deliver them. With auto-merge off, the pull requests at readiness stay open, and their issues with them. Before you start another run for the milestone, merge them, which closes their issues, or close the issue of each one you don't merge: a new run skips each issue whose pull request is still open, and delivers again each other issue still open. An issue whose pull request you closed without merging is one of those: its child opens a new pull request (see [Delivering an issue](#delivering-an-issue)). Every next action that starts a new milestone run says so.
+The run ends when no issue is eligible, and releases the worktree. It delivers at most `budgets.milestone_issues` issues (default and ceiling 100): with eligible issues still left, it fails with `milestone_issues_exhausted`, naming them. End it with `prodcaptain abandon`, which releases the worktree, then start a new run to deliver them. With auto-merge off, the pull requests at readiness stay open, and their issues with them. Each child starts from the base branch as GitHub has it when the child starts, and the run merges none of their pull requests, so they may all start from the same base: once you merge one, the next may conflict with it, above all when both change the same document. Resolve the conflict on the pull request's branch, run the project's checks on it, then merge it; its head is then no longer the one its readiness comment names. With `auto_merge=true`, each pull request that changes no contract document is merged before the next issue starts, so the next issue starts from it. One that changes a contract document still waits for Approve and merge, and the next may conflict with it after that merge. Before you start another run for the milestone, merge them, which closes their issues, or close the issue of each one you don't merge: a new run skips each issue whose pull request is still open, and delivers again each other issue still open. An issue whose pull request you closed without merging is one of those: its child opens a new pull request (see [Delivering an issue](#delivering-an-issue)). Every next action that starts a new milestone run says so.
 
 ## Reviewing a pull request
 
@@ -935,6 +951,18 @@ prodcaptain run audit-tests reports=test-reports/
 | --- | --- |
 | `reports` | Required. Timing reports in the version 1 format the `audit-tests` skill describes, or folders of them, separated by commas: in the checkout, or absolute paths. |
 | `label` | The label every test-audit issue carries: `test-audit` by default. |
+
+**Writing timing reports.** When your test runner doesn't write version 1 reports, `prodcaptain audit-tests time` writes one by timing commands you name. Run it in the checkout, writing each report to its own file in a folder outside it, so the checkout stays clean for a delivery:
+
+```sh
+mkdir -p "$HOME/test-reports/<id>"
+prodcaptain audit-tests time --timeout 600 "$HOME/test-reports/<id>/1.json" store='python3 -m unittest tests.test_store' cli='python3 -m unittest tests.test_cli'
+prodcaptain run audit-tests reports="$HOME/test-reports/<id>"
+```
+
+- Each `<name>=<command>` runs once, in the folder you are in, through `sh -c`, and is one test of the report. The audit then ranks those commands, not the tests inside them: name one per test file or package to see which is slow.
+- A command that exits with a status other than 0 is a failed test, and so is one still running after `--timeout` seconds. A report with a failed test counts for no trend.
+- The audit finds a slow test only when it takes at least a second. Regressions and suite growth need 4 comparable reports: written on the same Mac, with the same names. Write the next one as `2.json`, and so on.
 
 It reads your worktree and edits nothing in it, so it takes no claim: it runs beside a run that edits files, and needs no clean worktree. It needs `gh` signed in, and the profile's `github.repo`, where the issues go.
 
