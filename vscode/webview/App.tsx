@@ -259,7 +259,8 @@ function Screen(props: { route: Route; envelope: Envelope; connection?: Connecti
       return <Settings view={envelope.result as ConfigView} send={send} host={host} connection={props.connection} />;
     case 'run': {
       const view = envelope.result as RunView;
-      return <Run key={view.run_id} view={view} send={send} host={host} narrow={narrow} />;
+      // Opened on its Add a check form (issue 198), it opens anew.
+      return <Run key={`${view.run_id}:${route.form ?? ''}`} view={view} send={send} host={host} narrow={narrow} form={route.form} />;
     }
     case 'journeys': {
       if (route.runId !== undefined) {

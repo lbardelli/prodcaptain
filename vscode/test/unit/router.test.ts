@@ -36,6 +36,13 @@ describe('router', () => {
     assert.deepEqual(parseMessage({ type: 'ready' }), { type: 'ready' });
     const nav = parseMessage({ type: 'navigate', route: { screen: 'run', runId: 'r1' } });
     assert.deepEqual(nav, { type: 'navigate', route: { screen: 'run', runId: 'r1' } });
+    // A run's screen opened on its Add a check form (issue 198); no other screen, and no other form.
+    const form = { screen: 'run', runId: 'r1', form: 'add_check' };
+    assert.deepEqual(parseMessage({ type: 'navigate', route: form }), { type: 'navigate', route: form });
+    assert.deepEqual(toArgv(snapshotRequest({ screen: 'run', runId: 'r1', form: 'add_check' })), ['status', 'r1', '--graph', '--json']);
+    for (const bad of [{ screen: 'run', runId: 'r1', form: 'answer' }, { screen: 'home', form: 'add_check' }, { screen: 'contracts', for: 'r1', form: 'add_check' }]) {
+      assert.throws(() => parseMessage({ type: 'navigate', route: bad }), Refusal, JSON.stringify(bad));
+    }
     const pick = parseMessage({ type: 'pick', kind: 'issues' });
     assert.deepEqual(pick.type === 'pick' && toArgv(pick.request), ['pick', 'issues', '--json']);
     assert.deepEqual(toArgv(snapshotRequest({ screen: 'run', runId: 'r1' })), ['status', 'r1', '--graph', '--json']);

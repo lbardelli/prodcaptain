@@ -337,8 +337,11 @@ func RecordConfirm(home, runDir string, reply []byte) (Confirmed, string, runs.I
 
 // LastCandidate is the check Add a check is prefilled with for the project
 // (J1.4): the first required candidate the project's last setup run found,
-// else its first one. ok is false when no setup run of the project recorded
-// any.
+// else its first one. The last setup run is the newest that asked for its
+// checks, as checks.confirm records its candidates every time it asks: when
+// that run found none, or its file can't be read, nothing is prefilled, and
+// an older run's candidate, which the operator may have refused, never is.
+// ok is false then, and when no setup run of the project asked.
 func LastCandidate(home, project string) (Candidate, bool) {
 	all, err := runs.List(home)
 	if err != nil {
@@ -349,12 +352,12 @@ func LastCandidate(home, project string) (Candidate, bool) {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(info.Dir, CandidatesFile)) // #nosec G304 -- a run's own folder
-		if err != nil {
-			continue
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // this run never asked
 		}
 		var c Candidates
-		if json.Unmarshal(data, &c) != nil || len(c.Candidates) == 0 {
-			continue
+		if err != nil || json.Unmarshal(data, &c) != nil || len(c.Candidates) == 0 {
+			return Candidate{}, false
 		}
 		for _, x := range c.Candidates {
 			if x.Required {

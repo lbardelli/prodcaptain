@@ -324,6 +324,25 @@ func TestOnboarding(t *testing.T) {
 	if d.claimedBy(t) != "" {
 		t.Error("the run kept the worktree's claim")
 	}
+
+	// #198, end to end: with no file edited by hand, the contracts are saved
+	// and merged, and Develop issue passes its preflight on the check the
+	// operator confirmed (R1-2). Delivery reaches origin itself, the bare
+	// repository gh says o/r is, as in TestOnboardingWithNoADRSavesItsContracts.
+	d.git(t, "remote", "set-url", "origin", d.remote)
+	s := d.result(t, "run", "save-contracts", "run="+r.ID, "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", s.ID) })
+	want(t, s, runs.Completed, "", "", "")
+	saved := strings.TrimSpace(d.git(t, "rev-parse", "HEAD"))
+	gittest.Git(t, d.remote, "update-ref", "refs/heads/main", saved)
+	d.git(t, "fetch", "-q", "origin")
+	d.git(t, "switch", "-q", "main")
+	d.git(t, "merge", "-q", "--ff-only", "origin/main")
+	dev := d.result(t, "run", "develop-issue", "issue=9", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", dev.ID) })
+	if dev.Status == string(model.ParkBlocked) && slices.Contains([]string{"claim", "preflight", "pins", "issue", "contract"}, dev.Step) {
+		t.Errorf("Develop issue blocked at %s: %s; want it past its preflight, on the confirmed check", dev.Step, dev.Park.Reason)
+	}
 }
 
 // J1b.6, J1b.8, #182: Onboard existing project on an active profile whose

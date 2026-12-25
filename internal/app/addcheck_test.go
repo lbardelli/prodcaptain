@@ -81,6 +81,19 @@ func TestBlockedRunOffersAddACheck(t *testing.T) {
 		m.Check.TimeoutS != 120 || !m.Check.Required || m.Check.Source != "README.md:12" {
 		t.Errorf("Add a check after a setup run: %+v; want the form prefilled with its first required check, unit", m)
 	}
+	// A newer setup run that asked and found none: nothing is prefilled, and
+	// never the older run's check, which the operator may have refused
+	// there. One newer still that never asked changes nothing (R1-6).
+	empty := w.parked(t, "onboard-project", func(string) *model.Park { return nil })
+	writeFiles(t, w.runDirOf(t, empty), map[string]string{checks.CandidatesFile: `{"v": 1, "candidates": []}`})
+	for _, after := range []string{"a newer setup run that found none", "a newer one still that never asked"} {
+		if after == "a newer one still that never asked" {
+			w.parked(t, "onboard-project", func(string) *model.Park { return nil })
+		}
+		if m := w.mainOf(t, id); m == nil || m.ID != mainAddCheck || m.Check != nil {
+			t.Errorf("Add a check after %s: %+v; want Add a check with nothing prefilled", after, m)
+		}
+	}
 
 	// Blocked on documents as well: the review leads, Add a check beside it.
 	both := w.parked(t, "develop-issue", func(id string) *model.Park {

@@ -23,14 +23,15 @@ const TAB_LABELS: Record<Tab, string> = { steps: 'Steps', step: 'This step', out
 /** The places a main action opens on this screen, and the tab each is on. */
 const PLACES: Record<string, Tab> = { review: 'step', question: 'step', output: 'output' };
 
-export function Run({ view, send: post, host, narrow }: { view: RunView; send: Send; host: Host; narrow: boolean }) {
+export function Run({ view, send: post, host, narrow, form }: { view: RunView; send: Send; host: Host; narrow: boolean; form?: 'add_check' }) {
   // The step the operator picked: none yet (undefined), a step, or none
   // once they unpicked one (null). Until then it is the step the run is at.
   const [picked, setPicked] = useState<string | null>();
   const [tab, setTab] = useState<Tab>('step');
   const [pending, send] = usePending(post);
-  // Add a check's form, once its button is pressed (J1.4, issue 198).
-  const [adding, setAdding] = useState<MainAction>();
+  // Add a check's form, once its button is pressed, or from the start when
+  // the route asks for it, as the sidebar's Add a check does (J1.4, issue 198).
+  const [adding, setAdding] = useState<MainAction | undefined>(() => (form === 'add_check' ? addCheckOf(view) : undefined));
   const current = currentStep(view);
   const selected = picked === undefined ? current : (picked ?? undefined);
   const node = view.graph.nodes.find((n) => n.id === selected);
@@ -571,6 +572,12 @@ function Why({ reason, next }: { reason?: string; next?: string }) {
       ) : null}
     </p>
   );
+}
+
+/** The run's Add a check action: its main action, or the one beside it. */
+function addCheckOf(view: RunView): MainAction | undefined {
+  const { main, also } = view.next_step;
+  return main?.id === 'add_check' ? main : also?.id === 'add_check' ? also : undefined;
 }
 
 /**

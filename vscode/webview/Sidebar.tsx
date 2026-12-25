@@ -278,9 +278,9 @@ function Inline({ row, act, open, navigate }: { row: RunRow; act: (argv: string[
         data-action={main.id}
         onClick={(e) => {
           e.stopPropagation();
-          // Add a check's form is on the run's screen (J1.4, issue 198).
+          // Add a check opens the run's screen on its form (J1.4, issue 198).
           if (main.id === 'add_check') {
-            open();
+            navigate({ screen: 'run', runId: row.run_id, form: 'add_check' });
             return;
           }
           if (contractsMain(main, act, navigate)) {

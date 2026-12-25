@@ -75,7 +75,9 @@ func ValidateCheck(c Check) error {
 		return refuse("the check has no ID", "give it a short ID, such as test")
 	case !checkIDRe.MatchString(c.ID):
 		return refuse(fmt.Sprintf("the check ID %q is not one word", c.ID), "use only letters, digits, dots, hyphens and underscores, starting with a letter or digit")
-	case c.ID == ReservedCheckID:
+	case strings.EqualFold(c.ID, ReservedCheckID):
+		// In any case: on most Macs its record would replace the scan's, as
+		// checks.run refuses it.
 		return refuse("the check ID "+ReservedCheckID+" is reserved: ProdCaptain runs its own secret scan on every delivery", "choose another ID")
 	case strings.TrimSpace(c.Command) == "":
 		return refuse("the check "+c.ID+" has no command", "give the exact command that runs it, as you would type it in the project's folder")

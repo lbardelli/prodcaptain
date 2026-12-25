@@ -21,7 +21,9 @@ export type Screen = (typeof SCREENS)[number];
  * run of another project blocked on them, its main action is the review
  * that continues that run (J11.3, issue 182). Start a
  * run may name the workflow it opens on, and the values its form is
- * prefilled with, as a run's hand-off gives them (J1b.8).
+ * prefilled with, as a run's hand-off gives them (J1b.8). A run's screen
+ * may open on its Add a check form, as the sidebar's Add a check does
+ * (J1.4, issue 198).
  */
 export interface Route {
   screen: Screen;
@@ -29,6 +31,7 @@ export interface Route {
   for?: string;
   workflow?: string;
   values?: Record<string, string>;
+  form?: 'add_check';
 }
 
 /**
@@ -150,6 +153,9 @@ export function parseRoute(v: unknown): Route {
   if (v.for !== undefined && (screen !== 'contracts' || v.runId !== undefined)) {
     throw new Refusal('only the Contracts screen, without a run, is for a run waiting for its documents');
   }
+  if (v.form !== undefined && (screen !== 'run' || v.form !== 'add_check')) {
+    throw new Refusal("only a run's screen opens on a form, and that form is add_check");
+  }
   if (screen === 'start') {
     if (v.workflow === undefined) {
       if (v.values !== undefined) {
@@ -172,7 +178,7 @@ export function parseRoute(v: unknown): Route {
     return { screen };
   }
   // A run's screen reads `status <run> --graph`, so its run must fit the table.
-  return { screen, runId: runIdOf(v.runId) };
+  return v.form === undefined ? { screen, runId: runIdOf(v.runId) } : { screen, runId: runIdOf(v.runId), form: v.form };
 }
 
 /**

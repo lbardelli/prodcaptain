@@ -1739,7 +1739,28 @@ describe('webview', function () {
       home.sidebar.groups.find((g) => g.id === 'waiting')!.runs.find((r) => r.run_id === 'run-blocked')!.next_step.main = addCheck('run-blocked');
       deliver({ type: 'home', home, live: 'on' });
       click(s.container.querySelector('[data-run="run-blocked"] [data-action="add_check"]')!);
-      assert.deepEqual(s.posted[s.posted.length - 1], { type: 'navigate', route: { screen: 'run', runId: 'run-blocked' } });
+      const route = { screen: 'run', runId: 'run-blocked', form: 'add_check' } as Route;
+      assert.deepEqual(s.posted[s.posted.length - 1], { type: 'navigate', route });
+      // That route opens the run's screen on the form, with one press (R1-5).
+      const p = mount();
+      const envelope2 = fixture('status-blocked');
+      (envelope2.result as RunView).next_step.main = addCheck('run-blocked');
+      deliver({ type: 'snapshot', route, envelope: envelope2 });
+      assert.equal(field(p, '.add-check-form', 0, 'check-id').value, 'unit');
+    });
+
+    it("shows Add a check beside the review on Home's row of a run blocked on both (R1-4)", () => {
+      const envelope = fixture('home');
+      const view = envelope.result as HomeView;
+      const row = view.runs.waiting.find((r) => r.run_id === 'run-blocked-approvals')!;
+      row.next_step.also = addCheck('run-blocked-approvals');
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope });
+      const where = '[data-run="run-blocked-approvals"]';
+      assert.equal(m.container.querySelector(`${where} .main-action`)?.getAttribute('data-main'), 'approve_contracts');
+      click(m.container.querySelector(`${where} .also-action`)!);
+      click(m.container.querySelector(`${where} .add-check-form button.save-check`)!);
+      assert.equal(spawned(actions(m)[0]).includes('--for=run-blocked-approvals'), true);
     });
   });
 

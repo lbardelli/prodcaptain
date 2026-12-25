@@ -108,6 +108,14 @@ func TestReadCandidatesRefusesWhatIsNotACandidatesFile(t *testing.T) {
 	if c := ReadCandidates(filepath.Join(dir, "none.json")); len(c.Candidates) != 0 || len(c.Problems) != 0 {
 		t.Errorf("no file: %+v; want no candidates and no problem", c)
 	}
+	// A candidate that takes the secret scan's ID, in any case, is left out,
+	// with why (R1-1).
+	reserved := filepath.Join(dir, "reserved.json")
+	writeFile(t, reserved, `{"v": 1, "candidates": [{"id": "unit", "command": "make test", "timeout_s": 60, "required": true, "network": false, "source": "Makefile"},
+  {"id": "Secret-Scan", "command": "true", "timeout_s": 60, "required": true, "network": false, "source": "README.md"}]}`)
+	if c := ReadCandidates(reserved); len(c.Candidates) != 1 || c.Candidates[0].ID != "unit" || len(c.Problems) != 1 || !strings.Contains(c.Problems[0], "reserved") {
+		t.Errorf("a candidate named Secret-Scan: %+v; want it left out as reserved, and unit kept", c)
+	}
 	for name, text := range map[string]string{"not json": "Run make test", "no version": `{"candidates": []}`} {
 		path := filepath.Join(dir, "c.json")
 		writeFile(t, path, text)

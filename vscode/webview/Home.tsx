@@ -10,7 +10,7 @@
 // existing project (J1.1).
 import { useState } from 'react';
 import type { Navigate } from './Journeys';
-import type { HomeView, RunRow, Stage, StartRoute, Workflow } from './protocol';
+import type { HomeView, MainAction, RunRow, Stage, StartRoute, Workflow } from './protocol';
 import { Check, contractsMain, ProblemItem, SetupProblem, Send, ToneIcon, usePending } from './parts';
 import { AddCheckForm } from './Checks';
 
@@ -201,8 +201,10 @@ function RunItem({ row, pending, send, navigate }: { row: RunRow; pending: boole
   const open = () => navigate({ screen: row.workflow === 'journey-builder' && row.display_status === 'waiting' ? 'journeys' : 'run', runId: row.run_id });
   const main = row.next_step.main;
   const inline = row.inline ? row.actions.find((a) => a.id === row.inline) : undefined;
-  // Add a check's form, under the run, once its button is pressed (J1.4, issue 198).
-  const [adding, setAdding] = useState(false);
+  // Add a check's form, under the run, once its button is pressed: the main
+  // action, or the one beside a review (J1.4, issue 198).
+  const [adding, setAdding] = useState<MainAction>();
+  const also = row.display_status === 'waiting' && row.next_step.also?.id === 'add_check' ? row.next_step.also : undefined;
   return (
     <li data-run={row.run_id} data-display={row.display_status}>
       <ToneIcon tone={row.next_step.tone} />
@@ -213,7 +215,12 @@ function RunItem({ row, pending, send, navigate }: { row: RunRow; pending: boole
         <p className="quiet">{row.next_step.headline}. {row.next_step.line}</p>
       </div>
       <div className="row-actions">
-        {row.display_status === 'waiting' && main ? <MainButton row={row} pending={pending} send={send} open={open} navigate={navigate} onAddCheck={() => setAdding(true)} /> : null}
+        {also ? (
+          <button className="also-action" data-also={also.id} onClick={() => setAdding(also)}>
+            {also.label}
+          </button>
+        ) : null}
+        {row.display_status === 'waiting' && main ? <MainButton row={row} pending={pending} send={send} open={open} navigate={navigate} onAddCheck={() => setAdding(main)} /> : null}
         {row.display_status !== 'waiting' && inline ? (
           <button className={`action-${inline.id}`} data-action={inline.id} disabled={pending} onClick={() => send(inline.argv)}>
             {inline.id === 'stop' ? 'Stop' : main?.id === inline.id ? main.label : inline.id}
@@ -223,7 +230,7 @@ function RunItem({ row, pending, send, navigate }: { row: RunRow; pending: boole
           {row.open}
         </button>
       </div>
-      {adding && main?.id === 'add_check' ? <AddCheckForm main={main} pending={pending} send={send} onDone={() => setAdding(false)} /> : null}
+      {adding ? <AddCheckForm main={adding} pending={pending} send={send} onDone={() => setAdding(undefined)} /> : null}
     </li>
   );
 }

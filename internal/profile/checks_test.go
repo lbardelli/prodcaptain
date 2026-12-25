@@ -60,6 +60,8 @@ func TestAddChecks(t *testing.T) {
 		{"no ID", []Check{{Command: "make", TimeoutS: 60}}, "give it a short ID"},
 		{"ID not a word", []Check{{ID: "-rf", Command: "make", TimeoutS: 60}}, "use only letters"},
 		{"reserved ID", []Check{{ID: "secret-scan", Command: "make", TimeoutS: 60}}, "choose another ID"},
+		// In any case: on most Macs its record would replace the scan's (R1-1).
+		{"reserved ID in another case", []Check{{ID: "Secret-Scan", Command: "make", TimeoutS: 60}}, "choose another ID"},
 		{"bad timeout", []Check{{ID: "unit", Command: "make", TimeoutS: 0}}, "at least 1"},
 		{"taken ID", []Check{{ID: "test", Command: "make test", Required: true, TimeoutS: 120}}, "already has a check test with other values"},
 		{"duplicate ID", []Check{{ID: "unit", Command: "a", TimeoutS: 1}, {ID: "unit", Command: "b", TimeoutS: 1}}, "give each check its own ID"},

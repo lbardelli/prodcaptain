@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -178,6 +179,39 @@ func TestPreflightRunChecks(t *testing.T) {
 	// The park records it apart from the other problems (J1.4, #198).
 	if rep, _ := res.Output.(Report); !rep.AddCheck || len(rep.Approve) != 0 {
 		t.Errorf("no required check: report %+v; want add_check, and nothing to approve", rep)
+	}
+
+	// The project's last setup run found a check whose command needs
+	// quoting: the fix prints it, and the printed command, run by a shell,
+	// gives prodcaptain the check exactly as found, for this run (R1-3).
+	const found = "printf '%s\\n' \"$HOME\" && echo `date` it's ok"
+	candidates, _ := json.Marshal(map[string]any{"v": 1, "candidates": []any{
+		map[string]any{"id": "lint", "command": "make lint", "timeout_s": 30, "required": false, "network": false, "source": "Makefile:2"},
+		map[string]any{"id": "unit", "command": found, "timeout_s": 120, "required": true, "network": true, "source": "README.md:9"}}})
+	setupRun, _ := json.Marshal(map[string]any{"run_id": "setup-1", "workflow": "onboard-project", "workflow_file": "workflows/onboard-project-v1.0.yaml",
+		"params": map[string]string{}, "version": "v0", "project": "demo", "worktree": root, "created_at": "2026-01-01T00:00:00Z"})
+	write(t, filepath.Join(e.Home, "runs", "demo", "setup-1"), map[string]string{"run.json": string(setupRun), "checks-candidates.json": string(candidates)})
+	res, err = pre(context.Background(), in)
+	_, after, _ := strings.Cut(res.Outcome.Next, "add one with `")
+	printed, _, cut := strings.Cut(after, "`, which then continues this run")
+	if err != nil || !cut || printed != `prodcaptain profile add-check unit '--command=printf '\''%s\n'\'' "$HOME" && echo `+"`date`"+` it'\''s ok' --timeout=120 --network --for=run-1` {
+		t.Fatalf("no required check, after a setup run that found one: %+v, %v; want the fix to print its first required check, quoted for the shell", res.Outcome, err)
+	}
+	bin := t.TempDir()
+	got := filepath.Join(bin, "args")
+	write(t, bin, map[string]string{"prodcaptain": "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\0' \"$a\"; done > " + strconv.Quote(got) + "\n"})
+	if err := os.Chmod(filepath.Join(bin, "prodcaptain"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sh := exec.Command("/bin/sh", "-c", printed)
+	sh.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "HOME=/nowhere"}
+	if out, err := sh.CombinedOutput(); err != nil {
+		t.Fatalf("the printed command, run by sh: %v\n%s", err, out)
+	}
+	args, err := os.ReadFile(got)
+	if want := []string{"profile", "add-check", "unit", "--command=" + found, "--timeout=120", "--network", "--for=run-1"}; err != nil ||
+		!slices.Equal(strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00"), want) {
+		t.Errorf("the printed command gave prodcaptain %q (%v); want %q", args, err, want)
 	}
 
 	profileDoc(`{"id": "t", "command": "true", "required": true, "timeout_s": 60}`)
