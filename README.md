@@ -65,7 +65,7 @@ Once released, ProdCaptain will need:
 | [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md) | The original project overview |
 | [docs/research/](docs/research/) | Research on reusing Old Factory and its engine, and each stage's test audit |
 
-The contract documents decide: where the solution architecture or the Release 1 plan disagrees with [docs/architecture.md](docs/architecture.md) or its ADRs, the architecture and its ADRs win, and the GitHub issues follow them, as [docs/project-shape.md](docs/project-shape.md) also says. The solution architecture keeps the research and the alternatives, and parts of it predate later decisions, such as its J3b row, written before [#205](https://github.com/lbardelli/ProdCaptain/issues/205). Where the Release 1 plan and the solution architecture disagree on what the contract documents don't settle, the solution architecture wins. The user guide, [docs/user-guide.md](docs/user-guide.md), gains a section with each stage.
+The contract documents decide: where the solution architecture or the Release 1 plan disagrees with [docs/architecture.md](docs/architecture.md) or its ADRs, the architecture and its ADRs win, and the GitHub issues follow them. The solution architecture keeps the research and the alternatives, and parts of it predate later decisions, such as its J3b row, written before [#205](https://github.com/lbardelli/ProdCaptain/issues/205). Where the Release 1 plan and the solution architecture disagree on what the contract documents don't settle, the solution architecture wins. The user guide, [docs/user-guide.md](docs/user-guide.md), gains a section with each stage.
 
 ## Roadmap
 
