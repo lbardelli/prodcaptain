@@ -404,7 +404,7 @@ describe('webview', function () {
         ['project-inception: New project', 'onboard-project: Onboard existing project'],
       );
       // Nothing else to start, and no part of a project's Home.
-      for (const part of ['.waiting', '.in-progress', '.start-something', '.progress', '.design-backlog', '.drift']) {
+      for (const part of ['.waiting', '.in-progress', '.start-something', '.progress', '.design-backlog', '.docs-progress', '.drift']) {
         assert.ok(m.container.querySelector(part) === null, `no ${part} without a project`);
       }
       assert.equal(all(m, '[data-workflow]').length, 2, 'no other workflow card');
@@ -450,6 +450,28 @@ describe('webview', function () {
       assert.deepEqual(all(m, '.design-backlog [data-workflow]').map((c) => c.getAttribute('data-workflow')), view.design_backlog.cards);
       click(part.querySelector('[data-workflow="feature-intake"]')!);
       assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'start', workflow: 'feature-intake' } });
+    });
+
+    it("draws Home's Docs part: the open documentation issues, the last doc triage, and Doc triage opening Start a run (J6)", () => {
+      const env = fixture('home');
+      const view = env.result as HomeView;
+      assert.equal(view.docs?.last_triage, 'never', 'the recorded project has no completed doc triage');
+      assert.ok(view.workflows.some((w) => w.name === 'doc-triage'), 'doc-triage ships');
+      view.docs = { label: 'docs', open_issues: 3, last_triage: '2026-12-20', last_triage_run: 'run-1', cards: ['doc-triage'] };
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: env });
+      const part = m.container.querySelector('.docs-progress')!;
+      assert.equal(part.querySelector('[data-docs="issues"]')?.previousElementSibling?.textContent, 'Open issues labelled docs');
+      assert.equal(part.querySelector('[data-docs="issues"]')?.textContent, '3');
+      assert.equal(part.querySelector('[data-docs="last-triage"]')?.textContent, '2026-12-20');
+      click(part.querySelector('[data-workflow="doc-triage"]')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'start', workflow: 'doc-triage' } });
+
+      // Issues that couldn't be counted say why, and no triage yet says never.
+      const unknown = { open_issues: null, problem: 'the profile names no docs label (github.docs_label)', last_triage: 'never', cards: ['doc-triage'] };
+      deliver({ type: 'snapshot', route: { screen: 'home' }, envelope: { ...env, result: { ...view, docs: unknown } } });
+      assert.equal(m.container.querySelector('.docs-progress [data-docs="issues"]')?.textContent, 'unknown: the profile names no docs label (github.docs_label)');
+      assert.equal(m.container.querySelector('.docs-progress [data-docs="last-triage"]')?.textContent, 'never');
     });
   });
 
@@ -1335,9 +1357,13 @@ describe('webview', function () {
       const goal = start.container.querySelector('.workflow-form[data-workflow="feature-intake"] [name="goal"]') as HTMLInputElement | null;
       assert.equal(goal?.value, "Approve Bob's set");
       assert.deepEqual(actions(start), []);
-      // A hand-off to a workflow this build doesn't ship says so.
-      const missing = show('start', 'home', { workflow: 'doc-triage', values: {} });
-      assert.equal(missing.container.querySelector('.setup-problem')?.textContent?.includes('ships no doc-triage workflow'), true);
+      // Doc triage, which ships, opens its form (J6.1); a hand-off to a
+      // workflow this build doesn't ship says so.
+      const triage = show('start', 'home', { workflow: 'doc-triage', values: {} });
+      assert.equal(triage.container.querySelector('.workflow-form[data-workflow="doc-triage"]') !== null, true, 'Doc triage opens its form');
+      assert.equal(triage.container.querySelector('.setup-problem') === null, true, 'with no setup problem');
+      const missing = show('start', 'home', { workflow: 'release-notes', values: {} });
+      assert.equal(missing.container.querySelector('.setup-problem')?.textContent?.includes('ships no release-notes workflow'), true);
     });
 
     it("saves a completed onboarding's uncommitted contracts with one confirmation, then leads to their pull request (issue 191)", () => {

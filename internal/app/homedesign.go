@@ -245,43 +245,80 @@ func (a *app) ghPath() (path string, found bool) {
 	return "", false
 }
 
-// cite adds to each journey of j the issues and pull requests of repo, open
-// or closed, whose title or body cites it or one of its steps, read from
-// GitHub through gh, every page. A failed read leaves the journeys without
-// them, and CitationsProblem says why.
-func (a *app) cite(j *homeJourneys, worktree, repo string) {
-	if len(j.List) == 0 {
-		return
+// ghIssue is one of a repository's issues or pull requests, as GitHub's
+// issues endpoint gives it: a pull request has PR set.
+type ghIssue struct {
+	Number int     `json:"number"`
+	Title  string  `json:"title"`
+	Body   *string `json:"body"`
+	URL    string  `json:"html_url"`
+	State  string  `json:"state"`
+	Labels []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
+	PR *struct {
+		MergedAt *string `json:"merged_at"`
+	} `json:"pull_request"`
+}
+
+// issueRead is Home's one read of the repository's issues and pull
+// requests, open and closed, from GitHub through gh, every page: the
+// journeys' citations and the Docs part share it, and it runs at most once,
+// only when one of them asks for it.
+type issueRead struct {
+	a              *app
+	worktree, repo string
+	done           bool
+	pages          [][]ghIssue
+	// problem says why the read failed; noGH is set when no gh was found.
+	problem string
+	noGH    bool
+}
+
+// issues are the repository's issues and pull requests; with a problem, none,
+// and why. The read runs on the first call.
+func (r *issueRead) issues() ([][]ghIssue, string) {
+	if r.done {
+		return r.pages, r.problem
 	}
-	if repo == "" {
-		j.CitationsProblem = "the profile names no GitHub repository (github.repo)"
-		return
+	r.done = true
+	if r.repo == "" {
+		r.problem = "the profile names no GitHub repository (github.repo)"
+		return nil, r.problem
 	}
-	path, found := a.ghPath()
+	path, found := r.a.ghPath()
 	if !found {
-		j.CitationsProblem = "gh not found on PATH: install GitHub's CLI to see the issues and pull requests citing the journeys"
-		return
+		r.problem, r.noGH = "gh not found on PATH", true
+		return nil, r.problem
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), citationsTimeout)
 	defer cancel()
-	gh := ghx.Client{Path: path, Dir: worktree}
-	endpoint := "repos/" + repo + "/issues?state=all&per_page=100"
+	gh := ghx.Client{Path: path, Dir: r.worktree}
+	endpoint := "repos/" + r.repo + "/issues?state=all&per_page=100"
 	out, err := gh.Read(ctx, "api", "--paginate", "--slurp", endpoint)
-	var pages [][]struct {
-		Number int     `json:"number"`
-		Title  string  `json:"title"`
-		Body   *string `json:"body"`
-		URL    string  `json:"html_url"`
-		State  string  `json:"state"`
-		PR     *struct {
-			MergedAt *string `json:"merged_at"`
-		} `json:"pull_request"`
-	}
 	if err == nil {
-		err = json.Unmarshal(out, &pages)
+		err = json.Unmarshal(out, &r.pages)
 	}
 	if err != nil {
-		j.CitationsProblem = "gh could not read " + endpoint + ": " + err.Error()
+		r.pages, r.problem = nil, "gh could not read "+endpoint+": "+err.Error()
+	}
+	return r.pages, r.problem
+}
+
+// cite adds to each journey of j the issues and pull requests of the
+// repository, open or closed, whose title or body cites it or one of its
+// steps, from Home's one read of them. A failed read leaves the journeys
+// without them, and CitationsProblem says why.
+func (a *app) cite(j *homeJourneys, read *issueRead) {
+	if len(j.List) == 0 {
+		return
+	}
+	pages, problem := read.issues()
+	if read.noGH {
+		problem += ": install GitHub's CLI to see the issues and pull requests citing the journeys"
+	}
+	if problem != "" {
+		j.CitationsProblem = problem
 		return
 	}
 	// Each journey ID, and each of its step IDs, as the document has them ->

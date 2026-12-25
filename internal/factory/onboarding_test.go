@@ -518,23 +518,23 @@ func TestOnboardingReassessesActiveProject(t *testing.T) {
 		t.Errorf("next = %+v; want a reassessment pinned to %s", n, base)
 	}
 	// prodcaptain status gives the state of each contract document and the
-	// command of each next action this build can run, approve-contracts,
-	// hidden from Start a run, included, and no command for Doc triage,
-	// which it doesn't ship. Feature intake waits for the approval.
+	// command of each next action, approve-contracts, hidden from Start a
+	// run, and Doc triage (J6) included. Feature intake waits for the
+	// approval.
 	const intake = "next: Feature intake, with `prodcaptain run feature-intake 'goal=Approve the technology set'`."
 	status := d.prodcaptain(t, "status", r.ID)
 	for _, line := range []string{
 		"contract not_approved user_journey docs/journeys.md (demo)",
 		"next: Develop issue #9, with `prodcaptain run develop-issue issue=9`.",
 		"next: Review and approve the contracts, with `prodcaptain run approve-contracts documents=docs/brief.md,docs/journeys.md,docs/architecture.md,docs/adr/ADR-001-go.md`.",
-		"next: Doc triage, which this build of prodcaptain doesn't ship: no doc-triage workflow.",
+		"next: Doc triage, with `prodcaptain run doc-triage`.",
 	} {
 		if !strings.Contains(status, line) {
 			t.Errorf("prodcaptain status:\n%s\nwant the line %q", status, line)
 		}
 	}
-	if strings.Contains(status, "prodcaptain run doc-triage") || strings.Contains(status, "Feature intake") {
-		t.Errorf("prodcaptain status:\n%s\nwant no command for a workflow this build doesn't ship, and no Feature intake before the approval", status)
+	if strings.Contains(status, "doesn't ship") || strings.Contains(status, "Feature intake") {
+		t.Errorf("prodcaptain status:\n%s\nwant a command for each next action, and no Feature intake before the approval", status)
 	}
 	d.onlyStructure(t, r)
 

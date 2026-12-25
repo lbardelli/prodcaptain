@@ -1,0 +1,104 @@
+name: doc-triage
+description: >-
+  Reconcile documentation (J6). It runs on demand only, started from Home,
+  the command palette or prodcaptain run doc-triage: nothing schedules it (D2).
+  ProdCaptain first creates the labels and milestones the profile names, its
+  docs label among them, where a repository lacks them, only adding. It
+  reads each profile repository's labels, milestones and issues, and a
+  read-only drafter, which may read the worktree but neither write nor read
+  a credential, finds the stale documentation with the
+  project-status-doc-triage skill and drafts one item for each finding, with
+  its evidence. publish.validate refuses drafts with an item without
+  evidence, or more items than doc_triage_max_items (20 by default), before
+  any issue is created; a resume from the drafter drafts again, keeping the
+  run's work. publish.issues then creates each item's issue, one at a time,
+  under the publish lock, with its factory-doc marker and the profile's
+  github.docs_label: an issue found by its marker is reused, never created
+  again. It edits no file of the worktree, so it takes no claim and runs
+  beside a run that edits files. Home shows the date of the last completed
+  run.
+# Checked by run start from doctor's registry, before the run has a folder.
+prerequisites: [platform, tool.gh, profiles]
+
+# Only built-ins write to GitHub: publish.structure (only adding labels and
+# milestones) and publish.issues. The drafter only reads,
+# and answers with one JSON document. No workflow, hook or timer starts this
+# one (TestDocTriageHasNoSchedule).
+steps:
+  # It edits no file of the worktree, so it takes no claim: the publish lock
+  # keeps publications of the project one at a time.
+  - id: preflight
+    builtin: preflight.run
+    with:
+      class: read-only
+      roles: drafter
+      checks: gh.auth
+
+  - id: pins
+    builtin: pin.verify
+
+  # Before the drafter, the labels and milestones publication needs (the
+  # profile's labels, github.docs_label among them, and its milestones) are
+  # created where missing: ProdCaptain adds the docs label to each docs item, so
+  # no redraft could do without it. It only adds, needs no Project Status
+  # option, and a refused write stops here, before any issue.
+  - id: structure
+    builtin: publish.structure
+    with:
+      kind: docs
+
+  # J6.2: what GitHub has, for the drafter, which has no network; with the
+  # source its drafts name, and the most items they may hold.
+  - id: prefetch
+    builtin: publish.prefetch
+    with:
+      kind: docs
+    capture: fetched
+
+  - id: prompt
+    builtin: prompt.compose
+    with:
+      skill: project-status-doc-triage
+      role: drafter
+      class: read-only
+      schema: backlog
+      answer: drafts.json
+      inputs: "{{fetched.input}}"
+      note: >-
+        Triage the project's documentation against its code, and draft one
+        item for each stale document, or for each gap two documents
+        disagree on, as one schemas/backlog.json document, with source
+        {kind: docs, path: {{fetched.source_path}}, sha256:
+        {{fetched.source_sha256}}}: the GitHub state ProdCaptain read for you.
+        Draft at most {{fetched.max_items}} items, each with its evidence.
+        The GitHub inputs are the labels, milestones and issues each
+        repository has now: draft no item an open or closed issue already
+        covers. When refused-drafts.md is among the inputs,
+        publish.validate refused this run's last drafts for the problems it
+        lists: draft so that none of them recurs.
+    capture: draftp
+
+  - id: drafter
+    agent: drafter
+    mode: autonomous
+    autonomous_backend: headless
+    session: new
+    prompt: "{{draftp.prompt}}"
+    read_only:
+      schema: "{{draftp.schema}}"
+      answer: "{{draftp.answer}}"
+
+  - id: validate
+    builtin: publish.validate
+    with:
+      kind: docs
+      drafts: drafts.json
+      # A refusal's next action is a resume from the drafter step, which
+      # drafts again and keeps the run's earlier work.
+      drafter: drafter
+
+  # J6.3: one issue per finding, found again by its factory-doc marker.
+  - id: issues
+    builtin: publish.issues
+    with:
+      kind: docs
