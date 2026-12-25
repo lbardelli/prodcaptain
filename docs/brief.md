@@ -2,7 +2,7 @@
 
 Date: 2026-12-14
 
-Sources: the [project overview](PROJECT_OVERVIEW.md) (cited as §n) and the operator interview of 2026-12-14 (cited as *operator*).
+Sources: the [project overview](PROJECT_OVERVIEW.md) (cited as §n) the operator interview of 2026-12-14 (cited as *operator*), and the operator's decisions of 2026-12-14 in the [Release 1 plan](plans/2026-12-14-prodcaptain-release-1.md#decisions) (cited as D2–D8).
 
 ## Problem
 
@@ -73,7 +73,7 @@ Journey IDs are kept from Old Factory. The journey builder is J9, on-demand skil
 ### J1b — Onboard an existing project
 - Persona: both personas.
 - Trigger: the operator picks Onboard existing project for a repository on GitHub that has existing software, history or a backlog, or to reassess an active project.
-- Steps: configure the project (J1), then make an assessment pinned to a base revision, confirm the checks it found (*operator*, 2026-12-24, #198), and set the security baseline. Draft the contract documents, with the journeys from the journey builder (J9), and approve them. Verify the profile, then hand off to one goal or issue. An issue is offered only once the contract documents it cites are approved (*operator*, 2026-12-23, #177).
+- Steps: configure the project (J1), then make an assessment pinned to a base revision, confirm the checks it found (*operator*, 2026-12-24, #198), and set the security baseline. Draft the contract documents, with the journeys from the journey builder (J9), and approve them at the same contracts gate as every other contract document (D4). Verify the profile, then hand off to one goal or issue. An issue is offered only once the contract documents it cites are approved (*operator*, 2026-12-23, #177).
 - Outcome: a verified profile with approved contract documents, handed off to one goal or issue. Old Factory did this by hand; in ProdCaptain it is a workflow (§3).
 
 ### J2 — Design a capability
@@ -85,7 +85,7 @@ Journey IDs are kept from Old Factory. The journey builder is J9, on-demand skil
 ### J7 — Plan to backlog
 - Persona: both personas.
 - Trigger: a plan that passed independent plan review at its current revision.
-- Steps: check the plan against the issues that already exist, then publish the new issues with acceptance criteria, dependencies, labels, milestones and Project placement. Publication is tied to the reviewed revision of the plan, so a plan edited after review is blocked as stale.
+- Steps: check the plan against the issues that already exist, then publish the new issues with acceptance criteria, dependencies, labels, milestones and Project placement. Publication is tied to the reviewed revision of the plan, so a plan edited after review is blocked as stale. Nothing pauses between a passing plan review and publication, and the risk §4 accepts stands (D5).
 - Outcome: deduplicated GitHub issues that cite the journey and step IDs they touch (§3, §4, §6.7).
 
 ### J3 — Deliver an issue
@@ -108,7 +108,7 @@ Journey IDs are kept from Old Factory. The journey builder is J9, on-demand skil
 
 ### J6 — Reconcile documentation
 - Persona: both personas.
-- Trigger: Unknown — see Open questions.
+- Trigger: on demand only. The operator starts it from Home, the command palette or `prodcaptain run doc-triage`. Nothing schedules it (D2).
 - Steps: run doc triage, which turns stale documentation into `docs` issues backed by evidence.
 - Outcome: evidence-backed `docs` issues for stale documentation (§3).
 
@@ -148,6 +148,8 @@ ProdCaptain is not an MVP. The first release is the production release: it inclu
 - A CLI that works without VS Code. Every UI action is also a CLI command, so the UI can do nothing the CLI cannot (§5, §6.5).
 - Claude Code and Codex as agent CLIs. Roles can be reassigned per profile or per run. Each provider can have up to three accounts, and a run moves to the next one on quota (§3, §6.3). If a CLI can't keep each account's sign-in separate, or can't tell quota errors apart from other failures, that provider is limited to one account until it can (§9).
 - Interactive steps such as interviews, which take input but ask for no approval (§4, §6.6).
+- Installation help for the first-time operator. `prodcaptain install-cli [claude|codex]` installs the pinned, verified builds of Claude Code and Codex. ProdCaptain never installs `gh` or git: `doctor` links to `gh`'s official install instructions and offers `xcode-select --install` for git. The user guide covers both (D3, [ADR-015](adr/ADR-015-install-cli.md)).
+- Migration from Old Factory. `prodcaptain profile import` converts a Old Factory profile. Old Factory runs are finished in Old Factory, and ProdCaptain never reads their run folders (D7).
 
 The work is done in this order, and nothing ships in between (§9): engine; core and delivery; VS Code extension; design and backlog; project setup; Milestone Runner and doc triage; release qualification.
 
@@ -157,15 +159,15 @@ None. Pricing is not needed and is left out (*operator*). There is no automatic 
 
 ## Constraints
 
-- **Deployment and configuration:** runs locally on the operator's machine, on macOS arm64 (Apple silicon) only (*operator*). The release is a signed binary built from a protected tag, plus a signed VS Code extension package (§9). Distribution is private for now: the operator and invited people only, with no public listing (*operator*). User settings (accounts, models, efforts, role defaults, loop budgets) apply to all projects, and a project's profile can override them. A run pins its selections when it starts (§6.3).
-- **Security:** no regulation applies. ProdCaptain's own security baseline comes later, from the security-baseline step (*operator*). ProdCaptain already must meet these rules (§6.3, §8, §9):
+- **Deployment and configuration:** runs locally on the operator's machine, on macOS arm64 (Apple silicon) only (*operator*). The release is a signed binary built from a signed tag, with the VS Code extension package embedded in the signed binary. The release tool builds, accepts and publishes it on the operator's Mac, with no hosted pipeline (§9, [ADR-010](adr/ADR-010-local-release-and-ssh-signing.md)). Distribution is private for now: the operator and invited people only, with no public listing (*operator*). User settings (accounts, models, efforts, role defaults, loop budgets) apply to all projects, and a project's profile can override them. A run pins its selections when it starts (§6.3).
+- **Security:** no regulation applies. ProdCaptain's own security baseline is [docs/2026-12-14-security.md](2026-12-14-security.md), with SEC-1 and SEC-2, listed in the architecture's [Security](architecture.md#security) section. ProdCaptain already must meet these rules (§6.3, §8, §9):
   - Each provider CLI does its own sign-in. ProdCaptain never reads, copies or stores tokens.
   - Agents never write externally. ProdCaptain makes commits, pushes, PRs, comments and issues itself, with reconciliation.
   - The reviewer and the challenger are read-only and run separately. Reduced model-family independence is recorded, not hidden.
   - Factory-run checks are the only certification. An agent runs checks only in a sandbox with no network, no git metadata and no credentials. A missing check is never reported as a pass.
   - There is no silent API billing and no silent change of provider or model.
   - A secret scan runs before every commit.
-  - Release artifacts are signed, and dependencies are pinned, with automated update alerts (SEC-3 and SEC-2 of the current security baseline).
+  - Release artifacts are signed (ADR-010). Dependencies and the agent CLIs are pinned, with automated update alerts: Dependabot for the Go and npm modules, and a warning when a pinned agent CLI has a newer release (SEC-2).
   - ProdCaptain is project-agnostic. Skills, workflows, schemas and fixtures contain no project's names, repositories, labels or paths.
 - **Reliability:** there are no numeric targets, because ProdCaptain runs locally and has no service to keep up (*operator*). It must meet this behavior:
   - A run survives closing VS Code.
@@ -176,17 +178,17 @@ None. Pricing is not needed and is left out (*operator*). There is no automatic 
   - Accounts switch only on a quota error the provider reports (§5, §6.3, §6.5, §7, §8).
 - **Recovery:** no backup of run state. If run state is lost, a new run reuses the existing branch, PR and issues, and git and GitHub keep the record (*operator*; §6.5). Stop, resume, re-run and abandon are covered by J5.
 - **Support:** the operator maintains and supports ProdCaptain, best effort, with no response-time target. Users get help from the user guide and from the operator directly (*operator*). The guide is written for a first-time operator and kept up to date by running doc triage on ProdCaptain itself (§9).
-- **Implementation:** Go only. One binary with a small dependency set, and no daemon, database, container or external runtime. The VS Code extension contains no business logic (§2).
+- **Implementation:** Go only. One binary with a small dependency set, and no daemon, database, container or external runtime. The VS Code extension contains no business logic (§2). One repository holds both: the Go module is `prodcaptain`, and the extension lives in `vscode/` (D6, [ADR-011](adr/ADR-011-repository-layout-and-module-path.md)).
 - **Agent CLIs:** Claude Code and Codex only. By default Claude designs and implements, and Codex reviews (§3).
 - **Gates:** exactly one approval gate, for contract documents. An approval names each document's sha256, and a later edit reopens the gate (FR-09). Merging on GitHub stays manual, apart from the Milestone Runner's opt-in auto-merge (§4) and **Approve and merge**, the operator's own action at that gate (#205).
-- **Existing assets:** Old Factory, meaning its skills, handoff schemas, profile format, Factory CLI and scenario tests, and the Agent Runner fork `lbardelli/agent-runner-upstream` v0.6.1. Agent Runner's code is MIT-licensed (§5, §10).
+- **Existing assets:** Old Factory, meaning its skills, handoff schemas, profile format, Factory CLI and scenario tests, and the Agent Runner fork `lbardelli/agent-runner-upstream` v0.6.1. Agent Runner's code is MIT-licensed (§5, §10). Its MIT notice stays in `internal/engine/NOTICE` and in each absorbed package's `doc.go` (D8, [ADR-001](adr/ADR-001-absorbed-engine.md)).
 - **Team:** the operator alone, delivering with agents (*operator*).
 - **Deadline:** none (*operator*).
 - **Budget:** none set (*operator*).
 
 ## Success measures
 
-- **Acceptance at release:** `prodcaptain acceptance verify` runs the journeys on two unrelated projects and a sandbox repository. The release pipeline runs it, and a release is accepted only at the commit it ships (§9).
+- **Acceptance at release:** `prodcaptain acceptance verify` runs the journeys on two unrelated projects and a sandbox repository. The release tool runs it on the operator's Mac, against the exact bytes it built, and a release is accepted only at the commit it ships (§9, ADR-010).
 - **Production thresholds:** none of these have a threshold (*operator*):
   - Reliability: no numeric target, because it is a local tool with no service uptime.
   - Recovery: no backup, data-loss or time-to-restore target, because git and GitHub keep the record and a new run reuses the existing branch, PR and issues.
@@ -194,10 +196,12 @@ None. Pricing is not needed and is left out (*operator*). There is no automatic 
 
 ## Open questions
 
-1. **J6 trigger.** What starts a documentation reconciliation run? Blocks: Journeys (J6).
-2. **Installation help for the first-time operator.** This persona needs help installing and signing in to Claude Code, Codex and `gh`. Does ProdCaptain itself help with installation, or does the user guide cover it? The overview covers sign-in (the CLI's own login, §6.3) but not installation. Blocks: Personas, J1, Release scope (In).
-3. **Contract approval in onboarding** (§10.2). Old Factory approved onboarding contracts through a docs PR. Should onboarding use the contracts gate on the canvas instead? Blocks: J1b.
-4. **Plan safety valve** (§10.3). Is an opt-in, per-profile "pause after plan review" acceptable, or should the plan never stop? §4 accepts the risk that issues are published from a plan the operator hasn't read. Blocks: Goals (7), J2, J7.
-5. **Module path and repository layout** (§10.4). What is the `prodcaptain` module path, and does the VS Code extension live in the same repository? The overview recommends yes, under `vscode/`. The overview also leaves the repository name open; this worktree's `origin` is `lbardelli/ProdCaptain`. Blocks: Constraints (Deployment and configuration).
-6. **Migration** (§10.5). Should ProdCaptain read existing Old Factory profiles and finish its runs, or must those runs be completed first? Blocks: Release scope (In).
-7. **License and attribution** (§10.6). The overview proposes keeping Agent Runner's MIT notice in the code taken from it. Confirm. Blocks: Constraints (Existing assets).
+None. The operator's decisions of 2026-12-14 answered the seven questions this brief first listed:
+
+1. **J6 trigger.** On demand only, from Home, the command palette or `prodcaptain run doc-triage`. Nothing schedules it (D2).
+2. **Installation help for the first-time operator.** `doctor` detects a missing or mismatched CLI and links to its official install instructions, and `prodcaptain install-cli` installs the pinned Claude Code and Codex builds. The user guide covers both (D3, [ADR-015](adr/ADR-015-install-cli.md)).
+3. **Contract approval in onboarding** (§10.2). Onboarding contracts are approved at the same contracts gate as every other contract document, with no docs-PR approval (D4).
+4. **Plan safety valve** (§10.3). There is none. Nothing pauses between a passing plan review and publication, and the risk §4 accepts stands (D5).
+5. **Module path and repository layout** (§10.4). One repository, `lbardelli/ProdCaptain`. The Go module is `prodcaptain`, and the extension lives in `vscode/` (D6, [ADR-011](adr/ADR-011-repository-layout-and-module-path.md)).
+6. **Migration** (§10.5). `prodcaptain profile import` converts a Old Factory profile. Old Factory runs are finished in Old Factory, and ProdCaptain never reads their run folders (D7).
+7. **License and attribution** (§10.6). Agent Runner's MIT notice stays in `internal/engine/NOTICE` and in each absorbed package's `doc.go` (D8, [ADR-001](adr/ADR-001-absorbed-engine.md)).
