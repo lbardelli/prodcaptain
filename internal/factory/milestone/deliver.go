@@ -200,7 +200,7 @@ func resetsAt(p *model.Park) (time.Time, bool) {
 }
 
 // childWaits is the result of a child that waits for a person: the milestone
-// run parks too, with what the child needs, and its resume resumes the child.
+// run parks too, with what the child needs (childNext).
 func (m *milestoneRun) childWaits(it *Item, info runs.Info) steps.Result {
 	why, next := info.Status, "`prodcaptain status "+it.Child+"`"
 	if info.Park != nil {
@@ -212,14 +212,14 @@ func (m *milestoneRun) childWaits(it *Item, info runs.Info) steps.Result {
 	return steps.Result{
 		Outcome: steps.Blocked(
 			fmt.Sprintf("the run %s, which delivers #%d, waits (%s): %s", it.Child, it.Issue, info.Status, why),
-			fmt.Sprintf("for %s: %s; then `%s`, which resumes it, or abandon it with `prodcaptain abandon %s` to go on without #%d", it.Child, next, m.resume(), it.Child, it.Issue)),
+			m.childNext(it, next)),
 		Output: it,
 	}
 }
 
 // childFailed is the result of a child that failed, was stopped, or was
-// interrupted again: the milestone run fails with what the child needs, and
-// its resume resumes the child (J3b.2).
+// interrupted again: the milestone run fails with what the child needs
+// (childNext, J3b.2).
 func (m *milestoneRun) childFailed(it *Item, info runs.Info, driveErr error) steps.Result {
 	why := info.Reason
 	if why == "" && driveErr != nil {
@@ -238,9 +238,24 @@ func (m *milestoneRun) childFailed(it *Item, info runs.Info, driveErr error) ste
 	return steps.Result{
 		Outcome: steps.Failed(
 			fmt.Sprintf("the run %s, which delivers #%d, is %s: %s", it.Child, it.Issue, info.Status, why),
-			fmt.Sprintf("for %s: %s; then `%s`, which resumes it, or abandon it with `prodcaptain abandon %s` to go on without #%d", it.Child, next, m.resume(), it.Child, it.Issue)),
+			m.childNext(it, next)),
 		Output: it,
 	}
+}
+
+// childNext is the next action of a milestone run its child stopped: the
+// child's own next, next, then how the milestone run goes on. The milestone
+// run's resume goes on with the child as it is; a child that next abandons
+// or reruns is abandoned instead, and the resume goes on without its issue.
+// A rerun of it, a run on its own, waits for this run to release the
+// worktree, which it holds until it ends.
+func (m *milestoneRun) childNext(it *Item, next string) string {
+	return fmt.Sprintf("for %s: %s. If that keeps %s, `%s` goes on with it. "+
+		"If it abandons or reruns %s, or to go on without #%d: abandon %s with `prodcaptain abandon %s` and don't rerun it yet, then `%s`, which goes on without #%d; "+
+		"once this run has released the worktree (it completed, or you abandoned it), `prodcaptain rerun %s` delivers #%d",
+		it.Child, next, it.Child, m.resume(),
+		it.Child, it.Issue, it.Child, it.Child, m.resume(), it.Issue,
+		it.Child, it.Issue)
 }
 
 // completed records what the completed child delivered: its pull request, at

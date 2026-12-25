@@ -346,7 +346,12 @@ func (m *milestoneRun) budget(name string) (int, error) {
 		return limits.Default, nil
 	}
 	if n < 0 || n > limits.Ceiling {
-		return 0, m.refuse("set budgets."+name+" from 0 to "+strconv.Itoa(limits.Ceiling), "the %s budget must be from 0 to %d, not %d", name, limits.Ceiling, n)
+		// The run reads its budgets from its pins, which a resume keeps: a
+		// rerun takes them from the profile again.
+		return 0, &refusal{
+			reason: fmt.Sprintf("the %s budget must be from 0 to %d, not %d", name, limits.Ceiling, n),
+			next:   "set budgets." + name + " from 0 to " + strconv.Itoa(limits.Ceiling) + ", then " + m.in.AbandonThenRerun(),
+		}
 	}
 	return n, nil
 }

@@ -491,9 +491,14 @@ func TestQuotaWaitBackoff(t *testing.T) {
 // TestChildEdgeStates: milestone.deliver's J3b.2 edge states. An interrupted
 // child is resumed once, and a second interruption stops the run; an issue
 // closed during its delivery stops the run unless its pull request was
-// merged; an abandoned child's issue is skipped; and a resumed run lends the
-// worktree to the child its ledger records. Each stop's next action, taken,
-// lets the run go on.
+// merged; an abandoned child's issue is skipped; a resumed run lends the
+// worktree to the child its ledger records; and each other state of a child
+// stops the run with a next action. The cases of a child interrupted again,
+// a closed issue, a running child and a stopped child follow their next
+// action's resume, and those of a child at an interactive step and of a
+// child whose next action reruns it follow its abandon; the cases of a
+// missing run folder and of no readiness, whose next action ends this run,
+// only assert it.
 func TestChildEdgeStates(t *testing.T) {
 	t.Run("an interrupted child is resumed once", func(t *testing.T) {
 		f := newFixture(t, "", nil)
@@ -677,8 +682,8 @@ func TestChildEdgeStates(t *testing.T) {
 		if err != nil || res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "the step needs a terminal") {
 			t.Fatalf("deliver = %+v, %v; want blocked on the child's terminal step", res.Outcome, err)
 		}
-		if !strings.Contains(res.Outcome.Next, "for child-12: prodcaptain attach child-12; then `prodcaptain resume m-1`") || !strings.Contains(res.Outcome.Next, "`prodcaptain abandon child-12` to go on without #12") {
-			t.Errorf("next = %q, want the child's attach, then the run's resume, or the child's abandon", res.Outcome.Next)
+		if want := childNext("prodcaptain attach child-12"); res.Outcome.Next != want {
+			t.Errorf("next = %q, want %q", res.Outcome.Next, want)
 		}
 		if it := f.ledger(t).Items[0]; it.State != StateDelivering || f.children.count() != 0 {
 			t.Errorf("ledger item = %+v after %d drives, want still delivering, and the child not driven in this process", it, f.children.count())
@@ -692,6 +697,37 @@ func TestChildEdgeStates(t *testing.T) {
 		}
 		if it := f.ledger(t).Items[0]; it.State != StateSkipped {
 			t.Errorf("ledger item = %+v, want skipped", it)
+		}
+	})
+
+	t.Run("a child whose next action reruns it is abandoned, not rerun", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.picked(t)
+		// As check_repair_exhausted gives it: only a new run of the child helps.
+		rerun := "fix it, then start a new run: end the run with `prodcaptain abandon child-12`, then run it again with `prodcaptain rerun child-12`"
+		f.children.drive = func(context.Context, string, int) runs.Info {
+			return runs.Info{Status: runs.Failed, Reason: "check_repair_exhausted: the checks still fail", Next: rerun}
+		}
+		res, err := f.deliver(t, context.Background())
+		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "check_repair_exhausted") {
+			t.Fatalf("deliver = %+v, %v; want failed, the child's checks", res.Outcome, err)
+		}
+		if want := childNext(rerun); res.Outcome.Next != want {
+			t.Errorf("next = %q, want %q", res.Outcome.Next, want)
+		}
+		if it := f.ledger(t).Items[0]; it.State != StateDelivering || f.children.count() != 1 {
+			t.Errorf("ledger item = %+v after %d drives, want still delivering after one", it, f.children.count())
+		}
+		// The next action: child-12 abandoned, the resume goes on without #12,
+		// and leaves the child as it is, for its rerun once this run ends.
+		f.children.mu.Lock()
+		f.children.status[filepath.Join(runs.RunsDir(f.home), "demo", "child-12")] = runs.Info{Run: runs.Run{ID: "child-12"}, Status: runs.Abandoned}
+		f.children.mu.Unlock()
+		if res, err := f.deliver(t, context.Background()); err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("resumed deliver = %+v, %v; want ok", res.Outcome, err)
+		}
+		if it := f.ledger(t).Items[0]; it.State != StateSkipped || f.children.count() != 1 {
+			t.Errorf("ledger item = %+v after %d drives, want skipped, and child-12 not driven again", it, f.children.count())
 		}
 	})
 
@@ -752,6 +788,14 @@ func TestChildEdgeStates(t *testing.T) {
 			t.Errorf("ledger item = %+v after %d drives, want still delivering, with no pull request, not driven", it, f.children.count())
 		}
 	})
+}
+
+// childNext is the next action of the milestone run m-1 that child-12, which
+// delivers #12, stopped with next.
+func childNext(next string) string {
+	return "for child-12: " + next + ". If that keeps child-12, `prodcaptain resume m-1` goes on with it. " +
+		"If it abandons or reruns child-12, or to go on without #12: abandon child-12 with `prodcaptain abandon child-12` and don't rerun it yet, then `prodcaptain resume m-1`, which goes on without #12; " +
+		"once this run has released the worktree (it completed, or you abandoned it), `prodcaptain rerun child-12` delivers #12"
 }
 
 // blockingClock is a clock whose Sleep returns only when its context ends.
@@ -912,24 +956,33 @@ func TestMergeAtApprovedHeadOnly(t *testing.T) {
 func TestIssueBudget(t *testing.T) {
 	delivered := Ledger{V: 1, Repo: "o/r", Milestone: Milestone{Number: 6}, Items: []Item{
 		{Issue: 1, State: StateMerged}, {Issue: 2, State: StateReady, PR: &PR{Number: 9}}}}
-	t.Run("eligible issues left", func(t *testing.T) {
-		f := newFixture(t, "", map[string]int{"milestone_issues": 2})
-		f.setLedger(t, delivered)
-		f.milestone(t, page(openIssue(2, ""), openIssue(7, ""), openIssue(8, "")))
-		res, err := f.call(t, context.Background(), NextName, map[string]string{"milestone": "6"})
-		if err != nil || res.Outcome.Status != steps.StatusFailed {
-			t.Fatalf("next = %+v, %v; want failed", res.Outcome, err)
-		}
-		if !strings.HasPrefix(res.Outcome.Reason, "milestone_issues_exhausted") || !strings.Contains(res.Outcome.Reason, "#7, #8") {
-			t.Errorf("reason = %q, want milestone_issues_exhausted naming #7 and #8", res.Outcome.Reason)
-		}
-		if !strings.Contains(res.Outcome.Next, "prodcaptain run deliver-milestone milestone=6") {
-			t.Errorf("next = %q, want a new run", res.Outcome.Next)
-		}
-		if n := len(f.ledger(t).Items); n != 2 {
-			t.Errorf("the ledger picked %d issues, want 2, the budget", n)
-		}
-	})
+	// The new run waits for this one, which holds the worktree, to end; with
+	// auto-merge off, it would deliver again the issues whose pull requests
+	// are still open.
+	for autoMerge, want := range map[string]string{
+		"false": "end this run with `prodcaptain abandon m-1`; merge or close the pull requests it delivered, which milestone.json in its run folder lists; then deliver the rest with a new run: `prodcaptain run deliver-milestone milestone=6`",
+		"true":  "end this run with `prodcaptain abandon m-1`; then deliver the rest with a new run: `prodcaptain run deliver-milestone milestone=6`",
+	} {
+		t.Run("eligible issues left, auto_merge="+autoMerge, func(t *testing.T) {
+			f := newFixture(t, "", map[string]int{"milestone_issues": 2})
+			writeRun(t, f.dir, runs.Run{ID: "m-1", Workflow: "deliver-milestone", Project: "demo", Worktree: f.worktree, Params: map[string]string{"milestone": "6", "auto_merge": autoMerge}})
+			f.setLedger(t, delivered)
+			f.milestone(t, page(openIssue(2, ""), openIssue(7, ""), openIssue(8, "")))
+			res, err := f.call(t, context.Background(), NextName, map[string]string{"milestone": "6"})
+			if err != nil || res.Outcome.Status != steps.StatusFailed {
+				t.Fatalf("next = %+v, %v; want failed", res.Outcome, err)
+			}
+			if !strings.HasPrefix(res.Outcome.Reason, "milestone_issues_exhausted") || !strings.Contains(res.Outcome.Reason, "#7, #8") {
+				t.Errorf("reason = %q, want milestone_issues_exhausted naming #7 and #8", res.Outcome.Reason)
+			}
+			if res.Outcome.Next != want {
+				t.Errorf("next = %q, want %q", res.Outcome.Next, want)
+			}
+			if n := len(f.ledger(t).Items); n != 2 {
+				t.Errorf("the ledger picked %d issues, want 2, the budget", n)
+			}
+		})
+	}
 	t.Run("none left", func(t *testing.T) {
 		f := newFixture(t, "", map[string]int{"milestone_issues": 2})
 		f.setLedger(t, delivered)
@@ -948,6 +1001,10 @@ func TestIssueBudget(t *testing.T) {
 		res, err := f.call(t, context.Background(), NextName, map[string]string{"milestone": "6"})
 		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "from 0 to 100") {
 			t.Fatalf("next = %+v, %v; want failed, the budget above its ceiling", res.Outcome, err)
+		}
+		// The run reads the budget from its pins, which a resume keeps.
+		if want := "set budgets.milestone_issues from 0 to 100, then end the run with `prodcaptain abandon m-1`, then run it again with `prodcaptain rerun m-1`"; res.Outcome.Next != want {
+			t.Errorf("next = %q, want %q", res.Outcome.Next, want)
 		}
 		if n := len(f.ledger(t).Items); n != 0 {
 			t.Errorf("the ledger picked %d issues, want none", n)

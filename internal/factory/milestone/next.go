@@ -98,7 +98,7 @@ func (m *milestoneRun) next(ctx context.Context) (steps.Result, error) {
 		return steps.Result{
 			Outcome: steps.Failed(
 				fmt.Sprintf("milestone_issues_exhausted: the run picked %d issues, its budgets.milestone_issues, and these are still eligible: %s", len(m.ledger.Items), strings.Join(left, ", ")),
-				"deliver them with a new run, `prodcaptain run deliver-milestone milestone="+strconv.Itoa(number)+"`"),
+				m.exhaustedNext(number)),
 			Output:   map[string]any{"unresolved": left, "waiting": m.ledger.Waiting},
 			Captures: map[string]string{"done": "false"},
 		}, nil
@@ -355,4 +355,17 @@ func Blockers(body, repo string) []Blocker {
 		}
 	}
 	return out
+}
+
+// exhaustedNext is the next action of a run that spent its
+// budgets.milestone_issues: a new run delivers the issues left, once this
+// one, which holds the worktree, has ended. With auto-merge off, the pull
+// requests this run delivered are merged or closed first, or the new run,
+// whose ledger starts empty, delivers their issues again.
+func (m *milestoneRun) exhaustedNext(number int) string {
+	next := "end this run with `prodcaptain abandon " + m.in.RunID() + "`; "
+	if m.run.Params["auto_merge"] != "true" {
+		next += "merge or close the pull requests it delivered, which " + LedgerFile + " in its run folder lists; "
+	}
+	return next + "then deliver the rest with a new run: `prodcaptain run deliver-milestone milestone=" + strconv.Itoa(number) + "`"
 }
