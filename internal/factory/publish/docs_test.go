@@ -234,6 +234,51 @@ func TestDocTriageNeedsDocsLabel(t *testing.T) {
 	f.docOK(t, ValidateName)
 }
 
+// ProdCaptain adds the docs label, so no redraft clears its absence from what
+// publish.prefetch read: a profile whose label changed after the prefetch is
+// refused before the drafts are read, with a new run as the next action, not
+// a resume from the drafter. The new run creates the label, reads it, and
+// the drafts then publish.
+func TestDocTriageChangedDocsLabel(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.docsProfile(t, 0)
+	page := func(text string) ghtest.Reply { return ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: text} }
+	f = f.withViews(t, func(gh *ghtest.Stub) {
+		gh.Once(t, "api --include --paginate repos/o/r/labels", page(`[{"name":"core"},{"name":"docs"}]`))
+		gh.Once(t, "api --include --paginate repos/o/r/labels", page(`[{"name":"core"},{"name":"docs"}]`))
+		gh.Once(t, "label create --repo o/r", ghtest.Reply{Stdout: "https://github.com/o/r/labels/documentation\n"})
+		gh.On(t, "api --include --paginate repos/o/r/labels", page(`[{"name":"core"},{"name":"docs"},{"name":"documentation"}]`))
+	})
+	f.issues(t)
+	captures := f.docOK(t, PrefetchName)
+	f.docDrafts(t, captures, docItem("guide", "Update the guide", "docs/user-guide.md"))
+
+	f.docsProfileWith(t, 0, `, "docs_label": "documentation"`)
+	res := f.docRun(t, ValidateName)
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, `o/r had no label "documentation", the profile's docs label, when publish.prefetch read it`) ||
+		res.Outcome.Next != "end the run with `prodcaptain abandon run-1`, then run it again with `prodcaptain rerun run-1`" {
+		t.Fatalf("publish.validate: %+v; want refused, with a new run as the next action", res.Outcome)
+	}
+	if _, err := os.Stat(filepath.Join(f.runDir, Dir, RefusalFile)); !os.IsNotExist(err) {
+		t.Errorf("%s exists (%v); want no redraft for a label the drafter doesn't choose", RefusalFile, err)
+	}
+	for _, c := range f.gh.Calls(t) {
+		if line := strings.Join(c.Args, " "); strings.HasPrefix(line, "label create") || strings.HasPrefix(line, "issue create") {
+			t.Errorf("gh %s; want no write before the new run", line)
+		}
+	}
+
+	// The recovery: a new run creates the label, reads it, and goes on.
+	if got := f.docOK(t, StructureName); got["created"] != "1" {
+		t.Errorf("publish.structure: created %s; want the new docs label", got["created"])
+	}
+	f.issues(t)
+	captures = f.docOK(t, PrefetchName)
+	f.docDrafts(t, captures, docItem("guide", "Update the guide", "docs/user-guide.md"))
+	f.docOK(t, ValidateName)
+}
+
 // doc_triage_max_items bounds one triage's writes (J6.3): drafts over it are
 // refused before any write, with a resume from the drafter as the next
 // action, and the drafter is told the limit. Without the setting it is 20.

@@ -198,6 +198,22 @@ func (p *publication) validate(context.Context) (steps.Result, error) {
 	if err := p.noDocsLabel(kind, p.in.AbandonThenRerun()); err != nil {
 		return steps.Result{}, err
 	}
+	// ProdCaptain, not the drafter, adds the docs label, so no redraft can
+	// clear its absence from what publish.prefetch read, as after the
+	// profile's label changed: a new run creates it and reads it again.
+	if kind == KindDocs {
+		for _, repo := range p.github.repos() {
+			g, err := p.prefetched(repo)
+			if err != nil {
+				return steps.Result{}, err
+			}
+			if !slices.Contains(g.Labels, p.github.DocsLabel) {
+				return steps.Result{}, &refusal{
+					reason: fmt.Sprintf("%s had no label %q, the profile's docs label, when publish.prefetch read it, so nothing was created", repo, p.github.DocsLabel),
+					next:   p.in.AbandonThenRerun()}
+			}
+		}
+	}
 	d, err := p.readDrafts(kind)
 	if err != nil {
 		return steps.Result{}, err
