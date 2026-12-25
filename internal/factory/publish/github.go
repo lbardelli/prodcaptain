@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/steps"
@@ -82,7 +83,10 @@ func githubFile(repo string) string {
 // plan's production criteria must each have their own **P<n>
 // (bindNumbered).
 // With: kind, and plan and review for a plan. Captures: input, the drafter's
-// inputs as prompt.compose takes them; and plan_sha256 for a plan.
+// inputs as prompt.compose takes them; plan_sha256 for a plan; and for doc
+// triage, source_path and source_sha256, the drafts' source: the GitHub
+// state of the profile's first repository, as the drafter reads it, and
+// max_items, the most items doc_triage_max_items lets the drafts hold.
 func (p *publication) prefetch(ctx context.Context) (steps.Result, error) {
 	kind, err := p.kind()
 	if err != nil {
@@ -140,6 +144,22 @@ func (p *publication) prefetch(ctx context.Context) (steps.Result, error) {
 			return steps.Result{}, err
 		}
 		inputs = append(inputs, filepath.ToSlash(rel))
+		if kind == KindDocs && captures["source_path"] == "" {
+			// Doc triage drafts from the worktree and what GitHub has: its
+			// source is this state, which a read-only drafter can't hash.
+			data, err := os.ReadFile(p.abs(rel)) // #nosec G304 -- the file just written
+			if err != nil {
+				return steps.Result{}, err
+			}
+			captures["source_path"], captures["source_sha256"] = filepath.ToSlash(rel), contract.SHA256(data)
+		}
+	}
+	if kind == KindDocs {
+		limit, err := p.docTriageMaxItems()
+		if err != nil {
+			return steps.Result{}, err
+		}
+		captures["max_items"] = fmt.Sprint(limit)
 	}
 	// Drafts this run's validation refused: the drafter that drafts again
 	// reads why (#184).

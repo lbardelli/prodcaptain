@@ -330,6 +330,8 @@ export interface HomeView {
   journeys: HomeJourneys;
   /** The Design and Backlog part: its runs, the plan items by publication status in the ledger, and the workflows whose cards it shows. */
   design_backlog: { design: Stage; backlog: Stage; issues: Record<string, number>; cards: string[] };
+  /** The Docs progress (J6): the open issues with the docs label, null with a problem, and the date of the last completed doc triage, or "never". */
+  docs?: Docs;
   workflows: Workflow[];
   newer_release: CheckResult;
   /** Dismisses the newer-release warning on Home; absent when there is none, or it was dismissed. */
@@ -341,6 +343,16 @@ export interface HomeView {
   waiting: number;
   runs: { waiting: RunRow[]; in_progress: RunRow[] };
   journey_drift?: { headline: string; line: string; cited_by: number[] };
+}
+
+/** Home's Docs progress (J6, D2), as Go counts it. */
+export interface Docs {
+  label?: string;
+  open_issues: number | null;
+  problem?: string;
+  last_triage: string;
+  last_triage_run?: string;
+  cards: string[];
 }
 
 /** The journey graph Go draws from the draft: personas, journeys, and each journey's steps. */

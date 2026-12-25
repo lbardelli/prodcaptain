@@ -3,7 +3,7 @@
 // gives them. Go chose each run's display status, sentence and main action,
 // and evaluated every prerequisite; this only draws them. The project and
 // its progress, the newer-release warning (with Dismiss, as Go offers it,
-// until its words change) and the Design and Backlog part
+// until its words change), the Design and Backlog part and the Docs part
 // stay here too; the journeys are on Journeys, and each workflow's form on
 // Start a run. In a folder no profile names, Home offers only the setup
 // problem, with its fix, and the two setup cards: New project and Onboard
@@ -117,6 +117,7 @@ function ProjectHome({ view, pending, send, navigate, openProject }: { view: Hom
       ) : null}
       <Progress view={view} />
       <DesignBacklog view={view} navigate={navigate} />
+      <DocsProgress view={view} navigate={navigate} />
     </>
   );
 }
@@ -340,6 +341,40 @@ function DesignBacklog({ view, navigate }: { view: HomeView; navigate: Navigate 
       </dl>
       {cards.length > 0 ? (
         <div className="row-actions design-backlog-starts">
+          {cards.map((w) => (
+            <button key={w.name} className="start" data-workflow={w.name} onClick={() => navigate({ screen: 'start', workflow: w.name })}>
+              {w.title}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+/**
+ * The Docs progress (J6): the open documentation issues, the date of the
+ * last completed doc triage, which runs only when the operator starts it
+ * (D2), and its workflow, opening Start a run on it.
+ */
+function DocsProgress({ view, navigate }: { view: HomeView; navigate: Navigate }) {
+  const d = view.docs;
+  if (!d) {
+    return null;
+  }
+  const cards = d.cards.flatMap((name) => view.workflows.find((w) => w.name === name) ?? []);
+  const label = d.label ? `Open issues labelled ${d.label}` : 'Open documentation issues';
+  return (
+    <section className="section docs-progress">
+      <h2>Docs</h2>
+      <dl>
+        <dt>{label}</dt>
+        <dd data-docs="issues">{d.open_issues === null ? `unknown: ${d.problem ?? ''}` : String(d.open_issues)}</dd>
+        <dt>Last doc triage</dt>
+        <dd data-docs="last-triage">{d.last_triage}</dd>
+      </dl>
+      {cards.length > 0 ? (
+        <div className="row-actions docs-starts">
           {cards.map((w) => (
             <button key={w.name} className="start" data-workflow={w.name} onClick={() => navigate({ screen: 'start', workflow: w.name })}>
               {w.title}

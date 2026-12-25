@@ -166,6 +166,14 @@
         "plan-to-issues"
       ]
     },
+    "docs": {
+      "open_issues": null,
+      "problem": "the profile names no docs label (github.docs_label)",
+      "last_triage": "never",
+      "cards": [
+        "doc-triage"
+      ]
+    },
     "workflows": [
       {
         "name": "deliver-milestone",
@@ -336,6 +344,79 @@
           {
             "id": "tool.git",
             "label": "git is installed",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "tool.gh",
+            "label": "gh is installed",
+            "status": "problem",
+            "problems": [
+              {
+                "message": "gh not found on PATH",
+                "fix": "install gh as its official instructions say: https://github.com/cli/cli#installation"
+              }
+            ]
+          },
+          {
+            "id": "profiles",
+            "label": "Project profiles are valid",
+            "status": "ok",
+            "problems": []
+          }
+        ],
+        "start": "Install gh first",
+        "not_ready": "Needs gh"
+      },
+      {
+        "name": "doc-triage",
+        "file": "workflows/doc-triage-v1.0.yaml",
+        "description": "Reconcile documentation (J6). It runs on demand only, started from Home, the command palette or prodcaptain run doc-triage: nothing schedules it (D2). It needs the profile's github.docs_label, which every documentation issue gets: without one, it stops before any write. ProdCaptain first creates the labels and milestones the profile names, its docs label among them, where a repository lacks them, only adding. It reads each profile repository's labels, milestones and issues, and a read-only drafter, which may read the worktree but neither write nor read a credential, finds the stale documentation with the project-status-doc-triage skill and drafts one item for each finding, with its evidence. publish.validate refuses drafts with an item without evidence, or more items than doc_triage_max_items (20 by default), before any issue is created; a resume from the drafter drafts again, keeping the run's work. publish.issues then creates each item's issue, one at a time, under the publish lock, with its factory-doc marker and the profile's github.docs_label: an issue found by its marker is reused, never created again. It edits no file of the worktree, so it takes no claim and runs beside a run that edits files. Home shows the date of the last completed run.",
+        "params": [],
+        "prerequisites": [
+          "platform",
+          "tool.gh",
+          "profiles"
+        ],
+        "checks": [
+          {
+            "id": "platform",
+            "status": "ok",
+            "summary": "macOS on Apple silicon (darwin/arm64)",
+            "problems": []
+          },
+          {
+            "id": "tool.gh",
+            "status": "problem",
+            "summary": "gh not found on PATH",
+            "problems": [
+              {
+                "message": "gh not found on PATH",
+                "fix": "install gh as its official instructions say: https://github.com/cli/cli#installation"
+              }
+            ]
+          },
+          {
+            "id": "profiles",
+            "status": "ok",
+            "summary": "1 valid, each worktree present",
+            "problems": []
+          }
+        ],
+        "ready": false,
+        "actions": [],
+        "title": "Doc triage",
+        "summary": "Finds stale documentation, with evidence, and opens one docs issue for each finding. It runs only when you start it.",
+        "readiness": [
+          {
+            "id": "project",
+            "label": "Project profile found",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "platform",
+            "label": "This Mac can run ProdCaptain",
             "status": "ok",
             "problems": []
           },

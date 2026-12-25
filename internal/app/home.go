@@ -36,7 +36,10 @@ type homeView struct {
 	// DesignBacklog is the Design and Backlog part: its runs, the plan items
 	// by publication status, and the workflows whose cards it shows.
 	DesignBacklog homeDesignBacklog `json:"design_backlog"`
-	Workflows     []homeWorkflow    `json:"workflows"`
+	// Docs is the Docs progress (J6, D2): the open documentation issues, and
+	// the date of the last completed doc triage; absent with no project.
+	Docs      *homeDocs      `json:"docs,omitempty"`
+	Workflows []homeWorkflow `json:"workflows"`
 	// NewerRelease is the newer-release check's result (SEC-2): a warning
 	// when a vendor has published a newer agent CLI than the pinned one, or
 	// couldn't be asked. It never keeps a workflow from starting.
@@ -221,6 +224,7 @@ func (a *app) homeCommand(args []string) (any, error) {
 		return nil, err
 	}
 	var src contract.Source
+	var read *issueRead
 	if p != nil {
 		repo, base, err := p.GitHub()
 		if err != nil {
@@ -228,6 +232,7 @@ func (a *app) homeCommand(args []string) (any, error) {
 		}
 		v.Project = &homeProject{ID: p.ID, Worktree: p.Worktree, Repo: repo, BaseBranch: base}
 		worktree = p.Worktree
+		read = &issueRead{a: a, worktree: p.Worktree, repo: repo}
 		// The journeys are those of the project that holds the contracts,
 		// another one's when the profile links it (#182, ADR-018).
 		var srcErr error
@@ -243,7 +248,7 @@ func (a *app) homeCommand(args []string) (any, error) {
 		case srcErr != nil:
 		case v.Journeys.Problem == "":
 			v.Journeys.Approval = a.journeyApprovalOf(home, src.Holder.Profile, v.Journeys.Document)
-			a.cite(&v.Journeys, p.Worktree, repo)
+			a.cite(&v.Journeys, read)
 		case len(v.Journeys.List) > 0:
 			// A document read in part lists the journeys before its problem,
 			// and its citations are not read: say so, so none is shown as
@@ -269,6 +274,9 @@ func (a *app) homeCommand(args []string) (any, error) {
 		}
 	}
 	v.DesignBacklog = designBacklog(projectRuns)
+	if p != nil {
+		v.Docs = docsProgress(p, projectRuns, read)
+	}
 	for _, r := range projectRuns {
 		v.Progress.Runs++
 		v.Progress.ByStatus[r.Status]++
@@ -673,6 +681,13 @@ func (a *app) homeText(v homeView) {
 		a.text("no project: %s; fix: %s", v.Setup.Message, v.Setup.Fix)
 	} else {
 		a.text("project %s (%s), %d runs", v.Project.ID, v.Project.Worktree, v.Progress.Runs)
+	}
+	if d := v.Docs; d != nil {
+		issues := "open documentation issues unknown (" + d.Problem + ")"
+		if d.OpenIssues != nil {
+			issues = fmt.Sprintf("%d open documentation issues", *d.OpenIssues)
+		}
+		a.text("docs: %s; last doc triage: %s", issues, d.LastTriage)
 	}
 	if v.NewerRelease.Status == doctor.StatusWarning && !v.NewerReleaseDismissed {
 		a.checkResult(v.NewerRelease)

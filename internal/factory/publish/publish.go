@@ -193,6 +193,18 @@ func (p *publication) refuse(fix, format string, a ...any) error {
 	return &refusal{reason: fmt.Sprintf(format, a...), next: fix + ", then `prodcaptain resume " + p.in.RunID() + "`"}
 }
 
+// noDocsLabel refuses doc triage's publication (kind docs) when the profile
+// names no github.docs_label: every docs item carries it, and Home counts the
+// documentation issues by it (J6.3). next is how the step's refusal clears,
+// after the label is set.
+func (p *publication) noDocsLabel(kind, next string) error {
+	if kind != KindDocs || strings.TrimSpace(p.github.DocsLabel) != "" {
+		return nil
+	}
+	return &refusal{reason: "the profile names no docs label (github.docs_label), which every documentation issue carries, so nothing was created",
+		next: "set github.docs_label in " + p.profile.Path + ", then " + next}
+}
+
 // again is a refusal that a new run fixes: the drafts are wrong, or the run
 // is bound to a revision that is gone.
 func (p *publication) again(format string, a ...any) error {
@@ -206,8 +218,8 @@ const RefusalFile = "refused-drafts.md"
 
 // redraft is a refusal of the drafts. It records the reason in RefusalFile.
 // With with.drafter, the drafter's step ID in this step's scope, the next
-// action is a resume from that step: it drafts again from the plan as it is
-// then, told what was refused, and the run keeps everything before it. A
+// action is a resume from that step: it drafts again from its source as it
+// is then, told what was refused, and the run keeps everything before it. A
 // corrected plan goes through its review again first, as publish.prefetch
 // parks a plan changed since its review. Without it, the next action is a
 // new run (again).
@@ -226,8 +238,12 @@ func (p *publication) redraft(format string, a ...any) error {
 	if dir := path.Dir(p.in.Path); p.in.Path != "" && dir != "." {
 		step = path.Join(dir, drafter)
 	}
-	return &refusal{reason: reason, next: "correct the drafts: `prodcaptain resume " + p.in.RunID() + " --from " + step +
-		"` drafts them again from the plan as it is then, told these problems, and the run keeps its earlier work. To correct the plan instead, edit it and review it again with implementation-plan-review in a fresh session first"}
+	resume := "correct the drafts: `prodcaptain resume " + p.in.RunID() + " --from " + step + "` drafts them again"
+	if kind, err := p.kind(); err == nil && kind != KindPlan {
+		return &refusal{reason: reason, next: resume + ", told these problems, and the run keeps its earlier work"}
+	}
+	return &refusal{reason: reason, next: resume +
+		" from the plan as it is then, told these problems, and the run keeps its earlier work. To correct the plan instead, edit it and review it again with implementation-plan-review in a fresh session first"}
 }
 
 // clearRefusal removes RefusalFile once drafts are accepted.

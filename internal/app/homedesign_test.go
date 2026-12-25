@@ -48,6 +48,13 @@ func newHomeWorld(t *testing.T) homeWorld {
 // newHomeWorldWith is newHomeWorld with doc as its journeys document.
 func newHomeWorldWith(t *testing.T, doc string) homeWorld {
 	t.Helper()
+	return newHomeWorldOf(t, doc, "")
+}
+
+// newHomeWorldOf is newHomeWorldWith, with github, more fields of the
+// profile's github object, each after a comma.
+func newHomeWorldOf(t *testing.T, doc, github string) homeWorld {
+	t.Helper()
 	w := homeWorld{repo: gitRepo(t, map[string]string{"docs/journeys.md": doc}), gh: ghtest.New(t)}
 	// The gh stub needs mkdir and cat from the PATH it is given: without
 	// them, Home's tool.gh check waits out its 10 s --version timeout.
@@ -56,7 +63,7 @@ func newHomeWorldWith(t *testing.T, doc string) homeWorld {
 	doctortest.CurrentReleases(t, filepath.Join(w.vars["HOME"], ".prodcaptain"))
 	writeFiles(t, w.vars["HOME"], map[string]string{"demo.json": `{"id": "demo", "worktree": "` + w.repo + `", "lifecycle": "active",
 		"context": {"docs": [{"role": "user_journey", "path": "docs/journeys.md"}]}, "agent_runner_profile": "default",
-		"github": {"repo": "o/r", "base_branch": "main"}}`})
+		"github": {"repo": "o/r", "base_branch": "main"` + github + `}}`})
 	if code, stdout, _ := invoke(t, "darwin", "arm64", w.vars, w.vars["HOME"], "profile", "import", filepath.Join(w.vars["HOME"], "demo.json"), "--json"); code != 0 {
 		t.Fatalf("profile import: %s", stdout)
 	}

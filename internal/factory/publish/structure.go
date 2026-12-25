@@ -150,7 +150,9 @@ func (p *publication) needs(kind string) ([]wantLabel, []string) {
 // or Status option, and passes every existing option back with its ID, so
 // the items that use one keep it. Given a plan, it first checks the plan's
 // binding and numbering, so a stale plan stops before any write; onboarding
-// runs it with none (J1b.7), for the structure every plan needs. When GitHub refuses a
+// runs it with none (J1b.7), for the structure every plan needs, and doc
+// triage with kind docs (J6), which needs no Status option and refuses a
+// profile with no docs label before any write. When GitHub refuses a
 // write, the step fails before any issue is created, naming the item and its
 // fix; a resume reads what exists again, so nothing is created twice (P15).
 // It records each item it created in StructureFile once GitHub accepts it,
@@ -166,6 +168,10 @@ func (p *publication) structure(ctx context.Context) (res steps.Result, err erro
 	repos := p.github.repos()
 	if len(repos) == 0 {
 		return steps.Result{}, p.refuse("set github.repo in "+p.profile.Path, "the profile names no repository to publish to")
+	}
+	// A resume runs the step again, which creates the label then.
+	if err := p.noDocsLabel(kind, "`prodcaptain resume "+p.in.RunID()+"`"); err != nil {
+		return steps.Result{}, err
 	}
 	if kind == KindPlan && p.in.With["plan"] != "" {
 		if _, err := p.bindNumbered(); err != nil {
@@ -239,8 +245,12 @@ func (p *publication) structure(ctx context.Context) (res steps.Result, err erro
 				"%s still lacks %s after its setup, so no issue was created", repo, strings.Join(missing, ", "))
 		}
 	}
-	if err := p.statusOption(ctx, record); err != nil {
-		return steps.Result{}, err
+	// Doc triage places no issue on the Project (J6): its publication needs
+	// no Status option.
+	if kind != KindDocs {
+		if err := p.statusOption(ctx, record); err != nil {
+			return steps.Result{}, err
+		}
 	}
 	all, err := p.recordCreated(nil)
 	if err != nil {

@@ -193,6 +193,27 @@ func (p *publication) validate(context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
+	// The label must exist in each repository and in what the drafter read:
+	// a new run creates it (publish.structure) and reads it again.
+	if err := p.noDocsLabel(kind, p.in.AbandonThenRerun()); err != nil {
+		return steps.Result{}, err
+	}
+	// ProdCaptain, not the drafter, adds the docs label, so no redraft can
+	// clear its absence from what publish.prefetch read, as after the
+	// profile's label changed: a new run creates it and reads it again.
+	if kind == KindDocs {
+		for _, repo := range p.github.repos() {
+			g, err := p.prefetched(repo)
+			if err != nil {
+				return steps.Result{}, err
+			}
+			if _, ok := p.docsLabelIn(g.Labels); !ok {
+				return steps.Result{}, &refusal{
+					reason: fmt.Sprintf("%s had no label %q, the profile's docs label, when publish.prefetch read it, so nothing was created", repo, strings.TrimSpace(p.github.DocsLabel)),
+					next:   p.in.AbandonThenRerun()}
+			}
+		}
+	}
 	d, err := p.readDrafts(kind)
 	if err != nil {
 		return steps.Result{}, err
@@ -389,7 +410,7 @@ func (p *publication) check(d drafts, b *binding) ([]string, error) {
 			}
 			known[it.Repo] = g
 		}
-		for _, l := range p.labels(d.Source.Kind, it) {
+		for _, l := range p.labels(d.Source.Kind, it, g.Labels) {
 			if !slices.Contains(g.Labels, l) {
 				bad("%s: %s has no label %q", it.ItemID, it.Repo, l)
 			}
@@ -656,14 +677,49 @@ func productionValues(text string) map[string]string {
 	return values
 }
 
-// labels are the labels an item is published with: a docs item of doc triage
-// gets the profile's docs_label too.
-func (p *publication) labels(kind string, it draftItem) []string {
-	labels := slices.Clone(it.Labels)
-	if kind == KindDocs && it.Kind == KindDocs && p.github.DocsLabel != "" && !slices.Contains(labels, p.github.DocsLabel) {
-		labels = append(labels, p.github.DocsLabel)
+// labels are the labels an item is published with. In doc triage's
+// publication, every label that is the profile's docs_label by the rule
+// docsLabelIn applies, whoever wrote it, is the docs label as have, its
+// repository's labels as publish.prefetch read them, spells it, once; and a
+// docs item gets it when its drafter left it out.
+func (p *publication) labels(kind string, it draftItem, have []string) []string {
+	want := strings.TrimSpace(p.github.DocsLabel)
+	if kind != KindDocs || want == "" {
+		return nonNil(slices.Clone(it.Labels))
+	}
+	docs, ok := p.docsLabelIn(have)
+	if !ok {
+		docs = want
+	}
+	var labels []string
+	found := false
+	for _, l := range it.Labels {
+		if strings.EqualFold(strings.TrimSpace(l), want) {
+			if !found {
+				labels, found = append(labels, docs), true
+			}
+			continue
+		}
+		labels = append(labels, l)
+	}
+	if !found && it.Kind == KindDocs {
+		labels = append(labels, docs)
 	}
 	return nonNil(labels)
+}
+
+// docsLabelIn is the profile's docs label as have, a repository's labels,
+// spells it, and whether have has it. A repository has the docs label by
+// the rule publish.structure applies: the trimmed name, in any case, as
+// GitHub matches label names.
+func (p *publication) docsLabelIn(have []string) (string, bool) {
+	want := strings.TrimSpace(p.github.DocsLabel)
+	for _, l := range have {
+		if want != "" && strings.EqualFold(strings.TrimSpace(l), want) {
+			return l, true
+		}
+	}
+	return "", false
 }
 
 // render is the publication's items, each with its marker and body. A
@@ -678,8 +734,16 @@ func (p *publication) render(d drafts) ([]item, []string, error) {
 		repoOf[it.ItemID] = it.Repo
 	}
 	for _, it := range d.Items {
+		var have []string
+		if d.Source.Kind == KindDocs {
+			g, err := p.prefetched(it.Repo)
+			if err != nil {
+				return nil, nil, err
+			}
+			have = g.Labels
+		}
 		out := item{ItemID: it.ItemID, Repo: it.Repo, Marker: marker(d.Source, it), Title: issueTitle(it.Title, ""),
-			Labels: p.labels(d.Source.Kind, it), DependsOn: nonNil(it.DependsOn)}
+			Labels: p.labels(d.Source.Kind, it, have), DependsOn: nonNil(it.DependsOn)}
 		if it.Milestone != nil && *it.Milestone != "" {
 			out.Milestone = it.Milestone
 		}
