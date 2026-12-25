@@ -772,6 +772,9 @@ func (a *app) report(i runs.Info) {
 // that run's gate, then a resume unless that run continues this one; else
 // the approval for this run.
 func (a *app) parkNext(i runs.Info) string {
+	if parent, w := waitedOnBy(i); parent != "" {
+		return w.childNext(parent)
+	}
 	next := i.Park.Next
 	if len(approvable(i)) == 0 {
 		return next

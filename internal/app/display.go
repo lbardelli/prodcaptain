@@ -249,6 +249,11 @@ type runFacts struct {
 	// checks are the facts of a run blocked because no check is required
 	// (J1.4, #198), nil for any other.
 	checks *checkFacts
+	// waitedBy is the running milestone run that resumes this run, parked
+	// on quota, by itself, and wait is that run's wait (#218); "" and nil
+	// for any other run.
+	waitedBy string
+	wait     *quotaWait
 }
 
 // handoffFacts are what the next step says of an invalid handoff a run is
@@ -398,9 +403,15 @@ func nextStepOf(info runs.Info, f runFacts) nextStep {
 		return nextStep{Headline: "This run is blocked at " + f.step(), Line: orText(reason, "Resume it once the cause is fixed."),
 			Tone: toneAttention, Main: main(runs.ActionResume, "Resume", "Resume")}
 	case string(model.ParkQuota):
+		if f.waitedBy != "" {
+			return f.wait.childStep(f.waitedBy)
+		}
 		return nextStep{Headline: "This run is out of quota", Line: orText(reason, "Resume it once the quota resets."),
 			Tone: toneAttention, Main: main(runs.ActionResume, "Resume", "Resume")}
 	case runs.Running:
+		if m := f.milestone; m != nil && m.QuotaWait != nil {
+			return m.QuotaWait.step(f)
+		}
 		line := f.position() + "Nothing for you to do."
 		if f.doing != "" {
 			line = f.position() + "The agent: " + strings.ToLower(f.doing[:1]) + f.doing[1:] + ". Nothing for you to do."
@@ -732,6 +743,9 @@ func stateLine(info runs.Info, f runFacts) string {
 		}
 		return "Out of quota at " + f.step()
 	case runs.Running:
+		if m := f.milestone; m != nil && m.QuotaWait != nil {
+			return fmt.Sprintf("Waiting for the usage limit to reset%s, then #%d", m.QuotaWait.until(), m.QuotaWait.Issue)
+		}
 		return "Running " + f.step()
 	case runs.Interrupted:
 		return "Interrupted at " + f.step()
@@ -919,7 +933,7 @@ type runRow struct {
 // rowOf is the row of a run, from what rowFacts reads of it.
 func rowOf(info runs.Info, f runFacts) runRow {
 	r := runRow{RunID: info.ID, Workflow: info.Workflow, Title: workflowTitle(info.Workflow), Status: info.Status,
-		DisplayStatus: displayStatus(info.Status), State: stateLine(info, f), NextStep: nextStepOf(info, f),
+		DisplayStatus: displayOf(info, f), State: stateLine(info, f), NextStep: nextStepOf(info, f),
 		Open: "Open", Actions: runActions(info)}
 	switch r.DisplayStatus {
 	case displayRunning:

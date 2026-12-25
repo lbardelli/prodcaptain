@@ -254,6 +254,13 @@ func describeGraph(g *graphView, all []runs.Info, pending []string, contracts *c
 	f := withPending(runFacts{stepLabel: g.Step, summary: g.Summary, next: runNext(g.Info), approve: approvable(g.Info), doing: runs.Doing(g.Info), checks: checks}, pending)
 	f = withContracts(f, contracts).withOutput(runOutput{publication: g.Publication, approved: g.Approved, continued: g.Continued, milestone: g.Milestone})
 	f.merged = prMerged(g.Info)
+	if f.waitedBy, f.wait = waitedOnBy(g.Info); f.waitedBy != "" {
+		// Its park's own next action resumes it by hand, which would race
+		// the milestone run's resume.
+		p := *g.Park
+		p.Next = f.wait.childNext(f.waitedBy)
+		g.Park = &p
+	}
 	if contracts != nil && g.Status == runs.Completed {
 		g.Contracts = contracts.list
 	}
@@ -287,7 +294,7 @@ func describeGraph(g *graphView, all []runs.Info, pending []string, contracts *c
 		f.gateDocs = len(g.Gate.Documents)
 	}
 	g.Title = workflowTitle(g.Workflow)
-	g.DisplayStatus = displayStatus(g.Status)
+	g.DisplayStatus = displayOf(g.Info, f)
 	g.NextStep = nextStepOf(g.Info, f)
 	g.HasOutput = f.hasOutput()
 	g.Unavailable = unavailable(g.Info)
@@ -347,6 +354,7 @@ func stepFacts(g *runGraph, step string, f *runFacts) map[string]bool {
 func rowFacts(info runs.Info) runFacts {
 	f := runFacts{stepLabel: info.Step, summary: runSummary(info), next: runNext(info), approve: approvable(info), doing: runs.Doing(info)}.withOutput(outputOf(info))
 	f.merged = prMerged(info)
+	f.waitedBy, f.wait = waitedOnBy(info)
 	if info.Status == string(model.ParkApproval) {
 		f.gateDocs = len(gateParkDocs(info.Park))
 	}
