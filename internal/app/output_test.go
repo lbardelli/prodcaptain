@@ -9,8 +9,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"prodcaptain"
+	"prodcaptain/internal/engine/runlock"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/inception"
 	"prodcaptain/internal/factory/milestone"
@@ -530,5 +532,109 @@ func TestChildPRMerged(t *testing.T) {
 		if text := strings.ToLower(n.Headline + " " + n.Line + " " + stateLine(info, f)); strings.Contains(text, "is open") {
 			t.Errorf("%s: %q says the pull request is open", c.id, text)
 		}
+	}
+}
+
+// #218, J3b.3: while a milestone run waits for its account's usage limit to
+// reset, its status, its Output and Home say so, until when, and which issue
+// it then resumes, with Stop as the way to end the wait; and the child it
+// waits on never tells the operator to resume it by hand, which would race
+// the milestone run's own resume. Once the milestone run no longer runs, it
+// waits no more: the child's own next action is back.
+func TestMilestoneQuotaWait(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	parent := filepath.Join(runs.RunsDir(home), "demo", "m1")
+	childDir := filepath.Join(runs.RunsDir(home), "demo", "c24")
+	writeFiles(t, parent, map[string]string{
+		runs.RunFile: `{"run_id": "m1", "workflow": "deliver-milestone", "project": "demo"}`,
+		milestone.LedgerFile: `{"v": 1, "repo": "o/r", "milestone": {"number": 5, "title": "v0.5", "url": ""}, "waiting": [], "set_aside_in_a_row": 0, "items": [
+			{"issue": 23, "title": "Done one", "state": "merged", "child": "c23", "pr": {"number": 8, "url": "https://github.com/o/r/pull/8"}, "quota_waits": 0, "resumed": 0},
+			{"issue": 24, "title": "Keep the spaces", "state": "delivering", "child": "c24", "quota_waits": 1, "retry_at": "2026-12-25T18:06:20Z", "resumed": 0}]}`,
+	})
+	writeFiles(t, childDir, map[string]string{
+		runs.RunFile: `{"run_id": "c24", "workflow": "develop-issue", "project": "demo", "within": "m1"}`,
+		runs.StateFile: `{"workflowFile": "", "workflowName": "develop-issue", "currentStep": "implement", "params": {}, "workflowHash": "",
+			"status": "parked", "park": {"kind": "quota", "step": "implement", "reason": "the account hit its usage limit",
+			"next": "after 2026-12-25 18:06 WET, run prodcaptain resume c24", "data": {"resets_at": "2026-12-25T18:06:20Z", "structured": true}}}`,
+	})
+	if _, err := runlock.Acquire(parent); err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	release := func() {
+		if !released {
+			runlock.Delete(parent)
+			released = true
+		}
+	}
+	t.Cleanup(release)
+	at := time.Date(2026, 12, 25, 18, 6, 20, 0, time.UTC).Local().Format("2006-01-02 15:04 MST")
+
+	m, err := runs.Status(parent)
+	if err != nil || m.Status != runs.Running {
+		t.Fatalf("milestone run %+v (%v); want it running", m, err)
+	}
+	f := rowFacts(m)
+	n := nextStepOf(m, f)
+	if want := "It waits, until " + at + ", then resumes #24 Keep the spaces by itself. Nothing for you to do; Stop ends the wait."; n.Headline != "Waiting for the account's usage limit to reset" || n.Line != want || n.Main != nil {
+		t.Errorf("milestone run's next step %+v; want the wait, until %s, with #24 and Stop", n, at)
+	}
+	if got, want := stateLine(m, f), "Waiting for the usage limit to reset, until "+at+", then #24"; got != want {
+		t.Errorf("milestone run's state line %q, want %q", got, want)
+	}
+	var out strings.Builder
+	(&app{out: &out}).printOutput(runView{Info: m, Milestone: outputOf(m).milestone})
+	for _, want := range []string{
+		"issue #24 Keep the spaces: being delivered",
+		"why: the run waits for the account's usage limit to reset, until " + at + "; then it resumes c24, which delivers #24, by itself. Stop ends the wait",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("status lacks %q:\n%s", want, out.String())
+		}
+	}
+	if o := outputOf(m).milestone; o == nil || o.Issues[0].Issue != 23 || strings.Contains(o.Issues[0].Reason, "usage limit") {
+		t.Errorf("milestone output %+v; want the merged #23 with no wait in its reason", o)
+	}
+
+	c, err := runs.Status(childDir)
+	if err != nil || c.Status != "quota" {
+		t.Fatalf("child %+v (%v); want it parked on quota", c, err)
+	}
+	cf := rowFacts(c)
+	cn := nextStepOf(c, cf)
+	next := (&app{}).parkNext(c)
+	g := graphView{runView: runView{Info: c}}
+	describeGraph(&g, nil, nil, nil, nil)
+	for what, text := range map[string]string{"next step": cn.Headline + " " + cn.Line, "status next": next, "screen next": g.Park.Next, "screen next step": g.NextStep.Line} {
+		if strings.Contains(text, "prodcaptain resume") || strings.Contains(strings.ToLower(text), "resume it") || !strings.Contains(text, "m1") {
+			t.Errorf("child's %s %q tells to resume it by hand, or doesn't name the milestone run", what, text)
+		}
+	}
+	if !strings.Contains(next, "until "+at) || cn.Main != nil || g.NextStep.Main != nil {
+		t.Errorf("child's next %q, main %+v, %+v; want the reset time and no main action", next, cn.Main, g.NextStep.Main)
+	}
+	if row := rowOf(c, cf); row.DisplayStatus != displayRunning || g.DisplayStatus != displayRunning {
+		t.Errorf("child shows as %q and %q, want running: the milestone run resumes it, not you", row.DisplayStatus, g.DisplayStatus)
+	} else if row.Inline != "" {
+		t.Errorf("child's row offers %q inline: its own Stop stops it, not the wait, and leaves it to be resumed by hand", row.Inline)
+	}
+	if c.Park.Next != "after 2026-12-25 18:06 WET, run prodcaptain resume c24" {
+		t.Errorf("the screen changed the child's own park: %q", c.Park.Next)
+	}
+
+	// Stop: the milestone run no longer runs, so nothing waits.
+	release()
+	if m, err = runs.Status(parent); err != nil || m.Status == runs.Running {
+		t.Fatalf("milestone run %+v (%v); want it no longer running", m, err)
+	}
+	if o := outputOf(m).milestone; o == nil || o.QuotaWait != nil || strings.Contains(o.Issues[1].Reason, "waits") {
+		t.Errorf("milestone output %+v; want no wait once the run doesn't run", o)
+	}
+	if c, err = runs.Status(childDir); err != nil {
+		t.Fatal(err)
+	}
+	if cn := nextStepOf(c, rowFacts(c)); cn.Main == nil || cn.Main.ID != runs.ActionResume || (&app{}).parkNext(c) != c.Park.Next {
+		t.Errorf("child of a stopped milestone run: next step %+v; want its own Resume back", cn)
 	}
 }

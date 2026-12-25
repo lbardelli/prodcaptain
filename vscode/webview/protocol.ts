@@ -595,6 +595,8 @@ export interface MilestoneOutput {
     issues: { issue: number; title: string; result: 'ready' | 'contract_approval' | 'unclear' | 'hidden_dependency'; why: string }[];
     warning?: string;
   };
+  /** While the run waits for its account's usage limit to reset (J3b.3, issue 218): the issue it then resumes, its child run and when. The issue's reason says so too. */
+  quota_wait?: { issue: number; title: string; child: string; retry_at?: string };
 }
 
 /** One issue a milestone run picked: its state, its pull request, why, its saved changes and next action. */
