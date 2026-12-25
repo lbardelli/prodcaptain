@@ -51,6 +51,23 @@ type milestoneOutput struct {
 	Report    *milestone.Report   `json:"report,omitempty"`
 }
 
+// settled is items as they are now, when one waits for approval: Approve
+// and merge may have merged its pull request since (J3b.7).
+func settled(info runs.Info, items []milestone.Item) []milestone.Item {
+	if !slices.ContainsFunc(items, func(it milestone.Item) bool { return it.State == milestone.StateWaitingApproval }) {
+		return items
+	}
+	home, ok := runs.HomeOf(info.Dir)
+	if !ok {
+		return items
+	}
+	all, err := runs.List(home)
+	if err != nil {
+		return items
+	}
+	return milestone.Settled(items, all, info.Project)
+}
+
 // milestoneOf reads a milestone run's ledger and report; nil for another
 // run, or one that has recorded neither yet.
 func milestoneOf(info runs.Info) *milestoneOutput {
@@ -61,7 +78,7 @@ func milestoneOf(info runs.Info) *milestoneOutput {
 	if err != nil {
 		return nil
 	}
-	o := &milestoneOutput{Milestone: led.Milestone, Issues: led.Items, Warnings: led.Warnings}
+	o := &milestoneOutput{Milestone: led.Milestone, Issues: settled(info, led.Items), Warnings: led.Warnings}
 	if o.Warnings == nil {
 		o.Warnings = []string{}
 	}

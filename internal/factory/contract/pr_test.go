@@ -192,6 +192,10 @@ func TestApproveAndMerge(t *testing.T) {
 	if want := []string{"api --include -X PUT repos/o/r/pulls/7/merge -f sha=" + moved + " -f merge_method=merge"}; !slices.Equal(merges, want) {
 		t.Errorf("merges = %q, want %q", merges, want)
 	}
+	// The record the app reads to know Approve and merge merged it.
+	if m, ok, err := ReadMerged(x.runDir); err != nil || !ok || m.PR != 7 || m.Head != moved {
+		t.Errorf("merged record = %+v, %v, %v; want #7 at %s", m, ok, err, moved)
+	}
 
 	// Once merged, the base branch's architecture is approved at its sha256.
 	approved, err := ReadApproved(context.Background(), gitx.Repo{Dir: x.worktree, Env: x.c.Env}, x.schemas(t), ApprovalsDir(x.home, "demo"))

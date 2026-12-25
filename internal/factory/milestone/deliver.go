@@ -359,6 +359,15 @@ func (m *milestoneRun) after(ctx context.Context, it *Item) (steps.Result, error
 			}
 		}
 	}
+	// The third set aside in a row whose step ended before it started the
+	// count again, as when the worktree couldn't be left: the resume goes on
+	// with the next issue, the first of three.
+	if it.State == StateSetAside && m.ledger.InARow >= SetAsideLimit {
+		m.ledger.InARow = 0
+		if err := m.save(); err != nil {
+			return steps.Result{}, err
+		}
+	}
 	return itemResult(it, map[string]string{"child": it.Child}), nil
 }
 

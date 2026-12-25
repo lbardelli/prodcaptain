@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/milestone"
+	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 )
@@ -128,11 +130,12 @@ func leadOf(info runs.Info, docs []string, all []runs.Info) *runs.Info {
 // refusePR refuses `prodcaptain run approve-contracts pr=<number>`, Approve
 // and merge (J3b.7), unless a milestone run of the project records that pull
 // request as waiting for approval, whether that run still works or has
-// ended; with documents= or for=; in a project being set up, or whose
-// contracts another project holds; and while another run approves that
-// pull request. It sets ready_head, the head the issue's readiness
-// approved, which the gate compares the pull request's head with.
-func refusePR(refuse func(next, format string, args ...any) error, all []runs.Info, p *profile.Profile, pr profile.Project, number string, other bool, params map[string]string) error {
+// ended, and that is still open on GitHub, not merged by Approve and merge
+// or by hand, nor closed; with documents= or for=; in a project being set
+// up, or whose contracts another project holds; and while another run
+// approves that pull request. It sets ready_head, the head the issue's
+// readiness approved, which the gate compares the pull request's head with.
+func (a *app) refusePR(refuse func(next, format string, args ...any) error, all []runs.Info, p *profile.Profile, pr profile.Project, number string, other bool, params map[string]string) error {
 	n, err := strconv.Atoi(number)
 	switch {
 	case err != nil || n <= 0:
@@ -155,6 +158,18 @@ func refusePR(refuse func(next, format string, args ...any) error, all []runs.In
 		if r.Workflow == approveContracts && r.Project == p.ID && strings.TrimPrefix(strings.TrimSpace(r.Params["pr"]), "#") == number && !slices.Contains([]string{runs.Completed, runs.Failed, runs.Abandoned}, r.Status) {
 			return refuse("prodcaptain status "+r.ID, "run %s already approves pull request #%d's contract changes", r.ID, n)
 		}
+	}
+	repo, _, err := p.GitHub()
+	if err != nil {
+		return profileError(err)
+	}
+	gh := ghx.Client{Path: ghx.Executable(a.env.getenv), Dir: p.Worktree}
+	out, err := gh.Read(context.Background(), "pr", "view", strconv.Itoa(n), "--repo", repo, "--json", "state", "--jq", ".state")
+	if err != nil {
+		return refuse("check gh's sign-in and the network, then run it again", "whether pull request #%d is still open can't be read: %v", n, err)
+	}
+	if state := strings.TrimSpace(string(out)); !strings.EqualFold(state, "open") {
+		return refuse("nothing to approve: its issue no longer waits", "pull request #%d is %s, not open", n, strings.ToLower(state))
 	}
 	params["pr"], params["ready_head"] = strconv.Itoa(n), item.Head
 	return nil
@@ -192,7 +207,7 @@ func (a *app) refuseApproveContracts(home string, p *profile.Profile, params map
 	}
 	given, blocked := strings.TrimSpace(params["documents"]), strings.TrimSpace(params["for"])
 	if number := strings.TrimPrefix(strings.TrimSpace(params["pr"]), "#"); number != "" {
-		return refusePR(refuse, all, p, pr, number, given != "" || blocked != "", params)
+		return a.refusePR(refuse, all, p, pr, number, given != "" || blocked != "", params)
 	}
 	if strings.TrimSpace(params["ready_head"]) != "" {
 		return refuse("give pr=<number>, the pull request whose contract changes a milestone run waits on", "ready_head= goes only with pr=, and ProdCaptain sets it")

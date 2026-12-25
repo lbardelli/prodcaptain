@@ -1220,6 +1220,28 @@ func TestThreeInARow(t *testing.T) {
 	if res := deliver(6, failing); res.Outcome.Status != steps.StatusOK {
 		t.Errorf("after the resume = %+v, want ok, the count started again", res.Outcome)
 	}
+
+	// R1-2: the third in a row whose worktree can't be left fails on that;
+	// once the worktree is fixed, the resume leaves it and starts the count
+	// again, so the next issue set aside is the first of three.
+	if res := deliver(7, failing); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("#7 = %+v, want ok", res.Outcome)
+	}
+	url := strings.TrimSpace(gittest.Git(t, f.worktree, "remote", "get-url", "origin"))
+	gittest.Git(t, f.worktree, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone"))
+	if res := deliver(8, failing); res.Outcome.Status != steps.StatusFailed || strings.Contains(res.Outcome.Reason, "in a row") {
+		t.Fatalf("#8, third in a row, with a worktree that can't be left = %+v; want failed on the worktree", res.Outcome)
+	}
+	gittest.Git(t, f.worktree, "remote", "set-url", "origin", url)
+	if again, err := f.call(t, context.Background(), DeliverName, map[string]string{"issue": "8"}); err != nil || again.Outcome.Status != steps.StatusOK {
+		t.Fatalf("resumed #8 = %+v, %v; want ok", again.Outcome, err)
+	}
+	if n := f.ledger(t).InARow; n != 0 {
+		t.Errorf("in a row after the resume = %d, want 0", n)
+	}
+	if res := deliver(9, failing); res.Outcome.Status != steps.StatusOK || f.ledger(t).InARow != 1 {
+		t.Errorf("#9 after the resume = %+v, in a row %d; want ok, the first of three", res.Outcome, f.ledger(t).InARow)
+	}
 }
 
 // TestEveryIssueCause: a cause that affects every issue fails the step,

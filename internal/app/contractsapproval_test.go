@@ -16,6 +16,7 @@ import (
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/milestone"
+	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/profile"
@@ -683,12 +684,17 @@ func TestBlockedRunOnDeletedDocument(t *testing.T) {
 
 // J3b.7: `prodcaptain run approve-contracts pr=<n>`, Approve and merge, is
 // refused unless a milestone run of the project records pull request n as
-// waiting for approval, with documents= or for=, and while another run
-// approves it. Accepted, it sets ready_head to the head readiness approved.
-// Following the refusal's next action, an ended review abandoned, clears it.
+// waiting for approval and it is open on GitHub, with documents= or for=,
+// and while another run approves it. Accepted, it sets ready_head to the
+// head readiness approved. Following the refusal's next action, an ended
+// review abandoned, clears it. Once Approve and merge merged it, or someone
+// merged it by hand, it is refused, and its issue no longer waits.
 func TestApproveAndMergeRefusals(t *testing.T) {
 	t.Parallel()
 	w := newApproveWorld(t, profile.LifecycleActive)
+	gh := ghtest.New(t)
+	w.vars["PRODCAPTAIN_GH"] = gh.Path
+	const view = "pr view 7 --repo o/r --json state"
 	bfHome := w.vars["PRODCAPTAIN_HOME"]
 	a := &app{env: env{goos: "darwin", goarch: "arm64", getenv: func(k string) string { return w.vars[k] }, dir: w.repo, content: prodcaptain.Content}}
 	p, err := profile.Load(bfHome, "demo")
@@ -710,6 +716,10 @@ func TestApproveAndMergeRefusals(t *testing.T) {
 	writeFiles(t, dir, map[string]string{milestone.LedgerFile: `{"v": 1, "repo": "o/r", "milestone": {"number": 6, "title": "M6", "url": ""}, "waiting": [], "set_aside_in_a_row": 0,
 		"items": [{"issue": 3, "title": "Edit the journeys", "state": "waiting_approval", "pr": {"number": 7, "url": "https://github.com/o/r/pull/7"}, "head": "` + strings.Repeat("a", 40) + `", "quota_waits": 0, "resumed": 0}]}`})
 	refused(map[string]string{"pr": "7", "documents": "docs/journeys.md"}, "pr= chooses the documents to approve")
+	// Merged by hand on GitHub: nothing to approve.
+	gh.Once(t, view, ghtest.Reply{Stdout: "MERGED\n"})
+	refused(map[string]string{"pr": "7"}, "pull request #7 is merged, not open")
+	gh.On(t, view, ghtest.Reply{Stdout: "OPEN\n"})
 	params := map[string]string{"pr": "#7"}
 	if err := a.refuseApproveContracts(bfHome, p, params, ""); err != nil || params["pr"] != "7" || params["ready_head"] != strings.Repeat("a", 40) {
 		t.Fatalf("approve-contracts pr=7: %v, params %v; want it allowed, with the head readiness approved", err, params)
@@ -723,5 +733,22 @@ func TestApproveAndMergeRefusals(t *testing.T) {
 	}
 	if err := a.refuseApproveContracts(bfHome, p, map[string]string{"pr": "7"}, ""); err != nil {
 		t.Errorf("approve-contracts pr=7 once the other review is abandoned: %v; want it allowed", err)
+	}
+
+	// Approve and merge to its end: its contract.merge recorded the merge.
+	// The issue no longer waits, Approve and merge is no longer offered,
+	// and a second one is refused.
+	merger := createRun(t, a, bfHome, approveContracts, map[string]string{"pr": "7"})
+	writeFiles(t, merger, map[string]string{contract.MergedFile: `{"pr": 7, "head": "` + strings.Repeat("a", 40) + `", "at": "2026-12-25T00:00:00Z"}`})
+	refused(map[string]string{"pr": "7"}, "no milestone run of demo waits for the approval of pull request #7")
+	info, err := runs.Status(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next := runNext(info); len(next) != 0 {
+		t.Errorf("next = %+v, want no Approve and merge once it merged", next)
+	}
+	if m := outputOf(info).milestone; m == nil || m.Issues[0].State != milestone.StateMerged || !strings.Contains(m.Issues[0].Reason, filepath.Base(merger)) || m.Issues[0].Next != "" {
+		t.Errorf("milestone output %+v, want #3 merged by %s, with no next action", m, filepath.Base(merger))
 	}
 }

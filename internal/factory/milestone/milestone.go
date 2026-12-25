@@ -30,6 +30,7 @@ import (
 	"sync"
 
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/profile"
@@ -170,6 +171,9 @@ type Waiting struct {
 // the approval of pull request pr's contract changes (J3b.7), with that run,
 // from the runs of the home: ok is false when no such run records one.
 func WaitsFor(all []runs.Info, project string, pr int) (item Item, run runs.Info, ok bool, err error) {
+	if MergedBy(all, project, pr) != "" {
+		return Item{}, runs.Info{}, false, nil
+	}
 	for _, r := range all {
 		if r.Workflow != Workflow || r.Project != project {
 			continue
@@ -185,6 +189,39 @@ func WaitsFor(all []runs.Info, project string, pr int) (item Item, run runs.Info
 		}
 	}
 	return Item{}, runs.Info{}, false, nil
+}
+
+// MergedBy is the approve-contracts run of the project that merged pull
+// request pr through Approve and merge (J3b.7), as its contract.merge
+// recorded; "" when none did. The milestone run's ledger, which may have
+// ended, still has the issue waiting for approval.
+func MergedBy(all []runs.Info, project string, pr int) string {
+	for _, r := range all {
+		if r.Workflow != contract.ApproveWorkflow || r.Project != project || strings.TrimPrefix(strings.TrimSpace(r.Params["pr"]), "#") != strconv.Itoa(pr) {
+			continue
+		}
+		if _, ok, err := contract.ReadMerged(r.Dir); err == nil && ok {
+			return r.ID
+		}
+	}
+	return ""
+}
+
+// Settled is items as they are now: an issue that waits for approval
+// whose pull request Approve and merge merged since (MergedBy) is merged,
+// with no next action.
+func Settled(items []Item, all []runs.Info, project string) []Item {
+	out := slices.Clone(items)
+	for i, it := range out {
+		if it.State != StateWaitingApproval || it.PR == nil {
+			continue
+		}
+		if by := MergedBy(all, project, it.PR.Number); by != "" {
+			out[i].State, out[i].Next = StateMerged, ""
+			out[i].Reason = fmt.Sprintf("its contract changes were approved, and it was merged by Approve and merge, in run %s", by)
+		}
+	}
+	return out
 }
 
 // ReadLedger reads the ledger of the milestone run in runDir; a run with none
