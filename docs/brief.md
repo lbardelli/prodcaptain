@@ -2,7 +2,7 @@
 
 Date: 2026-12-14
 
-Sources: the [project overview](PROJECT_OVERVIEW.md) (cited as §n) the operator interview of 2026-12-14 (cited as *operator*), and the operator's decisions of 2026-12-14 in the [Release 1 plan](plans/2026-12-14-prodcaptain-release-1.md#decisions) (cited as D2–D8).
+Sources: the [project overview](PROJECT_OVERVIEW.md) (cited as §n), the operator interview of 2026-12-14 (cited as *operator*), and the operator's decisions of 2026-12-14 in the [Release 1 plan](plans/2026-12-14-prodcaptain-release-1.md#decisions) (cited as D2–D8).
 
 ## Problem
 
@@ -160,7 +160,7 @@ None. Pricing is not needed and is left out (*operator*). There is no automatic 
 ## Constraints
 
 - **Deployment and configuration:** runs locally on the operator's machine, on macOS arm64 (Apple silicon) only (*operator*). The release is a signed binary built from a signed tag, with the VS Code extension package embedded in the signed binary. The release tool builds, accepts and publishes it on the operator's Mac, with no hosted pipeline (§9, [ADR-010](adr/ADR-010-local-release-and-ssh-signing.md)). Distribution is private for now: the operator and invited people only, with no public listing (*operator*). User settings (accounts, models, efforts, role defaults, loop budgets) apply to all projects, and a project's profile can override them. A run pins its selections when it starts (§6.3).
-- **Security:** no regulation applies. ProdCaptain's own security baseline is [docs/2026-12-14-security.md](2026-12-14-security.md), with SEC-1 and SEC-2, listed in the architecture's [Security](architecture.md#security) section. ProdCaptain already must meet these rules (§6.3, §8, §9):
+- **Security:** no regulation applies. ProdCaptain's own security baseline is [docs/2026-12-14-security.md](2026-12-14-security.md), with SEC-1 and SEC-2, listed in the architecture's [Security](architecture.md#security) section. ProdCaptain must also meet these rules (§6.3, §8, §9):
   - Each provider CLI does its own sign-in. ProdCaptain never reads, copies or stores tokens.
   - Agents never write externally. ProdCaptain makes commits, pushes, PRs, comments and issues itself, with reconciliation.
   - The reviewer and the challenger are read-only and run separately. Reduced model-family independence is recorded, not hidden.
