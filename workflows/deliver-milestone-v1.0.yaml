@@ -33,8 +33,9 @@ params:
     default: "false"
 
 # Only built-ins write to git and GitHub: each child's deliver.* and
-# comment.post, and milestone.merge. No agent step can commit, push or call
-# gh.
+# comment.post, milestone.merge, and milestone.deliver, which only cleans
+# the worktree between issues after saving what it holds. No agent step can
+# commit, push or call gh.
 steps:
   # First, so a second run on the worktree is refused naming the run that
   # holds it. Each child works under this claim (claim.Lend).
