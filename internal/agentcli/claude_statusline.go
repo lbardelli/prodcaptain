@@ -21,7 +21,7 @@ var ownedClaudePathFn = ownedClaudePath
 // settingsRootTimeout bounds each git rev-parse that finds the repository
 // whose .claude settings apply, so a hung git is an error rather than a hung
 // step. It was 2 s, which a loaded Mac exceeded: the Stage 6 test audit (#76)
-// saw git killed at 2 s in 3 of 5 full go test runs. 10 s matches doctor's
+// saw git killed at 2 s during full go test runs. 10 s matches doctor's
 // versionTimeout.
 const settingsRootTimeout = 10 * time.Second
 
