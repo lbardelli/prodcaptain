@@ -51,6 +51,9 @@ type PRReview struct {
 	Deleted   []string `json:"deleted"`
 }
 
+// changesNone tells whether the merge changes no contract document.
+func (p PRReview) changesNone() bool { return len(p.Docs) == 0 && len(p.Deleted) == 0 }
+
 // Merged is MergedFile.
 type Merged struct {
 	PR     int    `json:"pr"`
@@ -234,9 +237,14 @@ func (r *run) conflictsOutcome(number int) steps.Result {
 // PRFile. Each document is changed when the merge's revision isn't the base
 // branch's. The run records PRFile; with.ready_head, the head the pull
 // request's readiness approved, goes in it too. A pull request that changes
-// no contract document is refused: there is nothing to approve.
+// no contract document has nothing to approve: without with.ready_head it
+// is refused; with it, as when the milestone run couldn't list its files
+// and its issue waits for approval (ADR-020), the run records PRFile and
+// writes no manifest, so the workflow skips the gate, and contract.merge
+// merges it at that head, as J3b.4 would have (R4-1).
 //
-// Captures: manifest, sha256, changed, unchanged, documents and head.
+// Captures: manifest ("" when there is nothing to approve), sha256,
+// changed, unchanged, documents and head.
 func (r *run) manifestPR(ctx context.Context, number int) (steps.Result, error) {
 	rev, sums, err := r.reviewPR(ctx, number)
 	if errors.Is(err, errConflicts) {
@@ -245,11 +253,18 @@ func (r *run) manifestPR(ctx context.Context, number int) (steps.Result, error) 
 	if err != nil {
 		return steps.Result{}, err
 	}
-	if len(rev.Docs) == 0 && len(rev.Deleted) == 0 {
-		return steps.Result{}, &refusal{reason: fmt.Sprintf("pull request #%d changes no contract document: there is nothing to approve", number),
-			next: "review it and merge it on GitHub"}
-	}
 	rev.ReadyHead = strings.TrimSpace(r.in.With["ready_head"])
+	if rev.changesNone() {
+		if rev.ReadyHead == "" {
+			return steps.Result{}, &refusal{reason: fmt.Sprintf("pull request #%d changes no contract document: there is nothing to approve", number),
+				next: "review it and merge it on GitHub"}
+		}
+		if err := stateio.WriteJSONDurable(filepath.Join(r.in.RunDir, PRFile), rev); err != nil {
+			return steps.Result{}, err
+		}
+		captures := map[string]string{"manifest": "", "sha256": "", "changed": "0", "unchanged": "0", "documents": "", "head": rev.Head}
+		return steps.Result{Outcome: steps.OK(), Output: captures, Captures: captures}, nil
+	}
 	data, changed, err := r.prManifest(ctx, rev, sums)
 	if err != nil {
 		return steps.Result{}, err
@@ -407,11 +422,18 @@ func (r *run) mergeStep(ctx context.Context) (steps.Result, error) {
 	if !ok {
 		return steps.Result{}, r.refuse("run contract.manifest with pr=<number> first", "the run reviews no pull request")
 	}
-	a, err := readApproval(r.schemas, filepath.Join(r.in.RunDir, RunApproval))
-	if err != nil || a.Decision != "approve" || a.GitSHA == "" {
-		return steps.Result{}, r.refuse("approve the contract changes at the gate first", "the run has no approval of pull request #%d's contract changes", rev.PR)
+	// A merge that changes no contract document has nothing to approve: it
+	// merges at the head its readiness approved (manifestPR).
+	nothing := rev.changesNone() && rev.ReadyHead != ""
+	var a Approval
+	head := rev.ReadyHead
+	if !nothing {
+		a, err = readApproval(r.schemas, filepath.Join(r.in.RunDir, RunApproval))
+		if err != nil || a.Decision != "approve" || a.GitSHA == "" {
+			return steps.Result{}, r.refuse("approve the contract changes at the gate first", "the run has no approval of pull request #%d's contract changes", rev.PR)
+		}
+		head = a.GitSHA
 	}
-	head := a.GitSHA
 	done := func(pr livePR) (steps.Result, error) {
 		m := Merged{PR: rev.PR, Head: pr.HeadRefOid, At: time.Now().UTC().Format(time.RFC3339)}
 		if pr.MergeCommit != nil {
@@ -434,20 +456,27 @@ func (r *run) mergeStep(ctx context.Context) (steps.Result, error) {
 		return steps.Result{Outcome: steps.Failed(fmt.Sprintf("pull request #%d was closed without being merged; the approval stays", rev.PR),
 			fmt.Sprintf("reopen it, then `prodcaptain resume %s`", r.in.RunID()))}, nil
 	}
-	if pr.HeadRefOid != head {
+	if nothing {
+		if res, err := r.mergeNothing(ctx, rev, pr, again); err != nil || res.Outcome.Status != "" {
+			return res, err
+		}
+	} else if pr.HeadRefOid != head {
 		return steps.Result{Outcome: steps.Failed(
 			fmt.Sprintf("pull request #%d moved to %s after its contract changes were approved at %s, so it was not merged", rev.PR, shortSHA(pr.HeadRefOid), shortSHA(head)),
 			again)}, nil
 	}
 	// The base branch may have moved since the approval: the merge must
-	// still leave the documents as they were approved.
-	if same, err := r.mergeApproved(ctx, a.SHA256); err != nil || !same {
-		if errors.Is(err, errConflicts) || err == nil {
-			return steps.Result{Outcome: steps.Failed(
-				fmt.Sprintf("the base branch moved after pull request #%d's contract changes were approved, and the merge would now leave them otherwise, so it was not merged", rev.PR),
-				again)}, nil
+	// still leave the documents as they were approved. (mergeNothing has
+	// checked that a merge with nothing to approve still changes none.)
+	if !nothing {
+		if same, err := r.mergeApproved(ctx, a.SHA256); err != nil || !same {
+			if errors.Is(err, errConflicts) || err == nil {
+				return steps.Result{Outcome: steps.Failed(
+					fmt.Sprintf("the base branch moved after pull request #%d's contract changes were approved, and the merge would now leave them otherwise, so it was not merged", rev.PR),
+					again)}, nil
+			}
+			return steps.Result{}, err
 		}
-		return steps.Result{}, err
 	}
 	method := r.mergeMethod()
 	_, mergeErr := r.gh.Write(ctx, "api", "-X", "PUT", "repos/"+rev.Repo+"/pulls/"+strconv.Itoa(rev.PR)+"/merge",
@@ -469,6 +498,31 @@ func (r *run) mergeStep(ctx context.Context) (steps.Result, error) {
 	return steps.Result{Outcome: steps.Failed(
 		fmt.Sprintf("pull request #%d was not merged at %s: %s; its contract changes stay approved", rev.PR, shortSHA(head), why),
 		"fix what GitHub reports, then `prodcaptain resume "+r.in.RunID()+"`")}, nil
+}
+
+// mergeNothing checks, before contract.merge merges a pull request whose
+// merge changed no contract document, that it is still at the head its
+// readiness approved, and that its merge, as it would be now, still changes
+// none: a result with no Outcome status lets the merge go on.
+func (r *run) mergeNothing(ctx context.Context, rev PRReview, pr livePR, again string) (steps.Result, error) {
+	if pr.HeadRefOid != rev.ReadyHead {
+		return steps.Result{Outcome: steps.Failed(
+			fmt.Sprintf("pull request #%d is at %s, not at %s, the head its readiness approved, so it was not merged", rev.PR, shortSHA(pr.HeadRefOid), shortSHA(rev.ReadyHead)),
+			fmt.Sprintf("review pull request #%d and merge it on GitHub", rev.PR))}, nil
+	}
+	g, err := r.livePR(ctx)
+	if errors.Is(err, errConflicts) {
+		return r.conflictsOutcome(rev.PR), nil
+	}
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if !g.rev.changesNone() {
+		return steps.Result{Outcome: steps.Failed(
+			fmt.Sprintf("pull request #%d's merge now changes the contract documents %s, so it was not merged", rev.PR, strings.Join(append(slices.Clone(g.rev.Docs), g.rev.Deleted...), ", ")),
+			again)}, nil
+	}
+	return steps.Result{}, nil
 }
 
 // mergeMethod is the profile's milestone_runner.merge_method, merge by

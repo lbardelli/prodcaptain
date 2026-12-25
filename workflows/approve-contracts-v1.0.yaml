@@ -23,8 +23,11 @@ description: >-
   request adds, changes or deletes, as the merge would leave them on the
   base branch, computed in git without touching the worktree; approving
   binds them to its head, and contract.merge then merges it at that head.
-  prodcaptain run accepts pr= only for a pull request a milestone run records
-  as waiting for approval.
+  One whose merge turns out to change no contract document, as when the
+  milestone run couldn't list its files, has nothing to approve: it is
+  merged at the head its readiness approved, with no gate. prodcaptain run
+  accepts pr= only for a pull request a milestone run records as waiting
+  for approval.
 # Checked by run start from doctor's registry, before the run has a folder.
 prerequisites: [platform, tool.git, profiles]
 params:
@@ -58,7 +61,12 @@ steps:
       ready_head: "{{ready_head}}"
     capture: manifest
 
+  # A pull request whose merge changes no contract document, which a
+  # milestone run couldn't tell (ADR-020), has nothing to approve: no
+  # manifest, no gate, and contract.merge merges it at the head its
+  # readiness approved (J3b.4).
   - id: gate
+    skip_if: '{{manifest.manifest}} == ""'
     builtin: gate.contracts
     with:
       manifest: "{{manifest.manifest}}"

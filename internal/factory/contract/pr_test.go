@@ -248,9 +248,56 @@ func TestContractMergeRefusals(t *testing.T) {
 	}
 }
 
+// R4-1 (ADR-020, J3b.4): an issue waits for approval when the milestone run
+// couldn't list its pull request's files. When the merge turns out to change
+// no contract document, Approve and merge has nothing to approve: it writes
+// no manifest, so the workflow skips the gate, and contract.merge merges the
+// pull request at the head its readiness approved, once, and records it. A
+// head that moved since is not merged.
+func TestMergeWithNothingToApprove(t *testing.T) {
+	t.Parallel()
+	x := setupPR(t, map[string]string{"src.go": "code\n"})
+	res := x.manifest(t)
+	if res.Outcome.Status != steps.StatusOK || res.Captures["manifest"] != "" || res.Captures["head"] != x.head {
+		t.Fatalf("manifest = %+v; want ok, with no manifest to approve", res)
+	}
+	if rev, ok, err := ReadPRReview(x.runDir); err != nil || !ok || rev.ReadyHead != x.head || !rev.changesNone() {
+		t.Fatalf("review = %+v, %v, %v; want #7 at its ready head, changing no contract document", rev, ok, err)
+	}
+	if _, err := os.Stat(filepath.Join(x.runDir, ManifestFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a manifest was written (%v); want none", err)
+	}
+
+	// A head that moved since readiness: nothing is merged.
+	x.view(t, "OPEN", strings.Repeat("e", 40))
+	says(t, "a head that moved", x.run(t, MergeName), steps.StatusFailed, "not at "+x.head[:12]+", the head its readiness approved", "merge it on GitHub")
+
+	x.gh.On(t, "api --include -X PUT", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: `{"merged": true}`})
+	x.views(t, 2, "OPEN", x.head) // contract.merge's read, and the merge's check
+	x.views(t, 2, "MERGED", x.head)
+	for range 2 { // the second is a resume: it merges nothing again
+		if res := x.run(t, MergeName); res.Outcome.Status != steps.StatusOK || res.Captures["merged"] != "true" {
+			t.Fatalf("contract.merge: %+v; want merged", res)
+		}
+	}
+	var merges []string
+	for _, c := range x.gh.Calls(t) {
+		if call := strings.Join(c.Args, " "); strings.Contains(call, "/merge") {
+			merges = append(merges, call)
+		}
+	}
+	if want := []string{"api --include -X PUT repos/o/r/pulls/7/merge -f sha=" + x.head + " -f merge_method=merge"}; !slices.Equal(merges, want) {
+		t.Errorf("merges = %q, want %q", merges, want)
+	}
+	if m, ok, err := ReadMerged(x.runDir); err != nil || !ok || m.PR != 7 || m.Head != x.head {
+		t.Errorf("merged record = %+v, %v, %v; want #7 at %s", m, ok, err, x.head)
+	}
+}
+
 // J3b.7: a pull request that doesn't merge cleanly blocks the run, with
 // resolving its conflicts as the next action; one that changes no contract
-// document has nothing to approve.
+// document has nothing to approve, and without the head its readiness
+// approved, which a milestone run's waiting issue gives, it is refused.
 func TestManifestOfPRRefusals(t *testing.T) {
 	t.Parallel()
 	t.Run("conflicts", func(t *testing.T) {
@@ -262,7 +309,7 @@ func TestManifestOfPRRefusals(t *testing.T) {
 	})
 	t.Run("no contract document", func(t *testing.T) {
 		x := setupPR(t, map[string]string{"src.go": "code\n"})
-		says(t, "no contract document", x.manifest(t), steps.StatusFailed, "changes no contract document")
+		says(t, "no contract document", x.run(t, ManifestName, "chosen", "true", "pr", "7"), steps.StatusFailed, "changes no contract document")
 	})
 	t.Run("the agents' folder", func(t *testing.T) {
 		x := setupPR(t, map[string]string{arch: "architecture by #7\n"})
