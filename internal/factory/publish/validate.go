@@ -362,7 +362,7 @@ func (p *publication) check(d drafts, b *binding) ([]string, error) {
 		if found := forgedSections(body); len(found) > 0 {
 			bad("%s: the body carries a section or marker ProdCaptain renders (%s): move its lines into the item's fields", it.ItemID, strings.Join(found, ", "))
 		}
-		if _, open := fencedLines(strings.Split(body, "\n")); open {
+		if _, open := FencedLines(strings.Split(body, "\n")); open {
 			bad("%s: the body leaves a code fence open", it.ItemID)
 		}
 		if openComment(strings.Split(body, "\n")) {
@@ -599,7 +599,7 @@ func CriteriaProblems(plan string) []string {
 	first := map[string]int{}
 	in := false
 	lines := strings.Split(plan, "\n")
-	fenced, _ := fencedLines(lines)
+	fenced, _ := FencedLines(lines)
 	for i, line := range lines {
 		n := i + 1
 		switch {
@@ -842,13 +842,11 @@ var (
 	markdownFence   = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})(.*)$")
 )
 
-// fencedLines reports which lines lie in a fenced code block, fence lines
-// included, and whether the last fence is left open.
 // openComment reports whether lines open an HTML comment, outside code
 // fences, that no later "-->" closes: it would run on over the sections
 // render adds after them.
 func openComment(lines []string) bool {
-	fenced, _ := fencedLines(lines)
+	fenced, _ := FencedLines(lines)
 	for i := 0; i < len(lines); i++ {
 		if fenced[i] || !htmlComment.MatchString(lines[i]) {
 			continue
@@ -864,7 +862,10 @@ func openComment(lines []string) bool {
 	return false
 }
 
-func fencedLines(lines []string) ([]bool, bool) {
+// FencedLines reports which lines lie in a fenced code block, fence lines
+// included, and whether the last fence is left open. Every reader of an
+// issue body's sections skips them.
+func FencedLines(lines []string) ([]bool, bool) {
 	in := make([]bool, len(lines))
 	var fence string
 	for i, line := range lines {
@@ -892,7 +893,7 @@ func forgedSections(body string) []string {
 		found = append(found, "factory marker")
 	}
 	lines := strings.Split(body, "\n")
-	fenced, _ := fencedLines(lines)
+	fenced, _ := FencedLines(lines)
 	for i, l := range lines {
 		if !fenced[i] && reservedHeading.MatchString(l) {
 			found = append(found, strings.TrimSpace(l))

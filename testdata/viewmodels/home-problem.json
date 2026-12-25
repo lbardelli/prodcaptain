@@ -168,6 +168,105 @@
     },
     "workflows": [
       {
+        "name": "deliver-milestone",
+        "file": "workflows/deliver-milestone-v1.0.yaml",
+        "description": "Deliver a milestone's eligible issues one at a time (J3b). The run claims the worktree, then picks the milestone's first eligible open issue and delivers it with a child develop-issue run, in its own run folder, under this run's claim; then the next, at most budgets.milestone_issues issues. An issue labelled release, or with one of milestone_runner.exclude_labels, is never picked; one whose Project Status is not in milestone_runner.ready_statuses, or that an open issue blocks, waits. A child parked on quota is waited out, up to budgets.quota_retries times, and Stop cancels the wait. Merging stays manual, unless auto_merge=true: each pull request is then merged at the head its readiness approved, and one whose head moved is not merged.",
+        "params": [
+          {
+            "name": "milestone"
+          },
+          {
+            "name": "auto_merge",
+            "required": false,
+            "default": "false"
+          }
+        ],
+        "prerequisites": [
+          "platform",
+          "tool.git",
+          "tool.gh",
+          "profiles"
+        ],
+        "checks": [
+          {
+            "id": "platform",
+            "status": "ok",
+            "summary": "macOS on Apple silicon (darwin/arm64)",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "status": "ok",
+            "summary": "git version 2.50.1 at /fixture/bin-without-gh/git",
+            "problems": [],
+            "detail": {
+              "path": "/fixture/bin-without-gh/git",
+              "version": "git version 2.50.1"
+            }
+          },
+          {
+            "id": "tool.gh",
+            "status": "problem",
+            "summary": "gh not found on PATH",
+            "problems": [
+              {
+                "message": "gh not found on PATH",
+                "fix": "install gh as its official instructions say: https://github.com/cli/cli#installation"
+              }
+            ]
+          },
+          {
+            "id": "profiles",
+            "status": "ok",
+            "summary": "1 valid, each worktree present",
+            "problems": []
+          }
+        ],
+        "ready": false,
+        "actions": [],
+        "title": "Deliver milestone",
+        "summary": "Delivers a milestone's eligible issues one at a time, waits out quota limits, and merges only with auto-merge on.",
+        "readiness": [
+          {
+            "id": "project",
+            "label": "Project profile found",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "platform",
+            "label": "This Mac can run ProdCaptain",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "tool.git",
+            "label": "git is installed",
+            "status": "ok",
+            "problems": []
+          },
+          {
+            "id": "tool.gh",
+            "label": "gh is installed",
+            "status": "problem",
+            "problems": [
+              {
+                "message": "gh not found on PATH",
+                "fix": "install gh as its official instructions say: https://github.com/cli/cli#installation"
+              }
+            ]
+          },
+          {
+            "id": "profiles",
+            "label": "Project profiles are valid",
+            "status": "ok",
+            "problems": []
+          }
+        ],
+        "start": "Install gh first",
+        "not_ready": "Needs gh"
+      },
+      {
         "name": "develop-issue",
         "file": "workflows/develop-issue-v1.0.yaml",
         "description": "Deliver one GitHub issue (J3). The run claims the worktree, checks its prerequisites and the issue's contracts, and puts the worktree on the issue's branch. The implementer runs develop-gh between the git-move guards; the required checks then run, with up to budgets.check_repair repairs. ProdCaptain commits, pushes and opens the pull request, and the review cycle reviews, challenges, remediates and verifies it. The run ends with the readiness comment on the pull request and the summary.",

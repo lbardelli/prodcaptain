@@ -30,7 +30,8 @@ func Register() {
 // take is claim.take: the run claims its worktree (P16). A claim another run
 // holds parks the run as blocked, naming that run, so a resume tries again
 // once it has ended. Taking a claim the run holds already is ok, so the step
-// can re-run on resume.
+// can re-run on resume, and so is one its holder lent the run (Lend), as a
+// milestone run lends its claim to each child run.
 func take(_ context.Context, in steps.Input) (steps.Result, error) {
 	gitDir, runID, err := where(in)
 	if err != nil {

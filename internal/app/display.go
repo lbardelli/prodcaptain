@@ -883,6 +883,7 @@ var workflowTitles = map[string][2]string{
 	"feature-intake":    {"Plan a new feature", "Drafts a feature brief from a goal or an issue, designs it, and gets its contracts approved."},
 	"plan-to-issues":    {"Turn a plan into issues", "Publishes a reviewed plan's issues on GitHub."},
 	"develop-issue":     {"Develop an issue", "Implements one GitHub issue, checks it, has it reviewed and opens a pull request."},
+	"deliver-milestone": {"Deliver milestone", "Delivers a milestone's eligible issues one at a time, waits out quota limits, and merges only with auto-merge on."},
 	"review-pr":         {"Review a pull request", "Reviews an open pull request, challenges the findings and posts the review."},
 	"journey-builder":   {"Map user journeys", "Writes the project's user journeys through guided questions."},
 	"approve-contracts": {"Approve contract documents", "Approves chosen contract documents at the contracts gate, from the Journeys or Contracts screen or for a blocked run."},

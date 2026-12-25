@@ -646,6 +646,9 @@ func (a *app) showRun(info runs.Info, dir string) (runView, error) {
 	if info.Parent != "" {
 		a.text("  re-run of %s", info.Parent)
 	}
+	if info.Within != "" {
+		a.text("  within %s, which runs it", info.Within)
+	}
 	effective := pins.Effective()
 	for _, role := range slices.Sorted(maps.Keys(effective.Roles)) {
 		pin := effective.Roles[role]

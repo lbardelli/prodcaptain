@@ -66,6 +66,34 @@ func Drive(ctx context.Context, dir, seen string, out io.Writer) error {
 	return driveRun(ctx, dir, seen, out, nil)
 }
 
+// DriveHere drives the run in dir in this process, as its driver, until it
+// completes, fails, parks or ctx is canceled, which stops it, and returns its
+// status then. It is how a milestone run drives each child run (J3b): a new
+// run starts, and one that may resume (interrupted, stopped, failed or
+// parked) resumes, as resume would, re-running its incomplete step. A run
+// that may not, such as one at an interactive step, or one another driver
+// holds, is refused, and nothing runs. The driver's output is appended to the
+// run's driver.log.
+func DriveHere(ctx context.Context, dir string) (Info, error) {
+	info, err := Status(dir)
+	if err != nil {
+		return info, err
+	}
+	info, seen, err := prepareResume(info, Changes{}, "")
+	if err != nil {
+		return info, err
+	}
+	log, err := os.OpenFile(filepath.Join(dir, DriverLog), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600) // #nosec G304 -- the run's log
+	if err != nil {
+		return info, err
+	}
+	defer func() { _ = log.Close() }()
+	if err := Drive(ctx, dir, seen, log); err != nil {
+		return info, err
+	}
+	return Status(dir)
+}
+
 // driveRun is Drive. beforeLock, when set, is called once the driver has
 // chosen to start or resume the run, before it takes the run lock.
 func driveRun(ctx context.Context, dir, seen string, out io.Writer, beforeLock func()) error {
@@ -431,6 +459,9 @@ func checkDrivable(run Run, dir, seen string) error {
 	case s.stamp != seen:
 		return fmt.Errorf("%w: %s", errChanged, run.ID)
 	}
+	if err := checkWithin(run); err != nil {
+		return err
+	}
 	// A resume that stopped half-way may have changed the pins and not yet
 	// the state, so the stamp alone does not show it: the next resume or
 	// launch finishes it (finishResume) before a driver runs.
@@ -438,6 +469,35 @@ func checkDrivable(run Run, dir, seen string) error {
 		return fmt.Errorf("%w: %s has an unfinished resume; run prodcaptain resume %s to finish it", errChanged, run.ID, run.ID)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
+	}
+	return nil
+}
+
+// ErrNotLent refuses to drive a run that runs within another, as a
+// milestone run's child does, once that run no longer lends it the worktree's
+// claim: another run could then edit the worktree beside it.
+var ErrNotLent = errors.New("the run runs within another run, which no longer lends it the worktree")
+
+// checkWithin refuses a run that runs within another (Run.Within) unless the
+// worktree's claim is lent to it (claim.Lend). A run on its own is not
+// checked.
+func checkWithin(run Run) error {
+	if run.Within == "" {
+		return nil
+	}
+	gitDir, err := claim.GitDir(run.Worktree)
+	if err != nil {
+		return err
+	}
+	owner, err := claim.Holder(gitDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %s runs within %s, and no run holds the worktree now; abandon it with `prodcaptain abandon %s`", ErrNotLent, run.ID, run.Within, run.ID)
+	}
+	if err != nil {
+		return err
+	}
+	if !owner.Works(run.ID) {
+		return fmt.Errorf("%w: %s runs within %s, and run %s holds the worktree now; resume %s instead, or abandon %s with `prodcaptain abandon %s`", ErrNotLent, run.ID, run.Within, owner.RunID, run.Within, run.ID, run.ID)
 	}
 	return nil
 }
@@ -481,7 +541,7 @@ func refuse(run Run, dir, seen string, cause error, at *attachment) error {
 		}
 		return runlock.Close(dir)
 	}
-	for _, kept := range []error{ErrClosed, ErrAttach, errOrphan, runner.ErrRunClosed, errChanged, runner.ErrResumeStateChanged} {
+	for _, kept := range []error{ErrClosed, ErrAttach, errOrphan, ErrNotLent, runner.ErrRunClosed, errChanged, runner.ErrResumeStateChanged} {
 		if errors.Is(cause, kept) {
 			return cause
 		}
@@ -732,14 +792,15 @@ func (l logger) Errorf(format string, args ...any) { fmt.Fprintf(l.out, format, 
 // read-only step then refuses to start.
 // claimedByOther is the ID of a run other than runID that holds the claim of
 // the worktree, or "". A claim that can't be read names no run, so a change
-// is then taken as the read-only step's own.
+// is then taken as the read-only step's own, and so is one its holder lent
+// runID (claim.Lend): the child of a milestone run works under its claim.
 func claimedByOther(worktree, runID string) string {
 	gitDir, err := claim.GitDir(worktree)
 	if err != nil {
 		return ""
 	}
 	owner, err := claim.Holder(gitDir)
-	if err != nil || owner.RunID == runID {
+	if err != nil || owner.Works(runID) {
 		return ""
 	}
 	return owner.RunID

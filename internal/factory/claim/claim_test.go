@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -182,5 +183,73 @@ func TestReleaseEndedWaitsForTheWholeGroup(t *testing.T) {
 	}
 	if released, err := ReleaseEnded(gitDir, "run-1"); !released || err != nil {
 		t.Fatalf("ReleaseEnded once the group ended = %v, %v; want released", released, err)
+	}
+}
+
+// TestLendLetsTheChildWork: a run that holds the claim lends it to one child
+// run at a time, as a milestone run does (J3b.2): the child's claim.take
+// keeps the claim, its processes are recorded in it, and its claim.release
+// leaves it; a run the claim isn't lent to is still refused, and only the
+// holder lends it or releases it.
+func TestLendLetsTheChildWork(t *testing.T) {
+	worktree := gitWorktree(t)
+	gitDir := filepath.Join(worktree, ".git")
+	milestone, child, next := input(t, worktree, "m-1"), input(t, worktree, "child-1"), input(t, worktree, "child-2")
+	if res, err := take(context.Background(), milestone); err != nil || res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("claim.take by the milestone run = %+v, %v; want ok", res.Outcome, err)
+	}
+	if res, err := take(context.Background(), child); err != nil || res.Outcome.Status != steps.StatusBlocked {
+		t.Fatalf("claim.take by a child before the lend = %+v, %v; want blocked", res.Outcome, err)
+	}
+	if err := Lend(gitDir, "child-1", "child-2"); !errors.Is(err, ErrNotHolder) {
+		t.Fatalf("Lend by a run that doesn't hold the claim = %v, want ErrNotHolder", err)
+	}
+	if err := Lend(gitDir, "m-1", "child-1"); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := take(context.Background(), child); err != nil || res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("claim.take by the child = %+v, %v; want ok", res.Outcome, err)
+	}
+	if res, err := take(context.Background(), next); err != nil || res.Outcome.Status != steps.StatusBlocked {
+		t.Fatalf("claim.take by a run it isn't lent to = %+v, %v; want blocked", res.Outcome, err)
+	}
+	p := Process{PID: 4242, StartTime: "s"}
+	if err := Track(gitDir, "child-1", p, true); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := Holder(gitDir)
+	if err != nil || owner.RunID != "m-1" || owner.Child != "child-1" || !owner.Works("child-1") || owner.Works("child-2") {
+		t.Fatalf("claim = %+v, %v; want held by m-1, lent to child-1", owner, err)
+	}
+	if !slices.ContainsFunc(owner.Processes, func(x Process) bool { return x.PID == p.PID }) {
+		t.Errorf("the child's process is not recorded in the claim: %+v", owner.Processes)
+	}
+	// The child runs in its holder's process, as a milestone run's child
+	// does, and the end of its drive removes its own record of that process,
+	// not the holder's: the holder's lost run folder still waits for it.
+	if err := Track(gitDir, "child-1", Self(), false); err != nil {
+		t.Fatal(err)
+	}
+	if released, err := ReleaseEnded(gitDir, "m-1"); released || !errors.Is(err, ErrAlive) {
+		t.Errorf("ReleaseEnded while the holder's driver runs = %v, %v; want ErrAlive", released, err)
+	}
+	if owner, _ := Holder(gitDir); slices.ContainsFunc(owner.Processes, func(x Process) bool { return x.Run == "child-1" && x.PID == os.Getpid() }) {
+		t.Errorf("the child's record of the process is kept after its drive ended: %+v", owner.Processes)
+	}
+	if res, err := release(context.Background(), child); err != nil || res.Captures["released"] != "false" {
+		t.Fatalf("claim.release by the child = %+v %v, %v; want ok, not released", res.Outcome, res.Captures, err)
+	}
+	// The next child takes the lend over.
+	if err := Lend(gitDir, "m-1", "child-2"); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := take(context.Background(), next); err != nil || res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("claim.take by the next child = %+v, %v; want ok", res.Outcome, err)
+	}
+	if owner, _ := Holder(gitDir); owner.Works("child-1") {
+		t.Errorf("the first child still works under the claim after the lend moved on")
+	}
+	if res, err := release(context.Background(), milestone); err != nil || res.Captures["released"] != "true" {
+		t.Fatalf("claim.release by the milestone run = %+v %v, %v; want released", res.Outcome, res.Captures, err)
 	}
 }

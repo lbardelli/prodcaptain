@@ -53,7 +53,11 @@ type Run struct {
 	Project      string            `json:"project"`
 	Worktree     string            `json:"worktree"`
 	Parent       string            `json:"parent,omitempty"`
-	CreatedAt    time.Time         `json:"created_at"`
+	// Within is the run this one runs under, as a milestone run runs each
+	// child develop-issue run in its own driver, under its worktree claim
+	// (J3b). "" for a run started on its own.
+	Within    string    `json:"within,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // Manifest is the snapshot's manifest.json: the sha256 of each file the run
@@ -76,6 +80,8 @@ type Spec struct {
 	Pins            profile.Pins
 	Version, Commit string
 	Parent          string
+	// Within is the run the new one runs under (Run.Within).
+	Within string
 	// Prerequisites runs the checks the workflow's prerequisites field lists
 	// in the worktree the run starts in, before anything is written: an error
 	// refuses the start, and no run folder is made. It is called even when
@@ -166,7 +172,7 @@ func create(s Spec, file string, warnings []Warning) (dir string, run Run, err e
 	run = Run{
 		ID: newID(), Workflow: s.Workflow, WorkflowFile: file,
 		Params: maps.Clone(s.Params), Version: s.Version, Commit: s.Commit,
-		Project: s.Project, Worktree: s.Worktree, Parent: s.Parent, CreatedAt: time.Now().UTC(),
+		Project: s.Project, Worktree: s.Worktree, Parent: s.Parent, Within: s.Within, CreatedAt: time.Now().UTC(),
 	}
 	if run.Params == nil {
 		run.Params = map[string]string{}
