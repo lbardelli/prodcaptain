@@ -203,7 +203,12 @@ type Step struct {
 	ContinueOnFailure bool              `yaml:"continue_on_failure,omitempty" json:"continue_on_failure,omitempty"`
 	// WarnOnFailure converts a terminal failed or exhausted outcome into a
 	// non-blocking warning while preserving that raw outcome in audit evidence.
-	WarnOnFailure  bool              `yaml:"warn_on_failure,omitempty" json:"warn_on_failure,omitempty"`
+	WarnOnFailure bool `yaml:"warn_on_failure,omitempty" json:"warn_on_failure,omitempty"`
+	// WarnOnQuota makes a quota failure a warning too, on a step with
+	// warn_on_failure: the run goes on, where it would otherwise park on
+	// quota (ADR-008). Only for a step whose result nothing depends on, such
+	// as a milestone run's report on its issues (ADR-021).
+	WarnOnQuota    bool              `yaml:"warn_on_quota,omitempty" json:"warn_on_quota,omitempty"`
 	SkipIf         string            `yaml:"skip_if,omitempty" json:"skip_if,omitempty"`
 	BreakIf        string            `yaml:"break_if,omitempty" json:"break_if,omitempty"`
 	Model          string            `yaml:"model,omitempty" json:"model,omitempty"`
@@ -359,6 +364,10 @@ func (s *Step) Validate(knownCLIs []string) error {
 
 	if err := s.validateBuiltinFields(); err != nil {
 		return err
+	}
+
+	if s.WarnOnQuota && !s.WarnOnFailure {
+		return fmt.Errorf(`"warn_on_quota" needs "warn_on_failure"`)
 	}
 
 	if err := s.validateFieldConstraints(knownCLIs); err != nil {

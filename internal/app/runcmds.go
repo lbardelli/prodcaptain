@@ -630,6 +630,8 @@ type runView struct {
 	// Continued is what an approve-contracts run's contract.continue did for
 	// the blocked run it named (J11.3).
 	Continued *contract.Continued `json:"continued,omitempty"`
+	// Milestone is a milestone run's issues, warnings and report (J3b).
+	Milestone *milestoneOutput `json:"milestone,omitempty"`
 }
 
 func (a *app) showRun(info runs.Info, dir string) (runView, error) {
@@ -660,7 +662,7 @@ func (a *app) showRun(info runs.Info, dir string) (runView, error) {
 	a.text("  snapshot: %d files, listed in %s", len(manifest.Files), dir+"/snapshot/"+runs.ManifestFile)
 	view := runView{Info: info, Pins: pins, Snapshot: manifest.Files}
 	out := outputOf(info)
-	view.Publication, view.Approved, view.Continued = out.publication, out.approved, out.continued
+	view.Publication, view.Approved, view.Continued, view.Milestone = out.publication, out.approved, out.continued, out.milestone
 	if home, err := a.home(); err == nil {
 		withProject(view.Publication, home, info.Project)
 	}

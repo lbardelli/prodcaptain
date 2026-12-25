@@ -28,6 +28,7 @@ var kinds = map[string]kind{
 	"feature-brief":       {rules: featureBrief},
 	"findings":            {rules: findings},
 	"handoff":             {rules: handoff},
+	"issue-report":        {rules: issueReport},
 	"journeys":            {rules: journeys},
 	"ledger":              {rules: ledger},
 	"onboarding-approval": {rules: onboardingApproval},
@@ -360,6 +361,17 @@ func planReview(c *checker, n node) {
 			c.fail(n.at("blockers"), "must name each Blocker when the verdict is blocked")
 		}
 	}
+}
+
+// issueReport is a milestone run's report on its issues (J3b.5): each issue
+// once, each with why, on one line.
+func issueReport(c *checker, n node) {
+	issues := n.at("issues").items()
+	for _, i := range issues {
+		c.integer(i.at("issue"), 1)
+		c.oneLine(i.at("why"), 1000)
+	}
+	c.distinct(issues, "issue")
 }
 
 func ledger(c *checker, n node) {

@@ -69,7 +69,9 @@ esac
 stub=%s
 printf '%%s\n' "$@" >> "$stub/launches"
 args=$(printf '%%s\n' "$@")
-run=$(ls -d .prodcaptain/runs/*/ | head -1)
+# The agents' folder of the run the prompt names: a milestone run has its
+# own beside its child's.
+run=.prodcaptain/runs/$(printf '%%s\n' "$args" | sed -n 's/^Run: //p' | head -1)/
 if printf '%%s\n' "$args" | grep -qx -- --json-schema; then
   case "$args" in
   *"Role: challenger"*)

@@ -393,13 +393,28 @@ export interface GateDoc {
   kind: 'contract' | 'reference';
   change: 'changed' | 'new' | 'unchanged';
   file: string;
-  open: 'diff' | 'file';
+  open: 'diff' | 'file' | 'none';
   base?: string;
-  /** Why a changed document opens without its diff. */
+  /** In a pull request's gate, its text as the merge would leave it. */
+  text?: string;
+  /** Why a changed document opens without its diff, or opens nothing. */
   note?: string;
   /** The journeys document's open questions, and what no journey covers. */
   open_questions?: string[];
   not_covered?: string[];
+}
+
+/** The pull request whose contract changes a gate approves (J3b.7). */
+export interface GatePR {
+  number: number;
+  url: string;
+  head: string;
+  /** The head its readiness approved, when it differs from head. */
+  ready_head?: string;
+  /** The commits added since ready_head. */
+  since?: string[];
+  /** The contract documents it deletes. */
+  deleted?: string[];
 }
 
 /** The contracts gate a run waits at (J8.9). */
@@ -410,6 +425,7 @@ export interface GateView {
   manifest_sha256: string;
   git_sha: string;
   base_git_sha?: string;
+  pr?: GatePR;
   documents: GateDoc[];
   approve?: Action;
   footer: string;
@@ -445,6 +461,8 @@ export interface RunView {
   gate?: GateView;
   /** An approve-contracts run: what it did for the blocked run it was started for (J11.3). */
   continued?: Continued;
+  /** A milestone run: its issues, warnings and report (J3b). */
+  milestone?: MilestoneOutput;
   /** The actions a completed onboarding hands off to, the main action's first. */
   next_actions?: NextAction[];
   /** A completed onboarding's contract documents as they are now, with the project that holds them. */
@@ -562,6 +580,31 @@ export interface ContractsView {
   source?: { id: string; worktree: string; repo?: string; base_branch?: string };
   /** Why the project that holds the contracts can't be read. */
   problem?: string;
+}
+
+/** A milestone run's output (J3b): each issue it picked and what became of it, its warnings, and its report. */
+export interface MilestoneOutput {
+  milestone: { number: number; title: string; url: string };
+  issues: MilestoneIssue[];
+  warnings: string[];
+  /** The report on each open issue, before the first started (J3b.5). */
+  report?: {
+    at: string;
+    issues: { issue: number; title: string; result: 'ready' | 'contract_approval' | 'unclear' | 'hidden_dependency'; why: string }[];
+    warning?: string;
+  };
+}
+
+/** One issue a milestone run picked: its state, its pull request, why, its saved changes and next action. */
+export interface MilestoneIssue {
+  issue: number;
+  title: string;
+  state: string;
+  child?: string;
+  pr?: { number: number; url: string };
+  reason?: string;
+  next?: string;
+  patch?: string;
 }
 
 /** What an approve-contracts run's contract.continue did for the run it was started for (J11.3). */

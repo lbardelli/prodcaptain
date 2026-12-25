@@ -1395,6 +1395,36 @@ describe('webview', function () {
       assert.equal(m.container.querySelector('.next-actions [data-next="save"] button') === null, true, 'no run to start');
     });
 
+    it("shows a milestone run's report and issues, and Approve and merge starts approve-contracts with the pull request (J3b)", () => {
+      const m = mount();
+      const envelope = fixture('status-completed');
+      const view = structuredClone(envelope.result as RunView);
+      view.workflow = 'deliver-milestone';
+      view.has_output = true;
+      view.milestone = {
+        milestone: { number: 6, title: 'M6', url: '' },
+        warnings: ['the Mac is on battery'],
+        report: { at: '2026-12-25T00:00:00Z', issues: [{ issue: 3, title: 'Edit the journeys', result: 'contract_approval', why: 'it edits J3' }] },
+        issues: [
+          { issue: 3, title: 'Edit the journeys', state: 'waiting_approval', pr: { number: 7, url: 'https://github.com/o/r/pull/7' }, reason: 'it changes docs/journeys.md', next: 'Approve and merge' },
+          { issue: 4, title: 'Fix the parser', state: 'set_aside', child: 'run-c4', reason: 'the child failed', patch: 'runs/run-c4/uncommitted.patch', next: 'fix it' },
+        ],
+      };
+      view.next_actions = [{ id: 'approve_merge_7', label: 'Approve and merge', workflow: 'approve-contracts', values: { pr: '7' }, why: '#3 Edit the journeys: it changes docs/journeys.md', url: 'https://github.com/o/r/pull/7' }];
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+      tab(m, 'Output');
+      const text = (sel: string) => m.container.querySelector(sel)?.textContent ?? '';
+      assert.equal(text('.milestone-warnings').includes('the Mac is on battery'), true, 'the warning shows');
+      assert.equal(text('.milestone-report [data-issue="3"]').includes('Will need a contract approval'), true, 'the report says it in plain words');
+      assert.equal(text('.milestone-issues [data-issue="3"]').includes('Waits for approval'), true);
+      assert.equal(text('.milestone-issues [data-issue="4"]').includes('runs/run-c4/uncommitted.patch'), true, 'the saved changes show');
+      click(m.container.querySelector('.milestone-issues [data-issue="4"] button')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'run', runId: 'run-c4' } });
+      assert.equal(text('.next-actions [data-next="approve_merge_7"] button.approve-merge'), 'Approve and merge');
+      click(m.container.querySelector('.next-actions [data-next="approve_merge_7"] button.approve-merge')!);
+      assert.deepEqual(actions(m), [{ type: 'action', argv: ['run', 'approve-contracts'], params: { pr: '7' } }], 'it starts the review of #7');
+    });
+
     it("lists a completed onboarding's contracts, and opens their setup where they are (#182)", () => {
       const m = mount();
       const envelope = fixture('status-completed');
@@ -1506,6 +1536,36 @@ describe('webview', function () {
       assert.equal(row.getAttribute('data-change'), 'changed');
       assert.equal(row.querySelector('.doc-note')?.textContent, note);
       assert.equal(row.querySelector('button.open-doc')?.textContent, 'Open');
+    });
+
+    it("names a pull request's gate, the commits added since the head readiness approved, and the documents it deletes, and opens nothing it can't read (J3b.7)", () => {
+      const envelope = fixture('status-approval');
+      const view = envelope.result as RunView;
+      const note = "Its text as the merge would leave it can't be read, or is too long to show: read it in the version you approve, below.";
+      view.gate!.documents = view.gate!.documents.map((d) => (d.path === 'docs/journeys.md' ? { ...d, file: '', open: 'none', note } : d));
+      view.gate!.pr = {
+        number: 7,
+        url: 'https://github.com/o/r/pull/7',
+        head: 'b'.repeat(40),
+        ready_head: 'a'.repeat(40),
+        since: ['bbbbbbb Edit the journeys again'],
+        deleted: ['docs/old.md'],
+      };
+      const m = mount();
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope });
+      const pr = m.container.querySelector('.gate-panel .gate-pr')!;
+      assert.equal(pr.querySelector('a')?.getAttribute('href'), 'https://github.com/o/r/pull/7');
+      assert.match(pr.textContent ?? '', new RegExp(`Pull request #7, at head ${'b'.repeat(40)}`));
+      assert.match(pr.querySelector('.gate-pr-since')?.textContent ?? '', new RegExp(`isn't the one its readiness approved, ${'a'.repeat(40)}`));
+      assert.deepEqual([...pr.querySelectorAll('.gate-pr-since li')].map((l) => l.textContent), ['bbbbbbb Edit the journeys again']);
+      assert.deepEqual([...pr.querySelectorAll('.gate-deleted [data-doc]')].map((d) => `${d.getAttribute('data-doc')} ${d.getAttribute('data-change')}`), ['docs/old.md deleted']);
+      const row = m.container.querySelector('.gate-docs [data-doc="docs/journeys.md"]')!;
+      assert.equal(row.querySelector('.doc-note')?.textContent, note);
+      assert.equal(row.querySelector('button.open-doc') === null, true, 'a document whose text it can\'t read has no Open');
+      // The head readiness approved: nothing about commits added since.
+      view.gate!.pr = { ...view.gate!.pr, ready_head: 'b'.repeat(40), since: undefined };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope });
+      assert.equal(m.container.querySelector('.gate-pr-since') === null, true, 'no line about another head');
     });
 
     it('answers a question with the option picked, or goes back or skips it', () => {

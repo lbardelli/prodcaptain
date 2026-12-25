@@ -1,0 +1,8 @@
+{
+  "issues": [
+    {"issue": 3, "result": "ready", "why": "Acceptance criteria name the screen and the text."},
+    {"issue": 4, "result": "contract_approval", "why": "It changes J3b.2 in docs/journeys.md."},
+    {"issue": 5, "result": "unclear", "why": "No acceptance criteria."},
+    {"issue": 6, "result": "hidden_dependency", "why": "It needs the setting #3 adds."}
+  ]
+}

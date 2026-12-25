@@ -208,6 +208,7 @@ input, select, textarea {
 .run-header .resume-with { flex-basis: 100%; border: 1px solid var(--pc-line); border-radius: var(--pc-radius-card); padding: var(--pc-space-4); }
 .this-step .step-actions { margin-top: var(--pc-space-4); }
 .doc-change-changed, .doc-change-new { color: var(--pc-accent); }
+.doc-change-deleted { color: var(--pc-danger); }
 .doc-change-unchanged { color: var(--pc-text-quiet); }
 .gate-diff { max-height: 40vh; overflow: auto; white-space: pre; }
 

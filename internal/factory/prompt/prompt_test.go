@@ -139,7 +139,11 @@ func TestPromptComposeWritesTheFactoryContract(t *testing.T) {
 		"\nDecision rules (never ask the operator a question or leave a decision to them):\n",
 		"record it as an assumption, and continue.\n",
 		"Record it as a follow-up.\n",
-		"An\nambiguous requirement is never a blocker: the decision rules settle it.",
+		"An ambiguous requirement is never a blocker: the decision rules\nsettle it.",
+		// ADR-020: the contract edit goes in the change, approved before
+		// it is merged; a contradiction or a SEC-<n> change still blocks.
+		"An edit of a contract document the\nwork needs, a new ADR included, is no blocker: make it in this change",
+		"work that contradicts a cited\ncontract or changes or drops a SEC-<n>",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the prompt lacks %q:\n%s", want, text)
@@ -147,6 +151,9 @@ func TestPromptComposeWritesTheFactoryContract(t *testing.T) {
 	}
 	if strings.Contains(text, "(ambiguous requirements,") {
 		t.Errorf("the implementer's blocked protocol still blocks on an ambiguity:\n%s", text)
+	}
+	if strings.Contains(text, "unapproved contract change") {
+		t.Errorf("the implementer's blocked protocol still blocks on a contract edit (ADR-020):\n%s", text)
 	}
 	if strings.Contains(text, "factory-cli") || strings.Contains(text, "/.factory/") {
 		t.Errorf("the prompt names the earlier factory's commands:\n%s", text)

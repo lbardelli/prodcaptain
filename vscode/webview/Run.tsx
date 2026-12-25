@@ -13,7 +13,7 @@ import { AskPanel, isAskPark } from './Ask';
 import { FormPanel, FormPark } from './Form';
 import { ConfirmDialog, contractsMain, GatedButton, NextStepBar, ParamsForm, Send, startThere, StatusPill, usePending } from './parts';
 import { AddCheckForm, ChecksPanel, isChecksPark } from './Checks';
-import type { Action, GateView, GraphNode, MainAction, Publication, PublishedIssue, RunContract, RunView } from './protocol';
+import type { Action, GatePR, GateView, GraphNode, MainAction, MilestoneOutput, Publication, PublishedIssue, RunContract, RunView } from './protocol';
 import type { Host } from './App';
 
 /** The tabs of the right-hand side, and Steps, which is a tab when the panel is narrow. */
@@ -661,6 +661,49 @@ function DocPending({ doc }: { doc: GateView['documents'][number] }) {
   );
 }
 
+/**
+ * The pull request whose contract changes the gate approves (J3b.7): the
+ * head it would merge, the commits added since the head its readiness
+ * approved when that differs, and each document it deletes.
+ */
+function GatePullRequest({ pr }: { pr: GatePR }) {
+  const moved = !!pr.ready_head && pr.ready_head !== pr.head;
+  return (
+    <div className="gate-pr">
+      <p>
+        <a href={pr.url}>Pull request #{pr.number}</a>, at head <code>{pr.head}</code>
+      </p>
+      {moved ? (
+        <div className="gate-pr-since">
+          <p>
+            This head isn't the one its readiness approved, <code>{pr.ready_head}</code>. Commits added since:
+          </p>
+          <ul className="bullets">
+            {(pr.since ?? []).map((c, i) => (
+              <li key={i}>
+                <code>{c}</code>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {pr.deleted && pr.deleted.length > 0 ? (
+        <>
+          <h4>Deleted documents</h4>
+          <ul className="gate-docs gate-deleted">
+            {pr.deleted.map((p) => (
+              <li key={p} data-doc={p} data-change="deleted">
+                <span className="quiet mono">{p}</span>
+                <span className="doc-change-deleted">Deleted</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 function GatePanel(props: { runId: string; gate: GateView; main?: MainAction; pending: boolean; send: Send; host?: Host; diff?: string }) {
   const { gate, host } = props;
   const contracts = gate.documents.filter((d) => d.kind === 'contract');
@@ -678,7 +721,7 @@ function GatePanel(props: { runId: string; gate: GateView; main?: MainAction; pe
                 {d.note ? <span className="doc-note quiet">{d.note}</span> : null}
               </div>
               <span className={`doc-change-${d.change}`}>{CHANGES[d.change] ?? d.change}</span>
-              {host ? (
+              {host && d.open !== 'none' ? (
                 <button className="open-doc" data-open={d.open} onClick={() => host.openDoc(props.runId, d.path)}>
                   {d.open === 'diff' ? 'Open diff' : 'Open'}
                 </button>
@@ -693,6 +736,7 @@ function GatePanel(props: { runId: string; gate: GateView; main?: MainAction; pe
     <section className="gate-panel" aria-label={gate.title}>
       <h3>{gate.title}</h3>
       <p>{gate.line}</p>
+      {gate.pr ? <GatePullRequest pr={gate.pr} /> : null}
       {list('Contract documents', contracts)}
       {list('For reference', references)}
       <details className="gate-version">
@@ -723,10 +767,10 @@ const ENDED = ['completed', 'abandoned'];
  * can still produce some.
  */
 function Output({ view, host, send, onAddCheck }: { view: RunView; host: Host; send: Send; onAddCheck: (m: MainAction) => void }) {
-  const { summary, next_actions: next, contracts, publication, approved, continued } = view;
+  const { summary, next_actions: next, contracts, publication, approved, continued, milestone } = view;
   const { handoff, answer, pr } = summary ?? {};
   const navigate = host.navigate;
-  const has = view.has_output ?? !!(handoff || answer || pr || next?.length || contracts || publication || approved || continued);
+  const has = view.has_output ?? !!(handoff || answer || pr || next?.length || contracts || publication || approved || continued || milestone);
   if (!has) {
     return ENDED.includes(view.display_status) ? (
       <p className="quiet run-output-empty">This run produced no output.</p>
@@ -783,6 +827,7 @@ function Output({ view, host, send, onAddCheck }: { view: RunView; host: Host; s
         </p>
       ) : null}
       {contracts ? <RunContracts contracts={contracts} /> : null}
+      {milestone ? <Milestone milestone={milestone} navigate={navigate} /> : null}
       {next?.length ? (
         <>
           <h3>Next actions</h3>
@@ -800,6 +845,11 @@ function Output({ view, host, send, onAddCheck }: { view: RunView; host: Host; s
                   </button>
                 ) : a.worktree ? (
                   <button onClick={() => host.openProject(a.worktree!, startThere(a.workflow, a.values))}>Open project {a.project}</button>
+                ) : a.workflow === 'approve-contracts' && a.values.pr ? (
+                  // Approve and merge (J3b.7): the run's gate shows the pull request's contract changes.
+                  <button className="approve-merge" onClick={() => send(['run', 'approve-contracts'], a.values)}>
+                    {a.label}
+                  </button>
                 ) : a.workflow === 'save-contracts' ? (
                   // Hidden from Start a run: one confirmation opens the pull request (issue 191).
                   <button onClick={() => send(['run', 'save-contracts'], a.values)}>{a.label}</button>
@@ -819,6 +869,95 @@ function Output({ view, host, send, onAddCheck }: { view: RunView; host: Host; s
         </>
       ) : null}
     </section>
+  );
+}
+
+/** A milestone issue's states in plain words (J3b). */
+const MILESTONE_STATES: Record<string, string> = {
+  delivering: 'Delivering',
+  ready: 'Ready to merge',
+  merged: 'Merged',
+  skipped: 'Skipped',
+  set_aside: 'Set aside',
+  waiting_approval: 'Waits for approval',
+};
+
+/** The report's results in plain words (J3b.5). */
+const REPORT_RESULTS: Record<string, string> = {
+  ready: 'Ready',
+  contract_approval: 'Will need a contract approval',
+  unclear: 'Unclear',
+  hidden_dependency: 'Seems to depend on another issue',
+};
+
+/**
+ * A milestone run's output (J3b): what it warns of, its report on each open
+ * issue, and each issue it picked, with its state, pull request, reason,
+ * saved changes and next action.
+ */
+function Milestone({ milestone, navigate }: { milestone: MilestoneOutput; navigate: Host['navigate'] }) {
+  const { report, issues, warnings } = milestone;
+  return (
+    <>
+      {warnings.length > 0 ? (
+        <ul className="milestone-warnings">
+          {warnings.map((w, i) => (
+            <li key={i} className="warning">
+              {w}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {report ? (
+        <>
+          <h3>Report on the issues</h3>
+          {report.warning ? <p className="quiet report-warning">No report: {report.warning}</p> : null}
+          <ul className="milestone-report">
+            {report.issues.map((i) => (
+              <li key={i.issue} data-issue={i.issue} data-result={i.result}>
+                <span className="row-main">
+                  <strong>
+                    #{i.issue} {i.title}
+                  </strong>
+                  <span className="pill">{REPORT_RESULTS[i.result] ?? i.result}</span>
+                  <span className="quiet">{i.why}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {issues.length > 0 ? (
+        <>
+          <h3>Issues</h3>
+          <ul className="milestone-issues">
+            {issues.map((i) => (
+              <li key={i.issue} data-issue={i.issue} data-state={i.state}>
+                <span className="row-main">
+                  <strong>
+                    #{i.issue} {i.title}
+                  </strong>
+                  <span className="pill">{MILESTONE_STATES[i.state] ?? i.state}</span>
+                  {i.reason ? <span className="quiet">{i.reason}</span> : null}
+                  {i.patch ? (
+                    <span className="quiet">
+                      Uncommitted changes: <code>{i.patch}</code>
+                    </span>
+                  ) : null}
+                  {i.next ? (
+                    <span className="quiet">
+                      Next: <code>{i.next}</code>
+                    </span>
+                  ) : null}
+                </span>
+                {i.pr ? <a href={i.pr.url}>Pull request #{i.pr.number}</a> : null}
+                {i.child ? <button onClick={() => navigate({ screen: 'run', runId: i.child })}>Open run</button> : null}
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+    </>
   );
 }
 

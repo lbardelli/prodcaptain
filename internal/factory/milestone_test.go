@@ -32,6 +32,10 @@ func newMilestoneDelivery(t *testing.T) delivery {
 	  {"number": 7, "title": "Add a thing", "body": "Make a.txt say fixed.", "html_url": "https://github.com/o/r/issues/7", "state": "open", "labels": []},
 	  {"number": 8, "title": "Verify release readiness", "body": "", "html_url": "https://github.com/o/r/issues/8", "state": "open", "labels": [{"name": "release"}]}]`))
 	d.gh.On(t, "api --include repos/o/r/issues/7", ok(`{"number": 7, "state": "open"}`))
+	// No pull request from an earlier run is open.
+	d.gh.On(t, "api --include --paginate repos/o/r/pulls?state=open&per_page=100", ok(`[]`))
+	// The report's read-only drafter (J3b.5).
+	write(t, filepath.Join(d.stub, "drafter.json"), `{"issues": [{"issue": 7, "result": "ready", "why": "It names the file and the text."}, {"issue": 8, "result": "unclear", "why": "No acceptance criteria."}]}`, 0o644)
 	return d
 }
 
@@ -66,6 +70,15 @@ func (d delivery) deliveredItem(t *testing.T, r result, state string) milestone.
 	}
 	if got := d.recorded(t, "phases"); got != "implement\nrepair\nremediate\n" {
 		t.Errorf("agent phases = %q, want one delivery's", got)
+	}
+	// J3b.5: before the first issue, the read-only drafter reported on both
+	// open issues, the release issue included.
+	report, ok, err := milestone.ReadReport(r.Dir)
+	if err != nil || !ok || report.Warning != "" || len(report.Issues) != 2 || report.Issues[0].Issue != 7 || report.Issues[1].Result != "unclear" {
+		t.Errorf("report = %+v (%v, %v), want #7 ready and #8 unclear", report, ok, err)
+	}
+	if launches := d.recorded(t, "launches"); !strings.Contains(launches, "Skill: milestone-report") || strings.Index(launches, "Skill: milestone-report") > strings.Index(launches, "Skill: develop-gh") {
+		t.Errorf("the report's drafter did not run before the first issue:\n%s", launches)
 	}
 	if owner := d.claimedBy(t); owner != "" {
 		t.Errorf("the completed run left the worktree claimed by %s", owner)

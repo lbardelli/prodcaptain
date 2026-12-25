@@ -55,8 +55,9 @@ func emitStepEnd(ctx *model.ExecutionContext, prefix string, startTime time.Time
 	}
 	data["outcome"] = outcome
 	addStepFailureAuditData(ctx, step, outcome, data)
-	// A quota failure is never a warning: it stops the run (ADR-008).
-	if step != nil && step.WarnOnFailure && (outcome == string(OutcomeFailed) || outcome == string(OutcomeExhausted)) && ctx.StepFailure.Kind != model.FailureQuota {
+	// A quota failure is never a warning: it stops the run (ADR-008), unless
+	// the step has warn_on_quota (ADR-021).
+	if step != nil && step.WarnOnFailure && (outcome == string(OutcomeFailed) || outcome == string(OutcomeExhausted)) && (ctx.StepFailure.Kind != model.FailureQuota || step.WarnOnQuota) {
 		data["status"] = "warning"
 		ctx.WarningOrigins.Add(prefix)
 	}

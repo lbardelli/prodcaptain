@@ -56,6 +56,26 @@ func TestBuiltinStepOK(t *testing.T) {
 	}
 }
 
+// A built-in's capture field that is empty compares equal to "" in a later
+// step's skip_if, and one that isn't doesn't: approve-contracts skips its
+// gate on an empty manifest (R4-1).
+func TestBuiltinEmptyCaptureSkips(t *testing.T) {
+	for _, tc := range []struct {
+		class string
+		skip  bool
+	}{{"", true}, {"x", false}} {
+		ctx := makeCtx()
+		step := builtinStep(map[string]string{"class": tc.class})
+		if outcome, err := DispatchStep(&step, ctx, &mockRunner{}, &mockGlob{}, &mockLogger{}); err != nil || outcome != OutcomeSuccess {
+			t.Fatalf("DispatchStep() = (%q, %v), want success", outcome, err)
+		}
+		skip, err := ShouldSkipStep(`{{out.class}} == ""`, ctx, "next")
+		if err != nil || skip != tc.skip {
+			t.Errorf("class %q: skip = %v, %v; want %v", tc.class, skip, err, tc.skip)
+		}
+	}
+}
+
 func TestBuiltinStepFailed(t *testing.T) {
 	ctx := makeCtx()
 	step := builtinStep(map[string]string{"status": "failed", "class": "x"})

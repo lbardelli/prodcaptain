@@ -12,6 +12,7 @@ import (
 	"prodcaptain"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/inception"
+	"prodcaptain/internal/factory/milestone"
 	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/runs"
 )
@@ -313,5 +314,60 @@ func TestStatusShowsContinuedRun(t *testing.T) {
 	}
 	if err := json.Unmarshal(data, &back); err != nil || back.Continued == nil || back.Continued.Line != line {
 		t.Errorf("--json continued %+v (%v); want its line", back.Continued, err)
+	}
+}
+
+// J3b: a milestone run's issues, with each one's state, reason, saved
+// changes and next action, its warnings and its report are in status and
+// its --json; each pull request that waits for approval has Approve and
+// merge as a next action, which starts approve-contracts with its pr=.
+func TestStatusShowsMilestone(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		milestone.LedgerFile: `{"v": 1, "repo": "o/r", "milestone": {"number": 6, "title": "M6", "url": ""}, "waiting": [], "set_aside_in_a_row": 1,
+			"warnings": ["the Mac is on battery"],
+			"items": [
+				{"issue": 3, "title": "Edit the journeys", "state": "waiting_approval", "pr": {"number": 7, "url": "https://github.com/o/r/pull/7"}, "reason": "it changes docs/journeys.md", "next": "Approve and merge: ` + "`prodcaptain run approve-contracts pr=7`" + `", "quota_waits": 0, "resumed": 0},
+				{"issue": 4, "title": "Fix the parser", "state": "set_aside", "reason": "the child failed", "patch": "runs/c4/uncommitted.patch", "next": "fix it", "quota_waits": 0, "resumed": 0}]}`,
+		milestone.ReportFile: `{"v": 1, "at": "2026-12-25T00:00:00Z", "milestone": {"number": 6, "title": "M6", "url": ""},
+			"issues": [{"issue": 3, "title": "Edit the journeys", "result": "contract_approval", "why": "it edits J3"}]}`,
+	})
+	info := runs.Info{Run: runs.Run{ID: "m1", Workflow: milestone.Workflow}, Status: runs.Completed, Dir: dir}
+	o := outputOf(info)
+	if o.milestone == nil || len(o.milestone.Issues) != 2 || o.milestone.Report == nil {
+		t.Fatalf("milestone %+v; want both issues and the report", o.milestone)
+	}
+	view := runView{Info: info, Milestone: o.milestone}
+	var out strings.Builder
+	(&app{out: &out}).printOutput(view)
+	for _, want := range []string{
+		"warning: the Mac is on battery",
+		"report #3 Edit the journeys: will need a contract approval. it edits J3",
+		"issue #3 Edit the journeys: waits for approval, pull request #7 https://github.com/o/r/pull/7",
+		"next: Approve and merge: `prodcaptain run approve-contracts pr=7`",
+		"issue #4 Fix the parser: set aside",
+		"uncommitted changes: runs/c4/uncommitted.patch",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("status lacks %q:\n%s", want, out.String())
+		}
+	}
+	next := runNext(info)
+	if len(next) != 1 || next[0].Label != "Approve and merge" || next[0].Workflow != approveContracts || next[0].Values["pr"] != "7" || next[0].command() != "prodcaptain run approve-contracts pr=7" {
+		t.Errorf("next %+v; want Approve and merge of #7 only", next)
+	}
+	if f := (runFacts{next: next}).withOutput(o); !f.hasOutput() {
+		t.Error("a milestone run with issues has no output")
+	}
+	data, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back struct {
+		Milestone *milestoneOutput `json:"milestone"`
+	}
+	if err := json.Unmarshal(data, &back); err != nil || back.Milestone == nil || back.Milestone.Report == nil || back.Milestone.Issues[1].Patch == "" {
+		t.Errorf("--json milestone %+v (%v); want its issues and report", back.Milestone, err)
 	}
 }

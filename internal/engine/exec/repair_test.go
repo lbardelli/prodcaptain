@@ -598,3 +598,45 @@ func retryOtherFailureInsideGroup(t *testing.T, first string) {
 		t.Fatalf("repair frame = %+v, want closed after the check passed", ctx.RepairFrame)
 	}
 }
+
+// A quota failure is a warning only on a step with warn_on_quota as well as
+// warn_on_failure: the scope goes on past it (ADR-021). Without
+// warn_on_quota it stops the scope, warn_on_failure or not (ADR-008).
+func TestWarnOnQuota(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		onQuota  bool
+		want     StepOutcome
+		wantRuns int
+	}{
+		{"warn_on_quota", true, OutcomeSuccess, 2},
+		{"warn_on_failure alone", false, OutcomeFailed, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			useQuotaClaudeAdapter(t)
+			report := model.Step{ID: "report", Mode: model.ModeAutonomous, Prompt: "report", Session: model.SessionNew, WarnOnFailure: true, WarnOnQuota: tt.onQuota}
+			next := model.Step{ID: "next", Mode: model.ModeAutonomous, Prompt: "next", Session: model.SessionNew}
+			group := model.Step{ID: "group", Session: model.SessionNew, Steps: []model.Step{report, next}}
+			runner := &mockRunner{results: []ProcessResult{
+				{Started: true, ExitCode: 1, Stdout: "usage limit"},
+				{ExitCode: 0, Stdout: claudeUsageOutput("next", 0)},
+			}}
+			ctx := makeCtx()
+			ctx.SessionDir = t.TempDir()
+			if err := os.WriteFile(filepath.Join(ctx.SessionDir, "events.jsonl"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			outcome, err := DispatchStep(&group, ctx, runner, &mockGlob{}, &mockLogger{})
+			if err != nil {
+				t.Fatalf("dispatch error: %v", err)
+			}
+			if outcome != tt.want || len(runner.calls) != tt.wantRuns {
+				t.Fatalf("outcome = %q after %d process runs, want %q after %d", outcome, len(runner.calls), tt.want, tt.wantRuns)
+			}
+		})
+	}
+	bad := model.Step{ID: "report", Agent: "drafter", Mode: model.ModeAutonomous, Prompt: "report", Session: model.SessionNew, WarnOnQuota: true}
+	if err := bad.Validate(nil); err == nil || !strings.Contains(err.Error(), "warn_on_failure") {
+		t.Errorf("validate warn_on_quota without warn_on_failure = %v, want refused", err)
+	}
+}

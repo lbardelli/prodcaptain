@@ -61,9 +61,11 @@ interface GateDoc {
   path: string;
   name: string;
   file: string;
-  open: 'diff' | 'file';
+  open: 'diff' | 'file' | 'none';
   /** The document's text at the manifest's base commit: '' for a new one; absent when Go can't read it. */
   base?: string;
+  /** In a pull request's gate, its text as the merge would leave it, shown read-only in place of file. */
+  text?: string;
 }
 
 /** What activate returns: the shim's parts, for the integration tests. */
@@ -531,23 +533,35 @@ class Shim implements Api {
    * Opens a document the contracts gate of the run lists, as `status
    * --graph` gives it now: a changed or new document in the diff editor,
    * against its text at the manifest's base commit; any other in the editor.
-   * A path the gate doesn't list is refused, and so is a diff without the
-   * base text, which would show the whole document as new.
+   * In a pull request's gate, the right side is its text as the merge would
+   * leave it, read-only, never the worktree's file. A path the gate doesn't
+   * list is refused, and so is a diff without the base text, which would
+   * show the whole document as new, and a document that opens nothing.
    */
   async openDoc(runId: string, path: string): Promise<'diff' | 'file'> {
     const doc = await this.gateDoc(runId, path);
-    const file = vscode.Uri.file(doc.file);
+    if (doc.open === 'none') {
+      throw new Refusal(`the gate of run ${runId} has no text of ${path} to open`);
+    }
+    const right = typeof doc.text === 'string' ? this.keep(runId, doc.path, 'merge', doc.text) : vscode.Uri.file(doc.file);
     if (doc.open !== 'diff') {
-      await vscode.window.showTextDocument(file, { preview: true });
+      await vscode.window.showTextDocument(right, { preview: true });
       return 'file';
     }
-    const base = vscode.Uri.from({ scheme: BASE_SCHEME, path: `/${doc.path}`, query: `run=${runId}&n=${++this.baseCount}` });
-    this.bases.set(base.toString(), doc.base as string); // gateDoc refuses a diff without it
+    const base = this.keep(runId, doc.path, 'base', doc.base as string); // gateDoc refuses a diff without it
+    await vscode.commands.executeCommand('vscode.diff', base, right, `${doc.name}: base ↔ this version`, { preview: true });
+    return 'diff';
+  }
+
+  /** A read-only document of the run's gate, with the text kept for the provider. */
+  private keep(runId: string, path: string, side: 'base' | 'merge', text: string): vscode.Uri {
+    const which = side === 'merge' ? '&side=merge' : '';
+    const uri = vscode.Uri.from({ scheme: BASE_SCHEME, path: `/${path}`, query: `run=${runId}${which}&n=${++this.baseCount}` });
+    this.bases.set(uri.toString(), text);
     while (this.bases.size > 50) {
       this.bases.delete(this.bases.keys().next().value as string);
     }
-    await vscode.commands.executeCommand('vscode.diff', base, file, `${doc.name}: base ↔ this version`, { preview: true });
-    return 'diff';
+    return uri;
   }
 
   /**
@@ -562,7 +576,8 @@ class Shim implements Api {
     }
     const docs = (env.result as { gate?: { documents?: GateDoc[] } } | undefined)?.gate?.documents ?? [];
     const doc = docs.find((d) => d.path === path);
-    if (!doc || typeof doc.file !== 'string' || !isAbsolute(doc.file)) {
+    // A document that opens nothing has neither a file nor text: openDoc says so.
+    if (!doc || (doc.open !== 'none' && typeof doc.text !== 'string' && (typeof doc.file !== 'string' || !isAbsolute(doc.file)))) {
       throw new Refusal(`the gate of run ${runId} lists no document ${path}`);
     }
     if (doc.open === 'diff' && typeof doc.base !== 'string') {
@@ -572,9 +587,10 @@ class Shim implements Api {
   }
 
   /**
-   * The base text a gate diff's left side shows: the one openDoc kept, or,
-   * once dropped or after a window reload, read again from the run's gate.
-   * A document the gate gives no base text for is refused, never shown empty.
+   * The base text a gate diff's left side shows, or a pull request's merge
+   * text its right side shows: the one openDoc kept, or, once dropped or
+   * after a window reload, read again from the run's gate. A document the
+   * gate gives no such text for is refused, never shown empty.
    */
   async baseText(uri: vscode.Uri): Promise<string> {
     const kept = this.bases.get(uri.toString());
@@ -587,6 +603,12 @@ class Shim implements Api {
       throw new Refusal(`${uri.toString()} names no run`);
     }
     const doc = await this.gateDoc(runId, path);
+    if (new URLSearchParams(uri.query).get('side') === 'merge') {
+      if (typeof doc.text !== 'string') {
+        throw new Refusal(`the gate of run ${runId} gives no merge text for ${path}`);
+      }
+      return doc.text;
+    }
     if (doc.open !== 'diff' || typeof doc.base !== 'string') {
       throw new Refusal(`the gate of run ${runId} gives no base text for ${path} to diff against`);
     }
