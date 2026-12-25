@@ -1,0 +1,113 @@
+name: audit-tests
+description: >-
+  Audit the project's tests (J10), from the timing reports the run names. It
+  needs a reports input: timing reports, or folders of them, separated by
+  commas, in the worktree or absolute. ProdCaptain first creates the run's
+  label (test-audit by default) where github.repo lacks it, only adding.
+  It ranks the reports as prodcaptain audit-tests rank does, and a read-only
+  drafter, which may read the worktree but neither write nor read a
+  credential, reviews the top-ranked candidates with the audit-tests skill;
+  with no candidate, there is no review. ProdCaptain merges the review into the
+  report, which must pass schemas/test-audit.json, and a refused review is
+  reviewed again by a resume. It then opens one issue per actionable
+  finding in github.repo, as prodcaptain audit-tests publish does, with the
+  label: an open issue found by the finding's test-audit-key marker is
+  updated, or left alone when it already says the same, never opened again.
+  The run's summary shows the report. It edits no file of the worktree, so
+  it takes no claim and runs beside a run that edits files.
+# Checked by run start from doctor's registry, before the run has a folder.
+prerequisites: [platform, tool.gh, profiles]
+params:
+  # Timing reports, or folders of them, separated by commas: in the
+  # worktree, or absolute paths.
+  - name: reports
+  # The label every test-audit issue carries.
+  - name: label
+    required: false
+    default: test-audit
+
+# Only built-ins write to GitHub: publish.structure (only adding the label)
+# and publish.issues. The drafter only reads, and answers with one JSON
+# document.
+steps:
+  # It edits no file of the worktree, so it takes no claim: the publish lock
+  # keeps publications of the project one at a time.
+  - id: preflight
+    builtin: preflight.run
+    with:
+      class: read-only
+      roles: drafter
+      checks: gh.auth
+
+  - id: pins
+    builtin: pin.verify
+
+  # Before the review, the label is created where github.repo lacks it: a
+  # refused write stops here, before any agent runs.
+  - id: structure
+    builtin: publish.structure
+    with:
+      kind: test-audit
+      label: "{{label}}"
+
+  # prodcaptain audit-tests rank, into the draft the review reads.
+  - id: rank
+    builtin: publish.prefetch
+    with:
+      kind: test-audit
+      reports: "{{reports}}"
+    capture: ranked
+
+  - id: prompt
+    skip_if: "{{ranked.candidates}} == 0"
+    builtin: prompt.compose
+    with:
+      skill: audit-tests
+      role: drafter
+      class: read-only
+      schema: test-audit-review
+      answer: test-audit-review.json
+      inputs: "{{ranked.input}}"
+      note: >-
+        Review the first {{ranked.candidates}} candidates of the ranked
+        draft in the inputs, in rank order, by the skill's Review criteria,
+        and answer with one schemas/test-audit-review.json document: the
+        keys you inspected, and one finding for each. Quote timing evidence
+        from the draft only. When {{ranked.refusal}} exists in the
+        worktree, ProdCaptain refused this run's last review for the problems
+        it lists: read it, and review so that none of them recurs.
+    capture: auditp
+
+  # J10.2: the audit-tests role, read-only.
+  - id: audit
+    skip_if: "{{ranked.candidates}} == 0"
+    agent: drafter
+    mode: autonomous
+    autonomous_backend: headless
+    session: new
+    prompt: "{{auditp.prompt}}"
+    read_only:
+      schema: "{{auditp.schema}}"
+      answer: "{{auditp.answer}}"
+
+  # prodcaptain audit-tests merge and render. A refusal's next action is a
+  # resume from the review step, which reviews again, told why.
+  - id: merge
+    builtin: publish.validate
+    with:
+      kind: test-audit
+      drafter: audit
+
+  # prodcaptain audit-tests publish: one issue per actionable finding, found
+  # again by its test-audit-key marker.
+  - id: issues
+    builtin: publish.issues
+    with:
+      kind: test-audit
+      label: "{{label}}"
+
+  # J10.3: the summary shows the report.
+  - id: summary
+    builtin: review.summary
+    with:
+      answer: test-audit.json

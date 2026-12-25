@@ -86,11 +86,16 @@ func githubFile(repo string) string {
 // inputs as prompt.compose takes them; plan_sha256 for a plan; and for doc
 // triage, source_path and source_sha256, the drafts' source: the GitHub
 // state of the profile's first repository, as the drafter reads it, and
-// max_items, the most items doc_triage_max_items lets the drafts hold.
+// max_items, the most items doc_triage_max_items lets the drafts hold. The
+// test audit's (kind test-audit) reads no GitHub state: it ranks the timing
+// reports (prefetchTestAudit).
 func (p *publication) prefetch(ctx context.Context) (steps.Result, error) {
 	kind, err := p.kind()
 	if err != nil {
 		return steps.Result{}, err
+	}
+	if kind == KindTestAudit {
+		return p.prefetchTestAudit(ctx)
 	}
 	repos := p.github.repos()
 	if len(repos) == 0 {

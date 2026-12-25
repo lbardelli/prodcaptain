@@ -82,6 +82,9 @@ const (
 	KindPlan         = "plan"
 	KindFeatureBrief = "feature-brief"
 	KindDocs         = "docs"
+	// KindTestAudit is the test audit's publication (J10): a ranked report
+	// and its review, not drafts (testaudit.go).
+	KindTestAudit = "test-audit"
 )
 
 // ReleaseLabel is the label of a plan's release-readiness issue (OldFactory #128).
@@ -369,10 +372,10 @@ func (p *publication) kind() (string, error) {
 	switch k := p.in.With["kind"]; k {
 	case "", KindPlan:
 		return KindPlan, nil
-	case KindFeatureBrief, KindDocs:
+	case KindFeatureBrief, KindDocs, KindTestAudit:
 		return k, nil
 	default:
-		return "", fmt.Errorf("with.kind %q must be %s, %s or %s", k, KindPlan, KindFeatureBrief, KindDocs)
+		return "", fmt.Errorf("with.kind %q must be %s, %s, %s or %s", k, KindPlan, KindFeatureBrief, KindDocs, KindTestAudit)
 	}
 }
 

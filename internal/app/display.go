@@ -916,6 +916,7 @@ var workflowTitles = map[string][2]string{
 	"approve-contracts": {"Approve contract documents", "Approves chosen contract documents at the contracts gate, from the Journeys or Contracts screen or for a blocked run."},
 	"save-contracts":    {"Save the contracts", "Opens one pull request with the files a setup run wrote, the contracts approved at its gate among them."},
 	"doc-triage":        {"Doc triage", "Finds stale documentation, with evidence, and opens one docs issue for each finding. It runs only when you start it."},
+	"audit-tests":       {"Audit tests", "Ranks the slowest tests from the project's timing reports, has the top ones reviewed, and opens one issue for each actionable finding."},
 	"run-skill":         {"Run one skill", "Runs one skill with the project's context."},
 	"project-inception": {"New project", "Sets up a project with nothing built yet: its brief, design and contracts, then its first backlog."},
 	"onboard-project":   {"Onboard existing project", "Brings in a GitHub project that has software, history or a backlog, and hands it off to one goal or issue."},

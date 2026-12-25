@@ -1,13 +1,13 @@
 ---
 name: audit-tests
 description: Audit a project's test suite for slow tests, runtime regressions, suite growth, duplicate coverage, costly setup and fixture complexity, from timing reports or a bounded test run. Returns a report with ranked candidates and concrete, behavior-preserving simplifications. Use when asked to review test performance or test maintenance.
-version: 1.1.0
+version: 1.2.0
 capabilities: [read-repo]
 ---
 
 # Audit Tests
 
-Find what makes the test suite slow and say how to make it cheaper without losing coverage, cheapest change first: a runner setting before a code change, a code change before a refactor. The ranking is deterministic (`prodcaptain audit-tests`). You only review the few top-ranked candidates. Every entry point uses the same inputs, criteria and report: an interactive launch and a scheduled job.
+Find what makes the test suite slow and say how to make it cheaper without losing coverage, cheapest change first: a runner setting before a code change, a code change before a refactor. The ranking is deterministic (`prodcaptain audit-tests`). You only review the few top-ranked candidates. Every entry point uses the same inputs, criteria and report: an interactive launch, a scheduled job and the factory's `audit-tests` workflow.
 
 ## Usage
 
@@ -64,11 +64,15 @@ When the prompt names a draft report and says `SCHEDULED AUDIT`, it overrides th
 - Your final message is only the review JSON object, `{"inspected": [...], "findings": [...]}`.
 - The job ranks, runs any bounded run, merges, renders, and publishes the report, plus one issue per actionable finding by stable key (`prodcaptain audit-tests publish`).
 
-## Factory run-skill
+## Factory Mode
 
-The factory's generic `run-skill` workflow can't run this audit yet. Its read-only step has no shell, so `prodcaptain audit-tests` can't rank, merge or render, and it returns a delivery handoff, not this report. A factory audit needs its own workflow, with the deterministic steps around a read-only review. Until then, launch the installed skill directly with `/audit-tests` in the project.
+When a `FACTORY CONTRACT` block is present, ProdCaptain's `audit-tests` workflow runs the deterministic steps itself, as the `prodcaptain audit-tests` commands do, and it overrides the Workflow:
 
-The dedicated Factory workflow planned in the factory's issue #79 will run the same `prodcaptain audit-tests` commands for ranking, merge, and rendering across Factory, interactive, and scheduled runs. This preserves report behavior across entry points. The current usage instructions apply until that workflow ships.
+- ProdCaptain ranks the timing reports the run names (`prodcaptain audit-tests rank`) before you start. The ranked draft is the input the contract block's manifest names.
+- Do only step 3 on that draft, with read-only tools: inspect the first candidates in rank order, as many as the contract block's note says. Run no command, and write and change no file. Never run a bounded run: an audit with insufficient evidence ranks the slow tests it has.
+- Answer with one JSON document per `schemas/test-audit-review.json`, the answer the contract block names: `{"inspected": [<keys>], "findings": [...]}`, one finding for each inspected key, as the Review criteria say.
+- ProdCaptain merges the answer into the report (`prodcaptain audit-tests merge`), which must pass `schemas/test-audit.json`, renders it, and opens or updates one issue per actionable finding by its stable key (`prodcaptain audit-tests publish`). A refused answer is reviewed again, told why.
+- Ask nothing.
 
 ## Output Format
 

@@ -52,6 +52,8 @@ var (
 		"summary",
 		"test-audit",
 		"test-audit.no-evidence",
+		"test-audit-review",
+		"test-audit-review.not-actionable",
 		"verification",
 	}
 
@@ -149,6 +151,10 @@ var (
 		"test-audit.beyond-limit":                         "$.review.inspected[2]",
 		"test-audit.finding-not-inspected":                "$.findings[0].key",
 		"test-audit.findings-without-review":              "$.findings",
+		"test-audit-review.actionable-no-effort":          "$.findings[0].effort",
+		"test-audit-review.duplicate-inspected":           "$.inspected[1]",
+		"test-audit-review.extra-key":                     "$.candidates",
+		"test-audit-review.finding-not-inspected":         "$.findings[0].key",
 		"verification.needs-human":                        "$.needs_human",
 		"verification.verdict":                            "$.results[0].verdict",
 	}
