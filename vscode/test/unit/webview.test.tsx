@@ -1754,6 +1754,14 @@ describe('webview', function () {
       assert.equal(p.container.querySelector('.add-check-form') === null, true);
       deliver({ type: 'snapshot', route, envelope: envelope2, navigation: 2 });
       assert.equal(field(p, '.add-check-form', 0, 'check-id').value, 'unit');
+      // Cancelled, then the hidden panel reloads with its state: the same
+      // navigation leaves the form closed, and a new one opens it (R3-2).
+      click(p.container.querySelector('.add-check-form button.keep')!);
+      const reloaded = mount('panel', p.states.at(-1));
+      deliver({ type: 'snapshot', route, envelope: envelope2, navigation: 2 });
+      assert.equal(reloaded.container.querySelector('.add-check-form') === null, true);
+      deliver({ type: 'snapshot', route, envelope: envelope2, navigation: 3 });
+      assert.equal(field(reloaded, '.add-check-form', 0, 'check-id').value, 'unit');
     });
 
     it("shows Add a check beside the review on Home's row of a run blocked on both (R1-4)", () => {

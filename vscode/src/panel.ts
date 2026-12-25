@@ -114,9 +114,10 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
   private snapshots = 0;
   /**
    * Counts the navigations: a route that opens a form (issue 198) opens it
-   * once per navigation, never again on a refresh of the same one.
+   * once per navigation, never again on a refresh or a reload of the same
+   * one. It starts from the clock, so no number recurs after a restart.
    */
-  private navigations = 0;
+  private navigations = Date.now();
   /** The number of the snapshot request whose answer was posted last. */
   private postedRequest = 0;
   /** How many snapshot requests have had their answer, posted or not. */
@@ -186,7 +187,9 @@ export class PanelManager implements vscode.WebviewPanelSerializer<{ route?: unk
   /** The serializer: restores the panel VS Code reopens with the window. */
   async deserializeWebviewPanel(panel: vscode.WebviewPanel, state: { route?: unknown } | undefined): Promise<void> {
     try {
-      this.route = parseRoute(state?.route);
+      // A restored panel shows its screen, not a form it opened before.
+      const { form: _form, ...route } = parseRoute(state?.route);
+      this.route = route;
     } catch {
       this.route = { screen: 'home' };
     }

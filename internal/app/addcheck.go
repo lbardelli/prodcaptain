@@ -63,9 +63,19 @@ func (a *app) checkFactsOf(info runs.Info) *checkFacts {
 }
 
 // prefillOf is the check Add a check starts with for the project: the first
-// required candidate of its last setup run, else none (checks.LastCandidate).
+// required candidate of its last setup run whose ID the profile doesn't
+// have, else none (checks.LastCandidate). With the profile unreadable, none:
+// what it has can't be known.
 func prefillOf(home, project string) *checkPrefill {
-	cand, ok := checks.LastCandidate(home, project)
+	p, err := profile.Load(home, project)
+	if err != nil {
+		return nil
+	}
+	have, err := p.Checks()
+	if err != nil {
+		return nil
+	}
+	cand, ok := checks.LastCandidate(home, project, have)
 	if !ok {
 		return nil
 	}

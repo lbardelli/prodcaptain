@@ -223,6 +223,16 @@ func TestPreflightRunChecks(t *testing.T) {
 	if res, err := pre(context.Background(), in); err != nil || !strings.Contains(res.Outcome.Next, "`prodcaptain profile add-check <id> --command=<command> --for=run-1`") {
 		t.Errorf("no required check, after a setup run that found only optional ones: %+v, %v; want the command to fill in", res.Outcome, err)
 	}
+	// Setup confirmed its required check as optional: the profile holds it,
+	// so the command to fill in, never one that would be refused as taken,
+	// in any letter case (R3-1).
+	profileDoc(`{"id": "Unit", "command": "make unit", "required": false, "timeout_s": 60}`)
+	newest, _ := json.Marshal(map[string]any{"run_id": "setup-3", "workflow": "onboard-project", "workflow_file": "workflows/onboard-project-v1.0.yaml",
+		"params": map[string]string{}, "version": "v0", "project": "demo", "worktree": root, "created_at": "2026-01-03T00:00:00Z"})
+	write(t, filepath.Join(e.Home, "runs", "demo", "setup-3"), map[string]string{"run.json": string(newest), "checks-candidates.json": string(candidates)})
+	if res, err := pre(context.Background(), in); err != nil || !strings.Contains(res.Outcome.Next, "`prodcaptain profile add-check <id> --command=<command> --for=run-1`") {
+		t.Errorf("no required check, the profile holding the setup run's unit as optional: %+v, %v; want the command to fill in", res.Outcome, err)
+	}
 
 	profileDoc(`{"id": "t", "command": "true", "required": true, "timeout_s": 60}`)
 	if res, err := pre(context.Background(), in); err != nil || res.Outcome.Status != steps.StatusOK {

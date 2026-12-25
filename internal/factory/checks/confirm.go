@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -344,8 +345,10 @@ func RecordConfirm(home, runDir string, reply []byte) (Confirmed, string, runs.I
 // that run found no required one, or its file can't be read, nothing is
 // prefilled, and an older run's candidate, which the operator may have
 // refused, never is. ok is false then, and when no setup run of the project
-// asked.
-func LastCandidate(home, project string) (Candidate, bool) {
+// asked. A candidate whose ID the profile's checks have already, in any
+// letter case, is skipped: adding it would be refused as taken (J1.4), as
+// when setup confirmed it as optional.
+func LastCandidate(home, project string, have []profile.Check) (Candidate, bool) {
 	all, err := runs.List(home)
 	if err != nil {
 		return Candidate{}, false
@@ -363,7 +366,8 @@ func LastCandidate(home, project string) (Candidate, bool) {
 			return Candidate{}, false
 		}
 		for _, x := range c.Candidates {
-			if x.Required {
+			taken := slices.ContainsFunc(have, func(h profile.Check) bool { return strings.EqualFold(h.ID, x.ID) })
+			if x.Required && !taken {
 				return x, true
 			}
 		}

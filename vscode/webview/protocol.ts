@@ -58,6 +58,8 @@ export interface ViewState {
   handoffs?: Record<string, string>;
   /** The workflow of each run start sent and not yet answered, by action id. */
   starts?: Record<string, string>;
+  /** The navigation whose form the panel last opened: a reload doesn't open it again (issue 198). */
+  opened?: number;
 }
 
 /** What the shim posts to the sidebar: the latest Home, or why there is none. */

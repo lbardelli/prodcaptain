@@ -144,7 +144,7 @@ func checkRequiredChecks(_ context.Context, e Env) Result {
 			cmd := AddCheckCommand(filepath.Base(e.RunDir))
 			// The check the project's last setup run found makes a command
 			// that works as printed.
-			if c, ok := checks.LastCandidate(e.Home, p.ID); ok {
+			if c, ok := checks.LastCandidate(e.Home, p.ID, list); ok {
 				cmd = AddCandidateCommand(c, filepath.Base(e.RunDir))
 			}
 			fix = "add one with `" + cmd + "`, which then continues this run"

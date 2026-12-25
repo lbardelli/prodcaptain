@@ -738,7 +738,10 @@ describe('extension against a real prodcaptain', function () {
     assert.deepEqual(p.current, { screen: 'home' });
   });
 
-  it('numbers each navigation to a form, so each opens the form again and a refresh of it does not (R2-2)', async () => {
+  it('numbers each navigation to a form, so each opens the form again and a refresh of it does not (R2-2), and restores a panel without its form (R3-2)', async () => {
+    // Numbered from the clock: a window restart never reuses a number the
+    // webview's state may hold.
+    const started = Date.now();
     const p = new PanelManager(vscode.Uri.file(process.cwd()), {
       read: () => Promise.resolve({ v: 1, result: {} }),
       act: () => Promise.resolve({ v: 1, result: {} }),
@@ -758,8 +761,33 @@ describe('extension against a real prodcaptain', function () {
     const refreshed = navigation();
     await p.handleMessage({ type: 'navigate', route });
     assert.deepEqual([first !== undefined, refreshed === first, navigation() !== first], [true, true, true], `navigations ${first}, ${refreshed}, ${navigation()}`);
+    assert.equal((first ?? 0) > started, true, `the first navigation ${first} after ${started}`);
     await p.handleMessage({ type: 'navigate', route: { screen: 'run', runId: 'r1' } });
     assert.equal(navigation(), undefined, 'a route with no form carries no navigation');
+
+    // VS Code restores the panel at startup with the route it kept: its
+    // screen, not the form it opened before.
+    const restored = new PanelManager(vscode.Uri.file(process.cwd()), {
+      read: () => Promise.resolve({ v: 1, result: {} }),
+      act: () => Promise.resolve({ v: 1, result: {} }),
+      log: () => undefined,
+    });
+    const fake = {
+      visible: true,
+      webview: {
+        options: {},
+        html: '',
+        cspSource: 'test',
+        asWebviewUri: (u: vscode.Uri) => u,
+        onDidReceiveMessage: () => ({ dispose: () => undefined }),
+        postMessage: () => Promise.resolve(true),
+      },
+      onDidChangeViewState: () => ({ dispose: () => undefined }),
+      onDidDispose: () => ({ dispose: () => undefined }),
+      dispose: () => undefined,
+    };
+    await restored.deserializeWebviewPanel(fake as unknown as vscode.WebviewPanel, { route });
+    assert.deepEqual(restored.current, { screen: 'run', runId: 'r1' });
   });
 
   it('goes back to Home from the screen of a run prodcaptain no longer finds, deleted from a terminal or gone any other way', async () => {

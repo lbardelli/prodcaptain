@@ -59,7 +59,7 @@ func TestConfirmShowsCandidatesThenWritesTheConfirmedChecks(t *testing.T) {
 		t.Errorf("FormOf the park = %+v, %t; want the form", got, ok)
 	}
 	// Add a check is later prefilled from what the run showed.
-	if c, ok := LastCandidate(f.home, "demo"); ok {
+	if c, ok := LastCandidate(f.home, "demo", nil); ok {
 		t.Errorf("LastCandidate = %+v from a develop-issue run; want none: only a setup run's count", c)
 	}
 

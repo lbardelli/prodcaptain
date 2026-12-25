@@ -102,6 +102,25 @@ func TestBlockedRunOffersAddACheck(t *testing.T) {
 	if m := w.mainOf(t, id); m == nil || m.ID != mainAddCheck || m.Check != nil {
 		t.Errorf("Add a check after a setup run that found only optional checks: %+v; want nothing prefilled", m)
 	}
+	// Setup confirmed its required test as optional: Test, in any letter
+	// case, is never prefilled, as adding it would be refused as taken; the
+	// next required candidate is (R3-1).
+	if d := w.call(t, "profile", "add-check", "test", "--command=make test", "--optional"); d.Error != nil {
+		t.Fatalf("profile add-check test --optional: %+v", d.Error)
+	}
+	taken := w.parked(t, "onboard-project", func(string) *model.Park { return nil })
+	writeFiles(t, w.runDirOf(t, taken), map[string]string{checks.CandidatesFile: `{"v": 1, "candidates": [
+  {"id": "Test", "command": "make test", "timeout_s": 60, "required": true, "network": false, "source": "Makefile:3"}]}`})
+	if m := w.mainOf(t, id); m == nil || m.ID != mainAddCheck || m.Check != nil {
+		t.Errorf("Add a check when the profile holds the setup run's check: %+v; want nothing prefilled", m)
+	}
+	next := w.parked(t, "onboard-project", func(string) *model.Park { return nil })
+	writeFiles(t, w.runDirOf(t, next), map[string]string{checks.CandidatesFile: `{"v": 1, "candidates": [
+  {"id": "Test", "command": "make test", "timeout_s": 60, "required": true, "network": false, "source": "Makefile:3"},
+  {"id": "e2e", "command": "make e2e", "timeout_s": 300, "required": true, "network": false, "source": "Makefile:5"}]}`})
+	if m := w.mainOf(t, id); m == nil || m.Check == nil || m.Check.ID != "e2e" {
+		t.Errorf("Add a check when the profile holds the first required check: %+v; want the next one, e2e", m)
+	}
 
 	// Blocked on documents as well: the review leads, Add a check beside it.
 	both := w.parked(t, "develop-issue", func(id string) *model.Park {
