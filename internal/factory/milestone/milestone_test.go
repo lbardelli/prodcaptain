@@ -497,6 +497,9 @@ func TestChildEdgeStates(t *testing.T) {
 		if got := f.children.count(); got != 2 {
 			t.Errorf("the child was driven %d times, want 2", got)
 		}
+		if it := f.ledger(t).Items[0]; it.State != StateDelivering || it.Resumed != 1 || it.Child != "child-12" {
+			t.Errorf("ledger item = %+v, want still delivering by child-12, resumed once", it)
+		}
 		// The next action: the operator's resume drives the child at once.
 		f.children.drive = nil
 		if res, err := f.deliver(t, context.Background()); err != nil || res.Outcome.Status != steps.StatusOK {
@@ -588,6 +591,144 @@ func TestChildEdgeStates(t *testing.T) {
 		}
 		if !works {
 			t.Errorf("child-12 was driven without the worktree's claim lent to it")
+		}
+		if it := f.ledger(t).Items[0]; it.State != StateReady || it.Child != "child-12" || it.PR == nil || it.PR.Number != 5 || it.Head != head {
+			t.Errorf("ledger item = %+v, want ready by child-12, with pull request #5 at %s", it, head)
+		}
+	})
+
+	t.Run("an issue already delivered is not delivered again", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.setLedger(t, Ledger{V: 1, Repo: "o/r", Milestone: Milestone{Number: 6}, Items: []Item{
+			{Issue: 12, Title: "Issue 12", State: StateReady, Child: "child-12", PR: &PR{Number: 5}, Head: head}}})
+		res, err := f.deliver(t, context.Background())
+		if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["state"] != StateReady || res.Captures["pr"] != "5" {
+			t.Fatalf("deliver = %+v %v, %v; want ok, #12 ready with pull request #5", res.Outcome, res.Captures, err)
+		}
+		if got := f.children.count(); got != 0 || len(f.children.status) != 0 {
+			t.Errorf("a delivered issue's child was started or driven (%d drives)", got)
+		}
+	})
+
+	t.Run("a child running in its own driver is waited for", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.gh.On(t, "api --include repos/o/r/issues/12", ok(`{"number": 12, "state": "open"}`))
+		f.delivering(t, runs.Info{Status: runs.Running})
+		res, err := f.deliver(t, context.Background())
+		if err != nil || res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "child-12") {
+			t.Fatalf("deliver = %+v, %v; want blocked on child-12", res.Outcome, err)
+		}
+		if !strings.Contains(res.Outcome.Next, "wait for it to end (`prodcaptain status child-12`), then `prodcaptain resume m-1`") {
+			t.Errorf("next = %q, want to wait for child-12, then the run's resume", res.Outcome.Next)
+		}
+		if it := f.ledger(t).Items[0]; it.State != StateDelivering || f.children.count() != 0 {
+			t.Errorf("ledger item = %+v after %d drives, want still delivering, and child-12 not driven", it, f.children.count())
+		}
+		// The next action: once child-12 has ended, the resume records it.
+		f.children.mu.Lock()
+		f.children.status[filepath.Join(runs.RunsDir(f.home), "demo", "child-12")] = runs.Info{Run: runs.Run{ID: "child-12"}, Status: runs.Completed}
+		f.children.mu.Unlock()
+		ready(t, filepath.Join(runs.RunsDir(f.home), "demo", "child-12"), 5, head)
+		if res, err := f.deliver(t, context.Background()); err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("resumed deliver = %+v, %v; want ok", res.Outcome, err)
+		}
+		if it := f.ledger(t).Items[0]; it.State != StateReady || f.children.count() != 0 {
+			t.Errorf("ledger item = %+v after %d drives, want ready, and child-12 not driven", it, f.children.count())
+		}
+	})
+
+	t.Run("a child at an interactive step waits for the operator", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.delivering(t, runs.Info{Status: string(model.ParkTerminal), Park: &model.Park{Kind: model.ParkTerminal, Step: "login", Reason: "the step needs a terminal", Next: "prodcaptain attach child-12"}})
+		res, err := f.deliver(t, context.Background())
+		if err != nil || res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "the step needs a terminal") {
+			t.Fatalf("deliver = %+v, %v; want blocked on the child's terminal step", res.Outcome, err)
+		}
+		if !strings.Contains(res.Outcome.Next, "for child-12: prodcaptain attach child-12; then `prodcaptain resume m-1`") || !strings.Contains(res.Outcome.Next, "`prodcaptain abandon child-12` to go on without #12") {
+			t.Errorf("next = %q, want the child's attach, then the run's resume, or the child's abandon", res.Outcome.Next)
+		}
+		if it := f.ledger(t).Items[0]; it.State != StateDelivering || f.children.count() != 0 {
+			t.Errorf("ledger item = %+v after %d drives, want still delivering, and the child not driven in this process", it, f.children.count())
+		}
+		// The next action, its abandon: the resume goes on without #12.
+		f.children.mu.Lock()
+		f.children.status[filepath.Join(runs.RunsDir(f.home), "demo", "child-12")] = runs.Info{Run: runs.Run{ID: "child-12"}, Status: runs.Abandoned}
+		f.children.mu.Unlock()
+		if res, err := f.deliver(t, context.Background()); err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("resumed deliver = %+v, %v; want ok", res.Outcome, err)
+		}
+		if it := f.ledger(t).Items[0]; it.State != StateSkipped {
+			t.Errorf("ledger item = %+v, want skipped", it)
+		}
+	})
+
+	t.Run("a stopped child stops the run", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.picked(t)
+		f.children.drive = func(context.Context, string, int) runs.Info {
+			return runs.Info{Status: runs.Stopped, Reason: "stopped by the operator"}
+		}
+		res, err := f.deliver(t, context.Background())
+		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "is stopped: stopped by the operator") {
+			t.Fatalf("deliver = %+v, %v; want failed, the child stopped", res.Outcome, err)
+		}
+		if !strings.Contains(res.Outcome.Next, "prodcaptain resume m-1") || !strings.Contains(res.Outcome.Next, "prodcaptain abandon child-12") {
+			t.Errorf("next = %q, want the run's resume, or the child's abandon", res.Outcome.Next)
+		}
+		if it := f.ledger(t).Items[0]; it.State != StateDelivering || f.children.count() != 1 {
+			t.Errorf("ledger item = %+v after %d drives, want still delivering after one", it, f.children.count())
+		}
+		// The next action: the resume drives the child again.
+		f.children.drive = nil
+		if res, err := f.deliver(t, context.Background()); err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("resumed deliver = %+v, %v; want ok", res.Outcome, err)
+		}
+		if it := f.ledger(t).Items[0]; it.State != StateReady || f.children.count() != 2 {
+			t.Errorf("ledger item = %+v after %d drives, want ready after two", it, f.children.count())
+		}
+	})
+
+	t.Run("a child with no run folder stops the run", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.gh.On(t, "api --include repos/o/r/issues/12", ok(`{"number": 12, "state": "open"}`))
+		f.setLedger(t, Ledger{V: 1, Repo: "o/r", Milestone: Milestone{Number: 6}, Items: []Item{{Issue: 12, Title: "Issue 12", State: StateDelivering, Child: "child-12"}}})
+		res, err := f.deliver(t, context.Background())
+		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "child-12, which delivers #12, has no run folder") {
+			t.Fatalf("deliver = %+v, %v; want failed, child-12's folder gone", res.Outcome, err)
+		}
+		if !strings.Contains(res.Outcome.Next, "abandon this run with `prodcaptain abandon m-1`, and start a new one") {
+			t.Errorf("next = %q, want this run abandoned and a new one", res.Outcome.Next)
+		}
+		if it := f.ledger(t).Items[0]; it.State != StateDelivering || it.Child != "child-12" || f.children.count() != 0 {
+			t.Errorf("ledger item = %+v after %d drives, want still delivering by child-12, not driven", it, f.children.count())
+		}
+		// The next action: a new run, whose ledger starts empty, delivers #12
+		// with a new child.
+		g := newFixture(t, "", nil)
+		g.picked(t)
+		if res, err := g.deliver(t, context.Background()); err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("the new run's deliver = %+v, %v; want ok", res.Outcome, err)
+		}
+	})
+
+	t.Run("a child completed with no readiness stops the run", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.delivering(t, runs.Info{Status: runs.Completed})
+		res, err := f.deliver(t, context.Background())
+		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "completed with no pull request at readiness") {
+			t.Fatalf("deliver = %+v, %v; want failed, no readiness", res.Outcome, err)
+		}
+		if !strings.Contains(res.Outcome.Next, "deliver #12 by hand and close it, then abandon this run with `prodcaptain abandon m-1` and start a new one, which no longer picks #12") {
+			t.Errorf("next = %q, want #12 delivered by hand, this run abandoned and a new one", res.Outcome.Next)
+		}
+		if it := f.ledger(t).Items[0]; it.State != StateDelivering || it.PR != nil || f.children.count() != 0 {
+			t.Errorf("ledger item = %+v after %d drives, want still delivering, with no pull request, not driven", it, f.children.count())
+		}
+		// The next action: #12 closed by hand, a new run has nothing left.
+		g := newFixture(t, "", nil)
+		g.milestone(t, page())
+		if res, err := g.call(t, context.Background(), NextName, map[string]string{"milestone": "6"}); err != nil || res.Captures["done"] != "true" {
+			t.Fatalf("the new run's next = %+v %v, %v; want done", res.Outcome, res.Captures, err)
 		}
 	})
 }

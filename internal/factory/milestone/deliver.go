@@ -245,7 +245,9 @@ func (m *milestoneRun) childFailed(it *Item, info runs.Info, driveErr error) ste
 func (m *milestoneRun) completed(ctx context.Context, it *Item, dir string) (steps.Result, error) {
 	ready, err := readReadiness(dir)
 	if err != nil {
-		return steps.Result{}, m.refuse("read the run's folder with `prodcaptain status "+it.Child+"`; deliver #"+strconv.Itoa(it.Issue)+" by hand, or abandon this run", "the run %s, which delivers #%d, completed with no pull request at readiness: %v", it.Child, it.Issue, err)
+		// A completed run is never abandoned, and a resume reads the same
+		// folder: only a new milestone run goes on, once #N is closed.
+		return steps.Result{}, m.refuse(fmt.Sprintf("see what %s left with `prodcaptain status %s`; deliver #%d by hand and close it, then abandon this run with `prodcaptain abandon %s` and start a new one, which no longer picks #%d", it.Child, it.Child, it.Issue, m.in.RunID(), it.Issue), "the run %s, which delivers #%d, completed with no pull request at readiness: %v", it.Child, it.Issue, err)
 	}
 	it.PR, it.Head = &PR{Number: ready.PR.Number, URL: ready.PR.URL}, *ready.HeadSHA
 	state, err := m.issueState(ctx, m.ledger.Repo, it.Issue)
