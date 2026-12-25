@@ -181,7 +181,7 @@ func guidePath(plan string) string {
 // heading of the same level or above, outside code fences.
 func section(text, title string) []string {
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	fenced, _ := fencedLines(lines)
+	fenced, _ := FencedLines(lines)
 	var out []string
 	in := false
 	for i, line := range lines {

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/steps"
 )
@@ -317,13 +318,17 @@ var (
 
 // Blockers are the "Blocked by [owner/repo]#N" references of an issue body's
 // Dependencies section, as plan-to-issues writes it; a reference without a
-// repository is to repo.
+// repository is to repo. Fenced code is skipped, as publish reads the section:
+// a heading or a reference quoted in a fence is not one.
 func Blockers(body, repo string) []Blocker {
 	var out []Blocker
 	in := false
-	for _, line := range strings.Split(body, "\n") {
+	lines := strings.Split(body, "\n")
+	fenced, _ := publish.FencedLines(lines)
+	for i, line := range lines {
 		line = strings.TrimRight(line, "\r")
 		switch {
+		case fenced[i]:
 		case dependencyHeading.MatchString(line):
 			in = true
 		case anyHeading.MatchString(line):

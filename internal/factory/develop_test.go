@@ -141,13 +141,18 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 `
 
 // recorder runs the real program after it records the call, as a record
-// "<program> <offset> <args, each NUL-terminated>" ended by an ASCII record
-// separator, since an argument may hold newlines: offset is the size of the
-// run's event log then, or - before the run has one.
+// "<program> <offsets> <args, each NUL-terminated>" ended by an ASCII record
+// separator, since an argument may hold newlines: offsets are the size of
+// each run's event log then, as "<run>=<size>,", or - before any run has one.
+// A milestone run and its child run each have their own (runOffset).
 const recorder = `#!/bin/sh
-log=$(ls "$PRODCAPTAIN_HOME"/runs/demo/*/events.jsonl 2>/dev/null | head -1)
-offset=-
-[ -n "$log" ] && offset=$(wc -c < "$log" | tr -d ' ')
+offset=
+for log in "$PRODCAPTAIN_HOME"/runs/demo/*/events.jsonl; do
+  [ -e "$log" ] || continue
+  run=${log%%/events.jsonl}
+  offset="$offset${run##*/}=$(wc -c < "$log" | tr -d ' '),"
+done
+[ -n "$offset" ] || offset=-
 { printf '%%s %%s ' %s "$offset"; printf '%%s\0' "$@"; printf '\036'; } >> %s
 exec %s "$@"
 `
@@ -763,13 +768,10 @@ func (d delivery) writes(t *testing.T, r result) (writes, outside []string) {
 	}
 	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\x1e"), "\x1e") {
 		program, rest, _ := strings.Cut(line, " ")
-		offsetText, argText, _ := strings.Cut(rest, " ")
-		if offsetText == "-" {
+		offsetsText, argText, _ := strings.Cut(rest, " ")
+		offset, ok := runOffset(t, offsetsText, r.ID)
+		if !ok {
 			continue // before the run: the test's own setup
-		}
-		offset, err := strconv.Atoi(offsetText)
-		if err != nil {
-			t.Fatalf("calls: %q", line)
 		}
 		args := strings.Split(strings.TrimSuffix(argText, "\x00"), "\x00")
 		command, write := isWrite(program, args)
@@ -783,6 +785,25 @@ func (d delivery) writes(t *testing.T, r result) (writes, outside []string) {
 		}
 	}
 	return writes, outside
+}
+
+// runOffset is the size of run id's event log when the call was recorded,
+// from the recorder's "<run>=<size>," list; ok is false when the run had no
+// log yet.
+func runOffset(t *testing.T, offsets, id string) (offset int, ok bool) {
+	t.Helper()
+	for _, field := range strings.Split(strings.TrimSuffix(offsets, ","), ",") {
+		run, size, _ := strings.Cut(field, "=")
+		if run != id {
+			continue
+		}
+		offset, err := strconv.Atoi(size)
+		if err != nil {
+			t.Fatalf("calls: offsets %q", offsets)
+		}
+		return offset, true
+	}
+	return 0, false
 }
 
 func (d delivery) writesOutsideBuiltins(t *testing.T, r result) []string {

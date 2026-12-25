@@ -437,7 +437,7 @@ var generatedBlocker = regexp.MustCompile(`^- Blocked by (?:[A-Za-z0-9_.-]+/[A-Z
 // section removes the generated lines.
 func setDependencies(body, section string) string {
 	lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
-	fenced, open := fencedLines(lines)
+	fenced, open := FencedLines(lines)
 	start, end, insertAt := len(lines), len(lines), len(lines)
 	// A fence left open runs to the end: nothing goes inside it.
 	fenceStart := len(lines)
@@ -491,7 +491,7 @@ func sectionOf(body, heading string) string {
 // sectionBounds are the lines [start, end) of the "## <heading>" section,
 // outside code fences; start is -1 when there is none.
 func sectionBounds(lines []string, heading string) (start, end int) {
-	fenced, _ := fencedLines(lines)
+	fenced, _ := FencedLines(lines)
 	start, end = -1, len(lines)
 	for i, line := range lines {
 		if fenced[i] || !strings.HasPrefix(line, "## ") {

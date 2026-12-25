@@ -224,6 +224,18 @@ func TestLendLetsTheChildWork(t *testing.T) {
 	if !slices.ContainsFunc(owner.Processes, func(x Process) bool { return x.PID == p.PID }) {
 		t.Errorf("the child's process is not recorded in the claim: %+v", owner.Processes)
 	}
+	// The child runs in its holder's process, as a milestone run's child
+	// does, and the end of its drive removes its own record of that process,
+	// not the holder's: the holder's lost run folder still waits for it.
+	if err := Track(gitDir, "child-1", Self(), false); err != nil {
+		t.Fatal(err)
+	}
+	if released, err := ReleaseEnded(gitDir, "m-1"); released || !errors.Is(err, ErrAlive) {
+		t.Errorf("ReleaseEnded while the holder's driver runs = %v, %v; want ErrAlive", released, err)
+	}
+	if owner, _ := Holder(gitDir); slices.ContainsFunc(owner.Processes, func(x Process) bool { return x.Run == "child-1" && x.PID == os.Getpid() }) {
+		t.Errorf("the child's record of the process is kept after its drive ended: %+v", owner.Processes)
+	}
 	if res, err := release(context.Background(), child); err != nil || res.Captures["released"] != "false" {
 		t.Fatalf("claim.release by the child = %+v %v, %v; want ok, not released", res.Outcome, res.Captures, err)
 	}

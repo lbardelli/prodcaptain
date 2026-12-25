@@ -283,6 +283,10 @@ func TestBlockedByDependencyWaits(t *testing.T) {
 		openIssue(3, "Not blocked by #50: this line is outside the Dependencies section.\n"),
 		openIssue(4, "## Dependencies\n- Blocked by other/repo#9\n- Blocked by #60\n"),
 		openIssue(5, "## Dependencies\n- Blocked by #70\n"),
+		// Fenced code is not read: a fenced "# ..." line doesn't end the
+		// section, and a fenced Dependencies example blocks nothing.
+		openIssue(6, "## Dependencies\n```sh\n# order matters\n```\n- Blocked by #50\n"),
+		openIssue(7, "## Format\n```md\n## Dependencies\n- Blocked by #50\n```\n"),
 	))
 	f.gh.On(t, "api --include repos/o/r/issues/50", ok(`{"number": 50, "state": "open"}`))
 	f.gh.On(t, "api --include repos/other/repo/issues/9", ok(`{"number": 9, "state": "closed"}`))
@@ -295,7 +299,8 @@ func TestBlockedByDependencyWaits(t *testing.T) {
 	if res.Captures["issue"] != "3" {
 		t.Fatalf("next picked #%s, want #3, the first issue nothing open blocks", res.Captures["issue"])
 	}
-	want := []string{"#1: blocked by #50", "#2: blocked by #3", "#4: eligible, after #3", "#5: blocked by #70 (state unknown)"}
+	want := []string{"#1: blocked by #50", "#2: blocked by #3", "#4: eligible, after #3", "#5: blocked by #70 (state unknown)",
+		"#6: blocked by #50", "#7: eligible, after #3"}
 	if got := waitReasons(f.ledger(t)); !slices.Equal(got, want) {
 		t.Errorf("waiting = %q, want %q", got, want)
 	}
@@ -330,6 +335,22 @@ func (f *fixture) picked(t *testing.T) {
 	t.Helper()
 	f.setLedger(t, Ledger{V: 1, Repo: "o/r", Milestone: Milestone{Number: 6}, Items: []Item{{Issue: 12, Title: "Issue 12", State: StateDelivering}}})
 	f.gh.On(t, "api --include repos/o/r/issues/12", ok(`{"number": 12, "state": "open"}`))
+}
+
+// delivering makes f's ledger hold issue 12 delivered by its child run
+// child-12, which a run before this one started, and which now has info's
+// status.
+func (f *fixture) delivering(t *testing.T, info runs.Info) {
+	t.Helper()
+	dir, err := f.children.Start(f.dir, 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.children.mu.Lock()
+	info.ID = "child-12"
+	f.children.status[dir] = info
+	f.children.mu.Unlock()
+	f.setLedger(t, Ledger{V: 1, Repo: "o/r", Milestone: Milestone{Number: 6}, Items: []Item{{Issue: 12, Title: "Issue 12", State: StateDelivering, Child: "child-12"}}})
 }
 
 func (f *fixture) deliver(t *testing.T, ctx context.Context) (steps.Result, error) {
@@ -432,6 +453,143 @@ func TestQuotaWaitBackoff(t *testing.T) {
 	if got := QuotaDelay(7); got != time.Hour {
 		t.Errorf("QuotaDelay(7) = %v, want 1h, the longest wait", got)
 	}
+}
+
+// TestChildEdgeStates: milestone.deliver's J3b.2 edge states. An interrupted
+// child is resumed once, and a second interruption stops the run; an issue
+// closed during its delivery stops the run unless its pull request was
+// merged; an abandoned child's issue is skipped; and a resumed run lends the
+// worktree to the child its ledger records. Each stop's next action, taken,
+// lets the run go on.
+func TestChildEdgeStates(t *testing.T) {
+	t.Run("an interrupted child is resumed once", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.picked(t)
+		f.children.drive = func(_ context.Context, _ string, n int) runs.Info {
+			if n == 1 {
+				return runs.Info{Status: runs.Interrupted}
+			}
+			return runs.Info{Status: runs.Completed}
+		}
+		res, err := f.deliver(t, context.Background())
+		if err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("deliver = %+v, %v; want ok", res.Outcome, err)
+		}
+		if got := f.children.count(); got != 2 {
+			t.Errorf("the child was driven %d times, want 2: once, then its one resume", got)
+		}
+		if it := f.ledger(t).Items[0]; it.State != StateReady || it.Resumed != 1 {
+			t.Errorf("ledger item = %+v, want ready after one resume", it)
+		}
+	})
+
+	t.Run("a child interrupted again stops the run", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.picked(t)
+		f.children.drive = func(context.Context, string, int) runs.Info { return runs.Info{Status: runs.Interrupted} }
+		res, err := f.deliver(t, context.Background())
+		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "interrupted again") {
+			t.Fatalf("deliver = %+v, %v; want failed, interrupted again", res.Outcome, err)
+		}
+		if !strings.Contains(res.Outcome.Next, "prodcaptain resume m-1") || !strings.Contains(res.Outcome.Next, "prodcaptain abandon child-12") {
+			t.Errorf("next = %q, want the run's resume, or the child's abandon", res.Outcome.Next)
+		}
+		if got := f.children.count(); got != 2 {
+			t.Errorf("the child was driven %d times, want 2", got)
+		}
+		// The next action: the operator's resume drives the child at once.
+		f.children.drive = nil
+		if res, err := f.deliver(t, context.Background()); err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("resumed deliver = %+v, %v; want ok", res.Outcome, err)
+		}
+		if it := f.ledger(t).Items[0]; it.State != StateReady {
+			t.Errorf("ledger item = %+v, want ready", it)
+		}
+	})
+
+	t.Run("an issue closed with its pull request open stops the run", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.setLedger(t, Ledger{V: 1, Repo: "o/r", Milestone: Milestone{Number: 6}, Items: []Item{{Issue: 12, Title: "Issue 12", State: StateDelivering}}})
+		f.gh.Once(t, "api --include repos/o/r/issues/12", ok(`{"number": 12, "state": "closed"}`))
+		f.gh.On(t, "api --include repos/o/r/issues/12", ok(`{"number": 12, "state": "open"}`))
+		f.gh.On(t, "pr view 5 --repo o/r", ghtest.Reply{Stdout: `{"number": 5, "url": "https://github.com/o/r/pull/5", "state": "OPEN", "headRefOid": "` + head + `", "baseRefName": "main"}`})
+		res, err := f.deliver(t, context.Background())
+		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "#12 was closed on GitHub") {
+			t.Fatalf("deliver = %+v, %v; want failed, #12 closed", res.Outcome, err)
+		}
+		if !strings.Contains(res.Outcome.Next, "reopen #12, then `prodcaptain resume m-1`") {
+			t.Errorf("next = %q, want reopen #12, then the run's resume", res.Outcome.Next)
+		}
+		if it := f.ledger(t).Items[0]; it.State != StateDelivering || it.PR == nil || it.PR.Number != 5 {
+			t.Errorf("ledger item = %+v, want still delivering, with pull request #5", it)
+		}
+		// The next action: #12 reopened, the resume records it ready, without
+		// driving the completed child again.
+		if res, err := f.deliver(t, context.Background()); err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("resumed deliver = %+v, %v; want ok", res.Outcome, err)
+		}
+		if it := f.ledger(t).Items[0]; it.State != StateReady {
+			t.Errorf("ledger item = %+v, want ready", it)
+		}
+		if got := f.children.count(); got != 1 {
+			t.Errorf("the child was driven %d times, want 1", got)
+		}
+	})
+
+	t.Run("an issue closed by its merged pull request is merged", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.setLedger(t, Ledger{V: 1, Repo: "o/r", Milestone: Milestone{Number: 6}, Items: []Item{{Issue: 12, Title: "Issue 12", State: StateDelivering}}})
+		f.gh.On(t, "api --include repos/o/r/issues/12", ok(`{"number": 12, "state": "closed"}`))
+		f.gh.On(t, "pr view 5 --repo o/r", ghtest.Reply{Stdout: `{"number": 5, "url": "https://github.com/o/r/pull/5", "state": "MERGED", "headRefOid": "` + head + `", "baseRefName": "main", "mergeCommit": {"oid": "cccc"}}`})
+		res, err := f.deliver(t, context.Background())
+		if err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("deliver = %+v, %v; want ok", res.Outcome, err)
+		}
+		if it := f.ledger(t).Items[0]; it.State != StateMerged || it.Merge == nil || it.Merge.By != "outside" || it.Merge.Commit != "cccc" {
+			t.Errorf("ledger item = %+v (merge %+v), want merged outside the runner at cccc", it, it.Merge)
+		}
+	})
+
+	t.Run("an abandoned child's issue is skipped", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.delivering(t, runs.Info{Status: runs.Abandoned})
+		res, err := f.deliver(t, context.Background())
+		if err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("deliver = %+v, %v; want ok", res.Outcome, err)
+		}
+		if it := f.ledger(t).Items[0]; it.State != StateSkipped || !strings.Contains(it.Reason, "child-12 was abandoned") {
+			t.Errorf("ledger item = %+v, want skipped, its child abandoned", it)
+		}
+		if got := f.children.count(); got != 0 {
+			t.Errorf("the abandoned child was driven %d times, want none", got)
+		}
+	})
+
+	t.Run("a resumed run lends the worktree to its child", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.gh.On(t, "api --include repos/o/r/issues/12", ok(`{"number": 12, "state": "open"}`))
+		f.delivering(t, runs.Info{Status: runs.Failed, Reason: "check_repair_exhausted"})
+		gitDir, err := claim.GitDir(f.worktree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The claim as the run left it: lent to the child before.
+		if err := claim.Lend(gitDir, "m-1", "child-9"); err != nil {
+			t.Fatal(err)
+		}
+		var works bool
+		f.children.drive = func(context.Context, string, int) runs.Info {
+			owner, err := claim.Holder(gitDir)
+			works = err == nil && owner.Works("child-12")
+			return runs.Info{Status: runs.Completed}
+		}
+		if res, err := f.deliver(t, context.Background()); err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("deliver = %+v, %v; want ok", res.Outcome, err)
+		}
+		if !works {
+			t.Errorf("child-12 was driven without the worktree's claim lent to it")
+		}
+	})
 }
 
 // blockingClock is a clock whose Sleep returns only when its context ends.

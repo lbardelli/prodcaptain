@@ -32,10 +32,11 @@ import (
 type Owner struct {
 	RunID   string    `json:"run_id"`
 	TakenAt time.Time `json:"taken_at,omitzero"`
-	// Processes are the run's processes that may still edit the worktree:
-	// each driver, and each step process group's leader, while it runs. They
-	// are kept here, outside the run folder, so a claim whose run folder is
-	// lost is released only once they have ended.
+	// Processes are the processes that may still edit the worktree, of the
+	// run and of the run it lent the claim to: each driver, and each step
+	// process group's leader, while it runs. They are kept here, outside the
+	// run folder, so a claim whose run folder is lost is released only once
+	// they have ended.
 	Processes []Process `json:"processes,omitempty"`
 	// Child is the run the holder runs under its claim (Lend), as a milestone
 	// run runs each child develop-issue run (J3b): the child works in the
@@ -50,10 +51,16 @@ func (o Owner) Works(runID string) bool {
 }
 
 // Process names one process across PID reuse: its PID and its start time, as
-// interactive.ReadProcessIdentity reads it.
+// interactive.ReadProcessIdentity reads it. In a claim, it also names the run
+// that recorded it.
 type Process struct {
 	PID       int    `json:"pid"`
 	StartTime string `json:"start_time"`
+	// Run is the run that recorded the process (Take, Track): one process
+	// may run both the holder and the child it lent the claim to, as a
+	// milestone run's driver does, and each removes only its own record. ""
+	// in a claim an older build wrote, where it is the holder's.
+	Run string `json:"run,omitempty"`
 }
 
 // Self is the calling process.
@@ -117,7 +124,7 @@ func Take(gitDir, runID string, holders ...Process) error {
 	switch {
 	case err == nil && owner.Works(runID):
 		for _, p := range holders {
-			owner.Processes = withProcess(owner.Processes, p, true)
+			owner.Processes = owner.withProcess(runID, p, true)
 		}
 		if len(holders) == 0 {
 			return nil
@@ -137,11 +144,11 @@ func Take(gitDir, runID string, holders ...Process) error {
 	if err := os.Mkdir(building, 0o700); err != nil {
 		return fmt.Errorf("take the worktree claim: %w", err)
 	}
-	var processes []Process
+	taken := Owner{RunID: runID, TakenAt: time.Now().UTC()}
 	for _, p := range holders {
-		processes = withProcess(processes, p, true)
+		taken.Processes = taken.withProcess(runID, p, true)
 	}
-	data, err := json.Marshal(Owner{RunID: runID, TakenAt: time.Now().UTC(), Processes: processes})
+	data, err := json.Marshal(taken)
 	if err == nil {
 		err = os.WriteFile(filepath.Join(building, "owner.json"), append(data, '\n'), 0o600)
 	}
@@ -156,9 +163,10 @@ func Take(gitDir, runID string, holders ...Process) error {
 }
 
 // Track records p among the processes of the run runID while running, and
-// removes it once it has ended, when runID holds the claim of the worktree
-// whose git folder is gitDir, or works under it (Lend). Otherwise it changes
-// nothing.
+// removes runID's record of it once it has ended, when runID holds the claim
+// of the worktree whose git folder is gitDir, or works under it (Lend).
+// Otherwise it changes nothing. Another run's record of the same process is
+// kept.
 func Track(gitDir, runID string, p Process, running bool) error {
 	unlock, err := lockedfile.MutexAt(lockPath(gitDir)).Lock()
 	if err != nil {
@@ -172,7 +180,7 @@ func Track(gitDir, runID string, p Process, running bool) error {
 	if err != nil {
 		return err
 	}
-	owner.Processes = withProcess(owner.Processes, p, running)
+	owner.Processes = owner.withProcess(runID, p, running)
 	return writeOwner(gitDir, owner)
 }
 
@@ -204,10 +212,14 @@ func Lend(gitDir, runID, child string) error {
 	return writeOwner(gitDir, owner)
 }
 
-// withProcess is processes with p, or without it, once each by PID.
-func withProcess(processes []Process, p Process, with bool) []Process {
-	out := slices.DeleteFunc(slices.Clone(processes), func(x Process) bool { return x.PID == p.PID })
+// withProcess is the claim's processes with runID's record of p, or without
+// it, once by PID for each run; another run's records are kept.
+func (o Owner) withProcess(runID string, p Process, with bool) []Process {
+	out := slices.DeleteFunc(slices.Clone(o.Processes), func(x Process) bool {
+		return x.PID == p.PID && (x.Run == runID || (x.Run == "" && runID == o.RunID))
+	})
 	if with {
+		p.Run = runID
 		out = append(out, p)
 	}
 	return out
