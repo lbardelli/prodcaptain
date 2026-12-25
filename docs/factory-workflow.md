@@ -2,7 +2,7 @@
 
 This guide builds ProdCaptain by running the Old Factory skills by hand, one after the other, in Claude Code or Codex. It uses no factory workflows (`factory run`).
 
-ProdCaptain has a committed starting point, the [project overview](PROJECT_OVERVIEW.md), and no product code yet, so it starts as a **new project**.
+ProdCaptain is built: Stages 1 to 5 are merged, and Stage 6 is in progress. The [README's status](../README.md) says what the current build does. The project started on 2026-12-14 from the [project overview](PROJECT_OVERVIEW.md), with no product code, and section 2 records how it was designed. Each new issue now goes through section 3.
 
 **Every step works the same way:**
 
@@ -25,7 +25,13 @@ You only need these signed in:
 - Claude Code (`claude auth status`);
 - Codex (`codex login status`).
 
-There is no project profile. Each skill asks for what it needs, such as the repository (`lbardelli/ProdCaptain`), the base branch (`main`) and where each document lives. Give the same answers every time:
+The skills take what they need from the OldFactory-format profile `~/.factory/projects/prodcaptain.json`, created before the first build issue ([#2](https://github.com/lbardelli/ProdCaptain/issues/2); D9 in the [Release 1 plan](plans/2026-12-14-prodcaptain-release-1.md); [architecture, Checks](architecture.md#checks)). They find it because its `worktree` is this checkout, so they no longer ask for each value. It gives them:
+
+- the repository, `lbardelli/ProdCaptain`, and the base branch, `main`;
+- the documents, by role, in the table below;
+- the six required checks: `deps`, `go-vet`, `go-test`, `govulncheck`, `leak-check` and `vscode-test`. The secret scan runs as well.
+
+Before the profile existed, each skill asked for these values, and the design steps of section 2 were answered by hand with the paths below. If the profile is missing, the skills ask again; give the same answers.
 
 | Document | Path |
 | --- | --- |
@@ -36,22 +42,22 @@ There is no project profile. Each skill asks for what it needs, such as the repo
 | Plans | `docs/plans/` |
 | Research | `docs/research/` |
 
-## 2. Design the project
+## 2. How the project was designed
 
-Run these in order. Commit the output of each step when you are happy with it.
+These steps ran once, in this order, from 2026-12-14, before the first issue. They are the record of how the project started, not a next step: their outputs are committed, and the issues they produced are being delivered through section 3. To change the design now, see section 4.
 
-| # | Skill | What you get |
+| # | Skill | What it produced |
 | --- | --- | --- |
-| 1 | `/project-intake docs/PROJECT_OVERVIEW.md` | The product brief (`docs/brief.md`). The overview is passed as notes, so the interview starts from it. |
-| 2 | `/research-codebase` | Research on what ProdCaptain reuses. Ask it about `~/projects/oldfactory` and `~/projects/agent-runner`. |
-| 3 | `/project-shape` | The repository layout, labels and milestones. |
-| 4 | `/solution-architecture` | The architecture and its decisions (ADRs). |
-| 5 | `/security-baseline <architecture output> <project-shape output>` | The security report, with its `SEC-<n>` requirements. |
-| 6 | `/contract-doc-update <research> <architecture> <project-shape output> <security report>` | The contract documents: journeys, architecture and ADRs. **Read them: this is your approval.** |
-| 7 | `/implementation-plan` | The implementation plan in `docs/plans/`. |
-| 8 | `/implementation-plan-review <plan>`, in a **new** session (better, in Codex) | A review with `verdict: pass` or `blocked`. On `blocked`, fix the plan with `/implementation-plan` and review again. **Approve the plan only at `verdict: pass`.** |
-| 9 | (you) | Create the labels and milestones from step 3 on GitHub. Merge the documents and the plan to `main`. |
-| 10 | `/plan-to-issues <plan>` | The GitHub issues, with dependencies, labels, milestones and Project placement. It shows the issue list first; say "create the issues" to publish. |
+| 1 | `/project-intake docs/PROJECT_OVERVIEW.md` | The product brief, [brief.md](brief.md). The overview was passed as notes, so the interview started from it. |
+| 2 | `/research-codebase` | Research on what ProdCaptain reuses from `~/projects/oldfactory` and `~/projects/agent-runner`, [research/2026-12-14-prodcaptain-reuse.md](research/2026-12-14-prodcaptain-reuse.md). |
+| 3 | `/project-shape` | The repository layout, labels and milestones, [project-shape.md](project-shape.md). |
+| 4 | `/solution-architecture` | The solution architecture and its decisions, [2026-12-14-prodcaptain-solution-architecture.md](2026-12-14-prodcaptain-solution-architecture.md). |
+| 5 | `/security-baseline <architecture output> <project-shape output>` | The security report, with its `SEC-<n>` requirements, [2026-12-14-security.md](2026-12-14-security.md). |
+| 6 | `/contract-doc-update <research> <architecture> <project-shape output> <security report>` | The contract documents: [journeys](journeys.md), [architecture](architecture.md) and [ADRs](adr/). The operator read them to approve them. |
+| 7 | `/implementation-plan` | The implementation plan, [plans/2026-12-14-prodcaptain-release-1.md](plans/2026-12-14-prodcaptain-release-1.md). |
+| 8 | `/implementation-plan-review <plan>`, in a **new** session | A review with `verdict: pass` or `blocked`. The plan was fixed with `/implementation-plan` and reviewed again until `verdict: pass`, and only then approved. |
+| 9 | (the operator) | The labels and milestones from step 3, on GitHub. The documents and the plan were merged to `main`. |
+| 10 | `/plan-to-issues <plan>` | The GitHub issues, with dependencies, labels, milestones and Project placement. |
 
 ## 3. Deliver each issue
 
@@ -63,7 +69,7 @@ Repeat for each issue, in the order the plan gives. Use a fresh session for each
 | 2 | `/code-review <PR>` | **Codex** (the factory's default reviewer) | Lists findings on the PR's diff. |
 | 3 | `/challenge-cr <PR>` | New Claude Code session | Accepts or rejects each finding. Rejected findings are never implemented. |
 | 4 | `/implement-cr <accepted findings>` | New Claude Code session | Fixes only the accepted findings on the same branch, then tests and pushes. Skip this step when nothing was accepted. |
-| 5 | (you) | GitHub | Read the PR and merge it. |
+| 5 | (you) | GitHub | Read the PR and merge it, only when every required check and the secret scan pass on its head. |
 
 If an accepted finding is still open after two rounds of steps 2–4, stop and decide it yourself instead of looping.
 
