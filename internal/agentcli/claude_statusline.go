@@ -18,6 +18,13 @@ import (
 
 var ownedClaudePathFn = ownedClaudePath
 
+// settingsRootTimeout bounds each git rev-parse that finds the repository
+// whose .claude settings apply, so a hung git is an error rather than a hung
+// step. It was 2 s, which a loaded Mac exceeded: the Stage 6 test audit (#76)
+// saw git killed at 2 s during full go test runs. 10 s matches doctor's
+// versionTimeout.
+const settingsRootTimeout = 10 * time.Second
+
 func ownedClaudePath(path string) (bool, error) {
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
@@ -35,7 +42,7 @@ func ownedClaudePath(path string) (bool, error) {
 
 func claudeSettingsRoot(work, home string, env []string) (string, error) {
 	run := func(arg string) (string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), settingsRootTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "git", "rev-parse", arg) // #nosec G204 -- arg is one of two fixed rev-parse options supplied below
 		cmd.Dir = work

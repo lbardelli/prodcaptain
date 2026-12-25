@@ -92,9 +92,26 @@ func (d delivery) deliveredItem(t *testing.T, r result, state string) milestone.
 // under its worktree claim, to a pull request at readiness; with nothing
 // eligible left, the run completes and releases the worktree, and nothing
 // was merged.
+//
+// #217: the issue's earlier pull request was closed without being merged,
+// its branch deleted, and the run delivers it again, as merge.go's next
+// action for such an issue says, without the operator reopening it: its child
+// opens a new pull request. gh answers as GitHub does, which keeps the closed
+// pull request's head branch name: it lists the closed one, #5, for the
+// issue's branch whenever closed ones are asked for. A delivery with no
+// earlier pull request is TestDeliverMilestoneAutoMerge's.
 func TestDeliverMilestone(t *testing.T) {
 	t.Parallel()
 	d := newMilestoneDelivery(t)
+	list := "pr list --repo o/r --head " + deliver.IssueBranch(7, "Add a thing") + " --state "
+	closed := `[{"number":5,"url":"https://github.com/o/r/pull/5","state":"CLOSED","baseRefName":"main","isCrossRepository":false,"body":""}]`
+	pr := `case "$*" in
+` + quote(list+"all") + `*|` + quote(list+"closed") + `*) printf '%s' ` + quote(closed) + `; exit 0 ;;
+esac
+`
+	gh := strings.Replace(fmt.Sprintf(recorder, "gh", quote(filepath.Join(d.stub, "calls")), quote(d.gh.Path)), "exec ", pr+"exec ", 1)
+	write(t, filepath.Join(filepath.Dir(d.stub), "bin", "gh"), gh, 0o755)
+
 	r := d.result(t, "run", "deliver-milestone", "milestone=6", "--wait")
 	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
 	if it := d.deliveredItem(t, r, milestone.StateReady); it.Merge != nil {
@@ -161,29 +178,6 @@ esac
 	if !slices.ContainsFunc(writes, func(w string) bool { return strings.HasPrefix(w, milestone.DeliverName+": gh pr create") }) {
 		t.Errorf("no pull request was opened inside milestone.deliver; writes:\n%s", strings.Join(writes, "\n"))
 	}
-}
-
-// #217 end to end: an issue whose earlier pull request was closed without
-// being merged, its branch deleted, is delivered again by a new milestone run,
-// as merge.go's next action for such an issue says, without the operator
-// reopening it: its child opens a new pull request. gh answers as GitHub does,
-// which keeps the closed pull request's head branch name: it lists the closed
-// one, #5, for the issue's branch whenever closed ones are asked for.
-func TestDeliverMilestoneAfterClosedPR(t *testing.T) {
-	t.Parallel()
-	d := newMilestoneDelivery(t)
-	list := "pr list --repo o/r --head " + deliver.IssueBranch(7, "Add a thing") + " --state "
-	closed := `[{"number":5,"url":"https://github.com/o/r/pull/5","state":"CLOSED","baseRefName":"main","isCrossRepository":false,"body":""}]`
-	pr := `case "$*" in
-` + quote(list+"all") + `*|` + quote(list+"closed") + `*) printf '%s' ` + quote(closed) + `; exit 0 ;;
-esac
-`
-	gh := strings.Replace(fmt.Sprintf(recorder, "gh", quote(filepath.Join(d.stub, "calls")), quote(d.gh.Path)), "exec ", pr+"exec ", 1)
-	write(t, filepath.Join(filepath.Dir(d.stub), "bin", "gh"), gh, 0o755)
-
-	r := d.result(t, "run", "deliver-milestone", "milestone=6", "--wait")
-	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
-	d.deliveredItem(t, r, milestone.StateReady)
 }
 
 // waitReasons are the ledger's waiting issues, as "#<n>: <reason>".
