@@ -115,8 +115,8 @@ Journey IDs are kept from Old Factory. The journey builder is J9, on-demand skil
 ### J3b — Deliver a milestone
 - Persona: both personas.
 - Trigger: a milestone with at least one open issue that nothing blocks (§6.2).
-- Steps: deliver the eligible issues one at a time (J3 for each), waiting out quota limits. Merging stays manual unless auto-merge is on.
-- Outcome: the milestone's eligible issues are delivered (§3).
+- Steps: report on the issues first, as a warning only. Then deliver the eligible ones one at a time (J3 for each), waiting out quota limits and keeping the Mac awake. An issue that can't be delivered is set aside with its reason, and the run goes on (*operator*, 2026-12-25, #205). Merging stays manual unless auto-merge is on. A pull request that changes a contract document is never auto-merged: it waits for **Approve and merge**.
+- Outcome: the milestone's eligible issues are delivered, or set aside with a reason, with no person needed during the run (§3).
 
 ### J9 — Write user journeys
 - Persona: both personas.
@@ -178,7 +178,7 @@ None. Pricing is not needed and is left out (*operator*). There is no automatic 
 - **Support:** the operator maintains and supports ProdCaptain, best effort, with no response-time target. Users get help from the user guide and from the operator directly (*operator*). The guide is written for a first-time operator and kept up to date by running doc triage on ProdCaptain itself (§9).
 - **Implementation:** Go only. One binary with a small dependency set, and no daemon, database, container or external runtime. The VS Code extension contains no business logic (§2).
 - **Agent CLIs:** Claude Code and Codex only. By default Claude designs and implements, and Codex reviews (§3).
-- **Gates:** exactly one approval gate, for contract documents. An approval names each document's sha256, and a later edit reopens the gate (FR-09). Merging on GitHub stays manual, apart from the Milestone Runner's opt-in auto-merge (§4).
+- **Gates:** exactly one approval gate, for contract documents. An approval names each document's sha256, and a later edit reopens the gate (FR-09). Merging on GitHub stays manual, apart from the Milestone Runner's opt-in auto-merge (§4) and **Approve and merge**, the operator's own action at that gate (#205).
 - **Existing assets:** Old Factory, meaning its skills, handoff schemas, profile format, Factory CLI and scenario tests, and the Agent Runner fork `lbardelli/agent-runner-upstream` v0.6.1. Agent Runner's code is MIT-licensed (§5, §10).
 - **Team:** the operator alone, delivering with agents (*operator*).
 - **Deadline:** none (*operator*).

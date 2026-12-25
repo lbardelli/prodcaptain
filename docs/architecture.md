@@ -228,7 +228,7 @@ See [ADR-004](adr/ADR-004-builtin-steps.md).
 | prompt | `prompt.compose`: the FACTORY CONTRACT block and inlined references |
 | guard | `guard.no_git_moves`, `guard.scope` |
 | handoff | `handoff.validate`; with `rerun: "true"`, a blocked handoff parks the run so that resume runs its agent step again from its prompt (#182) |
-| contract | `contract.roles`, `contract.check`, `contract.manifest`, `contract.require_manifest`, `contract.require_on_base`, `contract.continue` |
+| contract | `contract.roles`, `contract.check`, `contract.manifest`, `contract.require_manifest`, `contract.require_on_base`, `contract.continue`, `contract.merge` |
 | checks | `checks.run`, `checks.require`, and `checks.confirm`, a park step (#198) |
 | deliver | `deliver.branch`, `deliver.commit`, `deliver.push`, `deliver.pr` |
 | comment | `comment.post` |
@@ -236,7 +236,7 @@ See [ADR-004](adr/ADR-004-builtin-steps.md).
 | review | `review.select`, `review.prompt`, `review.next`, `review.readiness`, `review.summary` |
 | publish | `publish.structure` (creates the labels, milestones and Project Status option publication needs, only adding; #184), `publish.prefetch`, `publish.validate`, `publish.issues`, `publish.place` |
 | intake, design, inception, onboarding | `intake.*`, `design.*`, `inception.apply`, `onboarding.*` (`onboarding.contracts` applies the contract setup the assessment records) |
-| milestone | `milestone.next`, `milestone.deliver`, `milestone.merge` |
+| milestone | `milestone.awake`, `milestone.issues`, `milestone.report`, `milestone.next`, `milestone.deliver`, `milestone.merge` |
 | journeys | `journeys.turn_input`, `journeys.render`, `journeys.write` |
 | form | `form.ask`, a park step |
 
@@ -244,7 +244,8 @@ See [ADR-004](adr/ADR-004-builtin-steps.md).
 
 - `deliver.*`, `comment.post` and `publish.*`, `publish.structure` included, in plan-to-issues and onboarding, and `deliver.*` in `save-contracts`, which an operator starts from a completed setup run (#191);
 - `inception.apply`;
-- `milestone.merge`.
+- `milestone.merge`, and `milestone.deliver`, which only cleans the worktree between issues, after saving what it holds ([Milestone runs](#factory-core-internalfactory));
+- `contract.merge`, only after the operator's approval at the gate (J3b.7).
 
 **Secret scan.** `deliver.commit` always requires the `secret-scan` check through `checks.require`, with no condition (D13). In `save-contracts` it is the only check run and required (#198): that commit holds only the documents the setup run recorded, and a new project's checks can't pass before its code exists. No other workflow can leave out a required check.
 
@@ -417,11 +418,18 @@ Exactly one gate exists. All other human input is input, not approval.
   - The run's manifest lists only those documents, whether or not they changed since the base branch. It goes in `<worktree>/.prodcaptain/runs/<run-id>/`, which git ignores, so approving leaves no change in the worktree. The project's approval record keeps its copy.
   - The gate shows each document's diff since its last approved revision when git still has that revision, and otherwise the whole document.
   - The run edits no project file, so it takes no worktree claim and doesn't need a clean worktree. It works while a blocked run holds the claim. It commits nothing and opens no pull request.
+  - **For a pull request** (J3b.7), `pr=<number>` takes the place of these parameters: see **Approve and merge** below.
   - Go offers it only when the profile is `active`, a document isn't approved at its current sha256, and no run of the project waits at a contracts gate that lists that document. When one does, Go names that run as the next action. `run approve-contracts` refuses in the same cases, with the next action.
 - **A run blocked on approvals** (J11.3). `contract.check`, and preflight's `contracts.approved`, record the documents that approval would unblock as data in the park, apart from the other blockers:
   - With at least one such document, the run's main action is **Review and approve *n* documents**, `prodcaptain run approve-contracts for=<run>`, in place of **Resume**. The next action the CLI prints is that same command. When another project holds the contracts (ADR-018), the park records the documents apart, as `linked`, and the action is that command in the holder, which opens there on its Contracts screen for that run (`prodcaptain contracts --for=<run>`), whose main action is that run's review whatever else waits there; its `contract.continue` resumes the linked run.
   - A cited file that is gone, a path that isn't one of the project's contract documents, a missing citation, and a contract that changed since the implementer got it are not fixed by an approval. Each keeps its own next action.
   - After the gate, `contract.continue` resumes the blocked run, which runs its check again. The approval is recorded first, so it stays when the run can't be resumed. `contract.continue` does nothing when that run is no longer blocked on approvals, and the summary says so.
+- **Approve and merge** (J3b.7; *operator*, 2026-12-25, #205; [ADR-020](adr/ADR-020-contract-edits-in-a-delivery-pull-request.md)). It is `prodcaptain run approve-contracts pr=<number>`, the same gate for the contract documents a pull request changes:
+  - Go offers it, and `run` accepts it, only for an open pull request that a milestone run recorded as waiting for approval.
+  - The manifest lists each contract document the pull request adds, changes or deletes, as the merge would leave it on the base branch, computed in git without touching the worktree. That is the text later runs check. A deleted document is listed as deleted. The gate shows each one's diff against the base branch, and the head it was read at. A merge with conflicts blocks the run, and its next action is to resolve them on the pull request's branch.
+  - **Approve** makes the three checks above against that merge result, and the pull request's head in place of the worktree's HEAD. When one changed, it records nothing, and the gate opens again with the new changes.
+  - `contract.merge` then merges at that head through the REST API, with the profile's merge method and `sha=<head>`, as `milestone.merge` does. It reads the pull request first, so a resume never merges twice. The approval is recorded first, so it stays when GitHub refuses the merge.
+  - The run takes no worktree claim, so it works while the milestone run holds it.
 - **The project's checks** (J1.4, J1b.3, J8.10; *operator*, 2026-12-24, #198). A check is a command ProdCaptain runs, so only the operator puts one in a profile. Confirming it is input, not an approval:
   - **Candidates.** The agent of the assessment, and of the plan in J8, writes the checks it found to a file in the run's folder, each with where it found it. Go validates the file and shows the candidates as text. A candidate is never run as a check, and never reaches the profile, before the operator confirms it.
   - **Who writes.** Besides `profile import`, only `checks.confirm`, after the operator's answer, and `prodcaptain profile add-check` write `checks`. No agent step is told of `add-check` or granted it, as with `approve` and `answer`.
@@ -443,14 +451,22 @@ OldFactory's ported logic, split by concern:
 - `review`: select, budget, next, readiness and summary;
 - `publish`: the publish lock, plan binding, markers, ledger, dependencies, Project placement and GitHub rate-limit handling;
 - `contract`, `intake`, `design`, `inception` and `onboarding`;
-- `milestone`: selection, failure classification, auto-merge at the approved head, and the quota wait;
+- `milestone`: the report on the issues, selection, failure classification, setting issues aside, the contract check before a merge, auto-merge at the approved head, the quota wait, and keeping the Mac awake;
 - `acceptance`;
 - `selection`: roles, billing and independence.
 
 Notes:
 
 - **External writes.** Every external write checks git or GitHub first.
-- **Milestone runs.** `milestone.deliver` runs each child `develop-issue` run in-process, with its own run folder and lock, under the milestone run's worktree claim.
+- **Milestone runs.** `milestone.deliver` runs each child `develop-issue` run in-process, with its own run folder and lock, under the milestone run's worktree claim. After its preflight, a milestone run never parks for a person ([ADR-021](adr/ADR-021-unattended-milestone-runs.md)):
+  - **An issue's result** is one of: merged, ready to merge, waiting for approval, or set aside with its reason and next action. An issue that isn't picked keeps its reason to wait. The run folder's `milestone.json` holds them.
+  - **Set aside.** A child that fails, blocks, asks a question, is stopped on its own or is interrupted a second time is set aside, and so is an issue closed on GitHub during its delivery with its pull request unmerged. `milestone.deliver` saves the worktree's uncommitted changes, untracked files included and ignored ones left alone, as `uncommitted.patch` in the child's run folder. Only once they are saved does it clean the worktree. It then abandons the child, so nothing shows as waiting for the operator. The child's commits, branch and pull request stay, and its next action is to fix the cause, then `prodcaptain rerun <child>`, once the milestone run has released the worktree.
+  - **Between issues,** the worktree is clean and at `origin/<base>`, detached. The next child then checks its contracts at the base branch's revisions, never at those of the last issue's branch.
+  - **Never twice.** `milestone.next` skips an issue that has an open pull request on its ProdCaptain branch from an earlier run, read from GitHub, and records the pull request as the reason.
+  - **When it stops.** The run ends `failed`, with a next action, when three issues in a row are set aside; when the changes can't be saved or the worktree can't be cleaned; or when the cause affects every issue: a lost provider or `gh` sign-in, refused billing, GitHub out of reach, no required check, or `quota_retries_exhausted`. An issue stopped by such a cause isn't set aside: `resume` goes on with it. After three in a row, `resume` goes on with the next issue, and the count starts again.
+- **The report on the issues** (J3b.5). `milestone.issues` reads the milestone's open issues for one read-only *drafter* step, which reads them with the contract documents, and `milestone.report` checks its answer: each open issue once, with one of the four results and why. An issue's text is data to the step, never an instruction. Any failure, a quota signal, a sign-in problem or an invalid answer included, is recorded as a warning, and the run goes on. Nothing reads the report to decide anything.
+- **Contracts before a merge** (J3b.4, [ADR-020](adr/ADR-020-contract-edits-in-a-delivery-pull-request.md)). `milestone.merge` lists the files the pull request changes at the approved head, against its merge base, with a rename counted as both its paths. When one is in the profile's `context.docs` or under `adr_dir`, it doesn't merge, and records the issue as waiting for approval. When the list can't be read, it doesn't merge either.
+- **Keeping the Mac awake** (J3b.6). `milestone.awake` starts `/usr/bin/caffeinate -i -w <driver's process ID>`, once per driver, a resumed run's included. It ends with the driver, however that ends. When it can't start, the run goes on with a warning. `/usr/bin/pmset -g batt` tells whether the Mac is on battery, for the other warning.
 - **Quota inside a milestone.** On a child's `quota` park, the milestone run sleeps in the driver until `resets_at`, then resumes the child. The wait backs off 15, 30 and 60 minutes, up to `quota_retries` (default 3), as OldFactory does (`milestone.go:279-288,852-897`). **Stop** cancels the sleep.
 
 ### Settings and profiles (internal/profile)
@@ -707,10 +723,11 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | J4 | `review-pr` | `preflight.run` → `claim.take` → `fetch.pr` → `review-cycle` → `review.readiness` → `comment.post` → `claim.release` |
 | J5 | (commands) | `stop`, `resume [--from <node>] [--role/--provider/--model/--account]`, `rerun`, `abandon` |
 | J6 | `doc-triage` | on demand only, with nothing scheduling it (D2) → *doc triage* (read-only) → `publish.issues` with `factory-doc:` markers, at most `doc_triage_max_items`. Home shows the date of the last run. |
-| J3b | `deliver-milestone` | loop (at most 100 issues) { `milestone.next` → `milestone.deliver` (child `develop-issue`) → `milestone.merge` when auto-merge is on } |
+| J3b | `deliver-milestone` | `claim.take` → `preflight.run` → `milestone.awake` → `milestone.issues` → *report* (drafter, read-only) → `milestone.report` → loop (at most 100 issues) { `milestone.next` → `milestone.deliver` (child `develop-issue`; sets it aside when it can't be delivered) → `milestone.merge` when auto-merge is on, which leaves a contract change waiting for approval } → `claim.release`. A failure of `milestone.awake` or of the report's three steps is a warning, and the run goes on. |
+| J3b.7 | `approve-contracts` with `pr=<number>` | `contract.manifest` (the contract documents the pull request changes) → `gate.contracts` → `contract.merge`. No agent and no worktree claim; its one write is the merge. |
 | J9.1–J9.5 | `journey-builder` | loop (at most 200 turns) { *designer* turn → `journeys.render` → `form.ask` } → `journeys.write` → `gate.contracts` → `deliver.branch`, `deliver.commit`, `deliver.push`, `deliver.pr` (docs PR). In setup mode (`setup: true`, from J8 and J1b), **Done** runs only `journeys.write`, and the setup's gate approves the document. |
 | J9.6 | (command) | `home --json`, which reads the document and draws each journey; no run |
-| J9.7, J11 | `approve-contracts` | `contract.manifest` (the chosen documents only) → `gate.contracts` → `contract.continue`, only for a blocked run. No agent, no worktree claim, and no write to git or GitHub. |
+| J9.7, J11 | `approve-contracts`, without `pr` | `contract.manifest` (the chosen documents only) → `gate.contracts` → `contract.continue`, only for a blocked run. No agent, no worktree claim, and no write to git or GitHub. |
 | J10 | `run-skill`, `audit-tests` | `prompt.compose` → the chosen skill's role (edit class under the claim, with `guard.no_git_moves` around it; or read-only) → `handoff.validate` → `review.summary` |
 
 ### Generic run
@@ -742,9 +759,9 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 2. **`claim.take`,** then `pin.verify`, then `fetch.issue`.
 3. **`contract.check`.** A changed contract parks the run as `blocked`.
 4. **`deliver.branch`.** A new branch descends from `origin/<base>`, and an existing one is reused.
-5. **Implement.** `prompt.compose`, then *implement* (the implementer role, edit).
+5. **Implement.** `prompt.compose`, then *implement* (the implementer role, edit). An edit to a contract document that the issue needs is part of the change (ADR-020). When another project holds the contracts (ADR-018), it can't be, and the handoff is blocked.
 6. **Check repair.** `checks.run` runs on the candidate tree. On failure, a repair turn runs in the same session, within the check-repair budget.
-7. **Guards.** `guard.no_git_moves` and `guard.scope`, then `handoff.validate`. A blocked handoff parks the run as `blocked`.
+7. **Guards.** `guard.no_git_moves` and `guard.scope`, then `handoff.validate`. A blocked handoff parks the run as `blocked`. `contract.check` then runs again: each cited contract must be at the revision the implementer was given, at the point where the branch leaves the base branch. The branch's own edit of one passes, and is approved before it is auto-merged (J3b.4).
 8. **Deliver.**
    - `deliver.commit`: `checks.require` runs on the candidate tree, `secret-scan` included, and the commit carries the `Factory-*` trailers.
    - `deliver.push`: never forced, and never to the base branch.
@@ -765,9 +782,12 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | Agent CLI failure that isn't quota | the step `failed`, with `failure_kind` and the end of stderr | `resume`, optionally with another role, provider, model or account (recorded in the pins), or `rerun` |
 | Quota, with another account available | — | Automatic switch: same provider and model, a new session, recorded |
 | Quota, no account left | parked as `quota{resets_at}` | `resume` after the reset. Inside `deliver-milestone`, the driver waits it out. |
+| A child of a milestone run that can't be delivered (#205) | the issue set aside; the child `abandoned`, with its `uncommitted.patch`, commits, branch and PR | The milestone run goes on by itself. Later, fix the cause, then `prodcaptain rerun <child>` |
+| Three issues set aside in a row, a worktree that can't be cleaned, or a cause that affects every issue (#205) | the milestone run `failed`, with its results so far | Fix the cause, then `resume` |
+| A pull request that changed during **Approve and merge**, or that GitHub refuses to merge (#205) | the pull request, open; the approval only if it was already recorded | Review the new changes at the gate; or fix what GitHub reports, then `resume` |
 | Check failure after the repair budget | `failed`, with the unresolved checks and the next action | Fix the code or the profile's check, then `resume` |
 | Remediation budget spent | `failed`, with the unresolved findings | The operator decides: `resume` after a manual fix, or `rerun` |
-| Contract changed during the run | parked as `blocked` at `contract.check` or `checks.require` | Approve the new contracts (a new design run), then `resume` |
+| Contract changed during the run, other than by its own pull request | parked as `blocked` at `contract.check` or `checks.require` | Approve the new contracts (a new design run), then `resume` |
 | A contracts agent blocked, such as on a role the profile doesn't map (#182) | parked as `blocked` at its `handoff.validate`, with `rerun` | Fix the cause, such as mapping the role, then `resume`: the agent step runs again from its prompt, with the profile as it is then, as `--fix-handoff` sends an invalid handoff back. The run keeps its brief, research and architecture. |
 | No required check (#198) | parked as `blocked` at `preflight.run` | **Add a check**, which saves it and resumes the run |
 | No contract roles (#182) | parked as `blocked` at `contract.roles`, before the claim | **Set up contracts**, then `resume`, which keeps the goal |
@@ -835,6 +855,9 @@ Inside a run folder:
 ├── activity.json        {step, doing, at}: what the agent of a step that asks in the box is doing (ADR-019)
 ├── independence.json    reviewer/challenger families and status
 ├── delivery.json        ledger: branch, commits, PR, comment IDs, issues created
+├── milestone.json       a milestone run's issues, each with its result and reason
+├── issue-report.json    a milestone run's report on its issues, or why there is none
+├── uncommitted.patch    a child set aside: the changes it left uncommitted (#205)
 └── readiness.json, summary.json
 ```
 
@@ -847,7 +870,8 @@ There are no containers.
 | VS Code extension host | nothing directly: everything comes through `prodcaptain` commands and `watch` | the optional `prodcaptain.path` setting |
 | `prodcaptain <command> --json` | reads `~/.prodcaptain/**` and the worktree's git state; writes only through `internal/app` | `PRODCAPTAIN_HOME`, optional |
 | `prodcaptain watch --json` | reads the run folders and `config.json`; writes nothing | `PRODCAPTAIN_HOME`, optional |
-| Run driver | its run folder (holding the lock), the worktree (holding the claim), `quota.json`, the approvals (read) and the publish lock. It runs `git`, `gh`, `claude`, `codex` and `/usr/bin/sandbox-exec`. | To agents it passes `CLAUDE_CONFIG_DIR` or `CODEX_HOME` per account, `PRODCAPTAIN_CONTROL_SOCKET`, `_RUN_ID`, `_STEP_ID`, `_ATTEMPT_ID` and `_TOKEN`, and `PRODCAPTAIN_EXECUTABLE` |
+| Run driver | its run folder (holding the lock), the worktree (holding the claim), `quota.json`, the approvals (read) and the publish lock. It runs `git`, `gh`, `claude`, `codex` and `/usr/bin/sandbox-exec`, and in a milestone run `/usr/bin/caffeinate` and `/usr/bin/pmset`. | To agents it passes `CLAUDE_CONFIG_DIR` or `CODEX_HOME` per account, `PRODCAPTAIN_CONTROL_SOCKET`, `_RUN_ID`, `_STEP_ID`, `_ATTEMPT_ID` and `_TOKEN`, and `PRODCAPTAIN_EXECUTABLE` |
+| `/usr/bin/caffeinate -i -w <driver's process ID>` | nothing | started by a milestone run's driver; ends with it |
 | Attach process | the same as the driver, for one interactive step. It owns the control socket and the foreground terminal. | as the driver |
 | `prodcaptain internal ask-hook pre\|post <run-dir> <step>` | the step's record in `<run>/questions/`: `pre` reads it, and defers or answers the question tool; `post` adds the answers given in a terminal | started by Claude as a hook of the step |
 | `prodcaptain internal permission-host` | nothing: an MCP server on stdin and stdout that denies every permission prompt | started by Claude for a step that asks in the box |
@@ -1104,6 +1128,7 @@ Repository-wide tooling default: the Go toolchain (`go 1.27.0`, `toolchain go1.2
 | Codex CLI (one pinned tested version, run from ProdCaptain's verified copy) | external service | the reviewer role by default; any role reassigned to it; the quota probe (`codex app-server`) | `docs/brief.md#constraints` (Agent CLIs); `docs/adr/ADR-008-accounts-and-quota.md` |
 | Claude Code release bucket (`https://downloads.claude.ai/claude-code-releases/`, Anthropic) | external service | `install-cli claude`: the pinned `darwin-arm64/claude` binary and its release `manifest.json`; the `latest` version for the SEC-2 check | `docs/adr/ADR-015-install-cli.md` |
 | macOS Seatbelt (`/usr/bin/sandbox-exec`) | runtime (platform service) | the check sandbox: agent-run checks (`prodcaptain check`) and factory-run certification checks | `docs/adr/ADR-014-sandboxed-certification-checks.md` |
+| macOS power tools (`/usr/bin/caffeinate`, `/usr/bin/pmset`) | runtime (platform service) | keeping the Mac awake while a milestone run's driver works, and reading whether it is on battery | `docs/adr/ADR-021-unattended-milestone-runs.md` |
 | TypeScript 5 | language | `vscode/`: the extension shim and the webview UI | `docs/adr/ADR-007-extension-stack.md` |
 | Node.js 24 with npm | runtime and package toolchain | `vscode/` build, tests and packaging (development and checks only; the shim runs in VS Code's extension host) | `docs/adr/ADR-007-extension-stack.md` |
 | VS Code Extension API (`engines.vscode ^1.100.0`) | framework | the extension's commands, sidebar webview view, status bar item, webview panel and terminals | `docs/brief.md#goals` (Goal 6); `docs/adr/ADR-007-extension-stack.md`; `docs/adr/ADR-017-extension-design-system.md` |
@@ -1160,12 +1185,13 @@ Nothing ships between stages, so every row ships in release 1.0. The owner of ev
 | Reliability: resume, re-run and retries never repeat a commit, push, PR, comment or issue | Stage 2 (deliver), Stage 4 (publish) | Not applicable: no numeric target (brief) | [Restart and recovery](#restart-and-recovery): the idempotence keys | Crash-after-write Go tests: the driver is killed right after each external write, resumed, and exactly one write exists; acceptance J5 run |
 | Reliability: only one run that changes files holds a worktree at a time | Stage 2 | Not applicable: no numeric target (brief) | The claim under `<git-dir>/factory-claim/` (OldFactory `claim.go:173-212`), shared with OldFactory | Go test: of two concurrent starts, the second is refused with the owner's run ID |
 | Reliability: every loop has a budget with a fixed ceiling; an exhausted budget fails the run with its unresolved items and a next action | Stage 1 (engine), Stage 3 (settings) | Default and ceiling: check repair 2 and 5; remediation 2 and 20; research 3 and 5; journey turns 200 and 200; milestone issues 100 and 100; quota retries 3 and 10 | The loader rejects any `loop` without `max`; budgets resolve from settings, clamped to the ceiling | Go tests: a loop without `max` fails validation; a budget above its ceiling is refused; exhaustion writes the unresolved items and a next action |
+| Reliability: a milestone run works unattended: it never waits for a person, one issue never stops the others, and the Mac stays awake (#205) | Stage 6 | Stops only after 3 issues in a row are set aside, or on a cause that affects every issue | [Factory core](#factory-core-internalfactory) (milestone runs); ADR-021 | Go tests: a child that blocks, fails or asks is set aside, its changes kept and the worktree clean, and the next issues are delivered; three in a row, and a cause that affects every issue, stop the run; the report's warnings and its failure don't; `caffeinate` gets the driver's process ID, and the run goes on when it can't start. Live: `pmset -g assertions` lists `caffeinate` only while the run works. |
 | Reliability: accounts switch only on a quota error the provider reports | Stage 3 | Not applicable: no numeric target (brief) | [Agents, roles and accounts](#agents-roles-and-accounts): the structured-signal rule and the Codex probe; ADR-008 | Fixture tests from recorded outputs of the pinned CLIs: a switch only on structured fixtures; text-only gives a `quota` stop; overload, auth and 429-retry fixtures never switch. Codex probe fixtures: `ordinaryUsageAllowed: false` switches; null or a probe error stops. |
 | Reliability: a provider whose pinned CLI can't keep each account's sign-in separate, or can't tell quota errors apart, stays at one account until a pinned version can | Stage 3 | Not applicable: no numeric target (brief) | ADR-008, its feasibility spike | The spike's result, recorded in ADR-008 per provider, before rotation is built |
 | Reliability: every run uses the pinned CLI build, whatever the operator's own installs do | Stage 3 | Not applicable: no numeric target (brief) | [Agents, roles and accounts](#agents-roles-and-accounts): the executable order, the update-disabling settings, and `pins.json` | Go tests: with ProdCaptain's copy present and another version on `PATH`, the adapter launches the copy and records it; on an off-pin version a structured quota signal stops the run without switching; `doctor` warns when no pinned build is found |
 | Recovery: no backup; if run state is lost, a new run reuses the existing branch, PR and issues | Stage 2 | Not applicable: no backup, data-loss or restore target (brief) | [Restart and recovery](#restart-and-recovery): reconciliation reads git and GitHub, never run state | Drill (Go test and acceptance): delete a run folder after its PR opens, re-run; the same branch and PR are reused and no comment is duplicated |
 | Recovery: stop, resume, re-run, re-run node and abandon (J5) | Stage 1 (CLI), Stage 3 (UI) | Not applicable: no numeric target (brief) | [Run lifecycle and driver](#run-lifecycle-and-driver-internalruns); the allowed actions computed in Go | Go tests for each transition of the run lifecycle; acceptance J5 |
-| Gates: exactly one approval gate; an approval names each document's sha256 and HEAD, and a later edit reopens the gate | Stage 4 | Not applicable: no numeric target (brief) | [Human input](#human-input) | Test: no embedded workflow holds a gate other than `gate.contracts`. Go tests: an approval with a wrong sha256 or HEAD is refused; an edited document reopens the gate on resume; an approval from `approve-contracts` satisfies `contract.check` for the documents it lists and no other, and leaves the worktree unchanged; every workflow step that checks contract approvals offers J11.3 when it blocks; a first onboarding has exactly one approval. |
+| Gates: exactly one approval gate; an approval names each document's sha256 and HEAD, and a later edit reopens the gate | Stage 4 | Not applicable: no numeric target (brief) | [Human input](#human-input) | Test: no embedded workflow holds a gate other than `gate.contracts`. Go tests: an approval with a wrong sha256 or HEAD is refused; an edited document reopens the gate on resume; an approval from `approve-contracts` satisfies `contract.check` for the documents it lists and no other, and leaves the worktree unchanged; every workflow step that checks contract approvals offers J11.3 when it blocks; a first onboarding has exactly one approval; with auto-merge on, a pull request that changes a contract document is not merged before its approval, whichever step made the edit; **Approve and merge** refuses a head that moved (Stage 6). |
 | Support: best effort by the operator; a user guide for first-time operators, kept current by doc triage on ProdCaptain itself | Stage 7 | Not applicable: no response-time target (brief) | `docs/user-guide.md`; `doctor` fix actions; a ProdCaptain profile for ProdCaptain, made possible by ADR-012 | Stage 7 guide walkthrough; one `doc-triage` run on ProdCaptain at the release commit |
 | Support: installation help for the first-time operator (D3) | Stage 3 (`doctor`, `install-cli`), Stage 7 (guide) | Not applicable: no numeric target (brief) | [Doctor and leak check](#doctor-and-leak-check-internaldoctor): one fix action per missing or off-pin CLI; [CLI installer](#cli-installer-internalinstall) | Go tests: every CLI problem has a fix action. Stage 3 walkthrough: a first-time operator, on a Mac with only `gh` installed and signed in, sets up from the guide. |
 | Support: doc triage (J6) runs on demand only, and Home shows the date of the last run (D2) | Stage 6 | Not applicable: no numeric target (brief) | [Journey workflows](#journey-workflows), J6 | Test: no embedded workflow starts `doc-triage` from a hook, a timer or another workflow. Test: Home shows the date of the last doc-triage run. |
