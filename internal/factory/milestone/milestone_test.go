@@ -312,6 +312,39 @@ func TestBlockedByDependencyWaits(t *testing.T) {
 	}
 }
 
+// TestMilestoneRefused: a milestone GitHub doesn't have, or one that is
+// closed, stops the run with a next action that can be followed as written:
+// a closed milestone, reopened, lets the run's resume go on; for a missing
+// one, which a resume asks for again, the run is ended and another started.
+func TestMilestoneRefused(t *testing.T) {
+	t.Run("a milestone GitHub doesn't have", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.gh.On(t, "api --include repos/o/r/milestones/6", ghtest.Reply{Header: ghtest.Head("404 Not Found"), Stdout: `{"message": "Not Found"}`, Stderr: "gh: Not Found (HTTP 404)", Code: 1})
+		want := "end the run with `prodcaptain abandon m-1`, then start one with the number of an open milestone of o/r, which `prodcaptain pick milestones` lists: `prodcaptain run deliver-milestone milestone=<number>`"
+		for range 2 { // the resume asks for milestone 6 again
+			res, err := f.call(t, context.Background(), NextName, map[string]string{"milestone": "6"})
+			if err != nil || res.Outcome.Status != steps.StatusFailed || res.Outcome.Reason != "o/r has no milestone 6" || res.Outcome.Next != want {
+				t.Fatalf("next = %+v, %v; want failed, o/r has no milestone 6, with next %q", res.Outcome, err, want)
+			}
+		}
+	})
+
+	t.Run("a closed milestone", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.gh.Once(t, "api --include repos/o/r/milestones/6", ok(`{"number": 6, "title": "Stage 6", "html_url": "https://github.com/o/r/milestone/6", "state": "closed"}`))
+		f.milestone(t, page(openIssue(1, "")))
+		res, err := f.call(t, context.Background(), NextName, map[string]string{"milestone": "6"})
+		want := "reopen it on GitHub, then `prodcaptain resume m-1`; or end the run with `prodcaptain abandon m-1`, then start one for an open milestone: `prodcaptain run deliver-milestone milestone=<number>`"
+		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "is closed") || res.Outcome.Next != want {
+			t.Fatalf("next = %+v, %v; want failed, the milestone closed, with next %q", res.Outcome, err, want)
+		}
+		// The next action: the milestone reopened, the resume picks #1.
+		if res, err := f.call(t, context.Background(), NextName, map[string]string{"milestone": "6"}); err != nil || res.Captures["issue"] != "1" {
+			t.Fatalf("resumed next = %+v %v, %v; want #1", res.Outcome, res.Captures, err)
+		}
+	})
+}
+
 // TestProjectStatusWaits: with ready_statuses, an issue waits while its
 // Project Status is another, and while it isn't on the Project.
 func TestProjectStatusWaits(t *testing.T) {
@@ -696,18 +729,12 @@ func TestChildEdgeStates(t *testing.T) {
 		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "child-12, which delivers #12, has no run folder") {
 			t.Fatalf("deliver = %+v, %v; want failed, child-12's folder gone", res.Outcome, err)
 		}
-		if !strings.Contains(res.Outcome.Next, "abandon this run with `prodcaptain abandon m-1`, and start a new one") {
-			t.Errorf("next = %q, want this run abandoned and a new one", res.Outcome.Next)
+		// Its own run's resume can't go on: the next action ends it.
+		if want := "end the run with `prodcaptain abandon m-1`, then run it again with `prodcaptain rerun m-1`, which delivers #12 with a new run"; res.Outcome.Next != want {
+			t.Errorf("next = %q, want %q", res.Outcome.Next, want)
 		}
 		if it := f.ledger(t).Items[0]; it.State != StateDelivering || it.Child != "child-12" || f.children.count() != 0 {
 			t.Errorf("ledger item = %+v after %d drives, want still delivering by child-12, not driven", it, f.children.count())
-		}
-		// The next action: a new run, whose ledger starts empty, delivers #12
-		// with a new child.
-		g := newFixture(t, "", nil)
-		g.picked(t)
-		if res, err := g.deliver(t, context.Background()); err != nil || res.Outcome.Status != steps.StatusOK {
-			t.Fatalf("the new run's deliver = %+v, %v; want ok", res.Outcome, err)
 		}
 	})
 
@@ -718,17 +745,11 @@ func TestChildEdgeStates(t *testing.T) {
 		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "completed with no pull request at readiness") {
 			t.Fatalf("deliver = %+v, %v; want failed, no readiness", res.Outcome, err)
 		}
-		if !strings.Contains(res.Outcome.Next, "deliver #12 by hand and close it, then abandon this run with `prodcaptain abandon m-1` and start a new one, which no longer picks #12") {
-			t.Errorf("next = %q, want #12 delivered by hand, this run abandoned and a new one", res.Outcome.Next)
+		if want := "see what child-12 left with `prodcaptain status child-12`; deliver #12 by hand and close it; then end the run with `prodcaptain abandon m-1`, then run it again with `prodcaptain rerun m-1`, which no longer picks #12"; res.Outcome.Next != want {
+			t.Errorf("next = %q, want %q", res.Outcome.Next, want)
 		}
 		if it := f.ledger(t).Items[0]; it.State != StateDelivering || it.PR != nil || f.children.count() != 0 {
 			t.Errorf("ledger item = %+v after %d drives, want still delivering, with no pull request, not driven", it, f.children.count())
-		}
-		// The next action: #12 closed by hand, a new run has nothing left.
-		g := newFixture(t, "", nil)
-		g.milestone(t, page())
-		if res, err := g.call(t, context.Background(), NextName, map[string]string{"milestone": "6"}); err != nil || res.Captures["done"] != "true" {
-			t.Fatalf("the new run's next = %+v %v, %v; want done", res.Outcome, res.Captures, err)
 		}
 	})
 }

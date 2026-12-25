@@ -239,7 +239,9 @@ type refusal struct{ reason, next string }
 
 func (r *refusal) Error() string { return r.reason + "; " + r.next }
 
-// refuse is a refusal whose next action ends with resuming the run.
+// refuse is a refusal whose next action ends with resuming the run. It is
+// only for a fix after which the resume goes on: a next action that ends the
+// run, or that a resume would refuse again, is a refusal of its own.
 func (m *milestoneRun) refuse(fix, format string, a ...any) error {
 	return &refusal{reason: fmt.Sprintf(format, a...), next: fix + ", then `" + m.resume() + "`"}
 }

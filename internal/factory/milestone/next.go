@@ -141,7 +141,11 @@ func (m *milestoneRun) readMilestone(ctx context.Context, number int) error {
 	out, err := m.gh.Read(ctx, "api", "repos/"+m.ledger.Repo+"/milestones/"+strconv.Itoa(number))
 	var ce *ghx.CommandError
 	if errors.As(err, &ce) && strings.Contains(ce.Output(), "404") {
-		return m.refuse("start the run again with the number of an open milestone of "+m.ledger.Repo+", which `prodcaptain pick milestones` lists", "%s has no milestone %d", m.ledger.Repo, number)
+		// A resume, or a rerun, asks for the same milestone again.
+		return &refusal{
+			reason: fmt.Sprintf("%s has no milestone %d", m.ledger.Repo, number),
+			next:   "end the run with `prodcaptain abandon " + m.in.RunID() + "`, then start one with the number of an open milestone of " + m.ledger.Repo + ", which `prodcaptain pick milestones` lists: `prodcaptain run deliver-milestone milestone=<number>`",
+		}
 	}
 	if err != nil {
 		return err
@@ -156,7 +160,10 @@ func (m *milestoneRun) readMilestone(ctx context.Context, number int) error {
 		return fmt.Errorf("gh api milestones/%d printed no milestone", number)
 	}
 	if !strings.EqualFold(ms.State, "open") {
-		return m.refuse("reopen it on GitHub, or start a run for an open milestone", "milestone %d, %q, is %s", number, ms.Title, ms.State)
+		return &refusal{
+			reason: fmt.Sprintf("milestone %d, %q, is %s", number, ms.Title, ms.State),
+			next:   "reopen it on GitHub, then `" + m.resume() + "`; or end the run with `prodcaptain abandon " + m.in.RunID() + "`, then start one for an open milestone: `prodcaptain run deliver-milestone milestone=<number>`",
+		}
 	}
 	m.ledger.Milestone = Milestone{Number: ms.Number, Title: ms.Title, URL: ms.URL}
 	return nil
