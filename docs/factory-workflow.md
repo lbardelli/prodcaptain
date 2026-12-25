@@ -28,7 +28,7 @@ You only need these signed in:
 The skills take what they need from the OldFactory-format profile `~/.factory/projects/prodcaptain.json`, created before the first build issue ([#2](https://github.com/lbardelli/ProdCaptain/issues/2); D9 in the [Release 1 plan](plans/2026-12-14-prodcaptain-release-1.md); [architecture, Checks](architecture.md#checks)). They find it because its `worktree` is this checkout, so they no longer ask for each value. It gives them:
 
 - the repository, `lbardelli/ProdCaptain`, and the base branch, `main`;
-- the documents, by role, in the table below;
+- the documents in the table below;
 - the six required checks: `deps`, `go-vet`, `go-test`, `govulncheck`, `leak-check` and `vscode-test`. The secret scan runs as well.
 
 Before the profile existed, each skill asked for these values, and the design steps of section 2 were answered by hand with the paths below. If the profile is missing, the skills ask again; give the same answers.
