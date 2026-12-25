@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/claim"
+	"prodcaptain/internal/factory/prompt"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/gitx/gittest"
@@ -31,12 +33,25 @@ type fixture struct {
 	gh                  *ghtest.Stub
 	clock               *ghtest.Clock
 	children            *fakeChildren
+	power               *fakePower
 	runner              Runner
 }
 
 // newFixture makes the run. profileExtra is added to the profile's fields,
 // and budgets are the run's pinned budgets.
 func newFixture(t *testing.T, profileExtra string, budgets map[string]int) *fixture {
+	t.Helper()
+	f := newFixtureGH(t, profileExtra, budgets)
+	// GitHub is in reach, and has no pull request of an earlier run.
+	f.gh.On(t, "api --include rate_limit", ok(`{"resources": {}}`))
+	f.gh.On(t, "api --include --paginate repos/o/r/pulls?state=open&per_page=100", ok(`[]`))
+	return f
+}
+
+// newFixtureGH is newFixture with no reply yet to GitHub's rate_limit read,
+// which tells whether GitHub is in reach, or to its list of open pull
+// requests.
+func newFixtureGH(t *testing.T, profileExtra string, budgets map[string]int) *fixture {
 	t.Helper()
 	f := &fixture{home: t.TempDir(), gh: ghtest.New(t), clock: ghtest.NewClock()}
 	f.worktree, _ = gittest.Clone(t)
@@ -45,7 +60,11 @@ func newFixture(t *testing.T, profileExtra string, budgets map[string]int) *fixt
 	if strings.Contains(profileExtra, `"github"`) {
 		github = "" // profileExtra sets its own
 	}
-	fields := slices.DeleteFunc([]string{`"context": {"docs": []}`, github, profileExtra}, func(s string) bool { return s == "" })
+	docs := `"context": {"docs": []}`
+	if strings.Contains(profileExtra, `"context"`) {
+		docs = "" // profileExtra sets its own
+	}
+	fields := slices.DeleteFunc([]string{docs, github, profileExtra}, func(s string) bool { return s == "" })
 	write(t, filepath.Join(f.home, "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active", `+strings.Join(fields, ", ")+`}`)
 	f.dir = filepath.Join(runs.RunsDir(f.home), "demo", "m-1")
 	writeRun(t, f.dir, runs.Run{ID: "m-1", Workflow: "deliver-milestone", Project: "demo", Worktree: f.worktree})
@@ -60,9 +79,30 @@ func newFixture(t *testing.T, profileExtra string, budgets map[string]int) *fixt
 		t.Fatal(err)
 	}
 	f.children = &fakeChildren{t: t, home: f.home, status: map[string]runs.Info{}}
-	f.runner = Runner{Env: append(os.Environ(), "PRODCAPTAIN_HOME="+f.home, f.gh.Env()), Clock: f.clock, Children: f.children}
+	f.power = &fakePower{}
+	f.runner = Runner{Env: append(os.Environ(), "PRODCAPTAIN_HOME="+f.home, f.gh.Env()), Clock: f.clock, Children: f.children, Power: f.power}
 	return f
 }
+
+// fakePower records the process IDs it keeps the Mac awake for.
+type fakePower struct {
+	mu      sync.Mutex
+	pids    []int
+	fail    error
+	battery bool
+}
+
+func (p *fakePower) KeepAwake(pid int) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.fail != nil {
+		return p.fail
+	}
+	p.pids = append(p.pids, pid)
+	return nil
+}
+
+func (p *fakePower) OnBattery(context.Context) (bool, error) { return p.battery, nil }
 
 // call runs the built-in name with with.
 func (f *fixture) call(t *testing.T, ctx context.Context, name string, with map[string]string) (steps.Result, error) {
@@ -129,6 +169,8 @@ type fakeChildren struct {
 	mu     sync.Mutex
 	status map[string]runs.Info
 	drives int
+	// abandoned are the IDs of the children abandoned, in order.
+	abandoned []string
 	// drive, when set, is the status the child has after drive n (from 1).
 	drive func(ctx context.Context, dir string, n int) runs.Info
 }
@@ -165,6 +207,16 @@ func (c *fakeChildren) Status(dir string) (runs.Info, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.status[dir], nil
+}
+
+func (c *fakeChildren) Abandon(dir string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	info := c.status[dir]
+	info.Status, info.Park = runs.Abandoned, nil
+	c.status[dir] = info
+	c.abandoned = append(c.abandoned, filepath.Base(dir))
+	return nil
 }
 
 func (c *fakeChildren) count() int {
@@ -468,11 +520,11 @@ func TestQuotaWaitBackoff(t *testing.T) {
 			f.picked(t)
 			f.children.drive = func(context.Context, string, int) runs.Info { return info }
 			res, err := f.deliver(t, context.Background())
-			if err != nil || res.Outcome.Status == steps.StatusOK {
-				t.Fatalf("deliver = %+v, %v; want the run stopped with the child's next action", res.Outcome, err)
+			if err != nil || res.Outcome.Status != steps.StatusOK {
+				t.Fatalf("deliver = %+v, %v; want ok, the issue set aside", res.Outcome, err)
 			}
-			if !strings.Contains(res.Outcome.Reason, "child-12") || !strings.Contains(res.Outcome.Next, "prodcaptain resume m-1") {
-				t.Errorf("outcome = %+v, want the child named, and the run's resume", res.Outcome)
+			if it := f.ledger(t).Items[0]; it.State != StateSetAside || !strings.Contains(it.Reason, "child-12") {
+				t.Errorf("ledger item = %+v, want set aside, naming child-12", it)
 			}
 			if got := f.clock.Slept(); len(got) > 0 {
 				t.Errorf("waits = %v, want none: only a quota park is waited out", got)
@@ -489,16 +541,12 @@ func TestQuotaWaitBackoff(t *testing.T) {
 }
 
 // TestChildEdgeStates: milestone.deliver's J3b.2 edge states. An interrupted
-// child is resumed once, and a second interruption stops the run; an issue
-// closed during its delivery stops the run unless its pull request was
+// child is resumed once; an issue closed by its merged pull request is
 // merged; an abandoned child's issue is skipped; a resumed run lends the
-// worktree to the child its ledger records; and each other state of a child
-// stops the run with a next action. The cases of a child interrupted again,
-// a closed issue, a running child and a stopped child follow their next
-// action's resume, and those of a child at an interactive step and of a
-// child whose next action reruns it follow its abandon; the cases of a
-// missing run folder and of no readiness, whose next action ends this run,
-// only assert it.
+// worktree to the child its ledger records; a child running in its own
+// driver fails the step, never parking it, and its resume records the child
+// once it ends; a child with no run folder stops the run, whose next action
+// ends it. The states that set an issue aside are TestSetAside's.
 func TestChildEdgeStates(t *testing.T) {
 	t.Run("an interrupted child is resumed once", func(t *testing.T) {
 		f := newFixture(t, "", nil)
@@ -518,62 +566,6 @@ func TestChildEdgeStates(t *testing.T) {
 		}
 		if it := f.ledger(t).Items[0]; it.State != StateReady || it.Resumed != 1 {
 			t.Errorf("ledger item = %+v, want ready after one resume", it)
-		}
-	})
-
-	t.Run("a child interrupted again stops the run", func(t *testing.T) {
-		f := newFixture(t, "", nil)
-		f.picked(t)
-		f.children.drive = func(context.Context, string, int) runs.Info { return runs.Info{Status: runs.Interrupted} }
-		res, err := f.deliver(t, context.Background())
-		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "interrupted again") {
-			t.Fatalf("deliver = %+v, %v; want failed, interrupted again", res.Outcome, err)
-		}
-		if !strings.Contains(res.Outcome.Next, "prodcaptain resume m-1") || !strings.Contains(res.Outcome.Next, "prodcaptain abandon child-12") {
-			t.Errorf("next = %q, want the run's resume, or the child's abandon", res.Outcome.Next)
-		}
-		if got := f.children.count(); got != 2 {
-			t.Errorf("the child was driven %d times, want 2", got)
-		}
-		if it := f.ledger(t).Items[0]; it.State != StateDelivering || it.Resumed != 1 || it.Child != "child-12" {
-			t.Errorf("ledger item = %+v, want still delivering by child-12, resumed once", it)
-		}
-		// The next action: the operator's resume drives the child at once.
-		f.children.drive = nil
-		if res, err := f.deliver(t, context.Background()); err != nil || res.Outcome.Status != steps.StatusOK {
-			t.Fatalf("resumed deliver = %+v, %v; want ok", res.Outcome, err)
-		}
-		if it := f.ledger(t).Items[0]; it.State != StateReady {
-			t.Errorf("ledger item = %+v, want ready", it)
-		}
-	})
-
-	t.Run("an issue closed with its pull request open stops the run", func(t *testing.T) {
-		f := newFixture(t, "", nil)
-		f.setLedger(t, Ledger{V: 1, Repo: "o/r", Milestone: Milestone{Number: 6}, Items: []Item{{Issue: 12, Title: "Issue 12", State: StateDelivering}}})
-		f.gh.Once(t, "api --include repos/o/r/issues/12", ok(`{"number": 12, "state": "closed"}`))
-		f.gh.On(t, "api --include repos/o/r/issues/12", ok(`{"number": 12, "state": "open"}`))
-		f.gh.On(t, "pr view 5 --repo o/r", ghtest.Reply{Stdout: `{"number": 5, "url": "https://github.com/o/r/pull/5", "state": "OPEN", "headRefOid": "` + head + `", "baseRefName": "main"}`})
-		res, err := f.deliver(t, context.Background())
-		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "#12 was closed on GitHub") {
-			t.Fatalf("deliver = %+v, %v; want failed, #12 closed", res.Outcome, err)
-		}
-		if !strings.Contains(res.Outcome.Next, "reopen #12, then `prodcaptain resume m-1`") {
-			t.Errorf("next = %q, want reopen #12, then the run's resume", res.Outcome.Next)
-		}
-		if it := f.ledger(t).Items[0]; it.State != StateDelivering || it.PR == nil || it.PR.Number != 5 {
-			t.Errorf("ledger item = %+v, want still delivering, with pull request #5", it)
-		}
-		// The next action: #12 reopened, the resume records it ready, without
-		// driving the completed child again.
-		if res, err := f.deliver(t, context.Background()); err != nil || res.Outcome.Status != steps.StatusOK {
-			t.Fatalf("resumed deliver = %+v, %v; want ok", res.Outcome, err)
-		}
-		if it := f.ledger(t).Items[0]; it.State != StateReady {
-			t.Errorf("ledger item = %+v, want ready", it)
-		}
-		if got := f.children.count(); got != 1 {
-			t.Errorf("the child was driven %d times, want 1", got)
 		}
 	})
 
@@ -653,8 +645,8 @@ func TestChildEdgeStates(t *testing.T) {
 		f.gh.On(t, "api --include repos/o/r/issues/12", ok(`{"number": 12, "state": "open"}`))
 		f.delivering(t, runs.Info{Status: runs.Running})
 		res, err := f.deliver(t, context.Background())
-		if err != nil || res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "child-12") {
-			t.Fatalf("deliver = %+v, %v; want blocked on child-12", res.Outcome, err)
+		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "child-12") {
+			t.Fatalf("deliver = %+v, %v; want failed, never parked, on child-12", res.Outcome, err)
 		}
 		if !strings.Contains(res.Outcome.Next, "wait for it to end (`prodcaptain status child-12`), then `prodcaptain resume m-1`") {
 			t.Errorf("next = %q, want to wait for child-12, then the run's resume", res.Outcome.Next)
@@ -672,88 +664,6 @@ func TestChildEdgeStates(t *testing.T) {
 		}
 		if it := f.ledger(t).Items[0]; it.State != StateReady || f.children.count() != 0 {
 			t.Errorf("ledger item = %+v after %d drives, want ready, and child-12 not driven", it, f.children.count())
-		}
-	})
-
-	t.Run("a child at an interactive step waits for the operator", func(t *testing.T) {
-		f := newFixture(t, "", nil)
-		f.delivering(t, runs.Info{Status: string(model.ParkTerminal), Park: &model.Park{Kind: model.ParkTerminal, Step: "login", Reason: "the step needs a terminal", Next: "prodcaptain attach child-12"}})
-		res, err := f.deliver(t, context.Background())
-		if err != nil || res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "the step needs a terminal") {
-			t.Fatalf("deliver = %+v, %v; want blocked on the child's terminal step", res.Outcome, err)
-		}
-		if want := childNext("prodcaptain attach child-12"); res.Outcome.Next != want {
-			t.Errorf("next = %q, want %q", res.Outcome.Next, want)
-		}
-		if it := f.ledger(t).Items[0]; it.State != StateDelivering || f.children.count() != 0 {
-			t.Errorf("ledger item = %+v after %d drives, want still delivering, and the child not driven in this process", it, f.children.count())
-		}
-		// The next action, its abandon: the resume goes on without #12.
-		f.children.mu.Lock()
-		f.children.status[filepath.Join(runs.RunsDir(f.home), "demo", "child-12")] = runs.Info{Run: runs.Run{ID: "child-12"}, Status: runs.Abandoned}
-		f.children.mu.Unlock()
-		if res, err := f.deliver(t, context.Background()); err != nil || res.Outcome.Status != steps.StatusOK {
-			t.Fatalf("resumed deliver = %+v, %v; want ok", res.Outcome, err)
-		}
-		if it := f.ledger(t).Items[0]; it.State != StateSkipped {
-			t.Errorf("ledger item = %+v, want skipped", it)
-		}
-	})
-
-	t.Run("a child whose next action reruns it is abandoned, not rerun", func(t *testing.T) {
-		f := newFixture(t, "", nil)
-		f.picked(t)
-		// As check_repair_exhausted gives it: only a new run of the child helps.
-		rerun := "fix it, then start a new run: end the run with `prodcaptain abandon child-12`, then run it again with `prodcaptain rerun child-12`"
-		f.children.drive = func(context.Context, string, int) runs.Info {
-			return runs.Info{Status: runs.Failed, Reason: "check_repair_exhausted: the checks still fail", Next: rerun}
-		}
-		res, err := f.deliver(t, context.Background())
-		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "check_repair_exhausted") {
-			t.Fatalf("deliver = %+v, %v; want failed, the child's checks", res.Outcome, err)
-		}
-		if want := childNext(rerun); res.Outcome.Next != want {
-			t.Errorf("next = %q, want %q", res.Outcome.Next, want)
-		}
-		if it := f.ledger(t).Items[0]; it.State != StateDelivering || f.children.count() != 1 {
-			t.Errorf("ledger item = %+v after %d drives, want still delivering after one", it, f.children.count())
-		}
-		// The next action: child-12 abandoned, the resume goes on without #12,
-		// and leaves the child as it is, for its rerun once this run ends.
-		f.children.mu.Lock()
-		f.children.status[filepath.Join(runs.RunsDir(f.home), "demo", "child-12")] = runs.Info{Run: runs.Run{ID: "child-12"}, Status: runs.Abandoned}
-		f.children.mu.Unlock()
-		if res, err := f.deliver(t, context.Background()); err != nil || res.Outcome.Status != steps.StatusOK {
-			t.Fatalf("resumed deliver = %+v, %v; want ok", res.Outcome, err)
-		}
-		if it := f.ledger(t).Items[0]; it.State != StateSkipped || f.children.count() != 1 {
-			t.Errorf("ledger item = %+v after %d drives, want skipped, and child-12 not driven again", it, f.children.count())
-		}
-	})
-
-	t.Run("a stopped child stops the run", func(t *testing.T) {
-		f := newFixture(t, "", nil)
-		f.picked(t)
-		f.children.drive = func(context.Context, string, int) runs.Info {
-			return runs.Info{Status: runs.Stopped, Reason: "stopped by the operator"}
-		}
-		res, err := f.deliver(t, context.Background())
-		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "is stopped: stopped by the operator") {
-			t.Fatalf("deliver = %+v, %v; want failed, the child stopped", res.Outcome, err)
-		}
-		if !strings.Contains(res.Outcome.Next, "prodcaptain resume m-1") || !strings.Contains(res.Outcome.Next, "prodcaptain abandon child-12") {
-			t.Errorf("next = %q, want the run's resume, or the child's abandon", res.Outcome.Next)
-		}
-		if it := f.ledger(t).Items[0]; it.State != StateDelivering || f.children.count() != 1 {
-			t.Errorf("ledger item = %+v after %d drives, want still delivering after one", it, f.children.count())
-		}
-		// The next action: the resume drives the child again.
-		f.children.drive = nil
-		if res, err := f.deliver(t, context.Background()); err != nil || res.Outcome.Status != steps.StatusOK {
-			t.Fatalf("resumed deliver = %+v, %v; want ok", res.Outcome, err)
-		}
-		if it := f.ledger(t).Items[0]; it.State != StateReady || f.children.count() != 2 {
-			t.Errorf("ledger item = %+v after %d drives, want ready after two", it, f.children.count())
 		}
 	})
 
@@ -783,21 +693,6 @@ func TestChildEdgeStates(t *testing.T) {
 			}
 		})
 
-		t.Run("a child completed with no readiness stops the run, auto_merge="+autoMerge, func(t *testing.T) {
-			f := newFixture(t, "", nil)
-			f.autoMerge(t, autoMerge)
-			f.delivering(t, runs.Info{Status: runs.Completed})
-			res, err := f.deliver(t, context.Background())
-			if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "completed with no pull request at readiness") {
-				t.Fatalf("deliver = %+v, %v; want failed, no readiness", res.Outcome, err)
-			}
-			if want := "see what child-12 left with `prodcaptain status child-12`; deliver #12 by hand and close it; " + ready + "then end the run with `prodcaptain abandon m-1`, then run it again with `prodcaptain rerun m-1`, which no longer picks #12"; res.Outcome.Next != want {
-				t.Errorf("next = %q, want %q", res.Outcome.Next, want)
-			}
-			if it := f.ledger(t).Items[0]; it.State != StateDelivering || it.PR != nil || f.children.count() != 0 {
-				t.Errorf("ledger item = %+v after %d drives, want still delivering, with no pull request, not driven", it, f.children.count())
-			}
-		})
 	}
 }
 
@@ -809,14 +704,6 @@ const readyNext = "merge the pull requests this run left at readiness, which mil
 func (f *fixture) autoMerge(t *testing.T, value string) {
 	t.Helper()
 	writeRun(t, f.dir, runs.Run{ID: "m-1", Workflow: "deliver-milestone", Project: "demo", Worktree: f.worktree, Params: map[string]string{"milestone": "6", "auto_merge": value}})
-}
-
-// childNext is the next action of the milestone run m-1 that child-12, which
-// delivers #12, stopped with next.
-func childNext(next string) string {
-	return "for child-12: " + next + ". If that keeps child-12, `prodcaptain resume m-1` goes on with it. " +
-		"If it abandons or reruns child-12, or to go on without #12: abandon child-12 with `prodcaptain abandon child-12` and don't rerun it yet, then `prodcaptain resume m-1`, which goes on without #12; " +
-		"once this run has released the worktree (it completed, or you abandoned it), `prodcaptain rerun child-12` delivers #12"
 }
 
 // blockingClock is a clock whose Sleep returns only when its context ends.
@@ -874,10 +761,46 @@ func TestStopCancelsWait(t *testing.T) {
 
 // readyItem makes f's ledger hold issue 12, delivered with pull request #5
 // at its readiness head.
-func (f *fixture) readyItem(t *testing.T) {
+func (f *fixture) readyItem(t *testing.T, files ...string) string {
 	t.Helper()
+	at := f.prHead(t, files...)
 	f.setLedger(t, Ledger{V: 1, Repo: "o/r", Milestone: Milestone{Number: 6},
-		Items: []Item{{Issue: 12, Title: "Issue 12", State: StateReady, Child: "child-12", PR: &PR{Number: 5, URL: "https://github.com/o/r/pull/5"}, Head: head}}})
+		Items: []Item{{Issue: 12, Title: "Issue 12", State: StateReady, Child: "child-12", PR: &PR{Number: 5, URL: "https://github.com/o/r/pull/5"}, Head: at}}})
+	return at
+}
+
+// prHead is the head of pull request #5 on origin: a commit on main that
+// changes files (a.txt when none is named), pushed as refs/pull/5/head and
+// not kept in the worktree, which stays at main. A path "old->new" renames
+// old to new; "|" ends a commit, as a remediation's comes after the
+// implementation's.
+func (f *fixture) prHead(t *testing.T, files ...string) string {
+	t.Helper()
+	if len(files) == 0 {
+		files = []string{"a.txt"}
+	}
+	gittest.Git(t, f.worktree, "switch", "-q", "-c", "pr-5")
+	for _, file := range files {
+		if file == "|" {
+			gittest.Git(t, f.worktree, "commit", "-q", "-m", "#12, implemented")
+			continue
+		}
+		if from, to, ok := strings.Cut(file, "->"); ok {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(f.worktree, to)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			gittest.Git(t, f.worktree, "mv", from, to)
+			continue
+		}
+		write(t, filepath.Join(f.worktree, file), "changed by #12\n")
+		gittest.Git(t, f.worktree, "add", "--", file)
+	}
+	gittest.Git(t, f.worktree, "commit", "-q", "-m", "#12")
+	at := strings.TrimSpace(gittest.Git(t, f.worktree, "rev-parse", "HEAD"))
+	gittest.Git(t, f.worktree, "push", "-q", "origin", "HEAD:refs/pull/5/head")
+	gittest.Git(t, f.worktree, "switch", "-q", "main")
+	gittest.Git(t, f.worktree, "branch", "-q", "-D", "pr-5")
+	return at
 }
 
 func prView(state, at string) ghtest.Reply {
@@ -901,16 +824,17 @@ func (f *fixture) merges(t *testing.T) []string {
 }
 
 // TestMergeAtApprovedHeadOnly: milestone.merge merges a pull request through
-// the REST API at the head its readiness approved, once: a head that moved
-// since readiness is not merged, and one merged already, by the runner or by
-// hand, is not merged again (J3b.4, P15).
+// the REST API at the head its readiness approved, once: one merged already,
+// by the runner or by hand, is not merged again (J3b.4, P15). A head that
+// moved since readiness, or a merge GitHub refuses, leaves the issue ready
+// to merge with the reason, and the run goes on.
 func TestMergeAtApprovedHeadOnly(t *testing.T) {
 	const view = "pr view 5 --repo o/r"
 	t.Run("the approved head", func(t *testing.T) {
 		f := newFixture(t, `"milestone_runner": {"merge_method": "squash"}`, nil)
-		f.readyItem(t)
-		f.gh.Once(t, view, prView("OPEN", head))
-		f.gh.On(t, view, prView("MERGED", head))
+		at := f.readyItem(t)
+		f.gh.Once(t, view, prView("OPEN", at))
+		f.gh.On(t, view, prView("MERGED", at))
 		f.gh.On(t, "api --include -X PUT", ok(`{"merged": true}`))
 		for range 2 { // the second is a resume: it merges nothing again
 			res, err := f.call(t, context.Background(), MergeName, map[string]string{"issue": "12"})
@@ -918,11 +842,11 @@ func TestMergeAtApprovedHeadOnly(t *testing.T) {
 				t.Fatalf("merge = %+v %v, %v; want merged", res.Outcome, res.Captures, err)
 			}
 		}
-		want := []string{"api --include -X PUT repos/o/r/pulls/5/merge -f sha=" + head + " -f merge_method=squash"}
+		want := []string{"api --include -X PUT repos/o/r/pulls/5/merge -f sha=" + at + " -f merge_method=squash"}
 		if got := f.merges(t); !slices.Equal(got, want) {
 			t.Errorf("merges = %q, want %q: one, at the approved head", got, want)
 		}
-		if m := f.ledger(t).Items[0].Merge; m == nil || m.By != "runner" || m.Head != head || m.Commit == "" {
+		if m := f.ledger(t).Items[0].Merge; m == nil || m.By != "runner" || m.Head != at || m.Commit == "" {
 			t.Errorf("merge record = %+v, want the runner's, at the approved head, with its merge commit", m)
 		}
 	})
@@ -932,23 +856,11 @@ func TestMergeAtApprovedHeadOnly(t *testing.T) {
 		f.readyItem(t)
 		f.gh.On(t, view, prView("OPEN", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
 		res, err := f.call(t, context.Background(), MergeName, map[string]string{"issue": "12"})
-		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "moved since readiness") {
-			t.Fatalf("merge = %+v, %v; want failed, as the head moved", res.Outcome, err)
+		if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["merged"] != "false" {
+			t.Fatalf("merge = %+v %v, %v; want ok, not merged", res.Outcome, res.Captures, err)
 		}
-		if got := f.merges(t); len(got) > 0 {
-			t.Errorf("merges = %q, want none", got)
-		}
-		// The next action is to merge it by hand; the resume then records
-		// that merge, and asks for no other.
-		f.gh = ghtest.New(t)
-		f.runner.Env = append(os.Environ(), "PRODCAPTAIN_HOME="+f.home, f.gh.Env())
-		f.gh.On(t, view, prView("MERGED", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
-		res, err = f.call(t, context.Background(), MergeName, map[string]string{"issue": "12"})
-		if err != nil || res.Outcome.Status != steps.StatusOK {
-			t.Fatalf("resumed merge = %+v, %v; want ok", res.Outcome, err)
-		}
-		if m := f.ledger(t).Items[0].Merge; m == nil || m.By != "outside" {
-			t.Errorf("merge record = %+v, want one made outside the runner", m)
+		if it := f.ledger(t).Items[0]; it.State != StateReady || !strings.Contains(it.Reason, "moved since readiness") || !strings.Contains(it.Next, "merge it by hand") {
+			t.Errorf("ledger item = %+v, want ready to merge by hand, as the head moved", it)
 		}
 		if got := f.merges(t); len(got) > 0 {
 			t.Errorf("merges = %q, want none", got)
@@ -957,15 +869,94 @@ func TestMergeAtApprovedHeadOnly(t *testing.T) {
 
 	t.Run("GitHub refuses", func(t *testing.T) {
 		f := newFixture(t, "", nil)
-		f.readyItem(t)
-		f.gh.On(t, view, prView("OPEN", head))
+		at := f.readyItem(t)
+		f.gh.On(t, view, prView("OPEN", at))
 		f.gh.On(t, "api --include -X PUT", ghtest.Reply{Header: ghtest.Head("409 Conflict"), Stdout: `{"message": "Head branch was modified"}`, Stderr: "gh: Head branch was modified. Review and try the merge again. (HTTP 409)", Code: 1})
 		res, err := f.call(t, context.Background(), MergeName, map[string]string{"issue": "12"})
-		if err != nil || res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "was not merged") {
-			t.Fatalf("merge = %+v, %v; want failed, not merged", res.Outcome, err)
+		if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["merged"] != "false" {
+			t.Fatalf("merge = %+v %v, %v; want ok, not merged", res.Outcome, res.Captures, err)
 		}
-		if it := f.ledger(t).Items[0]; it.State != StateReady {
-			t.Errorf("item state = %s, want still ready", it.State)
+		if it := f.ledger(t).Items[0]; it.State != StateReady || !strings.Contains(it.Reason, "was not merged") {
+			t.Errorf("ledger item = %+v, want still ready, with why", it)
+		}
+	})
+}
+
+// TestMergeChecksContracts: with auto-merge on, a pull request that changes
+// a contract document, the profile's context.docs or a file under its
+// adr_dir, a rename counted as both its paths, is not merged: its issue
+// waits for approval, with Approve and merge as its next action, and the run
+// goes on (J3b.4, ADR-020). One that changes no contract document is merged
+// as before. When its changed files can't be listed, it isn't merged.
+func TestMergeChecksContracts(t *testing.T) {
+	const view = "pr view 5 --repo o/r"
+	docs := `"context": {"docs": [{"role": "architecture", "path": "docs/architecture.md"}, {"role": "adr_dir", "path": "docs/adr/"}]}`
+	for name, tt := range map[string]struct {
+		files []string
+		want  string
+	}{
+		"a contract document": {files: []string{"src.go", "docs/architecture.md"}, want: "docs/architecture.md"},
+		"a new ADR":           {files: []string{"docs/adr/ADR-9-new.md"}, want: "docs/adr/ADR-9-new.md"},
+		// The implementation changed code; the remediation's later commit
+		// changed the contract: whichever step made the edit.
+		"an edit by remediation": {files: []string{"src.go", "|", "docs/architecture.md"}, want: "docs/architecture.md"},
+		"a rename out":           {files: []string{"docs/adr/ADR-1.md", "docs/adr/ADR-1.md->notes/ADR-1.md"}, want: "docs/adr/ADR-1.md"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, docs, nil)
+			if strings.Contains(name, "rename") {
+				// ADR-1 is on main, as the merge base has it.
+				write(t, filepath.Join(f.worktree, "docs", "adr", "ADR-1.md"), "adr\n")
+				gittest.Git(t, f.worktree, "add", ".")
+				gittest.Git(t, f.worktree, "commit", "-q", "-m", "adr")
+				gittest.Git(t, f.worktree, "push", "-q", "origin", "main")
+				tt.files = tt.files[1:]
+			}
+			at := f.readyItem(t, tt.files...)
+			f.gh.On(t, view, prView("OPEN", at))
+			res, err := f.call(t, context.Background(), MergeName, map[string]string{"issue": "12"})
+			if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["merged"] != "false" {
+				t.Fatalf("merge = %+v %v, %v; want ok, not merged", res.Outcome, res.Captures, err)
+			}
+			it := f.ledger(t).Items[0]
+			if it.State != StateWaitingApproval || !strings.Contains(it.Reason, tt.want) || it.Next != "Approve and merge: `prodcaptain run approve-contracts pr=5`" {
+				t.Errorf("ledger item = %+v, want waiting for approval of %s, with Approve and merge", it, tt.want)
+			}
+			if got := f.merges(t); len(got) > 0 {
+				t.Errorf("merges = %q, want none", got)
+			}
+		})
+	}
+
+	t.Run("no contract document", func(t *testing.T) {
+		f := newFixture(t, docs, nil)
+		at := f.readyItem(t, "src.go", "docs/notes.md")
+		f.gh.Once(t, view, prView("OPEN", at))
+		f.gh.On(t, view, prView("MERGED", at))
+		f.gh.On(t, "api --include -X PUT", ok(`{"merged": true}`))
+		res, err := f.call(t, context.Background(), MergeName, map[string]string{"issue": "12"})
+		if err != nil || res.Captures["merged"] != "true" {
+			t.Fatalf("merge = %+v %v, %v; want merged, with no approval", res.Outcome, res.Captures, err)
+		}
+	})
+
+	t.Run("files that can't be listed", func(t *testing.T) {
+		f := newFixture(t, docs, nil)
+		f.readyItem(t)
+		const gone = "dddddddddddddddddddddddddddddddddddddddd"
+		led := f.ledger(t)
+		led.Items[0].Head = gone
+		f.setLedger(t, led)
+		f.gh.On(t, view, prView("OPEN", gone))
+		res, err := f.call(t, context.Background(), MergeName, map[string]string{"issue": "12"})
+		if err != nil || res.Captures["merged"] != "false" {
+			t.Fatalf("merge = %+v %v, %v; want not merged", res.Outcome, res.Captures, err)
+		}
+		if it := f.ledger(t).Items[0]; it.State != StateReady || !strings.Contains(it.Reason, "can't be listed") {
+			t.Errorf("ledger item = %+v, want ready, not merged, as its files can't be listed", it)
+		}
+		if got := f.merges(t); len(got) > 0 {
+			t.Errorf("merges = %q, want none", got)
 		}
 	})
 }
@@ -1029,6 +1020,502 @@ func TestIssueBudget(t *testing.T) {
 		}
 		if n := len(f.ledger(t).Items); n != 0 {
 			t.Errorf("the ledger picked %d issues, want none", n)
+		}
+	})
+}
+
+// dirty leaves the changes a child left uncommitted in worktree: a tracked
+// file changed, an untracked one added, and an ignored one, which stays.
+func dirty(t *testing.T, worktree string) {
+	t.Helper()
+	write(t, filepath.Join(worktree, "README.md"), "changed\n")
+	write(t, filepath.Join(worktree, "new.txt"), "new\n")
+	write(t, filepath.Join(worktree, ".git", "info", "exclude"), "ignored.log\n")
+	write(t, filepath.Join(worktree, "ignored.log"), "kept\n")
+}
+
+// left checks that the worktree is as the run leaves it after an issue:
+// clean, but for its ignored file, and at origin/main, detached.
+func left(t *testing.T, worktree string) {
+	t.Helper()
+	if status := gittest.Git(t, worktree, "status", "--porcelain", "--untracked-files=all"); status != "" {
+		t.Errorf("worktree status = %q, want clean", status)
+	}
+	if _, err := os.Stat(filepath.Join(worktree, "ignored.log")); err != nil {
+		t.Errorf("the ignored file is gone: %v", err)
+	}
+	at := strings.TrimSpace(gittest.Git(t, worktree, "rev-parse", "HEAD"))
+	base := strings.TrimSpace(gittest.Git(t, worktree, "rev-parse", "refs/remotes/origin/main"))
+	if branch := strings.TrimSpace(gittest.Git(t, worktree, "rev-parse", "--abbrev-ref", "HEAD")); branch != "HEAD" || at != base {
+		t.Errorf("worktree at %s on %q, want detached at origin/main %s", at, branch, base)
+	}
+}
+
+// TestSetAside: a child that fails, blocks, asks a question, waits at an
+// interactive step, is stopped or is interrupted a second time sets its
+// issue aside (J3b.2, ADR-021): the step succeeds, so the run goes on; the
+// issue's reason is the child's, and its next action the child's, then its
+// rerun; the changes it left uncommitted, untracked files included, are
+// saved in its run folder; the worktree is clean, its ignored files kept,
+// and at origin/<base>; and the child is abandoned, so nothing waits for the
+// operator. Not one is waited out or parked.
+func TestSetAside(t *testing.T) {
+	for name, info := range map[string]runs.Info{
+		"a failed child":            {Status: runs.Failed, Reason: "check_repair_exhausted: the checks still fail", Next: "fix the checks"},
+		"a blocked child":           {Status: string(model.ParkBlocked), Step: "contract-implemented", Park: &model.Park{Kind: model.ParkBlocked, Reason: "unapproved contract change: docs/a.md", Next: "approve it"}},
+		"a child with questions":    {Status: string(model.ParkForm), Park: &model.Park{Kind: model.ParkForm, Step: "implement", Reason: "the agent asks 2 questions", Next: "answer them"}},
+		"an interactive child":      {Status: string(model.ParkTerminal), Park: &model.Park{Kind: model.ParkTerminal, Step: "login", Reason: "the step needs a terminal", Next: "prodcaptain attach child-12"}},
+		"a stopped child":           {Status: runs.Stopped, Reason: "stopped by the operator"},
+		"a child interrupted again": {Status: runs.Interrupted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "", nil)
+			f.picked(t)
+			f.children.drive = func(context.Context, string, int) runs.Info {
+				dirty(t, f.worktree)
+				return info
+			}
+			res, err := f.deliver(t, context.Background())
+			if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["state"] != StateSetAside {
+				t.Fatalf("deliver = %+v %v, %v; want ok, the issue set aside", res.Outcome, res.Captures, err)
+			}
+			reason, next := why(info, nil)
+			it := f.ledger(t).Items[0]
+			if it.State != StateSetAside || !strings.Contains(it.Reason, "child-12, which delivers #12") || !strings.Contains(it.Reason, reason) {
+				t.Errorf("ledger item = %+v, want set aside with the child's reason %q", it, reason)
+			}
+			if !strings.Contains(it.Next, next) || !strings.Contains(it.Next, "`prodcaptain rerun child-12` delivers #12 again") {
+				t.Errorf("next = %q, want the child's next action %q, then its rerun", it.Next, next)
+			}
+			child := filepath.Join(runs.RunsDir(f.home), "demo", "child-12")
+			patch, err := os.ReadFile(filepath.Join(child, PatchFile))
+			if err != nil || it.Patch != filepath.Join(child, PatchFile) {
+				t.Fatalf("patch %q: %v; want the ledger to name %s", it.Patch, err, PatchFile)
+			}
+			for _, want := range []string{"+changed", "+new", "b/new.txt"} {
+				if !strings.Contains(string(patch), want) {
+					t.Errorf("patch = %q, want it to hold %q", patch, want)
+				}
+			}
+			if strings.Contains(string(patch), "ignored.log") {
+				t.Errorf("patch = %q, want no ignored file", patch)
+			}
+			left(t, f.worktree)
+			if !slices.Equal(f.children.abandoned, []string{"child-12"}) {
+				t.Errorf("abandoned = %q, want child-12", f.children.abandoned)
+			}
+			if got := f.clock.Slept(); len(got) > 0 {
+				t.Errorf("waits = %v, want none", got)
+			}
+			// The patch applies to the commit the child worked on.
+			gittest.Git(t, f.worktree, "apply", "--check", filepath.Join(child, PatchFile))
+		})
+	}
+
+	t.Run("an issue closed with its pull request open", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.setLedger(t, Ledger{V: 1, Repo: "o/r", Milestone: Milestone{Number: 6}, Items: []Item{{Issue: 12, Title: "Issue 12", State: StateDelivering}}})
+		f.gh.On(t, "api --include repos/o/r/issues/12", ok(`{"number": 12, "state": "closed"}`))
+		f.gh.On(t, "pr view 5 --repo o/r", ghtest.Reply{Stdout: `{"number": 5, "url": "https://github.com/o/r/pull/5", "state": "OPEN", "headRefOid": "` + head + `", "baseRefName": "main"}`})
+		dirty(t, f.worktree)
+		res, err := f.deliver(t, context.Background())
+		if err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("deliver = %+v, %v; want ok", res.Outcome, err)
+		}
+		it := f.ledger(t).Items[0]
+		if it.State != StateSetAside || !strings.Contains(it.Reason, "#12 was closed on GitHub") || it.PR == nil || it.PR.Number != 5 {
+			t.Errorf("ledger item = %+v, want set aside as closed, with pull request #5", it)
+		}
+		if len(f.children.abandoned) > 0 {
+			t.Errorf("abandoned = %q, want the completed child left as it is", f.children.abandoned)
+		}
+		left(t, f.worktree)
+	})
+
+	t.Run("a child completed with no readiness", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.delivering(t, runs.Info{Status: runs.Completed})
+		res, err := f.deliver(t, context.Background())
+		if err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("deliver = %+v, %v; want ok", res.Outcome, err)
+		}
+		if it := f.ledger(t).Items[0]; it.State != StateSetAside || !strings.Contains(it.Reason, "completed with no pull request at readiness") || it.PR != nil {
+			t.Errorf("ledger item = %+v, want set aside with no pull request", it)
+		}
+	})
+
+	t.Run("a resume after the worktree couldn't be left finishes it", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.delivering(t, runs.Info{Status: runs.Failed, Reason: "boom"})
+		led := f.ledger(t)
+		led.Items[0].State, led.Items[0].Reason = StateSetAside, "the run child-12, which delivers #12, is failed: boom"
+		f.setLedger(t, led)
+		dirty(t, f.worktree)
+		res, err := f.deliver(t, context.Background())
+		if err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("deliver = %+v, %v; want ok", res.Outcome, err)
+		}
+		if it := f.ledger(t).Items[0]; !it.Left || it.Patch == "" {
+			t.Errorf("ledger item = %+v, want the worktree left, its changes saved", it)
+		}
+		left(t, f.worktree)
+		if !slices.Equal(f.children.abandoned, []string{"child-12"}) {
+			t.Errorf("abandoned = %q, want child-12", f.children.abandoned)
+		}
+	})
+}
+
+// TestThreeInARow: the third issue set aside in a row fails the step, naming
+// the three (ADR-021); a delivered issue starts the count again, and so does
+// the stop, so the resume goes on with the next issue.
+func TestThreeInARow(t *testing.T) {
+	f := newFixture(t, "", nil)
+	f.gh.On(t, "api --include repos/o/r/issues/", ok(`{"state": "open"}`))
+	failing := func(context.Context, string, int) runs.Info { return runs.Info{Status: runs.Failed, Reason: "boom"} }
+	deliver := func(issue int, drive func(context.Context, string, int) runs.Info) steps.Result {
+		t.Helper()
+		led := f.ledger(t)
+		led.Repo, led.Milestone = "o/r", Milestone{Number: 6}
+		led.Items = append(led.Items, Item{Issue: issue, Title: fmt.Sprintf("Issue %d", issue), State: StateDelivering})
+		f.setLedger(t, led)
+		f.children.drive = drive
+		res, err := f.call(t, context.Background(), DeliverName, map[string]string{"issue": fmt.Sprint(issue)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if res := deliver(1, failing); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("first = %+v, want ok", res.Outcome)
+	}
+	if res := deliver(2, nil); res.Outcome.Status != steps.StatusOK || f.ledger(t).InARow != 0 {
+		t.Fatalf("delivered = %+v, in a row %d; want ok, the count started again", res.Outcome, f.ledger(t).InARow)
+	}
+	for _, issue := range []int{3, 4} {
+		if res := deliver(issue, failing); res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("#%d = %+v, want ok", issue, res.Outcome)
+		}
+	}
+	res := deliver(5, failing)
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, "3 issues in a row were set aside") {
+		t.Fatalf("third in a row = %+v, want failed", res.Outcome)
+	}
+	for _, want := range []string{"#3 (", "#4 (", "#5 ("} {
+		if !strings.Contains(res.Outcome.Reason, want) {
+			t.Errorf("reason = %q, want it to name %s", res.Outcome.Reason, want)
+		}
+	}
+	if !strings.Contains(res.Outcome.Next, "`prodcaptain resume m-1`, which goes on with the next issue") {
+		t.Errorf("next = %q, want the resume, which goes on", res.Outcome.Next)
+	}
+	led := f.ledger(t)
+	if led.InARow != 0 || led.Items[4].State != StateSetAside {
+		t.Errorf("ledger = in a row %d, #5 %s; want 0, set aside", led.InARow, led.Items[4].State)
+	}
+	// The resume: #5 is left as it is, and the next issue is delivered.
+	again, err := f.call(t, context.Background(), DeliverName, map[string]string{"issue": "5"})
+	if err != nil || again.Outcome.Status != steps.StatusOK {
+		t.Fatalf("resumed = %+v, %v; want ok", again.Outcome, err)
+	}
+	if res := deliver(6, failing); res.Outcome.Status != steps.StatusOK {
+		t.Errorf("after the resume = %+v, want ok, the count started again", res.Outcome)
+	}
+}
+
+// TestEveryIssueCause: a cause that affects every issue fails the step,
+// never parking it, and sets nothing aside, so the run's resume goes on with
+// the child (ADR-021): GitHub out of reach, or a problem the child's
+// preflight found other than the issue's contracts, or CLIs off their pins.
+// A preflight that found only the issue's contracts sets it aside.
+func TestEveryIssueCause(t *testing.T) {
+	preflight := func(reason string) runs.Info {
+		return runs.Info{Status: string(model.ParkBlocked), Step: "preflight", Park: &model.Park{Kind: model.ParkBlocked, Step: "preflight", Reason: reason, Next: "fix it"}}
+	}
+	for name, tt := range map[string]struct {
+		info   runs.Info
+		github ghtest.Reply
+		every  bool
+	}{
+		"GitHub out of reach":   {info: runs.Info{Status: runs.Failed, Reason: "gh: connection refused"}, github: ghtest.Reply{Code: 1, Stderr: "error connecting to api.github.com"}, every: true},
+		"gh signed out":         {info: preflight("gh.auth: gh is not signed in"), every: true},
+		"no required check":     {info: preflight("contracts.approved: docs/a.md is not approved; checks.required: the profile has no required check"), every: true},
+		"billing refused":       {info: preflight("billing.claude: the implementer's account would bill the API"), every: true},
+		"pins":                  {info: runs.Info{Status: runs.Failed, Step: "pins", Reason: "claude 2.0 is not the pinned 2.1"}, every: true},
+		"the issue's contracts": {info: preflight("contracts.approved: docs/a.md is not approved at its current revision")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixtureGH(t, "", nil)
+			reply := ok(`{"resources": {}}`)
+			if tt.github.Code != 0 {
+				reply = tt.github
+			}
+			f.gh.On(t, "api --include rate_limit", reply)
+			f.picked(t)
+			f.children.drive = func(context.Context, string, int) runs.Info { return tt.info }
+			res, err := f.deliver(t, context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			it := f.ledger(t).Items[0]
+			if !tt.every {
+				if res.Outcome.Status != steps.StatusOK || it.State != StateSetAside {
+					t.Errorf("deliver = %+v, #12 %s; want ok, set aside", res.Outcome, it.State)
+				}
+				return
+			}
+			if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Next, "prodcaptain resume m-1") {
+				t.Errorf("deliver = %+v; want failed, never parked, with the run's resume", res.Outcome)
+			}
+			if it.State != StateDelivering || len(f.children.abandoned) > 0 {
+				t.Errorf("#12 %s, abandoned %q; want still delivering, the child kept", it.State, f.children.abandoned)
+			}
+		})
+	}
+}
+
+// TestMilestoneGoesOn: J3b.2's acceptance. In a milestone of three issues
+// whose first child blocks, fails or asks a question, the other two are
+// delivered, the worktree is clean before each one, the first is set aside
+// with its reason, its uncommitted changes kept in its run folder, and the
+// run is done, as no issue is eligible.
+func TestMilestoneGoesOn(t *testing.T) {
+	for name, stop := range map[string]runs.Info{
+		"blocks": {Status: string(model.ParkBlocked), Park: &model.Park{Kind: model.ParkBlocked, Reason: "unapproved contract change: docs/a.md", Next: "approve it"}},
+		"fails":  {Status: runs.Failed, Reason: "check_repair_exhausted", Next: "fix the checks"},
+		"asks":   {Status: string(model.ParkForm), Park: &model.Park{Kind: model.ParkForm, Reason: "the agent asks a question", Next: "answer it"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "", nil)
+			f.milestone(t, page(openIssue(1, ""), openIssue(2, ""), openIssue(3, "")))
+			f.gh.On(t, "api --include repos/o/r/issues/", ok(`{"state": "open"}`))
+			var dirtyAtStart []string
+			f.children.drive = func(_ context.Context, dir string, _ int) runs.Info {
+				if status := gittest.Git(t, f.worktree, "status", "--porcelain", "--untracked-files=all"); status != "" {
+					dirtyAtStart = append(dirtyAtStart, filepath.Base(dir)+": "+status)
+				}
+				if filepath.Base(dir) == "child-1" {
+					dirty(t, f.worktree)
+					return stop
+				}
+				return runs.Info{Status: runs.Completed}
+			}
+			for i := 0; i < 4; i++ {
+				next, err := f.call(t, context.Background(), NextName, map[string]string{"milestone": "6"})
+				if err != nil || next.Outcome.Status != steps.StatusOK {
+					t.Fatalf("next = %+v, %v; want ok", next.Outcome, err)
+				}
+				if next.Captures["done"] == "true" {
+					break
+				}
+				res, err := f.call(t, context.Background(), DeliverName, map[string]string{"issue": next.Captures["issue"]})
+				if err != nil || res.Outcome.Status != steps.StatusOK {
+					t.Fatalf("deliver #%s = %+v, %v; want ok", next.Captures["issue"], res.Outcome, err)
+				}
+			}
+			if len(dirtyAtStart) > 0 {
+				t.Errorf("the worktree was not clean when a child started: %q", dirtyAtStart)
+			}
+			led := f.ledger(t)
+			var got []string
+			for _, it := range led.Items {
+				got = append(got, fmt.Sprintf("#%d %s", it.Issue, it.State))
+			}
+			if want := []string{"#1 set_aside", "#2 ready", "#3 ready"}; !slices.Equal(got, want) {
+				t.Fatalf("items = %q, want %q", got, want)
+			}
+			reason, _ := why(stop, nil)
+			if !strings.Contains(led.Items[0].Reason, reason) {
+				t.Errorf("#1's reason = %q, want %q in it", led.Items[0].Reason, reason)
+			}
+			if _, err := os.Stat(filepath.Join(runs.RunsDir(f.home), "demo", "child-1", PatchFile)); err != nil {
+				t.Errorf("#1's uncommitted changes were not kept: %v", err)
+			}
+			left(t, f.worktree)
+		})
+	}
+}
+
+// TestNeverTwice: an issue whose pull request from an earlier run is still
+// open on its delivery branch is not delivered again, and the ledger says
+// why (J3b.1); a pull request from a fork, or on another branch, doesn't
+// count.
+func TestNeverTwice(t *testing.T) {
+	f := newFixtureGH(t, "", nil)
+	f.gh.On(t, "api --include --paginate repos/o/r/pulls?state=open&per_page=100", ok(`[
+	  {"number": 40, "html_url": "https://github.com/o/r/pull/40", "head": {"ref": "feat/issue-1-old-title", "repo": {"full_name": "o/r"}}},
+	  {"number": 41, "html_url": "https://github.com/o/r/pull/41", "head": {"ref": "feat/issue-2", "repo": {"full_name": "someone/r"}}},
+	  {"number": 42, "html_url": "https://github.com/o/r/pull/42", "head": {"ref": "fix/issue-2-other", "repo": {"full_name": "o/r"}}}]`))
+	f.milestone(t, page(openIssue(1, ""), openIssue(2, "")))
+	res, err := f.call(t, context.Background(), NextName, map[string]string{"milestone": "6"})
+	if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["issue"] != "2" {
+		t.Fatalf("next = %+v %v, %v; want #2", res.Outcome, res.Captures, err)
+	}
+	if got := waitReasons(f.ledger(t)); len(got) == 0 || !strings.HasPrefix(got[0], "#1: pull request #40 from an earlier run is still open") {
+		t.Errorf("waiting = %q, want #1 waiting on pull request #40", got)
+	}
+}
+
+// TestKeepAwake: milestone.awake keeps the Mac awake for the driver's own
+// process, once per driver, with milestone.deliver doing it in a driver that
+// resumed the run; a Mac on battery, and a caffeinate that can't start, are
+// warnings, and the run goes on (J3b.6).
+func TestKeepAwake(t *testing.T) {
+	t.Run("the driver's process", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.dir = filepath.Join(filepath.Dir(f.dir), "m-awake-1")
+		writeRun(t, f.dir, runs.Run{ID: "m-awake-1", Workflow: "deliver-milestone", Project: "demo", Worktree: f.worktree})
+		if err := profile.WritePins(f.dir, profile.Pins{}); err != nil {
+			t.Fatal(err)
+		}
+		res, err := f.call(t, context.Background(), AwakeName, nil)
+		if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["warnings"] != "0" {
+			t.Fatalf("awake = %+v %v, %v; want ok with no warning", res.Outcome, res.Captures, err)
+		}
+		if _, err := f.call(t, context.Background(), AwakeName, nil); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(f.power.pids, []int{os.Getpid()}) {
+			t.Errorf("kept awake for %v, want once for the driver's process %d", f.power.pids, os.Getpid())
+		}
+	})
+	t.Run("a resumed driver", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.dir = filepath.Join(filepath.Dir(f.dir), "m-awake-2")
+		writeRun(t, f.dir, runs.Run{ID: "m-awake-2", Workflow: "deliver-milestone", Project: "demo", Worktree: f.worktree})
+		if err := profile.WritePins(f.dir, profile.Pins{}); err != nil {
+			t.Fatal(err)
+		}
+		f.setLedger(t, Ledger{V: 1, Repo: "o/r", Items: []Item{{Issue: 12, State: StateReady, Left: true}}})
+		if _, err := f.deliver(t, context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(f.power.pids, []int{os.Getpid()}) {
+			t.Errorf("kept awake for %v, want the driver's process %d", f.power.pids, os.Getpid())
+		}
+	})
+	t.Run("warnings", func(t *testing.T) {
+		f := newFixture(t, "", nil)
+		f.dir = filepath.Join(filepath.Dir(f.dir), "m-awake-3")
+		writeRun(t, f.dir, runs.Run{ID: "m-awake-3", Workflow: "deliver-milestone", Project: "demo", Worktree: f.worktree})
+		if err := profile.WritePins(f.dir, profile.Pins{}); err != nil {
+			t.Fatal(err)
+		}
+		f.power.fail, f.power.battery = errors.New("no such file"), true
+		res, err := f.call(t, context.Background(), AwakeName, nil)
+		if err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("awake = %+v, %v; want ok", res.Outcome, err)
+		}
+		got := f.ledger(t).Warnings
+		if len(got) != 2 || !strings.Contains(got[0], "could not start (no such file)") || got[1] != warnBattery {
+			t.Errorf("warnings = %q, want caffeinate's, then the battery's", got)
+		}
+	})
+	t.Run("the command", func(t *testing.T) {
+		if got, want := AwakeCommand(4242).Args, []string{Caffeinate, "-i", "-w", "4242"}; !slices.Equal(got, want) {
+			t.Errorf("command = %q, want %q", got, want)
+		}
+		if !BatteryPowered("Now drawing from 'Battery Power'\n -InternalBattery-0 80%") || BatteryPowered("Now drawing from 'AC Power'\n") {
+			t.Errorf("BatteryPowered misreads pmset's first line")
+		}
+	})
+}
+
+// TestReport: milestone.issues reads the milestone's open issues for the
+// report step, and milestone.report checks its answer: each open issue once,
+// with one of the four results and why (J3b.5). Neither fails the run, nor
+// changes the worktree's tracked files or GitHub: a missing answer, an
+// invalid one, and open issues that can't be read are warnings in the
+// report.
+func TestReport(t *testing.T) {
+	setup := func(t *testing.T) *fixture {
+		t.Helper()
+		f := newFixture(t, "", nil)
+		schemaText, err := os.ReadFile(filepath.Join("..", "..", "..", "schemas", "issue-report.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(f.dir, stateio.SnapshotDir, "schemas", "issue-report.json"), string(schemaText))
+		return f
+	}
+	answer := func(t *testing.T, f *fixture, text string) {
+		t.Helper()
+		write(t, filepath.Join(f.dir, prompt.AnswersDir, ReportAnswer), text)
+	}
+	issues := func(t *testing.T, f *fixture) steps.Result {
+		t.Helper()
+		res, err := f.call(t, context.Background(), IssuesName, map[string]string{"milestone": "6"})
+		if err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("issues = %+v, %v; want ok", res.Outcome, err)
+		}
+		return res
+	}
+	report := func(t *testing.T, f *fixture) Report {
+		t.Helper()
+		res, err := f.call(t, context.Background(), ReportName, nil)
+		if err != nil || res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("report = %+v, %v; want ok", res.Outcome, err)
+		}
+		r, ok, err := ReadReport(f.dir)
+		if err != nil || !ok {
+			t.Fatalf("read the report: %v, %v", ok, err)
+		}
+		if status := gittest.Git(t, f.worktree, "status", "--porcelain", "--untracked-files=all"); status != "" {
+			t.Errorf("worktree status = %q, want unchanged", status)
+		}
+		return r
+	}
+
+	t.Run("an answer for each issue", func(t *testing.T) {
+		f := setup(t)
+		f.milestone(t, page(openIssue(1, "Edit docs/architecture.md"), openIssue(2, "")))
+		res := issues(t, f)
+		if res.Captures["ok"] != "true" || res.Captures["issues"] != "2" {
+			t.Fatalf("issues captures = %v, want ok with 2 issues", res.Captures)
+		}
+		var in reportInput
+		data, err := os.ReadFile(filepath.Join(f.worktree, filepath.FromSlash(res.Captures["input"])))
+		if err != nil || json.Unmarshal(data, &in) != nil || len(in.Issues) != 2 || in.Issues[0].Body != "Edit docs/architecture.md" {
+			t.Fatalf("input %s = %s, %v; want both issues with their bodies", res.Captures["input"], data, err)
+		}
+		answer(t, f, `{"issues": [{"issue": 1, "result": "contract_approval", "why": "it edits docs/architecture.md"}, {"issue": 2, "result": "ready", "why": "clear"}]}`)
+		r := report(t, f)
+		if r.Warning != "" || len(r.Issues) != 2 || r.Issues[0].Result != "contract_approval" || r.Issues[0].Title != "Issue 1" || r.Milestone.Number != 6 {
+			t.Errorf("report = %+v, want both issues, #1 needing a contract approval", r)
+		}
+		for _, c := range f.ghCalls(t) {
+			if !strings.HasPrefix(c, "api --include repos/") && !strings.HasPrefix(c, "api --include --paginate") {
+				t.Errorf("a call other than a read: %s", c)
+			}
+		}
+	})
+
+	for name, text := range map[string]string{
+		"a missing answer":     "",
+		"an issue left out":    `{"issues": [{"issue": 1, "result": "ready", "why": "clear"}]}`,
+		"an issue not open":    `{"issues": [{"issue": 1, "result": "ready", "why": "clear"}, {"issue": 2, "result": "ready", "why": "clear"}, {"issue": 9, "result": "ready", "why": "x"}]}`,
+		"an answer off schema": `{"issues": [{"issue": 1, "result": "maybe", "why": "?"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			f.milestone(t, page(openIssue(1, ""), openIssue(2, "")))
+			issues(t, f)
+			if text != "" {
+				answer(t, f, text)
+			}
+			if r := report(t, f); r.Warning == "" || len(r.Issues) != 0 {
+				t.Errorf("report = %+v, want a warning and no result", r)
+			}
+		})
+	}
+
+	t.Run("issues that can't be read", func(t *testing.T) {
+		f := setup(t)
+		f.gh.On(t, "api --include repos/o/r/milestones/6", ghtest.Reply{Header: ghtest.Head("500 Internal Server Error"), Code: 1, Stderr: "gh: server error (HTTP 500)"})
+		if res := issues(t, f); res.Captures["ok"] != "false" {
+			t.Fatalf("issues captures = %v, want ok false, which skips the report step", res.Captures)
+		}
+		if r := report(t, f); !strings.Contains(r.Warning, "can't be read") {
+			t.Errorf("report = %+v, want the warning of milestone.issues", r)
 		}
 	})
 }

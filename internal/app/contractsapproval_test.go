@@ -15,6 +15,7 @@ import (
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/milestone"
 	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/profile"
@@ -677,5 +678,50 @@ func TestBlockedRunOnDeletedDocument(t *testing.T) {
 	}
 	if r := w.call(t, "run", approveContracts, "for="+id); r.Error == nil || r.Error.Next != "prodcaptain resume "+id || strings.Contains(r.Error.Message, "are approved") || !strings.Contains(r.Error.Message, "gone") {
 		t.Errorf("approve-contracts for=%s: %+v; want it refused with Resume next, saying it may be gone, not that it is approved", id, r.Error)
+	}
+}
+
+// J3b.7: `prodcaptain run approve-contracts pr=<n>`, Approve and merge, is
+// refused unless a milestone run of the project records pull request n as
+// waiting for approval, with documents= or for=, and while another run
+// approves it. Accepted, it sets ready_head to the head readiness approved.
+// Following the refusal's next action, an ended review abandoned, clears it.
+func TestApproveAndMergeRefusals(t *testing.T) {
+	t.Parallel()
+	w := newApproveWorld(t, profile.LifecycleActive)
+	bfHome := w.vars["PRODCAPTAIN_HOME"]
+	a := &app{env: env{goos: "darwin", goarch: "arm64", getenv: func(k string) string { return w.vars[k] }, dir: w.repo, content: prodcaptain.Content}}
+	p, err := profile.Load(bfHome, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := func(params map[string]string, says string) {
+		t.Helper()
+		err := a.refuseApproveContracts(bfHome, p, params, "")
+		if err == nil || !strings.Contains(err.Error(), says) {
+			t.Errorf("approve-contracts %v: %v; want it refused, saying %q", params, err, says)
+		}
+	}
+	refused(map[string]string{"pr": "7"}, "no milestone run of demo waits for the approval of pull request #7")
+	refused(map[string]string{"pr": "x"}, "is not a pull request's number")
+	refused(map[string]string{"ready_head": "abc"}, "ready_head= goes only with pr=")
+
+	dir := createRun(t, a, bfHome, "deliver-milestone", map[string]string{"milestone": "6"})
+	writeFiles(t, dir, map[string]string{milestone.LedgerFile: `{"v": 1, "repo": "o/r", "milestone": {"number": 6, "title": "M6", "url": ""}, "waiting": [], "set_aside_in_a_row": 0,
+		"items": [{"issue": 3, "title": "Edit the journeys", "state": "waiting_approval", "pr": {"number": 7, "url": "https://github.com/o/r/pull/7"}, "head": "` + strings.Repeat("a", 40) + `", "quota_waits": 0, "resumed": 0}]}`})
+	refused(map[string]string{"pr": "7", "documents": "docs/journeys.md"}, "pr= chooses the documents to approve")
+	params := map[string]string{"pr": "#7"}
+	if err := a.refuseApproveContracts(bfHome, p, params, ""); err != nil || params["pr"] != "7" || params["ready_head"] != strings.Repeat("a", 40) {
+		t.Fatalf("approve-contracts pr=7: %v, params %v; want it allowed, with the head readiness approved", err, params)
+	}
+
+	// Another review of the same pull request, under way.
+	id := filepath.Base(createRun(t, a, bfHome, approveContracts, map[string]string{"pr": "7"}))
+	refused(map[string]string{"pr": "7"}, "run "+id+" already approves pull request #7")
+	if d := w.call(t, "abandon", id); d.Error != nil {
+		t.Fatalf("abandon %s: %+v", id, d.Error)
+	}
+	if err := a.refuseApproveContracts(bfHome, p, map[string]string{"pr": "7"}, ""); err != nil {
+		t.Errorf("approve-contracts pr=7 once the other review is abandoned: %v; want it allowed", err)
 	}
 }

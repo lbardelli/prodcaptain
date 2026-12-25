@@ -48,6 +48,7 @@ import (
 	"sync"
 
 	"prodcaptain/internal/factory/handoff"
+	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -108,6 +109,7 @@ func (c Checker) builtins() map[string]steps.Func {
 		RequireOnBaseName:   c.step((*run).requireOnBase),
 		GateName:            c.step((*run).gate),
 		ContinueName:        c.step((*run).continueRun),
+		MergeName:           c.step((*run).mergeStep),
 	}
 }
 
@@ -132,6 +134,7 @@ type run struct {
 	profile *profile.Profile
 	project profile.Project
 	git     gitx.Repo
+	gh      ghx.Client
 	schemas fs.FS
 	// src is where the project's contract documents are (#182); srcErr, why
 	// its link to the project that holds them can't be followed.
@@ -192,12 +195,23 @@ func (c Checker) step(op func(*run, context.Context) (steps.Result, error)) step
 		var (
 			refused *refusal
 			gitErr  *gitx.Error
+			denied  *ghx.PermissionError
+			limited *ghx.RateLimitError
+			ghErr   *ghx.CommandError
 		)
 		switch {
+		case ctx.Err() != nil:
+			return steps.Result{}, err
 		case errors.As(err, &refused):
 			return steps.Result{Outcome: steps.Failed(refused.reason, refused.next)}, nil
 		case errors.As(err, &gitErr):
 			return steps.Result{Outcome: steps.Failed(err.Error(), "fix what it reports, such as the network or the repository, then `prodcaptain resume "+in.RunID()+"`")}, nil
+		case errors.As(err, &denied):
+			return steps.Result{Outcome: steps.Failed("gh "+strings.Join(denied.Args, " ")+": permission denied: "+denied.Message, denied.Next)}, nil
+		case errors.As(err, &limited):
+			return steps.Result{Outcome: steps.Failed(err.Error(), limited.Next())}, nil
+		case errors.As(err, &ghErr):
+			return steps.Result{Outcome: steps.Failed(err.Error(), "fix what it reports, such as the network or a sign-in, then `prodcaptain resume "+in.RunID()+"`")}, nil
 		}
 		return steps.Result{}, err
 	}
@@ -234,7 +248,8 @@ func (c Checker) open(in steps.Input) (*run, error) {
 	env = append(slices.Clone(env), "LC_ALL=C")
 	src, srcErr := SourceOf(home, p, pr)
 	return &run{in: in, home: home, profile: p, project: pr, schemas: schemas, src: src, srcErr: srcErr,
-		git: gitx.Repo{Dir: in.ProjectRoot, Env: env, NoHooks: true}}, nil
+		git: gitx.Repo{Dir: in.ProjectRoot, Env: env, NoHooks: true},
+		gh:  ghx.Client{Dir: in.ProjectRoot, Env: env}}, nil
 }
 
 // SHA256 is the sha256 of data in lower-case hex.

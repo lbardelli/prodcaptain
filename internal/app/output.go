@@ -8,6 +8,7 @@ import (
 
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/inception"
+	"prodcaptain/internal/factory/milestone"
 	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -34,6 +35,46 @@ type runOutput struct {
 	// continued is what an approve-contracts run's contract.continue did for
 	// the blocked run it named (J11.3), when it recorded it.
 	continued *contract.Continued
+	// milestone is what a milestone run did with each issue, and its report
+	// on them (J3b).
+	milestone *milestoneOutput
+}
+
+// milestoneOutput is a milestone run's output (J3b): each issue it picked,
+// what became of it, with its reason and next action; what it warns of; and
+// its report on the milestone's open issues, before the first started
+// (J3b.5).
+type milestoneOutput struct {
+	Milestone milestone.Milestone `json:"milestone"`
+	Issues    []milestone.Item    `json:"issues"`
+	Warnings  []string            `json:"warnings"`
+	Report    *milestone.Report   `json:"report,omitempty"`
+}
+
+// milestoneOf reads a milestone run's ledger and report; nil for another
+// run, or one that has recorded neither yet.
+func milestoneOf(info runs.Info) *milestoneOutput {
+	if info.Workflow != milestone.Workflow || info.Dir == "" {
+		return nil
+	}
+	led, err := milestone.ReadLedger(info.Dir)
+	if err != nil {
+		return nil
+	}
+	o := &milestoneOutput{Milestone: led.Milestone, Issues: led.Items, Warnings: led.Warnings}
+	if o.Warnings == nil {
+		o.Warnings = []string{}
+	}
+	if r, ok, err := milestone.ReadReport(info.Dir); err == nil && ok {
+		o.Report = &r
+		if o.Milestone.Number == 0 {
+			o.Milestone = r.Milestone
+		}
+	}
+	if len(o.Issues) == 0 && len(o.Warnings) == 0 && o.Report == nil {
+		return nil
+	}
+	return o
 }
 
 // outputOf reads the run's output from its folder. A file that can't be
@@ -82,6 +123,7 @@ func outputOf(info runs.Info) runOutput {
 			o.continued = &c
 		}
 	}
+	o.milestone = milestoneOf(info)
 	return o
 }
 
@@ -124,12 +166,12 @@ func (f runFacts) hasOutput() bool {
 	if s := f.summary; s != nil && (s.PR != nil && s.PR.URL != "" || s.Handoff != nil || s.Answer != nil) {
 		return true
 	}
-	return len(f.next) > 0 || f.contracts != nil || f.publication != nil || f.approvedDocs != nil || f.continued
+	return len(f.next) > 0 || f.contracts != nil || f.publication != nil || f.approvedDocs != nil || f.continued || f.milestone
 }
 
 // withOutput sets f's output facts to o.
 func (f runFacts) withOutput(o runOutput) runFacts {
-	f.publication, f.approvedDocs, f.continued = o.publication, o.approved, o.continued != nil
+	f.publication, f.approvedDocs, f.continued, f.milestone = o.publication, o.approved, o.continued != nil, o.milestone != nil
 	return f
 }
 
@@ -253,6 +295,63 @@ func (a *app) printOutput(v runView) {
 	}
 	if c := v.Continued; c != nil {
 		a.text("  continued: %s", c.Line)
+	}
+	if m := v.Milestone; m != nil {
+		a.printMilestone(m)
+	}
+}
+
+// milestoneStates are a milestone item's states in plain words.
+var milestoneStates = map[string]string{
+	milestone.StateDelivering:      "delivering",
+	milestone.StateReady:           "ready to merge",
+	milestone.StateMerged:          "merged",
+	milestone.StateSkipped:         "skipped",
+	milestone.StateSetAside:        "set aside",
+	milestone.StateWaitingApproval: "waits for approval",
+}
+
+// reportResults are the report's results in plain words (J3b.5).
+var reportResults = map[string]string{
+	"ready":             "ready",
+	"contract_approval": "will need a contract approval",
+	"unclear":           "unclear",
+	"hidden_dependency": "seems to depend on another issue",
+}
+
+// printMilestone prints a milestone run's output: its warnings, its report,
+// and each issue with its state, reason and next action (J3b).
+func (a *app) printMilestone(m *milestoneOutput) {
+	for _, w := range m.Warnings {
+		a.text("  warning: %s", w)
+	}
+	if r := m.Report; r != nil {
+		if r.Warning != "" {
+			a.text("  report: none, %s", r.Warning)
+		}
+		for _, i := range r.Issues {
+			a.text("  report #%d %s: %s. %s", i.Issue, i.Title, reportResults[i.Result], i.Why)
+		}
+	}
+	for _, it := range m.Issues {
+		state := milestoneStates[it.State]
+		if state == "" {
+			state = it.State
+		}
+		line := fmt.Sprintf("  issue #%d %s: %s", it.Issue, it.Title, state)
+		if it.PR != nil {
+			line += fmt.Sprintf(", pull request #%d %s", it.PR.Number, it.PR.URL)
+		}
+		a.text("%s", line)
+		if it.Reason != "" {
+			a.text("    why: %s", it.Reason)
+		}
+		if it.Patch != "" {
+			a.text("    uncommitted changes: %s", it.Patch)
+		}
+		if it.Next != "" {
+			a.text("    next: %s", it.Next)
+		}
 	}
 }
 

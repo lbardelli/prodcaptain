@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/steps"
 )
 
@@ -52,30 +53,48 @@ func (m *milestoneRun) merged(it *Item, pr livePR) {
 	it.State = StateMerged
 }
 
+// ApproveMergeCommand is the command of Approve and merge for pull request
+// pr (J3b.7): the contracts gate for the contract documents it changes, then
+// its merge at the head the gate shows.
+func ApproveMergeCommand(pr int) string {
+	return "prodcaptain run approve-contracts pr=" + strconv.Itoa(pr)
+}
+
 // merge is milestone.merge (J3b.4), which the workflow runs only with
 // auto-merge on: it merges the item's pull request through the REST API at
 // the head its child's readiness approved, with sha=<head>, so GitHub merges
 // that head or nothing (OldFactory milestone.go:903-1054). It never uses GitHub's
-// auto-merge. A pull request whose head moved since readiness, that targets
-// another base or comes from another repository, is not merged: the step
-// fails, and merging it is the operator's.
+// auto-merge, and never stops the run (ADR-021):
+//
+//   - A pull request that changes a contract document, the profile's
+//     context.docs or a file under its adr_dir, whichever step made the
+//     edit, is not merged: the issue waits for approval (J3b.7). Nor is one
+//     whose changed files can't be listed.
+//   - A pull request whose head moved since readiness, that targets another
+//     base, comes from another repository, or that GitHub refuses to merge,
+//     is not merged: the issue stays ready to merge, with the reason.
+//   - One closed without being merged sets the issue aside.
 //
 // It reads the pull request first: one merged already, by the runner or by
 // hand, is recorded and not merged again (P15), so a resume never merges
-// twice. A skipped issue has nothing to merge. With: issue. Captures: issue,
-// state, pr and merged.
+// twice. A skipped, set-aside or waiting issue has nothing to merge. With:
+// issue. Captures: issue, state, pr and merged.
 func (m *milestoneRun) merge(ctx context.Context) (steps.Result, error) {
 	it, err := m.picked()
 	if err != nil {
 		return steps.Result{}, err
 	}
+	notMerged := map[string]string{"merged": "false"}
 	switch it.State {
 	case StateMerged:
 		return itemResult(it, map[string]string{"merged": "true"}), nil
-	case StateSkipped:
-		return itemResult(it, map[string]string{"merged": "false"}), nil
+	case StateSkipped, StateSetAside, StateWaitingApproval:
+		return itemResult(it, notMerged), nil
 	case StateDelivering:
 		return steps.Result{}, fmt.Errorf("#%d is not delivered yet: milestone.deliver comes first", it.Issue)
+	}
+	if it.Reason != "" {
+		return itemResult(it, notMerged), nil // left ready to merge, with why
 	}
 	pr, err := m.viewPR(ctx, it.PR.Number)
 	if err != nil {
@@ -85,18 +104,34 @@ func (m *milestoneRun) merge(ctx context.Context) (steps.Result, error) {
 	case "MERGED":
 		return m.recordMerged(it, pr)
 	case "CLOSED":
-		return steps.Result{}, m.refuse(fmt.Sprintf("reopen pull request #%d", pr.Number),
-			"pull request #%d of #%d was closed without being merged", pr.Number, it.Issue)
+		it.State = StateSetAside
+		it.Reason = fmt.Sprintf("pull request #%d of #%d was closed without being merged", pr.Number, it.Issue)
+		it.Next = fmt.Sprintf("reopen pull request #%d and merge it by hand, or deliver #%d again with a new milestone run", pr.Number, it.Issue)
+		return m.leftUnmerged(it)
 	}
 	byHand := fmt.Sprintf("review pull request #%d and merge it by hand", pr.Number)
+	ready := func(format string, a ...any) (steps.Result, error) {
+		it.Reason, it.Next = fmt.Sprintf(format, a...), byHand
+		return m.leftUnmerged(it)
+	}
 	switch {
 	case pr.HeadRefOid != it.Head:
-		return steps.Result{}, m.refuse(byHand, "pull request #%d of #%d is at %s, not at %s, the head its readiness approved: a head that moved since readiness is not merged",
+		return ready("pull request #%d of #%d is at %s, not at %s, the head its readiness approved: a head that moved since readiness is not merged",
 			pr.Number, it.Issue, short(pr.HeadRefOid), short(it.Head))
 	case pr.BaseRefName != m.settings.GitHub.BaseBranch:
-		return steps.Result{}, m.refuse(byHand, "pull request #%d of #%d targets %s, not %s", pr.Number, it.Issue, pr.BaseRefName, m.settings.GitHub.BaseBranch)
+		return ready("pull request #%d of #%d targets %s, not %s", pr.Number, it.Issue, pr.BaseRefName, m.settings.GitHub.BaseBranch)
 	case pr.IsCrossRepository:
-		return steps.Result{}, m.refuse(byHand, "pull request #%d of #%d comes from another repository", pr.Number, it.Issue)
+		return ready("pull request #%d of #%d comes from another repository", pr.Number, it.Issue)
+	}
+	files, err := m.changedFiles(ctx, pr.Number, it.Head)
+	if err != nil {
+		return ready("the files pull request #%d of #%d changes can't be listed, so whether it changes a contract document can't be told: %v", pr.Number, it.Issue, err)
+	}
+	if docs := m.contractDocs(files); len(docs) > 0 {
+		it.State = StateWaitingApproval
+		it.Reason = fmt.Sprintf("pull request #%d of #%d changes the contract documents %s, which need approval before it is merged", pr.Number, it.Issue, strings.Join(docs, ", "))
+		it.Next = fmt.Sprintf("Approve and merge: `%s`", ApproveMergeCommand(pr.Number))
+		return m.leftUnmerged(it)
 	}
 	method := m.settings.Runner.MergeMethod
 	if method == "" {
@@ -124,8 +159,64 @@ func (m *milestoneRun) merge(ctx context.Context) (steps.Result, error) {
 	if mergeErr != nil {
 		why = strings.SplitN(strings.TrimSpace(mergeErr.Error()), "\n", 2)[0]
 	}
-	return steps.Result{}, m.refuse("fix what GitHub reports, or "+byHand,
-		"pull request #%d of #%d was not merged at %s: %s", pr.Number, it.Issue, short(it.Head), why)
+	it.Next = "fix what GitHub reports, or " + byHand
+	it.Reason = fmt.Sprintf("pull request #%d of #%d was not merged at %s: %s", pr.Number, it.Issue, short(it.Head), why)
+	return m.leftUnmerged(it)
+}
+
+// leftUnmerged records the item, which the run leaves unmerged with its
+// reason and next action, and is the step's result: the run goes on.
+func (m *milestoneRun) leftUnmerged(it *Item) (steps.Result, error) {
+	if err := m.save(); err != nil {
+		return steps.Result{}, err
+	}
+	return itemResult(it, map[string]string{"merged": "false"}), nil
+}
+
+// changedFiles are the files pull request number changes at head, against
+// its merge base with origin/<base>, a rename counted as both its paths
+// (ADR-020). The head is fetched from the pull request when the worktree
+// doesn't have it.
+func (m *milestoneRun) changedFiles(ctx context.Context, number int, head string) ([]string, error) {
+	base := m.settings.GitHub.BaseBranch
+	tracking := "refs/remotes/origin/" + base
+	fetch := []string{"fetch", "--quiet", "--no-tags", "origin", "+refs/heads/" + base + ":" + tracking}
+	if _, err := m.git.Run(ctx, "cat-file", "-e", head+"^{commit}"); err != nil {
+		fetch = append(fetch, "refs/pull/"+strconv.Itoa(number)+"/head")
+	}
+	if _, err := m.git.Run(ctx, fetch...); err != nil {
+		return nil, err
+	}
+	if _, err := m.git.Run(ctx, "cat-file", "-e", head+"^{commit}"); err != nil {
+		return nil, fmt.Errorf("the head %s is not on origin", short(head))
+	}
+	mergeBase, err := m.git.Run(ctx, "merge-base", tracking, head)
+	if err != nil {
+		return nil, err
+	}
+	out, err := m.git.Run(ctx, "diff", "--name-only", "-z", "--no-renames", strings.TrimSpace(mergeBase), head)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, f := range strings.Split(out, "\x00") {
+		if f != "" {
+			files = append(files, f)
+		}
+	}
+	return files, nil
+}
+
+// contractDocs are the files of files that are the project's contract
+// documents: its context.docs, and the files under its adr_dir.
+func (m *milestoneRun) contractDocs(files []string) []string {
+	var docs []string
+	for _, f := range files {
+		if _, ok := contract.RoleOf(m.project, f); ok {
+			docs = append(docs, f)
+		}
+	}
+	return docs
 }
 
 // recordMerged records the merge GitHub reports, and is the step's result.

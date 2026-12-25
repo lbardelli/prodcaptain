@@ -1395,6 +1395,36 @@ describe('webview', function () {
       assert.equal(m.container.querySelector('.next-actions [data-next="save"] button') === null, true, 'no run to start');
     });
 
+    it("shows a milestone run's report and issues, and Approve and merge starts approve-contracts with the pull request (J3b)", () => {
+      const m = mount();
+      const envelope = fixture('status-completed');
+      const view = structuredClone(envelope.result as RunView);
+      view.workflow = 'deliver-milestone';
+      view.has_output = true;
+      view.milestone = {
+        milestone: { number: 6, title: 'M6', url: '' },
+        warnings: ['the Mac is on battery'],
+        report: { at: '2026-12-25T00:00:00Z', issues: [{ issue: 3, title: 'Edit the journeys', result: 'contract_approval', why: 'it edits J3' }] },
+        issues: [
+          { issue: 3, title: 'Edit the journeys', state: 'waiting_approval', pr: { number: 7, url: 'https://github.com/o/r/pull/7' }, reason: 'it changes docs/journeys.md', next: 'Approve and merge' },
+          { issue: 4, title: 'Fix the parser', state: 'set_aside', child: 'run-c4', reason: 'the child failed', patch: 'runs/run-c4/uncommitted.patch', next: 'fix it' },
+        ],
+      };
+      view.next_actions = [{ id: 'approve_merge_7', label: 'Approve and merge', workflow: 'approve-contracts', values: { pr: '7' }, why: '#3 Edit the journeys: it changes docs/journeys.md', url: 'https://github.com/o/r/pull/7' }];
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+      tab(m, 'Output');
+      const text = (sel: string) => m.container.querySelector(sel)?.textContent ?? '';
+      assert.equal(text('.milestone-warnings').includes('the Mac is on battery'), true, 'the warning shows');
+      assert.equal(text('.milestone-report [data-issue="3"]').includes('Will need a contract approval'), true, 'the report says it in plain words');
+      assert.equal(text('.milestone-issues [data-issue="3"]').includes('Waits for approval'), true);
+      assert.equal(text('.milestone-issues [data-issue="4"]').includes('runs/run-c4/uncommitted.patch'), true, 'the saved changes show');
+      click(m.container.querySelector('.milestone-issues [data-issue="4"] button')!);
+      assert.deepEqual(m.posted[m.posted.length - 1], { type: 'navigate', route: { screen: 'run', runId: 'run-c4' } });
+      assert.equal(text('.next-actions [data-next="approve_merge_7"] button.approve-merge'), 'Approve and merge');
+      click(m.container.querySelector('.next-actions [data-next="approve_merge_7"] button.approve-merge')!);
+      assert.deepEqual(actions(m), [{ type: 'action', argv: ['run', 'approve-contracts'], params: { pr: '7' } }], 'it starts the review of #7');
+    });
+
     it("lists a completed onboarding's contracts, and opens their setup where they are (#182)", () => {
       const m = mount();
       const envelope = fixture('status-completed');

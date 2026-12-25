@@ -18,7 +18,13 @@ description: >-
   claim, works in a dirty worktree and while a blocked run holds the claim,
   commits nothing and opens no pull request. prodcaptain run refuses it during
   setup, for documents approved at their current revision, and for a
-  document another run already waits at a contracts gate for.
+  document another run already waits at a contracts gate for. With
+  pr=<number>, Approve and merge (J3b.7): the contract documents that pull
+  request adds, changes or deletes, as the merge would leave them on the
+  base branch, computed in git without touching the worktree; approving
+  binds them to its head, and contract.merge then merges it at that head.
+  prodcaptain run accepts pr= only for a pull request a milestone run records
+  as waiting for approval.
 # Checked by run start from doctor's registry, before the run has a folder.
 prerequisites: [platform, tool.git, profiles]
 params:
@@ -30,8 +36,17 @@ params:
   - name: for
     required: false
     default: ""
+  # Approve and merge (J3b.7): a pull request a milestone run waits on.
+  - name: pr
+    required: false
+    default: ""
+  # Set by prodcaptain run with pr=: the head the issue's readiness approved.
+  - name: ready_head
+    required: false
+    default: ""
 
-# No agent, and no write to git or GitHub.
+# No agent. No write to git or GitHub but contract.merge's merge of the
+# pull request pr= names, at the head the gate approved.
 steps:
   - id: manifest
     builtin: contract.manifest
@@ -39,6 +54,8 @@ steps:
       chosen: "true"
       documents: "{{documents}}"
       for: "{{for}}"
+      pr: "{{pr}}"
+      ready_head: "{{ready_head}}"
     capture: manifest
 
   - id: gate
@@ -54,3 +71,9 @@ steps:
     builtin: contract.continue
     with:
       for: "{{for}}"
+
+  # J3b.7: the pull request is merged at the head the approval names; when
+  # GitHub refuses, the approval stays and Resume tries again.
+  - id: merge
+    skip_if: '{{pr}} == ""'
+    builtin: contract.merge

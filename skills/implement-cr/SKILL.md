@@ -35,7 +35,8 @@ When a `FACTORY CONTRACT` block is present, it overrides the rest of this skill:
 
   Each is `[]` when there are none. The readiness comment shows all three.
 - The fix uses only the technologies of the technology set: the `architecture` role document's `## Technology set` section, each member only for the components it owns there; without that section, the technologies the `architecture` document explicitly adopts, each for the components it gives it, as `feature-intake` reads it; without an `architecture` document, the set is empty. A fix that needs a language, framework, service or tool outside it, or a member for components it does not own, is `status: "blocked"` with `reason: "out-of-set technology: <name>"`, and the run parks as `blocked`; there is no gate to pass it. Ordinary libraries within an approved language are not members, so never out-of-set technologies: they stay under normal dependency review and the security baseline.
-- If an accepted finding can't be applied (a needed edit outside `allowed_paths` or inside `deny_paths`, a missing input, an unapproved contract change), write `status: "blocked"` with a `reason` and stop. An ambiguity is never such a reason.
+- A contract edit an accepted finding needs, to a `context.docs[]` document or a new ADR under the `adr_dir` role, is made in this fix and listed in the `summary`: the pull request is approved before it is merged. It is no blocker, unless the contract documents are another project's (the contract block says so).
+- If an accepted finding can't be applied (a needed edit outside `allowed_paths` or inside `deny_paths`, a missing input, a fix that contradicts a cited journey step or changes or drops a `SEC-<n>`, a contract edit of another project's documents), write `status: "blocked"` with a `reason` and stop. An ambiguity is never such a reason.
 - The `Small Output Format` does not apply.
 
 ## Core Rules

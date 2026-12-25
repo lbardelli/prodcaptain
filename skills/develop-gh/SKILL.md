@@ -31,7 +31,7 @@ When a `FACTORY CONTRACT` block is present, it overrides the rest of this skill:
 - Do only the contract reading (step 3), the issue brief (step 5), the implementation (step 6) and the registered checks below. Take the issue, base, paths, contract documents and context from the contract block and its input manifest.
 - Checks: instead of step 7, follow the contract block's tool rules. When they give a check command (`prodcaptain check <id>`, by its full path), run each registered check with it before writing the handoff, exactly as given, and fix what fails. A `NOT_APPLICABLE` check is skipped; report an optional check that fails. If a required check still fails and you can't fix it, hand off `done` with the failure in the `summary`, never `blocked`. When they say to run no checks, run none, and say so in the `summary`. The tool rules also say whether checks run after this step. Run no other test command.
 - Run no secret scan, commit, push or PR step, and no `git` or `gh` writes. They are not this step's work: a workflow that delivers the change does them itself (`prodcaptain`'s `deliver` steps), the scan included.
-- An unapproved contract change (see Contract rules) is `status: "blocked"` with `reason: "unapproved contract change: <path>"`.
+- A contract edit the work needs (see Contract rules) is made in this change, and listed in the `summary`. Work that contradicts a contract (see Contract rules) is `status: "blocked"` with `reason: "contradicts the contract: <path>#<section>"`.
 - An out-of-set technology (see Contract rules) is `status: "blocked"` with `reason: "out-of-set technology: <name>"`. The run parks as `blocked`; there is no gate to pass it.
 - Write the handoff to the path on the contract block's `Output:` line (never a path of your own) per the handoff schema the contract block shows, with every field present, and check it as the block says: `status` (`done` or `blocked`), `reason` (`null` when done), `summary` (each check you ran and its result, and the test notes from step 6 when tests changed), `addressed_ids[]` (empty for an issue implementation), `db_changes[]`, `operator_actions[]`, `assumptions[]` and `follow_ups[]` (as the contract block's decision rules say; `[]` when there are none), and the delivery evidence:
   - `guide_disposition`: `{"status": "updated", "detail": "<the user guide's path and the sections changed>"}`, or `{"status": "not_needed", "detail": "<why the change needs no guide change>"}`; `null` only when blocked. ProdCaptain puts it in the PR body.
@@ -49,7 +49,8 @@ The contract is what step 3 reads: the documents cited in the issue's "Contract 
 
 - The change must meet every journey step it cites and every `SEC-<n>` it touches.
 - The **technology set** is the `architecture` role document's `## Technology set` section, each member only for the components it owns there; without that section, the technologies the `architecture` document explicitly adopts, each for the components it gives it, as `feature-intake` reads it; without an `architecture` document, the set is empty. The change uses only the technologies of that set. A language, framework, service or tool outside it, or a member serving components it does not own, is an **out-of-set technology**: stop, natively naming it and asking; in factory mode, block (see Factory Mode). Ordinary libraries within an approved language are not members, so never out-of-set technologies: they stay under normal dependency review and the security baseline. The set changes only through `feature-intake` and `contract-doc-update`.
-- It is an **unapproved contract change** when the work needs an edit to any `context.docs[]` document, contradicts a cited step, or changes or drops a `SEC-<n>`. Stop: natively, name the path and section and ask; in factory mode, block (see Factory Mode). Contract documents change only through `contract-doc-update` and its approval, never in this branch.
+- A **contract edit** is an edit the work needs to a `context.docs[]` document, a new ADR under the `adr_dir` role included, because the issue asks for it or the change makes the document out of date. Make it in this branch, with the code that needs it, and name each edited document and section in the PR body's `Contract` section (in factory mode, in the handoff `summary`). The pull request is then approved before it is merged: ProdCaptain compares its files with the contract documents, and never auto-merges one that changes them.
+- Work **contradicts the contract** when it contradicts a cited journey step, or changes or drops a `SEC-<n>`, or when it needs a contract edit and the contract documents are those of another project (the contract block says so). Stop: natively, name the path and section and ask; in factory mode, block (see Factory Mode).
 - A missing role or a cited path that doesn't exist is reported, never invented. Natively, stop and ask.
 
 ## Operating Rules
@@ -60,7 +61,7 @@ The contract is what step 3 reads: the documents cited in the issue's "Contract 
 - Abort if `gh` is unavailable or unauthenticated.
 - Abort if issue lookup fails.
 - Abort if a required check or test fails.
-- Abort on an unapproved contract change (see Contract rules), and on any secret-scan hit or a refused, failed or incomplete scan.
+- Abort on work that contradicts the contract (see Contract rules), and on any secret-scan hit or a refused, failed or incomplete scan.
 - Abort if branch creation, push or PR creation fails, or a changed path is outside `allowed_paths` or inside `deny_paths`.
 - If `.claude/templates.md` exists, reuse its Minimal Diff Template.
 - Final reply must follow the `Small Output Format` (step 12) exactly.
@@ -183,7 +184,7 @@ jq -r '
 - Show that each new test case fails without the change it covers; one failing case per test is not enough. For a bug fix, check that the new test fails without the fix: set the fix aside (for example `git stash push -- <path>`), run the test and see each new case fail, restore the fix and see it pass, and say so in the test notes. A case that passes without the change proves nothing: fix the case. In factory mode, never set a change aside in the worktree, where an interrupted run would lose it: say in the test notes that the cases were not run without the change.
 - For each refusal or error the change adds, the test follows the recovery step it tells the operator, and checks that the refusal clears. A recovery step that leads back to the same refusal, or to a refusal by a later step, is a bug.
 - If the issue requirements are ambiguous, stop and ask before proceeding (in factory mode, see Factory Mode).
-- Meet every cited journey step and every `SEC-<n>` the change touches. Stop on an unapproved contract change (see Contract rules).
+- Meet every cited journey step and every `SEC-<n>` the change touches. Make a contract edit the work needs in this branch, and stop on work that contradicts the contract (see Contract rules).
 
 Test notes: when tests change, name the behavior each added test group protects, and the reason for each material new mock, fixture, helper or service setup. They go in the PR body's `Test updates` line, or the handoff `summary` in factory mode.
 
@@ -287,6 +288,7 @@ $DB_CHANGES
 
 ## Contract
 - Refs read: <path#section per contract ref, or none>
+- Contract edits: <path#section per edited contract document, each needing approval before merge, or none>
 Security: <SEC-1, SEC-4 applied | none touched | no Security section>
 
 ## Test Results

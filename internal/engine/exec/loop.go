@@ -676,7 +676,7 @@ func finishIterationBodyStep(
 
 	// A quota failure stops the loop before its break condition is read, so
 	// no break_if can end the loop as a success past it (ADR-008).
-	if quotaFailure(iterCtx, outcome) {
+	if quotaFailure(iterCtx, step, outcome) {
 		iterCtx.PropagateFailure()
 		persistIterationFailState(iterCtx, loopStepID, iteration, step, bodyCompleted)
 		return iterationResult{failed: true}, true

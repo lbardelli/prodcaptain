@@ -142,6 +142,15 @@ func docsOf(blockers []Blocker, doc func(Blocker) string) []string {
 // the run the check is for. Any other file, such as a design run's plan,
 // only a design run's gate approves.
 func Evaluate(worktree string, refs []Ref, approved Approved, runID string, pr profile.Project) ([]RefState, []Blocker, error) {
+	return EvaluateAt(func(path string) (string, error) {
+		return fileSHA256(filepath.Join(worktree, filepath.FromSlash(path)))
+	}, refs, approved, runID, pr)
+}
+
+// EvaluateAt is Evaluate with each cited file's sha256 read by sum, "" when
+// there is no such file: such as at a revision of git rather than in the
+// worktree.
+func EvaluateAt(sum func(path string) (string, error), refs []Ref, approved Approved, runID string, pr profile.Project) ([]RefState, []Blocker, error) {
 	states := []RefState{}
 	var blockers []Blocker
 	for _, ref := range refs {
@@ -152,19 +161,19 @@ func Evaluate(worktree string, refs []Ref, approved Approved, runID string, pr p
 			states = append(states, st)
 			continue
 		}
-		sum, err := fileSHA256(filepath.Join(worktree, filepath.FromSlash(path)))
+		at, err := sum(path)
 		if err != nil {
 			return nil, nil, err
 		}
-		if sum != "" {
-			st.Current = &sum
-			st.Approval = approved.Record(path, sum)
+		if at != "" {
+			st.Current = &at
+			st.Approval = approved.Record(path, at)
 		}
 		switch {
-		case sum == "":
+		case at == "":
 			blockers = append(blockers, Blocker{Reason: "the cited contract " + path + " no longer exists", Next: "restore " + path})
 		case st.Approval != "":
-		case sum != ref.Cited:
+		case at != ref.Cited:
 			blockers = append(blockers, unapproved(pr, "contract changed since planning: "+path, path, runID))
 		default:
 			blockers = append(blockers, unapproved(pr, "the cited contract "+path+" is not approved at its current revision", path, runID))
@@ -206,6 +215,9 @@ type CheckOutput struct {
 	Blocked   *Blocker   `json:"blocked"`
 	Approve   []string   `json:"approve,omitempty"`
 	Linked    []string   `json:"linked,omitempty"`
+	// Head is the commit the worktree was at when the check ran, which the
+	// check before the commit reads the contracts at (ADR-020).
+	Head string `json:"head,omitempty"`
 }
 
 // ReadCheck reads contract.json, what contract.check found, in the run folder
@@ -239,7 +251,14 @@ func ReadCheck(runDir string) (CheckOutput, bool, error) {
 // be the ones the first check gave the implementer, each still at that
 // revision (<run>/contract-staged.json, written by a passing check without
 // it); a later revision blocks even when it is approved, and so does a
-// contract only one of the two checks has.
+// contract only one of the two checks has. They are read in git, not in the
+// worktree: at the commit the first check ran at, or where the branch now
+// leaves origin/<base> when that is later, as when the branch merged the
+// base branch since. This run's own edit of a contract document is then
+// part of the change, which milestone.merge, or the operator, approves
+// before it is merged (J3.6, ADR-020); a contract the base branch changed
+// since still blocks. A project whose contracts another project holds reads
+// them there, as without it.
 //
 // With approvable "true" (the onboarding hand-off's check, J1b.8), it
 // captures approve, the number of documents an approval resolves, and
@@ -288,7 +307,15 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 			}
 		}
 	}
-	states, blockers, err := Evaluate(src.Worktree(), refs, approved, r.in.RunID(), src.Project())
+	read := func(path string) (string, error) {
+		return fileSHA256(filepath.Join(src.Worktree(), filepath.FromSlash(path)))
+	}
+	if implemented && !src.Linked() {
+		if read, err = r.atStaged(ctx); err != nil {
+			return steps.Result{}, err
+		}
+	}
+	states, blockers, err := EvaluateAt(read, refs, approved, r.in.RunID(), src.Project())
 	if err != nil {
 		return steps.Result{}, err
 	}
@@ -300,8 +327,7 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 		if !ok {
 			return steps.Result{}, fmt.Errorf("with.contract %q must be a path inside the worktree", given)
 		}
-		file := filepath.Join(src.Worktree(), filepath.FromSlash(path))
-		sum, err := fileSHA256(file)
+		sum, err := read(path)
 		if err != nil {
 			return steps.Result{}, err
 		}
@@ -381,11 +407,64 @@ func (r *run) check(ctx context.Context) (steps.Result, error) {
 	}
 	// The revisions the implementer is given, for the check before the commit.
 	if !implemented && out.Blocked == nil {
+		if head, err := r.git.Run(ctx, "rev-parse", "--verify", "HEAD^{commit}"); err == nil {
+			out.Head = strings.TrimSpace(head)
+		}
 		if err := stateio.WriteJSONDurable(staged, out); err != nil {
 			return steps.Result{}, err
 		}
 	}
 	return res, nil
+}
+
+// atStaged reads a file's sha256 where the check before the commit reads
+// the contracts: at the commit the staged check ran at, or at the merge base
+// of HEAD and origin/<base>, as the worktree last fetched it, when that is a
+// later commit; "" for a file that isn't there. Without a staged check, the
+// worktree, as drift then refuses the check.
+func (r *run) atStaged(ctx context.Context) (func(string) (string, error), error) {
+	was, ok, err := readStaged(filepath.Join(r.in.RunDir, StagedFile))
+	if err != nil || !ok {
+		return func(path string) (string, error) { return fileSHA256(r.abs(path)) }, err
+	}
+	_, base, err := r.profile.GitHub()
+	if err != nil {
+		return nil, err
+	}
+	if base == "" {
+		return nil, r.refuse("set github.base_branch in "+r.profile.Path, "the profile has no github.base_branch")
+	}
+	point, err := r.git.Run(ctx, "merge-base", "HEAD", "refs/remotes/origin/"+base)
+	if err != nil {
+		return nil, err
+	}
+	point = strings.TrimSpace(point)
+	// The staged commit, unless the branch point is the same or later, or
+	// HEAD no longer has it.
+	if s := was.Head; s != "" && s != point {
+		_, later := r.git.Run(ctx, "merge-base", "--is-ancestor", s, point)
+		_, kept := r.git.Run(ctx, "merge-base", "--is-ancestor", s, "HEAD")
+		if later != nil && kept == nil {
+			point = s
+		}
+	}
+	return func(path string) (string, error) { return r.blobSHA256(ctx, point, path) }, nil
+}
+
+// readStaged reads the staged check at path; ok is false when there is none.
+func readStaged(path string) (CheckOutput, bool, error) {
+	var was CheckOutput
+	data, err := os.ReadFile(path) // #nosec G304 -- the run's own folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return was, false, nil
+	}
+	if err != nil {
+		return was, false, err
+	}
+	if err := json.Unmarshal(data, &was); err != nil {
+		return was, false, fmt.Errorf("%s: %w", path, err)
+	}
+	return was, true, nil
 }
 
 // underWay tells whether a run of the project, this one aside, already
@@ -462,16 +541,12 @@ func (r *run) issues() (issues []fetch.Issue, closing bool, err error) {
 // implementer: a revision that changed, and a contract (with.contract or a
 // cited ref) that only one of the two checks has.
 func (r *run) drift(staged string, now CheckOutput) ([]Blocker, map[string]bool, error) {
-	data, err := os.ReadFile(staged) // #nosec G304 -- the run's own folder
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, r.refuse("run contract.check before the implementer, or "+r.in.AbandonThenRerun(), "there is no %s: no contract check ran before the implementer", StagedFile)
-	}
+	was, ok, err := readStaged(staged)
 	if err != nil {
 		return nil, nil, err
 	}
-	var was CheckOutput
-	if err := json.Unmarshal(data, &was); err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", staged, err)
+	if !ok {
+		return nil, nil, r.refuse("run contract.check before the implementer, or "+r.in.AbandonThenRerun(), "there is no %s: no contract check ran before the implementer", StagedFile)
 	}
 	var blockers []Blocker
 	drifted := map[string]bool{}

@@ -3,10 +3,12 @@ package app
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/milestone"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 )
@@ -123,6 +125,41 @@ func leadOf(info runs.Info, docs []string, all []runs.Info) *runs.Info {
 	return nil
 }
 
+// refusePR refuses `prodcaptain run approve-contracts pr=<number>`, Approve
+// and merge (J3b.7), unless a milestone run of the project records that pull
+// request as waiting for approval, whether that run still works or has
+// ended; with documents= or for=; in a project being set up, or whose
+// contracts another project holds; and while another run approves that
+// pull request. It sets ready_head, the head the issue's readiness
+// approved, which the gate compares the pull request's head with.
+func refusePR(refuse func(next, format string, args ...any) error, all []runs.Info, p *profile.Profile, pr profile.Project, number string, other bool, params map[string]string) error {
+	n, err := strconv.Atoi(number)
+	switch {
+	case err != nil || n <= 0:
+		return refuse("give pr=<number>", "pr=%q is not a pull request's number", params["pr"])
+	case other:
+		return refuse("give pr=<number> alone", "pr= chooses the documents to approve: those the pull request changes")
+	case pr.Lifecycle != profile.LifecycleActive:
+		return refuse("finish the project's setup first", "the project is being set up")
+	case pr.ContractsProject != "":
+		return refuse("approve them in project "+pr.ContractsProject, "the contract documents of %s are those of project %s", p.ID, pr.ContractsProject)
+	}
+	item, _, ok, err := milestone.WaitsFor(all, p.ID, n)
+	if err != nil {
+		return refuse("prodcaptain runs", "%v", err)
+	}
+	if !ok {
+		return refuse("review and merge pull request #"+number+" on GitHub", "no milestone run of %s waits for the approval of pull request #%d's contract changes", p.ID, n)
+	}
+	for _, r := range all {
+		if r.Workflow == approveContracts && r.Project == p.ID && strings.TrimPrefix(strings.TrimSpace(r.Params["pr"]), "#") == number && !slices.Contains([]string{runs.Completed, runs.Failed, runs.Abandoned}, r.Status) {
+			return refuse("prodcaptain status "+r.ID, "run %s already approves pull request #%d's contract changes", r.ID, n)
+		}
+	}
+	params["pr"], params["ready_head"] = strconv.Itoa(n), item.Head
+	return nil
+}
+
 // refuseApproveContracts refuses `prodcaptain run approve-contracts` in the
 // cases the app doesn't offer it, each with the next action (J9.7, J11): a
 // project being set up; both documents= and for=; a document that isn't one
@@ -154,6 +191,12 @@ func (a *app) refuseApproveContracts(home string, p *profile.Profile, params map
 		}
 	}
 	given, blocked := strings.TrimSpace(params["documents"]), strings.TrimSpace(params["for"])
+	if number := strings.TrimPrefix(strings.TrimSpace(params["pr"]), "#"); number != "" {
+		return refusePR(refuse, all, p, pr, number, given != "" || blocked != "", params)
+	}
+	if strings.TrimSpace(params["ready_head"]) != "" {
+		return refuse("give pr=<number>, the pull request whose contract changes a milestone run waits on", "ready_head= goes only with pr=, and ProdCaptain sets it")
+	}
 	src, docs, err := a.contractSource(home, p, pr)
 	if err != nil {
 		return refuse("correct context.contracts_project in "+p.Path, "%v", err)

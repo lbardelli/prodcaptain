@@ -304,10 +304,74 @@ func TestCheckClosingIssues(t *testing.T) {
 		t.Fatalf("unchanged before a remediation's commit: %+v", res)
 	}
 	was := x.sha(t, journeys)
+	// The pull request's own edit is part of the change (ADR-020).
 	x.write(t, journeys, "v2\n")
+	if res := x.run(t, CheckName, "implemented", "true"); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("the pull request's own edit: %+v; want ok", res)
+	}
+	// A contract changed on the base branch, where the branch leaves it.
+	x.onBase(t)
 	x.approval(t, false, nil, journeys)
-	says(t, "changed by a remediation", x.run(t, CheckName, "implemented", "true"), steps.StatusBlocked,
+	says(t, "changed on the base branch", x.run(t, CheckName, "implemented", "true"), steps.StatusBlocked,
 		"the contract "+journeys+" changed while the implementer worked (it worked from sha256 "+was[:7]+")")
+}
+
+// onBase commits the worktree's changes to main, and pushes them to origin:
+// the base branch moved, and the worktree's branch leaves it there.
+func (x fixture) onBase(t *testing.T) {
+	t.Helper()
+	gittest.Git(t, x.worktree, "add", "docs")
+	gittest.Git(t, x.worktree, "commit", "-q", "-m", "base moved")
+	gittest.Git(t, x.worktree, "push", "-q", "origin", "main")
+	gittest.Git(t, x.worktree, "fetch", "-q", "origin")
+}
+
+// J3.6, ADR-020: the check before the commit reads the cited contracts where
+// the branch leaves origin/<base>: the branch's own edit of one, committed
+// on its branch or not, passes, even unapproved; the branch point's own
+// revision is the one held to the implementer's.
+func TestCheckOwnEdit(t *testing.T) {
+	t.Parallel()
+	x := setup(t, false)
+	x.issue(t, arch)
+	x.approval(t, false, nil, arch)
+	if res := x.run(t, CheckName); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("first check: %+v", res)
+	}
+	gittest.Git(t, x.worktree, "switch", "-q", "-c", "feat/issue-1")
+	x.write(t, arch, "edited by the issue\n")
+	if res := x.run(t, CheckName, "implemented", "true"); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("an uncommitted edit of a cited contract: %+v; want ok", res)
+	}
+	gittest.Git(t, x.worktree, "commit", "-q", "-am", "edit")
+	if res := x.run(t, CheckName, "implemented", "true"); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("a committed edit on the branch: %+v; want ok", res)
+	}
+	if out := x.checkFile(t); len(out.Refs) != 1 || out.Refs[0].Current == nil || *out.Refs[0].Current == x.sha(t, arch) {
+		t.Errorf("refs %+v; want the revision where the branch leaves main, not the edit", out.Refs)
+	}
+}
+
+// J4.1 with ADR-020: a review run's first check is at the pull request's
+// head, which already edited a cited contract, approved at that revision;
+// the check before a remediation's commit holds the contracts to that
+// revision, so the remediation's own edit passes, and the pull request's
+// edit doesn't count as a change.
+func TestCheckOwnEditInReview(t *testing.T) {
+	t.Parallel()
+	x := setup(t, false)
+	gittest.Git(t, x.worktree, "switch", "-q", "-c", "feat/issue-1")
+	x.write(t, arch, "edited by the pull request\n")
+	gittest.Git(t, x.worktree, "commit", "-q", "-am", "the pull request")
+	x.issue(t, arch)
+	x.approval(t, false, nil, arch)
+	if res := x.run(t, CheckName); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("first check at the pull request's head: %+v", res)
+	}
+	x.write(t, arch, "edited again by the remediation\n")
+	if res := x.run(t, CheckName, "implemented", "true"); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("a remediation's edit of a contract the pull request edited: %+v; want ok", res)
+	}
 }
 
 // The check before the commit: every contract must still be at the revision
@@ -355,6 +419,7 @@ func TestCheckImplementedDrift(t *testing.T) {
 	was := x.sha(t, arch)
 	x.write(t, arch, "v2\n")
 	x.write(t, journeys, "v2\n")
+	x.onBase(t)
 	x.approval(t, false, nil, arch)
 	says(t, "changed while implementing", x.run(t, CheckName, "contract", journeys, "implemented", "true"), steps.StatusBlocked,
 		"the contract "+arch+" changed while the implementer worked (it worked from sha256 "+was[:7]+")",
@@ -362,6 +427,7 @@ func TestCheckImplementedDrift(t *testing.T) {
 	// Changed and not approved: its approval would not let the commit
 	// through, so the check offers none, only the restore (J11.3).
 	x.write(t, arch, "v3\n")
+	x.onBase(t)
 	res := x.run(t, CheckName, "contract", journeys, "implemented", "true")
 	says(t, "changed and unapproved while implementing", res, steps.StatusBlocked, "restore "+arch+" to that revision")
 	if out := res.Output.(*CheckOutput); len(out.Approve) != 0 || strings.Contains(res.Outcome.Next, ApproveWorkflow) {

@@ -252,7 +252,7 @@ func withPending(f runFacts, pending []string) runFacts {
 // (pendingApprovals).
 func describeGraph(g *graphView, all []runs.Info, pending []string, contracts *contractsFacts, checks *checkFacts) {
 	f := withPending(runFacts{stepLabel: g.Step, summary: g.Summary, next: runNext(g.Info), approve: approvable(g.Info), doing: runs.Doing(g.Info), checks: checks}, pending)
-	f = withContracts(f, contracts).withOutput(runOutput{publication: g.Publication, approved: g.Approved, continued: g.Continued})
+	f = withContracts(f, contracts).withOutput(runOutput{publication: g.Publication, approved: g.Approved, continued: g.Continued, milestone: g.Milestone})
 	if contracts != nil && g.Status == runs.Completed {
 		g.Contracts = contracts.list
 	}

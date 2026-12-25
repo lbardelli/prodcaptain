@@ -445,6 +445,8 @@ export interface RunView {
   gate?: GateView;
   /** An approve-contracts run: what it did for the blocked run it was started for (J11.3). */
   continued?: Continued;
+  /** A milestone run: its issues, warnings and report (J3b). */
+  milestone?: MilestoneOutput;
   /** The actions a completed onboarding hands off to, the main action's first. */
   next_actions?: NextAction[];
   /** A completed onboarding's contract documents as they are now, with the project that holds them. */
@@ -562,6 +564,31 @@ export interface ContractsView {
   source?: { id: string; worktree: string; repo?: string; base_branch?: string };
   /** Why the project that holds the contracts can't be read. */
   problem?: string;
+}
+
+/** A milestone run's output (J3b): each issue it picked and what became of it, its warnings, and its report. */
+export interface MilestoneOutput {
+  milestone: { number: number; title: string; url: string };
+  issues: MilestoneIssue[];
+  warnings: string[];
+  /** The report on each open issue, before the first started (J3b.5). */
+  report?: {
+    at: string;
+    issues: { issue: number; title: string; result: 'ready' | 'contract_approval' | 'unclear' | 'hidden_dependency'; why: string }[];
+    warning?: string;
+  };
+}
+
+/** One issue a milestone run picked: its state, its pull request, why, its saved changes and next action. */
+export interface MilestoneIssue {
+  issue: number;
+  title: string;
+  state: string;
+  child?: string;
+  pr?: { number: number; url: string };
+  reason?: string;
+  next?: string;
+  patch?: string;
 }
 
 /** What an approve-contracts run's contract.continue did for the run it was started for (J11.3). */

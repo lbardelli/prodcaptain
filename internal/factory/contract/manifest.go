@@ -87,6 +87,13 @@ func (r *run) manifest(ctx context.Context) (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	if r.in.With["chosen"] == "true" {
+		number, err := r.prNumber()
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if number > 0 {
+			return r.manifestPR(ctx, number)
+		}
 		return r.manifestChosen(ctx)
 	}
 	base := r.in.With["base_git_sha"]

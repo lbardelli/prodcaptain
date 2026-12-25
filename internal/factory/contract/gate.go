@@ -54,6 +54,10 @@ type GatePark struct {
 	Docs           []GateDoc `json:"docs"`
 	Diff           string    `json:"diff"`
 	DiffTruncated  bool      `json:"diff_truncated,omitempty"`
+	// PR is the pull request whose contract changes the gate approves, as
+	// the merge would leave them on the base branch (J3b.7); GitSHA is then
+	// its head.
+	PR *GatePR `json:"pr,omitempty"`
 }
 
 // GateDoc is one document the gate approves. BaseBlob, with Since
@@ -103,14 +107,34 @@ func (r *run) gate(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, r.refuse("rebuild the manifest with contract.manifest", "%s does not satisfy schemas/contract-manifest.json: %v", manifest, err)
 	}
-	if data, err = r.refresh(ctx, manifest, &m, data, since); err != nil {
-		return steps.Result{}, err
+	g, err := r.livePR(ctx)
+	if errors.Is(err, errConflicts) {
+		was, _, _ := ReadPRReview(r.in.RunDir)
+		return r.conflictsOutcome(was.PR), nil
 	}
-	sum := SHA256(data)
-	head, err := r.head(ctx)
 	if err != nil {
 		return steps.Result{}, err
 	}
+	var head string
+	if g != nil {
+		// The pull request's contract changes, as the merge would leave them
+		// now: a new head or merge result shows its new changes (J3b.7).
+		if data, err = r.prRefresh(ctx, manifest, g, m, data); err != nil {
+			return steps.Result{}, err
+		}
+		if m, err = decodeManifest(r.schemas, data); err != nil {
+			return steps.Result{}, err
+		}
+		head = g.rev.Head
+	} else {
+		if data, err = r.refresh(ctx, manifest, &m, data, since); err != nil {
+			return steps.Result{}, err
+		}
+		if head, err = r.head(ctx); err != nil {
+			return steps.Result{}, err
+		}
+	}
+	sum := SHA256(data)
 	if a, ok := r.matching(manifest, sum, head); ok {
 		if err := writeApproval(filepath.Join(r.in.RunDir, RunApproval), a); err != nil {
 			return steps.Result{}, err
@@ -130,7 +154,14 @@ func (r *run) gate(ctx context.Context) (steps.Result, error) {
 			changed = append(changed, d.Path)
 		}
 	}
-	if since == SinceApproved {
+	if g != nil {
+		if park.Diff, err = r.prDiff(ctx, g, changed); err != nil {
+			return steps.Result{}, err
+		}
+		if park.PR, err = r.changes(ctx, g); err != nil {
+			return steps.Result{}, err
+		}
+	} else if since == SinceApproved {
 		var bases map[string]string
 		if park.Diff, bases, err = r.diffSinceApproved(ctx, m.Docs); err != nil {
 			return steps.Result{}, err
@@ -346,8 +377,32 @@ func (c Checker) Approve(ctx context.Context, runDir, sum string) (ApproveResult
 	if err != nil {
 		return ApproveResult{}, fmt.Errorf("%s does not satisfy schemas/contract-manifest.json: %w", manifest, err)
 	}
+	// A pull request's contract changes are checked against the merge as it
+	// would be now, and its head in place of the worktree's (J3b.7).
+	g, err := r.livePR(ctx)
+	if errors.Is(err, errConflicts) {
+		return ApproveResult{}, fmt.Errorf("%w: the pull request no longer merges cleanly", ErrStale)
+	}
+	if err != nil {
+		return ApproveResult{}, err
+	}
+	docSum := func(path string) (string, error) { return fileSHA256(r.abs(path)) }
+	var head string
+	if g != nil {
+		docSum = func(path string) (string, error) { return g.sum(path), nil }
+		now, err := r.prNow(ctx, g, m)
+		if err != nil {
+			return ApproveResult{}, err
+		}
+		if SHA256(now) != sum {
+			return ApproveResult{}, fmt.Errorf("%w: the pull request's contract changes, as the merge would leave them, changed after the gate opened", ErrStale)
+		}
+		head = g.rev.Head
+	} else if head, err = r.head(ctx); err != nil {
+		return ApproveResult{}, err
+	}
 	for _, d := range append(slices.Clone(m.Docs), ManifestDoc{Path: m.Brief.Path, SHA256: m.Brief.SHA256}) {
-		got, err := fileSHA256(r.abs(d.Path))
+		got, err := docSum(d.Path)
 		if err != nil {
 			return ApproveResult{}, err
 		}
@@ -355,12 +410,12 @@ func (c Checker) Approve(ctx context.Context, runDir, sum string) (ApproveResult
 			return ApproveResult{}, fmt.Errorf("%w: %s changed after the gate opened", ErrStale, d.Path)
 		}
 	}
-	head, err := r.head(ctx)
-	if err != nil {
-		return ApproveResult{}, err
-	}
 	if head != park.GitSHA {
-		return ApproveResult{}, fmt.Errorf("%w: HEAD moved after the gate opened (shown %s, now %s)", ErrStale, park.GitSHA, head)
+		what := "HEAD"
+		if g != nil {
+			what = "the pull request's head"
+		}
+		return ApproveResult{}, fmt.Errorf("%w: %s moved after the gate opened (shown %s, now %s)", ErrStale, what, park.GitSHA, head)
 	}
 	blob, err := r.git.Run(ctx, "hash-object", "--", manifest)
 	if err != nil {
@@ -405,6 +460,11 @@ func Reopen(dir string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(dir, GateStep)) // #nosec G304 -- the run's own folder
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
+	}
+	if _, pr, err := ReadPRReview(dir); err != nil || pr {
+		// A pull request's documents are not the worktree's: contract.merge
+		// merges only at the head the approval names.
+		return "", err
 	}
 	if err != nil {
 		return "", err

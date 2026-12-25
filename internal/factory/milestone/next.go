@@ -33,9 +33,10 @@ type issue struct {
 // issue, by number, which the ledger then records as delivering. An issue
 // waits when the run already picked it, when it has an excluded label, the
 // release label always among them, when its Project Status is not one of
-// milestone_runner.ready_statuses, or while a "Blocked by" issue of its
-// Dependencies section is open (OldFactory milestone.go:1085-1191). The ledger
-// records why each one waits.
+// milestone_runner.ready_statuses, when a pull request from an earlier run
+// is still open on its delivery branch (J3b.1), or while a "Blocked by"
+// issue of its Dependencies section is open (OldFactory milestone.go:1085-1191). The
+// ledger records why each one waits.
 //
 // An issue the ledger records as delivering is picked again, so a resumed run
 // carries on with it. Once the run has picked budgets.milestone_issues
@@ -62,6 +63,10 @@ func (m *milestoneRun) next(ctx context.Context) (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
+	earlier, err := m.openPRs(ctx)
+	if err != nil {
+		return steps.Result{}, err
+	}
 	states := map[string]string{}
 	for _, i := range issues {
 		states[m.ledger.Repo+"#"+strconv.Itoa(i.Number)] = "open"
@@ -69,7 +74,7 @@ func (m *milestoneRun) next(ctx context.Context) (steps.Result, error) {
 	var eligible []issue
 	m.ledger.Waiting = []Waiting{}
 	for _, i := range issues {
-		reason, err := m.waits(ctx, i, statuses, states)
+		reason, err := m.waits(ctx, i, statuses, states, earlier)
 		if err != nil {
 			return steps.Result{}, err
 		}
@@ -202,8 +207,9 @@ func (m *milestoneRun) excluded() []string {
 // waits says why the open issue i is not eligible now, or "" when it is.
 // statuses are the Project Status of each issue, by URL, or nil when the
 // profile selects by none; states are the issues' states by
-// "<owner>/<repo>#<n>", which it adds to.
-func (m *milestoneRun) waits(ctx context.Context, i issue, statuses map[string]string, states map[string]string) (string, error) {
+// "<owner>/<repo>#<n>", which it adds to; earlier are the open pull requests
+// on issues' delivery branches (openPRs).
+func (m *milestoneRun) waits(ctx context.Context, i issue, statuses map[string]string, states map[string]string, earlier map[int]openPR) (string, error) {
 	if it := m.ledger.item(i.Number); it != nil {
 		switch {
 		case it.State == StateSkipped:
@@ -230,6 +236,9 @@ func (m *milestoneRun) waits(ctx context.Context, i issue, statuses map[string]s
 			return "Project Status " + s, nil
 		}
 	}
+	if pr, ok := earlier[i.Number]; ok {
+		return fmt.Sprintf("pull request #%d from an earlier run is still open: merge or close it, and a new run delivers #%d only once it is closed", pr.Number, i.Number), nil
+	}
 	var open []string
 	for _, b := range Blockers(i.Body, m.ledger.Repo) {
 		key := b.Repo + "#" + strconv.Itoa(b.Number)
@@ -255,6 +264,54 @@ func (m *milestoneRun) waits(ctx context.Context, i issue, statuses map[string]s
 		return "blocked by " + strings.Join(open, ", "), nil
 	}
 	return "", nil
+}
+
+// openPR is an open pull request on an issue's delivery branch.
+type openPR struct {
+	Number int    `json:"number"`
+	URL    string `json:"html_url"`
+	Head   struct {
+		Ref  string `json:"ref"`
+		Repo *struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
+	} `json:"head"`
+}
+
+// deliveryBranch matches the delivery branch of issue n,
+// feat/issue-<n>[-<slug>] (deliver.IssueBranch), whatever its title is now.
+var deliveryBranch = regexp.MustCompile(`^feat/issue-([0-9]+)(-|$)`)
+
+// openPRs are the repository's open pull requests whose head is the
+// delivery branch of an issue, in the repository itself, by issue: the work
+// of an earlier run, which a new run never delivers again (J3b.1). The
+// pull requests this run opened are its ledger's, which waits reads first.
+func (m *milestoneRun) openPRs(ctx context.Context) (map[int]openPR, error) {
+	out, err := m.gh.Read(ctx, "api", "--paginate", "--slurp", "repos/"+m.ledger.Repo+"/pulls?state=open&per_page=100")
+	if err != nil {
+		return nil, err
+	}
+	var pages [][]openPR
+	if err := json.Unmarshal(out, &pages); err != nil {
+		return nil, fmt.Errorf("gh api open pull requests: %w", err)
+	}
+	byIssue := map[int]openPR{}
+	for _, page := range pages {
+		for _, pr := range page {
+			mm := deliveryBranch.FindStringSubmatch(pr.Head.Ref)
+			if mm == nil || pr.Head.Repo == nil || !strings.EqualFold(pr.Head.Repo.FullName, m.ledger.Repo) {
+				continue
+			}
+			n, err := strconv.Atoi(mm[1])
+			if err != nil {
+				continue
+			}
+			if was, ok := byIssue[n]; !ok || pr.Number < was.Number {
+				byIssue[n] = pr
+			}
+		}
+	}
+	return byIssue, nil
 }
 
 // issueState is the state of issue number of repo: open, closed, or, when

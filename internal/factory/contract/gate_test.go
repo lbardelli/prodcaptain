@@ -46,7 +46,13 @@ func (x fixture) head(t *testing.T) string {
 // driver does, with its data as the run's state.json gives it back.
 func (x fixture) gate(t *testing.T) (steps.Result, GatePark) {
 	t.Helper()
-	res := x.run(t, GateName, "manifest", manifestPath)
+	return x.gateAt(t, manifestPath)
+}
+
+// gateAt is gate on the manifest at manifest, a worktree path.
+func (x fixture) gateAt(t *testing.T, manifest string) (steps.Result, GatePark) {
+	t.Helper()
+	res := x.run(t, GateName, "manifest", manifest)
 	if res.Outcome.Status != steps.StatusBlocked {
 		return res, GatePark{}
 	}

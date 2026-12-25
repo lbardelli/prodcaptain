@@ -1,0 +1,6 @@
+{
+  "issues": [
+    {"issue": 3, "result": "ready", "why": "Clear."},
+    {"issue": 3, "result": "unclear", "why": "Twice."}
+  ]
+}

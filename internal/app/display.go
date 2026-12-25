@@ -6,6 +6,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/handoff"
+	"prodcaptain/internal/factory/milestone"
 	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/factory/review"
@@ -148,6 +150,9 @@ func (n nextAction) command() string {
 // project-inception run, Save the contracts first while the files the run
 // wrote aren't on origin's base branch (#191). Any other run has none.
 func runNext(info runs.Info) []nextAction {
+	if info.Workflow == milestone.Workflow {
+		return milestoneNext(info)
+	}
 	actions, ok := onboarding.SetupNext(context.Background(), info, nil)
 	if !ok {
 		return nil
@@ -166,6 +171,26 @@ func runNext(info runs.Info) []nextAction {
 			}
 		}
 		out = append(out, n)
+	}
+	return out
+}
+
+// milestoneNext are a milestone run's Approve and merge actions, one for
+// each pull request that waits for the approval of its contract changes
+// (J3b.7), whether the run still works or has ended.
+func milestoneNext(info runs.Info) []nextAction {
+	m := milestoneOf(info)
+	if m == nil {
+		return nil
+	}
+	var out []nextAction
+	for _, it := range m.Issues {
+		if it.State != milestone.StateWaitingApproval || it.PR == nil {
+			continue
+		}
+		out = append(out, nextAction{ID: fmt.Sprintf("approve_merge_%d", it.PR.Number), Label: "Approve and merge",
+			Workflow: approveContracts, Values: map[string]string{"pr": strconv.Itoa(it.PR.Number)},
+			Why: fmt.Sprintf("#%d %s: %s", it.Issue, it.Title, it.Reason), URL: it.PR.URL})
 	}
 	return out
 }
@@ -212,6 +237,8 @@ type runFacts struct {
 	publication  *publish.Result
 	approvedDocs []approvedDoc
 	continued    bool
+	// milestone is whether a milestone run recorded its issues or report.
+	milestone bool
 	// doing is what the agent of a running step that asks in the box is
 	// doing (ADR-019).
 	doing string

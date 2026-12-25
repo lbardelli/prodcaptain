@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -35,29 +36,34 @@ func QuotaDelay(n int) time.Duration {
 // deliver is milestone.deliver (J3b.2, J3b.3): it runs the child develop-issue
 // run of the issue milestone.next picked, in this process, under the
 // milestone run's worktree claim, which it lends the child (claim.Lend), and
-// records the child's pull request once it completes at readiness.
+// records the child's pull request once it completes at readiness. It never
+// parks the run for a person (ADR-021):
 //
 //   - A child parked on quota is waited out: until the reset its CLI
 //     reported, else for QuotaDelay, then resumed, up to
 //     budgets.quota_retries waits; then the step fails. Stop cancels the
 //     wait. Only a quota park is waited out (P18).
 //   - A child left interrupted is resumed once.
-//   - A child that fails, waits for a person, or is stopped, stops the run
-//     with what the child needs, and the run's resume resumes the child.
+//   - A child that fails, blocks, asks a question, is stopped or is
+//     interrupted again is set aside (setAside), and so is an issue closed on
+//     GitHub during its delivery with its pull request unmerged: the run goes
+//     on with the next issue. Three in a row fail the step.
+//   - A cause that affects every issue (everyIssue) fails the step instead,
+//     and the run's resume goes on with the child.
 //   - An abandoned child skips its issue: the run goes on without it.
-//   - An issue closed on GitHub during its delivery stops the run, unless its
-//     pull request was merged.
 //
-// A resume of the milestone run resumes a child that may resume, whatever
-// stopped it: the operator's resume is the child's. With: issue. Captures:
-// issue, state, pr and child.
+// After each issue, the worktree is clean and at origin/<base>, detached
+// (leave). A resume of the milestone run resumes a child that may resume,
+// whatever stopped it: the operator's resume is the child's. With: issue.
+// Captures: issue, state, pr and child.
 func (m *milestoneRun) deliver(ctx context.Context) (steps.Result, error) {
 	it, err := m.picked()
 	if err != nil {
 		return steps.Result{}, err
 	}
+	m.keepAwake(ctx)
 	if it.State != StateDelivering {
-		return itemResult(it, map[string]string{"child": it.Child}), nil
+		return m.after(ctx, it)
 	}
 	budget, err := m.budget("quota_retries")
 	if err != nil {
@@ -87,9 +93,9 @@ func (m *milestoneRun) deliver(ctx context.Context) (steps.Result, error) {
 			if err := m.save(); err != nil {
 				return steps.Result{}, err
 			}
-			return itemResult(it, map[string]string{"child": it.Child}), nil
+			return m.after(ctx, it)
 		case runs.Running:
-			return steps.Result{Outcome: steps.Blocked(
+			return steps.Result{Outcome: steps.Failed(
 				fmt.Sprintf("the run %s, which delivers #%d, runs in its own driver", it.Child, it.Issue),
 				fmt.Sprintf("wait for it to end (`prodcaptain status %s`), then `%s`", it.Child, m.resume()))}, nil
 		}
@@ -98,7 +104,7 @@ func (m *milestoneRun) deliver(ctx context.Context) (steps.Result, error) {
 		}
 		switch {
 		case info.Park != nil && info.Park.Kind == model.ParkTerminal:
-			return m.childWaits(it, info), nil
+			return m.childStopped(ctx, it, dir, info, nil)
 		case resumed:
 		case info.Park != nil && info.Park.Kind == model.ParkQuota:
 			if res, stop, err := m.quotaWait(ctx, it, info, budget); err != nil || stop {
@@ -112,10 +118,8 @@ func (m *milestoneRun) deliver(ctx context.Context) (steps.Result, error) {
 			if err := m.save(); err != nil {
 				return steps.Result{}, err
 			}
-		case info.Status == runs.Failed || info.Status == runs.Stopped || info.Status == runs.Interrupted:
-			return m.childFailed(it, info, driveErr), nil
-		default: // parked for a person
-			return m.childWaits(it, info), nil
+		default: // failed, stopped, interrupted again, or parked for a person
+			return m.childStopped(ctx, it, dir, info, driveErr)
 		}
 		resumed = false
 		_, driveErr = m.children.Drive(ctx, dir)
@@ -199,63 +203,163 @@ func resetsAt(p *model.Park) (time.Time, bool) {
 	return t, err == nil
 }
 
-// childWaits is the result of a child that waits for a person: the milestone
-// run parks too, with what the child needs (childNext).
-func (m *milestoneRun) childWaits(it *Item, info runs.Info) steps.Result {
-	why, next := info.Status, "`prodcaptain status "+it.Child+"`"
+// why is what stopped the child, as its status says: its park's reason, or
+// why it failed, and the action its run names.
+func why(info runs.Info, driveErr error) (reason, next string) {
+	reason, next = info.Reason, info.Next
 	if info.Park != nil {
-		why = info.Park.Reason
+		reason = info.Park.Reason
 		if info.Park.Next != "" {
 			next = info.Park.Next
 		}
 	}
-	return steps.Result{
-		Outcome: steps.Blocked(
-			fmt.Sprintf("the run %s, which delivers #%d, waits (%s): %s", it.Child, it.Issue, info.Status, why),
-			m.childNext(it, next)),
-		Output: it,
-	}
-}
-
-// childFailed is the result of a child that failed, was stopped, or was
-// interrupted again: the milestone run fails with what the child needs
-// (childNext, J3b.2).
-func (m *milestoneRun) childFailed(it *Item, info runs.Info, driveErr error) steps.Result {
-	why := info.Reason
-	if why == "" && driveErr != nil {
-		why = driveErr.Error()
-	}
-	if why == "" {
-		why = "no reason was recorded"
+	if reason == "" && driveErr != nil {
+		reason = driveErr.Error()
 	}
 	if info.Status == runs.Interrupted {
-		why = "it was interrupted again after the runner resumed it once"
+		reason = "it was interrupted again after the runner resumed it once"
 	}
-	next := "see what it needs with `prodcaptain status " + it.Child + "`"
-	if info.Next != "" {
-		next = info.Next
+	if reason == "" {
+		reason = "no reason was recorded"
 	}
-	return steps.Result{
-		Outcome: steps.Failed(
-			fmt.Sprintf("the run %s, which delivers #%d, is %s: %s", it.Child, it.Issue, info.Status, why),
-			m.childNext(it, next)),
-		Output: it,
-	}
+	return reason, next
 }
 
-// childNext is the next action of a milestone run its child stopped: the
-// child's own next, next, then how the milestone run goes on. The milestone
-// run's resume goes on with the child as it is; a child that next abandons
-// or reruns is abandoned instead, and the resume goes on without its issue.
-// A rerun of it, a run on its own, waits for this run to release the
-// worktree, which it holds until it ends.
-func (m *milestoneRun) childNext(it *Item, next string) string {
-	return fmt.Sprintf("for %s: %s. If that keeps %s, `%s` goes on with it. "+
-		"If it abandons or reruns %s, or to go on without #%d: abandon %s with `prodcaptain abandon %s` and don't rerun it yet, then `%s`, which goes on without #%d; "+
-		"once this run has released the worktree (it completed, or you abandoned it), `prodcaptain rerun %s` delivers #%d",
-		it.Child, next, it.Child, m.resume(),
-		it.Child, it.Issue, it.Child, it.Child, m.resume(), it.Issue,
-		it.Child, it.Issue)
+// childStopped is the result of a child that stopped short of readiness: it
+// failed, was stopped, was interrupted again, or waits for a person. A cause
+// that affects every issue fails the step, and the run's resume goes on with
+// the child; any other sets the issue aside.
+func (m *milestoneRun) childStopped(ctx context.Context, it *Item, dir string, info runs.Info, driveErr error) (steps.Result, error) {
+	reason, next := why(info, driveErr)
+	stopped := fmt.Sprintf("the run %s, which delivers #%d, is %s: %s", it.Child, it.Issue, info.Status, reason)
+	cause, err := m.everyIssue(ctx, info)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if cause != "" {
+		fix := "see what it needs with `prodcaptain status " + it.Child + "`"
+		if next != "" {
+			fix = next
+		}
+		return steps.Result{Outcome: steps.Failed(stopped+"; "+cause,
+			fmt.Sprintf("for %s: %s. Then `%s`, which goes on with #%d", it.Child, fix, m.resume(), it.Issue)), Output: it}, nil
+	}
+	return m.setAside(ctx, it, dir, true, stopped, next)
+}
+
+// everyIssue says what makes the child's stop a cause that affects every
+// issue, or "" when it isn't one (ADR-021): GitHub out of reach or its
+// sign-in lost, which a read of GitHub finds; a problem the child's
+// preflight found other than an issue's contracts, such as a lost provider
+// sign-in, refused billing or no required check; or CLIs off their pins.
+func (m *milestoneRun) everyIssue(ctx context.Context, info runs.Info) (string, error) {
+	// A refused permission, a rate limit or GitHub out of reach fails the
+	// step (step), with gh's own next action.
+	if _, err := m.gh.Read(ctx, "api", "rate_limit"); err != nil {
+		return "", err
+	}
+	step := info.Step
+	if i := strings.LastIndex(step, "/"); i >= 0 {
+		step = step[i+1:]
+	}
+	switch step {
+	case "pins":
+		return "the agent CLIs are not the pinned ones, which affects every issue", nil
+	case "preflight":
+		reason, _ := why(info, nil)
+		for _, part := range strings.Split(reason, "; ") {
+			id, _, ok := strings.Cut(part, ": ")
+			if ok && preflightID.MatchString(id) && id != "contracts.approved" {
+				return "its preflight found a problem that affects every issue (" + id + ")", nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// preflightID is a preflight check's ID, as each of its problems starts.
+var preflightID = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)+$`)
+
+// setAside records the issue as set aside, with why and the next action
+// (J3b.2): it saves the changes the child left uncommitted, cleans the
+// worktree and puts it at origin/<base> (leave), then abandons the child, so
+// that nothing waits for the operator; a completed child, as abandon
+// refuses, is left as it is. The child's commits, branch and pull request
+// stay. The third issue set aside in a row fails the step; the run's resume
+// goes on with the next issue, and the count starts again.
+func (m *milestoneRun) setAside(ctx context.Context, it *Item, dir string, abandon bool, why, next string) (steps.Result, error) {
+	fix := "fix the cause"
+	if next != "" {
+		fix = next
+	}
+	it.State, it.Reason = StateSetAside, why
+	it.Next = fmt.Sprintf("%s; then, once this run has released the worktree, `prodcaptain rerun %s` delivers #%d again", strings.TrimSuffix(fix, "."), it.Child, it.Issue)
+	m.ledger.InARow++
+	if err := m.save(); err != nil {
+		return steps.Result{}, err
+	}
+	if res, err := m.leave(ctx, it, dir); err != nil || res.Outcome.Status != steps.StatusOK {
+		return res, err
+	}
+	if abandon {
+		if err := m.abandon(dir); err != nil {
+			return steps.Result{}, err
+		}
+	}
+	if m.ledger.InARow < SetAsideLimit {
+		return itemResult(it, map[string]string{"child": it.Child}), nil
+	}
+	var last []string
+	for i := len(m.ledger.Items) - 1; i >= 0 && len(last) < SetAsideLimit; i-- {
+		if x := m.ledger.Items[i]; x.State == StateSetAside {
+			last = append([]string{fmt.Sprintf("#%d (%s)", x.Issue, x.Reason)}, last...)
+		}
+	}
+	m.ledger.InARow = 0
+	if err := m.save(); err != nil {
+		return steps.Result{}, err
+	}
+	return steps.Result{Outcome: steps.Failed(
+		fmt.Sprintf("%d issues in a row were set aside, so going on is pointless: %s", SetAsideLimit, strings.Join(last, "; ")),
+		"find what they have in common, such as a sign-in or a check every issue fails, and fix it; then `"+m.resume()+"`, which goes on with the next issue"),
+		Output: it}, nil
+}
+
+// abandon abandons the child in dir, unless it already ended so.
+func (m *milestoneRun) abandon(dir string) error {
+	info, err := m.children.Status(dir)
+	if err != nil {
+		return err
+	}
+	if info.Status == runs.Abandoned {
+		return nil
+	}
+	return m.children.Abandon(dir)
+}
+
+// after is milestone.deliver's result for an issue the run already left,
+// once the worktree is left as leave leaves it, and a set-aside child is
+// abandoned: a step that stopped half-way finishes on resume.
+func (m *milestoneRun) after(ctx context.Context, it *Item) (steps.Result, error) {
+	dir := ""
+	if it.Child != "" {
+		if home, ok := runs.HomeOf(m.in.RunDir); ok {
+			dir, _ = runs.Find(home, it.Child)
+		}
+	}
+	if !it.Left {
+		if res, err := m.leave(ctx, it, dir); err != nil || res.Outcome.Status != steps.StatusOK {
+			return res, err
+		}
+	}
+	if it.State == StateSetAside && dir != "" {
+		if info, err := m.children.Status(dir); err == nil && info.Status != runs.Completed {
+			if err := m.abandon(dir); err != nil {
+				return steps.Result{}, err
+			}
+		}
+	}
+	return itemResult(it, map[string]string{"child": it.Child}), nil
 }
 
 // completed records what the completed child delivered: its pull request, at
@@ -264,13 +368,9 @@ func (m *milestoneRun) childNext(it *Item, next string) string {
 func (m *milestoneRun) completed(ctx context.Context, it *Item, dir string) (steps.Result, error) {
 	ready, err := readReadiness(dir)
 	if err != nil {
-		// A completed run is never abandoned, and a resume reads the same
-		// folder: only a new milestone run goes on, once #N is closed.
-		return steps.Result{}, &refusal{
-			reason: fmt.Sprintf("the run %s, which delivers #%d, completed with no pull request at readiness: %v", it.Child, it.Issue, err),
-			next: fmt.Sprintf("see what %s left with `prodcaptain status %s`; deliver #%d by hand and close it; %sthen %s, which no longer picks #%d",
-				it.Child, it.Child, it.Issue, m.readyNext(), m.in.AbandonThenRerun(), it.Issue),
-		}
+		return m.setAside(ctx, it, dir, false,
+			fmt.Sprintf("the run %s, which delivers #%d, completed with no pull request at readiness: %v", it.Child, it.Issue, err),
+			fmt.Sprintf("see what %s left with `prodcaptain status %s`", it.Child, it.Child))
 	}
 	it.PR, it.Head = &PR{Number: ready.PR.Number, URL: ready.PR.URL}, *ready.HeadSHA
 	state, err := m.issueState(ctx, m.ledger.Repo, it.Issue)
@@ -283,22 +383,19 @@ func (m *milestoneRun) completed(ctx context.Context, it *Item, dir string) (ste
 			return steps.Result{}, err
 		}
 		if !strings.EqualFold(pr.State, "merged") {
-			if err := m.save(); err != nil {
-				return steps.Result{}, err
-			}
-			return steps.Result{}, &refusal{
-				reason: fmt.Sprintf("#%d was closed on GitHub during its delivery; its pull request #%d stays open", it.Issue, it.PR.Number),
-				next:   fmt.Sprintf("reopen #%d, then `%s`; or close pull request #%d and end this run with `prodcaptain abandon %s`", it.Issue, m.resume(), it.PR.Number, m.in.RunID()),
-			}
+			return m.setAside(ctx, it, dir, false,
+				fmt.Sprintf("#%d was closed on GitHub during its delivery; its pull request #%d stays open", it.Issue, it.PR.Number),
+				fmt.Sprintf("reopen #%d to deliver it, or close pull request #%d", it.Issue, it.PR.Number))
 		}
 		m.merged(it, pr)
 	} else {
 		it.State = StateReady
 	}
+	m.ledger.InARow = 0
 	if err := m.save(); err != nil {
 		return steps.Result{}, err
 	}
-	return itemResult(it, map[string]string{"child": it.Child}), nil
+	return m.after(ctx, it)
 }
 
 // readReadiness reads the readiness record of the completed child in dir:
@@ -362,3 +459,10 @@ func (Runs) Drive(ctx context.Context, dir string) (runs.Info, error) {
 
 // Status is the child run's status.
 func (Runs) Status(dir string) (runs.Info, error) { return runs.Status(dir) }
+
+// Abandon abandons the child run in dir (runs.Abandon). It releases no
+// claim: the milestone run holds the worktree's, and only lent it.
+func (Runs) Abandon(dir string) error {
+	_, err := runs.Abandon(dir)
+	return err
+}

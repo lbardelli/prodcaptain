@@ -1,11 +1,15 @@
 // Package milestone is the Milestone Runner (J3b): deliver-milestone's
-// built-ins. milestone.next picks the milestone's first eligible open issue,
-// milestone.deliver runs the child develop-issue run that delivers it, in
-// this process and under the milestone run's worktree claim, and waits out a
-// child's quota park; milestone.merge, only with auto-merge on, merges the
-// child's pull request at the head its readiness approved. Ports OldFactory's
-// milestone.go (selection, failure classification, the quota wait and the
-// merge at the approved head).
+// built-ins. milestone.awake keeps the Mac awake while the driver works;
+// milestone.issues and milestone.report make the report on the milestone's
+// open issues, a warning only; milestone.next picks the milestone's first
+// eligible open issue, milestone.deliver runs the child develop-issue run
+// that delivers it, in this process and under the milestone run's worktree
+// claim, waits out a child's quota park and sets aside a child that can't be
+// delivered; milestone.merge, only with auto-merge on, merges the child's
+// pull request at the head its readiness approved, unless it changes a
+// contract document. Ports OldFactory's milestone.go (selection, failure
+// classification, the quota wait and the merge at the approved head). After
+// its preflight, a milestone run never parks for a person (ADR-021).
 //
 // What the run has delivered is its ledger, milestone.json in the run folder:
 // each built-in reads it first, so a resumed step carries on from what the
@@ -27,6 +31,7 @@ import (
 
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/ghx"
+	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 	"prodcaptain/internal/schema"
@@ -35,10 +40,20 @@ import (
 
 // The built-ins this package registers.
 const (
+	AwakeName   = "milestone.awake"
+	IssuesName  = "milestone.issues"
+	ReportName  = "milestone.report"
 	NextName    = "milestone.next"
 	DeliverName = "milestone.deliver"
 	MergeName   = "milestone.merge"
 )
+
+// SetAsideLimit is how many issues set aside in a row stop the run: going on
+// is then pointless (ADR-021).
+const SetAsideLimit = 3
+
+// Workflow is the milestone run's workflow.
+const Workflow = "deliver-milestone"
 
 // LedgerFile is the milestone run's ledger, in its run folder.
 const LedgerFile = "milestone.json"
@@ -65,6 +80,14 @@ const (
 	// StateSkipped is an issue whose child run was abandoned: the run goes on
 	// without it.
 	StateSkipped = "skipped"
+	// StateSetAside is an issue the run couldn't deliver: its child failed,
+	// blocked or asked a question, or the issue was closed during its
+	// delivery. Its reason and next action are recorded, and the run went on
+	// (J3b.2).
+	StateSetAside = "set_aside"
+	// StateWaitingApproval is an issue whose pull request changes a contract
+	// document: it is merged only with Approve and merge (J3b.4, J3b.7).
+	StateWaitingApproval = "waiting_approval"
 )
 
 // Ledger is milestone.json: the milestone, each issue the run picked, in
@@ -75,6 +98,11 @@ type Ledger struct {
 	Milestone Milestone `json:"milestone"`
 	Items     []Item    `json:"items"`
 	Waiting   []Waiting `json:"waiting"`
+	// InARow counts the issues set aside since the last one delivered, up to
+	// SetAsideLimit.
+	InARow int `json:"set_aside_in_a_row"`
+	// Warnings are what the run warns of, such as a Mac on battery, each once.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // Milestone is the milestone the run delivers.
@@ -104,6 +132,14 @@ type Item struct {
 	// interrupted: at most once (J3b.2).
 	Resumed int    `json:"resumed"`
 	Reason  string `json:"reason,omitempty"`
+	// Next is the operator's next action for the issue, once the run left it:
+	// set aside, waiting for approval, or ready but not merged.
+	Next string `json:"next,omitempty"`
+	// Patch is the child's uncommitted.patch, when it left changes it hadn't
+	// committed; Left is true once the worktree was cleaned and put at
+	// origin/<base> after the issue.
+	Patch string `json:"patch,omitempty"`
+	Left  bool   `json:"left,omitempty"`
 }
 
 // PR is a child's pull request.
@@ -130,6 +166,27 @@ type Waiting struct {
 	Reason string `json:"reason"`
 }
 
+// WaitsFor is the item of a milestone run of the project that waits for
+// the approval of pull request pr's contract changes (J3b.7), with that run,
+// from the runs of the home: ok is false when no such run records one.
+func WaitsFor(all []runs.Info, project string, pr int) (item Item, run runs.Info, ok bool, err error) {
+	for _, r := range all {
+		if r.Workflow != Workflow || r.Project != project {
+			continue
+		}
+		led, err := ReadLedger(r.Dir)
+		if err != nil {
+			return Item{}, runs.Info{}, false, err
+		}
+		for _, it := range led.Items {
+			if it.State == StateWaitingApproval && it.PR != nil && it.PR.Number == pr {
+				return it, r, true, nil
+			}
+		}
+	}
+	return Item{}, runs.Info{}, false, nil
+}
+
 // ReadLedger reads the ledger of the milestone run in runDir; a run with none
 // yet has an empty one.
 func ReadLedger(runDir string) (Ledger, error) {
@@ -151,6 +208,13 @@ func ReadLedger(runDir string) (Ledger, error) {
 		led.Waiting = []Waiting{}
 	}
 	return led, nil
+}
+
+// warn records warning, once.
+func (l *Ledger) warn(warning string) {
+	if !slices.Contains(l.Warnings, warning) {
+		l.Warnings = append(l.Warnings, warning)
+	}
 }
 
 // item is the ledger's item for issue, or nil.
@@ -182,6 +246,8 @@ type Runner struct {
 	Clock ghx.Clock
 	// Children starts and drives the child runs; nil is Runs.
 	Children Children
+	// Power keeps the Mac awake; nil is MacPower.
+	Power Power
 }
 
 // Children are the develop-issue runs a milestone run delivers its issues
@@ -195,10 +261,15 @@ type Children interface {
 	Drive(ctx context.Context, dir string) (runs.Info, error)
 	// Status is the child run's status.
 	Status(dir string) (runs.Info, error)
+	// Abandon abandons the child run in dir, which the run set aside.
+	Abandon(dir string) error
 }
 
 func (r Runner) builtins() map[string]steps.Func {
 	return map[string]steps.Func{
+		AwakeName:   r.step((*milestoneRun).awakeStep),
+		IssuesName:  r.step((*milestoneRun).issues),
+		ReportName:  r.step((*milestoneRun).report),
 		NextName:    r.step((*milestoneRun).next),
 		DeliverName: r.step((*milestoneRun).deliver),
 		MergeName:   r.step((*milestoneRun).merge),
@@ -229,7 +300,10 @@ type milestoneRun struct {
 	gh       ghx.Client
 	clock    ghx.Clock
 	children Children
+	power    Power
 	settings settings
+	project  profile.Project
+	git      gitx.Repo
 	ledger   Ledger
 	budgets  map[string]int
 }
@@ -312,8 +386,12 @@ func (r Runner) open(in steps.Input) (*milestoneRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &milestoneRun{in: in, run: run, clock: r.Clock, children: r.Children,
-		gh: ghx.Client{Dir: in.ProjectRoot, Env: append(slices.Clone(env), "LC_ALL=C"), Clock: r.Clock}}
+	m := &milestoneRun{in: in, run: run, clock: r.Clock, children: r.Children, power: r.Power,
+		gh:  ghx.Client{Dir: in.ProjectRoot, Env: append(slices.Clone(env), "LC_ALL=C"), Clock: r.Clock},
+		git: gitx.Repo{Dir: in.ProjectRoot, Env: append(slices.Clone(env), "LC_ALL=C"), NoHooks: true}}
+	if m.power == nil {
+		m.power = MacPower{}
+	}
 	if m.clock == nil {
 		m.clock = ghx.RealClock
 	}
@@ -322,6 +400,9 @@ func (r Runner) open(in steps.Input) (*milestoneRun, error) {
 	}
 	if err := json.Unmarshal(p.Doc, &m.settings); err != nil {
 		return nil, fmt.Errorf("profile %s: %w", p.Path, err)
+	}
+	if m.project, err = p.Project(); err != nil {
+		return nil, err
 	}
 	if m.settings.GitHub.Repo == "" || m.settings.GitHub.BaseBranch == "" {
 		return nil, fmt.Errorf("the profile %s needs github.repo and github.base_branch: set them", p.Path)

@@ -431,21 +431,24 @@ func replayOpen(ctx *model.ExecutionContext) bool {
 // isBlockingOutcome reports whether step's outcome stops the enclosing
 // scope. A quota failure, which ctx's step failure names, always does, even
 // on a step whose continue_on_failure or warn_on_failure tolerates other
-// failures: the run parks at the step until the limit resets (ADR-008).
+// failures: the run parks at the step until the limit resets (ADR-008). Only
+// a step with warn_on_quota as well makes it a warning (ADR-021).
 func isBlockingOutcome(ctx *model.ExecutionContext, step *model.Step, outcome StepOutcome) bool {
 	if outcome == OutcomeAborted {
 		return true
 	}
-	if quotaFailure(ctx, outcome) {
+	if quotaFailure(ctx, step, outcome) {
 		return true
 	}
 	return outcome == OutcomeFailed && !step.ContinueOnFailure && !IsWarningOutcome(step, outcome)
 }
 
-// quotaFailure reports whether a failed outcome is one ctx's step failure
-// names as quota: the account hit its usage limit, so the run parks.
-func quotaFailure(ctx *model.ExecutionContext, outcome StepOutcome) bool {
-	return outcome == OutcomeFailed && ctx.StepFailure.Kind == model.FailureQuota
+// quotaFailure reports whether a failed outcome of step is one ctx's step
+// failure names as quota: the account hit its usage limit, so the run parks.
+// On a step with warn_on_quota it is not: that step's quota failure is a
+// warning, as its other failures are.
+func quotaFailure(ctx *model.ExecutionContext, step *model.Step, outcome StepOutcome) bool {
+	return outcome == OutcomeFailed && ctx.StepFailure.Kind == model.FailureQuota && (step == nil || !step.WarnOnQuota)
 }
 
 // terminalReplayBlocked marks the frame terminally blocked when the rerun
@@ -582,7 +585,7 @@ func AfterStepDispatch(ctx *model.ExecutionContext, steps []model.Step, i int, b
 
 	// A quota failure ends the cycle even on a step whose continue_on_failure
 	// or warn_on_failure would let the replay go on (ADR-008).
-	quota := quotaFailure(ctx, outcome)
+	quota := quotaFailure(ctx, &steps[i], outcome)
 	if replaying && isBlockingOutcome(ctx, &steps[i], outcome) {
 		absorbed = true
 		if stop := AbsorbReplayFailure(ctx, checkStep, steps[i].ID, outcome); stop {
