@@ -243,7 +243,7 @@ See [ADR-004](adr/ADR-004-builtin-steps.md).
 **Writes to GitHub and git.** Only these built-ins call git write commands or `gh` writes:
 
 - `deliver.*`, `comment.post` and `publish.*`, `publish.structure` included, in plan-to-issues and onboarding, and `deliver.*` in `save-contracts`, which an operator starts from a completed setup run (#191);
-- `publish.structure` and `publish.issues` in `doc-triage` and `audit-tests`, which edit no file of the worktree: `publish.structure` only adds the labels and milestones the run needs, and `publish.issues` opens the run's issues, or in `audit-tests` updates them;
+- `publish.structure` and `publish.issues` in `doc-triage` and `audit-tests`, which edit no file of the worktree: `publish.structure` only adds the labels and milestones the run needs. In `doc-triage`, `publish.issues` opens the run's issues and writes each one's `## Dependencies` section where it differs, an issue reused by its marker included; in `audit-tests`, it opens an issue for each actionable finding, or updates the open one found by its marker;
 - `inception.apply`;
 - `milestone.merge`, and `milestone.deliver`, which only cleans the worktree between issues, after saving what it holds ([Milestone runs](#factory-core-internalfactory));
 - `contract.merge`, only after the operator's approval at the gate (J3b.7).
