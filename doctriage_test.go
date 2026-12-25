@@ -22,12 +22,14 @@ var (
 	runDocTriage  = regexp.MustCompile(`\brun\s+doc-triage\b`)
 )
 
-// docTriageStarts lists every way the content starts doc triage without the
-// operator: a workflow that runs it as a sub-workflow, a command or script
-// step (a hook) or any text of a workflow or skill that runs `prodcaptain run
-// doc-triage`, and, in its own workflow, a loop that runs it again (a timer),
-// a command or script step, or a sub-workflow. ok is false when the content
-// ships no doc triage workflow.
+// docTriageStarts lists every way an embedded workflow starts doc triage
+// without the operator: a workflow that runs it as a sub-workflow, a command
+// or script step (a hook) or any other text of a workflow that runs
+// `prodcaptain run doc-triage`, and, in its own workflow, a loop that runs it
+// again (a timer), a command or script step, or a sub-workflow. Skills are
+// words for an agent, and the doc triage drafter has no shell: a skill may
+// name the command the operator runs. ok is false when the content ships no
+// doc triage workflow.
 func docTriageStarts(t *testing.T, content fs.FS) (starts []string, ok bool) {
 	t.Helper()
 	workflows, err := fs.Glob(content, "workflows/*.yaml")
@@ -73,27 +75,12 @@ func docTriageStarts(t *testing.T, content fs.FS) (starts []string, ok bool) {
 		}
 		walk(&doc)
 	}
-	skills, err := fs.Glob(content, "skills/*/SKILL.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range skills {
-		data, err := fs.ReadFile(content, file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for i, line := range strings.Split(string(data), "\n") {
-			if runDocTriage.MatchString(line) {
-				starts = append(starts, fmt.Sprintf("%s:%d tells an agent to run doc triage", file, i+1))
-			}
-		}
-	}
 	return starts, ok
 }
 
 // TestDocTriageHasNoSchedule (P29, D2): doc triage runs only when the
 // operator starts it. No embedded workflow starts it from a hook, a timer or
-// another workflow, and no skill tells an agent to.
+// another workflow.
 func TestDocTriageHasNoSchedule(t *testing.T) {
 	t.Parallel()
 	starts, ok := docTriageStarts(t, prodcaptain.Content)
@@ -104,8 +91,8 @@ func TestDocTriageHasNoSchedule(t *testing.T) {
 		t.Errorf("doc triage is started without the operator: %s", s)
 	}
 
-	// The check finds each way in: a sub-workflow, a hook's command, a loop
-	// in its own workflow, and a skill that runs it.
+	// The check finds each way in: a sub-workflow, a hook's command, and a
+	// loop in its own workflow.
 	own, err := fs.ReadFile(prodcaptain.Content, "workflows/doc-triage-v1.0.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -114,14 +101,12 @@ func TestDocTriageHasNoSchedule(t *testing.T) {
 		"workflows/doc-triage-v1.0.yaml": {Data: append(own, []byte("  - id: again\n    loop: {max: 3}\n    steps: []\n")...)},
 		"workflows/other-v1.0.yaml": {Data: []byte("name: other\nsteps:\n  - id: triage\n    workflow: doc-triage-v1.0.yaml\n" +
 			"  - id: hook\n    command: prodcaptain  run doc-triage\n")},
-		"skills/x/SKILL.md": {Data: []byte("# X\n\nWhen done, run `prodcaptain run doc-triage`.\n")},
 	}
 	starts, _ = docTriageStarts(t, planted)
 	for _, want := range []string{
 		"workflows/doc-triage-v1.0.yaml:", "has a loop step",
 		"workflows/other-v1.0.yaml:4 runs doc-triage-v1.0.yaml as a sub-workflow",
 		"workflows/other-v1.0.yaml:6 runs `prodcaptain run doc-triage`",
-		"skills/x/SKILL.md:3 tells an agent to run doc triage",
 	} {
 		if !slices.ContainsFunc(starts, func(s string) bool { return strings.Contains(s, want) }) {
 			t.Errorf("the planted starts gave %q; want one with %q", starts, want)

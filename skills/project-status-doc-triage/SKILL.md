@@ -25,12 +25,12 @@ This skill also uses these profile fields: `github.repo`, `github.repos[]` (othe
 
 ## Factory Mode
 
-When a `FACTORY CONTRACT` block is present, it overrides steps 8 and 9 and the final response. ProdCaptain's `doc-triage` workflow runs this step only when the operator starts it, from Home or the command line; nothing schedules it. Never start a run yourself.
+When a `FACTORY CONTRACT` block is present, it overrides steps 8 and 9 and the final response. ProdCaptain's `doc-triage` workflow runs this step only when the operator starts it, from Home or with `prodcaptain run doc-triage`; nothing schedules it. Never start a run yourself.
 
 - Take the code and docs from the worktree, and the issues from the contract block and its input manifest: ProdCaptain read each repository's labels, milestones and issues into the input files. You have no network.
 - Output only drafts JSON per `schemas/backlog.json`: `source{kind: "docs", path, sha256}` as the request gives it, and `items[]` with `item_id`, `kind` (`"docs"`, or `"issue"` for code that contradicts an approved journey), `repo`, `title`, `body`, `labels[]`, `milestone`, `depends_on[]`, `source_refs[]`, `acceptance[]`, `evidence[]` and `contract_refs[]` (empty unless the contract block supplies them).
 - `evidence[]` is required and non-empty for every item. Draft at most the number of items the request gives (`doc_triage_max_items`, 20 by default).
-- Make no `gh` writes. ProdCaptain's `publish.validate` checks the drafts, and `publish.issues` publishes them with no preview, adding each item's `factory-doc:` marker and, to a `docs` item, `github.docs_label`. An issue found by its marker is reused, never created again.
+- Make no `gh` writes. ProdCaptain's `publish.validate` checks the drafts, and `publish.issues` publishes them with no preview, adding each item's `factory-doc:` marker and, to a `docs` item, `github.docs_label`. An issue found by its marker is reused, never created again. Drafts that `publish.validate` refuses are drafted again only when the operator runs `prodcaptain resume <run> --from drafter`, which gives you its problems.
 
 ## Repo Topology (read before anything else)
 
