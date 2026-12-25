@@ -279,6 +279,44 @@ func TestDocTriageChangedDocsLabel(t *testing.T) {
 	f.docOK(t, ValidateName)
 }
 
+// A repository has the docs label by one rule in every doc-triage step: the
+// trimmed name, in any case, as GitHub matches label names. A repository
+// whose label is Docs, with the profile naming "docs ", gets no second label
+// from publish.structure, passes publish.validate, and its issue carries the
+// label as the repository spells it.
+func TestDocTriageDocsLabelCase(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.docsProfileWith(t, 0, `, "docs_label": "docs "`)
+	f = f.withViews(t, func(gh *ghtest.Stub) {
+		gh.On(t, "api --include --paginate repos/o/r/labels", ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: `[{"name":"core"},{"name":"Docs"}]`})
+	})
+	if got := f.docOK(t, StructureName); got["created"] != "0" {
+		t.Errorf("publish.structure: created %s; want none, as o/r has Docs", got["created"])
+	}
+	f.issues(t)
+	captures := f.docOK(t, PrefetchName)
+	f.docDrafts(t, captures, docItem("guide", "Update the guide", "docs/user-guide.md"))
+	f.docOK(t, ValidateName)
+	for _, it := range f.record(t).Items {
+		if strings.Join(it.Labels, ",") != "Docs" {
+			t.Errorf("%s: labels %q; want the docs label as o/r spells it", it.ItemID, it.Labels)
+		}
+	}
+	f.listings(t, 1)
+	f.creates(t, 101, 1)
+	if got := f.docOK(t, IssuesName); got["created"] != "1" {
+		t.Fatalf("captures = %v; want the issue created", got)
+	}
+	var creates []string
+	for _, c := range f.writes(t) {
+		creates = append(creates, strings.Join(c.Args, " "))
+	}
+	if len(creates) != 1 || !strings.Contains(creates[0], "issue create --repo o/r") || !strings.Contains(creates[0], "--label Docs") {
+		t.Errorf("writes %q; want one issue created with the label Docs, and no label created", creates)
+	}
+}
+
 // doc_triage_max_items bounds one triage's writes (J6.3): drafts over it are
 // refused before any write, with a resume from the drafter as the next
 // action, and the drafter is told the limit. Without the setting it is 20.

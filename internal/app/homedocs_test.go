@@ -53,7 +53,9 @@ func endRun(t *testing.T, dir, ts string, completed bool) {
 // so, and reads nothing for it.
 func TestHomeShowsLastTriageDate(t *testing.T) {
 	t.Parallel()
-	const second = `, "docs_label": "docs", "repos": [{"repo": "o/r"}, {"repo": "o/s"}]`
+	// The docs label as the profile spells it, trimmed and in any case, as
+	// the publication's steps match it.
+	const second = `, "docs_label": "docs ", "repos": [{"repo": "o/r"}, {"repo": "o/s"}]`
 	page := func(text string) ghtest.Reply { return ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: text} }
 	w := newHomeWorldOf(t, homeJourneysDoc, second)
 	w.gh.On(t, "api --include --paginate repos/o/r/issues?state=all&per_page=100", page(docIssues))

@@ -71,7 +71,7 @@ func docsProgress(p *profile.Profile, projectRuns []runs.Info, read *issueRead) 
 		d.Problem = err.Error()
 		return d
 	}
-	if d.Label = shape.GitHub.DocsLabel; d.Label == "" {
+	if d.Label = strings.TrimSpace(shape.GitHub.DocsLabel); d.Label == "" {
 		d.Problem = "the profile names no docs label (github.docs_label)"
 		return d
 	}
@@ -108,7 +108,7 @@ func docsProgress(p *profile.Profile, projectRuns []runs.Info, read *issueRead) 
 			}
 			for _, l := range it.Labels {
 				// GitHub matches label names regardless of case.
-				if strings.EqualFold(l.Name, d.Label) {
+				if strings.EqualFold(strings.TrimSpace(l.Name), d.Label) {
 					n++
 					break
 				}
