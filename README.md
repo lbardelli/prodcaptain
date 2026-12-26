@@ -61,7 +61,7 @@ The contract documents decide. Where another document disagrees with them, they 
 | [docs/journeys.md](docs/journeys.md) | The user journeys and their step IDs (contract) |
 | [docs/architecture.md](docs/architecture.md) | The architecture, technology set, production requirements and security (contract) |
 | [docs/adr/](docs/adr/) | Architecture decision records (contract) |
-| [docs/plans/2026-12-14-prodcaptain-release-1.md](docs/plans/2026-12-14-prodcaptain-release-1.md) | The Release 1 plan. Progress is in its [milestones](https://github.com/lbardelli/ProdCaptain/milestones) and the [ProdCaptain project](https://github.com/users/lbardelli/projects/10) |
+| [docs/plans/2026-12-14-prodcaptain-release-1.md](docs/plans/2026-12-14-prodcaptain-release-1.md) | The Release 1 plan. Progress is in its [milestones](https://github.com/lbardelli/prodcaptain/milestones) and the [ProdCaptain project](https://github.com/users/lbardelli/projects/10) |
 | [docs/2026-12-14-prodcaptain-solution-architecture.md](docs/2026-12-14-prodcaptain-solution-architecture.md) | The research and the alternatives. Parts predate later decisions |
 | [docs/2026-12-14-security.md](docs/2026-12-14-security.md) | The security baseline |
 | [docs/factory-workflow.md](docs/factory-workflow.md) | How ProdCaptain is built until v1.0.0 |

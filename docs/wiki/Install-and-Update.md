@@ -12,7 +12,7 @@
 | A Mac with Apple silicon | Every command refuses to start on another system |
 | git: `xcode-select --install` | ProdCaptain reads and writes your repositories with it |
 | Go 1.27.5, or any Go from 1.21 on | Builds the binary. An older Go downloads 1.27.5 by itself, unless `GOTOOLCHAIN=local` is set |
-| Access to the `lbardelli/ProdCaptain` repository | It is private |
+| Access to the `lbardelli/prodcaptain` repository | It is private |
 | VS Code 1.100 or later, and Node.js 24 with npm | Only for the VS Code extension |
 
 You also need a Claude subscription and a ChatGPT plan that includes Codex. [Sign In to GitHub and the Agents](Sign-In-to-GitHub-and-the-Agents.md) covers them.

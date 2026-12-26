@@ -43,12 +43,12 @@ Only with the owner's explicit approval, each time. A push to the Wiki's default
 TAG=v1.0.0
 WIKI=$(mktemp -d)
 git switch --detach "$TAG"
-git clone https://github.com/lbardelli/ProdCaptain.wiki.git "$WIKI"
+git clone https://github.com/lbardelli/prodcaptain.wiki.git "$WIKI"
 rm -f "$WIKI"/*.md
 for f in docs/wiki/*.md; do
   sed -E \
     -e 's/\]\(([A-Za-z0-9_-]+)\.md(#[^)]*)?\)/](\1\2)/g' \
-    -e "s#\]\(\.\./#](https://github.com/lbardelli/ProdCaptain/blob/$TAG/docs/#g" \
+    -e "s#\]\(\.\./#](https://github.com/lbardelli/prodcaptain/blob/$TAG/docs/#g" \
     "$f" > "$WIKI/$(basename "$f")"
 done
 git -C "$WIKI" add -A
