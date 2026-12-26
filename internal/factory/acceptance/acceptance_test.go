@@ -673,8 +673,8 @@ func TestCheckDir(t *testing.T) {
 	release := t.TempDir()
 	runGit(t, release, "init", "-q")
 	for dir, ok := range map[string]bool{
-		"/tmp/prodcaptain-acceptance-abc":       true,
-		"/Users/op/.prodcaptain-other":          true,
+		"/tmp/prodcaptain-acceptance-abc":    true,
+		"/Users/op/.prodcaptain-other":       true,
 		own:                                  false,
 		own + "/accept":                      false,
 		"/Users/op":                          false,

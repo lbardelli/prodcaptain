@@ -28,7 +28,7 @@ func unqualified(string) bool { return false }
 // a login file, its config, and the files E5 reads, and a ProdCaptain folder.
 type machine struct {
 	home, prodcaptain string
-	getenv         func(string) string
+	getenv            func(string) string
 }
 
 func newMachine(t *testing.T) machine {

@@ -202,6 +202,6 @@ None. The operator's decisions of 2026-12-14 answered the seven questions this b
 2. **Installation help for the first-time operator.** `doctor` detects a missing or mismatched CLI and links to its official install instructions, and `prodcaptain install-cli` installs the pinned Claude Code and Codex builds. The user guide covers both (D3, [ADR-015](adr/ADR-015-install-cli.md)).
 3. **Contract approval in onboarding** (§10.2). Onboarding contracts are approved at the same contracts gate as every other contract document, with no docs-PR approval (D4).
 4. **Plan safety valve** (§10.3). There is none. Nothing pauses between a passing plan review and publication, and the risk §4 accepts stands (D5).
-5. **Module path and repository layout** (§10.4). One repository, `lbardelli/ProdCaptain`. The Go module is `prodcaptain`, and the extension lives in `vscode/` (D6, [ADR-011](adr/ADR-011-repository-layout-and-module-path.md)).
+5. **Module path and repository layout** (§10.4). One repository, `lbardelli/prodcaptain`. The Go module is `prodcaptain`, and the extension lives in `vscode/` (D6, [ADR-011](adr/ADR-011-repository-layout-and-module-path.md)).
 6. **Migration** (§10.5). `prodcaptain profile import` converts a Old Factory profile. Old Factory runs are finished in Old Factory, and ProdCaptain never reads their run folders (D7).
 7. **License and attribution** (§10.6). Agent Runner's MIT notice stays in `internal/engine/NOTICE` and in each absorbed package's `doc.go` (D8, [ADR-001](adr/ADR-001-absorbed-engine.md)).

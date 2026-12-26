@@ -591,10 +591,10 @@ func buildable(t *testing.T, tag string, checks ...string) (string, *Tool) {
 	t.Helper()
 	key, allowed := keyPair(t, t.TempDir(), "release")
 	dir := repo(t, allowed, map[string]string{
-		".gitignore":           "dist/\nvscode/dist/\n",
-		"go.mod":               "module example.invalid/product\n\ngo 1.21\n",
+		".gitignore":              "dist/\nvscode/dist/\n",
+		"go.mod":                  "module example.invalid/product\n\ngo 1.21\n",
 		"cmd/prodcaptain/main.go": "package main\n\nfunc main() {}\n",
-		"vscode/package.json":  `{"name": "product", "version": "0.0.0", "private": true, "scripts": {"package": "mkdir -p dist && echo vsix > dist/prodcaptain.vsix"}}` + "\n",
+		"vscode/package.json":     `{"name": "product", "version": "0.0.0", "private": true, "scripts": {"package": "mkdir -p dist && echo vsix > dist/prodcaptain.vsix"}}` + "\n",
 	})
 	signTag(t, dir, key, tag)
 	gittest.Git(t, dir, "push", "-q", "origin", tag)

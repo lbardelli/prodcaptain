@@ -79,23 +79,23 @@
       "changes": []
     },
     "snapshot": {
-      "workflows/README.md": "04f8de8b407e27b63617b371c203c047405d8aa43320d46fae772a6866cc8d62",
-      "workflows/approve-contracts-v1.0.yaml": "cf8bf3e3958e3d58d78e7042bf1d414160a5e1a4791373a917df632320d69aae",
+      "workflows/README.md": "5c6a870badf758686986e87e1d52f29a8721fe4d7ad3bbe5f95c28ce802d151e",
+      "workflows/approve-contracts-v1.0.yaml": "85887d3441b149a94a74d7d9718d708dc84d47101980bf4bb86bf76bcda8f7f4",
       "workflows/architecture-design-v1.0.yaml": "5ba9165c909e7f84f11dc8c88b7f5573d43426eb297ae5739c6357cd499824ad",
-      "workflows/audit-tests-v1.0.yaml": "5e7f16414081572009ecb219191f6156c2cb9d3f95ed1d4e2671677ba18c0228",
+      "workflows/audit-tests-v1.0.yaml": "1c8f682517127afcd00199f96b106962a0f6965676d81d55ebe2ea0996a18deb",
       "workflows/deliver-milestone-v1.0.yaml": "df6f5628f276a43bb9fd163dd2550dcc32a003c7dd2e73cb8103316699d8a52a",
-      "workflows/develop-issue-v1.0.yaml": "95f656f2e54ab4b1dbc063e7f0d1e977954d140172dcd160f9006b47e7d2bccd",
-      "workflows/doc-triage-v1.0.yaml": "af0a1c2cc67668349a70b9191e877a60efc218c69adfb3e76a2f0ed6ffa7d554",
-      "workflows/feature-intake-v1.0.yaml": "c798b5d1694e119498ec263405de0bce39f8b015e14096795c6bd06ac006711b",
-      "workflows/journey-builder-v1.0.yaml": "7185f726edace3a725fb3ca17a4e563f3230d9e9938e3782faf539783f800463",
-      "workflows/onboard-project-v1.0.yaml": "99c60b5b1fff468df6153f2458ee8d1442d647efbd719a3d39b2ca471235d32e",
-      "workflows/plan-to-issues-v1.0.yaml": "e6a3ca2fa68932847b14f7a402f6bf9a7a87d66330c610c6a7031ad0c1b77976",
-      "workflows/project-inception-v1.0.yaml": "6d7d022add50f03435c85386158fd02d71298e9e47825c69f5f24daa63838749",
-      "workflows/review-cycle-v1.0.yaml": "7795e78d7325a0ec0bd051369f5bfc8f51d7a0ac6d03d9e2ab91ff677e743cba",
-      "workflows/review-pr-v1.0.yaml": "48dff406fce35b221f6fbf11900b6f2668d0841adfa798eba6b3ea5b63d5850d",
-      "workflows/run-skill-v1.0.yaml": "67a61954e90c88a2d3dd24bec6b5a79f11b39e39d71ee70bdf6b8db7bb4eb2f0",
+      "workflows/develop-issue-v1.0.yaml": "e60137ac5f70f3fde0e59ba72573f00c66efed8833cf6bacbc7a21a869f876be",
+      "workflows/doc-triage-v1.0.yaml": "0b5c461d24f7131e0e5015aafdcfdae9495b1973986a1e4b6738cf457d46b5d5",
+      "workflows/feature-intake-v1.0.yaml": "324140520ce0d5fc1a30b5fdb13246a5fdab89f461832968f7f318795df2c3fa",
+      "workflows/journey-builder-v1.0.yaml": "63cd64485d13214f9863bc8360e283235fdf204d2b0d5cd78fd228e2142eb186",
+      "workflows/onboard-project-v1.0.yaml": "d920079914369b423410cb7a1daf55b3f7b5f982ab3e77763a43855ee986674b",
+      "workflows/plan-to-issues-v1.0.yaml": "cd0684af9f86eaf2e5e5325a449eff6e4b1ad0f0f9275227cdd569676fb31e3f",
+      "workflows/project-inception-v1.0.yaml": "a97a70b561c6e5adace15d5d325cf85cabb832b35c1950c37f3b3f3d1dc9d977",
+      "workflows/review-cycle-v1.0.yaml": "9411116c93e632d025731f16a44aa5b66b4593e04e2736b9f143ae62ea7b19f3",
+      "workflows/review-pr-v1.0.yaml": "33f9bfd72acba760b5b6badb358535bf4bce2500eb30ac4f7bd82c26956fdf5d",
+      "workflows/run-skill-v1.0.yaml": "0590382372638848e0df0bc914caad64ab9cd9c20fa96318b51cefe87387771b",
       "workflows/save-contracts-v1.0.yaml": "28320c26ff888ad39e413b307deb357249f6ce726f97a5930f42dc62fab99c66",
-      "workflows/standard-design-v1.0.yaml": "ca385bd4003db8e4b277c65893a17526838b6aaf895be22e4b77e156d4028922"
+      "workflows/standard-design-v1.0.yaml": "045eaf0ed2d1e7f7136e37601e390b795b198cd77ac3a4335a396c8f09045f42"
     },
     "milestone": {
       "milestone": {

@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"prodcaptain/internal/engine/model"
 	"github.com/google/go-cmp/cmp"
+	"prodcaptain/internal/engine/model"
 )
 
 func TestInterpolate(t *testing.T) {

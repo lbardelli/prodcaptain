@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/engine/config"
-	"github.com/google/go-cmp/cmp"
 )
 
 func TestPipelineResolvesParamBoundSubWorkflow(t *testing.T) {

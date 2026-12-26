@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"prodcaptain/internal/engine/measurements"
 	"github.com/google/go-cmp/cmp"
+	"prodcaptain/internal/engine/measurements"
 
 	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/engine/model"
