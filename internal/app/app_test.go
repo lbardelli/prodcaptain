@@ -107,7 +107,7 @@ func TestDoctorLeakCheck(t *testing.T) {
 	t.Parallel()
 	home, override := t.TempDir(), t.TempDir()
 	writeFiles(t, home, map[string]string{
-		".factory/leak-terms.txt":  "factory-term\n",
+		".factory/leak-terms.txt":     "factory-term\n",
 		".prodcaptain/leak-terms.txt": "default-term\n",
 	})
 	writeFiles(t, override, map[string]string{"leak-terms.txt": "override-term\n"})

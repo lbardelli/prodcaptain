@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
+	"gopkg.in/yaml.v3"
 	"prodcaptain/internal/engine/flowctl"
 	"prodcaptain/internal/steps"
-	"gopkg.in/yaml.v3"
 )
 
 var identifierRe = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)

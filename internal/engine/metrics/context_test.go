@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/engine/model"
-	"github.com/google/go-cmp/cmp"
 )
 
 func contextPtr(v int64) *int64 { return &v }

@@ -57,23 +57,23 @@ func TestLeakCheckIgnoresProductName(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	write(t, home, map[string]string{
-		"projects/prodcaptain.json": `{"id": "prodcaptain", "github": {"repo": "someowner/ProdCaptain"}}`,
+		"projects/prodcaptain.json": `{"id": "prodcaptain", "github": {"repo": "someowner/prodcaptain"}}`,
 	})
 	tracked := map[string]string{
-		"cmd/prodcaptain/main.go":  "package main\n\nimport \"prodcaptain/internal/app\"\n",
-		"internal/app/about.go": "// ProdCaptain runs journeys.\npackage app\n",
+		"cmd/prodcaptain/main.go": "package main\n\nimport \"prodcaptain/internal/app\"\n",
+		"internal/app/about.go":   "// ProdCaptain runs journeys.\npackage app\n",
 	}
 	r := LeakCheck(LeakSources{Dir: gitTree(t, tracked, nil), Homes: []string{home}})
 	if r.Status != LeakPass || r.Terms != 2 || !reflect.DeepEqual(r.Dropped, []string{ProductName}) {
 		t.Fatalf("got %+v, want PASS with 2 terms (owner, owner/name) and dropped [%s]", r, ProductName)
 	}
 
-	tracked["internal/app/owner.go"] = "package app\n\n// see someowner/ProdCaptain\n"
+	tracked["internal/app/owner.go"] = "package app\n\n// see someowner/prodcaptain\n"
 	r = LeakCheck(LeakSources{Dir: gitTree(t, tracked, nil), Homes: []string{home}})
 	want := []LeakMatch{
-		{Path: "internal/app/owner.go", Line: 3, Term: "someowner/ProdCaptain", Source: SourceStaged},
+		{Path: "internal/app/owner.go", Line: 3, Term: "someowner/prodcaptain", Source: SourceStaged},
 		{Path: "internal/app/owner.go", Line: 3, Term: "someowner", Source: SourceStaged},
-		{Path: "internal/app/owner.go", Line: 3, Term: "someowner/ProdCaptain", Source: SourceWorking},
+		{Path: "internal/app/owner.go", Line: 3, Term: "someowner/prodcaptain", Source: SourceWorking},
 		{Path: "internal/app/owner.go", Line: 3, Term: "someowner", Source: SourceWorking},
 	}
 	if r.Status != LeakFail || !reflect.DeepEqual(r.Matches, want) {
@@ -235,7 +235,7 @@ func TestLeakCheckFailsClosed(t *testing.T) {
 		name, dir, home, want string
 	}{
 		{"no terms", repo, terms(nil), LeakNotRun},
-		{"only the product's name", repo, terms(map[string]string{"leak-terms.txt": "ProdCaptain\n"}), LeakNotRun},
+		{"only the product's name", repo, terms(map[string]string{"leak-terms.txt": "Prodcaptain\n"}), LeakNotRun},
 	} {
 		if r := LeakCheck(LeakSources{Dir: c.dir, Homes: []string{c.home}}); r.Status != c.want || r.Error != "" {
 			t.Errorf("%s: got %+v, want %s", c.name, r, c.want)

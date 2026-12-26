@@ -29,9 +29,9 @@ const InstallFile = "install.json"
 // Where an agent CLI that runs came from, in the order Resolve tries them
 // (architecture, Pinned CLI versions).
 const (
-	SourceOverride = "override" // PRODCAPTAIN_CLAUDE or PRODCAPTAIN_CODEX, for test stubs
+	SourceOverride    = "override"    // PRODCAPTAIN_CLAUDE or PRODCAPTAIN_CODEX, for test stubs
 	SourceProdCaptain = "prodcaptain" // ProdCaptain's own copy of the pinned version
-	SourcePath     = "path"     // a PATH install that reports the pinned version
+	SourcePath        = "path"        // a PATH install that reports the pinned version
 	// SourceOffPin is a PATH install of another version. It runs, with a
 	// doctor warning, and a quota signal on it only stops the run.
 	SourceOffPin = "path_off_pin"

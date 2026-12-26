@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"prodcaptain/internal/engine/audit"
 	"prodcaptain/internal/engine/measurements"
 	"prodcaptain/internal/engine/model"
-	"github.com/google/go-cmp/cmp"
 )
 
 func TestNativeMeasurementsInputUncachedByAdapter(t *testing.T) {
