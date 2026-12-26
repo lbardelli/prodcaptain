@@ -76,8 +76,10 @@ const (
 // maxBinary is the most of a tarball's binary Update reads.
 const maxBinary = 1 << 30
 
-// Refusal is an update that stopped before it changed anything. Next is what
-// the operator does about it.
+// Refusal is an update that stopped with the installed binary unchanged. Its
+// message says what else it changed, if anything: one that fails while putting
+// the binary in place may have removed or replaced the earlier .prev. Next is
+// what the operator does about it.
 type Refusal struct {
 	Message string
 	Next    string
@@ -318,13 +320,15 @@ func binaryOf(data []byte) ([]byte, error) {
 // place writes bin as exe's .new, keeps exe as its .prev, and renames .new
 // over exe. The running binary's file is never written: .prev is a second
 // name for it, and the rename only points exe's name at the new file. A
-// .new or .prev left by an earlier update is replaced.
+// .new or .prev left by an earlier update is replaced. Every refusal leaves
+// exe as it was, and says when the earlier .prev is gone or replaced.
 func place(exe string, bin []byte) (prev string, err error) {
 	next := exe + ".new"
 	prev = exe + ".prev"
+	again := "then run prodcaptain update again"
 	noWrite := func(err error) error {
-		return refuse(fmt.Sprintf("let your user write to %s, or install prodcaptain in a folder you own such as ~/.local/bin, then run prodcaptain update again", filepath.Dir(exe)),
-			"can't put the new binary beside %s: %v", exe, err)
+		return refuse(fmt.Sprintf("let your user write to %s, or install prodcaptain in a folder you own such as ~/.local/bin, %s", filepath.Dir(exe), again),
+			"can't put the new binary beside %s: %v; the installed binary is unchanged", exe, err)
 	}
 	if err := os.Remove(next); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", noWrite(err)
@@ -345,17 +349,30 @@ func place(exe string, bin []byte) (prev string, err error) {
 		_ = os.Remove(next)
 		return "", noWrite(err)
 	}
-	if err := os.Remove(prev); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	err = os.Remove(prev)
+	hadPrev := err == nil
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		_ = os.Remove(next)
 		return "", noWrite(err)
+	}
+	// What a failure from here on did to the earlier .prev.
+	removed := ""
+	if hadPrev {
+		removed = fmt.Sprintf("; the earlier %s is removed", filepath.Base(prev))
 	}
 	if err := os.Link(exe, prev); err != nil {
 		_ = os.Remove(next)
-		return "", noWrite(err)
+		return "", refuse(fmt.Sprintf("let prodcaptain make a second name for %[1]s beside it: clear a lock on it (chflags nouchg %[1]s), or install prodcaptain on a volume that allows hard links, such as ~/.local/bin; %[2]s", exe, again),
+			"can't keep %s as %s, a hard link to it: %v; the installed binary is unchanged%s", exe, filepath.Base(prev), err, removed)
 	}
 	if err := os.Rename(next, exe); err != nil {
 		_ = os.Remove(next)
-		return "", noWrite(err)
+		replaced := ""
+		if hadPrev {
+			replaced = ", in place of the earlier one"
+		}
+		return "", refuse(fmt.Sprintf("let your user replace %s (chflags nouchg on it and its folder clears a lock), %s", exe, again),
+			"can't rename the new binary over %s: %v; the installed binary is unchanged, and %s now holds it too%s", exe, err, filepath.Base(prev), replaced)
 	}
 	return prev, nil
 }

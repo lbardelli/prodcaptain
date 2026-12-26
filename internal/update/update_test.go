@@ -298,16 +298,18 @@ func TestUpdateSkipsPrereleaseUnlessNamed(t *testing.T) {
 		{"tagName": "v1.2.0-test.1", "isDraft": false, "isPrerelease": true},
 		{"tagName": "v1.1.0", "isDraft": true, "isPrerelease": false},
 		{"tagName": "v1.0.1-test.1", "isDraft": false, "isPrerelease": false},
+		{"tagName": "v1.9.0", "isDraft": false, "isPrerelease": false},
+		{"tagName": "v1.10.0", "isDraft": false, "isPrerelease": false},
 		{"tagName": "v0.10.0", "isDraft": false, "isPrerelease": false},
-		{"tagName": "v1.0.0", "isDraft": false, "isPrerelease": false},
-		{"tagName": "v1.0.0-rc1", "isDraft": false, "isPrerelease": false}
+		{"tagName": "v1.10.0-rc1", "isDraft": false, "isPrerelease": false}
 	]`})
-	stub.On(t, "release download v1.0.0", ghtest.Reply{Files: assets(t, key, "v1.0.0", "release")})
+	// v1.10.0 is the latest by number; as strings, v1.9.0 would be.
+	stub.On(t, "release download v1.10.0", ghtest.Reply{Files: assets(t, key, "v1.10.0", "release")})
 	stub.On(t, "release download v1.2.0-test.1", ghtest.Reply{Files: assets(t, key, "v1.2.0-test.1", "test")})
 	u := updater(stub, allowed, exe)
 
 	res, err := u.Update(context.Background(), "")
-	updated(t, res, err, "v1.0.0", exe, "release", "old")
+	updated(t, res, err, "v1.10.0", exe, "release", "old")
 
 	res, err = u.Update(context.Background(), "v1.2.0-test.1")
 	updated(t, res, err, "v1.2.0-test.1", exe, "test", "release")
@@ -318,8 +320,8 @@ func TestUpdateSkipsPrereleaseUnlessNamed(t *testing.T) {
 			downloads = append(downloads, c.Args[2])
 		}
 	}
-	if strings.Join(downloads, " ") != "v1.0.0 v1.2.0-test.1" {
-		t.Errorf("downloaded %v, want v1.0.0 with no tag, then the named test tag", downloads)
+	if strings.Join(downloads, " ") != "v1.10.0 v1.2.0-test.1" {
+		t.Errorf("downloaded %v, want v1.10.0 with no tag, then the named test tag", downloads)
 	}
 }
 
@@ -354,17 +356,73 @@ func TestUpdateLeavesTheCurrentReleaseAlone(t *testing.T) {
 func TestUpdateRefusesASourceBuild(t *testing.T) {
 	t.Parallel()
 	_, allowed := keyPair(t, "release")
-	exe := installed(t, "old")
-	cases := map[string]*Updater{
-		"no repository": {AllowedSigners: []byte(allowed), Executable: exe},
-		"no key":        {Repo: repo, AllowedSigners: []byte("# no key yet\n"), Executable: exe},
+	cases := []struct {
+		name, repo, allowed, want string
+	}{
+		{"no repository", "", allowed, "has no release repository"},
+		{"no key", repo, "# no key yet\n", "has no release key"},
 	}
-	for name, u := range cases {
-		t.Run(name, func(t *testing.T) {
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			exe := installed(t, "old")
+			stub := ghtest.New(t)
+			u := updater(stub, c.allowed, exe)
+			u.Repo = c.repo
 			_, err := u.Update(context.Background(), "v1.0.0")
-			refused(t, err, "", exe, "old")
+			refused(t, err, c.want, exe, "old")
+			var r *Refusal
+			if errors.As(err, &r) && r.Next != sourceBuild {
+				t.Errorf("next action %q, want the source build's: %q", r.Next, sourceBuild)
+			}
+			if calls := stub.Calls(t); len(calls) != 0 {
+				t.Errorf("gh ran %d times for a source build, want none", len(calls))
+			}
 		})
 	}
+}
+
+// A binary that can't be given a second name is refused with the installed
+// binary unchanged, and the refusal says the earlier .prev is gone. Its next
+// action, clearing the lock, lets the update through.
+func TestRefusalSaysWhatPlaceChanged(t *testing.T) {
+	t.Parallel()
+	key, allowed := keyPair(t, "release")
+	exe := installed(t, "old")
+	if err := os.WriteFile(exe+".prev", []byte("older"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A locked file can't be hard-linked; clear the lock before the folder
+	// is removed, whatever the test does.
+	run(t, "/usr/bin/chflags", "uchg", exe)
+	t.Cleanup(func() { _ = exec.Command("/usr/bin/chflags", "nouchg", exe).Run() })
+	stub := ghtest.New(t)
+	stub.On(t, "release download v1.0.0", ghtest.Reply{Files: assets(t, key, "v1.0.0", "new")})
+	u := updater(stub, allowed, exe)
+
+	_, err := u.Update(context.Background(), "v1.0.0")
+	var r *Refusal
+	if !errors.As(err, &r) {
+		t.Fatalf("got %v, want a refusal", err)
+	}
+	for _, want := range []string{"can't keep " + exe + " as prodcaptain.prev", "the installed binary is unchanged", "the earlier prodcaptain.prev is removed"} {
+		if !strings.Contains(r.Message, want) {
+			t.Errorf("refused with %q, want it to say %q", r.Message, want)
+		}
+	}
+	if !strings.Contains(r.Next, "chflags nouchg "+exe) {
+		t.Errorf("next action %q doesn't say how to clear the lock", r.Next)
+	}
+	if got := readFile(t, exe); got != "old" {
+		t.Errorf("the installed binary holds %q after the refusal, want %q", got, "old")
+	}
+	if _, err := os.Lstat(exe + ".new"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("prodcaptain.new is left after the refusal (%v)", err)
+	}
+
+	run(t, "/usr/bin/chflags", "nouchg", exe)
+	res, err := u.Update(context.Background(), "v1.0.0")
+	updated(t, res, err, "v1.0.0", exe, "new", "old")
 }
 
 func TestUpdateRefusesABadTagName(t *testing.T) {

@@ -9,8 +9,10 @@ import (
 	upd "prodcaptain/internal/update"
 )
 
-// KindUpdateRefused is an update that changed nothing: a source build, a
-// release it can't download, or one whose signature or sha256 doesn't hold.
+// KindUpdateRefused is an update that left the installed binary unchanged: a
+// source build, a release it can't download, one whose signature or sha256
+// doesn't hold, or a binary it can't put in place. Its message says when it
+// removed or replaced the earlier prodcaptain.prev.
 const KindUpdateRefused = "update_refused"
 
 // updateCommand runs `prodcaptain update [<tag>]` (ADR-010): it installs the
