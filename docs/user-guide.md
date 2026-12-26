@@ -1192,8 +1192,90 @@ prodcaptain watch --json                            # a line each time a run or 
 - **`config get`**, with no key, adds `keys`, the role and budget keys `config set` takes; `providers` and `model_fields`, from which a model's key is made; and `accounts`, each with its `login` action, or why it is `refused`.
 - **Terminals.** `account login --json` answers with the terminal that runs the sign-in. `resume --json` on a run that waits at an interactive step answers the same way, with the terminal that runs `prodcaptain resume <run> --attach` in the run's checkout, except when `PRODCAPTAIN_ASK=box` is set, as the extension sets it on every command: the run then goes on in the box, and `run`, `resume` and `rerun` record that its interactive steps ask there.
 
+## Repository settings
+
+These one-time settings are for ProdCaptain's own repository, and for whoever builds its releases. They cost nothing on GitHub Free ([ADR-010](adr/ADR-010-local-release-and-ssh-signing.md)).
+
+GitHub Free can't stop anyone who can push from creating a tag, so a protected tag here means a tag signed by the release key. The release tool builds a tag only when three things hold:
+
+- its signature verifies against `release/allowed_signers`;
+- it is at the commit `origin/main` points to;
+- the tree is clean.
+
+### The release key
+
+Make the key once, on the Mac you release from:
+
+1. Make the key, with a passphrase:
+
+   ```sh
+   ssh-keygen -t ed25519 -C prodcaptain-release -f ~/.ssh/prodcaptain_release
+   ```
+
+   Back up `~/.ssh/prodcaptain_release` offline. If the key is lost or leaked, a release signed by the old key adds the new key to `release/allowed_signers`. If the old key is gone, this guide publishes the new key's fingerprint.
+2. In the checkout, set git to sign tags with it:
+
+   ```sh
+   git config gpg.format ssh
+   git config user.signingkey ~/.ssh/prodcaptain_release.pub
+   git config gpg.ssh.allowedSignersFile release/allowed_signers
+   ```
+
+   git signs with the key the SSH agent holds, so run `ssh-add ~/.ssh/prodcaptain_release` before you tag.
+3. Add the key's line to `release/allowed_signers`, and merge it to `main` through a pull request:
+
+   ```sh
+   echo "prodcaptain-release namespaces=\"git,prodcaptain-release\" $(cat ~/.ssh/prodcaptain_release.pub)" >> release/allowed_signers
+   ```
+
+   The release tool refuses every tag until that file holds a key.
+
+### Releasing
+
+The release tool runs from the checkout, which needs its profile (see [Importing a profile](#importing-a-profile)): `build` runs that profile's checks, and both commands publish to its `github.repo`.
+
+1. Tag `origin/main`'s commit, check it out, and push the tag:
+
+   ```sh
+   git fetch origin
+   git tag -s vX.Y.Z -m vX.Y.Z origin/main
+   git switch --detach vX.Y.Z
+   git push origin vX.Y.Z
+   ```
+
+2. Build:
+
+   ```sh
+   go run ./tools/release build vX.Y.Z
+   ```
+
+   It does these things in order:
+
+   - It checks the tag and the tree.
+   - It runs every check of the profile, outside the check sandbox, then the secret scan on the tag's tree. A required check that fails stops it.
+   - It builds the VSIX, then the binary, with `CGO_ENABLED=0`, `-trimpath` and `-tags release`. `-ldflags -X` sets the version, the commit and the release repository.
+   - It writes `dist/vX.Y.Z/`, which holds the binary `prodcaptain`, the tarball `prodcaptain-vX.Y.Z-darwin-arm64.tar.gz` that holds it, and `checksums.txt`. It then signs `checksums.txt` into `checksums.txt.sig`, and asks for the key's passphrase.
+
+   `-key <path>` names a key other than `~/.ssh/prodcaptain_release`.
+3. Run acceptance with `dist/vX.Y.Z/prodcaptain`. It must leave its report in `dist/vX.Y.Z/acceptance-report.json`: a JSON object whose `binary_sha256` is the sha256 of the binary in the tarball.
+4. Publish:
+
+   ```sh
+   go run ./tools/release publish vX.Y.Z
+   ```
+
+   It checks the tag's signature, and the signature of `checksums.txt` and the tarball's bytes. It checks that the tag hasn't moved, here or on origin, since the binary was built. It checks that the report names the binary's sha256, and that the repository has no release for the tag. It then creates the private release with the tarball, `checksums.txt`, `checksums.txt.sig` and `acceptance-report.json`.
+
+**A test release** is a tag `vX.Y.Z-test.N`. It is built and signed the same way, and published as a pre-release without an acceptance report. It exists to test updates and rollback. Delete it afterwards with `gh release delete vX.Y.Z-test.N --cleanup-tag`.
+
+When a command refuses, it says what to do next. It writes nothing outside `dist/<tag>/`, except the ignored build folders that the checks and the VSIX build use. Both commands can be run again:
+
+- `build` starts `dist/<tag>/` afresh, which removes an earlier acceptance report, so run acceptance again after it.
+- `publish` refuses a tag that already has a release.
+
 ## What this build doesn't do yet
 
+- Run release acceptance, so `go run ./tools/release publish` can publish a test tag only. Nor does it embed the extension in the release binary, or update itself.
 - Run your profile's checks after `run-skill`.
 - Resume by itself when a quota resets, except a child of a milestone run (see [Delivering a milestone](#delivering-a-milestone)).
 - Qualify Claude Code or Codex for several accounts: until a pinned version is, runs use account 1 only, and never switch.

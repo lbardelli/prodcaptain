@@ -1,0 +1,624 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"debug/buildinfo"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"prodcaptain/internal/factory/secretscan"
+	"prodcaptain/internal/ghx"
+	"prodcaptain/internal/gitx"
+	"prodcaptain/internal/profile"
+)
+
+// The release key's names and the files a release is made of (ADR-010).
+const (
+	// signer is the principal of the release key in allowed_signers, and the
+	// namespace checksums.txt is signed in.
+	signer = "prodcaptain-release"
+	// allowedSigners holds the release key's public half: the key every tag
+	// and checksums.txt must verify against.
+	allowedSigners = "release/allowed_signers"
+	sshKeygen      = "/usr/bin/ssh-keygen"
+	binaryName     = "prodcaptain"
+	checksumsName  = "checksums.txt"
+	signatureName  = checksumsName + ".sig"
+	reportName     = "acceptance-report.json"
+	// baseBranch is the branch a release tag must be at, on origin.
+	baseBranch = "main"
+)
+
+// The variables of the binary that a release build sets with -ldflags -X.
+const (
+	versionVar = "prodcaptain/internal/app.version"
+	commitVar  = "prodcaptain/internal/app.commit"
+	repoVar    = "prodcaptain/internal/app.releaseRepo"
+)
+
+// tagRe is a release tag, vX.Y.Z, or a test tag, vX.Y.Z-test.N.
+var tagRe = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-test\.[1-9][0-9]*)?$`)
+
+// Tag is a tag the tool builds or publishes.
+type Tag struct {
+	Name string
+	// Test is a test tag: published as a pre-release, without an acceptance
+	// report, only to test update and rollback.
+	Test bool
+}
+
+func parseTag(s string) (Tag, error) {
+	m := tagRe.FindStringSubmatch(s)
+	if m == nil {
+		return Tag{}, refuse("tag a release vX.Y.Z, or a test release vX.Y.Z-test.N",
+			"%q is not a release tag: a release is vX.Y.Z, and a test release vX.Y.Z-test.N", s)
+	}
+	return Tag{Name: s, Test: m[4] != ""}, nil
+}
+
+// tarballName is the release's archive, which holds the binary.
+func tarballName(tag string) string { return "prodcaptain-" + tag + "-darwin-arm64.tar.gz" }
+
+// Refusal is a command that stops before it is done. Next is what the operator
+// does about it.
+type Refusal struct {
+	Message string
+	Next    string
+}
+
+func (r *Refusal) Error() string { return r.Message }
+
+func refuse(next, format string, a ...any) error {
+	return &Refusal{Message: fmt.Sprintf(format, a...), Next: next}
+}
+
+// Tool runs the release commands in one worktree.
+type Tool struct {
+	Dir string   // the worktree's top folder
+	Env []string // the environment of every command it runs; nil is this process's
+	Out io.Writer
+	// Key is the release key's private half, which build signs with.
+	Key string
+	// Pacer paces the GitHub write; nil is ghx.Writes.
+	Pacer *ghx.Pacer
+}
+
+func (t *Tool) getenv(key string) string {
+	if t.Env == nil {
+		return os.Getenv(key)
+	}
+	v := ""
+	for _, kv := range t.Env {
+		if k, val, ok := strings.Cut(kv, "="); ok && k == key {
+			v = val
+		}
+	}
+	return v
+}
+
+func (t *Tool) say(format string, a ...any) { fmt.Fprintf(t.Out, format+"\n", a...) }
+
+func (t *Tool) git(ctx context.Context, args ...string) (string, error) {
+	out, err := gitx.Repo{Dir: t.Dir, Env: t.Env}.Run(ctx, args...)
+	return strings.TrimSpace(out), err
+}
+
+func (t *Tool) dist(tag string) string { return filepath.Join(t.Dir, "dist", tag) }
+
+// Build checks tag, runs the full check set on its tree, and builds and signs
+// the release into dist/<tag>/: the binary, the tarball that holds it,
+// checksums.txt and its signature.
+func (t *Tool) Build(ctx context.Context, name string) error {
+	tag, err := parseTag(name)
+	if err != nil {
+		return err
+	}
+	commit, err := t.signedTag(ctx, tag.Name)
+	if err != nil {
+		return err
+	}
+	onMain, err := t.remoteRef(ctx, "refs/heads/"+baseBranch)
+	if err != nil {
+		return err
+	}
+	if onMain != commit {
+		return refuse(fmt.Sprintf("release only what is on %s: delete the tag (git tag -d %[2]s, and git push origin :refs/tags/%[2]s if you pushed it), then tag origin/%[1]s's commit", baseBranch, tag.Name),
+			"the tag %s is at %s, and origin/%s is at %s", tag.Name, short(commit), baseBranch, short(onMain))
+	}
+	if err := t.atTagAndClean(ctx, tag.Name, commit); err != nil {
+		return err
+	}
+	if _, err := os.Stat(t.Key); err != nil {
+		return refuse("make the release key, as docs/user-guide.md says under Repository settings, or name it with -key",
+			"the release key %s can't be read: %v", t.Key, err)
+	}
+	repo, checks, err := t.project()
+	if err != nil {
+		return err
+	}
+	if err := t.runChecks(ctx, checks, commit); err != nil {
+		return err
+	}
+	// A check that changed the tree would be built into the release.
+	if err := t.atTagAndClean(ctx, tag.Name, commit); err != nil {
+		return err
+	}
+	dist := t.dist(tag.Name)
+	if err := os.RemoveAll(dist); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dist, 0o755); err != nil {
+		return err
+	}
+	t.say("building the VSIX")
+	if err := t.run(ctx, 15*time.Minute, nil, "npm", "--prefix", "vscode", "run", "package"); err != nil {
+		return refuse("fix the extension's build on main, then tag a new version", "the VSIX didn't build: %v", err)
+	}
+	bin := filepath.Join(dist, binaryName)
+	t.say("building the binary")
+	env := []string{"CGO_ENABLED=0", "GOOS=darwin", "GOARCH=arm64"}
+	if err := t.run(ctx, 15*time.Minute, env, "go", "build", "-trimpath", "-buildvcs=true", "-tags", "release",
+		"-ldflags", ldflags(tag.Name, commit, repo), "-o", bin, "./cmd/prodcaptain"); err != nil {
+		return refuse("fix the build on main, then tag a new version", "the binary didn't build: %v", err)
+	}
+	data, err := os.ReadFile(bin)
+	if err != nil {
+		return err
+	}
+	if err := builtFrom(data, tag.Name, commit); err != nil {
+		return err
+	}
+	when, err := t.git(ctx, "show", "-s", "--format=%ct", commit)
+	if err != nil {
+		return err
+	}
+	sec, err := strconv.ParseInt(when, 10, 64)
+	if err != nil {
+		return fmt.Errorf("the commit time %q: %w", when, err)
+	}
+	tarball, err := writeTarball(filepath.Join(dist, tarballName(tag.Name)), data, time.Unix(sec, 0))
+	if err != nil {
+		return err
+	}
+	sums := filepath.Join(dist, checksumsName)
+	if err := os.WriteFile(sums, []byte(checksumLine(tarball, tarballName(tag.Name))), 0o644); err != nil {
+		return err
+	}
+	t.say("signing %s with %s", checksumsName, t.Key)
+	if err := t.run(ctx, 10*time.Minute, nil, sshKeygen, "-Y", "sign", "-n", signer, "-f", t.Key, sums); err != nil {
+		return refuse("run build again, and give the release key's passphrase", "%s wasn't signed: %v", checksumsName, err)
+	}
+	if err := t.verifyChecksums(ctx, dist); err != nil {
+		return err
+	}
+	t.say("built %s at %s into %s", tag.Name, commit, dist)
+	if tag.Test {
+		t.say("next: go run ./tools/release publish %s", tag.Name)
+	} else {
+		t.say("next: %s acceptance run --wait, then acceptance verify, which writes %s; then go run ./tools/release publish %s",
+			filepath.Join("dist", tag.Name, binaryName), filepath.Join("dist", tag.Name, reportName), tag.Name)
+	}
+	return nil
+}
+
+// Publish checks what build made for tag and creates its GitHub release.
+func (t *Tool) Publish(ctx context.Context, name string) error {
+	tag, err := parseTag(name)
+	if err != nil {
+		return err
+	}
+	commit, err := t.signedTag(ctx, tag.Name)
+	if err != nil {
+		return err
+	}
+	remote, err := t.remoteRef(ctx, "refs/tags/"+tag.Name+"^{}")
+	if err != nil {
+		return err
+	}
+	switch {
+	case remote == "":
+		return refuse("git push origin "+tag.Name, "the tag %s is not on origin", tag.Name)
+	case remote != commit:
+		return refuse(fmt.Sprintf("make the tag one commit everywhere: git fetch --force origin tag %[1]s takes origin's, or git push --force origin %[1]s sends yours; then run build again", tag.Name),
+			"the tag %s is at %s here and at %s on origin", tag.Name, short(commit), short(remote))
+	}
+	dist := t.dist(tag.Name)
+	if err := t.verifyChecksums(ctx, dist); err != nil {
+		return err
+	}
+	data, err := binaryOf(filepath.Join(dist, tarballName(tag.Name)))
+	if err != nil {
+		return err
+	}
+	if err := builtFrom(data, tag.Name, commit); err != nil {
+		return err
+	}
+	sum := sha256.Sum256(data)
+	binarySum := hex.EncodeToString(sum[:])
+	assets := []string{tarballName(tag.Name), checksumsName, signatureName}
+	if !tag.Test {
+		if err := checkReport(filepath.Join(dist, reportName), binarySum, tag.Name); err != nil {
+			return err
+		}
+		assets = append(assets, reportName)
+	}
+	repo, _, err := t.project()
+	if err != nil {
+		return err
+	}
+	gh := &ghx.Client{Dir: t.Dir, Env: t.Env, Pacer: t.Pacer}
+	_, err = gh.Read(ctx, "release", "view", tag.Name, "--repo", repo, "--json", "tagName")
+	var ce *ghx.CommandError
+	switch {
+	case err == nil:
+		return refuse("nothing to publish: tag a new version for a new release",
+			"%s already has a release %s", repo, tag.Name)
+	case !errors.As(err, &ce) || !strings.Contains(ce.Message(), "release not found"):
+		return refuse("run publish again once gh can reach GitHub", "can't tell whether %s has a release %s: %v", repo, tag.Name, err)
+	}
+	args := []string{"release", "create", tag.Name}
+	for _, a := range assets {
+		args = append(args, filepath.Join("dist", tag.Name, a))
+	}
+	args = append(args, "--repo", repo, "--verify-tag", "--title", tag.Name, "--notes-from-tag")
+	if tag.Test {
+		args = append(args, "--prerelease")
+	}
+	out, err := gh.Write(ctx, args...)
+	if err != nil {
+		return refuse(fmt.Sprintf("it may have been made in part: see it with gh release view %[1]s --repo %[2]s, and delete it with gh release delete %[1]s --repo %[2]s, which keeps the tag; then run publish again", tag.Name, repo),
+			"the release wasn't created: %v", err)
+	}
+	t.say("published %s (binary sha256 %s): %s", tag.Name, binarySum, strings.TrimSpace(string(out)))
+	return nil
+}
+
+// signedTag checks that tag is a tag object whose SSH signature verifies
+// against release/allowed_signers, and returns its commit.
+func (t *Tool) signedTag(ctx context.Context, tag string) (string, error) {
+	allowed := filepath.Join(t.Dir, allowedSigners)
+	addKey := "add the release key to " + allowedSigners + ", as docs/user-guide.md says under Repository settings"
+	data, err := os.ReadFile(allowed)
+	if err != nil {
+		return "", refuse(addKey, "%s can't be read: %v", allowedSigners, err)
+	}
+	if !hasKey(data) {
+		return "", refuse(addKey, "%s holds no key", allowedSigners)
+	}
+	ref := "refs/tags/" + tag
+	tagAgain := fmt.Sprintf("tag with the release key: git tag -d %[1]s, then git tag -s %[1]s -m %[1]s (and git push --force origin %[1]s if you pushed it)", tag)
+	kind, err := t.git(ctx, "cat-file", "-t", ref)
+	if err != nil {
+		return "", refuse(fmt.Sprintf("git tag -s %[1]s -m %[1]s, then git push origin %[1]s", tag), "there is no tag %s", tag)
+	}
+	if kind != "tag" {
+		return "", refuse(tagAgain, "the tag %s is not signed: it is a lightweight tag", tag)
+	}
+	_, stderr, err := gitx.Repo{Dir: t.Dir, Env: t.Env}.RunStderr(ctx,
+		"-c", "gpg.ssh.allowedSignersFile="+allowed, "-c", "gpg.ssh.program="+sshKeygen, "verify-tag", ref)
+	if err != nil {
+		var ge *gitx.Error
+		if errors.As(err, &ge) {
+			stderr = ge.Stderr
+		}
+		if strings.Contains(stderr, "no signature found") {
+			return "", refuse(tagAgain, "the tag %s is not signed", tag)
+		}
+		return "", refuse(tagAgain, "the tag %s is not signed by a key in %s: %s", tag, allowedSigners, oneLine(stderr))
+	}
+	return t.git(ctx, "rev-parse", "--verify", ref+"^{commit}")
+}
+
+// hasKey tells whether an allowed_signers file has a line that isn't blank or
+// a comment.
+func hasKey(data []byte) bool {
+	for _, line := range strings.Split(string(data), "\n") {
+		if s := strings.TrimSpace(line); s != "" && !strings.HasPrefix(s, "#") {
+			return true
+		}
+	}
+	return false
+}
+
+// remoteRef is the commit origin has at ref, "" when origin has no such ref.
+func (t *Tool) remoteRef(ctx context.Context, ref string) (string, error) {
+	out, err := t.git(ctx, "ls-remote", "origin", ref)
+	if err != nil {
+		return "", refuse("check that origin can be reached, then run the command again", "can't read %s on origin: %v", ref, err)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if sha, name, ok := strings.Cut(line, "\t"); ok && name == ref {
+			return sha, nil
+		}
+	}
+	return "", nil
+}
+
+// atTagAndClean checks that the worktree is the tag's commit, with nothing
+// changed and no file git would track that isn't committed.
+func (t *Tool) atTagAndClean(ctx context.Context, tag, commit string) error {
+	status, err := t.git(ctx, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none")
+	if err != nil {
+		return err
+	}
+	if status != "" {
+		lines := strings.Split(status, "\n")
+		if len(lines) > 5 {
+			lines = append(lines[:5], "…")
+		}
+		return refuse("commit, stash or remove the changes, then run build again",
+			"the tree is not clean:\n%s", strings.Join(lines, "\n"))
+	}
+	head, err := t.git(ctx, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	if head != commit {
+		return refuse("git switch --detach "+tag, "the worktree is at %s, not at the tag %s (%s)", short(head), tag, short(commit))
+	}
+	return nil
+}
+
+// project is the release repository and the checks of the worktree's profile.
+func (t *Tool) project() (string, []profile.Check, error) {
+	importIt := "import this repository's profile with prodcaptain profile import, so that its checks and github.repo are known"
+	home, err := profile.Home(t.getenv)
+	if err != nil {
+		return "", nil, err
+	}
+	p, err := profile.ForWorktree(home, t.Dir)
+	if err != nil {
+		return "", nil, refuse(importIt, "no profile for %s: %v", t.Dir, err)
+	}
+	repo, _, err := p.GitHub()
+	if err != nil {
+		return "", nil, err
+	}
+	if repo == "" {
+		return "", nil, refuse(importIt, "the profile %s sets no github.repo", p.Path)
+	}
+	checks, err := p.Checks()
+	if err != nil {
+		return "", nil, err
+	}
+	return repo, checks, nil
+}
+
+// runChecks runs every check of the profile, outside the check sandbox, and
+// the secret scan on the tag's tree. A required check that fails, or a scan
+// that finds anything or fails, refuses the build.
+func (t *Tool) runChecks(ctx context.Context, checks []profile.Check, commit string) error {
+	fix := "fix it on main, then tag a new version"
+	for _, c := range checks {
+		if c.NotApplicableReason != nil {
+			t.say("check %s: NOT_APPLICABLE: %s", c.ID, *c.NotApplicableReason)
+			continue
+		}
+		timeout := time.Duration(c.TimeoutS) * time.Second
+		if c.TimeoutS <= 0 {
+			timeout = profile.DefaultTimeoutS * time.Second
+		}
+		t.say("check %s: %s", c.ID, c.Command)
+		err := t.run(ctx, timeout, nil, "/bin/sh", "-c", c.Command)
+		switch {
+		case err == nil:
+			t.say("check %s: PASS", c.ID)
+		case c.Required:
+			return refuse(fix, "the required check %s failed: %v", c.ID, err)
+		default:
+			t.say("check %s: FAIL (optional): %v", c.ID, err)
+		}
+	}
+	tree, err := t.git(ctx, "rev-parse", "--verify", commit+"^{tree}")
+	if err != nil {
+		return err
+	}
+	hits, err := secretscan.Tree(ctx, t.Dir, tree)
+	if err != nil {
+		return refuse("run build again; a scan that fails is never a pass", "the secret scan failed: %v", err)
+	}
+	if len(hits) > 0 {
+		var where []string
+		for _, h := range hits {
+			where = append(where, h.String())
+		}
+		return refuse("remove each secret on main, rotate any that was committed, then tag a new version",
+			"the secret scan found possible secrets: %s", strings.Join(where, ", "))
+	}
+	t.say("check %s: PASS", profile.ReservedCheckID)
+	return nil
+}
+
+// run runs a command in the worktree, its output on Out, and kills it and
+// every process it started after timeout.
+func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, name string, args ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- the profile's checks and the release's fixed commands.
+	cmd.Dir = t.Dir
+	base := t.Env
+	if base == nil {
+		base = os.Environ()
+	}
+	cmd.Env = append(append([]string(nil), base...), env...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, t.Out, t.Out
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 10 * time.Second
+	err := cmd.Run()
+	if ctx.Err() == context.DeadlineExceeded {
+		return fmt.Errorf("timed out after %s", timeout)
+	}
+	return err
+}
+
+// ldflags set the binary's version, commit and release repository.
+func ldflags(tag, commit, repo string) string {
+	return fmt.Sprintf("-X %s=%s -X %s=%s -X %s=%s", versionVar, tag, commitVar, commit, repoVar, repo)
+}
+
+// builtFrom checks that the binary was built from commit, with no change in
+// the tree, for darwin/arm64 without cgo. With -trimpath Go records no
+// -ldflags in the build information, so the commit is the one git stamped.
+func builtFrom(data []byte, tag, commit string) error {
+	rebuild := "run go run ./tools/release build " + tag + " again"
+	info, err := buildinfo.Read(bytes.NewReader(data))
+	if err != nil {
+		return refuse(rebuild, "the binary's build information can't be read: %v", err)
+	}
+	set := map[string]string{}
+	for _, s := range info.Settings {
+		set[s.Key] = s.Value
+	}
+	switch {
+	case set["vcs.revision"] != commit:
+		return refuse(rebuild, "the binary was built from %s, and the tag %s is now at %s: the tag has moved since build", short(set["vcs.revision"]), tag, short(commit))
+	case set["vcs.modified"] != "false":
+		return refuse(rebuild, "the binary was built from a tree with changes")
+	case set["CGO_ENABLED"] != "0" || set["GOOS"] != "darwin" || set["GOARCH"] != "arm64":
+		return refuse(rebuild, "the binary is not a darwin/arm64 build without cgo")
+	}
+	return nil
+}
+
+// writeTarball writes a gzipped tar that holds the binary alone, as
+// prodcaptain, and returns the tarball's bytes. Its times are the commit's, so a
+// rebuild of the same commit makes the same bytes.
+func writeTarball(path string, bin []byte, when time.Time) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(zw)
+	hdr := &tar.Header{Name: binaryName, Mode: 0o755, Size: int64(len(bin)), ModTime: when, Typeflag: tar.TypeReg, Format: tar.FormatPAX}
+	if err := tw.WriteHeader(hdr); err != nil {
+		return nil, err
+	}
+	if _, err := tw.Write(bin); err != nil {
+		return nil, err
+	}
+	if err := tw.Close(); err != nil {
+		return nil, err
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), os.WriteFile(path, buf.Bytes(), 0o644)
+}
+
+// maxBinary is the most of a tarball's binary publish reads.
+const maxBinary = 1 << 30
+
+// binaryOf is the binary the tarball holds.
+func binaryOf(path string) ([]byte, error) {
+	rebuild := "run go run ./tools/release build again"
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, refuse(rebuild, "the tarball can't be read: %v", err)
+	}
+	defer f.Close()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, refuse(rebuild, "%s is not a gzipped tar: %v", filepath.Base(path), err)
+	}
+	tr := tar.NewReader(zr)
+	var bin []byte
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, refuse(rebuild, "%s can't be read: %v", filepath.Base(path), err)
+		}
+		if hdr.Name != binaryName || hdr.Typeflag != tar.TypeReg || bin != nil {
+			return nil, refuse(rebuild, "%s holds %s: it must hold the binary %s alone", filepath.Base(path), hdr.Name, binaryName)
+		}
+		if bin, err = io.ReadAll(io.LimitReader(tr, maxBinary)); err != nil {
+			return nil, refuse(rebuild, "%s can't be read: %v", filepath.Base(path), err)
+		}
+	}
+	if bin == nil {
+		return nil, refuse(rebuild, "%s holds no binary", filepath.Base(path))
+	}
+	return bin, nil
+}
+
+func checksumLine(data []byte, name string) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]) + "  " + name + "\n"
+}
+
+// verifyChecksums checks the signature of dist's checksums.txt against
+// release/allowed_signers, and that it names the tarball's exact bytes.
+func (t *Tool) verifyChecksums(ctx context.Context, dist string) error {
+	tag := filepath.Base(dist)
+	rebuild := "run go run ./tools/release build " + tag + " again"
+	sums, err := os.ReadFile(filepath.Join(dist, checksumsName))
+	if err != nil {
+		return refuse(rebuild, "%s can't be read: %v", filepath.Join("dist", tag, checksumsName), err)
+	}
+	cmd := exec.CommandContext(ctx, sshKeygen, "-Y", "verify", "-f", filepath.Join(t.Dir, allowedSigners), // #nosec G204 -- fixed arguments.
+		"-I", signer, "-n", signer, "-s", filepath.Join(dist, signatureName))
+	cmd.Dir, cmd.Env, cmd.Stdin = t.Dir, t.Env, bytes.NewReader(sums)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return refuse(rebuild, "%s is not signed by the release key: %s", checksumsName, oneLine(string(out)))
+	}
+	want := tarballName(tag)
+	tarball, err := os.ReadFile(filepath.Join(dist, want))
+	if err != nil {
+		return refuse(rebuild, "the tarball can't be read: %v", err)
+	}
+	if string(sums) != checksumLine(tarball, want) {
+		return refuse(rebuild, "%s doesn't name the bytes of %s: they changed after build signed them", checksumsName, want)
+	}
+	return nil
+}
+
+// checkReport checks that the acceptance report names the binary's sha256.
+func checkReport(path, binarySum, tag string) error {
+	accept := fmt.Sprintf("run acceptance with this binary: dist/%[1]s/prodcaptain acceptance run --wait, then acceptance verify, which writes dist/%[1]s/%[2]s", tag, reportName)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return refuse(accept, "%s has no acceptance report: a release needs one", tag)
+	}
+	if err != nil {
+		return refuse(accept, "the acceptance report can't be read: %v", err)
+	}
+	var report struct {
+		BinarySHA256 string `json:"binary_sha256"`
+	}
+	if err := json.Unmarshal(data, &report); err != nil {
+		return refuse(accept, "the acceptance report is not JSON: %v", err)
+	}
+	if report.BinarySHA256 != binarySum {
+		return refuse(accept, "the acceptance report is for the binary %q, and the tarball holds %s: acceptance ran on other bytes", report.BinarySHA256, binarySum)
+	}
+	return nil
+}
+
+func short(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	if sha == "" {
+		return "(none)"
+	}
+	return sha
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

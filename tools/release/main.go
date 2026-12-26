@@ -1,0 +1,95 @@
+// Command release builds, signs and publishes a ProdCaptain release on the
+// operator's Mac (ADR-010). It is repository tooling and is not shipped.
+//
+//	go run ./tools/release build [-key <path>] <tag>
+//	go run ./tools/release publish <tag>
+//
+// build checks that the tag's SSH signature verifies against
+// release/allowed_signers, that the tag is at origin/main and that the tree
+// is clean. It then runs the profile's full check set, outside the check
+// sandbox, and the secret scan; builds the VSIX, then the binary; and writes
+// the binary, its tarball and checksums.txt to dist/<tag>/, and signs
+// checksums.txt with the release key.
+//
+// publish checks the tag's signature again, the signature of checksums.txt
+// and the tarball's bytes, that the tag hasn't moved since build, that the
+// acceptance report names the binary's sha256, and that no release exists
+// for the tag. It then creates the GitHub release with the tarball,
+// checksums.txt, its signature and the report. A test tag, vX.Y.Z-test.N, is
+// built the same way and published as a pre-release without a report.
+//
+// Each command refuses with a next action and writes nothing outside
+// dist/<tag>/, except what the checks and the VSIX build write in the
+// ignored build folders. Both can be run again.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+
+	"prodcaptain/internal/profile"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+const usage = `usage:
+  go run ./tools/release build [-key <path>] <tag>
+  go run ./tools/release publish <tag>`
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || (args[0] != "build" && args[0] != "publish") {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	cmd := args[0]
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var key string
+	if cmd == "build" {
+		def := ""
+		if home, err := os.UserHomeDir(); err == nil {
+			def = filepath.Join(home, ".ssh", "prodcaptain_release")
+		}
+		fs.StringVar(&key, "key", def, "the release key's private half")
+	}
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 1 {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintln(stderr, "release:", err)
+		return 1
+	}
+	top, err := profile.Toplevel(wd)
+	if err != nil {
+		fmt.Fprintln(stderr, "release: run it in the repository's checkout:", err)
+		return 1
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	t := &Tool{Dir: top, Out: stdout, Key: key}
+	if cmd == "build" {
+		err = t.Build(ctx, fs.Arg(0))
+	} else {
+		err = t.Publish(ctx, fs.Arg(0))
+	}
+	var r *Refusal
+	switch {
+	case errors.As(err, &r):
+		fmt.Fprintf(stderr, "release %s refused: %s\nnext: %s\n", cmd, r.Message, r.Next)
+		return 1
+	case err != nil:
+		fmt.Fprintf(stderr, "release %s failed: %v\n", cmd, err)
+		return 1
+	}
+	return 0
+}

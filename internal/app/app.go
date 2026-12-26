@@ -48,6 +48,13 @@ const Version = 1
 // -ldflags "-X prodcaptain/internal/app.version=<tag>".
 var version string
 
+// commit and releaseRepo are the commit a release was built from and the
+// GitHub repository, as owner/name, it is published in. tools/release sets
+// both with -ldflags -X, so no repository name is in the source; a source
+// build leaves them empty. prodcaptain update reads the repository
+// (architecture, Update and extension install).
+var commit, releaseRepo string
+
 // Error kinds: stable strings a caller can act on.
 const (
 	KindInvalidInput        = "invalid_input"

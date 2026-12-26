@@ -1,0 +1,6 @@
+# The release key's public half (ADR-010). `go run ./tools/release` verifies
+# every release tag and checksums.txt against the keys in this file, and
+# refuses while it holds none. Add the one line that docs/user-guide.md,
+# Repository settings, gives:
+#
+#   prodcaptain-release namespaces="git,prodcaptain-release" ssh-ed25519 AAAA... prodcaptain-release
