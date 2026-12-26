@@ -87,6 +87,13 @@ func pinVerify(_ context.Context, in steps.Input) (steps.Result, error) {
 	}, nil
 }
 
+// SnapshotDiffs lists how the snapshot of the run folder runDir differs from
+// its manifest, as pin.verify finds it: a file added, changed, missing, or
+// not a regular file.
+func SnapshotDiffs(runDir string, m Manifest) ([]string, error) {
+	return snapshotDiffs(filepath.Join(runDir, stateio.SnapshotDir), m)
+}
+
 // snapshotDiffs lists how the snapshot at dir differs from its manifest.
 func snapshotDiffs(dir string, m Manifest) ([]string, error) {
 	var diffs []string

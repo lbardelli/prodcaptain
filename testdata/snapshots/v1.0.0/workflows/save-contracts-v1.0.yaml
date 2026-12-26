@@ -1,0 +1,85 @@
+name: save-contracts
+description: >-
+  Save the contracts a setup run left uncommitted (#191, J1b.8, J8.12): the
+  files a completed Onboard existing project or New project run wrote, the
+  contracts the operator approved at its gate among them, go onto the
+  branch docs/contracts-<run>, and one pull request opens with exactly
+  those files, for the operator to merge. Their approval is by content, so
+  it stays. A file changed since the run wrote it is refused, and any other
+  uncommitted change blocks the run as it would any other. Hidden: a
+  completed setup run's Save the contracts and a run blocked by those
+  files start it.
+hidden: true
+# Checked by run start from doctor's registry, before the run has a folder.
+prerequisites: [platform, tool.git, tool.gh, profiles]
+params:
+  # The completed onboarding or New project run whose files are saved.
+  - name: run
+
+# Only built-ins write to git and GitHub: the pull request's deliver.*. No
+# agent runs.
+steps:
+  # The run commits in the worktree: one run that edits it at a time.
+  - id: claim
+    builtin: claim.take
+
+  # Not class edit: the worktree holds the files to save. deliver.branch
+  # refuses any other uncommitted change.
+  - id: preflight
+    builtin: preflight.run
+    with:
+      class: read-only
+      checks: gh.auth,sandbox
+
+  # The files, still as the setup run left them, and the pull request's body.
+  - id: files
+    builtin: onboarding.save
+    with:
+      run: "{{run}}"
+    capture: save
+
+  # The files go onto the branch, and nothing else.
+  - id: branch
+    builtin: deliver.branch
+    with:
+      branch: "{{save.branch}}"
+      carry: "{{save.carry}}"
+
+  # Only the secret scan runs, and deliver.commit requires it to have passed
+  # on the tree it commits (D13): the commit holds only the documents the
+  # setup run recorded, and a new project's checks can't pass before its code
+  # exists (#198). No other workflow may give documents.
+  - id: checks
+    builtin: checks.run
+    with:
+      documents: "true"
+
+  - id: commit
+    builtin: deliver.commit
+    with:
+      subject: "{{save.subject}}"
+      documents: "true"
+
+  - id: push
+    builtin: deliver.push
+
+  - id: pr
+    builtin: deliver.pr
+    with:
+      title: "{{save.title}}"
+    capture: opened
+
+  # The setup run's next action leads to the pull request until it is
+  # merged.
+  - id: saved
+    builtin: onboarding.saved
+    with:
+      run: "{{run}}"
+      url: "{{opened.url}}"
+      branch: "{{save.branch}}"
+
+  - id: summary
+    builtin: review.summary
+
+  - id: release
+    builtin: claim.release

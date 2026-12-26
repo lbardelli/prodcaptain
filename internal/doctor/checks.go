@@ -41,7 +41,8 @@ const sourceModule = "prodcaptain"
 // the commit. The paths are the repository root's, and the ':/' pathspec
 // reads them from there in any folder of the checkout.
 const LeakFix = "remove or reword each term in the working copy; each path is relative to the repository root, and a match's line counts in its source (staged or working copy). " +
-	"Then, for each staged match, stage only the change that removes it with git add -p ':/<path>', and leave the file's other changes unstaged"
+	"Then, for each staged match, stage only the change that removes it with git add -p ':/<path>', and leave the file's other changes unstaged. " +
+	"A match on line 0 of an " + AcceptanceSpecName + " is the acceptance spec itself: move it out of the repository, to ~/.prodcaptain/" + AcceptanceSpecName + ", and git rm --cached it if it is staged"
 
 // LeakHomes are the folders the leak check reads its terms from: ProdCaptain's
 // home, then the earlier factory's ~/.factory (ADR-012, D15).

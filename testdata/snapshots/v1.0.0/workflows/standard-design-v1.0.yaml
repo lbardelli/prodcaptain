@@ -1,0 +1,276 @@
+name: standard-design
+hidden: true
+description: >-
+  Design a capability from feature intake's brief (J2.5–J2.8), a
+  sub-workflow of feature-intake on the standard design path, and of
+  architecture-design with entry=architecture. In OldFactory's order: a research
+  pass (research-codebase, headless, as the designer); on the architecture
+  path only, solution-architecture, interactive, which proposes the ADRs;
+  contract-doc-update, interactive, which updates the contract documents
+  and writes the ADRs; the contract manifest and the contracts gate; then the
+  plan reviews, within budgets.research: each turn writes or revises the
+  plan (implementation-plan, interactive) and a fresh read-only reviewer
+  reviews it (implementation-plan-review). A review that passes at the
+  plan's sha256 goes on to plan-to-issues with no pause (D5).
+params:
+  # standard, or architecture from architecture-design.
+  - name: entry
+    required: false
+    default: standard
+
+# Only built-ins write to GitHub: plan-to-issues' publish.structure (only
+# adding labels, milestones and the Status option), publish.issues and
+# publish.place. The designer edits only the worktree, between the git-move
+# guards, and the reviewer only reads. The run is feature-intake's, under its
+# claim.
+steps:
+  # The plan reviewer's CLI; feature-intake's preflight checked the rest.
+  - id: preflight
+    builtin: preflight.run
+    with:
+      class: read-only
+      roles: reviewer
+
+  # The brief, HEAD as the design's base, and the outputs' paths.
+  - id: start
+    builtin: design.start
+    with:
+      entry: "{{entry}}"
+    capture: design
+
+  # J2.5: the research, given any research the intake loop saved.
+  - id: research-prompt
+    builtin: prompt.compose
+    with:
+      skill: research-codebase
+      role: designer
+      class: edit
+      args: "{{design.research_args}}"
+      inputs: "{{design.research_inputs}}"
+      checks_after: "false"
+    capture: researchp
+
+  - id: research-guard-before
+    builtin: guard.no_git_moves
+    with:
+      phase: before
+      key: research
+
+  - id: research
+    agent: designer
+    mode: autonomous
+    autonomous_backend: headless
+    session: new
+    prompt: "{{researchp.prompt}}"
+
+  - id: research-guard-after
+    builtin: guard.no_git_moves
+    with:
+      phase: after
+      key: research
+
+  - id: research-handoff
+    builtin: handoff.validate
+    with:
+      agent: research
+      path: "{{researchp.handoff}}"
+
+  # The architecture path only: the solution architecture, which proposes
+  # the ADRs; the contract-doc update writes those the operator agrees to,
+  # so the manifest records them.
+  - id: architecture
+    skip_if: "{{entry}} != architecture"
+    steps:
+      - id: prompt
+        builtin: prompt.compose
+        with:
+          skill: solution-architecture
+          role: designer
+          class: interactive
+          args: "{{design.architecture_args}}"
+          inputs: "{{design.architecture_inputs}}"
+          checks_after: "false"
+        capture: architecturep
+
+      - id: guard-before
+        builtin: guard.no_git_moves
+        with:
+          phase: before
+          key: architecture
+
+      - id: architect
+        agent: designer
+        mode: interactive
+        session: new
+        prompt: "{{architecturep.prompt}}"
+
+      - id: guard-after
+        builtin: guard.no_git_moves
+        with:
+          phase: after
+          key: architecture
+
+      - id: handoff
+        builtin: handoff.validate
+        with:
+          agent: architect
+          path: "{{architecturep.handoff}}"
+
+  - id: contracts-prompt
+    builtin: prompt.compose
+    with:
+      skill: contract-doc-update
+      role: designer
+      class: interactive
+      args: "{{design.contracts_args}}"
+      inputs: "{{design.contracts_inputs}}"
+      checks_after: "false"
+    capture: contractsp
+
+  - id: contracts-guard-before
+    builtin: guard.no_git_moves
+    with:
+      phase: before
+      key: contracts
+
+  - id: contracts
+    agent: designer
+    mode: interactive
+    session: new
+    prompt: "{{contractsp.prompt}}"
+
+  - id: contracts-guard-after
+    builtin: guard.no_git_moves
+    with:
+      phase: after
+      key: contracts
+
+  # A blocked contract-doc update, such as one with no contract roles to
+  # write, runs again from its prompt on resume, with the profile as it is
+  # then, and the run keeps its brief, research and architecture (#182).
+  - id: contracts-handoff
+    builtin: handoff.validate
+    with:
+      agent: contracts
+      path: "{{contractsp.handoff}}"
+      rerun: "true"
+
+  # J2.6: every contract document with its sha256, and each new ADR; any
+  # other file changed since the design's base fails it.
+  - id: manifest
+    builtin: contract.manifest
+    with:
+      base_git_sha: "{{design.base_git_sha}}"
+      brief: "{{design.brief}}"
+      slug: "{{design.slug}}"
+      prior_outputs: "{{design.prior_outputs}}"
+    capture: manifest
+
+  - id: gate
+    builtin: gate.contracts
+    with:
+      manifest: "{{manifest.manifest}}"
+
+  # J2.7: each turn writes the plan, or revises it to resolve the last
+  # review's Blockers, then a fresh read-only reviewer reviews it.
+  # design.review holds the pinned budgets.research (at least one review),
+  # and fails the run when it is spent with Blockers left; 5 is its ceiling.
+  - id: plans
+    loop:
+      max: 5
+      as_index: turn
+    steps:
+      - id: input
+        builtin: design.plan_input
+        with:
+          turn: "{{turn}}"
+        capture: planin
+
+      - id: plan-prompt
+        builtin: prompt.compose
+        with:
+          skill: implementation-plan
+          role: designer
+          class: interactive
+          args: "{{planin.args}}"
+          inputs: "{{planin.inputs}}"
+          checks_after: "false"
+        capture: planp
+
+      - id: guard-before
+        builtin: guard.no_git_moves
+        with:
+          phase: before
+          key: plan
+
+      - id: plan
+        agent: designer
+        mode: interactive
+        session: new
+        prompt: "{{planp.prompt}}"
+
+      - id: guard-after
+        builtin: guard.no_git_moves
+        with:
+          phase: after
+          key: plan
+
+      - id: handoff
+        builtin: handoff.validate
+        with:
+          agent: plan
+          path: "{{planp.handoff}}"
+
+      - id: planned
+        builtin: design.plan
+        with:
+          turn: "{{turn}}"
+        capture: planned
+
+      - id: review-prompt
+        builtin: prompt.compose
+        with:
+          skill: implementation-plan-review
+          role: reviewer
+          class: read-only
+          schema: plan-review
+          answer: "plan-review-{{turn}}.json"
+          inputs: "{{planned.inputs}}"
+          note: >-
+            Review the plan {{design.plan}} at sha256 {{planned.plan_sha256}}.
+            ProdCaptain writes your review to {{design.review}}, with that
+            plan_sha256 and your verdict in its frontmatter.
+        capture: reviewp
+
+      - id: reviewer
+        agent: reviewer
+        mode: autonomous
+        autonomous_backend: headless
+        session: new
+        prompt: "{{reviewp.prompt}}"
+        read_only:
+          schema: "{{reviewp.schema}}"
+          answer: "{{reviewp.answer}}"
+
+      - id: review
+        builtin: design.review
+        with:
+          turn: "{{turn}}"
+          answer: "plan-review-{{turn}}.json"
+        capture: reviewed
+        break_if: "{{reviewed.pass}} == true"
+
+  # The plan's binding: the review passed at its current sha256.
+  - id: check-review
+    builtin: intake.check_review
+    with:
+      plan: "{{design.plan}}"
+      review: "{{design.review}}"
+
+  # J2.8: no pause between the passing review and publication (D5).
+  - id: plan-to-issues
+    workflow: plan-to-issues-v1.0.yaml
+    params:
+      plan: "{{design.plan}}"
+      review: "{{design.review}}"
+      approved_manifest: "{{design.manifest}}"

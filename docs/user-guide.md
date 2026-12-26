@@ -274,7 +274,7 @@ prodcaptain doctor --json
 | `accounts` | your accounts in `~/.prodcaptain/config.json` (see [Accounts](#accounts)): how many each provider has, and why it may have more or not. A provider whose pinned CLI isn't qualified for several accounts stays at one, and the line says so. Such a provider listing a second or third account, or an accounts list that can't be read, is a problem. | `prodcaptain account remove <provider> <n>`, or the field to correct in `config.json` |
 | `accounts.signin` | each account's sign-in, from `claude auth status` or `codex login status` run on the CLI a run launches (the one `tool.claude` or `tool.codex` shows) with that account's folder variable, with updates disabled and without the API-billing variables, as the billing check before each launch runs it. A `subscription` account must be signed in with its subscription (Claude's `authMethod` `claude.ai`, or Codex's "Logged in using ChatGPT"), and an `api` account signed in at all. An account the `accounts` check refuses, or whose CLI isn't installed, isn't asked: those checks report it. | `prodcaptain account login <provider> <n>`; when the status command can't run, or reports no sign-in state (Claude's status document, or Codex's "Logged in using …" or "Not logged in"), `prodcaptain install-cli <provider>`; `unset PRODCAPTAIN_CLAUDE` or `unset PRODCAPTAIN_CODEX` when that variable selects the CLI; and for ProdCaptain's own copy, which `install-cli` counts as installed while its `install.json` is there, `rm <its install.json> && prodcaptain install-cli <provider>` |
 
-`prodcaptain doctor --leak-check` runs only the leak check. It searches ProdCaptain's shipped folders for the names of your projects, taken from your profiles and from a `leak-terms.txt` beside them, in `~/.prodcaptain` and in Old Factory's `~/.factory`. Without any term it reports `NOT RUN`, which is never a pass.
+`prodcaptain doctor --leak-check` runs only the leak check. It searches ProdCaptain's shipped folders for the names of your projects, taken from your profiles and from a `leak-terms.txt` beside them, in `~/.prodcaptain` and in Old Factory's `~/.factory`. Without any term it reports `NOT RUN`, which is never a pass. A file named `acceptance.json` under a scanned folder fails it whatever it holds, and even without any term: the acceptance spec names your private repositories (see [Release acceptance](#release-acceptance)). It is listed on line 0; move it out of the repository.
 
 ### Installing the agent CLIs
 
@@ -1305,7 +1305,14 @@ The release tool runs from the checkout, which needs its profile (see [Importing
    - It writes `dist/vX.Y.Z/`, which holds the binary `prodcaptain`, the tarball `prodcaptain-vX.Y.Z-darwin-arm64.tar.gz` that holds it, and `checksums.txt`. It then signs `checksums.txt` into `checksums.txt.sig`, and asks for the key's passphrase.
 
    `-key <path>` names a key other than `~/.ssh/prodcaptain_release`.
-3. Run acceptance with `dist/vX.Y.Z/prodcaptain`. It must leave its report in `dist/vX.Y.Z/acceptance-report.json`: a JSON object whose `binary_sha256` is the sha256 of the binary in the tarball.
+3. Run acceptance with the binary you just built, from the checkout (see [Release acceptance](#release-acceptance)):
+
+   ```sh
+   dist/vX.Y.Z/prodcaptain acceptance run --wait
+   dist/vX.Y.Z/prodcaptain acceptance verify
+   ```
+
+   `verify` leaves its report in `dist/vX.Y.Z/acceptance-report.json`: a JSON object whose `binary_sha256` is the sha256 of the binary in the tarball.
 4. Publish:
 
    ```sh
@@ -1321,9 +1328,56 @@ When a command refuses, it says what to do next. It writes nothing outside `dist
 - `build` starts `dist/<tag>/` afresh, which removes an earlier acceptance report, so run acceptance again after it.
 - `publish` refuses a tag that already has a release.
 
+### Release acceptance
+
+Acceptance runs the journeys with the exact bytes `build` made, on two projects that aren't ProdCaptain and on a sandbox repository, then checks what those runs left. Its report is what lets `publish` publish those bytes. Both commands refuse a source build: only a binary that `build` made, with its version, commit and release repository, runs acceptance.
+
+**The spec** is `~/.prodcaptain/acceptance.json`, or the file `--spec <file>` names. It names private repositories, so keep it outside every repository: the leak check fails on any file named `acceptance.json` under a folder it scans, whatever it holds (see [Checking your setup](#checking-your-setup)). The spec may not name the release repository: ProdCaptain itself is not an acceptance project.
+
+```json
+{
+  "targets": [
+    {"repo": "<owner>/unit-converter", "identity_terms": ["converter"], "runs": [
+      {"journeys": ["J1", "J1b"], "workflow": "onboard-project", "params": {"id": "unit-converter"}},
+      {"journeys": ["J3"], "workflow": "develop-issue", "params": {"issue": "12"}}
+    ]},
+    {"repo": "<owner>/j8-accept-<short sha>", "runs": [
+      {"journeys": ["J8"], "workflow": "project-inception", "params": {"id": "j8-accept"}}
+    ]},
+    {"repo": "<owner>/j8-sandbox", "profile": "j8-sandbox.json", "network": ["deps"], "runs": [
+      {"journeys": ["J5"], "workflow": "develop-issue", "params": {"issue": "3"}, "expected_state": "abandoned"}
+    ]}
+  ]
+}
+```
+
+- `targets` lists at least two repositories. The release's targets are `unit-converter`, taken through J1b and the delivery journeys; a new private repository `j8-accept-<short sha of the release commit>`, which you create with one commit and no profile before the run, and which J8 takes from scratch; and the sandbox `j8-sandbox`, for the other journeys.
+- Each run names the journeys it covers, the workflow, its parameters as `prodcaptain run` takes them, and the state it must end in, `completed` unless `expected_state` says `failed`, `stopped`, `interrupted` or `abandoned`, as for a J5 run you stop or abandon by hand. `artifacts` lists more files, relative to the run folder, that the run must leave.
+- Every journey, J1 to J11, needs a run on some target: `acceptance run` refuses a spec that leaves one out, and `verify` fails a journey whose runs didn't all check out.
+- `profile` is a profile to import, for a target whose first run doesn't make its own, as J8 and J1b do. Acceptance imports it with its `worktree` set to the fresh clone. `network` lists its checks that may use the network, as `prodcaptain profile import --network` takes them. A relative path is read from the spec's folder.
+- `identity_terms` are words that name the target besides its repository and profile ID. No other target's runs may hold them.
+
+**`acceptance run [--spec <file>] [--home <dir>] [--wait]`** works in a temporary acceptance folder: by default `$TMPDIR/prodcaptain-acceptance-<first 12 characters of the binary's sha256>`, so the same binary always finds it. `--home` names another, but never `~/.prodcaptain`, a folder in it or one holding it, and never a folder in a checkout, such as the release worktree. The folder holds, side by side, the runs' temporary ProdCaptain home, `home/`, never yours; the fresh clones, `clones/`, outside that home, so a run's checks can run in them; and what acceptance has done, `state.json`. For each target, in the spec's order, it:
+
+1. makes a fresh clone, with `gh repo clone`, in `<folder>/clones/<owner>/<name>`;
+2. imports the target's profile, when it has one;
+3. starts the target's runs one at a time, each once the one before ended as the spec expects.
+
+With `--wait` it waits for each run to end or wait for you. A run that waits for you, fails, or ends in another state than the spec's holds back its target's later runs, and the other targets go on. At the end it lists each run that holds a target back, with why, its next action, and the commands its status allows, all under the runs' ProdCaptain home, for example `PRODCAPTAIN_HOME=<folder>/home dist/vX.Y.Z/prodcaptain answer <run> -- <answer>`, or `approve <run> --sha256 <manifest sha256>` for a run at the contracts gate. Then run `acceptance run` again: it goes on where it stopped, from `<folder>/state.json`, and never clones a target or starts a run twice. It refuses a folder another binary or another spec started: start again with `--home`.
+
+**`acceptance verify [--spec <file>] [--home <dir>]`** runs in the release checkout, which holds the release commit. It reads the runs, changes nothing in them, and checks each run the spec started and each run that ran within one, as a milestone run's children do (for those, all but the workflow and the expected state):
+
+- **binding:** each spec run was started, by this release (its version and commit), in its target's fresh clone, with one project per target, and it ended in the state the spec expects;
+- **pins:** each run's `pins.json` reads, every pinned agent CLI is at the version this release pins (install it with `prodcaptain install-cli`, or put it first on `PATH`), the runs pinned one version of each CLI, and each snapshot file has the sha256 its manifest records;
+- **skills_diff:** each run's snapshot holds exactly the workflows, skills and schemas of the release commit;
+- **artifacts:** each run left `run.json`, `pins.json`, `state.json`, its snapshot manifest, `events.jsonl` once completed, and the spec's `artifacts`; no file in a run folder is a link;
+- **isolation:** no run of one target holds another target's repository, name, profile ID or identity terms, outside the shared snapshot;
+- **coverage:** every journey has a run that passed binding.
+
+When every check passes, it writes `acceptance-report.json` beside the binary, in `dist/vX.Y.Z/`. The report names the binary's sha256, its version, the release commit, the CLI versions the runs pinned, each target's runs, and the runs of each journey. When a check fails, it lists each failure under its group and fails with the kind `acceptance_failed`. It also removes any earlier report, so `publish` can't publish bytes whose last check failed. A refusal before any check, such as a source build, a spec it refuses, no acceptance run in the folder, or a checkout without the release commit, fails with `acceptance_refused`.
+
 ## What this build doesn't do yet
 
-- Run release acceptance, so `go run ./tools/release publish` can publish a test tag only. Nor does it embed the extension in the release binary.
 - Run your profile's checks after `run-skill`.
 - Resume by itself when a quota resets, except a child of a milestone run (see [Delivering a milestone](#delivering-a-milestone)).
 - Qualify Claude Code or Codex for several accounts: until a pinned version is, runs use account 1 only, and never switch.
