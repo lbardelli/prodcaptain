@@ -160,7 +160,7 @@ func (t *Tool) Build(ctx context.Context, name string) error {
 		var r *Refusal
 		if errors.As(err, &r) {
 			r.Message = "a check changed the tree: " + r.Message
-			r.Next = "make the checks leave the tree as they found it, with what they write in ignored folders: in the profile's commands, or on main under a new tag; then restore the tree (git restore . and git clean -fd) and run build again"
+			r.Next = "make the checks leave the tree as they found it, with what they write in ignored folders: in the profile's commands, or on main under a new tag; then restore the tree (git restore . and git clean -fd), go back to the tag (git switch --detach " + tag.Name + ") and run build again"
 		}
 		return err
 	}

@@ -643,12 +643,15 @@ func TestBuildRefusesCheckThatChangesTree(t *testing.T) {
 
 	// The next action: the check writes in an ignored folder, and the tree
 	// is restored.
-	if !strings.Contains(r.Next, "git restore .") {
-		t.Fatalf("next is %q, want it to restore the tree", r.Next)
+	for _, step := range []string{"git restore .", "git switch --detach " + releaseTag} {
+		if !strings.Contains(r.Next, step) {
+			t.Fatalf("next is %q, want it to say %q: a check may change the files or move HEAD", r.Next, step)
+		}
 	}
 	home := profileHome(t, dir, `{"id": "gen", "command": "mkdir -p dist && echo generated > dist/generated.txt", "required": true, "timeout_s": 60}`)
 	tl.Env = append(tl.Env, "PRODCAPTAIN_HOME="+home)
 	gittest.Git(t, dir, "restore", ".")
+	gittest.Git(t, dir, "switch", "-q", "--detach", releaseTag)
 	if err := tl.Build(context.Background(), releaseTag); err != nil {
 		t.Fatalf("build after the fix: %v", err)
 	}
