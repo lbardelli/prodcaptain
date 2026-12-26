@@ -21,11 +21,11 @@ A release of ProdCaptain is a private GitHub release of `lbardelli/ProdCaptain`.
 
 For the first install you check the signature and the sha256 yourself. After that, [`prodcaptain update`](#updating-a-release-build) does both for you.
 
-You need a Mac on Apple silicon, and `gh` installed and signed in to a GitHub account that can read `lbardelli/ProdCaptain` ([Step 1](#step-1-install-and-sign-in-to-githubs-cli) below). The release key's fingerprint is:
+You need a Mac on Apple silicon, and `gh` installed and signed in to a GitHub account that can read `lbardelli/ProdCaptain` ([Step 1](#step-1-install-and-sign-in-to-githubs-cli) below). Each release is signed by one release key. These are the keys' fingerprints, and the releases each one signs:
 
-```text
-SHA256:HHIhqJp+wTKHHeykdFwBheK2O6SCthyDqx+gHdEgVAA
-```
+| Fingerprint | Signs |
+| --- | --- |
+| `SHA256:HHIhqJp+wTKHHeykdFwBheK2O6SCthyDqx+gHdEgVAA` | every release from v1.0.0 on |
 
 1. Download the release into a new folder. Set `TAG` to the release you install, such as `v1.0.0`:
 
@@ -47,7 +47,7 @@ SHA256:HHIhqJp+wTKHHeykdFwBheK2O6SCthyDqx+gHdEgVAA
    /usr/bin/ssh-keygen -Y verify -f allowed_signers -I prodcaptain-release -n prodcaptain-release -s checksums.txt.sig < checksums.txt
    ```
 
-   It must print `Good "prodcaptain-release" signature for prodcaptain-release with ED25519 key`, then exactly the fingerprint above. Any other output, or another fingerprint, means the files aren't what the release key signed: stop, install nothing, and tell whoever publishes the releases.
+   It must print `Good "prodcaptain-release" signature for prodcaptain-release with ED25519 key`, then exactly the fingerprint the table above lists for your release. Any other output, or another fingerprint, means the files aren't what the release key signed: stop, install nothing, and tell whoever publishes the releases.
 4. Check the tarball's sha256:
 
    ```sh
@@ -1330,7 +1330,7 @@ GitHub Free can't stop anyone who can push from creating a tag, so a protected t
 
 ### The release key
 
-The key is made once, on the Mac you release from. Its fingerprint is in [Installing from a release](#installing-from-a-release). These steps make it, and make a new one when the key is replaced:
+The key is made once, on the Mac you release from. Its fingerprint is in the table in [Installing from a release](#installing-from-a-release). These steps make it; to replace it, see [Replacing the release key](#replacing-the-release-key).
 
 1. Make the key, with a passphrase:
 
@@ -1338,7 +1338,7 @@ The key is made once, on the Mac you release from. Its fingerprint is in [Instal
    ssh-keygen -t ed25519 -C prodcaptain-release -f ~/.ssh/prodcaptain_release
    ```
 
-   Back up `~/.ssh/prodcaptain_release` offline. If the key is lost or leaked, a release signed by the old key adds the new key to `release/allowed_signers`. If the old key is gone, this guide publishes the new key's fingerprint.
+   Back up `~/.ssh/prodcaptain_release` offline.
 2. In the checkout, set git to sign tags with it:
 
    ```sh
@@ -1354,7 +1354,19 @@ The key is made once, on the Mac you release from. Its fingerprint is in [Instal
    echo "prodcaptain-release namespaces=\"git,prodcaptain-release\" $(cat ~/.ssh/prodcaptain_release.pub)" >> release/allowed_signers
    ```
 
-   The release tool refuses every tag until that file holds a key. In the same pull request, put the key's fingerprint, which `ssh-keygen -lf ~/.ssh/prodcaptain_release.pub` prints after `256`, in [Installing from a release](#installing-from-a-release), in place of the one there.
+   The release tool refuses every tag until that file holds a key. In the same pull request, add the key's fingerprint, which `ssh-keygen -lf ~/.ssh/prodcaptain_release.pub` prints after `256`, to the table in [Installing from a release](#installing-from-a-release). Until a release has been published, a new key simply takes the place of the old one, in this file and in the table.
+
+#### Replacing the release key
+
+Once a release is published, a new key never just takes the place of the old one: every release is checked against the fingerprint the table lists for it, and every installed binary checks updates against the keys it was built with. Make the new key as step 1 says, but under its own file name, such as `~/.ssh/prodcaptain_release_2`, and keep the old key's file; git and the release tool go on signing with the old key until you switch them. Then:
+
+- **While you still have the old key,** let a release signed by the old key announce the new one:
+  1. Add the new key's line to `release/allowed_signers`, beside the old one, and merge it to `main` through a pull request. In the same pull request, set the old key's row in the table to end at the next release, `vX.Y.Z`, and add a row for the new key's fingerprint, from the release after it.
+  2. Release `vX.Y.Z` with the old key, as [Releasing](#releasing) says.
+  3. From then on, tag and build with the new key: `git config user.signingkey ~/.ssh/prodcaptain_release_2.pub`, `ssh-add ~/.ssh/prodcaptain_release_2`, and `go run ./tools/release build -key ~/.ssh/prodcaptain_release_2 <tag>`. When the old key was leaked, also remove its line from `release/allowed_signers` in the first release the new key signs.
+
+  A binary older than `vX.Y.Z` knows only the old key, so it refuses later releases: tell operators to run `prodcaptain update vX.Y.Z` first, then `prodcaptain update`.
+- **When the old key is gone,** this guide is the only announcement of the new one. Put the new key's line in `release/allowed_signers` in place of the old one, end the old key's row at the last release it signed, and add a row for the new key's fingerprint, from the next release. Tag and build with the new key, with the commands of step 3 of the case above. No installed binary knows the new key, so `prodcaptain update` refuses every release it signs: tell operators to install that release again, as [Installing from a release](#installing-from-a-release) says.
 
 ### Releasing
 
@@ -1459,17 +1471,13 @@ When every check passes, it writes `acceptance-report.json` beside the binary, i
 Until v1.0.0, Old Factory builds ProdCaptain. Once `publish` has created v1.0.0, ProdCaptain builds itself, and Old Factory is archived. That handoff is Old Factory's requirement [#129](https://github.com/lbardelli/oldfactory/issues/129), and Release 1's release-readiness issue, [#88](https://github.com/lbardelli/ProdCaptain/issues/88), records it (see [Release readiness](#release-readiness)). Only you close that issue, by hand. In order:
 
 1. Install v1.0.0 as [Installing from a release](#installing-from-a-release) says, in place of your source build.
-2. Check ProdCaptain's profile. The release steps already need it ([Releasing](#releasing)), so it exists, and an import, which never replaces a profile, is refused. In the checkout, print it:
+2. Check ProdCaptain's profile. The release steps already need it ([Releasing](#releasing)), so it exists. In the checkout, print it:
 
    ```sh
    prodcaptain profile show
    ```
 
-   The checks `deps`, `govulncheck` and `vscode-test` must each have `"network": true`. When they do, go on to step 3. When one doesn't, delete the profile file that the first line names, `~/.prodcaptain/projects/<id>.json`, and import ProdCaptain's Old Factory profile again with those checks (see [Importing a profile](#importing-a-profile)):
-
-   ```sh
-   prodcaptain profile import ~/.factory/projects/<id>.json --network deps,govulncheck,vscode-test
-   ```
+   The checks `deps`, `govulncheck` and `vscode-test` must each have `"network": true`. When one doesn't, add `"network": true` to that check in the profile file that the first line names, `~/.prodcaptain/projects/<id>.json`, as you would edit any check in it (see [Adding a check](#adding-a-check)), and run `prodcaptain profile show` again to see it.
 
 3. Point the skills at ProdCaptain:
 
