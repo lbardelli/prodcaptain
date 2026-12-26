@@ -15,7 +15,12 @@ import (
 // ones the absorbed adapters need (change E5). A folder name is the whole
 // subtree under it; a file name is that file only. Everything else inside a
 // sign-in folder, credential files, config.toml and .claude.json included,
-// is never read, and nothing inside one is ever written (P5).
+// is never read, and nothing inside one is ever written (P5), with one
+// exception that doesn't go through this guard: prodcaptain skills link
+// (ADR-013) makes ~/.claude/skills and ${CODEX_HOME:-~/.codex}/skills, with
+// the sign-in folder itself when it is missing, and lstats, reads and makes
+// links <name> in them. That exception is a deferred contract change of
+// issue #80, for contract-doc-update.
 var allowedReads = map[string]struct{ trees, files []string }{
 	Claude: {trees: []string{"projects"}, files: []string{"settings.json"}},
 	Codex:  {trees: []string{"sessions"}},

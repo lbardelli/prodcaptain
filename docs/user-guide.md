@@ -124,6 +124,30 @@ It never writes over the binary that is running. It writes the new one beside it
 
 A source build has no release repository and no release key: `update` refuses it, and you update by pulling the checkout and building again, as above.
 
+### The extension and the skills of a release
+
+A release binary carries the VS Code extension it was built with, and the skills. After installing or updating it, run:
+
+```sh
+prodcaptain extension install
+prodcaptain skills link
+```
+
+**`prodcaptain extension install`** writes the extension the binary carries to a temporary file and installs it with VS Code's `code` command, found on your `PATH`, replacing the installed one. Then run **Developer: Reload Window** in each open VS Code window. The binary and the extension then always come from the same release. It refuses, with the kind `extension_refused`, and installs nothing:
+
+- on a source build, which carries no extension: [install it from the checkout](#installing-the-vs-code-extension-from-source) instead;
+- when `code` isn't on your `PATH`: in VS Code, run **Shell Command: Install 'code' command in PATH** from the command palette, then run it again in a new terminal;
+- when `code` fails: it shows what `code` said.
+
+**`prodcaptain skills link`** makes the skills usable on their own in Claude Code and Codex, without a run, as `/develop-gh` and the like:
+
+1. It extracts the binary's skills into `~/.prodcaptain/skills/<version>/`, or `$PRODCAPTAIN_HOME/skills/<version>/`, and points `skills/current` beside it at that folder.
+2. It links each skill as `~/.claude/skills/<name>` and `${CODEX_HOME:-~/.codex}/skills/<name>`, to `skills/current/<name>`.
+
+Running it again changes nothing, and after an update it only moves `current`, so the links stay. An entry that already has a skill's name and isn't such a link, such as your own skill or a link to another checkout, is left untouched: it says `left untouched: <path>`. To use ProdCaptain's skill there, remove that entry and run `skills link` again. With `--json`, the result gives the `source` folder, `current`, and each link's `path`, `target` and `status` (`linked`, `already_linked` or `foreign`).
+
+To work on the skills themselves, link a checkout instead: `prodcaptain skills link --from <checkout>` points `current` at the checkout's `skills/` folder and extracts nothing. A later `skills link` without `--from` points it back at the binary's skills.
+
 ## Setting up for the first time
 
 Do these steps once, in order, in your own terminal. You need a GitHub account, a Claude subscription and a ChatGPT plan that includes Codex.
@@ -1277,7 +1301,7 @@ The release tool runs from the checkout, which needs its profile (see [Importing
 
    - It checks the tag and the tree.
    - It runs every check of the profile, outside the check sandbox, then the secret scan on the tag's tree. A profile with no required check stops it, as a missing check is never a pass. A required check that fails stops it, and so does a check that changes the tree: what a check writes belongs in an ignored folder.
-   - It builds the VSIX, then the binary, with `CGO_ENABLED=0`, `-trimpath` and `-tags release`. `-ldflags -X` sets the version, the commit and the release repository.
+   - It builds the VSIX, then the binary, with `CGO_ENABLED=0`, `-trimpath` and `-tags release`. `-ldflags -X` sets the version, the commit and the release repository. The release tag embeds `vscode/dist/prodcaptain.vsix` in the binary, so the release's one signature covers the extension too (see [The extension and the skills of a release](#the-extension-and-the-skills-of-a-release)).
    - It writes `dist/vX.Y.Z/`, which holds the binary `prodcaptain`, the tarball `prodcaptain-vX.Y.Z-darwin-arm64.tar.gz` that holds it, and `checksums.txt`. It then signs `checksums.txt` into `checksums.txt.sig`, and asks for the key's passphrase.
 
    `-key <path>` names a key other than `~/.ssh/prodcaptain_release`.
