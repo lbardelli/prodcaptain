@@ -31,7 +31,7 @@ const (
 const acceptanceUsage = `usage:
   prodcaptain acceptance run [--spec <file>] [--home <dir>] [--wait] [--json]
   prodcaptain acceptance verify [--spec <file>] [--home <dir>] [--json]
-the spec is ~/.prodcaptain/acceptance.json unless --spec names another; the home is a temporary ProdCaptain home, by default one per binary under $TMPDIR`
+the spec is ~/.prodcaptain/acceptance.json unless --spec names another; --home names the acceptance folder, by default one per binary under $TMPDIR, which holds the runs' temporary ProdCaptain home (home/), the fresh clones (clones/) and the ledger`
 
 // acceptanceFlags are an acceptance command's options.
 type acceptanceFlags struct {
@@ -103,42 +103,50 @@ func (a *app) acceptanceCommand(args []string) (any, error) {
 	if err != nil {
 		return nil, &Error{Kind: KindAcceptanceRefused, Message: err.Error()}
 	}
-	home := f.home
-	if home == "" {
+	dir := f.home
+	if dir == "" {
 		tmp := a.env.getenv("TMPDIR")
 		if tmp == "" {
 			tmp = "/tmp"
 		}
-		home = acceptance.DefaultHome(tmp, bin)
+		dir = acceptance.DefaultDir(tmp, bin)
 	} else {
-		home = a.path(home)
+		dir = a.path(dir)
 	}
 	own := ""
 	if userHome != "" {
 		own = filepath.Join(userHome, ".prodcaptain")
 	}
-	if err := acceptance.CheckHome(home, own); err != nil {
+	// The checkouts the folder may not be in: the binary's, as dist/<tag>/
+	// is in the release worktree, and the current folder's.
+	var checkouts []string
+	for _, d := range []string{filepath.Dir(bin.Path), a.env.dir} {
+		if top, err := profile.Toplevel(d); err == nil && top != "" {
+			checkouts = append(checkouts, top)
+		}
+	}
+	if err := acceptance.CheckDir(dir, own, checkouts); err != nil {
 		return nil, &Error{Kind: KindAcceptanceRefused, Message: err.Error()}
 	}
 	if f.sub == "run" {
-		return a.acceptanceRun(home, bin, spec, specSum, f.wait)
+		return a.acceptanceRun(dir, bin, spec, specSum, f.wait)
 	}
-	return a.acceptanceVerify(home, bin, spec, specSum)
+	return a.acceptanceVerify(dir, bin, spec, specSum)
 }
 
-func (a *app) acceptanceRun(home string, bin acceptance.Binary, spec *acceptance.Spec, specSum string, wait bool) (any, error) {
-	if err := os.MkdirAll(home, 0o700); err != nil {
+func (a *app) acceptanceRun(dir string, bin acceptance.Binary, spec *acceptance.Spec, specSum string, wait bool) (any, error) {
+	if err := os.MkdirAll(acceptance.HomeOf(dir), 0o700); err != nil {
 		return nil, err
 	}
 	r := &acceptance.Runner{
-		Home: home, Binary: bin, Spec: spec, SpecSHA256: specSum, Wait: wait,
-		Clone: func(ctx context.Context, repo, dir string) error {
-			gh := &ghx.Client{Path: ghx.Executable(a.env.getenv), Env: a.childEnv(home)}
-			_, err := gh.Read(ctx, "repo", "clone", repo, dir, "--", "--quiet")
+		Dir: dir, Binary: bin, Spec: spec, SpecSHA256: specSum, Wait: wait,
+		Clone: func(ctx context.Context, repo, clone string) error {
+			gh := &ghx.Client{Path: ghx.Executable(a.env.getenv), Env: a.childEnv(acceptance.HomeOf(dir))}
+			_, err := gh.Read(ctx, "repo", "clone", repo, clone, "--", "--quiet")
 			return err
 		},
-		Start: func(ctx context.Context, dir, workflow string, params map[string]string) (string, error) {
-			return a.startAcceptanceRun(ctx, bin.Path, home, dir, workflow, params)
+		Start: func(ctx context.Context, home, worktree, workflow string, params map[string]string) (string, error) {
+			return a.startAcceptanceRun(ctx, bin.Path, home, worktree, workflow, params)
 		},
 		Say: func(format string, args ...any) { a.text(format, args...) },
 	}
@@ -150,7 +158,7 @@ func (a *app) acceptanceRun(home string, bin acceptance.Binary, spec *acceptance
 	if err != nil {
 		return nil, err
 	}
-	a.text("acceptance home: %s", rep.Home)
+	a.text("acceptance folder: %s (ProdCaptain home %s)", rep.Dir, rep.Home)
 	for _, t := range rep.Targets {
 		a.text("%s (%s)", t.Repo, t.Clone)
 		for _, rs := range t.Runs {
@@ -178,7 +186,7 @@ func (a *app) acceptanceRun(home string, bin acceptance.Binary, spec *acceptance
 }
 
 // startAcceptanceRun runs `prodcaptain run <workflow> <params> --json` with
-// this binary in the worktree dir, under the acceptance home, and returns
+// this binary in the worktree dir, under the runs' ProdCaptain home, and returns
 // the run's ID: set even when the run's start failed once its folder exists.
 func (a *app) startAcceptanceRun(ctx context.Context, exe, home, dir, workflow string, params map[string]string) (string, error) {
 	args := []string{"run", workflow}
@@ -213,7 +221,7 @@ func (a *app) startAcceptanceRun(ctx context.Context, exe, home, dir, workflow s
 }
 
 // childEnv is the environment of a command acceptance runs: this one's, with
-// PRODCAPTAIN_HOME set to the acceptance home.
+// PRODCAPTAIN_HOME set to the runs' ProdCaptain home, home.
 func (a *app) childEnv(home string) []string {
 	environ := os.Environ
 	if a.env.environ != nil {
@@ -228,12 +236,12 @@ func (a *app) childEnv(home string) []string {
 	return append(env, "PRODCAPTAIN_HOME="+home)
 }
 
-func (a *app) acceptanceVerify(home string, bin acceptance.Binary, spec *acceptance.Spec, specSum string) (any, error) {
+func (a *app) acceptanceVerify(dir string, bin acceptance.Binary, spec *acceptance.Spec, specSum string) (any, error) {
 	checkout, err := profile.Toplevel(a.env.dir)
 	if err != nil {
 		return nil, &Error{Kind: KindAcceptanceRefused, Message: "verify reads the release commit from a checkout of the release repository: run it inside one"}
 	}
-	v := &acceptance.Verifier{Home: home, Binary: bin, Spec: spec, SpecSHA256: specSum, Checkout: checkout}
+	v := &acceptance.Verifier{Dir: dir, Binary: bin, Spec: spec, SpecSHA256: specSum, Checkout: checkout}
 	rep, err := v.Verify()
 	if err != nil {
 		return nil, &Error{Kind: KindAcceptanceRefused, Message: err.Error()}

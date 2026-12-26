@@ -47,7 +47,7 @@ type Spec struct {
 // Target is one repository acceptance runs on, as owner/name.
 type Target struct {
 	Repo string `json:"repo"`
-	// Profile is a profile to import into the acceptance home, with its
+	// Profile is a profile to import into the runs' ProdCaptain home, with its
 	// worktree set to the fresh clone: for a target whose first run does not
 	// make its profile, as J8 and J1b do. Relative to the spec's folder.
 	Profile string `json:"profile,omitempty"`

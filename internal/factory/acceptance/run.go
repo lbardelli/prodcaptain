@@ -50,30 +50,73 @@ func ReleaseBinary(path, version, commit, repo string) (Binary, error) {
 	return Binary{Path: real, SHA256: sum, Version: version, Commit: commit, Repo: repo}, nil
 }
 
-// DefaultHome is the temporary ProdCaptain home acceptance runs under when
-// none is given: one per binary, so run, the operator's answers and verify
-// all find the same one.
-func DefaultHome(tmp string, b Binary) string {
+// An acceptance folder holds ProdCaptain's home for the runs, the fresh clones
+// and the ledger, side by side: a clone is never inside the home, where the
+// check sandbox refuses a worktree (sandbox.ForCheck).
+const (
+	homeDir    = "home"
+	clonesDir  = "clones"
+	LedgerFile = "state.json"
+)
+
+// HomeOf is the ProdCaptain home, PRODCAPTAIN_HOME, of acceptance's runs in the
+// acceptance folder dir.
+func HomeOf(dir string) string { return filepath.Join(dir, homeDir) }
+
+// cloneOf is the fresh clone of target t in the acceptance folder dir.
+func cloneOf(dir string, t Target) string {
+	return filepath.Join(dir, clonesDir, t.Owner(), t.Name())
+}
+
+// DefaultDir is the temporary acceptance folder acceptance uses when none is
+// given: one per binary, so run, the operator's answers and verify all find
+// the same one.
+func DefaultDir(tmp string, b Binary) string {
 	return filepath.Join(tmp, "prodcaptain-acceptance-"+b.SHA256[:12])
 }
 
-// CheckHome refuses an acceptance home that is not a temporary one: a
-// relative path, or the operator's own home or a folder in it.
-func CheckHome(home, own string) error {
-	if !filepath.IsAbs(home) {
-		return fmt.Errorf("the acceptance home %s is not an absolute path", home)
+// CheckDir refuses an acceptance folder that is not a temporary one: a
+// relative path; the operator's own ProdCaptain home, own, or a folder in it or
+// holding it; or a folder in one of the checkouts, such as the release
+// worktree (D14), which the release tool builds and verify reads.
+func CheckDir(dir, own string, checkouts []string) error {
+	if !filepath.IsAbs(dir) {
+		return fmt.Errorf("the acceptance folder %s is not an absolute path", dir)
 	}
-	if own != "" {
-		rel, err := filepath.Rel(filepath.Clean(own), filepath.Clean(home))
-		if err == nil && (rel == "." || filepath.IsLocal(rel)) {
-			return fmt.Errorf("the acceptance home %s is in your ProdCaptain home %s: acceptance runs under a temporary home, never yours", home, own)
+	if own != "" && (within(dir, own) || within(own, dir)) {
+		return fmt.Errorf("the acceptance folder %s and your ProdCaptain home %s overlap: acceptance runs under a temporary home, never yours", dir, own)
+	}
+	for _, c := range checkouts {
+		if c != "" && within(dir, c) {
+			return fmt.Errorf("the acceptance folder %s is in the checkout %s: acceptance runs in fresh clones, never in the release worktree; give a folder outside it with --home", dir, c)
 		}
 	}
 	return nil
 }
 
-// LedgerFile is where acceptance records, in its home, what it has done.
-const LedgerFile = "acceptance/state.json"
+// within reports whether path is parent or a folder in it, once each is
+// resolved through the links of the part of it that exists.
+func within(path, parent string) bool {
+	rel, err := filepath.Rel(resolved(parent), resolved(path))
+	return err == nil && (rel == "." || filepath.IsLocal(rel))
+}
+
+// resolved is p with the links of its longest existing part resolved, so a
+// folder not made yet compares with one that exists, as /var and
+// /private/var do on a Mac.
+func resolved(p string) string {
+	p = filepath.Clean(p)
+	rest := ""
+	for dir := p; ; dir = filepath.Dir(dir) {
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(real, rest)
+		}
+		if filepath.Dir(dir) == dir {
+			return p
+		}
+		rest = filepath.Join(filepath.Base(dir), rest)
+	}
+}
 
 // Ledger is what acceptance has done in its home: by target, the fresh
 // clone, the profile it imported and the run of each spec entry, so running
@@ -96,9 +139,9 @@ type TargetState struct {
 // ErrNoLedger is a home acceptance has not run in.
 var ErrNoLedger = errors.New("acceptance has not run in this home")
 
-// ReadLedger reads home's ledger.
-func ReadLedger(home string) (*Ledger, error) {
-	data, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(LedgerFile))) // #nosec G304 -- the acceptance home
+// ReadLedger reads the ledger of the acceptance folder dir.
+func ReadLedger(dir string) (*Ledger, error) {
+	data, err := os.ReadFile(filepath.Join(dir, LedgerFile)) // #nosec G304 -- the acceptance folder
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrNoLedger
 	}
@@ -113,35 +156,37 @@ func ReadLedger(home string) (*Ledger, error) {
 }
 
 // matches refuses a ledger another binary or another spec wrote.
-func (l *Ledger) matches(b Binary, specSHA256 string, home string) error {
+func (l *Ledger) matches(b Binary, specSHA256 string, dir string) error {
 	switch {
 	case l.BinarySHA256 != b.SHA256:
-		return fmt.Errorf("acceptance in %s ran with another binary (%s), not %s: run it with this one in a new home (--home)", home, short(l.BinarySHA256), short(b.SHA256))
+		return fmt.Errorf("acceptance in %s ran with another binary (%s), not %s: run it with this one in a new folder (--home)", dir, short(l.BinarySHA256), short(b.SHA256))
 	case l.SpecSHA256 != specSHA256:
-		return fmt.Errorf("the spec changed since acceptance started in %s: give the spec it started with, or start again in a new home (--home)", home)
+		return fmt.Errorf("the spec changed since acceptance started in %s: give the spec it started with, or start again in a new folder (--home)", dir)
 	}
 	return nil
 }
 
-func (l *Ledger) write(home string) error {
-	file := filepath.Join(home, filepath.FromSlash(LedgerFile))
+func (l *Ledger) write(dir string) error {
+	file := filepath.Join(dir, LedgerFile)
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return err
 	}
 	return stateio.WriteJSONDurable(file, l)
 }
 
-// Runner is one acceptance run: it starts the spec's runs in its home.
+// Runner is one acceptance run: it starts the spec's runs in its folder.
 type Runner struct {
-	Home       string
+	// Dir is the acceptance folder: the runs' ProdCaptain home, the clones and
+	// the ledger.
+	Dir        string
 	Binary     Binary
 	Spec       *Spec
 	SpecSHA256 string
 	// Clone makes a fresh clone of repo in dir, which does not exist yet.
 	Clone func(ctx context.Context, repo, dir string) error
 	// Start starts a run of workflow with params in the worktree dir, under
-	// Home, and returns its ID. It does not wait.
-	Start func(ctx context.Context, dir, workflow string, params map[string]string) (string, error)
+	// the ProdCaptain home home, and returns its ID. It does not wait.
+	Start func(ctx context.Context, home, dir, workflow string, params map[string]string) (string, error)
 	// Wait waits for each run to end or park; Every is how often it looks.
 	Wait  bool
 	Every time.Duration
@@ -152,6 +197,7 @@ type Runner struct {
 // RunReport is where acceptance stands: each target's runs and what waits
 // for the operator.
 type RunReport struct {
+	Dir     string         `json:"dir"`
 	Home    string         `json:"home"`
 	Targets []TargetReport `json:"targets"`
 	Pending []Pending      `json:"pending"`
@@ -209,14 +255,14 @@ func (r *Runner) Run(ctx context.Context) (*RunReport, error) {
 	if missing := r.Spec.Uncovered(); len(missing) > 0 {
 		return nil, &SpecError{[]string{"no run covers " + strings.Join(missing, ", ") + ": every journey needs a run on some target"}}
 	}
-	ledger, err := ReadLedger(r.Home)
+	ledger, err := ReadLedger(r.Dir)
 	switch {
 	case errors.Is(err, ErrNoLedger):
 		ledger = &Ledger{BinarySHA256: r.Binary.SHA256, SpecSHA256: r.SpecSHA256}
 	case err != nil:
 		return nil, err
 	default:
-		if err := ledger.matches(r.Binary, r.SpecSHA256, r.Home); err != nil {
+		if err := ledger.matches(r.Binary, r.SpecSHA256, r.Dir); err != nil {
 			return nil, err
 		}
 	}
@@ -224,10 +270,10 @@ func (r *Runner) Run(ctx context.Context) (*RunReport, error) {
 		t := r.Spec.Targets[len(ledger.Targets)]
 		ledger.Targets = append(ledger.Targets, TargetState{Repo: t.Repo, Runs: make([]string, len(t.Runs))})
 	}
-	if err := ledger.write(r.Home); err != nil {
+	if err := ledger.write(r.Dir); err != nil {
 		return nil, err
 	}
-	report := &RunReport{Home: r.Home, Targets: []TargetReport{}, Pending: []Pending{}, Done: true}
+	report := &RunReport{Dir: r.Dir, Home: HomeOf(r.Dir), Targets: []TargetReport{}, Pending: []Pending{}, Done: true}
 	for i, t := range r.Spec.Targets {
 		tr, pending, err := r.target(ctx, ledger, i, t)
 		if err != nil {
@@ -248,9 +294,9 @@ func (r *Runner) Run(ctx context.Context) (*RunReport, error) {
 func (r *Runner) target(ctx context.Context, ledger *Ledger, i int, t Target) (TargetReport, *Pending, error) {
 	ts := &ledger.Targets[i]
 	if ts.Clone == "" {
-		dir := filepath.Join(r.Home, "clones", t.Owner(), t.Name())
+		dir := cloneOf(r.Dir, t)
 		if _, err := os.Lstat(dir); err == nil {
-			return TargetReport{}, nil, fmt.Errorf("%s exists, and acceptance did not clone it: remove it, or start again in a new home (--home)", dir)
+			return TargetReport{}, nil, fmt.Errorf("%s exists, and acceptance did not clone it: remove it, or start again in a new folder (--home)", dir)
 		}
 		partial := dir + ".cloning"
 		if err := os.RemoveAll(partial); err != nil {
@@ -267,18 +313,18 @@ func (r *Runner) target(ctx context.Context, ledger *Ledger, i int, t Target) (T
 			return TargetReport{}, nil, err
 		}
 		ts.Clone = dir
-		if err := ledger.write(r.Home); err != nil {
+		if err := ledger.write(r.Dir); err != nil {
 			return TargetReport{}, nil, err
 		}
 	}
 	if t.Profile != "" && ts.Profile == "" {
-		id, err := importProfile(r.Home, t, ts.Clone)
+		id, err := importProfile(HomeOf(r.Dir), t, ts.Clone)
 		if err != nil {
 			return TargetReport{}, nil, err
 		}
 		r.say("imported the profile %s for %s", id, t.Repo)
 		ts.Profile = id
-		if err := ledger.write(r.Home); err != nil {
+		if err := ledger.write(r.Dir); err != nil {
 			return TargetReport{}, nil, err
 		}
 	}
@@ -306,10 +352,10 @@ func (r *Runner) target(ctx context.Context, ledger *Ledger, i int, t Target) (T
 func (r *Runner) advance(ctx context.Context, ledger *Ledger, ts *TargetState, j int, run Run) (runs.Info, error) {
 	if ts.Runs[j] == "" {
 		r.say("starting %s in %s (%s)", run.Workflow, ts.Clone, strings.Join(run.Journeys, ", "))
-		id, err := r.Start(ctx, ts.Clone, run.Workflow, run.Params)
+		id, err := r.Start(ctx, HomeOf(r.Dir), ts.Clone, run.Workflow, run.Params)
 		if id != "" {
 			ts.Runs[j] = id
-			if werr := ledger.write(r.Home); werr != nil {
+			if werr := ledger.write(r.Dir); werr != nil {
 				return runs.Info{}, werr
 			}
 		}
@@ -317,7 +363,7 @@ func (r *Runner) advance(ctx context.Context, ledger *Ledger, ts *TargetState, j
 			return runs.Info{}, fmt.Errorf("start %s: %w", run.Workflow, err)
 		}
 	}
-	dir, err := runs.Find(r.Home, ts.Runs[j])
+	dir, err := runs.Find(HomeOf(r.Dir), ts.Runs[j])
 	if err != nil {
 		return runs.Info{}, err
 	}
@@ -339,7 +385,7 @@ func (r *Runner) advance(ctx context.Context, ledger *Ledger, ts *TargetState, j
 }
 
 // pending is the run info, which holds back its target, with the commands
-// its status allows under the acceptance home.
+// its status allows under the runs' ProdCaptain home.
 func (r *Runner) pending(t Target, run Run, info runs.Info) *Pending {
 	p := &Pending{Repo: t.Repo, RunID: info.ID, Workflow: run.Workflow, Status: info.Status,
 		Expected: run.Expected(), Reason: info.Reason, Next: info.Next, Commands: []string{}}
@@ -351,7 +397,7 @@ func (r *Runner) pending(t Target, run Run, info runs.Info) *Pending {
 			p.Next = info.Park.Next
 		}
 	}
-	prefix := "PRODCAPTAIN_HOME=" + shellQuote(r.Home) + " " + shellQuote(r.Binary.Path) + " "
+	prefix := "PRODCAPTAIN_HOME=" + shellQuote(HomeOf(r.Dir)) + " " + shellQuote(r.Binary.Path) + " "
 	for _, a := range info.Actions {
 		cmd := a + " " + info.ID
 		switch a {

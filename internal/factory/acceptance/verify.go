@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -86,11 +87,11 @@ type Group struct {
 	Outcome *Outcome
 }
 
-// Verifier checks the runs acceptance made in Home against the release
-// build, with the baseline commit read from Checkout, a checkout of the
-// release repository. It only reads.
+// Verifier checks the runs acceptance made in the acceptance folder Dir
+// against the release build, with the baseline commit read from Checkout, a
+// checkout of the release repository. It only reads.
 type Verifier struct {
-	Home       string
+	Dir        string
 	Binary     Binary
 	Spec       *Spec
 	SpecSHA256 string
@@ -109,14 +110,18 @@ type scanFile struct {
 // checkout without the baseline commit. Otherwise it returns the report,
 // whose OK says whether every check passed.
 func (v *Verifier) Verify() (*Report, error) {
-	ledger, err := ReadLedger(v.Home)
+	ledger, err := ReadLedger(v.Dir)
 	if errors.Is(err, ErrNoLedger) {
-		return nil, fmt.Errorf("acceptance has not run in %s: run acceptance run --spec <spec> --wait first", v.Home)
+		return nil, fmt.Errorf("acceptance has not run in %s: run acceptance run --spec <spec> --wait first", v.Dir)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err := ledger.matches(v.Binary, v.SpecSHA256, v.Home); err != nil {
+	if err := ledger.matches(v.Binary, v.SpecSHA256, v.Dir); err != nil {
+		return nil, err
+	}
+	children, err := v.children()
+	if err != nil {
 		return nil, err
 	}
 	baseline, err := v.baseline()
@@ -162,7 +167,21 @@ func (v *Verifier) Verify() (*Report, error) {
 			}
 			v.pins(r.Pins, id, dir, cliRuns)
 			v.skillsDiff(r.SkillsDiff, id, dir, baseline)
-			texts[i] = append(texts[i], v.artifacts(r.Artifacts, id, dir, spec)...)
+			texts[i] = append(texts[i], v.artifacts(r.Artifacts, id, dir, spec.Expected(), spec.Artifacts)...)
+			// The runs that ran within this one, as a milestone run's
+			// children do its delivery, are checked as it is, but for
+			// the workflow and the state the spec gives it alone.
+			for _, child := range descendants(children, id) {
+				cwhere := fmt.Sprintf("%s, within run %s", where, id)
+				tr.Runs = append(tr.Runs, child.ID)
+				r.Binding.check()
+				if !v.bindBuild(r.Binding, cwhere, child.ID, child.Run, ts, projects[i]) {
+					bound = false
+				}
+				v.pins(r.Pins, child.ID, child.Dir, cliRuns)
+				v.skillsDiff(r.SkillsDiff, child.ID, child.Dir, baseline)
+				texts[i] = append(texts[i], v.artifacts(r.Artifacts, child.ID, child.Dir, child.Status, nil)...)
+			}
 			if bound {
 				for _, jn := range spec.Journeys {
 					r.Journeys[jn] = append(r.Journeys[jn], run.ID)
@@ -203,7 +222,7 @@ func (v *Verifier) Verify() (*Report, error) {
 // every binding check passed.
 func (v *Verifier) bind(o *Outcome, where, id string, spec Run, ts TargetState, projects map[string]bool) (string, runs.Run, bool) {
 	before := len(o.Failures)
-	dir, err := runs.Find(v.Home, id)
+	dir, err := runs.Find(HomeOf(v.Dir), id)
 	if err != nil {
 		o.fail("%s: run %s: %v", where, id, err)
 		return "", runs.Run{}, false
@@ -217,12 +236,28 @@ func (v *Verifier) bind(o *Outcome, where, id string, spec Run, ts TargetState, 
 		o.fail("%s: run %s: run.json can't be read: %v", where, id, err)
 		return "", runs.Run{}, false
 	}
+	v.bindBuild(o, where, id, run, ts, projects)
+	if run.Workflow != spec.Workflow {
+		o.fail("%s: run %s is of workflow %q, and the spec expects %q", where, id, run.Workflow, spec.Workflow)
+	}
+	info, err := runs.Status(dir)
+	switch {
+	case err != nil:
+		o.fail("%s: run %s: its status can't be read: %v", where, id, err)
+	case info.Status != spec.Expected():
+		o.fail("%s: run %s is %s, and the spec expects %s", where, id, info.Status, spec.Expected())
+	}
+	return dir, run, len(o.Failures) == before
+}
+
+// bindBuild checks what binds any run of the target to the release: its
+// run.json names it, this release made it, in the target's fresh clone, for
+// the target's one project. It reports whether every check passed.
+func (v *Verifier) bindBuild(o *Outcome, where, id string, run runs.Run, ts TargetState, projects map[string]bool) bool {
+	before := len(o.Failures)
 	o.check()
 	if run.ID != id {
 		o.fail("%s: run %s: run.json names run %q", where, id, run.ID)
-	}
-	if run.Workflow != spec.Workflow {
-		o.fail("%s: run %s is of workflow %q, and the spec expects %q", where, id, run.Workflow, spec.Workflow)
 	}
 	if run.Version != v.Binary.Version || run.Commit != v.Binary.Commit {
 		o.fail("%s: run %s was made by prodcaptain %s at %s, not by this release, %s at %s", where, id, run.Version, short(run.Commit), v.Binary.Version, short(v.Binary.Commit))
@@ -234,14 +269,45 @@ func (v *Verifier) bind(o *Outcome, where, id string, spec Run, ts TargetState, 
 		o.fail("%s: run %s is of project %q, and the target's other runs of %s", where, id, run.Project, strings.Join(slices.Sorted(maps.Keys(projects)), ", "))
 	}
 	projects[run.Project] = true
-	info, err := runs.Status(dir)
-	switch {
-	case err != nil:
-		o.fail("%s: run %s: its status can't be read: %v", where, id, err)
-	case info.Status != spec.Expected():
-		o.fail("%s: run %s is %s, and the spec expects %s", where, id, info.Status, spec.Expected())
+	return len(o.Failures) == before
+}
+
+// children are the runs of the runs' ProdCaptain home that ran within another, by
+// the ID of that run (runs.Run.Within).
+func (v *Verifier) children() (map[string][]runs.Info, error) {
+	all, err := runs.List(HomeOf(v.Dir))
+	if err != nil {
+		return nil, fmt.Errorf("list the acceptance runs: %w", err)
 	}
-	return dir, run, len(o.Failures) == before
+	out := map[string][]runs.Info{}
+	for _, info := range all {
+		if info.Within != "" {
+			out[info.Within] = append(out[info.Within], info)
+		}
+	}
+	for _, list := range out {
+		slices.SortFunc(list, func(a, b runs.Info) int { return strings.Compare(a.ID, b.ID) })
+	}
+	return out, nil
+}
+
+// descendants are the runs that ran within the run id, at any depth.
+func descendants(children map[string][]runs.Info, id string) []runs.Info {
+	var out []runs.Info
+	seen := map[string]bool{id: true}
+	todo := []string{id}
+	for len(todo) > 0 {
+		next := todo[0]
+		todo = todo[1:]
+		for _, c := range children[next] {
+			if !seen[c.ID] {
+				seen[c.ID] = true
+				out = append(out, c)
+				todo = append(todo, c.ID)
+			}
+		}
+	}
+	return out
 }
 
 // pins checks the run's pins and its snapshot's integrity, and records the
@@ -257,6 +323,10 @@ func (v *Verifier) pins(o *Outcome, id, dir string, cliRuns map[string]map[strin
 			if ver == "" {
 				o.fail("run %s: the pinned %s CLI has no version", id, provider)
 				continue
+			}
+			o.check()
+			if want, ok := agentcli.Pins[provider]; !ok || ver != want.Version {
+				o.fail("run %s ran %s %s, not the version this release pins, %s: install it with prodcaptain install-cli %s, or put it first on PATH, then run the run again", id, provider, ver, want.Version, provider)
 			}
 			if cliRuns[provider] == nil {
 				cliRuns[provider] = map[string][]string{}
@@ -305,12 +375,12 @@ func requiredArtifacts(state string) []string {
 // artifacts checks the files the run must leave, refuses a link anywhere in
 // its folder, and returns its files outside the snapshot, which every target
 // shares, for the isolation scan.
-func (v *Verifier) artifacts(o *Outcome, id, dir string, spec Run) []scanFile {
+func (v *Verifier) artifacts(o *Outcome, id, dir, state string, extra []string) []scanFile {
 	required := map[string]bool{}
-	for _, rel := range requiredArtifacts(spec.Expected()) {
+	for _, rel := range requiredArtifacts(state) {
 		required[rel] = true
 	}
-	for _, a := range spec.Artifacts {
+	for _, a := range extra {
 		c, _ := cleanRel(a)
 		required[c] = true
 	}

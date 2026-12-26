@@ -13,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 )
@@ -24,11 +26,11 @@ import (
 const releaseRepo = "rel-owner/release-repo"
 
 // world is a release: a checkout whose commit is the baseline, the binary
-// built from it, and an acceptance home.
+// built from it, and an acceptance folder.
 type world struct {
-	checkout, commit, home string
-	bin                    Binary
-	content                fs.FS
+	checkout, commit, dir string
+	bin                   Binary
+	content               fs.FS
 	// finish sets the state a started run ends in, by its "step" parameter;
 	// completed when it has none.
 	finish map[string]func(t *testing.T, dir string)
@@ -83,7 +85,7 @@ func newWorld(t *testing.T) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &world{checkout: checkout, commit: commit, home: filepath.Join(t.TempDir(), "accept-home"), bin: bin,
+	return &world{checkout: checkout, commit: commit, dir: filepath.Join(t.TempDir(), "accept"), bin: bin,
 		content: os.DirFS(checkout), finish: map[string]func(*testing.T, string){}}
 }
 
@@ -141,7 +143,7 @@ func (w *world) runner(t *testing.T, file string) *Runner {
 	t.Helper()
 	s, sum := w.load(t, file)
 	return &Runner{
-		Home: w.home, Binary: w.bin, Spec: s, SpecSHA256: sum, Wait: true, Every: time.Millisecond,
+		Dir: w.dir, Binary: w.bin, Spec: s, SpecSHA256: sum, Wait: true, Every: time.Millisecond,
 		Clone: func(_ context.Context, repo, dir string) error {
 			w.clones++
 			if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -151,15 +153,12 @@ func (w *world) runner(t *testing.T, file string) *Runner {
 			writeFiles(t, dir, map[string]string{"README.md": repo + "\n"})
 			return nil
 		},
-		Start: func(_ context.Context, dir, workflow string, params map[string]string) (string, error) {
+		Start: func(_ context.Context, home, dir, workflow string, params map[string]string) (string, error) {
 			project := filepath.Base(dir)
-			if p, err := profile.ForWorktree(w.home, dir); err == nil {
+			if p, err := profile.ForWorktree(home, dir); err == nil {
 				project = p.ID
 			}
-			pins := profile.NewPins(profile.Defaults(), []byte(`{"id": "`+project+`"}`))
-			pins.CLIs = map[string]profile.CLIPin{"claude": {Path: "/usr/local/bin/claude", Version: "2.1.400", Source: "path"}}
-			runDir, run, err := runs.Create(runs.Spec{Home: w.home, Content: w.content, Workflow: workflow, Params: params,
-				Project: project, Worktree: dir, Version: w.bin.Version, Commit: w.bin.Commit, Pins: pins})
+			runDir, run, err := runs.Create(w.runSpec(home, project, dir, workflow, params, ""))
 			if err != nil {
 				return "", err
 			}
@@ -172,6 +171,32 @@ func (w *world) runner(t *testing.T, file string) *Runner {
 			return run.ID, nil
 		},
 	}
+}
+
+// runSpec is a run of this release in the worktree dir, under home, pinned
+// at the release's Claude Code; within is the run it runs within, if any.
+func (w *world) runSpec(home, project, dir, workflow string, params map[string]string, within string) runs.Spec {
+	pins := profile.NewPins(profile.Defaults(), []byte(`{"id": "`+project+`"}`))
+	pins.CLIs = map[string]profile.CLIPin{"claude": {Path: "/usr/local/bin/claude", Version: agentcli.PinnedClaudeVersion, Source: "path"}}
+	return runs.Spec{Home: home, Content: w.content, Workflow: workflow, Params: params,
+		Project: project, Worktree: dir, Version: w.bin.Version, Commit: w.bin.Commit, Pins: pins, Within: within}
+}
+
+// child makes a completed run within target i's run j, as a milestone run
+// makes each child, and returns its folder.
+func (w *world) child(t *testing.T, i, j int) string {
+	t.Helper()
+	parent := w.runDir(t, i, j)
+	run, err := runs.ReadRun(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _, err := runs.Create(w.runSpec(HomeOf(w.dir), run.Project, run.Worktree, "accept", map[string]string{"step": "child"}, run.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	complete(t, dir)
+	return dir
 }
 
 func setLifecycle(t *testing.T, dir string, change func(*model.Lifecycle)) {
@@ -213,7 +238,7 @@ func (w *world) run(t *testing.T, file string) *RunReport {
 func (w *world) verify(t *testing.T, file string) *Report {
 	t.Helper()
 	s, sum := w.load(t, file)
-	v := &Verifier{Home: w.home, Binary: w.bin, Spec: s, SpecSHA256: sum, Checkout: w.checkout}
+	v := &Verifier{Dir: w.dir, Binary: w.bin, Spec: s, SpecSHA256: sum, Checkout: w.checkout}
 	rep, err := v.Verify()
 	if err != nil {
 		t.Fatal(err)
@@ -224,11 +249,11 @@ func (w *world) verify(t *testing.T, file string) *Report {
 // runDir is the folder of target i's run j.
 func (w *world) runDir(t *testing.T, i, j int) string {
 	t.Helper()
-	l, err := ReadLedger(w.home)
+	l, err := ReadLedger(w.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, err := runs.Find(w.home, l.Targets[i].Runs[j])
+	dir, err := runs.Find(HomeOf(w.dir), l.Targets[i].Runs[j])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +334,7 @@ func TestSpecRefusesInvalidSpec(t *testing.T) {
 
 // Acceptance runs each target's runs in order. A run that waits for the
 // operator holds back its target's later runs, and is listed with the
-// commands to act on it under the acceptance home; the other targets go on.
+// commands to act on it under the runs' ProdCaptain home; the other targets go on.
 // Once the operator has acted, running acceptance again goes on from the
 // ledger: it clones nothing again and starts no run twice.
 func TestRunStartsRunsInOrderAndGoesOn(t *testing.T) {
@@ -328,7 +353,7 @@ func TestRunStartsRunsInOrderAndGoesOn(t *testing.T) {
 	if p.Repo != "own-a/alpha-proj" || p.Status != "form" || p.Expected != "completed" || p.Reason != "a question waits" || p.Next != "answer it" {
 		t.Errorf("pending: got %+v, want alpha-proj's second run waiting for an answer", p)
 	}
-	wantAnswer := "PRODCAPTAIN_HOME=" + w.home + " " + w.bin.Path + " answer " + filepath.Base(parked) + " -- <answer>"
+	wantAnswer := "PRODCAPTAIN_HOME=" + HomeOf(w.dir) + " " + w.bin.Path + " answer " + filepath.Base(parked) + " -- <answer>"
 	if !slices.Contains(p.Commands, wantAnswer) {
 		t.Errorf("pending commands: got %q, want %q among them", p.Commands, wantAnswer)
 	}
@@ -343,7 +368,7 @@ func TestRunStartsRunsInOrderAndGoesOn(t *testing.T) {
 			}
 		}
 	}
-	if p, err := profile.ForWorktree(w.home, rep.Targets[1].Clone); err != nil || p.ID != "beta-proj" {
+	if p, err := profile.ForWorktree(HomeOf(w.dir), rep.Targets[1].Clone); err != nil || p.ID != "beta-proj" {
 		t.Errorf("beta-proj's profile: got %v, %v; want it imported for its fresh clone", p, err)
 	}
 
@@ -399,7 +424,7 @@ func TestVerifyPasses(t *testing.T) {
 	if !rep.OK {
 		t.Fatalf("verify failed: %v", failures(rep))
 	}
-	if rep.BinarySHA256 != w.bin.SHA256 || rep.Baseline != w.commit || rep.CLIs["claude"] != "2.1.400" {
+	if rep.BinarySHA256 != w.bin.SHA256 || rep.Baseline != w.commit || rep.CLIs["claude"] != agentcli.PinnedClaudeVersion {
 		t.Errorf("report: got binary %s, baseline %s, CLIs %v", rep.BinarySHA256, rep.Baseline, rep.CLIs)
 	}
 	for _, j := range Journeys {
@@ -428,6 +453,37 @@ func TestVerifyPasses(t *testing.T) {
 	}
 }
 
+// A clone is never inside the runs' ProdCaptain home, so the check sandbox
+// accepts each target's fresh clone as a worktree, as a run's checks need.
+func TestRunClonesOutsideTheHome(t *testing.T) {
+	w := newWorld(t)
+	rep := w.run(t, w.fullSpec(t))
+	getenv := func(k string) string {
+		if k == "HOME" {
+			return t.TempDir()
+		}
+		return ""
+	}
+	for _, tr := range rep.Targets {
+		if _, err := sandbox.ForCheck(rep.Home, "p", tr.Clone, false, false, getenv); err != nil {
+			t.Errorf("%s: the check sandbox refuses its clone %s: %v", tr.Repo, tr.Clone, err)
+		}
+	}
+}
+
+// Child runs, as a milestone run makes, are checked with their parent, and
+// clean ones pass: the report lists them under their target.
+func TestVerifyChecksChildRuns(t *testing.T) {
+	w := newWorld(t)
+	file := w.fullSpec(t)
+	w.run(t, file)
+	child := filepath.Base(w.child(t, 0, 2))
+	rep := w.verify(t, file)
+	if !rep.OK || !slices.Contains(rep.Targets[0].Runs, child) {
+		t.Fatalf("a clean child run: got ok %v, failures %v, alpha-proj's runs %v; want a pass listing %s", rep.OK, failures(rep), rep.Targets[0].Runs, child)
+	}
+}
+
 // TestVerifyFailsOnUncoveredJourney: verify fails when a journey has no run
 // that verifies, either because the spec assigns it none or because its only
 // run did not end as expected.
@@ -441,12 +497,12 @@ func TestVerifyFailsOnUncoveredJourney(t *testing.T) {
 	s.Targets[2].Runs[1].Journeys = []string{"J10"}
 	uncovered := w.spec(t, *s)
 	_, sum := w.load(t, uncovered)
-	l, err := ReadLedger(w.home)
+	l, err := ReadLedger(w.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	l.SpecSHA256 = sum // the runs are the same; only the journeys they cover changed
-	if err := l.write(w.home); err != nil {
+	if err := l.write(w.dir); err != nil {
 		t.Fatal(err)
 	}
 	rep := w.verify(t, uncovered)
@@ -456,7 +512,7 @@ func TestVerifyFailsOnUncoveredJourney(t *testing.T) {
 
 	// J11's only run failed.
 	l.SpecSHA256 = w.runner(t, file).SpecSHA256
-	if err := l.write(w.home); err != nil {
+	if err := l.write(w.dir); err != nil {
 		t.Fatal(err)
 	}
 	setLifecycle(t, w.runDir(t, 2, 1), func(l *model.Lifecycle) { l.Status = model.StatusFailed })
@@ -529,6 +585,32 @@ func TestVerifyFindsEachFault(t *testing.T) {
 		"another target's name in a run": {func(t *testing.T, w *world) {
 			writeFiles(t, w.runDir(t, 0, 0), map[string]string{"steps/s/output.json": `{"note": "see own-a/beta-proj"}` + "\n"})
 		}, "isolation", `leak: own-a/beta-proj's "own-a/beta-proj" is in own-a/alpha-proj's run`},
+		"a CLI version the release doesn't pin": {func(t *testing.T, w *world) {
+			for _, ij := range [][2]int{{0, 0}, {0, 1}, {0, 2}, {1, 0}, {2, 0}, {2, 1}} {
+				dir := w.runDir(t, ij[0], ij[1])
+				p, err := profile.ReadPins(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p.CLIs["claude"] = profile.CLIPin{Path: "/opt/claude", Version: "0.0.1-other", Source: "path"}
+				writeJSON(t, filepath.Join(dir, profile.PinsFile), p)
+			}
+		}, "pins", "ran claude 0.0.1-other, not the version this release pins, " + agentcli.PinnedClaudeVersion},
+		"a child run another release made": {func(t *testing.T, w *world) {
+			dir := w.child(t, 0, 2)
+			r, err := runs.ReadRun(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Version = "v0.9.0"
+			writeJSON(t, filepath.Join(dir, runs.RunFile), r)
+		}, "binding", ", within run "},
+		"another target's name in a child run": {func(t *testing.T, w *world) {
+			writeFiles(t, w.child(t, 0, 2), map[string]string{"steps/s/prompt.md": "deliver for own-b/gamma-sandbox\n"})
+		}, "isolation", `"own-b/gamma-sandbox" is in own-a/alpha-proj's run`},
+		"a child run's snapshot changed": {func(t *testing.T, w *world) {
+			writeFiles(t, w.child(t, 1, 0), map[string]string{"snapshot/schemas/sample.json": "[]\n"})
+		}, "pins", "its snapshot differs from its manifest: schemas/sample.json changed"},
 		"another target's identity term in a run": {func(t *testing.T, w *world) {
 			writeFiles(t, w.runDir(t, 1, 0), map[string]string{"driver.log": "line\nGamma-Word here\n"})
 		}, "isolation", `"gamma-word" is in own-a/beta-proj's run`},
@@ -554,7 +636,7 @@ func TestVerifyRefusesWithoutEvidence(t *testing.T) {
 	w := newWorld(t)
 	file := w.fullSpec(t)
 	s, sum := w.load(t, file)
-	v := &Verifier{Home: w.home, Binary: w.bin, Spec: s, SpecSHA256: sum, Checkout: w.checkout}
+	v := &Verifier{Dir: w.dir, Binary: w.bin, Spec: s, SpecSHA256: sum, Checkout: w.checkout}
 	if _, err := v.Verify(); err == nil || !strings.Contains(err.Error(), "acceptance has not run in") {
 		t.Errorf("no ledger: got %v, want a refusal", err)
 	}
@@ -582,19 +664,27 @@ func TestReleaseBinaryRefusesSourceBuild(t *testing.T) {
 	}
 }
 
-// The acceptance home is temporary: never the operator's home or a folder in
-// it, and always absolute.
-func TestCheckHome(t *testing.T) {
+// The acceptance folder is temporary: never the operator's ProdCaptain home, a
+// folder in it or one holding it, never in a checkout such as the release
+// worktree (D14), and always absolute. A folder elsewhere, as --home names it
+// after the refusal, is accepted.
+func TestCheckDir(t *testing.T) {
 	own := "/Users/op/.prodcaptain"
-	for home, ok := range map[string]bool{
-		"/tmp/prodcaptain-acceptance-abc": true,
-		"/Users/op/.prodcaptain-other":    true,
-		own:                            false,
-		own + "/accept":                false,
-		"relative/home":                false,
+	release := t.TempDir()
+	runGit(t, release, "init", "-q")
+	for dir, ok := range map[string]bool{
+		"/tmp/prodcaptain-acceptance-abc":       true,
+		"/Users/op/.prodcaptain-other":          true,
+		own:                                  false,
+		own + "/accept":                      false,
+		"/Users/op":                          false,
+		"relative/dir":                       false,
+		filepath.Join(release, "accept"):     false,
+		filepath.Join(release, "dist", "a"):  false,
+		filepath.Join(t.TempDir(), "accept"): true,
 	} {
-		if err := CheckHome(home, own); (err == nil) != ok {
-			t.Errorf("%s: got %v, want accepted %v", home, err, ok)
+		if err := CheckDir(dir, own, []string{release}); (err == nil) != ok {
+			t.Errorf("%s: got %v, want accepted %v", dir, err, ok)
 		}
 	}
 }
@@ -611,15 +701,15 @@ func writeJSON(t *testing.T, path string, v any) {
 }
 
 // A run at the contracts gate is listed with the approve command bound to
-// the manifest sha256 the gate shows, under the acceptance home.
+// the manifest sha256 the gate shows, under the runs' ProdCaptain home.
 func TestPendingApproveNamesGateSHA256(t *testing.T) {
-	r := &Runner{Home: "/tmp/accept home", Binary: Binary{Path: "/rel/dist/v1.0.0/prodcaptain"}}
+	r := &Runner{Dir: "/tmp/accept dir", Binary: Binary{Path: "/rel/dist/v1.0.0/prodcaptain"}}
 	info := runs.Info{Run: runs.Run{ID: "20261226-1-abc"}, Status: "approval", Actions: []string{runs.ActionApprove, runs.ActionStop},
 		Park: &model.Park{Kind: model.ParkApproval, Reason: "contracts wait", Data: map[string]any{"manifest_sha256": "ab12"}}}
 	p := r.pending(Target{Repo: "o/n"}, Run{Workflow: "accept"}, info)
 	want := []string{
-		"PRODCAPTAIN_HOME='/tmp/accept home' /rel/dist/v1.0.0/prodcaptain approve 20261226-1-abc --sha256 ab12",
-		"PRODCAPTAIN_HOME='/tmp/accept home' /rel/dist/v1.0.0/prodcaptain stop 20261226-1-abc",
+		"PRODCAPTAIN_HOME='/tmp/accept dir/home' /rel/dist/v1.0.0/prodcaptain approve 20261226-1-abc --sha256 ab12",
+		"PRODCAPTAIN_HOME='/tmp/accept dir/home' /rel/dist/v1.0.0/prodcaptain stop 20261226-1-abc",
 	}
 	if !slices.Equal(p.Commands, want) || p.Reason != "contracts wait" || p.Expected != "completed" {
 		t.Fatalf("got %+v, want commands %q", p, want)
