@@ -4,3 +4,4 @@
 # Repository settings, gives:
 #
 #   prodcaptain-release namespaces="git,prodcaptain-release" ssh-ed25519 AAAA... prodcaptain-release
+prodcaptain-release namespaces="git,prodcaptain-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAtbJ3EZCMM8nxWtllm9SkVBvAfIPsiZ1B7aj/kyP9sh prodcaptain-release
