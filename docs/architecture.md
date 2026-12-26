@@ -897,10 +897,10 @@ There are no containers.
 
 ## Repository and package layout
 
-See [ADR-011](adr/ADR-011-repository-layout-and-module-path.md). It is one repository, `lbardelli/ProdCaptain`, with module path `prodcaptain` (D6).
+See [ADR-011](adr/ADR-011-repository-layout-and-module-path.md) and, for the names, [ADR-022](adr/ADR-022-rename-to-prodcaptain.md). It is one repository, `lbardelli/prodcaptain`, with module path `prodcaptain` (D6).
 
 ```text
-ProdCaptain/
+prodcaptain/
 ├── go.mod                  module prodcaptain · go 1.27.0 · toolchain go1.27.5
 ├── embed.go                package prodcaptain: //go:embed skills workflows schemas → Content fs.FS
 ├── cmd/prodcaptain/           main.go → internal/app.Main

@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"prodcaptain/internal/engine/audit"
 	"github.com/google/go-cmp/cmp"
+	"prodcaptain/internal/engine/audit"
 )
 
 func TestWarningStateSafelyDeduplicatesConcurrentOrigins(t *testing.T) {

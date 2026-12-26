@@ -644,7 +644,7 @@ func TestInstallerRootsMustBeProdCaptains(t *testing.T) {
 	for _, root := range []string{"cli", "tmp"} {
 		for name, other := range map[string]func(m *machine) string{
 			"another program's folder": func(m *machine) string { return filepath.Join(m.root, "other-app") },
-			"ProdCaptain's runs/":         func(m *machine) string { return filepath.Join(m.home, "runs") },
+			"ProdCaptain's runs/":      func(m *machine) string { return filepath.Join(m.home, "runs") },
 		} {
 			t.Run(root+" to "+name, func(t *testing.T) {
 				t.Parallel()

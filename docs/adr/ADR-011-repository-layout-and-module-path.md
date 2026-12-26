@@ -19,7 +19,7 @@ supersedes: null
 
 ## Context
 
-Brief open question 5 asks two things: what the module path is, and whether the VS Code extension lives in the same repository. The worktree's `origin` is `lbardelli/ProdCaptain`.
+Brief open question 5 asks two things: what the module path is, and whether the VS Code extension lives in the same repository. The worktree's `origin` is `lbardelli/prodcaptain`.
 
 [Project-shape](../project-shape.md#3-repository-structure-options) compared three options:
 
@@ -31,7 +31,7 @@ OldFactory's leak check searches code for every local profile's repository owner
 
 ## Decision
 
-- **One repository,** `lbardelli/ProdCaptain`: private, base `main`. This closes brief open question 5 (D6).
+- **One repository,** `lbardelli/prodcaptain`: private, base `main`. This closes brief open question 5 (D6).
 - **One Go module,** with module path `prodcaptain` and no host. The binary ships as a signed release and is never fetched with `go get`.
 - **Top-level folders.**
   - `skills/`, `workflows/` and `schemas/` keep OldFactory's paths and are embedded by `embed.go`.
@@ -52,7 +52,7 @@ OldFactory's leak check searches code for every local profile's repository owner
 
 ## Alternatives
 
-- **Two delivery repositories,** `ProdCaptain` and `prodcaptain-vscode`. Rejected: each CLI change that the UI uses takes two PRs, and "accepted at the commit it ships" becomes two commits.
+- **Two delivery repositories,** `prodcaptain` and `prodcaptain-vscode`. Rejected: each CLI change that the UI uses takes two PRs, and "accepted at the commit it ships" becomes two commits.
 - **A separate content repository,** `prodcaptain-skills`. Rejected: `go:embed` can't read another repository, so it needs a vendoring step and a pin, and the native and embedded skills can drift apart.
 
 ## Approval record

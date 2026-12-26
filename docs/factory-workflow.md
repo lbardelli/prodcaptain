@@ -6,7 +6,7 @@ ProdCaptain is built: Stages 1 to 5 are merged, and Stage 6 is in progress. The 
 
 **Every step works the same way:**
 
-1. Open Claude Code in `~/projects/ProdCaptain`.
+1. Open Claude Code in `~/projects/prodcaptain`.
 2. Run the skill.
 3. Answer its questions.
 4. Read what it wrote before moving on.
@@ -25,9 +25,9 @@ These must be signed in:
 - Claude Code (`claude auth status`);
 - Codex (`codex login status`).
 
-The skills take what they need from the OldFactory-format profile `~/.factory/projects/prodcaptain.json`, created before the first build issue ([#2](https://github.com/lbardelli/ProdCaptain/issues/2); D9 in the [Release 1 plan](plans/2026-12-14-prodcaptain-release-1.md); [architecture, Checks](architecture.md#checks)). They find it because its `worktree` is this checkout, so they no longer ask for each value. It gives them:
+The skills take what they need from the OldFactory-format profile `~/.factory/projects/prodcaptain.json`, created before the first build issue ([#2](https://github.com/lbardelli/prodcaptain/issues/2); D9 in the [Release 1 plan](plans/2026-12-14-prodcaptain-release-1.md); [architecture, Checks](architecture.md#checks)). They find it because its `worktree` is this checkout, so they no longer ask for each value. It gives them:
 
-- the repository, `lbardelli/ProdCaptain`, and the base branch, `main`;
+- the repository, `lbardelli/prodcaptain`, and the base branch, `main`;
 - the documents in the table below;
 - the six required checks: `deps`, `go-vet`, `go-test`, `govulncheck`, `leak-check` and `vscode-test`. The secret scan runs as well. The checks need the toolchain in [README, Developer setup](../README.md#developer-setup).
 
