@@ -6,7 +6,7 @@ ProdCaptain is built: Stages 1 to 5 are merged, and Stage 6 is in progress. The 
 
 **Every step works the same way:**
 
-1. Open Claude Code in `~/projects/prodcaptain`.
+1. Open Claude Code in your local checkout of `lbardelli/prodcaptain`.
 2. Run the skill.
 3. Answer its questions.
 4. Read what it wrote before moving on.
