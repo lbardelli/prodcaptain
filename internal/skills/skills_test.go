@@ -2,6 +2,7 @@ package skills
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -241,28 +242,48 @@ func TestLinkFromCheckout(t *testing.T) {
 	noScratch(t, l)
 }
 
-// A --from folder without skills is refused before anything is written.
+// A --from folder without skills, whether it has no skills/ folder or one
+// in which no folder holds a SKILL.md, is refused before anything is
+// written.
 func TestLinkRefusesCheckoutWithoutSkills(t *testing.T) {
 	t.Parallel()
-	l := linker(t)
-	l.From = t.TempDir()
-	_, err := l.Run()
-	var r *Refusal
-	if !errors.As(err, &r) || !strings.Contains(r.Message, "not a folder of skills") {
-		t.Fatalf("got %v, want a refusal", err)
-	}
-	if _, err := os.Stat(filepath.Join(l.Home, "skills")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("a refused link wrote the skills folder (stat: %v)", err)
-	}
-	for _, dir := range l.Targets {
-		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
-			t.Errorf("a refused link wrote into %s", dir)
-		}
+	for name, files := range map[string][]string{
+		"no skills folder":        nil,
+		"skills folder, no skill": {"skills/notes/README.md", "skills/SKILL.md"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := linker(t)
+			l.From = t.TempDir()
+			for _, f := range files {
+				p := filepath.Join(l.From, filepath.FromSlash(f))
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := l.Run()
+			var r *Refusal
+			if !errors.As(err, &r) || !strings.Contains(r.Message, "not a folder of skills") {
+				t.Fatalf("got %v, want a refusal", err)
+			}
+			if _, err := os.Stat(filepath.Join(l.Home, "skills")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a refused link wrote the skills folder (stat: %v)", err)
+			}
+			for _, dir := range l.Targets {
+				if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+					t.Errorf("a refused link wrote into %s", dir)
+				}
+			}
+		})
 	}
 }
 
-// current that is not a link is refused, and left as it is; once moved
-// away, as the refusal says, the link goes through.
+// current that is not a link is refused before anything is written, and
+// left as it is; once moved away, as the refusal says, the link goes
+// through.
 func TestLinkRefusesCurrentThatIsNotALink(t *testing.T) {
 	t.Parallel()
 	l := linker(t)
@@ -270,6 +291,7 @@ func TestLinkRefusesCurrentThatIsNotALink(t *testing.T) {
 	if err := os.MkdirAll(current, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	version := filepath.Join(l.Home, "skills", "v1.0.0")
 	_, err := l.Run()
 	var r *Refusal
 	if !errors.As(err, &r) || !strings.Contains(r.Message, "is not a link") {
@@ -278,8 +300,50 @@ func TestLinkRefusesCurrentThatIsNotALink(t *testing.T) {
 	if info, err := os.Lstat(current); err != nil || !info.IsDir() {
 		t.Errorf("current was changed (%v)", err)
 	}
+	if _, err := os.Lstat(version); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused link extracted %s (lstat: %v)", version, err)
+	}
+	for _, dir := range l.Targets {
+		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+			t.Errorf("the refused link wrote into %s", dir)
+		}
+	}
 	if err := os.Remove(current); err != nil {
 		t.Fatal(err)
 	}
 	run(t, l)
+	if readlink(t, current) != version {
+		t.Errorf("after moving current away, current -> %s, want %s", readlink(t, current), version)
+	}
+}
+
+// When the new folder can't be renamed into place, extract puts the
+// earlier folder back as it was, and leaves no scratch folder.
+func TestExtractKeepsEarlierFolderOnFailedRename(t *testing.T) {
+	t.Parallel()
+	l := linker(t)
+	run(t, l)
+	root := filepath.Join(l.Home, "skills")
+	dir := filepath.Join(root, "v1.0.0")
+	x := filepath.Join(dir, "alpha", "references", "x.md")
+	if err := os.WriteFile(x, []byte("earlier"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	content, err := fs.Sub(content(), "skills")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failNew := func(from, to string) error {
+		if strings.HasPrefix(filepath.Base(from), ".extract-") {
+			return errors.New("rename refused")
+		}
+		return os.Rename(from, to)
+	}
+	if err := extract(content, root, dir, failNew); err == nil || !strings.Contains(err.Error(), "rename refused") {
+		t.Fatalf("extract with a failing rename: %v, want its error", err)
+	}
+	if got := read(t, x); got != "earlier" {
+		t.Errorf("x.md holds %q after the failed extract, want the earlier folder's %q", got, "earlier")
+	}
+	noScratch(t, l)
 }

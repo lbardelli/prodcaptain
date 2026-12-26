@@ -69,6 +69,10 @@ type Linker struct {
 // one into every target. Running it again changes nothing.
 func (l *Linker) Run() (Result, error) {
 	root := filepath.Join(l.Home, "skills")
+	current := filepath.Join(root, "current")
+	if err := checkCurrent(current); err != nil {
+		return Result{}, err
+	}
 	var source string
 	var names []string
 	var err error
@@ -96,11 +100,10 @@ func (l *Linker) Run() (Result, error) {
 			return Result{}, err
 		}
 		source = filepath.Join(root, l.Version)
-		if err := extract(content, root, source); err != nil {
+		if err := extract(content, root, source, os.Rename); err != nil {
 			return Result{}, err
 		}
 	}
-	current := filepath.Join(root, "current")
 	if err := pointAt(root, current, source); err != nil {
 		return Result{}, err
 	}
@@ -145,9 +148,10 @@ func skillNames(fsys fs.FS) ([]string, error) {
 }
 
 // extract writes content into dir, unless dir already holds exactly it. It
-// writes a new folder beside dir and renames it into place, so dir is never
-// left half written.
-func extract(content fs.FS, root, dir string) error {
+// writes a new folder beside dir and renames it into place with rename, so
+// dir is never left half written; when that rename fails, the earlier dir
+// is put back.
+func extract(content fs.FS, root, dir string, rename func(from, to string) error) error {
 	want, err := tree(content)
 	if err != nil {
 		return err
@@ -177,14 +181,18 @@ func extract(content fs.FS, root, dir string) error {
 	if err := os.Chmod(tmp, 0o755); err != nil {
 		return err
 	}
-	if _, err := os.Lstat(dir); err == nil {
-		old := filepath.Join(root, ".old-"+random())
-		if err := os.Rename(dir, old); err != nil {
-			return err
-		}
-		defer os.RemoveAll(old)
+	if _, err := os.Lstat(dir); err != nil {
+		return rename(tmp, dir)
 	}
-	return os.Rename(tmp, dir)
+	old := filepath.Join(root, ".old-"+random())
+	if err := rename(dir, old); err != nil {
+		return err
+	}
+	if err := rename(tmp, dir); err != nil {
+		return errors.Join(err, rename(old, dir))
+	}
+	_ = os.RemoveAll(old) // a folder left behind holds nothing current names
+	return nil
 }
 
 // dirEntry marks a folder in a tree.
@@ -215,10 +223,9 @@ func tree(fsys fs.FS) (map[string]string, error) {
 	return out, err
 }
 
-// pointAt makes current a link to source, replacing an earlier link by
-// rename so current always names a folder. Anything else at current is
-// refused.
-func pointAt(root, current, source string) error {
+// checkCurrent refuses anything at current but a link, before Run writes
+// anything.
+func checkCurrent(current string) error {
 	info, err := os.Lstat(current)
 	switch {
 	case err == nil && info.Mode()&fs.ModeSymlink == 0:
@@ -226,12 +233,17 @@ func pointAt(root, current, source string) error {
 			Message: fmt.Sprintf("%s is not a link", current),
 			Next:    fmt.Sprintf("move %s out of the way, then run prodcaptain skills link again", current),
 		}
-	case err == nil:
-		if to, err := os.Readlink(current); err == nil && to == source {
-			return nil
-		}
-	case !errors.Is(err, fs.ErrNotExist):
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
 		return err
+	}
+	return nil
+}
+
+// pointAt makes current, which checkCurrent has passed, a link to source,
+// replacing an earlier link by rename so current always names a folder.
+func pointAt(root, current, source string) error {
+	if to, err := os.Readlink(current); err == nil && to == source {
+		return nil
 	}
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err
