@@ -594,6 +594,9 @@ func (t *Tool) verifyChecksums(ctx context.Context, dist string) error {
 		"-I", signer, "-n", signer, "-s", filepath.Join(dist, signatureName))
 	cmd.Dir, cmd.Env, cmd.Stdin = t.Dir, t.Env, bytes.NewReader(sums)
 	if out, err := cmd.CombinedOutput(); err != nil {
+		if !update.Rejected(err) {
+			return fmt.Errorf("running %s to check %s: %w", sshKeygen, checksumsName, err)
+		}
 		return refuse(rebuild, "%s is not signed by the release key: %s", checksumsName, oneLine(string(out)))
 	}
 	want := tarballName(tag)

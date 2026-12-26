@@ -383,46 +383,103 @@ func TestUpdateRefusesASourceBuild(t *testing.T) {
 }
 
 // A binary that can't be given a second name is refused with the installed
-// binary unchanged, and the refusal says the earlier .prev is gone. Its next
-// action, clearing the lock, lets the update through.
+// binary unchanged, and the refusal says the earlier .prev is gone exactly
+// when there was one. Its next action, clearing the lock, lets the update
+// through.
 func TestRefusalSaysWhatPlaceChanged(t *testing.T) {
 	t.Parallel()
 	key, allowed := keyPair(t, "release")
-	exe := installed(t, "old")
-	if err := os.WriteFile(exe+".prev", []byte("older"), 0o755); err != nil {
-		t.Fatal(err)
+	files := assets(t, key, "v1.0.0", "new")
+	const removed = "the earlier prodcaptain.prev is removed"
+	for _, hadPrev := range []bool{true, false} {
+		t.Run(fmt.Sprintf("earlier prev %v", hadPrev), func(t *testing.T) {
+			t.Parallel()
+			exe := installed(t, "old")
+			if hadPrev {
+				if err := os.WriteFile(exe+".prev", []byte("older"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A locked file can't be hard-linked; clear the lock before the
+			// folder is removed, whatever the test does.
+			run(t, "/usr/bin/chflags", "uchg", exe)
+			t.Cleanup(func() { _ = exec.Command("/usr/bin/chflags", "nouchg", exe).Run() })
+			stub := ghtest.New(t)
+			stub.On(t, "release download v1.0.0", ghtest.Reply{Files: files})
+			u := updater(stub, allowed, exe)
+
+			_, err := u.Update(context.Background(), "v1.0.0")
+			var r *Refusal
+			if !errors.As(err, &r) {
+				t.Fatalf("got %v, want a refusal", err)
+			}
+			for _, want := range []string{"can't keep " + exe + " as prodcaptain.prev", "the installed binary is unchanged"} {
+				if !strings.Contains(r.Message, want) {
+					t.Errorf("refused with %q, want it to say %q", r.Message, want)
+				}
+			}
+			if got := strings.Contains(r.Message, removed); got != hadPrev {
+				t.Errorf("refused with %q: saying %q is %v, want %v, as there was an earlier prodcaptain.prev: %v", r.Message, removed, got, hadPrev, hadPrev)
+			}
+			if !strings.Contains(r.Next, "chflags nouchg "+exe) {
+				t.Errorf("next action %q doesn't say how to clear the lock", r.Next)
+			}
+			if got := readFile(t, exe); got != "old" {
+				t.Errorf("the installed binary holds %q after the refusal, want %q", got, "old")
+			}
+			if _, err := os.Lstat(exe + ".new"); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("prodcaptain.new is left after the refusal (%v)", err)
+			}
+
+			run(t, "/usr/bin/chflags", "nouchg", exe)
+			res, err := u.Update(context.Background(), "v1.0.0")
+			updated(t, res, err, "v1.0.0", exe, "new", "old")
+		})
 	}
-	// A locked file can't be hard-linked; clear the lock before the folder
-	// is removed, whatever the test does.
-	run(t, "/usr/bin/chflags", "uchg", exe)
-	t.Cleanup(func() { _ = exec.Command("/usr/bin/chflags", "nouchg", exe).Run() })
+}
+
+// A signature check that can't run, or a download that can't be read, is a
+// local failure: never reported as a bad signature or a missing file of the
+// release, and never with the next action that blames the publisher. Once
+// the local problem is gone, the update goes through.
+func TestLocalFailureIsNotTheRelease(t *testing.T) {
+	t.Parallel()
+	key, allowed := keyPair(t, "release")
+	exe := installed(t, "old")
 	stub := ghtest.New(t)
 	stub.On(t, "release download v1.0.0", ghtest.Reply{Files: assets(t, key, "v1.0.0", "new")})
 	u := updater(stub, allowed, exe)
+	u.Keygen = filepath.Join(t.TempDir(), "no-ssh-keygen")
 
 	_, err := u.Update(context.Background(), "v1.0.0")
 	var r *Refusal
-	if !errors.As(err, &r) {
-		t.Fatalf("got %v, want a refusal", err)
+	if err == nil || errors.As(err, &r) {
+		t.Fatalf("ssh-keygen that can't start gave %v (refusal %v), want a local error, not a refusal", err, r != nil)
 	}
-	for _, want := range []string{"can't keep " + exe + " as prodcaptain.prev", "the installed binary is unchanged", "the earlier prodcaptain.prev is removed"} {
-		if !strings.Contains(r.Message, want) {
-			t.Errorf("refused with %q, want it to say %q", r.Message, want)
-		}
-	}
-	if !strings.Contains(r.Next, "chflags nouchg "+exe) {
-		t.Errorf("next action %q doesn't say how to clear the lock", r.Next)
+	if msg := err.Error(); !strings.Contains(msg, "checking the signature of checksums.txt") || strings.Contains(msg, "not signed") {
+		t.Errorf("ssh-keygen that can't start gave %q, want a failure to check the signature, not a bad signature", msg)
 	}
 	if got := readFile(t, exe); got != "old" {
-		t.Errorf("the installed binary holds %q after the refusal, want %q", got, "old")
+		t.Errorf("the installed binary holds %q after the failure, want %q", got, "old")
 	}
-	if _, err := os.Lstat(exe + ".new"); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("prodcaptain.new is left after the refusal (%v)", err)
-	}
-
-	run(t, "/usr/bin/chflags", "nouchg", exe)
+	u.Keygen = ""
 	res, err := u.Update(context.Background(), "v1.0.0")
 	updated(t, res, err, "v1.0.0", exe, "new", "old")
+
+	// A downloaded name that can't be read as a file, against one the
+	// download didn't write.
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, ChecksumsName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err = readAsset(dir, "v1.0.0", ChecksumsName)
+	if err == nil || errors.As(err, &r) || !strings.Contains(err.Error(), "reading the downloaded checksums.txt") {
+		t.Errorf("an unreadable download gave %v, want a local read error, not a refusal", err)
+	}
+	_, err = readAsset(dir, "v1.0.0", SignatureName)
+	if !errors.As(err, &r) || !strings.Contains(r.Message, "has no "+SignatureName) {
+		t.Errorf("a missing download gave %v, want the refusal that the release has no %s", err, SignatureName)
+	}
 }
 
 func TestUpdateRefusesABadTagName(t *testing.T) {

@@ -56,6 +56,14 @@ func ChecksumLine(data []byte, name string) string {
 	return hex.EncodeToString(sum[:]) + "  " + name + "\n"
 }
 
+// Rejected tells whether err is ssh-keygen's: it ran and exited non-zero,
+// as it does for a signature that doesn't verify. Any other error, such as
+// one starting it, is a local failure, never a verdict on the signature.
+func Rejected(err error) bool {
+	var ee *exec.ExitError
+	return errors.As(err, &ee) && ee.ExitCode() > 0
+}
+
 // HasKey tells whether an allowed_signers file has a line that isn't blank or
 // a comment.
 func HasKey(data []byte) bool {
@@ -112,6 +120,8 @@ type Updater struct {
 	// links followed.
 	Executable string
 	GH         *ghx.Client
+	// Keygen is the ssh-keygen that verifies; empty is SSHKeygen.
+	Keygen string
 }
 
 // sourceBuild is what an operator with no release build does instead.
@@ -236,14 +246,7 @@ func (u *Updater) download(ctx context.Context, tag string) ([]byte, error) {
 		return nil, refuse(fmt.Sprintf("check that %s has a release %s (gh release view %s --repo %s), then run prodcaptain update again", u.Repo, tag, tag, u.Repo),
 			"can't download the release %s of %s: %v", tag, u.Repo, err)
 	}
-	read := func(name string) ([]byte, error) {
-		data, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			return nil, refuse(fmt.Sprintf("the release %s is incomplete: tell whoever publishes the releases, or name another release", tag),
-				"the release %s has no %s", tag, name)
-		}
-		return data, nil
-	}
+	read := func(name string) ([]byte, error) { return readAsset(dir, tag, name) }
 	sums, err := read(ChecksumsName)
 	if err != nil {
 		return nil, err
@@ -257,6 +260,9 @@ func (u *Updater) download(ctx context.Context, tag string) ([]byte, error) {
 	}
 	tampered := fmt.Sprintf("install nothing from the release %s: tell whoever publishes the releases, then run prodcaptain update again once it is published again", tag)
 	if err := u.verify(ctx, dir, sums); err != nil {
+		if !Rejected(err) {
+			return nil, fmt.Errorf("checking the signature of %s of the release %s: %w", ChecksumsName, tag, err)
+		}
 		return nil, refuse(tampered, "%s of the release %s is not signed by the release key: %v", ChecksumsName, tag, err)
 	}
 	if string(sums) != ChecksumLine(data, tarball) {
@@ -269,19 +275,38 @@ func (u *Updater) download(ctx context.Context, tag string) ([]byte, error) {
 	return bin, nil
 }
 
+// readAsset is a downloaded file of the release. Only a file the download
+// didn't write is the release's fault; any other read error is local.
+func readAsset(dir, tag, name string) ([]byte, error) {
+	data, err := os.ReadFile(filepath.Join(dir, name))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, refuse(fmt.Sprintf("the release %s is incomplete: tell whoever publishes the releases, or name another release", tag),
+			"the release %s has no %s", tag, name)
+	case err != nil:
+		return nil, fmt.Errorf("reading the downloaded %s of the release %s: %w", name, tag, err)
+	}
+	return data, nil
+}
+
 // verify checks the signature in dir of sums, the bytes it reads, against the
-// embedded allowed_signers.
+// embedded allowed_signers. Only an error for which Rejected is true says
+// the signature doesn't verify; any other is a local failure.
 func (u *Updater) verify(ctx context.Context, dir string, sums []byte) error {
 	allowed := filepath.Join(dir, "allowed_signers")
 	if err := os.WriteFile(allowed, u.AllowedSigners, 0o600); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, SSHKeygen, "-Y", "verify", "-f", allowed, // #nosec G204 -- fixed arguments.
+	keygen := u.Keygen
+	if keygen == "" {
+		keygen = SSHKeygen
+	}
+	cmd := exec.CommandContext(ctx, keygen, "-Y", "verify", "-f", allowed, // #nosec G204 -- ssh-keygen, with fixed arguments.
 		"-I", Signer, "-n", Signer, "-s", filepath.Join(dir, SignatureName))
 	cmd.Stdin = bytes.NewReader(sums)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		if msg := strings.Join(strings.Fields(string(out)), " "); msg != "" {
-			return errors.New(msg)
+		if msg := strings.Join(strings.Fields(string(out)), " "); msg != "" && Rejected(err) {
+			return fmt.Errorf("%s: %w", msg, err)
 		}
 		return err
 	}
