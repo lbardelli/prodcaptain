@@ -110,6 +110,8 @@ const usage = `usage:
   prodcaptain pick issues|prs|milestones [--json]   (the open ones of this checkout's repository, through gh)
   prodcaptain install-cli [claude|codex] [--prune] [--json]   (installs the pinned agent CLIs into ~/.prodcaptain/cli)
   prodcaptain update [<tag>] [--json]   (installs a signed release in place of this binary, by rename, keeping it as prodcaptain.prev; with no tag the latest that is not a pre-release)
+  prodcaptain extension install [--json]   (installs the VS Code extension a release binary carries, with VS Code's code command)
+  prodcaptain skills link [--from <checkout>] [--json]   (extracts the binary's skills, or takes the checkout's, into ~/.prodcaptain/skills and links each into ~/.claude/skills and ${CODEX_HOME:-~/.codex}/skills; leaves other entries untouched)
   prodcaptain account status [<provider> [<n>]] [--json]   (each account's sign-in, as its CLI reports it)
   prodcaptain account add <provider> [--label <label>] [--billing subscription|api] [--json]
   prodcaptain account remove <provider> <n> [--json]
@@ -169,6 +171,9 @@ type env struct {
 	// executable is this binary's path in a terminal spec; empty means
 	// os.Executable.
 	executable string
+	// extension stands in for the VSIX the binary carries; nil means
+	// prodcaptain.VSIX.
+	extension []byte
 }
 
 type app struct {
@@ -302,6 +307,10 @@ func (a *app) dispatch(args []string) (any, error) {
 			return a.installCLI(args[1:])
 		case "update":
 			return a.updateCommand(args[1:])
+		case "extension":
+			return a.extensionCommand(args[1:])
+		case "skills":
+			return a.skillsCommand(args[1:])
 		case "account":
 			return a.account(args[1:])
 		case "internal":

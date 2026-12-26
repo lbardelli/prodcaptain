@@ -150,7 +150,7 @@ func (t tool) find(ctx context.Context, e Env) (string, bool) {
 			return path, true
 		}
 	}
-	return lookPath(t.name, e.Getenv("PATH"))
+	return LookPath(t.name, e.Getenv("PATH"))
 }
 
 // override is the variable that selects an agent CLI in place of every
@@ -237,10 +237,10 @@ func (t tool) check(ctx context.Context, e Env) Result {
 	return res
 }
 
-// lookPath finds an executable file called name in the folders of pathList.
+// LookPath finds an executable file called name in the folders of pathList.
 // It reads the PATH given, not the process's, so a caller's environment
 // decides.
-func lookPath(name, pathList string) (string, bool) {
+func LookPath(name, pathList string) (string, bool) {
 	for _, dir := range filepath.SplitList(pathList) {
 		if dir == "" {
 			continue
