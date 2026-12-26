@@ -41,9 +41,8 @@ import (
 // ldflags set the version, as the release tool does. The measured build
 // differs from the release build (architecture, Release tool) in two ways:
 // the release build also sets the commit and the release repository with -X,
-// variables that don't exist yet (the commit comes from Go's build info), and
-// it builds with -tags release, which will embed the VSIX and has no files
-// yet. A release binary will therefore be larger than the one measured.
+// and it builds with -tags release, which will embed the VSIX and has no
+// files yet. A release binary will therefore be larger than the one measured.
 const ldflags = "-X prodcaptain/internal/app.version=v0.0.0-startcost"
 
 func main() {
