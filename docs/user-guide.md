@@ -100,6 +100,30 @@ What it does:
 - **Terminals.** A sign-in opens a terminal that runs `prodcaptain` itself, as the command's result describes. VS Code doesn't reopen these terminals with the window. When one closes, the extension reads the run again. An interactive step never opens one: its questions show in the box (see [Working with an agent in the box](#working-with-an-agent-in-the-box)).
 - **The output.** The **ProdCaptain** output channel logs each command the extension ran and each refusal.
 
+## Updating a release build
+
+A `prodcaptain` built by the release tool updates itself from the releases of the repository it was built for:
+
+```sh
+prodcaptain update           # the latest release that is not a pre-release
+prodcaptain update v1.2.0    # a release you name
+```
+
+It downloads the release with `gh`, so `gh` must be signed in to an account that can read that repository. Before it changes anything, it checks two things:
+
+- `checksums.txt` is signed by the release key built into the binary, checked with `/usr/bin/ssh-keygen`;
+- the tarball has exactly the sha256 that `checksums.txt` gives for it, under its own tag's name.
+
+When either check fails, `update` refuses, with the kind `update_refused`, and changes nothing: tell whoever publishes the releases, and run `update` again once the release is right. When the release is the one already running, it does nothing.
+
+It never writes over the binary that is running. It writes the new one beside it as `prodcaptain.new`, keeps the current one as `prodcaptain.prev`, and renames the new one into place. When `prodcaptain` on your `PATH` is a link, it replaces the file the link points to. A run whose driver started before the update keeps the old binary, and its next driver start uses the new one. With `--json`, the result gives the `tag`, the `status` (`updated` or `already_current`), the `path` and the `previous` binary.
+
+- **Interrupted:** run `prodcaptain update` again. It replaces any `prodcaptain.new` and `prodcaptain.prev` left behind.
+- **Roll back:** `mv ~/.local/bin/prodcaptain.prev ~/.local/bin/prodcaptain`, or `prodcaptain update <the earlier tag>`.
+- **A test release** (`vX.Y.Z-test.N`) is installed only when you name it.
+
+A source build has no release repository and no release key: `update` refuses it, and you update by pulling the checkout and building again, as above.
+
 ## Setting up for the first time
 
 Do these steps once, in order, in your own terminal. You need a GitHub account, a Claude subscription and a ChatGPT plan that includes Codex.
@@ -1275,7 +1299,7 @@ When a command refuses, it says what to do next. It writes nothing outside `dist
 
 ## What this build doesn't do yet
 
-- Run release acceptance, so `go run ./tools/release publish` can publish a test tag only. Nor does it embed the extension in the release binary, or update itself.
+- Run release acceptance, so `go run ./tools/release publish` can publish a test tag only. Nor does it embed the extension in the release binary.
 - Run your profile's checks after `run-skill`.
 - Resume by itself when a quota resets, except a child of a milestone run (see [Delivering a milestone](#delivering-a-milestone)).
 - Qualify Claude Code or Codex for several accounts: until a pinned version is, runs use account 1 only, and never switch.

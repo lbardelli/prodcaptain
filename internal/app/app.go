@@ -109,6 +109,7 @@ const usage = `usage:
   prodcaptain contracts [--for=<run>] [--json]   (the contract documents and ADRs of this checkout's project, each with its approval state and the open issues citing it; --for: a blocked run of a project whose contracts these are, whose review then leads)
   prodcaptain pick issues|prs|milestones [--json]   (the open ones of this checkout's repository, through gh)
   prodcaptain install-cli [claude|codex] [--prune] [--json]   (installs the pinned agent CLIs into ~/.prodcaptain/cli)
+  prodcaptain update [<tag>] [--json]   (installs a signed release in place of this binary, by rename, keeping it as prodcaptain.prev; with no tag the latest that is not a pre-release)
   prodcaptain account status [<provider> [<n>]] [--json]   (each account's sign-in, as its CLI reports it)
   prodcaptain account add <provider> [--label <label>] [--billing subscription|api] [--json]
   prodcaptain account remove <provider> <n> [--json]
@@ -299,6 +300,8 @@ func (a *app) dispatch(args []string) (any, error) {
 			return a.auditTestsCommand(args[1:])
 		case "install-cli":
 			return a.installCLI(args[1:])
+		case "update":
+			return a.updateCommand(args[1:])
 		case "account":
 			return a.account(args[1:])
 		case "internal":
