@@ -1252,7 +1252,7 @@ The release tool runs from the checkout, which needs its profile (see [Importing
    It does these things in order:
 
    - It checks the tag and the tree.
-   - It runs every check of the profile, outside the check sandbox, then the secret scan on the tag's tree. A required check that fails stops it, and so does a check that changes the tree: what a check writes belongs in an ignored folder.
+   - It runs every check of the profile, outside the check sandbox, then the secret scan on the tag's tree. A profile with no required check stops it, as a missing check is never a pass. A required check that fails stops it, and so does a check that changes the tree: what a check writes belongs in an ignored folder.
    - It builds the VSIX, then the binary, with `CGO_ENABLED=0`, `-trimpath` and `-tags release`. `-ldflags -X` sets the version, the commit and the release repository.
    - It writes `dist/vX.Y.Z/`, which holds the binary `prodcaptain`, the tarball `prodcaptain-vX.Y.Z-darwin-arm64.tar.gz` that holds it, and `checksums.txt`. It then signs `checksums.txt` into `checksums.txt.sig`, and asks for the key's passphrase.
 

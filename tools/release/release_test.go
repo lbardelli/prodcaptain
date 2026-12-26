@@ -634,26 +634,68 @@ func TestBuildRefusesFailedCheck(t *testing.T) {
 }
 
 // A check that changes the tree stops build: what it changed would be built
-// into the release.
+// into the release. Following the next action clears the refusal, whatever
+// the check left: changed, staged or new files, or HEAD moved off the tag.
 func TestBuildRefusesCheckThatChangesTree(t *testing.T) {
 	t.Parallel()
-	dir, tl := buildable(t, releaseTag, `{"id": "gen", "command": "echo generated >> README.md", "required": true, "timeout_s": 60}`)
-	r := refusal(t, tl.Build(context.Background(), releaseTag), "a check changed the tree: the tree is not clean")
-	noDist(t, dir, releaseTag)
+	for _, c := range []struct{ name, command string }{
+		{"changed file", "echo generated >> README.md"},
+		{"staged file", "echo generated >> README.md && git add README.md"},
+		{"new file", "echo generated > generated.txt"},
+		{"moved HEAD", "git commit -q --allow-empty -m moved"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			check, err := json.Marshal(c.command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir, tl := buildable(t, releaseTag, `{"id": "gen", "command": `+string(check)+`, "required": true, "timeout_s": 60}`)
+			r := refusal(t, tl.Build(context.Background(), releaseTag), "a check changed the tree: ")
+			noDist(t, dir, releaseTag)
 
-	// The next action: the check writes in an ignored folder, and the tree
-	// is restored.
-	for _, step := range []string{"git restore .", "git switch --detach " + releaseTag} {
-		if !strings.Contains(r.Next, step) {
-			t.Fatalf("next is %q, want it to say %q: a check may change the files or move HEAD", r.Next, step)
-		}
+			// The next action: the check writes in an ignored folder, and
+			// the tree and HEAD go back to the tag's.
+			for _, step := range []string{"git switch --detach --discard-changes " + releaseTag, "git clean -fd"} {
+				if !strings.Contains(r.Next, step) {
+					t.Fatalf("next is %q, want it to say %q", r.Next, step)
+				}
+			}
+			home := profileHome(t, dir, `{"id": "gen", "command": "mkdir -p dist && echo generated > dist/generated.txt", "required": true, "timeout_s": 60}`)
+			tl.Env = append(tl.Env, "PRODCAPTAIN_HOME="+home)
+			gittest.Git(t, dir, "switch", "-q", "--detach", "--discard-changes", releaseTag)
+			gittest.Git(t, dir, "clean", "-q", "-fd")
+			if err := tl.Build(context.Background(), releaseTag); err != nil {
+				t.Fatalf("build after the next action: %v", err)
+			}
+		})
 	}
-	home := profileHome(t, dir, `{"id": "gen", "command": "mkdir -p dist && echo generated > dist/generated.txt", "required": true, "timeout_s": 60}`)
-	tl.Env = append(tl.Env, "PRODCAPTAIN_HOME="+home)
-	gittest.Git(t, dir, "restore", ".")
-	gittest.Git(t, dir, "switch", "-q", "--detach", releaseTag)
-	if err := tl.Build(context.Background(), releaseTag); err != nil {
-		t.Fatalf("build after the fix: %v", err)
+}
+
+// A profile with no required check refuses build before any check runs: a
+// missing check is never a pass.
+func TestBuildRefusesWithoutRequiredCheck(t *testing.T) {
+	t.Parallel()
+	for name, checks := range map[string][]string{
+		"no check":       nil,
+		"optional check": {`{"id": "lint", "command": "true", "required": false, "timeout_s": 60}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir, tl := buildable(t, releaseTag, checks...)
+			r := refusal(t, tl.Build(context.Background(), releaseTag), "no check is required")
+			noDist(t, dir, releaseTag)
+
+			// The next action: add a required check.
+			if !strings.Contains(r.Next, "prodcaptain profile add-check") {
+				t.Fatalf("next is %q, want it to add a check", r.Next)
+			}
+			home := profileHome(t, dir, append(checks, `{"id": "unit", "command": "true", "required": true, "timeout_s": 60}`)...)
+			tl.Env = append(tl.Env, "PRODCAPTAIN_HOME="+home)
+			if err := tl.Build(context.Background(), releaseTag); err != nil {
+				t.Fatalf("build with a required check: %v", err)
+			}
+		})
 	}
 }
 
@@ -661,7 +703,7 @@ func TestBuildRefusesCheckThatChangesTree(t *testing.T) {
 // the tarball and the signature made with ssh-keygen.
 func TestBuildThenPublish(t *testing.T) {
 	t.Parallel()
-	dir, tl := buildable(t, testTag)
+	dir, tl := buildable(t, testTag, `{"id": "unit", "command": "true", "required": true, "timeout_s": 60}`)
 	if err := tl.Build(context.Background(), testTag); err != nil {
 		t.Fatalf("build %s: %v", testTag, err)
 	}

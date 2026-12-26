@@ -160,7 +160,7 @@ func (t *Tool) Build(ctx context.Context, name string) error {
 		var r *Refusal
 		if errors.As(err, &r) {
 			r.Message = "a check changed the tree: " + r.Message
-			r.Next = "make the checks leave the tree as they found it, with what they write in ignored folders: in the profile's commands, or on main under a new tag; then restore the tree (git restore . and git clean -fd), go back to the tag (git switch --detach " + tag.Name + ") and run build again"
+			r.Next = "make the checks leave the tree as they found it, with what they write in ignored folders: in the profile's commands, or on main under a new tag; then go back to the tag with its committed files (git switch --detach --discard-changes " + tag.Name + ", then git clean -fd) and run build again"
 		}
 		return err
 	}
@@ -421,6 +421,16 @@ func (t *Tool) project() (string, []profile.Check, error) {
 // the secret scan on the tag's tree. A required check that fails, or a scan
 // that finds anything or fails, refuses the build.
 func (t *Tool) runChecks(ctx context.Context, checks []profile.Check, commit string) error {
+	required := 0
+	for _, c := range checks {
+		if c.Required {
+			required++
+		}
+	}
+	if required == 0 {
+		return refuse("add one with prodcaptain profile add-check <id> --command=<command>, or mark one required in the profile, then run build again",
+			"no check is required in the profile, and a missing check is never a pass")
+	}
 	fix := "fix it on main, then tag a new version"
 	for _, c := range checks {
 		if c.NotApplicableReason != nil {
