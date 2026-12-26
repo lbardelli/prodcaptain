@@ -23,6 +23,7 @@ var commands = map[string][]string{
 	"pick":        {"issues", "prs", "milestones"},
 	"text-file":   nil,
 	"install-cli": nil,
+	"update":      nil,
 	"account":     {"status", "add", "remove", "login", "order"},
 	"profile":     {"import", "show", "add-check"},
 	"config":      {"get", "set"},

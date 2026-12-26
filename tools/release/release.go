@@ -16,7 +16,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -26,20 +25,22 @@ import (
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/profile"
+	"prodcaptain/internal/update"
 )
 
 // The release key's names and the files a release is made of (ADR-010).
 const (
 	// signer is the principal of the release key in allowed_signers, and the
-	// namespace checksums.txt is signed in.
-	signer = "prodcaptain-release"
+	// namespace checksums.txt is signed in. These names are prodcaptain update's,
+	// which verifies what build makes.
+	signer = update.Signer
 	// allowedSigners holds the release key's public half: the key every tag
 	// and checksums.txt must verify against.
 	allowedSigners = "release/allowed_signers"
-	sshKeygen      = "/usr/bin/ssh-keygen"
-	binaryName     = "prodcaptain"
-	checksumsName  = "checksums.txt"
-	signatureName  = checksumsName + ".sig"
+	sshKeygen      = update.SSHKeygen
+	binaryName     = update.BinaryName
+	checksumsName  = update.ChecksumsName
+	signatureName  = update.SignatureName
 	reportName     = "acceptance-report.json"
 	// baseBranch is the branch a release tag must be at, on origin.
 	baseBranch = "main"
@@ -53,7 +54,7 @@ const (
 )
 
 // tagRe is a release tag, vX.Y.Z, or a test tag, vX.Y.Z-test.N.
-var tagRe = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-test\.[1-9][0-9]*)?$`)
+var tagRe = update.TagPattern
 
 // Tag is a tag the tool builds or publishes.
 type Tag struct {
@@ -73,7 +74,7 @@ func parseTag(s string) (Tag, error) {
 }
 
 // tarballName is the release's archive, which holds the binary.
-func tarballName(tag string) string { return "prodcaptain-" + tag + "-darwin-arm64.tar.gz" }
+func tarballName(tag string) string { return update.TarballName(tag) }
 
 // Refusal is a command that stops before it is done. Next is what the operator
 // does about it.
@@ -344,14 +345,7 @@ func (t *Tool) signedTag(ctx context.Context, tag string) (string, error) {
 
 // hasKey tells whether an allowed_signers file has a line that isn't blank or
 // a comment.
-func hasKey(data []byte) bool {
-	for _, line := range strings.Split(string(data), "\n") {
-		if s := strings.TrimSpace(line); s != "" && !strings.HasPrefix(s, "#") {
-			return true
-		}
-	}
-	return false
-}
+func hasKey(data []byte) bool { return update.HasKey(data) }
 
 // remoteRef is the commit origin has at ref, "" when origin has no such ref.
 func (t *Tool) remoteRef(ctx context.Context, ref string) (string, error) {
@@ -585,10 +579,7 @@ func binaryOf(path string) ([]byte, error) {
 	return bin, nil
 }
 
-func checksumLine(data []byte, name string) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]) + "  " + name + "\n"
-}
+func checksumLine(data []byte, name string) string { return update.ChecksumLine(data, name) }
 
 // verifyChecksums checks the signature of dist's checksums.txt against
 // release/allowed_signers, and that it names the tarball's exact bytes.

@@ -1,0 +1,380 @@
+package update
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"prodcaptain/internal/ghx"
+	"prodcaptain/internal/ghx/ghtest"
+)
+
+// The tests sign with real ed25519 keys made by ssh-keygen, verify with
+// /usr/bin/ssh-keygen, and download through the recording gh stub.
+
+const repo = "example/product"
+
+// keyPair makes an ed25519 key with no passphrase, and returns its private
+// half's path and its allowed_signers line.
+func keyPair(t *testing.T, name string) (key, allowed string) {
+	t.Helper()
+	key = filepath.Join(t.TempDir(), name)
+	run(t, SSHKeygen, "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", key)
+	pub, err := os.ReadFile(key + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key, fmt.Sprintf("%s namespaces=\"git,%s\" %s\n", Signer, Signer, strings.TrimSpace(string(pub)))
+}
+
+func run(t *testing.T, name string, args ...string) {
+	t.Helper()
+	if out, err := exec.Command(name, args...).CombinedOutput(); err != nil {
+		t.Fatalf("%s %v: %v\n%s", name, args, err, out)
+	}
+}
+
+// tarball is a release tarball that holds bin as prodcaptain.
+func tarball(t *testing.T, bin string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(zw)
+	if err := tw.WriteHeader(&tar.Header{Name: BinaryName, Mode: 0o755, Size: int64(len(bin)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(tw, bin); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.String()
+}
+
+// sign is the signature of data by key, as tools/release makes it.
+func sign(t *testing.T, key, data string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), ChecksumsName)
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(t, SSHKeygen, "-Y", "sign", "-n", Signer, "-f", key, path)
+	sig, err := os.ReadFile(path + ".sig")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(sig)
+}
+
+// assets are a release's files for tag, holding bin, signed by key.
+func assets(t *testing.T, key, tag, bin string) map[string]string {
+	t.Helper()
+	tb := tarball(t, bin)
+	sums := ChecksumLine([]byte(tb), TarballName(tag))
+	return map[string]string{TarballName(tag): tb, ChecksumsName: sums, SignatureName: sign(t, key, sums)}
+}
+
+// installed is a binary at a path of t's own, holding text.
+func installed(t *testing.T, text string) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(dir, "prodcaptain")
+	if err := os.WriteFile(exe, []byte(text), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return exe
+}
+
+func updater(stub *ghtest.Stub, allowed, exe string) *Updater {
+	return &Updater{
+		Repo: repo, Version: "v0.9.0", AllowedSigners: []byte(allowed), Executable: exe,
+		GH: &ghx.Client{Path: stub.Path},
+	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// refused checks that err is a refusal that says want and names a next
+// action, and that the installed binary is untouched, with nothing beside it.
+func refused(t *testing.T, err error, want, exe, text string) {
+	t.Helper()
+	var r *Refusal
+	if !errors.As(err, &r) {
+		t.Fatalf("got %v, want a refusal that says %q", err, want)
+	}
+	if !strings.Contains(r.Message, want) {
+		t.Errorf("refused with %q, want it to say %q", r.Message, want)
+	}
+	if r.Next == "" {
+		t.Errorf("the refusal %q has no next action", r.Message)
+	}
+	if got := readFile(t, exe); got != text {
+		t.Errorf("the installed binary holds %q after a refusal, want %q", got, text)
+	}
+	for _, p := range []string{exe + ".new", exe + ".prev"} {
+		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s exists after a refusal (%v)", filepath.Base(p), err)
+		}
+	}
+}
+
+// updated checks that the update installed tag's bin in place of old.
+func updated(t *testing.T, res Result, err error, tag, exe, bin, old string) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("update %s: %v", tag, err)
+	}
+	if res.Status != Updated || res.Tag != tag || res.Path != exe || res.Prev != exe+".prev" {
+		t.Errorf("update gave %+v, want %s updated at %s with %s.prev", res, tag, exe, exe)
+	}
+	if got := readFile(t, exe); got != bin {
+		t.Errorf("the installed binary holds %q, want %q", got, bin)
+	}
+	if got := readFile(t, exe+".prev"); got != old {
+		t.Errorf("prodcaptain.prev holds %q, want the replaced %q", got, old)
+	}
+}
+
+func TestRefusesTamperedTarball(t *testing.T) {
+	t.Parallel()
+	key, allowed := keyPair(t, "release")
+	exe := installed(t, "old")
+	good := assets(t, key, "v1.0.0", "new")
+	bad := map[string]string{}
+	for k, v := range good {
+		bad[k] = v
+	}
+	bad[TarballName("v1.0.0")] = tarball(t, "evil")
+	stub := ghtest.New(t)
+	stub.Once(t, "release download v1.0.0", ghtest.Reply{Files: bad})
+	stub.On(t, "release download v1.0.0", ghtest.Reply{Files: good})
+	u := updater(stub, allowed, exe)
+
+	_, err := u.Update(context.Background(), "v1.0.0")
+	refused(t, err, "doesn't name the bytes of "+TarballName("v1.0.0"), exe, "old")
+
+	// The next action: run update again once the release is right.
+	res, err := u.Update(context.Background(), "v1.0.0")
+	updated(t, res, err, "v1.0.0", exe, "new", "old")
+}
+
+func TestRefusesTamperedSignature(t *testing.T) {
+	t.Parallel()
+	key, allowed := keyPair(t, "release")
+	other, _ := keyPair(t, "other")
+	good := assets(t, key, "v1.0.0", "new")
+	evil := tarball(t, "evil")
+	evilSums := ChecksumLine([]byte(evil), TarballName("v1.0.0"))
+	cases := map[string]map[string]string{
+		// checksums.txt names other bytes, under the release's signature.
+		"checksums changed": {TarballName("v1.0.0"): evil, ChecksumsName: evilSums, SignatureName: good[SignatureName]},
+		// Everything signed, by a key that isn't the release key.
+		"another key": assets(t, other, "v1.0.0", "evil"),
+		// A signature that isn't one.
+		"garbled signature": {TarballName("v1.0.0"): good[TarballName("v1.0.0")], ChecksumsName: good[ChecksumsName],
+			SignatureName: strings.Replace(good[SignatureName], "SIGNATURE", "SIGNATUR3", 1)},
+	}
+	for name, files := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			exe := installed(t, "old")
+			stub := ghtest.New(t)
+			stub.Once(t, "release download v1.0.0", ghtest.Reply{Files: files})
+			stub.On(t, "release download v1.0.0", ghtest.Reply{Files: good})
+			u := updater(stub, allowed, exe)
+
+			_, err := u.Update(context.Background(), "v1.0.0")
+			refused(t, err, "is not signed by the release key", exe, "old")
+
+			res, err := u.Update(context.Background(), "v1.0.0")
+			updated(t, res, err, "v1.0.0", exe, "new", "old")
+		})
+	}
+}
+
+func TestRefusesSignedAssetsOfAnotherTag(t *testing.T) {
+	t.Parallel()
+	key, allowed := keyPair(t, "release")
+	exe := installed(t, "old")
+	// v1.0.0's own signed files, offered as v1.1.0's: checksums.txt names
+	// v1.0.0's tarball, so v1.1.0 can't be replaced by an older release.
+	older := assets(t, key, "v1.0.0", "older")
+	files := map[string]string{TarballName("v1.1.0"): older[TarballName("v1.0.0")], ChecksumsName: older[ChecksumsName], SignatureName: older[SignatureName]}
+	stub := ghtest.New(t)
+	stub.On(t, "release download v1.1.0", ghtest.Reply{Files: files})
+
+	_, err := updater(stub, allowed, exe).Update(context.Background(), "v1.1.0")
+	refused(t, err, "doesn't name the bytes", exe, "old")
+}
+
+func TestRenameNeverOverwrites(t *testing.T) {
+	t.Parallel()
+	key, allowed := keyPair(t, "release")
+	exe := installed(t, "old")
+	before, err := os.Stat(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The running binary, as a driver started before the update holds it.
+	running, err := os.Open(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer running.Close()
+	// What an interrupted earlier update leaves: a .new and a .prev.
+	for _, p := range []string{exe + ".new", exe + ".prev"} {
+		if err := os.WriteFile(p, []byte("stale"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The operator runs prodcaptain through a link to the binary.
+	link := filepath.Join(filepath.Dir(exe), "link")
+	if err := os.Symlink(exe, link); err != nil {
+		t.Fatal(err)
+	}
+	stub := ghtest.New(t)
+	stub.On(t, "release download v1.0.0", ghtest.Reply{Files: assets(t, key, "v1.0.0", "new")})
+
+	res, err := updater(stub, allowed, link).Update(context.Background(), "v1.0.0")
+	updated(t, res, err, "v1.0.0", exe, "new", "old")
+
+	if got, err := io.ReadAll(running); err != nil || string(got) != "old" {
+		t.Errorf("the running binary's file reads %q (%v) after the update, want %q: it was written in place", got, err, "old")
+	}
+	prev, err := os.Stat(exe + ".prev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, prev) {
+		t.Error("prodcaptain.prev is not the file that was running")
+	}
+	now, err := os.Stat(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(before, now) {
+		t.Error("the update wrote into the running binary's file instead of renaming a new one into place")
+	}
+	if _, err := os.Lstat(exe + ".new"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("prodcaptain.new is left after the update (%v)", err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the link to the binary was replaced (%v): the update must replace the file it points to", err)
+	}
+	if fi := now.Mode().Perm(); fi&0o111 == 0 {
+		t.Errorf("the new binary is not executable: %v", fi)
+	}
+}
+
+func TestUpdateSkipsPrereleaseUnlessNamed(t *testing.T) {
+	t.Parallel()
+	key, allowed := keyPair(t, "release")
+	exe := installed(t, "old")
+	stub := ghtest.New(t)
+	stub.On(t, "release list --repo "+repo, ghtest.Reply{Stdout: `[
+		{"tagName": "v1.2.0-test.1", "isDraft": false, "isPrerelease": true},
+		{"tagName": "v1.1.0", "isDraft": true, "isPrerelease": false},
+		{"tagName": "v1.0.1-test.1", "isDraft": false, "isPrerelease": false},
+		{"tagName": "v0.10.0", "isDraft": false, "isPrerelease": false},
+		{"tagName": "v1.0.0", "isDraft": false, "isPrerelease": false},
+		{"tagName": "v1.0.0-rc1", "isDraft": false, "isPrerelease": false}
+	]`})
+	stub.On(t, "release download v1.0.0", ghtest.Reply{Files: assets(t, key, "v1.0.0", "release")})
+	stub.On(t, "release download v1.2.0-test.1", ghtest.Reply{Files: assets(t, key, "v1.2.0-test.1", "test")})
+	u := updater(stub, allowed, exe)
+
+	res, err := u.Update(context.Background(), "")
+	updated(t, res, err, "v1.0.0", exe, "release", "old")
+
+	res, err = u.Update(context.Background(), "v1.2.0-test.1")
+	updated(t, res, err, "v1.2.0-test.1", exe, "test", "release")
+
+	var downloads []string
+	for _, c := range stub.Calls(t) {
+		if len(c.Args) > 2 && c.Args[0] == "release" && c.Args[1] == "download" {
+			downloads = append(downloads, c.Args[2])
+		}
+	}
+	if strings.Join(downloads, " ") != "v1.0.0 v1.2.0-test.1" {
+		t.Errorf("downloaded %v, want v1.0.0 with no tag, then the named test tag", downloads)
+	}
+}
+
+func TestUpdateRefusesWithNoReleaseToInstall(t *testing.T) {
+	t.Parallel()
+	_, allowed := keyPair(t, "release")
+	exe := installed(t, "old")
+	stub := ghtest.New(t)
+	stub.On(t, "release list --repo "+repo, ghtest.Reply{Stdout: `[{"tagName": "v1.2.0-test.1", "isDraft": false, "isPrerelease": true}]`})
+
+	_, err := updater(stub, allowed, exe).Update(context.Background(), "")
+	refused(t, err, "has no release that is not a pre-release", exe, "old")
+}
+
+func TestUpdateLeavesTheCurrentReleaseAlone(t *testing.T) {
+	t.Parallel()
+	_, allowed := keyPair(t, "release")
+	exe := installed(t, "old")
+	stub := ghtest.New(t)
+	u := updater(stub, allowed, exe)
+	u.Version = "v1.0.0"
+
+	res, err := u.Update(context.Background(), "v1.0.0")
+	if err != nil || res.Status != AlreadyCurrent {
+		t.Fatalf("update to the running version gave %+v, %v; want %s", res, err, AlreadyCurrent)
+	}
+	if calls := stub.Calls(t); len(calls) != 0 {
+		t.Errorf("gh ran %d times for the running version, want none", len(calls))
+	}
+}
+
+func TestUpdateRefusesASourceBuild(t *testing.T) {
+	t.Parallel()
+	_, allowed := keyPair(t, "release")
+	exe := installed(t, "old")
+	cases := map[string]*Updater{
+		"no repository": {AllowedSigners: []byte(allowed), Executable: exe},
+		"no key":        {Repo: repo, AllowedSigners: []byte("# no key yet\n"), Executable: exe},
+	}
+	for name, u := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := u.Update(context.Background(), "v1.0.0")
+			refused(t, err, "", exe, "old")
+		})
+	}
+}
+
+func TestUpdateRefusesABadTagName(t *testing.T) {
+	t.Parallel()
+	_, allowed := keyPair(t, "release")
+	exe := installed(t, "old")
+	stub := ghtest.New(t)
+	_, err := updater(stub, allowed, exe).Update(context.Background(), "--repo=other/repo")
+	refused(t, err, "is not a release tag", exe, "old")
+	if calls := stub.Calls(t); len(calls) != 0 {
+		t.Errorf("gh ran %d times for a bad tag, want none", len(calls))
+	}
+}
