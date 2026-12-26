@@ -39,6 +39,12 @@ var LeakDirs = []string{"skills", "workflows", "schemas", "cmd", "internal", "to
 // engine's licence notice keeps its authors' names (ADR-012).
 const leakSkipped = "internal/engine/NOTICE"
 
+// AcceptanceSpecName is the name of the acceptance spec, which names the
+// operator's private repositories and stays outside every repository: a file
+// of that name under a scanned folder fails the leak check, whatever its
+// content, as a match on its line 0 (D14).
+const AcceptanceSpecName = "acceptance.json"
+
 // binarySniff is how much of a file decides whether it is binary, as git does.
 const binarySniff = 8000
 
@@ -105,19 +111,19 @@ func LeakCheck(src LeakSources) LeakReport {
 		kept = append(kept, t)
 	}
 	r.Terms = len(kept)
-	if len(kept) == 0 {
-		r.Status = LeakNotRun
-		return r
-	}
 	matches, fix, err := leakScan(src.Dir, kept)
 	if err != nil {
 		r.Status, r.Error, r.Fix = LeakError, err.Error(), fix
 		return r
 	}
 	r.Matches = matches
-	r.Status = LeakPass
-	if len(matches) > 0 {
+	switch {
+	case len(matches) > 0:
 		r.Status = LeakFail
+	case len(kept) == 0:
+		r.Status = LeakNotRun
+	default:
+		r.Status = LeakPass
 	}
 	return r
 }
@@ -270,11 +276,18 @@ func leakScan(dir string, terms []string) ([]LeakMatch, string, error) {
 		return nil, fixFor(err, fixIndex), err
 	}
 	read := map[string]bool{}
-	for _, path := range append(paths, strings.Split(untracked, "\x00")...) {
+	for i, path := range append(paths, strings.Split(untracked, "\x00")...) {
 		if path == "" || path == leakSkipped || read[path] {
 			continue
 		}
 		read[path] = true
+		if filepath.Base(filepath.FromSlash(path)) == AcceptanceSpecName {
+			source := SourceWorking
+			if i < len(paths) {
+				source = SourceStaged
+			}
+			matches = append(matches, LeakMatch{Path: path, Line: 0, Term: AcceptanceSpecName, Source: source})
+		}
 		text, err := readText(filepath.Join(root, filepath.FromSlash(path)))
 		if err != nil {
 			return nil, fixFile, err

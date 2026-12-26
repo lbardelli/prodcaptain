@@ -1,0 +1,534 @@
+name: onboard-project
+description: >-
+  Bring an existing GitHub project in (J1b), or reassess an active one. On a
+  checkout no profile names, profile.init writes the profile at lifecycle
+  inception. Then: the assessment, pinned to origin's base branch, which the
+  checkout must be at: the research (headless, as the designer), the GitHub
+  evidence ProdCaptain reads, the secret scan of the base commit, and the
+  operator's assessment (onboard-project, interactive); the project's
+  checks the assessment found, which the operator confirms when the profile
+  requires none (checks.confirm, #198); the security baseline
+  (interactive); the journeys (journey-builder with setup=true);
+  the brief (project-intake) and the contract drafts (contract-doc-update),
+  both interactive, approved at the contracts gate, the setup's one
+  approval, with no docs pull request (D4); profile.verify, the
+  publication structure (publish.structure) and profile.activate; and the hand-off (onboard-project, interactive), which
+  ends the run with a next action that opens Feature intake for a goal or
+  Develop issue for an issue, prefilled, once every contract document the
+  issue cites is approved: the contracts gate opens for those that aren't.
+  The documents stay uncommitted: while they are, Save the contracts, which
+  opens one pull request with exactly the files the run wrote, is the first
+  next action, and Develop issue and Feature intake wait for it (#191).
+  On a profile that maps no contract documents and links no project, the
+  assessment records the operator's contract setup (create, map, or link
+  the project that holds them), which onboarding.contracts applies to the
+  profile (#182). On an active profile it
+  reassesses: profile.init is skipped and the profile keeps its settings,
+  no existing contract document is edited, the drafts and the gate run only
+  for a missing role and the journey builder only when the journeys
+  document is missing, and the stale documents and proposed contract
+  changes become next actions that open Doc triage and Feature intake.
+# Checked by run start from doctor's registry, before the run has a folder.
+prerequisites: [platform, tool.git, tool.gh]
+params:
+  # The profile's id; by default the checkout folder's name. A reassessment
+  # keeps its profile's.
+  - name: id
+    required: false
+    default: ""
+
+# Nothing writes to git, and only publish.structure writes to GitHub, adding
+# the labels, milestones and Status option publication needs: the GitHub
+# evidence and the hand-off's issue are reads, and the documents stay in the
+# worktree. The agents edit
+# only the worktree, between the git-move guards; their evidence is in the
+# run's onboarding folder under .prodcaptain/, which git ignores.
+steps:
+  # J1b.1: an active profile makes this run a reassessment.
+  - id: check
+    builtin: onboarding.check
+    capture: check
+
+  # J1b.2: the profile, at lifecycle inception (J1). A reassessment skips
+  # it: the active profile keeps its settings.
+  - id: profile
+    skip_if: "{{check.reassess}} == true"
+    builtin: profile.init
+    with:
+      id: "{{id}}"
+
+  # The run writes into the worktree: one run that edits it at a time.
+  - id: claim
+    builtin: claim.take
+
+  - id: preflight
+    builtin: preflight.run
+    with:
+      class: edit
+      roles: designer
+      checks: gh.auth
+
+  - id: pins
+    builtin: pin.verify
+
+  # J1b.3: the base revision, origin's base branch, which the checkout must
+  # be at, and each contract document as it is now.
+  - id: start
+    builtin: onboarding.start
+    capture: onboarding
+
+  - id: research-prompt
+    builtin: prompt.compose
+    with:
+      skill: research-codebase
+      role: designer
+      class: edit
+      args: "{{onboarding.research_args}}"
+      checks_after: "false"
+    capture: researchp
+
+  # J1b.3: a move made while the run was stopped fails here, before
+  # the guard records HEAD, so switching back and resuming works.
+  - id: research-pinned-before
+    builtin: onboarding.check_base
+
+  - id: research-guard-before
+    builtin: guard.no_git_moves
+    with:
+      phase: before
+      key: research
+
+  # J1b.3: the agent reads the pinned base commit, which the guard
+  # records, so it fails a move while the agent works. A move here, after
+  # the guard recorded it, can only be fixed by abandoning and rerunning.
+  - id: research-pinned
+    builtin: onboarding.check_base
+    with:
+      guarded: "true"
+
+  - id: research
+    agent: designer
+    mode: autonomous
+    autonomous_backend: headless
+    session: new
+    prompt: "{{researchp.prompt}}"
+
+  - id: research-guard-after
+    builtin: guard.no_git_moves
+    with:
+      phase: after
+      key: research
+      rerun_at: "origin/{{onboarding.base}}"
+
+  - id: research-handoff
+    builtin: handoff.validate
+    with:
+      agent: research
+      path: "{{researchp.handoff}}"
+
+  # The releases, deployments, CI runs, pull requests, issues, labels and
+  # milestones, read for the assessment: an agent uses no network.
+  - id: evidence
+    builtin: onboarding.evidence
+
+  # J1b.4: the secret scan of the base commit, which the security baseline
+  # decides hit by hit.
+  - id: scan
+    builtin: onboarding.scan
+    capture: scan
+
+  # J1b.3: the operator's assessment, with the readiness table, the
+  # dispositions and the technology set.
+  - id: assess-prompt
+    builtin: prompt.compose
+    with:
+      skill: onboard-project
+      role: designer
+      class: interactive
+      args: "{{onboarding.assess_args}}"
+      inputs: "{{onboarding.assess_inputs}}"
+      checks_after: "false"
+    capture: assessp
+
+  # J1b.3: a move made while the run was stopped fails here, before
+  # the guard records HEAD, so switching back and resuming works.
+  - id: assess-pinned-before
+    builtin: onboarding.check_base
+
+  - id: assess-guard-before
+    builtin: guard.no_git_moves
+    with:
+      phase: before
+      key: assess
+
+  # J1b.3: the agent reads the pinned base commit, which the guard
+  # records, so it fails a move while the agent works. A move here, after
+  # the guard recorded it, can only be fixed by abandoning and rerunning.
+  - id: assess-pinned
+    builtin: onboarding.check_base
+    with:
+      guarded: "true"
+
+  - id: assess
+    agent: designer
+    mode: interactive
+    session: new
+    prompt: "{{assessp.prompt}}"
+
+  - id: assess-guard-after
+    builtin: guard.no_git_moves
+    with:
+      phase: after
+      key: assess
+      rerun_at: "origin/{{onboarding.base}}"
+
+  - id: assess-handoff
+    builtin: handoff.validate
+    with:
+      agent: assess
+      path: "{{assessp.handoff}}"
+
+  - id: assessed
+    builtin: onboarding.check_assessment
+
+  # J1b.6: a profile that maps no contract role and links no project gets
+  # the contract setup the operator chose in the assessment: create, map or
+  # link (#182). Its captures are onboarding.start's, with the roles it
+  # mapped, for every step below that drafts or approves the contracts.
+  - id: contracts-setup
+    builtin: onboarding.contracts
+    capture: roles
+
+  # J1b.3 (#198): with no required check in the profile, the operator
+  # confirms the checks the assessment found, each with its exact command;
+  # ProdCaptain writes the confirmed ones to the profile. A profile that
+  # requires a check keeps its checks, and isn't asked.
+  - id: checks
+    builtin: checks.confirm
+    with:
+      candidates: "{{onboarding.checks}}"
+      source: the assessment
+
+  # J1b.4: the security baseline. A secret-scan hit stops the step until the
+  # operator resolves it.
+  - id: security-prompt
+    builtin: prompt.compose
+    with:
+      skill: security-baseline
+      role: designer
+      class: interactive
+      args: "{{scan.security_args}}"
+      inputs: "{{scan.security_inputs}}"
+      checks_after: "false"
+    capture: securityp
+
+  # J1b.3: a move made while the run was stopped fails here, before
+  # the guard records HEAD, so switching back and resuming works.
+  - id: security-pinned-before
+    builtin: onboarding.check_base
+
+  - id: security-guard-before
+    builtin: guard.no_git_moves
+    with:
+      phase: before
+      key: security
+
+  # J1b.3: the agent reads the pinned base commit, which the guard
+  # records, so it fails a move while the agent works. A move here, after
+  # the guard recorded it, can only be fixed by abandoning and rerunning.
+  - id: security-pinned
+    builtin: onboarding.check_base
+    with:
+      guarded: "true"
+
+  - id: security
+    agent: designer
+    mode: interactive
+    session: new
+    prompt: "{{securityp.prompt}}"
+
+  - id: security-guard-after
+    builtin: guard.no_git_moves
+    with:
+      phase: after
+      key: security
+      rerun_at: "origin/{{onboarding.base}}"
+
+  - id: security-handoff
+    builtin: handoff.validate
+    with:
+      agent: security
+      path: "{{securityp.handoff}}"
+
+  # J1b.5: the journeys, in setup mode: Done only writes the document, and
+  # the contracts gate below approves it with the others. A reassessment
+  # runs it only when the journeys document is missing. The brief comes
+  # after it, so its review reads the run's research and assessment (J9.5).
+  - id: journeys
+    skip_if: "{{roles.journeys_step}} == false"
+    workflow: journey-builder-v1.0.yaml
+    params:
+      setup: "true"
+      research: "{{onboarding.research}},{{onboarding.assessment}}"
+
+  # J1b.3: the brief and the drafts start at the pinned base commit, also
+  # after the journey builder's pauses.
+  - id: journeys-pinned
+    builtin: onboarding.check_base
+
+  # J1b.6: the brief, from the assessment. A reassessment writes it only
+  # when it is missing.
+  - id: brief
+    skip_if: "{{roles.brief_step}} == false"
+    steps:
+      - id: prompt
+        builtin: prompt.compose
+        with:
+          skill: project-intake
+          role: designer
+          class: interactive
+          args: "{{roles.brief_args}}"
+          inputs: "{{roles.brief_inputs}}"
+          checks_after: "false"
+        capture: briefp
+
+      # J1b.3: a move made while the run was stopped fails here, before
+      # the guard records HEAD, so switching back and resuming works.
+      - id: pinned-before
+        builtin: onboarding.check_base
+
+      - id: guard-before
+        builtin: guard.no_git_moves
+        with:
+          phase: before
+          key: brief
+
+      # J1b.3: the agent reads the pinned base commit, which the guard
+      # records, so it fails a move while the agent works. A move here, after
+      # the guard recorded it, can only be fixed by abandoning and rerunning.
+      - id: pinned
+        builtin: onboarding.check_base
+        with:
+          guarded: "true"
+
+      - id: intake
+        agent: designer
+        mode: interactive
+        session: new
+        prompt: "{{briefp.prompt}}"
+
+      - id: guard-after
+        builtin: guard.no_git_moves
+        with:
+          phase: after
+          key: brief
+          rerun_at: "origin/{{onboarding.base}}"
+
+      - id: handoff
+        builtin: handoff.validate
+        with:
+          agent: intake
+          path: "{{briefp.handoff}}"
+
+  # J1b.6: the contract drafts. A reassessment drafts only a missing role,
+  # from the stub onboarding.stub writes.
+  - id: drafts
+    skip_if: "{{roles.contracts_step}} == false"
+    steps:
+      - id: stub
+        builtin: onboarding.stub
+
+      - id: prompt
+        builtin: prompt.compose
+        with:
+          skill: contract-doc-update
+          role: designer
+          class: interactive
+          args: "{{roles.contracts_args}}"
+          inputs: "{{roles.contracts_inputs}}"
+          checks_after: "false"
+        capture: contractsp
+
+      # J1b.3: a move made while the run was stopped fails here, before
+      # the guard records HEAD, so switching back and resuming works.
+      - id: pinned-before
+        builtin: onboarding.check_base
+
+      - id: guard-before
+        builtin: guard.no_git_moves
+        with:
+          phase: before
+          key: contracts
+
+      # J1b.3: the agent reads the pinned base commit, which the guard
+      # records, so it fails a move while the agent works. A move here, after
+      # the guard recorded it, can only be fixed by abandoning and rerunning.
+      - id: pinned
+        builtin: onboarding.check_base
+        with:
+          guarded: "true"
+
+      - id: contracts
+        agent: designer
+        mode: interactive
+        session: new
+        prompt: "{{contractsp.prompt}}"
+
+      - id: guard-after
+        builtin: guard.no_git_moves
+        with:
+          phase: after
+          key: contracts
+          rerun_at: "origin/{{onboarding.base}}"
+
+      # A blocked draft runs again from its prompt on resume, with the
+      # profile as it is then (#182).
+      - id: handoff
+        builtin: handoff.validate
+        with:
+          agent: contracts
+          path: "{{contractsp.handoff}}"
+          rerun: "true"
+
+  # A reassessment edits no contract document that existed when it started.
+  - id: unchanged
+    builtin: onboarding.check_unchanged
+
+  # J1b.6: every contract document, the brief and the journeys included,
+  # and every file under adr_dir, changed or not, so the project's earlier
+  # ADRs are approved too, with its sha256, approved at the one contracts
+  # gate (D4, P24). Any other
+  # file changed since the base commit, beyond journeys.json, fails it. A
+  # reassessment names its assessment as the manifest's brief, and runs it
+  # only for a missing role.
+  - id: approval
+    skip_if: "{{roles.gate_step}} == false"
+    steps:
+      - id: manifest
+        builtin: contract.manifest
+        with:
+          base_git_sha: "{{roles.base_git_sha}}"
+          brief: "{{roles.assessment}}"
+          slug: "{{roles.slug}}"
+          prior_outputs: "{{roles.prior_outputs}}"
+        capture: manifest
+
+      - id: gate
+        builtin: gate.contracts
+        with:
+          manifest: "{{manifest.manifest}}"
+
+  # J1b.7: the profile verifies, each failure with its fix; then it is
+  # active. An active profile is left as it is.
+  - id: verify
+    builtin: profile.verify
+
+  # J1b.7 (#184): the repository gets the labels, milestones and Project
+  # Status option publication needs, created where missing and never
+  # changed, so a later plan seldom has to create them.
+  - id: structure
+    builtin: publish.structure
+
+  - id: activate
+    builtin: profile.activate
+
+  # J1b.8: the operator chooses one goal or one open issue.
+  - id: handoff-prompt
+    builtin: prompt.compose
+    with:
+      skill: onboard-project
+      role: designer
+      class: interactive
+      args: "{{onboarding.handoff_args}}"
+      inputs: "{{onboarding.handoff_inputs}}"
+      checks_after: "false"
+    capture: handoffp
+
+  # J1b.3: a move made while the run was stopped fails here, before
+  # the guard records HEAD, so switching back and resuming works.
+  - id: handoff-pinned-before
+    builtin: onboarding.check_base
+
+  - id: handoff-guard-before
+    builtin: guard.no_git_moves
+    with:
+      phase: before
+      key: handoff
+
+  # J1b.3: the agent reads the pinned base commit, which the guard
+  # records, so it fails a move while the agent works. A move here, after
+  # the guard recorded it, can only be fixed by abandoning and rerunning.
+  - id: handoff-pinned
+    builtin: onboarding.check_base
+    with:
+      guarded: "true"
+
+  - id: handoff
+    agent: designer
+    mode: interactive
+    session: new
+    prompt: "{{handoffp.prompt}}"
+
+  - id: handoff-guard-after
+    builtin: guard.no_git_moves
+    with:
+      phase: after
+      key: handoff
+      rerun_at: "origin/{{onboarding.base}}"
+
+  - id: handoff-check
+    builtin: handoff.validate
+    with:
+      agent: handoff
+      path: "{{handoffp.handoff}}"
+
+  # J1b.8: Develop issue is offered only once every contract document the
+  # chosen issue cites is approved at its current revision. The documents
+  # an approval resolves go to the one contracts gate, skipped when there
+  # are none, as after a first onboarding, whose gate approved them all.
+  # The check parks only when another run already approves one of them
+  # (J11.2): blocked, leading to that run, with no second gate; a resume
+  # checks again. Nothing is written to git: the manifest is in the run's
+  # folder git ignores.
+  - id: choice
+    builtin: onboarding.choice
+    capture: choice
+
+  - id: cited
+    skip_if: "{{choice.kind}} != issue"
+    steps:
+      - id: issue
+        builtin: fetch.issue
+        with:
+          issue: "{{choice.issue}}"
+
+      - id: check
+        builtin: contract.check
+        with:
+          approvable: "true"
+        capture: cited
+
+      - id: approval
+        skip_if: "{{cited.approve}} == 0"
+        steps:
+          - id: manifest
+            builtin: contract.manifest
+            with:
+              chosen: "true"
+              documents: "{{cited.documents}}"
+            capture: citedmanifest
+
+          - id: gate
+            builtin: gate.contracts
+            with:
+              manifest: "{{citedmanifest.manifest}}"
+              since: approved
+
+  # The next actions: the chosen goal or issue, then Doc triage and Feature
+  # intake for what the assessment found; first, Save the contracts, while
+  # the files the run wrote, which it records, are uncommitted (#191).
+  - id: finish
+    builtin: onboarding.finish
+
+  - id: release
+    builtin: claim.release

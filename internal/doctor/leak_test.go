@@ -166,6 +166,44 @@ func TestLeakCheckReadsBFProfiles(t *testing.T) {
 	}
 }
 
+// A file named acceptance.json under a scanned folder fails the check,
+// tracked or untracked, whatever it holds and even with no terms: the
+// acceptance spec names private repositories (D14). A file whose name only
+// ends in it, or one outside the scanned folders, does not. Moving the spec
+// out, as the fix says, makes the check pass.
+func TestLeakCheckFailsOnAcceptanceSpec(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	write(t, home, map[string]string{"leak-terms.txt": "some-term\n"})
+	tracked := map[string]string{
+		"testdata/acceptance.json":                    "{}\n",
+		"internal/x/feature-brief.no-acceptance.json": "{}\n",
+		"docs/acceptance.json":                        "{}\n",
+	}
+	dir := gitTree(t, tracked, map[string]string{"tools/acceptance.json": "{}\n"})
+	want := []LeakMatch{
+		{Path: "testdata/acceptance.json", Line: 0, Term: AcceptanceSpecName, Source: SourceStaged},
+		{Path: "tools/acceptance.json", Line: 0, Term: AcceptanceSpecName, Source: SourceWorking},
+	}
+	for name, homes := range map[string][]string{"with terms": {home}, "with no terms": {t.TempDir()}} {
+		r := LeakCheck(LeakSources{Dir: dir, Homes: homes})
+		if r.Status != LeakFail || !reflect.DeepEqual(r.Matches, want) {
+			t.Errorf("%s: got %+v, want FAIL with matches %+v", name, r, want)
+		}
+	}
+
+	if err := os.Remove(filepath.Join(dir, "tools", "acceptance.json")); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "rm", "-q", "--cached", "testdata/acceptance.json")
+	if err := os.Remove(filepath.Join(dir, "testdata", "acceptance.json")); err != nil {
+		t.Fatal(err)
+	}
+	if r := LeakCheck(LeakSources{Dir: dir, Homes: []string{home}}); r.Status != LeakPass {
+		t.Fatalf("after moving the spec out: got %+v, want PASS", r)
+	}
+}
+
 // git runs one git command in dir.
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()

@@ -112,6 +112,8 @@ const usage = `usage:
   prodcaptain update [<tag>] [--json]   (installs a signed release in place of this binary, by rename, keeping it as prodcaptain.prev; with no tag the latest that is not a pre-release)
   prodcaptain extension install [--json]   (installs the VS Code extension a release binary carries, with VS Code's code command)
   prodcaptain skills link [--from <checkout>] [--json]   (extracts the binary's skills, or takes the checkout's, into ~/.prodcaptain/skills and links each into ~/.claude/skills and ${CODEX_HOME:-~/.codex}/skills; leaves other entries untouched)
+  prodcaptain acceptance run [--spec <file>] [--home <dir>] [--wait] [--json]   (release acceptance with a release build, under a temporary ProdCaptain home: clones each target of the spec, ~/.prodcaptain/acceptance.json by default, and starts its runs in order; --wait waits for each, and lists the runs that wait for you)
+  prodcaptain acceptance verify [--spec <file>] [--home <dir>] [--json]   (checks the runs acceptance made against this release build and writes acceptance-report.json beside the binary; run it in a checkout of the release repository)
   prodcaptain account status [<provider> [<n>]] [--json]   (each account's sign-in, as its CLI reports it)
   prodcaptain account add <provider> [--label <label>] [--billing subscription|api] [--json]
   prodcaptain account remove <provider> <n> [--json]
@@ -311,6 +313,8 @@ func (a *app) dispatch(args []string) (any, error) {
 			return a.extensionCommand(args[1:])
 		case "skills":
 			return a.skillsCommand(args[1:])
+		case "acceptance":
+			return a.acceptanceCommand(args[1:])
 		case "account":
 			return a.account(args[1:])
 		case "internal":
