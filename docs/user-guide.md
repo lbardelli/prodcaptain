@@ -1252,7 +1252,7 @@ The release tool runs from the checkout, which needs its profile (see [Importing
    It does these things in order:
 
    - It checks the tag and the tree.
-   - It runs every check of the profile, outside the check sandbox, then the secret scan on the tag's tree. A required check that fails stops it.
+   - It runs every check of the profile, outside the check sandbox, then the secret scan on the tag's tree. A required check that fails stops it, and so does a check that changes the tree: what a check writes belongs in an ignored folder.
    - It builds the VSIX, then the binary, with `CGO_ENABLED=0`, `-trimpath` and `-tags release`. `-ldflags -X` sets the version, the commit and the release repository.
    - It writes `dist/vX.Y.Z/`, which holds the binary `prodcaptain`, the tarball `prodcaptain-vX.Y.Z-darwin-arm64.tar.gz` that holds it, and `checksums.txt`. It then signs `checksums.txt` into `checksums.txt.sig`, and asks for the key's passphrase.
 
@@ -1264,7 +1264,7 @@ The release tool runs from the checkout, which needs its profile (see [Importing
    go run ./tools/release publish vX.Y.Z
    ```
 
-   It checks the tag's signature, and the signature of `checksums.txt` and the tarball's bytes. It checks that the tag hasn't moved, here or on origin, since the binary was built. It checks that the report names the binary's sha256, and that the repository has no release for the tag. It then creates the private release with the tarball, `checksums.txt`, `checksums.txt.sig` and `acceptance-report.json`.
+   It checks the tag's signature, and the signature of `checksums.txt` and the tarball's bytes, against the keys of `release/allowed_signers` as the tag's commit holds them. It refuses while your copy of that file differs from the tag's. It checks that the tag hasn't moved, here or on origin, since the binary was built. It checks that the report names the binary's sha256, and that the repository has no release for the tag. It then creates the private release with the tarball, `checksums.txt`, `checksums.txt.sig` and `acceptance-report.json`.
 
 **A test release** is a tag `vX.Y.Z-test.N`. It is built and signed the same way, and published as a pre-release without an acceptance report. It exists to test updates and rollback. Delete it afterwards with `gh release delete vX.Y.Z-test.N --cleanup-tag`.
 

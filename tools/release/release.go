@@ -157,6 +157,11 @@ func (t *Tool) Build(ctx context.Context, name string) error {
 	}
 	// A check that changed the tree would be built into the release.
 	if err := t.atTagAndClean(ctx, tag.Name, commit); err != nil {
+		var r *Refusal
+		if errors.As(err, &r) {
+			r.Message = "a check changed the tree: " + r.Message
+			r.Next = "make the checks leave the tree as they found it, with what they write in ignored folders: in the profile's commands, or on main under a new tag; then restore the tree (git restore . and git clean -fd) and run build again"
+		}
 		return err
 	}
 	dist := t.dist(tag.Name)
@@ -290,17 +295,11 @@ func (t *Tool) Publish(ctx context.Context, name string) error {
 }
 
 // signedTag checks that tag is a tag object whose SSH signature verifies
-// against release/allowed_signers, and returns its commit.
+// against release/allowed_signers as the tag's commit holds it, and returns
+// that commit. The worktree's copy, which every signature check reads, must
+// be the same bytes: an uncommitted key, or another branch's list, is never
+// trusted.
 func (t *Tool) signedTag(ctx context.Context, tag string) (string, error) {
-	allowed := filepath.Join(t.Dir, allowedSigners)
-	addKey := "add the release key to " + allowedSigners + ", as docs/user-guide.md says under Repository settings"
-	data, err := os.ReadFile(allowed)
-	if err != nil {
-		return "", refuse(addKey, "%s can't be read: %v", allowedSigners, err)
-	}
-	if !hasKey(data) {
-		return "", refuse(addKey, "%s holds no key", allowedSigners)
-	}
 	ref := "refs/tags/" + tag
 	tagAgain := fmt.Sprintf("tag with the release key: git tag -d %[1]s, then git tag -s %[1]s -m %[1]s (and git push --force origin %[1]s if you pushed it)", tag)
 	kind, err := t.git(ctx, "cat-file", "-t", ref)
@@ -309,6 +308,24 @@ func (t *Tool) signedTag(ctx context.Context, tag string) (string, error) {
 	}
 	if kind != "tag" {
 		return "", refuse(tagAgain, "the tag %s is not signed: it is a lightweight tag", tag)
+	}
+	commit, err := t.git(ctx, "rev-parse", "--verify", ref+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	addKey := "add the release key to " + allowedSigners + ", as docs/user-guide.md says under Repository settings, and tag a commit that holds it"
+	committed, err := gitx.Repo{Dir: t.Dir, Env: t.Env}.Run(ctx, "cat-file", "blob", commit+":"+allowedSigners)
+	if err != nil {
+		return "", refuse(addKey, "the tag %s's commit has no %s", tag, allowedSigners)
+	}
+	if !hasKey([]byte(committed)) {
+		return "", refuse(addKey, "%s holds no key", allowedSigners)
+	}
+	allowed := filepath.Join(t.Dir, allowedSigners)
+	data, err := os.ReadFile(allowed)
+	if err != nil || string(data) != committed {
+		return "", refuse(fmt.Sprintf("restore it: git restore --source=%s -- %s; then run the command again", tag, allowedSigners),
+			"%s here is not the one the tag %s holds: only the committed keys are trusted", allowedSigners, tag)
 	}
 	_, stderr, err := gitx.Repo{Dir: t.Dir, Env: t.Env}.RunStderr(ctx,
 		"-c", "gpg.ssh.allowedSignersFile="+allowed, "-c", "gpg.ssh.program="+sshKeygen, "verify-tag", ref)
@@ -322,7 +339,7 @@ func (t *Tool) signedTag(ctx context.Context, tag string) (string, error) {
 		}
 		return "", refuse(tagAgain, "the tag %s is not signed by a key in %s: %s", tag, allowedSigners, oneLine(stderr))
 	}
-	return t.git(ctx, "rev-parse", "--verify", ref+"^{commit}")
+	return commit, nil
 }
 
 // hasKey tells whether an allowed_signers file has a line that isn't blank or

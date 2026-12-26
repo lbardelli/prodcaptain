@@ -124,19 +124,25 @@ func TestRefusesUnsignedTag(t *testing.T) {
 		tag  []string
 		want string
 	}{
-		{"annotated", []string{"-a", releaseTag, "-m", releaseTag}, "is not signed"},
-		{"lightweight", []string{releaseTag}, "is not signed: it is a lightweight tag"},
+		{"annotated", []string{"-a", releaseTag, "-m", releaseTag}, "the tag " + releaseTag + " is not signed"},
+		{"lightweight", []string{releaseTag}, "the tag " + releaseTag + " is not signed: it is a lightweight tag"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			key, allowed := keyPair(t, t.TempDir(), "release")
 			dir := repo(t, allowed, nil)
 			gittest.Git(t, dir, append([]string{"tag"}, c.tag...)...)
+			// Its own message, never the other key's.
 			r := refusal(t, tool(dir).Build(context.Background(), releaseTag), c.want)
+			if r.Message != c.want {
+				t.Errorf("refused with %q, want exactly %q", r.Message, c.want)
+			}
 			if !strings.Contains(r.Next, "git tag -s "+releaseTag) {
 				t.Errorf("next is %q, want it to tag again with git tag -s", r.Next)
 			}
-			refusal(t, tool(dir).Publish(context.Background(), releaseTag), c.want)
+			if r := refusal(t, tool(dir).Publish(context.Background(), releaseTag), c.want); r.Message != c.want {
+				t.Errorf("publish refused with %q, want exactly %q", r.Message, c.want)
+			}
 
 			// The next action: tag again with the release key.
 			gittest.Git(t, dir, "tag", "-d", releaseTag)
@@ -363,17 +369,26 @@ func published(t *testing.T) (string, *ghtest.Stub, *Tool) {
 	}
 	dir := filepath.Join(root, "worktree")
 	gittest.Git(t, dir, "remote", "set-url", "origin", filepath.Join(root, "remote.git"))
+	home := profileHome(t, dir)
+	stub := ghtest.New(t)
+	stub.On(t, "release view", ghtest.Reply{Code: 1, Stderr: "release not found\n"})
+	stub.On(t, "release create", ghtest.Reply{Stdout: "https://github.invalid/release\n"})
+	return dir, stub, tool(dir, stub.Env(), "PRODCAPTAIN_HOME="+home)
+}
+
+// profileHome is a ProdCaptain home whose one profile names the worktree dir,
+// with the release repository and the given checks, each a JSON object.
+func profileHome(t *testing.T, dir string, checks ...string) string {
+	t.Helper()
 	home := t.TempDir()
 	w, err := json.Marshal(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(home, "projects", "product.json"), `{"version": 1, "id": "product", "worktree": `+string(w)+
-		`, "lifecycle": "active", "context": {"docs": []}, "checks": [], "github": {"repo": "`+fixRepo+`", "base_branch": "main"}}`)
-	stub := ghtest.New(t)
-	stub.On(t, "release view", ghtest.Reply{Code: 1, Stderr: "release not found\n"})
-	stub.On(t, "release create", ghtest.Reply{Stdout: "https://github.invalid/release\n"})
-	return dir, stub, tool(dir, stub.Env(), "PRODCAPTAIN_HOME="+home)
+		`, "lifecycle": "active", "context": {"docs": []}, "checks": [`+strings.Join(checks, ", ")+
+		`], "github": {"repo": "`+fixRepo+`", "base_branch": "main"}}`)
+	return home
 }
 
 // creates are the stub's gh release create runs.
@@ -525,5 +540,146 @@ func TestPublishRefusesMovedTag(t *testing.T) {
 	refusal(t, tl.Publish(context.Background(), releaseTag), "the tag has moved since build")
 	if got := creates(t, stub); len(got) != 0 {
 		t.Errorf("gh release create ran: %q", got)
+	}
+}
+
+// Publish trusts only the keys the tag's commit holds: an uncommitted key in
+// the worktree's release/allowed_signers is never trusted, whatever it signed.
+func TestPublishRefusesUncommittedKey(t *testing.T) {
+	t.Parallel()
+	dir, stub, tl := published(t)
+	other, otherLine := keyPair(t, t.TempDir(), "other")
+	path := filepath.Join(dir, allowedSigners)
+	committed, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, string(committed)+otherLine+"\n")
+	dist := filepath.Join(dir, "dist", testTag)
+	sig := filepath.Join(dist, signatureName)
+	signed, err := os.ReadFile(sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(sig); err != nil {
+		t.Fatal(err)
+	}
+	runCmd(t, dir, nil, sshKeygen, "-Y", "sign", "-n", signer, "-f", other, filepath.Join(dist, checksumsName))
+	r := refusal(t, tl.Publish(context.Background(), testTag), "is not the one the tag "+testTag+" holds")
+	if got := creates(t, stub); len(got) != 0 {
+		t.Errorf("gh release create ran: %q", got)
+	}
+
+	// The next action: restore the committed file. The other key's signature
+	// is then refused, and the release key's is taken.
+	if !strings.Contains(r.Next, "git restore --source="+testTag) {
+		t.Fatalf("next is %q, want it to restore the tag's file", r.Next)
+	}
+	gittest.Git(t, dir, "restore", "--source="+testTag, "--", allowedSigners)
+	refusal(t, tl.Publish(context.Background(), testTag), checksumsName+" is not signed by the release key")
+	write(t, sig, string(signed))
+	if err := tl.Publish(context.Background(), testTag); err != nil {
+		t.Fatalf("publish with the committed keys: %v", err)
+	}
+}
+
+// buildable is a repository that build can build, with tag signed by the
+// release key on main and pushed: a module whose ./cmd/prodcaptain is a
+// program, and a vscode/package.json whose package script writes the VSIX.
+// The tool has the release key, and a profile with the given checks.
+func buildable(t *testing.T, tag string, checks ...string) (string, *Tool) {
+	t.Helper()
+	key, allowed := keyPair(t, t.TempDir(), "release")
+	dir := repo(t, allowed, map[string]string{
+		".gitignore":           "dist/\nvscode/dist/\n",
+		"go.mod":               "module example.invalid/product\n\ngo 1.21\n",
+		"cmd/prodcaptain/main.go": "package main\n\nfunc main() {}\n",
+		"vscode/package.json":  `{"name": "product", "version": "0.0.0", "private": true, "scripts": {"package": "mkdir -p dist && echo vsix > dist/prodcaptain.vsix"}}` + "\n",
+	})
+	signTag(t, dir, key, tag)
+	gittest.Git(t, dir, "push", "-q", "origin", tag)
+	tl := tool(dir, "PRODCAPTAIN_HOME="+profileHome(t, dir, checks...), "GOWORK=off", "GOFLAGS=",
+		"npm_config_cache="+t.TempDir(), "npm_config_update_notifier=false")
+	tl.Key = key
+	return dir, tl
+}
+
+// noDist fails t when build wrote dist/<tag>/.
+func noDist(t *testing.T, dir, tag string) {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(dir, "dist", tag)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("dist/%s exists after a refused build (stat: %v)", tag, err)
+	}
+}
+
+// A required check that fails stops build before it writes anything.
+func TestBuildRefusesFailedCheck(t *testing.T) {
+	t.Parallel()
+	dir, tl := buildable(t, releaseTag, `{"id": "unit", "command": "test -f fixed", "required": true, "timeout_s": 60}`)
+	r := refusal(t, tl.Build(context.Background(), releaseTag), "the required check unit failed")
+	noDist(t, dir, releaseTag)
+
+	// The next action: fix it on main, then tag a new version.
+	if !strings.Contains(r.Next, "tag a new version") {
+		t.Fatalf("next is %q, want it to tag a new version", r.Next)
+	}
+	write(t, filepath.Join(dir, "fixed"), "fixed\n")
+	gittest.Git(t, dir, "add", "fixed")
+	gittest.Git(t, dir, "commit", "-q", "-m", "fix")
+	gittest.Git(t, dir, "push", "-q", "origin", "main")
+	signTag(t, dir, tl.Key, "v1.0.1")
+	if err := tl.Build(context.Background(), "v1.0.1"); err != nil {
+		t.Fatalf("build after the fix: %v", err)
+	}
+}
+
+// A check that changes the tree stops build: what it changed would be built
+// into the release.
+func TestBuildRefusesCheckThatChangesTree(t *testing.T) {
+	t.Parallel()
+	dir, tl := buildable(t, releaseTag, `{"id": "gen", "command": "echo generated >> README.md", "required": true, "timeout_s": 60}`)
+	r := refusal(t, tl.Build(context.Background(), releaseTag), "a check changed the tree: the tree is not clean")
+	noDist(t, dir, releaseTag)
+
+	// The next action: the check writes in an ignored folder, and the tree
+	// is restored.
+	if !strings.Contains(r.Next, "git restore .") {
+		t.Fatalf("next is %q, want it to restore the tree", r.Next)
+	}
+	home := profileHome(t, dir, `{"id": "gen", "command": "mkdir -p dist && echo generated > dist/generated.txt", "required": true, "timeout_s": 60}`)
+	tl.Env = append(tl.Env, "PRODCAPTAIN_HOME="+home)
+	gittest.Git(t, dir, "restore", ".")
+	if err := tl.Build(context.Background(), releaseTag); err != nil {
+		t.Fatalf("build after the fix: %v", err)
+	}
+}
+
+// Publish takes exactly what a real build writes: the VSIX step, the binary,
+// the tarball and the signature made with ssh-keygen.
+func TestBuildThenPublish(t *testing.T) {
+	t.Parallel()
+	dir, tl := buildable(t, testTag)
+	if err := tl.Build(context.Background(), testTag); err != nil {
+		t.Fatalf("build %s: %v", testTag, err)
+	}
+	for _, name := range []string{binaryName, tarballName(testTag), checksumsName, signatureName} {
+		if _, err := os.Stat(filepath.Join(dir, "dist", testTag, name)); err != nil {
+			t.Errorf("build wrote no %s: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "vscode", "dist", "prodcaptain.vsix")); err != nil {
+		t.Errorf("build built no VSIX: %v", err)
+	}
+	stub := ghtest.New(t)
+	stub.On(t, "release view", ghtest.Reply{Code: 1, Stderr: "release not found\n"})
+	tl.Env = append(tl.Env, stub.Env())
+	if err := tl.Publish(context.Background(), testTag); err != nil {
+		t.Fatalf("publish %s: %v", testTag, err)
+	}
+	want := slices.Concat([]string{"release", "create", testTag},
+		assets(testTag, tarballName(testTag), checksumsName, signatureName),
+		[]string{"--repo", fixRepo, "--verify-tag", "--title", testTag, "--notes-from-tag", "--prerelease"})
+	if got := creates(t, stub); len(got) != 1 || !slices.Equal(got[0], want) {
+		t.Errorf("gh release create runs:\n%q\nwant one:\n%q", got, want)
 	}
 }
