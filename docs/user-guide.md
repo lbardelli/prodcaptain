@@ -75,13 +75,18 @@ You can then remove the download folder, and go on with [Setting up for the firs
 
 ### A download from the browser
 
-`gh` downloads files as they are. A browser marks each file it downloads as coming from the internet, and macOS then refuses to open `prodcaptain`, which Apple hasn't notarized. If you downloaded the release from its page in a browser, run steps 2 to 5 in the download's folder, then remove the mark from the installed binary:
+`gh` downloads files as they are. A browser marks each file it downloads as coming from the internet, and macOS then refuses to open `prodcaptain`, which Apple hasn't notarized. If you downloaded the release from its page in a browser, put the tarball, `checksums.txt` and `checksums.txt.sig` in one new folder. In that folder:
 
-```sh
-xattr -d com.apple.quarantine ~/.local/bin/prodcaptain
-```
+1. Set `TAG` to the release you downloaded, such as `TAG=v1.0.0`. Steps 2 to 5 use it.
+2. Run steps 2 to 4 above, and stop at any failure as they say.
+3. Run step 5's `tar` and `mv` commands, then remove the mark from the installed binary:
 
-`No such xattr: com.apple.quarantine` means the file had no mark, and there is nothing to fix. Never remove the mark from a binary whose signature or sha256 didn't check out.
+   ```sh
+   xattr -d com.apple.quarantine ~/.local/bin/prodcaptain
+   ```
+
+   `No such xattr: com.apple.quarantine` means the file had no mark, and there is nothing to fix. Never remove the mark from a binary whose signature or sha256 didn't check out.
+4. Check it with `prodcaptain version`, then go on with step 6.
 
 ## Building and installing from source
 
@@ -1454,7 +1459,13 @@ When every check passes, it writes `acceptance-report.json` beside the binary, i
 Until v1.0.0, Old Factory builds ProdCaptain. Once `publish` has created v1.0.0, ProdCaptain builds itself, and Old Factory is archived. That handoff is Old Factory's requirement [#129](https://github.com/lbardelli/oldfactory/issues/129), and Release 1's release-readiness issue, [#88](https://github.com/lbardelli/ProdCaptain/issues/88), records it (see [Release readiness](#release-readiness)). Only you close that issue, by hand. In order:
 
 1. Install v1.0.0 as [Installing from a release](#installing-from-a-release) says, in place of your source build.
-2. Import ProdCaptain's own Old Factory profile, with the checks that use the network (see [Importing a profile](#importing-a-profile)):
+2. Check ProdCaptain's profile. The release steps already need it ([Releasing](#releasing)), so it exists, and an import, which never replaces a profile, is refused. In the checkout, print it:
+
+   ```sh
+   prodcaptain profile show
+   ```
+
+   The checks `deps`, `govulncheck` and `vscode-test` must each have `"network": true`. When they do, go on to step 3. When one doesn't, delete the profile file that the first line names, `~/.prodcaptain/projects/<id>.json`, and import ProdCaptain's Old Factory profile again with those checks (see [Importing a profile](#importing-a-profile)):
 
    ```sh
    prodcaptain profile import ~/.factory/projects/<id>.json --network deps,govulncheck,vscode-test
