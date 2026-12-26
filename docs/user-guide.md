@@ -10,9 +10,87 @@ It is one Go binary, `prodcaptain`, plus a thin VS Code extension. The binary do
 
 ProdCaptain runs only on macOS on Apple silicon (darwin/arm64). On any other system, every command refuses to start and names the platform it found.
 
+## Installing from a release
+
+A release of ProdCaptain is a private GitHub release of `lbardelli/ProdCaptain`. It holds four files:
+
+- `prodcaptain-vX.Y.Z-darwin-arm64.tar.gz`, the tarball, which holds the binary `prodcaptain` alone;
+- `checksums.txt`, which gives the tarball's sha256;
+- `checksums.txt.sig`, the release key's signature of `checksums.txt`;
+- `acceptance-report.json`, the [acceptance](#release-acceptance) of exactly these bytes.
+
+For the first install you check the signature and the sha256 yourself. After that, [`prodcaptain update`](#updating-a-release-build) does both for you.
+
+You need a Mac on Apple silicon, and `gh` installed and signed in to a GitHub account that can read `lbardelli/ProdCaptain` ([Step 1](#step-1-install-and-sign-in-to-githubs-cli) below). Each release is signed by one release key. These are the keys' fingerprints, and the releases each one signs:
+
+| Fingerprint | Signs |
+| --- | --- |
+| `SHA256:HHIhqJp+wTKHHeykdFwBheK2O6SCthyDqx+gHdEgVAA` | every release from v1.0.0 on |
+
+1. Download the release into a new folder. Set `TAG` to the release you install, such as `v1.0.0`:
+
+   ```sh
+   TAG=v1.0.0
+   mkdir -p ~/prodcaptain-$TAG && cd ~/prodcaptain-$TAG
+   gh release download $TAG --repo lbardelli/ProdCaptain --pattern 'prodcaptain-*.tar.gz' --pattern checksums.txt --pattern checksums.txt.sig
+   ```
+
+2. Get the release key's public half, `release/allowed_signers`, as the release's tag holds it:
+
+   ```sh
+   gh api -H 'Accept: application/vnd.github.raw' "repos/lbardelli/ProdCaptain/contents/release/allowed_signers?ref=$TAG" > allowed_signers
+   ```
+
+3. Check that the release key signed `checksums.txt`:
+
+   ```sh
+   /usr/bin/ssh-keygen -Y verify -f allowed_signers -I prodcaptain-release -n prodcaptain-release -s checksums.txt.sig < checksums.txt
+   ```
+
+   It must print `Good "prodcaptain-release" signature for prodcaptain-release with ED25519 key`, then exactly the fingerprint the table above lists for your release. Any other output, or another fingerprint, means the files aren't what the release key signed: stop, install nothing, and tell whoever publishes the releases.
+4. Check the tarball's sha256:
+
+   ```sh
+   shasum -a 256 -c checksums.txt
+   ```
+
+   It must print `prodcaptain-<tag>-darwin-arm64.tar.gz: OK`. `FAILED` means the tarball isn't the one the signature covers: stop, as above.
+5. Extract the binary and move it into `~/.local/bin`:
+
+   ```sh
+   tar -xzf prodcaptain-$TAG-darwin-arm64.tar.gz prodcaptain
+   mkdir -p ~/.local/bin
+   mv prodcaptain ~/.local/bin/prodcaptain
+   ```
+
+   Put `~/.local/bin` on your `PATH`, once, as [building from source](#building-and-installing-from-source) shows. Then `prodcaptain version` prints `prodcaptain` and the release's tag.
+6. Install the extension the binary carries, and link its skills (see [The extension and the skills of a release](#the-extension-and-the-skills-of-a-release)):
+
+   ```sh
+   prodcaptain extension install
+   prodcaptain skills link
+   ```
+
+You can then remove the download folder, and go on with [Setting up for the first time](#setting-up-for-the-first-time).
+
+### A download from the browser
+
+`gh` downloads files as they are. A browser marks each file it downloads as coming from the internet, and macOS then refuses to open `prodcaptain`, which Apple hasn't notarized. If you downloaded the release from its page in a browser, put the tarball, `checksums.txt` and `checksums.txt.sig` in one new folder. In that folder:
+
+1. Set `TAG` to the release you downloaded, such as `TAG=v1.0.0`. Steps 2 to 5 use it.
+2. Run steps 2 to 4 above, and stop at any failure as they say.
+3. Run step 5's `tar` and `mv` commands, then remove the mark from the installed binary:
+
+   ```sh
+   xattr -d com.apple.quarantine ~/.local/bin/prodcaptain
+   ```
+
+   `No such xattr: com.apple.quarantine` means the file had no mark, and there is nothing to fix. Never remove the mark from a binary whose signature or sha256 didn't check out.
+4. Check it with `prodcaptain version`, then go on with step 6.
+
 ## Building and installing from source
 
-Until the first release, you install ProdCaptain by building it from a checkout of this repository.
+To work on ProdCaptain itself, or to run a commit that isn't released, build it from a checkout of this repository. Until the first release, v1.0.0, is published, this is the only way to install ProdCaptain.
 
 You need:
 
@@ -967,7 +1045,7 @@ A phase's closeout issues and the release-readiness issue are reused across revi
 
 ### Release readiness
 
-Each plan is one release increment, with one release-readiness issue: "Verify release readiness for …", labelled `release`, blocked by every delivery and closeout issue of the plan. It is yours, not a delivery: no `develop-issue` run or pull request closes it. Its acceptance criteria list the release candidate, the evidence for the plan's production criteria, and a walk-through of this guide, at the release's version, by a representative user. Close it by hand, as the release owner, once you have recorded your approval of the verified candidate. `publish.structure` creates the label in each profile repository that lacks it, before the drafter runs.
+Each plan is one release increment, with one release-readiness issue: "Verify release readiness for …", labelled `release`, blocked by every delivery and closeout issue of the plan. It is yours, not a delivery: no `develop-issue` run or pull request closes it. Its acceptance criteria list the release candidate, the evidence for the plan's production criteria, and a walk-through of this guide, at the release's version, by a representative user. Close it by hand, as the release owner, once you have recorded your approval of the verified candidate. For ProdCaptain's own first release, the issue also records the handoff from Old Factory (see [Handing off the release](#handing-off-the-release)). `publish.structure` creates the label in each profile repository that lacks it, before the drafter runs.
 
 ## Reconciling documentation
 
@@ -1252,7 +1330,7 @@ GitHub Free can't stop anyone who can push from creating a tag, so a protected t
 
 ### The release key
 
-Make the key once, on the Mac you release from:
+The key is made once, on the Mac you release from. Its fingerprint is in the table in [Installing from a release](#installing-from-a-release). These steps make it; to replace it, see [Replacing the release key](#replacing-the-release-key).
 
 1. Make the key, with a passphrase:
 
@@ -1260,7 +1338,7 @@ Make the key once, on the Mac you release from:
    ssh-keygen -t ed25519 -C prodcaptain-release -f ~/.ssh/prodcaptain_release
    ```
 
-   Back up `~/.ssh/prodcaptain_release` offline. If the key is lost or leaked, a release signed by the old key adds the new key to `release/allowed_signers`. If the old key is gone, this guide publishes the new key's fingerprint.
+   Back up `~/.ssh/prodcaptain_release` offline.
 2. In the checkout, set git to sign tags with it:
 
    ```sh
@@ -1276,7 +1354,19 @@ Make the key once, on the Mac you release from:
    echo "prodcaptain-release namespaces=\"git,prodcaptain-release\" $(cat ~/.ssh/prodcaptain_release.pub)" >> release/allowed_signers
    ```
 
-   The release tool refuses every tag until that file holds a key.
+   The release tool refuses every tag until that file holds a key. In the same pull request, add the key's fingerprint, which `ssh-keygen -lf ~/.ssh/prodcaptain_release.pub` prints after `256`, to the table in [Installing from a release](#installing-from-a-release). Until a release has been published, a new key simply takes the place of the old one, in this file and in the table.
+
+#### Replacing the release key
+
+Once a release is published, a new key never just takes the place of the old one: every release is checked against the fingerprint the table lists for it, and every installed binary checks updates against the keys it was built with. Make the new key as step 1 says, but under its own file name, such as `~/.ssh/prodcaptain_release_2`, and keep the old key's file; git and the release tool go on signing with the old key until you switch them. Then:
+
+- **While you still have the old key,** let a release signed by the old key announce the new one:
+  1. Add the new key's line to `release/allowed_signers`, beside the old one, and merge it to `main` through a pull request. In the same pull request, set the old key's row in the table to end at the next release, `vX.Y.Z`, and add a row for the new key's fingerprint, from the release after it.
+  2. Release `vX.Y.Z` with the old key, as [Releasing](#releasing) says.
+  3. From then on, tag and build with the new key: `git config user.signingkey ~/.ssh/prodcaptain_release_2.pub`, `ssh-add ~/.ssh/prodcaptain_release_2`, and `go run ./tools/release build -key ~/.ssh/prodcaptain_release_2 <tag>`. When the old key was leaked, also remove its line from `release/allowed_signers` in the first release the new key signs.
+
+  A binary older than `vX.Y.Z` knows only the old key, so it refuses later releases: tell operators to run `prodcaptain update vX.Y.Z` first, then `prodcaptain update`.
+- **When the old key is gone,** this guide is the only announcement of the new one. Put the new key's line in `release/allowed_signers` in place of the old one, end the old key's row at the last release it signed, and add a row for the new key's fingerprint, from the next release. Tag and build with the new key, with the commands of step 3 of the case above. No installed binary knows the new key, so `prodcaptain update` refuses every release it signs: tell operators to install that release again, as [Installing from a release](#installing-from-a-release) says.
 
 ### Releasing
 
@@ -1376,7 +1466,53 @@ With `--wait` it waits for each run to end or wait for you. A run that waits for
 
 When every check passes, it writes `acceptance-report.json` beside the binary, in `dist/vX.Y.Z/`. The report names the binary's sha256, its version, the release commit, the CLI versions the runs pinned, each target's runs, and the runs of each journey. When a check fails, it lists each failure under its group and fails with the kind `acceptance_failed`. It also removes any earlier report, so `publish` can't publish bytes whose last check failed. A refusal before any check, such as a source build, a spec it refuses, no acceptance run in the folder, or a checkout without the release commit, fails with `acceptance_refused`.
 
-## What this build doesn't do yet
+### Handing off the release
+
+Until v1.0.0, Old Factory builds ProdCaptain. Once `publish` has created v1.0.0, ProdCaptain builds itself, and Old Factory is archived. That handoff is Old Factory's requirement [#129](https://github.com/lbardelli/oldfactory/issues/129), and Release 1's release-readiness issue, [#88](https://github.com/lbardelli/ProdCaptain/issues/88), records it (see [Release readiness](#release-readiness)). Only you close that issue, by hand. In order:
+
+1. Install v1.0.0 as [Installing from a release](#installing-from-a-release) says, in place of your source build.
+2. Check ProdCaptain's profile. The release steps already need it ([Releasing](#releasing)), so it exists. In the checkout, print it:
+
+   ```sh
+   prodcaptain profile show
+   ```
+
+   The checks `deps`, `govulncheck` and `vscode-test` must each have `"network": true`. When one doesn't, add `"network": true` to that check in the profile file that the first line names, `~/.prodcaptain/projects/<id>.json`, as you would edit any check in it (see [Adding a check](#adding-a-check)), and run `prodcaptain profile show` again to see it.
+
+3. Point the skills at ProdCaptain:
+
+   ```sh
+   prodcaptain skills link
+   ```
+
+   Old Factory's skills are links into its own checkout, so `skills link` leaves each one untouched and names it, as `left untouched: <path>`. Remove each of those links, such as `rm ~/.claude/skills/develop-gh`, then run `prodcaptain skills link` again, until it leaves none of Old Factory's untouched.
+4. In the checkout, at the release commit, run doc triage on ProdCaptain (see [Reconciling documentation](#reconciling-documentation)):
+
+   ```sh
+   git switch --detach v1.0.0
+   prodcaptain run doc-triage --wait
+   ```
+
+   It must open no `docs` issue against this guide. When it opens one, fix the guide through a pull request, then run doc triage again on the fixed `main`.
+5. Archive Old Factory and the agent-runner copy it pins:
+
+   ```sh
+   gh repo archive lbardelli/oldfactory
+   gh repo archive lbardelli/agent-runner-upstream
+   ```
+
+6. Once every acceptance criterion of the release-readiness issue holds, among them Stage 7's three closeouts closed (documentation reconciliation, test audit and phase overview), record your approval of the release on the issue, and close it. No run closes it.
+
+## Known limitations
+
+- ProdCaptain runs only on macOS on Apple silicon.
+- Its binary isn't notarized by Apple. A download with `gh` runs as it is; a browser download needs [the quarantine fix](#a-download-from-the-browser).
+- Its releases are private: installing and `prodcaptain update` need `gh` signed in to an account that can read `lbardelli/ProdCaptain`.
+- `prodcaptain update` replaces the binary only. Run `prodcaptain extension install` and `prodcaptain skills link` after each update.
+- VS Code doesn't check an extension's signature. Install the extension only with `prodcaptain extension install`, from a binary whose release you checked: the release's signature covers the extension it carries.
+- A source build has no release to update from, and carries no extension: `update` and `extension install` refuse it.
+
+This build doesn't yet:
 
 - Run your profile's checks after `run-skill`.
 - Resume by itself when a quota resets, except a child of a milestone run (see [Delivering a milestone](#delivering-a-milestone)).
