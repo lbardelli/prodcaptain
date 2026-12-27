@@ -33,6 +33,9 @@ import (
 const (
 	terminalScript  = "RELEASE_TEST_TERMINAL_SCRIPT"
 	terminalTimeout = "RELEASE_TEST_TERMINAL_TIMEOUT"
+	// leadDelay is how long the test binary, as lead, waits before lead
+	// runs, once it has said "lead starting.".
+	leadDelay = "RELEASE_TEST_LEAD_DELAY"
 )
 
 // runUnderTerminal runs the script with /bin/sh through Tool.run, with the
@@ -100,14 +103,11 @@ func underTerminal(t *testing.T, script string, timeout time.Duration, env ...st
 		t.Fatal(err)
 	}
 	_ = terminal.Close()
-	exited := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(exited)
-	}()
+	// The tool is reaped only after its group is killed, so the group's ID
+	// is still its own.
 	t.Cleanup(func() {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		<-exited
+		_ = cmd.Wait()
 	})
 	s := &session{controller: controller}
 	go func() {
@@ -277,6 +277,7 @@ func TestRunEndsEveryProcess(t *testing.T) {
 		{"Ctrl-C", job + `sleep 301`, time.Minute, true, errInterrupted.Error()},
 		{"Ctrl-C ignored", `trap '' INT; ` + job + `sleep 301`, time.Minute, true, errInterrupted.Error()},
 		{"Ctrl-C caught", `trap 'exit 0' INT; ` + job + `sleep 301`, time.Minute, true, errInterrupted.Error()},
+		{"Ctrl-C caught, exits at once", `exec perl -e '$SIG{INT} = sub { exit 0 }; $| = 1; print "pid: $$.\n"; sleep 300'`, time.Minute, true, errInterrupted.Error()},
 		{"timeout", job + `sleep 301`, 2 * time.Second, false, "timed out after 2s"},
 		{"timeout after changing settings", `stty -echo -icanon; ` + job + `sleep 301`, 2 * time.Second, false, "timed out after 2s"},
 	} {
@@ -287,7 +288,6 @@ func TestRunEndsEveryProcess(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
 			if c.ctrlC {
 				s.typ(t, "\x03")
 			}
@@ -302,4 +302,15 @@ func TestRunEndsEveryProcess(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Ctrl-C while lead starts, before it watches for Ctrl-C, reads as
+// interrupted too: until lead has taken the terminal, Ctrl-C reaches the
+// tool.
+func TestRunInterruptedAtTheHandoff(t *testing.T) {
+	t.Parallel()
+	s := underTerminal(t, "exit 0", time.Minute, leadDelay+"=30s")
+	s.until(t, regexp.MustCompile(`lead starting\.`))
+	s.typ(t, "\x03")
+	s.ended(t, errInterrupted.Error())
 }

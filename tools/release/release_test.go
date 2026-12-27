@@ -266,6 +266,11 @@ var fixture struct {
 
 func TestMain(m *testing.M) {
 	if os.Getenv(leaderEnv) != "" {
+		if d, err := time.ParseDuration(os.Getenv(leadDelay)); err == nil {
+			// lead starts slowly: see TestRunInterruptedAtTheHandoff.
+			fmt.Println("lead starting.")
+			time.Sleep(d)
+		}
 		os.Exit(lead(os.Args[1:]))
 	}
 	if script, ok := os.LookupEnv(terminalScript); ok {

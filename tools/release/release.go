@@ -503,7 +503,9 @@ const killGrace = 10 * time.Second
 // changes its settings, so a check such as vscode-test, or ssh-keygen asking
 // for the key's passphrase, would otherwise wait for its timeout (#240).
 // Ctrl-C then reaches the group, not the tool: lead tells the tool of it, and
-// run returns errInterrupted, whatever the command does with SIGINT.
+// run returns errInterrupted, whatever the command does with SIGINT. Before
+// lead takes the terminal, Ctrl-C reaches the tool, whose ctx ends: run
+// returns errInterrupted then too.
 func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, name string, args ...string) error {
 	self, err := os.Executable()
 	if err != nil {
@@ -524,18 +526,20 @@ func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, nam
 	if base == nil {
 		base = os.Environ()
 	}
-	cmd.Env = append(append(append([]string(nil), base...), env...), leaderEnv+"=1")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, t.Out, t.Out
 	cmd.ExtraFiles = []*os.File{reportsW}
 	tty, foreground := foregroundTerminal(os.Stdin)
+	leader := "1"
 	var modes *unix.Termios
 	if foreground {
 		if modes, err = unix.IoctlGetTermios(tty, unix.TIOCGETA); err != nil {
 			_ = reportsW.Close()
 			return fmt.Errorf("reading the terminal's settings: %w", err)
 		}
-		cmd.SysProcAttr = &syscall.SysProcAttr{Foreground: true, Ctty: tty}
+		// lead takes the terminal once it watches for Ctrl-C.
+		leader = leadForeground
 	}
+	cmd.Env = append(append(append([]string(nil), base...), env...), leaderEnv+"="+leader)
 	group := engexec.ConfigureAgentCommand(cmd, engexec.AgentProcessSupervision{ProcessGroup: true, TerminationGrace: killGrace})
 	err = cmd.Start()
 	_ = reportsW.Close()
@@ -562,6 +566,10 @@ func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, nam
 			groupErr = group.EndGroup()
 		}
 		err = cmd.Wait()
+		// A Ctrl-C that came while lead didn't watch for it ended lead.
+		if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() && ws.Signal() == syscall.SIGINT {
+			interrupted.Store(true)
+		}
 	}
 	if foreground {
 		if terr := giveBack(tty, modes); terr != nil {
