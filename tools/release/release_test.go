@@ -10,10 +10,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -267,9 +269,17 @@ var fixture struct {
 func TestMain(m *testing.M) {
 	if os.Getenv(leaderEnv) != "" {
 		if d, err := time.ParseDuration(os.Getenv(leadDelay)); err == nil {
-			// lead starts slowly: see TestRunInterruptedAtTheHandoff.
+			// lead starts slowly: see TestRunInterruptedAtTheHandoff and
+			// TestRunKeepsTheTerminalWhileTheGroupEnds.
+			_, outlives := os.LookupEnv(leadOutlivesTerm)
+			if outlives {
+				signal.Ignore(syscall.SIGTERM)
+			}
 			fmt.Println("lead starting.")
 			time.Sleep(d)
+			if outlives {
+				fmt.Println("lead ready.")
+			}
 		}
 		if _, ok := os.LookupEnv(leadPause); ok {
 			// lead holds the terminal until a line is typed: see
@@ -280,9 +290,6 @@ func TestMain(m *testing.M) {
 			}
 		}
 		os.Exit(lead(os.Args[1:]))
-	}
-	if _, ok := os.LookupEnv(terminalShell); ok {
-		os.Exit(runAsShell())
 	}
 	if script, ok := os.LookupEnv(terminalScript); ok {
 		os.Exit(runUnderTerminal(script))

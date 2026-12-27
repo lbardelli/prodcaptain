@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -533,7 +534,14 @@ func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, nam
 		base = os.Environ()
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, t.Out, t.Out
-	cmd.ExtraFiles = []*os.File{reportsW}
+	// lead asks for the terminal on reports, and is given it on granted.
+	granted, grantedW, err := os.Pipe()
+	if err != nil {
+		_ = reportsW.Close()
+		return err
+	}
+	defer grantedW.Close()
+	cmd.ExtraFiles = []*os.File{reportsW, granted}
 	tty, foreground := foregroundTerminal(os.Stdin)
 	leader := "1"
 	var modes *unix.Termios
@@ -542,7 +550,7 @@ func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, nam
 			_ = reportsW.Close()
 			return fmt.Errorf("reading the terminal's settings: %w", err)
 		}
-		// lead takes the terminal once it watches for Ctrl-C.
+		// lead is given the terminal once it watches for Ctrl-C.
 		leader = leadForeground
 	}
 	cmd.Env = append(append(append([]string(nil), base...), env...), leaderEnv+"="+leader)
@@ -550,10 +558,31 @@ func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, nam
 	if parent.Err() != nil {
 		// Ctrl-C came before the command started: it doesn't start.
 		_ = reportsW.Close()
+		_ = granted.Close()
 		return outcome(name, timeout, ended{interrupted: errors.Is(parent.Err(), context.Canceled), err: parent.Err()})
 	}
 	err = startCommand(cmd)
 	_ = reportsW.Close()
+	_ = granted.Close()
+	// handOver gives lead's group the terminal, unless run is ending the
+	// group: the two never overlap, so the group never gets the terminal
+	// after run has taken it back.
+	var (
+		terminal sync.Mutex
+		ending   bool
+		termErr  error
+	)
+	handOver := func() {
+		terminal.Lock()
+		defer terminal.Unlock()
+		if !ending {
+			termErr = setForeground(tty, cmd.Process.Pid)
+			if termErr == nil {
+				_, _ = grantedW.Write([]byte{'g'})
+			}
+		}
+		_ = grantedW.Close()
+	}
 	var interrupted atomic.Bool
 	read := make(chan struct{})
 	go func() {
@@ -562,6 +591,10 @@ func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, nam
 		for {
 			if _, err := reports.Read(b); err != nil {
 				return
+			}
+			if b[0] == 'r' {
+				handOver()
+				continue
 			}
 			interrupted.Store(true)
 			interrupt()
@@ -600,9 +633,13 @@ func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, nam
 			select {
 			case <-running.Done():
 				end.timedOut = errors.Is(ctx.Err(), context.DeadlineExceeded) && leaderState(pid) != procExited
+				terminal.Lock()
+				ending = true
 				if foreground {
 					end.termErr = giveBack(tty, modes)
 				}
+				_ = grantedW.Close()
+				terminal.Unlock()
 				kill()
 			case <-exited:
 			}
@@ -619,6 +656,7 @@ func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, nam
 		// The leader has ended: each Ctrl-C it saw is read once its
 		// reports close.
 		<-read
+		end.termErr = errors.Join(termErr, end.termErr) // handOver's, read once reports are closed
 		if end.groupErr == nil {
 			end.groupErr = group.EndGroup()
 		}
@@ -714,18 +752,13 @@ func foregroundTerminal(f *os.File) (int, bool) {
 
 // giveBack makes this process's group the foreground of the terminal fd
 // again, with the settings modes. The tool calls it from the background,
-// where either change would stop it with SIGTTOU; also lead may take the
-// terminal between them, when run ends the group while lead starts.
+// where either change would stop it with SIGTTOU.
 func giveBack(fd int, modes *unix.Termios) error {
 	signal.Ignore(syscall.SIGTTOU)
 	defer signal.Reset(syscall.SIGTTOU)
-	err := unix.IoctlSetPointerInt(fd, unix.TIOCSPGRP, unix.Getpgrp())
-	tookForeground()
-	return errors.Join(err, unix.IoctlSetTermios(fd, unix.TIOCSETA, modes))
+	return errors.Join(unix.IoctlSetPointerInt(fd, unix.TIOCSPGRP, unix.Getpgrp()),
+		unix.IoctlSetTermios(fd, unix.TIOCSETA, modes))
 }
-
-// tookForeground runs between giveBack's two changes: a test seam.
-var tookForeground = func() {}
 
 // ldflags set the binary's version, commit and release repository.
 func ldflags(tag, commit, repo string) string {

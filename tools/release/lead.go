@@ -13,13 +13,14 @@ import (
 )
 
 // leaderEnv, set in its environment, makes the release tool lead: see lead.
-// Its value leadForeground makes lead take the terminal on its standard input.
+// Its value leadForeground makes lead wait for the terminal on its standard
+// input before it starts the command.
 const (
 	leaderEnv      = "PRODCAPTAIN_RELEASE_LEADER"
 	leadForeground = "foreground"
 )
 
-// tookTerminal runs once lead has taken the terminal: a test seam.
+// tookTerminal runs once lead has the terminal: a test seam.
 var tookTerminal = func() {}
 
 // lead runs args, the command that run runs, as the leader of its process
@@ -29,15 +30,19 @@ var tookTerminal = func() {}
 // it, and lead itself is never stopped.
 //
 // With leadForeground, lead holds the terminal only while it watches for
-// both: it takes the terminal once it watches, and gives it back to the
-// tool's group before it stops watching, also when the command can't start.
-// Before and after, Ctrl-C reaches the tool. A SIGINT that reaches lead once
-// it no longer watches ends lead by that signal, which the tool reads as
-// Ctrl-C too; a command that SIGINT ended makes lead exit with 130 instead.
+// both. Once it watches, it writes 'r' on descriptor 3, and the tool gives its
+// group the terminal and writes a byte on descriptor 4; a tool that is ending
+// the group closes descriptor 4 instead, and lead then starts nothing. lead
+// gives the terminal back to the tool's group before it stops watching, also
+// when the command can't start. Before and after, Ctrl-C reaches the tool. A
+// SIGINT that reaches lead once it no longer watches ends lead by that
+// signal, which the tool reads as Ctrl-C too; a command that SIGINT ended
+// makes lead exit with 130 instead.
 func lead(args []string) int {
 	// Only lead holds the reports' pipe: the tool reads it until lead ends,
 	// even when the command leaves processes behind.
 	syscall.CloseOnExec(3)
+	syscall.CloseOnExec(4)
 	reports := os.NewFile(3, "interrupts")
 	ints := make(chan os.Signal, 8)
 	signal.Notify(ints, os.Interrupt, syscall.SIGTSTP)
@@ -49,12 +54,13 @@ func lead(args []string) int {
 	tool := 0
 	if foreground {
 		var err error
-		if tool, err = unix.Getpgid(os.Getppid()); err == nil {
-			err = setForeground(0, unix.Getpgrp())
-		}
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "release: taking the terminal:", err)
+		if tool, err = unix.Getpgid(os.Getppid()); err != nil {
+			fmt.Fprintln(os.Stderr, "release: finding the tool's group:", err)
 			return 125
+		}
+		_, _ = reports.Write([]byte{'r'})
+		if _, err := os.NewFile(4, "terminal").Read(make([]byte, 1)); err != nil {
+			return 125 // the tool is ending the group
 		}
 		tookTerminal()
 	}
@@ -104,9 +110,9 @@ func runCommand(args []string, ints chan os.Signal, reports *os.File) (*os.Proce
 	}
 }
 
-// setForeground makes the group pgrp the foreground of the terminal fd. lead
-// may be in the background then, where the change would stop it with
-// SIGTTOU; the command it starts after gets SIGTTOU's default back.
+// setForeground makes the group pgrp the foreground of the terminal fd. The
+// caller may be in the background then, where the change would stop it with
+// SIGTTOU.
 func setForeground(fd, pgrp int) error {
 	signal.Ignore(syscall.SIGTTOU)
 	defer signal.Reset(syscall.SIGTTOU)
