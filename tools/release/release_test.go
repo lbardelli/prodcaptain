@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	engexec "prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/gitx/gittest"
@@ -730,6 +731,51 @@ func TestBuildRefusesInterruptedStep(t *testing.T) {
 	}
 }
 
+// A step whose processes run could not all end refuses the build, also an
+// optional check, and one that Ctrl-C interrupted: what it left may still
+// run. The refusal says why, and once they are ended, building again
+// succeeds.
+func TestBuildRefusesStepThatLeavesProcesses(t *testing.T) {
+	// It replaces endGroup, so it isn't parallel.
+	defer func() { endGroup = func(_ string, g *engexec.AgentGroupSupervisor) error { return g.EndGroup() } }()
+	const interrupted = `if [ ! -e dist/interrupted ]; then mkdir -p dist && touch dist/interrupted && kill -INT 0 && sleep 30; fi`
+	for _, c := range []struct {
+		name, vsix, command, want string
+		checks                    []string
+	}{
+		{"optional check", vsixScript, "/bin/sh", "the check lint left processes running: the processes of /bin/sh could not all be ended: still running",
+			[]string{`{"id": "lint", "command": "true", "required": false, "timeout_s": 60}`}},
+		{"interrupted check", vsixScript, "/bin/sh", "the check lint left processes running: interrupted; the processes of /bin/sh could not all be ended: still running",
+			[]string{`{"id": "lint", "command": "` + strings.ReplaceAll(interrupted, `"`, `\"`) + `", "required": false, "timeout_s": 60}`}},
+		{"VSIX build", vsixScript, "npm", "the VSIX didn't build: the processes of npm could not all be ended: still running", nil},
+		{"signing", vsixScript, sshKeygen, checksumsName + " wasn't signed: the processes of " + sshKeygen + " could not all be ended: still running", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, tl := buildableWith(t, releaseTag, c.vsix,
+				append(c.checks, `{"id": "unit", "command": "true", "required": true, "timeout_s": 60}`)...)
+			endGroup = func(name string, g *engexec.AgentGroupSupervisor) error {
+				if err := g.EndGroup(); err != nil || name != c.command {
+					return err
+				}
+				return errors.New("still running")
+			}
+			r := refusal(t, tl.Build(context.Background(), releaseTag), c.want)
+			if c.checks != nil {
+				noDist(t, dir, releaseTag)
+			}
+			if r.Next != leftRunning {
+				t.Fatalf("next is %q, want %q", r.Next, leftRunning)
+			}
+
+			// The next action: end what it left, then run build again.
+			endGroup = func(_ string, g *engexec.AgentGroupSupervisor) error { return g.EndGroup() }
+			if err := tl.Build(context.Background(), releaseTag); err != nil {
+				t.Fatalf("build again: %v", err)
+			}
+		})
+	}
+}
+
 // A check that changes the tree stops build: what it changed would be built
 // into the release. Following the next action clears the refusal, whatever
 // the check left: changed, staged or new files, or HEAD moved off the tag.
@@ -850,23 +896,25 @@ func TestOutcome(t *testing.T) {
 	t.Parallel()
 	restore, group, exit := errors.New("restore failed"), errors.New("group survived"), errors.New("exit status 1")
 	for _, c := range []struct {
-		name        string
-		end         ended
-		interrupted bool
-		says        string
+		name                  string
+		end                   ended
+		interrupted, notEnded bool
+		says                  string
 	}{
-		{"Ctrl-C, terminal not taken back", ended{interrupted: true, termErr: restore, err: exit}, true, "taking the terminal back from cmd: restore failed"},
-		{"Ctrl-C, group not ended", ended{interrupted: true, groupErr: group}, true, "the processes of cmd could not all be ended: group survived"},
-		{"Ctrl-C, timed out too", ended{interrupted: true, timedOut: true}, true, "interrupted"},
-		{"terminal not taken back", ended{termErr: restore, err: exit}, false, "taking the terminal back from cmd: restore failed"},
-		{"stopped", ended{stopped: true, timedOut: true}, false, "the processes of cmd were stopped"},
-		{"timed out", ended{timedOut: true, err: exit}, false, "timed out after 1m0s"},
-		{"exited", ended{err: exit}, false, "exit status 1"},
+		{"Ctrl-C, terminal not taken back", ended{interrupted: true, termErr: restore, err: exit}, true, false, "taking the terminal back from cmd: restore failed"},
+		{"Ctrl-C, group not ended", ended{interrupted: true, groupErr: group}, true, true, "the processes of cmd could not all be ended: group survived"},
+		{"Ctrl-C, both", ended{interrupted: true, termErr: restore, groupErr: group}, true, true, "restore failed; the processes of cmd could not all be ended: group survived"},
+		{"Ctrl-C, timed out too", ended{interrupted: true, timedOut: true}, true, false, "interrupted"},
+		{"terminal not taken back", ended{termErr: restore, err: exit}, false, false, "taking the terminal back from cmd: restore failed"},
+		{"group not ended", ended{groupErr: group, err: exit}, false, true, "the processes of cmd could not all be ended: group survived"},
+		{"stopped", ended{stopped: true, timedOut: true}, false, false, "the processes of cmd were stopped"},
+		{"timed out", ended{timedOut: true, err: exit}, false, false, "timed out after 1m0s"},
+		{"exited", ended{err: exit}, false, false, "exit status 1"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got := outcome("cmd", time.Minute, c.end)
-			if errors.Is(got, errInterrupted) != c.interrupted || got == nil || !strings.Contains(got.Error(), c.says) {
-				t.Errorf("outcome = %v; want interrupted %v, saying %q", got, c.interrupted, c.says)
+			if errors.Is(got, errInterrupted) != c.interrupted || errors.Is(got, errNotEnded) != c.notEnded || got == nil || !strings.Contains(got.Error(), c.says) {
+				t.Errorf("outcome = %v; want interrupted %v, processes not ended %v, saying %q", got, c.interrupted, c.notEnded, c.says)
 			}
 		})
 	}

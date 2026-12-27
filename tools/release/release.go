@@ -95,14 +95,22 @@ func refuse(next, format string, a ...any) error {
 	return &Refusal{Message: fmt.Sprintf(format, a...), Next: next}
 }
 
-// failed refuses a step that err ended: with next, or, when Ctrl-C
+// failed refuses a step that err ended: with next; with ending what it left
+// running, when its processes could not all be ended; or, when Ctrl-C
 // interrupted it, with running build again.
 func failed(err error, next, format string, a ...any) error {
-	if errors.Is(err, errInterrupted) {
+	switch {
+	case errors.Is(err, errNotEnded):
+		next = leftRunning
+	case errors.Is(err, errInterrupted):
 		next = "run build again"
 	}
 	return refuse(next, format, a...)
 }
+
+// leftRunning is the next action after a command whose processes run could
+// not all end.
+const leftRunning = "end the processes it left running, then run build again"
 
 // Tool runs the release commands in one worktree.
 type Tool struct {
@@ -223,7 +231,11 @@ func (t *Tool) Build(ctx context.Context, name string) error {
 	}
 	t.say("signing %s with %s", checksumsName, t.Key)
 	if err := t.run(ctx, 10*time.Minute, nil, sshKeygen, "-Y", "sign", "-n", signer, "-f", t.Key, sums); err != nil {
-		return refuse("run build again, and give the release key's passphrase", "%s wasn't signed: %v", checksumsName, err)
+		next := "run build again, and give the release key's passphrase"
+		if errors.Is(err, errNotEnded) {
+			next = leftRunning
+		}
+		return refuse(next, "%s wasn't signed: %v", checksumsName, err)
 	}
 	if err := t.verifyChecksums(ctx, dist); err != nil {
 		return err
@@ -427,8 +439,9 @@ func (t *Tool) project() (string, []profile.Check, error) {
 }
 
 // runChecks runs every check of the profile, outside the check sandbox, and
-// the secret scan on the tag's tree. A required check that fails, or a scan
-// that finds anything or fails, refuses the build.
+// the secret scan on the tag's tree. A required check that fails, any check
+// whose processes could not all be ended, or a scan that finds anything or
+// fails, refuses the build.
 func (t *Tool) runChecks(ctx context.Context, checks []profile.Check, commit string) error {
 	required := 0
 	for _, c := range checks {
@@ -455,8 +468,12 @@ func (t *Tool) runChecks(ctx context.Context, checks []profile.Check, commit str
 		switch {
 		case err == nil:
 			t.say("check %s: PASS", c.ID)
+		case errors.Is(err, errNotEnded):
+			// Even for an optional check: what it left may still change
+			// the tree build builds from.
+			return refuse(leftRunning, "the check %s left processes running: %v", c.ID, err)
 		case errors.Is(err, errInterrupted):
-			return refuse("run build again", "the check %s was interrupted", c.ID)
+			return refuse("run build again", "the check %s was interrupted%s", c.ID, strings.TrimPrefix(err.Error(), errInterrupted.Error()))
 		case c.Required:
 			return refuse(fix, "the required check %s failed: %v", c.ID, err)
 		default:
@@ -485,6 +502,10 @@ func (t *Tool) runChecks(ctx context.Context, checks []profile.Check, commit str
 
 // errInterrupted is a command that Ctrl-C ended.
 var errInterrupted = errors.New("interrupted")
+
+// errNotEnded is a command whose process group run could not end: some of
+// its processes may still run.
+var errNotEnded = errors.New("could not all be ended")
 
 // killGrace is how long a command's group has, after SIGTERM, before it is
 // killed.
@@ -553,6 +574,7 @@ func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, nam
 	if foreground {
 		if modes, err = unix.IoctlGetTermios(tty, unix.TIOCGETA); err != nil {
 			_ = reportsW.Close()
+			_ = granted.Close()
 			return fmt.Errorf("reading the terminal's settings: %w", err)
 		}
 		// lead is given the terminal once it watches for Ctrl-C.
@@ -665,7 +687,7 @@ func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, nam
 		<-read
 		end.termErr = errors.Join(termErr, end.termErr) // handOver's, read once reports are closed
 		if end.groupErr == nil {
-			end.groupErr = group.EndGroup()
+			end.groupErr = endGroup(name, group)
 		}
 		err = cmd.Wait()
 		// A Ctrl-C that came while lead didn't watch for it ended lead.
@@ -686,11 +708,13 @@ func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, nam
 	return outcome(name, timeout, end)
 }
 
-// startCommand and leaderEnded are test seams: startCommand starts the
-// command, and leaderEnded runs once run has seen its leader end.
+// startCommand, leaderEnded and endGroup are test seams: startCommand starts
+// the command, leaderEnded runs once run has seen its leader end, and
+// endGroup ends what the command left in its group.
 var (
 	startCommand = (*exec.Cmd).Start
 	leaderEnded  = func() {}
+	endGroup     = func(_ string, g *engexec.AgentGroupSupervisor) error { return g.EndGroup() }
 )
 
 // ended is what run saw of how a command ended.
@@ -711,11 +735,11 @@ func outcome(name string, timeout time.Duration, end ended) error {
 		cleanup = fmt.Errorf("taking the terminal back from %s: %w", name, end.termErr)
 	}
 	if end.groupErr != nil {
-		cleanup = errors.Join(cleanup, fmt.Errorf("the processes of %s could not all be ended: %w", name, end.groupErr))
+		cleanup = errors.Join(cleanup, fmt.Errorf("the processes of %s %w: %w", name, errNotEnded, end.groupErr))
 	}
 	switch {
 	case end.interrupted && cleanup != nil:
-		return fmt.Errorf("%w; %s", errInterrupted, strings.ReplaceAll(cleanup.Error(), "\n", "; "))
+		return fmt.Errorf("%w; %w", errInterrupted, singleLine{cleanup})
 	case end.interrupted:
 		return errInterrupted
 	case cleanup != nil:
@@ -727,6 +751,12 @@ func outcome(name string, timeout time.Duration, end ended) error {
 	}
 	return end.err
 }
+
+// singleLine is an error whose message is on one line.
+type singleLine struct{ error }
+
+func (e singleLine) Error() string { return strings.ReplaceAll(e.error.Error(), "\n", "; ") }
+func (e singleLine) Unwrap() error { return e.error }
 
 // Process states for leaderState.
 const (
