@@ -44,19 +44,33 @@ func TestAcceptanceCommand(t *testing.T) {
 // its next action, in the text output too, never as an internal error (#242).
 func TestAcceptanceRunRefusesInvalidProfile(t *testing.T) {
 	t.Parallel()
-	file := filepath.Join(t.TempDir(), "p.json")
-	if err := os.WriteFile(file, []byte(`{"version": 9}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	spec := &acceptance.Spec{Targets: []acceptance.Target{{Repo: "o/r", Profile: file, Runs: []acceptance.Run{{Journeys: acceptance.Journeys, Workflow: "w"}}}}}
-	var stderr bytes.Buffer
-	a := &app{out: io.Discard, errOut: &stderr, env: env{getenv: func(string) string { return "" }}}
-	_, err := a.acceptanceRun(t.TempDir(), acceptance.Binary{}, spec, "", false)
-	var e *Error
-	if !errors.As(err, &e) || e.Kind != KindAcceptanceRefused || !strings.Contains(e.Message, "$.version") || !strings.Contains(e.Next, "correct "+file) {
-		t.Errorf("got %+v; want %s naming $.version, with the file to correct as its next action", err, KindAcceptanceRefused)
-	}
-	if code := a.finish(nil, err); code != 1 || !strings.Contains(stderr.String(), "("+KindAcceptanceRefused+")\n  next: correct "+file) {
-		t.Errorf("printed %q, exit %d; want the refusal, then its next action", stderr.String(), code)
+	const valid = `{"version": 1, "id": "sample", "worktree": "/elsewhere", "lifecycle": "active", "context": {"docs": []},
+		"github": {"repo": "o/r", "base_branch": "main"}}`
+	for name, tc := range map[string]struct{ profile, path string }{
+		"another version": {`{"version": 9}`, "$.version"},
+		// Acceptance replaces the worktree with the fresh clone, but only of a
+		// profile that is valid as written.
+		"a worktree that is no path": {strings.Replace(valid, `"/elsewhere"`, `42`, 1), "$.worktree"},
+		"no worktree":                {strings.Replace(valid, `"worktree": "/elsewhere", `, ``, 1), "$.worktree"},
+	} {
+		file := filepath.Join(t.TempDir(), "p.json")
+		if err := os.WriteFile(file, []byte(tc.profile), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		spec := &acceptance.Spec{Targets: []acceptance.Target{{Repo: "o/r", Profile: file, Runs: []acceptance.Run{{Journeys: acceptance.Journeys, Workflow: "w"}}}}}
+		var stderr bytes.Buffer
+		a := &app{out: io.Discard, errOut: &stderr, env: env{getenv: func(string) string { return "" }}}
+		folder := t.TempDir()
+		_, err := a.acceptanceRun(folder, acceptance.Binary{}, spec, "", false)
+		var e *Error
+		if !errors.As(err, &e) || e.Kind != KindAcceptanceRefused || !strings.Contains(e.Message, tc.path) || !strings.Contains(e.Next, "correct "+file) {
+			t.Errorf("%s: got %+v; want %s naming %s, with the file to correct as its next action", name, err, KindAcceptanceRefused, tc.path)
+		}
+		if code := a.finish(nil, err); code != 1 || !strings.Contains(stderr.String(), "("+KindAcceptanceRefused+")\n  next: correct "+file) {
+			t.Errorf("%s: printed %q, exit %d; want the refusal, then its next action", name, stderr.String(), code)
+		}
+		if entries, err := os.ReadDir(folder); err != nil || len(entries) != 1 || entries[0].Name() != "home" {
+			t.Errorf("%s: the refused run left %v, %v in its folder; want its home alone, nothing cloned", name, entries, err)
+		}
 	}
 }

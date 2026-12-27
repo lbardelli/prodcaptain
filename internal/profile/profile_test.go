@@ -797,6 +797,11 @@ func TestImportForTakesEitherFormat(t *testing.T) {
 		"another version": {strings.Replace(format1, `"version": 1`, `"version": 2`, 1), "$.version"},
 		"network, not a boolean, on a check the caller names": {strings.Replace(format1, `"timeout_s": 60}`, `"timeout_s": 60, "network": "yes"}`, 1), "$.checks[0].network"},
 		"unknown key": {strings.Replace(format1, `"lifecycle"`, `"colour": "red", "lifecycle"`, 1), "$.colour"},
+		// The worktree is replaced, but only once the profile is valid as written.
+		"a worktree that is no path":                          {strings.Replace(format1, `"/nowhere"`, `42`, 1), "$.worktree"},
+		"no worktree":                                         {strings.Replace(format1, `"worktree": "/nowhere", `, ``, 1), "$.worktree"},
+		"Old Factory's, with no worktree":                {strings.Replace(string(bfProfile("/nowhere", "")), `"worktree": "/nowhere",`, ``, 1), "$.worktree"},
+		"Old Factory's, with a worktree that is no path": {strings.Replace(string(bfProfile("/nowhere", "")), `"/nowhere"`, `42`, 1), "$.worktree"},
 	} {
 		home := t.TempDir()
 		_, err := CheckFor([]byte(tc.data), "/not/yet", []string{"deps"})

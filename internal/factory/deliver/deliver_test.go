@@ -265,11 +265,12 @@ func TestBranchCarriesNamedFiles(t *testing.T) {
 	}
 }
 
-// The files a branch carries, when git would refuse the switch or the pull
-// request would hold more than them: the step refuses, SaveBlock says so
-// beforehand, and following the steps both give clears it. The file is on
-// main in a version of its own, and so is a listed one with no change here,
-// which stops nothing.
+// The files a branch carries, when git would refuse the switch, the commit
+// would refuse the index, or the pull request would hold more than them: the
+// step refuses, SaveBlock says so beforehand, and following the steps both
+// give, exactly as they are written, clears it. The file is on main in a
+// version of its own, and so is a listed one with no change here, which stops
+// nothing.
 func TestBranchOverACarriedFile(t *testing.T) {
 	t.Parallel()
 	const branch = "docs/contracts-run-1"
@@ -278,11 +279,34 @@ func TestBranchOverACarriedFile(t *testing.T) {
 		// checkout; ahead tells that the checkout is brought up to it first.
 		before func(t *testing.T, w string)
 		ahead  bool
-		reason string
-		result string // of the step at last; "" is created
+		// tracked puts the file, and docs/gone.md, which the run deleted, in
+		// the checkout's commit too, in versions main changed since.
+		tracked bool
+		reason  string
+		result  string // of the step at last; "" is created
 	}{
 		"main has another version, and a third is staged": {reason: "would overwrite uncommitted files that differ there: docs/brief.md",
 			before: func(t *testing.T, w string) {
+				writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Staged\n")
+				git(t, w, "add", "docs/brief.md")
+			}},
+		"main has other versions of a tracked file and a deleted one, and pull rebases": {tracked: true,
+			reason: "would overwrite uncommitted files that differ there: docs/brief.md, docs/gone.md",
+			before: func(t *testing.T, w string) { git(t, w, "config", "pull.rebase", "true") }},
+		"a tracked file, which main has another version of, is staged": {tracked: true,
+			reason: "would overwrite uncommitted files that differ there: docs/brief.md, docs/gone.md",
+			before: func(t *testing.T, w string) {
+				writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Staged\n")
+				git(t, w, "add", "docs/brief.md")
+			}},
+		"a version is staged, and nothing stops the switch": {reason: "the index holds changes staged for docs/brief.md", ahead: true,
+			before: func(t *testing.T, w string) {
+				writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Staged\n")
+				git(t, w, "add", "docs/brief.md")
+			}},
+		"a version is staged, and the branch can be reused": {reason: "the index holds changes staged for docs/brief.md", ahead: true, result: "reused",
+			before: func(t *testing.T, w string) {
+				git(t, w, "branch", branch)
 				writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Staged\n")
 				git(t, w, "add", "docs/brief.md")
 			}},
@@ -350,12 +374,19 @@ func TestBranchOverACarriedFile(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := setup(t)
-			w, file := f.worktree, filepath.Join(f.worktree, "docs", "brief.md")
+			w, file, gone := f.worktree, filepath.Join(f.worktree, "docs", "brief.md"), filepath.Join(f.worktree, "docs", "gone.md")
+			if tt.tracked {
+				writeFile(t, file, "# Base\n")
+				writeFile(t, gone, "base\n")
+			}
 			writeFile(t, filepath.Join(w, "docs", "clean.md"), "old\n")
-			git(t, w, "add", "docs/clean.md")
+			git(t, w, "add", "docs")
 			git(t, w, "commit", "-q", "-m", "clean")
 			writeFile(t, filepath.Join(w, "docs", "clean.md"), "new\n")
 			writeFile(t, file, "# Theirs\n")
+			if tt.tracked {
+				writeFile(t, gone, "theirs\n")
+			}
 			git(t, w, "add", "docs")
 			git(t, w, "commit", "-q", "-m", "theirs")
 			git(t, w, "push", "-q", "origin", "main")
@@ -367,39 +398,42 @@ func TestBranchOverACarriedFile(t *testing.T) {
 				tt.before(t, w)
 			}
 			writeFile(t, file, "# Ours\n")
+			carry, want := []string{"docs/brief.md", "docs/clean.md"}, "M docs/brief.md"
 			// What the setup run recorded: one path holds a comma, and the part
 			// after it names no file of the run.
 			only := map[string]string{"docs/brief.md": git(t, w, "hash-object", "docs/brief.md"), "docs/spec,notes.txt": "",
 				"docs/clean.md": git(t, w, "rev-parse", "refs/remotes/origin/main:docs/clean.md")}
+			if tt.tracked {
+				if err := os.Remove(gone); err != nil {
+					t.Fatal(err)
+				}
+				carry, only["docs/gone.md"], want = append(carry, "docs/gone.md"), "", want+"\n D docs/gone.md"
+			}
 			recorded, err := json.Marshal(only)
+			if err != nil {
+				t.Fatal(err)
+			}
+			listed, err := json.Marshal(carry)
 			if err != nil {
 				t.Fatal(err)
 			}
 			block := func() *Block {
 				t.Helper()
-				b, err := SaveBlock(context.Background(), gitx.Repo{Dir: w, Env: gittest.Env(os.Environ())}, branch, "main",
-					[]string{"docs/brief.md", "docs/clean.md"}, only)
+				b, err := SaveBlock(context.Background(), gitx.Repo{Dir: w, Env: gittest.Env(os.Environ())}, branch, "main", carry, only)
 				if err != nil {
 					t.Fatal(err)
 				}
 				return b
 			}
-			in := f.input("branch", "branch", branch, "carry", `["docs/brief.md", "docs/clean.md"]`, "only", string(recorded))
+			in := f.input("branch", "branch", branch, "carry", string(listed), "only", string(recorded))
 			b := block()
 			if b == nil || !strings.Contains(b.Reason, tt.reason) {
 				t.Fatalf("SaveBlock: %+v; want %q", b, tt.reason)
 			}
-			f.refused(t, BranchName, in, tt.reason)
+			f.refused(t, Branch2Name, in, tt.reason)
 
-			// Each step's commands, as they are written; what a step moves out
-			// of the worktree is put back at its end.
+			// Each step's commands, exactly as they are written.
 			for _, step := range b.Steps {
-				moves := strings.HasPrefix(step, "move docs/brief.md out of the worktree")
-				if moves {
-					if err := os.Remove(file); err != nil {
-						t.Fatal(err)
-					}
-				}
 				for i, command := range strings.Split(step, "`") {
 					if i%2 == 0 || strings.Contains(command, "<path>") {
 						continue
@@ -410,16 +444,21 @@ func TestBranchOverACarriedFile(t *testing.T) {
 						t.Fatalf("%s, of the steps %q: %v\n%s", command, b.Steps, err, out)
 					}
 				}
-				if moves {
-					writeFile(t, file, "# Ours\n")
-				}
 			}
 			if b := block(); b != nil {
 				t.Errorf("SaveBlock once its steps were followed: %+v; want none", b)
 			}
-			f.ok(t, BranchName, in, cmp.Or(tt.result, "created"))
-			if got := strings.TrimSpace(git(t, w, "status", "--porcelain")); got != "M docs/brief.md" {
-				t.Errorf("status %q; want the file carried over main's", got)
+			f.ok(t, Branch2Name, in, cmp.Or(tt.result, "created"))
+			if got := strings.TrimSpace(git(t, w, "status", "--porcelain")); got != want {
+				t.Errorf("status %q; want %q, the run's files carried over main's", got, want)
+			}
+			if got, err := os.ReadFile(file); err != nil || string(got) != "# Ours\n" {
+				t.Errorf("docs/brief.md: %q, %v; want the run's version", got, err)
+			}
+			// deliver.commit takes the worktree's files, and refuses an index
+			// that holds neither them nor HEAD.
+			if staged := git(t, w, "diff", "--cached", "--name-only"); staged != "" {
+				t.Errorf("staged once the steps were followed: %q; want nothing", staged)
 			}
 		})
 	}
@@ -439,9 +478,27 @@ func TestBranchCarriesACleanFile(t *testing.T) {
 	git(t, f.worktree, "push", "-q", "origin", "main")
 	git(t, f.worktree, "reset", "-q", "--hard", "HEAD^")
 	writeFile(t, filepath.Join(f.worktree, "docs", "a, b.md"), "# User journeys\n")
-	f.ok(t, BranchName, f.input("branch", "branch", "docs/journeys-run-1", "carry", `["docs/a, b.md", "docs/clean.md"]`), "created")
+	f.ok(t, Branch2Name, f.input("branch", "branch", "docs/journeys-run-1", "carry", `["docs/a, b.md", "docs/clean.md"]`), "created")
 	if got, err := os.ReadFile(clean); err != nil || string(got) != "new\n" {
 		t.Errorf("docs/clean.md: %q, %v; want main's version", got, err)
+	}
+}
+
+// deliver.branch keeps its input of v1.0.0: with.carry separated by commas,
+// never read as JSON, so the journey builder may carry a path that starts
+// with "[", and no with.only, which is deliver.branch@2's.
+func TestBranchKeepsItsCommaList(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	writeFile(t, filepath.Join(f.worktree, "[draft]", "journeys.md"), "# User journeys\n")
+	writeFile(t, filepath.Join(f.worktree, "docs", "journeys.json"), "{}\n")
+	carry := "[draft]/journeys.md,docs/journeys.json"
+	if _, err := f.d.builtins()[BranchName](context.Background(), f.input("branch", "branch", "docs/journeys-run-1", "carry", carry, "only", "{}")); err == nil || !strings.Contains(err.Error(), Branch2Name) {
+		t.Errorf("deliver.branch given with.only: %v; want it refused, naming %s", err, Branch2Name)
+	}
+	f.ok(t, BranchName, f.input("branch", "branch", "docs/journeys-run-1", "carry", carry), "created")
+	if got := git(t, f.worktree, "status", "--porcelain", "--untracked-files=all"); got != "?? [draft]/journeys.md\n?? docs/journeys.json" {
+		t.Errorf("status %q; want both files carried, uncommitted", got)
 	}
 }
 

@@ -408,7 +408,7 @@ func TestCleanWorktreeWithTwoSetupRunsFiles(t *testing.T) {
 	}
 	// Main got another version of the file since: the save's switch would
 	// overwrite it, until the checkout is brought up to date around it.
-	const aside = "move docs/one.md out of the worktree"
+	const aside = "set docs/one.md aside"
 	was := git(t, root, "rev-parse", "HEAD")
 	write(t, root, map[string]string{"docs/one.md": "theirs\n"})
 	git(t, root, "add", "docs/one.md")

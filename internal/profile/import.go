@@ -73,7 +73,9 @@ func CheckFor(data []byte, worktree string, network []string) (string, error) {
 }
 
 // forWorktree is the format 1 document of the profile in data, in either
-// format, with its worktree set to worktree.
+// format, with its worktree set to worktree. The profile is validated as it is
+// written, its worktree included, before worktree and network replace what it
+// gives: validation reads no folder, so one of another machine passes.
 func forWorktree(data []byte, worktree string) (map[string]any, []Change, error) {
 	var doc map[string]any
 	if err := json.Unmarshal(data, &doc); err != nil {
@@ -82,16 +84,19 @@ func forWorktree(data []byte, worktree string) (map[string]any, []Change, error)
 	if doc == nil {
 		return nil, nil, errors.New("not one JSON object: null")
 	}
-	doc["worktree"] = worktree
-	data, err := json.Marshal(doc)
-	if err != nil {
-		return nil, nil, err
-	}
+	changes := []Change{}
 	if _, ok := doc["version"]; ok {
-		// Before network is set on a check, as convert validates its source.
-		return doc, []Change{}, schema.Validate(nil, "profile-1", data)
+		if err := schema.Validate(nil, "profile-1", data); err != nil {
+			return nil, nil, err
+		}
+	} else {
+		var err error
+		if doc, changes, err = convert(data); err != nil {
+			return nil, nil, err
+		}
 	}
-	return convert(data)
+	doc["worktree"] = worktree
+	return doc, changes, nil
 }
 
 // finished is the profile of the format 1 document doc, validated, with the

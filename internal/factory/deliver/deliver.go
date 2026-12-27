@@ -35,6 +35,7 @@ import (
 // The built-ins this package registers.
 const (
 	BranchName  = "deliver.branch"
+	Branch2Name = "deliver.branch@2" // with.carry a JSON array of paths, and with.only (#242)
 	CommitName  = "deliver.commit"
 	PushName    = "deliver.push"
 	PRName      = "deliver.pr"
@@ -66,6 +67,7 @@ type Deliverer struct {
 func (d Deliverer) builtins() map[string]steps.Func {
 	return map[string]steps.Func{
 		BranchName:  d.step((*delivery).branch),
+		Branch2Name: d.step((*delivery).branch2),
 		CommitName:  d.step((*delivery).commit),
 		PushName:    d.step((*delivery).push),
 		PRName:      d.step((*delivery).pr),
@@ -146,6 +148,7 @@ type delivery struct {
 	gh         ghx.Client
 	repo, base string // the profile's github.repo and github.base_branch
 	ledger     Ledger
+	listed     bool // deliver.branch@2: with.carry is a JSON array, and with.only is taken
 }
 
 // refusal is a delivery that stops for a person: the step fails, and a resume

@@ -33,7 +33,7 @@ steps:
 
   # The files, still as the setup run left them, and the pull request's body.
   - id: files
-    builtin: onboarding.save
+    builtin: onboarding.save@2
     with:
       run: "{{run}}"
     capture: save
@@ -41,7 +41,7 @@ steps:
   # The files go onto the branch, and nothing else: one that an earlier save
   # left is refused when it holds any other change.
   - id: branch
-    builtin: deliver.branch
+    builtin: deliver.branch@2
     with:
       branch: "{{save.branch}}"
       carry: "{{save.carry}}"

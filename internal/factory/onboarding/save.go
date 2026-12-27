@@ -33,6 +33,9 @@ import (
 const (
 	FilesName = "onboarding.files"
 	SaveName  = "onboarding.save"
+	// Save2Name is onboarding.save with carry a JSON array, and the files
+	// capture, which deliver.branch@2 takes (#242).
+	Save2Name = "onboarding.save@2"
 	SavedName = "onboarding.saved"
 )
 
@@ -541,11 +544,18 @@ func (r *run) setupRun() (string, Files, error) {
 // are still uncommitted as it left them, and writes the run's handoff, the
 // pull request's body. A file changed since, or nothing left to save, fails
 // the run with what to do. Captures: branch (docs/contracts-<run>), carry
-// (the files, a JSON array, which deliver.branch takes onto it), files (all the
-// setup run recorded, a JSON object of their paths and git blobs, which alone
-// that branch may hold),
+// (the files, separated by commas, which deliver.branch takes onto it),
 // subject and title.
-func (r *run) saveFiles() (steps.Result, error) {
+func (r *run) saveFiles() (steps.Result, error) { return r.saveAs(false) }
+
+// saveFiles2 is onboarding.save@2: onboarding.save, but its carry is a JSON
+// array, which deliver.branch@2 takes, and it captures files too: all the
+// setup run recorded, a JSON object of their paths and git blobs, which alone
+// that branch may hold.
+func (r *run) saveFiles2() (steps.Result, error) { return r.saveAs(true) }
+
+// saveAs is onboarding.save, or with listed onboarding.save@2.
+func (r *run) saveAs(listed bool) (steps.Result, error) {
 	_, f, err := r.setupRun()
 	if err != nil {
 		return steps.Result{}, err
@@ -571,23 +581,35 @@ func (r *run) saveFiles() (steps.Result, error) {
 	if err := writeSaveHandoff(r.in.RunDir, summary, f.BaseBranch); err != nil {
 		return steps.Result{}, err
 	}
-	carry, err := json.Marshal(p.Uncommitted)
+	captures, err := saveCaptures(f, p, summary, listed)
 	if err != nil {
 		return steps.Result{}, err
 	}
-	files, err := json.Marshal(f.Blobs())
-	if err != nil {
-		return steps.Result{}, err
-	}
+	return steps.Result{Outcome: steps.OK(), Output: captures, Captures: captures}, nil
+}
+
+// saveCaptures are what onboarding.save captures, or with listed
+// onboarding.save@2, to save the files f with p pending.
+func saveCaptures(f Files, p Pending, summary string, listed bool) (map[string]string, error) {
 	captures := map[string]string{
 		"branch":  SaveBranch(f.RunID),
-		"carry":   string(carry),
-		"files":   string(files),
+		"carry":   strings.Join(p.Uncommitted, ","),
 		"subject": "docs: save the contracts of " + strings.ToLower(setupTitle(f.Workflow)) + " run " + f.RunID,
 		"title":   "Save the project's contracts",
 		"summary": summary,
 	}
-	return steps.Result{Outcome: steps.OK(), Output: captures, Captures: captures}, nil
+	if listed {
+		carry, err := json.Marshal(p.Uncommitted)
+		if err != nil {
+			return nil, err
+		}
+		files, err := json.Marshal(f.Blobs())
+		if err != nil {
+			return nil, err
+		}
+		captures["carry"], captures["files"] = string(carry), string(files)
+	}
+	return captures, nil
 }
 
 // writeSaveHandoff writes the save run's handoff, which deliver.pr makes the

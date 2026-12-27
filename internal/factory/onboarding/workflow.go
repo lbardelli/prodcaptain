@@ -144,6 +144,7 @@ func (o Onboarding) Builtins() map[string]steps.Func {
 		ContractsName: o.step((*run).contracts),
 		FilesName:     o.step((*run).files),
 		SaveName:      o.step((*run).saveFiles),
+		Save2Name:     o.step((*run).saveFiles2),
 		SavedName:     o.step((*run).saved),
 	}
 }

@@ -211,6 +211,26 @@ func TestFilesWithNoTrackingRef(t *testing.T) {
 	}
 }
 
+// onboarding.save keeps the captures of v1.0.0, which a snapshot of that
+// release gives deliver.branch: carry separated by commas, and no files.
+// onboarding.save@2 gives deliver.branch@2 a JSON array, a path with a comma
+// included, and every recorded file with its blob.
+func TestSaveCaptures(t *testing.T) {
+	t.Parallel()
+	f := Files{RunID: "run-1", Workflow: "onboard-project", BaseBranch: "main",
+		Files: []File{{Path: "docs/brief.md", Blob: "b1"}, {Path: "docs/a, b.md", Blob: "b2"}, {Path: "README.md"}}}
+	p := Pending{Uncommitted: []string{"docs/brief.md", "README.md"}}
+	legacy, err := saveCaptures(f, p, "s", false)
+	if _, files := legacy["files"]; err != nil || legacy["carry"] != "docs/brief.md,README.md" || files || legacy["branch"] != "docs/contracts-run-1" {
+		t.Errorf("onboarding.save: %v, %v; want carry separated by commas, and no files", legacy, err)
+	}
+	p.Uncommitted = []string{"docs/a, b.md", "README.md"}
+	listed, err := saveCaptures(f, p, "s", true)
+	if err != nil || listed["carry"] != `["docs/a, b.md","README.md"]` || listed["files"] != `{"README.md":"","docs/a, b.md":"b2","docs/brief.md":"b1"}` {
+		t.Errorf("onboarding.save@2: %v, %v; want carry and files as JSON", listed, err)
+	}
+}
+
 // commitAt commits what is staged in worktree as of at.
 func commitAt(t *testing.T, worktree, message string, at time.Time) {
 	t.Helper()
