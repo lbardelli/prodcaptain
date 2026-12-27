@@ -118,7 +118,7 @@ When an answer is vague, ask one follow-up. If it stays vague, record it as give
 - **Recovery:** backup, acceptable data loss and time to restore.
 - **Support:** who operates it, how users get help, and how fast.
 
-Every requirement gets an answer: a measurable threshold (for example availability, time to restore, response time), or not applicable with the operator's reason. Record each requirement under `## Constraints` and its threshold under `## Success measures`. One the operator leaves open becomes an open question that says it blocks the first release (or the deferred item it belongs to), and the brief's `## Summary` names it as blocking the first release.
+Every requirement gets an answer: a measurable threshold (for example availability, time to restore, response time), or not applicable with the operator's reason. Record each requirement under `## Constraints` and its threshold under `## Success measures`. One the operator leaves open becomes an open question that names what it blocks: the first release, or the deferred item it belongs to. The brief's `## Summary` names each open requirement of the first release as blocking the first release. An open requirement of a deferred item blocks only that item: it stays an open question against it, and is never listed as blocking the first release.
 
 ### 3. Write the brief
 
@@ -131,7 +131,7 @@ Date: <YYYY-MM-DD>
 
 ## Summary
 <one or two sentences, from the sections below: the product and its first release>
-Production requirements: <all answered | blocking the first release: <each open production requirement>>
+Production requirements: <all answered for the first release | blocking the first release: <each open production requirement of the first release>>
 ## Problem
 ## Personas
 ## Goals
@@ -172,7 +172,7 @@ End with:
 ```md
 - Brief: <path>
 - Open questions: <n>
-- Blocking the first release: <each open production requirement, or none>
+- Blocking the first release: <each open production requirement of the first release, or none>
 - Next: <by route>
 ```
 
