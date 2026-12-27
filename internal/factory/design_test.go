@@ -12,14 +12,12 @@ import (
 	"syscall"
 	"testing"
 	"time"
-	"unsafe"
-
-	"golang.org/x/sys/unix"
 
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/profile"
+	"prodcaptain/internal/ptytest"
 	"prodcaptain/internal/runs"
 )
 
@@ -390,7 +388,7 @@ func designItem(id string, release bool, deps ...string) map[string]any {
 // and gives the run's status once no driver runs it.
 func (d delivery) attach(t *testing.T, r result) result {
 	t.Helper()
-	controller, terminal := openPTY(t)
+	controller, terminal := ptytest.Open(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -439,33 +437,4 @@ func (d delivery) attach(t *testing.T, r result) result {
 			t.Fatalf("run %s still runs a minute after the attach", r.ID)
 		}
 	}
-}
-
-// openPTY opens a pseudo-terminal: its controller, which the test reads, and
-// its terminal, which the attach process gets.
-func openPTY(t *testing.T) (controller, terminal *os.File) {
-	t.Helper()
-	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := unix.SetNonblock(fd, true); err != nil {
-		t.Fatal(err)
-	}
-	controller = os.NewFile(uintptr(fd), "/dev/ptmx")
-	t.Cleanup(func() { _ = controller.Close() })
-	for _, req := range []uint{unix.TIOCPTYGRANT, unix.TIOCPTYUNLK} {
-		if err := unix.IoctlSetInt(fd, req, 0); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var name [128]byte
-	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), uintptr(unix.TIOCPTYGNAME), uintptr(unsafe.Pointer(&name[0]))); errno != 0 {
-		t.Fatal(errno)
-	}
-	terminal, err = os.OpenFile(string(name[:bytes.IndexByte(name[:], 0)]), os.O_RDWR|unix.O_NOCTTY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return controller, terminal
 }

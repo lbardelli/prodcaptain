@@ -343,3 +343,42 @@ func TestEndGroupHonorsTerminationGrace(t *testing.T) {
 		t.Fatalf("descendant was killed before its termination grace expired: %v", err)
 	}
 }
+
+// A stopped group whose processes handle SIGTERM ends at SIGTERM, without
+// waiting for the grace period's SIGKILL.
+func TestCancelEndsAStoppedGroup(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	command := stdexec.CommandContext(ctx, "sh", "-c", "trap 'exit 3' TERM; kill -STOP $$; exit 5")
+	supervisor := ConfigureAgentCommand(command, AgentProcessSupervision{ProcessGroup: true, TerminationGrace: time.Minute})
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := strconv.Itoa(command.Process.Pid)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		out, _ := stdexec.Command("ps", "-o", "stat=", "-p", pid).Output()
+		if strings.HasPrefix(strings.TrimSpace(string(out)), "T") {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+			_ = command.Wait()
+			t.Fatalf("process %s didn't stop: ps shows %q", pid, out)
+		}
+	}
+	cancel()
+	start := time.Now()
+	err := supervisor.AwaitExitOrKill(ctx)
+	elapsed := time.Since(start)
+	if err == nil {
+		err = supervisor.EndGroup()
+	}
+	waitErr := command.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exit *stdexec.ExitError
+	if elapsed > 10*time.Second || !errors.As(waitErr, &exit) || exit.ExitCode() != 3 {
+		t.Errorf("the stopped group ended %s after the cancellation with %v; want it ended by its SIGTERM handler (exit status 3) at once", elapsed, waitErr)
+	}
+}

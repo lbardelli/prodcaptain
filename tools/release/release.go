@@ -15,12 +15,18 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
+	engexec "prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/factory/secretscan"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/gitx"
@@ -88,6 +94,23 @@ func (r *Refusal) Error() string { return r.Message }
 func refuse(next, format string, a ...any) error {
 	return &Refusal{Message: fmt.Sprintf(format, a...), Next: next}
 }
+
+// failed refuses a step that err ended: with next; with ending what it left
+// running, when its processes could not all be ended; or, when Ctrl-C
+// interrupted it, with running build again.
+func failed(err error, next, format string, a ...any) error {
+	switch {
+	case errors.Is(err, errNotEnded):
+		next = leftRunning
+	case errors.Is(err, errInterrupted):
+		next = "run build again"
+	}
+	return refuse(next, format, a...)
+}
+
+// leftRunning is the next action after a command whose processes run could
+// not all end.
+const leftRunning = "end the processes it left running, then run build again"
 
 // Tool runs the release commands in one worktree.
 type Tool struct {
@@ -174,14 +197,14 @@ func (t *Tool) Build(ctx context.Context, name string) error {
 	}
 	t.say("building the VSIX")
 	if err := t.run(ctx, 15*time.Minute, nil, "npm", "--prefix", "vscode", "run", "package"); err != nil {
-		return refuse("fix the extension's build on main, then tag a new version", "the VSIX didn't build: %v", err)
+		return failed(err, "fix the extension's build on main, then tag a new version", "the VSIX didn't build: %v", err)
 	}
 	bin := filepath.Join(dist, binaryName)
 	t.say("building the binary")
 	env := []string{"CGO_ENABLED=0", "GOOS=darwin", "GOARCH=arm64"}
 	if err := t.run(ctx, 15*time.Minute, env, "go", "build", "-trimpath", "-buildvcs=true", "-tags", "release",
 		"-ldflags", ldflags(tag.Name, commit, repo), "-o", bin, "./cmd/prodcaptain"); err != nil {
-		return refuse("fix the build on main, then tag a new version", "the binary didn't build: %v", err)
+		return failed(err, "fix the build on main, then tag a new version", "the binary didn't build: %v", err)
 	}
 	data, err := os.ReadFile(bin)
 	if err != nil {
@@ -208,7 +231,11 @@ func (t *Tool) Build(ctx context.Context, name string) error {
 	}
 	t.say("signing %s with %s", checksumsName, t.Key)
 	if err := t.run(ctx, 10*time.Minute, nil, sshKeygen, "-Y", "sign", "-n", signer, "-f", t.Key, sums); err != nil {
-		return refuse("run build again, and give the release key's passphrase", "%s wasn't signed: %v", checksumsName, err)
+		next := "run build again, and give the release key's passphrase"
+		if errors.Is(err, errNotEnded) {
+			next = leftRunning
+		}
+		return refuse(next, "%s wasn't signed: %v", checksumsName, err)
 	}
 	if err := t.verifyChecksums(ctx, dist); err != nil {
 		return err
@@ -412,8 +439,9 @@ func (t *Tool) project() (string, []profile.Check, error) {
 }
 
 // runChecks runs every check of the profile, outside the check sandbox, and
-// the secret scan on the tag's tree. A required check that fails, or a scan
-// that finds anything or fails, refuses the build.
+// the secret scan on the tag's tree. A required check that fails, any check
+// whose processes could not all be ended, or a scan that finds anything or
+// fails, refuses the build.
 func (t *Tool) runChecks(ctx context.Context, checks []profile.Check, commit string) error {
 	required := 0
 	for _, c := range checks {
@@ -440,6 +468,12 @@ func (t *Tool) runChecks(ctx context.Context, checks []profile.Check, commit str
 		switch {
 		case err == nil:
 			t.say("check %s: PASS", c.ID)
+		case errors.Is(err, errNotEnded):
+			// Even for an optional check: what it left may still change
+			// the tree build builds from.
+			return refuse(leftRunning, "the check %s left processes running: %v", c.ID, err)
+		case errors.Is(err, errInterrupted):
+			return refuse("run build again", "the check %s was interrupted%s", c.ID, strings.TrimPrefix(err.Error(), errInterrupted.Error()))
 		case c.Required:
 			return refuse(fix, "the required check %s failed: %v", c.ID, err)
 		default:
@@ -466,27 +500,304 @@ func (t *Tool) runChecks(ctx context.Context, checks []profile.Check, commit str
 	return nil
 }
 
-// run runs a command in the worktree, its output on Out, and kills it and
-// every process it started after timeout.
+// errInterrupted is a command that Ctrl-C ended.
+var errInterrupted = errors.New("interrupted")
+
+// errNotEnded is a command whose process group run could not end: some of
+// its processes may still run.
+var errNotEnded = errors.New("could not all be ended")
+
+// killGrace is how long a command's group has, after SIGTERM, before it is
+// killed.
+const killGrace = 10 * time.Second
+
+// run runs a command in the worktree, its output on Out, in a process group
+// of its own that lead leads. It returns once no process of that group runs:
+// after the command has ended, every process it left in the group is ended
+// too, and at the timeout, or on Ctrl-C, the group is sent SIGTERM, then
+// SIGKILL. Signals go to the group before its leader is reaped, so the
+// group's ID is still its own.
+//
+// When the tool runs in the foreground of the terminal on its standard input,
+// the group gets that terminal while it runs, as a shell gives it to a job,
+// and the tool takes it back after, with the settings it had. macOS stops a
+// group in the background of its terminal when it reads the terminal or
+// changes its settings, so a check such as vscode-test, or ssh-keygen asking
+// for the key's passphrase, would otherwise wait for its timeout (#240).
+// Ctrl-C and Ctrl-Z then reach the group, not the tool: lead tells the tool
+// of them, and run ends the group and returns errInterrupted, whatever the
+// command does with SIGINT or SIGTSTP. Before lead takes the terminal and
+// after it gives it back, Ctrl-C reaches the tool, whose ctx ends: run
+// returns errInterrupted then too, and starts no command once ctx has ended.
+// A group that stops itself, lead included, is ended too.
 func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, name string, args ...string) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	self, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("finding the release tool to lead %s: %w", name, err)
+	}
+	// A Ctrl-C that reaches the tool is in sigs as soon as it is delivered;
+	// parent ends only once its own goroutine has seen it.
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt)
+	defer signal.Stop(sigs)
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- the profile's checks and the release's fixed commands.
+	running, interrupt := context.WithCancel(ctx)
+	defer interrupt()
+	// killing ends when the group is to be ended: see below.
+	killing, kill := context.WithCancel(context.Background())
+	defer kill()
+	reports, reportsW, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer reports.Close()
+	cmd := exec.CommandContext(killing, self, append([]string{name}, args...)...) // #nosec G204 -- the release tool, leading the profile's checks and the release's fixed commands.
 	cmd.Dir = t.Dir
 	base := t.Env
 	if base == nil {
 		base = os.Environ()
 	}
-	cmd.Env = append(append([]string(nil), base...), env...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, t.Out, t.Out
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 10 * time.Second
-	err := cmd.Run()
-	if ctx.Err() == context.DeadlineExceeded {
+	// lead asks for the terminal on reports, and is given it on granted.
+	granted, grantedW, err := os.Pipe()
+	if err != nil {
+		_ = reportsW.Close()
+		return err
+	}
+	defer grantedW.Close()
+	cmd.ExtraFiles = []*os.File{reportsW, granted}
+	tty, foreground := foregroundTerminal(os.Stdin)
+	leader := "1"
+	var modes *unix.Termios
+	if foreground {
+		if modes, err = unix.IoctlGetTermios(tty, unix.TIOCGETA); err != nil {
+			_ = reportsW.Close()
+			_ = granted.Close()
+			return fmt.Errorf("reading the terminal's settings: %w", err)
+		}
+		// lead is given the terminal once it watches for Ctrl-C.
+		leader = leadForeground
+	}
+	cmd.Env = append(append(append([]string(nil), base...), env...), leaderEnv+"="+leader)
+	group := engexec.ConfigureAgentCommand(cmd, engexec.AgentProcessSupervision{ProcessGroup: true, TerminationGrace: killGrace})
+	if parent.Err() != nil || len(sigs) > 0 {
+		// Ctrl-C came before the command started: it doesn't start.
+		_ = reportsW.Close()
+		_ = granted.Close()
+		return outcome(name, timeout, ended{interrupted: errors.Is(parent.Err(), context.Canceled) || len(sigs) > 0, err: parent.Err()})
+	}
+	err = startCommand(cmd)
+	_ = reportsW.Close()
+	_ = granted.Close()
+	// handOver gives lead's group the terminal, unless run is ending the
+	// group: the two never overlap, so the group never gets the terminal
+	// after run has taken it back. Nor does it after Ctrl-C reached the tool,
+	// also before run has begun to end the group: lead then starts no
+	// command.
+	var (
+		terminal sync.Mutex
+		ending   bool
+		termErr  error
+	)
+	handOver := func() {
+		terminal.Lock()
+		defer terminal.Unlock()
+		if !ending && parent.Err() == nil && len(sigs) == 0 {
+			termErr = setForeground(tty, cmd.Process.Pid)
+			if termErr == nil {
+				_, _ = grantedW.Write([]byte{'g'})
+			}
+		}
+		_ = grantedW.Close()
+	}
+	var interrupted atomic.Bool
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		b := make([]byte, 1)
+		for {
+			if _, err := reports.Read(b); err != nil {
+				return
+			}
+			if b[0] == 'r' {
+				handOver()
+				continue
+			}
+			interrupted.Store(true)
+			interrupt()
+		}
+	}()
+	var end ended
+	if err == nil {
+		pid := cmd.Process.Pid
+		var stopped atomic.Bool
+		exited, tookBack := make(chan struct{}), make(chan struct{})
+		// A stop of the whole group, lead included, is never reported:
+		// the tool watches for it.
+		go func() {
+			tick := time.NewTicker(50 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				select {
+				case <-exited:
+					return
+				case <-tick.C:
+					if leaderState(pid) == procStopped {
+						stopped.Store(true)
+						interrupt()
+						return
+					}
+				}
+			}
+		}()
+		// At the timeout, an interruption or a stop, the tool takes the
+		// terminal back before it ends the group, so a Ctrl-C while the
+		// group ends reaches the tool. The command timed out only if its
+		// leader still runs at the deadline, however late the tool learns
+		// that it ended.
+		go func() {
+			defer close(tookBack)
+			select {
+			case <-running.Done():
+				end.timedOut = errors.Is(ctx.Err(), context.DeadlineExceeded) && leaderState(pid) != procExited
+				terminal.Lock()
+				ending = true
+				if foreground {
+					end.termErr = giveBack(tty, modes)
+				}
+				_ = grantedW.Close()
+				terminal.Unlock()
+				kill()
+			case <-exited:
+			}
+		}()
+		end.groupErr = group.AwaitExitOrKill(killing)
+		leaderEnded()
+		close(exited)
+		<-tookBack
+		end.stopped = stopped.Load()
+		if foreground {
+			// lead gave the terminal back, unless it was killed.
+			end.termErr = errors.Join(end.termErr, giveBack(tty, modes))
+		}
+		// The leader has ended: each Ctrl-C it saw is read once its
+		// reports close.
+		<-read
+		end.termErr = errors.Join(termErr, end.termErr) // handOver's, read once reports are closed
+		if end.groupErr == nil {
+			end.groupErr = endGroup(name, group)
+		}
+		err = cmd.Wait()
+		// A Ctrl-C that came while lead didn't watch for it ended lead.
+		if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() && ws.Signal() == syscall.SIGINT {
+			interrupted.Store(true)
+		}
+	}
+	if foreground {
+		// Also the settings that what the command left behind changed.
+		end.termErr = errors.Join(end.termErr, giveBack(tty, modes))
+	}
+	// From the moment the tool has the terminal back, Ctrl-C reaches the
+	// tool. Stop returns once each one delivered so far is in sigs, also one
+	// that parent hasn't seen yet.
+	signal.Stop(sigs)
+	end.interrupted = interrupted.Load() || errors.Is(parent.Err(), context.Canceled) || len(sigs) > 0
+	end.err = err
+	return outcome(name, timeout, end)
+}
+
+// startCommand, leaderEnded and endGroup are test seams: startCommand starts
+// the command, leaderEnded runs once run has seen its leader end, and
+// endGroup ends what the command left in its group.
+var (
+	startCommand = (*exec.Cmd).Start
+	leaderEnded  = func() {}
+	endGroup     = func(_ string, g *engexec.AgentGroupSupervisor) error { return g.EndGroup() }
+)
+
+// ended is what run saw of how a command ended.
+type ended struct {
+	interrupted bool  // by Ctrl-C or Ctrl-Z
+	stopped     bool  // the whole group was stopped
+	timedOut    bool  // its leader still ran at the deadline
+	groupErr    error // its group couldn't be ended
+	termErr     error // the terminal couldn't be taken back
+	err         error // how its leader ended
+}
+
+// outcome is run's result for a command that ended as end says. Ctrl-C comes
+// first, whatever else went wrong, so build refuses with "run build again".
+func outcome(name string, timeout time.Duration, end ended) error {
+	var cleanup error
+	if end.termErr != nil {
+		cleanup = fmt.Errorf("taking the terminal back from %s: %w", name, end.termErr)
+	}
+	if end.groupErr != nil {
+		cleanup = errors.Join(cleanup, fmt.Errorf("the processes of %s %w: %w", name, errNotEnded, end.groupErr))
+	}
+	switch {
+	case end.interrupted && cleanup != nil:
+		return fmt.Errorf("%w; %w", errInterrupted, singleLine{cleanup})
+	case end.interrupted:
+		return errInterrupted
+	case cleanup != nil:
+		return cleanup
+	case end.stopped:
+		return fmt.Errorf("the processes of %s were stopped", name)
+	case end.timedOut:
 		return fmt.Errorf("timed out after %s", timeout)
 	}
-	return err
+	return end.err
+}
+
+// singleLine is an error whose message is on one line.
+type singleLine struct{ error }
+
+func (e singleLine) Error() string { return strings.ReplaceAll(e.error.Error(), "\n", "; ") }
+func (e singleLine) Unwrap() error { return e.error }
+
+// Process states for leaderState.
+const (
+	procRunning = iota
+	procStopped
+	procExited
+)
+
+// leaderState is whether the process pid, a child of the tool's, runs, is
+// stopped, or has exited and isn't reaped yet. A process the kernel doesn't
+// know reads as running.
+func leaderState(pid int) int {
+	const sstop, szomb = 4, 5 // p_stat in <sys/proc.h>
+	kp, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	switch {
+	case err != nil:
+		return procRunning
+	case kp.Proc.P_stat == sstop:
+		return procStopped
+	case kp.Proc.P_stat == szomb:
+		return procExited
+	}
+	return procRunning
+}
+
+// foregroundTerminal is the descriptor of f, and whether f is a terminal
+// whose foreground is this process's group.
+func foregroundTerminal(f *os.File) (int, bool) {
+	fd := int(f.Fd()) // #nosec G115 -- a descriptor number.
+	pgrp, err := unix.IoctlGetInt(fd, unix.TIOCGPGRP)
+	return fd, err == nil && pgrp == unix.Getpgrp()
+}
+
+// giveBack makes this process's group the foreground of the terminal fd
+// again, with the settings modes. The tool calls it from the background,
+// where either change would stop it with SIGTTOU.
+func giveBack(fd int, modes *unix.Termios) error {
+	return withoutTTOU(func() error {
+		return errors.Join(unix.IoctlSetPointerInt(fd, unix.TIOCSPGRP, unix.Getpgrp()),
+			unix.IoctlSetTermios(fd, unix.TIOCSETA, modes))
+	})
 }
 
 // ldflags set the binary's version, commit and release repository.

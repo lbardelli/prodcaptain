@@ -1390,11 +1390,13 @@ The release tool runs from the checkout, which needs its profile (see [Importing
    It does these things in order:
 
    - It checks the tag and the tree.
-   - It runs every check of the profile, outside the check sandbox, then the secret scan on the tag's tree. A profile with no required check stops it, as a missing check is never a pass. A required check that fails stops it, and so does a check that changes the tree: what a check writes belongs in an ignored folder.
+   - It runs every check of the profile, outside the check sandbox, then the secret scan on the tag's tree. A profile with no required check stops it, as a missing check is never a pass. A required check that fails stops it, and so does a check that changes the tree: what a check writes belongs in an ignored folder. A check or build command whose processes can't all be ended stops it too, an optional check included: end the processes it left running, then run build again.
    - It builds the VSIX, then the binary, with `CGO_ENABLED=0`, `-trimpath` and `-tags release`. `-ldflags -X` sets the version, the commit and the release repository. The release tag embeds `vscode/dist/prodcaptain.vsix` in the binary, so the release's one signature covers the extension too (see [The extension and the skills of a release](#the-extension-and-the-skills-of-a-release)).
-   - It writes `dist/vX.Y.Z/`, which holds the binary `prodcaptain`, the tarball `prodcaptain-vX.Y.Z-darwin-arm64.tar.gz` that holds it, and `checksums.txt`. It then signs `checksums.txt` into `checksums.txt.sig`, and asks for the key's passphrase.
+   - It writes `dist/vX.Y.Z/`, which holds the binary `prodcaptain`, the tarball `prodcaptain-vX.Y.Z-darwin-arm64.tar.gz` that holds it, and `checksums.txt`. It then signs `checksums.txt` into `checksums.txt.sig`, and asks in the terminal for the key's passphrase, unless the SSH agent holds the key.
 
    `-key <path>` names a key other than `~/.ssh/prodcaptain_release`.
+
+   Each check and build command gets the terminal while it runs, as in a shell, so one that reads the terminal or changes its settings runs to its end. Ctrl-C stops the command that runs and every process it started, whatever the command does with it, and build refuses, after an optional check too: run it again. Ctrl-Z does the same: it doesn't suspend build. The terminal keeps the settings it had before the command.
 3. Run acceptance with the binary you just built, from the checkout (see [Release acceptance](#release-acceptance)):
 
    ```sh

@@ -12,12 +12,10 @@ import (
 	"syscall"
 	"testing"
 	"time"
-	"unsafe"
-
-	"golang.org/x/sys/unix"
 
 	"prodcaptain/internal/engine/metrics"
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/ptytest"
 	"prodcaptain/internal/runs"
 )
 
@@ -72,7 +70,7 @@ func (p *project) attach(t *testing.T, id string) attached {
 // window does, once the file hangup exists; "" never closes it.
 func (p *project) attachHangingUp(t *testing.T, id, hangup string) attached {
 	t.Helper()
-	controller, terminal := openPTY(t)
+	controller, terminal := ptytest.Open(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -132,38 +130,6 @@ func (p *project) attachHangingUp(t *testing.T, id, hangup string) attached {
 	mu.Lock()
 	defer mu.Unlock()
 	return attached{err: waitErr, pid: cmd.Process.Pid, output: out.String()}
-}
-
-// openPTY opens a pseudo-terminal: its controller, which the test reads, and
-// its terminal, which the attach process gets.
-func openPTY(t *testing.T) (controller, terminal *os.File) {
-	t.Helper()
-	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Non-blocking, so the runtime poller reads it and a Close takes effect
-	// at once, as a terminal window's does, even while a Read waits.
-	if err := unix.SetNonblock(fd, true); err != nil {
-		t.Fatal(err)
-	}
-	controller = os.NewFile(uintptr(fd), "/dev/ptmx")
-	t.Cleanup(func() { _ = controller.Close() })
-	for _, req := range []uint{unix.TIOCPTYGRANT, unix.TIOCPTYUNLK} {
-		if err := unix.IoctlSetInt(fd, req, 0); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var name [128]byte
-	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), uintptr(unix.TIOCPTYGNAME), uintptr(unsafe.Pointer(&name[0]))); errno != 0 {
-		t.Fatal(errno)
-	}
-	path := string(name[:bytes.IndexByte(name[:], 0)])
-	terminal, err = os.OpenFile(path, os.O_RDWR|unix.O_NOCTTY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return controller, terminal
 }
 
 // settled is the run's status once no driver holds it, after an attach
