@@ -775,6 +775,22 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 	// gh says o/r is, as in the journey builder's docs pull request.
 	d.git(t, "remote", "set-url", "origin", d.remote)
 	write(t, filepath.Join(d.worktree, "notes.txt"), "mine\n", 0o644)
+	// One of the run's files edited too: the blocked run's next action puts
+	// back that file and clears the other change before the save, which
+	// refuses both.
+	brief := filepath.Join(d.worktree, "docs", "brief.md")
+	was, err := os.ReadFile(brief)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, brief, "edited\n", 0o644)
+	blocked = d.result(t, "resume", blocked.ID, "--wait")
+	want(t, blocked, string(model.ParkBlocked), "preflight", "docs/brief.md changed since it wrote them", "save-contracts run="+r.ID)
+	next := blocked.Park.Next
+	if back, other, saving := strings.Index(next, "put back run "+r.ID+"'s version of docs/brief.md"), strings.Index(next, "the other changes, notes.txt"), strings.Index(next, "Save the contracts"); back < 0 || other < back || saving < other {
+		t.Errorf("the block's next action is %q; want the edited file put back, then notes.txt cleared, then the save", next)
+	}
+	write(t, brief, string(was), 0o644)
 	s := d.result(t, "run", "save-contracts", "run="+r.ID, "--wait")
 	t.Cleanup(func() { d.prodcaptain(t, "stop", s.ID) })
 	want(t, s, runs.Failed, "branch", "notes.txt", "prodcaptain resume "+s.ID)

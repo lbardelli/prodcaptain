@@ -464,8 +464,13 @@ func checkCleanWorktree(ctx context.Context, e Env) Result {
 // completed setup run's own files, the contracts it approved among them, or
 // approved contract documents (#191): the message's addition, which names
 // them, and the fix, which saves or commits them and never removes them,
-// with the other paths' fix as before. Both are "" when none is. save says
-// that the fix is a save-contracts run.
+// with the other paths' fix as before. Both are "" when none is.
+//
+// The fix's steps are in the order they work in: save-contracts refuses a
+// file changed since the setup run wrote it, and any other uncommitted path,
+// so those come first. save says that the fix is a save-contracts run. It is
+// not when two setup runs left files, as each save would refuse the other's:
+// the operator commits them.
 func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save bool) {
 	git := gitx.Repo{Dir: dir, Env: append(childEnv(e), "LC_ALL=C")}
 	changed, err := onboarding.Dirty(ctx, git)
@@ -473,7 +478,8 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 		return "", "", false
 	}
 	kept := map[string]bool{}
-	var msgs, fixes []string
+	var msgs, steps, edited, unsaved, saves []string
+	base := ""
 	all, _ := runs.List(e.Home)
 	for _, r := range all {
 		if r.Status != runs.Completed || !profile.SameFolder(r.Worktree, dir) {
@@ -487,14 +493,24 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 		if err != nil || len(p.Uncommitted) == 0 {
 			continue
 		}
-		for _, path := range p.Uncommitted {
+		for _, path := range append(slices.Clone(p.Uncommitted), p.Changed...) {
 			kept[path] = true
 		}
-		msgs = append(msgs, fmt.Sprintf("%s are what run %s (%s) wrote and left uncommitted, the contracts approved at its gate among them",
-			strings.Join(p.Uncommitted, ", "), r.ID, r.Workflow))
-		fixes = append(fixes, fmt.Sprintf("save them first with Save the contracts on run %s's screen (`prodcaptain run %s run=%s`), which opens a pull request with exactly those files and keeps their approval, or commit them yourself; don't remove them, they are that run's result; once %s on origin holds them, bring the checkout up to date with `git switch %s` and `git pull`",
-			r.ID, onboarding.SaveWorkflow, r.ID, f.BaseBranch, f.BaseBranch))
-		save = true
+		m := fmt.Sprintf("%s are what run %s (%s) wrote and left uncommitted, the contracts approved at its gate among them",
+			strings.Join(p.Uncommitted, ", "), r.ID, r.Workflow)
+		if len(p.Changed) > 0 {
+			m += "; " + strings.Join(p.Changed, ", ") + " changed since it wrote them"
+			edited = append(edited, fmt.Sprintf("put back run %s's version of %s", r.ID, strings.Join(p.Changed, ", ")))
+		}
+		msgs = append(msgs, m)
+		unsaved = append(append(unsaved, p.Uncommitted...), p.Changed...)
+		base = f.BaseBranch
+		saves = append(saves, fmt.Sprintf("save the files with Save the contracts on run %s's screen (`prodcaptain run %s run=%s`), which opens a pull request with exactly those files and keeps their approval, or commit them yourself",
+			r.ID, onboarding.SaveWorkflow, r.ID))
+	}
+	save = len(saves) == 1
+	if save {
+		steps = append(steps, edited...)
 	}
 	if p, err := runProfile(e); err == nil && e.RunDir != "" {
 		// Only the project's own contracts are in this worktree.
@@ -509,7 +525,7 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 				}
 				if len(approved) > 0 {
 					msgs = append(msgs, strings.Join(approved, ", ")+" are approved contract documents, not committed yet")
-					fixes = append(fixes, "commit "+strings.Join(approved, ", ")+" as approved, unchanged: their approval stays; don't remove them")
+					steps = append(steps, "commit "+strings.Join(approved, ", ")+" as approved, unchanged: their approval stays; don't remove them")
 				}
 			}
 		}
@@ -525,7 +541,16 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 	}
 	if len(others) > 0 {
 		msgs = append(msgs, "the other changes are "+strings.Join(others, ", "))
-		fixes = append(fixes, "commit, stash or remove the other changes")
+		steps = append(steps, "commit, stash or remove the other changes, "+strings.Join(others, ", "))
 	}
-	return ": " + strings.Join(msgs, "; "), strings.Join(fixes, "; ") + ", then resume the run", save
+	switch {
+	case save:
+		steps = append(steps, saves[0])
+	case len(saves) > 1:
+		steps = append(steps, "commit "+strings.Join(unsaved, ", ")+" yourself, as Save the contracts takes the files of one run only")
+	}
+	if len(saves) > 0 {
+		steps = append(steps, fmt.Sprintf("never remove them, they are a setup run's result; once %s on origin holds them, bring the checkout up to date with `git switch %s` and `git pull`", base, base))
+	}
+	return ": " + strings.Join(msgs, "; "), strings.Join(steps, "; then ") + "; then resume the run", save
 }

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
@@ -40,7 +41,7 @@ func TestAcceptanceCommand(t *testing.T) {
 }
 
 // A target's profile acceptance can't import is refused as the spec is, with
-// its next action, never as an internal error (#242).
+// its next action, in the text output too, never as an internal error (#242).
 func TestAcceptanceRunRefusesInvalidProfile(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), "p.json")
@@ -48,10 +49,14 @@ func TestAcceptanceRunRefusesInvalidProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := &acceptance.Spec{Targets: []acceptance.Target{{Repo: "o/r", Profile: file, Runs: []acceptance.Run{{Journeys: acceptance.Journeys, Workflow: "w"}}}}}
-	a := &app{out: io.Discard, errOut: io.Discard, env: env{getenv: func(string) string { return "" }}}
+	var stderr bytes.Buffer
+	a := &app{out: io.Discard, errOut: &stderr, env: env{getenv: func(string) string { return "" }}}
 	_, err := a.acceptanceRun(t.TempDir(), acceptance.Binary{}, spec, "", false)
 	var e *Error
 	if !errors.As(err, &e) || e.Kind != KindAcceptanceRefused || !strings.Contains(e.Message, "$.version") || !strings.Contains(e.Next, "correct "+file) {
 		t.Errorf("got %+v; want %s naming $.version, with the file to correct as its next action", err, KindAcceptanceRefused)
+	}
+	if code := a.finish(nil, err); code != 1 || !strings.Contains(stderr.String(), "("+KindAcceptanceRefused+")\n  next: correct "+file) {
+		t.Errorf("printed %q, exit %d; want the refusal, then its next action", stderr.String(), code)
 	}
 }

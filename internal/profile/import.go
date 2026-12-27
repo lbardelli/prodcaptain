@@ -83,12 +83,13 @@ func forWorktree(data []byte, worktree string) (map[string]any, []Change, error)
 		return nil, nil, errors.New("not one JSON object: null")
 	}
 	doc["worktree"] = worktree
-	if _, ok := doc["version"]; ok {
-		return doc, []Change{}, nil
-	}
 	data, err := json.Marshal(doc)
 	if err != nil {
 		return nil, nil, err
+	}
+	if _, ok := doc["version"]; ok {
+		// Before network is set on a check, as convert validates its source.
+		return doc, []Change{}, schema.Validate(nil, "profile-1", data)
 	}
 	return convert(data)
 }

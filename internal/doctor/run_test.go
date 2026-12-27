@@ -16,8 +16,10 @@ import (
 	"testing"
 
 	"prodcaptain"
+	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/steps"
@@ -277,4 +279,46 @@ func approve(t *testing.T, home, worktree string, paths ...string) {
 		t.Fatal(err)
 	}
 	write(t, contract.ApprovalsDir(home, "demo"), map[string]string{sum + "." + contract.Gate + ".json": string(rec), sum + "." + contract.Gate + ".artifact": string(text)})
+}
+
+// The files of two setup runs, both uncommitted, as a stash brought back can
+// leave them: Save the contracts takes one run's files and refuses the
+// other's, so the fix is to commit them, and the blocked run keeps its claim.
+func TestCleanWorktreeWithTwoSetupRunsFiles(t *testing.T) {
+	t.Parallel()
+	root := gitTree(t, map[string]string{"a.txt": "a\n"}, nil)
+	git(t, root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "c")
+	git(t, root, "update-ref", "refs/remotes/origin/main", "HEAD")
+	e := testEnv(t, "/usr/bin:/bin")
+	add := func(id, path string) {
+		t.Helper()
+		write(t, root, map[string]string{path: id + "\n"})
+		sum := sha256.Sum256([]byte(id + "\n"))
+		run, _ := json.Marshal(map[string]any{"run_id": id, "workflow": "onboard-project", "workflow_file": "workflows/onboard-project-v1.0.yaml",
+			"params": map[string]string{}, "version": "v0", "project": "demo", "worktree": root, "created_at": "2026-01-01T00:00:00Z"})
+		files, _ := json.Marshal(onboarding.Files{V: 1, RunID: id, Workflow: "onboard-project", BaseBranch: "main",
+			Files: []onboarding.File{{Path: path, SHA256: hex.EncodeToString(sum[:]), Blob: "b"}}})
+		dir := filepath.Join(e.Home, "runs", "demo", id)
+		write(t, dir, map[string]string{"run.json": string(run), onboarding.Dir + "/" + onboarding.FilesFile: string(files)})
+		if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status = model.StatusCompleted }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func() Problem {
+		t.Helper()
+		e.Worktree = root
+		r := checkCleanWorktree(context.Background(), e)
+		if r.Status != StatusProblem || len(r.Problems) != 1 {
+			t.Fatalf("worktree.clean: %+v; want one problem", r)
+		}
+		return r.Problems[0]
+	}
+	add("setup-1", "docs/one.md")
+	if p := check(); !p.OtherRun || !strings.Contains(p.Fix, "save-contracts run=setup-1") {
+		t.Errorf("one setup run's files: %+v; want them saved by save-contracts", p)
+	}
+	add("setup-2", "docs/two.md")
+	if p := check(); p.OtherRun || strings.Contains(p.Fix, "run save-contracts") || !strings.Contains(p.Fix, "docs/one.md") || !strings.Contains(p.Fix, "docs/two.md") {
+		t.Errorf("two setup runs' files: %+v; want both committed by the operator, and no save offered", p)
+	}
 }

@@ -795,12 +795,13 @@ func TestImportForTakesEitherFormat(t *testing.T) {
 	}
 	for name, tc := range map[string]struct{ data, path string }{
 		"another version": {strings.Replace(format1, `"version": 1`, `"version": 2`, 1), "$.version"},
-		"unknown key":     {strings.Replace(format1, `"lifecycle"`, `"colour": "red", "lifecycle"`, 1), "$.colour"},
+		"network, not a boolean, on a check the caller names": {strings.Replace(format1, `"timeout_s": 60}`, `"timeout_s": 60, "network": "yes"}`, 1), "$.checks[0].network"},
+		"unknown key": {strings.Replace(format1, `"lifecycle"`, `"colour": "red", "lifecycle"`, 1), "$.colour"},
 	} {
 		home := t.TempDir()
-		_, err := CheckFor([]byte(tc.data), "/not/yet", nil)
+		_, err := CheckFor([]byte(tc.data), "/not/yet", []string{"deps"})
 		wantFault(t, err, tc.path)
-		_, err = ImportFor(home, []byte(tc.data), checkout(t), nil)
+		_, err = ImportFor(home, []byte(tc.data), checkout(t), []string{"deps"})
 		wantFault(t, err, tc.path)
 		if files, _ := filepath.Glob(filepath.Join(home, "*", "*")); len(files) > 0 {
 			t.Errorf("%s: the refused import wrote %v", name, files)

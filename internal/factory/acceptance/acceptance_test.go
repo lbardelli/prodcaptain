@@ -19,6 +19,7 @@ import (
 	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/inception"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -717,6 +718,15 @@ func TestPendingApproveNamesGateSHA256(t *testing.T) {
 	if !slices.Equal(p.Commands, want) || p.Reason != "contracts wait" || p.Expected != "completed" {
 		t.Fatalf("got %+v, want commands %q", p, want)
 	}
+	// A run blocked on a setup run's uncommitted files: its next action is to
+	// follow in the target's clone, under that home, with that binary (#242).
+	info = runs.Info{Run: runs.Run{ID: "20261226-2-abc"}, Status: "blocked", Park: &model.Park{Kind: model.ParkBlocked,
+		Next: "save the files with Save the contracts on run r1's screen (`prodcaptain run save-contracts run=r1`); then resume with prodcaptain resume r2, or see /x/prodcaptain now"}}
+	p = r.pending(Target{Repo: "o/n"}, Run{Workflow: "accept"}, info)
+	const pre = "PRODCAPTAIN_HOME='/tmp/accept dir/home' /rel/dist/v1.0.0/prodcaptain "
+	if next := "save the files with Save the contracts on run r1's screen (`" + pre + "run save-contracts run=r1`); then resume with " + pre + "resume r2, or see /x/prodcaptain now"; p.Next != next || p.Dir != "/tmp/accept dir/clones/o/n" {
+		t.Errorf("got the next action %q in %s; want %q in the clone", p.Next, p.Dir, next)
+	}
 }
 
 // A target's profile may be in ProdCaptain's format, with a version, as in
@@ -757,6 +767,19 @@ func TestRunImportsAProdCaptainProfile(t *testing.T) {
 	s.Targets[1].Network = nil
 	s.Targets[2].Profile = beta
 	refused(w.spec(t, *s), "is also the ID of the profile of own-a/beta-proj", "or the target's profile and network in the spec")
+
+	// A profile gone once the earlier target ran is refused the same way.
+	r := w.runner(t, file)
+	clone := r.Clone
+	r.Clone = func(ctx context.Context, repo, dir string) error {
+		_ = os.Remove(beta)
+		return clone(ctx, repo, dir)
+	}
+	var pe *ProfileError
+	if _, err := r.Run(context.Background()); !errors.As(err, &pe) || !errors.Is(err, fs.ErrNotExist) || !strings.Contains(pe.Next, "correct "+beta) {
+		t.Fatalf("a profile gone since the check: %v; want a *ProfileError with the file to correct", err)
+	}
+	write(good)
 
 	rep := w.run(t, file)
 	if p, err := profile.ForWorktree(HomeOf(w.dir), rep.Targets[1].Clone); err != nil || p.ID != "beta-proj" || !rep.Done {
@@ -808,6 +831,9 @@ func TestGuideSampleSpec(t *testing.T) {
 				if (p.Required == nil || *p.Required) && r.Params[p.Name] == "" {
 					t.Errorf("%s: the sample's %s run lacks the parameter %s", target.Repo, r.Workflow, p.Name)
 				}
+			}
+			if got := r.Params["nothing_built_yet"]; r.Workflow == "project-inception" && got != inception.Confirmed {
+				t.Errorf("%s: the sample confirms nothing_built_yet with %q; want %q", target.Repo, got, inception.Confirmed)
 			}
 			for name := range r.Params {
 				if !known[name] {
