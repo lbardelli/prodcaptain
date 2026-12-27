@@ -743,9 +743,9 @@ func TestPromptComposeReadOnly(t *testing.T) {
 		// run.json names the run's own record, which the answer never replaces.
 		{"a reviewer's findings", "reviewer", "summary", "run.json",
 			[]string{"Role: reviewer\nPermission class: read-only\n", "Output: answer with one JSON document per schema `summary`",
-				"This role is read-only: it\n  edits no file", "\nDecision rules", "Role inputs (read them; they are where this step starts):\nReturn `reviewed: null`.\n",
+				"This role is read-only: it edits no file, runs no project code or check,\n", "If your adapter exposes\n  only a shell tool, use it for read-only inspection alone", "\nDecision rules", "Role inputs (read them; they are where this step starts):\nReturn `reviewed: null`.\n",
 				"Missing inputs: when an input"},
-			[]string{"prodcaptain check", "Use editing tools", "Blocked protocol"}},
+			[]string{"prodcaptain check", "Use editing tools", "Blocked protocol", "runs no command"}},
 		{"a drafter's handoff", "", "", "",
 			[]string{"Role: drafter\nPermission class: read-only\n", "per schema `handoff`", `answer with status "blocked"`, "(ambiguous requirements,"},
 			[]string{"Decision rules", "Role inputs"}},
