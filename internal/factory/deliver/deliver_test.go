@@ -306,10 +306,20 @@ func TestBranchOverACarriedFile(t *testing.T) {
 	}
 	f.refused(t, BranchName, in(), "doesn't descend from origin/main")
 	git(t, f.worktree, "branch", "-D", "docs/contracts-run-1")
+	// Origin's has a commit the local one lacks.
+	later := git(t, f.worktree, "commit-tree", "-p", "HEAD", "-m", "later", "HEAD^{tree}")
+	git(t, f.worktree, "push", "-q", "origin", later+":refs/heads/docs/contracts-run-1")
+	git(t, f.worktree, "fetch", "-q", "origin")
+	git(t, f.worktree, "branch", "--no-track", "docs/contracts-run-1", "HEAD")
+	if got := block("docs/contracts-run-1"); !strings.HasPrefix(got, "bring the local branch docs/contracts-run-1 up to origin/docs/contracts-run-1, or delete it") {
+		t.Errorf("SaveBlock with a local branch behind origin's: %q; want it brought up or deleted", got)
+	}
+	f.refused(t, BranchName, in(), "has commits the local branch")
+	git(t, f.worktree, "branch", "-D", "docs/contracts-run-1")
 	if got := block("docs/contracts-run-1"); got != "" {
 		t.Errorf("SaveBlock once reconciled: %q; want nothing", got)
 	}
-	f.ok(t, BranchName, in(), "created")
+	f.ok(t, BranchName, in(), "reused")
 	if got := git(t, f.worktree, "status", "--porcelain"); got != "M docs/brief.md" && got != " M docs/brief.md" {
 		t.Errorf("status %q; want the file carried over main's", got)
 	}

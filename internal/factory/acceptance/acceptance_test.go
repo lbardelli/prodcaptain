@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -35,6 +36,12 @@ const releaseRepo = "rel-owner/release-repo"
 const reopensFile = "reopens"
 
 func TestMain(m *testing.M) {
+	// A resume a test expects refused, once accepted, starts this binary as the
+	// run's driver: it must not run the tests again.
+	if len(os.Args) > 1 && os.Args[1] == "internal" {
+		fmt.Fprintln(os.Stderr, "this test binary drives no run")
+		os.Exit(2)
+	}
 	runs.SetReopen("contract.gate", func(dir string) (string, error) {
 		if _, err := os.Stat(filepath.Join(dir, reopensFile)); err != nil {
 			return "", nil
@@ -391,38 +398,73 @@ func TestRunStartsRunsInOrderAndGoesOn(t *testing.T) {
 		t.Errorf("beta-proj's profile: got %v, %v; want it imported for its fresh clone", p, err)
 	}
 
-	// Waiting at an interactive step, it is resumed in a terminal, wherever it
-	// asked before, unless its contracts changed: then a plain resume opens
-	// their gate again. The next action says the same, and the resume rules of
-	// the command line, which asks in a terminal, take the one listed only.
-	setLifecycle(t, parked, func(l *model.Lifecycle) {
-		l.Park = &model.Park{Kind: model.ParkTerminal, Step: "ask", Reason: "step ask is interactive", Next: "prodcaptain resume it --attach"}
-	})
+	// Its next action and its commands name the one form of resume that the
+	// command line, which asks in a terminal, takes: --attach at an interactive
+	// step, wherever the run asked before; --fix-handoff at an invalid handoff;
+	// and, at either once its contracts changed, a plain resume, which opens
+	// their gate again.
+	id := filepath.Base(parked)
 	resume := strings.TrimSuffix(strings.Replace(wantAnswer, " answer ", " resume ", 1), " -- <answer>")
+	terminal := &model.Park{Kind: model.ParkTerminal, Step: "ask", Reason: "step ask is interactive", Next: "prodcaptain resume " + id + " --attach"}
+	invalid := &model.Park{Kind: model.ParkBlocked, Step: "handoff", Reason: "the handoff is invalid",
+		Next: "ask its agent to fix it: `prodcaptain resume " + id + " --fix-handoff`",
+		Data: map[string]any{"invalid_handoff": map[string]any{"agent": "implement", "path": "handoff.json", "errors": "no summary"}}}
 	for _, c := range []struct {
-		in        string
-		reopens   bool
-		want, not string
-	}{{runs.InTerminal, false, resume + " --attach", resume}, {runs.InBox, false, resume + " --attach", resume}, {runs.InTerminal, true, resume, resume + " --attach"}} {
+		name    string
+		park    *model.Park
+		in      string
+		reopens bool
+		flag    string
+	}{
+		{"terminal", terminal, runs.InTerminal, false, " --attach"},
+		{"terminal, asked in the box", terminal, runs.InBox, false, " --attach"},
+		{"terminal, contracts changed", terminal, runs.InTerminal, true, ""},
+		{"invalid handoff", invalid, runs.InTerminal, false, " --fix-handoff"},
+		{"invalid handoff, contracts changed", invalid, runs.InTerminal, true, ""},
+	} {
+		setLifecycle(t, parked, func(l *model.Lifecycle) { l.Park = c.park })
+		writeJSON(t, filepath.Join(parked, runs.AskingFile), map[string]string{"in": c.in})
+		if err := os.RemoveAll(filepath.Join(parked, reopensFile)); err != nil {
+			t.Fatal(err)
+		}
 		if c.reopens {
 			writeFiles(t, parked, map[string]string{reopensFile: ""})
-		} else if _, err := runs.Resume(parked, runs.LaunchOptions{Asking: runs.InTerminal}); !errors.Is(err, runs.ErrAttach) {
-			t.Errorf("a plain resume of a run that asked in the %s: %v; want ErrAttach", c.in, err)
 		}
-		if _, err := runs.Attach(parked, nil); errors.Is(err, runs.ErrInvalidChange) != c.reopens || err == nil {
-			t.Errorf("resume --attach, contracts changed %v: %v; want it refused for them only when they did", c.reopens, err)
+		// What the command line refuses, before it starts anything.
+		if c.park == terminal {
+			if !c.reopens {
+				if _, err := runs.Resume(parked, runs.LaunchOptions{Asking: runs.InTerminal}); !errors.Is(err, runs.ErrAttach) {
+					t.Errorf("%s: a plain resume: %v; want ErrAttach", c.name, err)
+				}
+			}
+			if _, err := runs.Attach(parked, nil); err == nil || errors.Is(err, runs.ErrInvalidChange) != c.reopens {
+				t.Errorf("%s: resume --attach: %v; want it refused for the contracts only when they changed", c.name, err)
+			}
+		} else if c.reopens {
+			if _, err := runs.ResumeWith(parked, runs.Changes{FixHandoff: true}, runs.LaunchOptions{Asking: runs.InTerminal}); !errors.Is(err, runs.ErrInvalidChange) {
+				t.Errorf("%s: resume --fix-handoff: %v; want it refused", c.name, err)
+			}
 		}
-		writeJSON(t, filepath.Join(parked, runs.AskingFile), map[string]string{"in": c.in})
 		rep, err := w.runner(t, file).Run(context.Background())
 		if err != nil || len(rep.Pending) != 1 {
-			t.Fatalf("acceptance run: %+v, %v; want one run waiting", rep, err)
+			t.Fatalf("%s: acceptance run: %+v, %v; want one run waiting", c.name, rep, err)
 		}
 		p := rep.Pending[0]
-		if !slices.Contains(p.Commands, c.want) || slices.Contains(p.Commands, c.not) {
-			t.Errorf("a terminal park asking in the %s: commands %q; want %q, not %q", c.in, p.Commands, c.want, c.not)
+		// The form of each resume the commands and the next action name.
+		if !slices.Contains(p.Commands, resume+c.flag) {
+			t.Errorf("%s: commands %q; want %q", c.name, p.Commands, resume+c.flag)
 		}
-		if strings.Contains(p.Next, "--attach") == c.reopens {
-			t.Errorf("a terminal park, contracts changed %v: next %q; want the resume the commands list", c.reopens, p.Next)
+		_, after, named := strings.Cut(p.Next, resume)
+		if !named || !strings.HasPrefix(after, c.flag) || c.flag == "" && strings.Contains(after, "--") {
+			t.Errorf("%s: next %q; want %q", c.name, p.Next, resume+c.flag)
+		}
+		for _, flag := range []string{" --attach", " --fix-handoff"} {
+			if flag != c.flag && slices.Contains(p.Commands, resume+flag) {
+				t.Errorf("%s: commands %q; want none with%s", c.name, p.Commands, flag)
+			}
+		}
+		if c.park == terminal && c.flag != "" && slices.Contains(p.Commands, resume) {
+			t.Errorf("%s: commands %q; want no plain resume", c.name, p.Commands)
 		}
 	}
 	if err := os.Remove(filepath.Join(parked, reopensFile)); err != nil {

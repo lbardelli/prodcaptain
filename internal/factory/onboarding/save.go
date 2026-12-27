@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -60,8 +61,9 @@ type File struct {
 
 // Files are the files a setup run left uncommitted when it ended, and the
 // base branch they go to, with the commit origin's was at then: what it held
-// before is older than the run. A run of an older build recorded no commit,
-// and ReadFiles gives the time of its record instead.
+// before is older than the run. A run of an older build, or one in a checkout
+// that never fetched the branch, recorded no commit, and ReadFiles gives the
+// time of its record instead.
 type Files struct {
 	V          int    `json:"v"`
 	RunID      string `json:"run_id"`
@@ -129,8 +131,11 @@ func recordFiles(ctx context.Context, git gitx.Repo, runDir, runID, workflow, ba
 	if err != nil {
 		return Files{}, err
 	}
-	commit, err := git.Run(ctx, "rev-parse", "--verify", "refs/remotes/origin/"+base+"^{commit}")
-	if err != nil {
+	// The base branch may never have been fetched: --quiet then exits 1, and
+	// the record has no commit, as one of an older build.
+	commit, err := git.Run(ctx, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+base+"^{commit}")
+	var exit *exec.ExitError
+	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
 		return Files{}, err
 	}
 	f := Files{V: 1, RunID: runID, Workflow: workflow, BaseBranch: base, BaseCommit: strings.TrimSpace(commit), Files: []File{}}
@@ -257,12 +262,14 @@ func PendingOf(ctx context.Context, git gitx.Repo, f Files) (Pending, error) {
 
 // savedSince reports whether a commit origin's base branch got after the run
 // recorded its files f put the file x there as the run left it. The branch may
-// have held that content before the run too, which saved nothing.
+// have held that content before the run too, and may have dropped it since,
+// which saved nothing.
 func savedSince(ctx context.Context, git gitx.Repo, f Files, x File) (bool, error) {
 	if x.Blob == "" {
 		return false, nil // deleted by the run: no content to look for
 	}
-	args := []string{"log", "-1", "--format=%H", "--find-object=" + x.Blob}
+	// Each file a commit changed is ":<mode> <mode> <old blob> <new blob> …".
+	args := []string{"log", "--full-history", "--format=", "--raw", "--no-abbrev", "--no-renames", "--find-object=" + x.Blob}
 	ref := "refs/remotes/origin/" + f.BaseBranch
 	switch {
 	case f.BaseCommit != "":
@@ -273,7 +280,10 @@ func savedSince(ctx context.Context, git gitx.Repo, f Files, x File) (bool, erro
 		return false, nil
 	}
 	out, err := git.Run(ctx, append(args, ref, "--", ":(literal)"+x.Path)...)
-	return strings.TrimSpace(out) != "", err
+	return slices.ContainsFunc(strings.Split(out, "\n"), func(line string) bool {
+		fields := strings.Fields(line)
+		return len(fields) > 3 && fields[3] == x.Blob
+	}), err
 }
 
 // blobsAt maps each of paths that ref holds to its blob.

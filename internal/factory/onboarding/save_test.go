@@ -108,6 +108,52 @@ func TestPendingOfTheRecordedFiles(t *testing.T) {
 	}
 }
 
+// Main held the file as the run left it before the run, and dropped it since:
+// that saved nothing, so the file, edited, is still the run's.
+func TestPendingOfAFileMainDropped(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	worktree, _ := gittest.Clone(t)
+	git := gitx.Repo{Dir: worktree, Env: gittest.Env(os.Environ())}
+	file := filepath.Join(worktree, "docs", "brief.md")
+	writeFile(t, file, "# Brief\n")
+	gittest.Git(t, worktree, "add", "docs/brief.md")
+	gittest.Git(t, worktree, "commit", "-q", "-m", "brief")
+	gittest.Git(t, worktree, "push", "-q", "origin", "main")
+	gittest.Git(t, worktree, "reset", "-q", "--hard", "HEAD^") // the checkout is behind main
+	writeFile(t, file, "# Brief\n")
+	f, err := recordFiles(ctx, git, t.TempDir(), "run-1", "onboard-project", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropped := strings.TrimSpace(gittest.Git(t, worktree, "commit-tree", "-p", "refs/remotes/origin/main", "-m", "drop it", "HEAD^{tree}"))
+	gittest.Git(t, worktree, "push", "-q", "origin", dropped+":refs/heads/main")
+	writeFile(t, file, "edited since\n")
+	if p, err := PendingOf(ctx, git, f); err != nil || !slices.Equal(p.Changed, []string{"docs/brief.md"}) {
+		t.Errorf("pending: %+v, %v; want docs/brief.md changed", p, err)
+	}
+}
+
+// A New project run records its files, so it goes on to release its claim, in
+// a checkout that never fetched the base branch.
+func TestFilesWithNoTrackingRef(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, "active", nil)
+	gittest.Git(t, f.worktree, "update-ref", "-d", "refs/remotes/origin/main")
+	writeFile(t, filepath.Join(f.worktree, "docs", "brief.md"), "# Brief\n")
+	f.ok(t, FilesName)
+	got, ok, err := ReadFiles(f.runDir)
+	if err != nil || !ok || !slices.Equal(got.Paths(), []string{"docs/brief.md"}) || got.BaseCommit != "" {
+		t.Fatalf("recorded %+v, %v, %v; want docs/brief.md, and no base commit", got, ok, err)
+	}
+	// Fetched later, the file is pending as any other.
+	gittest.Git(t, f.worktree, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+	git := gitx.Repo{Dir: f.worktree, Env: gittest.Env(os.Environ())}
+	if p, err := PendingOf(context.Background(), git, got); err != nil || !slices.Equal(p.Uncommitted, got.Paths()) {
+		t.Errorf("pending: %+v, %v; want docs/brief.md uncommitted", p, err)
+	}
+}
+
 // commitAt commits what is staged in worktree as of at.
 func commitAt(t *testing.T, worktree, message string, at time.Time) {
 	t.Helper()

@@ -222,17 +222,11 @@ func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
 	result, switchTo := "reused", []string{"switch", "--quiet", branch}
 	switch {
 	case hasLocal:
-		if origin.head == "" {
-			break
-		}
 		// Found now, not when the push of the finished work is refused.
-		ok, err := d.holds(ctx, "merge-base", "--is-ancestor", tracking, local)
-		if err != nil {
+		if r, err := d.behindOrigin(ctx, branch, origin.head != ""); err != nil {
 			return steps.Result{}, err
-		}
-		if !ok {
-			return steps.Result{}, d.refuse("bring the local branch up to origin/"+branch+", or delete it",
-				"origin/%s has commits the local branch %s doesn't", branch, branch)
+		} else if r != nil {
+			return steps.Result{}, d.refuse(r.next, "%s", r.reason)
 		}
 	case origin.head != "":
 		switchTo = []string{"switch", "--quiet", "--no-track", "-c", branch, tracking}
@@ -246,13 +240,10 @@ func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
 		if !hasLocal {
 			source = tracking
 		}
-		ok, err := d.holds(ctx, "merge-base", "--is-ancestor", base, source)
-		if err != nil {
+		if r, err := d.offBase(ctx, branch, source, origin.head != ""); err != nil {
 			return steps.Result{}, err
-		}
-		if !ok {
-			return steps.Result{}, d.refuse("rebase it onto origin/"+d.base+", or delete it",
-				"the branch %s exists but doesn't descend from origin/%s", branch, d.base)
+		} else if r != nil {
+			return steps.Result{}, d.refuse(r.next, "%s", r.reason)
 		}
 	}
 	current, err := d.isCurrent(ctx, branch)
@@ -314,29 +305,72 @@ func Reconcile(paths []string, base string) string {
 		strings.Join(paths, ", "), base, base)
 }
 
+// behindOrigin is the refusal of the local branch when origin's, which onOrigin
+// tells there is, has commits it doesn't; nil when there is none.
+func (d *delivery) behindOrigin(ctx context.Context, branch string, onOrigin bool) (*refusal, error) {
+	if !onOrigin {
+		return nil, nil
+	}
+	ok, err := d.holds(ctx, "merge-base", "--is-ancestor", "refs/remotes/origin/"+branch, "refs/heads/"+branch)
+	if err != nil || ok {
+		return nil, err
+	}
+	return &refusal{reason: fmt.Sprintf("origin/%s has commits the local branch %s doesn't", branch, branch),
+		next: fmt.Sprintf("bring the local branch %s up to origin/%s, or delete it", branch, branch)}, nil
+}
+
+// offBase is the refusal of the branch, at the ref source, when it doesn't
+// descend from origin's base branch; nil when it does. One origin has too is
+// deleted there as well: rebased here only, it would be behind origin's.
+func (d *delivery) offBase(ctx context.Context, branch, source string, onOrigin bool) (*refusal, error) {
+	ok, err := d.holds(ctx, "merge-base", "--is-ancestor", "refs/remotes/origin/"+d.base, source)
+	if err != nil || ok {
+		return nil, err
+	}
+	fix := fmt.Sprintf("rebase the branch %s onto origin/%s, or delete it", branch, d.base)
+	if onOrigin {
+		fix = fmt.Sprintf("bring the branch %s onto origin/%s here and on origin, or delete it in both places", branch, d.base)
+	}
+	return &refusal{reason: fmt.Sprintf("the branch %s exists but doesn't descend from origin/%s", branch, d.base), next: fix}, nil
+}
+
 // SaveBlock is what deliver.branch would refuse a switch to branch for, with
 // the files paths carried, and the steps that clear it; none when it would
 // accept. It reads origin as git last fetched it.
 func SaveBlock(ctx context.Context, git gitx.Repo, branch, base string, paths []string) ([]string, error) {
 	d := &delivery{git: git, base: base}
-	from := "refs/remotes/origin/" + base
-	target, stale := from, false
-	for _, ref := range []string{"refs/heads/" + branch, "refs/remotes/origin/" + branch} {
-		has, err := d.holds(ctx, "show-ref", "--verify", "--quiet", ref)
+	local, tracking, target := "refs/heads/"+branch, "refs/remotes/origin/"+branch, "refs/remotes/origin/"+base
+	hasLocal, err := d.holds(ctx, "show-ref", "--verify", "--quiet", local)
+	if err != nil {
+		return nil, err
+	}
+	onOrigin, err := d.holds(ctx, "show-ref", "--verify", "--quiet", tracking)
+	if err != nil {
+		return nil, err
+	}
+	var blocks []*refusal
+	source := local
+	if hasLocal {
+		r, err := d.behindOrigin(ctx, branch, onOrigin)
 		if err != nil {
 			return nil, err
 		}
-		if !has {
-			continue
+		if r != nil {
+			blocks, source = append(blocks, r), tracking // as its fix leaves it
 		}
-		ok, err := d.holds(ctx, "merge-base", "--is-ancestor", from, ref)
+	} else {
+		source = tracking
+	}
+	if hasLocal || onOrigin {
+		r, err := d.offBase(ctx, branch, source, onOrigin)
 		if err != nil {
 			return nil, err
 		}
-		if stale = !ok; ok {
-			target = ref
+		if r != nil {
+			blocks = append(blocks, r)
+		} else {
+			target = source
 		}
-		break
 	}
 	over, err := Overwritten(ctx, git, target, paths)
 	if err != nil {
@@ -346,8 +380,8 @@ func SaveBlock(ctx context.Context, git gitx.Repo, branch, base string, paths []
 	if len(over) > 0 {
 		steps = append(steps, Reconcile(over, base))
 	}
-	if stale {
-		steps = append(steps, fmt.Sprintf("rebase the branch %s, which exists but doesn't descend from origin/%s, onto it, or delete it", branch, base))
+	for _, r := range blocks {
+		steps = append(steps, r.next+", as "+r.reason)
 	}
 	return steps, nil
 }

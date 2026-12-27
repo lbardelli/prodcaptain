@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -410,9 +411,11 @@ func (r *Runner) pending(t Target, run Run, info runs.Info) *Pending {
 		}
 	}
 	attach := runs.NeedsAttach(info)
-	if info.Park != nil && info.Park.Kind == model.ParkTerminal && !attach {
-		// Its park names --attach, which is refused until the changed
-		// contracts are approved again.
+	gate, err := runs.Reopens(info.Dir)
+	reopens := err == nil && gate != ""
+	if reopens && (slices.Contains(info.Actions, runs.ActionFixHandoff) || info.Park != nil && info.Park.Kind == model.ParkTerminal) {
+		// Its park names --fix-handoff or --attach, which are refused until
+		// the changed contracts are approved again.
 		p.Next = "prodcaptain resume " + info.ID + ", which opens the contracts gate again, as the contract documents changed since their approval"
 	}
 	prefix := "PRODCAPTAIN_HOME=" + shellQuote(HomeOf(r.Dir)) + " " + shellQuote(r.Binary.Path) + " "
@@ -431,6 +434,9 @@ func (r *Runner) pending(t Target, run Run, info runs.Info) *Pending {
 		case runs.ActionApprove:
 			cmd += " --sha256 " + gateSHA256(info.Park)
 		case runs.ActionFixHandoff:
+			if reopens {
+				continue
+			}
 			cmd = runs.ActionResume + " " + info.ID + " --fix-handoff"
 		}
 		p.Commands = append(p.Commands, prefix+cmd)
