@@ -21,11 +21,12 @@ const (
 	leadForeground = "foreground"
 )
 
-// tookTerminal runs once lead has the terminal, and relaying before lead
-// reports a signal: test seams.
+// tookTerminal runs once lead has the terminal, relaying before lead reports
+// a signal, and launchFailed once the command couldn't start: test seams.
 var (
 	tookTerminal = func() {}
 	relaying     = func() {}
+	launchFailed = func() {}
 )
 
 // lead runs args, the command that run runs, as the leader of its process
@@ -74,8 +75,13 @@ func lead(args []string) int {
 	}
 	state, err := runCommand(args, ints, terms, reports)
 	if err != nil && !errors.Is(err, errTerminated) {
+		launchFailed()
 		// Before lead gives the terminal back: a write from the background
-		// of a terminal with tostop would stop lead.
+		// of a terminal with tostop would stop lead. run may have taken it
+		// back already, so SIGTTOU is ignored too, or lead would stop before
+		// it reports a Ctrl-C it got. lead starts nothing after this, so no
+		// command inherits the ignored signal.
+		signal.Ignore(syscall.SIGTTOU)
 		fmt.Fprintln(os.Stderr, "release:", err)
 	}
 	if foreground {

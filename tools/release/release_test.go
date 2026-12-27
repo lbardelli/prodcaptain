@@ -291,6 +291,14 @@ func TestMain(m *testing.M) {
 			// see TestRunStartsNoCommandOnceCancelled.
 			tookTerminal = func() { time.Sleep(d) }
 		}
+		if d, err := time.ParseDuration(os.Getenv(launchPause)); err == nil {
+			// lead is slow to say why the command can't start: see
+			// TestRunReportsCtrlCWhenTheCommandCannotStart.
+			launchFailed = func() {
+				fmt.Println("launch failed.")
+				time.Sleep(d)
+			}
+		}
 		if _, ok := os.LookupEnv(leadPause); ok {
 			// lead holds the terminal until a line is typed: see
 			// TestRunInterruptedAtTheHandoff.

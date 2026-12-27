@@ -65,6 +65,10 @@ const (
 	// before run: a process in the background of the terminal that writes to
 	// it is stopped.
 	toStop = "RELEASE_TEST_TOSTOP"
+	// launchPause is how long the test binary, as lead, waits once the
+	// command couldn't start and it has said "launch failed.", before it
+	// says why.
+	launchPause = "RELEASE_TEST_LAUNCH_PAUSE"
 )
 
 // runUnderTerminal runs the script with /bin/sh through Tool.run, with the
@@ -522,4 +526,16 @@ func TestRunShowsWhyTheCommandCannotStart(t *testing.T) {
 	if time.Since(start) > 5*time.Second {
 		t.Errorf("run ended %s after it began; want it to end at once", time.Since(start))
 	}
+}
+
+// A Ctrl-C that lead got while the command failed to start reads as
+// interrupted, also when the timeout takes the terminal back before lead says
+// why the command can't start, on a terminal with tostop.
+func TestRunReportsCtrlCWhenTheCommandCannotStart(t *testing.T) {
+	t.Parallel()
+	missing := filepath.Join(t.TempDir(), "missing")
+	s := underTerminal(t, "exit 0", 2*time.Second, toStop+"=1", terminalCommand+"="+missing, launchPause+"=3s")
+	s.until(t, regexp.MustCompile(`launch failed\.`))
+	s.typ(t, "\x03")
+	s.ended(t, errInterrupted.Error())
 }
