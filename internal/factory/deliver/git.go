@@ -142,7 +142,7 @@ func IssueBranch(issue int, title string) string {
 // first, and never checked out. The worktree must be clean, but for the files
 // with.carry names (see clean), and an existing branch must then take them
 // (carryBlock) and differ from origin/<base> only in the files with.only
-// names, when it is given. Captures: branch, head, and result (created,
+// gives, each at its version there, when it is given. Captures: branch, head, and result (created,
 // reused or current).
 //
 // With with.pr, the branch is that pull request's head branch, as fetch.pr
@@ -221,8 +221,18 @@ func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
 		return steps.Result{}, err
 	}
 
-	if carry := pathList(d.in.With["carry"]); len(carry) > 0 && fetched == nil {
-		block, err := d.carryBlock(ctx, branch, hasLocal, origin.head != "", carry, pathList(d.in.With["only"]))
+	carry, err := pathList(d.in.With["carry"])
+	if err != nil {
+		return steps.Result{}, err
+	}
+	if len(carry) > 0 && fetched == nil {
+		var only map[string]string
+		if v := d.in.With["only"]; v != "" {
+			if err := json.Unmarshal([]byte(v), &only); err != nil {
+				return steps.Result{}, fmt.Errorf("with.only is no JSON object of paths and git blobs: %w", err)
+			}
+		}
+		block, err := d.carryBlock(ctx, branch, hasLocal, origin.head != "", carry, only)
 		if err != nil {
 			return steps.Result{}, err
 		}
@@ -321,7 +331,7 @@ type Block struct {
 // SaveBlock is why deliver.branch, given with.carry and with.only, would
 // refuse the branch off origin/<base>, which the profile of a run would name;
 // nil when it would accept. It reads origin as git last fetched it.
-func SaveBlock(ctx context.Context, git gitx.Repo, branch, base string, carry, only []string) (*Block, error) {
+func SaveBlock(ctx context.Context, git gitx.Repo, branch, base string, carry []string, only map[string]string) (*Block, error) {
 	d := &delivery{git: git, base: base}
 	hasLocal, err := d.holds(ctx, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
 	if err != nil {
@@ -339,7 +349,7 @@ func SaveBlock(ctx context.Context, git gitx.Repo, branch, base string, carry, o
 // existing branch that can't be used is deleted, so the branch is created
 // again from origin/<base>: any other repair could leave another of these
 // refusals.
-func (d *delivery) carryBlock(ctx context.Context, branch string, hasLocal, onOrigin bool, carry, only []string) (*Block, error) {
+func (d *delivery) carryBlock(ctx context.Context, branch string, hasLocal, onOrigin bool, carry []string, only map[string]string) (*Block, error) {
 	base := "refs/remotes/origin/" + d.base
 	dirty, err := d.dirty(ctx, carry)
 	if err != nil {
@@ -352,8 +362,29 @@ func (d *delivery) carryBlock(ctx context.Context, branch string, hasLocal, onOr
 		if err != nil {
 			return nil, err
 		}
-		if reason, err = d.unusable(ctx, branch, hasLocal, onOrigin, current, dirty, only); err != nil || reason == "" {
+		if reason, err = d.unusable(ctx, branch, hasLocal, onOrigin, current, dirty, only); err != nil {
 			return nil, err
+		}
+		// Git neither switches to a branch another checkout is on, nor deletes
+		// it.
+		if hasLocal && !current {
+			other, err := d.checkout(ctx, branch)
+			if err != nil {
+				return nil, err
+			}
+			if other != "" {
+				step := fmt.Sprintf("free the branch %s, which the checkout %s is on, with `git -C %s switch --detach`", branch, other, shellQuote(other))
+				if _, err := os.Stat(other); errors.Is(err, fs.ErrNotExist) {
+					step = fmt.Sprintf("free the branch %s, which the checkout %s was on before it was removed, with `git worktree prune`", branch, other)
+				}
+				steps = append(steps, step)
+				if reason == "" {
+					return &Block{Reason: fmt.Sprintf("another checkout, %s, is on the branch %s", other, branch), Steps: steps}, nil
+				}
+			}
+		}
+		if reason == "" {
+			return nil, nil
 		}
 		// On that branch, the checkout leaves it for the base branch, which may
 		// hold anything for the files: all are put aside.
@@ -379,16 +410,34 @@ func (d *delivery) carryBlock(ctx context.Context, branch string, hasLocal, onOr
 		reason = fmt.Sprintf("the switch to a branch off origin/%s would overwrite uncommitted files that differ there: %s", d.base, strings.Join(moved, ", "))
 	}
 	if len(moved) > 0 {
-		steps = append([]string{fmt.Sprintf("move %s out of the worktree, bring the checkout up to date with `git switch %s` and `git pull`, and put them back as they were, over what %s now holds there",
-			strings.Join(moved, ", "), d.base, d.base)}, steps...)
+		// A staged version stops the switch too, whatever the worktree holds.
+		staged, err := d.git.Run(ctx, append([]string{"diff", "--cached", "--name-only", "-z", "--no-renames", "HEAD", "--"}, literal(moved)...)...)
+		if err != nil {
+			return nil, err
+		}
+		unstage := ""
+		if paths := split(staged); len(paths) > 0 {
+			var quoted []string
+			for _, p := range paths {
+				quoted = append(quoted, shellQuote(p))
+			}
+			unstage = fmt.Sprintf(" and unstage %s with `git restore --staged -- %s`, once you have kept any staged version you need (`git show :<path>`)", strings.Join(paths, ", "), strings.Join(quoted, " "))
+		}
+		update, err := UpdateStep(ctx, d.git, d.base)
+		if err != nil {
+			return nil, err
+		}
+		steps = append([]string{fmt.Sprintf("move %s out of the worktree%s; %s, and put them back as they were, over what %s now holds there",
+			strings.Join(moved, ", "), unstage, update, d.base)}, steps...)
 	}
 	return &Block{Reason: reason, Steps: steps}, nil
 }
 
 // unusable is why the branch, which exists, can't take the uncommitted files
 // dirty, or "": it is behind origin's or off origin/<base>, it changes a file
-// not in only, or the switch to it would overwrite one of dirty.
-func (d *delivery) unusable(ctx context.Context, branch string, hasLocal, onOrigin, current bool, dirty, only []string) (string, error) {
+// not in only or holds another version of one than only does, or the switch to
+// it would overwrite one of dirty.
+func (d *delivery) unusable(ctx context.Context, branch string, hasLocal, onOrigin, current bool, dirty []string, only map[string]string) (string, error) {
 	source := "refs/remotes/origin/" + branch
 	if hasLocal {
 		source = "refs/heads/" + branch
@@ -408,8 +457,14 @@ func (d *delivery) unusable(ctx context.Context, branch string, hasLocal, onOrig
 		if err != nil {
 			return "", err
 		}
-		if other := slices.DeleteFunc(changed, func(p string) bool { return slices.Contains(only, p) }); len(other) > 0 {
-			return fmt.Sprintf("the branch %s holds other changes, which the pull request would hold too: %s", branch, strings.Join(other, ", ")), nil
+		var other []string
+		for _, c := range changed {
+			if blob, ok := only[c.path]; !ok || blob != c.blob {
+				other = append(other, c.path)
+			}
+		}
+		if len(other) > 0 {
+			return fmt.Sprintf("the branch %s holds other changes, or other versions of the files, which the pull request would hold too: %s", branch, strings.Join(other, ", ")), nil
 		}
 	}
 	if current {
@@ -429,14 +484,92 @@ func (d *delivery) overwritten(ctx context.Context, ref string, dirty []string) 
 	if len(dirty) == 0 {
 		return nil, nil
 	}
-	return d.differ(ctx, "HEAD", ref, dirty)
+	changed, err := d.differ(ctx, "HEAD", ref, dirty)
+	var paths []string
+	for _, c := range changed {
+		paths = append(paths, c.path)
+	}
+	return paths, err
 }
+
+// change is a file two commits hold otherwise, and its git blob in the second,
+// "" when it has none there.
+type change struct{ path, blob string }
 
 // differ are the files that the commits a and b hold otherwise, only those
 // among paths when there are any.
-func (d *delivery) differ(ctx context.Context, a, b string, paths []string) ([]string, error) {
-	out, err := d.git.Run(ctx, append([]string{"diff", "--name-only", "-z", "--no-renames", a, b, "--"}, literal(paths)...)...)
-	return strings.FieldsFunc(out, func(r rune) bool { return r == 0 }), err
+func (d *delivery) differ(ctx context.Context, a, b string, paths []string) ([]change, error) {
+	out, err := d.git.Run(ctx, append([]string{"diff", "--raw", "--no-abbrev", "-z", "--no-renames", a, b, "--"}, literal(paths)...)...)
+	if err != nil {
+		return nil, err
+	}
+	// Each is ":<mode> <mode> <blob> <blob> <status>", then its path.
+	fields := split(out)
+	var changed []change
+	for i := 0; i+1 < len(fields); i += 2 {
+		meta := strings.Fields(fields[i])
+		if len(meta) != 5 {
+			return nil, fmt.Errorf("git diff --raw: %q is no change", fields[i])
+		}
+		c := change{path: fields[i+1], blob: meta[3]}
+		if strings.Trim(c.blob, "0") == "" {
+			c.blob = ""
+		}
+		changed = append(changed, c)
+	}
+	return changed, nil
+}
+
+// split are the values git's -z output ends with a NUL each.
+func split(out string) []string {
+	return strings.FieldsFunc(out, func(r rune) bool { return r == 0 })
+}
+
+// checkout is the folder of another checkout of the repository that is on the
+// branch; "" when none is. The caller knows that this one isn't.
+func (d *delivery) checkout(ctx context.Context, branch string) (string, error) {
+	out, err := d.git.Run(ctx, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return "", err
+	}
+	dir := ""
+	for _, line := range split(out) {
+		if v, ok := strings.CutPrefix(line, "worktree "); ok {
+			dir = v
+		} else if line == "branch refs/heads/"+branch {
+			return dir, nil
+		}
+	}
+	return "", nil
+}
+
+// UpdateStep is how the operator brings the checkout of git up to origin's
+// branch base: without an upstream too, and when another checkout is on base,
+// which git then doesn't switch this one to.
+func UpdateStep(ctx context.Context, git gitx.Repo, base string) (string, error) {
+	d := &delivery{git: git, base: base}
+	current, err := d.isCurrent(ctx, base)
+	if err != nil {
+		return "", err
+	}
+	other := ""
+	if !current {
+		if other, err = d.checkout(ctx, base); err != nil {
+			return "", err
+		}
+	}
+	if other != "" {
+		return fmt.Sprintf("bring the checkout up to date with `git fetch origin +refs/heads/%s:refs/remotes/origin/%s` and `git switch --detach origin/%s`, as the checkout %s is on %s", base, base, base, other, base), nil
+	}
+	return fmt.Sprintf("bring the checkout up to date with `git switch %s` and `git pull origin %s`", base, base), nil
+}
+
+// shellQuote is s as one word of a POSIX shell.
+func shellQuote(s string) string {
+	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-") == "" {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // dirty are those of paths with changes in the worktree or the index, the
@@ -464,22 +597,32 @@ func literal(paths []string) []string {
 	return out
 }
 
-// pathList are the paths a with: value names, separated by commas.
-func pathList(value string) []string {
+// pathList are the paths a with: value names: a JSON array of them, or, when
+// none holds a comma, their names separated by commas.
+func pathList(value string) ([]string, error) {
 	var paths []string
+	if strings.HasPrefix(value, "[") {
+		if err := json.Unmarshal([]byte(value), &paths); err != nil {
+			return nil, fmt.Errorf("the paths %q: %w", value, err)
+		}
+		return paths, nil
+	}
 	for _, p := range strings.Split(value, ",") {
 		if p = strings.TrimSpace(p); p != "" {
 			paths = append(paths, p)
 		}
 	}
-	return paths
+	return paths, nil
 }
 
 // clean refuses a worktree with uncommitted changes, but for the files
 // with.carry names: what the run wrote before its branch, such as the
 // journey builder's documents, which the switch carries onto the branch.
 func (d *delivery) clean(ctx context.Context) error {
-	carry := pathList(d.in.With["carry"])
+	carry, err := pathList(d.in.With["carry"])
+	if err != nil {
+		return err
+	}
 	dirty, err := d.run(ctx, "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
 	if err != nil {
 		return err

@@ -182,14 +182,27 @@ func TestFilesWithNoTrackingRef(t *testing.T) {
 	f := newFixture(t, "active", nil)
 	gittest.Git(t, f.worktree, "update-ref", "-d", "refs/remotes/origin/main")
 	writeFile(t, filepath.Join(f.worktree, "docs", "brief.md"), "# Brief\n")
+	if err := os.Remove(filepath.Join(f.worktree, "README.md")); err != nil { // a file the run deleted
+		t.Fatal(err)
+	}
 	f.ok(t, FilesName)
 	got, ok, err := ReadFiles(f.runDir)
-	if err != nil || !ok || !slices.Equal(got.Paths(), []string{"docs/brief.md"}) || got.BaseCommit != "" {
-		t.Fatalf("recorded %+v, %v, %v; want docs/brief.md, and no base commit", got, ok, err)
+	if err != nil || !ok || !slices.Equal(got.Paths(), []string{"README.md", "docs/brief.md"}) || got.BaseCommit != "" {
+		t.Fatalf("recorded %+v, %v, %v; want README.md, docs/brief.md, and no base commit", got, ok, err)
 	}
 	git := gitx.Repo{Dir: f.worktree, Env: gittest.Env(os.Environ())}
 	if p, err := PendingOf(context.Background(), git, got); err != nil || !p.Unfetched || !slices.Equal(p.Uncommitted, got.Paths()) {
 		t.Errorf("pending before a fetch: %+v, %v; want docs/brief.md uncommitted, and main unfetched", p, err)
+	}
+	// The record's content is in git, so an edited file, and one that is back,
+	// can be put back as the run left them.
+	writeFile(t, filepath.Join(f.worktree, "docs", "brief.md"), "edited\n")
+	writeFile(t, filepath.Join(f.worktree, "README.md"), "back\n")
+	command, lost := got.PutBack(context.Background(), git, got.Paths())
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Dir = f.worktree
+	if out, err := cmd.CombinedOutput(); err != nil || len(lost) > 0 {
+		t.Fatalf("%s: %v, lost %q\n%s", command, err, lost, out)
 	}
 	// Fetched later, the file is pending as any other.
 	gittest.Git(t, f.worktree, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")

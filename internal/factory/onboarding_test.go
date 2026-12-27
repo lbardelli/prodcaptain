@@ -810,7 +810,7 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 	gittest.Git(t, other, "commit", "-q", "-m", "mine")
 	d.git(t, "worktree", "remove", other)
 	s = d.result(t, "resume", s.ID, "--wait")
-	want(t, s, runs.Failed, "branch", "holds other changes, which the pull request would hold too: mine.txt", "git branch -D docs/contracts-"+r.ID)
+	want(t, s, runs.Failed, "branch", "which the pull request would hold too: mine.txt", "git branch -D docs/contracts-"+r.ID)
 	d.git(t, "branch", "-q", "-D", "docs/contracts-"+r.ID)
 	s = d.result(t, "resume", s.ID, "--wait")
 	want(t, s, runs.Completed, "", "", "")

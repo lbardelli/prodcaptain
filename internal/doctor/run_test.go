@@ -293,19 +293,24 @@ func TestCleanWorktreeWithTwoSetupRunsFiles(t *testing.T) {
 	git(t, root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "c")
 	git(t, root, "update-ref", "refs/remotes/origin/main", "HEAD")
 	e := testEnv(t, "/usr/bin:/bin")
-	add := func(id, path string) {
+	// record writes the setup run id's record of path, with its git blob.
+	record := func(id, path, blob string) {
 		t.Helper()
-		write(t, root, map[string]string{path: id + "\n"})
 		sum := sha256.Sum256([]byte(id + "\n"))
 		run, _ := json.Marshal(map[string]any{"run_id": id, "workflow": "onboard-project", "workflow_file": "workflows/onboard-project-v1.0.yaml",
 			"params": map[string]string{}, "version": "v0", "project": "demo", "worktree": root, "created_at": "2026-01-01T00:00:00Z"})
 		files, _ := json.Marshal(onboarding.Files{V: 1, RunID: id, Workflow: "onboard-project", BaseBranch: "main",
-			Files: []onboarding.File{{Path: path, SHA256: hex.EncodeToString(sum[:]), Blob: strings.Repeat("b", 40)}}})
+			Files: []onboarding.File{{Path: path, SHA256: hex.EncodeToString(sum[:]), Blob: blob}}})
 		dir := filepath.Join(e.Home, "runs", "demo", id)
 		write(t, dir, map[string]string{"run.json": string(run), onboarding.Dir + "/" + onboarding.FilesFile: string(files)})
 		if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status = model.StatusCompleted }); err != nil {
 			t.Fatal(err)
 		}
+	}
+	add := func(id, path string) {
+		t.Helper()
+		write(t, root, map[string]string{path: id + "\n"})
+		record(id, path, git(t, root, "hash-object", "-w", path))
 	}
 	check := func() Problem {
 		t.Helper()
@@ -329,6 +334,26 @@ func TestCleanWorktreeWithTwoSetupRunsFiles(t *testing.T) {
 	if back := strings.Index(p.Fix, "put back run setup-1's version of docs/one.md"); !p.OtherRun || back < 0 || strings.Index(p.Fix, "save-contracts run=setup-1") < back || strings.Contains(p.Fix, "stash") {
 		t.Errorf("a setup run's one file, edited: %+v; want it put back, then saved", p)
 	}
+	// The command it gives puts the file back.
+	_, command, _ := strings.Cut(p.Fix, " with `")
+	command, _, _ = strings.Cut(command, "`")
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", command, err, out)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "docs", "one.md")); err != nil || string(data) != "setup-1\n" {
+		t.Errorf("docs/one.md after %s: %q, %v; want the setup run's version", command, data, err)
+	}
+	// A build before #242 kept no content in git: with nothing to put back,
+	// no save is offered.
+	blob := git(t, root, "hash-object", "docs/one.md")
+	write(t, root, map[string]string{"docs/one.md": "edited\n"})
+	record("setup-1", "docs/one.md", strings.Repeat("b", 40))
+	if p := check(); p.OtherRun || strings.Contains(p.Fix, "run save-contracts") || strings.Contains(p.Fix, "put back") || !strings.Contains(p.Fix, "commit docs/one.md yourself") {
+		t.Errorf("an edited file whose version is lost: %+v; want it committed by the operator, and no save offered", p)
+	}
+	record("setup-1", "docs/one.md", blob)
 	e.SandboxSelfTest = func(context.Context) ([]sandbox.Boundary, error) { return nil, errors.New("no sandbox here") }
 	res, err := Default.Preflight(func() (Env, error) { return e, nil })(context.Background(),
 		steps.Input{With: map[string]string{"class": ClassEdit}, WorkingDir: root, ProjectRoot: root, RunDir: filepath.Join(t.TempDir(), "run-1")})

@@ -481,7 +481,8 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 		return "", "", false
 	}
 	kept := map[string]bool{}
-	var msgs, steps, edited, unsaved, recorded, saves, fetch []string
+	var msgs, steps, edited, unsaved, saves, fetch []string
+	var recorded map[string]string
 	setup := ""
 	// Why the operator commits the files, when no save can take them.
 	byHand, again := "", "; then resume the run"
@@ -538,11 +539,15 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 			for _, path := range p.Changed {
 				kept[path] = true
 			}
-			edited = append(edited, fmt.Sprintf("put back run %s's version of %s", r.ID, strings.Join(p.Changed, ", ")))
+			command, lost := f.PutBack(ctx, git, p.Changed)
+			edited = append(edited, fmt.Sprintf("put back run %s's version of %s with `%s`, once you have kept any edit you need", r.ID, strings.Join(p.Changed, ", "), command))
+			if len(lost) > 0 && byHand == "" {
+				byHand = fmt.Sprintf("as git doesn't hold the version of %s run %s wrote, which Save the contracts needs", strings.Join(lost, ", "), r.ID)
+			}
 		}
 		msgs = append(msgs, m)
 		unsaved = append(append(unsaved, p.Uncommitted...), p.Changed...)
-		base, setup, recorded = f.BaseBranch, r.ID, f.Paths()
+		base, setup, recorded = f.BaseBranch, r.ID, f.Blobs()
 		if step := fmt.Sprintf("fetch %s, which git never did here, with `git fetch origin +refs/heads/%s:refs/remotes/origin/%s`", base, base, base); p.Unfetched && !slices.Contains(fetch, step) {
 			fetch = append(fetch, step)
 		}
@@ -607,7 +612,11 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 		steps = append(steps, "commit "+strings.Join(unsaved, ", ")+" yourself, on a branch of their own, and open a pull request, "+byHand)
 	}
 	if len(saves) > 0 {
-		steps = append(steps, fmt.Sprintf("merge that pull request into %s, and bring the checkout up to date with `git switch %s` and `git pull`; never remove the files, they are a setup run's result", base, base))
+		update, err := deliver.UpdateStep(ctx, git, base)
+		if err != nil {
+			update = "bring the checkout up to date with origin/" + base
+		}
+		steps = append(steps, fmt.Sprintf("merge that pull request into %s, and %s; never remove the files, they are a setup run's result", base, update))
 	}
 	return ": " + strings.Join(msgs, "; "), strings.Join(steps, "; then ") + again, save
 }
