@@ -41,7 +41,7 @@ When a `FACTORY CONTRACT` block is present, it runs as an interactive `manual-st
 - If the brief file exists, show what it holds and ask before overwriting it.
 - Name no project other than the one the operator describes, and never assume a role the profile lacks.
 - Keep it about the product, not the design: no stack, services or data model unless the operator states one as a constraint.
-- Always product-ready. The first release is the complete, production-ready product: assume that everything the product needs is in it. An item goes under `Later` only when the operator defers it, with their reason. Never propose a reduced first release, or deferring something to ship sooner. A small product is fine when it is complete: non-goals stay non-goals.
+- Always product-ready. The first release is the complete, production-ready product, and only the operator defers an item: assume that everything the product needs is in it. An item goes under `Later` only when the operator defers it, with their reason. Never propose a reduced first release, or deferring something to ship sooner. A small product is fine when it is complete: non-goals stay non-goals.
 - Don't commit. Committing is the operator's.
 
 ## Route
@@ -91,7 +91,7 @@ The brief describes a project that already exists:
 
 ### 1. Read
 
-Read any notes files passed in, and the brief file if it exists. Note which sections below they already answer, and where (`path#section`). An existing brief whose scope is headed `## MVP scope`, from before that section was renamed, is read as its `## Release scope`. Never rename the heading on its own: the brief's approval is bound to its content. Its `### Later` items are deferrals that approval already holds, with or without a stated reason: keep each one when you edit the brief, and never ask for a reason, a rewrite or a new approval for them.
+Read any notes files passed in, and the brief file if it exists. Note which sections below they already answer, and where (`path#section`). An existing brief whose scope is headed `## MVP scope`, written before that section was renamed, is read as its `## Release scope`. Never rename the heading on its own: the brief's approval is bound to its content. Its `### Later` items are deferrals that approval already holds, with or without a stated reason: keep each one when you edit the brief, and never ask for a reason, a rewrite or a new approval for them.
 
 ### 2. Interview
 

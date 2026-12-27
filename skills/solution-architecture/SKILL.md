@@ -16,7 +16,7 @@ You are tasked with producing a pragmatic, implementation-oriented solution arch
 - Search the codebase to understand what already exists
 - Search the internet for external platform constraints, provider limits, APIs, tooling, and best-fit implementation options
 - Prefer the simplest architecture that satisfies the required outcomes
-- Always product-ready: the first release is the complete, production-ready product, and the release a design is for (see Scope and release) is complete in the same way. Simplest means the fewest moving parts that meet every production requirement of that release, never fewer requirements met. Phases order the build; they don't lower what ships
+- Always product-ready: the first release is the complete, production-ready product, and only the operator defers an item. The release a design is for (see Scope and release) is complete in the same way. Simplest means the fewest moving parts that meet every production requirement of that release, never fewer requirements met. Phases order the build; they don't lower what ships
 - Optimize for:
   - low implementation complexity
   - low operational burden
@@ -62,11 +62,11 @@ When a `FACTORY CONTRACT` block is present, it runs as an interactive step of a 
 
 The design's scope, and the release it ships in, depend on how it is started:
 
-- **Project inception** (the `project-inception` run, or a profile at `lifecycle: inception`): the `brief` role's `## Release scope` `### In` items, for the first release.
+- **Project inception** (the `project-inception` run, or a profile at `lifecycle: inception`): the `brief` role's goals, journeys and `## Release scope` `### In` items, for the first release.
 - **A feature brief** (the design workflow's architecture path): its `acceptance[]` and `journey_changes[]`, for the release that ships the feature.
 - **Otherwise:** the issue or requirements the design is given, for the release that ships them.
 
-Everything in scope is in that release. Only an item the operator deferred, which the product brief's `### Later` names with their reason, is designed for a later increment; never move anything else there. In a brief headed `## MVP scope`, written before that section was renamed, read the same way, each `### Later` item is a deferral the brief's approval already holds, with or without a stated reason: never require a reason, a rewrite of the brief or a new approval for it.
+Everything in scope is in that release. Only an item the operator deferred from it, which the product brief's `### Later` names with their reason, is designed for a later increment; never move anything else there. A product brief's `### Later` defers an item from the first release only: on a feature-brief or standalone run, an item in that run's scope is in scope even when the product brief's `### Later` names it. In a brief headed `## MVP scope`, written before that section was renamed, read the same way, each `### Later` item is a deferral the brief's approval already holds, with or without a stated reason: never require a reason, a rewrite of the brief or a new approval for it.
 
 ## Technology set
 
@@ -108,7 +108,7 @@ Then wait for the user's architecture query.
    - Explicitly identify:
      - what must happen end-to-end
      - what can be simplified
-     - what the operator deferred (the brief's `### Later`); never defer anything yourself
+     - what the operator deferred from this release (in project inception, the brief's `### Later`); never defer anything yourself
      - where complexity is unavoidable
    - Create a task plan in the provider's task list, if available
    - Think in terms of an architecture that a small team can actually own over time
@@ -251,7 +251,7 @@ Then wait for the user's architecture query.
 
      | Requirement | Increment | Threshold | How the design meets it | Verification |
      | --- | --- | --- | --- | --- |
-     | [Deployment and configuration / Security / Reliability / Recovery / Support: the brief's requirement] | [First release, or the feature's release (see Scope and release) / the deferred item] | [the brief's threshold, "Open: <open question>", or "Not applicable: <reason>"] | [component or section] | [the test, check, drill or manual step that shows it is met, and when it runs] |
+     | [Deployment and configuration / Security / Reliability / Recovery / Support: the brief's requirement] | [First release, the feature's release, or the release that ships the given issue or requirements, as Scope and release picks / the deferred item] | [the brief's threshold, "Open: <open question>", or "Not applicable: <reason>"] | [component or section] | [the test, check, drill or manual step that shows it is met, and when it runs] |
 
      ## Main Components
      ### [Module / Service Name]
@@ -355,7 +355,7 @@ Then wait for the user's architecture query.
      [the simplest architecture that meets every production requirement of the release (see Scope and release), for everything in its scope]
 
      ### Phase 2
-     [only for items the operator deferred, each with their reason; omit it when the brief defers nothing. Phases order the build: they never move an in-scope item or a production requirement out of the release]
+     [only for items the operator deferred from this release, each with the reason the brief gives, or with none for an item of a brief headed `## MVP scope`, written before that section was renamed; omit it when nothing is deferred. Phases order the build: they never move an in-scope item or a production requirement out of the release]
 
      ## References
      - code references

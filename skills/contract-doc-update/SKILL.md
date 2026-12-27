@@ -53,7 +53,7 @@ When a `FACTORY CONTRACT` block is present, it runs as an interactive step of a 
 - Never invent a role, a document or a directory the profile lacks. Stop and ask. The one exception is create mode, which creates the missing files and directory of roles the profile already lists.
 - Never change an accepted ADR. Supersede it with a new one, only after the operator agrees.
 - Keep edits small and in each document's existing style and structure.
-- Always product-ready. The first release is the complete, production-ready product: every journey, requirement and production requirement the brief puts in scope is in it. A document places an in-scope item in a later release only when the operator deferred it: the product brief's `### Later` names it, with their reason, or with none in a brief headed `## MVP scope`, written before that section was renamed (see Create mode). A feature brief's `non_goals` are out of its scope, not deferred. Never move anything later to simplify a document, a roadmap or a design.
+- Always product-ready. The first release is the complete, production-ready product, and only the operator defers an item: every journey, requirement and production requirement the brief puts in scope is in it. A document places an in-scope item in a later release only when the operator deferred it from that release: the product brief's `### Later` names it, with their reason, or with none in a brief headed `## MVP scope`, written before that section was renamed (see Create mode). A feature brief's `non_goals` are out of its scope, not deferred. A product brief's `### Later` defers an item from the first release only: on a feature-brief or standalone run, an item in that run's scope is in scope even when the product brief's `### Later` names it. Never move anything later to simplify a document, a roadmap or a design.
 - Don't commit. Committing is the operator's.
 
 ## Create mode
@@ -160,7 +160,7 @@ Source: <brief role path, or the feature brief>
 ```
 
 - Carry every production requirement the brief states (its Constraints, Success measures and the open questions that name an increment; for a feature, the production obligations in its `acceptance[]`) with the architecture output's verification. Write what the inputs say: an unknown threshold or verification stays `Open: <open question>`.
-- A requirement in scope is in the first release (on a design path, the feature's release). Only a requirement of an item the operator deferred names that item.
+- A requirement in scope is in the first release (on a design path, the feature's release). Only a requirement of an item the operator deferred from that release names that item.
 - Create mode writes the full table. On a design path, add or change rows only for the requirements the brief or the architecture output adds or changes; every other existing row stays as written, with its threshold, `Met by` and verification. Add the feature brief to the `Source:` line rather than replacing it.
 - A security requirement cites the `SEC-<n>` that covers it. This section never removes, rewords or renumbers the `## Security` section or a `SEC-<n>`; those change only as the Security section rules above allow.
 

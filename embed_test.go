@@ -61,15 +61,60 @@ func TestContentSkills(t *testing.T) {
 	}
 }
 
+// legacyScope is the clause a skill uses to read an older brief's heading:
+// the one place a skill may name MVP (#241).
+const legacyScope = "`## MVP scope`, written before that section was renamed"
+
+var mvpWord = regexp.MustCompile(`(?i)\bMVPs?\b`)
+
+// namesMVP reports whether a skill line names MVP, or minimum viable, outside
+// the legacy-reading clause. Only the clause itself is exempt, so an
+// instruction to write the old heading fails even on a line that has it.
+func namesMVP(line string) bool {
+	rest := strings.ReplaceAll(line, legacyScope, "")
+	return mvpWord.MatchString(rest) || strings.Contains(strings.ToLower(line), "minimum viable")
+}
+
+// statesRule reports whether a skill line states the rule: the first release
+// is the complete, production-ready product, and only the operator defers.
+func statesRule(line string) bool {
+	return strings.Contains(line, "complete, production-ready product") && strings.Contains(line, "only the operator defers")
+}
+
+// The line checks catch the review's counterexamples (#243): a new-heading
+// instruction on a legacy-reading line, and a line that names the operator
+// without saying that only the operator defers.
+func TestProductReadyLineChecks(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		line      string
+		mvp, rule bool
+	}{
+		{"- The brief's scope is its `## Release scope`. In a brief headed " + legacyScope + ", read the same way.", false, false},
+		{"In a brief headed " + legacyScope + ", read the same way. In a new brief, write the scope under `## MVP scope`.", true, false},
+		{"In a brief headed `## MVP scope`, read the same way.", true, false},
+		{"## MVP scope", true, false},
+		{"     [minimum viable architecture]", true, false},
+		{"**Production requirements.** The first release is the complete, production-ready product. For each item the operator defers to `Later`, get an answer.", false, false},
+		{"The first release is the complete, production-ready product. Every later increment is production-quality within its scope.", false, false},
+		{"- Always product-ready. The first release is the complete, production-ready product, and only the operator defers an item.", false, true},
+	} {
+		if got := namesMVP(c.line); got != c.mvp {
+			t.Errorf("namesMVP(%q) = %v; want %v", c.line, got, c.mvp)
+		}
+		if got := statesRule(c.line); got != c.rule {
+			t.Errorf("statesRule(%q) = %v; want %v", c.line, got, c.rule)
+		}
+	}
+}
+
 // The setup and design skills state that the first release is always
-// product-ready (#241): MVP is named only on a line that says how to read
-// an older brief's "## MVP scope", one written "before that section was
-// renamed", and no skill asks for a minimum viable anything. Each of the six
-// skills keeps a line with the rule and who may defer, the operator, which
-// a template line alone doesn't hold.
+// product-ready (#241): MVP is named only in the clause that reads an older
+// brief's "## MVP scope", no skill asks for a minimum viable anything, and
+// each of the six skills keeps a line with the rule and that only the
+// operator defers, which no template or production-requirements line holds.
 func TestSkillsAlwaysProductReady(t *testing.T) {
 	t.Parallel()
-	mvp := regexp.MustCompile(`(?i)\bMVPs?\b`)
 	err := fs.WalkDir(Content, "skills", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -79,15 +124,8 @@ func TestSkillsAlwaysProductReady(t *testing.T) {
 			return err
 		}
 		for n, line := range strings.Split(string(data), "\n") {
-			if strings.Contains(strings.ToLower(line), "minimum viable") {
-				t.Errorf("%s:%d says minimum viable: %s", p, n+1, line)
-			}
-			rest := line
-			if strings.Contains(line, "before that section was renamed") {
-				rest = strings.ReplaceAll(line, "`## MVP scope`", "")
-			}
-			if mvp.MatchString(rest) {
-				t.Errorf("%s:%d names MVP other than an older brief's `## MVP scope`: %s", p, n+1, line)
+			if namesMVP(line) {
+				t.Errorf("%s:%d names MVP or minimum viable outside %q: %s", p, n+1, legacyScope, line)
 			}
 		}
 		return nil
@@ -104,14 +142,7 @@ func TestSkillsAlwaysProductReady(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		stated := false
-		for _, line := range strings.Split(string(data), "\n") {
-			if strings.Contains(line, "complete, production-ready product") && strings.Contains(line, "operator") {
-				stated = true
-				break
-			}
-		}
-		if !stated {
+		if !slices.ContainsFunc(strings.Split(string(data), "\n"), statesRule) {
 			t.Errorf("%s has no line stating that the first release is the complete, production-ready product and that only the operator defers", p)
 		}
 	}

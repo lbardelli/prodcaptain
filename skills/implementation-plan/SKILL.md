@@ -53,7 +53,7 @@ Every plan, with or without a manifest, covers the release scope, the user guide
 - **A feature brief:** its `acceptance[]` and `journey_changes[]`, for the release that ships the feature.
 - **Otherwise:** the issue or requirements the plan is given, for the release that ships them.
 
-An item the operator deferred, which the product brief's `### Later` names with their reason, goes only under "What We're NOT Doing", with that reason, and never into a phase, so it never gates the release. In a brief headed `## MVP scope`, written before that section was renamed, read the same way, each `### Later` item is a deferral the brief's approval already holds, with or without a stated reason: never require a reason, a rewrite of the brief or a new approval for it. Never defer anything yourself, or propose a reduced release to ship sooner.
+An item the operator deferred from this release, which the product brief's `### Later` names with their reason, goes only under "What We're NOT Doing", with that reason, and never into a phase, so it never gates the release. In a brief headed `## MVP scope`, written before that section was renamed, read the same way, each `### Later` item is a deferral the brief's approval already holds, with or without a stated reason: never require a reason, a rewrite of the brief or a new approval for it. A product brief's `### Later` defers an item from the first release only: on a feature-brief or standalone run, an item in that run's scope is in scope even when the product brief's `### Later` names it. It goes in a phase. Never defer anything yourself, or propose a reduced release to ship sooner.
 
 **User guide.** The plan has a required `## User guide` section that names the guide's repository and repo-relative path, and either the phase that creates it (the first usable increment) or the existing guide it adopts. Where it lives:
 - One guide per product. `docs/user-guide.md` is a reasonable default; adopt an existing guide when the product has one.
@@ -264,7 +264,7 @@ contract_manifest: [<manifest path>@<sha256>, or none]
 
 ## What We're NOT Doing
 
-[Explicitly list out-of-scope items to prevent scope creep: the brief's non-goals, and the items the operator deferred, each with the reason the brief gives. Never an in-scope requirement, and no phase builds an item listed here.]
+[Explicitly list out-of-scope items to prevent scope creep: the brief's non-goals, and the items the operator deferred from this release, each with the reason the brief gives, or with none for an item of a brief headed `## MVP scope`, written before that section was renamed. Never an in-scope requirement, and no phase builds an item listed here.]
 
 ## User guide
 
