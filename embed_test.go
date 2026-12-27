@@ -68,11 +68,22 @@ const legacyScope = "a brief headed `## MVP scope`, written before that section 
 var mvpWord = regexp.MustCompile(`(?i)\bMVPs?\b`)
 
 // namesMVP reports whether a skill line names MVP, or minimum viable, outside
-// the legacy-reading clause. Only the clause itself is exempt, so an
-// instruction to write the old heading fails even on a line that has it.
+// the legacy-reading clause. One copy of the clause is exempt, and only as a
+// reading instruction, after "in" or "item of" as the skills write it: a
+// second copy, or the clause after other words, such as an instruction to
+// copy the old heading, still fails.
 func namesMVP(line string) bool {
-	rest := strings.ReplaceAll(line, legacyScope, "")
-	return mvpWord.MatchString(rest) || strings.Contains(strings.ToLower(line), "minimum viable")
+	if strings.Contains(strings.ToLower(line), "minimum viable") {
+		return true
+	}
+	rest := line
+	if strings.Count(line, legacyScope) == 1 {
+		at := strings.Index(line, legacyScope)
+		if lead := line[:at]; strings.HasSuffix(lead, "In ") || strings.HasSuffix(lead, "in ") || strings.HasSuffix(lead, "item of ") {
+			rest = lead + line[at+len(legacyScope):]
+		}
+	}
+	return mvpWord.MatchString(rest)
 }
 
 // statesRule reports whether a skill line states the rule: the first release
@@ -81,27 +92,62 @@ func statesRule(line string) bool {
 	return strings.Contains(line, "complete, production-ready product") && strings.Contains(line, "only the operator defers")
 }
 
-// operativeLines returns a skill's lines outside fenced code blocks, which
-// hold the templates of the documents a skill writes. A fence with an info
-// string opens a level, even inside another fence, as the skills nest a
-// mermaid or code block in a markdown template; a bare fence of at least as
-// many backticks closes the innermost one.
+// operativeLines returns a skill's text outside fenced code blocks, which hold
+// the templates of the documents a skill writes, and outside HTML comments.
+// A fence is three or more backticks or tildes. One with an info string opens
+// a level, even inside a fence of the same character, as the skills nest a
+// mermaid or code block in a markdown template; a bare one of the same
+// character, at least as long, closes the innermost level. Inside a fence, a
+// fence line of the other character is content.
 func operativeLines(text string) []string {
-	var open []int
+	type fence struct {
+		ch byte
+		n  int
+	}
+	var open []fence
 	var out []string
+	comment := false
 	for _, line := range strings.Split(text, "\n") {
-		t := strings.TrimLeft(line, " \t")
-		if n := len(t) - len(strings.TrimLeft(t, "`")); n >= 3 {
-			if strings.TrimSpace(t[n:]) == "" && len(open) > 0 && n >= open[len(open)-1] {
-				open = open[:len(open)-1]
-			} else {
-				open = append(open, n)
+		if !comment {
+			t := strings.TrimLeft(line, " \t")
+			if t != "" && (t[0] == '`' || t[0] == '~') {
+				ch := t[0]
+				if n := len(t) - len(strings.TrimLeft(t, string(ch))); n >= 3 {
+					bare := strings.TrimSpace(t[n:]) == ""
+					switch {
+					case len(open) > 0 && open[len(open)-1].ch != ch:
+						continue // the other character's fence line is content
+					case bare && len(open) > 0 && n >= open[len(open)-1].n:
+						open = open[:len(open)-1]
+					default:
+						open = append(open, fence{ch, n})
+					}
+					continue
+				}
 			}
-			continue
+			if len(open) > 0 {
+				continue
+			}
 		}
-		if len(open) == 0 {
-			out = append(out, line)
+		var visible strings.Builder
+		for rest := line; rest != ""; {
+			if comment {
+				end := strings.Index(rest, "-->")
+				if end < 0 {
+					break
+				}
+				rest, comment = rest[end+3:], false
+				continue
+			}
+			start := strings.Index(rest, "<!--")
+			if start < 0 {
+				visible.WriteString(rest)
+				break
+			}
+			visible.WriteString(rest[:start])
+			rest, comment = rest[start+4:], true
 		}
+		out = append(out, visible.String())
 	}
 	return out
 }
@@ -118,6 +164,10 @@ func TestProductReadyLineChecks(t *testing.T) {
 		{"- The brief's scope is its `## Release scope`. In " + legacyScope + ", each `### Later` item is a deferral.", false, false},
 		{"In " + legacyScope + ", each item stays. In a new brief, write the scope under `## MVP scope`.", true, false},
 		{"In " + legacyScope + ", each item stays. For new briefs, reuse the heading `## MVP scope`, written before that section was renamed.", true, false},
+		{"In " + legacyScope + ", each item stays. For a new brief, copy the heading from " + legacyScope + ".", true, false},
+		{"For a new brief, copy the heading from " + legacyScope + ".", true, false},
+		{"- the items the operator deferred, or with none for an item of " + legacyScope + ".", false, false},
+		{"(in " + legacyScope + ", that section).", false, false},
 		{"In a brief headed `## MVP scope`, read the same way.", true, false},
 		{"## MVP scope", true, false},
 		{"     [minimum viable architecture]", true, false},
@@ -143,10 +193,15 @@ func TestOperativeLinesSkipFencedTemplates(t *testing.T) {
 		text string
 		want bool
 	}{
-		"rule outside":       {"# Skill\n" + rule + "\n```md\n## Release scope\n```\n", true},
-		"template only":      {"# Skill\n```md\n" + rule + "\n```\n", false},
-		"after nested fence": {"````markdown\n```go\nx\n```\n````\n" + rule + "\n", true},
-		"in nested template": {"     ```markdown\n     ```mermaid\n     a\n     ```\n" + rule + "\n     ```\n", false},
+		"rule outside":        {"# Skill\n" + rule + "\n```md\n## Release scope\n```\n", true},
+		"template only":       {"# Skill\n```md\n" + rule + "\n```\n", false},
+		"after nested fence":  {"````markdown\n```go\nx\n```\n````\n" + rule + "\n", true},
+		"in nested template":  {"     ```markdown\n     ```mermaid\n     a\n     ```\n" + rule + "\n     ```\n", false},
+		"tilde template only": {"# Skill\n~~~markdown\n" + rule + "\n~~~\n", false},
+		"after tilde fence":   {"~~~markdown\n```go\nx\n~~~\n" + rule + "\n", true},
+		"comment only":        {"# Skill\n<!-- " + rule + " -->\n", false},
+		"multi-line comment":  {"# Skill\n<!--\n" + rule + "\n-->\n", false},
+		"after a comment":     {"<!-- note -->" + rule + "\n", true},
 	} {
 		if got := slices.ContainsFunc(operativeLines(c.text), statesRule); got != c.want {
 			t.Errorf("%s: a rule line outside the fences = %v; want %v", name, got, c.want)
