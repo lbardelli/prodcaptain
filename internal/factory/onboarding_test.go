@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -812,7 +813,22 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 	s = d.result(t, "resume", s.ID, "--wait")
 	want(t, s, runs.Failed, "branch", "which the pull request would hold too: mine.txt", "git branch -D docs/contracts-"+r.ID)
 	d.git(t, "branch", "-q", "-D", "docs/contracts-"+r.ID)
+	// One of the files edited after onboarding.save checked them: the tree to
+	// commit is checked against the record too, and the save refused. Its
+	// next action puts the file back and starts the save again.
+	write(t, brief, "edited after the check\n", 0o644)
 	s = d.result(t, "resume", s.ID, "--wait")
+	want(t, s, runs.Failed, "verify", "docs/brief.md changed since", "prodcaptain rerun "+s.ID)
+	_, command, _ := strings.Cut(s.Next, "with `")
+	command, _, _ = strings.Cut(command, "`")
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Dir = d.worktree
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s, of the next action %q: %v\n%s", command, s.Next, err, out)
+	}
+	d.prodcaptain(t, "abandon", s.ID)
+	s = d.result(t, "rerun", s.ID, "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", s.ID) })
 	want(t, s, runs.Completed, "", "", "")
 	head := strings.TrimSpace(d.git(t, "rev-parse", "HEAD"))
 	files := strings.Fields(d.git(t, "diff", "--name-only", "origin/main", head))

@@ -56,6 +56,14 @@ steps:
     with:
       documents: "true"
 
+  # The tree to commit holds the setup run's recorded files, at their
+  # recorded versions, and nothing else, on a resume too: deliver.commit
+  # refuses a tree checks.run didn't certify.
+  - id: verify
+    builtin: onboarding.verify
+    with:
+      run: "{{run}}"
+
   - id: commit
     builtin: deliver.commit
     with:

@@ -420,6 +420,35 @@ func TestCleanWorktreeWithTwoSetupRunsFiles(t *testing.T) {
 	if moved := strings.Index(p.Fix, aside); !p.OtherRun || moved < 0 || strings.Index(p.Fix, "save-contracts run=setup-1") < moved {
 		t.Errorf("main has another docs/one.md: %+v; want the checkout updated around it, then the save", p)
 	}
+	// Edited as well: the file is put back, then set aside and put back as
+	// the run recorded it, never as the edit. Each command, up to the save,
+	// run as it is written, leaves the run's version and the save alone.
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	git(t, root, "init", "-q", "--bare", bare)
+	git(t, root, "remote", "add", "origin", bare)
+	git(t, root, "push", "-q", "origin", "refs/remotes/origin/main:refs/heads/main")
+	write(t, root, map[string]string{"docs/one.md": "edited\n"})
+	p = check()
+	todo, _, _ := strings.Cut(p.Fix, "save the files with Save the contracts")
+	if back, moved := strings.Index(todo, "put back run setup-1's version"), strings.Index(todo, aside); back < 0 || moved < back {
+		t.Fatalf("main has another docs/one.md, edited here: %+v; want it put back, then set aside", p)
+	}
+	for i, command := range strings.Split(todo, "`") {
+		if i%2 == 0 || strings.Contains(command, "<path>") {
+			continue
+		}
+		cmd := exec.Command("/bin/sh", "-c", command)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s, of the fix %q: %v\n%s", command, p.Fix, err, out)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "docs", "one.md")); err != nil || string(data) != "setup-1\n" {
+		t.Errorf("docs/one.md once the steps were followed: %q, %v; want the setup run's version", data, err)
+	}
+	if p := check(); !p.OtherRun || strings.Contains(p.Fix, aside) || strings.Contains(p.Fix, "put back") {
+		t.Errorf("the steps followed: %+v; want the save alone", p)
+	}
 	if err := os.Remove(filepath.Join(root, "docs", "one.md")); err != nil {
 		t.Fatal(err)
 	}

@@ -128,7 +128,7 @@
       "workflows/review-cycle-v1.0.yaml": "9411116c93e632d025731f16a44aa5b66b4593e04e2736b9f143ae62ea7b19f3",
       "workflows/review-pr-v1.0.yaml": "33f9bfd72acba760b5b6badb358535bf4bce2500eb30ac4f7bd82c26956fdf5d",
       "workflows/run-skill-v1.0.yaml": "0590382372638848e0df0bc914caad64ab9cd9c20fa96318b51cefe87387771b",
-      "workflows/save-contracts-v1.0.yaml": "8602db504cda5d48c54c8708840bc39aac694596ffd95129f5d50458191cfbba",
+      "workflows/save-contracts-v1.0.yaml": "efb3e3f6a0bc010853ca2b4dab1b4b5468954992eaceb8e128ac2fd36b92d78f",
       "workflows/standard-design-v1.0.yaml": "045eaf0ed2d1e7f7136e37601e390b795b198cd77ac3a4335a396c8f09045f42"
     },
     "allowed": [

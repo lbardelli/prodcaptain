@@ -145,6 +145,7 @@ func (o Onboarding) Builtins() map[string]steps.Func {
 		FilesName:     o.step((*run).files),
 		SaveName:      o.step((*run).saveFiles),
 		Save2Name:     o.step((*run).saveFiles2),
+		VerifyName:    o.step((*run).verifySave),
 		SavedName:     o.step((*run).saved),
 	}
 }

@@ -282,8 +282,11 @@ func TestBranchOverACarriedFile(t *testing.T) {
 		// tracked puts the file, and docs/gone.md, which the run deleted, in
 		// the checkout's commit too, in versions main changed since.
 		tracked bool
-		reason  string
-		result  string // of the step at last; "" is created
+		// folder carries docs/old/new.md, a new file in a folder whose one
+		// tracked file main removed since.
+		folder bool
+		reason string
+		result string // of the step at last; "" is created
 	}{
 		"main has another version, and a third is staged": {reason: "would overwrite uncommitted files that differ there: docs/brief.md",
 			before: func(t *testing.T, w string) {
@@ -299,6 +302,8 @@ func TestBranchOverACarriedFile(t *testing.T) {
 				writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Staged\n")
 				git(t, w, "add", "docs/brief.md")
 			}},
+		"main removed the folder of a new file": {folder: true,
+			reason: "would overwrite uncommitted files that differ there: docs/brief.md"},
 		"a version is staged, and nothing stops the switch": {reason: "the index holds changes staged for docs/brief.md", ahead: true,
 			before: func(t *testing.T, w string) {
 				writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Staged\n")
@@ -379,9 +384,15 @@ func TestBranchOverACarriedFile(t *testing.T) {
 				writeFile(t, file, "# Base\n")
 				writeFile(t, gone, "base\n")
 			}
+			if tt.folder {
+				writeFile(t, filepath.Join(w, "docs", "old", "keep.md"), "keep\n")
+			}
 			writeFile(t, filepath.Join(w, "docs", "clean.md"), "old\n")
 			git(t, w, "add", "docs")
 			git(t, w, "commit", "-q", "-m", "clean")
+			if tt.folder {
+				git(t, w, "rm", "-q", "docs/old/keep.md")
+			}
 			writeFile(t, filepath.Join(w, "docs", "clean.md"), "new\n")
 			writeFile(t, file, "# Theirs\n")
 			if tt.tracked {
@@ -401,13 +412,17 @@ func TestBranchOverACarriedFile(t *testing.T) {
 			carry, want := []string{"docs/brief.md", "docs/clean.md"}, "M docs/brief.md"
 			// What the setup run recorded: one path holds a comma, and the part
 			// after it names no file of the run.
-			only := map[string]string{"docs/brief.md": git(t, w, "hash-object", "docs/brief.md"), "docs/spec,notes.txt": "",
+			only := map[string]string{"docs/brief.md": git(t, w, "hash-object", "-w", "docs/brief.md"), "docs/spec,notes.txt": "",
 				"docs/clean.md": git(t, w, "rev-parse", "refs/remotes/origin/main:docs/clean.md")}
 			if tt.tracked {
 				if err := os.Remove(gone); err != nil {
 					t.Fatal(err)
 				}
 				carry, only["docs/gone.md"], want = append(carry, "docs/gone.md"), "", want+"\n D docs/gone.md"
+			}
+			if tt.folder {
+				writeFile(t, filepath.Join(w, "docs", "old", "new.md"), "# New\n")
+				carry, only["docs/old/new.md"], want = append(carry, "docs/old/new.md"), git(t, w, "hash-object", "-w", "docs/old/new.md"), want+"\n?? docs/old/"
 			}
 			recorded, err := json.Marshal(only)
 			if err != nil {
@@ -461,6 +476,32 @@ func TestBranchOverACarriedFile(t *testing.T) {
 				t.Errorf("staged once the steps were followed: %q; want nothing", staged)
 			}
 		})
+	}
+}
+
+// A carried file can't be put back under a file main now holds where its
+// folder must be: the steps say so first, naming that file.
+func TestBranchUnderAFileOfMain(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	w := f.worktree
+	writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Base\n")
+	writeFile(t, filepath.Join(w, "docs", "old", "keep.md"), "keep\n")
+	git(t, w, "add", "docs")
+	git(t, w, "commit", "-q", "-m", "base")
+	git(t, w, "rm", "-q", "docs/old/keep.md")
+	writeFile(t, filepath.Join(w, "docs", "old"), "now a file\n")
+	writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Theirs\n")
+	git(t, w, "add", "docs")
+	git(t, w, "commit", "-q", "-m", "theirs")
+	git(t, w, "push", "-q", "origin", "main")
+	git(t, w, "reset", "-q", "--hard", "HEAD^")
+	writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Ours\n")
+	writeFile(t, filepath.Join(w, "docs", "old", "new.md"), "# New\n")
+	b, err := SaveBlock(context.Background(), gitx.Repo{Dir: w, Env: gittest.Env(os.Environ())}, "docs/contracts-run-1", "main",
+		[]string{"docs/brief.md", "docs/old/new.md"}, nil)
+	if err != nil || b == nil || len(b.Steps) < 2 || !strings.HasPrefix(b.Steps[0], "move docs/old on main") || !strings.HasPrefix(b.Steps[1], "set docs/brief.md, docs/old/new.md aside") {
+		t.Errorf("SaveBlock: %+v, %v; want the file main holds at docs/old moved first, then the files set aside", b, err)
 	}
 }
 

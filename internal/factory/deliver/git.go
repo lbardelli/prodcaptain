@@ -433,11 +433,11 @@ func (d *delivery) carryBlock(ctx context.Context, branch string, hasLocal, onOr
 		if err != nil {
 			return nil, err
 		}
-		aside, err := d.setAside(ctx, dirty, keep, update)
+		aside, err := d.setAside(ctx, dirty, only, keep, update)
 		if err != nil {
 			return nil, err
 		}
-		steps = append([]string{aside}, steps...)
+		steps = append(aside, steps...)
 	case partial:
 		steps = append([]string{fmt.Sprintf("unstage %s with `git --literal-pathspecs reset --quiet -- %s`%s", strings.Join(staged, ", "), quoteAll(staged), keep)}, steps...)
 	}
@@ -467,35 +467,57 @@ func (d *delivery) staged(ctx context.Context, paths []string) (staged []string,
 	return split(out), unstaged+untracked != "", err
 }
 
-// setAside is the step that sets the uncommitted files paths aside while update
-// brings the checkout up to date, then puts them back as they are now, over
-// what the base branch holds there. git keeps their content: hash-object -w
-// writes only an object, which no ref names. The files and the index go back
-// to HEAD, so that neither a switch nor a pull that rebases refuses them.
-func (d *delivery) setAside(ctx context.Context, paths []string, keep, update string) (string, error) {
+// setAside are the steps that set the uncommitted files paths aside while
+// update brings the checkout up to date, then put them back over what the base
+// branch holds there: as the setup run recorded one that only names, with its
+// blob, or "" for one it deleted; any other as it is now, which hash-object -w
+// keeps in git, an object no ref names. The files and the index go back to
+// HEAD first, so that neither a switch nor a pull that rebases refuses them,
+// and the folders the update removed are made again. A file the base branch
+// holds where one of those folders must be is moved first.
+func (d *delivery) setAside(ctx context.Context, paths []string, only map[string]string, keep, update string) ([]string, error) {
 	out, err := d.git.Run(ctx, append([]string{"ls-tree", "-z", "--name-only", "HEAD", "--"}, literal(paths)...)...)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	atHead := split(out)
-	var tracked, untracked, back []string
+	var tracked, untracked, back, folders []string
 	for _, p := range paths {
 		if slices.Contains(atHead, p) {
 			tracked = append(tracked, p)
 		} else {
 			untracked = append(untracked, p)
 		}
-		if _, err := os.Lstat(filepath.Join(d.git.Dir, p)); errors.Is(err, fs.ErrNotExist) {
+		blob, recorded := only[p]
+		if recorded && blob != "" {
+			// A build before #242 kept no content: the file is then as
+			// recorded, which onboarding.save checked, or the save isn't
+			// offered.
+			if _, err := d.git.Run(ctx, "cat-file", "-e", blob+"^{blob}"); err != nil {
+				recorded = false
+			}
+		}
+		if !recorded {
+			blob = ""
+			if _, err := os.Lstat(filepath.Join(d.git.Dir, p)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			} else if err == nil {
+				if blob, err = d.git.Run(ctx, "hash-object", "-w", "--no-filters", "--", p); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if blob = strings.TrimSpace(blob); blob == "" {
 			back = append(back, "rm -f -- "+shellQuote(p))
 			continue
-		} else if err != nil {
-			return "", err
 		}
-		blob, err := d.git.Run(ctx, "hash-object", "-w", "--no-filters", "--", p)
-		if err != nil {
-			return "", err
+		if dir := path.Dir(p); dir != "." && !slices.Contains(folders, dir) {
+			folders = append(folders, dir)
 		}
-		back = append(back, "git cat-file blob "+strings.TrimSpace(blob)+" > "+shellQuote(p))
+		back = append(back, "git cat-file blob "+blob+" > "+shellQuote(p))
+	}
+	if len(folders) > 0 {
+		back = append([]string{"mkdir -p -- " + quoteAll(folders)}, back...)
 	}
 	aside := []string{"git --literal-pathspecs reset --quiet -- " + quoteAll(paths)}
 	if len(tracked) > 0 {
@@ -504,8 +526,52 @@ func (d *delivery) setAside(ctx context.Context, paths []string, keep, update st
 	if len(untracked) > 0 {
 		aside = append(aside, "rm -f -- "+quoteAll(untracked))
 	}
-	return fmt.Sprintf("set %s aside, as git keeps them, with `%s`%s; %s; then put them back as they were with `%s`",
-		strings.Join(paths, ", "), strings.Join(aside, " && "), keep, update, strings.Join(back, " && ")), nil
+	steps := []string{fmt.Sprintf("set %s aside, as git keeps them, with `%s`%s; %s; then put them back with `%s`",
+		strings.Join(paths, ", "), strings.Join(aside, " && "), keep, update, strings.Join(back, " && "))}
+	occupied, err := d.filesAt(ctx, "refs/remotes/origin/"+d.base, folders)
+	if err != nil || len(occupied) == 0 {
+		return steps, err
+	}
+	return append([]string{fmt.Sprintf("move %s on %s, in a pull request of its own, as origin/%s holds %s where a folder of the files must be, and no file can be put back under it",
+		strings.Join(occupied, ", "), d.base, d.base, plural(len(occupied), "that file", "those files"))}, steps...), nil
+}
+
+// filesAt are the files, not folders, that ref holds at folders or at any
+// folder above them.
+func (d *delivery) filesAt(ctx context.Context, ref string, folders []string) ([]string, error) {
+	var above []string
+	for _, f := range folders {
+		for dir := f; dir != "." && dir != "/"; dir = path.Dir(dir) {
+			if !slices.Contains(above, dir) {
+				above = append(above, dir)
+			}
+		}
+	}
+	if len(above) == 0 {
+		return nil, nil
+	}
+	out, err := d.git.Run(ctx, append([]string{"ls-tree", "-z", "--full-tree", ref, "--"}, literal(above)...)...)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	// Each entry is "<mode> <type> <object>\t<path>"; a folder's own files are
+	// listed too, and left out.
+	for _, entry := range split(out) {
+		meta, p, ok := strings.Cut(entry, "\t")
+		if ok && slices.Contains(above, p) && !strings.Contains(meta, " tree ") {
+			files = append(files, p)
+		}
+	}
+	return files, nil
+}
+
+// plural is one when n is 1, and many otherwise.
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 // quoteAll are paths as words of a POSIX shell.
