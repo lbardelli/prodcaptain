@@ -497,16 +497,20 @@ func (d *delivery) staged(ctx context.Context, paths []string) (staged []string,
 // update brings the checkout up to date, then puts them back over what the
 // base branch holds there: as the setup run recorded one that only names, with
 // its blob, or "" for one it deleted; any other as it is now, which
-// hash-object -w keeps in git, an object no ref names. The files and the index
-// go back to HEAD first, so that neither a switch nor a pull that rebases
-// refuses them, and the folders the update removed are made again.
+// hash-object -w keeps in git. Its first command names each blob with a ref of
+// its own (keptRef), or stops if git no longer holds one, before anything is
+// discarded: the fetch of the update can start git's gc, which removes the
+// objects no ref names. The put-back drops those refs once the files are
+// back. The files and the index go back to HEAD first, so that neither a
+// switch nor a pull that rebases refuses them, and the folders the update
+// removed are made again.
 func (d *delivery) setAside(ctx context.Context, paths []string, only map[string]string, keep, update string) (string, error) {
 	out, err := d.git.Run(ctx, append([]string{"ls-tree", "-z", "--name-only", "HEAD", "--"}, literal(paths)...)...)
 	if err != nil {
 		return "", err
 	}
 	atHead := split(out)
-	var tracked, untracked, back, folders []string
+	var tracked, untracked, back, folders, blobs []string
 	for _, p := range paths {
 		if slices.Contains(atHead, p) {
 			tracked = append(tracked, p)
@@ -539,12 +543,22 @@ func (d *delivery) setAside(ctx context.Context, paths []string, only map[string
 		if dir := path.Dir(p); dir != "." && !slices.Contains(folders, dir) {
 			folders = append(folders, dir)
 		}
+		if !slices.Contains(blobs, blob) {
+			blobs = append(blobs, blob)
+		}
 		back = append(back, "git cat-file blob "+blob+" > "+shellQuote(p))
 	}
 	if len(folders) > 0 {
 		back = append([]string{"mkdir -p -- " + quoteAll(folders)}, back...)
 	}
-	aside := []string{"git --literal-pathspecs reset --quiet -- " + quoteAll(paths)}
+	var pin []string
+	for _, blob := range blobs {
+		// update-ref refuses an object git doesn't hold.
+		pin = append(pin, "git update-ref "+keptRef(blob)+" "+blob)
+		back = append(back, "git update-ref -d "+keptRef(blob))
+	}
+	back = append(present(blobs), back...)
+	aside := append(pin, "git --literal-pathspecs reset --quiet -- "+quoteAll(paths))
 	if len(tracked) > 0 {
 		aside = append(aside, "git --literal-pathspecs checkout HEAD -- "+quoteAll(tracked))
 	}
@@ -553,6 +567,21 @@ func (d *delivery) setAside(ctx context.Context, paths []string, only map[string
 	}
 	return fmt.Sprintf("set %s aside, as git keeps them, with `%s`%s; %s; then put them back with `%s`",
 		strings.Join(paths, ", "), strings.Join(aside, " && "), keep, update, strings.Join(back, " && ")), nil
+}
+
+// keptRef is the ref that keeps blob in git while a step's files are set
+// aside: git's gc removes only the objects no ref names.
+func keptRef(blob string) string { return "refs/prodcaptain/kept/" + blob }
+
+// present are the commands that stop a put-back before it writes anything
+// when git no longer holds one of blobs: a redirection empties its file before
+// the command that would write it fails.
+func present(blobs []string) []string {
+	var check []string
+	for _, blob := range blobs {
+		check = append(check, "git cat-file -e "+blob)
+	}
+	return check
 }
 
 // folders are the folders, but the top one, of the files of paths that the
@@ -1154,11 +1183,11 @@ func (d *delivery) recorded(ctx context.Context, tree string) error {
 
 // PutBack is the command that puts each of paths back as blobs records it, its
 // git blob or "" for a file deleted, with nothing of it staged and its folder
-// made again. Lost are those whose version git doesn't hold; blocking are what
+// made again; it changes nothing when git no longer holds one of the blobs. Lost are those whose version git doesn't hold; blocking are what
 // the worktree holds where they must go: a folder or a link at one of paths, or
 // a file where a folder of theirs must be.
 func PutBack(ctx context.Context, git gitx.Repo, paths []string, blobs map[string]string) (command string, lost, blocking []string) {
-	var back, kept, folders []string
+	var back, kept, folders, written []string
 	for _, p := range paths {
 		// A redirection writes through a link, into another file.
 		if info, err := os.Lstat(filepath.Join(git.Dir, p)); err == nil && (info.IsDir() || info.Mode()&fs.ModeSymlink != 0) && !slices.Contains(blocking, p) {
@@ -1174,6 +1203,9 @@ func PutBack(ctx context.Context, git gitx.Repo, paths []string, blobs map[strin
 			continue
 		}
 		kept, back = append(kept, p), append(back, "git cat-file blob "+blob+" > "+shellQuote(p))
+		if !slices.Contains(written, blob) {
+			written = append(written, blob)
+		}
 		dir := path.Dir(p)
 		if dir == "." || slices.Contains(folders, dir) {
 			continue
@@ -1188,7 +1220,7 @@ func PutBack(ctx context.Context, git gitx.Repo, paths []string, blobs map[strin
 	if len(kept) == 0 {
 		return "", lost, blocking
 	}
-	commands := []string{"git --literal-pathspecs reset --quiet -- " + quoteAll(kept)}
+	commands := append(present(written), "git --literal-pathspecs reset --quiet -- "+quoteAll(kept))
 	if len(folders) > 0 {
 		commands = append(commands, "mkdir -p -- "+quoteAll(folders))
 	}

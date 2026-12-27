@@ -448,7 +448,9 @@ func TestBranchOverACarriedFile(t *testing.T) {
 			}
 			f.refused(t, Branch2Name, in, tt.reason)
 
-			// Each step's commands, exactly as they are written.
+			// Each step's commands, exactly as they are written, with git's
+			// gc removing every object no ref names after each one, as the
+			// fetch of a pull can start it once they are old enough.
 			for _, step := range b.Steps {
 				for i, command := range strings.Split(step, "`") {
 					if i%2 == 0 || strings.Contains(command, "<path>") {
@@ -459,10 +461,14 @@ func TestBranchOverACarriedFile(t *testing.T) {
 					if out, err := cmd.CombinedOutput(); err != nil {
 						t.Fatalf("%s, of the steps %q: %v\n%s", command, b.Steps, err, out)
 					}
+					git(t, w, "gc", "--quiet", "--prune=now")
 				}
 			}
 			if b := block(); b != nil {
 				t.Errorf("SaveBlock once its steps were followed: %+v; want none", b)
+			}
+			if kept := git(t, w, "for-each-ref", "refs/prodcaptain/"); kept != "" {
+				t.Errorf("refs once the steps were followed: %q; want none left", kept)
 			}
 			f.ok(t, Branch2Name, in, cmp.Or(tt.result, "created"))
 			if got := strings.TrimSpace(git(t, w, "status", "--porcelain")); got != want {
@@ -612,9 +618,50 @@ func TestCommitHoldsTheRecord(t *testing.T) {
 	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: listedAt(12, "main", head)})
 	f.gh.Once(t, "pr view 12", viewed(head, base, true))
 	f.refused(t, PR2Name, pr, "#12 shows", "from another repository")
-	f.gh.On(t, "pr list", ghtest.Reply{Stdout: listedAt(12, "main", head)})
-	f.gh.On(t, "pr view 12", viewed(head, base, false))
+	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: listedAt(12, "main", head)})
+	f.gh.Once(t, "pr view 12", viewed(head, base, false))
 	f.ok(t, PR2Name, pr, "reused")
+	// Origin's main gets an unrelated commit after the check, before the
+	// read-back: GitHub compares head with the same merge-base, so the pull
+	// request is kept, made or reused, and git fetches the commit it shows.
+	// gh, once it lists the pull requests, moves main as another merge would.
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	move, wrapper := filepath.Join(t.TempDir(), "move"), filepath.Join(t.TempDir(), "gh")
+	if err := os.WriteFile(wrapper, []byte(`#!/bin/sh
+if [ "$1 $2" = "pr list" ] && [ -f `+shellQuote(move)+` ]; then
+  `+shellQuote(realGit)+` --git-dir=`+shellQuote(f.remote)+` update-ref refs/heads/main "$(cat `+shellQuote(move)+`)" && rm -f `+shellQuote(move)+` || exit 1
+fi
+exec `+shellQuote(f.gh.Path)+` "$@"
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	moving := f
+	moving.d.Env = append(slices.Clone(f.d.Env), "PRODCAPTAIN_GH="+wrapper)
+	for _, path := range []struct{ list, result string }{{"[]", "created"}, {listedAt(12, "main", head), "reused"}} {
+		tip := git(t, f.remote, "rev-parse", "refs/heads/main")
+		unrelated := git(t, f.remote, "commit-tree", tip+"^{tree}", "-p", tip, "-m", "unrelated")
+		writeFile(t, move, unrelated)
+		f.gh.Once(t, "pr list", ghtest.Reply{Stdout: path.list})
+		if path.result == "created" {
+			f.gh.Once(t, "pr create", ghtest.Reply{Stdout: "https://github.com/o/r/pull/12\n"})
+		}
+		f.gh.Once(t, "pr view 12", viewed(head, unrelated, false))
+		moving.ok(t, PR2Name, pr, path.result)
+		if _, err := os.Stat(move); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s: main not moved: %v", path.result, err)
+		}
+	}
+	// GitHub hasn't seen main move since: the merge-base is still the same.
+	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: listedAt(12, "main", head)})
+	f.gh.Once(t, "pr view 12", viewed(head, base, false))
+	f.ok(t, PR2Name, pr, "reused")
+	// A commit origin doesn't have, even fetched again, isn't trusted.
+	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: listedAt(12, "main", head)})
+	f.gh.Once(t, "pr view 12", viewed(head, strings.Repeat("e", 40), false))
+	f.refused(t, PR2Name, pr, "#12 shows "+head+" against main at "+strings.Repeat("e", 40))
 }
 
 // viewed is gh pr view's answer for deliver.pr@2's read-back.
@@ -773,6 +820,39 @@ func TestBranchOverAFolderOfMain(t *testing.T) {
 	}
 }
 
+// Git's gc removed the recorded version of a file to set aside after the
+// steps were given: the first command stops before it discards anything, so
+// the file stays as it is.
+func TestSetAsideWithItsVersionGone(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	w, file := f.worktree, filepath.Join(f.worktree, "docs", "brief.md")
+	writeFile(t, file, "# Base\n")
+	git(t, w, "add", "docs")
+	git(t, w, "commit", "-q", "-m", "base")
+	writeFile(t, file, "# Theirs\n")
+	git(t, w, "commit", "-q", "-am", "theirs")
+	git(t, w, "push", "-q", "origin", "main")
+	git(t, w, "reset", "-q", "--hard", "HEAD^")
+	writeFile(t, file, "# Ours\n")
+	only := map[string]string{"docs/brief.md": git(t, w, "hash-object", "-w", "docs/brief.md")}
+	b, err := SaveBlock(context.Background(), gitx.Repo{Dir: w, Env: gittest.Env(os.Environ())}, "docs/contracts-run-1", "main", []string{"docs/brief.md"}, nil, only)
+	if err != nil || b == nil || !strings.HasPrefix(b.Steps[0], "set docs/brief.md aside") {
+		t.Fatalf("SaveBlock: %+v, %v; want docs/brief.md set aside", b, err)
+	}
+	git(t, w, "gc", "--quiet", "--prune=now")
+	_, command, _ := strings.Cut(b.Steps[0], "`")
+	command, _, _ = strings.Cut(command, "`")
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Dir, cmd.Env = w, gittest.Env(os.Environ())
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Errorf("%s, with the version gone: succeeded\n%s; want it to fail", command, out)
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != "# Ours\n" {
+		t.Errorf("docs/brief.md: %q, %v; want it left as it was", got, err)
+	}
+}
+
 // The command that puts files back as recorded leaves nothing of them staged,
 // makes their folder again, and names a file that stands where it must be.
 func TestPutBack(t *testing.T) {
@@ -801,6 +881,21 @@ func TestPutBack(t *testing.T) {
 	}
 	if staged := git(t, w, "diff", "--cached", "--name-only"); staged != "" {
 		t.Errorf("staged: %q; want nothing", staged)
+	}
+	// Git's gc removed the recorded version since the command was given:
+	// the command changes nothing, rather than empty the file.
+	writeFile(t, file, "edited\n")
+	recorded := filepath.Join(t.TempDir(), "one.md")
+	writeFile(t, recorded, "recorded, never committed\n")
+	command, _, _ = PutBack(context.Background(), repo, []string{"docs/x/one.md"}, map[string]string{"docs/x/one.md": git(t, w, "hash-object", "-w", "--no-filters", recorded)})
+	git(t, w, "gc", "--quiet", "--prune=now")
+	cmd = exec.Command("/bin/sh", "-c", command)
+	cmd.Dir, cmd.Env = w, gittest.Env(os.Environ())
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Errorf("%s, with the version gone: succeeded\n%s; want it to fail", command, out)
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != "edited\n" {
+		t.Errorf("docs/x/one.md once the version is gone: %q, %v; want it left as it was", got, err)
 	}
 	writeFile(t, filepath.Join(w, "docs", "y"), "a file\n")
 	if _, _, blocking := PutBack(context.Background(), repo, []string{"docs/y/two.md"}, map[string]string{"docs/y/two.md": blob}); !slices.Equal(blocking, []string{"docs/y"}) {

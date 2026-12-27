@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -143,7 +144,9 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 
 // readBack refuses pull request number unless GitHub shows it as the
 // comparison this run checked against the setup run's record: the commit head
-// of the branch of github.repo, against d.base at base.
+// of the branch of github.repo, against d.base where it forks from head at
+// base. What a pull request shows is head against that merge-base, so d.base
+// moved on since, or not yet seen moved by GitHub, changes nothing.
 func (d *delivery) readBack(ctx context.Context, branch string, number int, head, base string) error {
 	out, err := d.gh.Read(ctx, "pr", "view", strconv.Itoa(number), "--repo", d.repo, "--json", "headRefOid,baseRefName,baseRefOid,isCrossRepository")
 	if err != nil {
@@ -158,8 +161,16 @@ func (d *delivery) readBack(ctx context.Context, branch string, number int, head
 	if err := json.Unmarshal(out, &got); err != nil {
 		return d.refuse("check `gh pr view "+strconv.Itoa(number)+" --repo "+d.repo+"`", "gh printed no pull request #%d, so what it shows is unknown", number)
 	}
-	if got.HeadRefOid == head && got.BaseRefName == d.base && got.BaseRefOid == base && !got.IsCrossRepository {
-		return nil
+	if got.HeadRefOid == head && got.BaseRefName == d.base && !got.IsCrossRepository {
+		same := got.BaseRefOid == base
+		if !same {
+			if same, err = d.sameFork(ctx, got.BaseRefOid, base, head); err != nil {
+				return err
+			}
+		}
+		if same {
+			return nil
+		}
 	}
 	shows := fmt.Sprintf("%s against %s at %s", got.HeadRefOid, got.BaseRefName, got.BaseRefOid)
 	if got.IsCrossRepository {
@@ -167,6 +178,42 @@ func (d *delivery) readBack(ctx context.Context, branch string, number int, head
 	}
 	return d.notChecked(branch, number, fmt.Sprintf("shows %s, not %s against %s at %s, the comparison this run checked against the setup run's record", shows, head, d.base, base))
 }
+
+// sameFork tells whether head forks from shown, the commit of d.base GitHub
+// compares it with, where it forks from base. Git fetches d.base again when it
+// doesn't hold shown, which origin may have got since the check.
+func (d *delivery) sameFork(ctx context.Context, shown, base, head string) (bool, error) {
+	if !objectID.MatchString(shown) {
+		return false, nil
+	}
+	// cat-file -e answers no with exit status 1.
+	held, err := d.holds(ctx, "cat-file", "-e", shown)
+	if err == nil && !held {
+		if _, err = d.run(ctx, "fetch", "--quiet", "--no-tags", "origin", "+refs/heads/"+d.base+":refs/remotes/origin/"+d.base); err == nil {
+			held, err = d.holds(ctx, "cat-file", "-e", shown)
+		}
+	}
+	if err != nil || !held {
+		return false, err
+	}
+	if kind, err := d.run(ctx, "cat-file", "-t", shown); err != nil || kind != "commit" {
+		return false, err
+	}
+	want, err := d.run(ctx, "merge-base", base, head)
+	if err != nil {
+		return false, err
+	}
+	// merge-base answers none with exit status 1.
+	fork, err := d.run(ctx, "merge-base", shown, head)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return false, nil
+	}
+	return err == nil && fork == want, err
+}
+
+// objectID is a git object ID, as gh prints one.
+var objectID = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 
 // notChecked refuses pull request number, which shows what this run didn't
 // check against the setup run's record, as why says.
