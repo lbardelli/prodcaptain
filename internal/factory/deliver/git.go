@@ -261,8 +261,17 @@ func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
 	}
 	if current {
 		result = "current"
-	} else if err := d.write(ctx, switchTo...); err != nil {
-		return steps.Result{}, err
+	} else {
+		over, err := Overwritten(ctx, d.git, switchTo[len(switchTo)-1], d.carry())
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if len(over) > 0 {
+			return steps.Result{}, d.refuse(Reconcile(over, d.base), "the switch to the branch %s would overwrite uncommitted files that differ there: %s", branch, strings.Join(over, ", "))
+		}
+		if err := d.write(ctx, switchTo...); err != nil {
+			return steps.Result{}, err
+		}
 	}
 	head, err := d.run(ctx, "rev-parse", "HEAD")
 	if err != nil {
@@ -279,17 +288,86 @@ func (d *delivery) branch(ctx context.Context) (steps.Result, error) {
 	return d.done(map[string]string{"branch": branch, "head": head, "result": result})
 }
 
-// clean refuses a worktree with uncommitted changes, but for the files
-// with.carry names, separated by commas: what the run wrote before its
-// branch, such as the journey builder's documents, which the switch carries
-// onto the branch. Git refuses a switch that would overwrite one of them.
-func (d *delivery) clean(ctx context.Context) error {
+// Overwritten are those of paths, uncommitted files of the worktree of git, that
+// a switch to ref would overwrite, which git refuses: ref holds another
+// content for them than HEAD does.
+func Overwritten(ctx context.Context, git gitx.Repo, ref string, paths []string) ([]string, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	args := []string{"diff", "--name-only", "-z", "--no-renames", "HEAD", ref, "--"}
+	for _, p := range paths {
+		args = append(args, ":(literal)"+p)
+	}
+	out, err := git.Run(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	return strings.FieldsFunc(out, func(r rune) bool { return r == 0 }), nil
+}
+
+// Reconcile is the step after which a switch to base's branch carries paths,
+// which it would overwrite before: the checkout has base's content for them,
+// and they are changes to it.
+func Reconcile(paths []string, base string) string {
+	return fmt.Sprintf("move %s out of the worktree, bring the checkout up to date with `git switch %s` and `git pull`, and put them back as they were, over what %s now holds there",
+		strings.Join(paths, ", "), base, base)
+}
+
+// SaveBlock is what deliver.branch would refuse a switch to branch for, with
+// the files paths carried, and the steps that clear it; none when it would
+// accept. It reads origin as git last fetched it.
+func SaveBlock(ctx context.Context, git gitx.Repo, branch, base string, paths []string) ([]string, error) {
+	d := &delivery{git: git, base: base}
+	from := "refs/remotes/origin/" + base
+	target, stale := from, false
+	for _, ref := range []string{"refs/heads/" + branch, "refs/remotes/origin/" + branch} {
+		has, err := d.holds(ctx, "show-ref", "--verify", "--quiet", ref)
+		if err != nil {
+			return nil, err
+		}
+		if !has {
+			continue
+		}
+		ok, err := d.holds(ctx, "merge-base", "--is-ancestor", from, ref)
+		if err != nil {
+			return nil, err
+		}
+		if stale = !ok; ok {
+			target = ref
+		}
+		break
+	}
+	over, err := Overwritten(ctx, git, target, paths)
+	if err != nil {
+		return nil, err
+	}
+	var steps []string
+	if len(over) > 0 {
+		steps = append(steps, Reconcile(over, base))
+	}
+	if stale {
+		steps = append(steps, fmt.Sprintf("rebase the branch %s, which exists but doesn't descend from origin/%s, onto it, or delete it", branch, base))
+	}
+	return steps, nil
+}
+
+// carry are the files with.carry names, separated by commas.
+func (d *delivery) carry() []string {
 	var carry []string
 	for _, p := range strings.Split(d.in.With["carry"], ",") {
 		if p = strings.TrimSpace(p); p != "" {
 			carry = append(carry, p)
 		}
 	}
+	return carry
+}
+
+// clean refuses a worktree with uncommitted changes, but for the files
+// with.carry names: what the run wrote before its branch, such as the
+// journey builder's documents, which the switch carries onto the branch.
+func (d *delivery) clean(ctx context.Context) error {
+	carry := d.carry()
 	dirty, err := d.run(ctx, "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
 	if err != nil {
 		return err

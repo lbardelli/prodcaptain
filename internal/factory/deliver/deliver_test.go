@@ -21,6 +21,7 @@ import (
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/ghx/ghtest"
+	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
@@ -260,6 +261,57 @@ func TestBranchCarriesNamedFiles(t *testing.T) {
 	}
 	if got := git(t, f.worktree, "status", "--porcelain", "--untracked-files=all"); got != "?? docs/journeys.json\n?? docs/journeys.md" {
 		t.Errorf("status %q; want both documents carried, uncommitted", got)
+	}
+}
+
+// A carried file that origin's base branch got another version of since the
+// checkout was updated: the switch would overwrite it, so the step refuses,
+// as SaveBlock tells beforehand, and the step each names clears both.
+func TestBranchOverACarriedFile(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	file := filepath.Join(f.worktree, "docs", "brief.md")
+	writeFile(t, file, "# Theirs\n")
+	git(t, f.worktree, "add", "docs/brief.md")
+	git(t, f.worktree, "commit", "-q", "-m", "theirs")
+	git(t, f.worktree, "push", "-q", "origin", "main")
+	git(t, f.worktree, "reset", "-q", "--hard", "HEAD^")
+	writeFile(t, file, "# Ours\n")
+	block := func(branch string) string {
+		t.Helper()
+		steps, err := SaveBlock(context.Background(), gitx.Repo{Dir: f.worktree, Env: gittest.Env(os.Environ())}, branch, "main", []string{"docs/brief.md"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(steps, "; ")
+	}
+	in := func() steps.Input {
+		return f.input("branch", "branch", "docs/contracts-run-1", "carry", "docs/brief.md")
+	}
+	step := Reconcile([]string{"docs/brief.md"}, "main")
+	if got := block("docs/contracts-run-1"); got != step {
+		t.Errorf("SaveBlock: %q; want %q", got, step)
+	}
+	f.refused(t, BranchName, in(), "would overwrite uncommitted files that differ there: docs/brief.md")
+
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	// An earlier save left its branch where main was.
+	git(t, f.worktree, "branch", "docs/contracts-run-1")
+	git(t, f.worktree, "pull", "-q", "--ff-only", "origin", "main")
+	writeFile(t, file, "# Ours\n")
+	if got := block("docs/contracts-run-1"); !strings.HasPrefix(got, "rebase the branch docs/contracts-run-1") {
+		t.Errorf("SaveBlock with a branch behind main: %q; want it rebased or deleted", got)
+	}
+	f.refused(t, BranchName, in(), "doesn't descend from origin/main")
+	git(t, f.worktree, "branch", "-D", "docs/contracts-run-1")
+	if got := block("docs/contracts-run-1"); got != "" {
+		t.Errorf("SaveBlock once reconciled: %q; want nothing", got)
+	}
+	f.ok(t, BranchName, in(), "created")
+	if got := git(t, f.worktree, "status", "--porcelain"); got != "M docs/brief.md" && got != " M docs/brief.md" {
+		t.Errorf("status %q; want the file carried over main's", got)
 	}
 }
 

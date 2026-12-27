@@ -409,6 +409,12 @@ func (r *Runner) pending(t Target, run Run, info runs.Info) *Pending {
 			p.Next = info.Park.Next
 		}
 	}
+	attach := runs.NeedsAttach(info)
+	if info.Park != nil && info.Park.Kind == model.ParkTerminal && !attach {
+		// Its park names --attach, which is refused until the changed
+		// contracts are approved again.
+		p.Next = "prodcaptain resume " + info.ID + ", which opens the contracts gate again, as the contract documents changed since their approval"
+	}
 	prefix := "PRODCAPTAIN_HOME=" + shellQuote(HomeOf(r.Dir)) + " " + shellQuote(r.Binary.Path) + " "
 	p.Next = bareCommand.ReplaceAllStringFunc(p.Next, func(m string) string {
 		return strings.TrimSuffix(m, "prodcaptain ") + prefix
@@ -417,7 +423,7 @@ func (r *Runner) pending(t Target, run Run, info runs.Info) *Pending {
 		cmd := a + " " + info.ID
 		switch a {
 		case runs.ActionResume:
-			if runs.NeedsAttach(info) {
+			if attach {
 				cmd += " --attach"
 			}
 		case runs.ActionAnswer:

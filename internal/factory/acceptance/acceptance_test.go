@@ -29,6 +29,21 @@ import (
 // name.
 const releaseRepo = "rel-owner/release-repo"
 
+// reopensFile in a run's folder makes the run one whose contracts changed
+// since their approval. It stands in for the contracts gate's check, which
+// the built-ins install and this package doesn't register.
+const reopensFile = "reopens"
+
+func TestMain(m *testing.M) {
+	runs.SetReopen("contract.gate", func(dir string) (string, error) {
+		if _, err := os.Stat(filepath.Join(dir, reopensFile)); err != nil {
+			return "", nil
+		}
+		return "contracts", nil
+	})
+	os.Exit(m.Run())
+}
+
 // world is a release: a checkout whose commit is the baseline, the binary
 // built from it, and an acceptance folder.
 type world struct {
@@ -376,13 +391,27 @@ func TestRunStartsRunsInOrderAndGoesOn(t *testing.T) {
 		t.Errorf("beta-proj's profile: got %v, %v; want it imported for its fresh clone", p, err)
 	}
 
-	// Waiting at an interactive step, it is resumed in a terminal, as its next
-	// action says, unless its steps ask in the box.
+	// Waiting at an interactive step, it is resumed in a terminal, wherever it
+	// asked before, unless its contracts changed: then a plain resume opens
+	// their gate again. The next action says the same, and the resume rules of
+	// the command line, which asks in a terminal, take the one listed only.
 	setLifecycle(t, parked, func(l *model.Lifecycle) {
 		l.Park = &model.Park{Kind: model.ParkTerminal, Step: "ask", Reason: "step ask is interactive", Next: "prodcaptain resume it --attach"}
 	})
 	resume := strings.TrimSuffix(strings.Replace(wantAnswer, " answer ", " resume ", 1), " -- <answer>")
-	for _, c := range []struct{ in, want, not string }{{runs.InTerminal, resume + " --attach", resume}, {runs.InBox, resume, resume + " --attach"}} {
+	for _, c := range []struct {
+		in        string
+		reopens   bool
+		want, not string
+	}{{runs.InTerminal, false, resume + " --attach", resume}, {runs.InBox, false, resume + " --attach", resume}, {runs.InTerminal, true, resume, resume + " --attach"}} {
+		if c.reopens {
+			writeFiles(t, parked, map[string]string{reopensFile: ""})
+		} else if _, err := runs.Resume(parked, runs.LaunchOptions{Asking: runs.InTerminal}); !errors.Is(err, runs.ErrAttach) {
+			t.Errorf("a plain resume of a run that asked in the %s: %v; want ErrAttach", c.in, err)
+		}
+		if _, err := runs.Attach(parked, nil); errors.Is(err, runs.ErrInvalidChange) != c.reopens || err == nil {
+			t.Errorf("resume --attach, contracts changed %v: %v; want it refused for them only when they did", c.reopens, err)
+		}
 		writeJSON(t, filepath.Join(parked, runs.AskingFile), map[string]string{"in": c.in})
 		rep, err := w.runner(t, file).Run(context.Background())
 		if err != nil || len(rep.Pending) != 1 {
@@ -392,6 +421,12 @@ func TestRunStartsRunsInOrderAndGoesOn(t *testing.T) {
 		if !slices.Contains(p.Commands, c.want) || slices.Contains(p.Commands, c.not) {
 			t.Errorf("a terminal park asking in the %s: commands %q; want %q, not %q", c.in, p.Commands, c.want, c.not)
 		}
+		if strings.Contains(p.Next, "--attach") == c.reopens {
+			t.Errorf("a terminal park, contracts changed %v: next %q; want the resume the commands list", c.reopens, p.Next)
+		}
+	}
+	if err := os.Remove(filepath.Join(parked, reopensFile)); err != nil {
+		t.Fatal(err)
 	}
 
 	complete(t, parked) // the operator answers, and the run ends

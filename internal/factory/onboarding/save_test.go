@@ -2,11 +2,14 @@ package onboarding
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/gitx/gittest"
@@ -22,6 +25,15 @@ func TestPendingOfTheRecordedFiles(t *testing.T) {
 	worktree, _ := gittest.Clone(t)
 	git := gitx.Repo{Dir: worktree, Env: gittest.Env(os.Environ())}
 	runDir := t.TempDir()
+	// main held, before the run, the content the run gives this file back.
+	restored := filepath.Join(worktree, "docs/restored.md")
+	for _, text := range []string{"# restored\n", "# newer\n"} {
+		writeFile(t, restored, text)
+		gittest.Git(t, worktree, "add", "docs/restored.md")
+		commitAt(t, worktree, text, time.Now().Add(-2*time.Hour))
+	}
+	gittest.Git(t, worktree, "push", "-q", "origin", "main")
+	writeFile(t, restored, "# restored\n")
 	for _, p := range []string{"docs/kept.md", "docs/edited.md", "docs/committed.md", "docs/discarded.md", "docs/merged.md"} {
 		writeFile(t, filepath.Join(worktree, p), "# "+p+"\n")
 	}
@@ -29,7 +41,7 @@ func TestPendingOfTheRecordedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"docs/committed.md", "docs/discarded.md", "docs/edited.md", "docs/kept.md", "docs/merged.md"}; !slices.Equal(f.Paths(), want) {
+	if want := []string{"docs/committed.md", "docs/discarded.md", "docs/edited.md", "docs/kept.md", "docs/merged.md", "docs/restored.md"}; !slices.Equal(f.Paths(), want) {
 		t.Fatalf("recorded %v; want %v", f.Paths(), want)
 	}
 	// The record is written once: a later call keeps it.
@@ -47,6 +59,7 @@ func TestPendingOfTheRecordedFiles(t *testing.T) {
 	gittest.Git(t, worktree, "add", "docs/committed.md")
 	gittest.Git(t, worktree, "commit", "-q", "-m", "committed, not pushed")
 	writeFile(t, filepath.Join(worktree, "docs/edited.md"), "edited since\n")
+	writeFile(t, restored, "edited since\n")
 	if err := os.Remove(filepath.Join(worktree, "docs/discarded.md")); err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +68,7 @@ func TestPendingOfTheRecordedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := []string{strings.Join(p.Uncommitted, ","), strings.Join(p.Changed, ","), strings.Join(p.Unmerged, ","), strings.Join(p.Gone, ",")}
-	if want := []string{"docs/kept.md", "docs/edited.md", "docs/committed.md", "docs/discarded.md"}; !slices.Equal(got, want) {
+	if want := []string{"docs/kept.md", "docs/edited.md,docs/restored.md", "docs/committed.md", "docs/discarded.md"}; !slices.Equal(got, want) {
 		t.Errorf("pending (uncommitted, changed, unmerged, gone) = %q; want %q", got, want)
 	}
 	if p.Saved() {
@@ -70,8 +83,38 @@ func TestPendingOfTheRecordedFiles(t *testing.T) {
 	gittest.Git(t, worktree, "commit", "-q", "-m", "a later revision", "--", "docs/merged.md")
 	gittest.Git(t, worktree, "push", "-q", "origin", "main")
 	writeFile(t, filepath.Join(worktree, "docs/merged.md"), "edited again\n")
-	if p, err := PendingOf(ctx, git, Files{V: 1, BaseBranch: "main", Files: []File{f.Files[4]}}); err != nil || !p.Saved() {
-		t.Errorf("the merged file, edited since: %+v, %v; want it saved", p, err)
+	// A run of an older build recorded no commit: the time of its record tells
+	// what main got since.
+	old := f
+	old.BaseCommit = ""
+	data, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(runDir, Dir, FilesFile), string(data))
+	then := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(runDir, Dir, FilesFile), then, then); err != nil {
+		t.Fatal(err)
+	}
+	old, ok, err := ReadFiles(runDir)
+	if err != nil || !ok {
+		t.Fatalf("the older record: %v, %v", ok, err)
+	}
+	for name, f := range map[string]Files{"with its commit": f, "of an older build": old} {
+		p, err := PendingOf(ctx, git, f)
+		if err != nil || slices.Contains(p.Changed, "docs/merged.md") || !slices.Contains(p.Changed, "docs/restored.md") {
+			t.Errorf("a record %s: %+v, %v; want the merged file, edited since, saved, and the restored one, edited, still changed", name, p, err)
+		}
+	}
+}
+
+// commitAt commits what is staged in worktree as of at.
+func commitAt(t *testing.T, worktree, message string, at time.Time) {
+	t.Helper()
+	cmd := exec.Command("git", "commit", "-q", "-m", message)
+	cmd.Dir, cmd.Env = worktree, append(gittest.Env(os.Environ()), "GIT_COMMITTER_DATE="+at.Format(time.RFC3339))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %v\n%s", err, out)
 	}
 }
 

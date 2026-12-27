@@ -152,6 +152,15 @@ func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 		if err != nil {
 			return steps.Result{}, err
 		}
+		// The save another run is to do needs gh, which this run may not: its
+		// fix comes before the step that starts the save.
+		if in.With["class"] == ClassEdit && fixedByOther(results) && !slices.Contains(ids, GHAuthCheck) {
+			gh, err := r.Run(ctx, e, []string{GHAuthCheck})
+			if err != nil {
+				return steps.Result{}, err
+			}
+			results = append(gh, results...)
+		}
 		rep := newReport(results)
 		res := steps.Result{
 			Output:   rep,
@@ -162,12 +171,10 @@ func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 			// Each fix once: every contract an approval fixes has the same
 			// one, which approves them all and continues the run (J11.3).
 			var reasons, fixes []string
-			otherRun := false
 			for _, c := range results {
 				if c.Status == StatusProblem {
 					for _, p := range c.Problems {
 						reasons = append(reasons, c.ID+": "+p.Message)
-						otherRun = otherRun || p.OtherRun
 						if !slices.Contains(fixes, p.Fix) {
 							fixes = append(fixes, p.Fix)
 						}
@@ -175,7 +182,7 @@ func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 				}
 			}
 			res.Outcome = steps.Blocked(strings.Join(reasons, "; "), strings.Join(fixes, "; "))
-			if otherRun && in.With["class"] == ClassEdit {
+			if fixedByOther(results) && in.With["class"] == ClassEdit {
 				if _, err := claim.ReleaseFor(in); err != nil {
 					return steps.Result{}, err
 				}
@@ -183,4 +190,11 @@ func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 		}
 		return res, nil
 	}
+}
+
+// fixedByOther reports whether another run fixes one of the problems found.
+func fixedByOther(results []Result) bool {
+	return slices.ContainsFunc(results, func(c Result) bool {
+		return slices.ContainsFunc(c.Problems, func(p Problem) bool { return p.OtherRun })
+	})
 }

@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/handoff"
@@ -57,13 +59,18 @@ type File struct {
 }
 
 // Files are the files a setup run left uncommitted when it ended, and the
-// base branch they go to.
+// base branch they go to, with the commit origin's was at then: what it held
+// before is older than the run. A run of an older build recorded no commit,
+// and ReadFiles gives the time of its record instead.
 type Files struct {
 	V          int    `json:"v"`
 	RunID      string `json:"run_id"`
 	Workflow   string `json:"workflow"`
 	BaseBranch string `json:"base_branch"`
+	BaseCommit string `json:"base_commit,omitempty"`
 	Files      []File `json:"files"`
+
+	at time.Time
 }
 
 // Paths are the files' paths.
@@ -88,8 +95,17 @@ type Saved struct {
 // when it recorded none, as a run of an older build.
 func ReadFiles(runDir string) (Files, bool, error) {
 	var f Files
-	ok, err := readJSON(filepath.Join(runDir, Dir, FilesFile), &f)
-	return f, ok, err
+	path := filepath.Join(runDir, Dir, FilesFile)
+	ok, err := readJSON(path, &f)
+	if err != nil || !ok {
+		return f, ok, err
+	}
+	info, err := os.Stat(path) // written once, when the run ended
+	if err != nil {
+		return f, false, err
+	}
+	f.at = info.ModTime()
+	return f, true, nil
 }
 
 // ReadSaved reads the pull request a save-contracts run opened with a setup
@@ -113,7 +129,11 @@ func recordFiles(ctx context.Context, git gitx.Repo, runDir, runID, workflow, ba
 	if err != nil {
 		return Files{}, err
 	}
-	f := Files{V: 1, RunID: runID, Workflow: workflow, BaseBranch: base, Files: []File{}}
+	commit, err := git.Run(ctx, "rev-parse", "--verify", "refs/remotes/origin/"+base+"^{commit}")
+	if err != nil {
+		return Files{}, err
+	}
+	f := Files{V: 1, RunID: runID, Workflow: workflow, BaseBranch: base, BaseCommit: strings.TrimSpace(commit), Files: []File{}}
 	for _, p := range paths {
 		sum, blob, err := revision(ctx, git, p)
 		if err != nil {
@@ -176,10 +196,10 @@ func revision(ctx context.Context, git gitx.Repo, p string) (sum, blob string, e
 // Pending are a setup run's files that origin's base branch doesn't hold as
 // the run left them: Uncommitted, still uncommitted as it left them;
 // Changed, uncommitted with other content, but for one origin's base branch
-// once held as the run left it, which was saved and is edited since; Unmerged, committed as it left
-// them, on a branch origin's base branch doesn't have yet. Gone are those the
-// worktree no longer holds as the run left them, with nothing uncommitted:
-// discarded, so there is nothing left to save.
+// got from the run since, which was saved and is edited since; Unmerged,
+// committed as it left them, on a branch origin's base branch doesn't have
+// yet. Gone are those the worktree no longer holds as the run left them, with
+// nothing uncommitted: discarded, so there is nothing left to save.
 type Pending struct {
 	Uncommitted []string
 	Changed     []string
@@ -219,7 +239,7 @@ func PendingOf(ctx context.Context, git gitx.Repo, f Files) (Pending, error) {
 		case slices.Contains(changed, x.Path) && sum == x.SHA256:
 			p.Uncommitted = append(p.Uncommitted, x.Path)
 		case slices.Contains(changed, x.Path):
-			saved, err := everOn(ctx, git, "refs/remotes/origin/"+f.BaseBranch, x)
+			saved, err := savedSince(ctx, git, f, x)
 			if err != nil {
 				return p, err
 			}
@@ -235,13 +255,24 @@ func PendingOf(ctx context.Context, git gitx.Repo, f Files) (Pending, error) {
 	return p, nil
 }
 
-// everOn reports whether a commit of ref put the file x there, or took it
-// away, as the run left it.
-func everOn(ctx context.Context, git gitx.Repo, ref string, x File) (bool, error) {
+// savedSince reports whether a commit origin's base branch got after the run
+// recorded its files f put the file x there as the run left it. The branch may
+// have held that content before the run too, which saved nothing.
+func savedSince(ctx context.Context, git gitx.Repo, f Files, x File) (bool, error) {
 	if x.Blob == "" {
 		return false, nil // deleted by the run: no content to look for
 	}
-	out, err := git.Run(ctx, "log", "-1", "--format=%H", "--find-object="+x.Blob, ref, "--", ":(literal)"+x.Path)
+	args := []string{"log", "-1", "--format=%H", "--find-object=" + x.Blob}
+	ref := "refs/remotes/origin/" + f.BaseBranch
+	switch {
+	case f.BaseCommit != "":
+		ref = f.BaseCommit + ".." + ref
+	case !f.at.IsZero():
+		args = append(args, "--since="+f.at.Format(time.RFC3339))
+	default:
+		return false, nil
+	}
+	out, err := git.Run(ctx, append(args, ref, "--", ":(literal)"+x.Path)...)
 	return strings.TrimSpace(out) != "", err
 }
 
@@ -309,6 +340,10 @@ func setupTitle(workflow string) string {
 // waits is what Develop issue's and Feature intake's reasons add while the
 // contracts aren't saved, before the label of the action they wait for.
 const waits = " It waits for the contracts to be saved: "
+
+// SaveBranch is the branch Save the contracts puts the files of the setup run
+// id on.
+func SaveBranch(id string) string { return "docs/contracts-" + id }
 
 // SaveActions are the next actions of the setup run whose files are f, as
 // they stand with p pending and saved the pull request a save-contracts run
@@ -469,7 +504,7 @@ func (r *run) saveFiles() (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	captures := map[string]string{
-		"branch":  "docs/contracts-" + f.RunID,
+		"branch":  SaveBranch(f.RunID),
 		"carry":   strings.Join(p.Uncommitted, ","),
 		"subject": "docs: save the contracts of " + strings.ToLower(setupTitle(f.Workflow)) + " run " + f.RunID,
 		"title":   "Save the project's contracts",

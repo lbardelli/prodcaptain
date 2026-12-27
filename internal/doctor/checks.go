@@ -15,6 +15,7 @@ import (
 
 	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/factory/sandbox"
@@ -479,6 +480,7 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 	}
 	kept := map[string]bool{}
 	var msgs, steps, edited, unsaved, saves []string
+	setup := ""
 	base := ""
 	type left struct {
 		runs.Info
@@ -528,7 +530,7 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 		}
 		msgs = append(msgs, m)
 		unsaved = append(append(unsaved, p.Uncommitted...), p.Changed...)
-		base = f.BaseBranch
+		base, setup = f.BaseBranch, r.ID
 		saves = append(saves, fmt.Sprintf("save the files with Save the contracts on run %s's screen (`prodcaptain run %s run=%s`), which opens a pull request with exactly those files and keeps their approval, or commit them yourself and open one",
 			r.ID, onboarding.SaveWorkflow, r.ID))
 	}
@@ -569,7 +571,13 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 	}
 	switch {
 	case save:
-		steps = append(steps, saves[0])
+		// What the save's deliver.branch would refuse is cleared first.
+		blocks, err := deliver.SaveBlock(ctx, git, onboarding.SaveBranch(setup), base, unsaved)
+		if err != nil {
+			steps, save = append(steps, "commit "+strings.Join(unsaved, ", ")+" yourself and open a pull request, as git can't tell whether Save the contracts could take them: "+err.Error()), false
+			break
+		}
+		steps = append(append(steps, blocks...), saves[0])
 	case len(saves) > 1:
 		steps = append(steps, "commit "+strings.Join(unsaved, ", ")+" yourself and open a pull request, as Save the contracts takes the files of one run only")
 	}

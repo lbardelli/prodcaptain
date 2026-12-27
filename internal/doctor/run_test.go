@@ -337,6 +337,33 @@ func TestCleanWorktreeWithTwoSetupRunsFiles(t *testing.T) {
 	if box, saving := strings.Index(res.Outcome.Next, "can't nest"), strings.Index(res.Outcome.Next, "save-contracts run=setup-1"); box < 0 || saving < box {
 		t.Errorf("no sandbox, and a setup run's files: next %q; want the sandbox's fix before the save", res.Outcome.Next)
 	}
+	// So does the save's gh, which this run doesn't ask for.
+	if gh, saving := strings.Index(res.Outcome.Next, ghInstallFix), strings.Index(res.Outcome.Next, "save-contracts run=setup-1"); gh < 0 || saving < gh {
+		t.Errorf("no gh, and a setup run's files: next %q; want gh's fix before the save", res.Outcome.Next)
+	}
+	// Main got another version of the file since: the save's switch would
+	// overwrite it, until the checkout is brought up to date around it.
+	const aside = "move docs/one.md out of the worktree"
+	was := git(t, root, "rev-parse", "HEAD")
+	write(t, root, map[string]string{"docs/one.md": "theirs\n"})
+	git(t, root, "add", "docs/one.md")
+	git(t, root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "theirs")
+	git(t, root, "update-ref", "refs/remotes/origin/main", "HEAD")
+	git(t, root, "reset", "-q", "--hard", was)
+	write(t, root, map[string]string{"docs/one.md": "setup-1\n"})
+	p = check()
+	if moved := strings.Index(p.Fix, aside); !p.OtherRun || moved < 0 || strings.Index(p.Fix, "save-contracts run=setup-1") < moved {
+		t.Errorf("main has another docs/one.md: %+v; want the checkout updated around it, then the save", p)
+	}
+	if err := os.Remove(filepath.Join(root, "docs", "one.md")); err != nil {
+		t.Fatal(err)
+	}
+	git(t, root, "reset", "-q", "--hard", "refs/remotes/origin/main")
+	write(t, root, map[string]string{"docs/one.md": "setup-1\n"})
+	if p := check(); !p.OtherRun || strings.Contains(p.Fix, aside) {
+		t.Errorf("the checkout brought up to date: %+v; want the save alone", p)
+	}
+	write(t, root, map[string]string{"docs/one.md": "edited\n"})
 	add("setup-2", "docs/two.md")
 	// The first run's only file is still edited: saving the second's would be
 	// refused, and the first's is not to be removed.
