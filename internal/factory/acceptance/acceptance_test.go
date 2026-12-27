@@ -18,6 +18,8 @@ import (
 
 	"prodcaptain"
 	"prodcaptain/internal/agentcli"
+	"prodcaptain/internal/engine/ask"
+	engineexec "prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/inception"
@@ -409,6 +411,7 @@ func TestRunStartsRunsInOrderAndGoesOn(t *testing.T) {
 	invalid := &model.Park{Kind: model.ParkBlocked, Step: "handoff", Reason: "the handoff is invalid",
 		Next: "ask its agent to fix it: `prodcaptain resume " + id + " --fix-handoff`",
 		Data: map[string]any{"invalid_handoff": map[string]any{"agent": "implement", "path": "handoff.json", "errors": "no summary"}}}
+	asks := engineexec.BoxPark(id, &ask.Record{Step: "ask", Pause: &ask.Pause{Questions: []ask.Question{{Question: "Which users?"}}}})
 	for _, c := range []struct {
 		name    string
 		park    *model.Park
@@ -419,6 +422,7 @@ func TestRunStartsRunsInOrderAndGoesOn(t *testing.T) {
 		{"terminal", terminal, runs.InTerminal, false, " --attach"},
 		{"terminal, asked in the box", terminal, runs.InBox, false, " --attach"},
 		{"terminal, contracts changed", terminal, runs.InTerminal, true, ""},
+		{"question in the box, contracts changed", &asks, runs.InBox, true, ""},
 		{"invalid handoff", invalid, runs.InTerminal, false, " --fix-handoff"},
 		{"invalid handoff, contracts changed", invalid, runs.InTerminal, true, ""},
 	} {
@@ -431,7 +435,7 @@ func TestRunStartsRunsInOrderAndGoesOn(t *testing.T) {
 			writeFiles(t, parked, map[string]string{reopensFile: ""})
 		}
 		// What the command line refuses, before it starts anything.
-		if c.park == terminal {
+		if c.park != invalid {
 			if !c.reopens {
 				if _, err := runs.Resume(parked, runs.LaunchOptions{Asking: runs.InTerminal}); !errors.Is(err, runs.ErrAttach) {
 					t.Errorf("%s: a plain resume: %v; want ErrAttach", c.name, err)

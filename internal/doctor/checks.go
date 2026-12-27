@@ -470,8 +470,10 @@ func checkCleanWorktree(ctx context.Context, e Env) Result {
 // The fix's steps are in the order they work in: save-contracts refuses a
 // file changed since the setup run wrote it, and any other uncommitted path,
 // so those come first. save says that the fix is a save-contracts run. It is
-// not when two setup runs left files, as each save would refuse the other's:
-// the operator commits them.
+// not when two setup runs left files, as each save would refuse the other's,
+// nor under a claim another run lent this one, which that save would wait for:
+// the operator commits them. Nor is it before git fetched the base branch the
+// save starts from.
 func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save bool) {
 	git := gitx.Repo{Dir: dir, Env: append(childEnv(e), "LC_ALL=C")}
 	changed, err := onboarding.Dirty(ctx, git)
@@ -479,8 +481,14 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 		return "", "", false
 	}
 	kept := map[string]bool{}
-	var msgs, steps, edited, unsaved, saves []string
+	var msgs, steps, edited, unsaved, recorded, saves, fetch []string
 	setup := ""
+	// Why the operator commits the files, when no save can take them.
+	byHand, again := "", "; then resume the run"
+	if e.Lent != "" {
+		again = "; then resume run " + e.Lent
+		byHand = "as run " + e.Lent + " holds the worktree, which Save the contracts needs"
+	}
 	base := ""
 	type left struct {
 		runs.Info
@@ -499,7 +507,11 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 		}
 		p, err := onboarding.PendingOf(ctx, git, f)
 		if err != nil {
-			continue
+			// Still that run's files, which are never to be removed.
+			p = onboarding.Pending{Uncommitted: slices.DeleteFunc(f.Paths(), func(path string) bool { return !slices.Contains(changed, path) })}
+			if len(p.Uncommitted) > 0 {
+				byHand = "as git can't tell which of them are saved: " + err.Error()
+			}
 		}
 		for _, path := range p.Uncommitted {
 			kept[path] = true
@@ -530,11 +542,17 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 		}
 		msgs = append(msgs, m)
 		unsaved = append(append(unsaved, p.Uncommitted...), p.Changed...)
-		base, setup = f.BaseBranch, r.ID
+		base, setup, recorded = f.BaseBranch, r.ID, f.Paths()
+		if step := fmt.Sprintf("fetch %s, which git never did here, with `git fetch origin +refs/heads/%s:refs/remotes/origin/%s`", base, base, base); p.Unfetched && !slices.Contains(fetch, step) {
+			fetch = append(fetch, step)
+		}
 		saves = append(saves, fmt.Sprintf("save the files with Save the contracts on run %s's screen (`prodcaptain run %s run=%s`), which opens a pull request with exactly those files and keeps their approval, or commit them yourself and open one",
 			r.ID, onboarding.SaveWorkflow, r.ID))
 	}
-	save = len(saves) == 1
+	if len(saves) > 1 && byHand == "" {
+		byHand = "as Save the contracts takes the files of one run only"
+	}
+	save = len(saves) == 1 && byHand == ""
 	if save {
 		steps = append(steps, edited...)
 	}
@@ -569,20 +587,27 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 		msgs = append(msgs, "the other changes are "+strings.Join(others, ", "))
 		steps = append(steps, "commit, stash or remove the other changes, "+strings.Join(others, ", "))
 	}
-	switch {
-	case save:
+	if len(fetch) > 0 {
+		// What the save would meet is known only then.
+		return ": " + strings.Join(msgs, "; "), strings.Join(fetch, "; then ") + again + ", which says how to save the files; never remove them, they are a setup run's result", false
+	}
+	if save {
 		// What the save's deliver.branch would refuse is cleared first.
-		blocks, err := deliver.SaveBlock(ctx, git, onboarding.SaveBranch(setup), base, unsaved)
+		block, err := deliver.SaveBlock(ctx, git, onboarding.SaveBranch(setup), base, unsaved, recorded)
 		if err != nil {
-			steps, save = append(steps, "commit "+strings.Join(unsaved, ", ")+" yourself and open a pull request, as git can't tell whether Save the contracts could take them: "+err.Error()), false
-			break
+			save, byHand = false, "as git can't tell whether Save the contracts could take them: "+err.Error()
+		} else {
+			if block != nil {
+				steps = append(steps, strings.Join(block.Steps, "; then ")+", as "+block.Reason)
+			}
+			steps = append(steps, saves[0])
 		}
-		steps = append(append(steps, blocks...), saves[0])
-	case len(saves) > 1:
-		steps = append(steps, "commit "+strings.Join(unsaved, ", ")+" yourself and open a pull request, as Save the contracts takes the files of one run only")
+	}
+	if len(saves) > 0 && !save {
+		steps = append(steps, "commit "+strings.Join(unsaved, ", ")+" yourself, on a branch of their own, and open a pull request, "+byHand)
 	}
 	if len(saves) > 0 {
 		steps = append(steps, fmt.Sprintf("merge that pull request into %s, and bring the checkout up to date with `git switch %s` and `git pull`; never remove the files, they are a setup run's result", base, base))
 	}
-	return ": " + strings.Join(msgs, "; "), strings.Join(steps, "; then ") + "; then resume the run", save
+	return ": " + strings.Join(msgs, "; "), strings.Join(steps, "; then ") + again, save
 }

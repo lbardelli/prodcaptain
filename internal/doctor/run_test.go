@@ -19,6 +19,7 @@ import (
 	"prodcaptain"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/factory/sandbox"
@@ -340,6 +341,45 @@ func TestCleanWorktreeWithTwoSetupRunsFiles(t *testing.T) {
 	// So does the save's gh, which this run doesn't ask for.
 	if gh, saving := strings.Index(res.Outcome.Next, ghInstallFix), strings.Index(res.Outcome.Next, "save-contracts run=setup-1"); gh < 0 || saving < gh {
 		t.Errorf("no gh, and a setup run's files: next %q; want gh's fix before the save", res.Outcome.Next)
+	}
+	// Under a claim a milestone run lent it, the run offers no save, which
+	// would wait for that claim: the operator commits the files, and resumes
+	// the milestone run, which keeps the claim.
+	gitDir, err := claim.GitDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claim.Release(gitDir, "run-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(claim.Take(gitDir, "m-1", claim.Self()), claim.Lend(gitDir, "m-1", "run-1")); err != nil {
+		t.Fatal(err)
+	}
+	res, err = Default.Preflight(func() (Env, error) { return e, nil })(context.Background(),
+		steps.Input{With: map[string]string{"class": ClassEdit}, WorkingDir: root, ProjectRoot: root, RunDir: filepath.Join(t.TempDir(), "run-1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next := res.Outcome.Next; strings.Contains(next, "run save-contracts") || strings.Contains(next, ghInstallFix) || !strings.Contains(next, "commit docs/one.md yourself") || !strings.HasSuffix(next, "then resume run m-1") {
+		t.Errorf("under a milestone run's claim: next %q; want the files committed by the operator, then the milestone run resumed", next)
+	}
+	if owner, err := claim.Holder(gitDir); err != nil || owner.RunID != "m-1" {
+		t.Errorf("the claim: %+v, %v; want it kept by m-1", owner, err)
+	}
+	// Git never fetched main here: the files are still the setup run's, and
+	// fetching it is the one step before the save is offered.
+	main := git(t, root, "rev-parse", "refs/remotes/origin/main")
+	git(t, root, "update-ref", "-d", "refs/remotes/origin/main")
+	write(t, root, map[string]string{"notes.txt": "mine\n"})
+	if p := check(); p.OtherRun || !strings.HasPrefix(p.Fix, "fetch main") || strings.Contains(p.Fix, "stash") || !strings.Contains(p.Message, "docs/one.md, which run setup-1") {
+		t.Errorf("main never fetched: %+v; want it fetched first, and the file named as the setup run's", p)
+	}
+	git(t, root, "update-ref", "refs/remotes/origin/main", main)
+	if err := os.Remove(filepath.Join(root, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if p := check(); !p.OtherRun || !strings.Contains(p.Fix, "save-contracts run=setup-1") {
+		t.Errorf("main fetched: %+v; want the save offered", p)
 	}
 	// Main got another version of the file since: the save's switch would
 	// overwrite it, until the checkout is brought up to date around it.

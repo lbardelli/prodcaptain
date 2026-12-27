@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strconv"
 	"sync"
 
@@ -68,6 +69,20 @@ func ReleaseFor(in steps.Input) (released bool, err error) {
 		return false, err
 	}
 	return Release(gitDir, runID)
+}
+
+// LentBy is the run whose claim the run in works under: the one that lent it
+// (Lend); "" when the run holds the claim itself, or none is taken.
+func LentBy(in steps.Input) (string, error) {
+	gitDir, runID, err := where(in)
+	if err != nil {
+		return "", err
+	}
+	owner, err := Holder(gitDir)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && owner.RunID == runID {
+		return "", nil
+	}
+	return owner.RunID, err
 }
 
 // release is claim.release: the run lets go of its worktree. A claim the run

@@ -114,6 +114,7 @@ func roleTools(runDir, roles string) ([]string, error) {
 // another run holds by then blocks it, naming that run.
 func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 	return func(ctx context.Context, in steps.Input) (steps.Result, error) {
+		lent := ""
 		var ids []string
 		add := func(id string) {
 			if id != "" && !slices.Contains(ids, id) {
@@ -135,6 +136,9 @@ func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 			if res, err := claim.TakeFor(ctx, in); err != nil || res.Outcome.Status != steps.StatusOK {
 				return res, err
 			}
+			if lent, err = claim.LentBy(in); err != nil {
+				return steps.Result{}, err
+			}
 			// Before worktree.clean, whose fix may be to start save-contracts,
 			// which needs the sandbox too.
 			add(SandboxCheck)
@@ -148,6 +152,7 @@ func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 			return steps.Result{}, err
 		}
 		e.Dir, e.Worktree, e.RunDir, e.Issue = in.WorkingDir, in.ProjectRoot, in.RunDir, in.With["issue"]
+		e.Lent = lent
 		results, err := r.Run(ctx, e, ids)
 		if err != nil {
 			return steps.Result{}, err

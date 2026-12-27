@@ -413,7 +413,7 @@ func (r *Runner) pending(t Target, run Run, info runs.Info) *Pending {
 	attach := runs.NeedsAttach(info)
 	gate, err := runs.Reopens(info.Dir)
 	reopens := err == nil && gate != ""
-	if reopens && (slices.Contains(info.Actions, runs.ActionFixHandoff) || info.Park != nil && info.Park.Kind == model.ParkTerminal) {
+	if reopens && (slices.Contains(info.Actions, runs.ActionFixHandoff) || info.Park != nil && info.Park.Kind == model.ParkTerminal || runs.StepQuestion(info.Park)) {
 		// Its park names --fix-handoff or --attach, which are refused until
 		// the changed contracts are approved again.
 		p.Next = "prodcaptain resume " + info.ID + ", which opens the contracts gate again, as the contract documents changed since their approval"

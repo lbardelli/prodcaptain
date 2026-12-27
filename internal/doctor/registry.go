@@ -37,6 +37,9 @@ type Env struct {
 	// RunDir is the run's folder, and Issue the issue it delivers, for
 	// preflight.run's run-only checks; doctor leaves both empty.
 	RunDir, Issue string
+	// Lent is the run whose worktree claim preflight.run's run works under, as
+	// a milestone run's child does; "" when it holds its own.
+	Lent string
 	// SandboxSelfTest probes the check sandbox's boundaries; nil is
 	// sandbox.SelfTest with /usr/bin/sandbox-exec.
 	SandboxSelfTest func(context.Context) ([]sandbox.Boundary, error)

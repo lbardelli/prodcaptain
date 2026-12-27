@@ -131,14 +131,11 @@ func recordFiles(ctx context.Context, git gitx.Repo, runDir, runID, workflow, ba
 	if err != nil {
 		return Files{}, err
 	}
-	// The base branch may never have been fetched: --quiet then exits 1, and
-	// the record has no commit, as one of an older build.
-	commit, err := git.Run(ctx, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+base+"^{commit}")
-	var exit *exec.ExitError
-	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
+	commit, err := baseCommit(ctx, git, base)
+	if err != nil {
 		return Files{}, err
 	}
-	f := Files{V: 1, RunID: runID, Workflow: workflow, BaseBranch: base, BaseCommit: strings.TrimSpace(commit), Files: []File{}}
+	f := Files{V: 1, RunID: runID, Workflow: workflow, BaseBranch: base, BaseCommit: commit, Files: []File{}}
 	for _, p := range paths {
 		sum, blob, err := revision(ctx, git, p)
 		if err != nil {
@@ -147,6 +144,17 @@ func recordFiles(ctx context.Context, git gitx.Repo, runDir, runID, workflow, ba
 		f.Files = append(f.Files, File{Path: p, SHA256: sum, Blob: blob})
 	}
 	return f, stateio.WriteJSONDurable(filepath.Join(runDir, Dir, FilesFile), f)
+}
+
+// baseCommit is the commit origin's branch base is at, as git last fetched it;
+// "" when it never did, for which --quiet exits 1.
+func baseCommit(ctx context.Context, git gitx.Repo, base string) (string, error) {
+	commit, err := git.Run(ctx, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+base+"^{commit}")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return "", nil
+	}
+	return strings.TrimSpace(commit), err
 }
 
 // dirty are the changed or untracked paths of the worktree that git doesn't
@@ -204,8 +212,11 @@ func revision(ctx context.Context, git gitx.Repo, p string) (sum, blob string, e
 // got from the run since, which was saved and is edited since; Unmerged,
 // committed as it left them, on a branch origin's base branch doesn't have
 // yet. Gone are those the worktree no longer holds as the run left them, with
-// nothing uncommitted: discarded, so there is nothing left to save.
+// nothing uncommitted: discarded, so there is nothing left to save. Unfetched
+// tells that git never fetched origin's base branch here: nothing is known to
+// be on it.
 type Pending struct {
+	Unfetched   bool
 	Uncommitted []string
 	Changed     []string
 	Unmerged    []string
@@ -224,9 +235,16 @@ func PendingOf(ctx context.Context, git gitx.Repo, f Files) (Pending, error) {
 	if len(f.Files) == 0 {
 		return p, nil
 	}
-	onBase, err := blobsAt(ctx, git, "refs/remotes/origin/"+f.BaseBranch, f.Paths())
+	commit, err := baseCommit(ctx, git, f.BaseBranch)
 	if err != nil {
 		return p, err
+	}
+	p.Unfetched = commit == ""
+	onBase := map[string]string{}
+	if !p.Unfetched {
+		if onBase, err = blobsAt(ctx, git, commit, f.Paths()); err != nil {
+			return p, err
+		}
 	}
 	changed, err := dirty(ctx, git, f.Paths())
 	if err != nil {
@@ -244,9 +262,11 @@ func PendingOf(ctx context.Context, git gitx.Repo, f Files) (Pending, error) {
 		case slices.Contains(changed, x.Path) && sum == x.SHA256:
 			p.Uncommitted = append(p.Uncommitted, x.Path)
 		case slices.Contains(changed, x.Path):
-			saved, err := savedSince(ctx, git, f, x)
-			if err != nil {
-				return p, err
+			saved := false
+			if !p.Unfetched {
+				if saved, err = savedSince(ctx, git, f, x); err != nil {
+					return p, err
+				}
 			}
 			if !saved {
 				p.Changed = append(p.Changed, x.Path)
@@ -260,16 +280,16 @@ func PendingOf(ctx context.Context, git gitx.Repo, f Files) (Pending, error) {
 	return p, nil
 }
 
-// savedSince reports whether a commit origin's base branch got after the run
-// recorded its files f put the file x there as the run left it. The branch may
-// have held that content before the run too, and may have dropped it since,
-// which saved nothing.
+// savedSince reports whether origin's base branch, after the run recorded its
+// files f, got the file x as the run left it, by a commit or a merge. The
+// branch may have held that content before the run too, and may have dropped
+// it since, and a merge may have left out a branch's version: none saved it.
 func savedSince(ctx context.Context, git gitx.Repo, f Files, x File) (bool, error) {
 	if x.Blob == "" {
 		return false, nil // deleted by the run: no content to look for
 	}
 	// Each file a commit changed is ":<mode> <mode> <old blob> <new blob> …".
-	args := []string{"log", "--full-history", "--format=", "--raw", "--no-abbrev", "--no-renames", "--find-object=" + x.Blob}
+	args := []string{"log", "--first-parent", "--diff-merges=first-parent", "--format=", "--raw", "--no-abbrev", "--no-renames", "--find-object=" + x.Blob}
 	ref := "refs/remotes/origin/" + f.BaseBranch
 	switch {
 	case f.BaseCommit != "":
@@ -485,7 +505,8 @@ func (r *run) setupRun() (string, Files, error) {
 // are still uncommitted as it left them, and writes the run's handoff, the
 // pull request's body. A file changed since, or nothing left to save, fails
 // the run with what to do. Captures: branch (docs/contracts-<run>), carry
-// (the files, separated by commas, which deliver.branch takes onto it),
+// (the files, separated by commas, which deliver.branch takes onto it), files
+// (all the setup run recorded, which alone that branch may hold),
 // subject and title.
 func (r *run) saveFiles() (steps.Result, error) {
 	_, f, err := r.setupRun()
@@ -516,6 +537,7 @@ func (r *run) saveFiles() (steps.Result, error) {
 	captures := map[string]string{
 		"branch":  SaveBranch(f.RunID),
 		"carry":   strings.Join(p.Uncommitted, ","),
+		"files":   strings.Join(f.Paths(), ","),
 		"subject": "docs: save the contracts of " + strings.ToLower(setupTitle(f.Workflow)) + " run " + f.RunID,
 		"title":   "Save the project's contracts",
 		"summary": summary,

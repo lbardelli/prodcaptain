@@ -38,12 +38,14 @@ steps:
       run: "{{run}}"
     capture: save
 
-  # The files go onto the branch, and nothing else.
+  # The files go onto the branch, and nothing else: one that an earlier save
+  # left is refused when it holds any other change.
   - id: branch
     builtin: deliver.branch
     with:
       branch: "{{save.branch}}"
       carry: "{{save.carry}}"
+      only: "{{save.files}}"
 
   # Only the secret scan runs, and deliver.commit requires it to have passed
   # on the tree it commits (D13): the commit holds only the documents the

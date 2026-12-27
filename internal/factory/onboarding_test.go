@@ -801,6 +801,17 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 	if err := os.Remove(filepath.Join(d.worktree, "notes.txt")); err != nil {
 		t.Fatal(err)
 	}
+	// A branch of its name that holds any other change is refused: the pull
+	// request holds exactly the run's files.
+	other := filepath.Join(t.TempDir(), "other")
+	d.git(t, "worktree", "add", "-q", "-b", "docs/contracts-"+r.ID, other, "origin/main")
+	write(t, filepath.Join(other, "mine.txt"), "mine\n", 0o644)
+	gittest.Git(t, other, "add", "mine.txt")
+	gittest.Git(t, other, "commit", "-q", "-m", "mine")
+	d.git(t, "worktree", "remove", other)
+	s = d.result(t, "resume", s.ID, "--wait")
+	want(t, s, runs.Failed, "branch", "holds other changes, which the pull request would hold too: mine.txt", "git branch -D docs/contracts-"+r.ID)
+	d.git(t, "branch", "-q", "-D", "docs/contracts-"+r.ID)
 	s = d.result(t, "resume", s.ID, "--wait")
 	want(t, s, runs.Completed, "", "", "")
 	head := strings.TrimSpace(d.git(t, "rev-parse", "HEAD"))

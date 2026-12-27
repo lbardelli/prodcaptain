@@ -108,30 +108,71 @@ func TestPendingOfTheRecordedFiles(t *testing.T) {
 	}
 }
 
-// Main held the file as the run left it before the run, and dropped it since:
-// that saved nothing, so the file, edited, is still the run's.
-func TestPendingOfAFileMainDropped(t *testing.T) {
+// What main got since the run saved the file, edited since, or not: a merge
+// that brought the run's version did; a commit that dropped it, which main
+// held before the run, didn't, nor did a merge that left it out.
+func TestPendingOfAnEditedFileMainChanged(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	worktree, _ := gittest.Clone(t)
-	git := gitx.Repo{Dir: worktree, Env: gittest.Env(os.Environ())}
-	file := filepath.Join(worktree, "docs", "brief.md")
-	writeFile(t, file, "# Brief\n")
-	gittest.Git(t, worktree, "add", "docs/brief.md")
+	for name, tt := range map[string]struct {
+		before bool // main held the run's version before the run
+		since  func(t *testing.T, w string)
+		saved  bool
+	}{
+		"dropped": {before: true, since: func(t *testing.T, w string) {
+			gittest.Git(t, w, "rm", "-q", "docs/brief.md")
+			gittest.Git(t, w, "commit", "-q", "-m", "drop it")
+		}},
+		"merged, then changed": {saved: true, since: func(t *testing.T, w string) {
+			side(t, w)
+			gittest.Git(t, w, "merge", "-q", "--no-ff", "-m", "merge", "side")
+			writeFile(t, filepath.Join(w, "docs", "brief.md"), "later\n")
+			gittest.Git(t, w, "commit", "-q", "-am", "later")
+		}},
+		"left out of a merge": {since: func(t *testing.T, w string) {
+			side(t, w)
+			gittest.Git(t, w, "merge", "-q", "--no-ff", "-s", "ours", "-m", "merge", "side")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			worktree, remote := gittest.Clone(t)
+			// main moves in a checkout of its own.
+			other := filepath.Join(t.TempDir(), "other")
+			gittest.Git(t, "", "clone", "-q", remote, other)
+			if tt.before {
+				writeFile(t, filepath.Join(other, "docs", "brief.md"), "# Brief\n")
+				gittest.Git(t, other, "add", "docs")
+				gittest.Git(t, other, "commit", "-q", "-m", "brief")
+				gittest.Git(t, other, "push", "-q", "origin", "main")
+				gittest.Git(t, worktree, "fetch", "-q", "origin")
+			}
+			git := gitx.Repo{Dir: worktree, Env: gittest.Env(os.Environ())}
+			file := filepath.Join(worktree, "docs", "brief.md")
+			writeFile(t, file, "# Brief\n")
+			f, err := recordFiles(ctx, git, t.TempDir(), "run-1", "onboard-project", "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.since(t, other)
+			gittest.Git(t, other, "push", "-q", "origin", "main")
+			gittest.Git(t, worktree, "fetch", "-q", "origin")
+			writeFile(t, file, "edited since\n")
+			if p, err := PendingOf(ctx, git, f); err != nil || p.Saved() != tt.saved || !tt.saved && !slices.Equal(p.Changed, []string{"docs/brief.md"}) {
+				t.Errorf("pending: %+v, %v; want docs/brief.md saved %v, else changed", p, err, tt.saved)
+			}
+		})
+	}
+}
+
+// side makes the branch side off main in worktree, with the run's docs/brief.md.
+func side(t *testing.T, worktree string) {
+	t.Helper()
+	gittest.Git(t, worktree, "switch", "-q", "-c", "side")
+	writeFile(t, filepath.Join(worktree, "docs", "brief.md"), "# Brief\n")
+	gittest.Git(t, worktree, "add", "docs")
 	gittest.Git(t, worktree, "commit", "-q", "-m", "brief")
-	gittest.Git(t, worktree, "push", "-q", "origin", "main")
-	gittest.Git(t, worktree, "reset", "-q", "--hard", "HEAD^") // the checkout is behind main
-	writeFile(t, file, "# Brief\n")
-	f, err := recordFiles(ctx, git, t.TempDir(), "run-1", "onboard-project", "main")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dropped := strings.TrimSpace(gittest.Git(t, worktree, "commit-tree", "-p", "refs/remotes/origin/main", "-m", "drop it", "HEAD^{tree}"))
-	gittest.Git(t, worktree, "push", "-q", "origin", dropped+":refs/heads/main")
-	writeFile(t, file, "edited since\n")
-	if p, err := PendingOf(ctx, git, f); err != nil || !slices.Equal(p.Changed, []string{"docs/brief.md"}) {
-		t.Errorf("pending: %+v, %v; want docs/brief.md changed", p, err)
-	}
+	gittest.Git(t, worktree, "switch", "-q", "main")
 }
 
 // A New project run records its files, so it goes on to release its claim, in
@@ -146,10 +187,13 @@ func TestFilesWithNoTrackingRef(t *testing.T) {
 	if err != nil || !ok || !slices.Equal(got.Paths(), []string{"docs/brief.md"}) || got.BaseCommit != "" {
 		t.Fatalf("recorded %+v, %v, %v; want docs/brief.md, and no base commit", got, ok, err)
 	}
+	git := gitx.Repo{Dir: f.worktree, Env: gittest.Env(os.Environ())}
+	if p, err := PendingOf(context.Background(), git, got); err != nil || !p.Unfetched || !slices.Equal(p.Uncommitted, got.Paths()) {
+		t.Errorf("pending before a fetch: %+v, %v; want docs/brief.md uncommitted, and main unfetched", p, err)
+	}
 	// Fetched later, the file is pending as any other.
 	gittest.Git(t, f.worktree, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
-	git := gitx.Repo{Dir: f.worktree, Env: gittest.Env(os.Environ())}
-	if p, err := PendingOf(context.Background(), git, got); err != nil || !slices.Equal(p.Uncommitted, got.Paths()) {
+	if p, err := PendingOf(context.Background(), git, got); err != nil || p.Unfetched || !slices.Equal(p.Uncommitted, got.Paths()) {
 		t.Errorf("pending: %+v, %v; want docs/brief.md uncommitted", p, err)
 	}
 }
