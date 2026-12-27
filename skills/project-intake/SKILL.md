@@ -145,7 +145,7 @@ Production requirements: <all answered for the first release | blocking the firs
 ## Release scope
 The first release is the complete, production-ready product. Every later increment is production-quality within its scope.
 ### In
-- <everything the product needs>
+- <everything the product needs, except the items the operator deferred: each of those goes only under `### Later`>
 ### Later
 - None. <or, for each item the operator deferred: <item> — deferred by the operator: <their reason>>
 ## Constraints
