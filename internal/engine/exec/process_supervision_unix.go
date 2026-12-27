@@ -53,7 +53,7 @@ func (s *AgentGroupSupervisor) cancel() error {
 	if s.exited {
 		return os.ErrProcessDone
 	}
-	err := signalProcess(-s.command.Process.Pid, syscall.SIGTERM)
+	err := terminate(-s.command.Process.Pid)
 	if errors.Is(err, syscall.ESRCH) {
 		return os.ErrProcessDone
 	}
@@ -65,6 +65,17 @@ func (s *AgentGroupSupervisor) cancel() error {
 
 // signalProcess is a test seam: a group that survives SIGKILL cannot be staged.
 var signalProcess = syscall.Kill
+
+// terminate sends pid SIGTERM, then SIGCONT. A stopped process that handles
+// SIGTERM, as every Go program does, runs its handler only once continued;
+// without SIGCONT it would wait for SIGKILL.
+func terminate(pid int) error {
+	err := signalProcess(pid, syscall.SIGTERM)
+	if err == nil {
+		_ = signalProcess(pid, syscall.SIGCONT)
+	}
+	return err
+}
 
 // AwaitExit blocks until the direct child has ended, and leaves it unreaped.
 // From then on a cancellation no longer signals the group: the child ended
@@ -122,7 +133,7 @@ func (s *AgentGroupSupervisor) EndGroup() error {
 	termDeadline := s.termDeadline
 	s.mu.Unlock()
 	if termDeadline.IsZero() {
-		if errors.Is(signalProcess(-processGroupID, syscall.SIGTERM), syscall.ESRCH) {
+		if errors.Is(terminate(-processGroupID), syscall.ESRCH) {
 			return nil
 		}
 		termDeadline = time.Now().Add(s.grace)

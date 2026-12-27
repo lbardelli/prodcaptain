@@ -42,7 +42,41 @@ const (
 	// terminalCommand, set, is the command run runs in place of the
 	// script.
 	terminalCommand = "RELEASE_TEST_TERMINAL_COMMAND"
+	// leaderSeenLate is how long run takes, as the tool, to go on once it
+	// has seen its leader end.
+	leaderSeenLate = "RELEASE_TEST_LEADER_SEEN_LATE"
+	// lateHandoff, set, makes the tool's first giveBack, once it has the
+	// foreground, wait until another group, lead's, takes it.
+	lateHandoff = "RELEASE_TEST_LATE_HANDOFF"
+	// terminalShell, set, makes the test binary, as the session's leader,
+	// run the tool as a shell runs a job: in a group of its own, in the
+	// terminal's foreground. The tool's group isn't orphaned then, so the
+	// terminal stops it with SIGTTOU as it stops a tool run from a shell.
+	terminalShell = "RELEASE_TEST_TERMINAL_SHELL"
 )
+
+// runAsShell runs the test binary again, without terminalShell, as a job in
+// the terminal's foreground, and exits as it did.
+func runAsShell() int {
+	self, err := os.Executable()
+	if err != nil {
+		fmt.Println("shell:", err)
+		return 2
+	}
+	cmd := exec.Command(self) // #nosec G204 -- this test binary, as the release tool
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, terminalShell+"=") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Foreground: true, Ctty: 0}
+	if err := cmd.Run(); err != nil {
+		fmt.Println("shell:", err)
+		return 1
+	}
+	return 0
+}
 
 // runUnderTerminal runs the script with /bin/sh through Tool.run, with the
 // Ctrl-C handling of main, then prints how it ended and whether the tool has
@@ -57,6 +91,34 @@ func runUnderTerminal(script string) int {
 	if err != nil {
 		fmt.Println("dir:", err)
 		return 2
+	}
+	if d, err := time.ParseDuration(os.Getenv(leaderSeenLate)); err == nil {
+		leaderEnded = func() { time.Sleep(d) }
+	}
+	if _, ok := os.LookupEnv(lateHandoff); ok {
+		var once sync.Once
+		// Then it waits until the terminal's settings change, so that its
+		// own change of them is one.
+		tookForeground = func() {
+			once.Do(func() {
+				deadline := time.Now().Add(10 * time.Second)
+				for ; time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+					if pgrp, err := unix.IoctlGetInt(0, unix.TIOCGPGRP); err == nil && pgrp != unix.Getpgrp() {
+						break
+					}
+				}
+				modes, err := unix.IoctlGetTermios(0, unix.TIOCGETA)
+				if err != nil {
+					return
+				}
+				fmt.Println("lead took the terminal.")
+				for ; time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+					if now, err := unix.IoctlGetTermios(0, unix.TIOCGETA); err == nil && now.Lflag != modes.Lflag {
+						return
+					}
+				}
+			})
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -273,10 +335,11 @@ func TestRunSignsFromTheTerminal(t *testing.T) {
 // one that ignores Ctrl-C, as a shell's background job does; so does the
 // command's own end, without waiting for what it left behind. Ctrl-C reads as
 // interrupted whatever the command does with it: dies of it, ignores it, or
-// catches it and exits 0. Ctrl-Z reads as interrupted too, at once. A command
-// that ended before its deadline didn't time out, however long what it left
-// behind takes to end. The terminal's settings that the command changed are
-// put back.
+// catches it and exits 0. Ctrl-Z reads as interrupted too, at once. A group
+// that stops itself, lead included, is ended at once. A command that ended
+// before its deadline didn't time out, however long what it left behind
+// takes to end. The terminal's settings that the command changed are put
+// back.
 func TestRunEndsEveryProcess(t *testing.T) {
 	t.Parallel()
 	const job = `sleep 300 & echo "pid: $!."; `
@@ -293,6 +356,7 @@ func TestRunEndsEveryProcess(t *testing.T) {
 		{"Ctrl-C caught", `trap 'exit 0' INT; ` + job + `sleep 301`, time.Minute, "\x03", errInterrupted.Error()},
 		{"Ctrl-C caught, exits at once", `exec perl -e '$SIG{INT} = sub { exit 0 }; $| = 1; print "pid: $$.\n"; sleep 300'`, time.Minute, "\x03", errInterrupted.Error()},
 		{"Ctrl-Z", job + `sleep 301`, time.Minute, "\x1a", errInterrupted.Error()},
+		{"group stopped", job + `kill -STOP 0; sleep 301`, time.Minute, "", "the processes of /bin/sh were stopped"},
 		{"timeout", job + `sleep 301`, 2 * time.Second, "", "timed out after 2s"},
 		{"timeout after changing settings", `stty -echo -icanon; ` + job + `sleep 301`, 2 * time.Second, "", "timed out after 2s"},
 	} {
@@ -308,8 +372,8 @@ func TestRunEndsEveryProcess(t *testing.T) {
 				s.typ(t, c.key)
 			}
 			s.ended(t, c.want)
-			if c.key == "\x1a" && time.Since(start) > 5*time.Second {
-				t.Errorf("run ended %s after Ctrl-Z; want it to end the stopped group at once", time.Since(start))
+			if c.timeout == time.Minute && time.Since(start) > 5*time.Second {
+				t.Errorf("run ended %s after the command ran; want it to end at once", time.Since(start))
 			}
 			for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 				if err := unix.Kill(pid, 0); errors.Is(err, unix.ESRCH) {
@@ -365,5 +429,35 @@ func TestRunInterruptedWhileTheGroupEnds(t *testing.T) {
 		}
 	}
 	s.typ(t, "\x03")
+	s.ended(t, errInterrupted.Error())
+}
+
+// A command whose leader exited before its deadline didn't time out, also
+// when the tool learns of it after the deadline.
+func TestRunTimesOutOnlyWhenTheLeaderStillRuns(t *testing.T) {
+	t.Parallel()
+	s := underTerminal(t, "exit 0", time.Second, leaderSeenLate+"=2s")
+	s.ended(t, "<nil>")
+}
+
+// Ctrl-C while lead takes the terminal, after the tool has taken the
+// foreground back to end the group, doesn't stop the tool: it ends the group,
+// has the terminal back with its settings, and reads Ctrl-C as interrupted.
+// The tool runs as a shell's job here, as from a terminal window.
+func TestRunInterruptedWhileLeadTakesTheTerminal(t *testing.T) {
+	t.Parallel()
+	s := underTerminal(t, "sleep 300", time.Minute, leadDelay+"=1s", lateHandoff+"=1", terminalShell+"=1")
+	s.until(t, regexp.MustCompile(`lead starting\.`))
+	s.typ(t, "\x03")
+	s.until(t, regexp.MustCompile(`lead took the terminal\.`))
+	// The command, in the foreground now, would change them so.
+	modes, err := unix.IoctlGetTermios(int(s.controller.Fd()), unix.TIOCGETA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modes.Lflag &^= unix.ECHO
+	if err := unix.IoctlSetTermios(int(s.controller.Fd()), unix.TIOCSETA, modes); err != nil {
+		t.Fatal(err)
+	}
 	s.ended(t, errInterrupted.Error())
 }

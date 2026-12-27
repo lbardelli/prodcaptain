@@ -281,6 +281,9 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(lead(os.Args[1:]))
 	}
+	if _, ok := os.LookupEnv(terminalShell); ok {
+		os.Exit(runAsShell())
+	}
 	if script, ok := os.LookupEnv(terminalScript); ok {
 		os.Exit(runUnderTerminal(script))
 	}
@@ -804,5 +807,51 @@ func TestBuildThenPublish(t *testing.T) {
 		[]string{"--repo", fixRepo, "--verify-tag", "--title", testTag, "--notes-from-tag", "--prerelease"})
 	if got := creates(t, stub); len(got) != 1 || !slices.Equal(got[0], want) {
 		t.Errorf("gh release create runs:\n%q\nwant one:\n%q", got, want)
+	}
+}
+
+// Ctrl-C before run starts a command, between two steps of build, starts
+// no command.
+func TestRunStartsNothingOnceInterrupted(t *testing.T) {
+	started := 0
+	startCommand = func(cmd *exec.Cmd) error {
+		started++
+		return cmd.Start()
+	}
+	defer func() { startCommand = (*exec.Cmd).Start }()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var out strings.Builder
+	err := (&Tool{Dir: t.TempDir(), Out: &out}).run(ctx, time.Minute, nil, "/bin/sh", "-c", "echo started")
+	if !errors.Is(err, errInterrupted) || started != 0 {
+		t.Errorf("run = %v, with %d commands started; want %v and none started; it wrote %q", err, started, errInterrupted, out.String())
+	}
+}
+
+// Ctrl-C comes first in run's result, whatever else went wrong, so build
+// refuses with "run build again"; the other problems stay in the message.
+func TestOutcome(t *testing.T) {
+	t.Parallel()
+	restore, group, exit := errors.New("restore failed"), errors.New("group survived"), errors.New("exit status 1")
+	for _, c := range []struct {
+		name        string
+		end         ended
+		interrupted bool
+		says        string
+	}{
+		{"Ctrl-C, terminal not taken back", ended{interrupted: true, termErr: restore, err: exit}, true, "taking the terminal back from cmd: restore failed"},
+		{"Ctrl-C, group not ended", ended{interrupted: true, groupErr: group}, true, "the processes of cmd could not all be ended: group survived"},
+		{"Ctrl-C, timed out too", ended{interrupted: true, timedOut: true}, true, "interrupted"},
+		{"terminal not taken back", ended{termErr: restore, err: exit}, false, "taking the terminal back from cmd: restore failed"},
+		{"stopped", ended{stopped: true, timedOut: true}, false, "the processes of cmd were stopped"},
+		{"timed out", ended{timedOut: true, err: exit}, false, "timed out after 1m0s"},
+		{"exited", ended{err: exit}, false, "exit status 1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := outcome("cmd", time.Minute, c.end)
+			if errors.Is(got, errInterrupted) != c.interrupted || got == nil || !strings.Contains(got.Error(), c.says) {
+				t.Errorf("outcome = %v; want interrupted %v, saying %q", got, c.interrupted, c.says)
+			}
+		})
 	}
 }
