@@ -470,7 +470,7 @@ func TestPublishTestTagAsPrerelease(t *testing.T) {
 	}
 	want := slices.Concat([]string{"release", "create", testTag},
 		assets(testTag, tarballName(testTag), checksumsName, signatureName),
-		[]string{"--repo", fixRepo, "--verify-tag", "--title", testTag, "--notes-from-tag", "--prerelease"})
+		[]string{"--repo", fixRepo, "--verify-tag", "--title", testTag, "--notes", testTag, "--prerelease"})
 	if got := creates(t, stub); len(got) != 1 || !slices.Equal(got[0], want) {
 		t.Errorf("gh release create runs:\n%q\nwant one:\n%q", got, want)
 	}
@@ -498,7 +498,7 @@ func TestPublishRefusesReleaseTagWithoutReport(t *testing.T) {
 	}
 	want := slices.Concat([]string{"release", "create", releaseTag},
 		assets(releaseTag, tarballName(releaseTag), checksumsName, signatureName, reportName),
-		[]string{"--repo", fixRepo, "--verify-tag", "--title", releaseTag, "--notes-from-tag"})
+		[]string{"--repo", fixRepo, "--verify-tag", "--title", releaseTag, "--notes", releaseTag})
 	if got := creates(t, stub); len(got) != 1 || !slices.Equal(got[0], want) {
 		t.Errorf("gh release create runs:\n%q\nwant one:\n%q", got, want)
 	}
@@ -878,7 +878,7 @@ func TestBuildThenPublish(t *testing.T) {
 	}
 	want := slices.Concat([]string{"release", "create", testTag},
 		assets(testTag, tarballName(testTag), checksumsName, signatureName),
-		[]string{"--repo", fixRepo, "--verify-tag", "--title", testTag, "--notes-from-tag", "--prerelease"})
+		[]string{"--repo", fixRepo, "--verify-tag", "--title", testTag, "--notes", testTag, "--prerelease"})
 	if got := creates(t, stub); len(got) != 1 || !slices.Equal(got[0], want) {
 		t.Errorf("gh release create runs:\n%q\nwant one:\n%q", got, want)
 	}
