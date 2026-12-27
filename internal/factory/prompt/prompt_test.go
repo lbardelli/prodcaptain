@@ -745,7 +745,7 @@ func TestPromptComposeReadOnly(t *testing.T) {
 			[]string{"Role: reviewer\nPermission class: read-only\n", "Output: answer with one JSON document per schema `summary`",
 				"This role is read-only: it edits no file, runs no project code or check,\n", "If your adapter exposes\n  only a shell tool, use it for read-only inspection alone", "\nDecision rules", "Role inputs (read them; they are where this step starts):\nReturn `reviewed: null`.\n",
 				"Missing inputs: when an input"},
-			[]string{"prodcaptain check", "Use editing tools", "Blocked protocol", "runs no command"}},
+			[]string{"prodcaptain check", "Use editing tools", "Blocked protocol", "runs no command", "git commands"}},
 		{"a drafter's handoff", "", "", "",
 			[]string{"Role: drafter\nPermission class: read-only\n", "per schema `handoff`", `answer with status "blocked"`, "(ambiguous requirements,"},
 			[]string{"Decision rules", "Role inputs"}},

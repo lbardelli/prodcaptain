@@ -60,7 +60,7 @@ For each inspected candidate, write one finding with `key` (the candidate's key)
 ## Scheduled mode
 
 When the prompt names a draft report and says `SCHEDULED AUDIT`, it overrides the Workflow:
-- Do only step 3 on that draft, with read-only tools. Run no command, and write and change no file.
+- Do only step 3 on that draft, with read-only tools. Run no project code or check, and write and change no file.
 - Your final message is only the review JSON object, `{"inspected": [...], "findings": [...]}`.
 - The job ranks, runs any bounded run, merges, renders, and publishes the report, plus one issue per actionable finding by stable key (`prodcaptain audit-tests publish`).
 
@@ -69,7 +69,7 @@ When the prompt names a draft report and says `SCHEDULED AUDIT`, it overrides th
 When a `FACTORY CONTRACT` block is present, ProdCaptain's `audit-tests` workflow runs the deterministic steps itself, as the `prodcaptain audit-tests` commands do, and it overrides the Workflow:
 
 - ProdCaptain ranks the timing reports the run names (`prodcaptain audit-tests rank`) before you start. The ranked draft is the input the contract block's manifest names.
-- Do only step 3 on that draft, with read-only tools: inspect the first candidates in rank order, as many as the contract block's note says. Run no command, and write and change no file. Never run a bounded run: an audit with insufficient evidence ranks the slow tests it has.
+- Do only step 3 on that draft, with read-only tools: inspect the first candidates in rank order, as many as the contract block's note says. Run no project code or check, and write and change no file. Never run a bounded run: an audit with insufficient evidence ranks the slow tests it has.
 - Answer with one JSON document per `schemas/test-audit-review.json`, the answer the contract block names: `{"inspected": [<keys>], "findings": [...]}`, one finding for each inspected key, as the Review criteria say.
 - ProdCaptain merges the answer into the report (`prodcaptain audit-tests merge`), which must pass `schemas/test-audit.json`, renders it, and opens or updates one issue per actionable finding by its stable key (`prodcaptain audit-tests publish`). A refused answer is reviewed again, told why.
 - Ask nothing.

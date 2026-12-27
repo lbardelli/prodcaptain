@@ -161,13 +161,17 @@ func TestAuditTestsRoleReadOnly(t *testing.T) {
 		if n := strings.Count(launches, "--json-schema\n"); n != 1 {
 			t.Errorf("%d read-only launches; want the drafter's one:\n%s", n, launches)
 		}
-		for _, w := range []string{"--tools\nRead,Grep,Glob\n", "--no-session-persistence\n", "Write no file."} {
+		for _, w := range []string{"--tools\nRead,Grep,Glob\n", "--no-session-persistence\n", "Write no file.", "Run no project code or check"} {
 			if !strings.Contains(launches, w) {
 				t.Errorf("the drafter's command line lacks %q:\n%s", w, launches)
 			}
 		}
 		if strings.Contains(launches, "acceptEdits") {
 			t.Errorf("the drafter may edit:\n%s", launches)
+		}
+		// Codex reads files only through its shell.
+		if strings.Contains(launches, "Run no command") {
+			t.Errorf("the drafter may run no command, not even to read a file:\n%s", launches)
 		}
 	})
 
