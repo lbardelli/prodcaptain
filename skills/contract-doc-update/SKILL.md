@@ -53,7 +53,7 @@ When a `FACTORY CONTRACT` block is present, it runs as an interactive step of a 
 - Never invent a role, a document or a directory the profile lacks. Stop and ask. The one exception is create mode, which creates the missing files and directory of roles the profile already lists.
 - Never change an accepted ADR. Supersede it with a new one, only after the operator agrees.
 - Keep edits small and in each document's existing style and structure.
-- Always product-ready. The first release is the complete, production-ready product: every journey, requirement and production requirement the brief puts in scope is in it. A document places an in-scope item in a later release only when the operator deferred it: the product brief's `### Later` names it, with their reason. A feature brief's `non_goals` are out of its scope, not deferred. Never move anything later to simplify a document, a roadmap or a design.
+- Always product-ready. The first release is the complete, production-ready product: every journey, requirement and production requirement the brief puts in scope is in it. A document places an in-scope item in a later release only when the operator deferred it: the product brief's `### Later` names it, with their reason, or with none in a brief headed `## MVP scope`, written before that section was renamed (see Create mode). A feature brief's `non_goals` are out of its scope, not deferred. Never move anything later to simplify a document, a roadmap or a design.
 - Don't commit. Committing is the operator's.
 
 ## Create mode
@@ -70,7 +70,7 @@ A refused or failed run blocks: show its message and stop. After it passes, the 
 - Create only the roles the profile lists. A role with no entry is still never invented.
 - Each journey document gets the brief's journeys, written as in step 3. The `architecture` and `system_design` documents get the solution architecture's components, boundaries, interfaces and data. The `architecture` document also gets the `## Technology set` and `## Production requirements` sections (below), from the architecture output and the brief. Each architectural decision in the architecture output becomes an ADR as in step 4.
 - Write what the inputs say and nothing more. An unknown stays an open question in the document that needs it.
-- The brief's scope is its `## Release scope`; a brief written before that section was renamed heads it `## MVP scope`, read the same way.
+- The brief's scope is its `## Release scope`. In a brief headed `## MVP scope`, written before that section was renamed, read the same way, each `### Later` item is a deferral the brief's approval already holds, with or without a stated reason: never require a reason, a rewrite of the brief or a new approval for it.
 - Step 2's stops still apply, except that a cited document not existing yet is expected, and the technology-set stop doesn't apply to a member the architecture output's Technology Set lists: that list is the initial set, and a member justified in the design rationale needs no ADR. A technology outside that list, or a member serving components the list doesn't give it, still stops.
 - The slug in the summary path (step 5) is the profile `id`, and its `Brief:` line is the `brief` role path.
 

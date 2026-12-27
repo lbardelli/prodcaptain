@@ -16,7 +16,7 @@ You are tasked with producing a pragmatic, implementation-oriented solution arch
 - Search the codebase to understand what already exists
 - Search the internet for external platform constraints, provider limits, APIs, tooling, and best-fit implementation options
 - Prefer the simplest architecture that satisfies the required outcomes
-- Always product-ready: the first release is the complete, production-ready product. Simplest means the fewest moving parts that meet every production requirement of the release, never fewer requirements met. Phases order the build; they don't lower what ships
+- Always product-ready: the first release is the complete, production-ready product, and the release a design is for (see Scope and release) is complete in the same way. Simplest means the fewest moving parts that meet every production requirement of that release, never fewer requirements met. Phases order the build; they don't lower what ships
 - Optimize for:
   - low implementation complexity
   - low operational burden
@@ -56,7 +56,17 @@ When a `FACTORY CONTRACT` block is present, it runs as an interactive step of a 
 - Offer one ADR per architectural decision. Write each to the `adr_dir` role as `ADR-<nnn>-<slug>.md`, where `<nnn>` is one more than the highest existing number there, zero-padded to three digits. Write an ADR only after the user agrees to it. Without an `adr_dir` role, list the proposed ADRs in the output instead, and say the role is missing. In factory mode, write no ADR file: list them in the output, and the contract-doc step writes them, so the contract manifest records them.
 - Never change an accepted ADR. A decision that contradicts one is proposed as a new ADR that supersedes it.
 - Read the brief's production requirements: the deployment and configuration, security, reliability, recovery and support lines under its Constraints, their thresholds under Success measures, and the open questions that name what they block. The design carries each one into its "Production Requirements" section (step 7).
-- Read the brief's `## Release scope` (`## MVP scope` in a brief written before that section was renamed, read the same way). Everything under `### In` is in the first release. Only an item under `### Later`, deferred by the operator with their reason, is designed for a later increment; never move anything else there.
+- Read the scope and the release the design is for as Scope and release says.
+
+## Scope and release
+
+The design's scope, and the release it ships in, depend on how it is started:
+
+- **Project inception** (the `project-inception` run, or a profile at `lifecycle: inception`): the `brief` role's `## Release scope` `### In` items, for the first release.
+- **A feature brief** (the design workflow's architecture path): its `acceptance[]` and `journey_changes[]`, for the release that ships the feature.
+- **Otherwise:** the issue or requirements the design is given, for the release that ships them.
+
+Everything in scope is in that release. Only an item the operator deferred, which the product brief's `### Later` names with their reason, is designed for a later increment; never move anything else there. In a brief headed `## MVP scope`, written before that section was renamed, read the same way, each `### Later` item is a deferral the brief's approval already holds, with or without a stated reason: never require a reason, a rewrite of the brief or a new approval for it.
 
 ## Technology set
 
@@ -98,7 +108,7 @@ Then wait for the user's architecture query.
    - Explicitly identify:
      - what must happen end-to-end
      - what can be simplified
-     - what can be deferred
+     - what the operator deferred (the brief's `### Later`); never defer anything yourself
      - where complexity is unavoidable
    - Create a task plan in the provider's task list, if available
    - Think in terms of an architecture that a small team can actually own over time
@@ -241,7 +251,7 @@ Then wait for the user's architecture query.
 
      | Requirement | Increment | Threshold | How the design meets it | Verification |
      | --- | --- | --- | --- | --- |
-     | [Deployment and configuration / Security / Reliability / Recovery / Support: the brief's requirement] | [First release / the deferred item] | [the brief's threshold, "Open: <open question>", or "Not applicable: <reason>"] | [component or section] | [the test, check, drill or manual step that shows it is met, and when it runs] |
+     | [Deployment and configuration / Security / Reliability / Recovery / Support: the brief's requirement] | [First release, or the feature's release (see Scope and release) / the deferred item] | [the brief's threshold, "Open: <open question>", or "Not applicable: <reason>"] | [component or section] | [the test, check, drill or manual step that shows it is met, and when it runs] |
 
      ## Main Components
      ### [Module / Service Name]
@@ -342,10 +352,10 @@ Then wait for the user's architecture query.
 
      ## Implementation Phasing
      ### Phase 1
-     [the simplest architecture that meets every production requirement of the first release, for everything in its scope]
+     [the simplest architecture that meets every production requirement of the release (see Scope and release), for everything in its scope]
 
      ### Phase 2
-     [only for items the operator deferred, each with their reason; omit it when the brief defers nothing. Phases order the build: they never move an in-scope item or a production requirement out of the first release]
+     [only for items the operator deferred, each with their reason; omit it when the brief defers nothing. Phases order the build: they never move an in-scope item or a production requirement out of the release]
 
      ## References
      - code references
@@ -421,7 +431,7 @@ Then wait for the user's architecture query.
 - Always document why the chosen solution is simple enough for a small team
 - Always list the full technology set, and justify each member once (see Technology set); supporting components use the technology of the component they support or the repository-wide default
 - Always carry every production requirement into the design with a threshold (or its open question) and a verification method
-- Always design the first release as the complete, production-ready product: only the operator defers an item, never the design
+- Always design the release (see Scope and release) complete and production-ready, as the first release is the complete, production-ready product: only the operator defers an item, never the design
 - Do not assume managed services are automatically better if they increase integration or operational complexity
 - Avoid overuse of microservices, distributed queues, orchestration layers, or multi-stage infra unless clearly necessary
 - Be concrete about modules and responsibilities

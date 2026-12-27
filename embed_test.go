@@ -62,8 +62,11 @@ func TestContentSkills(t *testing.T) {
 }
 
 // The setup and design skills state that the first release is always
-// product-ready (#241): MVP is named only to read an older brief's
-// "## MVP scope", and no skill asks for a minimum viable anything.
+// product-ready (#241): MVP is named only on a line that says how to read
+// an older brief's "## MVP scope", one written "before that section was
+// renamed", and no skill asks for a minimum viable anything. Each of the six
+// skills keeps a line with the rule and who may defer, the operator, which
+// a template line alone doesn't hold.
 func TestSkillsAlwaysProductReady(t *testing.T) {
 	t.Parallel()
 	mvp := regexp.MustCompile(`(?i)\bMVPs?\b`)
@@ -79,7 +82,11 @@ func TestSkillsAlwaysProductReady(t *testing.T) {
 			if strings.Contains(strings.ToLower(line), "minimum viable") {
 				t.Errorf("%s:%d says minimum viable: %s", p, n+1, line)
 			}
-			if rest := strings.ReplaceAll(line, "`## MVP scope`", ""); mvp.MatchString(rest) {
+			rest := line
+			if strings.Contains(line, "before that section was renamed") {
+				rest = strings.ReplaceAll(line, "`## MVP scope`", "")
+			}
+			if mvp.MatchString(rest) {
 				t.Errorf("%s:%d names MVP other than an older brief's `## MVP scope`: %s", p, n+1, line)
 			}
 		}
@@ -97,8 +104,15 @@ func TestSkillsAlwaysProductReady(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(data), "complete, production-ready product") {
-			t.Errorf("%s doesn't state that the first release is the complete, production-ready product", p)
+		stated := false
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.Contains(line, "complete, production-ready product") && strings.Contains(line, "operator") {
+				stated = true
+				break
+			}
+		}
+		if !stated {
+			t.Errorf("%s has no line stating that the first release is the complete, production-ready product and that only the operator defers", p)
 		}
 	}
 }

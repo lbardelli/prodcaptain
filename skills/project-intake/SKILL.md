@@ -91,7 +91,7 @@ The brief describes a project that already exists:
 
 ### 1. Read
 
-Read any notes files passed in, and the brief file if it exists. Note which sections below they already answer, and where (`path#section`). An existing brief whose scope is headed `## MVP scope`, from before that section was renamed, is read as its `## Release scope`. Never rename the heading on its own: the brief's approval is bound to its content.
+Read any notes files passed in, and the brief file if it exists. Note which sections below they already answer, and where (`path#section`). An existing brief whose scope is headed `## MVP scope`, from before that section was renamed, is read as its `## Release scope`. Never rename the heading on its own: the brief's approval is bound to its content. Its `### Later` items are deferrals that approval already holds, with or without a stated reason: keep each one when you edit the brief, and never ask for a reason, a rewrite or a new approval for them.
 
 ### 2. Interview
 
