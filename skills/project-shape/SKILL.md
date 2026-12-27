@@ -83,7 +83,8 @@ A refused or failed run blocks: show its message and stop, with no setup block. 
 - `owner`, `name`, `visibility` and `base_branch` come from the operator. Ask for any not given; never assume them.
 - `family` groups labels as the profile does (`github.labels{<family>: [..]}`), for example `type`, `area` or `priority`. Use at least the families the recommended GitHub structure needs.
 - `docs_label` is the label used for documentation issues; it must be one of `labels[]`.
-- Milestones follow the recommended structure, usually the MVP scope's stages. No due dates.
+- Milestones follow the recommended structure, usually the stages of the brief's `## Release scope` (`## MVP scope` in a brief written before that section was renamed, read the same way). No due dates.
+- Always product-ready: the first release is the complete, production-ready product. The milestones up to it build everything in the release scope, each production requirement met. A milestone after it holds only items the operator deferred under `### Later`, with their reason; never add one to move in-scope work out of the first release.
 - Names and titles are unique, with no newline or backtick; labels are at most 50 characters, titles and descriptions at most 100.
 
 ## Workflow

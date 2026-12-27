@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"io/fs"
 	"path"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -55,6 +57,48 @@ func TestContentSkills(t *testing.T) {
 		p := path.Join("skills", name, "SKILL.md")
 		if data, err := fs.ReadFile(Content, p); err != nil || len(data) == 0 {
 			t.Errorf("%s: %d bytes, err %v; want a non-empty file", p, len(data), err)
+		}
+	}
+}
+
+// The setup and design skills state that the first release is always
+// product-ready (#241): MVP is named only to read an older brief's
+// "## MVP scope", and no skill asks for a minimum viable anything.
+func TestSkillsAlwaysProductReady(t *testing.T) {
+	t.Parallel()
+	mvp := regexp.MustCompile(`(?i)\bMVPs?\b`)
+	err := fs.WalkDir(Content, "skills", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := fs.ReadFile(Content, p)
+		if err != nil {
+			return err
+		}
+		for n, line := range strings.Split(string(data), "\n") {
+			if strings.Contains(strings.ToLower(line), "minimum viable") {
+				t.Errorf("%s:%d says minimum viable: %s", p, n+1, line)
+			}
+			if rest := strings.ReplaceAll(line, "`## MVP scope`", ""); mvp.MatchString(rest) {
+				t.Errorf("%s:%d names MVP other than an older brief's `## MVP scope`: %s", p, n+1, line)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"project-intake", "solution-architecture", "contract-doc-update",
+		"project-shape", "implementation-plan", "implementation-plan-review",
+	} {
+		p := path.Join("skills", name, "SKILL.md")
+		data, err := fs.ReadFile(Content, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), "complete, production-ready product") {
+			t.Errorf("%s doesn't state that the first release is the complete, production-ready product", p)
 		}
 	}
 }

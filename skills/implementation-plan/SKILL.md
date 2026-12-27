@@ -45,7 +45,9 @@ Read the `context.docs[]` entries with role `brief`, `user_journey`, `customer_j
 
 ## Delivery requirements
 
-Every plan, with or without a manifest, covers the user guide, production evidence and the technology set. `implementation-plan-review` blocks approval of a plan that misses one of them. Each phase is a delivery increment, except a spike phase (see Spike gates): it is production-quality within its scope.
+Every plan, with or without a manifest, covers the release scope, the user guide, production evidence and the technology set. `implementation-plan-review` blocks approval of a plan that misses one of them. Each phase is a delivery increment, except a spike phase (see Spike gates): it is production-quality within its scope.
+
+**Always product-ready.** The first release is the complete, production-ready product, and the release that ships a feature is complete in the same way. Every requirement in scope goes in a phase of that release, with every production requirement that applies to it. Without a feature brief, as in project inception, the scope is the `brief` role's goals, journeys and `## Release scope` `### In` items (`## MVP scope` in a brief written before that section was renamed, read the same way), for the first release. With a feature brief, it is the brief's `acceptance[]` and `journey_changes[]`, for the release that ships the feature. Phases order the build; they never lower what ships. Only an item the operator deferred, which the brief's `### Later` names with their reason, may go under "What We're NOT Doing" or a later release. Never defer anything yourself, or propose a reduced release to ship sooner.
 
 **User guide.** The plan has a required `## User guide` section that names the guide's repository and repo-relative path, and either the phase that creates it (the first usable increment) or the existing guide it adopts. Where it lives:
 - One guide per product. `docs/user-guide.md` is a reasonable default; adopt an existing guide when the product has one.
@@ -256,7 +258,7 @@ contract_manifest: [<manifest path>@<sha256>, or none]
 
 ## What We're NOT Doing
 
-[Explicitly list out-of-scope items to prevent scope creep]
+[Explicitly list out-of-scope items to prevent scope creep: the brief's non-goals, and the items the operator deferred, each with their reason. Never an in-scope requirement.]
 
 ## User guide
 

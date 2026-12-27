@@ -1,6 +1,6 @@
 ---
 name: project-intake
-description: Interview the operator about a new project and write its product brief (problem, personas, goals and non-goals, high-level journeys, MVP scope, constraints, success measures, open questions) at the profile's brief role. Use first in project inception, before research and design, after the operator selects it with --greenfield, or from existing-project onboarding with the assessment as notes. It invents nothing, turns unknowns into open questions, asks before overwriting and writes no other file except the greenfield selection record.
+description: Interview the operator about a new project and write its product brief (problem, personas, goals and non-goals, high-level journeys, release scope, constraints, success measures, open questions) at the profile's brief role. Use first in project inception, before research and design, after the operator selects it with --greenfield, or from existing-project onboarding with the assessment as notes. It invents nothing, turns unknowns into open questions, asks before overwriting and writes no other file except the greenfield selection record.
 version: 1.0.0
 capabilities: [read-repo, edit-repo, interactive]
 ---
@@ -41,6 +41,7 @@ When a `FACTORY CONTRACT` block is present, it runs as an interactive `manual-st
 - If the brief file exists, show what it holds and ask before overwriting it.
 - Name no project other than the one the operator describes, and never assume a role the profile lacks.
 - Keep it about the product, not the design: no stack, services or data model unless the operator states one as a constraint.
+- Always product-ready. The first release is the complete, production-ready product: assume that everything the product needs is in it. An item goes under `Later` only when the operator defers it, with their reason. Never propose a reduced first release, or deferring something to ship sooner. A small product is fine when it is complete: non-goals stay non-goals.
 - Don't commit. Committing is the operator's.
 
 ## Route
@@ -82,7 +83,7 @@ The operator selects J8 explicitly. Missing contract documents never select it, 
 
 The brief describes a project that already exists:
 
-- The sourcing rule and the brief headings below don't change. Current scope goes under `## MVP scope`.
+- The sourcing rule and the brief headings below don't change. Current scope goes under `## Release scope`.
 - Mark each assessment observation as observed, apart from intent the operator confirmed, and cite it as `local evidence, not committed: onboarding run <run-id>, assessment.md#<section>`. The assessment is ignored by Git, so never cite its bare path in the brief.
 - On an existing brief, change only what its `doc-wrong` row covers, after the operator agrees to the correction. The overwrite check still applies. On an `active` profile, don't edit the brief: its `doc-wrong` row goes to doc triage.
 
@@ -90,7 +91,7 @@ The brief describes a project that already exists:
 
 ### 1. Read
 
-Read any notes files passed in, and the brief file if it exists. Note which sections below they already answer, and where (`path#section`).
+Read any notes files passed in, and the brief file if it exists. Note which sections below they already answer, and where (`path#section`). An existing brief whose scope is headed `## MVP scope`, from before that section was renamed, is read as its `## Release scope`. Never rename the heading on its own: the brief's approval is bound to its content.
 
 ### 2. Interview
 
@@ -103,13 +104,13 @@ Ask about each section below that is still open, one section at a time, in this 
 | Goals | What the product must achieve. |
 | Non-goals | What it deliberately won't do. |
 | Journeys | Each high-level journey: persona, trigger, the main steps, the outcome. Steps only; success conditions and edge states come later, in the contract documents. |
-| MVP scope | What the first release must include, and what waits. |
+| Release scope | Everything the product needs, which is all in the first release. Ask only whether the operator defers any item, and their reason for each; never suggest one. |
 | Constraints | Budget, deadlines, platforms, required providers, regulation, team, existing assets. Then the production requirements of each increment (see below). |
 | Success measures | How the operator will know it worked, observable or measurable, with each production requirement's threshold where known. |
 
 When an answer is vague, ask one follow-up. If it stays vague, record it as given and add an open question.
 
-**Production requirements.** Every delivery increment is production-quality within its scope and advances the intended final product: a small MVP narrows what is built, not how well it must run. For the MVP, and for each `Later` increment the operator names, ask what must be true for it to be used in production:
+**Production requirements.** The first release is the complete, production-ready product, and every later increment is production-quality within its scope. For the first release, and for each item the operator defers to `Later`, get an answer to what must be true for it to be used in production:
 
 - **Deployment and configuration:** where and how it runs, and what is configured per environment.
 - **Security:** who may access what, which data needs protection, any regulation that applies.
@@ -117,7 +118,7 @@ When an answer is vague, ask one follow-up. If it stays vague, record it as give
 - **Recovery:** backup, acceptable data loss and time to restore.
 - **Support:** who operates it, how users get help, and how fast.
 
-Record each requirement under `## Constraints` and its measurable threshold (for example availability, time to restore, response time) under `## Success measures`. A requirement the operator says doesn't apply is recorded as not applicable, with their reason. An unknown threshold becomes an open question that names the increment it blocks.
+Every requirement gets an answer: a measurable threshold (for example availability, time to restore, response time), or not applicable with the operator's reason. Record each requirement under `## Constraints` and its threshold under `## Success measures`. One the operator leaves open becomes an open question that says it blocks the first release (or the deferred item it belongs to), and the brief's `## Summary` names it as blocking the first release.
 
 ### 3. Write the brief
 
@@ -128,6 +129,9 @@ Write the brief at the `brief` role path:
 
 Date: <YYYY-MM-DD>
 
+## Summary
+<one or two sentences, from the sections below: the product and its first release>
+Production requirements: <all answered | blocking the first release: <each open production requirement>>
 ## Problem
 ## Personas
 ## Goals
@@ -138,10 +142,12 @@ Date: <YYYY-MM-DD>
 - Trigger:
 - Steps:
 - Outcome:
-## MVP scope
-Every delivery increment is production-quality within its scope and advances the intended final product.
+## Release scope
+The first release is the complete, production-ready product. Every later increment is production-quality within its scope.
 ### In
+- <everything the product needs>
 ### Later
+- None. <or, for each item the operator deferred: <item> — deferred by the operator: <their reason>>
 ## Constraints
 - Deployment and configuration:
 - Security:
@@ -152,10 +158,10 @@ Every delivery increment is production-quality within its scope and advances the
 ## Success measures
 - <each measure, with its threshold where known>
 ## Open questions
-- <each unknown or "not sure", with the section it blocks; an unknown threshold also names the increment it blocks>
+- <each unknown or "not sure", with the section it blocks; an open production requirement says it blocks the first release, or names the deferred item it blocks>
 ```
 
-Every section is present. A section with no answer says `Unknown — see Open questions.` and has a matching open question; so does each production requirement line with no answer. `## Open questions` says `None.` only when nothing is unknown.
+Every section is present. `### Later` says `None.` unless the operator deferred something. A section with no answer says `Unknown — see Open questions.` and has a matching open question; so does each production requirement line with no answer. `## Open questions` says `None.` only when nothing is unknown.
 
 Show the brief to the operator and apply their corrections before handing off.
 
@@ -166,6 +172,7 @@ End with:
 ```md
 - Brief: <path>
 - Open questions: <n>
+- Blocking the first release: <each open production requirement, or none>
 - Next: <by route>
 ```
 

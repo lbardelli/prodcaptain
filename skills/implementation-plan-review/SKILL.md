@@ -79,6 +79,7 @@ rg -n "integration" <tests-dir> -S
    - **Architecture and ADR fit.** A phase that contradicts the architecture documents or an accepted ADR, without proposing a superseding ADR, is a Blocker. Cite the document as `path#section`.
 
 6) Check the delivery requirements (the `implementation-plan` skill's Delivery requirements). Run this check on every plan, whatever the entry: the standard-design entry skips the architecture skill, so this review is where it is caught. A Blocker blocks plan approval. Each of these is a Blocker:
+   - **Reduced release.** A requirement in scope, or a production requirement that applies to it, that the plan leaves out of its release: put under "What We're NOT Doing", into a follow-up or a phase after that release, or left out of every phase. Without a feature brief, as in project inception, the scope is the `brief` role's goals, journeys and `## Release scope` `### In` items (`## MVP scope` in a brief written before that section was renamed, read the same way), and the release is the first release. With a feature brief, the scope is its `acceptance[]` and `journey_changes[]`, and the release is the one that ships the feature. The first release is always the complete, production-ready product. It is no Blocker only when the operator deferred the item: the brief's `### Later` names it, with their reason. Cite the brief's section and the plan's line.
    - **Missing guide work.** No `## User guide` section; no repository or repo-relative path; neither a phase that creates the guide in the first usable increment nor the adoption of an existing guide; or an increment with no end-to-end usability acceptance check (affected journeys, representative user roles and starting conditions, observable outcomes, and the setup and tasks a representative user completes with the guide without developer help).
    - **Missing production evidence.** A production requirement that applies to a phase's increment (a row of the `architecture` role's `## Production requirements` section, a `brief` role Constraint or Success measure, a `SEC-<n>`) that is not in that phase's success criteria with its verification method, owner and timing.
    - **No threshold or verification method.** An applicable production requirement with no threshold or no verification method, in the plan or in the contract documents it comes from (`Open: …` counts as none). `Not applicable: <reason>` is not a gap.
@@ -115,7 +116,7 @@ Then produce a review with these sections:
 - Assumptions in the plan that match the codebase
 - Assumptions that don’t match (explain and suggest correction)
 - Contract fit: manifest currency (or "no manifest"), each journey step and the phase that covers it, architecture and ADR fit, missing roles
-- Delivery requirements: the user guide's repository, path and creating phase (or adoption); per increment, its production criteria and usability acceptance check; technology set fit. Each production criterion starts with its own `**P<n> (<name>).**`, unique across the plan, and a phase none applies to says `None apply — <reason>`: an unnumbered or repeated number is a Blocker, as publication can't cite it
+- Delivery requirements: the release scope (each in-scope requirement in the first release, or the operator's deferral that moves it); the user guide's repository, path and creating phase (or adoption); per increment, its production criteria and usability acceptance check; technology set fit. Each production criterion starts with its own `**P<n> (<name>).**`, unique across the plan, and a phase none applies to says `None apply — <reason>`: an unnumbered or repeated number is a Blocker, as publication can't cite it
 
 ### 4) Review comments (actionable)
 
@@ -147,7 +148,7 @@ Provide comments as a list. Each comment must include:
 ## Review focus checklist (use as prompts, not new requirements)
 
 - Coverage: every acceptance criterion mapped to plan steps, and every brief journey step mapped to a phase.
-- Delivery: the user guide, each increment's production evidence and usability check, and the technology set (step 6).
+- Delivery: the release scope, the user guide, each increment's production evidence and usability check, and the technology set (step 6).
 - Codebase alignment: paths, module structure, naming, existing helpers and patterns.
 - Edge cases & compatibility: pagination, timeouts, empty results, truncation limits, backward compatibility.
 - Security: input validation, SSRF/DNS rebinding boundaries, secrets handling, logging redaction, auth assumptions.
