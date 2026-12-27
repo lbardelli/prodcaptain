@@ -44,22 +44,89 @@ func Import(home string, data []byte, network []string) (*Imported, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := allowNetwork(doc, network); err != nil {
-		return nil, err
-	}
-	out, err := encode(doc)
+	return write(home, doc, changes, network)
+}
+
+// ImportFor is Import for the checkout worktree, which replaces the one the
+// profile names, from a profile in format 1 or in the earlier factory's: one
+// with a version is in ProdCaptain's format, and is taken as it is.
+func ImportFor(home string, data []byte, worktree string, network []string) (*Imported, error) {
+	doc, changes, err := forWorktree(data, worktree)
 	if err != nil {
 		return nil, err
 	}
-	var p Profile
-	if err := decode("profile-1", out, &p); err != nil {
-		return nil, inSource(err, changes)
+	return write(home, doc, changes, network)
+}
+
+// CheckFor is the ID of the profile ImportFor would write, without writing it
+// or reading worktree, which may not exist yet.
+func CheckFor(data []byte, worktree string, network []string) (string, error) {
+	doc, changes, err := forWorktree(data, worktree)
+	if err != nil {
+		return "", err
+	}
+	p, _, err := finished(doc, changes, network)
+	if err != nil {
+		return "", err
+	}
+	return p.ID, nil
+}
+
+// forWorktree is the format 1 document of the profile in data, in either
+// format, with its worktree set to worktree. The profile is validated as it is
+// written, its worktree included, before worktree and network replace what it
+// gives: validation reads no folder, so one of another machine passes.
+func forWorktree(data []byte, worktree string) (map[string]any, []Change, error) {
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, nil, fmt.Errorf("not one JSON object: %w", err)
+	}
+	if doc == nil {
+		return nil, nil, errors.New("not one JSON object: null")
+	}
+	changes := []Change{}
+	if _, ok := doc["version"]; ok {
+		if err := schema.Validate(nil, "profile-1", data); err != nil {
+			return nil, nil, err
+		}
+	} else {
+		var err error
+		if doc, changes, err = convert(data); err != nil {
+			return nil, nil, err
+		}
+	}
+	doc["worktree"] = worktree
+	return doc, changes, nil
+}
+
+// finished is the profile of the format 1 document doc, validated, with the
+// checks named in network allowed the network, and its file's content.
+func finished(doc map[string]any, changes []Change, network []string) (*Profile, []byte, error) {
+	if err := allowNetwork(doc, network); err != nil {
+		return nil, nil, err
+	}
+	out, err := encode(doc)
+	if err != nil {
+		return nil, nil, err
+	}
+	p := &Profile{}
+	if err := decode("profile-1", out, p); err != nil {
+		return nil, nil, inSource(err, changes)
+	}
+	return p, out, nil
+}
+
+// write adds the format 1 document doc to home's profiles.
+func write(home string, doc map[string]any, changes []Change, network []string) (*Imported, error) {
+	p, out, err := finished(doc, changes, network)
+	if err != nil {
+		return nil, err
 	}
 	if err := checkRoot(p.Worktree); err != nil {
 		return nil, err
 	}
 	p.Path = filepath.Join(projectsDir(home), p.ID+".json")
-	err = add(home, &p, out,
+	err = add(home, p, out,
 		"an import never replaces a profile, so delete that file first to import it again",
 		"a checkout has one profile, so delete that file first to import this one")
 	if err != nil {

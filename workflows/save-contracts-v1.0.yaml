@@ -33,17 +33,19 @@ steps:
 
   # The files, still as the setup run left them, and the pull request's body.
   - id: files
-    builtin: onboarding.save
+    builtin: onboarding.save@2
     with:
       run: "{{run}}"
     capture: save
 
-  # The files go onto the branch, and nothing else.
+  # The files go onto the branch, and nothing else: one that an earlier save
+  # left is refused when it holds any other change.
   - id: branch
-    builtin: deliver.branch
+    builtin: deliver.branch@2
     with:
       branch: "{{save.branch}}"
       carry: "{{save.carry}}"
+      only: "{{save.files}}"
 
   # Only the secret scan runs, and deliver.commit requires it to have passed
   # on the tree it commits (D13): the commit holds only the documents the
@@ -54,19 +56,27 @@ steps:
     with:
       documents: "true"
 
+  # The tree it commits, or the commit it keeps on a resume, holds the files
+  # still pending, and nothing but the setup run's files at their recorded
+  # versions.
   - id: commit
-    builtin: deliver.commit
+    builtin: deliver.commit@2
     with:
       subject: "{{save.subject}}"
       documents: "true"
+      carry: "{{save.carry}}"
+      only: "{{save.files}}"
 
   - id: push
     builtin: deliver.push
 
+  # It shows only what the commit holds, as origin/<base> is now.
   - id: pr
-    builtin: deliver.pr
+    builtin: deliver.pr@2
     with:
       title: "{{save.title}}"
+      carry: "{{save.carry}}"
+      only: "{{save.files}}"
     capture: opened
 
   # The setup run's next action leads to the pull request until it is

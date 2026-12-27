@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/steps"
@@ -105,8 +106,15 @@ func roleTools(runDir, roles string) ([]string, error) {
 //
 // A problem parks the run as blocked, naming each problem and its fix, so a
 // resume checks again. A warning refuses nothing.
+//
+// An edit run works under its worktree's claim. When another run fixes the
+// problem in that worktree (Problem.OtherRun), the blocked run, which has
+// edited nothing yet, releases the claim so that run can take it (#242). So
+// an edit run's preflight takes the claim first, each time it runs: one
+// another run holds by then blocks it, naming that run.
 func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 	return func(ctx context.Context, in steps.Input) (steps.Result, error) {
+		lent := ""
 		var ids []string
 		add := func(id string) {
 			if id != "" && !slices.Contains(ids, id) {
@@ -125,8 +133,16 @@ func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 		}
 		switch in.With["class"] {
 		case ClassEdit:
-			add("worktree.clean")
+			if res, err := claim.TakeFor(ctx, in); err != nil || res.Outcome.Status != steps.StatusOK {
+				return res, err
+			}
+			if lent, err = claim.LentBy(in); err != nil {
+				return steps.Result{}, err
+			}
+			// Before worktree.clean, whose fix may be to start save-contracts,
+			// which needs the sandbox too.
 			add(SandboxCheck)
+			add("worktree.clean")
 		case ClassReadOnly:
 		default:
 			return steps.Result{}, fmt.Errorf("with.class must be %s or %s, not %q", ClassEdit, ClassReadOnly, in.With["class"])
@@ -136,9 +152,19 @@ func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 			return steps.Result{}, err
 		}
 		e.Dir, e.Worktree, e.RunDir, e.Issue = in.WorkingDir, in.ProjectRoot, in.RunDir, in.With["issue"]
+		e.Lent = lent
 		results, err := r.Run(ctx, e, ids)
 		if err != nil {
 			return steps.Result{}, err
+		}
+		// The save another run is to do needs gh, which this run may not: its
+		// fix comes before the step that starts the save.
+		if in.With["class"] == ClassEdit && fixedByOther(results) && !slices.Contains(ids, GHAuthCheck) {
+			gh, err := r.Run(ctx, e, []string{GHAuthCheck})
+			if err != nil {
+				return steps.Result{}, err
+			}
+			results = append(gh, results...)
 		}
 		rep := newReport(results)
 		res := steps.Result{
@@ -161,7 +187,19 @@ func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 				}
 			}
 			res.Outcome = steps.Blocked(strings.Join(reasons, "; "), strings.Join(fixes, "; "))
+			if fixedByOther(results) && in.With["class"] == ClassEdit {
+				if _, err := claim.ReleaseFor(in); err != nil {
+					return steps.Result{}, err
+				}
+			}
 		}
 		return res, nil
 	}
+}
+
+// fixedByOther reports whether another run fixes one of the problems found.
+func fixedByOther(results []Result) bool {
+	return slices.ContainsFunc(results, func(c Result) bool {
+		return slices.ContainsFunc(c.Problems, func(p Problem) bool { return p.OtherRun })
+	})
 }

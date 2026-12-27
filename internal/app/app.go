@@ -228,7 +228,12 @@ func run(args []string, stdout, stderr io.Writer, e env) int {
 		e.content = prodcaptain.Content
 	}
 	a := &app{out: stdout, errOut: stderr, env: e}
-	result, err := a.dispatch(args)
+	return a.finish(a.dispatch(args))
+}
+
+// finish prints a command's result, or its error with the next action when
+// there is one, and returns the process exit code.
+func (a *app) finish(result any, err error) int {
 	var fe *Error
 	if err != nil && !errors.As(err, &fe) {
 		fe = &Error{Kind: KindInternal, Message: err.Error()}
@@ -238,14 +243,17 @@ func run(args []string, stdout, stderr io.Writer, e env) int {
 		if fe == nil {
 			doc.Result = result
 		}
-		enc := json.NewEncoder(stdout)
+		enc := json.NewEncoder(a.out)
 		enc.SetEscapeHTML(false)
 		if err := enc.Encode(doc); err != nil {
-			fmt.Fprintln(stderr, "prodcaptain:", err)
+			fmt.Fprintln(a.errOut, "prodcaptain:", err)
 			return 1
 		}
 	} else if fe != nil {
-		fmt.Fprintf(stderr, "prodcaptain: %s (%s)\n", fe.Message, fe.Kind)
+		fmt.Fprintf(a.errOut, "prodcaptain: %s (%s)\n", fe.Message, fe.Kind)
+		if fe.Next != "" && !strings.Contains(fe.Message, fe.Next) {
+			fmt.Fprintf(a.errOut, "  next: %s\n", fe.Next)
+		}
 	}
 	switch {
 	case fe == nil:

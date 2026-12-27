@@ -747,3 +747,69 @@ func TestInvalidSettings(t *testing.T) {
 		t.Errorf("the file is now %q (%v); want it unchanged", data, err)
 	}
 }
+
+// ImportFor takes a profile in either format for another checkout: its
+// worktree is replaced, and one in format 1 is kept as it is otherwise, its
+// checks' network included. CheckFor gives the same ID, or fault, without a
+// checkout and without writing.
+func TestImportForTakesEitherFormat(t *testing.T) {
+	t.Parallel()
+	const format1 = `{"version": 1, "id": "sample", "worktree": "/nowhere", "lifecycle": "active", "context": {"docs": []},
+		"github": {"repo": "owner/repo", "base_branch": "main"}, "budgets": {"remediation": 4},
+		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60},
+			{"id": "test", "command": "make test", "required": true, "timeout_s": 60, "network": true}]}`
+	for name, tc := range map[string]struct {
+		data    []byte
+		changes int
+		network []bool
+	}{
+		"ProdCaptain's":      {[]byte(format1), 0, []bool{true, true}},
+		"Old Factory's": {bfProfile("/nowhere", `, "remediation_budget": 4`), 2, []bool{true, false}},
+	} {
+		home, worktree := t.TempDir(), checkout(t)
+		if id, err := CheckFor(tc.data, "/not/yet", []string{"deps"}); err != nil || id != "sample" {
+			t.Errorf("%s: CheckFor = %q, %v; want sample", name, id, err)
+		}
+		r, err := ImportFor(home, tc.data, worktree, []string{"deps"})
+		if err != nil || len(r.Changes) != tc.changes {
+			t.Errorf("%s: ImportFor = %+v, %v; want %d changes", name, r, err, tc.changes)
+			continue
+		}
+		p, err := Load(home, "sample")
+		if err != nil || p.Worktree != worktree {
+			t.Errorf("%s: imported %+v, %v; want the worktree %s", name, p, err, worktree)
+			continue
+		}
+		var doc struct {
+			Budgets map[string]int `json:"budgets"`
+			Checks  []struct {
+				Network bool `json:"network"`
+			} `json:"checks"`
+		}
+		if err := json.Unmarshal(p.Doc, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc.Budgets["remediation"] != 4 || len(doc.Checks) != 2 || doc.Checks[0].Network != tc.network[0] || doc.Checks[1].Network != tc.network[1] {
+			t.Errorf("%s: imported %+v; want the budget 4 and network %v", name, doc, tc.network)
+		}
+	}
+	for name, tc := range map[string]struct{ data, path string }{
+		"another version": {strings.Replace(format1, `"version": 1`, `"version": 2`, 1), "$.version"},
+		"network, not a boolean, on a check the caller names": {strings.Replace(format1, `"timeout_s": 60}`, `"timeout_s": 60, "network": "yes"}`, 1), "$.checks[0].network"},
+		"unknown key": {strings.Replace(format1, `"lifecycle"`, `"colour": "red", "lifecycle"`, 1), "$.colour"},
+		// The worktree is replaced, but only once the profile is valid as written.
+		"a worktree that is no path":                          {strings.Replace(format1, `"/nowhere"`, `42`, 1), "$.worktree"},
+		"no worktree":                                         {strings.Replace(format1, `"worktree": "/nowhere", `, ``, 1), "$.worktree"},
+		"Old Factory's, with no worktree":                {strings.Replace(string(bfProfile("/nowhere", "")), `"worktree": "/nowhere",`, ``, 1), "$.worktree"},
+		"Old Factory's, with a worktree that is no path": {strings.Replace(string(bfProfile("/nowhere", "")), `"/nowhere"`, `42`, 1), "$.worktree"},
+	} {
+		home := t.TempDir()
+		_, err := CheckFor([]byte(tc.data), "/not/yet", []string{"deps"})
+		wantFault(t, err, tc.path)
+		_, err = ImportFor(home, []byte(tc.data), checkout(t), []string{"deps"})
+		wantFault(t, err, tc.path)
+		if files, _ := filepath.Glob(filepath.Join(home, "*", "*")); len(files) > 0 {
+			t.Errorf("%s: the refused import wrote %v", name, files)
+		}
+	}
+}

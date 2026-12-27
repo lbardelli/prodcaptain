@@ -5,12 +5,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/ghx/ghtest"
@@ -37,6 +39,29 @@ for a in "$@"; do
   if [ "$a" = fetch ]; then exec `+quote(filepath.Join(bin, "git-recorded"))+` -c `+quote("url."+d.remote+".insteadOf=https://github.com/o/r.git")+` "$@"; fi
 done
 exec `+quote(filepath.Join(bin, "git-recorded"))+` "$@"
+`, 0o755)
+	// gh pr view answers deliver.pr@2's read-back as GitHub does: a save's
+	// pull request shows origin's branch, against main as origin has it.
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(bin, "gh"), filepath.Join(bin, "gh-recorded")); err != nil {
+		t.Fatal(err)
+	}
+	origin := quote(realGit) + " --git-dir=" + quote(d.remote)
+	write(t, filepath.Join(bin, "gh"), `#!/bin/sh
+if [ "$1 $2" = "pr view" ]; then
+  case "$*" in
+  *baseRefOid*)
+    `+quote(filepath.Join(bin, "gh-recorded"))+` "$@" > /dev/null
+    branch=$(`+origin+` for-each-ref --count=1 --format='%(refname)' 'refs/heads/docs/contracts-*')
+    printf '{"headRefOid": "%s", "baseRefName": "main", "baseRefOid": "%s", "isCrossRepository": false}\n' \
+      "$(`+origin+` rev-parse "$branch")" "$(`+origin+` rev-parse refs/heads/main)"
+    exit 0 ;;
+  esac
+fi
+exec `+quote(filepath.Join(bin, "gh-recorded"))+` "$@"
 `, 0o755)
 	d.git(t, "remote", "set-url", "origin", "https://github.com/o/r.git")
 	d.git(t, "remote", "set-head", "origin", "main")
@@ -671,8 +696,9 @@ func TestOnboardingHandoffApprovesCitedContracts(t *testing.T) {
 // names them as the run's, offering to save them, never to remove them.
 // Saving them, with one more uncommitted file, blocks on that file alone;
 // without it, the pull request holds exactly the run's files and their
-// approval stays. Once it is merged and the checkout is up to date, Develop
-// issue is first again and starts without blocking.
+// approval stays. The blocked run is never abandoned: the save takes the
+// worktree while it waits, it can't resume beside the save, and once the pull
+// request is merged and the checkout is up to date, it goes on (#242).
 func TestOnboardingWithNoADRSavesItsContracts(t *testing.T) {
 	t.Parallel()
 	d := newOnboarding(t)
@@ -750,7 +776,10 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 	if next := dev.Park.Next; strings.Contains(next, "stash") || !strings.Contains(dev.Park.Reason, "docs/brief.md") {
 		t.Errorf("the block says %q, %q; want the run's files named, and no stash", dev.Park.Reason, next)
 	}
-	d.prodcaptain(t, "abandon", dev.ID)
+	// It stays blocked, and lets go of the worktree, so the save its next
+	// action names can take it (#242).
+	blocked := dev
+	t.Cleanup(func() { d.prodcaptain(t, "stop", blocked.ID) })
 	// An onboarding of an older build recorded no files: the approved
 	// contracts among them are still named as such, never to be removed.
 	recorded := filepath.Join(r.Dir, onboarding.Dir, onboarding.FilesFile)
@@ -764,19 +793,92 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 	if err := os.Rename(recorded+".away", recorded); err != nil {
 		t.Fatal(err)
 	}
+	// One approved contract the record doesn't hold, the save offered for
+	// the others: a commit of it on main would keep the checkout from coming
+	// up to date once the save is merged.
+	whole, err := os.ReadFile(recorded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec onboarding.Files
+	if err := json.Unmarshal(whole, &rec); err != nil {
+		t.Fatal(err)
+	}
+	rec.Files = slices.DeleteFunc(rec.Files, func(f onboarding.File) bool { return f.Path == "docs/roadmap.md" })
+	part, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, recorded, string(part), 0o600)
+	dev = d.result(t, "run", "develop-issue", "issue=9", "--wait")
+	want(t, dev, string(model.ParkBlocked), "preflight", "docs/roadmap.md are approved contract documents, not committed yet",
+		"commit docs/roadmap.md as approved, unchanged, on a branch of their own, never on main, open a pull request with them, and come back here with `git switch -`")
+	d.prodcaptain(t, "abandon", dev.ID)
+	write(t, recorded, string(whole), 0o600)
 
 	// Saving, with another uncommitted file: that file blocks it, and is
 	// never added. Delivery reaches origin itself, as the bare repository
 	// gh says o/r is, as in the journey builder's docs pull request.
 	d.git(t, "remote", "set-url", "origin", d.remote)
 	write(t, filepath.Join(d.worktree, "notes.txt"), "mine\n", 0o644)
+	// One of the run's files edited too: the blocked run's next action puts
+	// back that file and clears the other change before the save, which
+	// refuses both.
+	brief := filepath.Join(d.worktree, "docs", "brief.md")
+	was, err := os.ReadFile(brief)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, brief, "edited\n", 0o644)
+	blocked = d.result(t, "resume", blocked.ID, "--wait")
+	want(t, blocked, string(model.ParkBlocked), "preflight", "left uncommitted too, changed since it wrote them", "save-contracts run="+r.ID)
+	next := blocked.Park.Next
+	if back, other, saving := strings.Index(next, "put back run "+r.ID+"'s version of docs/brief.md"), strings.Index(next, "the other changes, notes.txt"), strings.Index(next, "Save the contracts"); back < 0 || other < back || saving < other {
+		t.Errorf("the block's next action is %q; want the edited file put back, then notes.txt cleared, then the save", next)
+	}
+	// A commit of it on main would keep the checkout from coming up to date
+	// once the save is merged.
+	if !strings.Contains(next, "notes.txt, on a branch of their own, never on main") {
+		t.Errorf("the block's next action is %q; want notes.txt committed on a branch of its own, if at all", next)
+	}
+	write(t, brief, string(was), 0o644)
 	s := d.result(t, "run", "save-contracts", "run="+r.ID, "--wait")
 	t.Cleanup(func() { d.prodcaptain(t, "stop", s.ID) })
-	want(t, s, runs.Failed, "branch", "notes.txt", "prodcaptain resume "+s.ID)
+	want(t, s, runs.Failed, "branch", "notes.txt", "commit them on a branch of their own, never on main")
+	// The save holds the worktree until it ends: the blocked run, resumed
+	// meanwhile, is refused, naming it.
+	blocked = d.result(t, "resume", blocked.ID, "--wait")
+	want(t, blocked, string(model.ParkBlocked), "preflight", "is claimed by run "+s.ID, "wait for run "+s.ID+" to end")
 	if err := os.Remove(filepath.Join(d.worktree, "notes.txt")); err != nil {
 		t.Fatal(err)
 	}
+	// A branch of its name that holds any other change is refused: the pull
+	// request holds exactly the run's files.
+	other := filepath.Join(t.TempDir(), "other")
+	d.git(t, "worktree", "add", "-q", "-b", "docs/contracts-"+r.ID, other, "origin/main")
+	write(t, filepath.Join(other, "mine.txt"), "mine\n", 0o644)
+	gittest.Git(t, other, "add", "mine.txt")
+	gittest.Git(t, other, "commit", "-q", "-m", "mine")
+	d.git(t, "worktree", "remove", other)
 	s = d.result(t, "resume", s.ID, "--wait")
+	want(t, s, runs.Failed, "branch", "which the pull request would hold too: mine.txt", "git branch -D docs/contracts-"+r.ID)
+	d.git(t, "branch", "-q", "-D", "docs/contracts-"+r.ID)
+	// One of the files edited after onboarding.save checked them: the tree to
+	// commit is checked against the record too, and the save refused. Its
+	// next action puts the file back and starts the save again.
+	write(t, brief, "edited after the check\n", 0o644)
+	s = d.result(t, "resume", s.ID, "--wait")
+	want(t, s, runs.Failed, "commit", "docs/brief.md changed since", "prodcaptain rerun "+s.ID)
+	_, command, _ := strings.Cut(s.Next, "with `")
+	command, _, _ = strings.Cut(command, "`")
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Dir = d.worktree
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s, of the next action %q: %v\n%s", command, s.Next, err, out)
+	}
+	d.prodcaptain(t, "abandon", s.ID)
+	s = d.result(t, "rerun", s.ID, "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", s.ID) })
 	want(t, s, runs.Completed, "", "", "")
 	head := strings.TrimSpace(d.git(t, "rev-parse", "HEAD"))
 	files := strings.Fields(d.git(t, "diff", "--name-only", "origin/main", head))
@@ -809,7 +911,8 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 		}
 	}
 
-	// Merged, and the checkout up to date: Develop issue is first, and starts.
+	// Merged, and the checkout up to date: Develop issue is first, and the run
+	// blocked since before the save goes on, holding the worktree again.
 	gittest.Git(t, d.remote, "update-ref", "refs/heads/main", head)
 	d.git(t, "fetch", "-q", "origin")
 	d.git(t, "switch", "-q", "main")
@@ -818,10 +921,16 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 		!strings.Contains(status, "next: Develop issue #9") {
 		t.Errorf("prodcaptain status after the merge:\n%s\nwant Develop issue #9 first, waiting for nothing", status)
 	}
-	dev = d.result(t, "run", "develop-issue", "issue=9", "--wait")
-	t.Cleanup(func() { d.prodcaptain(t, "stop", dev.ID) })
-	if dev.Status == string(model.ParkBlocked) && slices.Contains([]string{"claim", "preflight", "pins", "issue", "contract"}, dev.Step) {
-		t.Errorf("Develop issue blocked at %s: %s; want it to start", dev.Step, dev.Park.Reason)
+	blocked = d.result(t, "resume", blocked.ID, "--wait")
+	if slices.Contains([]string{"claim", "preflight", "pins", "issue", "contract"}, blocked.Step) {
+		why := blocked.Reason
+		if blocked.Park != nil {
+			why = blocked.Park.Reason
+		}
+		t.Errorf("the blocked Develop issue is %s at %s (%s); want it past its preflight and contract check", blocked.Status, blocked.Step, why)
+	}
+	if owner, err := claim.Holder(filepath.Join(d.worktree, ".git")); err != nil || owner.RunID != blocked.ID {
+		t.Errorf("the worktree's claim: %+v, %v; want the resumed run %s to hold it", owner, err, blocked.ID)
 	}
 }
 

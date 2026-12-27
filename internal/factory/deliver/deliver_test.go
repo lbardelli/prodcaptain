@@ -2,6 +2,7 @@ package deliver
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -21,6 +23,7 @@ import (
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/ghx/ghtest"
+	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
@@ -261,6 +264,705 @@ func TestBranchCarriesNamedFiles(t *testing.T) {
 	if got := git(t, f.worktree, "status", "--porcelain", "--untracked-files=all"); got != "?? docs/journeys.json\n?? docs/journeys.md" {
 		t.Errorf("status %q; want both documents carried, uncommitted", got)
 	}
+}
+
+// The files a branch carries, when git would refuse the switch, the commit
+// would refuse the index, or the pull request would hold more than them: the
+// step refuses, SaveBlock says so beforehand, and following the steps both
+// give, exactly as they are written, clears it. The file is on main in a
+// version of its own, and so is a listed one with no change here, which stops
+// nothing.
+func TestBranchOverACarriedFile(t *testing.T) {
+	t.Parallel()
+	const branch = "docs/contracts-run-1"
+	for name, tt := range map[string]struct {
+		// before changes the repository, once main is a commit ahead of the
+		// checkout; ahead tells that the checkout is brought up to it first.
+		before func(t *testing.T, w string)
+		ahead  bool
+		// tracked puts the file, and docs/gone.md, which the run deleted, in
+		// the checkout's commit too, in versions main changed since.
+		tracked bool
+		// folder carries docs/old/new.md, a new file in a folder whose one
+		// tracked file main removed since.
+		folder bool
+		reason string
+		result string // of the step at last; "" is created
+	}{
+		"main has another version, and a third is staged": {reason: "would overwrite uncommitted files that differ there: docs/brief.md",
+			before: func(t *testing.T, w string) {
+				writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Staged\n")
+				git(t, w, "add", "docs/brief.md")
+			}},
+		"main has other versions of a tracked file and a deleted one, and pull rebases": {tracked: true,
+			reason: "would overwrite uncommitted files that differ there: docs/brief.md, docs/gone.md",
+			before: func(t *testing.T, w string) { git(t, w, "config", "pull.rebase", "true") }},
+		"a tracked file, which main has another version of, is staged": {tracked: true,
+			reason: "would overwrite uncommitted files that differ there: docs/brief.md, docs/gone.md",
+			before: func(t *testing.T, w string) {
+				writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Staged\n")
+				git(t, w, "add", "docs/brief.md")
+			}},
+		"main removed the folder of a new file": {folder: true,
+			reason: "would overwrite uncommitted files that differ there: docs/brief.md"},
+		"a version is staged, and nothing stops the switch": {reason: "the index holds changes staged for docs/brief.md", ahead: true,
+			before: func(t *testing.T, w string) {
+				writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Staged\n")
+				git(t, w, "add", "docs/brief.md")
+			}},
+		"a version is staged, and the branch can be reused": {reason: "the index holds changes staged for docs/brief.md", ahead: true, result: "reused",
+			before: func(t *testing.T, w string) {
+				git(t, w, "branch", branch)
+				writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Staged\n")
+				git(t, w, "add", "docs/brief.md")
+			}},
+		"main has another version, and another checkout is on it": {reason: "would overwrite uncommitted files that differ there: docs/brief.md",
+			before: func(t *testing.T, w string) {
+				git(t, w, "switch", "-q", "--detach")
+				git(t, w, "worktree", "add", "-q", filepath.Join(t.TempDir(), "other"), "main")
+			}},
+		"another checkout is on the branch": {reason: "is on the branch " + branch, ahead: true, result: "reused",
+			before: func(t *testing.T, w string) {
+				git(t, w, "worktree", "add", "-q", "-b", branch, filepath.Join(t.TempDir(), "an other"))
+			}},
+		"another checkout is on the branch, which holds another change": {reason: "holds other changes", ahead: true,
+			before: func(t *testing.T, w string) {
+				commitOn(t, w, branch, "notes.txt", "mine\n")
+				git(t, w, "worktree", "add", "-q", filepath.Join(t.TempDir(), "other"), branch)
+			}},
+		"a checkout that is gone was on the branch": {reason: "is on the branch " + branch, ahead: true, result: "reused",
+			before: func(t *testing.T, w string) {
+				other := filepath.Join(t.TempDir(), "other")
+				git(t, w, "worktree", "add", "-q", "-b", branch, other)
+				if err := os.RemoveAll(other); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		"the branch holds another version of a file with no change here": {reason: "or other versions of the files, which the pull request would hold too: docs/clean.md", ahead: true,
+			before: func(t *testing.T, w string) { commitOn(t, w, branch, "docs/clean.md", "unapproved\n") }},
+		"the branch holds another change, the checkout is on it, and a version is staged": {reason: "holds other changes", ahead: true,
+			before: func(t *testing.T, w string) {
+				commitOn(t, w, branch, "notes.txt", "mine\n")
+				git(t, w, "switch", "-q", branch)
+				writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Staged\n")
+				git(t, w, "add", "docs/brief.md")
+			}},
+		"main has another version": {reason: "off origin/main would overwrite uncommitted files that differ there: docs/brief.md"},
+		"the branch is behind main": {reason: "doesn't descend from origin/main",
+			before: func(t *testing.T, w string) { git(t, w, "branch", "--no-track", branch, "HEAD") }},
+		"the branch is behind main, and the checkout on it": {reason: "doesn't descend from origin/main",
+			before: func(t *testing.T, w string) { git(t, w, "switch", "-q", "-c", branch) }},
+		"the branch is behind origin's": {reason: "has commits the local branch", ahead: true,
+			before: func(t *testing.T, w string) {
+				later := git(t, w, "commit-tree", "-p", "HEAD", "-m", "later", "HEAD^{tree}")
+				git(t, w, "push", "-q", "origin", later+":refs/heads/"+branch)
+				git(t, w, "fetch", "-q", "origin")
+				git(t, w, "branch", "--no-track", branch, "HEAD")
+			}},
+		"the branch has the run's version, and the checkout doesn't": {reason: "the switch to the branch " + branch + " would overwrite uncommitted files that differ there: docs/brief.md", ahead: true,
+			before: func(t *testing.T, w string) { commitOn(t, w, branch, "docs/brief.md", "# Ours\n") }},
+		"the branch has another version": {reason: "which the pull request would hold too: docs/brief.md", ahead: true,
+			before: func(t *testing.T, w string) { commitOn(t, w, branch, "docs/brief.md", "# Earlier\n") }},
+		"the branch holds another change": {reason: "the branch " + branch + " holds other changes, or other versions of the files, which the pull request would hold too: notes.txt", ahead: true,
+			before: func(t *testing.T, w string) { commitOn(t, w, branch, "notes.txt", "mine\n") }},
+		"the branch holds another change, and the checkout is on it": {reason: "which the pull request would hold too: notes.txt", ahead: true,
+			before: func(t *testing.T, w string) {
+				commitOn(t, w, branch, "notes.txt", "mine\n")
+				git(t, w, "switch", "-q", branch)
+			}},
+		"the branch holds another change, on origin only": {reason: "which the pull request would hold too: notes.txt", ahead: true,
+			before: func(t *testing.T, w string) {
+				commitOn(t, w, branch, "notes.txt", "mine\n")
+				git(t, w, "push", "-q", "origin", branch)
+				git(t, w, "branch", "-q", "-D", branch)
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t)
+			w, file, gone := f.worktree, filepath.Join(f.worktree, "docs", "brief.md"), filepath.Join(f.worktree, "docs", "gone.md")
+			if tt.tracked {
+				writeFile(t, file, "# Base\n")
+				writeFile(t, gone, "base\n")
+			}
+			if tt.folder {
+				writeFile(t, filepath.Join(w, "docs", "old", "keep.md"), "keep\n")
+			}
+			writeFile(t, filepath.Join(w, "docs", "clean.md"), "old\n")
+			git(t, w, "add", "docs")
+			git(t, w, "commit", "-q", "-m", "clean")
+			if tt.folder {
+				git(t, w, "rm", "-q", "docs/old/keep.md")
+			}
+			writeFile(t, filepath.Join(w, "docs", "clean.md"), "new\n")
+			writeFile(t, file, "# Theirs\n")
+			if tt.tracked {
+				writeFile(t, gone, "theirs\n")
+			}
+			git(t, w, "add", "docs")
+			git(t, w, "commit", "-q", "-m", "theirs")
+			git(t, w, "push", "-q", "origin", "main")
+			git(t, w, "branch", "--unset-upstream", "main")
+			if !tt.ahead {
+				git(t, w, "reset", "-q", "--hard", "HEAD^")
+			}
+			if tt.before != nil {
+				tt.before(t, w)
+			}
+			writeFile(t, file, "# Ours\n")
+			carry, want := []string{"docs/brief.md", "docs/clean.md"}, "M docs/brief.md"
+			// What the setup run recorded: one path holds a comma, and the part
+			// after it names no file of the run.
+			only := map[string]string{"docs/brief.md": git(t, w, "hash-object", "-w", "docs/brief.md"), "docs/spec,notes.txt": "",
+				"docs/clean.md": git(t, w, "rev-parse", "refs/remotes/origin/main:docs/clean.md")}
+			if tt.tracked {
+				if err := os.Remove(gone); err != nil {
+					t.Fatal(err)
+				}
+				carry, only["docs/gone.md"], want = append(carry, "docs/gone.md"), "", want+"\n D docs/gone.md"
+			}
+			if tt.folder {
+				writeFile(t, filepath.Join(w, "docs", "old", "new.md"), "# New\n")
+				carry, only["docs/old/new.md"], want = append(carry, "docs/old/new.md"), git(t, w, "hash-object", "-w", "docs/old/new.md"), want+"\n?? docs/old/"
+			}
+			recorded, err := json.Marshal(only)
+			if err != nil {
+				t.Fatal(err)
+			}
+			listed, err := json.Marshal(carry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			block := func() *Block {
+				t.Helper()
+				b, err := SaveBlock(context.Background(), gitx.Repo{Dir: w, Env: gittest.Env(os.Environ())}, branch, "main", carry, nil, only)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return b
+			}
+			in := f.input("branch", "branch", branch, "carry", string(listed), "only", string(recorded))
+			b := block()
+			if b == nil || !strings.Contains(b.Reason, tt.reason) {
+				t.Fatalf("SaveBlock: %+v; want %q", b, tt.reason)
+			}
+			f.refused(t, Branch2Name, in, tt.reason)
+
+			// Each step's commands, exactly as they are written, with git's
+			// gc removing every object no ref names after each one, as the
+			// fetch of a pull can start it once they are old enough.
+			for _, step := range b.Steps {
+				for i, command := range strings.Split(step, "`") {
+					if i%2 == 0 || strings.Contains(command, "<path>") {
+						continue
+					}
+					cmd := exec.Command("/bin/sh", "-c", command)
+					cmd.Dir, cmd.Env = w, gittest.Env(os.Environ())
+					if out, err := cmd.CombinedOutput(); err != nil {
+						t.Fatalf("%s, of the steps %q: %v\n%s", command, b.Steps, err, out)
+					}
+					git(t, w, "gc", "--quiet", "--prune=now")
+				}
+			}
+			if b := block(); b != nil {
+				t.Errorf("SaveBlock once its steps were followed: %+v; want none", b)
+			}
+			if kept := git(t, w, "for-each-ref", "refs/prodcaptain/"); kept != "" {
+				t.Errorf("refs once the steps were followed: %q; want none left", kept)
+			}
+			f.ok(t, Branch2Name, in, cmp.Or(tt.result, "created"))
+			if got := strings.TrimSpace(git(t, w, "status", "--porcelain")); got != want {
+				t.Errorf("status %q; want %q, the run's files carried over main's", got, want)
+			}
+			if got, err := os.ReadFile(file); err != nil || string(got) != "# Ours\n" {
+				t.Errorf("docs/brief.md: %q, %v; want the run's version", got, err)
+			}
+			// deliver.commit takes the worktree's files, and refuses an index
+			// that holds neither them nor HEAD.
+			if staged := git(t, w, "diff", "--cached", "--name-only"); staged != "" {
+				t.Errorf("staged once the steps were followed: %q; want nothing", staged)
+			}
+		})
+	}
+}
+
+// A carried file can't go under a file main now holds where its folder must
+// be: the steps say so first, naming that file, whether or not another file
+// makes the checkout come up to date, and deliver.branch@2 refuses too.
+func TestBranchUnderAFileOfMain(t *testing.T) {
+	t.Parallel()
+	for name, carry := range map[string][]string{
+		"the new file alone":       {"docs/old/new.md"},
+		"with a file to set aside": {"docs/brief.md", "docs/old/new.md"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t)
+			w := f.worktree
+			writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Base\n")
+			writeFile(t, filepath.Join(w, "docs", "old", "keep.md"), "keep\n")
+			git(t, w, "add", "docs")
+			git(t, w, "commit", "-q", "-m", "base")
+			git(t, w, "rm", "-q", "docs/old/keep.md")
+			writeFile(t, filepath.Join(w, "docs", "old"), "now a file\n")
+			writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Theirs\n")
+			git(t, w, "add", "docs")
+			git(t, w, "commit", "-q", "-m", "theirs")
+			git(t, w, "push", "-q", "origin", "main")
+			git(t, w, "reset", "-q", "--hard", "HEAD^")
+			if len(carry) > 1 {
+				writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Ours\n")
+			}
+			writeFile(t, filepath.Join(w, "docs", "old", "new.md"), "# New\n")
+			b, err := SaveBlock(context.Background(), gitx.Repo{Dir: w, Env: gittest.Env(os.Environ())}, "docs/contracts-run-1", "main", carry, nil, nil)
+			if err != nil || b == nil || len(b.Steps) != len(carry) || !strings.HasPrefix(b.Steps[0], "move docs/old on main") {
+				t.Fatalf("SaveBlock: %+v, %v; want the file main holds at docs/old moved first", b, err)
+			}
+			if len(carry) > 1 && !strings.HasPrefix(b.Steps[1], "set docs/brief.md, docs/old/new.md aside") {
+				t.Errorf("SaveBlock: %+v; want the files set aside once docs/old is moved", b)
+			}
+			listed, _ := json.Marshal(carry)
+			f.refused(t, Branch2Name, f.input("branch", "branch", "docs/contracts-run-1", "carry", string(listed)), map[int]string{1: "docs/old", 2: "docs/brief.md"}[len(carry)])
+		})
+	}
+}
+
+// deliver.commit@2 commits only the save's pending files of the setup run's
+// record, each at its recorded version, and nothing else, whatever changed
+// after the branch: not even a file of the record the save didn't list. Each
+// refusal's next action, followed, and the checks run again, as a rerun does,
+// lets the commit through. deliver.pr@2 then shows only that, as origin/main
+// is when it runs.
+func TestCommitHoldsTheRecord(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	w := f.worktree
+	// main moved on once: the branch is made from there.
+	writeFile(t, filepath.Join(w, "theirs.md"), "theirs\n")
+	git(t, w, "add", "theirs.md")
+	git(t, w, "commit", "-q", "-m", "theirs")
+	git(t, w, "push", "-q", "origin", "main")
+	writeFile(t, filepath.Join(w, "docs", "a.md"), "# A\n")
+	writeFile(t, filepath.Join(w, "docs", "b.md"), "# B\n")
+	writeFile(t, filepath.Join(w, "docs", "c.md"), "# C\n")
+	only := map[string]string{"docs/a.md": git(t, w, "hash-object", "-w", "docs/a.md"), "docs/b.md": git(t, w, "hash-object", "-w", "docs/b.md"),
+		"docs/c.md": git(t, w, "hash-object", "-w", "docs/c.md")}
+	if err := os.Remove(filepath.Join(w, "docs", "c.md")); err != nil { // saved before, or discarded
+		t.Fatal(err)
+	}
+	recorded, _ := json.Marshal(only)
+	carry := `["docs/a.md", "docs/b.md"]`
+	f.ok(t, Branch2Name, f.input("branch", "branch", "docs/contracts-run-1", "carry", carry, "only", string(recorded)), "created")
+	commit := f.input("commit", "subject", "docs: save", "carry", carry, "only", string(recorded))
+	for name, tt := range map[string]struct {
+		change func()
+		says   string
+		remove string // the file the operator takes out
+	}{
+		"a pending file is gone":                       {func() { _ = os.Remove(filepath.Join(w, "docs", "b.md")) }, "docs/b.md changed since", ""},
+		"a file is edited":                             {func() { writeFile(t, filepath.Join(w, "docs", "a.md"), "edited\n") }, "docs/a.md changed since", ""},
+		"another file is added":                        {func() { writeFile(t, filepath.Join(w, "docs", "x.md"), "mine\n") }, "would also hold docs/x.md", "x.md"},
+		"a recorded file the save didn't list is back": {func() { writeFile(t, filepath.Join(w, "docs", "c.md"), "# C\n") }, "would also hold docs/c.md", "c.md"},
+	} {
+		tt.change()
+		f.certify(t)
+		res := f.run(t, Commit2Name, commit)
+		if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, tt.says) || !strings.Contains(res.Outcome.Next, "prodcaptain rerun run-1") {
+			t.Fatalf("%s: %+v; want it refused, saying %q, and the save run again", name, res.Outcome, tt.says)
+		}
+		if _, command, ok := strings.Cut(res.Outcome.Next, "put back the setup run's version of "); ok {
+			_, command, _ = strings.Cut(command, " with `")
+			command, _, _ = strings.Cut(command, "`")
+			cmd := exec.Command("/bin/sh", "-c", command)
+			cmd.Dir, cmd.Env = w, gittest.Env(os.Environ())
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%s: %s: %v\n%s", name, command, err, out)
+			}
+		} else if err := os.Remove(filepath.Join(w, "docs", tt.remove)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.certify(t)
+	f.ok(t, Commit2Name, commit, "committed")
+	if got := git(t, w, "show", "--name-only", "--format=", "HEAD"); got != "docs/a.md\ndocs/b.md" {
+		t.Errorf("the commit holds %q; want the two recorded files", got)
+	}
+
+	// Origin's main moved back since the branch: the pull request would show
+	// theirs.md too, and is neither looked for nor opened, until main is back.
+	f.ok(t, PushName, f.input("push"), "pushed")
+	pr := f.input("pr", "title", "docs: save", "carry", carry, "only", string(recorded))
+	git(t, w, "push", "-q", "-f", "origin", "refs/remotes/origin/main^:refs/heads/main")
+	f.refused(t, PR2Name, pr, "would also hold theirs.md")
+	git(t, w, "push", "-q", "-f", "origin", "HEAD^:refs/heads/main")
+	// Another checkout moved origin's branch since the push: GitHub would
+	// show its commit, which nothing checked.
+	head := git(t, w, "rev-parse", "HEAD")
+	moved := git(t, w, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "theirs")
+	git(t, w, "push", "-q", "origin", moved+":refs/heads/docs/contracts-run-1")
+	f.refused(t, PR2Name, pr, "origin/docs/contracts-run-1 is at "+moved)
+	if n := f.count(t, "pr "); n != 0 {
+		t.Errorf("gh pr ran %d times; want never", n)
+	}
+	git(t, w, "push", "-q", "-f", "origin", "HEAD:refs/heads/docs/contracts-run-1")
+	// A pull request that shows another head isn't reused.
+	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: listedAt(3, "main", moved)})
+	f.refused(t, PR2Name, pr, "#3 shows")
+	// GitHub shows one, once made, against another commit of main: it isn't
+	// kept as the save's; nor is one reused that it shows from a fork.
+	base := git(t, w, "rev-parse", "HEAD^")
+	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: "[]"})
+	f.gh.Once(t, "pr create", ghtest.Reply{Stdout: "https://github.com/o/r/pull/12\n"})
+	f.gh.Once(t, "pr view 12", viewed(head, moved, false))
+	f.refused(t, PR2Name, pr, "#12 shows "+head+" against main at "+moved)
+	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: listedAt(12, "main", head)})
+	f.gh.Once(t, "pr view 12", viewed(head, base, true))
+	f.refused(t, PR2Name, pr, "#12 shows", "from another repository")
+	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: listedAt(12, "main", head)})
+	f.gh.Once(t, "pr view 12", viewed(head, base, false))
+	f.ok(t, PR2Name, pr, "reused")
+	// Origin's main gets an unrelated commit after the check, before the
+	// read-back: GitHub compares head with the same merge-base, so the pull
+	// request is kept, made or reused, and git fetches the commit it shows.
+	// gh, once it lists the pull requests, moves main as another merge would.
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	move, wrapper := filepath.Join(t.TempDir(), "move"), filepath.Join(t.TempDir(), "gh")
+	if err := os.WriteFile(wrapper, []byte(`#!/bin/sh
+if [ "$1 $2" = "pr list" ] && [ -f `+shellQuote(move)+` ]; then
+  `+shellQuote(realGit)+` --git-dir=`+shellQuote(f.remote)+` update-ref refs/heads/main "$(cat `+shellQuote(move)+`)" && rm -f `+shellQuote(move)+` || exit 1
+fi
+exec `+shellQuote(f.gh.Path)+` "$@"
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	moving := f
+	moving.d.Env = append(slices.Clone(f.d.Env), "PRODCAPTAIN_GH="+wrapper)
+	for _, path := range []struct{ list, result string }{{"[]", "created"}, {listedAt(12, "main", head), "reused"}} {
+		tip := git(t, f.remote, "rev-parse", "refs/heads/main")
+		unrelated := git(t, f.remote, "commit-tree", tip+"^{tree}", "-p", tip, "-m", "unrelated")
+		writeFile(t, move, unrelated)
+		f.gh.Once(t, "pr list", ghtest.Reply{Stdout: path.list})
+		if path.result == "created" {
+			f.gh.Once(t, "pr create", ghtest.Reply{Stdout: "https://github.com/o/r/pull/12\n"})
+		}
+		f.gh.Once(t, "pr view 12", viewed(head, unrelated, false))
+		moving.ok(t, PR2Name, pr, path.result)
+		if _, err := os.Stat(move); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s: main not moved: %v", path.result, err)
+		}
+	}
+	// GitHub hasn't seen main move since: the merge-base is still the same.
+	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: listedAt(12, "main", head)})
+	f.gh.Once(t, "pr view 12", viewed(head, base, false))
+	f.ok(t, PR2Name, pr, "reused")
+	// A commit origin doesn't have, even fetched again, isn't trusted.
+	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: listedAt(12, "main", head)})
+	f.gh.Once(t, "pr view 12", viewed(head, strings.Repeat("e", 40), false))
+	f.refused(t, PR2Name, pr, "#12 shows "+head+" against main at "+strings.Repeat("e", 40))
+}
+
+// viewed is gh pr view's answer for deliver.pr@2's read-back.
+func viewed(head, base string, fork bool) ghtest.Reply {
+	return ghtest.Reply{Stdout: fmt.Sprintf(`{"headRefOid": %q, "baseRefName": "main", "baseRefOid": %q, "isCrossRepository": %t}`, head, base, fork)}
+}
+
+// deliver.pr@2 refuses after the save's commit: its next action, followed,
+// leaves the files for the save, run again, which opens the pull request.
+func TestPRRefusalRedoesTheSave(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	w := f.worktree
+	writeFile(t, filepath.Join(w, "docs", "a.md"), "# A\n")
+	recorded, _ := json.Marshal(map[string]string{"docs/a.md": git(t, w, "hash-object", "-w", "docs/a.md")})
+	save := func(f fixture) map[string]string {
+		t.Helper()
+		with := []string{"carry", `["docs/a.md"]`, "only", string(recorded)}
+		if res := f.run(t, Branch2Name, f.input("branch", append([]string{"branch", "docs/contracts-run-1"}, with...)...)); res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("branch: %+v", res.Outcome)
+		}
+		f.certify(t)
+		f.ok(t, Commit2Name, f.input("commit", append([]string{"subject", "docs: save"}, with...)...), "committed")
+		f.ok(t, PushName, f.input("push"), "pushed")
+		return map[string]string{"head": git(t, w, "rev-parse", "HEAD"), "base": git(t, w, "rev-parse", "refs/remotes/origin/main")}
+	}
+	save(f)
+	moved := git(t, w, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "theirs")
+	git(t, w, "push", "-q", "origin", moved+":refs/heads/docs/contracts-run-1")
+	res := f.run(t, PR2Name, f.input("pr", "title", "docs: save", "carry", `["docs/a.md"]`, "only", string(recorded)))
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Next, "prodcaptain rerun run-1") {
+		t.Fatalf("origin's branch moved: %+v; want it refused, and the save run again", res.Outcome)
+	}
+	for i, command := range strings.Split(res.Outcome.Next, "`") {
+		if i%2 == 0 || strings.HasPrefix(command, "prodcaptain ") {
+			continue
+		}
+		cmd := exec.Command("/bin/sh", "-c", command)
+		cmd.Dir, cmd.Env = w, gittest.Env(os.Environ())
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s, of %q: %v\n%s", command, res.Outcome.Next, err, out)
+		}
+	}
+	if got := git(t, w, "status", "--porcelain", "--untracked-files=all"); got != "?? docs/a.md" {
+		t.Fatalf("status once the next action was followed: %q; want docs/a.md uncommitted, as the save takes it", got)
+	}
+	again := f.rerun(t, "run-2")
+	at := save(again)
+	again.gh.Once(t, "pr list", ghtest.Reply{Stdout: "[]"})
+	again.gh.Once(t, "pr create", ghtest.Reply{Stdout: "https://github.com/o/r/pull/12\n"})
+	again.gh.Once(t, "pr view 12", viewed(at["head"], at["base"], false))
+	again.ok(t, PR2Name, again.input("pr", "title", "docs: save", "carry", `["docs/a.md"]`, "only", string(recorded)), "created")
+}
+
+// Origin's main moved back to a commit that holds a pending file as the setup
+// run wrote it: the pull request wouldn't show that file, and isn't opened.
+func TestPRShowsEveryPendingFile(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	w := f.worktree
+	writeFile(t, filepath.Join(w, "docs", "a.md"), "# A\n")
+	git(t, w, "add", "docs")
+	git(t, w, "commit", "-q", "-m", "a")
+	blob := git(t, w, "rev-parse", "HEAD:docs/a.md")
+	writeFile(t, filepath.Join(w, "docs", "a.md"), "# Theirs\n")
+	git(t, w, "commit", "-q", "-am", "theirs")
+	git(t, w, "push", "-q", "origin", "main")
+	writeFile(t, filepath.Join(w, "docs", "a.md"), "# A\n")
+	writeFile(t, filepath.Join(w, "docs", "b.md"), "# B\n")
+	recorded, _ := json.Marshal(map[string]string{"docs/a.md": blob, "docs/b.md": git(t, w, "hash-object", "-w", "docs/b.md")})
+	carry := `["docs/a.md", "docs/b.md"]`
+	f.ok(t, Branch2Name, f.input("branch", "branch", "docs/contracts-run-1", "carry", carry, "only", string(recorded)), "created")
+	f.certify(t)
+	f.ok(t, Commit2Name, f.input("commit", "subject", "docs: save", "carry", carry, "only", string(recorded)), "committed")
+	f.ok(t, PushName, f.input("push"), "pushed")
+	git(t, w, "push", "-q", "-f", "origin", "HEAD~2:refs/heads/main")
+	f.refused(t, PR2Name, f.input("pr", "title", "docs: save", "carry", carry, "only", string(recorded)), "wouldn't show docs/a.md")
+	if n := f.count(t, "pr "); n != 0 {
+		t.Errorf("gh pr ran %d times; want never", n)
+	}
+}
+
+// A recorded file that is missing here, and is to be put back, has its folder
+// checked too: a file main now holds there comes first in the steps.
+func TestBranchUnderAFileOfMainForAMissingFile(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	w := f.worktree
+	writeFile(t, filepath.Join(w, "docs", "api", "intro.md"), "base\n")
+	git(t, w, "add", "docs")
+	git(t, w, "commit", "-q", "-m", "base")
+	git(t, w, "rm", "-q", "-r", "docs/api")
+	writeFile(t, filepath.Join(w, "docs", "api"), "a file\n")
+	git(t, w, "add", "docs")
+	git(t, w, "commit", "-q", "-m", "theirs")
+	git(t, w, "push", "-q", "origin", "main")
+	git(t, w, "reset", "-q", "--hard", "HEAD^")
+	file := filepath.Join(w, "docs", "api", "intro.md")
+	writeFile(t, file, "setup\n")
+	only := map[string]string{"docs/api/intro.md": git(t, w, "hash-object", "-w", "docs/api/intro.md")}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	carry := []string{"docs/api/intro.md"}
+	b, err := SaveBlock(context.Background(), gitx.Repo{Dir: w, Env: gittest.Env(os.Environ())}, "docs/contracts-run-1", "main", carry, carry, only)
+	if err != nil || b == nil || !strings.HasPrefix(b.Steps[0], "move docs/api on main") {
+		t.Fatalf("SaveBlock: %+v, %v; want the file main holds at docs/api moved first", b, err)
+	}
+	recorded, _ := json.Marshal(only)
+	f.refused(t, Branch2Name, f.input("branch", "branch", "docs/contracts-run-1", "carry", `["docs/api/intro.md"]`, "only", string(recorded)), "docs/api")
+}
+
+// A folder or a link origin's main now holds where a carried file must be,
+// deleted or written, comes first in the steps, which say to move it there,
+// and deliver.branch@2 refuses it too.
+func TestBranchOverAFolderOfMain(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct{ keep, link bool }{
+		"a deleted file": {}, "a file of the run": {keep: true}, "a file of the run, a link on main": {keep: true, link: true},
+	} {
+		keep := tt.keep
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t)
+			w := f.worktree
+			writeFile(t, filepath.Join(w, "notes.md"), "notes\n")
+			writeFile(t, filepath.Join(w, "other.md"), "other\n")
+			git(t, w, "add", "notes.md", "other.md")
+			git(t, w, "commit", "-q", "-m", "base")
+			git(t, w, "rm", "-q", "notes.md")
+			if tt.link {
+				if err := os.Symlink("other.md", filepath.Join(w, "notes.md")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeFile(t, filepath.Join(w, "notes.md", "a.md"), "a folder now\n")
+			}
+			git(t, w, "add", "notes.md")
+			git(t, w, "commit", "-q", "-m", "theirs")
+			git(t, w, "push", "-q", "origin", "main")
+			git(t, w, "reset", "-q", "--hard", "HEAD^")
+			only := map[string]string{"notes.md": ""}
+			if keep {
+				writeFile(t, filepath.Join(w, "notes.md"), "ours\n")
+				only["notes.md"] = git(t, w, "hash-object", "-w", "notes.md")
+			} else if err := os.Remove(filepath.Join(w, "notes.md")); err != nil {
+				t.Fatal(err)
+			}
+			b, err := SaveBlock(context.Background(), gitx.Repo{Dir: w, Env: gittest.Env(os.Environ())}, "docs/contracts-run-1", "main", []string{"notes.md"}, nil, only)
+			if err != nil || b == nil || !strings.HasPrefix(b.Steps[0], "move notes.md on main") {
+				t.Fatalf("SaveBlock: %+v, %v; want what main holds at notes.md moved first", b, err)
+			}
+			recorded, _ := json.Marshal(only)
+			f.refused(t, Branch2Name, f.input("branch", "branch", "docs/contracts-run-1", "carry", `["notes.md"]`, "only", string(recorded)), "notes.md")
+		})
+	}
+}
+
+// Git's gc removed the recorded version of a file to set aside after the
+// steps were given: the first command stops before it discards anything, so
+// the file stays as it is.
+func TestSetAsideWithItsVersionGone(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	w, file := f.worktree, filepath.Join(f.worktree, "docs", "brief.md")
+	writeFile(t, file, "# Base\n")
+	git(t, w, "add", "docs")
+	git(t, w, "commit", "-q", "-m", "base")
+	writeFile(t, file, "# Theirs\n")
+	git(t, w, "commit", "-q", "-am", "theirs")
+	git(t, w, "push", "-q", "origin", "main")
+	git(t, w, "reset", "-q", "--hard", "HEAD^")
+	writeFile(t, file, "# Ours\n")
+	only := map[string]string{"docs/brief.md": git(t, w, "hash-object", "-w", "docs/brief.md")}
+	b, err := SaveBlock(context.Background(), gitx.Repo{Dir: w, Env: gittest.Env(os.Environ())}, "docs/contracts-run-1", "main", []string{"docs/brief.md"}, nil, only)
+	if err != nil || b == nil || !strings.HasPrefix(b.Steps[0], "set docs/brief.md aside") {
+		t.Fatalf("SaveBlock: %+v, %v; want docs/brief.md set aside", b, err)
+	}
+	git(t, w, "gc", "--quiet", "--prune=now")
+	_, command, _ := strings.Cut(b.Steps[0], "`")
+	command, _, _ = strings.Cut(command, "`")
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Dir, cmd.Env = w, gittest.Env(os.Environ())
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Errorf("%s, with the version gone: succeeded\n%s; want it to fail", command, out)
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != "# Ours\n" {
+		t.Errorf("docs/brief.md: %q, %v; want it left as it was", got, err)
+	}
+}
+
+// The command that puts files back as recorded leaves nothing of them staged,
+// makes their folder again, and names a file that stands where it must be.
+func TestPutBack(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	w := f.worktree
+	repo := gitx.Repo{Dir: w, Env: gittest.Env(os.Environ())}
+	file := filepath.Join(w, "docs", "x", "one.md")
+	writeFile(t, file, "setup\n")
+	blob := git(t, w, "hash-object", "-w", "docs/x/one.md")
+	git(t, w, "add", "docs")
+	git(t, w, "commit", "-q", "-m", "setup")
+	writeFile(t, file, "edited\n")
+	git(t, w, "add", "docs")
+	if err := os.RemoveAll(filepath.Join(w, "docs", "x")); err != nil {
+		t.Fatal(err)
+	}
+	command, lost, blocking := PutBack(context.Background(), repo, []string{"docs/x/one.md"}, map[string]string{"docs/x/one.md": blob})
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Dir, cmd.Env = w, gittest.Env(os.Environ())
+	if out, err := cmd.CombinedOutput(); err != nil || len(lost)+len(blocking) > 0 {
+		t.Fatalf("%s: %v, lost %q, blocking %q\n%s", command, err, lost, blocking, out)
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != "setup\n" {
+		t.Errorf("docs/x/one.md: %q, %v; want the recorded version", got, err)
+	}
+	if staged := git(t, w, "diff", "--cached", "--name-only"); staged != "" {
+		t.Errorf("staged: %q; want nothing", staged)
+	}
+	// Git's gc removed the recorded version since the command was given:
+	// the command changes nothing, rather than empty the file.
+	writeFile(t, file, "edited\n")
+	recorded := filepath.Join(t.TempDir(), "one.md")
+	writeFile(t, recorded, "recorded, never committed\n")
+	command, _, _ = PutBack(context.Background(), repo, []string{"docs/x/one.md"}, map[string]string{"docs/x/one.md": git(t, w, "hash-object", "-w", "--no-filters", recorded)})
+	git(t, w, "gc", "--quiet", "--prune=now")
+	cmd = exec.Command("/bin/sh", "-c", command)
+	cmd.Dir, cmd.Env = w, gittest.Env(os.Environ())
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Errorf("%s, with the version gone: succeeded\n%s; want it to fail", command, out)
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != "edited\n" {
+		t.Errorf("docs/x/one.md once the version is gone: %q, %v; want it left as it was", got, err)
+	}
+	writeFile(t, filepath.Join(w, "docs", "y"), "a file\n")
+	if _, _, blocking := PutBack(context.Background(), repo, []string{"docs/y/two.md"}, map[string]string{"docs/y/two.md": blob}); !slices.Equal(blocking, []string{"docs/y"}) {
+		t.Errorf("blocking: %q; want docs/y", blocking)
+	}
+	writeFile(t, filepath.Join(w, "docs", "z.md", "mine.md"), "a folder\n")
+	for name, blobs := range map[string]map[string]string{"written": {"docs/z.md": blob}, "deleted": {"docs/z.md": ""}} {
+		if _, _, blocking := PutBack(context.Background(), repo, []string{"docs/z.md"}, blobs); !slices.Equal(blocking, []string{"docs/z.md"}) {
+			t.Errorf("a folder at a file %s: blocking %q; want docs/z.md", name, blocking)
+		}
+	}
+	// A link, which the redirection would write through, into its target.
+	if err := os.Symlink("../a.txt", filepath.Join(w, "docs", "l.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, blocking := PutBack(context.Background(), repo, []string{"docs/l.md"}, map[string]string{"docs/l.md": blob}); !slices.Equal(blocking, []string{"docs/l.md"}) {
+		t.Errorf("a link at a file: blocking %q; want docs/l.md", blocking)
+	}
+}
+
+// A listed file with no change here, which main changed since, stops nothing:
+// git updates it.
+func TestBranchCarriesACleanFile(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	clean := filepath.Join(f.worktree, "docs", "clean.md")
+	for _, text := range []string{"old\n", "new\n"} {
+		writeFile(t, clean, text)
+		git(t, f.worktree, "add", "docs")
+		git(t, f.worktree, "commit", "-q", "-m", text)
+	}
+	git(t, f.worktree, "push", "-q", "origin", "main")
+	git(t, f.worktree, "reset", "-q", "--hard", "HEAD^")
+	writeFile(t, filepath.Join(f.worktree, "docs", "a, b.md"), "# User journeys\n")
+	f.ok(t, Branch2Name, f.input("branch", "branch", "docs/journeys-run-1", "carry", `["docs/a, b.md", "docs/clean.md"]`), "created")
+	if got, err := os.ReadFile(clean); err != nil || string(got) != "new\n" {
+		t.Errorf("docs/clean.md: %q, %v; want main's version", got, err)
+	}
+}
+
+// deliver.branch keeps its input of v1.0.0: with.carry separated by commas,
+// never read as JSON, so the journey builder may carry a path that starts
+// with "[", and no with.only, which is deliver.branch@2's.
+func TestBranchKeepsItsCommaList(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	writeFile(t, filepath.Join(f.worktree, "[draft]", "journeys.md"), "# User journeys\n")
+	writeFile(t, filepath.Join(f.worktree, "docs", "journeys.json"), "{}\n")
+	carry := "[draft]/journeys.md,docs/journeys.json"
+	if _, err := f.d.builtins()[BranchName](context.Background(), f.input("branch", "branch", "docs/journeys-run-1", "carry", carry, "only", "{}")); err == nil || !strings.Contains(err.Error(), Branch2Name) {
+		t.Errorf("deliver.branch given with.only: %v; want it refused, naming %s", err, Branch2Name)
+	}
+	f.ok(t, BranchName, f.input("branch", "branch", "docs/journeys-run-1", "carry", carry), "created")
+	if got := git(t, f.worktree, "status", "--porcelain", "--untracked-files=all"); got != "?? [draft]/journeys.md\n?? docs/journeys.json" {
+		t.Errorf("status %q; want both files carried, uncommitted", got)
+	}
+}
+
+// commitOn makes branch off HEAD in worktree with one commit, which writes
+// text to path, and goes back.
+func commitOn(t *testing.T, worktree, branch, path, text string) {
+	t.Helper()
+	git(t, worktree, "switch", "-q", "-c", branch)
+	writeFile(t, filepath.Join(worktree, path), text)
+	git(t, worktree, "add", path)
+	git(t, worktree, "commit", "-q", "-m", path)
+	git(t, worktree, "switch", "-q", "main")
 }
 
 // A commit for neither an issue nor a pull request, such as the docs pull
@@ -839,6 +1541,12 @@ func listed(number int, state, base string, fork bool) string {
 }
 
 // listedWith is listed, with the pull request's body.
+// listedAt is gh pr list's answer of one open pull request on base, whose head
+// is at head.
+func listedAt(number int, base, head string) string {
+	return fmt.Sprintf(`[{"number": %d, "url": "https://github.com/o/r/pull/%d", "state": "OPEN", "baseRefName": %q, "isCrossRepository": false, "headRefOid": %q, "body": ""}]`, number, number, base, head)
+}
+
 func listedWith(number int, state, base string, fork bool, body string) string {
 	b, _ := json.Marshal(body)
 	return fmt.Sprintf(`[{"number": %d, "url": "https://github.com/o/r/pull/%d", "state": %q, "baseRefName": %q, "isCrossRepository": %t, "body": %s}]`, number, number, state, base, fork, b)

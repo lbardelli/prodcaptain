@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/profile"
@@ -30,6 +34,9 @@ import (
 const (
 	FilesName = "onboarding.files"
 	SaveName  = "onboarding.save"
+	// Save2Name is onboarding.save with carry a JSON array, and the files
+	// capture, which deliver.branch@2 takes (#242).
+	Save2Name = "onboarding.save@2"
 	SavedName = "onboarding.saved"
 )
 
@@ -57,13 +64,28 @@ type File struct {
 }
 
 // Files are the files a setup run left uncommitted when it ended, and the
-// base branch they go to.
+// base branch they go to, with the commit origin's was at then: what it held
+// before is older than the run. A run of an older build, or one in a checkout
+// that never fetched the branch, recorded no commit, and ReadFiles gives the
+// time of its record instead.
 type Files struct {
 	V          int    `json:"v"`
 	RunID      string `json:"run_id"`
 	Workflow   string `json:"workflow"`
 	BaseBranch string `json:"base_branch"`
+	BaseCommit string `json:"base_commit,omitempty"`
 	Files      []File `json:"files"`
+
+	at time.Time
+}
+
+// Blobs maps each file's path to its git blob, "" for one the run deleted.
+func (f Files) Blobs() map[string]string {
+	out := make(map[string]string, len(f.Files))
+	for _, x := range f.Files {
+		out[x.Path] = x.Blob
+	}
+	return out
 }
 
 // Paths are the files' paths.
@@ -88,8 +110,17 @@ type Saved struct {
 // when it recorded none, as a run of an older build.
 func ReadFiles(runDir string) (Files, bool, error) {
 	var f Files
-	ok, err := readJSON(filepath.Join(runDir, Dir, FilesFile), &f)
-	return f, ok, err
+	path := filepath.Join(runDir, Dir, FilesFile)
+	ok, err := readJSON(path, &f)
+	if err != nil || !ok {
+		return f, ok, err
+	}
+	info, err := os.Stat(path) // written once, when the run ended
+	if err != nil {
+		return f, false, err
+	}
+	f.at = info.ModTime()
+	return f, true, nil
 }
 
 // ReadSaved reads the pull request a save-contracts run opened with a setup
@@ -113,15 +144,36 @@ func recordFiles(ctx context.Context, git gitx.Repo, runDir, runID, workflow, ba
 	if err != nil {
 		return Files{}, err
 	}
-	f := Files{V: 1, RunID: runID, Workflow: workflow, BaseBranch: base, Files: []File{}}
+	commit, err := baseCommit(ctx, git, base)
+	if err != nil {
+		return Files{}, err
+	}
+	f := Files{V: 1, RunID: runID, Workflow: workflow, BaseBranch: base, BaseCommit: commit, Files: []File{}}
 	for _, p := range paths {
 		sum, blob, err := revision(ctx, git, p)
 		if err != nil {
 			return Files{}, err
 		}
+		if blob != "" {
+			// Kept in git, uncommitted, so an edited file can be put back.
+			if _, err := git.Run(ctx, "hash-object", "-w", "--no-filters", "--", p); err != nil {
+				return Files{}, err
+			}
+		}
 		f.Files = append(f.Files, File{Path: p, SHA256: sum, Blob: blob})
 	}
 	return f, stateio.WriteJSONDurable(filepath.Join(runDir, Dir, FilesFile), f)
+}
+
+// baseCommit is the commit origin's branch base is at, as git last fetched it;
+// "" when it never did, for which --quiet exits 1.
+func baseCommit(ctx context.Context, git gitx.Repo, base string) (string, error) {
+	commit, err := git.Run(ctx, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+base+"^{commit}")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return "", nil
+	}
+	return strings.TrimSpace(commit), err
 }
 
 // dirty are the changed or untracked paths of the worktree that git doesn't
@@ -173,13 +225,25 @@ func revision(ctx context.Context, git gitx.Repo, p string) (sum, blob string, e
 	return sum, strings.TrimSpace(out), err
 }
 
+// PutBack is the command that puts each of paths back as the run left it, with
+// nothing of it staged; lost are those whose version git doesn't hold, as a
+// build before #242 recorded it alone and nobody committed it, and blocking
+// the files that stand where a folder of theirs must be.
+func (f Files) PutBack(ctx context.Context, git gitx.Repo, paths []string) (command string, lost, blocking []string) {
+	return deliver.PutBack(ctx, git, paths, f.Blobs())
+}
+
 // Pending are a setup run's files that origin's base branch doesn't hold as
 // the run left them: Uncommitted, still uncommitted as it left them;
-// Changed, uncommitted with other content; Unmerged, committed as it left
-// them, on a branch origin's base branch doesn't have yet. Gone are those the
-// worktree no longer holds as the run left them, with nothing uncommitted:
-// discarded, so there is nothing left to save.
+// Changed, uncommitted with other content, but for one origin's base branch
+// got from the run since, which was saved and is edited since; Unmerged,
+// committed as it left them, on a branch origin's base branch doesn't have
+// yet. Gone are those the worktree no longer holds as the run left them, with
+// nothing uncommitted: discarded, so there is nothing left to save. Unfetched
+// tells that git never fetched origin's base branch here: nothing is known to
+// be on it.
 type Pending struct {
+	Unfetched   bool
 	Uncommitted []string
 	Changed     []string
 	Unmerged    []string
@@ -198,16 +262,23 @@ func PendingOf(ctx context.Context, git gitx.Repo, f Files) (Pending, error) {
 	if len(f.Files) == 0 {
 		return p, nil
 	}
-	onBase, err := blobsAt(ctx, git, "refs/remotes/origin/"+f.BaseBranch, f.Paths())
+	commit, err := baseCommit(ctx, git, f.BaseBranch)
 	if err != nil {
 		return p, err
+	}
+	p.Unfetched = commit == ""
+	onBase := map[string]string{}
+	if !p.Unfetched {
+		if onBase, err = blobsAt(ctx, git, commit, f.Paths()); err != nil {
+			return p, err
+		}
 	}
 	changed, err := dirty(ctx, git, f.Paths())
 	if err != nil {
 		return p, err
 	}
 	for _, x := range f.Files {
-		if onBase[x.Path] == x.Blob {
+		if !p.Unfetched && onBase[x.Path] == x.Blob {
 			continue
 		}
 		sum, _, err := revision(ctx, git, x.Path)
@@ -218,7 +289,15 @@ func PendingOf(ctx context.Context, git gitx.Repo, f Files) (Pending, error) {
 		case slices.Contains(changed, x.Path) && sum == x.SHA256:
 			p.Uncommitted = append(p.Uncommitted, x.Path)
 		case slices.Contains(changed, x.Path):
-			p.Changed = append(p.Changed, x.Path)
+			saved := false
+			if !p.Unfetched {
+				if saved, err = savedSince(ctx, git, f, x); err != nil {
+					return p, err
+				}
+			}
+			if !saved {
+				p.Changed = append(p.Changed, x.Path)
+			}
 		case sum == x.SHA256:
 			p.Unmerged = append(p.Unmerged, x.Path)
 		default:
@@ -226,6 +305,32 @@ func PendingOf(ctx context.Context, git gitx.Repo, f Files) (Pending, error) {
 		}
 	}
 	return p, nil
+}
+
+// savedSince reports whether origin's base branch, after the run recorded its
+// files f, got the file x as the run left it, by a commit or a merge. The
+// branch may have held that content before the run too, and may have dropped
+// it since, and a merge may have left out a branch's version: none saved it.
+func savedSince(ctx context.Context, git gitx.Repo, f Files, x File) (bool, error) {
+	if x.Blob == "" {
+		return false, nil // deleted by the run: no content to look for
+	}
+	// Each file a commit changed is ":<mode> <mode> <old blob> <new blob> …".
+	args := []string{"log", "--first-parent", "--diff-merges=first-parent", "--format=", "--raw", "--no-abbrev", "--no-renames", "--find-object=" + x.Blob}
+	ref := "refs/remotes/origin/" + f.BaseBranch
+	switch {
+	case f.BaseCommit != "":
+		ref = f.BaseCommit + ".." + ref
+	case !f.at.IsZero():
+		args = append(args, "--since="+f.at.Format(time.RFC3339))
+	default:
+		return false, nil
+	}
+	out, err := git.Run(ctx, append(args, ref, "--", ":(literal)"+x.Path)...)
+	return slices.ContainsFunc(strings.Split(out, "\n"), func(line string) bool {
+		fields := strings.Fields(line)
+		return len(fields) > 3 && fields[3] == x.Blob
+	}), err
 }
 
 // blobsAt maps each of paths that ref holds to its blob.
@@ -293,6 +398,10 @@ func setupTitle(workflow string) string {
 // contracts aren't saved, before the label of the action they wait for.
 const waits = " It waits for the contracts to be saved: "
 
+// SaveBranch is the branch Save the contracts puts the files of the setup run
+// id on.
+func SaveBranch(id string) string { return "docs/contracts-" + id }
+
 // SaveActions are the next actions of the setup run whose files are f, as
 // they stand with p pending and saved the pull request a save-contracts run
 // opened, if any: while one is uncommitted or changed, Save the contracts
@@ -335,12 +444,12 @@ func SaveActions(actions []Action, f Files, p Pending, saved *Saved) []Action {
 		}
 	default:
 		first = Action{ID: SaveID, Label: "Merge the contracts", Values: map[string]string{},
-			Why: fmt.Sprintf("%s is committed, but origin/%s doesn't have it yet: merge it into %s, then bring the checkout up to date with `git switch %s` and `git pull`.",
-				strings.Join(p.Unmerged, ", "), f.BaseBranch, f.BaseBranch, f.BaseBranch)}
+			Why: fmt.Sprintf("%s is committed, but origin/%s doesn't have it yet: merge it into %s, then bring the checkout up to date with `git switch %s` and `git pull origin %s`.",
+				strings.Join(p.Unmerged, ", "), f.BaseBranch, f.BaseBranch, f.BaseBranch, f.BaseBranch)}
 		if saved != nil && saved.URL != "" {
 			first.Label, first.URL = "Merge the contracts' pull request", saved.URL
-			first.Why = fmt.Sprintf("Its pull request holds %s: merge it, then bring the checkout up to date with `git switch %s` and `git pull`.",
-				strings.Join(p.Unmerged, ", "), f.BaseBranch)
+			first.Why = fmt.Sprintf("Its pull request holds %s: merge it, then bring the checkout up to date with `git switch %s` and `git pull origin %s`.",
+				strings.Join(p.Unmerged, ", "), f.BaseBranch, f.BaseBranch)
 		}
 	}
 	out := []Action{first}
@@ -425,7 +534,16 @@ func (r *run) setupRun() (string, Files, error) {
 // the run with what to do. Captures: branch (docs/contracts-<run>), carry
 // (the files, separated by commas, which deliver.branch takes onto it),
 // subject and title.
-func (r *run) saveFiles() (steps.Result, error) {
+func (r *run) saveFiles() (steps.Result, error) { return r.saveAs(false) }
+
+// saveFiles2 is onboarding.save@2: onboarding.save, but its carry is a JSON
+// array, which deliver.branch@2 takes, and it captures files too: all the
+// setup run recorded, a JSON object of their paths and git blobs, which alone
+// that branch may hold.
+func (r *run) saveFiles2() (steps.Result, error) { return r.saveAs(true) }
+
+// saveAs is onboarding.save, or with listed onboarding.save@2.
+func (r *run) saveAs(listed bool) (steps.Result, error) {
 	_, f, err := r.setupRun()
 	if err != nil {
 		return steps.Result{}, err
@@ -451,21 +569,42 @@ func (r *run) saveFiles() (steps.Result, error) {
 	if err := writeSaveHandoff(r.in.RunDir, summary, f.BaseBranch); err != nil {
 		return steps.Result{}, err
 	}
+	captures, err := saveCaptures(f, p, summary, listed)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	return steps.Result{Outcome: steps.OK(), Output: captures, Captures: captures}, nil
+}
+
+// saveCaptures are what onboarding.save captures, or with listed
+// onboarding.save@2, to save the files f with p pending.
+func saveCaptures(f Files, p Pending, summary string, listed bool) (map[string]string, error) {
 	captures := map[string]string{
-		"branch":  "docs/contracts-" + f.RunID,
+		"branch":  SaveBranch(f.RunID),
 		"carry":   strings.Join(p.Uncommitted, ","),
 		"subject": "docs: save the contracts of " + strings.ToLower(setupTitle(f.Workflow)) + " run " + f.RunID,
 		"title":   "Save the project's contracts",
 		"summary": summary,
 	}
-	return steps.Result{Outcome: steps.OK(), Output: captures, Captures: captures}, nil
+	if listed {
+		carry, err := json.Marshal(p.Uncommitted)
+		if err != nil {
+			return nil, err
+		}
+		files, err := json.Marshal(f.Blobs())
+		if err != nil {
+			return nil, err
+		}
+		captures["carry"], captures["files"] = string(carry), string(files)
+	}
+	return captures, nil
 }
 
 // writeSaveHandoff writes the save run's handoff, which deliver.pr makes the
 // pull request's body from.
 func writeSaveHandoff(runDir, summary, base string) error {
 	h := handoff.Handoff{Status: "done", Summary: summary, AddressedIDs: []string{}, DBChanges: []string{},
-		OperatorActions: []string{"read the contracts in the pull request, then merge it, then bring the checkout up to date with `git switch " + base + "` and `git pull`"},
+		OperatorActions: []string{"read the contracts in the pull request, then merge it, then bring the checkout up to date with `git switch " + base + "` and `git pull origin " + base + "`"},
 		Assumptions:     []handoff.Assumption{}, FollowUps: []string{},
 		GuideDisposition: &handoff.GuideDisposition{Status: handoff.GuideNotNeeded,
 			Detail: "the files are the contracts approved at the setup's contracts gate and what the setup run wrote with them; the user guide is unchanged"},

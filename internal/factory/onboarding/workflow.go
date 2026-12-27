@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -144,6 +145,7 @@ func (o Onboarding) Builtins() map[string]steps.Func {
 		ContractsName: o.step((*run).contracts),
 		FilesName:     o.step((*run).files),
 		SaveName:      o.step((*run).saveFiles),
+		Save2Name:     o.step((*run).saveFiles2),
 		SavedName:     o.step((*run).saved),
 	}
 }
@@ -773,10 +775,10 @@ func (r *run) adrFiles(dir string) ([]DocState, error) {
 }
 
 // fileSHA256 is the sha256 of the regular file at p, or "" when there is no
-// file there.
+// file there, a file standing where one of its folders must be included.
 func fileSHA256(p string) (string, error) {
 	info, err := os.Stat(p)
-	if errors.Is(err, fs.ErrNotExist) || err == nil && info.IsDir() {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || err == nil && info.IsDir() {
 		return "", nil
 	}
 	if err != nil {

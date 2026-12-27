@@ -37,6 +37,9 @@ type Env struct {
 	// RunDir is the run's folder, and Issue the issue it delivers, for
 	// preflight.run's run-only checks; doctor leaves both empty.
 	RunDir, Issue string
+	// Lent is the run whose worktree claim preflight.run's run works under, as
+	// a milestone run's child does; "" when it holds its own.
+	Lent string
 	// SandboxSelfTest probes the check sandbox's boundaries; nil is
 	// sandbox.SelfTest with /usr/bin/sandbox-exec.
 	SandboxSelfTest func(context.Context) ([]sandbox.Boundary, error)
@@ -73,6 +76,10 @@ type Problem struct {
 	// Linked is, in its place, the document of the project that holds the
 	// contracts whose approval there fixes the problem (#182).
 	Linked string `json:"linked,omitempty"`
+	// OtherRun is set when another run fixes the problem in this worktree, as
+	// save-contracts saves a setup run's files: a run this problem blocks
+	// releases its claim, or that run could never start (#242).
+	OtherRun bool `json:"-"`
 	// AddCheck marks the problem a required check added to the profile
 	// fixes (J1.4, #198), as checks.required finds it.
 	AddCheck bool `json:"add_check,omitempty"`
