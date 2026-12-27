@@ -265,6 +265,7 @@ See [ADR-004](adr/ADR-004-builtin-steps.md).
   - reads of `~/.config/gh` and of other files in the home folder;
   - network;
   - Keychain lookups.
+- **Apple's tools.** Before a check runs, ProdCaptain looks up Apple's `git`, `make`, `python3` and compilers with `xcrun --find`, outside the sandbox and with the check home as `HOME`. `xcrun` caches each lookup in the operator's temporary folder, which a check can't write; without the cached lookup, each of these tools prints an error on the check's stderr (#249). The boundaries stay as they are, and no tool is run.
 - **Self-test.** `doctor`, and the start of every editing run, probe these boundaries, through one check in the shared registry ([Doctor](#doctor-and-leak-check-internaldoctor)). A failed probe refuses the run with a next action.
 - **Nesting.** The seatbelt can't nest. A test that calls `sandbox-exec` itself first probes it with a trivial profile, and skips when the probe fails. The release tool runs the full set unsandboxed, on merged code only.
 

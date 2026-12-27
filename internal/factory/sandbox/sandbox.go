@@ -362,6 +362,38 @@ var keptVars = []string{
 	"LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME",
 }
 
+// xcrun is what Apple's tools in /usr/bin go through to find the real ones.
+const xcrun = "/usr/bin/xcrun"
+
+// appleTools are the names Apple's git, make, Python and compilers in
+// /usr/bin are looked up under.
+var appleTools = []string{
+	"git", "make", "python3", "pip3", "clang", "clang++", "cc", "c++", "gcc", "g++", "cpp",
+	"ld", "ar", "ranlib", "strip", "libtool", "swift", "swiftc", "m4", "gm4",
+}
+
+// findTimeout bounds FindAppleTools.
+const findTimeout = 30 * time.Second
+
+// FindAppleTools looks up Apple's tools for the check home, outside the
+// sandbox, before a check runs. xcrun caches each lookup per HOME, in the
+// operator's temporary folder, which a check can't write: with no cached
+// lookup, each such tool a check starts would print "couldn't create cache
+// file" on its stderr (#249). It only names tools, and runs none of them. A
+// lookup that fails is left out: the check then finds the tool itself, or
+// says that it can't. With no git there are no developer tools to look up.
+func (s Spec) FindAppleTools(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, findTimeout)
+	defer cancel()
+	for i, tool := range appleTools {
+		cmd := exec.CommandContext(ctx, xcrun, "--find", tool) // #nosec G204 -- fixed arguments
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + s.CheckHome}
+		if err := cmd.Run(); err != nil && i == 0 {
+			return
+		}
+	}
+}
+
 // Environment is the environment of a sandboxed command: only the variables
 // keptVars names, as getenv gives them, with HOME set to home and
 // PRODCAPTAIN_IN_SANDBOX=1.
