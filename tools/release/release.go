@@ -305,11 +305,17 @@ func (t *Tool) Publish(ctx context.Context, name string) error {
 	case !errors.As(err, &ce) || !strings.Contains(ce.Message(), "release not found"):
 		return refuse("run publish again once gh can reach GitHub", "can't tell whether %s has a release %s: %v", repo, tag.Name, err)
 	}
+	// gh refuses --notes-from-tag with --repo, so the notes are the tag's
+	// message as git reads it here, without its signature.
+	notes, err := t.git(ctx, "for-each-ref", "--format=%(contents:subject)%0a%0a%(contents:body)", "refs/tags/"+tag.Name)
+	if err != nil {
+		return err
+	}
 	args := []string{"release", "create", tag.Name}
 	for _, a := range assets {
 		args = append(args, filepath.Join("dist", tag.Name, a))
 	}
-	args = append(args, "--repo", repo, "--verify-tag", "--title", tag.Name, "--notes-from-tag")
+	args = append(args, "--repo", repo, "--verify-tag", "--title", tag.Name, "--notes", strings.TrimSpace(notes))
 	if tag.Test {
 		args = append(args, "--prerelease")
 	}
