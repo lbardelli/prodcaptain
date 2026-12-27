@@ -480,6 +480,12 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 	kept := map[string]bool{}
 	var msgs, steps, edited, unsaved, saves []string
 	base := ""
+	type left struct {
+		runs.Info
+		files   onboarding.Files
+		pending onboarding.Pending
+	}
+	var setups []left
 	all, _ := runs.List(e.Home)
 	for _, r := range all {
 		if r.Status != runs.Completed || !profile.SameFolder(r.Worktree, dir) {
@@ -490,22 +496,40 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 			continue
 		}
 		p, err := onboarding.PendingOf(ctx, git, f)
-		if err != nil || len(p.Uncommitted) == 0 {
+		if err != nil {
 			continue
 		}
-		for _, path := range append(slices.Clone(p.Uncommitted), p.Changed...) {
+		for _, path := range p.Uncommitted {
 			kept[path] = true
 		}
-		m := fmt.Sprintf("%s are what run %s (%s) wrote and left uncommitted, the contracts approved at its gate among them",
-			strings.Join(p.Uncommitted, ", "), r.ID, r.Workflow)
+		setups = append(setups, left{r, f, p})
+	}
+	for _, r := range setups {
+		p, f := r.pending, r.files
+		// A path another setup run left as it is now is that run's.
+		p.Changed = slices.DeleteFunc(p.Changed, func(path string) bool { return kept[path] })
+		if len(p.Uncommitted) == 0 && len(p.Changed) == 0 {
+			continue
+		}
+		var m string
+		if len(p.Uncommitted) > 0 {
+			m = fmt.Sprintf("%s are what run %s (%s) wrote and left uncommitted, the contracts approved at its gate among them",
+				strings.Join(p.Uncommitted, ", "), r.ID, r.Workflow)
+		}
 		if len(p.Changed) > 0 {
-			m += "; " + strings.Join(p.Changed, ", ") + " changed since it wrote them"
+			if m != "" {
+				m += "; "
+			}
+			m += fmt.Sprintf("%s, which run %s (%s) left uncommitted too, changed since it wrote them", strings.Join(p.Changed, ", "), r.ID, r.Workflow)
+			for _, path := range p.Changed {
+				kept[path] = true
+			}
 			edited = append(edited, fmt.Sprintf("put back run %s's version of %s", r.ID, strings.Join(p.Changed, ", ")))
 		}
 		msgs = append(msgs, m)
 		unsaved = append(append(unsaved, p.Uncommitted...), p.Changed...)
 		base = f.BaseBranch
-		saves = append(saves, fmt.Sprintf("save the files with Save the contracts on run %s's screen (`prodcaptain run %s run=%s`), which opens a pull request with exactly those files and keeps their approval, or commit them yourself",
+		saves = append(saves, fmt.Sprintf("save the files with Save the contracts on run %s's screen (`prodcaptain run %s run=%s`), which opens a pull request with exactly those files and keeps their approval, or commit them yourself and open one",
 			r.ID, onboarding.SaveWorkflow, r.ID))
 	}
 	save = len(saves) == 1
@@ -547,10 +571,10 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 	case save:
 		steps = append(steps, saves[0])
 	case len(saves) > 1:
-		steps = append(steps, "commit "+strings.Join(unsaved, ", ")+" yourself, as Save the contracts takes the files of one run only")
+		steps = append(steps, "commit "+strings.Join(unsaved, ", ")+" yourself and open a pull request, as Save the contracts takes the files of one run only")
 	}
 	if len(saves) > 0 {
-		steps = append(steps, fmt.Sprintf("never remove them, they are a setup run's result; once %s on origin holds them, bring the checkout up to date with `git switch %s` and `git pull`", base, base))
+		steps = append(steps, fmt.Sprintf("merge that pull request into %s, and bring the checkout up to date with `git switch %s` and `git pull`; never remove the files, they are a setup run's result", base, base))
 	}
 	return ": " + strings.Join(msgs, "; "), strings.Join(steps, "; then ") + "; then resume the run", save
 }

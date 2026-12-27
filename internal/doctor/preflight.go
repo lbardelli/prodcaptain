@@ -135,8 +135,10 @@ func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 			if res, err := claim.TakeFor(ctx, in); err != nil || res.Outcome.Status != steps.StatusOK {
 				return res, err
 			}
-			add("worktree.clean")
+			// Before worktree.clean, whose fix may be to start save-contracts,
+			// which needs the sandbox too.
 			add(SandboxCheck)
+			add("worktree.clean")
 		case ClassReadOnly:
 		default:
 			return steps.Result{}, fmt.Errorf("with.class must be %s or %s, not %q", ClassEdit, ClassReadOnly, in.With["class"])

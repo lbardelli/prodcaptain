@@ -64,6 +64,15 @@ func TestPendingOfTheRecordedFiles(t *testing.T) {
 	if p, err := PendingOf(ctx, git, Files{V: 1, BaseBranch: "main", Files: []File{f.Files[4]}}); err != nil || !p.Saved() {
 		t.Errorf("the merged file alone: %+v, %v; want it saved", p, err)
 	}
+	// Merged, then changed on main, and edited here: a later edit of a saved
+	// file, not one the run still has to save.
+	writeFile(t, filepath.Join(worktree, "docs/merged.md"), "a later revision\n")
+	gittest.Git(t, worktree, "commit", "-q", "-m", "a later revision", "--", "docs/merged.md")
+	gittest.Git(t, worktree, "push", "-q", "origin", "main")
+	writeFile(t, filepath.Join(worktree, "docs/merged.md"), "edited again\n")
+	if p, err := PendingOf(ctx, git, Files{V: 1, BaseBranch: "main", Files: []File{f.Files[4]}}); err != nil || !p.Saved() {
+		t.Errorf("the merged file, edited since: %+v, %v; want it saved", p, err)
+	}
 }
 
 // #191: Save the contracts comes first while a file is uncommitted, its pull

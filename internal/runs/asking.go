@@ -43,6 +43,18 @@ func Asking(dir string) string {
 	return InBox
 }
 
+// NeedsAttach reports whether the run info waits at an interactive step that
+// only `prodcaptain resume <run> --attach` runs: a plain resume is refused with
+// ErrAttach.
+func NeedsAttach(info Info) bool {
+	if info.Park == nil || info.Park.Kind != model.ParkTerminal || Asking(info.Dir) == InBox {
+		return false
+	}
+	// A run whose contracts changed goes back to its gate, by a plain resume.
+	gate, err := Reopens(info.Dir)
+	return err != nil || gate == ""
+}
+
 // setAsking records where the interactive steps of the run in dir ask.
 func setAsking(dir, in string) error {
 	if in != InBox && in != InTerminal {

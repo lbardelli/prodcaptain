@@ -785,7 +785,7 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 	}
 	write(t, brief, "edited\n", 0o644)
 	blocked = d.result(t, "resume", blocked.ID, "--wait")
-	want(t, blocked, string(model.ParkBlocked), "preflight", "docs/brief.md changed since it wrote them", "save-contracts run="+r.ID)
+	want(t, blocked, string(model.ParkBlocked), "preflight", "left uncommitted too, changed since it wrote them", "save-contracts run="+r.ID)
 	next := blocked.Park.Next
 	if back, other, saving := strings.Index(next, "put back run "+r.ID+"'s version of docs/brief.md"), strings.Index(next, "the other changes, notes.txt"), strings.Index(next, "Save the contracts"); back < 0 || other < back || saving < other {
 		t.Errorf("the block's next action is %q; want the edited file put back, then notes.txt cleared, then the save", next)

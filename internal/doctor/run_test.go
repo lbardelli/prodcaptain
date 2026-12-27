@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -20,6 +21,7 @@ import (
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/onboarding"
+	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/steps"
@@ -297,7 +299,7 @@ func TestCleanWorktreeWithTwoSetupRunsFiles(t *testing.T) {
 		run, _ := json.Marshal(map[string]any{"run_id": id, "workflow": "onboard-project", "workflow_file": "workflows/onboard-project-v1.0.yaml",
 			"params": map[string]string{}, "version": "v0", "project": "demo", "worktree": root, "created_at": "2026-01-01T00:00:00Z"})
 		files, _ := json.Marshal(onboarding.Files{V: 1, RunID: id, Workflow: "onboard-project", BaseBranch: "main",
-			Files: []onboarding.File{{Path: path, SHA256: hex.EncodeToString(sum[:]), Blob: "b"}}})
+			Files: []onboarding.File{{Path: path, SHA256: hex.EncodeToString(sum[:]), Blob: strings.Repeat("b", 40)}}})
 		dir := filepath.Join(e.Home, "runs", "demo", id)
 		write(t, dir, map[string]string{"run.json": string(run), onboarding.Dir + "/" + onboarding.FilesFile: string(files)})
 		if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status = model.StatusCompleted }); err != nil {
@@ -316,8 +318,32 @@ func TestCleanWorktreeWithTwoSetupRunsFiles(t *testing.T) {
 	add("setup-1", "docs/one.md")
 	if p := check(); !p.OtherRun || !strings.Contains(p.Fix, "save-contracts run=setup-1") {
 		t.Errorf("one setup run's files: %+v; want them saved by save-contracts", p)
+	} else if merge, pull := strings.Index(p.Fix, "merge that pull request into main"), strings.Index(p.Fix, "git pull"); merge < 0 || pull < merge {
+		t.Errorf("one setup run's files: fix %q; want the merge, then the checkout brought up to date", p.Fix)
+	}
+	// Edited since, it is still the setup run's: put back, never removed, then
+	// saved. The save needs the sandbox too, so its fix comes before.
+	write(t, root, map[string]string{"docs/one.md": "edited\n"})
+	p := check()
+	if back := strings.Index(p.Fix, "put back run setup-1's version of docs/one.md"); !p.OtherRun || back < 0 || strings.Index(p.Fix, "save-contracts run=setup-1") < back || strings.Contains(p.Fix, "stash") {
+		t.Errorf("a setup run's one file, edited: %+v; want it put back, then saved", p)
+	}
+	e.SandboxSelfTest = func(context.Context) ([]sandbox.Boundary, error) { return nil, errors.New("no sandbox here") }
+	res, err := Default.Preflight(func() (Env, error) { return e, nil })(context.Background(),
+		steps.Input{With: map[string]string{"class": ClassEdit}, WorkingDir: root, ProjectRoot: root, RunDir: filepath.Join(t.TempDir(), "run-1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if box, saving := strings.Index(res.Outcome.Next, "can't nest"), strings.Index(res.Outcome.Next, "save-contracts run=setup-1"); box < 0 || saving < box {
+		t.Errorf("no sandbox, and a setup run's files: next %q; want the sandbox's fix before the save", res.Outcome.Next)
 	}
 	add("setup-2", "docs/two.md")
+	// The first run's only file is still edited: saving the second's would be
+	// refused, and the first's is not to be removed.
+	if p := check(); p.OtherRun || strings.Contains(p.Fix, "run save-contracts") || strings.Contains(p.Fix, "stash") || !strings.Contains(p.Fix, "docs/one.md") {
+		t.Errorf("two setup runs' files, one edited: %+v; want both committed by the operator, and no save offered", p)
+	}
+	write(t, root, map[string]string{"docs/one.md": "setup-1\n"})
 	if p := check(); p.OtherRun || strings.Contains(p.Fix, "run save-contracts") || !strings.Contains(p.Fix, "docs/one.md") || !strings.Contains(p.Fix, "docs/two.md") {
 		t.Errorf("two setup runs' files: %+v; want both committed by the operator, and no save offered", p)
 	}

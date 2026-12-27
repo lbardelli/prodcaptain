@@ -416,6 +416,10 @@ func (r *Runner) pending(t Target, run Run, info runs.Info) *Pending {
 	for _, a := range info.Actions {
 		cmd := a + " " + info.ID
 		switch a {
+		case runs.ActionResume:
+			if runs.NeedsAttach(info) {
+				cmd += " --attach"
+			}
 		case runs.ActionAnswer:
 			cmd += " -- <answer>"
 		case runs.ActionApprove:

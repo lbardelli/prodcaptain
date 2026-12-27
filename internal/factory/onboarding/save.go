@@ -175,7 +175,8 @@ func revision(ctx context.Context, git gitx.Repo, p string) (sum, blob string, e
 
 // Pending are a setup run's files that origin's base branch doesn't hold as
 // the run left them: Uncommitted, still uncommitted as it left them;
-// Changed, uncommitted with other content; Unmerged, committed as it left
+// Changed, uncommitted with other content, but for one origin's base branch
+// once held as the run left it, which was saved and is edited since; Unmerged, committed as it left
 // them, on a branch origin's base branch doesn't have yet. Gone are those the
 // worktree no longer holds as the run left them, with nothing uncommitted:
 // discarded, so there is nothing left to save.
@@ -218,7 +219,13 @@ func PendingOf(ctx context.Context, git gitx.Repo, f Files) (Pending, error) {
 		case slices.Contains(changed, x.Path) && sum == x.SHA256:
 			p.Uncommitted = append(p.Uncommitted, x.Path)
 		case slices.Contains(changed, x.Path):
-			p.Changed = append(p.Changed, x.Path)
+			saved, err := everOn(ctx, git, "refs/remotes/origin/"+f.BaseBranch, x)
+			if err != nil {
+				return p, err
+			}
+			if !saved {
+				p.Changed = append(p.Changed, x.Path)
+			}
 		case sum == x.SHA256:
 			p.Unmerged = append(p.Unmerged, x.Path)
 		default:
@@ -226,6 +233,16 @@ func PendingOf(ctx context.Context, git gitx.Repo, f Files) (Pending, error) {
 		}
 	}
 	return p, nil
+}
+
+// everOn reports whether a commit of ref put the file x there, or took it
+// away, as the run left it.
+func everOn(ctx context.Context, git gitx.Repo, ref string, x File) (bool, error) {
+	if x.Blob == "" {
+		return false, nil // deleted by the run: no content to look for
+	}
+	out, err := git.Run(ctx, "log", "-1", "--format=%H", "--find-object="+x.Blob, ref, "--", ":(literal)"+x.Path)
+	return strings.TrimSpace(out) != "", err
 }
 
 // blobsAt maps each of paths that ref holds to its blob.

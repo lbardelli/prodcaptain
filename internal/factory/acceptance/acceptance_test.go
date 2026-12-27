@@ -376,6 +376,24 @@ func TestRunStartsRunsInOrderAndGoesOn(t *testing.T) {
 		t.Errorf("beta-proj's profile: got %v, %v; want it imported for its fresh clone", p, err)
 	}
 
+	// Waiting at an interactive step, it is resumed in a terminal, as its next
+	// action says, unless its steps ask in the box.
+	setLifecycle(t, parked, func(l *model.Lifecycle) {
+		l.Park = &model.Park{Kind: model.ParkTerminal, Step: "ask", Reason: "step ask is interactive", Next: "prodcaptain resume it --attach"}
+	})
+	resume := strings.TrimSuffix(strings.Replace(wantAnswer, " answer ", " resume ", 1), " -- <answer>")
+	for _, c := range []struct{ in, want, not string }{{runs.InTerminal, resume + " --attach", resume}, {runs.InBox, resume, resume + " --attach"}} {
+		writeJSON(t, filepath.Join(parked, runs.AskingFile), map[string]string{"in": c.in})
+		rep, err := w.runner(t, file).Run(context.Background())
+		if err != nil || len(rep.Pending) != 1 {
+			t.Fatalf("acceptance run: %+v, %v; want one run waiting", rep, err)
+		}
+		p := rep.Pending[0]
+		if !slices.Contains(p.Commands, c.want) || slices.Contains(p.Commands, c.not) {
+			t.Errorf("a terminal park asking in the %s: commands %q; want %q, not %q", c.in, p.Commands, c.want, c.not)
+		}
+	}
+
 	complete(t, parked) // the operator answers, and the run ends
 	rep = w.run(t, file)
 	if w.clones != 3 || len(w.starts) != 6 {
