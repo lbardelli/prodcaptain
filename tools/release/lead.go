@@ -86,7 +86,15 @@ func lead(args []string) int {
 		// before that report. lead starts nothing after this, so no command
 		// inherits either ignored signal.
 		signal.Ignore(syscall.SIGTTOU, syscall.SIGPIPE)
-		fmt.Fprintln(os.Stderr, "release:", err)
+		// The write may wait on a full pipe that nothing reads: lead
+		// reports each Ctrl-C meanwhile, and stops waiting once run ends
+		// the group.
+		said := make(chan struct{})
+		go func() {
+			fmt.Fprintln(os.Stderr, "release:", err)
+			close(said)
+		}()
+		relayUntil(said, ints, terms, reports)
 	}
 	if foreground {
 		_ = setForeground(0, tool)
@@ -138,15 +146,24 @@ func runCommand(args []string, ints, terms chan os.Signal, reports *os.File) (*o
 		_ = cmd.Wait()
 		close(waited)
 	}()
+	if !relayUntil(waited, ints, terms, reports) {
+		return nil, errTerminated
+	}
+	return cmd.ProcessState, nil
+}
+
+// relayUntil reports each Ctrl-C or Ctrl-Z lead gets on reports until done
+// closes. It returns false, at once, if run ends the group first.
+func relayUntil(done <-chan struct{}, ints, terms <-chan os.Signal, reports *os.File) bool {
 	for {
 		select {
 		case <-ints:
 			relaying()
 			_, _ = reports.Write([]byte{'i'})
-		case <-waited:
-			return cmd.ProcessState, nil
+		case <-done:
+			return true
 		case <-terms:
-			return nil, errTerminated
+			return false
 		}
 	}
 }

@@ -72,10 +72,11 @@ const (
 	// terminalFirst, set, is a script the tool runs through Tool.run
 	// before the one it reports on, as build runs one check after another.
 	terminalFirst = "RELEASE_TEST_TERMINAL_FIRST"
-	// closedOutput, set, makes the tool's output, which the command writes
-	// to, a pipe whose reader is closed, as in build | head once head has
-	// ended.
-	closedOutput = "RELEASE_TEST_CLOSED_OUTPUT"
+	// outputPipe makes the tool's output, which the command writes to, a
+	// pipe: "closed", one whose reader is closed, as in build | head once
+	// head has ended; "full", one whose reader is open but reads nothing,
+	// and that is full.
+	outputPipe = "RELEASE_TEST_OUTPUT_PIPE"
 )
 
 // runUnderTerminal runs the script with /bin/sh through Tool.run, with the
@@ -131,14 +132,22 @@ func runUnderTerminal(script string) int {
 		name, args = command, nil
 	}
 	out := os.Stdout
-	if _, ok := os.LookupEnv(closedOutput); ok {
+	if kind, ok := os.LookupEnv(outputPipe); ok {
 		r, w, err := os.Pipe()
 		if err != nil {
 			fmt.Println("pipe:", err)
 			return 2
 		}
-		_ = r.Close()
 		defer w.Close()
+		if kind == "closed" {
+			_ = r.Close()
+		} else {
+			defer r.Close()
+			if err := fill(w); err != nil {
+				fmt.Println("filling the pipe:", err)
+				return 2
+			}
+		}
 		out = w
 	}
 	err = (&Tool{Dir: dir, Out: out}).run(ctx, timeout, []string{toolPID + "=" + strconv.Itoa(os.Getpid())}, name, args...)
@@ -151,6 +160,26 @@ func runUnderTerminal(script string) int {
 	}
 	fmt.Printf("\nrun: %v\nforeground: %v\nsettings kept: %v\n", err, foreground, aerr == nil && *after == *before)
 	return 0
+}
+
+// fill writes to the pipe w until it is full, then leaves it blocking, as
+// the command gets it.
+func fill(w *os.File) error {
+	fd := int(w.Fd())
+	if err := unix.SetNonblock(fd, true); err != nil {
+		return err
+	}
+	var err error
+	for _, size := range []int{4096, 1} {
+		for b := make([]byte, size); err == nil; {
+			_, err = unix.Write(fd, b)
+		}
+		if !errors.Is(err, unix.EAGAIN) {
+			return err
+		}
+		err = nil
+	}
+	return unix.SetNonblock(fd, false)
 }
 
 // session is the tool in a terminal of its own: what the terminal shows, and
@@ -553,7 +582,8 @@ func TestRunShowsWhyTheCommandCannotStart(t *testing.T) {
 // A Ctrl-C that lead got while the command failed to start reads as
 // interrupted, also when the timeout takes the terminal back before lead says
 // why the command can't start, on a terminal with tostop, and when lead can't
-// say it because nothing reads the tool's output.
+// say it because nothing reads the tool's output: its reader has closed, or
+// is stalled and the pipe is full.
 func TestRunReportsCtrlCWhenTheCommandCannotStart(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -564,7 +594,10 @@ func TestRunReportsCtrlCWhenTheCommandCannotStart(t *testing.T) {
 		// The timeout has taken the terminal back when lead says why.
 		{"after the timeout, with tostop", 2 * time.Second, []string{toStop + "=1"}},
 		// lead's output is a pipe whose reader is closed.
-		{"output to a closed pipe", time.Minute, []string{closedOutput + "=1"}},
+		{"output to a closed pipe", time.Minute, []string{outputPipe + "=closed"}},
+		// A Ctrl-C must not wait for the deadline: 10 s leaves the pause
+		// room, and without the report run would time out.
+		{"output to a full pipe", 10 * time.Second, []string{outputPipe + "=full"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
