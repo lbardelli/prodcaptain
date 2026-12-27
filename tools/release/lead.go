@@ -6,9 +6,11 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -151,9 +153,29 @@ func runCommand(args []string, ints, terms chan os.Signal, reports *os.File) (*o
 // caller may be in the background then, where the change would stop it with
 // SIGTTOU.
 func setForeground(fd, pgrp int) error {
-	signal.Ignore(syscall.SIGTTOU)
-	defer signal.Reset(syscall.SIGTTOU)
-	return unix.IoctlSetPointerInt(fd, unix.TIOCSPGRP, pgrp)
+	return withoutTTOU(func() error { return unix.IoctlSetPointerInt(fd, unix.TIOCSPGRP, pgrp) })
+}
+
+// withoutTTOU runs change, a change to a terminal, with SIGTTOU blocked on
+// the thread that makes it, so the change goes through from the background
+// of the terminal. SIGTTOU's disposition stays as it was, and so does what
+// every process started later inherits: signal.Reset after signal.Ignore
+// would leave SIGTTOU ignored, and exec keeps an ignored signal ignored.
+func withoutTTOU(change func() error) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	const sigBlock, sigSetmask = 1, 3 // SIG_BLOCK and SIG_SETMASK in <sys/signal.h>
+	set, old := uint32(1)<<(syscall.SIGTTOU-1), uint32(0)
+	// #nosec G103 -- x/sys has no pthread_sigmask for macOS
+	if _, _, errno := syscall.Syscall(syscall.SYS___PTHREAD_SIGMASK, sigBlock, uintptr(unsafe.Pointer(&set)), uintptr(unsafe.Pointer(&old))); errno != 0 {
+		return fmt.Errorf("blocking SIGTTOU: %w", errno)
+	}
+	err := change()
+	// #nosec G103 -- as above
+	if _, _, errno := syscall.Syscall(syscall.SYS___PTHREAD_SIGMASK, sigSetmask, uintptr(unsafe.Pointer(&old)), 0); errno != 0 {
+		err = errors.Join(err, fmt.Errorf("unblocking SIGTTOU: %w", errno))
+	}
+	return err
 }
 
 // exitAs ends lead as the command whose state is state ended: with its exit

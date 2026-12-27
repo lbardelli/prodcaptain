@@ -794,10 +794,10 @@ func foregroundTerminal(f *os.File) (int, bool) {
 // again, with the settings modes. The tool calls it from the background,
 // where either change would stop it with SIGTTOU.
 func giveBack(fd int, modes *unix.Termios) error {
-	signal.Ignore(syscall.SIGTTOU)
-	defer signal.Reset(syscall.SIGTTOU)
-	return errors.Join(unix.IoctlSetPointerInt(fd, unix.TIOCSPGRP, unix.Getpgrp()),
-		unix.IoctlSetTermios(fd, unix.TIOCSETA, modes))
+	return withoutTTOU(func() error {
+		return errors.Join(unix.IoctlSetPointerInt(fd, unix.TIOCSPGRP, unix.Getpgrp()),
+			unix.IoctlSetTermios(fd, unix.TIOCSETA, modes))
+	})
 }
 
 // ldflags set the binary's version, commit and release repository.

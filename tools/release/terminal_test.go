@@ -69,6 +69,9 @@ const (
 	// command couldn't start and it has said "launch failed.", before it
 	// says why.
 	launchPause = "RELEASE_TEST_LAUNCH_PAUSE"
+	// terminalFirst, set, is a script the tool runs through Tool.run
+	// before the one it reports on, as build runs one check after another.
+	terminalFirst = "RELEASE_TEST_TERMINAL_FIRST"
 )
 
 // runUnderTerminal runs the script with /bin/sh through Tool.run, with the
@@ -114,6 +117,10 @@ func runUnderTerminal(script string) int {
 			fmt.Println("settings:", err)
 			return 2
 		}
+	}
+	if first, ok := os.LookupEnv(terminalFirst); ok {
+		err := (&Tool{Dir: dir, Out: os.Stdout}).run(ctx, timeout, nil, "/bin/sh", "-c", first)
+		fmt.Printf("\nfirst run: %v\n", err)
 	}
 	name, args := "/bin/sh", []string{"-c", script}
 	if command, ok := os.LookupEnv(terminalCommand); ok {
@@ -538,4 +545,20 @@ func TestRunReportsCtrlCWhenTheCommandCannotStart(t *testing.T) {
 	s.until(t, regexp.MustCompile(`launch failed\.`))
 	s.typ(t, "\x03")
 	s.ended(t, errInterrupted.Error())
+}
+
+// A command that run starts after an earlier one gets SIGTTOU's default
+// action, as a shell's job does: run's changes to the terminal don't leave it
+// ignored. The command is exec'd, as /bin/sh does for a check of one command;
+// a command that sh forks gets the default from sh anyway.
+func TestRunKeepsSIGTTOUForLaterCommands(t *testing.T) {
+	t.Parallel()
+	s := underTerminal(t, `exec perl -e 'print "SIGTTOU: ", ($SIG{TTOU} || "default"), ".\n"'`, time.Minute, terminalFirst+"=true")
+	s.ended(t, "<nil>")
+	if !strings.Contains(s.shown(), "first run: <nil>") {
+		t.Errorf("the first command didn't run to its end; the terminal shows:\n%s", s.shown())
+	}
+	if got := s.until(t, regexp.MustCompile(`SIGTTOU: (\w+)\.`))[1]; got != "default" {
+		t.Errorf("the second command's SIGTTOU is %s, want default; the terminal shows:\n%s", got, s.shown())
+	}
 }
