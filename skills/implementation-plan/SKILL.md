@@ -264,7 +264,7 @@ contract_manifest: [<manifest path>@<sha256>, or none]
 
 ## What We're NOT Doing
 
-[Explicitly list out-of-scope items to prevent scope creep: the brief's non-goals, and the items the operator deferred from this release, each with the reason the brief gives, or with none for an item of a brief headed `## MVP scope`, written before that section was renamed. Never an in-scope requirement, and no phase builds an item listed here.]
+[Explicitly list out-of-scope items to prevent scope creep: the brief's non-goals, and the items the operator deferred from this release, each with the reason the brief gives, or with none for an item of a brief headed `## MVP scope`, written before that section was renamed, read the same way. Never an in-scope requirement, and no phase builds an item listed here.]
 
 ## User guide
 

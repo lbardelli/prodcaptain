@@ -355,7 +355,7 @@ Then wait for the user's architecture query.
      [the simplest architecture that meets every production requirement of the release (see Scope and release), for everything in its scope]
 
      ### Phase 2
-     [only for items the operator deferred from this release, each with the reason the brief gives, or with none for an item of a brief headed `## MVP scope`, written before that section was renamed; omit it when nothing is deferred. Phases order the build: they never move an in-scope item or a production requirement out of the release]
+     [only for items the operator deferred from this release, each with the reason the brief gives, or with none for an item of a brief headed `## MVP scope`, written before that section was renamed, read the same way; omit it when nothing is deferred. Phases order the build: they never move an in-scope item or a production requirement out of the release]
 
      ## References
      - code references

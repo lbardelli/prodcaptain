@@ -61,9 +61,9 @@ func TestContentSkills(t *testing.T) {
 	}
 }
 
-// legacyScope is the clause a skill uses to read an older brief's heading:
-// the one place a skill may name MVP (#241).
-const legacyScope = "`## MVP scope`, written before that section was renamed"
+// legacyScope is the whole clause a skill uses to read an older brief's
+// heading, reading words included: the one place a skill may name MVP (#241).
+const legacyScope = "a brief headed `## MVP scope`, written before that section was renamed, read the same way"
 
 var mvpWord = regexp.MustCompile(`(?i)\bMVPs?\b`)
 
@@ -81,6 +81,31 @@ func statesRule(line string) bool {
 	return strings.Contains(line, "complete, production-ready product") && strings.Contains(line, "only the operator defers")
 }
 
+// operativeLines returns a skill's lines outside fenced code blocks, which
+// hold the templates of the documents a skill writes. A fence with an info
+// string opens a level, even inside another fence, as the skills nest a
+// mermaid or code block in a markdown template; a bare fence of at least as
+// many backticks closes the innermost one.
+func operativeLines(text string) []string {
+	var open []int
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		t := strings.TrimLeft(line, " \t")
+		if n := len(t) - len(strings.TrimLeft(t, "`")); n >= 3 {
+			if strings.TrimSpace(t[n:]) == "" && len(open) > 0 && n >= open[len(open)-1] {
+				open = open[:len(open)-1]
+			} else {
+				open = append(open, n)
+			}
+			continue
+		}
+		if len(open) == 0 {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
 // The line checks catch the review's counterexamples (#243): a new-heading
 // instruction on a legacy-reading line, and a line that names the operator
 // without saying that only the operator defers.
@@ -90,8 +115,9 @@ func TestProductReadyLineChecks(t *testing.T) {
 		line      string
 		mvp, rule bool
 	}{
-		{"- The brief's scope is its `## Release scope`. In a brief headed " + legacyScope + ", read the same way.", false, false},
-		{"In a brief headed " + legacyScope + ", read the same way. In a new brief, write the scope under `## MVP scope`.", true, false},
+		{"- The brief's scope is its `## Release scope`. In " + legacyScope + ", each `### Later` item is a deferral.", false, false},
+		{"In " + legacyScope + ", each item stays. In a new brief, write the scope under `## MVP scope`.", true, false},
+		{"In " + legacyScope + ", each item stays. For new briefs, reuse the heading `## MVP scope`, written before that section was renamed.", true, false},
 		{"In a brief headed `## MVP scope`, read the same way.", true, false},
 		{"## MVP scope", true, false},
 		{"     [minimum viable architecture]", true, false},
@@ -104,6 +130,26 @@ func TestProductReadyLineChecks(t *testing.T) {
 		}
 		if got := statesRule(c.line); got != c.rule {
 			t.Errorf("statesRule(%q) = %v; want %v", c.line, got, c.rule)
+		}
+	}
+}
+
+// Only a rule outside every fenced template counts (#243): a template line,
+// even in a fence nested in another, never stands for the skill's rule.
+func TestOperativeLinesSkipFencedTemplates(t *testing.T) {
+	t.Parallel()
+	rule := "- The first release is the complete, production-ready product, and only the operator defers an item."
+	for name, c := range map[string]struct {
+		text string
+		want bool
+	}{
+		"rule outside":       {"# Skill\n" + rule + "\n```md\n## Release scope\n```\n", true},
+		"template only":      {"# Skill\n```md\n" + rule + "\n```\n", false},
+		"after nested fence": {"````markdown\n```go\nx\n```\n````\n" + rule + "\n", true},
+		"in nested template": {"     ```markdown\n     ```mermaid\n     a\n     ```\n" + rule + "\n     ```\n", false},
+	} {
+		if got := slices.ContainsFunc(operativeLines(c.text), statesRule); got != c.want {
+			t.Errorf("%s: a rule line outside the fences = %v; want %v", name, got, c.want)
 		}
 	}
 }
@@ -142,7 +188,7 @@ func TestSkillsAlwaysProductReady(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.ContainsFunc(strings.Split(string(data), "\n"), statesRule) {
+		if !slices.ContainsFunc(operativeLines(string(data)), statesRule) {
 			t.Errorf("%s has no line stating that the first release is the complete, production-ready product and that only the operator defers", p)
 		}
 	}
