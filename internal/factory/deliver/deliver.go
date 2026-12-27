@@ -154,6 +154,7 @@ type delivery struct {
 	ledger     Ledger
 	listed     bool     // deliver.branch@2, deliver.commit@2 or deliver.pr@2: with.carry is a JSON array, and with.only is taken
 	putBack    []string // SaveBlock: the files the step before puts back, with nothing of them staged
+	publishing bool     // deliver.pr@2's check, after the save's commit
 }
 
 // refusal is a delivery that stops for a person: the step fails, and a resume

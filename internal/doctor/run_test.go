@@ -304,6 +304,14 @@ func TestCleanWorktreeFollowsThePutBack(t *testing.T) {
 			}
 			write(t, root, map[string]string{"docs": "a file\n"})
 		}, "docs"},
+		"a link where a file must be": {func(t *testing.T, root string) {
+			if err := os.Remove(filepath.Join(root, "docs", "one.md")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("../a.txt", filepath.Join(root, "docs", "one.md")); err != nil {
+				t.Fatal(err)
+			}
+		}, "docs/one.md"},
 		"a folder where a file must be": {func(t *testing.T, root string) {
 			if err := os.Remove(filepath.Join(root, "docs", "one.md")); err != nil {
 				t.Fatal(err)
@@ -372,6 +380,9 @@ func TestCleanWorktreeFollowsThePutBack(t *testing.T) {
 			}
 			if staged := git(t, root, "diff", "--cached", "--name-only"); staged != "" {
 				t.Errorf("staged once the steps were followed: %q; want nothing, as the save would refuse a part of it", staged)
+			}
+			if data, err := os.ReadFile(filepath.Join(root, "a.txt")); err != nil || string(data) != "a\n" {
+				t.Errorf("a.txt once the steps were followed: %q, %v; want it untouched", data, err)
 			}
 			if p := check(); !p.OtherRun || strings.Contains(p.Fix, "put back") || strings.Contains(p.Fix, "unstage") {
 				t.Errorf("the steps followed: %+v; want the save alone", p)

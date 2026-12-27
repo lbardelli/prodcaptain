@@ -40,6 +40,29 @@ for a in "$@"; do
 done
 exec `+quote(filepath.Join(bin, "git-recorded"))+` "$@"
 `, 0o755)
+	// gh pr view answers deliver.pr@2's read-back as GitHub does: a save's
+	// pull request shows origin's branch, against main as origin has it.
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(bin, "gh"), filepath.Join(bin, "gh-recorded")); err != nil {
+		t.Fatal(err)
+	}
+	origin := quote(realGit) + " --git-dir=" + quote(d.remote)
+	write(t, filepath.Join(bin, "gh"), `#!/bin/sh
+if [ "$1 $2" = "pr view" ]; then
+  case "$*" in
+  *baseRefOid*)
+    `+quote(filepath.Join(bin, "gh-recorded"))+` "$@" > /dev/null
+    branch=$(`+origin+` for-each-ref --count=1 --format='%(refname)' 'refs/heads/docs/contracts-*')
+    printf '{"headRefOid": "%s", "baseRefName": "main", "baseRefOid": "%s", "isCrossRepository": false}\n' \
+      "$(`+origin+` rev-parse "$branch")" "$(`+origin+` rev-parse refs/heads/main)"
+    exit 0 ;;
+  esac
+fi
+exec `+quote(filepath.Join(bin, "gh-recorded"))+` "$@"
+`, 0o755)
 	d.git(t, "remote", "set-url", "origin", "https://github.com/o/r.git")
 	d.git(t, "remote", "set-head", "origin", "main")
 	// The repository lacks the release label, which publish.structure

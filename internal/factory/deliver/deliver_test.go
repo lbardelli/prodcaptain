@@ -602,11 +602,71 @@ func TestCommitHoldsTheRecord(t *testing.T) {
 	// A pull request that shows another head isn't reused.
 	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: listedAt(3, "main", moved)})
 	f.refused(t, PR2Name, pr, "#3 shows")
+	// GitHub shows one, once made, against another commit of main: it isn't
+	// kept as the save's; nor is one reused that it shows from a fork.
+	base := git(t, w, "rev-parse", "HEAD^")
 	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: "[]"})
 	f.gh.Once(t, "pr create", ghtest.Reply{Stdout: "https://github.com/o/r/pull/12\n"})
-	f.ok(t, PR2Name, pr, "created")
+	f.gh.Once(t, "pr view 12", viewed(head, moved, false))
+	f.refused(t, PR2Name, pr, "#12 shows "+head+" against main at "+moved)
+	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: listedAt(12, "main", head)})
+	f.gh.Once(t, "pr view 12", viewed(head, base, true))
+	f.refused(t, PR2Name, pr, "#12 shows", "from another repository")
 	f.gh.On(t, "pr list", ghtest.Reply{Stdout: listedAt(12, "main", head)})
+	f.gh.On(t, "pr view 12", viewed(head, base, false))
 	f.ok(t, PR2Name, pr, "reused")
+}
+
+// viewed is gh pr view's answer for deliver.pr@2's read-back.
+func viewed(head, base string, fork bool) ghtest.Reply {
+	return ghtest.Reply{Stdout: fmt.Sprintf(`{"headRefOid": %q, "baseRefName": "main", "baseRefOid": %q, "isCrossRepository": %t}`, head, base, fork)}
+}
+
+// deliver.pr@2 refuses after the save's commit: its next action, followed,
+// leaves the files for the save, run again, which opens the pull request.
+func TestPRRefusalRedoesTheSave(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	w := f.worktree
+	writeFile(t, filepath.Join(w, "docs", "a.md"), "# A\n")
+	recorded, _ := json.Marshal(map[string]string{"docs/a.md": git(t, w, "hash-object", "-w", "docs/a.md")})
+	save := func(f fixture) map[string]string {
+		t.Helper()
+		with := []string{"carry", `["docs/a.md"]`, "only", string(recorded)}
+		if res := f.run(t, Branch2Name, f.input("branch", append([]string{"branch", "docs/contracts-run-1"}, with...)...)); res.Outcome.Status != steps.StatusOK {
+			t.Fatalf("branch: %+v", res.Outcome)
+		}
+		f.certify(t)
+		f.ok(t, Commit2Name, f.input("commit", append([]string{"subject", "docs: save"}, with...)...), "committed")
+		f.ok(t, PushName, f.input("push"), "pushed")
+		return map[string]string{"head": git(t, w, "rev-parse", "HEAD"), "base": git(t, w, "rev-parse", "refs/remotes/origin/main")}
+	}
+	save(f)
+	moved := git(t, w, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "theirs")
+	git(t, w, "push", "-q", "origin", moved+":refs/heads/docs/contracts-run-1")
+	res := f.run(t, PR2Name, f.input("pr", "title", "docs: save", "carry", `["docs/a.md"]`, "only", string(recorded)))
+	if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Next, "prodcaptain rerun run-1") {
+		t.Fatalf("origin's branch moved: %+v; want it refused, and the save run again", res.Outcome)
+	}
+	for i, command := range strings.Split(res.Outcome.Next, "`") {
+		if i%2 == 0 || strings.HasPrefix(command, "prodcaptain ") {
+			continue
+		}
+		cmd := exec.Command("/bin/sh", "-c", command)
+		cmd.Dir, cmd.Env = w, gittest.Env(os.Environ())
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s, of %q: %v\n%s", command, res.Outcome.Next, err, out)
+		}
+	}
+	if got := git(t, w, "status", "--porcelain", "--untracked-files=all"); got != "?? docs/a.md" {
+		t.Fatalf("status once the next action was followed: %q; want docs/a.md uncommitted, as the save takes it", got)
+	}
+	again := f.rerun(t, "run-2")
+	at := save(again)
+	again.gh.Once(t, "pr list", ghtest.Reply{Stdout: "[]"})
+	again.gh.Once(t, "pr create", ghtest.Reply{Stdout: "https://github.com/o/r/pull/12\n"})
+	again.gh.Once(t, "pr view 12", viewed(at["head"], at["base"], false))
+	again.ok(t, PR2Name, again.input("pr", "title", "docs: save", "carry", `["docs/a.md"]`, "only", string(recorded)), "created")
 }
 
 // Origin's main moved back to a commit that holds a pending file as the setup
@@ -667,21 +727,31 @@ func TestBranchUnderAFileOfMainForAMissingFile(t *testing.T) {
 	f.refused(t, Branch2Name, f.input("branch", "branch", "docs/contracts-run-1", "carry", `["docs/api/intro.md"]`, "only", string(recorded)), "docs/api")
 }
 
-// A folder origin's main now holds where a carried file must be, deleted or
-// written, comes first in the steps, which say to move it there, and
-// deliver.branch@2 refuses it too.
+// A folder or a link origin's main now holds where a carried file must be,
+// deleted or written, comes first in the steps, which say to move it there,
+// and deliver.branch@2 refuses it too.
 func TestBranchOverAFolderOfMain(t *testing.T) {
 	t.Parallel()
-	for name, keep := range map[string]bool{"a deleted file": false, "a file of the run": true} {
+	for name, tt := range map[string]struct{ keep, link bool }{
+		"a deleted file": {}, "a file of the run": {keep: true}, "a file of the run, a link on main": {keep: true, link: true},
+	} {
+		keep := tt.keep
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := setup(t)
 			w := f.worktree
 			writeFile(t, filepath.Join(w, "notes.md"), "notes\n")
-			git(t, w, "add", "notes.md")
+			writeFile(t, filepath.Join(w, "other.md"), "other\n")
+			git(t, w, "add", "notes.md", "other.md")
 			git(t, w, "commit", "-q", "-m", "base")
 			git(t, w, "rm", "-q", "notes.md")
-			writeFile(t, filepath.Join(w, "notes.md", "a.md"), "a folder now\n")
+			if tt.link {
+				if err := os.Symlink("other.md", filepath.Join(w, "notes.md")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeFile(t, filepath.Join(w, "notes.md", "a.md"), "a folder now\n")
+			}
 			git(t, w, "add", "notes.md")
 			git(t, w, "commit", "-q", "-m", "theirs")
 			git(t, w, "push", "-q", "origin", "main")
@@ -695,7 +765,7 @@ func TestBranchOverAFolderOfMain(t *testing.T) {
 			}
 			b, err := SaveBlock(context.Background(), gitx.Repo{Dir: w, Env: gittest.Env(os.Environ())}, "docs/contracts-run-1", "main", []string{"notes.md"}, nil, only)
 			if err != nil || b == nil || !strings.HasPrefix(b.Steps[0], "move notes.md on main") {
-				t.Fatalf("SaveBlock: %+v, %v; want the folder main holds at notes.md moved first", b, err)
+				t.Fatalf("SaveBlock: %+v, %v; want what main holds at notes.md moved first", b, err)
 			}
 			recorded, _ := json.Marshal(only)
 			f.refused(t, Branch2Name, f.input("branch", "branch", "docs/contracts-run-1", "carry", `["notes.md"]`, "only", string(recorded)), "notes.md")
@@ -741,6 +811,13 @@ func TestPutBack(t *testing.T) {
 		if _, _, blocking := PutBack(context.Background(), repo, []string{"docs/z.md"}, blobs); !slices.Equal(blocking, []string{"docs/z.md"}) {
 			t.Errorf("a folder at a file %s: blocking %q; want docs/z.md", name, blocking)
 		}
+	}
+	// A link, which the redirection would write through, into its target.
+	if err := os.Symlink("../a.txt", filepath.Join(w, "docs", "l.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, blocking := PutBack(context.Background(), repo, []string{"docs/l.md"}, map[string]string{"docs/l.md": blob}); !slices.Equal(blocking, []string{"docs/l.md"}) {
+		t.Errorf("a link at a file: blocking %q; want docs/l.md", blocking)
 	}
 }
 

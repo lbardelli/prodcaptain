@@ -230,7 +230,7 @@ See [ADR-004](adr/ADR-004-builtin-steps.md).
 | handoff | `handoff.validate`; with `rerun: "true"`, a blocked handoff parks the run so that resume runs its agent step again from its prompt (#182) |
 | contract | `contract.roles`, `contract.check`, `contract.manifest`, `contract.require_manifest`, `contract.require_on_base`, `contract.continue`, `contract.merge` |
 | checks | `checks.run`, `checks.require`, and `checks.confirm`, a park step (#198) |
-| deliver | `deliver.branch`, and `deliver.branch@2` (its `carry` a JSON array, and `only`; #242), `deliver.commit`, and `deliver.commit@2` (which checks its tree against `carry` and `only`; #242), `deliver.push`, `deliver.pr`, and `deliver.pr@2` (which checks that check again against origin's base, and that origin's branch is at the commit the run pushed, before it creates or reuses the pull request, and once it has created it; #242) |
+| deliver | `deliver.branch`, and `deliver.branch@2` (its `carry` a JSON array, and `only`; #242), `deliver.commit`, and `deliver.commit@2` (which checks its tree against `carry` and `only`; #242), `deliver.push`, `deliver.pr`, and `deliver.pr@2` (which checks that check again against origin's base, and that origin's branch is at the commit the run pushed, before it creates or reuses the pull request, then reads the pull request back from GitHub to confirm it shows that comparison; a refusal's next action undoes the save's commit, keeping its files, and runs the save again; #242) |
 | comment | `comment.post` |
 | gate | `gate.contracts`, a park step |
 | review | `review.select`, `review.prompt`, `review.next`, `review.readiness`, `review.summary` |

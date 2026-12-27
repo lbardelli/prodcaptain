@@ -574,8 +574,8 @@ func (d *delivery) folders(paths []string, only map[string]string) ([]string, er
 }
 
 // inTheWay are what ref holds where the files of paths, which are in folders,
-// must go: a file at one of folders or at a folder above, or a folder at one of
-// paths.
+// must go: a file at one of folders or at a folder above, or a folder or a link
+// at one of paths.
 func (d *delivery) inTheWay(ctx context.Context, ref string, folders, paths []string) ([]string, error) {
 	files, err := d.filesAt(ctx, ref, folders)
 	if err != nil || len(paths) == 0 {
@@ -586,8 +586,9 @@ func (d *delivery) inTheWay(ctx context.Context, ref string, folders, paths []st
 		return nil, err
 	}
 	for _, entry := range split(out) {
+		// A link too: the put-back's redirection would write through it.
 		meta, p, ok := strings.Cut(entry, "\t")
-		if ok && slices.Contains(paths, p) && strings.Contains(meta, " tree ") && !slices.Contains(files, p) {
+		if ok && slices.Contains(paths, p) && (strings.Contains(meta, " tree ") || strings.HasPrefix(meta, "120000 ")) && !slices.Contains(files, p) {
 			files = append(files, p)
 		}
 	}
@@ -1111,10 +1112,16 @@ func (d *delivery) recorded(ctx context.Context, tree string) error {
 			unchanged = append(unchanged, p)
 		}
 	}
+	again := d.in.AbandonThenRerun()
+	if d.publishing {
+		// The save's commit is made: the save, run again, finds the files
+		// only once it is undone.
+		again = d.redo(d.ledger.Branch)
+	}
 	if len(unchanged) > 0 {
 		return &refusal{reason: fmt.Sprintf("the pull request wouldn't show %s, as origin/%s holds %s as the setup run wrote %s, so the save no longer holds what it listed",
 			strings.Join(unchanged, ", "), d.base, plural(len(unchanged), "it", "them"), plural(len(unchanged), "it", "them")),
-			next: "see what origin/" + d.base + " holds now; then " + d.in.AbandonThenRerun()}
+			next: "see what origin/" + d.base + " holds now; then " + again}
 	}
 	if len(other) == 0 && len(changed) == 0 {
 		return nil
@@ -1136,19 +1143,25 @@ func (d *delivery) recorded(ctx context.Context, tree string) error {
 		reasons = append(reasons, "the pull request would also hold "+strings.Join(other, ", ")+", which the save didn't list as the setup run's to save")
 		fixes = append(fixes, "take "+strings.Join(other, ", ")+" out of the worktree and of the branch")
 	}
+	if d.publishing {
+		// The save's commit is made: the fixes, then the commit undone, and
+		// the save run again.
+		return &refusal{reason: strings.Join(reasons, "; ") + ", so this run would save a version nobody approved", next: d.redo(d.ledger.Branch, fixes...)}
+	}
 	return &refusal{reason: strings.Join(reasons, "; ") + ", so this run would save a version nobody approved",
-		next: strings.Join(fixes, "; then ") + "; then " + d.in.AbandonThenRerun()}
+		next: strings.Join(fixes, "; then ") + "; then " + again}
 }
 
 // PutBack is the command that puts each of paths back as blobs records it, its
 // git blob or "" for a file deleted, with nothing of it staged and its folder
 // made again. Lost are those whose version git doesn't hold; blocking are what
-// the worktree holds where they must go: a folder at one of paths, or a file
-// where a folder of theirs must be.
+// the worktree holds where they must go: a folder or a link at one of paths, or
+// a file where a folder of theirs must be.
 func PutBack(ctx context.Context, git gitx.Repo, paths []string, blobs map[string]string) (command string, lost, blocking []string) {
 	var back, kept, folders []string
 	for _, p := range paths {
-		if info, err := os.Lstat(filepath.Join(git.Dir, p)); err == nil && info.IsDir() && !slices.Contains(blocking, p) {
+		// A redirection writes through a link, into another file.
+		if info, err := os.Lstat(filepath.Join(git.Dir, p)); err == nil && (info.IsDir() || info.Mode()&fs.ModeSymlink != 0) && !slices.Contains(blocking, p) {
 			blocking = append(blocking, p)
 		}
 		blob := blobs[p]

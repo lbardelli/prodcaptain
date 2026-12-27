@@ -63,9 +63,9 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 	if err := d.originIsRepo(ctx); err != nil {
 		return steps.Result{}, err
 	}
-	fields, checked := "number,url,state,baseRefName,isCrossRepository,body", ""
+	fields, checked, base := "number,url,state,baseRefName,isCrossRepository,body", "", ""
 	if d.listed {
-		if checked, err = d.compared(ctx, branch); err != nil {
+		if checked, base, err = d.compared(ctx, branch); err != nil {
 			return steps.Result{}, err
 		}
 		fields += ",headRefOid"
@@ -90,7 +90,7 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 		case p.IsCrossRepository, !p.open():
 		case p.BaseRefName == d.base:
 			if checked != "" && p.HeadRefOid != checked {
-				return steps.Result{}, d.notChecked(p.Number, fmt.Sprintf("shows %q, not the commit %s this run checked against the setup run's record", p.HeadRefOid, checked))
+				return steps.Result{}, d.notChecked(branch, p.Number, fmt.Sprintf("shows %q, not the commit %s this run checked against the setup run's record", p.HeadRefOid, checked))
 			}
 			next, changed := reconciled(p.Body, text)
 			if changed {
@@ -101,6 +101,11 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 					return steps.Result{}, err
 				}
 				d.written()
+			}
+			if checked != "" {
+				if err := d.readBack(ctx, branch, p.Number, checked, base); err != nil {
+					return steps.Result{}, err
+				}
 			}
 			return d.delivered(PR{Number: p.Number, URL: p.URL}, "reused", next)
 		default:
@@ -128,25 +133,60 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	if checked != "" {
-		// Origin may have moved between the check and the creation: the
-		// pull request shows origin's branch, against origin/<base>.
-		var r *refusal
-		if _, err := d.compared(ctx, branch); errors.As(err, &r) {
-			return steps.Result{}, d.notChecked(number, "was opened, but "+r.reason)
-		} else if err != nil {
+		// Origin may have moved between the check and the creation.
+		if err := d.readBack(ctx, branch, number, checked, base); err != nil {
 			return steps.Result{}, err
 		}
 	}
 	return d.delivered(PR{Number: number, URL: m[1]}, "created", text)
 }
 
+// readBack refuses pull request number unless GitHub shows it as the
+// comparison this run checked against the setup run's record: the commit head
+// of the branch of github.repo, against d.base at base.
+func (d *delivery) readBack(ctx context.Context, branch string, number int, head, base string) error {
+	out, err := d.gh.Read(ctx, "pr", "view", strconv.Itoa(number), "--repo", d.repo, "--json", "headRefOid,baseRefName,baseRefOid,isCrossRepository")
+	if err != nil {
+		return err
+	}
+	var got struct {
+		HeadRefOid        string `json:"headRefOid"`
+		BaseRefName       string `json:"baseRefName"`
+		BaseRefOid        string `json:"baseRefOid"`
+		IsCrossRepository bool   `json:"isCrossRepository"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		return d.refuse("check `gh pr view "+strconv.Itoa(number)+" --repo "+d.repo+"`", "gh printed no pull request #%d, so what it shows is unknown", number)
+	}
+	if got.HeadRefOid == head && got.BaseRefName == d.base && got.BaseRefOid == base && !got.IsCrossRepository {
+		return nil
+	}
+	shows := fmt.Sprintf("%s against %s at %s", got.HeadRefOid, got.BaseRefName, got.BaseRefOid)
+	if got.IsCrossRepository {
+		shows += ", from another repository"
+	}
+	return d.notChecked(branch, number, fmt.Sprintf("shows %s, not %s against %s at %s, the comparison this run checked against the setup run's record", shows, head, d.base, base))
+}
+
 // notChecked refuses pull request number, which shows what this run didn't
 // check against the setup run's record, as why says.
-func (d *delivery) notChecked(number int, why string) error {
-	return &refusal{
-		reason: fmt.Sprintf("pull request #%d %s", number, why),
-		next:   fmt.Sprintf("close pull request #%d and delete origin's branch, once you have kept any commit of yours on it; then %s", number, d.in.AbandonThenRerun()),
+func (d *delivery) notChecked(branch string, number int, why string) error {
+	return &refusal{reason: fmt.Sprintf("pull request #%d %s", number, why), next: d.redo(branch, fmt.Sprintf("close pull request #%d", number))}
+}
+
+// redo is the next action of a refusal of deliver.pr@2, which comes after
+// the save's commit: steps, then the commit undone, its files kept as they
+// are, uncommitted, which the save, run again, finds and saves; then origin's
+// branch deleted, and the save run again.
+func (d *delivery) redo(branch string, steps ...string) string {
+	commit := "HEAD"
+	if n := len(d.ledger.Commits); n > 0 {
+		commit = d.ledger.Commits[n-1].SHA
 	}
+	steps = append(steps,
+		"undo the save's commit, keeping its files uncommitted, with `git reset --quiet "+commit+"^`",
+		"delete origin's branch with `git push --quiet origin --delete "+shellQuote(branch)+"`, once you have kept any commit of yours on it")
+	return strings.Join(steps, "; then ") + "; then " + d.in.AbandonThenRerun()
 }
 
 // pr2 is deliver.pr@2: deliver.pr, but the pull request it creates or reuses
@@ -158,34 +198,38 @@ func (d *delivery) pr2(ctx context.Context) (steps.Result, error) {
 	return d.pr(ctx)
 }
 
-// compared is the commit the pull request must show: HEAD, which this run
-// pushed and origin's branch is at. It refuses one origin's branch moved off,
-// and one whose comparison with origin/<base>, as origin has it now, is not
-// the record: origin/<base> may have moved back since the commit.
-func (d *delivery) compared(ctx context.Context, branch string) (string, error) {
+// compared is the comparison the pull request must show: head, HEAD, which
+// this run pushed and origin's branch is at, against base, origin/<base> as
+// origin has it now. It refuses one origin's branch moved off, and one whose
+// comparison is not the record: origin/<base> may have moved back since the
+// commit.
+func (d *delivery) compared(ctx context.Context, branch string) (head, base string, err error) {
+	d.publishing = true
 	tracking := "refs/remotes/origin/" + branch
 	if _, err := d.run(ctx, "fetch", "--quiet", "--no-tags", "origin", "+refs/heads/"+d.base+":refs/remotes/origin/"+d.base, "+refs/heads/"+branch+":"+tracking); err != nil {
-		return "", err
+		return "", "", err
 	}
-	head, err := d.run(ctx, "rev-parse", "--verify", "HEAD^{commit}")
-	if err != nil {
-		return "", err
+	if head, err = d.run(ctx, "rev-parse", "--verify", "HEAD^{commit}"); err != nil {
+		return "", "", err
+	}
+	if base, err = d.run(ctx, "rev-parse", "--verify", "refs/remotes/origin/"+d.base+"^{commit}"); err != nil {
+		return "", "", err
 	}
 	at, err := d.run(ctx, "rev-parse", "--verify", tracking+"^{commit}")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if at != head || d.ledger.Pushed != head {
-		return "", &refusal{
+		return "", "", &refusal{
 			reason: fmt.Sprintf("origin/%s is at %s, not at %s, the commit this run checked and pushed", branch, at, head),
-			next:   "see what moved it, and keep any commit of yours elsewhere; then delete origin's branch and " + d.in.AbandonThenRerun(),
+			next:   d.redo(branch, "see what moved it"),
 		}
 	}
 	tree, err := d.run(ctx, "rev-parse", "--verify", head+"^{tree}")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return head, d.recorded(ctx, tree)
+	return head, base, d.recorded(ctx, tree)
 }
 
 // delivered records pull request p, and its body, the one it has now, in the
