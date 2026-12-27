@@ -48,7 +48,7 @@ func TestConcurrentClaim(t *testing.T) {
 		go func() {
 			defer done.Done()
 			start.Wait()
-			results[i], errs[i] = take(context.Background(), input(t, worktree, "run-"+string(rune('a'+i))))
+			results[i], errs[i] = TakeFor(context.Background(), input(t, worktree, "run-"+string(rune('a'+i))))
 		}()
 	}
 	start.Done()
@@ -100,14 +100,14 @@ func TestClaimTakeAndReleaseAreIdempotent(t *testing.T) {
 	worktree := gitWorktree(t)
 	first, other := input(t, worktree, "run-1"), input(t, worktree, "run-2")
 	for range 2 {
-		if res, err := take(context.Background(), first); err != nil || res.Outcome.Status != steps.StatusOK {
+		if res, err := TakeFor(context.Background(), first); err != nil || res.Outcome.Status != steps.StatusOK {
 			t.Fatalf("claim.take by the owner = %+v, %v; want ok", res.Outcome, err)
 		}
 	}
 	if res, err := release(context.Background(), other); err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["released"] != "false" {
 		t.Fatalf("claim.release by another run = %+v %v, %v; want ok, not released", res.Outcome, res.Captures, err)
 	}
-	if res, err := take(context.Background(), other); err != nil || res.Outcome.Status != steps.StatusBlocked {
+	if res, err := TakeFor(context.Background(), other); err != nil || res.Outcome.Status != steps.StatusBlocked {
 		t.Fatalf("claim.take by another run = %+v, %v; want blocked", res.Outcome, err)
 	}
 	for i, want := range []string{"true", "false"} {
@@ -115,7 +115,7 @@ func TestClaimTakeAndReleaseAreIdempotent(t *testing.T) {
 			t.Fatalf("claim.release %d by the owner = %+v %v, %v; want released=%s", i+1, res.Outcome, res.Captures, err, want)
 		}
 	}
-	if res, err := take(context.Background(), other); err != nil || res.Outcome.Status != steps.StatusOK {
+	if res, err := TakeFor(context.Background(), other); err != nil || res.Outcome.Status != steps.StatusOK {
 		t.Fatalf("claim.take after the release = %+v, %v; want ok", res.Outcome, err)
 	}
 }
@@ -128,7 +128,7 @@ func TestClaimNeedsARunAndAWorktree(t *testing.T) {
 		"not a repo":    {RunDir: filepath.Join(t.TempDir(), "run-1"), ProjectRoot: t.TempDir()},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := take(context.Background(), in); err == nil {
+			if _, err := TakeFor(context.Background(), in); err == nil {
 				t.Fatal("claim.take decided an outcome")
 			}
 		})
@@ -195,10 +195,10 @@ func TestLendLetsTheChildWork(t *testing.T) {
 	worktree := gitWorktree(t)
 	gitDir := filepath.Join(worktree, ".git")
 	milestone, child, next := input(t, worktree, "m-1"), input(t, worktree, "child-1"), input(t, worktree, "child-2")
-	if res, err := take(context.Background(), milestone); err != nil || res.Outcome.Status != steps.StatusOK {
+	if res, err := TakeFor(context.Background(), milestone); err != nil || res.Outcome.Status != steps.StatusOK {
 		t.Fatalf("claim.take by the milestone run = %+v, %v; want ok", res.Outcome, err)
 	}
-	if res, err := take(context.Background(), child); err != nil || res.Outcome.Status != steps.StatusBlocked {
+	if res, err := TakeFor(context.Background(), child); err != nil || res.Outcome.Status != steps.StatusBlocked {
 		t.Fatalf("claim.take by a child before the lend = %+v, %v; want blocked", res.Outcome, err)
 	}
 	if err := Lend(gitDir, "child-1", "child-2"); !errors.Is(err, ErrNotHolder) {
@@ -207,10 +207,10 @@ func TestLendLetsTheChildWork(t *testing.T) {
 	if err := Lend(gitDir, "m-1", "child-1"); err != nil {
 		t.Fatal(err)
 	}
-	if res, err := take(context.Background(), child); err != nil || res.Outcome.Status != steps.StatusOK {
+	if res, err := TakeFor(context.Background(), child); err != nil || res.Outcome.Status != steps.StatusOK {
 		t.Fatalf("claim.take by the child = %+v, %v; want ok", res.Outcome, err)
 	}
-	if res, err := take(context.Background(), next); err != nil || res.Outcome.Status != steps.StatusBlocked {
+	if res, err := TakeFor(context.Background(), next); err != nil || res.Outcome.Status != steps.StatusBlocked {
 		t.Fatalf("claim.take by a run it isn't lent to = %+v, %v; want blocked", res.Outcome, err)
 	}
 	p := Process{PID: 4242, StartTime: "s"}
@@ -243,7 +243,7 @@ func TestLendLetsTheChildWork(t *testing.T) {
 	if err := Lend(gitDir, "m-1", "child-2"); err != nil {
 		t.Fatal(err)
 	}
-	if res, err := take(context.Background(), next); err != nil || res.Outcome.Status != steps.StatusOK {
+	if res, err := TakeFor(context.Background(), next); err != nil || res.Outcome.Status != steps.StatusOK {
 		t.Fatalf("claim.take by the next child = %+v, %v; want ok", res.Outcome, err)
 	}
 	if owner, _ := Holder(gitDir); owner.Works("child-1") {

@@ -800,6 +800,7 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | Contract changed during the run, other than by its own pull request | parked as `blocked` at `contract.check` or `checks.require` | Approve the new contracts (a new design run), then `resume` |
 | A contracts agent blocked, such as on a role the profile doesn't map (#182) | parked as `blocked` at its `handoff.validate`, with `rerun` | Fix the cause, such as mapping the role, then `resume`: the agent step runs again from its prompt, with the profile as it is then, as `--fix-handoff` sends an invalid handoff back. The run keeps its brief, research and architecture. |
 | No required check (#198) | parked as `blocked` at `preflight.run` | **Add a check**, which saves it and resumes the run |
+| A setup run's files, uncommitted (#242) | parked as `blocked` at `preflight.run`, which releases the worktree claim, as the run has edited nothing | **Save the contracts**, which takes the claim; merge its pull request and update the checkout, then `resume`, whose `preflight.run` takes the claim again, or blocks naming the run that holds it |
 | No contract roles (#182) | parked as `blocked` at `contract.roles`, before the claim | **Set up contracts**, then `resume`, which keeps the goal |
 | Drafts refused at `publish.validate` (#184) | `failed`, with the problems recorded in the run's `publish/refused-drafts.md` | `prodcaptain resume <run> --from <path>/drafter`: the drafter, a read-only step, drafts again from the plan as it is then, told the problems; the run keeps its brief, research, architecture, contracts and plan review. A corrected plan is reviewed again first, as `publish.prefetch` parks a plan changed since its review. |
 | GitHub refuses to create a label, milestone or Status option at `publish.structure` (#184) | `failed` before any issue is created, naming the item and its fix | Create the item or grant the permission, then `resume`: the step reads what exists again and creates only what is still missing |
@@ -841,7 +842,7 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | `~/.prodcaptain/tmp/` | Downloads and extraction in progress | `install-cli` | Safe to delete |
 | `~/.prodcaptain/checkhome/<project>/` | `HOME` for sandboxed checks: build, module and test-tool caches | check children | Safe to delete |
 | `/tmp/prodcaptain-<uid>/<24hex>.sock` | Control sockets for interactive steps in a terminal | attach process | Not under `PRODCAPTAIN_HOME`, so the path stays under 104 bytes. The folder must be a real directory owned by the user, mode 0700; sockets have mode 0600. |
-| `<git-dir>/factory-claim/owner.json` | Worktree claim | `claim.take`, `claim.release` | Shared with OldFactory on purpose |
+| `<git-dir>/factory-claim/owner.json` | Worktree claim | `claim.take`, `claim.release`, an edit run's `preflight.run` | Shared with OldFactory on purpose |
 | `<worktree>/.prodcaptain/runs/<run-id>/` | What an agent reads during a step: inputs and scratch copies | built-ins | Added to `.git/info/exclude` |
 
 Inside a run folder:
@@ -892,7 +893,7 @@ There are no containers.
 - **Test overrides:** `PRODCAPTAIN_GH`, `PRODCAPTAIN_CLAUDE`, `PRODCAPTAIN_CODEX` and `PRODCAPTAIN_CLOCK_FILE`.
 - **Concurrency:**
   - Different worktrees run in parallel.
-  - Within a worktree, one run that edits files at a time, guarded by the claim. Read-only workflows such as `doc-triage` can run beside it.
+  - Within a worktree, one run that edits files at a time, guarded by the claim. `claim.take` takes it, and an edit run's `preflight.run` takes it again each time it runs, as it releases it when it blocks on files only another run, `save-contracts`, can save (#242). Read-only workflows such as `doc-triage` can run beside it.
   - Shared files are guarded: `quota.json` and `config.json` by `flock`, approvals by atomic create, and publication by the publish lock.
 
 ## Repository and package layout
@@ -1007,7 +1008,7 @@ After that, `prodcaptain update`. For a binary downloaded with a browser, the gu
 
   ProdCaptain itself is not an acceptance project.
 - **The steps:**
-  1. `dist/<tag>/prodcaptain acceptance run --wait` starts the headless journeys. Runs that need a person park and show in Home, and `--wait` lists the pending actions.
+  1. `dist/<tag>/prodcaptain acceptance run --wait` imports each target's profile, in ProdCaptain's format or OldFactory's (#242), and starts the headless journeys. Runs that need a person park and show in Home, and `--wait` lists the pending actions.
   2. `prodcaptain acceptance verify` checks binding, pins, artifacts, isolation and the skills diff. The baseline is the tag's commit, and the binary and CLI versions replace `agent_runner_version`.
   3. It writes `acceptance-report.json`, which includes the binary's sha256.
 

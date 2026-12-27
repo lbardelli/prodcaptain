@@ -17,6 +17,7 @@ import (
 	"prodcaptain"
 	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/engine/workflowcatalog"
+	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/factory/sandbox/sandboxtest"
 	"prodcaptain/internal/profile"
@@ -588,11 +589,15 @@ func TestPreflightCleanWorktree(t *testing.T) {
 	t.Parallel()
 	root := gitTree(t, map[string]string{"a.txt": "a\n"}, map[string]string{"new.txt": "new\n"})
 	pre := Default.Preflight(func() (Env, error) { return testEnv(t, ""), nil })
-	in := steps.Input{With: map[string]string{"class": ClassEdit}, WorkingDir: root, ProjectRoot: root}
+	in := steps.Input{With: map[string]string{"class": ClassEdit}, WorkingDir: root, ProjectRoot: root, RunDir: filepath.Join(t.TempDir(), "run-1")}
 
 	res, err := pre(context.Background(), in)
 	if err != nil || res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "worktree.clean") || !strings.Contains(res.Outcome.Next, "git status") || res.Captures["problems"] != "1" {
 		t.Fatalf("dirty, edit: %+v, %v; want blocked by worktree.clean with its fix", res, err)
+	}
+	// Its fix is the operator's own, so the blocked run keeps the worktree.
+	if owner, err := claim.Holder(filepath.Join(root, ".git")); err != nil || owner.RunID != "run-1" {
+		t.Errorf("the blocked run's claim: %+v, %v; want run-1 to hold it", owner, err)
 	}
 	in.With["class"] = ClassReadOnly
 	if res, err := pre(context.Background(), in); err != nil || res.Outcome.Status != steps.StatusOK {
@@ -636,7 +641,7 @@ func TestSandboxSelfTest(t *testing.T) {
 		e.SandboxSelfTest = func(context.Context) ([]sandbox.Boundary, error) { return c.bounds, c.err }
 		got := byID(Default.Doctor(context.Background(), e).Checks)[SandboxCheck]
 		res, err := Default.Preflight(func() (Env, error) { return e, nil })(context.Background(),
-			steps.Input{With: map[string]string{"class": ClassEdit}, WorkingDir: root, ProjectRoot: root})
+			steps.Input{With: map[string]string{"class": ClassEdit}, WorkingDir: root, ProjectRoot: root, RunDir: filepath.Join(t.TempDir(), "run-1")})
 		if err != nil {
 			t.Fatal(err)
 		}

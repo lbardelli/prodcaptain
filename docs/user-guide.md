@@ -630,7 +630,7 @@ An onboarding and a New project run commit nothing: the documents they write, th
 - Once the pull request is open, the first action is **Merge the contracts' pull request**. Merge it, then bring the checkout up to date (`git switch <base branch>`, `git pull`): the action goes away, and **Develop issue** and **Feature intake** start without blocking.
 - You can commit the files yourself instead: nothing is committed until you choose one or the other.
 
-A run started while those files are uncommitted blocks at its preflight, as any edit run does on a worktree with changes. Its message names them as the setup run's files, the approved contracts among them, and offers to save them, and never suggests removing them: they are the setup's result. Other uncommitted files still get the usual fix.
+A run started while those files are uncommitted blocks at its preflight, as any edit run does on a worktree with changes. Its message names them as the setup run's files, the approved contracts among them, and offers to save them, and never suggests removing them: they are the setup's result. The blocked run lets go of the checkout meanwhile, so **Save the contracts** works while it waits, and you don't have to abandon it: once the pull request is merged and the checkout is up to date, `prodcaptain resume <run>` goes on with it. Resumed while the save still runs, it blocks again and names that run. Other uncommitted files still get the usual fix.
 
 ### Reassess a project
 
@@ -1235,7 +1235,7 @@ These rules hold for every agent a run starts.
 - **What an agent never gets.** Its environment drops `GH_TOKEN`, `GITHUB_TOKEN`, `CODEX_SQLITE_HOME`, `CLAUDECODE` and every other `CLAUDE_CODE_*` variable, and the API-billing variables unless allowed. It also drops `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, so each CLI uses its default sign-in, account 1, unless the agent runs on account 2 or 3, which sets its provider's variable to that account's folder (see [Accounts](#accounts)).
 - **Edit roles.** The implementer and the designer edit files, except the designer in the journey builder's questions: Claude Code runs with `--permission-mode acceptEdits`, and Codex with `--sandbox workspace-write`. An agent leaves its edits uncommitted; a step that moved HEAD or changed the branch fails, and names where git was. So does a step during which HEAD was updated at all, by a commit then a reset, or a switch to a branch and back, even when it ends where it started: put the worktree back, then `prodcaptain abandon <run>` and `prodcaptain rerun <run>`. A step that staged anything fails too, and its edits are kept: put the index back (`git restore --staged .`), then `prodcaptain resume <run>`. Before the step, a worktree with no commit, or whose HEAD has no reflog, is refused, as such moves would leave no trace; the error says how to fix it.
 - **Read-only roles.** The reviewer, the challenger, the verifier and the drafter only read, and so does the designer in the journey builder's questions: each answers with one JSON document that ProdCaptain saves, and a session that changed the worktree, or ran with a tool able to write, fails with `permission_violation` (see [The read-only class](#the-read-only-class)).
-- **One editing run per worktree.** A run that edits files claims its worktree, in `<git folder>/factory-claim/`, the folder Old Factory uses too. A second run on the same worktree parks as `blocked` and names the run that holds the claim: resume it once that run has ended, or after `prodcaptain abandon <owner>`.
+- **One editing run per worktree.** A run that edits files claims its worktree, in `<git folder>/factory-claim/`, the folder Old Factory uses too. A second run on the same worktree parks as `blocked` and names the run that holds the claim: resume it once that run has ended, or after `prodcaptain abandon <owner>`. A run blocked on a setup run's unsaved files holds no claim while it waits, and takes it again when you resume it (see [Saving the contracts](#saving-the-contracts)).
 - **The agent's run files** go in `.prodcaptain/runs/<run-id>/` inside the worktree, where an editing agent may write. ProdCaptain adds `.prodcaptain/` to the repository's `.git/info/exclude`, so they never show as changes. If a `.gitignore` rule such as `!.*` makes git show that folder anyway, the prompt step fails before the agent starts, and names the command that shows the rules: remove each that starts with `!`, or add a `.prodcaptain/` line at the end of the worktree's `.gitignore`, then `prodcaptain resume <run>`. It fails too when git tracks a file in that folder, which no ignore rule hides: it names the files and the `git rm --cached` command that stops tracking them and keeps them on disk. If they were committed, commit their removal as well.
 - **More in the run folder:** `prompt.md` (the prompt the agent got: the skill and the reference files it requires, then the FACTORY CONTRACT block), `handoff.json` (the agent's validated handoff), `summary.json` (the run's summary, with the handoff's summary, database changes and operator actions under `handoff`, and its assumptions and follow-ups under `assumptions` and `follow_ups`, each with the origin `handoff`) and `guards/` (where git was, HEAD's reflog and the index, before an edit step). `steps/<step>/output.json` is the result of each of ProdCaptain's own steps. A step inside another has its folder inside that one's, and iteration 0 of the loop `fix` is `fix.0`; in a folder name, everything but lower-case letters, digits, `-` and `_` is percent-encoded, and a name over 255 bytes is cut short and ends in `%-` and a hash.
 - **Assumptions and follow-ups.** An implementer never asks you a question. Its contract block carries the decision rules: the project documents decide; where they are silent or ambiguous, it takes the smallest option that contradicts none and records it as an assumption, with the section it rests on (`source`, or null when the documents are silent); work outside the issue's scope becomes a follow-up. An ambiguity is never a reason to block. Read both in `summary.json`, and file the follow-ups you want as issues. A run started by an earlier version keeps that version's rules when you resume it: its agent may block on an ambiguity, and its summary has no assumptions or follow-ups.
@@ -1427,25 +1427,42 @@ Acceptance runs the journeys with the exact bytes `build` made, on two projects 
 ```json
 {
   "targets": [
-    {"repo": "<owner>/unit-converter", "identity_terms": ["converter"], "runs": [
+    {"repo": "you/unit-converter", "identity_terms": ["converter"], "runs": [
       {"journeys": ["J1", "J1b"], "workflow": "onboard-project", "params": {"id": "unit-converter"}},
-      {"journeys": ["J3"], "workflow": "develop-issue", "params": {"issue": "12"}}
+      {"journeys": ["J3"], "workflow": "develop-issue", "params": {"issue": "12"}},
+      {"journeys": ["J4"], "workflow": "review-pr", "params": {"pr": "13"}},
+      {"journeys": ["J2"], "workflow": "feature-intake", "params": {"goal": "Convert temperatures"}}
     ]},
-    {"repo": "<owner>/j8-accept-<short sha>", "runs": [
-      {"journeys": ["J8"], "workflow": "project-inception", "params": {"id": "j8-accept"}}
+    {"repo": "you/j8-accept-1a2b3c4", "runs": [
+      {"journeys": ["J7", "J8"], "workflow": "project-inception", "params": {"nothing_built_yet": "confirmed", "id": "j8-accept"}}
     ]},
-    {"repo": "<owner>/j8-sandbox", "profile": "j8-sandbox.json", "network": ["deps"], "runs": [
+    {"repo": "you/j8-sandbox", "profile": "j8-sandbox.json", "runs": [
+      {"journeys": ["J11"], "workflow": "approve-contracts", "params": {"documents": "docs/architecture.md"}},
+      {"journeys": ["J9"], "workflow": "journey-builder"},
+      {"journeys": ["J6"], "workflow": "doc-triage"},
+      {"journeys": ["J10"], "workflow": "run-skill", "params": {"skill": "research-codebase"}},
+      {"journeys": ["J3b"], "workflow": "deliver-milestone", "params": {"milestone": "1"}},
       {"journeys": ["J5"], "workflow": "develop-issue", "params": {"issue": "3"}, "expected_state": "abandoned"}
     ]}
   ]
 }
 ```
 
+- The sample passes the spec check as it is. Put your GitHub account in place of `you`, and your own repositories, issues, pull request and milestone in place of its examples.
 - `targets` lists at least two repositories. The release's targets are `unit-converter`, taken through J1b and the delivery journeys; a new private repository `j8-accept-<short sha of the release commit>`, which you create with one commit and no profile before the run, and which J8 takes from scratch; and the sandbox `j8-sandbox`, for the other journeys.
-- Each run names the journeys it covers, the workflow, its parameters as `prodcaptain run` takes them, and the state it must end in, `completed` unless `expected_state` says `failed`, `stopped`, `interrupted` or `abandoned`, as for a J5 run you stop or abandon by hand. `artifacts` lists more files, relative to the run folder, that the run must leave.
+- Each run names the journeys it covers, the workflow, its parameters as `prodcaptain run` takes them, and the state it must end in, `completed` unless `expected_state` says `failed`, `stopped`, `interrupted` or `abandoned`, as for a J5 run you stop or abandon by hand. A `project-inception` run needs `"nothing_built_yet": "confirmed"`, your confirmation that nothing is built yet, and fails without it. `artifacts` lists more files, relative to the run folder, that the run must leave.
 - Every journey, J1 to J11, needs a run on some target: `acceptance run` refuses a spec that leaves one out, and `verify` fails a journey whose runs didn't all check out.
-- `profile` is a profile to import, for a target whose first run doesn't make its own, as J8 and J1b do. Acceptance imports it with its `worktree` set to the fresh clone. `network` lists its checks that may use the network, as `prodcaptain profile import --network` takes them. A relative path is read from the spec's folder.
+- `profile` is a profile to import, for a target whose first run doesn't make its own, as J8 and J1b do. It is in ProdCaptain's format, as `~/.prodcaptain/projects/<id>.json` is, or in Old Factory's. Acceptance imports it with its `worktree` set to the fresh clone. A relative path is read from the spec's folder. A profile it can't import is refused before anything is cloned, with the kind `acceptance_refused`, the fault and its fix.
+- `network`, beside `profile`, lists the profile's checks that may use the network, as `prodcaptain profile import --network` takes them: `"network": ["deps"]` works only when the profile has a check named `deps`. Leave it out when no check needs it, or when a profile in ProdCaptain's format already sets `"network": true` on those that do.
 - `identity_terms` are words that name the target besides its repository and profile ID. No other target's runs may hold them.
+
+**The agent CLIs.** The runs use a temporary ProdCaptain home, which has none of the CLIs `install-cli` put in yours. Before `acceptance run`, install the pinned ones there, where `<folder>` is the acceptance folder described next:
+
+```sh
+PRODCAPTAIN_HOME=<folder>/home dist/vX.Y.Z/prodcaptain install-cli
+```
+
+Without them, the runs use the `claude` and `codex` on your `PATH`, and `verify` fails each run whose CLI isn't at the pinned version.
 
 **`acceptance run [--spec <file>] [--home <dir>] [--wait]`** works in a temporary acceptance folder: by default `$TMPDIR/prodcaptain-acceptance-<first 12 characters of the binary's sha256>`, so the same binary always finds it. `--home` names another, but never `~/.prodcaptain`, a folder in it or one holding it, and never a folder in a checkout, such as the release worktree. The folder holds, side by side, the runs' temporary ProdCaptain home, `home/`, never yours; the fresh clones, `clones/`, outside that home, so a run's checks can run in them; and what acceptance has done, `state.json`. For each target, in the spec's order, it:
 
@@ -1458,7 +1475,7 @@ With `--wait` it waits for each run to end or wait for you. A run that waits for
 **`acceptance verify [--spec <file>] [--home <dir>]`** runs in the release checkout, which holds the release commit. It reads the runs, changes nothing in them, and checks each run the spec started and each run that ran within one, as a milestone run's children do (for those, all but the workflow and the expected state):
 
 - **binding:** each spec run was started, by this release (its version and commit), in its target's fresh clone, with one project per target, and it ended in the state the spec expects;
-- **pins:** each run's `pins.json` reads, every pinned agent CLI is at the version this release pins (install it with `prodcaptain install-cli`, or put it first on `PATH`), the runs pinned one version of each CLI, and each snapshot file has the sha256 its manifest records;
+- **pins:** each run's `pins.json` reads, every pinned agent CLI is at the version this release pins (install it in the acceptance home, as above, or put it first on `PATH`), the runs pinned one version of each CLI, and each snapshot file has the sha256 its manifest records;
 - **skills_diff:** each run's snapshot holds exactly the workflows, skills and schemas of the release commit;
 - **artifacts:** each run left `run.json`, `pins.json`, `state.json`, its snapshot manifest, `events.jsonl` once completed, and the spec's `artifacts`; no file in a run folder is a link;
 - **isolation:** no run of one target holds another target's repository, name, profile ID or identity terms, outside the shared snapshot;

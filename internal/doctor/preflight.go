@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/steps"
@@ -105,6 +106,12 @@ func roleTools(runDir, roles string) ([]string, error) {
 //
 // A problem parks the run as blocked, naming each problem and its fix, so a
 // resume checks again. A warning refuses nothing.
+//
+// An edit run works under its worktree's claim. When another run fixes the
+// problem in that worktree (Problem.OtherRun), the blocked run, which has
+// edited nothing yet, releases the claim so that run can take it (#242). So
+// an edit run's preflight takes the claim first, each time it runs: one
+// another run holds by then blocks it, naming that run.
 func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 	return func(ctx context.Context, in steps.Input) (steps.Result, error) {
 		var ids []string
@@ -125,6 +132,9 @@ func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 		}
 		switch in.With["class"] {
 		case ClassEdit:
+			if res, err := claim.TakeFor(ctx, in); err != nil || res.Outcome.Status != steps.StatusOK {
+				return res, err
+			}
 			add("worktree.clean")
 			add(SandboxCheck)
 		case ClassReadOnly:
@@ -150,10 +160,12 @@ func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 			// Each fix once: every contract an approval fixes has the same
 			// one, which approves them all and continues the run (J11.3).
 			var reasons, fixes []string
+			otherRun := false
 			for _, c := range results {
 				if c.Status == StatusProblem {
 					for _, p := range c.Problems {
 						reasons = append(reasons, c.ID+": "+p.Message)
+						otherRun = otherRun || p.OtherRun
 						if !slices.Contains(fixes, p.Fix) {
 							fixes = append(fixes, p.Fix)
 						}
@@ -161,6 +173,11 @@ func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 				}
 			}
 			res.Outcome = steps.Blocked(strings.Join(reasons, "; "), strings.Join(fixes, "; "))
+			if otherRun && in.With["class"] == ClassEdit {
+				if _, err := claim.ReleaseFor(in); err != nil {
+					return steps.Result{}, err
+				}
+			}
 		}
 		return res, nil
 	}

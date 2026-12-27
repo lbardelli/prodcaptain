@@ -1,8 +1,14 @@
 package app
 
 import (
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"prodcaptain/internal/factory/acceptance"
 )
 
 // A test binary is a source build: acceptance refuses it, in the envelope,
@@ -30,5 +36,22 @@ func TestAcceptanceCommand(t *testing.T) {
 		if code, _, stderr := invoke(t, "darwin", "arm64", vars, "", args...); code != 1 || !strings.Contains(stderr, KindInvalidInput) {
 			t.Errorf("%v: exit %d, %q; want %s", args, code, stderr, KindInvalidInput)
 		}
+	}
+}
+
+// A target's profile acceptance can't import is refused as the spec is, with
+// its next action, never as an internal error (#242).
+func TestAcceptanceRunRefusesInvalidProfile(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "p.json")
+	if err := os.WriteFile(file, []byte(`{"version": 9}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := &acceptance.Spec{Targets: []acceptance.Target{{Repo: "o/r", Profile: file, Runs: []acceptance.Run{{Journeys: acceptance.Journeys, Workflow: "w"}}}}}
+	a := &app{out: io.Discard, errOut: io.Discard, env: env{getenv: func(string) string { return "" }}}
+	_, err := a.acceptanceRun(t.TempDir(), acceptance.Binary{}, spec, "", false)
+	var e *Error
+	if !errors.As(err, &e) || e.Kind != KindAcceptanceRefused || !strings.Contains(e.Message, "$.version") || !strings.Contains(e.Next, "correct "+file) {
+		t.Errorf("got %+v; want %s naming $.version, with the file to correct as its next action", err, KindAcceptanceRefused)
 	}
 }

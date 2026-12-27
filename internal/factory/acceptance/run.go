@@ -256,6 +256,7 @@ func (r *Runner) Run(ctx context.Context) (*RunReport, error) {
 		return nil, &SpecError{[]string{"no run covers " + strings.Join(missing, ", ") + ": every journey needs a run on some target"}}
 	}
 	ledger, err := ReadLedger(r.Dir)
+	started := err == nil
 	switch {
 	case errors.Is(err, ErrNoLedger):
 		ledger = &Ledger{BinarySHA256: r.Binary.SHA256, SpecSHA256: r.SpecSHA256}
@@ -269,6 +270,9 @@ func (r *Runner) Run(ctx context.Context) (*RunReport, error) {
 	for len(ledger.Targets) < len(r.Spec.Targets) {
 		t := r.Spec.Targets[len(ledger.Targets)]
 		ledger.Targets = append(ledger.Targets, TargetState{Repo: t.Repo, Runs: make([]string, len(t.Runs))})
+	}
+	if err := r.checkProfiles(ledger, started); err != nil {
+		return nil, err
 	}
 	if err := ledger.write(r.Dir); err != nil {
 		return nil, err
@@ -426,24 +430,72 @@ func gateSHA256(p *model.Park) string {
 	return "<manifest-sha256>"
 }
 
-// importProfile imports the target's profile into home, with its worktree
-// set to the clone, and returns its ID.
+// ProfileError is a target's profile acceptance can't import, with the one
+// action that fixes it.
+type ProfileError struct {
+	Repo, File string
+	Err        error
+	Next       string
+}
+
+func (e *ProfileError) Error() string {
+	return fmt.Sprintf("the profile %s of %s can't be imported: %v", e.File, e.Repo, e.Err)
+}
+
+func (e *ProfileError) Unwrap() error { return e.Err }
+
+// checkProfiles refuses, with a *ProfileError, a profile the ledger's targets
+// have yet to import and can't, before anything is cloned or started: until
+// the ledger is written, the operator may still correct the spec too. started
+// says that an earlier acceptance run wrote it.
+func (r *Runner) checkProfiles(ledger *Ledger, started bool) error {
+	owner := map[string]string{}
+	for i, t := range r.Spec.Targets {
+		if id := ledger.Targets[i].Profile; id != "" {
+			owner[id] = t.Repo
+		}
+	}
+	for i, t := range r.Spec.Targets {
+		if t.Profile == "" || ledger.Targets[i].Profile != "" {
+			continue
+		}
+		data, err := os.ReadFile(t.Profile) // #nosec G304 -- a profile the operator's spec names
+		var id string
+		if err == nil {
+			id, err = profile.CheckFor(data, cloneOf(r.Dir, t), t.Network)
+		}
+		if err == nil && owner[id] != "" {
+			err = fmt.Errorf("$.id: %q is also the ID of the profile of %s, and each target needs its own", id, owner[id])
+		}
+		if err != nil {
+			next := "correct " + t.Profile + ", or the target's profile and network in the spec, then run acceptance run again"
+			if started {
+				next = "correct " + t.Profile + ", then run acceptance run again; to change the spec instead, start again in a new folder (--home)"
+			}
+			return &ProfileError{Repo: t.Repo, File: t.Profile, Err: err, Next: next}
+		}
+		owner[id] = t.Repo
+	}
+	return nil
+}
+
+// importProfile imports the target's profile, in ProdCaptain's format or
+// Old Factory's, into home, with its worktree set to the clone, and
+// returns its ID.
 func importProfile(home string, t Target, clone string) (string, error) {
 	data, err := os.ReadFile(t.Profile) // #nosec G304 -- a profile the operator's spec names
 	if err != nil {
 		return "", fmt.Errorf("read the profile to import: %w", err)
 	}
-	var doc map[string]any
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return "", fmt.Errorf("the profile %s is not one JSON object: %w", t.Profile, err)
-	}
-	doc["worktree"] = clone
-	if data, err = json.Marshal(doc); err != nil {
-		return "", err
-	}
-	imported, err := profile.Import(home, data, t.Network)
+	imported, err := profile.ImportFor(home, data, clone, t.Network)
 	if err != nil {
-		return "", fmt.Errorf("import the profile %s: %w", t.Profile, err)
+		next := "correct " + t.Profile + ", then run acceptance run again"
+		if errors.Is(err, fs.ErrExist) {
+			// Another target's run made a profile with this ID, or an
+			// interrupted acceptance run imported this one.
+			next = "give the profile another id in " + t.Profile + ", or delete the one that exists if an interrupted acceptance run imported it, then run acceptance run again"
+		}
+		return "", &ProfileError{Repo: t.Repo, File: t.Profile, Err: err, Next: next}
 	}
 	return imported.ID, nil
 }

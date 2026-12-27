@@ -73,6 +73,10 @@ type Problem struct {
 	// Linked is, in its place, the document of the project that holds the
 	// contracts whose approval there fixes the problem (#182).
 	Linked string `json:"linked,omitempty"`
+	// OtherRun is set when another run fixes the problem in this worktree, as
+	// save-contracts saves a setup run's files: a run this problem blocks
+	// releases its claim, or that run could never start (#242).
+	OtherRun bool `json:"-"`
 	// AddCheck marks the problem a required check added to the profile
 	// fixes (J1.4, #198), as checks.required finds it.
 	AddCheck bool `json:"add_check,omitempty"`

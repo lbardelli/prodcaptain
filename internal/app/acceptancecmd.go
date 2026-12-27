@@ -155,6 +155,10 @@ func (a *app) acceptanceRun(dir string, bin acceptance.Binary, spec *acceptance.
 	if errors.As(err, &se) {
 		return nil, &Error{Kind: KindAcceptanceRefused, Message: err.Error()}
 	}
+	var pe *acceptance.ProfileError
+	if errors.As(err, &pe) {
+		return nil, &Error{Kind: KindAcceptanceRefused, Message: err.Error(), Next: pe.Next}
+	}
 	if err != nil {
 		return nil, err
 	}

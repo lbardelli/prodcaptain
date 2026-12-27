@@ -22,17 +22,18 @@ var registerOnce sync.Once
 // safe to call more than once.
 func Register() {
 	registerOnce.Do(func() {
-		steps.Register(TakeName, take)
+		steps.Register(TakeName, TakeFor)
 		steps.Register(ReleaseName, release)
 	})
 }
 
-// take is claim.take: the run claims its worktree (P16). A claim another run
+// TakeFor is claim.take: the run claims its worktree (P16). A claim another run
 // holds parks the run as blocked, naming that run, so a resume tries again
 // once it has ended. Taking a claim the run holds already is ok, so the step
 // can re-run on resume, and so is one its holder lent the run (Lend), as a
-// milestone run lends its claim to each child run.
-func take(_ context.Context, in steps.Input) (steps.Result, error) {
+// milestone run lends its claim to each child run. preflight.run takes an
+// edit run's claim with it again, as it may have released it (ReleaseFor).
+func TakeFor(_ context.Context, in steps.Input) (steps.Result, error) {
 	gitDir, runID, err := where(in)
 	if err != nil {
 		return steps.Result{}, err
@@ -59,14 +60,20 @@ func take(_ context.Context, in steps.Input) (steps.Result, error) {
 	}, nil
 }
 
+// ReleaseFor lets go of the claim of the run in, when it holds one: a claim
+// lent to it stays its holder's.
+func ReleaseFor(in steps.Input) (released bool, err error) {
+	gitDir, runID, err := where(in)
+	if err != nil {
+		return false, err
+	}
+	return Release(gitDir, runID)
+}
+
 // release is claim.release: the run lets go of its worktree. A claim the run
 // doesn't hold, or none, is ok, so the step can re-run on resume.
 func release(_ context.Context, in steps.Input) (steps.Result, error) {
-	gitDir, runID, err := where(in)
-	if err != nil {
-		return steps.Result{}, err
-	}
-	released, err := Release(gitDir, runID)
+	released, err := ReleaseFor(in)
 	if err != nil {
 		return steps.Result{}, err
 	}

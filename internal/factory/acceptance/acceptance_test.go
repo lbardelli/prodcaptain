@@ -13,6 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
+	"prodcaptain"
 	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
@@ -713,5 +716,104 @@ func TestPendingApproveNamesGateSHA256(t *testing.T) {
 	}
 	if !slices.Equal(p.Commands, want) || p.Reason != "contracts wait" || p.Expected != "completed" {
 		t.Fatalf("got %+v, want commands %q", p, want)
+	}
+}
+
+// A target's profile may be in ProdCaptain's format, with a version, as in
+// Old Factory's (fullSpec): it is imported for the fresh clone. One that
+// can't be imported is refused with its next action before anything is
+// cloned, and correcting the file, or the spec, as it says clears the refusal
+// (#242).
+func TestRunImportsAProdCaptainProfile(t *testing.T) {
+	w := newWorld(t)
+	file := w.fullSpec(t)
+	s, _ := w.load(t, file)
+	beta := s.Targets[1].Profile
+	const good = `{"version": 1, "id": "beta-proj", "worktree": "/nowhere", "lifecycle": "active", "context": {"docs": []},
+		"github": {"repo": "own-a/beta-proj", "base_branch": "main"},
+		"checks": [{"id": "go-test", "command": "go test ./...", "required": true, "timeout_s": 600}]}`
+	refused := func(file, want, next string) {
+		t.Helper()
+		_, err := w.runner(t, file).Run(context.Background())
+		var pe *ProfileError
+		if !errors.As(err, &pe) || !strings.Contains(err.Error(), want) || !strings.Contains(pe.Next, next) || w.clones != 0 {
+			t.Fatalf("got %v (%d clones); want a *ProfileError naming %q, with the next action %q, before any clone", err, w.clones, want, next)
+		}
+	}
+	write := func(text string) {
+		t.Helper()
+		writeFiles(t, filepath.Dir(beta), map[string]string{filepath.Base(beta): text})
+	}
+	write(strings.Replace(good, `"version": 1`, `"version": 9`, 1))
+	refused(file, "$.version", "correct "+beta)
+	write("not JSON")
+	refused(file, "not one JSON object", "correct "+beta)
+
+	// The spec's fault: the next action also lets the operator correct it,
+	// and the corrected spec isn't refused as another one.
+	write(good)
+	s.Targets[1].Network = []string{"deps"}
+	refused(w.spec(t, *s), `no check "deps"`, "or the target's profile and network in the spec")
+	s.Targets[1].Network = nil
+	s.Targets[2].Profile = beta
+	refused(w.spec(t, *s), "is also the ID of the profile of own-a/beta-proj", "or the target's profile and network in the spec")
+
+	rep := w.run(t, file)
+	if p, err := profile.ForWorktree(HomeOf(w.dir), rep.Targets[1].Clone); err != nil || p.ID != "beta-proj" || !rep.Done {
+		t.Errorf("beta-proj's profile: got %v, %v, done %v; want it imported for its fresh clone, and every run done", p, err, rep.Done)
+	}
+}
+
+// The guide's sample spec passes the spec check, covers every journey, and
+// gives each workflow the parameters it requires, and no other.
+func TestGuideSampleSpec(t *testing.T) {
+	guide, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "user-guide.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, _ := strings.Cut(string(guide), "\n### Release acceptance\n")
+	_, sample, _ := strings.Cut(section, "\n```json\n")
+	sample, _, found := strings.Cut(sample, "\n```\n")
+	if !found {
+		t.Fatal("the guide's Release acceptance section has no sample spec")
+	}
+	file := filepath.Join(t.TempDir(), SpecName)
+	writeFiles(t, filepath.Dir(file), map[string]string{SpecName: sample})
+	s, _, err := LoadSpec(file, releaseRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if missing := s.Uncovered(); len(missing) > 0 {
+		t.Errorf("the sample covers no %v", missing)
+	}
+	for _, target := range s.Targets {
+		for _, r := range target.Runs {
+			data, err := fs.ReadFile(prodcaptain.Content, "workflows/"+r.Workflow+"-v1.0.yaml")
+			if err != nil {
+				t.Errorf("%s: %v", target.Repo, err)
+				continue
+			}
+			var wf struct {
+				Params []struct {
+					Name     string `yaml:"name"`
+					Required *bool  `yaml:"required"`
+				} `yaml:"params"`
+			}
+			if err := yaml.Unmarshal(data, &wf); err != nil {
+				t.Fatal(err)
+			}
+			known := map[string]bool{}
+			for _, p := range wf.Params {
+				known[p.Name] = true
+				if (p.Required == nil || *p.Required) && r.Params[p.Name] == "" {
+					t.Errorf("%s: the sample's %s run lacks the parameter %s", target.Repo, r.Workflow, p.Name)
+				}
+			}
+			for name := range r.Params {
+				if !known[name] {
+					t.Errorf("%s: %s takes no parameter %s", target.Repo, r.Workflow, name)
+				}
+			}
+		}
 	}
 }

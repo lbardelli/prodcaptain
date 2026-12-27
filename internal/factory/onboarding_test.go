@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/ghx/ghtest"
@@ -671,8 +672,9 @@ func TestOnboardingHandoffApprovesCitedContracts(t *testing.T) {
 // names them as the run's, offering to save them, never to remove them.
 // Saving them, with one more uncommitted file, blocks on that file alone;
 // without it, the pull request holds exactly the run's files and their
-// approval stays. Once it is merged and the checkout is up to date, Develop
-// issue is first again and starts without blocking.
+// approval stays. The blocked run is never abandoned: the save takes the
+// worktree while it waits, it can't resume beside the save, and once the pull
+// request is merged and the checkout is up to date, it goes on (#242).
 func TestOnboardingWithNoADRSavesItsContracts(t *testing.T) {
 	t.Parallel()
 	d := newOnboarding(t)
@@ -750,7 +752,10 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 	if next := dev.Park.Next; strings.Contains(next, "stash") || !strings.Contains(dev.Park.Reason, "docs/brief.md") {
 		t.Errorf("the block says %q, %q; want the run's files named, and no stash", dev.Park.Reason, next)
 	}
-	d.prodcaptain(t, "abandon", dev.ID)
+	// It stays blocked, and lets go of the worktree, so the save its next
+	// action names can take it (#242).
+	blocked := dev
+	t.Cleanup(func() { d.prodcaptain(t, "stop", blocked.ID) })
 	// An onboarding of an older build recorded no files: the approved
 	// contracts among them are still named as such, never to be removed.
 	recorded := filepath.Join(r.Dir, onboarding.Dir, onboarding.FilesFile)
@@ -773,6 +778,10 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 	s := d.result(t, "run", "save-contracts", "run="+r.ID, "--wait")
 	t.Cleanup(func() { d.prodcaptain(t, "stop", s.ID) })
 	want(t, s, runs.Failed, "branch", "notes.txt", "prodcaptain resume "+s.ID)
+	// The save holds the worktree until it ends: the blocked run, resumed
+	// meanwhile, is refused, naming it.
+	blocked = d.result(t, "resume", blocked.ID, "--wait")
+	want(t, blocked, string(model.ParkBlocked), "preflight", "is claimed by run "+s.ID, "wait for run "+s.ID+" to end")
 	if err := os.Remove(filepath.Join(d.worktree, "notes.txt")); err != nil {
 		t.Fatal(err)
 	}
@@ -809,7 +818,8 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 		}
 	}
 
-	// Merged, and the checkout up to date: Develop issue is first, and starts.
+	// Merged, and the checkout up to date: Develop issue is first, and the run
+	// blocked since before the save goes on, holding the worktree again.
 	gittest.Git(t, d.remote, "update-ref", "refs/heads/main", head)
 	d.git(t, "fetch", "-q", "origin")
 	d.git(t, "switch", "-q", "main")
@@ -818,10 +828,16 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 		!strings.Contains(status, "next: Develop issue #9") {
 		t.Errorf("prodcaptain status after the merge:\n%s\nwant Develop issue #9 first, waiting for nothing", status)
 	}
-	dev = d.result(t, "run", "develop-issue", "issue=9", "--wait")
-	t.Cleanup(func() { d.prodcaptain(t, "stop", dev.ID) })
-	if dev.Status == string(model.ParkBlocked) && slices.Contains([]string{"claim", "preflight", "pins", "issue", "contract"}, dev.Step) {
-		t.Errorf("Develop issue blocked at %s: %s; want it to start", dev.Step, dev.Park.Reason)
+	blocked = d.result(t, "resume", blocked.ID, "--wait")
+	if slices.Contains([]string{"claim", "preflight", "pins", "issue", "contract"}, blocked.Step) {
+		why := blocked.Reason
+		if blocked.Park != nil {
+			why = blocked.Park.Reason
+		}
+		t.Errorf("the blocked Develop issue is %s at %s (%s); want it past its preflight and contract check", blocked.Status, blocked.Step, why)
+	}
+	if owner, err := claim.Holder(filepath.Join(d.worktree, ".git")); err != nil || owner.RunID != blocked.ID {
+		t.Errorf("the worktree's claim: %+v, %v; want the resumed run %s to hold it", owner, err, blocked.ID)
 	}
 }
 
