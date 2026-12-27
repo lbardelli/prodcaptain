@@ -327,9 +327,11 @@ func TestCleanWorktreeWithTwoSetupRunsFiles(t *testing.T) {
 	} else if merge, pull := strings.Index(p.Fix, "merge that pull request into main"), strings.Index(p.Fix, "git pull"); merge < 0 || pull < merge {
 		t.Errorf("one setup run's files: fix %q; want the merge, then the checkout brought up to date", p.Fix)
 	}
-	// Edited since, it is still the setup run's: put back, never removed, then
-	// saved. The save needs the sandbox too, so its fix comes before.
+	// Edited since, and the edit staged, it is still the setup run's: put
+	// back, never removed, with nothing of the edit staged, then saved. The
+	// save needs the sandbox too, so its fix comes before.
 	write(t, root, map[string]string{"docs/one.md": "edited\n"})
+	git(t, root, "add", "docs/one.md")
 	p := check()
 	if back := strings.Index(p.Fix, "put back run setup-1's version of docs/one.md"); !p.OtherRun || back < 0 || strings.Index(p.Fix, "save-contracts run=setup-1") < back || strings.Contains(p.Fix, "stash") {
 		t.Errorf("a setup run's one file, edited: %+v; want it put back, then saved", p)
@@ -344,6 +346,12 @@ func TestCleanWorktreeWithTwoSetupRunsFiles(t *testing.T) {
 	}
 	if data, err := os.ReadFile(filepath.Join(root, "docs", "one.md")); err != nil || string(data) != "setup-1\n" {
 		t.Errorf("docs/one.md after %s: %q, %v; want the setup run's version", command, data, err)
+	}
+	if staged := git(t, root, "diff", "--cached", "--name-only"); staged != "" {
+		t.Errorf("staged after %s: %q; want nothing, as the save's commit would refuse it", command, staged)
+	}
+	if p := check(); !p.OtherRun || strings.Contains(p.Fix, "put back") || strings.Contains(p.Fix, "unstage") {
+		t.Errorf("the edit put back: %+v; want the save alone", p)
 	}
 	// A build before #242 kept no content in git: with nothing to put back,
 	// no save is offered.

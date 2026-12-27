@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -479,29 +480,127 @@ func TestBranchOverACarriedFile(t *testing.T) {
 	}
 }
 
-// A carried file can't be put back under a file main now holds where its
-// folder must be: the steps say so first, naming that file.
+// A carried file can't go under a file main now holds where its folder must
+// be: the steps say so first, naming that file, whether or not another file
+// makes the checkout come up to date, and deliver.branch@2 refuses too.
 func TestBranchUnderAFileOfMain(t *testing.T) {
+	t.Parallel()
+	for name, carry := range map[string][]string{
+		"the new file alone":       {"docs/old/new.md"},
+		"with a file to set aside": {"docs/brief.md", "docs/old/new.md"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t)
+			w := f.worktree
+			writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Base\n")
+			writeFile(t, filepath.Join(w, "docs", "old", "keep.md"), "keep\n")
+			git(t, w, "add", "docs")
+			git(t, w, "commit", "-q", "-m", "base")
+			git(t, w, "rm", "-q", "docs/old/keep.md")
+			writeFile(t, filepath.Join(w, "docs", "old"), "now a file\n")
+			writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Theirs\n")
+			git(t, w, "add", "docs")
+			git(t, w, "commit", "-q", "-m", "theirs")
+			git(t, w, "push", "-q", "origin", "main")
+			git(t, w, "reset", "-q", "--hard", "HEAD^")
+			if len(carry) > 1 {
+				writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Ours\n")
+			}
+			writeFile(t, filepath.Join(w, "docs", "old", "new.md"), "# New\n")
+			b, err := SaveBlock(context.Background(), gitx.Repo{Dir: w, Env: gittest.Env(os.Environ())}, "docs/contracts-run-1", "main", carry, nil)
+			if err != nil || b == nil || len(b.Steps) != len(carry) || !strings.HasPrefix(b.Steps[0], "move docs/old on main") {
+				t.Fatalf("SaveBlock: %+v, %v; want the file main holds at docs/old moved first", b, err)
+			}
+			if len(carry) > 1 && !strings.HasPrefix(b.Steps[1], "set docs/brief.md, docs/old/new.md aside") {
+				t.Errorf("SaveBlock: %+v; want the files set aside once docs/old is moved", b)
+			}
+			listed, _ := json.Marshal(carry)
+			f.refused(t, Branch2Name, f.input("branch", "branch", "docs/contracts-run-1", "carry", string(listed)), map[int]string{1: "docs/old", 2: "docs/brief.md"}[len(carry)])
+		})
+	}
+}
+
+// deliver.commit@2 commits only the setup run's record: each pending file at
+// its recorded version, and nothing else, whatever changed after the branch.
+// Each refusal's next action, followed, and the checks run again, as a rerun
+// does, lets the commit through.
+func TestCommitHoldsTheRecord(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
 	w := f.worktree
-	writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Base\n")
-	writeFile(t, filepath.Join(w, "docs", "old", "keep.md"), "keep\n")
+	writeFile(t, filepath.Join(w, "docs", "a.md"), "# A\n")
+	writeFile(t, filepath.Join(w, "docs", "b.md"), "# B\n")
+	only := map[string]string{"docs/a.md": git(t, w, "hash-object", "-w", "docs/a.md"), "docs/b.md": git(t, w, "hash-object", "-w", "docs/b.md")}
+	recorded, _ := json.Marshal(only)
+	carry := `["docs/a.md", "docs/b.md"]`
+	f.ok(t, Branch2Name, f.input("branch", "branch", "docs/contracts-run-1", "carry", carry, "only", string(recorded)), "created")
+	commit := f.input("commit", "subject", "docs: save", "carry", carry, "only", string(recorded))
+	for name, tt := range map[string]struct {
+		change func()
+		says   string
+	}{
+		"a pending file is gone": {func() { _ = os.Remove(filepath.Join(w, "docs", "b.md")) }, "docs/b.md changed since"},
+		"a file is edited":       {func() { writeFile(t, filepath.Join(w, "docs", "a.md"), "edited\n") }, "docs/a.md changed since"},
+		"another file is added":  {func() { writeFile(t, filepath.Join(w, "docs", "x.md"), "mine\n") }, "would also hold docs/x.md"},
+	} {
+		tt.change()
+		f.certify(t)
+		res := f.run(t, Commit2Name, commit)
+		if res.Outcome.Status != steps.StatusFailed || !strings.Contains(res.Outcome.Reason, tt.says) || !strings.Contains(res.Outcome.Next, "prodcaptain rerun run-1") {
+			t.Fatalf("%s: %+v; want it refused, saying %q, and the save run again", name, res.Outcome, tt.says)
+		}
+		if _, command, ok := strings.Cut(res.Outcome.Next, "put back the setup run's version of "); ok {
+			_, command, _ = strings.Cut(command, " with `")
+			command, _, _ = strings.Cut(command, "`")
+			cmd := exec.Command("/bin/sh", "-c", command)
+			cmd.Dir, cmd.Env = w, gittest.Env(os.Environ())
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%s: %s: %v\n%s", name, command, err, out)
+			}
+		} else if err := os.Remove(filepath.Join(w, "docs", "x.md")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.certify(t)
+	f.ok(t, Commit2Name, commit, "committed")
+	if got := git(t, w, "show", "--name-only", "--format=", "HEAD"); got != "docs/a.md\ndocs/b.md" {
+		t.Errorf("the commit holds %q; want the two recorded files", got)
+	}
+}
+
+// The command that puts files back as recorded leaves nothing of them staged,
+// makes their folder again, and names a file that stands where it must be.
+func TestPutBack(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	w := f.worktree
+	repo := gitx.Repo{Dir: w, Env: gittest.Env(os.Environ())}
+	file := filepath.Join(w, "docs", "x", "one.md")
+	writeFile(t, file, "setup\n")
+	blob := git(t, w, "hash-object", "-w", "docs/x/one.md")
 	git(t, w, "add", "docs")
-	git(t, w, "commit", "-q", "-m", "base")
-	git(t, w, "rm", "-q", "docs/old/keep.md")
-	writeFile(t, filepath.Join(w, "docs", "old"), "now a file\n")
-	writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Theirs\n")
+	git(t, w, "commit", "-q", "-m", "setup")
+	writeFile(t, file, "edited\n")
 	git(t, w, "add", "docs")
-	git(t, w, "commit", "-q", "-m", "theirs")
-	git(t, w, "push", "-q", "origin", "main")
-	git(t, w, "reset", "-q", "--hard", "HEAD^")
-	writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Ours\n")
-	writeFile(t, filepath.Join(w, "docs", "old", "new.md"), "# New\n")
-	b, err := SaveBlock(context.Background(), gitx.Repo{Dir: w, Env: gittest.Env(os.Environ())}, "docs/contracts-run-1", "main",
-		[]string{"docs/brief.md", "docs/old/new.md"}, nil)
-	if err != nil || b == nil || len(b.Steps) < 2 || !strings.HasPrefix(b.Steps[0], "move docs/old on main") || !strings.HasPrefix(b.Steps[1], "set docs/brief.md, docs/old/new.md aside") {
-		t.Errorf("SaveBlock: %+v, %v; want the file main holds at docs/old moved first, then the files set aside", b, err)
+	if err := os.RemoveAll(filepath.Join(w, "docs", "x")); err != nil {
+		t.Fatal(err)
+	}
+	command, lost, blocking := PutBack(context.Background(), repo, []string{"docs/x/one.md"}, map[string]string{"docs/x/one.md": blob})
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Dir, cmd.Env = w, gittest.Env(os.Environ())
+	if out, err := cmd.CombinedOutput(); err != nil || len(lost)+len(blocking) > 0 {
+		t.Fatalf("%s: %v, lost %q, blocking %q\n%s", command, err, lost, blocking, out)
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != "setup\n" {
+		t.Errorf("docs/x/one.md: %q, %v; want the recorded version", got, err)
+	}
+	if staged := git(t, w, "diff", "--cached", "--name-only"); staged != "" {
+		t.Errorf("staged: %q; want nothing", staged)
+	}
+	writeFile(t, filepath.Join(w, "docs", "y"), "a file\n")
+	if _, _, blocking := PutBack(context.Background(), repo, []string{"docs/y/two.md"}, map[string]string{"docs/y/two.md": blob}); !slices.Equal(blocking, []string{"docs/y"}) {
+		t.Errorf("blocking: %q; want docs/y", blocking)
 	}
 }
 

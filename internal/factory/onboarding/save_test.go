@@ -198,7 +198,7 @@ func TestFilesWithNoTrackingRef(t *testing.T) {
 	// can be put back as the run left them.
 	writeFile(t, filepath.Join(f.worktree, "docs", "brief.md"), "edited\n")
 	writeFile(t, filepath.Join(f.worktree, "README.md"), "back\n")
-	command, lost := got.PutBack(context.Background(), git, got.Paths())
+	command, lost, _ := got.PutBack(context.Background(), git, got.Paths())
 	cmd := exec.Command("/bin/sh", "-c", command)
 	cmd.Dir = f.worktree
 	if out, err := cmd.CombinedOutput(); err != nil || len(lost) > 0 {

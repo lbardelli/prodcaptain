@@ -791,10 +791,15 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 	if back, other, saving := strings.Index(next, "put back run "+r.ID+"'s version of docs/brief.md"), strings.Index(next, "the other changes, notes.txt"), strings.Index(next, "Save the contracts"); back < 0 || other < back || saving < other {
 		t.Errorf("the block's next action is %q; want the edited file put back, then notes.txt cleared, then the save", next)
 	}
+	// A commit of it on main would keep the checkout from coming up to date
+	// once the save is merged.
+	if !strings.Contains(next, "notes.txt, on a branch of their own, never on main") {
+		t.Errorf("the block's next action is %q; want notes.txt committed on a branch of its own, if at all", next)
+	}
 	write(t, brief, string(was), 0o644)
 	s := d.result(t, "run", "save-contracts", "run="+r.ID, "--wait")
 	t.Cleanup(func() { d.prodcaptain(t, "stop", s.ID) })
-	want(t, s, runs.Failed, "branch", "notes.txt", "prodcaptain resume "+s.ID)
+	want(t, s, runs.Failed, "branch", "notes.txt", "commit them on a branch of their own, never on main")
 	// The save holds the worktree until it ends: the blocked run, resumed
 	// meanwhile, is refused, naming it.
 	blocked = d.result(t, "resume", blocked.ID, "--wait")
@@ -818,7 +823,7 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 	// next action puts the file back and starts the save again.
 	write(t, brief, "edited after the check\n", 0o644)
 	s = d.result(t, "resume", s.ID, "--wait")
-	want(t, s, runs.Failed, "verify", "docs/brief.md changed since", "prodcaptain rerun "+s.ID)
+	want(t, s, runs.Failed, "commit", "docs/brief.md changed since", "prodcaptain rerun "+s.ID)
 	_, command, _ := strings.Cut(s.Next, "with `")
 	command, _, _ = strings.Cut(command, "`")
 	cmd := exec.Command("/bin/sh", "-c", command)

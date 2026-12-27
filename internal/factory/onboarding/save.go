@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/profile"
@@ -36,9 +37,7 @@ const (
 	// Save2Name is onboarding.save with carry a JSON array, and the files
 	// capture, which deliver.branch@2 takes (#242).
 	Save2Name = "onboarding.save@2"
-	// VerifyName checks the tree a save commits against the setup run's record.
-	VerifyName = "onboarding.verify"
-	SavedName  = "onboarding.saved"
+	SavedName = "onboarding.saved"
 )
 
 // The files of the setup run's onboarding folder that saving reads.
@@ -226,25 +225,12 @@ func revision(ctx context.Context, git gitx.Repo, p string) (sum, blob string, e
 	return sum, strings.TrimSpace(out), err
 }
 
-// PutBack is the command that puts each of paths back as the run left it, and
-// lost those whose version git doesn't hold: a build before #242 recorded it
-// alone, and nobody committed it.
-func (f Files) PutBack(ctx context.Context, git gitx.Repo, paths []string) (command string, lost []string) {
-	blobs := f.Blobs()
-	var commands []string
-	for _, p := range paths {
-		quoted := "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
-		if blobs[p] == "" {
-			commands = append(commands, "rm "+quoted)
-			continue
-		}
-		if _, err := git.Run(ctx, "cat-file", "-e", blobs[p]); err != nil {
-			lost = append(lost, p)
-			continue
-		}
-		commands = append(commands, "git cat-file blob "+blobs[p]+" > "+quoted)
-	}
-	return strings.Join(commands, " && "), lost
+// PutBack is the command that puts each of paths back as the run left it, with
+// nothing of it staged; lost are those whose version git doesn't hold, as a
+// build before #242 recorded it alone and nobody committed it, and blocking
+// the files that stand where a folder of theirs must be.
+func (f Files) PutBack(ctx context.Context, git gitx.Repo, paths []string) (command string, lost, blocking []string) {
+	return deliver.PutBack(ctx, git, paths, f.Blobs())
 }
 
 // Pending are a setup run's files that origin's base branch doesn't hold as
@@ -612,72 +598,6 @@ func saveCaptures(f Files, p Pending, summary string, listed bool) (map[string]s
 		captures["carry"], captures["files"] = string(carry), string(files)
 	}
 	return captures, nil
-}
-
-// verifySave is onboarding.verify, the step of save-contracts between
-// checks.run and deliver.commit (#242): each change its pull request would
-// hold, from where its branch left origin's base branch to the tree the commit
-// takes from the worktree, is a file the setup run with.run recorded, at the
-// version it recorded. deliver.commit refuses any tree checks.run didn't
-// certify, so a file changed after this step stops the commit too, and the
-// tree checked here, on a resume as well, is the one committed.
-func (r *run) verifySave() (steps.Result, error) {
-	_, f, err := r.setupRun()
-	if err != nil {
-		return steps.Result{}, err
-	}
-	git := r.git()
-	tree, err := git.WorktreeTree(r.ctx)
-	if err != nil {
-		return steps.Result{}, err
-	}
-	fork, err := git.Run(r.ctx, "merge-base", "refs/remotes/origin/"+f.BaseBranch, "HEAD")
-	if err != nil {
-		return steps.Result{}, err
-	}
-	out, err := git.Run(r.ctx, "diff", "--raw", "--no-abbrev", "-z", "--no-renames", strings.TrimSpace(fork), tree)
-	if err != nil {
-		return steps.Result{}, err
-	}
-	recorded := f.Blobs()
-	var other, changed []string
-	// Each change is ":<mode> <mode> <blob> <blob> <status>", then its path.
-	fields := strings.FieldsFunc(out, func(c rune) bool { return c == 0 })
-	for i := 0; i+1 < len(fields); i += 2 {
-		meta := strings.Fields(fields[i])
-		if len(meta) != 5 {
-			return steps.Result{}, fmt.Errorf("git diff --raw: %q is no change", fields[i])
-		}
-		p, blob := fields[i+1], meta[3]
-		if strings.Trim(blob, "0") == "" {
-			blob = "" // deleted
-		}
-		if want, ok := recorded[p]; !ok {
-			other = append(other, p)
-		} else if want != blob {
-			changed = append(changed, p)
-		}
-	}
-	who := setupTitle(f.Workflow) + " run " + f.RunID
-	var reasons, fixes []string
-	if len(changed) > 0 {
-		reasons = append(reasons, strings.Join(changed, ", ")+" changed since "+who+" wrote them")
-		command, lost := f.PutBack(r.ctx, git, changed)
-		fix := "put back the run's version of " + strings.Join(changed, ", ") + " with `" + command + "`, once you have kept any edit you need"
-		if len(lost) > 0 {
-			fix = "commit " + strings.Join(changed, ", ") + " yourself, as git doesn't hold the version of " + strings.Join(lost, ", ") + " the run wrote"
-		}
-		fixes = append(fixes, fix)
-	}
-	if len(other) > 0 {
-		reasons = append(reasons, "the pull request would also hold "+strings.Join(other, ", ")+", which the run didn't write")
-		fixes = append(fixes, "take "+strings.Join(other, ", ")+" out of the worktree and of the branch "+SaveBranch(f.RunID))
-	}
-	if len(reasons) > 0 {
-		return steps.Result{}, fail(strings.Join(reasons, "; ")+", so this run would save a version nobody approved",
-			strings.Join(fixes, "; then ")+"; then "+r.in.AbandonThenRerun())
-	}
-	return steps.Result{Outcome: steps.OK()}, nil
 }
 
 // writeSaveHandoff writes the save run's handoff, which deliver.pr makes the

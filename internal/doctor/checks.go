@@ -539,7 +539,10 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 			for _, path := range p.Changed {
 				kept[path] = true
 			}
-			command, lost := f.PutBack(ctx, git, p.Changed)
+			command, lost, blocking := f.PutBack(ctx, git, p.Changed)
+			if len(blocking) > 0 {
+				edited = append(edited, deliver.BlockingStep(blocking))
+			}
 			edited = append(edited, fmt.Sprintf("put back run %s's version of %s with `%s`, once you have kept any edit you need", r.ID, strings.Join(p.Changed, ", "), command))
 			if len(lost) > 0 && byHand == "" {
 				byHand = fmt.Sprintf("as git doesn't hold the version of %s run %s wrote, which Save the contracts needs", strings.Join(lost, ", "), r.ID)
@@ -590,7 +593,13 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 	}
 	if len(others) > 0 {
 		msgs = append(msgs, "the other changes are "+strings.Join(others, ", "))
-		steps = append(steps, "commit, stash or remove the other changes, "+strings.Join(others, ", "))
+		other := "commit, stash or remove the other changes, " + strings.Join(others, ", ")
+		if len(saves) > 0 {
+			// A commit on the base branch would keep the checkout from
+			// coming up to date once the save is merged.
+			other = "commit the other changes, " + strings.Join(others, ", ") + ", on a branch of their own, never on " + base + ", or stash or remove them"
+		}
+		steps = append(steps, other)
 	}
 	if len(fetch) > 0 {
 		// What the save would meet is known only then.
