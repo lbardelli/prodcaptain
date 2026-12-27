@@ -285,6 +285,11 @@ func TestMain(m *testing.M) {
 			// lead is slow to report: see TestRunEndsEveryProcess.
 			relaying = func() { time.Sleep(d) }
 		}
+		if d, err := time.ParseDuration(os.Getenv(leadHold)); err == nil {
+			// lead is slow to start the command once it has the terminal:
+			// see TestRunStartsNoCommandOnceCancelled.
+			tookTerminal = func() { time.Sleep(d) }
+		}
 		if _, ok := os.LookupEnv(leadPause); ok {
 			// lead holds the terminal until a line is typed: see
 			// TestRunInterruptedAtTheHandoff.

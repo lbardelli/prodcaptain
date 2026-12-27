@@ -514,6 +514,11 @@ func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, nam
 	if err != nil {
 		return fmt.Errorf("finding the release tool to lead %s: %w", name, err)
 	}
+	// A Ctrl-C that reaches the tool is in sigs as soon as it is delivered;
+	// parent ends only once its own goroutine has seen it.
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt)
+	defer signal.Stop(sigs)
 	parent := ctx
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
@@ -555,18 +560,20 @@ func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, nam
 	}
 	cmd.Env = append(append(append([]string(nil), base...), env...), leaderEnv+"="+leader)
 	group := engexec.ConfigureAgentCommand(cmd, engexec.AgentProcessSupervision{ProcessGroup: true, TerminationGrace: killGrace})
-	if parent.Err() != nil {
+	if parent.Err() != nil || len(sigs) > 0 {
 		// Ctrl-C came before the command started: it doesn't start.
 		_ = reportsW.Close()
 		_ = granted.Close()
-		return outcome(name, timeout, ended{interrupted: errors.Is(parent.Err(), context.Canceled), err: parent.Err()})
+		return outcome(name, timeout, ended{interrupted: errors.Is(parent.Err(), context.Canceled) || len(sigs) > 0, err: parent.Err()})
 	}
 	err = startCommand(cmd)
 	_ = reportsW.Close()
 	_ = granted.Close()
 	// handOver gives lead's group the terminal, unless run is ending the
 	// group: the two never overlap, so the group never gets the terminal
-	// after run has taken it back.
+	// after run has taken it back. Nor does it after Ctrl-C reached the tool,
+	// also before run has begun to end the group: lead then starts no
+	// command.
 	var (
 		terminal sync.Mutex
 		ending   bool
@@ -575,7 +582,7 @@ func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, nam
 	handOver := func() {
 		terminal.Lock()
 		defer terminal.Unlock()
-		if !ending {
+		if !ending && parent.Err() == nil && len(sigs) == 0 {
 			termErr = setForeground(tty, cmd.Process.Pid)
 			if termErr == nil {
 				_, _ = grantedW.Write([]byte{'g'})
@@ -670,8 +677,11 @@ func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, nam
 		// Also the settings that what the command left behind changed.
 		end.termErr = errors.Join(end.termErr, giveBack(tty, modes))
 	}
-	// From the moment the tool has the terminal back, Ctrl-C ends parent.
-	end.interrupted = interrupted.Load() || errors.Is(parent.Err(), context.Canceled)
+	// From the moment the tool has the terminal back, Ctrl-C reaches the
+	// tool. Stop returns once each one delivered so far is in sigs, also one
+	// that parent hasn't seen yet.
+	signal.Stop(sigs)
+	end.interrupted = interrupted.Load() || errors.Is(parent.Err(), context.Canceled) || len(sigs) > 0
 	end.err = err
 	return outcome(name, timeout, end)
 }

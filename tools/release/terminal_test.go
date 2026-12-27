@@ -52,6 +52,15 @@ const (
 	// relayDelay is how long the test binary, as lead, waits before it
 	// reports a signal.
 	relayDelay = "RELEASE_TEST_RELAY_DELAY"
+	// parentLate is how long the tool's ctx takes, as the tool, to end once
+	// the tool has got Ctrl-C: signal.NotifyContext ends it from a goroutine
+	// of its own, which may run late.
+	parentLate = "RELEASE_TEST_PARENT_LATE"
+	// leadHold is how long the test binary, as lead, waits once it has been
+	// given the terminal, before it starts the command.
+	leadHold = "RELEASE_TEST_LEAD_HOLD"
+	// toolPID is the tool's process ID, in the command's environment.
+	toolPID = "RELEASE_TEST_TOOL_PID"
 )
 
 // runUnderTerminal runs the script with /bin/sh through Tool.run, with the
@@ -73,6 +82,19 @@ func runUnderTerminal(script string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	if d, err := time.ParseDuration(os.Getenv(parentLate)); err == nil {
+		stop()
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(context.Background())
+		defer cancel()
+		ints := make(chan os.Signal, 1)
+		signal.Notify(ints, os.Interrupt)
+		go func() {
+			<-ints
+			time.Sleep(d)
+			cancel()
+		}()
+	}
 	before, err := unix.IoctlGetTermios(0, unix.TIOCGETA)
 	if err != nil {
 		fmt.Println("settings:", err)
@@ -82,7 +104,7 @@ func runUnderTerminal(script string) int {
 	if command, ok := os.LookupEnv(terminalCommand); ok {
 		name, args = command, nil
 	}
-	err = (&Tool{Dir: dir, Out: os.Stdout}).run(ctx, timeout, nil, name, args...)
+	err = (&Tool{Dir: dir, Out: os.Stdout}).run(ctx, timeout, []string{toolPID + "=" + strconv.Itoa(os.Getpid())}, name, args...)
 	_, foreground := foregroundTerminal(os.Stdin)
 	after, aerr := unix.IoctlGetTermios(0, unix.TIOCGETA)
 	if aerr == nil {
@@ -427,6 +449,49 @@ func TestRunKeepsTheTerminalWhileTheGroupEnds(t *testing.T) {
 				}
 			}
 			s.ended(t, c.want)
+		})
+	}
+}
+
+// A Ctrl-C that reaches the tool before run reads its result reads as
+// interrupted, also while the tool's ctx hasn't seen it yet, and the command
+// exited 0.
+func TestRunReadsCtrlCTheContextHasNotSeen(t *testing.T) {
+	t.Parallel()
+	s := underTerminal(t, `kill -INT "$`+toolPID+`"; exit 0`, time.Minute, parentLate+"=30s")
+	s.ended(t, errInterrupted.Error())
+}
+
+// Once run is cancelled, lead starts no command, also when lead asks for the
+// terminal before the tool's ctx has seen Ctrl-C, or has been given the
+// terminal before the timeout.
+func TestRunStartsNoCommandOnceCancelled(t *testing.T) {
+	t.Parallel()
+	const script = `echo "command started."; sleep 300`
+	for _, c := range []struct {
+		name, key string
+		timeout   time.Duration
+		env       []string
+		want      string
+	}{
+		// Ctrl-C reaches the tool while lead starts: lead asks for the
+		// terminal before the tool's ctx has ended.
+		{"Ctrl-C before the grant", "\x03", time.Minute, []string{leadDelay + "=2s", parentLate + "=30s"}, errInterrupted.Error()},
+		// The timeout comes while lead, given the terminal, has yet to start
+		// the command.
+		{"timeout after the grant", "", time.Second, []string{leadHold + "=2s"}, "timed out after 1s"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := underTerminal(t, script, c.timeout, c.env...)
+			if c.key != "" {
+				s.until(t, regexp.MustCompile(`lead starting\.`))
+				s.typ(t, c.key)
+			}
+			s.ended(t, c.want)
+			if strings.Contains(s.shown(), "command started.") {
+				t.Errorf("the command started once run was cancelled; the terminal shows:\n%s", s.shown())
+			}
 		})
 	}
 }

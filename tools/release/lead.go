@@ -102,7 +102,7 @@ var errTerminated = errors.New("terminated")
 
 // runCommand starts args with lead's standard streams and environment,
 // leaderEnv left out, and waits for it, reporting each signal on ints, until
-// lead gets SIGTERM on terms.
+// lead gets SIGTERM on terms. It starts nothing once lead has got SIGTERM.
 func runCommand(args []string, ints, terms chan os.Signal, reports *os.File) (*os.ProcessState, error) {
 	cmd := exec.Command(args[0], args[1:]...) // #nosec G204 -- the command run gave the leader.
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -110,6 +110,11 @@ func runCommand(args []string, ints, terms chan os.Signal, reports *os.File) (*o
 		if !strings.HasPrefix(kv, leaderEnv+"=") {
 			cmd.Env = append(cmd.Env, kv)
 		}
+	}
+	select {
+	case <-terms:
+		return nil, errTerminated // run is already ending the group
+	default:
 	}
 	if err := cmd.Start(); err != nil {
 		return nil, err
