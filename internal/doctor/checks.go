@@ -481,7 +481,7 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 		return "", "", false
 	}
 	kept := map[string]bool{}
-	var msgs, steps, edited, unsaved, saves, fetch []string
+	var msgs, steps, edited, unsaved, putBack, saves, fetch []string
 	var recorded map[string]string
 	setup := ""
 	// Why the operator commits the files, when no save can take them.
@@ -540,6 +540,7 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 				kept[path] = true
 			}
 			command, lost, blocking := f.PutBack(ctx, git, p.Changed)
+			putBack = append(putBack, p.Changed...)
 			if len(blocking) > 0 {
 				edited = append(edited, deliver.BlockingStep(blocking))
 			}
@@ -607,7 +608,7 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 	}
 	if save {
 		// What the save's deliver.branch would refuse is cleared first.
-		block, err := deliver.SaveBlock(ctx, git, onboarding.SaveBranch(setup), base, unsaved, recorded)
+		block, err := deliver.SaveBlock(ctx, git, onboarding.SaveBranch(setup), base, unsaved, putBack, recorded)
 		if err != nil {
 			save, byHand = false, "as git can't tell whether Save the contracts could take them: "+err.Error()
 		} else {

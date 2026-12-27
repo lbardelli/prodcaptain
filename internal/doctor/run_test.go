@@ -284,6 +284,95 @@ func approve(t *testing.T, home, worktree string, paths ...string) {
 	write(t, contract.ApprovalsDir(home, "demo"), map[string]string{sum + "." + contract.Gate + ".json": string(rec), sum + "." + contract.Gate + ".artifact": string(text)})
 }
 
+// Following a blocked run's next action, command by command up to the save,
+// leaves the setup run's files as it recorded them, with nothing staged that
+// the save would refuse: two files fully staged, one edited, and a file
+// standing where a recorded file's folder must be.
+func TestCleanWorktreeFollowsThePutBack(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		before func(t *testing.T, root string) // after the setup run wrote its files
+		first  string                          // the step that must come before the put-back, if any
+	}{
+		"two files staged, one edited": {func(t *testing.T, root string) {
+			write(t, root, map[string]string{"docs/one.md": "edited\n"})
+			git(t, root, "add", "docs", "two.md")
+		}, ""},
+		"a file where a folder must be": {func(t *testing.T, root string) {
+			if err := os.RemoveAll(filepath.Join(root, "docs")); err != nil {
+				t.Fatal(err)
+			}
+			write(t, root, map[string]string{"docs": "a file\n"})
+		}, "move docs out of the way"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := gitTree(t, map[string]string{"a.txt": "a\n", "docs/one.md": "base\n"}, nil)
+			git(t, root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "c")
+			git(t, root, "update-ref", "refs/remotes/origin/main", "HEAD")
+			e := testEnv(t, "/usr/bin:/bin")
+			write(t, root, map[string]string{"docs/one.md": "setup-1\n", "two.md": "setup-1 two\n"})
+			var files []onboarding.File
+			for _, p := range []string{"docs/one.md", "two.md"} {
+				data, _ := os.ReadFile(filepath.Join(root, p))
+				sum := sha256.Sum256(data)
+				files = append(files, onboarding.File{Path: p, SHA256: hex.EncodeToString(sum[:]), Blob: git(t, root, "hash-object", "-w", p)})
+			}
+			run, _ := json.Marshal(map[string]any{"run_id": "setup-1", "workflow": "onboard-project", "workflow_file": "workflows/onboard-project-v1.0.yaml",
+				"params": map[string]string{}, "version": "v0", "project": "demo", "worktree": root, "created_at": "2026-01-01T00:00:00Z"})
+			record, _ := json.Marshal(onboarding.Files{V: 1, RunID: "setup-1", Workflow: "onboard-project", BaseBranch: "main", Files: files})
+			dir := filepath.Join(e.Home, "runs", "demo", "setup-1")
+			write(t, dir, map[string]string{"run.json": string(run), onboarding.Dir + "/" + onboarding.FilesFile: string(record)})
+			if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status = model.StatusCompleted }); err != nil {
+				t.Fatal(err)
+			}
+			check := func() Problem {
+				t.Helper()
+				e.Worktree = root
+				r := checkCleanWorktree(context.Background(), e)
+				if r.Status != StatusProblem || len(r.Problems) != 1 {
+					t.Fatalf("worktree.clean: %+v; want one problem", r)
+				}
+				return r.Problems[0]
+			}
+			tt.before(t, root)
+			p := check()
+			todo, _, _ := strings.Cut(p.Fix, "save the files with Save the contracts")
+			back := strings.Index(todo, "put back run setup-1's version of docs/one.md")
+			if !p.OtherRun || back < 0 || tt.first != "" && !strings.HasPrefix(todo, tt.first) {
+				t.Fatalf("%+v; want the save, after the file put back%s", p, map[bool]string{true: ", after " + tt.first}[tt.first != ""])
+			}
+			if tt.first != "" {
+				// The operator moves the file out of the way.
+				if err := os.Remove(filepath.Join(root, "docs")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i, command := range strings.Split(todo, "`") {
+				if i%2 == 0 || strings.Contains(command, "<path>") {
+					continue
+				}
+				cmd := exec.Command("/bin/sh", "-c", command)
+				cmd.Dir = root
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%s, of the fix %q: %v\n%s", command, p.Fix, err, out)
+				}
+			}
+			for path, want := range map[string]string{"docs/one.md": "setup-1\n", "two.md": "setup-1 two\n"} {
+				if data, err := os.ReadFile(filepath.Join(root, path)); err != nil || string(data) != want {
+					t.Errorf("%s once the steps were followed: %q, %v; want the setup run's version", path, data, err)
+				}
+			}
+			if staged := git(t, root, "diff", "--cached", "--name-only"); staged != "" {
+				t.Errorf("staged once the steps were followed: %q; want nothing, as the save would refuse a part of it", staged)
+			}
+			if p := check(); !p.OtherRun || strings.Contains(p.Fix, "put back") || strings.Contains(p.Fix, "unstage") {
+				t.Errorf("the steps followed: %+v; want the save alone", p)
+			}
+		})
+	}
+}
+
 // The files of two setup runs, both uncommitted, as a stash brought back can
 // leave them: Save the contracts takes one run's files and refuses the
 // other's, so the fix is to commit them, and the blocked run keeps its claim.

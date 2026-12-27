@@ -435,7 +435,7 @@ func TestBranchOverACarriedFile(t *testing.T) {
 			}
 			block := func() *Block {
 				t.Helper()
-				b, err := SaveBlock(context.Background(), gitx.Repo{Dir: w, Env: gittest.Env(os.Environ())}, branch, "main", carry, only)
+				b, err := SaveBlock(context.Background(), gitx.Repo{Dir: w, Env: gittest.Env(os.Environ())}, branch, "main", carry, nil, only)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -508,7 +508,7 @@ func TestBranchUnderAFileOfMain(t *testing.T) {
 				writeFile(t, filepath.Join(w, "docs", "brief.md"), "# Ours\n")
 			}
 			writeFile(t, filepath.Join(w, "docs", "old", "new.md"), "# New\n")
-			b, err := SaveBlock(context.Background(), gitx.Repo{Dir: w, Env: gittest.Env(os.Environ())}, "docs/contracts-run-1", "main", carry, nil)
+			b, err := SaveBlock(context.Background(), gitx.Repo{Dir: w, Env: gittest.Env(os.Environ())}, "docs/contracts-run-1", "main", carry, nil, nil)
 			if err != nil || b == nil || len(b.Steps) != len(carry) || !strings.HasPrefix(b.Steps[0], "move docs/old on main") {
 				t.Fatalf("SaveBlock: %+v, %v; want the file main holds at docs/old moved first", b, err)
 			}
@@ -521,17 +521,29 @@ func TestBranchUnderAFileOfMain(t *testing.T) {
 	}
 }
 
-// deliver.commit@2 commits only the setup run's record: each pending file at
-// its recorded version, and nothing else, whatever changed after the branch.
-// Each refusal's next action, followed, and the checks run again, as a rerun
-// does, lets the commit through.
+// deliver.commit@2 commits only the save's pending files of the setup run's
+// record, each at its recorded version, and nothing else, whatever changed
+// after the branch: not even a file of the record the save didn't list. Each
+// refusal's next action, followed, and the checks run again, as a rerun does,
+// lets the commit through. deliver.pr@2 then shows only that, as origin/main
+// is when it runs.
 func TestCommitHoldsTheRecord(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
 	w := f.worktree
+	// main moved on once: the branch is made from there.
+	writeFile(t, filepath.Join(w, "theirs.md"), "theirs\n")
+	git(t, w, "add", "theirs.md")
+	git(t, w, "commit", "-q", "-m", "theirs")
+	git(t, w, "push", "-q", "origin", "main")
 	writeFile(t, filepath.Join(w, "docs", "a.md"), "# A\n")
 	writeFile(t, filepath.Join(w, "docs", "b.md"), "# B\n")
-	only := map[string]string{"docs/a.md": git(t, w, "hash-object", "-w", "docs/a.md"), "docs/b.md": git(t, w, "hash-object", "-w", "docs/b.md")}
+	writeFile(t, filepath.Join(w, "docs", "c.md"), "# C\n")
+	only := map[string]string{"docs/a.md": git(t, w, "hash-object", "-w", "docs/a.md"), "docs/b.md": git(t, w, "hash-object", "-w", "docs/b.md"),
+		"docs/c.md": git(t, w, "hash-object", "-w", "docs/c.md")}
+	if err := os.Remove(filepath.Join(w, "docs", "c.md")); err != nil { // saved before, or discarded
+		t.Fatal(err)
+	}
 	recorded, _ := json.Marshal(only)
 	carry := `["docs/a.md", "docs/b.md"]`
 	f.ok(t, Branch2Name, f.input("branch", "branch", "docs/contracts-run-1", "carry", carry, "only", string(recorded)), "created")
@@ -539,10 +551,12 @@ func TestCommitHoldsTheRecord(t *testing.T) {
 	for name, tt := range map[string]struct {
 		change func()
 		says   string
+		remove string // the file the operator takes out
 	}{
-		"a pending file is gone": {func() { _ = os.Remove(filepath.Join(w, "docs", "b.md")) }, "docs/b.md changed since"},
-		"a file is edited":       {func() { writeFile(t, filepath.Join(w, "docs", "a.md"), "edited\n") }, "docs/a.md changed since"},
-		"another file is added":  {func() { writeFile(t, filepath.Join(w, "docs", "x.md"), "mine\n") }, "would also hold docs/x.md"},
+		"a pending file is gone":                       {func() { _ = os.Remove(filepath.Join(w, "docs", "b.md")) }, "docs/b.md changed since", ""},
+		"a file is edited":                             {func() { writeFile(t, filepath.Join(w, "docs", "a.md"), "edited\n") }, "docs/a.md changed since", ""},
+		"another file is added":                        {func() { writeFile(t, filepath.Join(w, "docs", "x.md"), "mine\n") }, "would also hold docs/x.md", "x.md"},
+		"a recorded file the save didn't list is back": {func() { writeFile(t, filepath.Join(w, "docs", "c.md"), "# C\n") }, "would also hold docs/c.md", "c.md"},
 	} {
 		tt.change()
 		f.certify(t)
@@ -558,7 +572,7 @@ func TestCommitHoldsTheRecord(t *testing.T) {
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("%s: %s: %v\n%s", name, command, err, out)
 			}
-		} else if err := os.Remove(filepath.Join(w, "docs", "x.md")); err != nil {
+		} else if err := os.Remove(filepath.Join(w, "docs", tt.remove)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -566,6 +580,55 @@ func TestCommitHoldsTheRecord(t *testing.T) {
 	f.ok(t, Commit2Name, commit, "committed")
 	if got := git(t, w, "show", "--name-only", "--format=", "HEAD"); got != "docs/a.md\ndocs/b.md" {
 		t.Errorf("the commit holds %q; want the two recorded files", got)
+	}
+
+	// Origin's main moved back since the branch: the pull request would show
+	// theirs.md too, and is neither looked for nor opened, until main is back.
+	f.ok(t, PushName, f.input("push"), "pushed")
+	pr := f.input("pr", "title", "docs: save", "carry", carry, "only", string(recorded))
+	git(t, w, "push", "-q", "-f", "origin", "refs/remotes/origin/main^:refs/heads/main")
+	f.refused(t, PR2Name, pr, "would also hold theirs.md")
+	if n := f.count(t, "pr "); n != 0 {
+		t.Errorf("gh pr ran %d times; want never", n)
+	}
+	git(t, w, "push", "-q", "-f", "origin", "HEAD^:refs/heads/main")
+	f.gh.On(t, "pr list", ghtest.Reply{Stdout: listed(3, "OPEN", "main", false)})
+	f.ok(t, PR2Name, pr, "reused")
+}
+
+// A folder origin's main now holds where a carried file must be, deleted or
+// written, comes first in the steps, which say to move it there, and
+// deliver.branch@2 refuses it too.
+func TestBranchOverAFolderOfMain(t *testing.T) {
+	t.Parallel()
+	for name, keep := range map[string]bool{"a deleted file": false, "a file of the run": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t)
+			w := f.worktree
+			writeFile(t, filepath.Join(w, "notes.md"), "notes\n")
+			git(t, w, "add", "notes.md")
+			git(t, w, "commit", "-q", "-m", "base")
+			git(t, w, "rm", "-q", "notes.md")
+			writeFile(t, filepath.Join(w, "notes.md", "a.md"), "a folder now\n")
+			git(t, w, "add", "notes.md")
+			git(t, w, "commit", "-q", "-m", "theirs")
+			git(t, w, "push", "-q", "origin", "main")
+			git(t, w, "reset", "-q", "--hard", "HEAD^")
+			only := map[string]string{"notes.md": ""}
+			if keep {
+				writeFile(t, filepath.Join(w, "notes.md"), "ours\n")
+				only["notes.md"] = git(t, w, "hash-object", "-w", "notes.md")
+			} else if err := os.Remove(filepath.Join(w, "notes.md")); err != nil {
+				t.Fatal(err)
+			}
+			b, err := SaveBlock(context.Background(), gitx.Repo{Dir: w, Env: gittest.Env(os.Environ())}, "docs/contracts-run-1", "main", []string{"notes.md"}, nil, only)
+			if err != nil || b == nil || !strings.HasPrefix(b.Steps[0], "move notes.md on main") {
+				t.Fatalf("SaveBlock: %+v, %v; want the folder main holds at notes.md moved first", b, err)
+			}
+			recorded, _ := json.Marshal(only)
+			f.refused(t, Branch2Name, f.input("branch", "branch", "docs/contracts-run-1", "carry", `["notes.md"]`, "only", string(recorded)), "notes.md")
+		})
 	}
 }
 

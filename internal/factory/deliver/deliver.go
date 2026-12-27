@@ -38,6 +38,7 @@ const (
 	Branch2Name = "deliver.branch@2" // with.carry a JSON array of paths, and with.only (#242)
 	CommitName  = "deliver.commit"
 	Commit2Name = "deliver.commit@2" // with.carry and with.only, as deliver.branch@2 takes them (#242)
+	PR2Name     = "deliver.pr@2"     // with.carry and with.only, as deliver.commit@2 takes them (#242)
 	PushName    = "deliver.push"
 	PRName      = "deliver.pr"
 	CommentName = "comment.post"
@@ -73,6 +74,7 @@ func (d Deliverer) builtins() map[string]steps.Func {
 		Commit2Name: d.step((*delivery).commit2),
 		PushName:    d.step((*delivery).push),
 		PRName:      d.step((*delivery).pr),
+		PR2Name:     d.step((*delivery).pr2),
 		CommentName: d.step((*delivery).comment),
 	}
 }
@@ -150,7 +152,8 @@ type delivery struct {
 	gh         ghx.Client
 	repo, base string // the profile's github.repo and github.base_branch
 	ledger     Ledger
-	listed     bool // deliver.branch@2 or deliver.commit@2: with.carry is a JSON array, and with.only is taken
+	listed     bool     // deliver.branch@2, deliver.commit@2 or deliver.pr@2: with.carry is a JSON array, and with.only is taken
+	putBack    []string // SaveBlock: the files the step before puts back, with nothing of them staged
 }
 
 // refusal is a delivery that stops for a person: the step fails, and a resume

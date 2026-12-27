@@ -62,6 +62,11 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 	if err := d.originIsRepo(ctx); err != nil {
 		return steps.Result{}, err
 	}
+	if d.listed {
+		if err := d.compared(ctx); err != nil {
+			return steps.Result{}, err
+		}
+	}
 	h, err := handoff.Read(d.in.RunDir)
 	if err != nil {
 		return steps.Result{}, fmt.Errorf("the pull request's body needs the run's validated handoff: %w", err)
@@ -117,6 +122,29 @@ func (d *delivery) pr(ctx context.Context) (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	return d.delivered(PR{Number: number, URL: m[1]}, "created", text)
+}
+
+// pr2 is deliver.pr@2: deliver.pr, but the pull request it creates or reuses
+// must compare the branch's head with origin/<base> as fetched now, and show
+// only what deliver.commit@2 lets a commit hold: with.carry and with.only are
+// that step's.
+func (d *delivery) pr2(ctx context.Context) (steps.Result, error) {
+	d.listed = true
+	return d.pr(ctx)
+}
+
+// compared refuses the pull request when what it would show, from where HEAD
+// leaves origin/<base> as origin has it now, is not the record: origin/<base>
+// may have moved back since the commit.
+func (d *delivery) compared(ctx context.Context) error {
+	if _, err := d.run(ctx, "fetch", "--quiet", "--no-tags", "origin", "+refs/heads/"+d.base+":refs/remotes/origin/"+d.base); err != nil {
+		return err
+	}
+	tree, err := d.run(ctx, "rev-parse", "--verify", "HEAD^{tree}")
+	if err != nil {
+		return err
+	}
+	return d.recorded(ctx, tree)
 }
 
 // delivered records pull request p, and its body, the one it has now, in the

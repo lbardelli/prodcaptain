@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/fetch"
@@ -334,8 +335,8 @@ type Block struct {
 // SaveBlock is why deliver.branch, given with.carry and with.only, would
 // refuse the branch off origin/<base>, which the profile of a run would name;
 // nil when it would accept. It reads origin as git last fetched it.
-func SaveBlock(ctx context.Context, git gitx.Repo, branch, base string, carry []string, only map[string]string) (*Block, error) {
-	d := &delivery{git: git, base: base}
+func SaveBlock(ctx context.Context, git gitx.Repo, branch, base string, carry, putBack []string, only map[string]string) (*Block, error) {
+	d := &delivery{git: git, base: base, putBack: putBack}
 	hasLocal, err := d.holds(ctx, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
 	if err != nil {
 		return nil, err
@@ -427,11 +428,11 @@ func (d *delivery) carryBlock(ctx context.Context, branch string, hasLocal, onOr
 	// folders only where it holds no file.
 	var occupied []string
 	if fresh {
-		if occupied, err = d.filesAt(ctx, base, folders); err != nil {
+		if occupied, err = d.inTheWay(ctx, base, folders, dirty); err != nil {
 			return nil, err
 		}
 		if len(occupied) > 0 && reason == "" {
-			reason = fmt.Sprintf("origin/%s holds %s where a folder of the carried files must be", d.base, strings.Join(occupied, ", "))
+			reason = fmt.Sprintf("origin/%s holds %s where a carried file or its folder must be", d.base, strings.Join(occupied, ", "))
 		}
 	}
 	keep := ""
@@ -457,8 +458,8 @@ func (d *delivery) carryBlock(ctx context.Context, branch string, hasLocal, onOr
 		steps = append([]string{fmt.Sprintf("unstage %s with `git --literal-pathspecs reset --quiet -- %s`%s", strings.Join(staged, ", "), quoteAll(staged), keep)}, steps...)
 	}
 	if len(occupied) > 0 {
-		steps = append([]string{fmt.Sprintf("move %s on %s, in a pull request of its own, as origin/%s holds %s where a folder of the files must be, and no file can be put under it",
-			strings.Join(occupied, ", "), d.base, d.base, plural(len(occupied), "that file", "those files"))}, steps...)
+		steps = append([]string{fmt.Sprintf("move %s on %s, in a pull request of its own, as origin/%s holds %s where a carried file or its folder must be, and the file can't be put there",
+			strings.Join(occupied, ", "), d.base, d.base, plural(len(occupied), "it", "them"))}, steps...)
 	}
 	if reason == "" {
 		return nil, nil
@@ -469,7 +470,8 @@ func (d *delivery) carryBlock(ctx context.Context, branch string, hasLocal, onOr
 // staged are those of the uncommitted files paths that the index holds in
 // another version than HEAD; partial tells that one of paths has another
 // version in the worktree than in the index: deliver.commit, which commits the
-// worktree's, then refuses the index.
+// worktree's, then refuses the index. They are as the index will be once the
+// step before has put d.putBack back, with nothing of them staged.
 func (d *delivery) staged(ctx context.Context, paths []string) (staged []string, partial bool, err error) {
 	if len(paths) == 0 {
 		return nil, false, nil
@@ -478,12 +480,17 @@ func (d *delivery) staged(ctx context.Context, paths []string) (staged []string,
 	if err != nil || out == "" {
 		return nil, false, err
 	}
+	staged = slices.DeleteFunc(split(out), func(p string) bool { return slices.Contains(d.putBack, p) })
+	if len(staged) == 0 {
+		return nil, false, nil
+	}
 	unstaged, err := d.git.Run(ctx, append([]string{"diff", "--name-only", "-z", "--no-renames", "--"}, literal(paths)...)...)
 	if err != nil {
 		return nil, false, err
 	}
 	untracked, err := d.git.Run(ctx, append([]string{"ls-files", "-z", "--others", "--"}, literal(paths)...)...)
-	return split(out), unstaged+untracked != "", err
+	// A file put back differs from the index, which holds HEAD's.
+	return staged, unstaged+untracked != "" || slices.ContainsFunc(paths, func(p string) bool { return slices.Contains(d.putBack, p) }), err
 }
 
 // setAside is the step that sets the uncommitted files paths aside while
@@ -553,7 +560,8 @@ func (d *delivery) setAside(ctx context.Context, paths []string, only map[string
 func (d *delivery) folders(paths []string) ([]string, error) {
 	var folders []string
 	for _, p := range paths {
-		if _, err := os.Lstat(filepath.Join(d.git.Dir, p)); errors.Is(err, fs.ErrNotExist) {
+		// A file standing where one of its folders must be is missing too.
+		if _, err := os.Lstat(filepath.Join(d.git.Dir, p)); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 			continue
 		} else if err != nil {
 			return nil, err
@@ -563,6 +571,27 @@ func (d *delivery) folders(paths []string) ([]string, error) {
 		}
 	}
 	return folders, nil
+}
+
+// inTheWay are what ref holds where the files of paths, which are in folders,
+// must go: a file at one of folders or at a folder above, or a folder at one of
+// paths.
+func (d *delivery) inTheWay(ctx context.Context, ref string, folders, paths []string) ([]string, error) {
+	files, err := d.filesAt(ctx, ref, folders)
+	if err != nil || len(paths) == 0 {
+		return files, err
+	}
+	out, err := d.git.Run(ctx, append([]string{"ls-tree", "-z", "--full-tree", ref, "--"}, literal(paths)...)...)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range split(out) {
+		meta, p, ok := strings.Cut(entry, "\t")
+		if ok && slices.Contains(paths, p) && strings.Contains(meta, " tree ") && !slices.Contains(files, p) {
+			files = append(files, p)
+		}
+	}
+	return files, nil
 }
 
 // filesAt are the files, not folders, that ref holds at folders or at any
@@ -615,8 +644,8 @@ func quoteAll(paths []string) string {
 // unusable is why the branch, which exists, can't take the uncommitted files
 // dirty, or "": it is behind origin's or off origin/<base>, it changes a file
 // not in only or holds another version of one than only does, it holds a file
-// at one of folders, where those files are, or the switch to it would
-// overwrite one of dirty.
+// at one of folders, where those files are, or a folder at one of dirty, or the
+// switch to it would overwrite one of dirty.
 func (d *delivery) unusable(ctx context.Context, branch string, hasLocal, onOrigin, current bool, dirty, folders []string, only map[string]string) (string, error) {
 	source := "refs/remotes/origin/" + branch
 	if hasLocal {
@@ -650,10 +679,10 @@ func (d *delivery) unusable(ctx context.Context, branch string, hasLocal, onOrig
 	if current {
 		return "", nil
 	}
-	if occupied, err := d.filesAt(ctx, source, folders); err != nil {
+	if occupied, err := d.inTheWay(ctx, source, folders, dirty); err != nil {
 		return "", err
 	} else if len(occupied) > 0 {
-		return fmt.Sprintf("the branch %s holds %s where a folder of the carried files must be", branch, strings.Join(occupied, ", ")), nil
+		return fmt.Sprintf("the branch %s holds %s where a carried file or its folder must be", branch, strings.Join(occupied, ", ")), nil
 	}
 	over, err := d.overwritten(ctx, source, dirty)
 	if err != nil || len(over) == 0 {
@@ -1018,7 +1047,8 @@ func (d *delivery) certified(ctx context.Context, tree string) (steps.Result, er
 // that of the commit it keeps, must hold each file with.carry names (a JSON
 // array, as for deliver.branch@2) at its version in with.only (a JSON object of
 // paths and git blobs, "" for a deleted one), and differ from where HEAD left
-// origin/<base> in no other file and no other version. Save the contracts
+// origin/<base> in no other file and no other version, not even one with.only
+// names and with.carry doesn't. Save the contracts
 // gives it the files the setup run left pending, and all it recorded.
 func (d *delivery) commit2(ctx context.Context) (steps.Result, error) {
 	d.listed = true
@@ -1065,6 +1095,7 @@ func (d *delivery) recorded(ctx context.Context, tree string) error {
 	}
 	for _, c := range changes {
 		want, ok := only[c.path]
+		ok = ok && slices.Contains(carry, c.path) // the save's, and no other the record holds
 		switch {
 		case !ok && !slices.Contains(other, c.path):
 			other = append(other, c.path)
@@ -1089,7 +1120,7 @@ func (d *delivery) recorded(ctx context.Context, tree string) error {
 		}
 	}
 	if len(other) > 0 {
-		reasons = append(reasons, "the pull request would also hold "+strings.Join(other, ", ")+", which the setup run didn't write")
+		reasons = append(reasons, "the pull request would also hold "+strings.Join(other, ", ")+", which the save didn't list as the setup run's to save")
 		fixes = append(fixes, "take "+strings.Join(other, ", ")+" out of the worktree and of the branch")
 	}
 	return &refusal{reason: strings.Join(reasons, "; ") + ", so this run would save a version nobody approved",

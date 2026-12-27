@@ -70,10 +70,13 @@ steps:
   - id: push
     builtin: deliver.push
 
+  # It shows only what the commit holds, as origin/<base> is now.
   - id: pr
-    builtin: deliver.pr
+    builtin: deliver.pr@2
     with:
       title: "{{save.title}}"
+      carry: "{{save.carry}}"
+      only: "{{save.files}}"
     capture: opened
 
   # The setup run's next action leads to the pull request until it is
