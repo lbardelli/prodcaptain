@@ -3,6 +3,7 @@
 package exec
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -79,6 +80,30 @@ func (s *AgentGroupSupervisor) AwaitExit() error {
 	s.exited = true
 	s.mu.Unlock()
 	return nil
+}
+
+// AwaitExitOrKill is AwaitExit for a command made with exec.CommandContext(ctx,
+// ...): when ctx ends first, exec's cancellation has sent the group SIGTERM,
+// and a direct child still running after the grace period gets SIGKILL with
+// its group. The child is still unreaped then, so the group's ID is still its
+// own.
+func (s *AgentGroupSupervisor) AwaitExitOrKill(ctx context.Context) error {
+	done := make(chan error, 1)
+	go func() { done <- s.AwaitExit() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+	}
+	timer := time.NewTimer(s.grace)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+	}
+	_ = signalProcess(-s.command.Process.Pid, syscall.SIGKILL)
+	return <-done
 }
 
 // EndGroup blocks until no process of the invocation's group runs, however the

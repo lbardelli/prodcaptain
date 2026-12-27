@@ -265,6 +265,9 @@ var fixture struct {
 }
 
 func TestMain(m *testing.M) {
+	if os.Getenv(leaderEnv) != "" {
+		os.Exit(lead(os.Args[1:]))
+	}
 	if script, ok := os.LookupEnv(terminalScript); ok {
 		os.Exit(runUnderTerminal(script))
 	}
@@ -592,12 +595,25 @@ func TestPublishRefusesUncommittedKey(t *testing.T) {
 // The tool has the release key, and a profile with the given checks.
 func buildable(t *testing.T, tag string, checks ...string) (string, *Tool) {
 	t.Helper()
+	return buildableWith(t, tag, vsixScript, checks...)
+}
+
+// vsixScript is the package script of buildable's extension.
+const vsixScript = "mkdir -p dist && echo vsix > dist/prodcaptain.vsix"
+
+// buildableWith is buildable, whose extension's package script is vsix.
+func buildableWith(t *testing.T, tag, vsix string, checks ...string) (string, *Tool) {
+	t.Helper()
+	script, err := json.Marshal(vsix)
+	if err != nil {
+		t.Fatal(err)
+	}
 	key, allowed := keyPair(t, t.TempDir(), "release")
 	dir := repo(t, allowed, map[string]string{
 		".gitignore":              "dist/\nvscode/dist/\n",
 		"go.mod":                  "module example.invalid/product\n\ngo 1.21\n",
 		"cmd/prodcaptain/main.go": "package main\n\nfunc main() {}\n",
-		"vscode/package.json":     `{"name": "product", "version": "0.0.0", "private": true, "scripts": {"package": "mkdir -p dist && echo vsix > dist/prodcaptain.vsix"}}` + "\n",
+		"vscode/package.json":     `{"name": "product", "version": "0.0.0", "private": true, "scripts": {"package": ` + string(script) + `}}` + "\n",
 	})
 	signTag(t, dir, key, tag)
 	gittest.Git(t, dir, "push", "-q", "origin", tag)
@@ -636,28 +652,49 @@ func TestBuildRefusesFailedCheck(t *testing.T) {
 	}
 }
 
-// A check that Ctrl-C ended stops build, an optional one too: Ctrl-C reaches
-// the check, not the tool. Building again runs the checks again.
-func TestBuildRefusesInterruptedCheck(t *testing.T) {
+// A step that Ctrl-C interrupted stops build, an optional check too,
+// whatever the step does with it: Ctrl-C reaches the step, not the tool.
+// Building again runs it again.
+func TestBuildRefusesInterruptedStep(t *testing.T) {
 	t.Parallel()
-	// The check ends by SIGINT, as Ctrl-C ends it, on its first run only:
-	// the ignored dist/interrupted says it has run.
-	check, err := json.Marshal(`if [ ! -e dist/interrupted ]; then mkdir -p dist && touch dist/interrupted && kill -INT $$; fi`)
-	if err != nil {
-		t.Fatal(err)
+	// On its first run only, the step gets Ctrl-C's SIGINT, sent to its
+	// whole group as a terminal sends it, ignores it and would fail: the
+	// ignored dist/interrupted says it has run.
+	const once = `if [ ! -e dist/interrupted ]; then mkdir -p dist && touch dist/interrupted && trap '' INT && kill -INT 0 && sleep 30; exit 1; fi`
+	quote := func(text string) string {
+		data, err := json.Marshal(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
 	}
-	dir, tl := buildable(t, releaseTag,
-		`{"id": "lint", "command": `+string(check)+`, "required": false, "timeout_s": 60}`,
-		`{"id": "unit", "command": "true", "required": true, "timeout_s": 60}`)
-	r := refusal(t, tl.Build(context.Background(), releaseTag), "the check lint was interrupted")
-	noDist(t, dir, releaseTag)
+	for _, c := range []struct {
+		name, vsix, want string
+		checks           []string
+		// beforeDist is a step build runs before it writes dist/<tag>/.
+		beforeDist bool
+	}{
+		{"optional check", vsixScript, "the check lint was interrupted",
+			[]string{`{"id": "lint", "command": ` + quote(once) + `, "required": false, "timeout_s": 60}`}, true},
+		{"VSIX build", once + "; " + vsixScript, "the VSIX didn't build: interrupted", nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			dir, tl := buildableWith(t, releaseTag, c.vsix,
+				append(c.checks, `{"id": "unit", "command": "true", "required": true, "timeout_s": 60}`)...)
+			r := refusal(t, tl.Build(context.Background(), releaseTag), c.want)
+			if c.beforeDist {
+				noDist(t, dir, releaseTag)
+			}
 
-	// The next action: run build again.
-	if r.Next != "run build again" {
-		t.Fatalf("next is %q, want run build again", r.Next)
-	}
-	if err := tl.Build(context.Background(), releaseTag); err != nil {
-		t.Fatalf("build again: %v", err)
+			// The next action: run build again.
+			if r.Next != "run build again" {
+				t.Fatalf("next is %q, want run build again", r.Next)
+			}
+			if err := tl.Build(context.Background(), releaseTag); err != nil {
+				t.Fatalf("build again: %v", err)
+			}
+		})
 	}
 }
 

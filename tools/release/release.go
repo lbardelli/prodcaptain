@@ -19,11 +19,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	engexec "prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/factory/secretscan"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/gitx"
@@ -90,6 +92,15 @@ func (r *Refusal) Error() string { return r.Message }
 
 func refuse(next, format string, a ...any) error {
 	return &Refusal{Message: fmt.Sprintf(format, a...), Next: next}
+}
+
+// failed refuses a step that err ended: with next, or, when Ctrl-C
+// interrupted it, with running build again.
+func failed(err error, next, format string, a ...any) error {
+	if errors.Is(err, errInterrupted) {
+		next = "run build again"
+	}
+	return refuse(next, format, a...)
 }
 
 // Tool runs the release commands in one worktree.
@@ -177,14 +188,14 @@ func (t *Tool) Build(ctx context.Context, name string) error {
 	}
 	t.say("building the VSIX")
 	if err := t.run(ctx, 15*time.Minute, nil, "npm", "--prefix", "vscode", "run", "package"); err != nil {
-		return refuse("fix the extension's build on main, then tag a new version", "the VSIX didn't build: %v", err)
+		return failed(err, "fix the extension's build on main, then tag a new version", "the VSIX didn't build: %v", err)
 	}
 	bin := filepath.Join(dist, binaryName)
 	t.say("building the binary")
 	env := []string{"CGO_ENABLED=0", "GOOS=darwin", "GOARCH=arm64"}
 	if err := t.run(ctx, 15*time.Minute, env, "go", "build", "-trimpath", "-buildvcs=true", "-tags", "release",
 		"-ldflags", ldflags(tag.Name, commit, repo), "-o", bin, "./cmd/prodcaptain"); err != nil {
-		return refuse("fix the build on main, then tag a new version", "the binary didn't build: %v", err)
+		return failed(err, "fix the build on main, then tag a new version", "the binary didn't build: %v", err)
 	}
 	data, err := os.ReadFile(bin)
 	if err != nil {
@@ -474,62 +485,98 @@ func (t *Tool) runChecks(ctx context.Context, checks []profile.Check, commit str
 // errInterrupted is a command that Ctrl-C ended.
 var errInterrupted = errors.New("interrupted")
 
+// killGrace is how long a command's group has, after SIGTERM, before it is
+// killed.
+const killGrace = 10 * time.Second
+
 // run runs a command in the worktree, its output on Out, in a process group
-// of its own. It kills that group, every process the command started in it,
-// after timeout, and once the command has ended.
+// of its own that lead leads. It returns once no process of that group runs:
+// after the command has ended, every process it left in the group is ended
+// too, and at the timeout, or on Ctrl-C, the group is sent SIGTERM, then
+// SIGKILL. Signals go to the group before its leader is reaped, so the
+// group's ID is still its own.
 //
 // When the tool runs in the foreground of the terminal on its standard input,
-// the command's group gets that terminal while it runs, as a shell gives it
-// to a job, and the tool takes it back after. macOS stops a group in the
-// background of its terminal when it reads the terminal or changes its
-// settings, so a check such as vscode-test, or ssh-keygen asking for the
-// key's passphrase, would otherwise wait for its timeout (#240). Ctrl-C then
-// reaches the command's group, not the tool: a command that it ends is
-// errInterrupted.
+// the group gets that terminal while it runs, as a shell gives it to a job,
+// and the tool takes it back after, with the settings it had. macOS stops a
+// group in the background of its terminal when it reads the terminal or
+// changes its settings, so a check such as vscode-test, or ssh-keygen asking
+// for the key's passphrase, would otherwise wait for its timeout (#240).
+// Ctrl-C then reaches the group, not the tool: lead tells the tool of it, and
+// run returns errInterrupted, whatever the command does with SIGINT.
 func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, name string, args ...string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("finding the release tool to lead %s: %w", name, err)
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- the profile's checks and the release's fixed commands.
+	running, interrupt := context.WithCancel(ctx)
+	defer interrupt()
+	reports, reportsW, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer reports.Close()
+	cmd := exec.CommandContext(running, self, append([]string{name}, args...)...) // #nosec G204 -- the release tool, leading the profile's checks and the release's fixed commands.
 	cmd.Dir = t.Dir
 	base := t.Env
 	if base == nil {
 		base = os.Environ()
 	}
-	cmd.Env = append(append([]string(nil), base...), env...)
+	cmd.Env = append(append(append([]string(nil), base...), env...), leaderEnv+"=1")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, t.Out, t.Out
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.ExtraFiles = []*os.File{reportsW}
 	tty, foreground := foregroundTerminal(os.Stdin)
+	var modes *unix.Termios
 	if foreground {
-		cmd.SysProcAttr.Foreground, cmd.SysProcAttr.Ctty = true, tty
+		if modes, err = unix.IoctlGetTermios(tty, unix.TIOCGETA); err != nil {
+			_ = reportsW.Close()
+			return fmt.Errorf("reading the terminal's settings: %w", err)
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Foreground: true, Ctty: tty}
 	}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 10 * time.Second
-	err := cmd.Run()
-	if cmd.Process != nil {
-		// A process that ignores Ctrl-C, or that the command left behind,
-		// ends with it.
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	group := engexec.ConfigureAgentCommand(cmd, engexec.AgentProcessSupervision{ProcessGroup: true, TerminationGrace: killGrace})
+	err = cmd.Start()
+	_ = reportsW.Close()
+	var interrupted atomic.Bool
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		b := make([]byte, 1)
+		for {
+			if _, err := reports.Read(b); err != nil {
+				return
+			}
+			interrupted.Store(true)
+			interrupt()
+		}
+	}()
+	var groupErr error
+	if err == nil {
+		groupErr = group.AwaitExitOrKill(running)
+		// The leader has ended: each Ctrl-C it saw is read once its
+		// reports close.
+		<-read
+		if groupErr == nil {
+			groupErr = group.EndGroup()
+		}
+		err = cmd.Wait()
 	}
 	if foreground {
-		if terr := setForeground(tty, unix.Getpgrp()); terr != nil {
+		if terr := giveBack(tty, modes); terr != nil {
 			return fmt.Errorf("taking the terminal back from %s: %w", name, terr)
 		}
 	}
-	if ctx.Err() == context.DeadlineExceeded {
+	switch {
+	case groupErr != nil:
+		return fmt.Errorf("the processes of %s could not all be ended: %w", name, groupErr)
+	case interrupted.Load() || errors.Is(ctx.Err(), context.Canceled):
+		return errInterrupted
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return fmt.Errorf("timed out after %s", timeout)
 	}
-	if err != nil && cmd.ProcessState != nil && interrupted(cmd.ProcessState) {
-		return errInterrupted
-	}
 	return err
-}
-
-// interrupted tells whether Ctrl-C ended a command: SIGINT ended it, or it
-// exited with 130, as a shell or a program that catches SIGINT does. A
-// command that ends otherwise after Ctrl-C reads as a failure.
-func interrupted(state *os.ProcessState) bool {
-	ws, ok := state.Sys().(syscall.WaitStatus)
-	return ok && (ws.Signaled() && ws.Signal() == syscall.SIGINT || ws.Exited() && ws.ExitStatus() == 128+int(syscall.SIGINT))
 }
 
 // foregroundTerminal is the descriptor of f, and whether f is a terminal
@@ -540,12 +587,14 @@ func foregroundTerminal(f *os.File) (int, bool) {
 	return fd, err == nil && pgrp == unix.Getpgrp()
 }
 
-// setForeground makes pgrp the foreground of the terminal fd. The tool calls
-// it from the background, where the change would stop it with SIGTTOU.
-func setForeground(fd, pgrp int) error {
+// giveBack makes this process's group the foreground of the terminal fd
+// again, with the settings modes. The tool calls it from the background,
+// where the change would stop it with SIGTTOU.
+func giveBack(fd int, modes *unix.Termios) error {
 	signal.Ignore(syscall.SIGTTOU)
 	defer signal.Reset(syscall.SIGTTOU)
-	return unix.IoctlSetPointerInt(fd, unix.TIOCSPGRP, pgrp)
+	return errors.Join(unix.IoctlSetPointerInt(fd, unix.TIOCSPGRP, unix.Getpgrp()),
+		unix.IoctlSetTermios(fd, unix.TIOCSETA, modes))
 }
 
 // ldflags set the binary's version, commit and release repository.

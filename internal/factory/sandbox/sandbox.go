@@ -435,7 +435,7 @@ func (s Spec) Run(ctx context.Context, exe string, getenv func(string) string, t
 	if err := cmd.Start(); err != nil {
 		return Outcome{}, fmt.Errorf("start %s: %w", exe, err)
 	}
-	groupErr := awaitExit(ctx, cmd.Process.Pid, group)
+	groupErr := group.AwaitExitOrKill(ctx)
 	// What ended the command is read now: ending its group takes time.
 	parentErr, ctxErr := parent.Err(), ctx.Err()
 	if groupErr == nil {
@@ -476,30 +476,6 @@ func shortTemp(prefix string) (string, error) {
 		return os.MkdirTemp("", prefix)
 	}
 	return dir, nil
-}
-
-// awaitExit blocks until the command pid, the leader of group, has ended,
-// and leaves it unreaped. When ctx ends first, exec has sent the group
-// SIGTERM; a command still running killGrace later gets SIGKILL, which the
-// supervisor's cancellation never sends.
-func awaitExit(ctx context.Context, pid int, group *engexec.AgentGroupSupervisor) error {
-	done := make(chan error, 1)
-	go func() { done <- group.AwaitExit() }()
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-	}
-	timer := time.NewTimer(killGrace)
-	defer timer.Stop()
-	select {
-	case err := <-done:
-		return err
-	case <-timer.C:
-	}
-	// The command is unreaped, so the group's ID is still its own.
-	_ = syscall.Kill(-pid, syscall.SIGKILL)
-	return <-done
 }
 
 // probeTimeout bounds each probe, so a hung sandbox-exec is a failure rather

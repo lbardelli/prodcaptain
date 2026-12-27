@@ -51,9 +51,20 @@ func runUnderTerminal(script string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	before, err := unix.IoctlGetTermios(0, unix.TIOCGETA)
+	if err != nil {
+		fmt.Println("settings:", err)
+		return 2
+	}
 	err = (&Tool{Dir: dir, Out: os.Stdout}).run(ctx, timeout, nil, "/bin/sh", "-c", script)
 	_, foreground := foregroundTerminal(os.Stdin)
-	fmt.Printf("\nrun: %v\nforeground: %v\n", err, foreground)
+	after, aerr := unix.IoctlGetTermios(0, unix.TIOCGETA)
+	if aerr == nil {
+		// PENDIN is the kernel's state, not a setting: it sets it when
+		// canonical mode comes back on.
+		after.Lflag &^= unix.PENDIN
+	}
+	fmt.Printf("\nrun: %v\nforeground: %v\nsettings kept: %v\n", err, foreground, aerr == nil && *after == *before)
 	return 0
 }
 
@@ -132,15 +143,19 @@ func (s *session) until(t *testing.T, re *regexp.Regexp) []string {
 }
 
 // ended waits for the tool to say how the command ended, and checks that it
-// ended as want says and that the tool has the terminal back.
+// ended as want says and that the tool has the terminal back, with the
+// settings it had.
 func (s *session) ended(t *testing.T, want string) {
 	t.Helper()
-	got := s.until(t, regexp.MustCompile(`run: (.*)\r\nforeground: (\w+)`))
+	got := s.until(t, regexp.MustCompile(`run: (.*)\r\nforeground: (\w+)\r\nsettings kept: (\w+)`))
 	if got[1] != want {
 		t.Errorf("run ended with %q, want %q; the terminal shows:\n%s", got[1], want, s.shown())
 	}
 	if got[2] != "true" {
 		t.Errorf("the tool hasn't the terminal back after run; it shows:\n%s", s.shown())
+	}
+	if got[3] != "true" {
+		t.Errorf("the terminal's settings changed across run; it shows:\n%s", s.shown())
 	}
 }
 
@@ -244,23 +259,30 @@ func TestRunSignsFromTheTerminal(t *testing.T) {
 }
 
 // A timeout or Ctrl-C ends every process the command started, also one that
-// ignores Ctrl-C, as a shell's background job does. The shell waits on a
-// command in its foreground, as a check's does.
+// ignores Ctrl-C, as a shell's background job does; so does the command's
+// own end, without waiting for what it left behind. Ctrl-C reads as
+// interrupted whatever the command does with it: dies of it, ignores it, or
+// catches it and exits 0. The terminal's settings that the command changed
+// are put back.
 func TestRunEndsEveryProcess(t *testing.T) {
 	t.Parallel()
-	const script = `sleep 300 & echo "pid: $!."; sleep 301`
+	const job = `sleep 300 & echo "pid: $!."; `
 	for _, c := range []struct {
-		name    string
-		timeout time.Duration
-		ctrlC   bool
-		want    string
+		name, script string
+		timeout      time.Duration
+		ctrlC        bool
+		want         string
 	}{
-		{"Ctrl-C", time.Minute, true, errInterrupted.Error()},
-		{"timeout", 2 * time.Second, false, "timed out after 2s"},
+		{"left behind", job + `exit 0`, time.Minute, false, "<nil>"},
+		{"Ctrl-C", job + `sleep 301`, time.Minute, true, errInterrupted.Error()},
+		{"Ctrl-C ignored", `trap '' INT; ` + job + `sleep 301`, time.Minute, true, errInterrupted.Error()},
+		{"Ctrl-C caught", `trap 'exit 0' INT; ` + job + `sleep 301`, time.Minute, true, errInterrupted.Error()},
+		{"timeout", job + `sleep 301`, 2 * time.Second, false, "timed out after 2s"},
+		{"timeout after changing settings", `stty -echo -icanon; ` + job + `sleep 301`, 2 * time.Second, false, "timed out after 2s"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			s := underTerminal(t, script, c.timeout)
+			s := underTerminal(t, c.script, c.timeout)
 			pid, err := strconv.Atoi(s.until(t, regexp.MustCompile(`pid: (\d+)\.`))[1])
 			if err != nil {
 				t.Fatal(err)
