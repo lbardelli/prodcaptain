@@ -291,8 +291,8 @@ func approve(t *testing.T, home, worktree string, paths ...string) {
 func TestCleanWorktreeFollowsThePutBack(t *testing.T) {
 	t.Parallel()
 	for name, tt := range map[string]struct {
-		before func(t *testing.T, root string) // after the setup run wrote its files
-		first  string                          // the step that must come before the put-back, if any
+		before   func(t *testing.T, root string) // after the setup run wrote its files
+		blocking string                          // what to move out of the way first, if any
 	}{
 		"two files staged, one edited": {func(t *testing.T, root string) {
 			write(t, root, map[string]string{"docs/one.md": "edited\n"})
@@ -303,7 +303,13 @@ func TestCleanWorktreeFollowsThePutBack(t *testing.T) {
 				t.Fatal(err)
 			}
 			write(t, root, map[string]string{"docs": "a file\n"})
-		}, "move docs out of the way"},
+		}, "docs"},
+		"a folder where a file must be": {func(t *testing.T, root string) {
+			if err := os.Remove(filepath.Join(root, "docs", "one.md")); err != nil {
+				t.Fatal(err)
+			}
+			write(t, root, map[string]string{"docs/one.md/mine.md": "mine\n"})
+		}, "docs/one.md"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -339,12 +345,13 @@ func TestCleanWorktreeFollowsThePutBack(t *testing.T) {
 			p := check()
 			todo, _, _ := strings.Cut(p.Fix, "save the files with Save the contracts")
 			back := strings.Index(todo, "put back run setup-1's version of docs/one.md")
-			if !p.OtherRun || back < 0 || tt.first != "" && !strings.HasPrefix(todo, tt.first) {
-				t.Fatalf("%+v; want the save, after the file put back%s", p, map[bool]string{true: ", after " + tt.first}[tt.first != ""])
+			first := "move " + tt.blocking + " out of the way"
+			if !p.OtherRun || back < 0 || tt.blocking != "" && !strings.HasPrefix(todo, first) {
+				t.Fatalf("%+v; want the save, after the file put back%s", p, map[bool]string{true: ", after " + first}[tt.blocking != ""])
 			}
-			if tt.first != "" {
-				// The operator moves the file out of the way.
-				if err := os.Remove(filepath.Join(root, "docs")); err != nil {
+			if tt.blocking != "" {
+				// The operator moves it out of the way.
+				if err := os.RemoveAll(filepath.Join(root, tt.blocking)); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -363,7 +363,7 @@ func (d *delivery) carryBlock(ctx context.Context, branch string, hasLocal, onOr
 	if err != nil {
 		return nil, err
 	}
-	folders, err := d.folders(dirty)
+	folders, err := d.folders(dirty, only)
 	if err != nil {
 		return nil, err
 	}
@@ -555,15 +555,15 @@ func (d *delivery) setAside(ctx context.Context, paths []string, only map[string
 		strings.Join(paths, ", "), strings.Join(aside, " && "), keep, update, strings.Join(back, " && ")), nil
 }
 
-// folders are the folders that the files of paths the worktree holds are in,
-// but the top one.
-func (d *delivery) folders(paths []string) ([]string, error) {
+// folders are the folders, but the top one, of the files of paths that the
+// worktree holds, or that are to be put back at a version only records.
+func (d *delivery) folders(paths []string, only map[string]string) ([]string, error) {
 	var folders []string
 	for _, p := range paths {
 		// A file standing where one of its folders must be is missing too.
-		if _, err := os.Lstat(filepath.Join(d.git.Dir, p)); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		if _, err := os.Lstat(filepath.Join(d.git.Dir, p)); (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)) && only[p] == "" {
 			continue
-		} else if err != nil {
+		} else if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 			return nil, err
 		}
 		if dir := path.Dir(p); dir != "." && !slices.Contains(folders, dir) {
@@ -1073,26 +1073,23 @@ func (d *delivery) recorded(ctx context.Context, tree string) error {
 	if err != nil {
 		return err
 	}
-	out := ""
+	// What the tree holds at each of carry, "" for none.
+	held := map[string]string{}
 	if len(carry) > 0 {
-		if out, err = d.git.Run(ctx, append([]string{"ls-tree", "-z", tree, "--"}, literal(carry)...)...); err != nil {
+		out, err := d.git.Run(ctx, append([]string{"ls-tree", "-z", tree, "--"}, literal(carry)...)...)
+		if err != nil {
 			return err
 		}
-	}
-	for _, entry := range split(out) {
-		// "<mode> <type> <blob>\t<path>"
-		if meta, p, ok := strings.Cut(entry, "\t"); ok {
-			if fields := strings.Fields(meta); len(fields) == 3 {
-				changes = append(changes, change{path: p, blob: fields[2]})
+		for _, entry := range split(out) {
+			// "<mode> <type> <blob>\t<path>"
+			if meta, p, ok := strings.Cut(entry, "\t"); ok {
+				if fields := strings.Fields(meta); len(fields) == 3 {
+					held[p] = fields[2]
+				}
 			}
 		}
 	}
-	var other, changed []string
-	for _, p := range carry {
-		if !slices.ContainsFunc(changes, func(c change) bool { return c.path == p }) {
-			changes = append(changes, change{path: p}) // not in the tree
-		}
-	}
+	var other, changed, unchanged []string
 	for _, c := range changes {
 		want, ok := only[c.path]
 		ok = ok && slices.Contains(carry, c.path) // the save's, and no other the record holds
@@ -1102,6 +1099,22 @@ func (d *delivery) recorded(ctx context.Context, tree string) error {
 		case ok && want != c.blob && !slices.Contains(changed, c.path):
 			changed = append(changed, c.path)
 		}
+	}
+	// Each of carry is a change the pull request shows, at its version.
+	for _, p := range carry {
+		if slices.ContainsFunc(changes, func(c change) bool { return c.path == p }) {
+			continue
+		}
+		if held[p] != only[p] {
+			changed = append(changed, p)
+		} else {
+			unchanged = append(unchanged, p)
+		}
+	}
+	if len(unchanged) > 0 {
+		return &refusal{reason: fmt.Sprintf("the pull request wouldn't show %s, as origin/%s holds %s as the setup run wrote %s, so the save no longer holds what it listed",
+			strings.Join(unchanged, ", "), d.base, plural(len(unchanged), "it", "them"), plural(len(unchanged), "it", "them")),
+			next: "see what origin/" + d.base + " holds now; then " + d.in.AbandonThenRerun()}
 	}
 	if len(other) == 0 && len(changed) == 0 {
 		return nil
@@ -1129,11 +1142,15 @@ func (d *delivery) recorded(ctx context.Context, tree string) error {
 
 // PutBack is the command that puts each of paths back as blobs records it, its
 // git blob or "" for a file deleted, with nothing of it staged and its folder
-// made again. Lost are those whose version git doesn't hold; blocking are the
-// files of the worktree that stand where a folder of theirs must be.
+// made again. Lost are those whose version git doesn't hold; blocking are what
+// the worktree holds where they must go: a folder at one of paths, or a file
+// where a folder of theirs must be.
 func PutBack(ctx context.Context, git gitx.Repo, paths []string, blobs map[string]string) (command string, lost, blocking []string) {
 	var back, kept, folders []string
 	for _, p := range paths {
+		if info, err := os.Lstat(filepath.Join(git.Dir, p)); err == nil && info.IsDir() && !slices.Contains(blocking, p) {
+			blocking = append(blocking, p)
+		}
 		blob := blobs[p]
 		if blob == "" {
 			kept, back = append(kept, p), append(back, "rm -f -- "+shellQuote(p))
@@ -1165,10 +1182,10 @@ func PutBack(ctx context.Context, git gitx.Repo, paths []string, blobs map[strin
 	return strings.Join(append(commands, back...), " && "), lost, blocking
 }
 
-// BlockingStep is the step that moves the files blocking, which stand where a
-// folder of files to put back must be.
+// BlockingStep is the step that moves blocking, which stand where files to put
+// back, or their folders, must be.
 func BlockingStep(blocking []string) string {
-	return fmt.Sprintf("move %s out of the way, as %s where a folder of the files must be", strings.Join(blocking, ", "), plural(len(blocking), "it stands", "they stand"))
+	return fmt.Sprintf("move %s out of the way, as %s where a file to put back, or its folder, must be", strings.Join(blocking, ", "), plural(len(blocking), "it stands", "they stand"))
 }
 
 // message is the commit's subject and its trailers, and the step they name.

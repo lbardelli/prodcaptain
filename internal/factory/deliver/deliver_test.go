@@ -588,12 +588,83 @@ func TestCommitHoldsTheRecord(t *testing.T) {
 	pr := f.input("pr", "title", "docs: save", "carry", carry, "only", string(recorded))
 	git(t, w, "push", "-q", "-f", "origin", "refs/remotes/origin/main^:refs/heads/main")
 	f.refused(t, PR2Name, pr, "would also hold theirs.md")
+	git(t, w, "push", "-q", "-f", "origin", "HEAD^:refs/heads/main")
+	// Another checkout moved origin's branch since the push: GitHub would
+	// show its commit, which nothing checked.
+	head := git(t, w, "rev-parse", "HEAD")
+	moved := git(t, w, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "theirs")
+	git(t, w, "push", "-q", "origin", moved+":refs/heads/docs/contracts-run-1")
+	f.refused(t, PR2Name, pr, "origin/docs/contracts-run-1 is at "+moved)
 	if n := f.count(t, "pr "); n != 0 {
 		t.Errorf("gh pr ran %d times; want never", n)
 	}
-	git(t, w, "push", "-q", "-f", "origin", "HEAD^:refs/heads/main")
-	f.gh.On(t, "pr list", ghtest.Reply{Stdout: listed(3, "OPEN", "main", false)})
+	git(t, w, "push", "-q", "-f", "origin", "HEAD:refs/heads/docs/contracts-run-1")
+	// A pull request that shows another head isn't reused.
+	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: listedAt(3, "main", moved)})
+	f.refused(t, PR2Name, pr, "#3 shows")
+	f.gh.Once(t, "pr list", ghtest.Reply{Stdout: "[]"})
+	f.gh.Once(t, "pr create", ghtest.Reply{Stdout: "https://github.com/o/r/pull/12\n"})
+	f.ok(t, PR2Name, pr, "created")
+	f.gh.On(t, "pr list", ghtest.Reply{Stdout: listedAt(12, "main", head)})
 	f.ok(t, PR2Name, pr, "reused")
+}
+
+// Origin's main moved back to a commit that holds a pending file as the setup
+// run wrote it: the pull request wouldn't show that file, and isn't opened.
+func TestPRShowsEveryPendingFile(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	w := f.worktree
+	writeFile(t, filepath.Join(w, "docs", "a.md"), "# A\n")
+	git(t, w, "add", "docs")
+	git(t, w, "commit", "-q", "-m", "a")
+	blob := git(t, w, "rev-parse", "HEAD:docs/a.md")
+	writeFile(t, filepath.Join(w, "docs", "a.md"), "# Theirs\n")
+	git(t, w, "commit", "-q", "-am", "theirs")
+	git(t, w, "push", "-q", "origin", "main")
+	writeFile(t, filepath.Join(w, "docs", "a.md"), "# A\n")
+	writeFile(t, filepath.Join(w, "docs", "b.md"), "# B\n")
+	recorded, _ := json.Marshal(map[string]string{"docs/a.md": blob, "docs/b.md": git(t, w, "hash-object", "-w", "docs/b.md")})
+	carry := `["docs/a.md", "docs/b.md"]`
+	f.ok(t, Branch2Name, f.input("branch", "branch", "docs/contracts-run-1", "carry", carry, "only", string(recorded)), "created")
+	f.certify(t)
+	f.ok(t, Commit2Name, f.input("commit", "subject", "docs: save", "carry", carry, "only", string(recorded)), "committed")
+	f.ok(t, PushName, f.input("push"), "pushed")
+	git(t, w, "push", "-q", "-f", "origin", "HEAD~2:refs/heads/main")
+	f.refused(t, PR2Name, f.input("pr", "title", "docs: save", "carry", carry, "only", string(recorded)), "wouldn't show docs/a.md")
+	if n := f.count(t, "pr "); n != 0 {
+		t.Errorf("gh pr ran %d times; want never", n)
+	}
+}
+
+// A recorded file that is missing here, and is to be put back, has its folder
+// checked too: a file main now holds there comes first in the steps.
+func TestBranchUnderAFileOfMainForAMissingFile(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	w := f.worktree
+	writeFile(t, filepath.Join(w, "docs", "api", "intro.md"), "base\n")
+	git(t, w, "add", "docs")
+	git(t, w, "commit", "-q", "-m", "base")
+	git(t, w, "rm", "-q", "-r", "docs/api")
+	writeFile(t, filepath.Join(w, "docs", "api"), "a file\n")
+	git(t, w, "add", "docs")
+	git(t, w, "commit", "-q", "-m", "theirs")
+	git(t, w, "push", "-q", "origin", "main")
+	git(t, w, "reset", "-q", "--hard", "HEAD^")
+	file := filepath.Join(w, "docs", "api", "intro.md")
+	writeFile(t, file, "setup\n")
+	only := map[string]string{"docs/api/intro.md": git(t, w, "hash-object", "-w", "docs/api/intro.md")}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	carry := []string{"docs/api/intro.md"}
+	b, err := SaveBlock(context.Background(), gitx.Repo{Dir: w, Env: gittest.Env(os.Environ())}, "docs/contracts-run-1", "main", carry, carry, only)
+	if err != nil || b == nil || !strings.HasPrefix(b.Steps[0], "move docs/api on main") {
+		t.Fatalf("SaveBlock: %+v, %v; want the file main holds at docs/api moved first", b, err)
+	}
+	recorded, _ := json.Marshal(only)
+	f.refused(t, Branch2Name, f.input("branch", "branch", "docs/contracts-run-1", "carry", `["docs/api/intro.md"]`, "only", string(recorded)), "docs/api")
 }
 
 // A folder origin's main now holds where a carried file must be, deleted or
@@ -664,6 +735,12 @@ func TestPutBack(t *testing.T) {
 	writeFile(t, filepath.Join(w, "docs", "y"), "a file\n")
 	if _, _, blocking := PutBack(context.Background(), repo, []string{"docs/y/two.md"}, map[string]string{"docs/y/two.md": blob}); !slices.Equal(blocking, []string{"docs/y"}) {
 		t.Errorf("blocking: %q; want docs/y", blocking)
+	}
+	writeFile(t, filepath.Join(w, "docs", "z.md", "mine.md"), "a folder\n")
+	for name, blobs := range map[string]map[string]string{"written": {"docs/z.md": blob}, "deleted": {"docs/z.md": ""}} {
+		if _, _, blocking := PutBack(context.Background(), repo, []string{"docs/z.md"}, blobs); !slices.Equal(blocking, []string{"docs/z.md"}) {
+			t.Errorf("a folder at a file %s: blocking %q; want docs/z.md", name, blocking)
+		}
 	}
 }
 
@@ -1292,6 +1369,12 @@ func listed(number int, state, base string, fork bool) string {
 }
 
 // listedWith is listed, with the pull request's body.
+// listedAt is gh pr list's answer of one open pull request on base, whose head
+// is at head.
+func listedAt(number int, base, head string) string {
+	return fmt.Sprintf(`[{"number": %d, "url": "https://github.com/o/r/pull/%d", "state": "OPEN", "baseRefName": %q, "isCrossRepository": false, "headRefOid": %q, "body": ""}]`, number, number, base, head)
+}
+
 func listedWith(number int, state, base string, fork bool, body string) string {
 	b, _ := json.Marshal(body)
 	return fmt.Sprintf(`[{"number": %d, "url": "https://github.com/o/r/pull/%d", "state": %q, "baseRefName": %q, "isCrossRepository": %t, "body": %s}]`, number, number, state, base, fork, b)

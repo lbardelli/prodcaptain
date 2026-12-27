@@ -770,6 +770,28 @@ echo '# Contract changes: drafted, no ADR was created' > "$out"
 	if err := os.Rename(recorded+".away", recorded); err != nil {
 		t.Fatal(err)
 	}
+	// One approved contract the record doesn't hold, the save offered for
+	// the others: a commit of it on main would keep the checkout from coming
+	// up to date once the save is merged.
+	whole, err := os.ReadFile(recorded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec onboarding.Files
+	if err := json.Unmarshal(whole, &rec); err != nil {
+		t.Fatal(err)
+	}
+	rec.Files = slices.DeleteFunc(rec.Files, func(f onboarding.File) bool { return f.Path == "docs/roadmap.md" })
+	part, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, recorded, string(part), 0o600)
+	dev = d.result(t, "run", "develop-issue", "issue=9", "--wait")
+	want(t, dev, string(model.ParkBlocked), "preflight", "docs/roadmap.md are approved contract documents, not committed yet",
+		"commit docs/roadmap.md as approved, unchanged, on a branch of their own, never on main, open a pull request with them, and come back here with `git switch -`")
+	d.prodcaptain(t, "abandon", dev.ID)
+	write(t, recorded, string(whole), 0o600)
 
 	// Saving, with another uncommitted file: that file blocks it, and is
 	// never added. Delivery reaches origin itself, as the bare repository

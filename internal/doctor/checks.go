@@ -578,7 +578,13 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save 
 				}
 				if len(approved) > 0 {
 					msgs = append(msgs, strings.Join(approved, ", ")+" are approved contract documents, not committed yet")
-					steps = append(steps, "commit "+strings.Join(approved, ", ")+" as approved, unchanged: their approval stays; don't remove them")
+					commit := "commit " + strings.Join(approved, ", ") + " as approved, unchanged"
+					if len(saves) > 0 {
+						// A commit on the base branch would keep the checkout
+						// from coming up to date once the save is merged.
+						commit += ", on a branch of their own, never on " + base + ", open a pull request with them, and come back here with `git switch -`"
+					}
+					steps = append(steps, commit+": their approval stays; don't remove them")
 				}
 			}
 		}
