@@ -73,6 +73,11 @@ func lead(args []string) int {
 		tookTerminal()
 	}
 	state, err := runCommand(args, ints, terms, reports)
+	if err != nil && !errors.Is(err, errTerminated) {
+		// Before lead gives the terminal back: a write from the background
+		// of a terminal with tostop would stop lead.
+		fmt.Fprintln(os.Stderr, "release:", err)
+	}
 	if foreground {
 		_ = setForeground(0, tool)
 	}
@@ -90,7 +95,6 @@ func lead(args []string) int {
 		time.Sleep(time.Second)
 		return 128 + int(syscall.SIGTERM)
 	case err != nil:
-		fmt.Fprintln(os.Stderr, "release:", err)
 		return 127
 	}
 	return exitAs(state)

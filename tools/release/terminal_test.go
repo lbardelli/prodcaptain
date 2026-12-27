@@ -61,6 +61,10 @@ const (
 	leadHold = "RELEASE_TEST_LEAD_HOLD"
 	// toolPID is the tool's process ID, in the command's environment.
 	toolPID = "RELEASE_TEST_TOOL_PID"
+	// toStop, set, makes the tool turn on the terminal's tostop setting
+	// before run: a process in the background of the terminal that writes to
+	// it is stopped.
+	toStop = "RELEASE_TEST_TOSTOP"
 )
 
 // runUnderTerminal runs the script with /bin/sh through Tool.run, with the
@@ -99,6 +103,13 @@ func runUnderTerminal(script string) int {
 	if err != nil {
 		fmt.Println("settings:", err)
 		return 2
+	}
+	if _, ok := os.LookupEnv(toStop); ok {
+		before.Lflag |= unix.TOSTOP
+		if err := unix.IoctlSetTermios(0, unix.TIOCSETA, before); err != nil {
+			fmt.Println("settings:", err)
+			return 2
+		}
 	}
 	name, args := "/bin/sh", []string{"-c", script}
 	if command, ok := os.LookupEnv(terminalCommand); ok {
@@ -493,5 +504,22 @@ func TestRunStartsNoCommandOnceCancelled(t *testing.T) {
 				t.Errorf("the command started once run was cancelled; the terminal shows:\n%s", s.shown())
 			}
 		})
+	}
+}
+
+// A command that can't start once lead has the terminal shows why and ends
+// at once, also on a terminal whose tostop setting stops a process that
+// writes to it from the background.
+func TestRunShowsWhyTheCommandCannotStart(t *testing.T) {
+	t.Parallel()
+	missing := filepath.Join(t.TempDir(), "missing")
+	s := underTerminal(t, "exit 0", time.Minute, toStop+"=1", terminalCommand+"="+missing)
+	start := time.Now()
+	s.ended(t, "exit status 127")
+	if !strings.Contains(s.shown(), "release: fork/exec "+missing) {
+		t.Errorf("the terminal doesn't show why %s can't start:\n%s", missing, s.shown())
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Errorf("run ended %s after it began; want it to end at once", time.Since(start))
 	}
 }
