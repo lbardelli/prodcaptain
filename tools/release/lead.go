@@ -81,9 +81,11 @@ func lead(args []string) int {
 		// Before lead gives the terminal back: a write from the background
 		// of a terminal with tostop would stop lead. run may have taken it
 		// back already, so SIGTTOU is ignored too, or lead would stop before
-		// it reports a Ctrl-C it got. lead starts nothing after this, so no
-		// command inherits the ignored signal.
-		signal.Ignore(syscall.SIGTTOU)
+		// it reports a Ctrl-C it got. So is SIGPIPE: the tool's output may
+		// be a pipe its reader has closed, and the write would end lead
+		// before that report. lead starts nothing after this, so no command
+		// inherits either ignored signal.
+		signal.Ignore(syscall.SIGTTOU, syscall.SIGPIPE)
 		fmt.Fprintln(os.Stderr, "release:", err)
 	}
 	if foreground {

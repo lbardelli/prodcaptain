@@ -72,6 +72,10 @@ const (
 	// terminalFirst, set, is a script the tool runs through Tool.run
 	// before the one it reports on, as build runs one check after another.
 	terminalFirst = "RELEASE_TEST_TERMINAL_FIRST"
+	// closedOutput, set, makes the tool's output, which the command writes
+	// to, a pipe whose reader is closed, as in build | head once head has
+	// ended.
+	closedOutput = "RELEASE_TEST_CLOSED_OUTPUT"
 )
 
 // runUnderTerminal runs the script with /bin/sh through Tool.run, with the
@@ -126,7 +130,18 @@ func runUnderTerminal(script string) int {
 	if command, ok := os.LookupEnv(terminalCommand); ok {
 		name, args = command, nil
 	}
-	err = (&Tool{Dir: dir, Out: os.Stdout}).run(ctx, timeout, []string{toolPID + "=" + strconv.Itoa(os.Getpid())}, name, args...)
+	out := os.Stdout
+	if _, ok := os.LookupEnv(closedOutput); ok {
+		r, w, err := os.Pipe()
+		if err != nil {
+			fmt.Println("pipe:", err)
+			return 2
+		}
+		_ = r.Close()
+		defer w.Close()
+		out = w
+	}
+	err = (&Tool{Dir: dir, Out: out}).run(ctx, timeout, []string{toolPID + "=" + strconv.Itoa(os.Getpid())}, name, args...)
 	_, foreground := foregroundTerminal(os.Stdin)
 	after, aerr := unix.IoctlGetTermios(0, unix.TIOCGETA)
 	if aerr == nil {
@@ -537,14 +552,29 @@ func TestRunShowsWhyTheCommandCannotStart(t *testing.T) {
 
 // A Ctrl-C that lead got while the command failed to start reads as
 // interrupted, also when the timeout takes the terminal back before lead says
-// why the command can't start, on a terminal with tostop.
+// why the command can't start, on a terminal with tostop, and when lead can't
+// say it because nothing reads the tool's output.
 func TestRunReportsCtrlCWhenTheCommandCannotStart(t *testing.T) {
 	t.Parallel()
-	missing := filepath.Join(t.TempDir(), "missing")
-	s := underTerminal(t, "exit 0", 2*time.Second, toStop+"=1", terminalCommand+"="+missing, launchPause+"=3s")
-	s.until(t, regexp.MustCompile(`launch failed\.`))
-	s.typ(t, "\x03")
-	s.ended(t, errInterrupted.Error())
+	for _, c := range []struct {
+		name    string
+		timeout time.Duration
+		env     []string
+	}{
+		// The timeout has taken the terminal back when lead says why.
+		{"after the timeout, with tostop", 2 * time.Second, []string{toStop + "=1"}},
+		// lead's output is a pipe whose reader is closed.
+		{"output to a closed pipe", time.Minute, []string{closedOutput + "=1"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			missing := filepath.Join(t.TempDir(), "missing")
+			s := underTerminal(t, "exit 0", c.timeout, append(c.env, terminalCommand+"="+missing, launchPause+"=3s")...)
+			s.until(t, regexp.MustCompile(`launch failed\.`))
+			s.typ(t, "\x03")
+			s.ended(t, errInterrupted.Error())
+		})
+	}
 }
 
 // A command that run starts after an earlier one gets SIGTTOU's default

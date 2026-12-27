@@ -295,7 +295,11 @@ func TestMain(m *testing.M) {
 			// lead is slow to say why the command can't start: see
 			// TestRunReportsCtrlCWhenTheCommandCannotStart.
 			launchFailed = func() {
-				fmt.Println("launch failed.")
+				// On the terminal: the tool's output may be a closed pipe.
+				if tty, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0); err == nil {
+					_, _ = fmt.Fprintln(tty, "launch failed.")
+					_ = tty.Close()
+				}
 				time.Sleep(d)
 			}
 		}
