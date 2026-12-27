@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -20,8 +21,12 @@ const (
 	leadForeground = "foreground"
 )
 
-// tookTerminal runs once lead has the terminal: a test seam.
-var tookTerminal = func() {}
+// tookTerminal runs once lead has the terminal, and relaying before lead
+// reports a signal: test seams.
+var (
+	tookTerminal = func() {}
+	relaying     = func() {}
+)
 
 // lead runs args, the command that run runs, as the leader of its process
 // group, and exits as the command did. Ctrl-C and Ctrl-Z reach the whole
@@ -37,7 +42,8 @@ var tookTerminal = func() {}
 // when the command can't start. Before and after, Ctrl-C reaches the tool. A
 // SIGINT that reaches lead once it no longer watches ends lead by that
 // signal, which the tool reads as Ctrl-C too; a command that SIGINT ended
-// makes lead exit with 130 instead.
+// makes lead exit with 130 instead. When run ends the group with SIGTERM,
+// lead first reports every signal it got, then ends by SIGTERM.
 func lead(args []string) int {
 	// Only lead holds the reports' pipe: the tool reads it until lead ends,
 	// even when the command leaves processes behind.
@@ -46,6 +52,8 @@ func lead(args []string) int {
 	reports := os.NewFile(3, "interrupts")
 	ints := make(chan os.Signal, 8)
 	signal.Notify(ints, os.Interrupt, syscall.SIGTSTP)
+	terms := make(chan os.Signal, 1)
+	signal.Notify(terms, syscall.SIGTERM)
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, "release: lead what?")
 		return 2
@@ -64,7 +72,7 @@ func lead(args []string) int {
 		}
 		tookTerminal()
 	}
-	state, err := runCommand(args, ints, reports)
+	state, err := runCommand(args, ints, terms, reports)
 	if foreground {
 		_ = setForeground(0, tool)
 	}
@@ -75,16 +83,27 @@ func lead(args []string) int {
 		<-ints
 		_, _ = reports.Write([]byte{'i'})
 	}
-	if err != nil {
+	switch {
+	case errors.Is(err, errTerminated):
+		signal.Reset(syscall.SIGTERM)
+		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		time.Sleep(time.Second)
+		return 128 + int(syscall.SIGTERM)
+	case err != nil:
 		fmt.Fprintln(os.Stderr, "release:", err)
 		return 127
 	}
 	return exitAs(state)
 }
 
+// errTerminated is runCommand's error when lead got SIGTERM: run is ending
+// the group.
+var errTerminated = errors.New("terminated")
+
 // runCommand starts args with lead's standard streams and environment,
-// leaderEnv left out, and waits for it, reporting each signal on ints.
-func runCommand(args []string, ints chan os.Signal, reports *os.File) (*os.ProcessState, error) {
+// leaderEnv left out, and waits for it, reporting each signal on ints, until
+// lead gets SIGTERM on terms.
+func runCommand(args []string, ints, terms chan os.Signal, reports *os.File) (*os.ProcessState, error) {
 	cmd := exec.Command(args[0], args[1:]...) // #nosec G204 -- the command run gave the leader.
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	for _, kv := range os.Environ() {
@@ -103,9 +122,12 @@ func runCommand(args []string, ints chan os.Signal, reports *os.File) (*os.Proce
 	for {
 		select {
 		case <-ints:
+			relaying()
 			_, _ = reports.Write([]byte{'i'})
 		case <-waited:
 			return cmd.ProcessState, nil
+		case <-terms:
+			return nil, errTerminated
 		}
 	}
 }

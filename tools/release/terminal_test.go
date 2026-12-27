@@ -49,6 +49,9 @@ const (
 	// SIGTERM while it waits leadDelay, then say "lead ready.": a lead that
 	// asks for the terminal after run has begun to end its group.
 	leadOutlivesTerm = "RELEASE_TEST_LEAD_OUTLIVES_TERM"
+	// relayDelay is how long the test binary, as lead, waits before it
+	// reports a signal.
+	relayDelay = "RELEASE_TEST_RELAY_DELAY"
 )
 
 // runUnderTerminal runs the script with /bin/sh through Tool.run, with the
@@ -296,21 +299,25 @@ func TestRunEndsEveryProcess(t *testing.T) {
 		timeout      time.Duration
 		key          string // typed once the command runs
 		want         string
+		env          []string
 	}{
-		{"left behind", job + `exit 0`, time.Minute, "", "<nil>"},
-		{"left behind, ending past the deadline", `trap '' TERM; ` + job + `exit 0`, 2 * time.Second, "", "<nil>"},
-		{"Ctrl-C", job + `sleep 301`, time.Minute, "\x03", errInterrupted.Error()},
-		{"Ctrl-C ignored", `trap '' INT; ` + job + `sleep 301`, time.Minute, "\x03", errInterrupted.Error()},
-		{"Ctrl-C caught", `trap 'exit 0' INT; ` + job + `sleep 301`, time.Minute, "\x03", errInterrupted.Error()},
-		{"Ctrl-C caught, exits at once", `exec perl -e '$SIG{INT} = sub { exit 0 }; $| = 1; print "pid: $$.\n"; sleep 300'`, time.Minute, "\x03", errInterrupted.Error()},
-		{"Ctrl-Z", job + `sleep 301`, time.Minute, "\x1a", errInterrupted.Error()},
-		{"group stopped", job + `kill -STOP 0; sleep 301`, time.Minute, "", "the processes of /bin/sh were stopped"},
-		{"timeout", job + `sleep 301`, 2 * time.Second, "", "timed out after 2s"},
-		{"timeout after changing settings", `stty -echo -icanon; ` + job + `sleep 301`, 2 * time.Second, "", "timed out after 2s"},
+		{"left behind", job + `exit 0`, time.Minute, "", "<nil>", nil},
+		{"left behind, ending past the deadline", `trap '' TERM; ` + job + `exit 0`, 2 * time.Second, "", "<nil>", nil},
+		{"Ctrl-C", job + `sleep 301`, time.Minute, "\x03", errInterrupted.Error(), nil},
+		{"Ctrl-C ignored", `trap '' INT; ` + job + `sleep 301`, time.Minute, "\x03", errInterrupted.Error(), nil},
+		{"Ctrl-C caught", `trap 'exit 0' INT; ` + job + `sleep 301`, time.Minute, "\x03", errInterrupted.Error(), nil},
+		{"Ctrl-C caught, exits at once", `exec perl -e '$SIG{INT} = sub { exit 0 }; $| = 1; print "pid: $$.\n"; sleep 300'`, time.Minute, "\x03", errInterrupted.Error(), nil},
+		{"Ctrl-Z", job + `sleep 301`, time.Minute, "\x1a", errInterrupted.Error(), nil},
+		// lead reports the Ctrl-C only after the timeout has begun to end
+		// the group.
+		{"Ctrl-C at the timeout", job + `sleep 301`, 2 * time.Second, "\x03", errInterrupted.Error(), []string{relayDelay + "=3s"}},
+		{"group stopped", job + `kill -STOP 0; sleep 301`, time.Minute, "", "the processes of /bin/sh were stopped", nil},
+		{"timeout", job + `sleep 301`, 2 * time.Second, "", "timed out after 2s", nil},
+		{"timeout after changing settings", `stty -echo -icanon; ` + job + `sleep 301`, 2 * time.Second, "", "timed out after 2s", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			s := underTerminal(t, c.script, c.timeout)
+			s := underTerminal(t, c.script, c.timeout, c.env...)
 			pid, err := strconv.Atoi(s.until(t, regexp.MustCompile(`pid: (\d+)\.`))[1])
 			if err != nil {
 				t.Fatal(err)

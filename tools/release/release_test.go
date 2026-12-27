@@ -281,6 +281,10 @@ func TestMain(m *testing.M) {
 				fmt.Println("lead ready.")
 			}
 		}
+		if d, err := time.ParseDuration(os.Getenv(relayDelay)); err == nil {
+			// lead is slow to report: see TestRunEndsEveryProcess.
+			relaying = func() { time.Sleep(d) }
+		}
 		if _, ok := os.LookupEnv(leadPause); ok {
 			// lead holds the terminal until a line is typed: see
 			// TestRunInterruptedAtTheHandoff.
