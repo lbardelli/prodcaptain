@@ -15,11 +15,14 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"prodcaptain/internal/factory/secretscan"
 	"prodcaptain/internal/ghx"
@@ -440,6 +443,8 @@ func (t *Tool) runChecks(ctx context.Context, checks []profile.Check, commit str
 		switch {
 		case err == nil:
 			t.say("check %s: PASS", c.ID)
+		case errors.Is(err, errInterrupted):
+			return refuse("run build again", "the check %s was interrupted", c.ID)
 		case c.Required:
 			return refuse(fix, "the required check %s failed: %v", c.ID, err)
 		default:
@@ -466,8 +471,21 @@ func (t *Tool) runChecks(ctx context.Context, checks []profile.Check, commit str
 	return nil
 }
 
-// run runs a command in the worktree, its output on Out, and kills it and
-// every process it started after timeout.
+// errInterrupted is a command that Ctrl-C ended.
+var errInterrupted = errors.New("interrupted")
+
+// run runs a command in the worktree, its output on Out, in a process group
+// of its own. It kills that group, every process the command started in it,
+// after timeout, and once the command has ended.
+//
+// When the tool runs in the foreground of the terminal on its standard input,
+// the command's group gets that terminal while it runs, as a shell gives it
+// to a job, and the tool takes it back after. macOS stops a group in the
+// background of its terminal when it reads the terminal or changes its
+// settings, so a check such as vscode-test, or ssh-keygen asking for the
+// key's passphrase, would otherwise wait for its timeout (#240). Ctrl-C then
+// reaches the command's group, not the tool: a command that it ends is
+// errInterrupted.
 func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, name string, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -480,13 +498,54 @@ func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, nam
 	cmd.Env = append(append([]string(nil), base...), env...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, t.Out, t.Out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	tty, foreground := foregroundTerminal(os.Stdin)
+	if foreground {
+		cmd.SysProcAttr.Foreground, cmd.SysProcAttr.Ctty = true, tty
+	}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 10 * time.Second
 	err := cmd.Run()
+	if cmd.Process != nil {
+		// A process that ignores Ctrl-C, or that the command left behind,
+		// ends with it.
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	if foreground {
+		if terr := setForeground(tty, unix.Getpgrp()); terr != nil {
+			return fmt.Errorf("taking the terminal back from %s: %w", name, terr)
+		}
+	}
 	if ctx.Err() == context.DeadlineExceeded {
 		return fmt.Errorf("timed out after %s", timeout)
 	}
+	if err != nil && cmd.ProcessState != nil && interrupted(cmd.ProcessState) {
+		return errInterrupted
+	}
 	return err
+}
+
+// interrupted tells whether Ctrl-C ended a command: SIGINT ended it, or it
+// exited with 130, as a shell or a program that catches SIGINT does. A
+// command that ends otherwise after Ctrl-C reads as a failure.
+func interrupted(state *os.ProcessState) bool {
+	ws, ok := state.Sys().(syscall.WaitStatus)
+	return ok && (ws.Signaled() && ws.Signal() == syscall.SIGINT || ws.Exited() && ws.ExitStatus() == 128+int(syscall.SIGINT))
+}
+
+// foregroundTerminal is the descriptor of f, and whether f is a terminal
+// whose foreground is this process's group.
+func foregroundTerminal(f *os.File) (int, bool) {
+	fd := int(f.Fd()) // #nosec G115 -- a descriptor number.
+	pgrp, err := unix.IoctlGetInt(fd, unix.TIOCGPGRP)
+	return fd, err == nil && pgrp == unix.Getpgrp()
+}
+
+// setForeground makes pgrp the foreground of the terminal fd. The tool calls
+// it from the background, where the change would stop it with SIGTTOU.
+func setForeground(fd, pgrp int) error {
+	signal.Ignore(syscall.SIGTTOU)
+	defer signal.Reset(syscall.SIGTTOU)
+	return unix.IoctlSetPointerInt(fd, unix.TIOCSPGRP, pgrp)
 }
 
 // ldflags set the binary's version, commit and release repository.

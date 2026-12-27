@@ -265,6 +265,9 @@ var fixture struct {
 }
 
 func TestMain(m *testing.M) {
+	if script, ok := os.LookupEnv(terminalScript); ok {
+		os.Exit(runUnderTerminal(script))
+	}
 	code := m.Run()
 	if fixture.root != "" {
 		_ = os.RemoveAll(fixture.root)
@@ -630,6 +633,31 @@ func TestBuildRefusesFailedCheck(t *testing.T) {
 	signTag(t, dir, tl.Key, "v1.0.1")
 	if err := tl.Build(context.Background(), "v1.0.1"); err != nil {
 		t.Fatalf("build after the fix: %v", err)
+	}
+}
+
+// A check that Ctrl-C ended stops build, an optional one too: Ctrl-C reaches
+// the check, not the tool. Building again runs the checks again.
+func TestBuildRefusesInterruptedCheck(t *testing.T) {
+	t.Parallel()
+	// The check ends by SIGINT, as Ctrl-C ends it, on its first run only:
+	// the ignored dist/interrupted says it has run.
+	check, err := json.Marshal(`if [ ! -e dist/interrupted ]; then mkdir -p dist && touch dist/interrupted && kill -INT $$; fi`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, tl := buildable(t, releaseTag,
+		`{"id": "lint", "command": `+string(check)+`, "required": false, "timeout_s": 60}`,
+		`{"id": "unit", "command": "true", "required": true, "timeout_s": 60}`)
+	r := refusal(t, tl.Build(context.Background(), releaseTag), "the check lint was interrupted")
+	noDist(t, dir, releaseTag)
+
+	// The next action: run build again.
+	if r.Next != "run build again" {
+		t.Fatalf("next is %q, want run build again", r.Next)
+	}
+	if err := tl.Build(context.Background(), releaseTag); err != nil {
+		t.Fatalf("build again: %v", err)
 	}
 }
 
