@@ -15,7 +15,6 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -502,25 +501,30 @@ const killGrace = 10 * time.Second
 // group in the background of its terminal when it reads the terminal or
 // changes its settings, so a check such as vscode-test, or ssh-keygen asking
 // for the key's passphrase, would otherwise wait for its timeout (#240).
-// Ctrl-C then reaches the group, not the tool: lead tells the tool of it, and
-// run returns errInterrupted, whatever the command does with SIGINT. Before
-// lead takes the terminal, Ctrl-C reaches the tool, whose ctx ends: run
+// Ctrl-C and Ctrl-Z then reach the group, not the tool: lead tells the tool
+// of them, and run ends the group and returns errInterrupted, whatever the
+// command does with SIGINT or SIGTSTP. Before lead takes the terminal and
+// after it gives it back, Ctrl-C reaches the tool, whose ctx ends: run
 // returns errInterrupted then too.
 func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, name string, args ...string) error {
 	self, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("finding the release tool to lead %s: %w", name, err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	running, interrupt := context.WithCancel(ctx)
 	defer interrupt()
+	// killing ends when the group is to be ended: see below.
+	killing, kill := context.WithCancel(context.Background())
+	defer kill()
 	reports, reportsW, err := os.Pipe()
 	if err != nil {
 		return err
 	}
 	defer reports.Close()
-	cmd := exec.CommandContext(running, self, append([]string{name}, args...)...) // #nosec G204 -- the release tool, leading the profile's checks and the release's fixed commands.
+	cmd := exec.CommandContext(killing, self, append([]string{name}, args...)...) // #nosec G204 -- the release tool, leading the profile's checks and the release's fixed commands.
 	cmd.Dir = t.Dir
 	base := t.Env
 	if base == nil {
@@ -556,9 +560,34 @@ func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, nam
 			interrupt()
 		}
 	}()
-	var groupErr error
+	var groupErr, termErr error
+	timedOut := false
 	if err == nil {
-		groupErr = group.AwaitExitOrKill(running)
+		// At the timeout or an interruption the tool takes the terminal
+		// back before it ends the group, so a Ctrl-C while the group ends
+		// reaches the tool.
+		exited, tookBack := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(tookBack)
+			select {
+			case <-running.Done():
+				if foreground {
+					termErr = giveBack(tty, modes)
+				}
+				kill()
+			case <-exited:
+			}
+		}()
+		groupErr = group.AwaitExitOrKill(killing)
+		// A command that ended before its deadline didn't time out, however
+		// long what it left behind takes to end.
+		timedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
+		close(exited)
+		<-tookBack
+		if foreground {
+			// lead gave the terminal back, unless it was killed.
+			termErr = errors.Join(termErr, giveBack(tty, modes))
+		}
 		// The leader has ended: each Ctrl-C it saw is read once its
 		// reports close.
 		<-read
@@ -572,16 +601,23 @@ func (t *Tool) run(ctx context.Context, timeout time.Duration, env []string, nam
 		}
 	}
 	if foreground {
-		if terr := giveBack(tty, modes); terr != nil {
-			return fmt.Errorf("taking the terminal back from %s: %w", name, terr)
+		// Also the settings that what the command left behind changed.
+		termErr = errors.Join(termErr, giveBack(tty, modes))
+	}
+	if termErr != nil {
+		return fmt.Errorf("taking the terminal back from %s: %w", name, termErr)
+	}
+	// From the moment the tool has the terminal back, Ctrl-C ends parent.
+	if interrupted.Load() || errors.Is(parent.Err(), context.Canceled) {
+		if groupErr != nil {
+			return fmt.Errorf("%w; the processes of %s could not all be ended: %v", errInterrupted, name, groupErr)
 		}
+		return errInterrupted
 	}
 	switch {
 	case groupErr != nil:
 		return fmt.Errorf("the processes of %s could not all be ended: %w", name, groupErr)
-	case interrupted.Load() || errors.Is(ctx.Err(), context.Canceled):
-		return errInterrupted
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+	case timedOut:
 		return fmt.Errorf("timed out after %s", timeout)
 	}
 	return err
@@ -599,10 +635,7 @@ func foregroundTerminal(f *os.File) (int, bool) {
 // again, with the settings modes. The tool calls it from the background,
 // where the change would stop it with SIGTTOU.
 func giveBack(fd int, modes *unix.Termios) error {
-	signal.Ignore(syscall.SIGTTOU)
-	defer signal.Reset(syscall.SIGTTOU)
-	return errors.Join(unix.IoctlSetPointerInt(fd, unix.TIOCSPGRP, unix.Getpgrp()),
-		unix.IoctlSetTermios(fd, unix.TIOCSETA, modes))
+	return errors.Join(setForeground(fd, unix.Getpgrp()), unix.IoctlSetTermios(fd, unix.TIOCSETA, modes))
 }
 
 // ldflags set the binary's version, commit and release repository.

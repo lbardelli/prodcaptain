@@ -1396,7 +1396,7 @@ The release tool runs from the checkout, which needs its profile (see [Importing
 
    `-key <path>` names a key other than `~/.ssh/prodcaptain_release`.
 
-   Each check and build command gets the terminal while it runs, as in a shell, so one that reads the terminal or changes its settings runs to its end. Ctrl-C stops the command that runs and every process it started, whatever the command does with it, and build refuses, after an optional check too: run it again. The terminal keeps the settings it had before the command.
+   Each check and build command gets the terminal while it runs, as in a shell, so one that reads the terminal or changes its settings runs to its end. Ctrl-C stops the command that runs and every process it started, whatever the command does with it, and build refuses, after an optional check too: run it again. Ctrl-Z does the same: it doesn't suspend build. The terminal keeps the settings it had before the command.
 3. Run acceptance with the binary you just built, from the checkout (see [Release acceptance](#release-acceptance)):
 
    ```sh

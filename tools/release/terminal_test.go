@@ -36,6 +36,12 @@ const (
 	// leadDelay is how long the test binary, as lead, waits before lead
 	// runs, once it has said "lead starting.".
 	leadDelay = "RELEASE_TEST_LEAD_DELAY"
+	// leadPause, set, makes lead wait for a line once it has taken the
+	// terminal and said "terminal taken.".
+	leadPause = "RELEASE_TEST_LEAD_PAUSE"
+	// terminalCommand, set, is the command run runs in place of the
+	// script.
+	terminalCommand = "RELEASE_TEST_TERMINAL_COMMAND"
 )
 
 // runUnderTerminal runs the script with /bin/sh through Tool.run, with the
@@ -59,7 +65,11 @@ func runUnderTerminal(script string) int {
 		fmt.Println("settings:", err)
 		return 2
 	}
-	err = (&Tool{Dir: dir, Out: os.Stdout}).run(ctx, timeout, nil, "/bin/sh", "-c", script)
+	name, args := "/bin/sh", []string{"-c", script}
+	if command, ok := os.LookupEnv(terminalCommand); ok {
+		name, args = command, nil
+	}
+	err = (&Tool{Dir: dir, Out: os.Stdout}).run(ctx, timeout, nil, name, args...)
 	_, foreground := foregroundTerminal(os.Stdin)
 	after, aerr := unix.IoctlGetTermios(0, unix.TIOCGETA)
 	if aerr == nil {
@@ -75,6 +85,7 @@ func runUnderTerminal(script string) int {
 // its keyboard.
 type session struct {
 	controller *os.File
+	tool       int // the tool's process ID, and its group's
 	mu         sync.Mutex
 	out        bytes.Buffer
 }
@@ -109,7 +120,7 @@ func underTerminal(t *testing.T, script string, timeout time.Duration, env ...st
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = cmd.Wait()
 	})
-	s := &session{controller: controller}
+	s := &session{controller: controller, tool: cmd.Process.Pid}
 	go func() {
 		buf := make([]byte, 4096)
 		for {
@@ -258,28 +269,32 @@ func TestRunSignsFromTheTerminal(t *testing.T) {
 	})
 }
 
-// A timeout or Ctrl-C ends every process the command started, also one that
-// ignores Ctrl-C, as a shell's background job does; so does the command's
-// own end, without waiting for what it left behind. Ctrl-C reads as
+// A timeout, Ctrl-C or Ctrl-Z ends every process the command started, also
+// one that ignores Ctrl-C, as a shell's background job does; so does the
+// command's own end, without waiting for what it left behind. Ctrl-C reads as
 // interrupted whatever the command does with it: dies of it, ignores it, or
-// catches it and exits 0. The terminal's settings that the command changed
-// are put back.
+// catches it and exits 0. Ctrl-Z reads as interrupted too, at once. A command
+// that ended before its deadline didn't time out, however long what it left
+// behind takes to end. The terminal's settings that the command changed are
+// put back.
 func TestRunEndsEveryProcess(t *testing.T) {
 	t.Parallel()
 	const job = `sleep 300 & echo "pid: $!."; `
 	for _, c := range []struct {
 		name, script string
 		timeout      time.Duration
-		ctrlC        bool
+		key          string // typed once the command runs
 		want         string
 	}{
-		{"left behind", job + `exit 0`, time.Minute, false, "<nil>"},
-		{"Ctrl-C", job + `sleep 301`, time.Minute, true, errInterrupted.Error()},
-		{"Ctrl-C ignored", `trap '' INT; ` + job + `sleep 301`, time.Minute, true, errInterrupted.Error()},
-		{"Ctrl-C caught", `trap 'exit 0' INT; ` + job + `sleep 301`, time.Minute, true, errInterrupted.Error()},
-		{"Ctrl-C caught, exits at once", `exec perl -e '$SIG{INT} = sub { exit 0 }; $| = 1; print "pid: $$.\n"; sleep 300'`, time.Minute, true, errInterrupted.Error()},
-		{"timeout", job + `sleep 301`, 2 * time.Second, false, "timed out after 2s"},
-		{"timeout after changing settings", `stty -echo -icanon; ` + job + `sleep 301`, 2 * time.Second, false, "timed out after 2s"},
+		{"left behind", job + `exit 0`, time.Minute, "", "<nil>"},
+		{"left behind, ending past the deadline", `trap '' TERM; ` + job + `exit 0`, 2 * time.Second, "", "<nil>"},
+		{"Ctrl-C", job + `sleep 301`, time.Minute, "\x03", errInterrupted.Error()},
+		{"Ctrl-C ignored", `trap '' INT; ` + job + `sleep 301`, time.Minute, "\x03", errInterrupted.Error()},
+		{"Ctrl-C caught", `trap 'exit 0' INT; ` + job + `sleep 301`, time.Minute, "\x03", errInterrupted.Error()},
+		{"Ctrl-C caught, exits at once", `exec perl -e '$SIG{INT} = sub { exit 0 }; $| = 1; print "pid: $$.\n"; sleep 300'`, time.Minute, "\x03", errInterrupted.Error()},
+		{"Ctrl-Z", job + `sleep 301`, time.Minute, "\x1a", errInterrupted.Error()},
+		{"timeout", job + `sleep 301`, 2 * time.Second, "", "timed out after 2s"},
+		{"timeout after changing settings", `stty -echo -icanon; ` + job + `sleep 301`, 2 * time.Second, "", "timed out after 2s"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -288,29 +303,67 @@ func TestRunEndsEveryProcess(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if c.ctrlC {
-				s.typ(t, "\x03")
+			start := time.Now()
+			if c.key != "" {
+				s.typ(t, c.key)
 			}
 			s.ended(t, c.want)
-			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			if c.key == "\x1a" && time.Since(start) > 5*time.Second {
+				t.Errorf("run ended %s after Ctrl-Z; want it to end the stopped group at once", time.Since(start))
+			}
+			for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 				if err := unix.Kill(pid, 0); errors.Is(err, unix.ESRCH) {
 					break
 				}
 				if time.Now().After(deadline) {
-					t.Fatalf("the command's process %d still runs 10 seconds after run ended", pid)
+					t.Fatalf("the command's process %d still runs 15 seconds after run ended", pid)
 				}
 			}
 		})
 	}
 }
 
-// Ctrl-C while lead starts, before it watches for Ctrl-C, reads as
-// interrupted too: until lead has taken the terminal, Ctrl-C reaches the
-// tool.
+// Ctrl-C reads as interrupted when lead has just started, before it watches
+// for Ctrl-C, and when the command can't start once lead has taken the
+// terminal: until lead watches, Ctrl-C reaches the tool, and lead reports
+// what it got before it gives the terminal back.
 func TestRunInterruptedAtTheHandoff(t *testing.T) {
 	t.Parallel()
-	s := underTerminal(t, "exit 0", time.Minute, leadDelay+"=30s")
-	s.until(t, regexp.MustCompile(`lead starting\.`))
+	missing := filepath.Join(t.TempDir(), "missing")
+	for _, c := range []struct {
+		name, shows string
+		env         []string
+	}{
+		{"lead starting", `lead starting\.`, []string{leadDelay + "=30s"}},
+		{"command can't start", `terminal taken\.`, []string{leadPause + "=1", terminalCommand + "=" + missing}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := underTerminal(t, "exit 0", time.Minute, c.env...)
+			s.until(t, regexp.MustCompile(c.shows))
+			s.typ(t, "\x03")
+			s.typ(t, "go\r")
+			s.ended(t, errInterrupted.Error())
+		})
+	}
+}
+
+// Ctrl-C while run ends what the command left behind, after the command
+// exited 0, reads as interrupted: the tool has the terminal back by then.
+func TestRunInterruptedWhileTheGroupEnds(t *testing.T) {
+	t.Parallel()
+	// The leftover sleep ignores SIGTERM, so ending it takes the grace
+	// period.
+	s := underTerminal(t, `trap '' TERM; sleep 300 & echo "pid: $!."; exit 0`, time.Minute)
+	s.until(t, regexp.MustCompile(`pid: \d+\.`))
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if pgrp, err := unix.IoctlGetInt(int(s.controller.Fd()), unix.TIOCGPGRP); err == nil && pgrp == s.tool {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the tool hasn't the terminal back 5 seconds after the command exited; it shows:\n%s", s.shown())
+		}
+	}
 	s.typ(t, "\x03")
 	s.ended(t, errInterrupted.Error())
 }

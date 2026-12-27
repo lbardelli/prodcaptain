@@ -271,6 +271,14 @@ func TestMain(m *testing.M) {
 			fmt.Println("lead starting.")
 			time.Sleep(d)
 		}
+		if _, ok := os.LookupEnv(leadPause); ok {
+			// lead holds the terminal until a line is typed: see
+			// TestRunInterruptedAtTheHandoff.
+			tookTerminal = func() {
+				fmt.Println("terminal taken.")
+				_, _ = fmt.Scanln()
+			}
+		}
 		os.Exit(lead(os.Args[1:]))
 	}
 	if script, ok := os.LookupEnv(terminalScript); ok {
