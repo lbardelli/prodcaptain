@@ -1487,7 +1487,7 @@ When every check passes, it writes `acceptance-report.json` beside the binary, i
 
 ### Handing off the release
 
-Old Factory builds ProdCaptain until this handoff, the switchover ([#84](https://github.com/lbardelli/prodcaptain/issues/84)), is done. It starts once `publish` has created v1.0.0. From then on, ProdCaptain builds itself, and Old Factory is archived. That handoff is Old Factory's requirement [#129](https://github.com/lbardelli/oldfactory/issues/129), and Release 1's release-readiness issue, [#88](https://github.com/lbardelli/prodcaptain/issues/88), records it (see [Release readiness](#release-readiness)). Only you close that issue, by hand. In order:
+Once `publish` has created v1.0.0, you can start this handoff, the switchover ([#84](https://github.com/lbardelli/prodcaptain/issues/84)). Until you have done its steps, 1 to 5 below, Old Factory builds ProdCaptain. Once you have, ProdCaptain builds itself. Archiving Old Factory is the switchover's last step, step 5, so it isn't archived before then. That handoff is Old Factory's requirement [#129](https://github.com/lbardelli/oldfactory/issues/129), and Release 1's release-readiness issue, [#88](https://github.com/lbardelli/prodcaptain/issues/88), records it (see [Release readiness](#release-readiness)). Only you close that issue, by hand. In order:
 
 1. Install v1.0.0 as [Installing from a release](#installing-from-a-release) says, in place of your source build.
 2. Check ProdCaptain's profile. The release steps already need it ([Releasing](#releasing)), so it exists. In the checkout, print it:
