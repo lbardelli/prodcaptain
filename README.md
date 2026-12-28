@@ -103,6 +103,7 @@ Also planned:
 
 - full Google Gemini integration;
 - a desktop version for several platforms.
+- A full Design GUI system for a governed set of reusable UI components, design tokens (like colors, spacing, and typography), UX patterns, code packages, and documentation that keeps digital products consistent across teams and platforms
 
 ## Get started
 
