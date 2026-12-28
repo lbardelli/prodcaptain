@@ -35,6 +35,7 @@ jobs:
       # longer than a check's time limit to find a tool.
       - run: sudo xcode-select --switch /Library/Developer/CommandLineTools
       - run: go vet ./...
+      - run: go test ./tools/release -run TestRunEndsEveryProcess -count=15 # temporary: proves the timing fix
       - run: go test ./...
       - run: go run ./cmd/prodcaptain secret-scan
 

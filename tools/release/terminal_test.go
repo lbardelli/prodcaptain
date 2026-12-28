@@ -370,6 +370,27 @@ func TestRunSignsFromTheTerminal(t *testing.T) {
 	})
 }
 
+// sleeping waits until n processes of pid's group run sleep. A child the shell
+// has forked still has the shell's signal handlers until it runs sleep, and a
+// SIGTERM they take then is lost: only SIGKILL, after killGrace, ends it.
+func sleeping(t *testing.T, pid, n int) {
+	t.Helper()
+	pgid, err := unix.Getpgid(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		// pgrep exits with 1 while it finds none.
+		out, _ := exec.Command("/usr/bin/pgrep", "-g", strconv.Itoa(pgid), "-x", "sleep").Output()
+		if len(strings.Fields(string(out))) >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d processes of the group %d run sleep after 10 seconds; want %d", len(strings.Fields(string(out))), pgid, n)
+		}
+	}
+}
+
 // A timeout, Ctrl-C or Ctrl-Z ends every process the command started, also
 // one that ignores Ctrl-C, as a shell's background job does; so does the
 // command's own end, without waiting for what it left behind. Ctrl-C reads as
@@ -409,6 +430,9 @@ func TestRunEndsEveryProcess(t *testing.T) {
 			pid, err := strconv.Atoi(s.until(t, regexp.MustCompile(`pid: (\d+)\.`))[1])
 			if err != nil {
 				t.Fatal(err)
+			}
+			if c.key != "" && strings.Contains(c.script, "sleep 301") {
+				sleeping(t, pid, 2)
 			}
 			start := time.Now()
 			if c.key != "" {
