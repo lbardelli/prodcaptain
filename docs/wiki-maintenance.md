@@ -50,7 +50,7 @@ sh docs/wiki-publish.sh main v1.0.0
 
 The first value is where the pages come from. The second is the release whose documents they link to. [`wiki-publish.sh`](wiki-publish.sh) replaces every page of the Wiki with the ones here, so an edit made in the Wiki is lost. It works in a temporary folder, lists what changes, and pushes only after you type `y`.
 
-Afterwards look at Home, the sidebar, a page with a note and one with a diagram. Whether GitHub Wikis show notes (`> [!NOTE]`) in color hasn't been confirmed. Without color they still read as quotes.
+Afterwards look at Home, the sidebar, a page with a note and one with a diagram. Images and notes (`> [!NOTE]`) show in this private repository's Wiki, as seen on 2026-12-28.
 
 **Roll back** by running the script again with an earlier commit as the first value. The Wiki also keeps its own history.
 
