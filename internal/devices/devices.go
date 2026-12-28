@@ -121,10 +121,10 @@ type IOSRecord struct {
 	// found booted is never its own.
 	Booted    bool      `json:"booted"`
 	StartedAt time.Time `json:"started_at"`
-	// LastBootedAt is the simulator's lastBootedAt, as simctl lists it once
+	// LastUsedAt is the simulator's lastUsedAt, as simctl lists it once
 	// the run's boot finished: while simctl still gives it, the simulator
 	// runs from the run's boot; empty until then.
-	LastBootedAt string `json:"last_booted_at,omitempty"`
+	LastUsedAt string `json:"last_used_at,omitempty"`
 }
 
 // AndroidRecord is the emulator a run started.
@@ -175,7 +175,7 @@ func writeRecord(runDir string, rec Record) error {
 // failed, parked or was stopped, and when stop, resume, rerun or abandon
 // settles a run whose driver crashed. A run with no record starts no device
 // tool. A device is stopped only while it is still the one the record says
-// the run started: the simulator while simctl gives it the lastBootedAt of
+// the run started: the simulator while simctl gives it the lastUsedAt of
 // the run's boot, the emulator while its process has the identity of the one
 // the run started. Otherwise, as after a reboot or once another run or the
 // operator booted it, the record of it is dropped and nothing is touched. The
@@ -219,14 +219,14 @@ func Cleanup(ctx context.Context, runDir string, out io.Writer) error {
 }
 
 // shutdownSimulator shuts down the simulator r records, while simctl still
-// gives it the lastBootedAt of the run's boot. One simctl no longer lists,
+// gives it the lastUsedAt of the run's boot. One simctl no longer lists,
 // or that was booted again since, is left as it is.
 func shutdownSimulator(ctx context.Context, r *IOSRecord, out io.Writer) error {
 	sim, err := simulatorByUDID(ctx, r.Xcrun, r.UDID)
 	if err != nil {
 		return fmt.Errorf("find the simulator %s the run booted: %w; shut it down with xcrun simctl shutdown %s, if it is the run's", r.Name, err, r.UDID)
 	}
-	if sim == nil || r.LastBootedAt == "" || sim.LastBootedAt != r.LastBootedAt {
+	if sim == nil || r.LastUsedAt == "" || sim.LastUsedAt != r.LastUsedAt {
 		fmt.Fprintf(out, "prodcaptain: the simulator %s (%s) is not the one the run booted any more; left as it is\n", r.Name, r.UDID)
 		return nil
 	}
@@ -300,10 +300,15 @@ const toolTimeout = 2 * time.Minute
 // output runs exe with args, within toolTimeout, and returns its output,
 // stdout and stderr together.
 func output(ctx context.Context, exe string, args ...string) ([]byte, error) {
+	return outputWithin(ctx, toolTimeout, exe, args...)
+}
+
+// outputWithin is output, within limit.
+func outputWithin(ctx context.Context, limit time.Duration, exe string, args ...string) ([]byte, error) {
 	if exe == "" {
 		return nil, errors.New("the device tool is not installed")
 	}
-	ctx, cancel := context.WithTimeout(ctx, toolTimeout)
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, args...) // #nosec G204 -- a device tool, with the run's device ID
 	cmd.WaitDelay = 5 * time.Second

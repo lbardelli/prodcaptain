@@ -344,9 +344,9 @@ func TestCleanupLeavesDevicesTheRunNoLongerOwns(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = other.Process.Kill(); _ = other.Wait() })
-	s.set(t, "devices.json", `{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-3":[{"udid":"SIM","name":"prodcaptain-shop","state":"Booted","isAvailable":true,"lastBootedAt":"2026-12-28T11:00:00Z"}]}}`)
+	s.set(t, "devices.json", `{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-3":[{"udid":"SIM","name":"prodcaptain-shop","state":"Booted","isAvailable":true,"lastUsedAt":"2026-12-28T11:00:00Z"}]}}`)
 	rec := Record{
-		IOS: &IOSRecord{Xcrun: s.tools.Xcrun, UDID: "SIM", Name: "prodcaptain-shop", Booted: true, LastBootedAt: "2026-12-28T10:00:00Z"},
+		IOS: &IOSRecord{Xcrun: s.tools.Xcrun, UDID: "SIM", Name: "prodcaptain-shop", Booted: true, LastUsedAt: "2026-12-28T10:00:00Z"},
 		Android: &AndroidRecord{Emulator: s.tools.Emulator, ADB: s.tools.ADB, AVD: "Pixel_8_API_35", Serial: "emulator-5554", Port: 5554,
 			PID: other.Process.Pid, Identity: "1.000000"},
 	}

@@ -104,11 +104,11 @@ func (s *Session) ensure(ctx context.Context, platform string, out io.Writer) (D
 
 // simDevice is one simulator in `xcrun simctl list -j devices`.
 type simDevice struct {
-	UDID         string `json:"udid"`
-	Name         string `json:"name"`
-	State        string `json:"state"`
-	IsAvailable  bool   `json:"isAvailable"`
-	LastBootedAt string `json:"lastBootedAt"`
+	UDID        string `json:"udid"`
+	Name        string `json:"name"`
+	State       string `json:"state"`
+	IsAvailable bool   `json:"isAvailable"`
+	LastUsedAt  string `json:"lastUsedAt"`
 }
 
 // allSimulators are the simulators of every runtime, by runtime, as simctl
@@ -185,9 +185,9 @@ func (s *Session) bootIOS(ctx context.Context, out io.Writer) error {
 		}
 		sim = &simDevice{UDID: udid, Name: name, State: "Shutdown", IsAvailable: true}
 	}
-	// The run's own boot, only while simctl still gives the lastBootedAt it
+	// The run's own boot, only while simctl still gives the lastUsedAt it
 	// recorded: one booted again since is another's.
-	mine := rec.IOS != nil && rec.IOS.Booted && rec.IOS.UDID == sim.UDID && rec.IOS.LastBootedAt != "" && rec.IOS.LastBootedAt == sim.LastBootedAt
+	mine := rec.IOS != nil && rec.IOS.Booted && rec.IOS.UDID == sim.UDID && rec.IOS.LastUsedAt != "" && rec.IOS.LastUsedAt == sim.LastUsedAt
 	switch {
 	case sim.State == "Booted" && mine:
 		s.ios = rec.IOS
@@ -206,7 +206,7 @@ func (s *Session) bootIOS(ctx context.Context, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "prodcaptain: booting the run's simulator %s (%s)\n", name, sim.UDID)
 	if err := boot(ctx, xcrun, name, sim.UDID, ios); err != nil {
-		// Until its lastBootedAt is recorded, cleanup can't tell the
+		// Until its lastUsedAt is recorded, cleanup can't tell the
 		// simulator is the run's: a boot that failed shuts it down here.
 		_, _ = output(context.WithoutCancel(ctx), xcrun, "simctl", "shutdown", sim.UDID)
 		return err
@@ -219,27 +219,25 @@ func (s *Session) bootIOS(ctx context.Context, out io.Writer) error {
 }
 
 // boot boots the simulator udid, named name, waits for its boot, and records
-// the boot's lastBootedAt in ios: cleanup shuts the simulator down only while
+// the boot's lastUsedAt in ios: cleanup shuts the simulator down only while
 // simctl still gives it.
 func boot(ctx context.Context, xcrun, name, udid string, ios *IOSRecord) error {
 	if got, err := output(ctx, xcrun, "simctl", "boot", udid); err != nil && !strings.Contains(string(got), "current state: Booted") {
 		return refuse(fmt.Sprintf("the simulator %s could not boot: %v: %s", name, err, tail(got)),
 			"read the error; if the simulator is broken, delete it with xcrun simctl delete "+udid+" so the run creates it again, then resume this run")
 	}
-	bootCtx, cancel := context.WithTimeout(ctx, BootTimeout)
-	defer cancel()
-	if got, err := output(bootCtx, xcrun, "simctl", "bootstatus", udid, "-b"); err != nil {
+	if got, err := outputWithin(ctx, BootTimeout, xcrun, "simctl", "bootstatus", udid, "-b"); err != nil {
 		return refuse(fmt.Sprintf("the simulator %s did not finish booting: %v: %s", name, err, tail(got)), "resume this run; if it fails again, delete the simulator with xcrun simctl delete "+udid)
 	}
 	booted, err := simulatorByUDID(ctx, xcrun, udid)
 	if err != nil {
 		return refuse(err.Error(), "check that xcrun simctl list works, then resume this run")
 	}
-	if booted == nil || booted.LastBootedAt == "" {
-		return refuse("the simulator "+name+" ("+udid+") booted, and simctl gives no lastBootedAt for it, which marks it as the run's",
+	if booted == nil || booted.LastUsedAt == "" {
+		return refuse("the simulator "+name+" ("+udid+") booted, and simctl gives no lastUsedAt for it, which marks it as the run's",
 			"update Xcode, then resume this run")
 	}
-	ios.LastBootedAt = booted.LastBootedAt
+	ios.LastUsedAt = booted.LastUsedAt
 	return nil
 }
 

@@ -38,15 +38,15 @@ func TestStopAndAbandonStopTheRecordedDevices(t *testing.T) {
 			// emulator running, and the operator's simulator booted.
 			stub := devicestest.New(t)
 			stub.Set(t, "devices.json", `{"devices":{"`+devicestest.Runtime+`":[`+
-				`{"udid":"RUN-UDID","name":"prodcaptain-sample","state":"Booted","isAvailable":true,"lastBootedAt":"`+devicestest.BootedAt+`"},`+
-				`{"udid":"OPERATOR-UDID","name":"iPhone 17","state":"Booted","isAvailable":true,"lastBootedAt":"`+devicestest.BootedAt+`"}]}}`)
+				`{"udid":"RUN-UDID","name":"prodcaptain-sample","state":"Booted","isAvailable":true,"lastUsedAt":"`+devicestest.BootedAt+`"},`+
+				`{"udid":"OPERATOR-UDID","name":"iPhone 17","state":"Booted","isAvailable":true,"lastUsedAt":"`+devicestest.BootedAt+`"}]}}`)
 			pid := stub.StartEmulator(t, 5554)
 			identity, err := interactive.ReadProcessIdentity(pid)
 			if err != nil {
 				t.Fatal(err)
 			}
 			rec, _ := json.Marshal(devices.Record{V: 1,
-				IOS: &devices.IOSRecord{Xcrun: stub.Xcrun, UDID: "RUN-UDID", Name: "prodcaptain-sample", Booted: true, LastBootedAt: devicestest.BootedAt},
+				IOS: &devices.IOSRecord{Xcrun: stub.Xcrun, UDID: "RUN-UDID", Name: "prodcaptain-sample", Booted: true, LastUsedAt: devicestest.BootedAt},
 				Android: &devices.AndroidRecord{Emulator: stub.Emulator, ADB: stub.ADB, AVD: "Pixel_8_API_35", Serial: "emulator-5554", Port: 5554,
 					PID: pid, Identity: identity}})
 			if err := os.WriteFile(filepath.Join(dir, devices.RecordFile), rec, 0o600); err != nil {

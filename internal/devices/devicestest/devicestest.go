@@ -29,7 +29,7 @@ const (
 // Runtime is the iOS runtime the stubs have installed.
 const Runtime = "com.apple.CoreSimulator.SimRuntime.iOS-27-3"
 
-// BootedAt is the lastBootedAt simctl gives a simulator the stub booted.
+// BootedAt is the lastUsedAt simctl gives a simulator the stub booted.
 const BootedAt = "2026-12-28T10:00:00Z"
 
 // The stubs. xcrun lists devices.json and runtimes.json, creates NEW-UDID,
@@ -45,7 +45,7 @@ case "$1 $2" in
   if [ "$4" = runtimes ]; then cat "$stub/runtimes.json"; else cat "$stub/devices.json"; fi
   exit 0 ;;
 "simctl create") echo NEW-UDID; exit 0 ;;
-"simctl boot") printf '{"devices":{"` + Runtime + `":[{"udid":"%%s","name":"prodcaptain-shop","state":"Booted","isAvailable":true,"lastBootedAt":"` + BootedAt + `"}]}}' "$3" > "$stub/devices.json"; exit 0 ;;
+"simctl boot") printf '{"devices":{"` + Runtime + `":[{"udid":"%%s","name":"prodcaptain-shop","state":"Booted","isAvailable":true,"lastUsedAt":"` + BootedAt + `"}]}}' "$3" > "$stub/devices.json"; exit 0 ;;
 "simctl io") for a; do last=$a; done; echo png > "$last"; exit 0 ;;
 esac
 exit 0

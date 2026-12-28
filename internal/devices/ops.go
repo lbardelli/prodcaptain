@@ -359,7 +359,9 @@ func (s *Session) androidOp(ctx context.Context, serial, op string, args []strin
 		defer done()
 		return run(ctx, out, adb, "-s", serial, "install", "-r", path)
 	case "launch":
-		return shell("monkey", "-p", args[0], "-c", "android.intent.category.LAUNCHER", "1")
+		// Without --pct-syskeys 0, monkey refuses a device with no physical
+		// system keys, as many AVDs are.
+		return shell("monkey", "--pct-syskeys", "0", "-p", args[0], "-c", "android.intent.category.LAUNCHER", "1")
 	case "open-url":
 		return shell("am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", args[0])
 	case "tap":
