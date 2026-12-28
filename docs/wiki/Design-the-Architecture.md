@@ -61,14 +61,28 @@ It leans toward the simplest option that works, and has to say why simpler ones 
 | What you can spend each month | Which services are possible |
 | Who will run it | How many moving parts are reasonable |
 
-**Example.** An import of 5,000 invoices takes four minutes. Option A runs it in the app you have and shows progress. Option B adds a queue and a separate worker. With 20 customers and one developer, A is enough. With 2,000 customers importing on the first of the month, B earns its cost. The code looks the same in both cases, so only you can say which one it is.
+**Example.** A tool-lending app must handle 500 loans a day, with pages in under 1 second. One application with one database is easily enough, so the designer should advise against a queue or separate services. If you expect a thousand times that, say so: the same screens would then need another design.
 
 > [!NOTE]
 > Simple doesn't mean unfinished. Every option has to meet all the production requirements in scope. What differs is the number of parts.
 
+## Capacity and other production requirements
+
+A target such as "fast" can't be designed for. So each requirement gets a number, and the number is followed through:
+
+| Step | What happens to it |
+| --- | --- |
+| **The brief** | A new project's interview asks what capacity, performance and availability the product must hold. Each answer is a threshold you can measure, "doesn't apply" with your reason, or an open question that blocks the release. A feature's brief takes over the ones it affects |
+| **The architecture** | A table gives each requirement its threshold, how the design meets it, and how that will be verified. Scaling bottlenecks are listed with the risks |
+| **The plan** | It becomes a numbered production criterion, with an owner and a time. See [Plans and Plan Review](Plans-and-Plan-Review.md) |
+| **The release** | You see the evidence before you approve. See [Release Your Product](Release-Your-Product.md) |
+
+> [!IMPORTANT]
+> This isn't a capacity plan. ProdCaptain doesn't forecast growth or work out server sizes. The expected load comes from you, and only a test shows whether the product carries it.
+
 ## What you get
 
-- **A solution architecture document**: the options, the choice, the parts and what each one does, the technologies, and how each production requirement is met.
+- **A solution architecture document**: the options and why each was rejected or chosen, each part with its responsibility, failure behavior and recovery, the technologies with a reason for each, the limits of outside providers, and how each production requirement is met.
 - **Decision records (ADRs)**, one for each decision you agree to. The designer proposes them, and they are written during the contract updates.
 - **An updated technology set.** A delivery that needs a technology outside it stops and asks for a design decision. See [Technology Set and Security Baseline](Technology-Set-and-Security-Baseline.md).
 
