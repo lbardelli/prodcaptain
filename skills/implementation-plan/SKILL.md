@@ -24,7 +24,7 @@ When a `FACTORY CONTRACT` block is present, it runs as an interactive step of a 
 - Take the feature brief, the approved manifest, the contract-doc update's summary, the research and, on the architecture path, the architecture document from the contract block and its input manifest.
 - Work with the operator in the session, as the steps say, and ask them what is open.
 - Write the plan at the path the arguments name, and no other file, with the `contract_manifest: <path>@<sha256>` the arguments give in its frontmatter.
-- When the arguments name a review of the plan, revise the plan to resolve every Blocker it lists, and keep the frontmatter. A fresh reviewer then reviews the new revision.
+- When the arguments name a review of the plan, revise the plan to resolve every Blocker it lists, and keep the frontmatter. Resolve each with the smallest change the contract documents need: correct or remove the step at fault before you add a procedure, and add none that no contract document or Blocker asks for. A fresh reviewer then reviews the new revision, with that review.
 - Run no `git` or `gh` writes. ProdCaptain reviews the plan and, once the review passes, publishes its issues with no pause.
 - Write the handoff the contract block names, per the handoff schema the contract block shows, with every key it requires, and check it as the block says: `done`, with `reason` null, the plan's path in the `summary` and the `guide_disposition`; or `blocked` with the `reason` when the plan can't be written.
 
@@ -45,7 +45,15 @@ Read the `context.docs[]` entries with role `brief`, `user_journey`, `customer_j
 
 ## Delivery requirements
 
-Every plan, with or without a manifest, covers the user guide, production evidence and the technology set. `implementation-plan-review` blocks approval of a plan that misses one of them. Each phase is a delivery increment, except a spike phase (see Spike gates): it is production-quality within its scope.
+Every plan, with or without a manifest, covers the release scope, the user guide, production evidence and the technology set. `implementation-plan-review` blocks approval of a plan that misses one of them. Each phase is a delivery increment, except a spike phase (see Spike gates): it is production-quality within its scope.
+
+**Always product-ready.** The first release is the complete, production-ready product, and every release a plan delivers is complete in the same way: only the operator defers an item, never the plan. A plan is one release, as `plan-to-issues` publishes it, so every phase ships in it. Every requirement in scope goes in a phase, with every production requirement that applies to it. Phases order the build; they never lower what ships. The scope depends on how the plan is started:
+
+- **Project inception** (the `project-inception` run, or a profile at `lifecycle: inception`): the `brief` role's goals, journeys and `## Release scope` `### In` items, for the first release.
+- **A feature brief:** its `acceptance[]` and `journey_changes[]`, for the release that ships the feature.
+- **Otherwise:** the issue or requirements the plan is given, for the release that ships them.
+
+An item the operator deferred from this release, which the product brief's `### Later` names with their reason, goes only under "What We're NOT Doing", with that reason, and never into a phase, so it never gates the release. In a brief headed `## MVP scope`, written before that section was renamed, read the same way, each `### Later` item is a deferral the brief's approval already holds, with or without a stated reason: never require a reason, a rewrite of the brief or a new approval for it. A product brief's `### Later` defers an item from the first release only: on a feature-brief or standalone run, an item in that run's scope is in scope even when the product brief's `### Later` names it. It goes in a phase. Never defer anything yourself, or propose a reduced release to ship sooner.
 
 **User guide.** The plan has a required `## User guide` section that names the guide's repository and repo-relative path, and either the phase that creates it (the first usable increment) or the existing guide it adopts. Where it lives:
 - One guide per product. `docs/user-guide.md` is a reasonable default; adopt an existing guide when the product has one.
@@ -256,7 +264,7 @@ contract_manifest: [<manifest path>@<sha256>, or none]
 
 ## What We're NOT Doing
 
-[Explicitly list out-of-scope items to prevent scope creep]
+[Explicitly list out-of-scope items to prevent scope creep: the brief's non-goals, and the items the operator deferred from this release, each with the reason the brief gives, or with none for an item of a brief headed `## MVP scope`, written before that section was renamed, read the same way. Never an in-scope requirement, and no phase builds an item listed here.]
 
 ## User guide
 

@@ -15,6 +15,7 @@ import (
 
 	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/onboarding"
 	"prodcaptain/internal/factory/sandbox"
@@ -451,10 +452,13 @@ func checkCleanWorktree(ctx context.Context, e Env) Result {
 	}
 	msg := fmt.Sprintf("the worktree %s has %d changed or untracked paths", dir, len(lines))
 	fix := "commit, stash or remove the changes git status lists in " + dir + ", then resume the run"
-	if m, f := keptChanges(ctx, e, dir); m != "" {
+	m, f, save := keptChanges(ctx, e, dir)
+	if m != "" {
 		msg, fix = msg+m, f
 	}
-	return problem(StatusProblem, msg, fix)
+	res := problem(StatusProblem, msg, fix)
+	res.Problems[0].OtherRun = save
+	return res
 }
 
 // keptChanges says which of the worktree's uncommitted paths are a
@@ -462,14 +466,37 @@ func checkCleanWorktree(ctx context.Context, e Env) Result {
 // approved contract documents (#191): the message's addition, which names
 // them, and the fix, which saves or commits them and never removes them,
 // with the other paths' fix as before. Both are "" when none is.
-func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string) {
+//
+// The fix's steps are in the order they work in: save-contracts refuses a
+// file changed since the setup run wrote it, and any other uncommitted path,
+// so those come first. save says that the fix is a save-contracts run. It is
+// not when two setup runs left files, as each save would refuse the other's,
+// nor under a claim another run lent this one, which that save would wait for:
+// the operator commits them. Nor is it before git fetched the base branch the
+// save starts from.
+func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string, save bool) {
 	git := gitx.Repo{Dir: dir, Env: append(childEnv(e), "LC_ALL=C")}
 	changed, err := onboarding.Dirty(ctx, git)
 	if err != nil || len(changed) == 0 {
-		return "", ""
+		return "", "", false
 	}
 	kept := map[string]bool{}
-	var msgs, fixes []string
+	var msgs, steps, edited, unsaved, putBack, saves, fetch []string
+	var recorded map[string]string
+	setup := ""
+	// Why the operator commits the files, when no save can take them.
+	byHand, again := "", "; then resume the run"
+	if e.Lent != "" {
+		again = "; then resume run " + e.Lent
+		byHand = "as run " + e.Lent + " holds the worktree, which Save the contracts needs"
+	}
+	base := ""
+	type left struct {
+		runs.Info
+		files   onboarding.Files
+		pending onboarding.Pending
+	}
+	var setups []left
 	all, _ := runs.List(e.Home)
 	for _, r := range all {
 		if r.Status != runs.Completed || !profile.SameFolder(r.Worktree, dir) {
@@ -480,16 +507,63 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string) {
 			continue
 		}
 		p, err := onboarding.PendingOf(ctx, git, f)
-		if err != nil || len(p.Uncommitted) == 0 {
-			continue
+		if err != nil {
+			// Still that run's files, which are never to be removed.
+			p = onboarding.Pending{Uncommitted: slices.DeleteFunc(f.Paths(), func(path string) bool { return !slices.Contains(changed, path) })}
+			if len(p.Uncommitted) > 0 {
+				byHand = "as git can't tell which of them are saved: " + err.Error()
+			}
 		}
 		for _, path := range p.Uncommitted {
 			kept[path] = true
 		}
-		msgs = append(msgs, fmt.Sprintf("%s are what run %s (%s) wrote and left uncommitted, the contracts approved at its gate among them",
-			strings.Join(p.Uncommitted, ", "), r.ID, r.Workflow))
-		fixes = append(fixes, fmt.Sprintf("save them first with Save the contracts on run %s's screen (`prodcaptain run %s run=%s`), which opens a pull request with exactly those files and keeps their approval, or commit them yourself; don't remove them, they are that run's result",
+		setups = append(setups, left{r, f, p})
+	}
+	for _, r := range setups {
+		p, f := r.pending, r.files
+		// A path another setup run left as it is now is that run's.
+		p.Changed = slices.DeleteFunc(p.Changed, func(path string) bool { return kept[path] })
+		if len(p.Uncommitted) == 0 && len(p.Changed) == 0 {
+			continue
+		}
+		var m string
+		if len(p.Uncommitted) > 0 {
+			m = fmt.Sprintf("%s are what run %s (%s) wrote and left uncommitted, the contracts approved at its gate among them",
+				strings.Join(p.Uncommitted, ", "), r.ID, r.Workflow)
+		}
+		if len(p.Changed) > 0 {
+			if m != "" {
+				m += "; "
+			}
+			m += fmt.Sprintf("%s, which run %s (%s) left uncommitted too, changed since it wrote them", strings.Join(p.Changed, ", "), r.ID, r.Workflow)
+			for _, path := range p.Changed {
+				kept[path] = true
+			}
+			command, lost, blocking := f.PutBack(ctx, git, p.Changed)
+			putBack = append(putBack, p.Changed...)
+			if len(blocking) > 0 {
+				edited = append(edited, deliver.BlockingStep(blocking))
+			}
+			edited = append(edited, fmt.Sprintf("put back run %s's version of %s with `%s`, once you have kept any edit you need", r.ID, strings.Join(p.Changed, ", "), command))
+			if len(lost) > 0 && byHand == "" {
+				byHand = fmt.Sprintf("as git doesn't hold the version of %s run %s wrote, which Save the contracts needs", strings.Join(lost, ", "), r.ID)
+			}
+		}
+		msgs = append(msgs, m)
+		unsaved = append(append(unsaved, p.Uncommitted...), p.Changed...)
+		base, setup, recorded = f.BaseBranch, r.ID, f.Blobs()
+		if step := fmt.Sprintf("fetch %s, which git never did here, with `git fetch origin +refs/heads/%s:refs/remotes/origin/%s`", base, base, base); p.Unfetched && !slices.Contains(fetch, step) {
+			fetch = append(fetch, step)
+		}
+		saves = append(saves, fmt.Sprintf("save the files with Save the contracts on run %s's screen (`prodcaptain run %s run=%s`), which opens a pull request with exactly those files and keeps their approval, or commit them yourself and open one",
 			r.ID, onboarding.SaveWorkflow, r.ID))
+	}
+	if len(saves) > 1 && byHand == "" {
+		byHand = "as Save the contracts takes the files of one run only"
+	}
+	save = len(saves) == 1 && byHand == ""
+	if save {
+		steps = append(steps, edited...)
 	}
 	if p, err := runProfile(e); err == nil && e.RunDir != "" {
 		// Only the project's own contracts are in this worktree.
@@ -504,13 +578,19 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string) {
 				}
 				if len(approved) > 0 {
 					msgs = append(msgs, strings.Join(approved, ", ")+" are approved contract documents, not committed yet")
-					fixes = append(fixes, "commit "+strings.Join(approved, ", ")+" as approved, unchanged: their approval stays; don't remove them")
+					commit := "commit " + strings.Join(approved, ", ") + " as approved, unchanged"
+					if len(saves) > 0 {
+						// A commit on the base branch would keep the checkout
+						// from coming up to date once the save is merged.
+						commit += ", on a branch of their own, never on " + base + ", open a pull request with them, and come back here with `git switch -`"
+					}
+					steps = append(steps, commit+": their approval stays; don't remove them")
 				}
 			}
 		}
 	}
 	if len(msgs) == 0 {
-		return "", ""
+		return "", "", false
 	}
 	var others []string
 	for _, path := range changed {
@@ -520,7 +600,39 @@ func keptChanges(ctx context.Context, e Env, dir string) (msg, fix string) {
 	}
 	if len(others) > 0 {
 		msgs = append(msgs, "the other changes are "+strings.Join(others, ", "))
-		fixes = append(fixes, "commit, stash or remove the other changes")
+		other := "commit, stash or remove the other changes, " + strings.Join(others, ", ")
+		if len(saves) > 0 {
+			// A commit on the base branch would keep the checkout from
+			// coming up to date once the save is merged.
+			other = "commit the other changes, " + strings.Join(others, ", ") + ", on a branch of their own, never on " + base + ", or stash or remove them"
+		}
+		steps = append(steps, other)
 	}
-	return ": " + strings.Join(msgs, "; "), strings.Join(fixes, "; ") + ", then resume the run"
+	if len(fetch) > 0 {
+		// What the save would meet is known only then.
+		return ": " + strings.Join(msgs, "; "), strings.Join(fetch, "; then ") + again + ", which says how to save the files; never remove them, they are a setup run's result", false
+	}
+	if save {
+		// What the save's deliver.branch would refuse is cleared first.
+		block, err := deliver.SaveBlock(ctx, git, onboarding.SaveBranch(setup), base, unsaved, putBack, recorded)
+		if err != nil {
+			save, byHand = false, "as git can't tell whether Save the contracts could take them: "+err.Error()
+		} else {
+			if block != nil {
+				steps = append(steps, strings.Join(block.Steps, "; then ")+", as "+block.Reason)
+			}
+			steps = append(steps, saves[0])
+		}
+	}
+	if len(saves) > 0 && !save {
+		steps = append(steps, "commit "+strings.Join(unsaved, ", ")+" yourself, on a branch of their own, and open a pull request, "+byHand)
+	}
+	if len(saves) > 0 {
+		update, err := deliver.UpdateStep(ctx, git, base)
+		if err != nil {
+			update = "bring the checkout up to date with origin/" + base
+		}
+		steps = append(steps, fmt.Sprintf("merge that pull request into %s, and %s; never remove the files, they are a setup run's result", base, update))
+	}
+	return ": " + strings.Join(msgs, "; "), strings.Join(steps, "; then ") + again, save
 }

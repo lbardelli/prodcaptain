@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -16,8 +17,12 @@ import (
 	"testing"
 
 	"prodcaptain"
+	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/contract"
+	"prodcaptain/internal/factory/onboarding"
+	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/ghx"
 	"prodcaptain/internal/ghx/ghtest"
 	"prodcaptain/internal/steps"
@@ -277,4 +282,305 @@ func approve(t *testing.T, home, worktree string, paths ...string) {
 		t.Fatal(err)
 	}
 	write(t, contract.ApprovalsDir(home, "demo"), map[string]string{sum + "." + contract.Gate + ".json": string(rec), sum + "." + contract.Gate + ".artifact": string(text)})
+}
+
+// Following a blocked run's next action, command by command up to the save,
+// leaves the setup run's files as it recorded them, with nothing staged that
+// the save would refuse: two files fully staged, one edited, and a file
+// standing where a recorded file's folder must be.
+func TestCleanWorktreeFollowsThePutBack(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		before   func(t *testing.T, root string) // after the setup run wrote its files
+		blocking string                          // what to move out of the way first, if any
+	}{
+		"two files staged, one edited": {func(t *testing.T, root string) {
+			write(t, root, map[string]string{"docs/one.md": "edited\n"})
+			git(t, root, "add", "docs", "two.md")
+		}, ""},
+		"a file where a folder must be": {func(t *testing.T, root string) {
+			if err := os.RemoveAll(filepath.Join(root, "docs")); err != nil {
+				t.Fatal(err)
+			}
+			write(t, root, map[string]string{"docs": "a file\n"})
+		}, "docs"},
+		"a link where a file must be": {func(t *testing.T, root string) {
+			if err := os.Remove(filepath.Join(root, "docs", "one.md")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("../a.txt", filepath.Join(root, "docs", "one.md")); err != nil {
+				t.Fatal(err)
+			}
+		}, "docs/one.md"},
+		"a folder where a file must be": {func(t *testing.T, root string) {
+			if err := os.Remove(filepath.Join(root, "docs", "one.md")); err != nil {
+				t.Fatal(err)
+			}
+			write(t, root, map[string]string{"docs/one.md/mine.md": "mine\n"})
+		}, "docs/one.md"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := gitTree(t, map[string]string{"a.txt": "a\n", "docs/one.md": "base\n"}, nil)
+			git(t, root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "c")
+			git(t, root, "update-ref", "refs/remotes/origin/main", "HEAD")
+			e := testEnv(t, "/usr/bin:/bin")
+			write(t, root, map[string]string{"docs/one.md": "setup-1\n", "two.md": "setup-1 two\n"})
+			var files []onboarding.File
+			for _, p := range []string{"docs/one.md", "two.md"} {
+				data, _ := os.ReadFile(filepath.Join(root, p))
+				sum := sha256.Sum256(data)
+				files = append(files, onboarding.File{Path: p, SHA256: hex.EncodeToString(sum[:]), Blob: git(t, root, "hash-object", "-w", p)})
+			}
+			run, _ := json.Marshal(map[string]any{"run_id": "setup-1", "workflow": "onboard-project", "workflow_file": "workflows/onboard-project-v1.0.yaml",
+				"params": map[string]string{}, "version": "v0", "project": "demo", "worktree": root, "created_at": "2026-01-01T00:00:00Z"})
+			record, _ := json.Marshal(onboarding.Files{V: 1, RunID: "setup-1", Workflow: "onboard-project", BaseBranch: "main", Files: files})
+			dir := filepath.Join(e.Home, "runs", "demo", "setup-1")
+			write(t, dir, map[string]string{"run.json": string(run), onboarding.Dir + "/" + onboarding.FilesFile: string(record)})
+			if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status = model.StatusCompleted }); err != nil {
+				t.Fatal(err)
+			}
+			check := func() Problem {
+				t.Helper()
+				e.Worktree = root
+				r := checkCleanWorktree(context.Background(), e)
+				if r.Status != StatusProblem || len(r.Problems) != 1 {
+					t.Fatalf("worktree.clean: %+v; want one problem", r)
+				}
+				return r.Problems[0]
+			}
+			tt.before(t, root)
+			p := check()
+			todo, _, _ := strings.Cut(p.Fix, "save the files with Save the contracts")
+			back := strings.Index(todo, "put back run setup-1's version of docs/one.md")
+			first := "move " + tt.blocking + " out of the way"
+			if !p.OtherRun || back < 0 || tt.blocking != "" && !strings.HasPrefix(todo, first) {
+				t.Fatalf("%+v; want the save, after the file put back%s", p, map[bool]string{true: ", after " + first}[tt.blocking != ""])
+			}
+			if tt.blocking != "" {
+				// The operator moves it out of the way.
+				if err := os.RemoveAll(filepath.Join(root, tt.blocking)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i, command := range strings.Split(todo, "`") {
+				if i%2 == 0 || strings.Contains(command, "<path>") {
+					continue
+				}
+				cmd := exec.Command("/bin/sh", "-c", command)
+				cmd.Dir = root
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%s, of the fix %q: %v\n%s", command, p.Fix, err, out)
+				}
+			}
+			for path, want := range map[string]string{"docs/one.md": "setup-1\n", "two.md": "setup-1 two\n"} {
+				if data, err := os.ReadFile(filepath.Join(root, path)); err != nil || string(data) != want {
+					t.Errorf("%s once the steps were followed: %q, %v; want the setup run's version", path, data, err)
+				}
+			}
+			if staged := git(t, root, "diff", "--cached", "--name-only"); staged != "" {
+				t.Errorf("staged once the steps were followed: %q; want nothing, as the save would refuse a part of it", staged)
+			}
+			if data, err := os.ReadFile(filepath.Join(root, "a.txt")); err != nil || string(data) != "a\n" {
+				t.Errorf("a.txt once the steps were followed: %q, %v; want it untouched", data, err)
+			}
+			if p := check(); !p.OtherRun || strings.Contains(p.Fix, "put back") || strings.Contains(p.Fix, "unstage") {
+				t.Errorf("the steps followed: %+v; want the save alone", p)
+			}
+		})
+	}
+}
+
+// The files of two setup runs, both uncommitted, as a stash brought back can
+// leave them: Save the contracts takes one run's files and refuses the
+// other's, so the fix is to commit them, and the blocked run keeps its claim.
+func TestCleanWorktreeWithTwoSetupRunsFiles(t *testing.T) {
+	t.Parallel()
+	root := gitTree(t, map[string]string{"a.txt": "a\n"}, nil)
+	git(t, root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "c")
+	git(t, root, "update-ref", "refs/remotes/origin/main", "HEAD")
+	e := testEnv(t, "/usr/bin:/bin")
+	// record writes the setup run id's record of path, with its git blob.
+	record := func(id, path, blob string) {
+		t.Helper()
+		sum := sha256.Sum256([]byte(id + "\n"))
+		run, _ := json.Marshal(map[string]any{"run_id": id, "workflow": "onboard-project", "workflow_file": "workflows/onboard-project-v1.0.yaml",
+			"params": map[string]string{}, "version": "v0", "project": "demo", "worktree": root, "created_at": "2026-01-01T00:00:00Z"})
+		files, _ := json.Marshal(onboarding.Files{V: 1, RunID: id, Workflow: "onboard-project", BaseBranch: "main",
+			Files: []onboarding.File{{Path: path, SHA256: hex.EncodeToString(sum[:]), Blob: blob}}})
+		dir := filepath.Join(e.Home, "runs", "demo", id)
+		write(t, dir, map[string]string{"run.json": string(run), onboarding.Dir + "/" + onboarding.FilesFile: string(files)})
+		if err := stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) { l.Status = model.StatusCompleted }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add := func(id, path string) {
+		t.Helper()
+		write(t, root, map[string]string{path: id + "\n"})
+		record(id, path, git(t, root, "hash-object", "-w", path))
+	}
+	check := func() Problem {
+		t.Helper()
+		e.Worktree = root
+		r := checkCleanWorktree(context.Background(), e)
+		if r.Status != StatusProblem || len(r.Problems) != 1 {
+			t.Fatalf("worktree.clean: %+v; want one problem", r)
+		}
+		return r.Problems[0]
+	}
+	add("setup-1", "docs/one.md")
+	if p := check(); !p.OtherRun || !strings.Contains(p.Fix, "save-contracts run=setup-1") {
+		t.Errorf("one setup run's files: %+v; want them saved by save-contracts", p)
+	} else if merge, pull := strings.Index(p.Fix, "merge that pull request into main"), strings.Index(p.Fix, "git pull"); merge < 0 || pull < merge {
+		t.Errorf("one setup run's files: fix %q; want the merge, then the checkout brought up to date", p.Fix)
+	}
+	// Edited since, and the edit staged, it is still the setup run's: put
+	// back, never removed, with nothing of the edit staged, then saved. The
+	// save needs the sandbox too, so its fix comes before.
+	write(t, root, map[string]string{"docs/one.md": "edited\n"})
+	git(t, root, "add", "docs/one.md")
+	p := check()
+	if back := strings.Index(p.Fix, "put back run setup-1's version of docs/one.md"); !p.OtherRun || back < 0 || strings.Index(p.Fix, "save-contracts run=setup-1") < back || strings.Contains(p.Fix, "stash") {
+		t.Errorf("a setup run's one file, edited: %+v; want it put back, then saved", p)
+	}
+	// The command it gives puts the file back.
+	_, command, _ := strings.Cut(p.Fix, " with `")
+	command, _, _ = strings.Cut(command, "`")
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", command, err, out)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "docs", "one.md")); err != nil || string(data) != "setup-1\n" {
+		t.Errorf("docs/one.md after %s: %q, %v; want the setup run's version", command, data, err)
+	}
+	if staged := git(t, root, "diff", "--cached", "--name-only"); staged != "" {
+		t.Errorf("staged after %s: %q; want nothing, as the save's commit would refuse it", command, staged)
+	}
+	if p := check(); !p.OtherRun || strings.Contains(p.Fix, "put back") || strings.Contains(p.Fix, "unstage") {
+		t.Errorf("the edit put back: %+v; want the save alone", p)
+	}
+	// A build before #242 kept no content in git: with nothing to put back,
+	// no save is offered.
+	blob := git(t, root, "hash-object", "docs/one.md")
+	write(t, root, map[string]string{"docs/one.md": "edited\n"})
+	record("setup-1", "docs/one.md", strings.Repeat("b", 40))
+	if p := check(); p.OtherRun || strings.Contains(p.Fix, "run save-contracts") || strings.Contains(p.Fix, "put back") || !strings.Contains(p.Fix, "commit docs/one.md yourself") {
+		t.Errorf("an edited file whose version is lost: %+v; want it committed by the operator, and no save offered", p)
+	}
+	record("setup-1", "docs/one.md", blob)
+	e.SandboxSelfTest = func(context.Context) ([]sandbox.Boundary, error) { return nil, errors.New("no sandbox here") }
+	res, err := Default.Preflight(func() (Env, error) { return e, nil })(context.Background(),
+		steps.Input{With: map[string]string{"class": ClassEdit}, WorkingDir: root, ProjectRoot: root, RunDir: filepath.Join(t.TempDir(), "run-1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if box, saving := strings.Index(res.Outcome.Next, "can't nest"), strings.Index(res.Outcome.Next, "save-contracts run=setup-1"); box < 0 || saving < box {
+		t.Errorf("no sandbox, and a setup run's files: next %q; want the sandbox's fix before the save", res.Outcome.Next)
+	}
+	// So does the save's gh, which this run doesn't ask for.
+	if gh, saving := strings.Index(res.Outcome.Next, ghInstallFix), strings.Index(res.Outcome.Next, "save-contracts run=setup-1"); gh < 0 || saving < gh {
+		t.Errorf("no gh, and a setup run's files: next %q; want gh's fix before the save", res.Outcome.Next)
+	}
+	// Under a claim a milestone run lent it, the run offers no save, which
+	// would wait for that claim: the operator commits the files, and resumes
+	// the milestone run, which keeps the claim.
+	gitDir, err := claim.GitDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claim.Release(gitDir, "run-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(claim.Take(gitDir, "m-1", claim.Self()), claim.Lend(gitDir, "m-1", "run-1")); err != nil {
+		t.Fatal(err)
+	}
+	res, err = Default.Preflight(func() (Env, error) { return e, nil })(context.Background(),
+		steps.Input{With: map[string]string{"class": ClassEdit}, WorkingDir: root, ProjectRoot: root, RunDir: filepath.Join(t.TempDir(), "run-1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next := res.Outcome.Next; strings.Contains(next, "run save-contracts") || strings.Contains(next, ghInstallFix) || !strings.Contains(next, "commit docs/one.md yourself") || !strings.HasSuffix(next, "then resume run m-1") {
+		t.Errorf("under a milestone run's claim: next %q; want the files committed by the operator, then the milestone run resumed", next)
+	}
+	if owner, err := claim.Holder(gitDir); err != nil || owner.RunID != "m-1" {
+		t.Errorf("the claim: %+v, %v; want it kept by m-1", owner, err)
+	}
+	// Git never fetched main here: the files are still the setup run's, and
+	// fetching it is the one step before the save is offered.
+	main := git(t, root, "rev-parse", "refs/remotes/origin/main")
+	git(t, root, "update-ref", "-d", "refs/remotes/origin/main")
+	write(t, root, map[string]string{"notes.txt": "mine\n"})
+	if p := check(); p.OtherRun || !strings.HasPrefix(p.Fix, "fetch main") || strings.Contains(p.Fix, "stash") || !strings.Contains(p.Message, "docs/one.md, which run setup-1") {
+		t.Errorf("main never fetched: %+v; want it fetched first, and the file named as the setup run's", p)
+	}
+	git(t, root, "update-ref", "refs/remotes/origin/main", main)
+	if err := os.Remove(filepath.Join(root, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if p := check(); !p.OtherRun || !strings.Contains(p.Fix, "save-contracts run=setup-1") {
+		t.Errorf("main fetched: %+v; want the save offered", p)
+	}
+	// Main got another version of the file since: the save's switch would
+	// overwrite it, until the checkout is brought up to date around it.
+	const aside = "set docs/one.md aside"
+	was := git(t, root, "rev-parse", "HEAD")
+	write(t, root, map[string]string{"docs/one.md": "theirs\n"})
+	git(t, root, "add", "docs/one.md")
+	git(t, root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "theirs")
+	git(t, root, "update-ref", "refs/remotes/origin/main", "HEAD")
+	git(t, root, "reset", "-q", "--hard", was)
+	write(t, root, map[string]string{"docs/one.md": "setup-1\n"})
+	p = check()
+	if moved := strings.Index(p.Fix, aside); !p.OtherRun || moved < 0 || strings.Index(p.Fix, "save-contracts run=setup-1") < moved {
+		t.Errorf("main has another docs/one.md: %+v; want the checkout updated around it, then the save", p)
+	}
+	// Edited as well: the file is put back, then set aside and put back as
+	// the run recorded it, never as the edit. Each command, up to the save,
+	// run as it is written, leaves the run's version and the save alone.
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	git(t, root, "init", "-q", "--bare", bare)
+	git(t, root, "remote", "add", "origin", bare)
+	git(t, root, "push", "-q", "origin", "refs/remotes/origin/main:refs/heads/main")
+	write(t, root, map[string]string{"docs/one.md": "edited\n"})
+	p = check()
+	todo, _, _ := strings.Cut(p.Fix, "save the files with Save the contracts")
+	if back, moved := strings.Index(todo, "put back run setup-1's version"), strings.Index(todo, aside); back < 0 || moved < back {
+		t.Fatalf("main has another docs/one.md, edited here: %+v; want it put back, then set aside", p)
+	}
+	for i, command := range strings.Split(todo, "`") {
+		if i%2 == 0 || strings.Contains(command, "<path>") {
+			continue
+		}
+		cmd := exec.Command("/bin/sh", "-c", command)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s, of the fix %q: %v\n%s", command, p.Fix, err, out)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "docs", "one.md")); err != nil || string(data) != "setup-1\n" {
+		t.Errorf("docs/one.md once the steps were followed: %q, %v; want the setup run's version", data, err)
+	}
+	if p := check(); !p.OtherRun || strings.Contains(p.Fix, aside) || strings.Contains(p.Fix, "put back") {
+		t.Errorf("the steps followed: %+v; want the save alone", p)
+	}
+	if err := os.Remove(filepath.Join(root, "docs", "one.md")); err != nil {
+		t.Fatal(err)
+	}
+	git(t, root, "reset", "-q", "--hard", "refs/remotes/origin/main")
+	write(t, root, map[string]string{"docs/one.md": "setup-1\n"})
+	if p := check(); !p.OtherRun || strings.Contains(p.Fix, aside) {
+		t.Errorf("the checkout brought up to date: %+v; want the save alone", p)
+	}
+	write(t, root, map[string]string{"docs/one.md": "edited\n"})
+	add("setup-2", "docs/two.md")
+	// The first run's only file is still edited: saving the second's would be
+	// refused, and the first's is not to be removed.
+	if p := check(); p.OtherRun || strings.Contains(p.Fix, "run save-contracts") || strings.Contains(p.Fix, "stash") || !strings.Contains(p.Fix, "docs/one.md") {
+		t.Errorf("two setup runs' files, one edited: %+v; want both committed by the operator, and no save offered", p)
+	}
+	write(t, root, map[string]string{"docs/one.md": "setup-1\n"})
+	if p := check(); p.OtherRun || strings.Contains(p.Fix, "run save-contracts") || !strings.Contains(p.Fix, "docs/one.md") || !strings.Contains(p.Fix, "docs/two.md") {
+		t.Errorf("two setup runs' files: %+v; want both committed by the operator, and no save offered", p)
+	}
 }

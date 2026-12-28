@@ -230,12 +230,12 @@ See [ADR-004](adr/ADR-004-builtin-steps.md).
 | handoff | `handoff.validate`; with `rerun: "true"`, a blocked handoff parks the run so that resume runs its agent step again from its prompt (#182) |
 | contract | `contract.roles`, `contract.check`, `contract.manifest`, `contract.require_manifest`, `contract.require_on_base`, `contract.continue`, `contract.merge` |
 | checks | `checks.run`, `checks.require`, and `checks.confirm`, a park step (#198) |
-| deliver | `deliver.branch`, `deliver.commit`, `deliver.push`, `deliver.pr` |
+| deliver | `deliver.branch`, and `deliver.branch@2` (its `carry` a JSON array, and `only`; #242), `deliver.commit`, and `deliver.commit@2` (which checks its tree against `carry` and `only`; #242), `deliver.push`, `deliver.pr`, and `deliver.pr@2` (which checks that check again against origin's base, and that origin's branch is at the commit the run pushed, before it creates or reuses the pull request, then reads the pull request back from GitHub to confirm it shows that comparison; a refusal's next action undoes the save's commit, keeping its files, and runs the save again; #242) |
 | comment | `comment.post` |
 | gate | `gate.contracts`, a park step |
 | review | `review.select`, `review.prompt`, `review.next`, `review.readiness`, `review.summary` |
 | publish | `publish.structure` (creates the labels, milestones and Project Status option publication needs, only adding; #184), `publish.prefetch`, `publish.validate`, `publish.issues`, `publish.place` |
-| intake, design, inception, onboarding | `intake.*`, `design.*`, `inception.apply`, `onboarding.*` (`onboarding.contracts` applies the contract setup the assessment records) |
+| intake, design, inception, onboarding | `intake.*`, `design.*`, `inception.apply`, `onboarding.*` (`onboarding.contracts` applies the contract setup the assessment records; `onboarding.save@2` captures `carry` as a JSON array, and `files`; #242) |
 | milestone | `milestone.awake`, `milestone.issues`, `milestone.report`, `milestone.next`, `milestone.deliver`, `milestone.merge` |
 | journeys | `journeys.turn_input`, `journeys.render`, `journeys.write` |
 | form | `form.ask`, a park step |
@@ -265,6 +265,7 @@ See [ADR-004](adr/ADR-004-builtin-steps.md).
   - reads of `~/.config/gh` and of other files in the home folder;
   - network;
   - Keychain lookups.
+- **Apple's tools.** Apple's `git`, `make`, `python3` and compilers in `/usr/bin` are found through `xcrun`, which caches each lookup in the operator's temporary folder. A check can't write that folder, and each of these tools would print an error on the check's stderr (#249). So a check's environment sets `xcrun_db`, the path of that cache, to a file in the check home. The boundaries stay as they are.
 - **Self-test.** `doctor`, and the start of every editing run, probe these boundaries, through one check in the shared registry ([Doctor](#doctor-and-leak-check-internaldoctor)). A failed probe refuses the run with a next action.
 - **Nesting.** The seatbelt can't nest. A test that calls `sandbox-exec` itself first probes it with a trivial profile, and skips when the probe fails. The release tool runs the full set unsandboxed, on merged code only.
 
@@ -353,7 +354,7 @@ ProdCaptain never resumes a session started by another account.
   2. ProdCaptain's own copy of the pinned version, in `~/.prodcaptain/cli/<provider>/<version>/`;
   3. a `claude` or `codex` on `PATH` that reports the pinned version. Unlike OldFactory's `selection.go:767-790`, the VS Code OpenAI extension's copy is not searched;
   4. any other version, with a `doctor` warning. On that version, a quota signal only stops the run and never switches accounts.
-- **What the run records.** The run records the version, the path and the source in `pins.json`.
+- **What the run records.** The run records the version, the path and the source in `pins.json`. When it found no CLI for a provider one of its roles uses, a resume records the one installed since. A CLI that is recorded never changes.
 - **Fixtures.** Quota and output fixtures for each version live in `internal/agentcli/testdata/<provider>/<version>/`.
 - **No updates.** Every agent child launches with `DISABLE_UPDATES=1` (Claude) or `-c check_for_update_on_startup=false` (Codex).
 - **Newer releases (SEC-2).** The check `cli.newer_release` compares each pin with the vendor's newest release, at most once a day. Claude's newest is `https://downloads.claude.ai/claude-code-releases/latest`, and Codex's is `gh api repos/openai/codex/releases/latest`.
@@ -725,7 +726,7 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | J1 | `doctor`; `profile.init` inside J8 and J1b | `profile.init` → `doctor` checks (CLIs, sign-ins, `gh` access); `install-cli`, `account login` and `profile import` as fix actions |
 | J8 | `project-inception` | `profile.init` → *project-intake* (interactive) → *research* → *project-shape* → *solution-architecture* (interactive) → *security-baseline* (interactive) → `journey-builder` (setup mode) → *contract-doc-update* → `gate.contracts` → *implementation-plan* (interactive) → plan-review loop (*reviewer*, research budget) → `checks.confirm` (the plan's test commands; #198) → `inception.apply` (labels and milestones, create only) → `plan-to-issues` → `profile.activate` → `onboarding.files` (the files the run leaves uncommitted, which **Save the contracts** saves, as in J1b; #191) |
 | J1b | `onboard-project` | `profile.init` → assessment pinned to a base revision (*research*) → `checks.confirm` (the checks it found, skipped when the profile has a required one; #198) → *security-baseline* → `journey-builder` (setup mode) → contract drafts → `gate.contracts` (D4) → `profile.verify` → `publish.structure` (the labels, milestones and Status option publication needs, created where missing; #184) → hand-off to one goal or issue. At the hand-off, for a chosen issue: `contract.check` of the documents it cites, then `contract.manifest` of those not approved → `gate.contracts`, skipped when all are approved. On an active profile, it reassesses: `profile.init` is skipped, no existing contract document is edited, and drafts and their gate run only for a missing role. `onboarding.finish` records the files the run leaves uncommitted; while origin's base branch doesn't hold them, **Save the contracts** is the first next action, and Develop issue and Feature intake wait for it (#191). With no required check, **Add a check** comes before Develop issue, which waits for it (#198). |
-| J1b.8, J8.12 | `save-contracts` (hidden) | `claim.take` → `preflight.run` (read-only class: the worktree holds the files) → `onboarding.save` (the setup run's recorded files, unchanged) → `deliver.branch` (carrying exactly those files onto `docs/contracts-<run>`) → `checks.run` (the secret scan only; #198) → `deliver.commit` → `deliver.push` → `deliver.pr` → `onboarding.saved` (the pull request, in the setup run's folder) → `review.summary` → `claim.release`. Any other uncommitted change blocks it, and approvals stay, as they are by content. |
+| J1b.8, J8.12 | `save-contracts` (hidden) | `claim.take` → `preflight.run` (read-only class: the worktree holds the files) → `onboarding.save@2` (the setup run's recorded files, unchanged) → `deliver.branch@2` (carrying exactly those files onto `docs/contracts-<run>`; an existing branch that holds any other change, or another version of one, is refused, and so is an index the commit would refuse) → `checks.run` (the secret scan only; #198) → `deliver.commit@2` (the tree it commits, or the commit it keeps on a resume, holds every pending file at its recorded version, and nothing else; #242) → `deliver.push` → `deliver.pr@2` (the same check, against origin's base and branch as they are then) → `onboarding.saved` (the pull request, in the setup run's folder) → `review.summary` → `claim.release`. Any other uncommitted change blocks it, and approvals stay, as they are by content. |
 | J2 | `feature-intake`, then `architecture-design`, `standard-design` or direct | *feature-intake* → research loop (research budget) → path (automatic, or preset) → *research-codebase* → *solution-architecture* (interactive, architecture path only) → *contract-doc-update* (interactive) → `gate.contracts` → *implementation-plan* (interactive) → plan-review loop → `plan-to-issues`, with no pause before publication (D5). Direct path: `intake.briefToIssue` → `publish.validate` → `publish.issues`, linking the source issue when there is one. |
 | J7 | `plan-to-issues` | `publish.structure` (plan reviewed at its current sha256, each production criterion with its own `**P<n>`; creates the `release` label, the profile's labels and milestones, and the configured Status option where missing, only adding) → `publish.prefetch` → drafter → `publish.validate` (refuses duplicates, unknown dependencies, missing acceptance; a delivery item with no production criterion must say `No production criterion applies: <reason>`) → `publish.issues` (one at a time, at least 1 s apart) → `publish.place` |
 | J3 | `develop-issue` | [Pipeline: develop-issue](#pipeline-develop-issue-j3) |
@@ -800,6 +801,7 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | Contract changed during the run, other than by its own pull request | parked as `blocked` at `contract.check` or `checks.require` | Approve the new contracts (a new design run), then `resume` |
 | A contracts agent blocked, such as on a role the profile doesn't map (#182) | parked as `blocked` at its `handoff.validate`, with `rerun` | Fix the cause, such as mapping the role, then `resume`: the agent step runs again from its prompt, with the profile as it is then, as `--fix-handoff` sends an invalid handoff back. The run keeps its brief, research and architecture. |
 | No required check (#198) | parked as `blocked` at `preflight.run` | **Add a check**, which saves it and resumes the run |
+| A setup run's files, uncommitted (#242) | parked as `blocked` at `preflight.run`. When its fix is one `save-contracts` run, it releases the worktree claim the run holds itself, as the run has edited nothing. When two setup runs left files, no save can take them, and the run keeps the claim. A milestone run's child holds none and offers no save: the claim stays the milestone run's, which fails at that issue, as every child would block. A base branch git never fetched in the checkout is fetched first, then `resume` says how to save. | **Save the contracts**, which takes the claim, after the steps the block lists before it; with two setup runs' files, or under a milestone run, commit them yourself and open a pull request. Merge it and update the checkout, then `resume` the run, or the milestone run, whose `preflight.run` takes the claim again, or blocks naming the run that holds it |
 | No contract roles (#182) | parked as `blocked` at `contract.roles`, before the claim | **Set up contracts**, then `resume`, which keeps the goal |
 | Drafts refused at `publish.validate` (#184) | `failed`, with the problems recorded in the run's `publish/refused-drafts.md` | `prodcaptain resume <run> --from <path>/drafter`: the drafter, a read-only step, drafts again from the plan as it is then, told the problems; the run keeps its brief, research, architecture, contracts and plan review. A corrected plan is reviewed again first, as `publish.prefetch` parks a plan changed since its review. |
 | GitHub refuses to create a label, milestone or Status option at `publish.structure` (#184) | `failed` before any issue is created, naming the item and its fix | Create the item or grant the permission, then `resume`: the step reads what exists again and creates only what is still missing |
@@ -841,7 +843,7 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | `~/.prodcaptain/tmp/` | Downloads and extraction in progress | `install-cli` | Safe to delete |
 | `~/.prodcaptain/checkhome/<project>/` | `HOME` for sandboxed checks: build, module and test-tool caches | check children | Safe to delete |
 | `/tmp/prodcaptain-<uid>/<24hex>.sock` | Control sockets for interactive steps in a terminal | attach process | Not under `PRODCAPTAIN_HOME`, so the path stays under 104 bytes. The folder must be a real directory owned by the user, mode 0700; sockets have mode 0600. |
-| `<git-dir>/factory-claim/owner.json` | Worktree claim | `claim.take`, `claim.release` | Shared with OldFactory on purpose |
+| `<git-dir>/factory-claim/owner.json` | Worktree claim | `claim.take`, `claim.release`, an edit run's `preflight.run` | Shared with OldFactory on purpose |
 | `<worktree>/.prodcaptain/runs/<run-id>/` | What an agent reads during a step: inputs and scratch copies | built-ins | Added to `.git/info/exclude` |
 
 Inside a run folder:
@@ -887,12 +889,12 @@ There are no containers.
 | `prodcaptain internal ask-hook pre\|post <run-dir> <step>` | the step's record in `<run>/questions/`: `pre` reads it, and defers or answers the question tool; `post` adds the answers given in a terminal | started by Claude as a hook of the step |
 | `prodcaptain internal permission-host` | nothing: an MCP server on stdin and stdout that denies every permission prompt | started by Claude for a step that asks in the box |
 | Agent CLI children | their own process group, `cwd` at the worktree, a per-step timeout. Sessions live under the account's `CLAUDE_CONFIG_DIR/projects/` or `CODEX_HOME/sessions/`. | the cleaned environment ([Agents, roles and accounts](#agents-roles-and-accounts)) |
-| Check children (`sandbox-exec -p <profile> /bin/sh -c <check command>`) | the worktree; `HOME` is `~/.prodcaptain/checkhome/<project>/` | only `PATH`, `LANG`, `TERM`, `TMPDIR`, `USER`, `LOGNAME`, `SHELL` and `LC_*`, plus `PRODCAPTAIN_IN_SANDBOX=1` |
+| Check children (`sandbox-exec -p <profile> /bin/sh -c <check command>`) | the worktree; `HOME` is `~/.prodcaptain/checkhome/<project>/` | only `PATH`, `LANG`, `TERM`, `TMPDIR`, `USER`, `LOGNAME`, `SHELL` and `LC_*`, plus `xcrun_db` and `PRODCAPTAIN_IN_SANDBOX=1` |
 
 - **Test overrides:** `PRODCAPTAIN_GH`, `PRODCAPTAIN_CLAUDE`, `PRODCAPTAIN_CODEX` and `PRODCAPTAIN_CLOCK_FILE`.
 - **Concurrency:**
   - Different worktrees run in parallel.
-  - Within a worktree, one run that edits files at a time, guarded by the claim. Read-only workflows such as `doc-triage` can run beside it.
+  - Within a worktree, one run that edits files at a time, guarded by the claim. `claim.take` takes it, and an edit run's `preflight.run` takes it again each time it runs, as it releases the claim the run itself holds when it blocks and its fix is a `save-contracts` run (#242). A claim a milestone run lent its child stays the milestone run's. Read-only workflows such as `doc-triage` can run beside it.
   - Shared files are guarded: `quota.json` and `config.json` by `flock`, approvals by atomic create, and publication by the publish lock.
 
 ## Repository and package layout
@@ -1007,7 +1009,7 @@ After that, `prodcaptain update`. For a binary downloaded with a browser, the gu
 
   ProdCaptain itself is not an acceptance project.
 - **The steps:**
-  1. `dist/<tag>/prodcaptain acceptance run --wait` starts the headless journeys. Runs that need a person park and show in Home, and `--wait` lists the pending actions.
+  1. `dist/<tag>/prodcaptain acceptance run --wait` imports each target's profile, in ProdCaptain's format or OldFactory's (#242), and starts the headless journeys. Runs that need a person park and show in Home, and `--wait` lists the pending actions.
   2. `prodcaptain acceptance verify` checks binding, pins, artifacts, isolation and the skills diff. The baseline is the tag's commit, and the binary and CLI versions replace `agent_runner_version`.
   3. It writes `acceptance-report.json`, which includes the binary's sha256.
 

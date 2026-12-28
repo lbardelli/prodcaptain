@@ -183,6 +183,31 @@ func AppendPinChanges(runDir string, cs []PinChange) error {
 	return appendPinChanges(runDir, cs, false)
 }
 
+// AddCLIs records the agent CLIs a run found none of until now, by provider.
+// One the pins record already stays as it is: a run never moves to another
+// build.
+func AddCLIs(runDir string, clis map[string]CLIPin) error {
+	path := filepath.Join(runDir, PinsFile)
+	return update(path, path+".lock", func(old []byte) ([]byte, error) {
+		if old == nil {
+			return nil, fmt.Errorf("the run has no pins: %w", fs.ErrNotExist)
+		}
+		var p Pins
+		if err := json.Unmarshal(old, &p); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if p.CLIs == nil {
+			p.CLIs = map[string]CLIPin{}
+		}
+		for provider, c := range clis {
+			if _, recorded := p.CLIs[provider]; !recorded {
+				p.CLIs[provider] = c
+			}
+		}
+		return encode(p)
+	})
+}
+
 // CompletePinChanges is AppendPinChanges for changes an unfinished resume
 // recorded, each with its time: those the pins hold already, by time, key and
 // value, are not recorded again.

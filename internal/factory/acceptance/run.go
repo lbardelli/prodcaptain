@@ -11,6 +11,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -224,10 +226,12 @@ type RunStatus struct {
 
 // Pending is a run that holds its target back until the operator acts: one
 // that waits for a person, failed, or ended in another state than its spec
-// expects. Commands are what its status allows, run under the acceptance
-// home.
+// expects. Next is its next action, to follow in Dir, the target's clone,
+// with its prodcaptain commands under the acceptance home and this binary.
+// Commands are what its status allows, run the same way.
 type Pending struct {
 	Repo     string   `json:"repo"`
+	Dir      string   `json:"dir"`
 	RunID    string   `json:"run_id"`
 	Workflow string   `json:"workflow"`
 	Status   string   `json:"status"`
@@ -256,6 +260,7 @@ func (r *Runner) Run(ctx context.Context) (*RunReport, error) {
 		return nil, &SpecError{[]string{"no run covers " + strings.Join(missing, ", ") + ": every journey needs a run on some target"}}
 	}
 	ledger, err := ReadLedger(r.Dir)
+	started := err == nil
 	switch {
 	case errors.Is(err, ErrNoLedger):
 		ledger = &Ledger{BinarySHA256: r.Binary.SHA256, SpecSHA256: r.SpecSHA256}
@@ -269,6 +274,9 @@ func (r *Runner) Run(ctx context.Context) (*RunReport, error) {
 	for len(ledger.Targets) < len(r.Spec.Targets) {
 		t := r.Spec.Targets[len(ledger.Targets)]
 		ledger.Targets = append(ledger.Targets, TargetState{Repo: t.Repo, Runs: make([]string, len(t.Runs))})
+	}
+	if err := r.checkProfiles(ledger, started); err != nil {
+		return nil, err
 	}
 	if err := ledger.write(r.Dir); err != nil {
 		return nil, err
@@ -384,10 +392,15 @@ func (r *Runner) advance(ctx context.Context, ledger *Ledger, ts *TargetState, j
 	})
 }
 
+// bareCommand is a prodcaptain command in a next action, which names no home
+// and no binary, with the character before it; a path or name that ends in
+// prodcaptain is none.
+var bareCommand = regexp.MustCompile(`(^|[^\w./-])prodcaptain `)
+
 // pending is the run info, which holds back its target, with the commands
 // its status allows under the runs' ProdCaptain home.
 func (r *Runner) pending(t Target, run Run, info runs.Info) *Pending {
-	p := &Pending{Repo: t.Repo, RunID: info.ID, Workflow: run.Workflow, Status: info.Status,
+	p := &Pending{Repo: t.Repo, Dir: cloneOf(r.Dir, t), RunID: info.ID, Workflow: run.Workflow, Status: info.Status,
 		Expected: run.Expected(), Reason: info.Reason, Next: info.Next, Commands: []string{}}
 	if info.Park != nil {
 		if p.Reason == "" {
@@ -397,15 +410,33 @@ func (r *Runner) pending(t Target, run Run, info runs.Info) *Pending {
 			p.Next = info.Park.Next
 		}
 	}
+	attach := runs.NeedsAttach(info)
+	gate, err := runs.Reopens(info.Dir)
+	reopens := err == nil && gate != ""
+	if reopens && (slices.Contains(info.Actions, runs.ActionFixHandoff) || info.Park != nil && info.Park.Kind == model.ParkTerminal || runs.StepQuestion(info.Park)) {
+		// Its park names --fix-handoff or --attach, which are refused until
+		// the changed contracts are approved again.
+		p.Next = "prodcaptain resume " + info.ID + ", which opens the contracts gate again, as the contract documents changed since their approval"
+	}
 	prefix := "PRODCAPTAIN_HOME=" + shellQuote(HomeOf(r.Dir)) + " " + shellQuote(r.Binary.Path) + " "
+	p.Next = bareCommand.ReplaceAllStringFunc(p.Next, func(m string) string {
+		return strings.TrimSuffix(m, "prodcaptain ") + prefix
+	})
 	for _, a := range info.Actions {
 		cmd := a + " " + info.ID
 		switch a {
+		case runs.ActionResume:
+			if attach {
+				cmd += " --attach"
+			}
 		case runs.ActionAnswer:
 			cmd += " -- <answer>"
 		case runs.ActionApprove:
 			cmd += " --sha256 " + gateSHA256(info.Park)
 		case runs.ActionFixHandoff:
+			if reopens {
+				continue
+			}
 			cmd = runs.ActionResume + " " + info.ID + " --fix-handoff"
 		}
 		p.Commands = append(p.Commands, prefix+cmd)
@@ -426,24 +457,78 @@ func gateSHA256(p *model.Park) string {
 	return "<manifest-sha256>"
 }
 
-// importProfile imports the target's profile into home, with its worktree
-// set to the clone, and returns its ID.
+// ProfileError is a target's profile acceptance can't import, with the one
+// action that fixes it.
+type ProfileError struct {
+	Repo, File string
+	Err        error
+	Next       string
+}
+
+func (e *ProfileError) Error() string {
+	return fmt.Sprintf("the profile %s of %s can't be imported: %v", e.File, e.Repo, e.Err)
+}
+
+func (e *ProfileError) Unwrap() error { return e.Err }
+
+// correctFile is the next action for a target's profile that can't be
+// imported once acceptance started: a changed spec needs a new folder.
+func correctFile(t Target) string {
+	return "correct " + t.Profile + ", then run acceptance run again; to change the spec instead, start again in a new folder (--home)"
+}
+
+// checkProfiles refuses, with a *ProfileError, a profile the ledger's targets
+// have yet to import and can't, before anything is cloned or started: until
+// the ledger is written, the operator may still correct the spec too. started
+// says that an earlier acceptance run wrote it.
+func (r *Runner) checkProfiles(ledger *Ledger, started bool) error {
+	owner := map[string]string{}
+	for i, t := range r.Spec.Targets {
+		if id := ledger.Targets[i].Profile; id != "" {
+			owner[id] = t.Repo
+		}
+	}
+	for i, t := range r.Spec.Targets {
+		if t.Profile == "" || ledger.Targets[i].Profile != "" {
+			continue
+		}
+		data, err := os.ReadFile(t.Profile) // #nosec G304 -- a profile the operator's spec names
+		var id string
+		if err == nil {
+			id, err = profile.CheckFor(data, cloneOf(r.Dir, t), t.Network)
+		}
+		if err == nil && owner[id] != "" {
+			err = fmt.Errorf("$.id: %q is also the ID of the profile of %s, and each target needs its own", id, owner[id])
+		}
+		if err != nil {
+			next := "correct " + t.Profile + ", or the target's profile and network in the spec, then run acceptance run again"
+			if started {
+				next = correctFile(t)
+			}
+			return &ProfileError{Repo: t.Repo, File: t.Profile, Err: err, Next: next}
+		}
+		owner[id] = t.Repo
+	}
+	return nil
+}
+
+// importProfile imports the target's profile, in ProdCaptain's format or
+// Old Factory's, into home, with its worktree set to the clone, and
+// returns its ID.
 func importProfile(home string, t Target, clone string) (string, error) {
 	data, err := os.ReadFile(t.Profile) // #nosec G304 -- a profile the operator's spec names
 	if err != nil {
-		return "", fmt.Errorf("read the profile to import: %w", err)
+		return "", &ProfileError{Repo: t.Repo, File: t.Profile, Err: err, Next: correctFile(t)}
 	}
-	var doc map[string]any
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return "", fmt.Errorf("the profile %s is not one JSON object: %w", t.Profile, err)
-	}
-	doc["worktree"] = clone
-	if data, err = json.Marshal(doc); err != nil {
-		return "", err
-	}
-	imported, err := profile.Import(home, data, t.Network)
+	imported, err := profile.ImportFor(home, data, clone, t.Network)
 	if err != nil {
-		return "", fmt.Errorf("import the profile %s: %w", t.Profile, err)
+		next := correctFile(t)
+		if errors.Is(err, fs.ErrExist) {
+			// Another target's run made a profile with this ID, or an
+			// interrupted acceptance run imported this one.
+			next = "give the profile another id in " + t.Profile + ", or delete the one that exists if an interrupted acceptance run imported it, then run acceptance run again"
+		}
+		return "", &ProfileError{Repo: t.Repo, File: t.Profile, Err: err, Next: next}
 	}
 	return imported.ID, nil
 }

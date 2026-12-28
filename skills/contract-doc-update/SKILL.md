@@ -53,6 +53,7 @@ When a `FACTORY CONTRACT` block is present, it runs as an interactive step of a 
 - Never invent a role, a document or a directory the profile lacks. Stop and ask. The one exception is create mode, which creates the missing files and directory of roles the profile already lists.
 - Never change an accepted ADR. Supersede it with a new one, only after the operator agrees.
 - Keep edits small and in each document's existing style and structure.
+- Always product-ready. The first release is the complete, production-ready product, and only the operator defers an item: every journey, requirement and production requirement the brief puts in scope is in it. A document places an in-scope item in a later release only when the operator deferred it from that release: the product brief's `### Later` names it, with their reason, or with none in a brief headed `## MVP scope`, written before that section was renamed, read the same way (see Create mode). A feature brief's `non_goals` are out of its scope, not deferred. A product brief's `### Later` defers an item from the first release only: on a feature-brief or standalone run, an item in that run's scope is in scope even when the product brief's `### Later` names it. Never move anything later to simplify a document, a roadmap or a design.
 - Don't commit. Committing is the operator's.
 
 ## Create mode
@@ -69,6 +70,7 @@ A refused or failed run blocks: show its message and stop. After it passes, the 
 - Create only the roles the profile lists. A role with no entry is still never invented.
 - Each journey document gets the brief's journeys, written as in step 3. The `architecture` and `system_design` documents get the solution architecture's components, boundaries, interfaces and data. The `architecture` document also gets the `## Technology set` and `## Production requirements` sections (below), from the architecture output and the brief. Each architectural decision in the architecture output becomes an ADR as in step 4.
 - Write what the inputs say and nothing more. An unknown stays an open question in the document that needs it.
+- The brief's scope is its `## Release scope`. In a brief headed `## MVP scope`, written before that section was renamed, read the same way, each `### Later` item is a deferral the brief's approval already holds, with or without a stated reason: never require a reason, a rewrite of the brief or a new approval for it.
 - Step 2's stops still apply, except that a cited document not existing yet is expected, and the technology-set stop doesn't apply to a member the architecture output's Technology Set lists: that list is the initial set, and a member justified in the design rationale needs no ADR. A technology outside that list, or a member serving components the list doesn't give it, still stops.
 - The slug in the summary path (step 5) is the profile `id`, and its `Brief:` line is the `brief` role path.
 
@@ -154,10 +156,11 @@ Source: <brief role path, or the feature brief>
 
 | Requirement | Increment | Threshold | Met by | Verification |
 | --- | --- | --- | --- | --- |
-| <Deployment and configuration / Security / Reliability / Recovery / Support: the requirement> | <MVP or the named increment> | <threshold, "Open: <open question>" or "Not applicable: <reason>"> | <path#section; SEC-<n> for a security requirement> | <the test, check, drill or manual step that shows it is met, and when it runs> |
+| <Deployment and configuration / Security / Reliability / Recovery / Support: the requirement> | <First release (on a design path, the feature's release), or the deferred item> | <threshold, "Open: <open question>" or "Not applicable: <reason>"> | <path#section; SEC-<n> for a security requirement> | <the test, check, drill or manual step that shows it is met, and when it runs> |
 ```
 
 - Carry every production requirement the brief states (its Constraints, Success measures and the open questions that name an increment; for a feature, the production obligations in its `acceptance[]`) with the architecture output's verification. Write what the inputs say: an unknown threshold or verification stays `Open: <open question>`.
+- A requirement in scope is in the first release (on a design path, the feature's release). Only a requirement of an item the operator deferred from that release names that item.
 - Create mode writes the full table. On a design path, add or change rows only for the requirements the brief or the architecture output adds or changes; every other existing row stays as written, with its threshold, `Met by` and verification. Add the feature brief to the `Source:` line rather than replacing it.
 - A security requirement cites the `SEC-<n>` that covers it. This section never removes, rewords or renumbers the `## Security` section or a `SEC-<n>`; those change only as the Security section rules above allow.
 

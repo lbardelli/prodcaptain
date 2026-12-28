@@ -1384,6 +1384,7 @@ func TestEveryIssueCause(t *testing.T) {
 		"no required check":     {info: preflight("contracts.approved: docs/a.md is not approved; checks.required: the profile has no required check"), every: true},
 		"billing refused":       {info: preflight("billing.claude: the implementer's account would bill the API"), every: true},
 		"pins":                  {info: runs.Info{Status: runs.Failed, Step: "pins", Reason: "claude 2.0 is not the pinned 2.1"}, every: true},
+		"a setup run's files":   {info: preflight("worktree.clean: the worktree has 1 changed or untracked paths: docs/brief.md are what run s-1 wrote"), every: true},
 		"the issue's contracts": {info: preflight("contracts.approved: docs/a.md is not approved at its current revision")},
 	} {
 		t.Run(name, func(t *testing.T) {

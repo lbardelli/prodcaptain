@@ -37,6 +37,9 @@ import (
 )
 
 func main() {
+	if os.Getenv(leaderEnv) != "" {
+		os.Exit(lead(os.Args[1:]))
+	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 

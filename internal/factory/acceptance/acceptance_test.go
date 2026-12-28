@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -13,9 +14,15 @@ import (
 	"testing"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
+	"prodcaptain"
 	"prodcaptain/internal/agentcli"
+	"prodcaptain/internal/engine/ask"
+	engineexec "prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/inception"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -24,6 +31,27 @@ import (
 // The release repository the fixture binary is built from, which no spec may
 // name.
 const releaseRepo = "rel-owner/release-repo"
+
+// reopensFile in a run's folder makes the run one whose contracts changed
+// since their approval. It stands in for the contracts gate's check, which
+// the built-ins install and this package doesn't register.
+const reopensFile = "reopens"
+
+func TestMain(m *testing.M) {
+	// A resume a test expects refused, once accepted, starts this binary as the
+	// run's driver: it must not run the tests again.
+	if len(os.Args) > 1 && os.Args[1] == "internal" {
+		fmt.Fprintln(os.Stderr, "this test binary drives no run")
+		os.Exit(2)
+	}
+	runs.SetReopen("contract.gate", func(dir string) (string, error) {
+		if _, err := os.Stat(filepath.Join(dir, reopensFile)); err != nil {
+			return "", nil
+		}
+		return "contracts", nil
+	})
+	os.Exit(m.Run())
+}
 
 // world is a release: a checkout whose commit is the baseline, the binary
 // built from it, and an acceptance folder.
@@ -372,6 +400,81 @@ func TestRunStartsRunsInOrderAndGoesOn(t *testing.T) {
 		t.Errorf("beta-proj's profile: got %v, %v; want it imported for its fresh clone", p, err)
 	}
 
+	// Its next action and its commands name the one form of resume that the
+	// command line, which asks in a terminal, takes: --attach at an interactive
+	// step, wherever the run asked before; --fix-handoff at an invalid handoff;
+	// and, at either once its contracts changed, a plain resume, which opens
+	// their gate again.
+	id := filepath.Base(parked)
+	resume := strings.TrimSuffix(strings.Replace(wantAnswer, " answer ", " resume ", 1), " -- <answer>")
+	terminal := &model.Park{Kind: model.ParkTerminal, Step: "ask", Reason: "step ask is interactive", Next: "prodcaptain resume " + id + " --attach"}
+	invalid := &model.Park{Kind: model.ParkBlocked, Step: "handoff", Reason: "the handoff is invalid",
+		Next: "ask its agent to fix it: `prodcaptain resume " + id + " --fix-handoff`",
+		Data: map[string]any{"invalid_handoff": map[string]any{"agent": "implement", "path": "handoff.json", "errors": "no summary"}}}
+	asks := engineexec.BoxPark(id, &ask.Record{Step: "ask", Pause: &ask.Pause{Questions: []ask.Question{{Question: "Which users?"}}}})
+	for _, c := range []struct {
+		name    string
+		park    *model.Park
+		in      string
+		reopens bool
+		flag    string
+	}{
+		{"terminal", terminal, runs.InTerminal, false, " --attach"},
+		{"terminal, asked in the box", terminal, runs.InBox, false, " --attach"},
+		{"terminal, contracts changed", terminal, runs.InTerminal, true, ""},
+		{"question in the box, contracts changed", &asks, runs.InBox, true, ""},
+		{"invalid handoff", invalid, runs.InTerminal, false, " --fix-handoff"},
+		{"invalid handoff, contracts changed", invalid, runs.InTerminal, true, ""},
+	} {
+		setLifecycle(t, parked, func(l *model.Lifecycle) { l.Park = c.park })
+		writeJSON(t, filepath.Join(parked, runs.AskingFile), map[string]string{"in": c.in})
+		if err := os.RemoveAll(filepath.Join(parked, reopensFile)); err != nil {
+			t.Fatal(err)
+		}
+		if c.reopens {
+			writeFiles(t, parked, map[string]string{reopensFile: ""})
+		}
+		// What the command line refuses, before it starts anything.
+		if c.park != invalid {
+			if !c.reopens {
+				if _, err := runs.Resume(parked, runs.LaunchOptions{Asking: runs.InTerminal}); !errors.Is(err, runs.ErrAttach) {
+					t.Errorf("%s: a plain resume: %v; want ErrAttach", c.name, err)
+				}
+			}
+			if _, err := runs.Attach(parked, nil); err == nil || errors.Is(err, runs.ErrInvalidChange) != c.reopens {
+				t.Errorf("%s: resume --attach: %v; want it refused for the contracts only when they changed", c.name, err)
+			}
+		} else if c.reopens {
+			if _, err := runs.ResumeWith(parked, runs.Changes{FixHandoff: true}, runs.LaunchOptions{Asking: runs.InTerminal}); !errors.Is(err, runs.ErrInvalidChange) {
+				t.Errorf("%s: resume --fix-handoff: %v; want it refused", c.name, err)
+			}
+		}
+		rep, err := w.runner(t, file).Run(context.Background())
+		if err != nil || len(rep.Pending) != 1 {
+			t.Fatalf("%s: acceptance run: %+v, %v; want one run waiting", c.name, rep, err)
+		}
+		p := rep.Pending[0]
+		// The form of each resume the commands and the next action name.
+		if !slices.Contains(p.Commands, resume+c.flag) {
+			t.Errorf("%s: commands %q; want %q", c.name, p.Commands, resume+c.flag)
+		}
+		_, after, named := strings.Cut(p.Next, resume)
+		if !named || !strings.HasPrefix(after, c.flag) || c.flag == "" && strings.Contains(after, "--") {
+			t.Errorf("%s: next %q; want %q", c.name, p.Next, resume+c.flag)
+		}
+		for _, flag := range []string{" --attach", " --fix-handoff"} {
+			if flag != c.flag && slices.Contains(p.Commands, resume+flag) {
+				t.Errorf("%s: commands %q; want none with%s", c.name, p.Commands, flag)
+			}
+		}
+		if c.park == terminal && c.flag != "" && slices.Contains(p.Commands, resume) {
+			t.Errorf("%s: commands %q; want no plain resume", c.name, p.Commands)
+		}
+	}
+	if err := os.Remove(filepath.Join(parked, reopensFile)); err != nil {
+		t.Fatal(err)
+	}
+
 	complete(t, parked) // the operator answers, and the run ends
 	rep = w.run(t, file)
 	if w.clones != 3 || len(w.starts) != 6 {
@@ -713,5 +816,129 @@ func TestPendingApproveNamesGateSHA256(t *testing.T) {
 	}
 	if !slices.Equal(p.Commands, want) || p.Reason != "contracts wait" || p.Expected != "completed" {
 		t.Fatalf("got %+v, want commands %q", p, want)
+	}
+	// A run blocked on a setup run's uncommitted files: its next action is to
+	// follow in the target's clone, under that home, with that binary (#242).
+	info = runs.Info{Run: runs.Run{ID: "20261226-2-abc"}, Status: "blocked", Park: &model.Park{Kind: model.ParkBlocked,
+		Next: "save the files with Save the contracts on run r1's screen (`prodcaptain run save-contracts run=r1`); then resume with prodcaptain resume r2, or see /x/prodcaptain now"}}
+	p = r.pending(Target{Repo: "o/n"}, Run{Workflow: "accept"}, info)
+	const pre = "PRODCAPTAIN_HOME='/tmp/accept dir/home' /rel/dist/v1.0.0/prodcaptain "
+	if next := "save the files with Save the contracts on run r1's screen (`" + pre + "run save-contracts run=r1`); then resume with " + pre + "resume r2, or see /x/prodcaptain now"; p.Next != next || p.Dir != "/tmp/accept dir/clones/o/n" {
+		t.Errorf("got the next action %q in %s; want %q in the clone", p.Next, p.Dir, next)
+	}
+}
+
+// A target's profile may be in ProdCaptain's format, with a version, as in
+// Old Factory's (fullSpec): it is imported for the fresh clone. One that
+// can't be imported is refused with its next action before anything is
+// cloned, and correcting the file, or the spec, as it says clears the refusal
+// (#242).
+func TestRunImportsAProdCaptainProfile(t *testing.T) {
+	w := newWorld(t)
+	file := w.fullSpec(t)
+	s, _ := w.load(t, file)
+	beta := s.Targets[1].Profile
+	const good = `{"version": 1, "id": "beta-proj", "worktree": "/nowhere", "lifecycle": "active", "context": {"docs": []},
+		"github": {"repo": "own-a/beta-proj", "base_branch": "main"},
+		"checks": [{"id": "go-test", "command": "go test ./...", "required": true, "timeout_s": 600}]}`
+	refused := func(file, want, next string) {
+		t.Helper()
+		_, err := w.runner(t, file).Run(context.Background())
+		var pe *ProfileError
+		if !errors.As(err, &pe) || !strings.Contains(err.Error(), want) || !strings.Contains(pe.Next, next) || w.clones != 0 {
+			t.Fatalf("got %v (%d clones); want a *ProfileError naming %q, with the next action %q, before any clone", err, w.clones, want, next)
+		}
+	}
+	write := func(text string) {
+		t.Helper()
+		writeFiles(t, filepath.Dir(beta), map[string]string{filepath.Base(beta): text})
+	}
+	write(strings.Replace(good, `"version": 1`, `"version": 9`, 1))
+	refused(file, "$.version", "correct "+beta)
+	write("not JSON")
+	refused(file, "not one JSON object", "correct "+beta)
+
+	// The spec's fault: the next action also lets the operator correct it,
+	// and the corrected spec isn't refused as another one.
+	write(good)
+	s.Targets[1].Network = []string{"deps"}
+	refused(w.spec(t, *s), `no check "deps"`, "or the target's profile and network in the spec")
+	s.Targets[1].Network = nil
+	s.Targets[2].Profile = beta
+	refused(w.spec(t, *s), "is also the ID of the profile of own-a/beta-proj", "or the target's profile and network in the spec")
+
+	// A profile gone once the earlier target ran is refused the same way.
+	r := w.runner(t, file)
+	clone := r.Clone
+	r.Clone = func(ctx context.Context, repo, dir string) error {
+		_ = os.Remove(beta)
+		return clone(ctx, repo, dir)
+	}
+	var pe *ProfileError
+	if _, err := r.Run(context.Background()); !errors.As(err, &pe) || !errors.Is(err, fs.ErrNotExist) || !strings.Contains(pe.Next, "correct "+beta) {
+		t.Fatalf("a profile gone since the check: %v; want a *ProfileError with the file to correct", err)
+	}
+	write(good)
+
+	rep := w.run(t, file)
+	if p, err := profile.ForWorktree(HomeOf(w.dir), rep.Targets[1].Clone); err != nil || p.ID != "beta-proj" || !rep.Done {
+		t.Errorf("beta-proj's profile: got %v, %v, done %v; want it imported for its fresh clone, and every run done", p, err, rep.Done)
+	}
+}
+
+// The guide's sample spec passes the spec check, covers every journey, and
+// gives each workflow the parameters it requires, and no other.
+func TestGuideSampleSpec(t *testing.T) {
+	guide, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "user-guide.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, _ := strings.Cut(string(guide), "\n### Release acceptance\n")
+	_, sample, _ := strings.Cut(section, "\n```json\n")
+	sample, _, found := strings.Cut(sample, "\n```\n")
+	if !found {
+		t.Fatal("the guide's Release acceptance section has no sample spec")
+	}
+	file := filepath.Join(t.TempDir(), SpecName)
+	writeFiles(t, filepath.Dir(file), map[string]string{SpecName: sample})
+	s, _, err := LoadSpec(file, releaseRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if missing := s.Uncovered(); len(missing) > 0 {
+		t.Errorf("the sample covers no %v", missing)
+	}
+	for _, target := range s.Targets {
+		for _, r := range target.Runs {
+			data, err := fs.ReadFile(prodcaptain.Content, "workflows/"+r.Workflow+"-v1.0.yaml")
+			if err != nil {
+				t.Errorf("%s: %v", target.Repo, err)
+				continue
+			}
+			var wf struct {
+				Params []struct {
+					Name     string `yaml:"name"`
+					Required *bool  `yaml:"required"`
+				} `yaml:"params"`
+			}
+			if err := yaml.Unmarshal(data, &wf); err != nil {
+				t.Fatal(err)
+			}
+			known := map[string]bool{}
+			for _, p := range wf.Params {
+				known[p.Name] = true
+				if (p.Required == nil || *p.Required) && r.Params[p.Name] == "" {
+					t.Errorf("%s: the sample's %s run lacks the parameter %s", target.Repo, r.Workflow, p.Name)
+				}
+			}
+			if got := r.Params["nothing_built_yet"]; r.Workflow == "project-inception" && got != inception.Confirmed {
+				t.Errorf("%s: the sample confirms nothing_built_yet with %q; want %q", target.Repo, got, inception.Confirmed)
+			}
+			for name := range r.Params {
+				if !known[name] {
+					t.Errorf("%s: %s takes no parameter %s", target.Repo, r.Workflow, name)
+				}
+			}
+		}
 	}
 }

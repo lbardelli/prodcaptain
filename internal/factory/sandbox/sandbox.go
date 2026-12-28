@@ -362,9 +362,16 @@ var keptVars = []string{
 	"LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME",
 }
 
+// xcrunDB names the file xcrun caches its lookups in. Apple's tools in
+// /usr/bin, such as git, make and python3, find the real ones through xcrun,
+// whose default cache is in the operator's temporary folder: a check can't
+// write that, so each tool would print "couldn't create cache file" on its
+// stderr (#249).
+const xcrunDB = "xcrun_db"
+
 // Environment is the environment of a sandboxed command: only the variables
-// keptVars names, as getenv gives them, with HOME set to home and
-// PRODCAPTAIN_IN_SANDBOX=1.
+// keptVars names, as getenv gives them, with HOME set to home, xcrun's cache
+// in home and PRODCAPTAIN_IN_SANDBOX=1.
 func Environment(getenv func(string) string, home string) []string {
 	var env []string
 	for _, name := range keptVars {
@@ -372,7 +379,7 @@ func Environment(getenv func(string) string, home string) []string {
 			env = append(env, name+"="+v)
 		}
 	}
-	return append(env, "HOME="+home, EnvInSandbox+"=1")
+	return append(env, "HOME="+home, xcrunDB+"="+filepath.Join(home, xcrunDB), EnvInSandbox+"=1")
 }
 
 // Command is `/bin/sh -c script sh args...` in the sandbox of the spec, run by
@@ -435,7 +442,7 @@ func (s Spec) Run(ctx context.Context, exe string, getenv func(string) string, t
 	if err := cmd.Start(); err != nil {
 		return Outcome{}, fmt.Errorf("start %s: %w", exe, err)
 	}
-	groupErr := awaitExit(ctx, cmd.Process.Pid, group)
+	groupErr := group.AwaitExitOrKill(ctx)
 	// What ended the command is read now: ending its group takes time.
 	parentErr, ctxErr := parent.Err(), ctx.Err()
 	if groupErr == nil {
@@ -476,30 +483,6 @@ func shortTemp(prefix string) (string, error) {
 		return os.MkdirTemp("", prefix)
 	}
 	return dir, nil
-}
-
-// awaitExit blocks until the command pid, the leader of group, has ended,
-// and leaves it unreaped. When ctx ends first, exec has sent the group
-// SIGTERM; a command still running killGrace later gets SIGKILL, which the
-// supervisor's cancellation never sends.
-func awaitExit(ctx context.Context, pid int, group *engexec.AgentGroupSupervisor) error {
-	done := make(chan error, 1)
-	go func() { done <- group.AwaitExit() }()
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-	}
-	timer := time.NewTimer(killGrace)
-	defer timer.Stop()
-	select {
-	case err := <-done:
-		return err
-	case <-timer.C:
-	}
-	// The command is unreaped, so the group's ID is still its own.
-	_ = syscall.Kill(-pid, syscall.SIGKILL)
-	return <-done
 }
 
 // probeTimeout bounds each probe, so a hung sandbox-exec is a failure rather

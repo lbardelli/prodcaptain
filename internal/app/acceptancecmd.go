@@ -155,6 +155,10 @@ func (a *app) acceptanceRun(dir string, bin acceptance.Binary, spec *acceptance.
 	if errors.As(err, &se) {
 		return nil, &Error{Kind: KindAcceptanceRefused, Message: err.Error()}
 	}
+	var pe *acceptance.ProfileError
+	if errors.As(err, &pe) {
+		return nil, &Error{Kind: KindAcceptanceRefused, Message: err.Error(), Next: pe.Next}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +175,7 @@ func (a *app) acceptanceRun(dir string, bin acceptance.Binary, spec *acceptance.
 			a.text("  why: %s", p.Reason)
 		}
 		if p.Next != "" {
-			a.text("  next: %s", p.Next)
+			a.text("  next, in %s: %s", p.Dir, p.Next)
 		}
 		for _, c := range p.Commands {
 			a.text("  %s", c)

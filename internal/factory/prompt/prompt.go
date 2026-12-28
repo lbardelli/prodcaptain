@@ -763,9 +763,14 @@ func (b block) String() string {
 			p("")
 		}
 		p("Tool and output rules:")
-		p("- Use the available file-reading tools only. This role is read-only: it")
-		p("  edits no file, runs no command, project code or check, and uses no network.")
-		p("  A write fails the step.")
+		p("- This role is read-only: it edits no file, runs no project code or check,")
+		p("  and uses no network. A write fails the step.")
+		// Codex has no file-reading tool besides its shell, which the read-only
+		// profile confines: told to run no command, it reads nothing (#83). Git is
+		// not offered: the profile denies ~/.gitconfig, which git stops on.
+		p("- Read files with the available file-reading tools. If your adapter exposes")
+		p("  only a shell tool, use it for read-only inspection alone: commands that")
+		p("  read, list or search files, such as cat, sed -n, ls and rg.")
 		p("- No `git add`, commit, push, branch change or any `gh` write. They are not this")
 		p("  step's work: a workflow that delivers the change does them itself.")
 		p("- Do not truncate findings, criteria or paths.")
