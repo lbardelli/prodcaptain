@@ -117,4 +117,6 @@ To work on ProdCaptain itself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-This is a private repository. ProdCaptain includes MIT-licensed code from an upstream workflow engine. Its notice, which names the source, is kept in `internal/engine/NOTICE`, and the licence is repeated in each absorbed package's `doc.go` (ADR-001).
+ProdCaptain is under the [Apache License 2.0](LICENSE). [NOTICE](NOTICE) names its owner. The licence doesn't cover the ProdCaptain name.
+
+ProdCaptain includes MIT-licensed code from an upstream workflow engine. Its notice, which names the source, is kept in `internal/engine/NOTICE`, and the licence is repeated in each absorbed package's `doc.go` (ADR-001).

@@ -43,6 +43,10 @@ These are the project's required checks. Each pull request must pass them, and t
 
 Building and installing the binary are in the [user guide](docs/user-guide.md#building-and-installing-from-source).
 
+## Licence of contributions
+
+ProdCaptain is under the [Apache License 2.0](LICENSE). Before your first pull request can be merged, agree to the [Contributor License Agreement](CLA.md). You keep your copyright.
+
 ## Contracts and design
 
 The contract documents decide. Where another document disagrees with them, they win.
