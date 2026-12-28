@@ -8,7 +8,9 @@ Use it from VS Code or the command line.
 
 [Install](docs/wiki/Install-and-Update.md) · [Your first run](docs/wiki/Your-First-Run.md) · [Documentation](https://github.com/lbardelli/prodcaptain/wiki) · [Known limitations](docs/wiki/Known-Limitations.md)
 
-<!-- video: overview -->
+[![An idea becomes an approved contract, an issue, a reviewed change and a pull request](docs/videos/overview.gif)](docs/videos/overview.mp4)
+
+_The clips are recreations: ProdCaptain's real program and screens on a demo project, with scripted agents and a simulated GitHub. Select one for the version with sound._
 
 ## How it works
 
@@ -25,7 +27,7 @@ By default, nothing is merged without you. If a rule can't be met, the run stops
 
 ### Security from scratch
 
-<!-- video: security -->
+[![A leaked key and an unauthorised commit each stop a run](docs/videos/security.gif)](docs/videos/security.mp4)
 
 Setup asks what you are building and turns each security gap it finds into a numbered requirement. A review finding that cites one can't be waved away. Your project's checks run in a macOS sandbox, and ProdCaptain scans for secrets before each commit it makes.
 
@@ -33,7 +35,7 @@ One limit to know: agents that edit code run under your macOS account, and ProdC
 
 ### Reviews that get challenged
 
-<!-- video: review -->
+[![Three findings are challenged, one is fixed, two are rejected](docs/videos/review.gif)](docs/videos/review.mp4)
 
 1. A reviewer that never saw the coding session looks for problems.
 2. A challenger accepts or rejects each finding.
@@ -44,13 +46,13 @@ One limit to know: agents that edit code run under your macOS account, and ProdC
 
 ### Contracts keep the product in shape
 
-<!-- video: contracts -->
+[![A contract changes, and the run that relies on it waits for approval](docs/videos/contracts.gif)](docs/videos/contracts.mp4)
 
 Your journeys, architecture and decision records are contracts. Every agent works from them, and only you can approve them. Change one character and the approval no longer applies. The product grows by decisions you made, not by what each prompt happened to add. [What contracts are](docs/wiki/What-Contracts-Are.md)
 
 ### Complexity has to earn its place
 
-<!-- video: complexity -->
+[![A run stops at a technology outside the architecture](docs/videos/complexity.gif)](docs/videos/complexity.mp4)
 
 - **Small changes stay small.** They skip the design phase and become one issue.
 - **New technology needs your approval.** An agent that needs a tool outside your approved set must stop.
@@ -61,7 +63,7 @@ Your journeys, architecture and decision records are contracts. Every agent work
 
 ### Issues with a real project structure
 
-<!-- video: issues -->
+[![A plan becomes three GitHub issues, and a milestone run delivers the first](docs/videos/issues.gif)](docs/videos/issues.mp4)
 
 A reviewed plan becomes GitHub issues with acceptance criteria, dependencies, milestones and a place on your GitHub Project. Each one cites the journey steps and contracts it delivers. Deliver one issue, or let a whole milestone run one issue at a time. [Publish the backlog](docs/wiki/Publish-the-Backlog.md)
 
