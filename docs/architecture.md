@@ -417,7 +417,13 @@ From the proof on 2026-12-28 ([ADR-024](adr/ADR-024-project-runtime-for-checks.m
 - **Evidence.** Screenshots and logs are the check's artifacts on the candidate tree (`checks/<tree-sha>/<id>/`).
 
 <!-- prodcaptain:later device-sandbox -->
-#259 fills this in from the proof on a real Mac: for each platform, the device services, Mach and XPC lookups and file paths the builds and device operations need, the seatbelt permissions that allow them and no more, and the test that a run is refused a device outside its assignment.
+From the proof on 2026-12-28 ([ADR-025](adr/ADR-025-mobile-test-devices.md#proof)):
+
+- **Every check, mobile or not,** is denied `mach-lookup` of `com.apple.CoreSimulator.*`. Without it, any check controls every simulator on the Mac, the operator's included.
+- **An iOS build** also reads and writes `DARWIN_USER_TEMP_DIR` and `DARWIN_USER_CACHE_DIR`, as `getconf` gives them. It can so read other programs' files there. `xcodebuild` runs with Swift's inner sandbox off (`-IDEPackageSupportDisableManifestSandbox=1`, `-IDEPackageSupportDisablePluginExecutionSandbox=1`, and `-disable-sandbox` for the Swift frontend), as the seatbelt can't nest.
+- **An Android build and Metro** get the Mac's loopback, not the internet: bind any address, accept and connect on `localhost` only. `adb`'s server (port 5037) and the ports of the run's emulator are denied, last, so loopback never reaches a device. Any other service on the Mac's loopback stays reachable.
+- **Device operations** run in the run's own process, outside the seatbelt: `xcrun simctl` and `idb` with the run's simulator ID, `adb` with `-s` and the run's serial.
+- **Where the app finds the backend.** The simulator uses `127.0.0.1`. The emulator uses `10.0.2.2`, or `127.0.0.1` after `adb reverse`.
 <!-- prodcaptain:end device-sandbox -->
 
 ### CLI installer (internal/install)
@@ -700,7 +706,7 @@ The webview:
 - **Environment:** API-key variables.
 - **Content:** skills (name, version, required files), and profiles (valid, worktree present, documents missing).
 - **The sandbox self-test and the leak check.**
-- **Project runtimes and test devices** (#258, #259). For each profile with a runtime: `limactl` at or above the minimum version in `pins.go`, and the runtime probe. For each profile with a mobile check: `xcrun simctl` and `xcodebuild` for iOS; the Android `emulator`, `adb` and the profile's AVD for Android. A profile with neither is not checked for them.
+- **Project runtimes and test devices** (#258, #259). For each profile with a runtime: `limactl` at or above the minimum version in `pins.go`, and the runtime probe. For each profile with a mobile check: `xcrun simctl`, `xcodebuild` and `idb` for iOS; the Android `emulator`, `adb` and the profile's AVD for Android. A profile with neither is not checked for them.
 - **Newer releases** of the pinned CLIs (`cli.newer_release`, SEC-2), a warning only.
 
 **Fix actions.** Every problem has one fix action, and these feed Home's prerequisites:
@@ -960,7 +966,7 @@ ProdCaptain itself runs no container. A project that configures a runtime has it
 | VS Code extension host | nothing directly: everything comes through `prodcaptain` commands and `watch` | the optional `prodcaptain.path` setting |
 | `prodcaptain <command> --json` | reads `~/.prodcaptain/**` and the worktree's git state; writes only through `internal/app` | `PRODCAPTAIN_HOME`, optional |
 | `prodcaptain watch --json` | reads the run folders and `config.json`; writes nothing | `PRODCAPTAIN_HOME`, optional |
-| Run driver | its run folder (holding the lock), the worktree (holding the claim), `quota.json`, the approvals (read) and the publish lock. It runs `git`, `gh`, `claude`, `codex` and `/usr/bin/sandbox-exec`; in a milestone run `/usr/bin/caffeinate` and `/usr/bin/pmset`; for a project with a runtime `limactl`; and for a mobile check `xcrun simctl`, the Android `emulator` and `adb`. It serves the check service on its own socket, `/tmp/prodcaptain-<uid>/<24hex>.check.sock`, apart from the control socket, during edit steps and certification checks. | To agents it passes `CLAUDE_CONFIG_DIR` or `CODEX_HOME` per account, `PRODCAPTAIN_CONTROL_SOCKET`, `_RUN_ID`, `_STEP_ID`, `_ATTEMPT_ID` and `_TOKEN`, and `PRODCAPTAIN_EXECUTABLE`; to an edit step's agent, the check service's `PRODCAPTAIN_CHECK_SOCKET`, `_RUN`, `_STEP` and `_TOKEN` |
+| Run driver | its run folder (holding the lock), the worktree (holding the claim), `quota.json`, the approvals (read) and the publish lock. It runs `git`, `gh`, `claude`, `codex` and `/usr/bin/sandbox-exec`; in a milestone run `/usr/bin/caffeinate` and `/usr/bin/pmset`; for a project with a runtime `limactl`; and for a mobile check `xcrun simctl`, `idb`, the Android `emulator` and `adb`. It serves the check service on its own socket, `/tmp/prodcaptain-<uid>/<24hex>.check.sock`, apart from the control socket, during edit steps and certification checks. | To agents it passes `CLAUDE_CONFIG_DIR` or `CODEX_HOME` per account, `PRODCAPTAIN_CONTROL_SOCKET`, `_RUN_ID`, `_STEP_ID`, `_ATTEMPT_ID` and `_TOKEN`, and `PRODCAPTAIN_EXECUTABLE`; to an edit step's agent, the check service's `PRODCAPTAIN_CHECK_SOCKET`, `_RUN`, `_STEP` and `_TOKEN` |
 | `/usr/bin/caffeinate -i -w <driver's process ID>` | nothing | started by a milestone run's driver; ends with it |
 | Attach process | the same as the driver, for one interactive step. It owns the control socket and the foreground terminal. | as the driver |
 | `prodcaptain internal ask-hook pre\|post <run-dir> <step>` | the step's record in `<run>/questions/`: `pre` reads it, and defers or answers the question tool; `post` adds the answers given in a terminal | started by Claude as a hook of the step |
@@ -1230,6 +1236,7 @@ Repository-wide tooling default: the Go toolchain (`go 1.27.0`, `toolchain go1.2
 | Lima (`limactl`), installed with Homebrew, at least the minimum version `pins.go` names; optional | runtime (optional, per project) | the dedicated Linux VM of a project that configures a runtime: the guest of its runtime checks, tasks and `exec` commands | `docs/adr/ADR-024-project-runtime-for-checks.md` |
 | Docker Engine, inside the project's Lima VM; optional | runtime (optional, per project) | the containers of the services a run owns in its project's VM, such as a local database; never the operator's Docker Desktop | `docs/adr/ADR-024-project-runtime-for-checks.md` |
 | Xcode's simulator tools (`xcrun simctl`, `xcodebuild`); optional | runtime and build toolchain (platform tool, optional, per project) | for a project that registers mobile checks: building its iOS app in the check sandbox, and the iOS Simulator assigned to the run | `docs/adr/ADR-025-mobile-test-devices.md` |
+| `idb` and `idb_companion`; optional | runtime (platform tool, optional, per project) | for a project that registers an iOS check: input to the iOS Simulator assigned to the run, and reading its screen's elements, which `simctl` can't do | `docs/adr/ADR-025-mobile-test-devices.md` |
 | Android emulator and `adb` (Android SDK); optional | runtime (optional, per project) | for a project that registers mobile checks: the Android emulator assigned to the run, and its device operations | `docs/adr/ADR-025-mobile-test-devices.md` |
 | TypeScript 5 | language | `vscode/`: the extension shim and the webview UI | `docs/adr/ADR-007-extension-stack.md` |
 | Node.js 24 with npm | runtime and package toolchain | `vscode/` build, tests and packaging (development and checks only; the shim runs in VS Code's extension host) | `docs/adr/ADR-007-extension-stack.md` |
