@@ -199,12 +199,14 @@ func (s *Session) bootIOS(ctx context.Context, out io.Writer) error {
 		return refuse("the project's simulator "+name+" ("+sim.UDID+") is "+sim.State,
 			"wait for it to finish, or shut it down with xcrun simctl shutdown "+sim.UDID+", then resume this run")
 	}
-	ios := &IOSRecord{Xcrun: xcrun, UDID: sim.UDID, Name: name, Booted: true, StartedAt: time.Now().UTC()}
+	ios := &IOSRecord{Xcrun: xcrun, IDB: s.tools.IDB, UDID: sim.UDID, Name: name, Booted: true, StartedAt: time.Now().UTC()}
 	rec.IOS = ios
 	if err := writeRecord(s.runDir, rec); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "prodcaptain: booting the run's simulator %s (%s)\n", name, sim.UDID)
+	// The simulator is shut down, so a companion it still has is stale.
+	endCompanions(ctx, s.tools.IDB, sim.UDID, out)
 	if err := boot(ctx, xcrun, name, sim.UDID, ios); err != nil {
 		// Until its lastUsedAt is recorded, cleanup can't tell the
 		// simulator is the run's: a boot that failed shuts it down here.

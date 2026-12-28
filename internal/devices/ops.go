@@ -1,6 +1,7 @@
 package devices
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -306,7 +307,7 @@ func (s *Session) iosOp(ctx context.Context, udid, op string, args []string, out
 		if err := needIDB(); err != nil {
 			return -1, err
 		}
-		return run(ctx, out, idb, "ui", "describe-all", "--udid", udid)
+		return readUI(ctx, out, "", idb, "ui", "describe-all", "--udid", udid)
 	case "screenshot":
 		return s.save(args[0], out, func(w *os.File) (int, error) {
 			tmp, err := os.MkdirTemp("", "prodcaptain-shot-")
@@ -372,7 +373,9 @@ func (s *Session) androidOp(ctx context.Context, serial, op string, args []strin
 		// input text reads %s as a space.
 		return shell("input", "text", strings.ReplaceAll(args[0], " ", "%s"))
 	case "ui":
-		return run(ctx, out, adb, "-s", serial, "exec-out", "uiautomator", "dump", "/dev/tty")
+		// uiautomator exits 0 with only an error when it can't read the
+		// screen.
+		return readUI(ctx, out, "<hierarchy", adb, "-s", serial, "exec-out", "uiautomator", "dump", "/dev/tty")
 	case "screenshot":
 		return s.save(args[0], out, func(w *os.File) (int, error) { return screencap(ctx, adb, serial, w, out) })
 	case "logs":
@@ -383,6 +386,32 @@ func (s *Session) androidOp(ctx context.Context, serial, op string, args []strin
 		return run(ctx, out, adb, "-s", serial, "reverse", "tcp:"+args[0], "tcp:"+args[0])
 	}
 	return -1, refuse("prodcaptain device android has no operation "+op, "use one of:\n"+Usage)
+}
+
+// uiTries is how many times ui asks for the screen's elements: uiautomator
+// gives none while the screen moves, and the simulator's accessibility
+// service may not answer at once.
+const uiTries = 3
+
+// readUI prints the elements of the device's screen that exe with args gives.
+// An answer without want is a failure: an empty screen would read as one with
+// nothing on it.
+func readUI(ctx context.Context, out io.Writer, want, exe string, args ...string) (int, error) {
+	var got bytes.Buffer
+	for range uiTries {
+		got.Reset()
+		code, err := run(ctx, &got, exe, args...)
+		if err != nil {
+			_, _ = out.Write(got.Bytes())
+			return code, err
+		}
+		if code == 0 && strings.Contains(got.String(), want) {
+			_, err := out.Write(got.Bytes())
+			return 0, err
+		}
+	}
+	fmt.Fprintf(out, "%s\nprodcaptain: the device gave no elements in %d tries, as when the screen keeps moving; wait for it to stop, or take a screenshot and tap by position\n", tail(got.Bytes()), uiTries)
+	return 1, nil
 }
 
 // screencap writes a PNG of the emulator's screen to w.

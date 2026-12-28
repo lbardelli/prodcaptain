@@ -412,7 +412,8 @@ type refusal struct {
 
 // refuse answers req with reason, and records it.
 func (s *Service) refuse(out *frames, req serviceRequest, reason string) {
-	out.send(Frame{Error: "refused: " + reason, Next: "run prodcaptain check, task and exec only from the edit step the run gave them to"})
+	// Once it is recorded.
+	defer out.send(Frame{Error: "refused: " + reason, Next: "run prodcaptain check, task and exec only from the edit step the run gave them to"})
 	fmt.Fprintf(s.log, "prodcaptain: the check service refused a %s request: %s\n", req.Kind, reason)
 	folder := filepath.Join(s.runDir, AgentDir)
 	if err := os.MkdirAll(folder, 0o700); err != nil {

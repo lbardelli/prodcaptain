@@ -115,6 +115,7 @@ const RecordFile = "devices.json"
 // IOSRecord is the simulator a run booted.
 type IOSRecord struct {
 	Xcrun string `json:"xcrun"`
+	IDB   string `json:"idb,omitempty"`
 	UDID  string `json:"udid"`
 	Name  string `json:"name"`
 	// Booted says the run booted it, so shuts it down. A simulator the run
@@ -234,6 +235,7 @@ func shutdownSimulator(ctx context.Context, r *IOSRecord, out io.Writer) error {
 	if err != nil && !strings.Contains(string(got), "current state: Shutdown") {
 		return fmt.Errorf("shut down the simulator %s the run booted: %w: %s; shut it down with xcrun simctl shutdown %s", r.Name, err, tail(got), r.UDID)
 	}
+	endCompanions(ctx, r.IDB, r.UDID, out)
 	fmt.Fprintf(out, "prodcaptain: shut down the run's simulator %s (%s)\n", r.Name, r.UDID)
 	return nil
 }

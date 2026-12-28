@@ -371,6 +371,95 @@ func TestCleanupLeavesDevicesTheRunNoLongerOwns(t *testing.T) {
 
 // A run with no record starts no device tool at cleanup: a project with no
 // mobile check keeps its workflow.
+// The real uiautomator exits 0 with only an error while the screen moves:
+// ui tries again, and never passes with no elements.
+func TestUIFailsWithoutElements(t *testing.T) {
+	t.Parallel()
+	st := newStubs(t)
+	runDir, worktree := newRun(t)
+	s := Open(runDir, worktree, "shop", testCfg, st.tools)
+	t.Cleanup(func() { _ = Cleanup(context.Background(), runDir, io.Discard) })
+	ui := func(platform, moving string) (int, string) {
+		t.Helper()
+		st.Set(t, "moving", moving)
+		var out bytes.Buffer
+		code, err := s.Do(t.Context(), platform, []string{"ui"}, &out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return code, out.String()
+	}
+	if code, out := ui(profile.PlatformAndroid, "1\n"); code != 0 || !strings.Contains(out, `text="Map"`) || strings.Contains(out, "ERROR") {
+		t.Errorf("ui on a screen that stops moving = %d, %q; want its elements alone", code, out)
+	}
+	if code, out := ui(profile.PlatformAndroid, "1\n2\n3\n4\n"); code == 0 || !strings.Contains(out, "take a screenshot") {
+		t.Errorf("ui on a screen that keeps moving = %d, %q; want a failure with its next action", code, out)
+	}
+	if code, out := ui(profile.PlatformIOS, "1\n"); code != 0 {
+		t.Errorf("ui on a simulator that answers the second time = %d, %q", code, out)
+	}
+	if code, _ := ui(profile.PlatformIOS, "1\n2\n3\n4\n"); code == 0 {
+		t.Error("ui passed on a simulator that never answers")
+	}
+}
+
+// idb leaves a companion running for each simulator it reached: the run ends
+// its own simulator's, before the boot and with the simulator, and no other.
+func TestCompanionsEndWithTheSimulator(t *testing.T) {
+	t.Parallel()
+	st := newStubs(t)
+	exe := filepath.Join(st.Dir, "idb_companion")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\nwhile :; do sleep 0.1; done\n"), 0o700); err != nil { // #nosec G306 -- a test stub
+		t.Fatal(err)
+	}
+	companion := func(udid string) <-chan struct{} {
+		t.Helper()
+		cmd := exec.Command(exe, "--udid", udid, "--only", "simulator") // #nosec G204 -- the test's stub
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() { _ = cmd.Wait(); close(done) }()
+		t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
+		// Until the shell runs the stub, its arguments are not the companion's.
+		time.Sleep(200 * time.Millisecond)
+		return done
+	}
+	ended := func(done <-chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s still runs", what)
+		}
+	}
+	runDir, worktree := newRun(t)
+	// IDs of this test's own: the other tests boot NEW-UDID at the same time.
+	udid, other := "COMPANION-UDID", "ANOTHER-UDID"
+	st.Set(t, "devices.json", `{"devices":{"`+devicestest.Runtime+`":[{"udid":"`+udid+`","name":"prodcaptain-shop","state":"Shutdown","isAvailable":true}]}}`)
+	kept, stale := companion(other), companion(udid)
+	sess := Open(runDir, worktree, "shop", testCfg, st.tools)
+	if _, err := sess.Ensure(t.Context(), profile.PlatformIOS, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	ended(stale, "a companion from before the boot")
+	own := companion(udid)
+	if err := Cleanup(t.Context(), runDir, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	ended(own, "the run's companion")
+	// Once before the boot, and once with the simulator: idb would keep
+	// looking for the companion that ended.
+	if n := strings.Count(strings.Join(st.calls(t), "\n"), "idb disconnect "+udid); n != 2 {
+		t.Errorf("idb was told to forget the companion %d times, want 2", n)
+	}
+	select {
+	case <-kept:
+		t.Error("another simulator's companion was ended")
+	default:
+	}
+}
+
 func TestCleanupWithoutRecordRunsNothing(t *testing.T) {
 	t.Parallel()
 	s := newStubs(t)

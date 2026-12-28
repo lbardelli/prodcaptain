@@ -575,7 +575,7 @@ prodcaptain profile add-check ios-smoke --command=<command> --devices=ios --arti
 | `launch <app-id>` | launches the app with that bundle ID or package |
 | `open-url <url>` | opens a URL, such as a deep link that signs in a seeded test account |
 | `tap <x> <y>`, `swipe <x1> <y1> <x2> <y2>`, `type <text>` | sends input |
-| `ui` | prints the screen's elements, to find what to tap |
+| `ui` | prints the screen's elements, to find what to tap. It tries three times, and fails when it can't read them, as on an Android screen that never stops moving: take a screenshot and tap by position |
 | `screenshot <path>` | saves a PNG of the screen at a path in the project's folder, in place of any file or link there; a path whose folder leads out of the project's folder through a link is refused |
 | `logs` | prints the device's recent logs |
 | `reset <app-id>` | removes the app and its data, for a clean start |
