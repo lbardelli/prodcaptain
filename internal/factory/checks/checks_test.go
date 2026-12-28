@@ -148,7 +148,8 @@ func (f fixture) record(t *testing.T, id, status string) string {
 
 // Apple's tools in /usr/bin add nothing to a check's stderr, also in a check
 // home no lookup was cached for (#249): a test that compares stderr exactly
-// would fail otherwise.
+// would fail otherwise. Their lookups are cached in the check home, never in
+// the operator's own cache, where another process can drop them.
 func TestAppleToolsAddNoStderr(t *testing.T) {
 	sandboxtest.Require(t)
 	if err := exec.Command("/usr/bin/xcrun", "--find", "git").Run(); err != nil {
@@ -158,7 +159,7 @@ func TestAppleToolsAddNoStderr(t *testing.T) {
 	for _, tool := range []string{"git", "make", "python3", "clang", "c++", "ar", "m4"} {
 		cmds = append(cmds, "/usr/bin/"+tool+" --version 2>&1 >/dev/null </dev/null | grep 'cache file'")
 	}
-	f := setup(t, check("tools", "! { "+strings.Join(cmds, "; ")+"; } | grep .", true, ""))
+	f := setup(t, check("tools", "! { "+strings.Join(cmds, "; ")+`; } | grep . && test -s "$HOME/xcrun_db"`, true, ""))
 	if _, err := f.r.Run(context.Background(), f.in); err != nil {
 		t.Fatal(err)
 	}
