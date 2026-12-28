@@ -23,7 +23,7 @@ func TestPlanCheckCommand(t *testing.T) {
 	d := decode(t, stdout)
 	if code == 0 || d.Error == nil || d.Error.Kind != KindPlanInvalid ||
 		!strings.Contains(d.Error.Message, `line 10: production criterion "Reliability: availability (no service)." has no **P<n>`) ||
-		!strings.Contains(d.Error.Message, `line 11: "Not applicable." names no requirement and reason`) ||
+		!strings.Contains(d.Error.Message, `line 11: "Not applicable." doesn't name a requirement and its reason`) ||
 		!strings.Contains(d.Error.Next, "Not applicable — <requirement>: <reason>") {
 		t.Errorf("plan check of bare bullets = %d %s; want %s naming lines 10 and 11, with the Not applicable form as its fix", code, stdout, KindPlanInvalid)
 	}

@@ -146,6 +146,10 @@ var (
 	// notApplicable is a production requirement that doesn't apply to the
 	// phase's increment, listed with its reason (#260): no criterion.
 	notApplicable = regexp.MustCompile(`(?i)^not applicable\b(.*)$`)
+	// notApplicableForm is what follows a "Not applicable" in the form
+	// NotApplicableRequirement: a dash, the requirement, up to the last
+	// colon, and the reason.
+	notApplicableForm = regexp.MustCompile(`^\s*[—–-]+(.+):(.*)$`)
 )
 
 // NumberedCriterion is the form of a plan's production criterion (#184),
@@ -634,7 +638,7 @@ func productionCriteria(plan string) (ids map[string]bool, has bool) {
 // its P-number, and publish.validate refuses one that names no P-number of
 // the plan. A phase's "None apply", with its reason, has none, and nor has a
 // requirement listed as "Not applicable", which must give the requirement
-// and its reason (#260).
+// and its reason in the form NotApplicableRequirement (#260).
 func CriteriaProblems(plan string) []string {
 	var problems []string
 	first := map[string]int{}
@@ -655,8 +659,11 @@ func CriteriaProblems(plan string) []string {
 				continue
 			}
 			if na := notApplicable.FindStringSubmatch(text); na != nil {
-				if strings.TrimFunc(na[1], func(r rune) bool { return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) }) == "" {
-					problems = append(problems, fmt.Sprintf("line %d: %q names no requirement and reason: write %s", n, cut(text, 60), NotApplicableRequirement))
+				blank := func(s string) bool {
+					return strings.TrimFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) }) == ""
+				}
+				if f := notApplicableForm.FindStringSubmatch(na[1]); f == nil || blank(f[1]) || blank(f[2]) {
+					problems = append(problems, fmt.Sprintf("line %d: %q doesn't name a requirement and its reason: write %s", n, cut(text, 60), NotApplicableRequirement))
 				}
 				continue
 			}

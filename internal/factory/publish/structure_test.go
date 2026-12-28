@@ -3,6 +3,7 @@ package publish
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -150,11 +151,20 @@ func TestNotApplicableRequirementsPublish(t *testing.T) {
 		"Not applicable to this increment, as `docs/architecture.md#production-requirements` states:\n"
 	bare := head + "- Reliability: availability (no service).\n" + // line 12
 		"- [ ] Not applicable:\n" + // line 13
-		"* Security: no network surface.\n" // line 14
+		"* Security: no network surface.\n" + // line 14
+		"- Not applicable — Reliability: availability:\n" + // line 15
+		"- Not applicable to this phase.\n" + // line 16
+		"- Not applicable — the product runs no service.\n" // line 17
 	got := CriteriaProblems(bare)
+	refused := func(n int, text string) string {
+		return fmt.Sprintf("line %d: %q doesn't name a requirement and its reason: write %s", n, text, NotApplicableRequirement)
+	}
 	want := []string{`line 12: production criterion "Reliability: availability (no service)." has no **P<n>`,
-		`line 13: "Not applicable:" names no requirement and reason: write ` + NotApplicableRequirement,
-		`line 14: production criterion "Security: no network surface." has no **P<n>`}
+		refused(13, "Not applicable:"),
+		`line 14: production criterion "Security: no network surface." has no **P<n>`,
+		refused(15, "Not applicable — Reliability: availability:"),
+		refused(16, "Not applicable to this phase."),
+		refused(17, "Not applicable — the product runs no service.")}
 	if !slices.Equal(got, want) {
 		t.Errorf("CriteriaProblems = %q; want %q", got, want)
 	}
