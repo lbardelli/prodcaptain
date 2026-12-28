@@ -26,6 +26,10 @@ import (
 // The provisioning runs at every start, so a change of param.network takes
 // effect at the next one. Docker Engine is installed at DockerVersion, and a
 // start whose docker or dockerd reports another version fails.
+//
+// The image is not pinned by its digest yet: base takes the image Lima's
+// ubuntu-lts template names. Pinning it is a deferred contract change of
+// #258 (docs/architecture.md, Project runtime, Versions).
 const settingsTemplate = `minimumLimaVersion: @MINIMUM@
 vmType: vz
 base: [template:_images/ubuntu-lts]
