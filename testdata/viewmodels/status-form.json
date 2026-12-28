@@ -97,7 +97,7 @@
       "changes": []
     },
     "snapshot": {
-      "workflows/README.md": "6f5f5c89a28816f660be76fd2c469cbd8404b4add2bf995075ac2141058797da",
+      "workflows/README.md": "cd9cb0c9d17d67eaa748e7017c7da03acd849f65d3af13d170fcaff3b0047f2e",
       "workflows/approve-contracts-v1.0.yaml": "85887d3441b149a94a74d7d9718d708dc84d47101980bf4bb86bf76bcda8f7f4",
       "workflows/architecture-design-v1.0.yaml": "5ba9165c909e7f84f11dc8c88b7f5573d43426eb297ae5739c6357cd499824ad",
       "workflows/audit-tests-v1.0.yaml": "1c8f682517127afcd00199f96b106962a0f6965676d81d55ebe2ea0996a18deb",
@@ -111,7 +111,7 @@
       "workflows/project-inception-v1.0.yaml": "a97a70b561c6e5adace15d5d325cf85cabb832b35c1950c37f3b3f3d1dc9d977",
       "workflows/review-cycle-v1.0.yaml": "9411116c93e632d025731f16a44aa5b66b4593e04e2736b9f143ae62ea7b19f3",
       "workflows/review-pr-v1.0.yaml": "33f9bfd72acba760b5b6badb358535bf4bce2500eb30ac4f7bd82c26956fdf5d",
-      "workflows/run-skill-v1.0.yaml": "0590382372638848e0df0bc914caad64ab9cd9c20fa96318b51cefe87387771b",
+      "workflows/run-skill-v1.0.yaml": "bdb30294b9b008df621c994acd613aed127f8b057737db186e854c8f355c5702",
       "workflows/save-contracts-v1.0.yaml": "3dc6a2daf00b5e06c3bf3e93c8f6ce0b7803ee456bbeb18d9b7c7bb59fc2a04a",
       "workflows/standard-design-v1.0.yaml": "045eaf0ed2d1e7f7136e37601e390b795b198cd77ac3a4335a396c8f09045f42"
     },
