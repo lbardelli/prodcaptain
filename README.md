@@ -25,7 +25,22 @@ flowchart LR
 
 By default, nothing is merged without you. If a rule can't be met, the run stops and tells you why. [The methodology](docs/wiki/The-Methodology.md)
 
+## Start from where you are
+
+- **A new idea.** ProdCaptain interviews you about the idea, helps you write the brief, journeys and architecture, and publishes your first backlog. [Start a new project](docs/wiki/Start-a-New-Project.md)
+- **A project already under way.** It studies your code, issues and releases, shows you what it found, and asks about the intent that code can't show. You finish with approved contracts and one thing to work on next. [Onboard an existing project](docs/wiki/Onboard-an-Existing-Project.md)
+
 ## Highlights
+
+### The user journey comes first
+
+<!-- video: journeys -->
+
+**For designers as much as developers.** You describe what people want to do, step by step, and what can go wrong. No code needed.
+
+The journey builder asks one question at a time, suggests answers, and draws the journey as you go. It is told never to invent a user, a goal or a step for you.
+
+The approved journey then decides how the product behaves. Issues cite its steps, and an agent must stop if the work contradicts a step its issue cites. [Why you write the journeys](docs/wiki/Why-You-Write-the-Journeys.md) · [Use the journey builder](docs/wiki/Use-the-Journey-Builder.md)
 
 ### Security from scratch
 
@@ -98,7 +113,7 @@ You need a Mac with Apple silicon, git, the GitHub CLI, a Claude subscription an
 
 1. [Install the signed release](docs/wiki/Install-and-Update.md).
 2. Run `prodcaptain doctor` to [check your setup](docs/wiki/Check-Your-Setup.md).
-3. [Start a new project](docs/wiki/Start-a-New-Project.md) or [bring an existing one](docs/wiki/Onboard-an-Existing-Project.md).
+3. [Start a new project or bring an existing one](docs/wiki/New-or-Existing-Project.md).
 
 To work on ProdCaptain itself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
