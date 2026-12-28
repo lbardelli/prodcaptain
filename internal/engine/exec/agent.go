@@ -868,11 +868,15 @@ func buildStepInvocationAsking(
 	// An edit role writes a handoff, which its prompt tells it to check with
 	// `prodcaptain handoff validate` before it ends (#175): prompt.compose names
 	// the command from the same executable, and fails the run before this
-	// when there is none. A read-only role answers instead, and runs no
-	// command.
+	// when there is none. An edit role that writes a plan checks it with
+	// `prodcaptain plan check` before the operator accepts it (#260), as
+	// design.plan_input's arguments say; the command only reads. A read-only
+	// role answers instead, and runs no command.
 	if step.ReadOnly == nil {
 		if executable, err := ProdCaptainExecutable(); err == nil {
-			input.RunnerCommands = append(input.RunnerCommands, agentcli.RunnerCommand{Kind: agentcli.RunnerCommandHandoffValidate, Executable: executable})
+			input.RunnerCommands = append(input.RunnerCommands,
+				agentcli.RunnerCommand{Kind: agentcli.RunnerCommandHandoffValidate, Executable: executable},
+				agentcli.RunnerCommand{Kind: agentcli.RunnerCommandPlanCheck, Executable: executable})
 		}
 	}
 	args, err = agentcli.BuildInvocationArgs(adapter, &input)

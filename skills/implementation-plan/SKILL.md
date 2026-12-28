@@ -24,6 +24,7 @@ When a `FACTORY CONTRACT` block is present, it runs as an interactive step of a 
 - Take the feature brief, the approved manifest, the contract-doc update's summary, the research and, on the architecture path, the architecture document from the contract block and its input manifest.
 - Work with the operator in the session, as the steps say, and ask them what is open.
 - Write the plan at the path the arguments name, and no other file, with the `contract_manifest: <path>@<sha256>` the arguments give in its frontmatter.
+- Before you ask the operator to accept the plan, and again after each revision, check it with the `prodcaptain plan check` command the arguments give, exactly as they give it. Fix each line it names, as its next action says, and run it again until it passes: after the step, ProdCaptain checks the plan the same way, and fails the run on a line it refuses.
 - When the arguments name a review of the plan, revise the plan to resolve every Blocker it lists, and keep the frontmatter. Resolve each with the smallest change the contract documents need: correct or remove the step at fault before you add a procedure, and add none that no contract document or Blocker asks for. A fresh reviewer then reviews the new revision, with that review.
 - Run no `git` or `gh` writes. ProdCaptain reviews the plan and, once the review passes, publishes its issues with no pause.
 - Write the handoff the contract block names, per the handoff schema the contract block shows, with every key it requires, and check it as the block says: `done`, with `reason` null, the plan's path in the `summary` and the `guide_disposition`; or `blocked` with the `reason` when the plan can't be written.
@@ -61,7 +62,7 @@ An item the operator deferred from this release, which the product brief's `### 
 - Keep routine guide edits outside the contract documents: the guide is never a `context.docs[]` role, since a role's revision is bound by approval.
 - For a multi-repository product, decide which repository owns the guide and how each affected delivery includes its update.
 
-**Production criteria.** Read the `architecture` role document's `## Production requirements` section, the `brief` role's Constraints and Success measures, and the `## Security` `SEC-<n>` requirements. Every requirement that applies to a phase's increment goes in that phase's success criteria, with its threshold, verification method (the test, check, drill or manual step that shows it is met), owner and timing (when the verification runs: PR checks, the phase's end, or before release). Each criterion starts with its own number in bold, `**P<n> (<name>).**`, unique across the plan: the issues cite it by that number, and ProdCaptain refuses a plan with an unnumbered or repeated one before its review, naming the lines. A phase none applies to says so, with the reason (`None apply — <reason>`), and its issues then say `No production criterion applies: <reason>`. An applicable requirement with no threshold or verification method (`Open: …`) is an open question: stop and ask (see No Open Questions in Final Plan).
+**Production criteria.** Read the `architecture` role document's `## Production requirements` section, the `brief` role's Constraints and Success measures, and the `## Security` `SEC-<n>` requirements. Every requirement that applies to a phase's increment goes in that phase's success criteria, with its threshold, verification method (the test, check, drill or manual step that shows it is met), owner and timing (when the verification runs: PR checks, the phase's end, or before release). Each criterion starts with its own number in bold, `**P<n> (<name>).**`, unique across the plan: the issues cite it by that number, and ProdCaptain refuses a plan with an unnumbered or repeated one before its review, naming the lines. A phase none applies to says so, with the reason (`None apply — <reason>`), and its issues then say `No production criterion applies: <reason>`. A requirement that doesn't apply to a phase that has criteria stays visible in the same section, as its own line in the form `Not applicable — <requirement>: <reason>`: it is no criterion, so it has no `**P<n>`, threshold or verification, and no issue carries it. Every other list item of the section, a bullet that names a requirement without that form included, is read as a criterion and refused without its `**P<n>`. An applicable requirement with no threshold or verification method (`Open: …`) is an open question: stop and ask (see No Open Questions in Final Plan).
 
 **Usability acceptance.** Each increment has an end-to-end usability acceptance check: the affected user journeys (`path#section — step`), the representative user roles and their starting conditions, the observable outcomes, and the setup and tasks a representative user completes with the guide, without developer help.
 
@@ -312,6 +313,7 @@ contract_manifest: [<manifest path>@<sha256>, or none]
 
 #### Production criteria:
 - [ ] **P<n> (<name>).** [Requirement, from `<architecture path>#production-requirements` or `SEC-<n>`]. Threshold: [value]. Verification: [test, check, drill or manual step]. Owner: [role]. Timing: [PR checks / end of this phase / before release].
+- Not applicable — [requirement, from `<architecture path>#production-requirements` or `SEC-<n>`]: [reason it doesn't apply to this increment]
 [or: None apply — reason]
 
 #### Usability acceptance:
@@ -364,6 +366,7 @@ contract_manifest: [<manifest path>@<sha256>, or none]
 1. **Check the saved plan**:
    - Confirm the file exists in `<plans_dir>` and contains no placeholders
    - Confirm it has the `## User guide` section, and that every phase that is an increment has its production criteria and usability acceptance (see Delivery requirements)
+   - Check its production criteria with `prodcaptain plan check <plan path>`, when `prodcaptain` is installed, and fix each line it names before you present the plan; without it, confirm by reading that every line of each Production criteria section is a `**P<n> (<name>).**` criterion, a `Not applicable — <requirement>: <reason>` line or `None apply — <reason>`
 
 2. **Present the draft plan location**:
    ```

@@ -135,7 +135,7 @@ Then produce a review with these sections:
 - Assumptions in the plan that match the codebase
 - Assumptions that don’t match (explain and suggest correction)
 - Contract fit: manifest currency (or "no manifest"), each journey step and the phase that covers it, architecture and ADR fit, missing roles
-- Delivery requirements: the release scope (the scope its entry point gives; each in-scope requirement and the phase that builds it, or the operator's deferral that keeps it out; no phase that builds an item deferred from this release); the user guide's repository, path and creating phase (or adoption); per increment, its production criteria and usability acceptance check; technology set fit. Each production criterion starts with its own `**P<n> (<name>).**`, unique across the plan, and a phase none applies to says `None apply — <reason>`: an unnumbered or repeated number is a Blocker, as publication can't cite it
+- Delivery requirements: the release scope (the scope its entry point gives; each in-scope requirement and the phase that builds it, or the operator's deferral that keeps it out; no phase that builds an item deferred from this release); the user guide's repository, path and creating phase (or adoption); per increment, its production criteria and usability acceptance check; technology set fit. Each production criterion starts with its own `**P<n> (<name>).**`, unique across the plan, a phase none applies to says `None apply — <reason>`, and a requirement that doesn't apply to a phase with criteria is its own `Not applicable — <requirement>: <reason>` line: an unnumbered or repeated number is a Blocker, as publication can't cite it
 
 ### 4) Review comments (actionable)
 

@@ -143,11 +143,26 @@ var (
 	leadingID = regexp.MustCompile(`^\*\*(P[0-9]+)\b`)
 	// noneApply is a phase's "None apply", with its reason.
 	noneApply = regexp.MustCompile(`(?i)^\[?none apply\b`)
+	// notApplicable is a production requirement that doesn't apply to the
+	// phase's increment, listed with its reason (#260): no criterion.
+	notApplicable = regexp.MustCompile(`(?i)^not applicable\b(.*)$`)
 )
 
 // NumberedCriterion is the form of a plan's production criterion (#184),
 // which plan-to-issues copies into the items.
 const NumberedCriterion = "**P<n> (<name>).** Threshold: … Verification: … Owner: … Timing: …"
+
+// NotApplicableRequirement is the form of a production requirement that
+// doesn't apply to a phase's increment, in its Production criteria section
+// (#260): no criterion, so it has no **P<n>, and no item carries it.
+const NotApplicableRequirement = "Not applicable — <requirement>: <reason>"
+
+// CriteriaFix is the next action for the CriteriaProblems of the plan at
+// path.
+func CriteriaFix(path string) string {
+	return "number each production criterion of " + path + " as " + NumberedCriterion +
+		", unique across the plan, and write each production requirement that doesn't apply as " + NotApplicableRequirement
+}
 
 // validate is publish.validate (J7.1; ports OldFactory publish.go:633-841): it reads
 // the drafter's drafts, and writes the publication record, with each item's
@@ -617,7 +632,9 @@ func productionCriteria(plan string) (ids map[string]bool, has bool) {
 // "Production criteria" that don't start with their own **P<n>, unique across
 // the plan (#184), each with its line: plan-to-issues copies a criterion with
 // its P-number, and publish.validate refuses one that names no P-number of
-// the plan. A phase's "None apply", with its reason, has none.
+// the plan. A phase's "None apply", with its reason, has none, and nor has a
+// requirement listed as "Not applicable", which must give the requirement
+// and its reason (#260).
 func CriteriaProblems(plan string) []string {
 	var problems []string
 	first := map[string]int{}
@@ -635,6 +652,12 @@ func CriteriaProblems(plan string) []string {
 		case in && criterionHead.MatchString(line):
 			text := strings.TrimSpace(listItemPrefix.ReplaceAllString(line, ""))
 			if noneApply.MatchString(text) {
+				continue
+			}
+			if na := notApplicable.FindStringSubmatch(text); na != nil {
+				if strings.TrimFunc(na[1], func(r rune) bool { return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) }) == "" {
+					problems = append(problems, fmt.Sprintf("line %d: %q names no requirement and reason: write %s", n, cut(text, 60), NotApplicableRequirement))
+				}
 				continue
 			}
 			m := leadingID.FindStringSubmatch(text)
