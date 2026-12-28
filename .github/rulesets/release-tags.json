@@ -1,0 +1,12 @@
+{
+  "name": "release tags: never moved or deleted",
+  "target": "tag",
+  "enforcement": "active",
+  "bypass_actors": [],
+  "conditions": {"ref_name": {"include": ["refs/tags/v*"], "exclude": ["refs/tags/v*-test.*"]}},
+  "rules": [
+    {"type": "deletion"},
+    {"type": "update"},
+    {"type": "non_fast_forward"}
+  ]
+}

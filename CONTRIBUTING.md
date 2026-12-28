@@ -36,7 +36,7 @@ go run ./cmd/prodcaptain secret-scan            # the secret scan, with nothing 
 
 `npm --prefix vscode test` builds `prodcaptain` from the checkout and downloads VS Code 1.100.0 into `vscode/.vscode-test/` the first time.
 
-These are the project's required checks. Each pull request must pass them, and the secret scan, on its head. There is no hosted CI ([ADR-010](docs/adr/ADR-010-local-release-and-ssh-signing.md)).
+These are the project's required checks. Each pull request must pass them, and the secret scan, on its head. GitHub Actions runs them on each pull request too, except the leak check, which only the maintainer can run ([ADR-026](docs/adr/ADR-026-hosted-ci-and-protected-refs.md)). Its result is the check `CI result`. The first time you contribute, the maintainer approves the run before it starts.
 
 - **The dependency allowlist.** `TestDependencyAllowlist` keeps the binary, the tests and `go.mod` to the modules listed in [architecture, Repository and package layout](docs/architecture.md#repository-and-package-layout). `govulncheck` and `deadcode` are pinned as `go tool`s in `go.mod`, and stay out of the binary.
 - **The leak check.** It searches `skills workflows schemas cmd internal tools vscode testdata`, ignoring case, for terms that name a real project ([ADR-012](docs/adr/ADR-012-leak-check-product-vocabulary.md)). The terms come from every profile in `$PRODCAPTAIN_HOME/projects/` (default `~/.prodcaptain`) and `~/.factory/projects/`, and from a `leak-terms.txt` in either folder. ProdCaptain's own name is left out, and the report says so. The check passes only after a scan with at least one term.

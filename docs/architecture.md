@@ -1017,7 +1017,7 @@ prodcaptain/
 ├── tools/release/          release tool (not shipped)
 ├── release/allowed_signers public half of the release key (also embedded)
 ├── docs/                   brief, journeys, architecture, adr/, plans/, research/, user-guide.md
-└── .github/dependabot.yml  gomod + npm alerts and updates; no Actions workflows
+└── .github/                dependabot.yml, workflows/ (CI, release verification), rulesets/ and protect.sh (repository settings)
 ```
 
 **Dependency allowlist.** A test checks three module graphs separately:
@@ -1032,9 +1032,9 @@ No tool module may appear in the binary graph or the test graph.
 
 ## Checks
 
-There is no hosted CI ([ADR-010](adr/ADR-010-local-release-and-ssh-signing.md)).
+ProdCaptain's checks run twice: on the operator's Mac, and in hosted CI on each pull request ([ADR-026](adr/ADR-026-hosted-ci-and-protected-refs.md)).
 
-- **Where checks run.** ProdCaptain's own checks are factory-run certification checks, run on the operator's Mac in the sandbox, like any project's.
+- **Where the certification checks run.** ProdCaptain's own checks are factory-run certification checks, run on the operator's Mac in the sandbox, like any project's.
 - **The profile.** While OldFactory builds ProdCaptain, the checks belong to the OldFactory-format profile `~/.factory/projects/prodcaptain.json` (D9). After the switchover, they belong to a ProdCaptain profile for ProdCaptain, which the leak check allows ([ADR-012](adr/ADR-012-leak-check-product-vocabulary.md)).
 
 | Check ID | Command | Network |
@@ -1047,17 +1047,18 @@ There is no hosted CI ([ADR-010](adr/ADR-010-local-release-and-ssh-signing.md)).
 | `vscode-test` | typecheck; the command-table test; the webview tests against recorded JSON envelope and `watch` fixtures; `@vscode/test-cli` against a real `prodcaptain` binary | yes, while `@vscode/test-electron` downloads VS Code into the check home |
 | `secret-scan` | the reserved secret scan | no |
 
+- **Hosted CI.** `.github/workflows/ci.yml` runs `go-vet`, `go-test`, the secret scan, `vscode-test` and `govulncheck`, and checks the workflows themselves. The Go and extension jobs run on macOS arm64. It has no secret and a read-only token. The leak check stays on the Mac, because its terms name private projects.
 - **Readiness.** The readiness comment lists these results for the PR's head tree, and the operator merges only at readiness.
 - **The tag.** The release tool runs the full set again on the tagged commit.
 - **Repository settings** (one-time, in the user guide):
   - Dependabot alerts on, and `.github/dependabot.yml` for `gomod` and for `npm` in `/vscode`, with grouped updates;
-  - no workflow files;
+  - the rulesets in `.github/rulesets/` and immutable releases, applied by `.github/protect.sh`;
   - Actions' default `GITHUB_TOKEN` permission set to read-only;
   - in git, `gpg.format=ssh`, `user.signingkey=~/.ssh/prodcaptain_release.pub` and `gpg.ssh.allowedSignersFile=release/allowed_signers`.
 
 ## Release, signing and acceptance
 
-See [ADR-010](adr/ADR-010-local-release-and-ssh-signing.md). Everything runs on the operator's Mac, at no cost.
+See [ADR-010](adr/ADR-010-local-release-and-ssh-signing.md). Building, acceptance, signing and publishing all run on the operator's Mac, at no cost. No release key or publishing right is in hosted CI. After a release is published, `.github/workflows/verify-release.yml` checks it from outside that Mac, and checks the latest one again every week ([ADR-026](adr/ADR-026-hosted-ci-and-protected-refs.md)).
 
 **The signing key.** One dedicated ed25519 SSH key with a passphrase, `~/.ssh/prodcaptain_release`, signs two things:
 
@@ -1066,13 +1067,13 @@ See [ADR-010](adr/ADR-010-local-release-and-ssh-signing.md). Everything runs on 
 
 Its public half is committed in `release/allowed_signers` and embedded in the binary. To rotate the key, a release signed by the old key adds the new key to `allowed_signers`.
 
-**A signed tag.** GitHub Free can't restrict who creates tags on a private repository, so the release tool builds only a tag that meets three conditions:
+**A signed tag.** The signature, not GitHub, decides what is released. The release tool builds only a tag that meets three conditions:
 
 - its signature verifies against `allowed_signers`;
 - it is at `origin/main`;
 - the tree is clean.
 
-`deliver.push` never pushes tags.
+`deliver.push` never pushes tags. Once pushed, a `vX.Y.Z` tag can't be moved or deleted (a ruleset), and a published release's files can't be changed (immutable releases), so the operator pushes the tag only after acceptance.
 
 **No Apple notarization.** The Go linker signs every darwin/arm64 binary ad hoc. Gatekeeper checks only files with the quarantine flag, and `gh` doesn't set it.
 

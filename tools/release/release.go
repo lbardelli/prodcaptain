@@ -162,7 +162,7 @@ func (t *Tool) Build(ctx context.Context, name string) error {
 		return err
 	}
 	if onMain != commit {
-		return refuse(fmt.Sprintf("release only what is on %s: delete the tag (git tag -d %[2]s, and git push origin :refs/tags/%[2]s if you pushed it), then tag origin/%[1]s's commit", baseBranch, tag.Name),
+		return refuse(fmt.Sprintf("release only what is on %s: delete the tag (git tag -d %[2]s), then tag origin/%[1]s's commit; if you pushed it, tag a new version instead, because a pushed release tag never moves", baseBranch, tag.Name),
 			"the tag %s is at %s, and origin/%s is at %s", tag.Name, short(commit), baseBranch, short(onMain))
 	}
 	if err := t.atTagAndClean(ctx, tag.Name, commit); err != nil {
@@ -268,7 +268,7 @@ func (t *Tool) Publish(ctx context.Context, name string) error {
 	case remote == "":
 		return refuse("git push origin "+tag.Name, "the tag %s is not on origin", tag.Name)
 	case remote != commit:
-		return refuse(fmt.Sprintf("make the tag one commit everywhere: git fetch --force origin tag %[1]s takes origin's, or git push --force origin %[1]s sends yours; then run build again", tag.Name),
+		return refuse(fmt.Sprintf("take origin's tag, because a pushed release tag never moves: git fetch --force origin tag %[1]s; then run build again, or tag a new version for the commit you have here", tag.Name),
 			"the tag %s is at %s here and at %s on origin", tag.Name, short(commit), short(remote))
 	}
 	dist := t.dist(tag.Name)
@@ -335,7 +335,7 @@ func (t *Tool) Publish(ctx context.Context, name string) error {
 // trusted.
 func (t *Tool) signedTag(ctx context.Context, tag string) (string, error) {
 	ref := "refs/tags/" + tag
-	tagAgain := fmt.Sprintf("tag with the release key: git tag -d %[1]s, then git tag -s %[1]s -m %[1]s (and git push --force origin %[1]s if you pushed it)", tag)
+	tagAgain := fmt.Sprintf("tag with the release key: git tag -d %[1]s, then git tag -s %[1]s -m %[1]s (if you pushed it, tag a new version instead, because a pushed release tag never moves)", tag)
 	kind, err := t.git(ctx, "cat-file", "-t", ref)
 	if err != nil {
 		return "", refuse(fmt.Sprintf("git tag -s %[1]s -m %[1]s, then git push origin %[1]s", tag), "there is no tag %s", tag)

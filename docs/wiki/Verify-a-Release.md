@@ -21,6 +21,8 @@ The signature covers the checksums, and the checksums cover the program. The VS 
 
 ## Why check at all
 
+GitHub also checks each release after it is published, and the latest one every week, with the repository's **Verify release** workflow. That is a second check, not a replacement for yours.
+
 Anyone who can publish in the repository, or change a download on its way, could replace the program. The signature shows that it was made with the release key. It doesn't show that the program is free of defects.
 
 ## The first install
