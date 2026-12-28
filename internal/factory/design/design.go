@@ -581,7 +581,8 @@ func (r *run) planInput() (steps.Result, error) {
 // plan is design.plan, after the plan step of a turn: the plan must exist
 // and cite the approved manifest in its frontmatter. It records the plan's
 // sha256 as the revision the turn's review reviews. Captures: inputs, the
-// reviewer's, and plan_sha256.
+// reviewer's, with the last review from the second turn on, whose Blockers
+// it checks (#252), and plan_sha256.
 func (r *run) plan() (steps.Result, error) {
 	s, err := r.state()
 	if err != nil {
@@ -618,6 +619,9 @@ func (r *run) plan() (steps.Result, error) {
 		return steps.Result{}, err
 	}
 	inputs := []string{s.Plan, s.Manifest, s.Brief, s.Contracts}
+	if turn > 0 && r.exists(s.Review) {
+		inputs = append(inputs, s.Review)
+	}
 	captures := map[string]string{"inputs": strings.Join(inputs, ","), "plan_sha256": sum}
 	return steps.Result{Outcome: steps.OK(), Captures: captures, Output: captures}, nil
 }

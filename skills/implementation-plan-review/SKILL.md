@@ -20,6 +20,7 @@ When a `FACTORY CONTRACT` block is present, it runs as the read-only reviewer of
 
 - Take the plan, the approved manifest, the feature brief and the contract-doc update's summary from the contract block and its input manifest. Read GitHub only through files in the input manifest.
 - Review as the Workflow says, and decide the verdict by its rule: `blocked` when the review has any Blocker, `pass` otherwise.
+- From the second review of a plan on, the input manifest has the previous review, of an earlier revision: check it as step 7 says.
 - Output only one JSON object that conforms to `schemas/plan-review.json`: `verdict`, `blockers[]` (each Blocker on one line, and none when the verdict is `pass`) and `review`, the review in the Required output format without its frontmatter. No prose around it, no code fences.
 - ProdCaptain writes the review file, with the frontmatter `plan_sha256` (the revision you reviewed, which the contract block names) and your `verdict`. Write no files, and run no `git` or `gh` writes.
 
@@ -31,6 +32,7 @@ When a `FACTORY CONTRACT` block is present, it runs as the read-only reviewer of
 Contract inputs, read too:
 - the `context.docs[]` entries with role `brief`, `user_journey`, `customer_journey`, `architecture` and `system_design`, and the ADRs under `adr_dir`. In factory mode they arrive in the contract block. Report a missing role in §3; never invent it. Step 6 reads the `brief` and `architecture` roles: for a missing one, §3 names the role and the step 6 check it leaves unchecked, except the technology check, which treats a missing `architecture` document as an empty set.
 - when the plan frontmatter has `contract_manifest: <path>@<sha256>`, that manifest and the feature brief it lists.
+- the previous review of this plan, when there is one: in factory mode, the one in the input manifest; otherwise, the plan's `<name>.review.md` beside it.
 
 For a GitHub issue, fetch it into a temporary file (requires `gh` auth and network access; otherwise ask for a local issue description file):
 
@@ -85,7 +87,21 @@ rg -n "integration" <tests-dir> -S
    - **No threshold or verification method.** An applicable production requirement with no threshold or no verification method, in the plan or in the contract documents it comes from (`Open: …` counts as none). `Not applicable: <reason>` is not a gap.
    - **Technology outside the set.** Any step that uses a technology outside the architecture's `## Technology set`, or a member for components it does not own there; without that section, the set is what the `architecture` document explicitly adopts, as `feature-intake` reads it; without an `architecture` document, the set is empty, so any technology a step uses is outside it. Cite `<architecture path>#technology-set`. Ordinary libraries within an approved language are not members; leave them to normal review and the security baseline. Recommend sending the change back through the architecture path (`solution-architecture` and an ADR); a rationale written in the plan is not approval.
 
-7) Produce the review in the required format (next section).
+7) Check the previous review, when there is one. For each Blocker it lists, say in §2 whether this revision resolves it, with the plan's line. One that still meets step 8's bar is a Blocker again. Then review the whole plan as above: a new finding that meets the bar is a Blocker, whichever review finds it. When a finding would undo what the previous review asked for, name one change that satisfies both.
+
+8) Decide each finding's severity. A **Blocker** is one of these, and nothing else is:
+   - a finding that step 5, step 6 or the P-number rule in §3 calls a Blocker;
+   - a step that, followed as written on the path the plan describes, can't be completed, or leaves an in-scope requirement, acceptance criterion or production requirement unmet;
+   - a step that breaks a `SEC-<n>`, exposes a secret or personal data, or loses a user's data or work.
+
+   Each Blocker cites the requirement or contract section it breaks (`path#section`), the plan's line, and what goes wrong when the plan is followed. Without all three, it is `Major` at most. These are `Major` at most too, unless a contract document requires the plan to handle them:
+   - a rare combination of events, such as a failure during the recovery from another failure, or someone else changing the same branch in the middle of a step;
+   - a recovery, check or piece of evidence more detailed than the contract documents ask for;
+   - a detail that whoever implements the phase can settle without changing its scope or a contract document.
+
+   A plan says what each phase delivers and how that is verified. It is not a runbook for every failure. Don't lower a finding that meets the bar to let a plan pass, and don't raise one that doesn't.
+
+9) Produce the review in the required format (next section).
 
 ## Required output format
 
@@ -122,7 +138,7 @@ Then produce a review with these sections:
 
 Provide comments as a list. Each comment must include:
 
-- Severity: `Blocker | Major | Minor | Question | Nit`
+- Severity: `Blocker | Major | Minor | Question | Nit`, by step 8
 - Location: plan section/step + (when relevant) repo file/function/class
 - Problem: what’s wrong / missing
 - Recommendation: concrete change to the plan
