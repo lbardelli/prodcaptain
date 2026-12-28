@@ -2,7 +2,7 @@
 
 This guide builds ProdCaptain by running the Old Factory skills by hand, one after the other, in Claude Code or Codex. It uses no factory workflows (`factory run`).
 
-ProdCaptain is built: Stages 1 to 6 are done, v1.0.0 is published, and Stage 7 is in progress, with the switchover ([#84](https://github.com/lbardelli/prodcaptain/issues/84)), its three closeouts and release readiness left. Until the switchover, ProdCaptain is built as this guide describes; after it, ProdCaptain builds itself. The [README's status](../README.md#status) says what is left. The project started on 2026-12-14 from the [project overview](PROJECT_OVERVIEW.md), with no product code, and section 2 records how it was designed. Each new issue now goes through section 3.
+ProdCaptain is built: Stages 1 to 6 are done, v1.0.0 is published, and Stage 7 is in progress, with the switchover ([#84](https://github.com/lbardelli/prodcaptain/issues/84)), its three closeouts and release readiness left. Until the switchover, ProdCaptain is built as this guide describes; after it, ProdCaptain builds itself. [Contributing, Status](../CONTRIBUTING.md#status) says what is left. The project started on 2026-12-14 from the [project overview](PROJECT_OVERVIEW.md), with no product code, and section 2 records how it was designed. Each new issue now goes through section 3.
 
 **Every step works the same way:**
 
@@ -29,7 +29,7 @@ The skills take what they need from the OldFactory-format profile `~/.factory/pr
 
 - the repository, `lbardelli/prodcaptain`, and the base branch, `main`;
 - the documents in the table below;
-- the six required checks: `deps`, `go-vet`, `go-test`, `govulncheck`, `leak-check` and `vscode-test`. The secret scan runs as well. The checks need the toolchain in [README, Developer setup](../README.md#developer-setup).
+- the six required checks: `deps`, `go-vet`, `go-test`, `govulncheck`, `leak-check` and `vscode-test`. The secret scan runs as well. The checks need the toolchain in [Contributing, Developer setup](../CONTRIBUTING.md#developer-setup).
 
 Before the profile existed, each skill asked for these values, and the design steps of section 2 were answered by hand with the paths below. If the profile is missing, the skills ask again; give the same answers.
 

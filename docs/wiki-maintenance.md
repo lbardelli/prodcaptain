@@ -59,7 +59,7 @@ Afterwards look at Home, the sidebar, a page with a note and one with a diagram.
 Needs its own approval.
 
 1. Recheck every page against the guide of the release.
-2. Replace `user-guide.md` with a short index of the pages. Keep the file, the heading "Installing the VS Code extension from source", which `internal/extension/extension.go` names, "Building and installing from source", which the README links to, and "Repository settings", which `tools/release/release.go` names.
+2. Replace `user-guide.md` with a short index of the pages. Keep the file, the heading "Installing the VS Code extension from source", which `internal/extension/extension.go` names, "Building and installing from source", which `CONTRIBUTING.md` links to, and "Repository settings", which `tools/release/release.go` names.
 3. Move release signing, releasing and acceptance to a maintainers' document, `docs/releasing.md`, and update those references.
 4. Keep only the index in the profile's `context.canonical_docs`, since feature intake reads every listed file in full. Point doc triage to the pages in `context.skill_notes.project-status-doc-triage`.
 5. State in a `context.rules` file that the user guide means the index and its pages.
