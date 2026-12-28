@@ -134,6 +134,12 @@
           ]
         },
         {
+          "id": "runtime",
+          "status": "skipped",
+          "summary": "no project configures a runtime",
+          "problems": []
+        },
+        {
           "id": "cli.newer_release",
           "status": "ok",
           "summary": "no newer release than claude 2.1.332, codex 0.177.4",

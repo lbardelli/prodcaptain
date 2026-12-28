@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -286,7 +287,7 @@ func TestOnboarding(t *testing.T) {
 	want(t, r, string(model.ParkTerminal), "security", "is interactive", "--attach")
 	if p, _ = profile.Load(home, "demo"); p == nil {
 		t.Fatal("no profile demo")
-	} else if list, _ := p.Checks(); !slices.Equal(list, []profile.Check{{ID: "says-fixed", Command: "grep -q fixed a.txt", Required: true, TimeoutS: 90}}) {
+	} else if list, _ := p.Checks(); !reflect.DeepEqual(list, []profile.Check{{ID: "says-fixed", Command: "grep -q fixed a.txt", Required: true, TimeoutS: 90}}) {
 		t.Errorf("the profile has checks %+v; want the test the operator confirmed, and no lint", list)
 	}
 	r = d.attach(t, r)

@@ -995,6 +995,7 @@ prodcaptain/
 │   ├── install/            install-cli
 │   ├── steps/              built-in registry types only; versioned names
 │   ├── factory/            each of these registers its own built-ins: checks/ claim/ contract/ deliver/ design/ fetch/ form/ guard/ handoff/ inception/ intake/ milestone/ onboarding/ prompt/ publish/ review/; these register none: sandbox/ secretscan/ selection/ testaudit/; acceptance/ (Stage 7)
+│   ├── lima/               a project's runtime (ADR-024): its Lima VM, the worktree's copy in the guest, guest commands, the probe, runtime.json and its cleanup
 │   ├── profile/            profiles, user settings, merge and pins, format version and import
 │   ├── schema/             JSON Schema subset validator + per-schema rules
 │   ├── journeys/           journeys draft model, IDs, rendering, graph model

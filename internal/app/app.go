@@ -120,7 +120,9 @@ const usage = `usage:
   prodcaptain account login <provider> <n> [--json]   (runs the CLI's own login for that account; --json answers with the terminal to run it in)
   prodcaptain profile import <oldfactory-profile.json> [--network <id,...>] [--json]
   prodcaptain profile show [<id>] [--json]
-  prodcaptain profile add-check <id> [<profile>] --command=<command> [--timeout=<seconds>] [--optional] [--network] [--for=<run>] [--json]   (adds one check, required unless --optional; with --for, then continues that run if it is blocked because no check is required)
+  prodcaptain profile add-check <id> [<profile>] --command=<command> [--timeout=<seconds>] [--optional] [--network] [--runtime] [--setup=<task,...>] [--artifacts=<path,...>] [--for=<run>] [--json]   (adds one check, required unless --optional; --runtime runs it in the project's VM, after its --setup tasks when the factory certifies it; with --for, then continues that run if it is blocked because no check is required)
+  prodcaptain profile add-task <id> [<profile>] --command=<command> [--timeout=<seconds>] [--runtime] [--service] [--json]   (adds one task, such as a database reset; --runtime runs it in the project's VM, and --service keeps it running until the run stops it)
+  prodcaptain profile runtime lima|none [<profile>] [--network] [--cpus=<n>] [--memory=<GiB>] [--disk=<GiB>] [--json]   (gives the project its own Lima VM, with Docker Engine, for its runtime checks and tasks; --network lets the VM reach the internet; none removes it)
   prodcaptain profile set <key> [--profile=<id>] [--] <value> [--json]   (sets a role field or budget for one project, by default the current checkout's, over your settings; an empty value removes it)
   prodcaptain config get [<key>] [--json]
   prodcaptain config set <key> [--] <value> [--json]   (an empty value removes the setting; after --, the value is taken as given)
@@ -137,7 +139,9 @@ const usage = `usage:
   prodcaptain approve <run> --sha256 <manifest-sha256> [--wait] [--foreground] [--json]   (approves the contracts gate the run waits at, then its driver continues the run)
   prodcaptain answer <run> [--wait] [--foreground] [--json] [--] <answer>   (answers the question the run waits at: {"action": "answer"|"back"|"skip", "text": …}; then its driver continues the run)
   prodcaptain step complete [--json]   (run by the agent of an interactive step)
-  prodcaptain check <id> [--json]   (run by an implementing agent: one check, in the sandbox; not delivery evidence)
+  prodcaptain check <id> [--json]   (run by an implementing agent: one check, which the run's check service runs in the sandbox or the project's VM; not delivery evidence)
+  prodcaptain task <id> [--json]   (run by an implementing agent: one task, such as a database reset, through the run's check service)
+  prodcaptain exec [--json] -- <command>   (run by an implementing agent: one command in the project's VM, through the run's check service)
   prodcaptain handoff validate <path> [--run <run>] [--json]   (run by an agent: checks the handoff it wrote against the run's handoff schema; changes nothing)
   prodcaptain plan check <path> [--json]   (run by an agent: checks the plan's production criteria as the design run does, before the operator accepts it; changes nothing)
   prodcaptain secret-scan [--json]   (exits 0 clean, 1 with secrets found, 2 when the scan fails, 3 with staged changes)
@@ -305,6 +309,10 @@ func (a *app) dispatch(args []string) (any, error) {
 			return a.step(args[1:])
 		case "check":
 			return a.check(args[1:])
+		case "task":
+			return a.task(args[1:])
+		case "exec":
+			return a.execCommand(args[1:])
 		case "handoff":
 			return a.handoffCommand(args[1:])
 		case "plan":

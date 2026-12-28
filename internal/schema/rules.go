@@ -604,10 +604,11 @@ func bfProfile(c *checker, n node) {
 // format left open are closed here.
 func profile1(c *checker, n node) {
 	c.profile(n, profileFormat{
-		keys:      []string{"version", "budgets", "models", "doc_triage_max_items"},
-		checkKeys: []string{"network"},
+		keys:      []string{"version", "budgets", "models", "doc_triage_max_items", "runtime", "tasks"},
+		checkKeys: []string{"network", "runtime", "setup", "artifacts"},
 		roles:     allRoles,
 	})
+	c.projectRuntime(n)
 	if n.at("version").value != 1.0 {
 		c.fail(n.at("version"), "must be 1, the profile format this build reads")
 	}
@@ -651,6 +652,74 @@ func profile1(c *checker, n node) {
 		})
 		opt(github, "docs_label", nonblank)
 		opt(github, "lanes", c.nonblankList)
+	}
+}
+
+// RuntimeKinds are the runtimes a profile may give its project (ADR-024).
+var RuntimeKinds = []string{"lima"}
+
+// taskID is a task's or a check's ID: one word, as it names a record file and
+// is one word on a command line.
+var taskID = full("one word of letters, digits, dots, hyphens and underscores, starting with a letter or digit", `[A-Za-z0-9][A-Za-z0-9._-]*`)
+
+// projectRuntime checks a profile's runtime, its tasks and what its checks
+// say of them (ADR-024): a task or a check marked runtime needs the runtime,
+// a service task runs in it, and a check's setup names the profile's tasks.
+func (c *checker) projectRuntime(n node) {
+	hasRuntime := n.has("runtime")
+	opt(n, "runtime", func(v node) {
+		if !c.only(v, "kind", "network", "cpus", "memory_gib", "disk_gib") {
+			return
+		}
+		c.oneOf(v.at("kind"), RuntimeKinds...)
+		opt(v, "network", c.isBool)
+		for _, key := range []string{"cpus", "memory_gib", "disk_gib"} {
+			opt(v, key, func(size node) { c.integer(size, 1) })
+		}
+	})
+	tasks := map[string]bool{}
+	opt(n, "tasks", func(v node) {
+		c.array(v)
+		for _, task := range v.items() {
+			if !c.only(task, "id", "command", "timeout_s", "runtime", "service") {
+				continue
+			}
+			c.match(taskID, task.at("id"))
+			c.nonblank(task.at("command"))
+			c.integer(task.at("timeout_s"), 1)
+			opt(task, "runtime", c.isBool)
+			opt(task, "service", c.isBool)
+			if task.at("runtime").isTrue() && !hasRuntime {
+				c.fail(task.at("runtime"), "needs the profile's runtime: set one with prodcaptain profile runtime lima")
+			}
+			if task.at("service").isTrue() && !task.at("runtime").isTrue() {
+				c.fail(task.at("service"), "is for a task that runs in the project's runtime: set runtime on it too")
+			}
+			tasks[strings.ToLower(task.at("id").text())] = true
+		}
+		c.distinct(v.items(), "id")
+	})
+	for _, check := range n.at("checks").items() {
+		opt(check, "runtime", c.isBool)
+		if check.at("runtime").isTrue() && !hasRuntime {
+			c.fail(check.at("runtime"), "needs the profile's runtime: set one with prodcaptain profile runtime lima")
+		}
+		opt(check, "setup", func(v node) {
+			c.array(v)
+			for _, id := range v.items() {
+				if !tasks[strings.ToLower(id.text())] {
+					c.fail(id, "must name one of the profile's tasks: add it with prodcaptain profile add-task")
+				}
+			}
+			c.distinct(v.items())
+		})
+		opt(check, "artifacts", func(v node) {
+			c.array(v)
+			for _, path := range v.items() {
+				c.relPath(path)
+			}
+			c.distinct(v.items())
+		})
 	}
 }
 

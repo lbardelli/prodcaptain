@@ -28,7 +28,7 @@ var commands = map[string][]string{
 	"skills":      {"link"},
 	"acceptance":  {"run", "verify"},
 	"account":     {"status", "add", "remove", "login", "order"},
-	"profile":     {"import", "show", "add-check", "set"},
+	"profile":     {"import", "show", "add-check", "add-task", "runtime", "set"},
 	"config":      {"get", "set"},
 	"dismiss":     {"newer-release"},
 	"run":         nil,
@@ -44,13 +44,15 @@ var commands = map[string][]string{
 	"answer":      nil,
 	"step":        {"complete"},
 	"check":       nil,
+	"task":        nil,
+	"exec":        nil,
 	"handoff":     {"validate"},
 	"plan":        {"check"},
 	"secret-scan": nil,
 	"guard":       {"greenfield"},
 	"onboarding":  {"verify-approval", "check-citations"},
 	"audit-tests": {"rank", "merge", "render", "time", "publish"},
-	"internal":    {"drive", "turn-committed", "statusline-record", "watchdog", "ask-hook", "permission-host"},
+	"internal":    {"drive", "turn-committed", "statusline-record", "watchdog", "ask-hook", "permission-host", "socket-probe"},
 }
 
 // checkSubcommand refuses a command whose first argument, --json aside, is

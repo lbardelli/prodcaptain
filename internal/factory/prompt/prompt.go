@@ -240,6 +240,27 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 	if len(b.checks) > 0 && !readOnly {
 		b.checkCommand = CheckCommand(ctx, pin.Provider)
 	}
+	// The tasks, and the project's VM, are reached through the same check
+	// service as the checks (ADR-024).
+	if b.checkCommand != "" {
+		tasks, err := prof.Tasks()
+		if err != nil {
+			return steps.Result{}, err
+		}
+		for _, t := range tasks {
+			b.tasks = append(b.tasks, t.ID)
+		}
+		if len(b.tasks) > 0 {
+			b.taskCommand = runnerCommand(agentcli.RunnerCommandTask)
+		}
+		rt, err := prof.Runtime()
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if rt != nil {
+			b.execCommand = runnerCommand(agentcli.RunnerCommandExec)
+		}
+	}
 	if kind == "handoff" {
 		// The agent is shown the schema itself: schemas/ is a folder of
 		// ProdCaptain's own repository, never of the project's worktree (#175).
@@ -300,17 +321,24 @@ var sandboxUsable = func(ctx context.Context) bool {
 
 // CheckCommand is the command an edit role on provider runs a check with,
 // `prodcaptain check` as the step's check tool grants it, or "" when the role
-// runs none: Codex's sandbox can't hold the seatbelt (architecture, Agents,
-// roles and accounts), and nor can an environment where it doesn't apply.
+// runs none: where the run's driver can't apply the seatbelt. Claude and Codex
+// alike ask the run's check service, which runs the check outside the agent's
+// own sandbox, so the seatbelt never nests inside Codex's (ADR-024).
 func CheckCommand(ctx context.Context, provider string) string {
-	if provider != selection.Claude || !sandboxUsable(ctx) {
+	if (provider != selection.Claude && provider != selection.Codex) || !sandboxUsable(ctx) {
 		return ""
 	}
+	return runnerCommand(agentcli.RunnerCommandCheck)
+}
+
+// runnerCommand is the shell command of the runner command kind, or "" when
+// this binary's path can't be had.
+func runnerCommand(kind agentcli.RunnerCommandKind) string {
 	exe, err := engexec.ProdCaptainExecutable()
 	if err != nil {
 		return ""
 	}
-	return agentcli.RunnerCommand{Kind: agentcli.RunnerCommandCheck, Executable: exe}.ShellCommand()
+	return agentcli.RunnerCommand{Kind: kind, Executable: exe}.ShellCommand()
 }
 
 // HandoffCommand is the command an edit role checks its handoff at rel
@@ -707,6 +735,12 @@ type block struct {
 	// checkCommand is the command the agent runs a check with, before its
 	// ID; "" when it runs none.
 	checkCommand string
+	// tasks are the profile's task IDs, and taskCommand the command the
+	// agent runs one with; execCommand is the one it runs a command in the
+	// project's VM with, "" when the project has no runtime.
+	tasks       []string
+	taskCommand string
+	execCommand string
 	// handoffSchema is what the block says of the handoff schema, when the
 	// output is a handoff; handoffCheck, the command an edit role checks its
 	// handoff with; retry, what was wrong with the handoff this agent step's
@@ -801,9 +835,10 @@ func (b block) String() string {
 	p("- Use the available file-reading tools first. If your adapter exposes a shell")
 	p("  tool instead, use it only for read-only inspection of the named inputs and")
 	p("  files in the current worktree relevant to the task.")
-	// A Claude edit role runs checks with `prodcaptain check`, which its step's
-	// check tool grants, where the check sandbox applies; every other role
-	// runs none, as the sandbox can't nest inside Codex's (OldFactory #240, #243).
+	// An edit role runs checks with `prodcaptain check`, which its step's check
+	// tool grants, where the check sandbox applies: the run's check service
+	// runs them outside the agent's own sandbox, Claude's or Codex's (ADR-024).
+	// A read-only role runs none.
 	switch {
 	case len(b.checks) == 0:
 		p("- Do not use the shell to write files, execute project code, or access the")
@@ -821,6 +856,20 @@ func (b block) String() string {
 		} else {
 			p("  This workflow runs no checks after this step, so say in your output which")
 			p("  checks you ran and their results. The registered check IDs: %s.", strings.Join(b.checks, " "))
+		}
+		if b.taskCommand != "" {
+			p("- Run a registered task, such as a database reset, with exactly")
+			p("  `%s <id>` from the worktree, one ID per command. The task IDs: %s.", b.taskCommand, strings.Join(b.tasks, " "))
+		}
+		if b.execCommand != "" {
+			p("- To build, test or diagnose, run a command in the project's VM with exactly")
+			p("  `%s -- <command>` from the worktree. It sees the worktree's files,", b.execCommand)
+			p("  without git metadata, and the services the run started; and of the")
+			p("  network only what the project's runtime allows.")
+		}
+		if b.taskCommand != "" || b.execCommand != "" {
+			p("  The run's check service runs these too, only during this step: read the")
+			p("  output and the exit status, fix the cause and run them again.")
 		}
 	default:
 		p("- Do not use the shell to write files, execute project code, or access the")

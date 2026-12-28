@@ -142,6 +142,9 @@ func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 			// Before worktree.clean, whose fix may be to start save-contracts,
 			// which needs the sandbox too.
 			add(SandboxCheck)
+			// Lima, for a project with a runtime: a missing tool refuses the
+			// run before any agent starts (J3.1).
+			add(RuntimeCheck)
 			add("worktree.clean")
 		case ClassReadOnly:
 		default:

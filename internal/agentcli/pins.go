@@ -41,6 +41,11 @@ var Pins = map[string]Pin{
 	},
 }
 
+// MinLimaVersion is the oldest Lima a project's runtime runs on (ADR-024):
+// the only version its proof on a real Mac used. ProdCaptain never installs
+// Lima; doctor and preflight offer brew install lima.
+const MinLimaVersion = "2.3.2"
+
 // Providers are the pinned CLIs, in the order install-cli installs them.
 var Providers = []string{"claude", "codex"}
 
