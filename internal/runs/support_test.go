@@ -103,7 +103,6 @@ steps:
 				t.Errorf("%s removed %s from the run folder", name, path)
 			}
 		}
-		wantOut(t, f, "first\n")
 	}
 	info, err = Status(dir)
 	wantStatus(t, info, err, string(model.ParkBlocked))

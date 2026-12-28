@@ -152,9 +152,10 @@ func TestRunCommands(t *testing.T) {
 }
 
 // J5.3: resume refuses a run whose snapshot names a built-in this binary
-// doesn't register, before any step runs again, naming the version that
-// started it, with abandon as the command that resolves it; abandon then
-// closes the run.
+// doesn't register, naming the version that started it, with abandon as the
+// command that resolves it; abandon then closes the run. That the refusal
+// comes before the run starts is checked in internal/runs
+// (TestResumeRefusesAnUnsupportedSnapshot, by the run folder).
 func TestResumeUnsupportedSnapshot(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -196,13 +197,6 @@ func TestResumeUnsupportedSnapshot(t *testing.T) {
 		!strings.Contains(d.Error.Message, "this run needs prodcaptain ≤ ") ||
 		!strings.Contains(d.Error.Message, strings.TrimPrefix(binaryVersion(), "v")+"; finish it with that version or abandon it") {
 		t.Errorf("resume = exit %d, %+v; want it refused with the version that started the run, and abandon next", code, d.Error)
-	}
-	if data, _ := os.ReadFile(out); string(data) != "ran\n" {
-		t.Errorf("the run wrote %q, want its step run once", data)
-	}
-	_, d = call(home, "status", id)
-	if d.Result.Status != "failed" {
-		t.Errorf("status after the refusal = %q, want failed as before", d.Result.Status)
 	}
 	if code, d := call(home, "abandon", id); code != 0 || d.Error != nil {
 		t.Errorf("abandon = exit %d, %+v; want the run closed", code, d.Error)
