@@ -97,11 +97,11 @@
       "changes": []
     },
     "snapshot": {
-      "workflows/README.md": "5c6a870badf758686986e87e1d52f29a8721fe4d7ad3bbe5f95c28ce802d151e",
+      "workflows/README.md": "6f5f5c89a28816f660be76fd2c469cbd8404b4add2bf995075ac2141058797da",
       "workflows/approve-contracts-v1.0.yaml": "85887d3441b149a94a74d7d9718d708dc84d47101980bf4bb86bf76bcda8f7f4",
       "workflows/architecture-design-v1.0.yaml": "5ba9165c909e7f84f11dc8c88b7f5573d43426eb297ae5739c6357cd499824ad",
       "workflows/audit-tests-v1.0.yaml": "1c8f682517127afcd00199f96b106962a0f6965676d81d55ebe2ea0996a18deb",
-      "workflows/deliver-milestone-v1.0.yaml": "df6f5628f276a43bb9fd163dd2550dcc32a003c7dd2e73cb8103316699d8a52a",
+      "workflows/deliver-milestone-v1.0.yaml": "71c9750c807d9165ba0f58b48a83efa34e33645a81c3562db9e1890b53d50fe4",
       "workflows/develop-issue-v1.0.yaml": "e60137ac5f70f3fde0e59ba72573f00c66efed8833cf6bacbc7a21a869f876be",
       "workflows/doc-triage-v1.0.yaml": "0b5c461d24f7131e0e5015aafdcfdae9495b1973986a1e4b6738cf457d46b5d5",
       "workflows/feature-intake-v1.0.yaml": "324140520ce0d5fc1a30b5fdb13246a5fdab89f461832968f7f318795df2c3fa",

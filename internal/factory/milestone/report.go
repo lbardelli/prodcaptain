@@ -37,7 +37,8 @@ var ReportResults = []string{"ready", "contract_approval", "unclear", "hidden_de
 
 // Report is ReportFile: for each open issue of the milestone, what the
 // report step found, or, with Warning, why the report is missing or partial.
-// It is only a warning: nothing reads it to decide anything.
+// Only the round reads it (milestone.round, J3b.8): its contract_approval and
+// unclear issues make the round.
 type Report struct {
 	V         int           `json:"v"`
 	At        string        `json:"at"`

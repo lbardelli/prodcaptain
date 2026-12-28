@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/rogpeppe/go-internal/lockedfile"
 
@@ -50,6 +51,20 @@ func (p *Profile) GitHub() (repo, baseBranch string, err error) {
 		return "", "", fmt.Errorf("profile %s: %w", p.Path, err)
 	}
 	return shape.GitHub.Repo, shape.GitHub.BaseBranch, nil
+}
+
+// AgentTimeout is timeouts.agent_s: how long one agent process may run. It
+// is 0 when the profile doesn't set it.
+func (p *Profile) AgentTimeout() (time.Duration, error) {
+	var shape struct {
+		Timeouts struct {
+			AgentS int `json:"agent_s"`
+		} `json:"timeouts"`
+	}
+	if err := json.Unmarshal(p.Doc, &shape); err != nil {
+		return 0, fmt.Errorf("profile %s: %w", p.Path, err)
+	}
+	return time.Duration(shape.Timeouts.AgentS) * time.Second, nil
 }
 
 func projectsDir(home string) string { return filepath.Join(home, "projects") }

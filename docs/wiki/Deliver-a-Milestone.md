@@ -42,7 +42,8 @@ flowchart TD
   failed["Run fails with<br/>a next action"]
   done["Run completes<br/>with a report"]
 
-  report --> pick
+  round["Round: you approve the<br/>contract changes, merged first"]
+  report --> round --> pick
   pick -->|"no"| done
   pick -->|"yes"| child --> result
   result -->|"usage limit"| wait --> child
@@ -59,7 +60,7 @@ flowchart TD
   classDef you fill:#FFB224,stroke:#E0A62E,color:#1A1200
   classDef calm fill:#E1ECFF,stroke:#7FA6EA,color:#0C1B33
   classDef stop fill:#A81E26,stroke:#A81E26,color:#FFFFFF
-  class approval,open you
+  class round,approval,open you
   class report,child,wait,merged,done work
   class aside,failed stop
   class pick,result,three,auto,contract calm
@@ -74,7 +75,19 @@ An issue is **eligible** when it is open and:
 - it has no open pull request from an earlier run;
 - its Project Status is in `ready_statuses`, if you set that.
 
-The report at the start warns about issues that look unclear or will need an approval. It never stops the run.
+The report at the start says which issues look unclear or will need a contract approval.
+
+## The round: approve the contract changes first
+
+When the report names an issue the run may deliver that needs a contract change, or is unclear, the run asks you about them **before the first issue starts**. This is the one moment it needs you.
+
+- A `designer` agent drafts the changes and asks one question per user journey: "This is the new journey. Do you approve it?" It shows the journey as it will be, what changes in it, the issues that need it, and the exact text of each change to the brief, the architecture and the ADRs. Answer **Approve**, or ask for a change.
+- In VS Code the questions show on the Run screen. At the command line, `prodcaptain resume <run> --attach` asks them in a terminal.
+- Then the contracts gate opens on every changed document: **Approve**, or `prodcaptain approve`.
+- The run merges one pull request with all the approved changes, whatever `auto_merge` says, and only then starts the first issue. There is no way to skip the round. Stopping and resuming never asks again for what you approved.
+- Text only the work can write, such as an ADR's results, is approved as a part marked to be filled in later. With `auto_merge=true`, the pull request that fills in only that part is merged without asking you again.
+
+With no such issue, there is no round, and the run starts at once.
 
 ## Merging: your choice
 
@@ -88,7 +101,7 @@ The report at the start warns about issues that look unclear or will need an app
 > [!WARNING]
 > With `auto_merge=true`, code reaches your base branch that no person has read. Use it only when your checks are strong, a mistake is easy to revert, and merging doesn't deploy to users.
 
-**A pull request that changes a contract document is never merged automatically.** It changes the rules, and only you can agree to that. Use **Approve and merge** on it: [Merge a Pull Request](Merge-a-Pull-Request.md).
+**A pull request that changes a contract document is never merged automatically,** unless it only fills in a part the round marked to be filled in later. Any other change to the rules, such as one a review finding asks for, needs you. Use **Approve and merge** on it: [Merge a Pull Request](Merge-a-Pull-Request.md).
 
 ## In the morning
 
@@ -101,6 +114,8 @@ Open the run's **Output**, or `prodcaptain status <run>`. For each issue you see
 | **Set aside** | Read the reason, fix the cause, then `prodcaptain rerun <child run>` |
 | **Waits**, with a reason | Usually blocked by another issue. It becomes eligible after that one merges |
 | **Merged** | Read it anyway |
+
+When the round merged a contract change for an issue the run didn't deliver, the Output warns: the contracts describe something that isn't built yet. Deliver that issue next.
 
 Merge or close the open pull requests before starting the milestone again. An issue with an open one is skipped.
 

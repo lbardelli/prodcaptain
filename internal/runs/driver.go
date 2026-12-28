@@ -46,6 +46,20 @@ func allowsAPIBilling(dir, project string) (bool, error) {
 	return selection.AllowsAPIBilling(p)
 }
 
+// agentTimeout is the timeouts.agent_s of the profile of the run in dir, as
+// it is now, so a resume takes a limit raised since. It is 0, the default,
+// when the profile doesn't set it or the project has none.
+func agentTimeout(dir, project string) (time.Duration, error) {
+	p, err := profile.Load(filepath.Dir(filepath.Dir(filepath.Dir(dir))), project)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return p.AgentTimeout()
+}
+
 // ErrClosed refuses to drive or resume an abandoned run.
 var ErrClosed = errors.New("the run was abandoned")
 
@@ -184,6 +198,10 @@ func execute(ctx context.Context, dir, seen string, out io.Writer, beforeLock fu
 	if err != nil {
 		return summary, err
 	}
+	agentLimit, err := agentTimeout(dir, run.Project)
+	if err != nil {
+		return summary, err
+	}
 	home := filepath.Dir(filepath.Dir(filepath.Dir(dir)))
 	checkLaunch := selection.Launch(allowAPIBilling, baseEnvironment, selection.RunStatusWith(store.Executables), runAccount(home, dir, allowAPIBilling))
 	// The role resume --role recorded for a step (J5.3): it stays pending
@@ -221,7 +239,7 @@ func execute(ctx context.Context, dir, seen string, out io.Writer, beforeLock fu
 			}
 			return launch, handoff.Discard(run.Worktree, run.ID)
 		},
-		ProcessRunner: &ProcessRunner{Context: ctx, Stdout: out, Stderr: out, Groups: func(g model.ProcessGroup, running bool) error {
+		ProcessRunner: &ProcessRunner{Context: ctx, AgentTimeout: agentLimit, Stdout: out, Stderr: out, Groups: func(g model.ProcessGroup, running bool) error {
 			err := errors.Join(recordGroup(dir, g, running),
 				trackInClaim(run, claim.Process{PID: g.PID, StartTime: g.StartTime}, running))
 			if err != nil {

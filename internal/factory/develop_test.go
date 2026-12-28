@@ -752,10 +752,12 @@ func apiWrites(args []string) bool {
 // GitHub (P6): delivery's, publication's issues and Project placement, and
 // project inception's repository setup, its labels and milestones, and
 // publication's structure, the labels, milestones and Status option it
-// creates where missing (#184), and the Milestone Runner's merge (J3b.4).
+// creates where missing (#184), and the Milestone Runner's merges: of an
+// issue's pull request (J3b.4), and of its round's (J3b.8), whose decision
+// puts the worktree at origin/<base> first.
 func writeBuiltin(step string) bool {
 	return strings.HasPrefix(step, "deliver.") || step == "comment.post" || step == "publish.issues" || step == "publish.place" ||
-		step == "inception.apply" || step == "publish.structure" || step == "milestone.merge"
+		step == "inception.apply" || step == "publish.structure" || step == "milestone.merge" || step == "milestone.round" || step == "milestone.round_merge"
 }
 
 // writes maps each git and gh write the run r made to the step that was open

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"prodcaptain/internal/factory/contract"
@@ -50,9 +51,80 @@ type milestoneOutput struct {
 	Waiting   []milestone.Waiting `json:"waiting"`
 	Warnings  []string            `json:"warnings"`
 	Report    *milestone.Report   `json:"report,omitempty"`
+	// Round is the round that approves the contract changes the issues
+	// need, before the first one starts (J3b.8), once the run decided it.
+	Round *roundOutput `json:"round,omitempty"`
 	// QuotaWait is the run's wait for its account's usage limit to reset,
 	// while it waits (J3b.3, #218).
 	QuotaWait *quotaWait `json:"quota_wait,omitempty"`
+}
+
+// roundOutput is a milestone run's round (J3b.8): whether it has one, and
+// why not; its issues; once approved, the documents it changed, each with
+// its parts to be filled in later; its pull request and whether it is
+// merged; and each issue whose contract changes are merged, and that the run
+// didn't deliver, so the contracts describe something that isn't built.
+type roundOutput struct {
+	Needed      bool                   `json:"needed"`
+	Why         string                 `json:"why,omitempty"`
+	Issues      []milestone.RoundIssue `json:"issues"`
+	Approved    bool                   `json:"approved"`
+	Docs        []roundDoc             `json:"docs"`
+	PR          *milestone.PR          `json:"pr,omitempty"`
+	Merged      bool                   `json:"merged"`
+	Undelivered []milestone.RoundIssue `json:"undelivered"`
+}
+
+// roundDoc is a contract document the round changed, with the IDs of its
+// parts to be filled in later.
+type roundDoc struct {
+	Path  string   `json:"path"`
+	Later []string `json:"later"`
+}
+
+// roundOf is the milestone run's round, with its ledger led; nil before the
+// run decided it.
+func roundOf(info runs.Info, led milestone.Ledger) *roundOutput {
+	r, ok, err := milestone.ReadRound(info.Dir)
+	if err != nil || !ok {
+		return nil
+	}
+	ended := info.Status == runs.Completed || info.Status == runs.Failed || info.Status == runs.Abandoned
+	o := &roundOutput{Needed: r.Needed, Why: r.Why, Issues: r.Issues, Approved: r.Approved, Docs: []roundDoc{}, PR: r.PR,
+		Merged: r.Merged(), Undelivered: milestone.Undelivered(led, r, ended)}
+	if o.Issues == nil {
+		o.Issues = []milestone.RoundIssue{}
+	}
+	if o.Undelivered == nil {
+		o.Undelivered = []milestone.RoundIssue{}
+	}
+	for _, d := range r.Docs {
+		later := d.Later
+		if later == nil {
+			later = []string{}
+		}
+		o.Docs = append(o.Docs, roundDoc{Path: d.Path, Later: later})
+	}
+	return o
+}
+
+// undeliveredLine is what the run says of the issues whose contract changes
+// the round merged, and that it didn't deliver (J3b.8); "" when there are
+// none.
+func undeliveredLine(r *roundOutput) string {
+	if r == nil || len(r.Undelivered) == 0 {
+		return ""
+	}
+	issues := make([]string, len(r.Undelivered))
+	for i, u := range r.Undelivered {
+		issues[i] = "#" + strconv.Itoa(u.Issue)
+	}
+	was := "were"
+	if len(issues) == 1 {
+		was = "was"
+	}
+	return fmt.Sprintf("The round merged contract changes for %s, which %s not delivered: the contracts describe something that isn't built yet.",
+		strings.Join(issues, ", "), was)
 }
 
 // settled is items as they are now, when one waits for approval: Approve
@@ -108,7 +180,8 @@ func milestoneOf(info runs.Info) *milestoneOutput {
 			o.Milestone = r.Milestone
 		}
 	}
-	if len(o.Issues) == 0 && len(o.Waiting) == 0 && len(o.Warnings) == 0 && o.Report == nil {
+	o.Round = roundOf(info, led)
+	if len(o.Issues) == 0 && len(o.Waiting) == 0 && len(o.Warnings) == 0 && o.Report == nil && o.Round == nil {
 		return nil
 	}
 	return o
@@ -190,9 +263,13 @@ func milestoneDone(info runs.Info, m *milestoneOutput, main *mainAction) nextSte
 	if n := len(m.Waiting); n > 0 {
 		line = append(line, plural(n, "issue waits", "issues wait")+": each one's line says why.")
 	}
+	undelivered := undeliveredLine(m.Round)
+	if undelivered != "" {
+		line = append(line, undelivered)
+	}
 	// An issue that waits may need you, such as one whose pull request from
 	// an earlier run is still open: only a run with none says nothing is left.
-	if ready == 0 && approval == 0 && setAside == 0 && len(m.Waiting) == 0 {
+	if ready == 0 && approval == 0 && setAside == 0 && len(m.Waiting) == 0 && undelivered == "" {
 		line = append(line, "Nothing is left for you to do.")
 	}
 	head := fmt.Sprintf("Done. %s delivered, %d merged", plural(delivered, "issue", "issues"), merged)
@@ -455,6 +532,7 @@ func (a *app) printMilestone(m *milestoneOutput) {
 			a.text("  report #%d %s: %s. %s", i.Issue, i.Title, reportResults[i.Result], i.Why)
 		}
 	}
+	a.printRound(m.Round)
 	for _, it := range m.Issues {
 		state := milestoneStates[it.State]
 		if state == "" {
@@ -477,6 +555,46 @@ func (a *app) printMilestone(m *milestoneOutput) {
 	}
 	for _, w := range m.Waiting {
 		a.text("  waits #%d %s: %s", w.Issue, w.Title, w.Reason)
+	}
+}
+
+// printRound prints a milestone run's round (J3b.8): none, and why; or its
+// issues, its state, the documents it changed with their parts to be filled
+// in later, its pull request, and the issues it merged contract changes for
+// that the run didn't deliver.
+func (a *app) printRound(r *roundOutput) {
+	if r == nil {
+		return
+	}
+	if !r.Needed {
+		a.text("  round: none, as %s", r.Why)
+		return
+	}
+	state := "waits for your approval"
+	switch {
+	case r.Merged:
+		state = "approved and merged"
+	case r.Approved && len(r.Docs) == 0:
+		state = "approved, with no contract change"
+	case r.Approved:
+		state = "approved, not merged yet"
+	}
+	a.text("  round: %s, before the first issue", state)
+	for _, i := range r.Issues {
+		a.text("  round #%d %s: %s", i.Issue, i.Title, reportResults[i.Result])
+	}
+	for _, d := range r.Docs {
+		line := "  round changed: " + d.Path
+		if len(d.Later) > 0 {
+			line += ", with parts to be filled in later: " + strings.Join(d.Later, ", ")
+		}
+		a.text("%s", line)
+	}
+	if r.PR != nil {
+		a.text("  round pull request: #%d %s", r.PR.Number, r.PR.URL)
+	}
+	if line := undeliveredLine(r); line != "" {
+		a.text("  warning: %s", line)
 	}
 }
 

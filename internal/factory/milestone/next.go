@@ -39,13 +39,24 @@ type issue struct {
 // ledger records why each one waits.
 //
 // An issue the ledger records as delivering is picked again, so a resumed run
-// carries on with it. Once the run has picked budgets.milestone_issues
+// carries on with it. No issue is picked while the round's contract changes
+// are not approved and merged (J3b.8). Once the run has picked budgets.milestone_issues
 // issues, an eligible issue left fails the step, naming each one.
 //
 // With: milestone, its number or its title (milestoneNumber). Captures: done
 // (true when no issue is eligible), issue, title, picked (the issues picked
 // so far) and waiting.
 func (m *milestoneRun) next(ctx context.Context) (steps.Result, error) {
+	// No issue starts while a change of the round isn't approved and merged
+	// (J3b.8): nothing skips it.
+	if r, ok, err := ReadRound(m.in.RunDir); err != nil {
+		return steps.Result{}, err
+	} else if ok && !r.Done() {
+		return steps.Result{}, &refusal{
+			reason: "the round's contract changes are not approved and merged, and no issue starts before they are",
+			next:   "end this run with `prodcaptain abandon " + m.in.RunID() + "`, then start a new one, whose round asks for their approval first: `prodcaptain run deliver-milestone milestone=" + strconv.Itoa(m.ledger.Milestone.Number) + "`",
+		}
+	}
 	if n := len(m.ledger.Items); n > 0 && m.ledger.Items[n-1].State == StateDelivering {
 		return m.pick(&m.ledger.Items[n-1]), nil
 	}
@@ -294,25 +305,8 @@ func (m *milestoneRun) waits(ctx context.Context, i issue, statuses map[string]s
 		}
 		return "delivered by this run", nil
 	}
-	for _, l := range i.Labels {
-		if slices.ContainsFunc(m.excluded(), func(x string) bool { return strings.EqualFold(x, l.Name) }) {
-			return "label " + l.Name, nil
-		}
-	}
-	if statuses != nil {
-		s, ok := statuses[i.URL]
-		if !ok {
-			return "not on the Project", nil
-		}
-		if !slices.ContainsFunc(m.settings.Runner.ReadyStatuses, func(x string) bool { return strings.EqualFold(x, s) }) {
-			if s == "" {
-				s = "empty"
-			}
-			return "Project Status " + s, nil
-		}
-	}
-	if pr, ok := earlier[i.Number]; ok {
-		return fmt.Sprintf("pull request #%d from an earlier run is still open: merge or close it, and a new run delivers #%d only once it is closed", pr.Number, i.Number), nil
+	if reason := m.outOfRun(i, statuses, earlier); reason != "" {
+		return reason, nil
 	}
 	var open []string
 	for _, b := range Blockers(i.Body, m.ledger.Repo) {
@@ -339,6 +333,36 @@ func (m *milestoneRun) waits(ctx context.Context, i issue, statuses map[string]s
 		return "blocked by " + strings.Join(open, ", "), nil
 	}
 	return "", nil
+}
+
+// outOfRun says why the open issue i is not one this run delivers, whatever
+// the issues blocking it do, or "" when it is: it has an excluded label, the
+// release label always among them; its Project Status is not one of
+// milestone_runner.ready_statuses; or a pull request from an earlier run is
+// still open on its delivery branch (J3b.1). statuses and earlier are as
+// waits takes them.
+func (m *milestoneRun) outOfRun(i issue, statuses map[string]string, earlier map[int]openPR) string {
+	for _, l := range i.Labels {
+		if slices.ContainsFunc(m.excluded(), func(x string) bool { return strings.EqualFold(x, l.Name) }) {
+			return "label " + l.Name
+		}
+	}
+	if statuses != nil {
+		s, ok := statuses[i.URL]
+		if !ok {
+			return "not on the Project"
+		}
+		if !slices.ContainsFunc(m.settings.Runner.ReadyStatuses, func(x string) bool { return strings.EqualFold(x, s) }) {
+			if s == "" {
+				s = "empty"
+			}
+			return "Project Status " + s
+		}
+	}
+	if pr, ok := earlier[i.Number]; ok {
+		return fmt.Sprintf("pull request #%d from an earlier run is still open: merge or close it, and a new run delivers #%d only once it is closed", pr.Number, i.Number)
+	}
+	return ""
 }
 
 // openPR is an open pull request on an issue's delivery branch.

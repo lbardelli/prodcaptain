@@ -1566,6 +1566,68 @@ describe('webview', function () {
       assert.deepEqual(actions(m), [{ type: 'action', argv: ['run', 'approve-contracts'], params: { pr: '7' } }], 'it starts the review of #7');
     });
 
+    it("shows a milestone run's round: its state, issues, documents with their parts to be filled in later, pull request, and the issues it merged changes for that weren't delivered (J3b.8, issue 276)", () => {
+      const m = mount();
+      const envelope = fixture('status-completed');
+      const view = structuredClone(envelope.result as RunView);
+      view.workflow = 'deliver-milestone';
+      view.has_output = true;
+      view.milestone = {
+        milestone: { number: 8, title: 'M8', url: '' },
+        warnings: [],
+        issues: [{ issue: 258, title: 'Prove the cache', state: 'set_aside', child: 'run-c258', reason: 'the child failed', next: 'fix it' }],
+        round: {
+          needed: true,
+          issues: [
+            { issue: 258, title: 'Prove the cache', result: 'contract_approval', why: 'it needs ADR-023' },
+            { issue: 259, title: 'Use the cache', result: 'unclear', why: 'no criteria' },
+          ],
+          approved: true,
+          docs: [
+            { path: 'docs/journeys.md', later: [] },
+            { path: 'docs/adr/ADR-023-cache.md', later: ['results'] },
+          ],
+          pr: { number: 300, url: 'https://github.com/o/r/pull/300' },
+          merged: true,
+          undelivered: [{ issue: 258, title: 'Prove the cache', result: 'contract_approval', why: 'it needs ADR-023' }],
+        },
+      };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+      tab(m, 'Output');
+      const text = (sel: string) => m.container.querySelector(sel)?.textContent ?? '';
+      assert.equal(text('.milestone-round-state .pill'), 'Approved and merged');
+      assert.equal(m.container.querySelector('.milestone-round-state a')?.getAttribute('href'), 'https://github.com/o/r/pull/300', 'its pull request');
+      assert.deepEqual(
+        all(m, '.milestone-round [data-issue]').map((li) => [li.getAttribute('data-issue'), li.querySelector('.pill')?.textContent]),
+        [
+          ['258', 'Will need a contract approval'],
+          ['259', 'Unclear'],
+        ],
+        'each issue of the round, with what the report says of it',
+      );
+      assert.equal(text('.milestone-round-docs [data-path="docs/adr/ADR-023-cache.md"]').includes('To be filled in later: results'), true, 'the marked part shows');
+      assert.equal(text('.milestone-round-docs [data-path="docs/journeys.md"]').includes('filled in later'), false, 'a document with none says nothing of it');
+      assert.equal(text('.milestone-round-undelivered').includes('#258, which was not delivered'), true, 'the undelivered issue is named');
+    });
+
+    it('says why a milestone run has no round (J3b.8)', () => {
+      const m = mount();
+      const envelope = fixture('status-completed');
+      const view = structuredClone(envelope.result as RunView);
+      view.workflow = 'deliver-milestone';
+      view.has_output = true;
+      view.milestone = {
+        milestone: { number: 8, title: 'M8', url: '' },
+        warnings: [],
+        issues: [],
+        round: { needed: false, why: 'no open issue of the milestone needs a contract change or is unclear', issues: [], approved: false, docs: [], merged: false, undelivered: [] },
+      };
+      deliver({ type: 'snapshot', route: { screen: 'run', runId: view.run_id }, envelope: { ...envelope, result: view } });
+      tab(m, 'Output');
+      assert.equal(m.container.querySelector('.milestone-round-none')?.textContent, 'None: no open issue of the milestone needs a contract change or is unclear');
+      assert.equal(m.container.querySelector('.milestone-round-state') === null, true, 'no state, as there is no round');
+    });
+
     it('shows what a completed milestone run delivered: its counts, each issue with its pull request and result, and each issue that waits (issue 203)', () => {
       const m = mount();
       const envelope = fixture('status-milestone');

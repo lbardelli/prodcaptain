@@ -17,6 +17,8 @@ supersedes: null
 
 **Proposed** on 2026-12-25, with issue #205. As an ADR, it is accepted when the operator approves the PR that adds it.
 
+**Superseded in part** by [ADR-023](ADR-023-milestone-contract-round.md) (#276): the report is no longer only a warning. Its contract approvals and unclear issues make a round, before the first issue, in which the operator approves the contract changes; after it, the run works unattended, as below.
+
 ## Context
 
 - **One issue stopped the milestone** (#205). Any child run that failed, blocked or asked a question stopped the milestone run with it. Overnight, every later issue waited until morning.

@@ -79,7 +79,7 @@ After editing a profile by hand, run `prodcaptain profile show`. An unknown key 
 | `doc_triage_max_items` | Most issues from one doc triage. Default 20 |
 | `db.migration_globs` | Where database migrations are, for the implementing skills |
 | `identity_terms` | Names that must not appear in ProdCaptain's own source. For maintainers |
-| `timeouts.agent_s` | Accepted in the file. This build doesn't use it |
+| `timeouts.agent_s` | How long one agent step may run, in seconds. Default 1800 |
 
 ## Both: roles
 

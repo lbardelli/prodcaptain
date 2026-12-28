@@ -79,11 +79,11 @@
       "changes": []
     },
     "snapshot": {
-      "workflows/README.md": "5c6a870badf758686986e87e1d52f29a8721fe4d7ad3bbe5f95c28ce802d151e",
+      "workflows/README.md": "6f5f5c89a28816f660be76fd2c469cbd8404b4add2bf995075ac2141058797da",
       "workflows/approve-contracts-v1.0.yaml": "85887d3441b149a94a74d7d9718d708dc84d47101980bf4bb86bf76bcda8f7f4",
       "workflows/architecture-design-v1.0.yaml": "5ba9165c909e7f84f11dc8c88b7f5573d43426eb297ae5739c6357cd499824ad",
       "workflows/audit-tests-v1.0.yaml": "1c8f682517127afcd00199f96b106962a0f6965676d81d55ebe2ea0996a18deb",
-      "workflows/deliver-milestone-v1.0.yaml": "df6f5628f276a43bb9fd163dd2550dcc32a003c7dd2e73cb8103316699d8a52a",
+      "workflows/deliver-milestone-v1.0.yaml": "71c9750c807d9165ba0f58b48a83efa34e33645a81c3562db9e1890b53d50fe4",
       "workflows/develop-issue-v1.0.yaml": "e60137ac5f70f3fde0e59ba72573f00c66efed8833cf6bacbc7a21a869f876be",
       "workflows/doc-triage-v1.0.yaml": "0b5c461d24f7131e0e5015aafdcfdae9495b1973986a1e4b6738cf457d46b5d5",
       "workflows/feature-intake-v1.0.yaml": "324140520ce0d5fc1a30b5fdb13246a5fdab89f461832968f7f318795df2c3fa",
@@ -353,6 +353,358 @@
           }
         },
         {
+          "id": "round",
+          "step": "round",
+          "kind": "builtin",
+          "label": "round",
+          "state": "done",
+          "badges": [
+            "milestone.round"
+          ],
+          "actions": [],
+          "number": 9,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "draft",
+          "step": "draft",
+          "kind": "group",
+          "label": "draft",
+          "state": "done",
+          "badges": [],
+          "actions": [],
+          "card": {
+            "status": "✓ Done",
+            "tone": "done",
+            "group": "draft group"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "draft/prompt",
+          "step": "prompt",
+          "parent": "draft",
+          "kind": "builtin",
+          "label": "prompt",
+          "state": "done",
+          "badges": [
+            "prompt.compose"
+          ],
+          "actions": [],
+          "number": 10,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "draft/guard-before",
+          "step": "guard-before",
+          "parent": "draft",
+          "kind": "builtin",
+          "label": "guard-before",
+          "state": "done",
+          "badges": [
+            "guard.no_git_moves"
+          ],
+          "actions": [],
+          "number": 11,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "draft/designer",
+          "step": "designer",
+          "parent": "draft",
+          "kind": "agent",
+          "label": "designer",
+          "state": "done",
+          "role": "designer",
+          "agent": {
+            "role": "designer",
+            "provider": "claude",
+            "account": 1
+          },
+          "badges": [
+            "interactive"
+          ],
+          "actions": [],
+          "number": 12,
+          "card": {
+            "who": "You, with Designer",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "draft/guard-after",
+          "step": "guard-after",
+          "parent": "draft",
+          "kind": "builtin",
+          "label": "guard-after",
+          "state": "done",
+          "badges": [
+            "guard.no_git_moves"
+          ],
+          "actions": [],
+          "number": 13,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "draft/handoff",
+          "step": "handoff",
+          "parent": "draft",
+          "kind": "builtin",
+          "label": "handoff",
+          "state": "done",
+          "badges": [
+            "handoff.validate"
+          ],
+          "actions": [],
+          "number": 14,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "draft/manifest",
+          "step": "manifest",
+          "parent": "draft",
+          "kind": "builtin",
+          "label": "manifest",
+          "state": "done",
+          "badges": [
+            "contract.manifest"
+          ],
+          "actions": [],
+          "number": 15,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "draft/gate",
+          "step": "gate",
+          "parent": "draft",
+          "kind": "builtin",
+          "label": "gate",
+          "state": "done",
+          "badges": [
+            "gate.contracts"
+          ],
+          "actions": [],
+          "number": 16,
+          "card": {
+            "who": "You",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "round-save",
+          "step": "round-save",
+          "kind": "builtin",
+          "label": "round-save",
+          "state": "done",
+          "badges": [
+            "milestone.round_save"
+          ],
+          "actions": [],
+          "number": 17,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "round-pr",
+          "step": "round-pr",
+          "kind": "group",
+          "label": "round-pr",
+          "state": "done",
+          "badges": [],
+          "actions": [],
+          "card": {
+            "status": "✓ Done",
+            "tone": "done",
+            "group": "round-pr group"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "round-pr/branch",
+          "step": "branch",
+          "parent": "round-pr",
+          "kind": "builtin",
+          "label": "branch",
+          "state": "done",
+          "badges": [
+            "deliver.branch"
+          ],
+          "actions": [],
+          "number": 18,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "round-pr/checks",
+          "step": "checks",
+          "parent": "round-pr",
+          "kind": "builtin",
+          "label": "checks",
+          "state": "done",
+          "badges": [
+            "checks.run"
+          ],
+          "actions": [],
+          "number": 19,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "round-pr/commit",
+          "step": "commit",
+          "parent": "round-pr",
+          "kind": "builtin",
+          "label": "commit",
+          "state": "done",
+          "badges": [
+            "deliver.commit"
+          ],
+          "actions": [],
+          "number": 20,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "round-pr/push",
+          "step": "push",
+          "parent": "round-pr",
+          "kind": "builtin",
+          "label": "push",
+          "state": "done",
+          "badges": [
+            "deliver.push"
+          ],
+          "actions": [],
+          "number": 21,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "round-pr/pr",
+          "step": "pr",
+          "parent": "round-pr",
+          "kind": "builtin",
+          "label": "pr",
+          "state": "done",
+          "badges": [
+            "deliver.pr"
+          ],
+          "actions": [],
+          "number": 22,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
+          "id": "round-merge",
+          "step": "round-merge",
+          "kind": "builtin",
+          "label": "round-merge",
+          "state": "done",
+          "badges": [
+            "milestone.round_merge"
+          ],
+          "actions": [],
+          "number": 23,
+          "card": {
+            "who": "ProdCaptain",
+            "status": "✓ Done",
+            "tone": "done"
+          },
+          "unavailable": {
+            "resume_from": "Only a read-only step can be re-run."
+          }
+        },
+        {
           "id": "issues",
           "step": "issues",
           "kind": "loop",
@@ -439,7 +791,7 @@
             "claim.release"
           ],
           "actions": [],
-          "number": 9,
+          "number": 24,
           "card": {
             "who": "ProdCaptain",
             "status": "✓ Done",
@@ -481,6 +833,66 @@
         },
         {
           "from": "report-check",
+          "to": "round"
+        },
+        {
+          "from": "round",
+          "to": "draft"
+        },
+        {
+          "from": "draft/prompt",
+          "to": "draft/guard-before"
+        },
+        {
+          "from": "draft/guard-before",
+          "to": "draft/designer"
+        },
+        {
+          "from": "draft/designer",
+          "to": "draft/guard-after"
+        },
+        {
+          "from": "draft/guard-after",
+          "to": "draft/handoff"
+        },
+        {
+          "from": "draft/handoff",
+          "to": "draft/manifest"
+        },
+        {
+          "from": "draft/manifest",
+          "to": "draft/gate"
+        },
+        {
+          "from": "draft",
+          "to": "round-save"
+        },
+        {
+          "from": "round-save",
+          "to": "round-pr"
+        },
+        {
+          "from": "round-pr/branch",
+          "to": "round-pr/checks"
+        },
+        {
+          "from": "round-pr/checks",
+          "to": "round-pr/commit"
+        },
+        {
+          "from": "round-pr/commit",
+          "to": "round-pr/push"
+        },
+        {
+          "from": "round-pr/push",
+          "to": "round-pr/pr"
+        },
+        {
+          "from": "round-pr",
+          "to": "round-merge"
+        },
+        {
+          "from": "round-merge",
           "to": "issues"
         },
         {
