@@ -45,6 +45,7 @@
 
 - [Plan a New Feature](Plan-a-New-Feature.md)
 - [Choose a Design Path](Choose-a-Design-Path.md)
+- [Design the Architecture](Design-the-Architecture.md)
 - [Plans and Plan Review](Plans-and-Plan-Review.md)
 - [Publish the Backlog](Publish-the-Backlog.md)
 - [Traceability](Traceability.md)

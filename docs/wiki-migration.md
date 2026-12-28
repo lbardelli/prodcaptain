@@ -1,7 +1,7 @@
 # Migration and validation report: user guide to documentation pages
 
 - **Source:** `docs/user-guide.md` at `5a9526e` (2026-12-25), 1,397 lines. Rechecked against v1.0.0 on 2026-12-28.
-- **Result:** 69 pages with `_Sidebar.md` and `_Footer.md` in [`docs/wiki/`](wiki/Home.md), and a shorter README.
+- **Result:** 70 pages with `_Sidebar.md` and `_Footer.md` in [`docs/wiki/`](wiki/Home.md), and a shorter README.
 - **Not changed:** the user guide, the product, the contract documents and the repository's settings.
 
 ## Where each part of the guide went
@@ -25,7 +25,7 @@
 | Reviewing a pull request; the review cycle; readiness | Review a Pull Request, Independent Review, Evidence and Readiness |
 | Writing the user journeys | Use the Journey Builder, Change a Journey |
 | Approving contract documents; a run blocked on approvals | Approve Contracts, Unblock a Run Waiting for Approval |
-| Designing a capability; the design paths | Plan a New Feature, Choose a Design Path, Plans and Plan Review |
+| Designing a capability; the design paths | Plan a New Feature, Choose a Design Path, Design the Architecture, Plans and Plan Review |
 | Planning to backlog; release readiness | Publish the Backlog, Traceability, Release Your Product |
 | Reconciling documentation; auditing tests | Keep Docs and Tests Healthy, Maintenance Workflows |
 | Runs, following, stopping and resuming | Follow a Run, Stop, Resume or End a Run, Recover a Run, What a Run Records |

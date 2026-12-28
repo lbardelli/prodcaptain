@@ -61,6 +61,7 @@ flowchart TD
 | "I have a product and want ProdCaptain to work on it" | [Onboard existing project](Setup-and-Journey-Workflows.md#onboard-existing-project) |
 | "The agents don't seem to know who this is for" | [Map user journeys](Setup-and-Journey-Workflows.md#map-user-journeys) |
 | "Someone asked for a feature" | [Plan a new feature](Design-and-Backlog-Workflows.md#plan-a-new-feature) |
+| "This needs a new service or database" | [Plan a new feature, architecture path](Design-the-Architecture.md) |
 | "I wrote a plan and it passed review" | [Turn a plan into issues](Design-and-Backlog-Workflows.md#turn-a-plan-into-issues) |
 | "Issue 42 is clear. Build it" | [Develop an issue](Delivery-Workflows.md#develop-an-issue) |
 | "Work through this milestone overnight" | [Deliver milestone](Delivery-Workflows.md#deliver-milestone) |

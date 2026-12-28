@@ -33,7 +33,7 @@ Leave `id` empty to name the project after its folder.
 | 1. Profile | ProdCaptain | Nothing |
 | 2. **Brief** | Agent and you | Answer an interview: problem, users, goals, limits, what success means, and each production requirement |
 | 3. Research and project shape | Agent | Nothing |
-| 4. **Solution architecture** | Agent and you | Discuss options and choose |
+| 4. **[Solution architecture](Design-the-Architecture.md)** | Agent and you | Discuss options and choose |
 | 5. **Security baseline** | Agent and you | Answer up to five questions |
 | 6. **Journeys** | ProdCaptain and you | Answer questions, one at a time |
 | 7. **Contract documents** | Agent and you | Agree on the architecture text and decision records |
