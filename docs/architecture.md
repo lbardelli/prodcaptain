@@ -39,7 +39,7 @@ How it works:
 - **Platform.** macOS 15 or later on Apple silicon (arm64) only.
 - **From the brief:**
   - one binary, Go only;
-  - no daemon, database, container or external runtime;
+  - no daemon, database or required external runtime; a project's runtime and test devices are optional, and only its runs start and stop them ([ADR-024](adr/ADR-024-project-runtime-for-checks.md), [ADR-025](adr/ADR-025-mobile-test-devices.md));
   - an extension with no business logic;
   - Claude Code and Codex as the only agent CLIs;
   - exactly one approval gate.
@@ -115,6 +115,7 @@ Rules:
 - **Recovery:**
   - `resume` re-runs the incomplete step. Built-ins are idempotent. An agent step never reattaches to a conversation its interrupted attempt started (J5.3): it starts a new session, or continues the one the completed steps left.
   - `resume --from <node>` re-runs a read-only node only. That step, and every later step that reads its output, goes back to pending, through the engine's rewind (`exec/rewind.go`).
+- **What the run starts** (#258, #259; [ADR-024](adr/ADR-024-project-runtime-for-checks.md), [ADR-025](adr/ADR-025-mobile-test-devices.md)). The driver records in `runtime.json` each VM, service, forwarded port and device it starts, with what identifies it and when it started. Whenever the driver exits, as the run completes, fails, parks or is stopped, it stops them, and only them. After a crash, `stop`, `resume` and `abandon` first stop what `runtime.json` records, matched by the VM's instance name, the device's ID and the start time, never anything else.
 
 ### Run folder and snapshot
 
@@ -253,13 +254,14 @@ See [ADR-004](adr/ADR-004-builtin-steps.md).
 
 **Check sandbox** ([ADR-014](adr/ADR-014-sandboxed-certification-checks.md)):
 
-- **`prodcaptain check <id>`** is the command an implementing agent may call during an edit step. It runs under OldFactory's seatbelt profile (`check.go:42-67`), and its records are not delivery evidence.
+- **`prodcaptain check <id>`**, with `prodcaptain task <id>` and `prodcaptain exec -- <command>`, are the commands an implementing agent may call during an edit step, Claude and Codex alike, through the run's check service ([Agents, roles and accounts](#agents-roles-and-accounts)). A check or task runs under OldFactory's seatbelt profile (`check.go:42-67`), or in the project's VM when it is marked `runtime`, and `exec` always runs in the VM ([Project runtime and test devices](#project-runtime-and-test-devices)). Their records are not delivery evidence.
 - **Certification checks** (`checks.run`, keyed by the candidate tree's SHA) run under the same profile, with three differences:
   - `HOME` is `~/.prodcaptain/checkhome/<project>/`;
   - `PATH` and toolchain folders are readable, and credential paths are always denied;
   - network is denied unless the profile marks the check `network: true`.
 
   A check that fails with a network error in the sandbox gets the next action "this check may need `network: true`".
+- **Runtime checks** ([ADR-024](adr/ADR-024-project-runtime-for-checks.md)). A check marked `runtime` runs in the project's VM, certification included, after its setup tasks. Every other rule of this section holds for it: it is certification only when the factory runs it, and a missing or failed one is never a pass.
 - **The boundaries.** The profile allows writes inside the worktree. It denies:
   - writes outside the worktree;
   - writes to `.git`;
@@ -267,7 +269,7 @@ See [ADR-004](adr/ADR-004-builtin-steps.md).
   - network;
   - Keychain lookups.
 - **Apple's tools.** Apple's `git`, `make`, `python3` and compilers in `/usr/bin` are found through `xcrun`, which caches each lookup in the operator's temporary folder. A check can't write that folder, and each of these tools would print an error on the check's stderr (#249). So a check's environment sets `xcrun_db`, the path of that cache, to a file in the check home. The boundaries stay as they are.
-- **Self-test.** `doctor`, and the start of every editing run, probe these boundaries, through one check in the shared registry ([Doctor](#doctor-and-leak-check-internaldoctor)). A failed probe refuses the run with a next action.
+- **Self-test.** `doctor`, and the start of every editing run, probe these boundaries, through one check in the shared registry ([Doctor](#doctor-and-leak-check-internaldoctor)). A failed probe refuses the run with a next action. For a project with a runtime, the runtime probe also runs before the run first uses the VM, and a failed one refuses the runtime.
 - **Nesting.** The seatbelt can't nest. A test that calls `sandbox-exec` itself first probes it with a trivial profile, and skips when the probe fails. The release tool runs the full set unsandboxed, on merged code only.
 
 ### Agents, roles and accounts
@@ -285,9 +287,20 @@ Packages: `internal/agentcli` and `internal/accounts`. See [ADR-008](adr/ADR-008
 | Role class | Claude Code | Codex |
 | --- | --- | --- |
 | Read-only (reviewer, challenger, verifier, drafter) | `-p --output-format stream-json --verbose --permission-mode dontAsk --permission-prompts none --tools Read,Grep,Glob --disallowedTools "mcp__*" --strict-mcp-config --setting-sources user --settings '{"disableAllHooks":true,"permissions":{"deny":[<credential and account paths>]}}' --json-schema <schema> --no-session-persistence`. The run fails closed unless `system/init.tools` lists exactly `Read`, `Grep` and `Glob`. | `exec --json --ephemeral --output-schema <file> -o <file> -C <worktree> -c default_permissions=<prodcaptain read-only profile> -c web_search="disabled" -c approval_policy="never"`, with no `--sandbox` flag (with it, Codex ignores permission profiles) |
-| Edit (implementer, designer when writing) | AR's headless arguments, `acceptEdits`, the session started with `--session-id`. The agent may run `prodcaptain check <id>`. | AR's `exec` arguments, `workspace-write`. `prodcaptain check` is not offered, because the seatbelt cannot nest inside Codex's sandbox. |
+| Edit (implementer, designer when writing) | AR's headless arguments, `acceptEdits`, the session started with `--session-id`. The agent may run `prodcaptain check <id>`, `task <id>` and `exec`, which the run's check service runs (below). | AR's `exec` arguments, `workspace-write`. The agent may run the same commands: the service runs them outside Codex's sandbox, so the seatbelt never nests in it. |
 | Interactive (interviews, planning), in a terminal | AR's interactive arguments, the Stop hook `prodcaptain internal turn-committed`, `--allowedTools Bash(prodcaptain step complete*)`, and the `PostToolUse` hook `prodcaptain internal ask-hook post` on `AskUserQuestion` | AR's interactive arguments, with `-c notify=…` |
 | Interactive, in the box (ADR-019) | the edit arguments, `-p` and `acceptEdits` on every turn, the `PreToolUse` hook `prodcaptain internal ask-hook pre` on `AskUserQuestion`, and `prodcaptain internal permission-host` as MCP server and `--permission-prompt-tool`, which denies every prompt; a reply continues the session with `--resume` | the edit `exec` arguments; the prompt asks it to end its turn with its questions between `<prodcaptain-questions>` tags; a reply continues it with `exec resume` |
+
+**The check service** (#258, [ADR-024](adr/ADR-024-project-runtime-for-checks.md)). An agent never starts a check, a task or a device operation itself; it asks the run:
+
+- **Where.** The driver, or the attach process, serves it on the run's control socket (`PRODCAPTAIN_CONTROL_SOCKET`), with the token of the step that is running.
+- **What it accepts.** `prodcaptain check <id>`, `prodcaptain task <id>`, `prodcaptain exec -- <command>` and `prodcaptain device <ios|android> <operation>`, only from the edit step that is running, or from a certification check the run is running, each with its own token. A request from another step or run, or after the step ended, is refused and recorded. The IDs are the profile's checks and tasks.
+- **What it returns.** The command's output, as it comes, and its exit status. An agent's records go to the run's `agent-checks/`, and are never evidence.
+- **The same path for both providers,** in implementation, check repair and review fixes. The seatbelt never nests inside Codex's sandbox: the service runs the command outside it.
+
+<!-- prodcaptain:later check-service-reach -->
+#258 fills this in from the proof on a real Mac: how each provider's agent reaches the control socket from inside its own sandbox, and the exact Claude and Codex settings that allow it and nothing more.
+<!-- prodcaptain:end check-service-reach -->
 
 **Read-only enforcement:**
 
@@ -366,6 +379,35 @@ ProdCaptain never resumes a session started by another account.
   - The fix action is the release step that records a new pin.
 - **Codex's `PATH`.** A Codex child gets its copy's `bin/` and `codex-path/` at the front of `PATH`.
 - **Timeouts.** A timeout (`timeouts.agent_s`, default 1800) stops the agent's process group.
+
+### Project runtime and test devices
+
+See [ADR-024](adr/ADR-024-project-runtime-for-checks.md) and [ADR-025](adr/ADR-025-mobile-test-devices.md). Both are optional: a profile with no `runtime` and no mobile check runs exactly as before.
+
+**The runtime** (#258):
+
+- **One VM per project.** A profile's `runtime` (`lima`) gives the project a dedicated Linux VM, `prodcaptain-<project>`, under `LIMA_HOME=~/.prodcaptain/lima/`, so the operator's own Lima instances and Docker Desktop are never touched. Docker Engine runs inside the VM, and the run's containers run on it.
+- **When it runs.** The run starts the VM when a check, task or `exec` command first needs it, reuses it for the rest of the run, and stops it, with every service it started, whenever the driver exits. Its disk, with the image cache, stays between runs. The worktree claim makes the run that edits the worktree the VM's only user.
+- **What the guest sees.** The worktree's files, without `.git`, at the worktree's path, writable, and the guest's own disk. Never the operator's home, credentials, Docker socket, git metadata or other worktrees. Service ports stay inside the guest, unless a mobile check needs them on the Mac (below). The guest reaches the internet only when the runtime has `network` on, as to pull images; an image that can't be pulled gets the next action "this runtime may need `--network`".
+- **Tasks.** A task is an operation the operator registers, with an ID, a command and a timeout, such as a database reset. A task or check marked `runtime` runs in the guest; any other runs under the seatbelt. A task marked `service` keeps running, such as a database or Metro, until the run stops it. `exec` runs a one-off command in the guest, to build, test or diagnose; a project with no runtime refuses it.
+- **Clean state for certification.** A runtime check names its setup tasks (`setup`), such as the database reset. Certification always runs them first, on the candidate tree, whatever the agent did with the services.
+- **The probe.** Before the run first uses the VM, a probe, from a command in the guest and from a container, checks that neither can read the operator's home, credentials or `.git`, nor reach the Mac's other services or, unless allowed, the internet, and that both reach the run's own services. A failed probe refuses the runtime with a next action. `doctor` runs it for each project with a runtime.
+
+<!-- prodcaptain:later runtime-isolation -->
+#258 fills this in from the proof on a real Mac: how the worktree reaches the guest without its git metadata; the guest's mounts, network and port settings; the guest image and Docker Engine version; the minimum Lima version `pins.go` names; and the isolation limits the proof found, each with what enforces it.
+<!-- prodcaptain:end runtime-isolation -->
+
+**Test devices** (#259):
+
+- **Mobile checks.** A check with `devices` (`ios`, `android` or both) is a mobile check. The project's code, the app's build included, runs under the seatbelt as for any check; device operations go through ProdCaptain.
+- **One device per platform, the run's own.** For iOS, ProdCaptain creates a simulator `prodcaptain-<project>` with `xcrun simctl create`, with the device type and OS runtime the profile names, when it is missing. For Android, the run starts the profile's AVD with `emulator -avd <name> -read-only -port <port>`, on a port it picks, so the AVD never changes. The run boots a device when a mobile check first needs it, and shuts it down whenever the driver exits.
+- **Device operations.** `prodcaptain device <ios|android> <operation>` is the only way a check, a task or an agent reaches a device: install, launch, open a URL, send input, take a screenshot, read logs and reset the app's data. ProdCaptain runs it on the simulator ID or the emulator serial assigned to the run, and refuses any other device. It never boots, shuts down, erases or reads a simulator or emulator the run didn't start.
+- **Reaching the run's services.** When a mobile check needs Metro or the backend, the run forwards their ports to `127.0.0.1` on the Mac, on ports it picks, for the rest of the run. The simulator reaches them there, and the emulator at `10.0.2.2`. The app signs in with seeded test accounts and local fixtures.
+- **Evidence.** Screenshots and logs are the check's artifacts on the candidate tree (`checks/<tree-sha>/<id>/`).
+
+<!-- prodcaptain:later device-sandbox -->
+#259 fills this in from the proof on a real Mac: for each platform, the device services, Mach and XPC lookups and file paths the builds and device operations need, the seatbelt permissions that allow them and no more, and the test that a run is refused a device outside its assignment.
+<!-- prodcaptain:end device-sandbox -->
 
 ### CLI installer (internal/install)
 
@@ -506,7 +548,10 @@ Notes:
 - **Migration** (D7). `prodcaptain profile import <oldfactory-profile.json>` converts a OldFactory profile. OldFactory runs are finished in OldFactory, and ProdCaptain never reads OldFactory run folders.
 - **Linked contracts** ([ADR-018](adr/ADR-018-linked-contracts.md)). `context.contracts_project` names the profile that holds a project's contract documents, its own `context.docs` then empty. The link is followed once. A run of the linked project reads the holder's documents in the holder's worktree, with the holder's approvals, and only a run of the holder changes or approves them.
 - **No contracts.** A profile that maps no contract role and links no project has no contracts: `contract.roles` blocks feature intake at its preflight, before the claim and any agent step, with **Set up contracts** (`onboard-project`) as its action, and resume then goes on with the same goal. Onboarding asks the operator to create, map or link them (J1b.3) and records the choice in the profile.
-- **Checks** (#198). `prodcaptain profile add-check <id> [<profile>] --command=<command> [--timeout=<seconds>] [--optional] [--network] [--for=<run>]` adds one check to the profile, by default the open folder's, required unless `--optional`. It only adds: changing or removing a check stays an edit of the file. The same check again changes nothing; the same ID with other values is refused.
+- **Checks** (#198). `prodcaptain profile add-check <id> [<profile>] --command=<command> [--timeout=<seconds>] [--optional] [--network] [--runtime] [--setup=<task>,…] [--devices=ios,android] [--for=<run>]` adds one check to the profile, by default the open folder's, required unless `--optional`. `--runtime` runs it in the project's VM, `--setup` names the tasks certification runs before it, and `--devices` makes it a mobile check ([Project runtime and test devices](#project-runtime-and-test-devices)). It only adds: changing or removing a check stays an edit of the file. The same check again changes nothing; the same ID with other values is refused, and so is a runtime check in a profile with no runtime, an unknown setup task, or a mobile check for a platform the profile has no device for.
+- **Runtime and tasks** (#258). `prodcaptain profile runtime lima [<profile>] [--network]` gives the project its VM, and `prodcaptain profile runtime none [<profile>]` removes it. `prodcaptain profile add-task <id> [<profile>] --command=<command> [--timeout=<seconds>] [--runtime] [--service] [--network]` adds a task, an operation the operator registers, such as a database reset, and only adds, as `add-check` does. An ID is unique among the profile's checks and tasks.
+- **Test devices** (#259). `prodcaptain profile devices ios [<profile>] --device-type=<id> --os-runtime=<id>` names the simulator ProdCaptain creates for the project, and `prodcaptain profile devices android [<profile>] --avd=<name>` names the AVD the operator made for its tests. `none` in place of the values removes one.
+- **Who writes them.** Only the operator, with these commands or by editing the file. No agent step is told of them or granted them, as with `add-check`.
 - **Failure.** An invalid file is refused, with the failing path.
 - **Recovery.** Writes are atomic (a temp file, then a rename) under a `flock`.
 
@@ -624,7 +669,7 @@ The webview:
 
 ### Doctor and leak check (internal/doctor)
 
-**One check registry.** Every check has an ID and is written once. `doctor` runs all of them. `preflight.run`, which `internal/doctor` registers, runs the ones its run needs, and adds its run-specific checks: a clean worktree, at least one required check, and approved contracts. Run start runs the workflow's prerequisites from the same registry.
+**One check registry.** Every check has an ID and is written once. `doctor` runs all of them. `preflight.run`, which `internal/doctor` registers, runs the ones its run needs, and adds its run-specific checks: a clean worktree, at least one required check, approved contracts, and the issue's required checks, each a check of the profile with the runtime and device tools it needs present. Run start runs the workflow's prerequisites from the same registry.
 
 **Workflow prerequisites.**
 
@@ -643,6 +688,7 @@ The webview:
 - **Environment:** API-key variables.
 - **Content:** skills (name, version, required files), and profiles (valid, worktree present, documents missing).
 - **The sandbox self-test and the leak check.**
+- **Project runtimes and test devices** (#258, #259). For each profile with a runtime: `limactl` at or above the minimum version in `pins.go`, and the runtime probe. For each profile with a mobile check: `xcrun simctl` and `xcodebuild` for iOS; the Android `emulator`, `adb` and the profile's AVD for Android. A profile with neither is not checked for them.
 - **Newer releases** of the pinned CLIs (`cli.newer_release`, SEC-2), a warning only.
 
 **Fix actions.** Every problem has one fix action, and these feed Home's prerequisites:
@@ -650,6 +696,7 @@ The webview:
 - `prodcaptain install-cli <provider>` for Claude Code and Codex;
 - the official install link for `gh`;
 - `xcode-select --install` for git (D3).
+- `brew install lima` for Lima, and the official install instructions for Xcode and the Android SDK; ProdCaptain installs none of them.
 
 **Leak check** ([ADR-012](adr/ADR-012-leak-check-product-vocabulary.md)):
 
@@ -740,7 +787,7 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | J2 | `feature-intake`, then `architecture-design`, `standard-design` or direct | *feature-intake* → research loop (research budget) → path (automatic, or preset) → *research-codebase* → *solution-architecture* (interactive, architecture path only) → *contract-doc-update* (interactive) → `gate.contracts` → *implementation-plan* (interactive) → plan-review loop → `plan-to-issues`, with no pause before publication (D5). Direct path: `intake.briefToIssue` → `publish.validate` → `publish.issues`, linking the source issue when there is one. |
 | J7 | `plan-to-issues` | `publish.structure` (plan reviewed at its current sha256, each production criterion with its own `**P<n>`; creates the `release` label, the profile's labels and milestones, and the configured Status option where missing, only adding) → `publish.prefetch` → drafter → `publish.validate` (refuses duplicates, unknown dependencies, missing acceptance; a delivery item with no production criterion must say `No production criterion applies: <reason>`) → `publish.issues` (one at a time, at least 1 s apart) → `publish.place` |
 | J3 | `develop-issue` | [Pipeline: develop-issue](#pipeline-develop-issue-j3) |
-| J4 | `review-pr` | `preflight.run` → `claim.take` → `fetch.pr` → `review-cycle` → `review.readiness` → `comment.post` → `claim.release` |
+| J4 | `review-pr` | `preflight.run` → `claim.take` → `fetch.pr` (with the required checks the PR's closing issue lists) → `review-cycle` → `review.readiness` → `comment.post` → `claim.release` |
 | J5 | (commands) | `stop`, `resume [--from <node>] [--role/--provider/--model/--account]`, `rerun`, `abandon` |
 | J6 | `doc-triage` | on demand only, with nothing scheduling it (D2), and no worktree claim → `preflight.run` (read-only class) → `pin.verify` → `publish.structure` (`kind: docs`: the profile's labels, its docs label among them, and its milestones, created where missing, only adding) → `publish.prefetch` (each profile repository's labels, milestones and issues) → *drafter* (read-only, `project-status-doc-triage`) → `publish.validate` (refuses an item without evidence, or more than `doc_triage_max_items` items, before any issue; its next action resumes from the drafter) → `publish.issues` (one issue per item, with its `factory-doc:` marker and the docs label; an issue found by its marker is reused). Home shows the date of the last completed run. |
 | J3b | `deliver-milestone` | `claim.take` → `preflight.run` → `milestone.awake` → `milestone.issues` → *report* (drafter, read-only) → `milestone.report` → `milestone.round` → round, until approved { *designer* (interactive, `milestone-contracts`, between the git-move guards) → `handoff.validate` → `contract.manifest` → `gate.contracts` } → `milestone.round_save` → round pull request, until merged { `deliver.branch`, `checks.run`, `deliver.commit`, `deliver.push`, `deliver.pr` } → `milestone.round_merge` → loop (at most 100 issues) { `milestone.next` → `milestone.deliver` (child `develop-issue`; sets it aside when it can't be delivered) → `milestone.merge` when auto-merge is on, which leaves a contract change waiting for approval, unless it only fills in what the round marked } → `claim.release`. A failure of `milestone.awake` or of the report's three steps is a warning, and the run goes on with no round. |
@@ -776,23 +823,24 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
    - the pinned CLIs;
    - a clean worktree;
    - at least one required check;
+   - the issue's `Required checks:`: each a check of the profile, with the runtime and device tools it needs present;
    - that every contract the issue cites is approved at its current revision.
 2. **`claim.take`,** then `pin.verify`, then `fetch.issue`.
 3. **`contract.check`.** A changed contract parks the run as `blocked`.
 4. **`deliver.branch`.** A new branch descends from `origin/<base>`, and an existing one is reused.
 5. **Implement.** `prompt.compose`, then *implement* (the implementer role, edit). An edit to a contract document that the issue needs is part of the change (ADR-020). When another project holds the contracts (ADR-018), it can't be, and the handoff is blocked.
-6. **Check repair.** `checks.run` runs on the candidate tree. On failure, a repair turn runs in the same session, within the check-repair budget.
+6. **Check repair.** `checks.run` runs every required check, the issue's included, on the candidate tree, each runtime check after its setup tasks. On failure, a repair turn runs in the same session, within the check-repair budget.
 7. **Guards.** `guard.no_git_moves` and `guard.scope`, then `handoff.validate`. A blocked handoff parks the run as `blocked`. `contract.check` then runs again: each cited contract must be at the revision the implementer was given, at the point where the branch leaves the base branch. The branch's own edit of one passes, and is approved before it is auto-merged (J3b.4).
 8. **Deliver.**
-   - `deliver.commit`: `checks.require` runs on the candidate tree, `secret-scan` included, and the commit carries the `Factory-*` trailers.
+   - `deliver.commit`: `checks.require` requires a pass of every required check, the issue's included, and of `secret-scan`, on the exact tree it commits, and records each one's ID, result, log and artifacts; the commit carries the `Factory-*` trailers.
    - `deliver.push`: never forced, and never to the base branch.
    - `deliver.pr`: reuses an open PR.
 9. **The `review-cycle` loop,** within the remediation budget. Each round:
    1. *review* (reviewer, read-only), then *challenge* (challenger, read-only);
    2. `review.select` binds decisions to HEAD, and forces findings that cite `#technology-set` or `SEC-<n>` to accepted;
-   3. if any finding is accepted: *remediate* (edit), check repair, the guards, commit and push, then *verify* (verifier, read-only);
+   3. if any finding is accepted: *remediate* (edit), check repair, the guards, then commit and push, which require every required check, the issue's included, to pass again on the new tree, each runtime check after its setup tasks; then *verify* (verifier, read-only);
    4. `review.next`.
-10. **Readiness.** `review.readiness`, then `comment.post`, which posts the readiness comment once, found by its marker. Then `claim.release`, and the run completes with the PR at readiness.
+10. **Readiness.** `review.readiness`, then `comment.post`, which posts the readiness comment once, found by its marker. The readiness comment lists each check's result, log and artifacts, by their path in the run folder and their sha256. Then `claim.release`, and the run completes with the PR at readiness.
 
 ## Restart and recovery
 
@@ -816,6 +864,8 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | Drafts refused at `publish.validate` (#184) | `failed`, with the problems recorded in the run's `publish/refused-drafts.md` | `prodcaptain resume <run> --from <path>/drafter`: the drafter, a read-only step, drafts again from the plan as it is then, told the problems; the run keeps its brief, research, architecture, contracts and plan review. A corrected plan is reviewed again first, as `publish.prefetch` parks a plan changed since its review. |
 | GitHub refuses to create a label, milestone or Status option at `publish.structure` (#184) | `failed` before any issue is created, naming the item and its fix | Create the item or grant the permission, then `resume`: the step reads what exists again and creates only what is still missing |
 | GitHub rate limit (403 or 429) | — | The built-in waits for `retry-after`, else 60 s, backing off up to 15 min. After that the step fails, `resume` continues it, and publication continues from its ledger. |
+| A runtime or device that can't start, a failed runtime probe, or a missing Lima, Xcode or Android tool (#258, #259) | parked as `blocked` at `preflight.run`, or the check failed with its next action | Fix what the next action names, such as `brew install lima`, or `prodcaptain profile runtime lima --network` for an image that can't be pulled, then `resume` |
+| A driver crash with a VM, service or device running (#258, #259) | `runtime.json`, and what it records still running | `stop`, `resume` or `abandon` first stops what `runtime.json` records, matched by name, ID and start time |
 | Run folder lost | git and GitHub keep the record | `prodcaptain run` again: everything is reused or skipped by its key (below) |
 | `watch` or extension crash | nothing; runs are unaffected | The extension restarts `watch`, and the webview asks for a fresh snapshot |
 | Upgrade in the middle of a run | the run's `snapshot/` | `resume` with the new binary |
@@ -852,6 +902,7 @@ Built-ins are in `code`, and agent roles are in *italics*. Each journey's steps 
 | `~/.prodcaptain/cli/<provider>/<version>/` | ProdCaptain's verified copy of each pinned agent CLI, with `install.json` | `install-cli` | Never on `PATH`; never updated in place |
 | `~/.prodcaptain/tmp/` | Downloads and extraction in progress | `install-cli` | Safe to delete |
 | `~/.prodcaptain/checkhome/<project>/` | `HOME` for sandboxed checks: build, module and test-tool caches | check children | Safe to delete |
+| `~/.prodcaptain/lima/` | `LIMA_HOME` of the projects' VMs: each VM's disk, with its image cache (ADR-024) | the run, through `limactl` | Never the operator's `~/.lima`. `limactl delete prodcaptain-<project>`, under this `LIMA_HOME`, frees it |
 | `/tmp/prodcaptain-<uid>/<24hex>.sock` | Control sockets for interactive steps in a terminal | attach process | Not under `PRODCAPTAIN_HOME`, so the path stays under 104 bytes. The folder must be a real directory owned by the user, mode 0700; sockets have mode 0600. |
 | `<git-dir>/factory-claim/owner.json` | Worktree claim | `claim.take`, `claim.release`, an edit run's `preflight.run` | Shared with OldFactory on purpose |
 | `<worktree>/.prodcaptain/runs/<run-id>/` | What an agent reads during a step: inputs and scratch copies | built-ins | Added to `.git/info/exclude` |
@@ -869,7 +920,7 @@ Inside a run folder:
 ├── driver.log           driver stdout/stderr
 ├── lock                 run lock (flock + PID); closed marker on abandon/complete
 ├── steps/<step-path>/   prompt.md, inputs.json (path + sha256), stdout.jsonl, stderr.txt, output.json, provenance.json
-├── checks/<tree-sha>/   <id>.json, <id>.out (certification)
+├── checks/<tree-sha>/   <id>.json, <id>.out, <id>/ (certification; <id>/ holds its artifacts, such as screenshots)
 ├── agent-checks/        <id>.json (sandboxed, not evidence)
 ├── approvals/           contracts.json
 ├── answers/             <n>.json (journey builder)
@@ -878,6 +929,7 @@ Inside a run folder:
 ├── activity.json        {step, doing, at}: what the agent of a step that asks in the box is doing (ADR-019)
 ├── independence.json    reviewer/challenger families and status
 ├── delivery.json        ledger: branch, commits, PR, comment IDs, issues created
+├── runtime.json         the VMs, services, forwarded ports and devices the run started, each with what identifies it; stopped whenever the driver exits
 ├── milestone.json       a milestone run's issues, each with its result and reason
 ├── issue-report.json    a milestone run's report on its issues, or why there is none
 ├── round.json           a milestone run's round: its issues, the documents it approved, its pull request, or why there is none (J3b.8)
@@ -889,20 +941,23 @@ Inside a run folder:
 
 ## Processes and environment
 
-There are no containers.
+ProdCaptain itself runs no container. A project that configures a runtime has its containers in its own VM, and only while a run needs them ([Project runtime and test devices](#project-runtime-and-test-devices)).
 
 | Process | Reads and writes | Environment |
 | --- | --- | --- |
 | VS Code extension host | nothing directly: everything comes through `prodcaptain` commands and `watch` | the optional `prodcaptain.path` setting |
 | `prodcaptain <command> --json` | reads `~/.prodcaptain/**` and the worktree's git state; writes only through `internal/app` | `PRODCAPTAIN_HOME`, optional |
 | `prodcaptain watch --json` | reads the run folders and `config.json`; writes nothing | `PRODCAPTAIN_HOME`, optional |
-| Run driver | its run folder (holding the lock), the worktree (holding the claim), `quota.json`, the approvals (read) and the publish lock. It runs `git`, `gh`, `claude`, `codex` and `/usr/bin/sandbox-exec`, and in a milestone run `/usr/bin/caffeinate` and `/usr/bin/pmset`. | To agents it passes `CLAUDE_CONFIG_DIR` or `CODEX_HOME` per account, `PRODCAPTAIN_CONTROL_SOCKET`, `_RUN_ID`, `_STEP_ID`, `_ATTEMPT_ID` and `_TOKEN`, and `PRODCAPTAIN_EXECUTABLE` |
+| Run driver | its run folder (holding the lock), the worktree (holding the claim), `quota.json`, the approvals (read) and the publish lock. It runs `git`, `gh`, `claude`, `codex` and `/usr/bin/sandbox-exec`; in a milestone run `/usr/bin/caffeinate` and `/usr/bin/pmset`; for a project with a runtime `limactl`; and for a mobile check `xcrun simctl`, the Android `emulator` and `adb`. It serves the check service on the control socket during edit steps and certification checks. | To agents it passes `CLAUDE_CONFIG_DIR` or `CODEX_HOME` per account, `PRODCAPTAIN_CONTROL_SOCKET`, `_RUN_ID`, `_STEP_ID`, `_ATTEMPT_ID` and `_TOKEN`, and `PRODCAPTAIN_EXECUTABLE` |
 | `/usr/bin/caffeinate -i -w <driver's process ID>` | nothing | started by a milestone run's driver; ends with it |
 | Attach process | the same as the driver, for one interactive step. It owns the control socket and the foreground terminal. | as the driver |
 | `prodcaptain internal ask-hook pre\|post <run-dir> <step>` | the step's record in `<run>/questions/`: `pre` reads it, and defers or answers the question tool; `post` adds the answers given in a terminal | started by Claude as a hook of the step |
 | `prodcaptain internal permission-host` | nothing: an MCP server on stdin and stdout that denies every permission prompt | started by Claude for a step that asks in the box |
 | Agent CLI children | their own process group, `cwd` at the worktree, a per-step timeout. Sessions live under the account's `CLAUDE_CONFIG_DIR/projects/` or `CODEX_HOME/sessions/`. | the cleaned environment ([Agents, roles and accounts](#agents-roles-and-accounts)) |
-| Check children (`sandbox-exec -p <profile> /bin/sh -c <check command>`) | the worktree; `HOME` is `~/.prodcaptain/checkhome/<project>/` | only `PATH`, `LANG`, `TERM`, `TMPDIR`, `USER`, `LOGNAME`, `SHELL` and `LC_*`, plus `xcrun_db` and `PRODCAPTAIN_IN_SANDBOX=1` |
+| Check children (`sandbox-exec -p <profile> /bin/sh -c <check command>`) | the worktree; `HOME` is `~/.prodcaptain/checkhome/<project>/` | only `PATH`, `LANG`, `TERM`, `TMPDIR`, `USER`, `LOGNAME`, `SHELL` and `LC_*`, plus `xcrun_db` and `PRODCAPTAIN_IN_SANDBOX=1`; a mobile check also gets its devices' ID and serial (`PRODCAPTAIN_IOS_UDID`, `ANDROID_SERIAL`), and the control socket with a token of its own, for `prodcaptain device` |
+| The project's VM (`limactl`, Lima's host agent and the guest) | its own disk under `~/.prodcaptain/lima/`, and the worktree's files without `.git` | started by the run that first needs it; stopped whenever the driver exits |
+| Runtime children: checks, tasks and `exec` commands in the guest, and their containers on the guest's Docker Engine | the worktree's files and the guest; the run's own services | only the check's or task's own variables; no credentials and no Docker socket of the Mac |
+| Test devices: the simulator `prodcaptain-<project>`, and an emulator started read-only from the profile's AVD | the app the run installs, and its data | booted by the run when a mobile check needs them; shut down whenever the driver exits |
 
 - **Test overrides:** `PRODCAPTAIN_GH`, `PRODCAPTAIN_CLAUDE`, `PRODCAPTAIN_CODEX` and `PRODCAPTAIN_CLOCK_FILE`.
 - **Concurrency:**
@@ -1051,6 +1106,8 @@ flowchart LR
   WT[("Project worktree and git-dir claim")]
   CLIS["claude / codex: ProdCaptain's pinned copies, one sign-in folder per account"]
   SBX["sandbox-exec: agent and certification checks"]
+  VM["Project VM (Lima, optional): Docker Engine, the run's services"]
+  DEV["Test devices assigned to the run (optional): iOS Simulator, Android emulator"]
   GH["GitHub through gh"]
 
   OP --> WV
@@ -1071,7 +1128,9 @@ flowchart LR
   DRV -->|"headless, own process group"| CLIS
   ATT -->|"foreground TTY, control socket"| CLIS
   DRV -->|"certification checks"| SBX
-  CLIS -->|"prodcaptain check"| SBX
+  CLIS -->|"prodcaptain check, task, exec, device: the check service"| DRV
+  DRV -->|"runtime checks, tasks, exec"| VM
+  DRV -->|"device operations, scoped to the run's devices"| DEV
   DRV -->|"reconciled writes"| GH
 ```
 
@@ -1153,8 +1212,12 @@ Repository-wide tooling default: the Go toolchain (`go 1.27.0`, `toolchain go1.2
 | Claude Code CLI (one pinned tested version, at least 2.1.326, run from ProdCaptain's verified copy) | external service | the implementer, designer, challenger, verifier and drafter roles by default; interactive steps | `docs/brief.md#constraints` (Agent CLIs); `docs/adr/ADR-015-install-cli.md` |
 | Codex CLI (one pinned tested version, run from ProdCaptain's verified copy) | external service | the reviewer role by default; any role reassigned to it; the quota probe (`codex app-server`) | `docs/brief.md#constraints` (Agent CLIs); `docs/adr/ADR-008-accounts-and-quota.md` |
 | Claude Code release bucket (`https://downloads.claude.ai/claude-code-releases/`, Anthropic) | external service | `install-cli claude`: the pinned `darwin-arm64/claude` binary and its release `manifest.json`; the `latest` version for the SEC-2 check | `docs/adr/ADR-015-install-cli.md` |
-| macOS Seatbelt (`/usr/bin/sandbox-exec`) | runtime (platform service) | the check sandbox: agent-run checks (`prodcaptain check`) and factory-run certification checks | `docs/adr/ADR-014-sandboxed-certification-checks.md` |
+| macOS Seatbelt (`/usr/bin/sandbox-exec`) | runtime (platform service) | the check sandbox: the checks and tasks an agent runs through the run's check service (`prodcaptain check`, `prodcaptain task`), factory-run certification checks, and the builds of mobile checks; every check or task that doesn't run in a project's VM | `docs/adr/ADR-014-sandboxed-certification-checks.md`; `docs/adr/ADR-024-project-runtime-for-checks.md` |
 | macOS power tools (`/usr/bin/caffeinate`, `/usr/bin/pmset`) | runtime (platform service) | keeping the Mac awake while a milestone run's driver works, and reading whether it is on battery | `docs/adr/ADR-021-unattended-milestone-runs.md` |
+| Lima (`limactl`), installed with Homebrew, at least the minimum version `pins.go` names; optional | runtime (optional, per project) | the dedicated Linux VM of a project that configures a runtime: the guest of its runtime checks, tasks and `exec` commands | `docs/adr/ADR-024-project-runtime-for-checks.md` |
+| Docker Engine, inside the project's Lima VM; optional | runtime (optional, per project) | the containers of the services a run owns in its project's VM, such as a local database; never the operator's Docker Desktop | `docs/adr/ADR-024-project-runtime-for-checks.md` |
+| Xcode's simulator tools (`xcrun simctl`, `xcodebuild`); optional | runtime and build toolchain (platform tool, optional, per project) | for a project that registers mobile checks: building its iOS app in the check sandbox, and the iOS Simulator assigned to the run | `docs/adr/ADR-025-mobile-test-devices.md` |
+| Android emulator and `adb` (Android SDK); optional | runtime (optional, per project) | for a project that registers mobile checks: the Android emulator assigned to the run, and its device operations | `docs/adr/ADR-025-mobile-test-devices.md` |
 | TypeScript 5 | language | `vscode/`: the extension shim and the webview UI | `docs/adr/ADR-007-extension-stack.md` |
 | Node.js 24 with npm | runtime and package toolchain | `vscode/` build, tests and packaging (development and checks only; the shim runs in VS Code's extension host) | `docs/adr/ADR-007-extension-stack.md` |
 | VS Code Extension API (`engines.vscode ^1.100.0`) | framework | the extension's commands, sidebar webview view, status bar item, webview panel and terminals | `docs/brief.md#goals` (Goal 6); `docs/adr/ADR-007-extension-stack.md`; `docs/adr/ADR-017-extension-design-system.md` |
@@ -1184,8 +1247,9 @@ The increments are the brief's build stages:
 | 5 | project setup |
 | 6 | Milestone Runner and doc triage |
 | 7 | release qualification |
+| 8 | v1.01: project runtime and test devices |
 
-Nothing ships between stages, so every row ships in release 1.0. The owner of every requirement is the operator.
+Nothing ships between stages 1 to 7, so their rows ship in release 1.0; stage 8's rows ship in v1.01. The owner of every requirement is the operator.
 
 | Requirement | Increment | Threshold | Met by | Verification |
 | --- | --- | --- | --- | --- |
@@ -1221,7 +1285,11 @@ Nothing ships between stages, so every row ships in release 1.0. The owner of ev
 | Support: best effort by the operator; a user guide for first-time operators, kept current by doc triage on ProdCaptain itself | Stage 7 | Not applicable: no response-time target (brief) | `docs/user-guide.md`; `doctor` fix actions; a ProdCaptain profile for ProdCaptain, made possible by ADR-012 | Stage 7 guide walkthrough; one `doc-triage` run on ProdCaptain at the release commit |
 | Support: installation help for the first-time operator (D3) | Stage 3 (`doctor`, `install-cli`), Stage 7 (guide) | Not applicable: no numeric target (brief) | [Doctor and leak check](#doctor-and-leak-check-internaldoctor): one fix action per missing or off-pin CLI; [CLI installer](#cli-installer-internalinstall) | Go tests: every CLI problem has a fix action. Stage 3 walkthrough: a first-time operator, on a Mac with only `gh` installed and signed in, sets up from the guide. |
 | Support: doc triage (J6) runs on demand only, and Home shows the date of the last run (D2) | Stage 6 | Not applicable: no numeric target (brief) | [Journey workflows](#journey-workflows), J6 | Test: no embedded workflow starts `doc-triage` from a hook, a timer or another workflow. Test: Home shows the date of the last doc-triage run. |
-| Implementation: Go only, one binary, a small dependency set, and no daemon, database, container or external runtime; the extension holds no business logic | Stage 1 onward | Not applicable: no numeric target (brief) | [Engine](#engine-internalengine) cuts; the [dependency allowlist](#repository-and-package-layout); `CGO_ENABLED=0` | Factory check: the allowlist test on the binary, test and `go.mod` graphs; the `CGO_ENABLED=0` build in the release tool |
+| Implementation: Go only, one binary, a small dependency set, and no daemon, database or required external runtime; a project's runtime and test devices are optional; the extension holds no business logic | Stage 1 onward (the optional runtime and devices: Stage 8) | Not applicable: no numeric target (brief) | [Engine](#engine-internalengine) cuts; the [dependency allowlist](#repository-and-package-layout); `CGO_ENABLED=0`; [Project runtime and test devices](#project-runtime-and-test-devices) | Factory check: the allowlist test on the binary, test and `go.mod` graphs; the `CGO_ENABLED=0` build in the release tool. Go test: a run of a profile with no runtime and no mobile check starts no `limactl`, `xcrun simctl`, `emulator` or `adb`. |
+| Security: a project's runtime and test devices belong to its run: the guest and its containers see no credentials, git metadata, other worktrees or the operator's Docker; agent checks reach only the run's own services; device operations reach only the devices assigned to the run (#258, #259) | Stage 8 | Zero reads of a credential path, `.git` or another worktree from the guest or a container; zero check-service requests accepted outside the running edit step or certification check; zero device operations on a device outside the run's assignment | [Project runtime and test devices](#project-runtime-and-test-devices); [Agents, roles and accounts](#agents-roles-and-accounts) (the check service); ADR-024; ADR-025 | The runtime probe, from a command in the guest and from a container, in `doctor` and before the run first uses the VM; a failed probe refuses the runtime. Go tests: the check service refuses a request from another step, another run or after the step ended; `prodcaptain device` refuses any other device's ID. The proofs on a real Mac, recorded in ADR-024 and ADR-025. |
+| Security: required checks, the issue's included, certify the exact tree before the PR opens and before each review fix is pushed, from clean service state, and their evidence is recorded (#258, #259) | Stage 8 | Zero PRs opened, and zero review fixes pushed, with a required check that didn't pass on that tree | [Pipeline: develop-issue](#pipeline-develop-issue-j3); [Project runtime and test devices](#project-runtime-and-test-devices) | Go tests: an unknown required check, or a missing runtime or device tool, refuses the run before the agent starts; a required check that still fails after repair blocks the PR and the push; certification runs a runtime check's setup tasks first; the readiness comment lists each check's ID, result, log and artifacts. #258's and #259's acceptance on a real Mac, with Claude and with Codex. |
+| Performance: the runtime's start-up time and memory use (#258) | Stage 8 | Not applicable: a local run with no service target; ADR-024's proof records both, and the operator weighs them before the runtime is built on | ADR-024 | The proof on a real Mac, recorded in ADR-024 |
+| Reliability: a run stops every VM, service, forwarded port and device it started when it completes, fails, parks or is stopped, and nothing else (#258, #259) | Stage 8 | Zero run-owned VMs, containers, forwarded ports or devices left running after the driver exits, or after `stop`, `resume` or `abandon` of a crashed run; zero of the operator's own stopped or changed | [Run lifecycle and driver](#run-lifecycle-and-driver-internalruns): `runtime.json` | Go tests with recording `limactl`, `xcrun simctl`, `emulator` and `adb` stubs: completion, failure, a park, Stop, and a crash followed by `stop`, each stop exactly what `runtime.json` records; an instance, simulator or emulator the run didn't start is never touched. The proofs on a real Mac (ADR-024, ADR-025). |
 | Success measure: acceptance at release, on two unrelated projects and a sandbox, at the commit it ships | Stage 7 | Two projects and one sandbox (brief; targets in D14) | [Release, signing and acceptance](#release-signing-and-acceptance): `publish` refuses unless the acceptance report names the sha256 of the bytes in `dist/<tag>/` | Release-tool test: a report for different bytes is refused; the report is attached to the release |
 
 **OldFactory milestone 6 requirements.** These are carried into ProdCaptain, and none is closed as superseded. Each ProdCaptain issue that carries one links back to its OldFactory issue.
@@ -1245,6 +1313,16 @@ Project type: CLI or desktop tool
 ### Requirements
 - SEC-1: The repository's `.gitignore` ignores `.env` and `.env.local`. — Open
 - SEC-2: The operator is alerted automatically when a newer release of a pinned agent CLI (Claude Code or Codex) is published. — Open
+
+### Run-owned services and devices
+
+These rules come with [ADR-024](adr/ADR-024-project-runtime-for-checks.md) and [ADR-025](adr/ADR-025-mobile-test-devices.md) (#258, #259). They hold only for a project that configures a runtime or mobile checks, and they change no `SEC-<n>`:
+
+- A check, task or command an agent runs reaches only the services its run owns, in its project's VM, and the devices assigned to the run; the internet only as the profile allows.
+- The guest and its containers never see the operator's home, credentials, Docker, git metadata or other worktrees. A failed runtime probe refuses the runtime.
+- Device operations reach only the simulator ID and the emulator serial assigned to the run.
+- The check service accepts a request only from the edit step, or the certification check, that is running.
+- Changing or dropping a `SEC-<n>` still needs the operator's approval at the contracts gate.
 
 ### Open questions
 - None.
