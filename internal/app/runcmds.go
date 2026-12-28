@@ -826,6 +826,10 @@ func runError(err error, id string) error {
 		return &Error{Kind: KindRunCompleted, Message: err.Error(), Next: "prodcaptain rerun " + id}
 	case errors.Is(err, runs.ErrInvalidChange):
 		return &Error{Kind: KindInvalidInput, Message: err.Error(), Next: "prodcaptain status " + id}
+	case errors.Is(err, runs.ErrSnapshotUnsupported):
+		// The other way out is the version that started the run, which the
+		// message names (J5.3).
+		return &Error{Kind: KindInvalidInput, Message: err.Error(), Next: "prodcaptain abandon " + id}
 	case errors.Is(err, runs.ErrAttach):
 		return &Error{Kind: KindInvalidInput, Message: err.Error() + ": it runs in a terminal", Next: "prodcaptain resume " + id + " --attach"}
 	case errors.Is(err, runs.ErrNoTerminal):

@@ -268,7 +268,7 @@ func prepareResume(info Info, c Changes, asking string) (Info, string, error) {
 	dir := info.Dir
 	// A resume that stopped half-way is finished first, so the park and the
 	// position this one decides on are the ones it left.
-	info, err := finishFirst(info)
+	info, err := startResume(info)
 	if err != nil {
 		return info, "", err
 	}
@@ -356,10 +356,22 @@ func recordNewCLIs(dir string) error {
 
 // FinishResume is the status of the run in dir once a resume of it that
 // stopped half-way is finished (finishFirst): what a command that decides on
-// its park, as resume --json does on a terminal park, reads.
+// its park, as resume --json does on a terminal park, reads. A run whose
+// snapshot this binary can't run is refused first (startResume).
 func FinishResume(dir string) (Info, error) {
 	info, err := Status(dir)
 	if err != nil {
+		return info, err
+	}
+	return startResume(info)
+}
+
+// startResume is where every resume of the run info observed starts: it
+// refuses a run whose snapshot this binary can't run (checkSnapshot) before it
+// changes anything, then finishes a resume that stopped half-way
+// (finishFirst).
+func startResume(info Info) (Info, error) {
+	if err := checkSnapshot(info); err != nil {
 		return info, err
 	}
 	return finishFirst(info)

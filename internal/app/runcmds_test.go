@@ -151,6 +151,64 @@ func TestRunCommands(t *testing.T) {
 	}
 }
 
+// J5.3: resume refuses a run whose snapshot names a built-in this binary
+// doesn't register, before any step runs again, naming the version that
+// started it, with abandon as the command that resolves it; abandon then
+// closes the run.
+func TestResumeUnsupportedSnapshot(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	repo := gitRepo(t, map[string]string{"a.txt": "a\n"})
+	out := filepath.Join(t.TempDir(), "out")
+	writeFiles(t, home, map[string]string{"oldfactory.json": `{"id": "sample", "worktree": "` + repo + `", "lifecycle": "inception",
+		"context": {"docs": []}, "agent_runner_profile": "default",
+		"checks": [{"id": "deps", "command": "make deps", "required": true, "timeout_s": 60}]}`})
+	vars := map[string]string{"PRODCAPTAIN_HOME": filepath.Join(home, "prodcaptain")}
+	doctortest.CurrentReleases(t, vars["PRODCAPTAIN_HOME"]) // run start asks no vendor
+	content := fstest.MapFS{
+		"workflows/flow-v1.0.yaml": {Data: []byte("name: flow\nparams:\n  - name: out\nsteps:\n  - id: write\n    command: \"echo ran >> {{out}}\"\n  - id: gone\n    builtin: deliver.retired@9\n")},
+		"schemas/sample.json":      {Data: []byte("{}\n")},
+	}
+	call := func(dir string, args ...string) (int, runDoc) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := run(append(args, "--json"), &stdout, &stderr, env{
+			goos: "darwin", goarch: "arm64", getenv: func(k string) string { return vars[k] }, dir: dir, content: content,
+		})
+		var d runDoc
+		if err := json.Unmarshal(stdout.Bytes(), &d); err != nil {
+			t.Fatalf("%v: stdout is not one JSON document (%v): %q\nstderr: %s", args, err, stdout.String(), stderr.String())
+		}
+		return code, d
+	}
+	if code, d := call(home, "profile", "import", "oldfactory.json"); code != 0 {
+		t.Fatalf("profile import: %+v", d.Error)
+	}
+	// The release this binary would replace ran the run up to the built-in.
+	_, d := call(repo, "run", "flow", "out="+out, "--foreground")
+	id := d.RunID
+	if id == "" || d.Result.Status != "failed" {
+		t.Fatalf("run --foreground = %+v, want a run failed at the built-in", d)
+	}
+
+	code, d := call(home, "resume", id)
+	if code == 0 || d.Error == nil || d.Error.Kind != KindInvalidInput || d.Error.Next != "prodcaptain abandon "+id ||
+		!strings.Contains(d.Error.Message, "this run needs prodcaptain ≤ ") ||
+		!strings.Contains(d.Error.Message, strings.TrimPrefix(binaryVersion(), "v")+"; finish it with that version or abandon it") {
+		t.Errorf("resume = exit %d, %+v; want it refused with the version that started the run, and abandon next", code, d.Error)
+	}
+	if data, _ := os.ReadFile(out); string(data) != "ran\n" {
+		t.Errorf("the run wrote %q, want its step run once", data)
+	}
+	_, d = call(home, "status", id)
+	if d.Result.Status != "failed" {
+		t.Errorf("status after the refusal = %q, want failed as before", d.Result.Status)
+	}
+	if code, d := call(home, "abandon", id); code != 0 || d.Error != nil {
+		t.Errorf("abandon = exit %d, %+v; want the run closed", code, d.Error)
+	}
+}
+
 // prodcaptain run and rerun run the workflow's prerequisites from doctor's
 // registry before the run has a folder. A problem refuses the start with its
 // fix and no step runs; a warning is shown and refuses nothing; an unknown or
