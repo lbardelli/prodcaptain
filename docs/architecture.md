@@ -299,7 +299,11 @@ Packages: `internal/agentcli` and `internal/accounts`. See [ADR-008](adr/ADR-008
 - **The same path for both providers,** in implementation, check repair and review fixes. The seatbelt never nests inside Codex's sandbox: the service runs the command outside it.
 
 <!-- prodcaptain:later check-service-reach -->
-#258 fills this in from the proof on a real Mac: how each provider's agent reaches the control socket from inside its own sandbox, and the exact Claude and Codex settings that allow it and nothing more.
+From the proof on 2026-12-28 ([ADR-024](adr/ADR-024-project-runtime-for-checks.md#proof)):
+
+- **Claude** runs its Bash commands outside any sandbox of its own, so it reaches the socket with only the permission rule for each `prodcaptain` command, such as `--allowedTools "Bash(<prodcaptain> check:*)"`.
+- **Codex** reaches it with `--enable network_proxy` and a permission profile, never `--sandbox`: `permissions.<name>={extends=":workspace",network={enabled=true,mode="limited",unix_sockets={"<socket>"="allow"},domains={}}}`, `default_permissions="<name>"` and `approval_policy="never"`. `<socket>` is the resolved path (`/private/tmp/…`, not `/tmp/…`). Only that socket is reachable: another socket, the internet and the Mac's own ports are refused.
+- **Never without `network_proxy`.** The same profile without that feature opens every socket and the whole internet. The sandbox self-test probes it, with the pinned Codex, before a Codex edit step is given the service, and a failed probe refuses the step.
 <!-- prodcaptain:end check-service-reach -->
 
 **Read-only enforcement:**
@@ -394,7 +398,14 @@ See [ADR-024](adr/ADR-024-project-runtime-for-checks.md) and [ADR-025](adr/ADR-0
 - **The probe.** Before the run first uses the VM, a probe, from a command in the guest and from a container, checks that neither can read the operator's home, credentials or `.git`, nor reach the Mac's other services or, unless allowed, the internet, and that both reach the run's own services. A failed probe refuses the runtime with a next action. `doctor` runs it for each project with a runtime.
 
 <!-- prodcaptain:later runtime-isolation -->
-#258 fills this in from the proof on a real Mac: how the worktree reaches the guest without its git metadata; the guest's mounts, network and port settings; the guest image and Docker Engine version; the minimum Lima version `pins.go` names; and the isolation limits the proof found, each with what enforces it.
+From the proof on 2026-12-28 ([ADR-024](adr/ADR-024-project-runtime-for-checks.md#proof); the VM's full settings are in the [research note](research/2026-12-28-project-runtime-proof.md)):
+
+- **The worktree** is copied in, never mounted (`mounts: []`): before each command, the run sends the worktree's files, without `.git`, to the same path in the guest, and removes there what the worktree no longer has. What a command writes in the guest stays there; the run copies out only a check's artifacts.
+- **Two users in the guest.** The run uses Lima's own user, which has root. Checks, tasks, `exec` and the containers run as `runner`, with no `sudo`, on a rootless Docker Engine, so even a privileged container can't change the firewall or read the guest's root files.
+- **Network.** An nftables table in the guest, which only root can change, filters what `runner` and its containers send. The Mac (`192.168.5.2`), private and link-local addresses are always refused; the internet and DNS are allowed only with `network` on. With it off, DNS is refused for every guest user, as the guest's resolver runs as another user than `runner`. Traffic is refused with `reject`, never dropped, so a connection fails at once; a name lookup can still take a few seconds.
+- **Ports.** Lima's automatic port forwarding is off (one `ignore: true` rule for every port), so no guest port opens on the Mac unless the run forwards it.
+- **Versions.** Ubuntu 26.04 (Lima's `ubuntu-lts` image, pinned by its digest), Docker Engine 29.10.2, and Lima 2.3.2 at least, the only version the proof used.
+- **Limits.** With `network` on, project code in the guest can send the worktree's files anywhere on the internet. A flaw in macOS Virtualization, Lima or the guest's kernel isn't covered.
 <!-- prodcaptain:end runtime-isolation -->
 
 **Test devices** (#259):
