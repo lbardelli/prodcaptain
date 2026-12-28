@@ -22,7 +22,12 @@ const work = join(root, 'claude');
 for (const d of [bin, join(home, 'projects'), join(home, 'state'), workspace, work]) {
   mkdirSync(d, { recursive: true });
 }
-execFileSync('go', ['build', '-o', join(bin, 'prodcaptain'), './cmd/prodcaptain'], { cwd: resolve(here, '..'), stdio: 'inherit' });
+// Inside a check's own sandbox the seatbelt can't nest, so an editing run's
+// preflight would refuse: there the tests build the same command with its
+// sandbox self-test stood in for (ADR-014, Nesting).
+const nests = spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true']).status === 0;
+const command = nests ? './cmd/prodcaptain' : './vscode/test/integration/prodcaptain';
+execFileSync('go', ['build', '-o', join(bin, 'prodcaptain'), command], { cwd: resolve(here, '..'), stdio: 'inherit' });
 
 const claude = join(bin, 'claude-stub');
 writeFileSync(claude, `#!${process.execPath}\nconst WORK = ${JSON.stringify(work)};\n${readFileSync(join(here, 'test', 'integration', 'claude.cjs'), 'utf8')}`);
