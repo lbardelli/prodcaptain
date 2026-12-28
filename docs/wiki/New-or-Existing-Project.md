@@ -1,3 +1,5 @@
+<img src="images/set-up.png" alt="Set up your product. Turn an idea or an existing repository into an approved starting point." width="880">
+
 # New or Existing Project
 
 [Home](Home.md) › Set up your product
@@ -25,7 +27,16 @@ flowchart TD
   git -->|"yes"| new
   new --> active
   onboard --> active
+
+  classDef work fill:#1257D6,stroke:#1257D6,color:#FFFFFF
+  classDef you fill:#FFB224,stroke:#E0A62E,color:#1A1200
+  classDef calm fill:#E1ECFF,stroke:#7FA6EA,color:#0C1B33
+  class oldfactory,built,git,importp,prep you
+  class new,onboard work
+  class start,active calm
 ```
+
+**Blue:** ProdCaptain and its agents work. **Amber:** your turn. Pale: everything else.
 
 | | New project | Onboard existing project |
 | --- | --- | --- |

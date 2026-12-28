@@ -1,3 +1,5 @@
+<img src="images/understand.png" alt="Understand. What ProdCaptain does, why it works this way, and what stays yours." width="880">
+
 # What ProdCaptain Is
 
 [Home](Home.md) › Understand

@@ -1,3 +1,5 @@
+<img src="images/idea-to-backlog.png" alt="Idea to backlog. Research, design and a reviewed plan, before any issue is published." width="880">
+
 # Choose a Design Path
 
 [Home](Home.md) › Idea to backlog
@@ -34,7 +36,18 @@ flowchart TD
   std --> contracts
   contracts --> gate --> plan --> issues
   direct --> issues
+
+  classDef work fill:#1257D6,stroke:#1257D6,color:#FFFFFF
+  classDef you fill:#FFB224,stroke:#E0A62E,color:#1A1200
+  classDef calm fill:#E1ECFF,stroke:#7FA6EA,color:#0C1B33
+  classDef stop fill:#A81E26,stroke:#A81E26,color:#FFFFFF
+  class gate,contracts,arch you
+  class research,std,direct,plan,issues work
+  class stop stop
+  class brief,block,worth,bound,journey calm
 ```
+
+**Blue:** ProdCaptain and its agents work. **Amber:** your turn. **Red:** stopped, blocked or ended. Pale: everything else.
 
 Both design paths begin with a research pass on the code, which the drawing leaves out.
 

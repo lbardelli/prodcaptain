@@ -1,3 +1,5 @@
+<img src="images/set-up.png" alt="Set up your product. Turn an idea or an existing repository into an approved starting point." width="880">
+
 # Reassess a Project
 
 [Home](Home.md) › Set up your product

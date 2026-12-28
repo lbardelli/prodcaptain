@@ -1,3 +1,5 @@
+<img src="images/contracts.png" alt="Contracts. The documents you approve, and that agents have to follow." width="880">
+
 # Approve Contracts
 
 [Home](Home.md) › Contracts
@@ -26,7 +28,18 @@ flowchart TD
   same -->|"yes"| record --> go
   go -.-> later
   later -.->|"a new approval is needed"| manifest
+
+  classDef work fill:#1257D6,stroke:#1257D6,color:#FFFFFF
+  classDef you fill:#FFB224,stroke:#E0A62E,color:#1A1200
+  classDef calm fill:#E1ECFF,stroke:#7FA6EA,color:#0C1B33
+  classDef stop fill:#A81E26,stroke:#A81E26,color:#FFFFFF
+  class gate,edit you
+  class written,manifest,record,go work
+  class refused,stop stop
+  class same,later calm
 ```
+
+**Blue:** ProdCaptain and its agents work. **Amber:** your turn. **Red:** stopped, blocked or ended. Pale: everything else.
 
 ## When you are asked
 

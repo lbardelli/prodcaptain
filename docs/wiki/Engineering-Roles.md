@@ -1,3 +1,5 @@
+<img src="images/agents.png" alt="Agents. Who writes, who reviews, and why they are never the same session." width="880">
+
 # Engineering Roles
 
 [Home](Home.md) › Agents

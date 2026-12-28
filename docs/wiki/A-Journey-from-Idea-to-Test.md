@@ -1,3 +1,5 @@
+<img src="images/journeys.png" alt="Journeys. Say who uses the product, what they want, and what can go wrong." width="880">
+
 # A Journey from Idea to Test
 
 [Home](Home.md) › Journeys
@@ -18,7 +20,16 @@ flowchart LR
   pr --> test
   step -.->|"cited by"| issue
   step -.->|"success condition"| test
+
+  classDef work fill:#1257D6,stroke:#1257D6,color:#FFFFFF
+  classDef you fill:#FFB224,stroke:#E0A62E,color:#1A1200
+  classDef calm fill:#E1ECFF,stroke:#7FA6EA,color:#0C1B33
+  class step,contract you
+  class issue,pr,test work
+  class brief,plan calm
 ```
+
+**Blue:** ProdCaptain and its agents work. **Amber:** your turn. Pale: everything else.
 
 ## 1. The journey today
 

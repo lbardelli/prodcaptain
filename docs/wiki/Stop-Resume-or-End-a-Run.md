@@ -1,3 +1,5 @@
+<img src="images/runs.png" alt="Runs. Follow, answer, stop, resume and recover the work." width="880">
+
 # Stop, Resume or End a Run
 
 [Home](Home.md) › Runs
@@ -23,7 +25,16 @@ flowchart TD
   halted -->|"abandon"| abandoned
   completed -->|"delete"| gone
   abandoned -->|"delete"| gone
+
+  classDef work fill:#1257D6,stroke:#1257D6,color:#FFFFFF
+  classDef you fill:#FFB224,stroke:#E0A62E,color:#1A1200
+  classDef stop fill:#A81E26,stroke:#A81E26,color:#FFFFFF
+  class waiting you
+  class running,completed work
+  class halted,abandoned,gone stop
 ```
+
+**Blue:** ProdCaptain and its agents work. **Amber:** your turn. **Red:** stopped, blocked or ended.
 
 *Waiting for you* stands for five statuses: `approval`, `form`, `terminal`, `blocked` and `quota`. The drawing leaves out **Re-run**, which starts a separate new run and abandons a stopped or failed one.
 

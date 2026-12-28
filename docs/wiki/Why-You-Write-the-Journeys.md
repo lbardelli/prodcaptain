@@ -1,3 +1,5 @@
+<img src="images/journeys.png" alt="Journeys. Say who uses the product, what they want, and what can go wrong." width="880">
+
 # Why You Write the Journeys
 
 [Home](Home.md) › Journeys

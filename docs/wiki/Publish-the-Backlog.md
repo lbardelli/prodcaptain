@@ -1,3 +1,5 @@
+<img src="images/idea-to-backlog.png" alt="Idea to backlog. Research, design and a reviewed plan, before any issue is published." width="880">
+
 # Publish the Backlog
 
 [Home](Home.md) › Idea to backlog
@@ -31,7 +33,16 @@ flowchart TD
   bind -->|"yes"| setup --> read --> draft --> valid
   valid -->|"no"| redraft --> draft
   valid -->|"yes"| publish --> deps --> place
+
+  classDef work fill:#1257D6,stroke:#1257D6,color:#FFFFFF
+  classDef calm fill:#E1ECFF,stroke:#7FA6EA,color:#0C1B33
+  classDef stop fill:#A81E26,stroke:#A81E26,color:#FFFFFF
+  class setup,read,draft,publish,deps,place work
+  class blocked,redraft stop
+  class plan,bind,valid calm
 ```
+
+**Blue:** ProdCaptain and its agents work. **Red:** stopped, blocked or ended. Pale: everything else.
 
 **All drafts are checked before the first issue is created.** A refusal lists every problem at once: missing acceptance criteria, a dependency cycle, an unknown label, a criterion that isn't in the plan, no journey step cited, and others.
 

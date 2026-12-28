@@ -1,3 +1,5 @@
+<img src="images/security.png" alt="Security. What ProdCaptain protects, and what it leaves to you." width="880">
+
 # Security Model
 
 [Home](Home.md) › Security
@@ -30,7 +32,16 @@ flowchart LR
   ed -. "not blocked<br/>by ProdCaptain" .-> cred
   oldfactory -->|"commit, push, issues"| gh
   rel -->|"verified before update"| oldfactory
+
+  classDef work fill:#1257D6,stroke:#1257D6,color:#FFFFFF
+  classDef calm fill:#E1ECFF,stroke:#7FA6EA,color:#0C1B33
+  style you fill:none,stroke:#7FA6EA
+  style box fill:none,stroke:#7FA6EA
+  class oldfactory,ro,ed,ch work
+  class cred,repo,gh,rel calm
 ```
+
+**Blue:** ProdCaptain and its agents work. Pale: everything else.
 
 | Area | What it protects | How | What it doesn't do |
 | --- | --- | --- | --- |
