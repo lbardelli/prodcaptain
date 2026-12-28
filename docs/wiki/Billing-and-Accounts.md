@@ -1,3 +1,5 @@
+<img src="images/costs.png" alt="Costs. Accounts, models and the limits on repeated work." width="880">
+
 # Billing and Accounts
 
 [Home](Home.md) › Costs

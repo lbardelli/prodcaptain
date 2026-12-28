@@ -1,3 +1,5 @@
+<img src="images/deliver.png" alt="Deliver. From an issue to a pull request that is ready for you to merge." width="880">
+
 # Develop an Issue
 
 [Home](Home.md) › Deliver
@@ -49,7 +51,18 @@ flowchart TD
   checks -->|"yes"| verify --> pr --> review --> ready
   ready -->|"yes"| comment --> merge
   ready -->|"no"| notready
+
+  classDef work fill:#1257D6,stroke:#1257D6,color:#FFFFFF
+  classDef you fill:#FFB224,stroke:#E0A62E,color:#1A1200
+  classDef calm fill:#E1ECFF,stroke:#7FA6EA,color:#0C1B33
+  classDef stop fill:#A81E26,stroke:#A81E26,color:#FFFFFF
+  class merge you
+  class start,branch,impl,fix,verify,pr,review,comment work
+  class blocked,failed,notready stop
+  class checks,repair,ready calm
 ```
+
+**Blue:** ProdCaptain and its agents work. **Amber:** your turn. **Red:** stopped, blocked or ended. Pale: everything else.
 
 - The branch is `feat/issue-<n>-<title>`, created from the base branch on GitHub.
 - The commit is `feat: implement #<n> - <title>`. Fixes from the review are separate commits.

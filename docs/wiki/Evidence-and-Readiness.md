@@ -1,3 +1,5 @@
+<img src="images/quality.png" alt="Quality. What was proven, what wasn’t, and what is left before a release." width="880">
+
 # Evidence and Readiness
 
 [Home](Home.md) › Quality

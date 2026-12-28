@@ -1,3 +1,5 @@
+<img src="images/workflows.png" alt="Workflows. Every workflow, when to use it, and when not to." width="880">
+
 # Choose a Workflow
 
 [Home](Home.md) › Workflows
@@ -42,7 +44,14 @@ flowchart TD
   q5 -->|"slow tests"| at
   q5 -->|"the whole picture<br/>has drifted"| re
   q2 -->|"Ask one question or<br/>do one bounded task"| rs
+
+  classDef work fill:#1257D6,stroke:#1257D6,color:#FFFFFF
+  classDef you fill:#FFB224,stroke:#E0A62E,color:#1A1200
+  class q0,q1,q2,q3,q4,q5 you
+  class newp,onb,jb,fi,pti,di,dm,rp,dt,at,re,rs work
 ```
+
+**Amber:** a question for you. **Blue:** the workflow to start.
 
 ## By situation
 

@@ -1,3 +1,5 @@
+<img src="images/understand.png" alt="Understand. What ProdCaptain does, why it works this way, and what stays yours." width="880">
+
 # How the Pieces Fit
 
 [Home](Home.md) › Understand
@@ -27,7 +29,18 @@ flowchart LR
   contracts -->|"guide"| agents
   agents -->|"edit"| code
   run -->|"commits, pushes,<br/>comments"| github
+
+  classDef work fill:#1257D6,stroke:#1257D6,color:#FFFFFF
+  classDef you fill:#FFB224,stroke:#E0A62E,color:#1A1200
+  classDef calm fill:#E1ECFF,stroke:#7FA6EA,color:#0C1B33
+  style mac fill:none,stroke:#7FA6EA
+  style checkout fill:none,stroke:#7FA6EA
+  class you you
+  class oldfactory,run,agents work
+  class ui,profile,contracts,code,github calm
 ```
+
+**Blue:** ProdCaptain and its agents work. **Amber:** your turn. Pale: everything else.
 
 | Term | What it is | Where it lives |
 | --- | --- | --- |

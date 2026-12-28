@@ -1,3 +1,5 @@
+<img src="images/agents.png" alt="Agents. Who writes, who reviews, and why they are never the same session." width="880">
+
 # Handoffs, Assumptions and Follow-ups
 
 [Home](Home.md) › Agents

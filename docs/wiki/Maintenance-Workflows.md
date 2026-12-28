@@ -1,3 +1,5 @@
+<img src="images/workflows.png" alt="Workflows. Every workflow, when to use it, and when not to." width="880">
+
 # Maintenance Workflows
 
 [Home](Home.md) › Workflows

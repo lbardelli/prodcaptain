@@ -1,3 +1,5 @@
+<img src="images/reference.png" alt="Reference. Commands, settings, statuses and records, to look up." width="880">
+
 # Skills Reference
 
 [Home](Home.md) › Reference

@@ -1,3 +1,5 @@
+<img src="images/agents.png" alt="Agents. Who writes, who reviews, and why they are never the same session." width="880">
+
 # Independent Review
 
 [Home](Home.md) › Agents
@@ -25,7 +27,16 @@ flowchart TD
   solved -->|"no"| budget
   budget -->|"yes"| implementer
   budget -->|"no"| failed
+
+  classDef work fill:#1257D6,stroke:#1257D6,color:#FFFFFF
+  classDef calm fill:#E1ECFF,stroke:#7FA6EA,color:#0C1B33
+  classDef stop fill:#A81E26,stroke:#A81E26,color:#FFFFFF
+  class reviewer,challenger,implementer,checks,verifier,ready work
+  class failed stop
+  class change,any,solved,budget calm
 ```
+
+**Blue:** ProdCaptain and its agents work. **Red:** stopped, blocked or ended. Pale: everything else.
 
 ## The steps
 
