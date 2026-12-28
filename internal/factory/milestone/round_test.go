@@ -524,6 +524,28 @@ func TestMergeFillsRound(t *testing.T) {
 			}
 		})
 	}
+
+	// A check that fails, here the approval's record, can't tell whether the
+	// round covers the pull request: it waits for Approve and merge, and the
+	// run goes on (J3b.4).
+	t.Run("the approval can't be recorded", func(t *testing.T) {
+		f := mergedRound(t)
+		at := f.prWith(t, map[string]string{roundADR: adrFilled})
+		f.gh.On(t, view, prView("OPEN", at))
+		// A file where the approvals folder goes.
+		write(t, contract.ApprovalsDir(f.home, "demo"), "not a folder\n")
+		res, err := f.call(t, context.Background(), MergeName, map[string]string{"issue": "12"})
+		if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["merged"] != "false" {
+			t.Fatalf("merge = %+v %v, %v; want ok, not merged", res.Outcome, res.Captures, err)
+		}
+		it := f.ledger(t).Items[0]
+		if it.State != StateWaitingApproval || !strings.Contains(it.Reason, "can't be told") || it.Next != "Approve and merge: `prodcaptain run approve-contracts pr=5`" {
+			t.Errorf("ledger item = %+v, want waiting for Approve and merge, saying why the round's approval can't be told to cover it", it)
+		}
+		if got := f.merges(t); len(got) > 0 {
+			t.Errorf("merges = %q, want none", got)
+		}
+	})
 }
 
 // TestUndelivered: the issues of a merged round that the run set aside or

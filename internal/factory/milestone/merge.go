@@ -72,7 +72,8 @@ func ApproveMergeCommand(pr int) string {
 //     one whose changed files can't be listed (ADR-020). The one exception
 //     is a pull request that only fills in the parts of documents the
 //     round marked to be filled in later (fillsRound): the round's
-//     approval covers it, and it is merged (J3b.8).
+//     approval covers it, and it is merged (J3b.8). When that can't be told,
+//     as when the check fails, it waits for approval too.
 //   - A pull request whose head moved since readiness, that targets another
 //     base, comes from another repository, or that GitHub refuses to merge,
 //     is not merged: the issue stays ready to merge, with the reason.
@@ -141,9 +142,15 @@ func (m *milestoneRun) merge(ctx context.Context) (steps.Result, error) {
 	if docs := m.contractDocs(files); len(docs) > 0 {
 		// Only filling in what the round approved for later needs no other
 		// approval (J3b.8): the round's, kept in the run folder, covers it.
+		// One whose check fails, like one whose files can't be listed, waits
+		// for approval: the run goes on (J3b.4).
 		filled, why, err := m.fillsRound(ctx, pr.Number, it.Head, docs)
 		if err != nil {
-			return steps.Result{}, err
+			if ctx.Err() != nil {
+				return steps.Result{}, ctx.Err()
+			}
+			filled = false
+			why = "; whether it only fills in what the round approved for later can't be told: " + err.Error()
 		}
 		if !filled {
 			return waits("pull request #%d of #%d changes the contract documents %s, which need approval before it is merged%s", pr.Number, it.Issue, strings.Join(docs, ", "), why)
