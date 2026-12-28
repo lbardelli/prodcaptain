@@ -44,13 +44,19 @@ By default, nothing is merged without you. If a rule can't be met, the run stops
 
 [![Two designs are compared, one is chosen and recorded, and runs that go outside it stop](docs/videos/complexity.gif)](docs/videos/complexity.mp4)
 
-**The architecture workflow guides you, and you choose.**
+**The architecture workflow helps you design the product behind the screens.** You say how much it must handle, and how reliable it must be. The workflow researches your code and the providers' limits, compares options, and leans towards the simplest one that meets those numbers. You choose.
 
-1. It researches your code and what the change needs.
-2. It compares options for your expected load, cost and effort, and leans towards the simplest one that works.
-3. You pick one. Each decision you agree to is recorded, and you approve it before anything is planned.
+You end up with a design that agents build from. For example, for a tool-lending app:
 
-When the product outgrows a decision, run the workflow again and replace it.
+| The design covers | Example |
+| --- | --- |
+| **Capacity and reliability**, as numbers with a test for each | 500 loans a day, pages in under 1 second, proven by a load test |
+| **The parts of the system**, with what each does and how it recovers | Web app, database and a daily reminder job that sends what it missed |
+| **The technology**, with the reason for each choice | One SQLite database, because one neighbourhood fits in it |
+| **The limits**, and where growth will hurt first | The email provider's daily quota |
+| **The decisions**, with the options you turned down | "Reminders run in the app", not in a separate queue |
+
+You approve the architecture and its decisions before the work is planned. When the product outgrows one, run the workflow again and replace it.
 
 Between designs, complexity has to earn its place. Small changes skip the design phase, an agent must stop if it needs a technology you haven't approved, and review looks for overengineering. [The architecture workflow and the shorter paths](docs/wiki/Choose-a-Design-Path.md)
 
