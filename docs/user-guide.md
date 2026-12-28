@@ -1643,7 +1643,7 @@ Once `publish` has created v1.0.0, you can start this handoff, the switchover ([
    prodcaptain profile show
    ```
 
-   The checks `deps`, `govulncheck` and `vscode-test` must each have `"network": true`. When one doesn't, add `"network": true` to that check in the profile file that the first line names, `~/.prodcaptain/projects/<id>.json`, as you would edit any check in it (see [Adding a check](#adding-a-check)), and run `prodcaptain profile show` again to see it.
+   The checks `deps`, `go-test`, `govulncheck` and `vscode-test` must each have `"network": true`: `go-test`'s tests serve on `localhost`, which a check can't reach without it. When one doesn't, add `"network": true` to that check in the profile file that the first line names, `~/.prodcaptain/projects/<id>.json`, as you would edit any check in it (see [Adding a check](#adding-a-check)), and run `prodcaptain profile show` again to see it.
 
 3. Point the skills at ProdCaptain:
 

@@ -1291,7 +1291,7 @@
       {
         "name": "run-skill",
         "file": "workflows/run-skill-v1.0.yaml",
-        "description": "Run one skill with the project's context (J10). The edit class claims the worktree, checks it is clean, and runs the skill as the implementer between the git-move guards; its edits stay uncommitted. The interactive class does the same for a skill whose capabilities include interactive, with the implementer in a terminal with the operator: the run parks at that step, and prodcaptain resume --attach runs it (ADR-009). The read-only class runs it as the drafter, which may read the worktree but neither write nor read a credential: it answers with one JSON document, which ProdCaptain saves in the run folder. Any other class is refused.",
+        "description": "Run one skill with the project's context (J10). The edit class claims the worktree, checks it is clean, and runs the skill as the implementer between the git-move guards; its edits stay uncommitted. The interactive class does the same for a skill whose capabilities include interactive, with the implementer asking the operator where the run asks: in a run VS Code started or resumed last, the driver runs that step and its questions show in the box (ADR-019); at the command line, the run parks at that step, and prodcaptain resume --attach runs it in a terminal (ADR-009). The read-only class runs it as the drafter, which may read the worktree but neither write nor read a credential: it answers with one JSON document, which ProdCaptain saves in the run folder. Any other class is refused.",
         "params": [
           {
             "name": "skill"

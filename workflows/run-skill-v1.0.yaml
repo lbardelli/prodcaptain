@@ -4,11 +4,13 @@ description: >-
   worktree, checks it is clean, and runs the skill as the implementer between
   the git-move guards; its edits stay uncommitted. The interactive class does
   the same for a skill whose capabilities include interactive, with the
-  implementer in a terminal with the operator: the run parks at that step,
-  and prodcaptain resume --attach runs it (ADR-009). The read-only class runs it
-  as the drafter, which may read the worktree but neither write nor read a
-  credential: it answers with one JSON document, which ProdCaptain saves in the
-  run folder. Any other class is refused.
+  implementer asking the operator where the run asks: in a run VS Code
+  started or resumed last, the driver runs that step and its questions show
+  in the box (ADR-019); at the command line, the run parks at that step, and
+  prodcaptain resume --attach runs it in a terminal (ADR-009). The read-only
+  class runs it as the drafter, which may read the worktree but neither write
+  nor read a credential: it answers with one JSON document, which ProdCaptain
+  saves in the run folder. Any other class is refused.
 # Checked by run start from doctor's registry, before the run has a folder.
 prerequisites: [platform, tool.git, profiles]
 params:
@@ -116,10 +118,13 @@ steps:
       - id: release
         builtin: claim.release
 
-  # J10.2: the edit class's steps, with the implementer in a terminal with
-  # the operator. The driver parks the run at the interactive step, and
-  # prodcaptain resume --attach runs that step alone, then starts the driver
-  # for the rest. prompt.compose refuses a skill that is not interactive
+  # J10.2: the edit class's steps, with the implementer asking the operator.
+  # In a run that asks in the box (VS Code, ADR-019), the driver runs the
+  # interactive step itself and parks at each turn's questions. In a run that
+  # asks in a terminal (the command line, ADR-009), the driver parks the run
+  # at the interactive step, and prodcaptain resume --attach runs that step
+  # alone, then starts the driver for the rest. prompt.compose refuses a
+  # skill that is not interactive
   # before any agent starts.
   - id: interactive
     skip_if: "{{class}} != interactive"
