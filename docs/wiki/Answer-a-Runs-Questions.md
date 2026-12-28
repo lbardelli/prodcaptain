@@ -1,3 +1,5 @@
+<img src="images/runs.png" alt="Runs. Follow, answer, stop, resume and recover the work." width="880">
+
 # Answer a Run's Questions
 
 [Home](Home.md) › Runs

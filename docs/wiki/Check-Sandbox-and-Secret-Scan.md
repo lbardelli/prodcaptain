@@ -1,3 +1,5 @@
+<img src="images/security.png" alt="Security. What ProdCaptain protects, and what it leaves to you." width="880">
+
 # Check Sandbox and Secret Scan
 
 [Home](Home.md) › Security

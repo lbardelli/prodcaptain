@@ -1,3 +1,5 @@
+<img src="images/journeys.png" alt="Journeys. Say who uses the product, what they want, and what can go wrong." width="880">
+
 # Use the Journey Builder
 
 [Home](Home.md) › Journeys
@@ -40,7 +42,16 @@ flowchart TD
   add -->|"Done again"| write --> mode
   mode -->|"yes"| setup
   mode -->|"no"| gate --> checks --> pr --> merge
+
+  classDef work fill:#1257D6,stroke:#1257D6,color:#FFFFFF
+  classDef you fill:#FFB224,stroke:#E0A62E,color:#1A1200
+  classDef calm fill:#E1ECFF,stroke:#7FA6EA,color:#0C1B33
+  class personas,more,goals,detail,done,add,gate,merge you
+  class review,write,checks,pr work
+  class mode,setup calm
 ```
+
+**Blue:** ProdCaptain and its agents work. **Amber:** your turn. Pale: everything else.
 
 You can choose **Done** at any question, not only at the end.
 

@@ -1,3 +1,5 @@
+<img src="images/deliver.png" alt="Deliver. From an issue to a pull request that is ready for you to merge." width="880">
+
 # Checks and Repairs
 
 [Home](Home.md) › Deliver

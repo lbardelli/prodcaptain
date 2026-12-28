@@ -1,3 +1,5 @@
+<img src="images/idea-to-backlog.png" alt="Idea to backlog. Research, design and a reviewed plan, before any issue is published." width="880">
+
 # Plans and Plan Review
 
 [Home](Home.md) › Idea to backlog

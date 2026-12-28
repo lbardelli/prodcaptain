@@ -1,3 +1,5 @@
+<img src="images/deliver.png" alt="Deliver. From an issue to a pull request that is ready for you to merge." width="880">
+
 # Deliver a Milestone
 
 [Home](Home.md) › Deliver
@@ -52,7 +54,18 @@ flowchart TD
   auto -->|"yes"| contract
   contract -->|"yes"| approval --> pick
   contract -->|"no"| merged --> pick
+
+  classDef work fill:#1257D6,stroke:#1257D6,color:#FFFFFF
+  classDef you fill:#FFB224,stroke:#E0A62E,color:#1A1200
+  classDef calm fill:#E1ECFF,stroke:#7FA6EA,color:#0C1B33
+  classDef stop fill:#A81E26,stroke:#A81E26,color:#FFFFFF
+  class approval,open you
+  class report,child,wait,merged,done work
+  class aside,failed stop
+  class pick,result,three,auto,contract calm
 ```
+
+**Blue:** ProdCaptain and its agents work. **Amber:** your turn. **Red:** stopped, blocked or ended. Pale: everything else.
 
 An issue is **eligible** when it is open and:
 

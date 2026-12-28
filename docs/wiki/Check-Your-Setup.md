@@ -1,3 +1,5 @@
+<img src="images/get-started.png" alt="Get started. Install it, sign in, and make a first run that changes nothing." width="880">
+
 # Check Your Setup
 
 [Home](Home.md) › Get started

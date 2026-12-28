@@ -1,3 +1,5 @@
+<img src="images/get-started.png" alt="Get started. Install it, sign in, and make a first run that changes nothing." width="880">
+
 # Import a Profile
 
 [Home](Home.md) › Get started

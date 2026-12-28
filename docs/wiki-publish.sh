@@ -23,12 +23,20 @@ mkdir "$tmp/pages"
 tar -xf "$tmp/pages.tar" -C "$tmp/pages"
 git clone --quiet "$remote" "$tmp/wiki"
 
-rm -f "$tmp/wiki"/*.md
+rm -rf "$tmp/wiki"/*.md "$tmp/wiki/images"
+if [ -d "$tmp/pages/images" ]; then
+  cp -R "$tmp/pages/images" "$tmp/wiki/images"
+fi
 for f in "$tmp/pages"/*.md; do
-  # Page links lose .md, and links out of the folder become addresses.
+  # Page links lose .md. Links out of the folder and images become addresses:
+  # Home has another address depth than the other pages, so a relative image
+  # path can't work on all of them.
+  # The Wiki shows the file name as the title, so the page's own title goes.
   sed -E \
+    -e '1,5{/^# /d;}' \
     -e 's/\]\(([A-Za-z0-9_-]+)\.md(#[^)]*)?\)/](\1\2)/g' \
     -e "s#\]\(\.\./#](${repo}/blob/${tag}/docs/#g" \
+    -e "s#(src=\"|srcset=\"|\]\()images/#\1${repo}/wiki/images/#g" \
     "$f" >"$tmp/wiki/$(basename "$f")"
 done
 

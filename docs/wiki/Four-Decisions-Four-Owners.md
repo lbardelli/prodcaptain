@@ -1,3 +1,5 @@
+<img src="images/contracts.png" alt="Contracts. The documents you approve, and that agents have to follow." width="880">
+
 # Four Decisions, Four Owners
 
 [Home](Home.md) › Contracts

@@ -1,9 +1,15 @@
+<img src="images/home.png" alt="ProdCaptain documentation. From an idea to a reviewed pull request, with you deciding what matters." width="880">
+
 # ProdCaptain documentation
 
 ProdCaptain takes a software project from its first idea to a reviewed pull request, using Claude Code and Codex as workers and your approved documents as the rules they follow. You decide what the product should do and approve it. ProdCaptain runs the steps, keeps the evidence, and stops when it needs you.
 
 > [!NOTE]
 > These pages describe **v1.0.0**, the first release. [Known Limitations](Known-Limitations.md) lists what it can't do yet, and the faults known in it.
+
+<img src="images/life-cycle.png" alt="The life cycle: map the journeys with you, approve the contracts (you), plan and review the plan, publish GitHub issues, build and check, review, challenge and fix, merge (you), release (you)." width="880">
+
+Blue is ProdCaptain and its agents working. Amber is your turn. The diagrams on these pages use the same colors.
 
 ## What do you want to do?
 

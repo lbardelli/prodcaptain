@@ -1,3 +1,5 @@
+<img src="images/quality.png" alt="Quality. What was proven, what wasn’t, and what is left before a release." width="880">
+
 # Release Your Product
 
 [Home](Home.md) › Quality
@@ -24,7 +26,16 @@ flowchart TD
   cand --> evidence --> walk --> ok
   ok -->|"yes"| fix --> cand
   ok -->|"no"| approve --> closeit
+
+  classDef work fill:#1257D6,stroke:#1257D6,color:#FFFFFF
+  classDef you fill:#FFB224,stroke:#E0A62E,color:#1A1200
+  classDef calm fill:#E1ECFF,stroke:#7FA6EA,color:#0C1B33
+  class cand,evidence,walk,ok,fix,approve,closeit you
+  class work,close work
+  class plan,issue calm
 ```
+
+**Blue:** ProdCaptain and its agents work. **Amber:** your turn. Pale: everything else.
 
 ## The release-readiness issue
 

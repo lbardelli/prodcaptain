@@ -17,6 +17,8 @@ For maintainers. The pages in [`docs/wiki/`](wiki/Home.md) are the source. The G
    - Never publish the acceptance specification, credentials, private project names or release-signing steps. The release key's fingerprint stays in the user guide.
    - File names are the title with hyphens, unique, without `\ / : * ? " < > |`, and **without the word "guide"**: the direct design path needs exactly one canonical document with it in its name.
    - Link to another page as `[Title](Page-Name.md)`, and to other documents as `../file.md`.
+   - Start the page with its section's banner, `<img src="images/<section>.png" …>`. Images are PNG, because a Wiki shows no SVG, and lie in `docs/wiki/images/`. They follow the design system in `docs/design/`: navy `#0A254E`, IBM Plex Sans, 880 pixels wide, saved at twice that size, with transparent rounded corners.
+   - In a diagram, blue (`work`) is ProdCaptain and its agents working, amber (`you`) is a person's turn, red (`stop`) is stopped or failed, and pale (`calm`) is the rest. Copy the `classDef` lines from another page, set no theme, and explain the colors under the diagram.
 3. A new page also goes in `_Sidebar.md` and `Home.md`. For a renamed page, search for its old name.
 4. Check it:
    - every link and anchor resolves, and every page is in the sidebar;

@@ -1,3 +1,5 @@
+<img src="images/costs.png" alt="Costs. Accounts, models and the limits on repeated work." width="880">
+
 # Budgets
 
 [Home](Home.md) › Costs
