@@ -127,6 +127,10 @@ type BuildArgsInput struct {
 	// edit step reaches to run checks, tasks and exec commands (ADR-024);
 	// "" for none. Codex's permission profile then allows that socket alone.
 	CheckSocket string
+	// CredentialDeny are the absolute paths an autonomous Codex edit step may
+	// not read (CredentialPaths): Codex's own sandbox restricts writes only.
+	// Empty means none are known.
+	CredentialDeny []string
 }
 
 // RunnerCommandKind selects a fixed argv; callers never supply argv directly.

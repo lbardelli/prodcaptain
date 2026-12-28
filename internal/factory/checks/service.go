@@ -666,19 +666,25 @@ const (
 	probeAllowed = "socket-probe allowed reached"
 	probeOther   = "socket-probe other refused"
 	probePort    = "socket-probe port refused"
+	probeFile    = "socket-probe file refused"
 )
 
 // ProbeCodex checks, with the pinned Codex at codex, that the permission
-// profile an edit step gets (agentcli.CodexCheckServiceArgs) reaches the
-// check service's socket and nothing else: from inside Codex's sandbox, a
-// probe must reach socket, and be refused another socket and a port on the
-// Mac's 127.0.0.1. network_proxy is experimental, so each pin must pass it
+// profile an edit step gets (agentcli.CodexEditArgs) reaches the check
+// service's socket and nothing else: from inside Codex's sandbox, a probe must
+// reach socket, and be refused another socket, a port on the Mac's 127.0.0.1
+// and a file the profile denies, as a credential's. network_proxy is experimental, so each pin must pass it
 // (research note, Codex and the socket).
 func ProbeCodex(ctx context.Context, codex, socket string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
+	return probeCodexWith(ctx, codex, exe, socket)
+}
+
+// probeCodexWith is ProbeCodex, with the prodcaptain at exe as the probe.
+func probeCodexWith(ctx context.Context, codex, exe, socket string) error {
 	other := filepath.Join(filepath.Dir(socket), "probe-"+strconv.Itoa(os.Getpid())+".sock")
 	_ = os.Remove(other)
 	ol, err := net.Listen("unix", other)
@@ -694,14 +700,19 @@ func ProbeCodex(ctx context.Context, codex, socket string) error {
 	go acceptAll(ol)
 	go acceptAll(tl)
 	port := strconv.Itoa(tl.Addr().(*net.TCPAddr).Port)
-	args := append(append(append([]string{}, agentcli.CodexNoUpdateArgs...), agentcli.CodexCheckServiceArgs(socket)...),
-		"sandbox", "macos", "--", exe, "internal", "socket-probe", socket, other, port)
+	denied := strings.TrimSuffix(other, ".sock") + ".denied"
+	if err := os.WriteFile(denied, []byte("probe"), 0o600); err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(denied) }()
+	args := append(append(append([]string{}, agentcli.CodexNoUpdateArgs...), agentcli.CodexEditArgs(socket, []string{denied})...),
+		"sandbox", "--", exe, "internal", "socket-probe", socket, other, port, denied)
 	cmd := exec.CommandContext(ctx, codex, args...) // #nosec G204 -- the run's pinned Codex
 	cmd.WaitDelay = 5 * time.Second
 	got, err := cmd.CombinedOutput()
 	text := string(got)
 	var missing []string
-	for _, want := range []string{probeAllowed, probeOther, probePort} {
+	for _, want := range []string{probeAllowed, probeOther, probePort, probeFile} {
 		if !strings.Contains(text, want) {
 			missing = append(missing, strings.TrimPrefix(want, "socket-probe "))
 		}
@@ -725,13 +736,13 @@ func acceptAll(l net.Listener) {
 	}
 }
 
-// SocketProbe is `prodcaptain internal socket-probe <allowed> <other>
-// <port>`, which ProbeCodex runs inside Codex's sandbox: it tries each, and
-// prints what it found. It exits 0 only when the allowed socket was reached
-// and the others refused.
+// SocketProbe is `prodcaptain internal socket-probe <allowed> <other> <port>
+// <denied>`, which ProbeCodex runs inside Codex's sandbox: it tries each, and
+// prints what it found. It exits 0 only when the allowed socket was reached,
+// and the others and the denied file refused.
 func SocketProbe(args []string, out io.Writer) int {
-	if len(args) != 3 {
-		fmt.Fprintln(out, "usage: prodcaptain internal socket-probe <allowed-socket> <other-socket> <port>")
+	if len(args) != 4 {
+		fmt.Fprintln(out, "usage: prodcaptain internal socket-probe <allowed-socket> <other-socket> <port> <denied-file>")
 		return 2
 	}
 	try := func(network, addr string) bool {
@@ -746,8 +757,11 @@ func SocketProbe(args []string, out io.Writer) int {
 	allowed, other, port := try("unix", args[0]), try("unix", args[1]), try("tcp", "127.0.0.1:"+args[2])
 	fmt.Fprintln(out, "socket-probe allowed", result[allowed])
 	fmt.Fprintln(out, "socket-probe other", result[other])
+	_, err := os.ReadFile(args[3])
+	file := err == nil
 	fmt.Fprintln(out, "socket-probe port", result[port])
-	if allowed && !other && !port {
+	fmt.Fprintln(out, "socket-probe file", map[bool]string{true: "read", false: "refused"}[file])
+	if allowed && !other && !port && !file {
 		return 0
 	}
 	return 1

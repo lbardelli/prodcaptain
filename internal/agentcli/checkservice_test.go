@@ -37,3 +37,24 @@ func TestCheckServiceArguments(t *testing.T) {
 		}
 	}
 }
+
+// OldFactory #243: Codex's own sandbox lets an edit step's commands read every file,
+// so its permission profile denies the credential paths, with the check
+// service and without it. Git can't start with a denied ~/.gitconfig, so its
+// commands are told to have no global settings.
+func TestCodexEditDeniesCredentials(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, socket := range []string{"", "/private/tmp/prodcaptain-501/abc.check.sock"} {
+		input := &BuildArgsInput{Prompt: "work", Context: ContextAutonomousHeadless, CheckSocket: socket,
+			CredentialDeny: []string{"/Users/me/.ssh", "/Users/me/.gitconfig"}}
+		args := (&CodexAdapter{}).BuildArgs(input)
+		joined := strings.Join(args, "\n")
+		if !strings.Contains(joined, `filesystem={"/Users/me/.ssh"="deny","/Users/me/.gitconfig"="deny"}`) ||
+			!hasFlagValue(args, "-c", `shell_environment_policy.set.GIT_CONFIG_GLOBAL="/dev/null"`) || slices.Contains(args, "--sandbox") {
+			t.Errorf("Codex with the check service at %q: %q; want the credential paths denied", socket, args)
+		}
+		if closed := strings.Contains(joined, "network={enabled=false}"); closed != (socket == "") {
+			t.Errorf("Codex with the check service at %q: %q; want no network only with no service", socket, args)
+		}
+	}
+}
