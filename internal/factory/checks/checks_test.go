@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -143,6 +144,41 @@ func (f fixture) record(t *testing.T, id, status string) string {
 		t.Fatal(err)
 	}
 	return tree
+}
+
+// Apple's tools in /usr/bin add nothing to a check's stderr, also in a check
+// home no lookup was cached for (#249): a test that compares stderr exactly
+// would fail otherwise.
+func TestAppleToolsAddNoStderr(t *testing.T) {
+	sandboxtest.Require(t)
+	if err := exec.Command("/usr/bin/xcrun", "--find", "git").Run(); err != nil {
+		t.Skipf("skipped: this Mac has no developer tools: %v", err)
+	}
+	var cmds []string
+	for _, tool := range []string{"git", "make", "python3", "clang", "c++", "ar", "m4"} {
+		cmds = append(cmds, "/usr/bin/"+tool+" --version 2>&1 >/dev/null </dev/null | grep 'cache file'")
+	}
+	f := setup(t, check("tools", "! { "+strings.Join(cmds, "; ")+"; } | grep .", true, ""))
+	if _, err := f.r.Run(context.Background(), f.in); err != nil {
+		t.Fatal(err)
+	}
+	_, tree, err := candidate(context.Background(), f.in.ProjectRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(f.in.RunDir, CertDir, tree)
+	data, err := os.ReadFile(filepath.Join(dir, "tools.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res Result
+	if err := json.Unmarshal(data, &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != StatusPass {
+		out, _ := os.ReadFile(filepath.Join(dir, "tools.out"))
+		t.Errorf("the check is %s, and Apple's tools printed:\n%s", res.Status, out)
+	}
 }
 
 // A required check with no record, or a failed one, is never a pass (P8):

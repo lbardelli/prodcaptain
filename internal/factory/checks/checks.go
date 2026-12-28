@@ -144,6 +144,9 @@ func (r Runner) specFor(ctx context.Context, home, project, worktree string, c p
 		}
 		return sandbox.Spec{}, fmt.Errorf("%w for check %s: %w", ErrSandboxUnavailable, c.ID, err)
 	}
+	if r.exe() == sandbox.Exec { // a stand-in applies no profile, so nothing is denied
+		spec.FindAppleTools(ctx)
+	}
 	return spec, nil
 }
 
