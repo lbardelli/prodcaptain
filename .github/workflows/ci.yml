@@ -1,0 +1,93 @@
+# The checks of every pull request, and of main once the repository is public
+# (ADR-026). No job has a secret or a write token: a pull request from a fork
+# runs the same jobs, with code nobody has reviewed.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  # ProdCaptain builds and runs only on macOS arm64. macOS minutes are paid for
+  # in a private repository, so a push to main runs these jobs only in a public one.
+  go:
+    name: Go tests and secret scan
+    if: github.event_name != 'push' || !github.event.repository.private
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # As on a Mac without Xcode: with the runner's several Xcodes, xcrun takes
+      # longer than a check's time limit to find a tool.
+      - run: sudo xcode-select --switch /Library/Developer/CommandLineTools
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go run ./cmd/prodcaptain secret-scan
+
+  extension:
+    name: VS Code extension
+    if: github.event_name != 'push' || !github.event.repository.private
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: vscode/package-lock.json
+      - run: npm --prefix vscode ci
+      - run: npm --prefix vscode test
+
+  supply-chain:
+    name: Vulnerabilities and workflows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # Built for this machine, then run on the code as built for macOS.
+      - run: go build -o "$RUNNER_TEMP/govulncheck" golang.org/x/vuln/cmd/govulncheck
+      - run: GOOS=darwin GOARCH=arm64 "$RUNNER_TEMP/govulncheck" ./...
+      - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - run: pipx run zizmor==1.33.1 --offline .github
+
+  # The one check the ruleset for main requires, so jobs can change without
+  # changing it. A job that failed, was cancelled or was skipped fails it.
+  result:
+    name: CI result
+    if: always() && (github.event_name != 'push' || !github.event.repository.private)
+    needs: [go, extension, supply-chain]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          test "$RESULTS" = "success success success"

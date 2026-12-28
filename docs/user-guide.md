@@ -1444,9 +1444,30 @@ prodcaptain watch --json                            # a line each time a run or 
 
 ## Repository settings
 
-These one-time settings are for ProdCaptain's own repository, and for whoever builds its releases. They cost nothing on GitHub Free ([ADR-010](adr/ADR-010-local-release-and-ssh-signing.md)).
+These one-time settings are for ProdCaptain's own repository, and for whoever builds its releases. See [ADR-010](adr/ADR-010-local-release-and-ssh-signing.md) and [ADR-026](adr/ADR-026-hosted-ci-and-protected-refs.md).
 
-GitHub Free can't stop anyone who can push from creating a tag, so a protected tag here means a tag signed by the release key. The release tool builds a tag only when three things hold:
+### Protecting the branch and the releases
+
+In the checkout, with `gh` signed in as the repository's admin:
+
+```sh
+sh .github/protect.sh
+```
+
+It turns these on, from the files in `.github/rulesets/`, and can be run again:
+
+- `main` changes only through a pull request, and can't be force-pushed or deleted;
+- only an admin creates a `v*` tag, and nobody moves or deletes one, test tags aside;
+- the files and the tag of a release published from then on can't be changed;
+- the token of GitHub Actions is read-only.
+
+A private repository needs GitHub Pro for the rulesets. Run the script again as soon as the repository is public. It then also requires the check `CI result` on `main`, holds workflows from outside contributors until you approve them, and turns on private vulnerability reporting, secret scanning and push protection.
+
+**With `CI result` required,** a milestone run with auto-merge can't merge a pull request whose CI hasn't finished: GitHub refuses, and the run leaves the issue ready to merge, with the reason. Merge it by hand once CI passes.
+
+### What a release tag must be
+
+The release tool builds a tag only when three things hold:
 
 - its signature verifies against `release/allowed_signers`;
 - it is at the commit `origin/main` points to;
@@ -1496,13 +1517,12 @@ Once a release is published, a new key never just takes the place of the old one
 
 The release tool runs from the checkout, which needs its profile (see [Importing a profile](#importing-a-profile)): `build` runs that profile's checks, and both commands publish to its `github.repo`.
 
-1. Tag `origin/main`'s commit, check it out, and push the tag:
+1. Tag `origin/main`'s commit and check it out. Don't push the tag yet: a pushed release tag can't be moved or deleted, so a build that fails would use up the version.
 
    ```sh
    git fetch origin
    git tag -s vX.Y.Z -m vX.Y.Z origin/main
    git switch --detach vX.Y.Z
-   git push origin vX.Y.Z
    ```
 
 2. Build:
@@ -1529,13 +1549,16 @@ The release tool runs from the checkout, which needs its profile (see [Importing
    ```
 
    `verify` leaves its report in `dist/vX.Y.Z/acceptance-report.json`: a JSON object whose `binary_sha256` is the sha256 of the binary in the tarball.
-4. Publish:
+4. Push the tag and publish:
 
    ```sh
+   git push origin vX.Y.Z
    go run ./tools/release publish vX.Y.Z
    ```
 
    It checks the tag's signature, and the signature of `checksums.txt` and the tarball's bytes, against the keys of `release/allowed_signers` as the tag's commit holds them. It refuses while your copy of that file differs from the tag's. It checks that the tag hasn't moved, here or on origin, since the binary was built. It checks that the report names the binary's sha256, and that the repository has no release for the tag. It then creates the private release with the tarball, `checksums.txt`, `checksums.txt.sig` and `acceptance-report.json`.
+
+   GitHub then checks the release from outside your Mac, with the **Verify release** workflow: the tag, the signature, the checksum, the commit the binary was built from and the acceptance report. It checks the latest release again every week. If it fails, tell users not to install that release, and look at what changed. To check any release yourself, run `.github/verify-release.sh <owner/repo> <tag>` from a checkout of `main`.
 
 **A test release** is a tag `vX.Y.Z-test.N`. It is built and signed the same way, and published as a pre-release without an acceptance report. It exists to test updates and rollback. Delete it afterwards with `gh release delete vX.Y.Z-test.N --cleanup-tag`.
 

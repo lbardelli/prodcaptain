@@ -1,11 +1,13 @@
-# Dependabot alerts and weekly version updates. There are no workflow files:
-# ProdCaptain's checks run on the operator's Mac (ADR-010).
+# Dependabot alerts and weekly version updates. A version waits 7 days before it
+# is proposed, so a bad release is likely found first; security fixes don't wait.
 version: 2
 updates:
   - package-ecosystem: gomod
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       go-modules:
         patterns:
@@ -14,6 +16,8 @@ updates:
     directory: /vscode
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     ignore:
       # Stays at engines.vscode's version: vsce refuses to package the
       # extension when these types are newer than the VS Code it supports.
@@ -24,5 +28,16 @@ updates:
         update-types: ["version-update:semver-major"]
     groups:
       npm-packages:
+        patterns:
+          - "*"
+  # The workflows pin each action by commit, which only an update moves (ADR-026).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
         patterns:
           - "*"

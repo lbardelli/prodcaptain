@@ -8,6 +8,9 @@ package sandboxtest
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strconv"
 	"testing"
 
 	"prodcaptain/internal/factory/sandbox"
@@ -28,4 +31,22 @@ func RequireWith(t testing.TB, exe string) bool {
 		return false
 	}
 	return true
+}
+
+// SocketRoot is the folder a test's check service keeps its sockets in: the
+// temporary folder, the only one where a check's sandbox lets a test bind a
+// socket, or /tmp, as in a real run, when a socket's path there would exceed
+// macOS's limit of 103 bytes. A sandbox's own temporary folder is short enough;
+// a Mac's default one, resolved, is not.
+func SocketRoot() string {
+	dir := os.TempDir()
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return dir
+	}
+	name := "0123456789abcdef01234567.check.sock"
+	if len(filepath.Join(resolved, "prodcaptain-"+strconv.Itoa(os.Getuid()), name)) > 103 {
+		return "/tmp"
+	}
+	return dir
 }
