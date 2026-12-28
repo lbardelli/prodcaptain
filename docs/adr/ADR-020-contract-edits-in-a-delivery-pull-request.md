@@ -19,6 +19,8 @@ supersedes: null
 
 [ADR-023](ADR-023-milestone-contract-round.md) (#276) approves the contract changes a milestone's issues need in a round before the first issue, and merges them first. This ADR still covers every other contract edit in a pull request, those that come from review findings included.
 
+**Superseded in part** by [ADR-027](ADR-027-descriptive-contract-edits.md) (#288): with auto-merge on, a pull request whose contract edit only adds lines that describe its issue to the architecture, as ADR-027 sets out, is merged with no other approval. Every other contract edit still waits, as below.
+
 ## Context
 
 - **The rule was only an instruction.** `develop-gh` and `implement-cr` told the agent never to edit a contract document in a delivery branch. No code compared a pull request's files with the contract documents.

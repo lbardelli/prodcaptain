@@ -17,6 +17,8 @@ supersedes: ADR-021 (in part: the report as a warning only)
 
 **Proposed** on 2026-12-28, with issue #276. As an ADR, it is accepted when the operator approves the PR that adds it.
 
+**Superseded in part** by [ADR-027](ADR-027-descriptive-contract-edits.md) (#288): the round covers every eligible issue, also asks about a new member of the technology set, and lists what must be installed or proved by hand; with no valid report, the run stops before the first issue.
+
 ## Context
 
 - **Approvals came one by one, after the work** ([ADR-020](ADR-020-contract-edits-in-a-delivery-pull-request.md)). A pull request that changes a contract document waits for **Approve and merge** (J3b.7), even with auto-merge on, and every issue it blocks waits with it.

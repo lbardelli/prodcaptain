@@ -40,7 +40,7 @@ supersedes: null
   - Account 1 is the CLI's default sign-in, with `CLAUDE_CONFIG_DIR` and `CODEX_HOME` unset.
   - Accounts 2 and 3 use `~/.prodcaptain/accounts/<provider>/<n>/`, which ProdCaptain creates empty.
   - Sign-in and status go only through the CLI's own commands (`prodcaptain account login` and `account status`).
-  - A path guard fails any ProdCaptain access under a sign-in folder, except the reads the absorbed adapters need (change E5).
+  - A path guard fails any ProdCaptain access under a sign-in folder, except the reads the absorbed adapters need (change E5), and `prodcaptain skills link` ([ADR-013](ADR-013-native-skill-distribution.md), #80), which may create `<sign-in folder>/skills`, and the sign-in folder itself when it is missing, read the links there, and link each skill to `~/.prodcaptain/skills/current/<name>`. Nothing else under a sign-in folder.
 - **Switch only on a structured quota signal.** When the only signal is message text, the run stops with `quota` and never switches.
   - For Codex, a text match is confirmed by probing the failing account with `codex app-server` `account/rateLimits/read`. The quota is confirmed when `ordinaryUsageAllowed == false` or `rateLimits.rateLimitReachedType` is set. A match the probe can't confirm stops the run.
   - The signal table is in [architecture, Agents, roles and accounts](../architecture.md#agents-roles-and-accounts).
