@@ -4,7 +4,9 @@
 
 [Home](Home.md) › Idea to backlog
 
-Some decisions are expensive to undo: a new service, a database, an outside provider. ProdCaptain helps you compare the options before any code exists. **You choose whether to build for scale or keep it small.** It records why.
+**ProdCaptain helps you choose the best technologies for your product, and writes down the reasons.**
+
+A new service, a database or an outside provider is expensive to undo. So you compare the options before any code exists, and you decide whether to build for scale or keep it small.
 
 ## When you go through it
 
