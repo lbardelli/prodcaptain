@@ -2,7 +2,9 @@
 
 **Real software engineering with AI agents, not vibe coding.**
 
-ProdCaptain runs Claude Code and Codex through a full development life cycle on your GitHub project. You decide what the product should do. Agents design, build and review it. ProdCaptain runs the checks, makes the commits and opens the pull requests.
+A fully orchestrated development life cycle, with the human in the loop. ProdCaptain takes your GitHub project from idea to reviewed pull request, with Claude Code and Codex doing the work.
+
+You decide what the product should do, approve the contracts and merge. Agents design, build and review. ProdCaptain runs every step in order, runs the checks, makes the commits and opens the pull requests.
 
 Use it from VS Code or the command line.
 
