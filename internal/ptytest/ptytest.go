@@ -4,19 +4,27 @@ package ptytest
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"testing"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
+
+	"prodcaptain/internal/factory/sandbox/sandboxtest"
 )
 
 // Open opens a pseudo-terminal: its controller, which the test reads and
 // writes as the operator's keyboard and screen, and its terminal, which the
-// command under test gets. The controller is closed when t ends.
+// command under test gets. The controller is closed when t ends. A check's
+// sandbox denies pseudo-terminals, so inside one t is skipped (ADR-014,
+// Nesting).
 func Open(t testing.TB) (controller, terminal *os.File) {
 	t.Helper()
 	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.EPERM) {
+		sandboxtest.Require(t)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

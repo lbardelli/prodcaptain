@@ -354,16 +354,19 @@ func TestCancelEndsAStoppedGroup(t *testing.T) {
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
-	pid := strconv.Itoa(command.Process.Pid)
+	pid := command.Process.Pid
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		out, _ := stdexec.Command("ps", "-o", "stat=", "-p", pid).Output()
-		if strings.HasPrefix(strings.TrimSpace(string(out)), "T") {
+		// Not ps, which a check's sandbox denies. The shell can't exit before
+		// it is continued, so this never reaps it. On macOS, Go calls a SIGSTOP
+		// stop Continued; without WCONTINUED, either is a stop.
+		var status syscall.WaitStatus
+		if got, _ := syscall.Wait4(pid, &status, syscall.WUNTRACED|syscall.WNOHANG, nil); got == pid && (status.Stopped() || status.Continued()) {
 			break
 		}
 		if time.Now().After(deadline) {
 			_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
 			_ = command.Wait()
-			t.Fatalf("process %s didn't stop: ps shows %q", pid, out)
+			t.Fatalf("process %d didn't stop", pid)
 		}
 	}
 	cancel()

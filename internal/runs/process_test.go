@@ -22,6 +22,7 @@ import (
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/runner"
 	"prodcaptain/internal/engine/stateio"
+	"prodcaptain/internal/factory/sandbox/sandboxtest"
 )
 
 // driverEnv makes the test binary act as a run driver in the folder it names.
@@ -275,6 +276,7 @@ func TestProcessRunnerEndsWhatACompletedStepLeftRunning(t *testing.T) {
 // The step's own process holds the group's ID until the group has ended, so
 // the signals cannot reach another group that reused the ID.
 func TestProcessRunnerEndsTheGroupBeforeItsIDIsFree(t *testing.T) {
+	sandboxtest.Require(t) // the step runs ps, which a check's sandbox denies
 	dir := t.TempDir()
 	child := `trap 'ps -o stat= -p "$1" > stat; exit 0' TERM; : > ready; while :; do sleep 0.02; done`
 	r := &ProcessRunner{Stdout: io.Discard, Stderr: io.Discard}
