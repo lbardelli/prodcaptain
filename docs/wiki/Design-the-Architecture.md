@@ -75,7 +75,7 @@ A target such as "fast" can't be designed for. So each requirement gets a number
 | **The brief** | A new project's interview asks what capacity, performance and availability the product must hold. Each answer is a threshold you can measure, "doesn't apply" with your reason, or an open question that blocks the release. A feature's brief takes over the ones it affects |
 | **The architecture** | A table gives each requirement its threshold, how the design meets it, and how that will be verified. Scaling bottlenecks are listed with the risks |
 | **The plan** | It becomes a numbered production criterion, with an owner and a time. See [Plans and Plan Review](Plans-and-Plan-Review.md) |
-| **The release** | You see the evidence before you approve. See [Release Your Product](Release-Your-Product.md) |
+| **The release** | You check that it is met on the release candidate before you approve. See [Release Your Product](Release-Your-Product.md) |
 
 > [!IMPORTANT]
 > This isn't a capacity plan. ProdCaptain doesn't forecast growth or work out server sizes. The expected load comes from you, and only a test shows whether the product carries it.
