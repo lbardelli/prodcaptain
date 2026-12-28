@@ -13,15 +13,16 @@ import (
 
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/fetch"
+	"prodcaptain/internal/factory/sandbox/sandboxtest"
 	"prodcaptain/internal/lima"
 	"prodcaptain/internal/lima/limatest"
 	"prodcaptain/internal/steps"
 )
 
 // A check's own sandbox lets a test bind a socket only under its temporary
-// folder.
+// folder (sandboxtest.SocketRoot).
 func init() {
-	socketRoot = os.TempDir()
+	socketRoot = sandboxtest.SocketRoot()
 	lima.UseProbeListener(limatest.NoPort)
 }
 

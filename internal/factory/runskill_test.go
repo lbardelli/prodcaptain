@@ -26,6 +26,7 @@ import (
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/review"
 	"prodcaptain/internal/factory/sandbox"
+	"prodcaptain/internal/factory/sandbox/sandboxtest"
 	"prodcaptain/internal/factory/selection"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -57,7 +58,7 @@ func TestMain(m *testing.M) {
 		}
 		// The run's check service binds its socket where a check's own
 		// sandbox allows it, and no pinned Codex runs its socket probe.
-		checks.UseSocketRoot(os.TempDir())
+		checks.UseSocketRoot(sandboxtest.SocketRoot())
 		checks.UseCodexProbe(func(context.Context, string, string) error { return nil })
 		os.Exit(app.Main(os.Args[1:], os.Stdout, os.Stderr))
 	}

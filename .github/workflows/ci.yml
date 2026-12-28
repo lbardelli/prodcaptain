@@ -31,6 +31,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      # As on a Mac without Xcode: with the runner's several Xcodes, xcrun takes
+      # longer than a check's time limit to find a tool.
+      - run: sudo xcode-select --switch /Library/Developer/CommandLineTools
       - run: go vet ./...
       - run: go test ./...
       - run: go run ./cmd/prodcaptain secret-scan
