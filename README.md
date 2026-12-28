@@ -44,7 +44,7 @@ By default, nothing is merged without you. If a rule can't be met, the run stops
 
 [![Two designs are compared, one is chosen and recorded, and runs that go outside it stop](docs/videos/complexity.gif)](docs/videos/complexity.mp4)
 
-**The architecture workflow helps you design the product behind the screens.** You say how much it must handle, and how reliable it must be. The workflow researches your code and the providers' limits, compares options, and leans towards the simplest one that meets those numbers. You choose.
+**ProdCaptain helps you choose the best technologies for your product, and writes down the reasons.** The architecture workflow designs the system behind the screens with you. You say how much it must handle, and how reliable it must be. The workflow researches your code and the providers' limits, compares options, and leans towards the simplest one that meets those numbers. You choose.
 
 You end up with a design that agents build from. For example, for a tool-lending app:
 
