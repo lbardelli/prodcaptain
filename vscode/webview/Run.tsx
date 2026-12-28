@@ -13,7 +13,7 @@ import { AskPanel, isAskPark } from './Ask';
 import { FormPanel, FormPark } from './Form';
 import { ConfirmDialog, contractsMain, GatedButton, NextStepBar, ParamsForm, Send, startThere, StatusPill, usePending } from './parts';
 import { AddCheckForm, ChecksPanel, isChecksPark } from './Checks';
-import type { Action, GatePR, GateView, GraphNode, MainAction, MilestoneOutput, Publication, PublishedIssue, RunContract, RunView } from './protocol';
+import type { Action, GatePR, GateView, GraphNode, MainAction, MilestoneOutput, MilestoneRound, Publication, PublishedIssue, RunContract, RunView } from './protocol';
 import type { Host } from './App';
 
 /** The tabs of the right-hand side, and Steps, which is a tab when the panel is narrow. */
@@ -890,9 +890,73 @@ const REPORT_RESULTS: Record<string, string> = {
   hidden_dependency: 'Seems to depend on another issue',
 };
 
+/** The round's state in plain words (J3b.8). */
+function roundState(round: MilestoneRound): string {
+  if (round.merged) return 'Approved and merged';
+  if (round.approved && round.docs.length === 0) return 'Approved, with no contract change';
+  if (round.approved) return 'Approved, not merged yet';
+  return 'Waits for your approval';
+}
+
+/**
+ * A milestone run's round (J3b.8, issue 276): none, and why; or its state,
+ * its issues, the documents it changed with their parts to be filled in
+ * later, its pull request, and a warning for each issue whose contract
+ * changes it merged that the run didn't deliver. The approval itself is the
+ * contracts gate's, which the run's main action opens.
+ */
+function Round({ round }: { round: MilestoneRound }) {
+  if (!round.needed) {
+    return (
+      <>
+        <h3>Contract changes before the first issue</h3>
+        <p className="quiet milestone-round-none">None: {round.why}</p>
+      </>
+    );
+  }
+  const undelivered = round.undelivered ?? [];
+  return (
+    <>
+      <h3>Contract changes before the first issue</h3>
+      <p className="milestone-round-state">
+        <span className="pill">{roundState(round)}</span>
+        {round.pr ? <a href={round.pr.url}>Pull request #{round.pr.number}</a> : null}
+      </p>
+      {undelivered.length > 0 ? (
+        <p className="warning milestone-round-undelivered">
+          The round merged contract changes for {undelivered.map((u) => `#${u.issue}`).join(', ')}, which{' '}
+          {undelivered.length === 1 ? 'was' : 'were'} not delivered: the contracts describe something that isn't built yet.
+        </p>
+      ) : null}
+      <ul className="milestone-round">
+        {round.issues.map((i) => (
+          <li key={i.issue} data-issue={i.issue}>
+            <span className="row-main">
+              <strong>
+                #{i.issue} {i.title}
+              </strong>
+              <span className="pill">{REPORT_RESULTS[i.result] ?? i.result}</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+      {round.docs.length > 0 ? (
+        <ul className="milestone-round-docs">
+          {round.docs.map((d) => (
+            <li key={d.path} data-path={d.path}>
+              <code>{d.path}</code>
+              {d.later.length > 0 ? <span className="quiet"> To be filled in later: {d.later.join(', ')}</span> : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </>
+  );
+}
+
 /**
  * A milestone run's output (J3b): what it warns of, its report on each open
- * issue, each issue it picked, with its state, pull request, reason, saved
+ * issue, its round, each issue it picked, with its state, pull request, reason, saved
  * changes and next action, and each other open issue that waits, with why
  * (issue 203).
  */
@@ -929,6 +993,7 @@ function Milestone({ milestone, navigate }: { milestone: MilestoneOutput; naviga
           </ul>
         </>
       ) : null}
+      {milestone.round ? <Round round={milestone.round} /> : null}
       {issues.length > 0 ? (
         <>
           <h3>Issues</h3>

@@ -616,6 +616,20 @@ export interface MilestoneOutput {
   };
   /** While the run waits for its account's usage limit to reset (J3b.3, issue 218): the issue it then resumes, its child run and when. The issue's reason says so too. */
   quota_wait?: { issue: number; title: string; child: string; retry_at?: string };
+  /** The round that approves the contract changes the issues need, before the first one starts (J3b.8, issue 276), once the run decided it. Absent from a view of a build before issue 276. */
+  round?: MilestoneRound;
+}
+
+/** A milestone run's round (J3b.8): none, and why; or its issues, whether the gate approved it, the documents it changed with their parts to be filled in later, its pull request, whether it is merged, and the issues whose contract changes it merged that the run didn't deliver. */
+export interface MilestoneRound {
+  needed: boolean;
+  why?: string;
+  issues: { issue: number; title: string; result: string; why: string }[];
+  approved: boolean;
+  docs: { path: string; later: string[] }[];
+  pr?: { number: number; url: string };
+  merged: boolean;
+  undelivered: { issue: number; title: string; result: string; why: string }[];
 }
 
 /** One issue a milestone run picked: its state, its pull request, why, its saved changes and next action. */

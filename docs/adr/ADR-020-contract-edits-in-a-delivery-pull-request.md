@@ -17,6 +17,8 @@ supersedes: null
 
 **Proposed** on 2026-12-25, with issue #205. As an ADR, it is accepted when the operator approves the PR that adds it.
 
+[ADR-023](ADR-023-milestone-contract-round.md) (#276) approves the contract changes a milestone's issues need in a round before the first issue, and merges them first. This ADR still covers every other contract edit in a pull request, those that come from review findings included.
+
 ## Context
 
 - **The rule was only an instruction.** `develop-gh` and `implement-cr` told the agent never to edit a contract document in a delivery branch. No code compared a pull request's files with the contract documents.

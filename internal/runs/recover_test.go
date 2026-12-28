@@ -762,6 +762,35 @@ func TestResumeRepairOnOtherProvider(t *testing.T) {
 	p.wantBillingChecked(t)
 }
 
+// The profile's timeouts.agent_s limits an agent step, and a resume takes the
+// value the profile has then: the run whose agent ran out of time completes
+// once the limit is raised, on the files the first agent left.
+func TestAgentTimeoutFromProfile(t *testing.T) {
+	t.Parallel()
+	const fields = `"lifecycle": "inception", "context": {"docs": []},
+  "checks": [{"id": "go-test", "command": "true", "required": true, "timeout_s": 60}], "timeouts": {"agent_s": 2}`
+	p := newProject(t, fields)
+	// The first agent edits, then works on past its limit. The next one ends
+	// after more than that limit.
+	write(t, filepath.Join(p.stub, "work.sh"), "if [ ! -e notes.md ]; then echo notes > notes.md; sleep 60; fi\nsleep 3\n"+
+		"printf '%s' '"+handoffJSON("done", "Wrote notes.md.")+"' > \"$handoff\"\n", 0o600)
+
+	failed := p.start(t, "run-skill", "skill=research-codebase", "--wait")
+	want(t, failed, runs.Failed, "", "timed out after 2s")
+
+	file := filepath.Join(p.home, "projects", "demo.json")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, file, strings.Replace(string(data), `"agent_s": 2`, `"agent_s": 60`, 1), 0o600)
+	done := p.ok(t, "resume", failed.ID, "--wait").Result.Info
+	want(t, done, runs.Completed, "", "")
+	if notes, err := os.ReadFile(filepath.Join(p.worktree, "notes.md")); err != nil || string(notes) != "notes\n" {
+		t.Errorf("notes.md = %q, %v; want the first agent's file kept", notes, err)
+	}
+}
+
 // J5.5: the run folder of an edit run is lost while its agent edits. Its
 // claim records its driver and the agent's process group, so abandon by the
 // run's ID refuses to release the claim while they run, naming them. Once

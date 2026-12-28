@@ -453,7 +453,8 @@ func (c Checker) Approve(ctx context.Context, runDir, sum string) (ApproveResult
 // Reopen is the full path of the contracts gate the run in dir must go back to
 // before it continues (J8.9): the gate passed in this run, the run is past
 // it, and the manifest the run approved, a document it lists or its brief
-// changed since. It is "" otherwise. HEAD alone reopens nothing: the steps
+// changed since. It is "" otherwise, and once the run recorded its approved
+// documents as settled (SettledFile). HEAD alone reopens nothing: the steps
 // after the gate commit. A gone document reopens the gate, which then fails
 // the run on it.
 func Reopen(dir string) (string, error) {
@@ -467,6 +468,11 @@ func Reopen(dir string) (string, error) {
 		return "", err
 	}
 	if err != nil {
+		return "", err
+	}
+	if done, err := settled(dir); err != nil || done {
+		// Merged to the base branch, as a milestone run's round is (J3b.8):
+		// a later change to them is another approval's, never this gate's.
 		return "", err
 	}
 	step := strings.TrimSpace(string(data))

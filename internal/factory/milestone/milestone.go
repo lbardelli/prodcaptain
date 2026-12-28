@@ -1,15 +1,19 @@
 // Package milestone is the Milestone Runner (J3b): deliver-milestone's
 // built-ins. milestone.awake keeps the Mac awake while the driver works;
 // milestone.issues and milestone.report make the report on the milestone's
-// open issues, a warning only; milestone.next picks the milestone's first
+// open issues; milestone.round, milestone.round_save and
+// milestone.round_merge make the round that approves the contract changes
+// the issues need, and merges them, before the first issue starts (J3b.8,
+// ADR-023); milestone.next picks the milestone's first
 // eligible open issue, milestone.deliver runs the child develop-issue run
 // that delivers it, in this process and under the milestone run's worktree
 // claim, waits out a child's quota park and sets aside a child that can't be
 // delivered; milestone.merge, only with auto-merge on, merges the child's
 // pull request at the head its readiness approved, unless it changes a
-// contract document. Ports OldFactory's milestone.go (selection, failure
-// classification, the quota wait and the merge at the approved head). After
-// its preflight, a milestone run never parks for a person (ADR-021).
+// contract document other than by filling in what the round approved for
+// later. Ports OldFactory's milestone.go (selection, failure classification, the
+// quota wait and the merge at the approved head). After its round, a
+// milestone run never parks for a person (ADR-021, ADR-023).
 //
 // What the run has delivered is its ledger, milestone.json in the run folder:
 // each built-in reads it first, so a resumed step carries on from what the
@@ -125,6 +129,10 @@ type Item struct {
 	// milestone.merge merges.
 	Head  string `json:"head,omitempty"`
 	Merge *Merge `json:"merge,omitempty"`
+	// Filled are the contract documents its pull request changes, merged on
+	// the round's approval: it only fills in the parts the round marked to be
+	// filled in later (J3b.8).
+	Filled []string `json:"filled,omitempty"`
 	// QuotaWaits counts the waits on the child's quota parks, against
 	// budgets.quota_retries; RetryAt is when the last one ends.
 	QuotaWaits int    `json:"quota_waits"`
@@ -304,12 +312,15 @@ type Children interface {
 
 func (r Runner) builtins() map[string]steps.Func {
 	return map[string]steps.Func{
-		AwakeName:   r.step((*milestoneRun).awakeStep),
-		IssuesName:  r.step((*milestoneRun).issues),
-		ReportName:  r.step((*milestoneRun).report),
-		NextName:    r.step((*milestoneRun).next),
-		DeliverName: r.step((*milestoneRun).deliver),
-		MergeName:   r.step((*milestoneRun).merge),
+		AwakeName:      r.step((*milestoneRun).awakeStep),
+		IssuesName:     r.step((*milestoneRun).issues),
+		ReportName:     r.step((*milestoneRun).report),
+		NextName:       r.step((*milestoneRun).next),
+		DeliverName:    r.step((*milestoneRun).deliver),
+		MergeName:      r.step((*milestoneRun).merge),
+		RoundName:      r.step((*milestoneRun).round),
+		RoundSaveName:  r.step((*milestoneRun).roundSave),
+		RoundMergeName: r.step((*milestoneRun).roundMerge),
 	}
 }
 

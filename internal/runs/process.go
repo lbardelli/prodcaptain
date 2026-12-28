@@ -40,6 +40,8 @@ type ProcessRunner struct {
 	Context context.Context
 	// Timeout limits each step's process. Zero means DefaultStepTimeout.
 	Timeout time.Duration
+	// AgentTimeout limits each agent's process. Zero means Timeout.
+	AgentTimeout time.Duration
 	// Stdout and Stderr receive the processes' live output. Nil means the
 	// driver's own.
 	Stdout, Stderr io.Writer
@@ -71,6 +73,7 @@ type process struct {
 	supervision    engine.AgentProcessSupervision
 	stdout, stderr io.Writer
 	started        func()
+	timeout        time.Duration
 }
 
 // RunAgent runs one agent CLI.
@@ -87,6 +90,7 @@ func (r *ProcessRunner) RunAgent(options *engine.AgentProcessOptions) (engine.Pr
 		ctx: ctx, args: options.Args, stdin: options.Stdin, dir: options.Workdir, capture: options.CaptureStdout,
 		env:         engine.BuildAgentEnvironment(baseEnvironment(), options.DropEnv, options.Env),
 		supervision: options.Supervision, stdout: stdout, stderr: stderr, started: options.NotifyStarted,
+		timeout: r.AgentTimeout,
 	})
 }
 
@@ -119,7 +123,10 @@ func (r *ProcessRunner) run(p *process) (result engine.ProcessResult, err error)
 	if len(p.args) == 0 {
 		return engine.ProcessResult{}, errors.New("no command to run")
 	}
-	timeout := r.Timeout
+	timeout := p.timeout
+	if timeout <= 0 {
+		timeout = r.Timeout
+	}
 	if timeout <= 0 {
 		timeout = DefaultStepTimeout
 	}

@@ -32,6 +32,7 @@ A skill is a set of written instructions for one kind of work. Workflows use the
 | `develop-gh` | Develop an issue |
 | `implement-cr` | The review cycle: fixes |
 | `milestone-report` | Deliver milestone: the report at the start |
+| `milestone-contracts` | Deliver milestone: the round that approves the contract changes, before the first issue |
 | `project-status-doc-triage` | Doc triage |
 | `audit-tests` | Audit tests |
 
