@@ -1,8 +1,8 @@
 # Migration and validation report: user guide to documentation pages
 
-- **Source:** `docs/user-guide.md` at `5a9526e` (2026-12-25), 1,397 lines.
+- **Source:** `docs/user-guide.md` at `5a9526e` (2026-12-25), 1,397 lines. Rechecked against v1.0.0 on 2026-12-28.
 - **Result:** 69 pages with `_Sidebar.md` and `_Footer.md` in [`docs/wiki/`](wiki/Home.md), and a shorter README.
-- **Not changed:** the user guide, the product, the contract documents and the repository's settings. Nothing is published.
+- **Not changed:** the user guide, the product, the contract documents and the repository's settings.
 
 ## Where each part of the guide went
 
@@ -100,6 +100,4 @@ Found while writing. Nothing was changed for them.
 
 ## Still to do
 
-- **Recheck after pull request #236**, which adds the release installation to the guide.
 - **Recheck the button names** if the VS Code screens are redesigned.
-- **Don't merge before v1.0.0**, so that release testing has one guide only.

@@ -7,7 +7,7 @@ A plan splits an approved design into phases that can each be delivered and test
 ## What a plan contains
 
 - **Phases**, each a usable increment, with its journey steps.
-- **What it doesn't do.**
+- **What it doesn't do**: non-goals, and what you deferred with a reason.
 - **Success criteria**, automated and manual.
 - **Production criteria**, numbered `P1`, `P2`. Each has a threshold, a way to verify it, an owner and a time: in the pull request's checks, at the end of the phase, or before release.
 - **The user guide** it keeps up to date.
@@ -27,11 +27,19 @@ You write the plan together with the designer. **This is your last chance to cha
 - thresholds are numbers you would defend;
 - the excluded list matches what you think is excluded.
 
+A plan covers the whole agreed scope. For a new project, that is everything in the brief's release scope. For a feature, it is the feature's acceptance criteria and journey changes. The agent never proposes a smaller first version by itself. If you want one, say what to defer and why.
+
 ## The independent review
 
-A new, read-only session checks the plan against the documents and the code. A serious problem is a **Blocker**.
+A new, read-only session checks the plan against the documents and the code. A problem that must be fixed first is a **Blocker**. It names the requirement the plan breaks, and what goes wrong if the plan is followed:
 
-- With a Blocker, the run returns to the plan. You and the designer revise it, and a new session reviews the new version.
+| A Blocker | Not a Blocker |
+| --- | --- |
+| A step that can't be completed when everything goes well | A rare combination of events |
+| A requirement in scope that no phase delivers, and that you didn't defer | Recovery detail the documents don't ask for |
+| A broken contract or security rule, an exposed secret, lost data | A case the documents leave open or disagree on |
+
+- With a Blocker, the run returns to the plan. You and the designer revise it, and a new session reviews the new version. It also gets the previous review, and says whether each earlier Blocker is resolved.
 - With none, the review passes and the issues are published.
 
 The `research` budget limits the number of reviews: three by default.
@@ -40,7 +48,7 @@ The `research` budget limits the number of reviews: three by default.
 
 ## If the reviews run out
 
-`plan_review_budget_exhausted` means Blockers remain after the last review. Read them. If they repeat, the contracts and the plan probably disagree, and more reviews won't help.
+`plan_review_budget_exhausted` means Blockers remain after the last review. Read them. If they repeat, the contracts and the plan probably disagree, and more reviews won't help. Reviews of the same plan can also differ from one session to the next.
 
 To continue the same run: fix the plan, run the `implementation-plan-review` skill on it in a new session, save the result at the review path with the plan's `plan_sha256` and `verdict: pass`, then resume.
 

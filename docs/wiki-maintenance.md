@@ -1,11 +1,12 @@
 # Maintaining and publishing the documentation pages
 
-For maintainers. The pages in [`docs/wiki/`](wiki/Home.md) are the source. A GitHub Wiki, if there is one, is a copy made from them and never edited directly.
+For maintainers. The pages in [`docs/wiki/`](wiki/Home.md) are the source. The GitHub Wiki is a copy made from them, and is never edited directly.
 
 ## Status
 
-- The pages are read in the repository. **No Wiki is published.** GitHub Free offers no Wiki for a private repository, so publishing one needs a paid plan or a public repository. Making the repository public would publish its code and history too.
-- [`user-guide.md`](user-guide.md) stays the authoritative guide, unchanged, until the owner approves a switch after v1.0.0. The release issues are tested against it.
+- These pages describe v1.0.0. Their source is this repository, and the [GitHub Wiki](https://github.com/lbardelli/prodcaptain/wiki) is the published copy.
+- The repository is private. Its Wiki needs GitHub Pro or higher, and only people with access to the repository can read it ([About wikis](https://docs.github.com/en/communities/documenting-your-project-with-wikis/about-wikis)). If the plan goes back to GitHub Free, the pages here stay readable in the repository.
+- [`user-guide.md`](user-guide.md) stays the authoritative guide, unchanged, until the owner approves a switch.
 
 ## Change a page
 
@@ -31,42 +32,27 @@ These checks are done by hand. A small Go tool under `tools/` could run the firs
 2. Run doc triage.
 3. Update the version in `_Footer.md`.
 
-## Publish to a GitHub Wiki
+## Publish to the GitHub Wiki
 
-Only with the owner's explicit approval, each time. A push to the Wiki's default branch is live at once.
+Only with the owner's explicit approval, each time. A push to the Wiki is live at once.
 
 **Once:** turn on Wikis in the repository's settings, and create the first page in the browser. The Wiki's git repository doesn't exist before that. Under the same settings, restrict editing to collaborators.
 
-**Each time**, from a clean checkout of the release's tag:
+**Each time**, on a Mac whose git can push to the repository, from any checkout of it:
 
 ```sh
-TAG=v1.0.0
-WIKI=$(mktemp -d)
-git switch --detach "$TAG"
-git clone https://github.com/lbardelli/prodcaptain.wiki.git "$WIKI"
-rm -f "$WIKI"/*.md
-for f in docs/wiki/*.md; do
-  sed -E \
-    -e 's/\]\(([A-Za-z0-9_-]+)\.md(#[^)]*)?\)/](\1\2)/g' \
-    -e "s#\]\(\.\./#](https://github.com/lbardelli/prodcaptain/blob/$TAG/docs/#g" \
-    "$f" > "$WIKI/$(basename "$f")"
-done
-git -C "$WIKI" add -A
-git -C "$WIKI" diff --cached --stat
+git fetch origin --tags
+git switch main && git pull
+sh docs/wiki-publish.sh main v1.0.0
 ```
 
-Read the diff. Then, once approved:
+The first value is where the pages come from. The second is the release whose documents they link to. [`wiki-publish.sh`](wiki-publish.sh) replaces every page of the Wiki with the ones here, so an edit made in the Wiki is lost. It works in a temporary folder, lists what changes, and pushes only after you type `y`.
 
-```sh
-git -C "$WIKI" commit -m "Publish the documentation of $TAG"
-git -C "$WIKI" push
-```
+Afterwards look at Home, the sidebar, a page with a note and one with a diagram. Whether GitHub Wikis show notes (`> [!NOTE]`) in color hasn't been confirmed. Without color they still read as quotes.
 
-On the first publication, look at Home, the sidebar, one page with an alert and one with a diagram before you announce it. Whether GitHub Wikis show alerts (`> [!NOTE]`) in color hasn't been confirmed. Without color they still read as quotes.
+**Roll back** by running the script again with an earlier commit as the first value. The Wiki also keeps its own history.
 
-**Roll back** by publishing the earlier tag again, or `git -C "$WIKI" revert HEAD` and push.
-
-## Switch from the user guide, after v1.0.0
+## Switch from the user guide
 
 Needs its own approval.
 

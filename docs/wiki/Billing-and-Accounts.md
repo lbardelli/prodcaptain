@@ -63,7 +63,7 @@ This also signs out a Claude Code or Codex you installed yourself.
 
 ## Other costs
 
-GitHub Free is enough for what ProdCaptain does. It uses no hosted build service.
+GitHub Free is enough for what ProdCaptain does. It uses no hosted build service. A paid GitHub plan is worth considering for a private repository, because only there can you [protect its base branch](Security-Model.md#your-part).
 
 ## Next
 

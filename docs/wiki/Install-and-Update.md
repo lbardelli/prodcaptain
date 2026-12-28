@@ -2,8 +2,8 @@
 
 [Home](Home.md) › Get started
 
-> [!IMPORTANT]
-> **Only the source build works today.** ProdCaptain has no published release. Installing a signed release and `prodcaptain update` are described below because the commands exist, but there is nothing for them to install until v1.0.0.
+> [!TIP]
+> Most people should install a **release**: it is signed, tested as one piece, and needs no build tools. Build from source only to work on ProdCaptain itself or to try a change that isn't released.
 
 ## Before you start
 
@@ -11,37 +11,99 @@
 | --- | --- |
 | A Mac with Apple silicon | Every command refuses to start on another system |
 | git: `xcode-select --install` | ProdCaptain reads and writes your repositories with it |
-| Go 1.27.5, or any Go from 1.21 on | Builds the binary. An older Go downloads 1.27.5 by itself, unless `GOTOOLCHAIN=local` is set |
-| Access to the `lbardelli/prodcaptain` repository | It is private |
-| VS Code 1.100 or later, and Node.js 24 with npm | Only for the VS Code extension |
+| GitHub's `gh`, signed in to an account that can read `lbardelli/prodcaptain` | The repository and its releases are private. See [Sign In to GitHub and the Agents](Sign-In-to-GitHub-and-the-Agents.md) |
+| VS Code 1.100 or later, with its `code` command on your `PATH` | Only for the VS Code extension |
 
-You also need a Claude subscription and a ChatGPT plan that includes Codex. [Sign In to GitHub and the Agents](Sign-In-to-GitHub-and-the-Agents.md) covers them.
+You also need a Claude subscription and a ChatGPT plan that includes Codex. The same page covers them.
+
+## Install a release
+
+Do these steps in one terminal window. Steps 2 to 4 prove that the program is the one the maintainer signed. [Verify a Release](Verify-a-Release.md) explains why that matters.
+
+1. Download the release into a new folder:
+
+   ```sh
+   TAG=v1.0.0
+   mkdir -p ~/prodcaptain-$TAG && cd ~/prodcaptain-$TAG
+   gh release download $TAG --repo lbardelli/prodcaptain --pattern 'prodcaptain-*.tar.gz' --pattern checksums.txt --pattern checksums.txt.sig
+   ```
+
+2. Get the public half of the release key:
+
+   ```sh
+   gh api -H 'Accept: application/vnd.github.raw' "repos/lbardelli/prodcaptain/contents/release/allowed_signers?ref=$TAG" > allowed_signers
+   ```
+
+3. Check the signature:
+
+   ```sh
+   /usr/bin/ssh-keygen -Y verify -f allowed_signers -I prodcaptain-release -n prodcaptain-release -s checksums.txt.sig < checksums.txt
+   ```
+
+   It must print `Good "prodcaptain-release" signature`, then a fingerprint. **Compare that fingerprint** with the one listed for your release in the [user guide](../user-guide.md#installing-from-a-release).
+
+4. Check the download:
+
+   ```sh
+   shasum -a 256 -c checksums.txt
+   ```
+
+   It must end in `OK`.
+
+> [!CAUTION]
+> If step 3 or 4 gives any other result, stop. Install nothing, and tell the maintainer.
+
+5. Put the program in place, and `~/.local/bin` on your `PATH` if it isn't there yet:
+
+   ```sh
+   tar -xzf prodcaptain-$TAG-darwin-arm64.tar.gz prodcaptain
+   mkdir -p ~/.local/bin
+   mv prodcaptain ~/.local/bin/prodcaptain
+   echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
+   source ~/.zprofile
+   prodcaptain version
+   ```
+
+   The last line prints the release's tag. `command not found: prodcaptain` in another window means it hasn't read the new `PATH`: open a new one.
+
+6. Install the VS Code extension that the program carries:
+
+   ```sh
+   prodcaptain extension install
+   ```
+
+   Then run **Developer: Reload Window** in VS Code.
+
+**Downloaded with a browser instead?** macOS then refuses to open the program, because Apple hasn't notarized it. Do steps 2 to 5 all the same, and once the signature and the checksum are right, remove the mark the browser left: `xattr -d com.apple.quarantine ~/.local/bin/prodcaptain`. Never do that to a program that failed a check.
+
+## Update a release
+
+```sh
+prodcaptain update
+prodcaptain extension install
+prodcaptain skills link
+```
+
+- `update` finds the latest release, checks its signature and checksum, and replaces the program only. `prodcaptain update v1.2.0` installs the release you name.
+- `extension install` brings VS Code to the same version. Reload the window afterwards.
+- `skills link` is needed only if you use [the skills without a run](#use-the-skills-without-a-run).
+
+The previous program stays beside the new one as `prodcaptain.prev`. To go back, see [Verify a Release](Verify-a-Release.md#later-updates).
+
+A run already started keeps the workflows and skills it began with, so updating is safe while runs are waiting.
 
 ## Install from source
 
-1. In a checkout of the repository, build the binary:
+You also need Go 1.27.5, or any Go from 1.21 on, which downloads 1.27.5 by itself unless `GOTOOLCHAIN=local` is set. The extension needs Node.js 24 with npm.
+
+1. In a checkout of the repository, build the program. Put `~/.local/bin` on your `PATH` as in step 5 above:
 
    ```sh
    mkdir -p ~/.local/bin
    go build -o ~/.local/bin/prodcaptain ./cmd/prodcaptain
    ```
 
-2. Put `~/.local/bin` on your `PATH`, once:
-
-   ```sh
-   echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
-   source ~/.zprofile
-   ```
-
-3. Check it:
-
-   ```sh
-   prodcaptain version
-   ```
-
-   `command not found: prodcaptain` means this terminal hasn't read the new `PATH`. Run the `source` line, or open a new window.
-
-4. For VS Code, build and install the extension. The `code` command must be on your `PATH`:
+2. Build and install the extension:
 
    ```sh
    npm --prefix vscode ci
@@ -51,23 +113,11 @@ You also need a Claude subscription and a ChatGPT plan that includes Codex. [Sig
 
    If a command fails, stop there. `prodcaptain.vsix` may be left over from an earlier build.
 
-5. In VS Code, run **Developer: Reload Window** from the command palette.
+3. In VS Code, run **Developer: Reload Window**.
 
-## Update a source build
+To update, pull the checkout and repeat all three steps. A new extension can call commands an old program doesn't have.
 
-Pull the checkout, then repeat steps 1, 4 and 5. Rebuild both the binary and the extension: a new extension can call commands an old binary doesn't have.
-
-A run already started keeps the workflows and skills it began with, so updating is safe while runs are waiting.
-
-## Install or update a release
-
-**Not available yet.** From v1.0.0, a release will be a private GitHub release with a signed checksum file.
-
-- **First install:** you download it, verify the signature and checksum yourself, then move the binary into place. [Verify a Release](Verify-a-Release.md) explains the checks.
-- **Later:** `prodcaptain update` verifies and installs the latest release. `prodcaptain update v1.2.0` installs the one you name. The previous binary stays beside it as `prodcaptain.prev`.
-- **After each install or update:** run `prodcaptain extension install` and `prodcaptain skills link`, then reload VS Code. `update` replaces the binary only.
-
-A source build refuses `prodcaptain update` (`update_refused`) and `prodcaptain extension install` (`extension_refused`), because it has no release to update from and carries no extension.
+A source build refuses `prodcaptain update` (`update_refused`) and `prodcaptain extension install` (`extension_refused`), because it has no release to update from and carries no extension. To move to a release, install it as above: it replaces the source build.
 
 ## Use the skills without a run
 

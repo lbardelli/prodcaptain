@@ -19,7 +19,7 @@ Before starting any agent, it removes from the agent's environment:
 | | Read-only roles | Editing roles |
 | --- | --- | --- |
 | **Which** | Reviewer, challenger, verifier, drafter, and the designer in the journey builder | Implementer, and the designer elsewhere |
-| **Tools** | Read and search only | Editing, and what the agent tool allows |
+| **Tools** | Read and search only. Claude Code gets three reading tools. Codex reads through its shell, under a profile that allows no writing and no network | Editing, and what the agent tool allows |
 | **Reading credential files** | Denied for the known paths | **Not denied by ProdCaptain** |
 | **Writing** | None | Claude Code accepts edits automatically. Codex runs in its own `workspace-write` sandbox, which limits **writing**, not reading |
 | **Your own Claude Code settings** | Your user settings load, with ProdCaptain's denials on top | Apply as in your own sessions, including permissions you have granted |

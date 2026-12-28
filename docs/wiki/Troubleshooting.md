@@ -11,10 +11,10 @@ Find what you see. Most runs already tell you the next action, so look there fir
 | `command not found: prodcaptain` | `~/.local/bin` isn't on your `PATH`. See [Install and Update](Install-and-Update.md) |
 | `unsupported_platform` | ProdCaptain needs a Mac with Apple silicon |
 | VS Code can't find ProdCaptain | Run **ProdCaptain: Find the prodcaptain Binary Again**, or set `prodcaptain.path` |
-| The extension says `prodcaptain` is too old | Rebuild both. See [Install and Update](Install-and-Update.md) |
+| The extension says `prodcaptain` is too old | Update the program and the extension together. See [Install and Update](Install-and-Update.md) |
 | `setup_problem` | Run `prodcaptain doctor` and do the fixes |
 | Live updates are off | **Restart Live Updates**. Runs continue either way |
-| `update_refused` | A source build can't update itself. Pull and build again |
+| `update_refused` | On a source build: it can't update itself, so pull and build again. On a release: a signature or checksum was wrong and nothing changed, so tell the maintainer |
 
 ## Sign-in and accounts
 

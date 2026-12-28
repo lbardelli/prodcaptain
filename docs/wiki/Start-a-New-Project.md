@@ -29,7 +29,7 @@ Leave `id` empty to name the project after its folder.
 | Step | Who | What you do |
 | --- | --- | --- |
 | 1. Profile | ProdCaptain | Nothing |
-| 2. **Brief** | Agent and you | Answer an interview: problem, users, goals, limits, what success means |
+| 2. **Brief** | Agent and you | Answer an interview: problem, users, goals, limits, what success means, and each production requirement |
 | 3. Research and project shape | Agent | Nothing |
 | 4. **Solution architecture** | Agent and you | Discuss options and choose |
 | 5. **Security baseline** | Agent and you | Answer up to five questions |
@@ -48,13 +48,16 @@ At the command line, each agent-and-you step waits for `prodcaptain resume <run>
 
 The checks in step 10 don't have to pass yet, since there is no code. They do need to be the commands you intend to use.
 
+> [!TIP]
+> The brief's release scope is the **complete** first release, ready for real use. Nothing is postponed unless you say so and give a reason, and the agent doesn't suggest a smaller version. Answer each production requirement (deployment, security, reliability, recovery, support) with a number you can test, or say why it doesn't apply. One left open is listed as blocking the release.
+
 ## After it completes
 
 1. Choose **Save the contracts**. Nothing was committed during the run. This opens one pull request with exactly the files the run wrote.
 2. Read and merge it, then update your checkout with `git switch <base branch>` and `git pull`.
 3. Start with the first issue: [Develop an Issue](Develop-an-Issue.md).
 
-An issue can't be developed while those files are uncommitted.
+An issue can't be developed while those files are uncommitted. If you already started a run and it is blocked on them, you don't have to abandon it: choose **Save the contracts**, merge, update the checkout, then resume the run.
 
 ## If something stops
 

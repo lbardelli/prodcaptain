@@ -5,7 +5,7 @@ ProdCaptain runs an engineering process on GitHub projects with Claude Code and 
 It is one Go binary, `prodcaptain`, with a thin VS Code extension. Everything the extension does is a `prodcaptain` command.
 
 > [!IMPORTANT]
-> There is no published release yet. Until v1.0.0 you build from source.
+> **v1.0.0** is the current release. [Install and Update](docs/wiki/Install-and-Update.md) covers the signed release and the source build.
 
 ## Documentation
 
@@ -64,7 +64,7 @@ The contract documents decide. Where another document disagrees with them, they 
 | [docs/plans/2026-12-14-prodcaptain-release-1.md](docs/plans/2026-12-14-prodcaptain-release-1.md) | The Release 1 plan. Progress is in its [milestones](https://github.com/lbardelli/prodcaptain/milestones) and the [ProdCaptain project](https://github.com/users/lbardelli/projects/10) |
 | [docs/2026-12-14-prodcaptain-solution-architecture.md](docs/2026-12-14-prodcaptain-solution-architecture.md) | The research and the alternatives. Parts predate later decisions |
 | [docs/2026-12-14-security.md](docs/2026-12-14-security.md) | The security baseline |
-| [docs/factory-workflow.md](docs/factory-workflow.md) | How ProdCaptain is built until v1.0.0 |
+| [docs/factory-workflow.md](docs/factory-workflow.md) | How ProdCaptain was built up to v1.0.0 |
 | [docs/project-shape.md](docs/project-shape.md) | Repository and GitHub project structure, as recommended before the build |
 | [docs/imports.md](docs/imports.md) | Where each imported file came from |
 | [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md) | The original project overview |

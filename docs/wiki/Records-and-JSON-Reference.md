@@ -2,7 +2,7 @@
 
 [Home](Home.md) › Reference
 
-For scripts, and for looking inside a run. The formats can change until v1.0.0.
+For scripts, and for looking inside a run. They describe v1.0.0.
 
 ## JSON output
 

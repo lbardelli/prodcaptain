@@ -2,19 +2,28 @@
 
 [Home](Home.md) › Quality
 
-What this build can't do, what hasn't been proven, and what to do about it. It describes the build before v1.0.0.
+What this build can't do, what hasn't been proven, and what to do about it. It describes v1.0.0.
 
 ## Not available yet
 
 | Limitation | In practice |
 | --- | --- |
-| No published release | Build from source |
 | One account per provider | A run pauses at the first usage limit |
 | Runs don't resume by themselves after a usage limit | Resume by hand. Only issues inside a milestone run continue alone |
 | A design run commits nothing | Commit and merge its documents yourself |
 | *Run one skill* doesn't run your checks | Run them yourself before keeping its edits |
 | No `--help` for commands | See [Command Reference](Command-Reference.md) |
 | Model lists start empty | Name models yourself. See [Roles and Models](Roles-and-Models.md) |
+
+## Known faults in v1.0.0
+
+Each has a way around it, and an open issue in the repository.
+
+| What happens | What to do |
+| --- | --- |
+| *Review pull request* stops because a required check failed for a reason outside the code. You fix the cause and resume, and it stops the same way ([#251](https://github.com/lbardelli/prodcaptain/issues/251)) | `prodcaptain rerun <run>` instead of resuming |
+| A run stops after you accept a plan, saying that production criteria have no number, when the plan only lists requirements that *don't apply* ([#260](https://github.com/lbardelli/prodcaptain/issues/260)) | In the plan, write those requirements as one sentence instead of bullets, then resume |
+| A design run changes a journey in `journeys.md`, and `journeys.json` keeps the old one. The next *journey builder* run is then blocked ([#248](https://github.com/lbardelli/prodcaptain/issues/248)) | In the design run, don't accept an offer to edit `journeys.json` too: the run stops. Before the next builder run, follow [Change a Journey](Change-a-Journey.md) to keep the edited document |
 
 ## Built, with limited practical evidence
 
@@ -31,6 +40,9 @@ Start small with them, and watch the first run.
 ## By design
 
 - macOS on Apple silicon only.
+- The program isn't notarized by Apple. A download with `gh` runs as it is. One from a browser needs [an extra step](Install-and-Update.md#install-a-release).
+- Releases are private. Installing and updating need `gh` signed in to an account that can read the repository.
+- `prodcaptain update` doesn't update the VS Code extension or the linked skills. Run their commands after it.
 - One product issue in one repository at a time. No coordinated merge across repositories.
 - One editing run per checkout.
 - Approvals and run records are on one Mac. They aren't shared with a team.

@@ -2,8 +2,8 @@
 
 ProdCaptain takes a software project from its first idea to a reviewed pull request, using Claude Code and Codex as workers and your approved documents as the rules they follow. You decide what the product should do and approve it. ProdCaptain runs the steps, keeps the evidence, and stops when it needs you.
 
-> [!IMPORTANT]
-> ProdCaptain has no published release yet. These pages describe the build you can make from source today, before v1.0.0. Anything that isn't available yet is marked **Not available yet**.
+> [!NOTE]
+> These pages describe **v1.0.0**, the first release. [Known Limitations](Known-Limitations.md) lists what it can't do yet, and the faults known in it.
 
 ## What do you want to do?
 
