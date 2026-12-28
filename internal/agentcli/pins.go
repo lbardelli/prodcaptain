@@ -50,6 +50,14 @@ const MinLimaVersion = "2.3.2"
 // (ADR-024): the version its proof on a real Mac used.
 const DockerVersion = "29.10.2"
 
+// The Ubuntu 26.04 image a project's VM is created from (ADR-024), as its proof
+// on a real Mac used it: Lima checks the digest. It is named by itself, as
+// Lima's ubuntu-lts template falls back to an image with no digest.
+const (
+	GuestImageURL    = "https://cloud-images.ubuntu.com/releases/resolute/release-20261212/ubuntu-26.04-server-cloudimg-arm64.img"
+	GuestImageDigest = "sha256:7fd0f52ad740e2ab1b174b3019eded655ed9334a5815098eb0e8c0056b9ee950"
+)
+
 // Providers are the pinned CLIs, in the order install-cli installs them.
 var Providers = []string{"claude", "codex"}
 

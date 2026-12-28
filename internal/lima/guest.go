@@ -30,7 +30,8 @@ const ExitTimedOut = 124
 // SyncFiles are the worktree's files the guest gets: those git tracks or
 // would track, never an ignored file, as a secret in .env or a build made
 // for the Mac, and never git metadata. A tracked file deleted from the
-// worktree is not one.
+// worktree is not one, nor is one whose folder is now a link: git counts it as
+// deleted, and the link can lead out of the worktree.
 func SyncFiles(ctx context.Context, worktree string) ([]string, error) {
 	out, err := gitx.Repo{Dir: worktree}.Run(ctx, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	if err != nil {
@@ -43,6 +44,13 @@ func SyncFiles(ctx context.Context, worktree string) ([]string, error) {
 			continue
 		}
 		seen[path] = true
+		linked, err := underLink(worktree, path)
+		if err != nil {
+			return nil, err
+		}
+		if linked {
+			continue
+		}
 		info, err := os.Lstat(filepath.Join(worktree, path))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -57,6 +65,26 @@ func SyncFiles(ctx context.Context, worktree string) ([]string, error) {
 	return files, nil
 }
 
+// underLink reports whether a folder of path, under worktree, is a link.
+func underLink(worktree, path string) (bool, error) {
+	dir := worktree
+	parts := strings.Split(path, "/")
+	for _, part := range parts[:len(parts)-1] {
+		dir = filepath.Join(dir, part)
+		info, err := os.Lstat(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // isGitPath reports whether path is in git metadata: a .git file or folder
 // at any depth, as a submodule's.
 func isGitPath(path string) bool {
@@ -69,8 +97,15 @@ func isGitPath(path string) bool {
 }
 
 // archive writes the tar archive of files, under worktree, to w: the
-// manifest first, then each regular file and link.
+// manifest first, then each regular file and link. It reads them through an
+// os.Root, so a folder changed into a link meanwhile can't lead it out of the
+// worktree.
 func archive(w io.Writer, worktree string, files []string) error {
+	root, err := os.OpenRoot(worktree)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
 	tw := tar.NewWriter(w)
 	var manifest bytes.Buffer
 	for _, f := range files {
@@ -84,14 +119,13 @@ func archive(w io.Writer, worktree string, files []string) error {
 		return err
 	}
 	for _, name := range files {
-		path := filepath.Join(worktree, name)
-		info, err := os.Lstat(path)
+		info, err := root.Lstat(name)
 		if err != nil {
 			return err
 		}
 		link := ""
 		if info.Mode()&fs.ModeSymlink != 0 {
-			if link, err = os.Readlink(path); err != nil {
+			if link, err = root.Readlink(name); err != nil {
 				return err
 			}
 		}
@@ -105,7 +139,7 @@ func archive(w io.Writer, worktree string, files []string) error {
 			return err
 		}
 		if info.Mode().IsRegular() {
-			f, err := os.Open(path) // #nosec G304 -- a file of the run's worktree
+			f, err := root.Open(name)
 			if err != nil {
 				return err
 			}

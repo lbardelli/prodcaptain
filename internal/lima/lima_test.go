@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"prodcaptain/internal/agentcli"
+	"prodcaptain/internal/gitx"
 	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/lima/limatest"
 	"prodcaptain/internal/profile"
@@ -331,11 +333,44 @@ func TestProbeResults(t *testing.T) {
 func TestSettings(t *testing.T) {
 	t.Parallel()
 	got := Settings(profile.Runtime{Kind: profile.RuntimeLima, CPUs: 2}, false)
-	for _, want := range []string{"mounts: []", "loadDotSSHPubKeys: false", "ignore: true", `param: {network: "off"}`, "cpus: 2", "memory: 8GiB",
+	for _, want := range []string{"mounts: []", "loadDotSSHPubKeys: false", "ignore: true", `param: {network: "off", internal_netplanOptional: "true"}`, `digest: "` + agentcli.GuestImageDigest + `"`, "cpus: 2", "memory: 8GiB",
 		"disk: 60GiB", "th dport 53 $dns", "minimumLimaVersion: 2.3.2", "dockerd-rootless-setuptool.sh install",
 		"https://get.docker.com | VERSION=29.10.2 sh", `[[ "$(docker --version)" == "Docker version 29.10.2, "* ]]`, `[[ "$(dockerd --version)" == "Docker version 29.10.2, "* ]]`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the settings lack %q", want)
 		}
+	}
+}
+
+// A tracked folder changed into a link never sends what it leads to.
+func TestSyncNeverFollowsALinkedFolder(t *testing.T) {
+	t.Parallel()
+	worktree, outside := t.TempDir(), t.TempDir()
+	for _, f := range []string{filepath.Join(worktree, "conf", "a.txt"), filepath.Join(outside, "a.txt")} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("text of "+f), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}} {
+		if _, err := (gitx.Repo{Dir: worktree}).Run(t.Context(), args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Rename(filepath.Join(worktree, "conf"), filepath.Join(t.TempDir(), "conf")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(worktree, "conf")); err != nil {
+		t.Fatal(err)
+	}
+	files, err := SyncFiles(t.Context(), worktree)
+	if err != nil || !slices.Equal(files, []string{"conf"}) {
+		t.Fatalf("SyncFiles = %q, %v; want the link alone", files, err)
+	}
+	// A folder changed into a link after the files were listed.
+	if err := archive(io.Discard, worktree, []string{"conf/a.txt"}); err == nil {
+		t.Fatal("archive read a file outside the worktree")
 	}
 }

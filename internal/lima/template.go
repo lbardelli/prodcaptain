@@ -27,12 +27,14 @@ import (
 // effect at the next one. Docker Engine is installed at DockerVersion, and a
 // start whose docker or dockerd reports another version fails.
 //
-// The image is not pinned by its digest yet: base takes the image Lima's
-// ubuntu-lts template names. Pinning it is a deferred contract change of
-// #258 (docs/architecture.md, Project runtime, Versions).
+// internal_netplanOptional is from Lima's own ubuntu-26.04 template: without
+// it, the first boot waits two minutes for a network card that was renamed.
 const settingsTemplate = `minimumLimaVersion: @MINIMUM@
 vmType: vz
-base: [template:_images/ubuntu-lts]
+images:
+- location: "@IMAGE@"
+  arch: aarch64
+  digest: "@DIGEST@"
 cpus: @CPUS@
 memory: @MEMORY@GiB
 disk: @DISK@GiB
@@ -46,7 +48,7 @@ portForwards:
   guestPortRange: [1, 65535]
   proto: any
   ignore: true
-param: {network: "@NETWORK@"}
+param: {network: "@NETWORK@", internal_netplanOptional: "true"}
 provision:
 - mode: system
   script: |
@@ -100,6 +102,6 @@ func Settings(rt profile.Runtime, network bool) string {
 	if network {
 		value = "on"
 	}
-	return strings.NewReplacer("@MINIMUM@", agentcli.MinLimaVersion, "@DOCKER@", agentcli.DockerVersion, "@CPUS@", strconv.Itoa(cpus),
+	return strings.NewReplacer("@IMAGE@", agentcli.GuestImageURL, "@DIGEST@", agentcli.GuestImageDigest, "@MINIMUM@", agentcli.MinLimaVersion, "@DOCKER@", agentcli.DockerVersion, "@CPUS@", strconv.Itoa(cpus),
 		"@MEMORY@", strconv.Itoa(memory), "@DISK@", strconv.Itoa(disk), "@NETWORK@", value).Replace(settingsTemplate)
 }
