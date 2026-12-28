@@ -80,6 +80,15 @@ func TestDevicesLive(t *testing.T) {
 				if sim, err := simulatorByUDID(t.Context(), tools.Xcrun, dev.ID); err != nil || sim == nil || sim.State != "Shutdown" {
 					t.Errorf("after the cleanup the simulator is %+v, %v; want it shut down", sim, err)
 				}
+				if err := exec.Command("/usr/bin/pgrep", "-f", "idb_companion --udid "+dev.ID).Run(); err == nil { // #nosec G204
+					t.Error("after the cleanup the simulator's idb_companion still runs")
+				}
+				// The next run boots the same simulator, and idb must reach it.
+				next := Open(t.TempDir(), worktree, "livetest", cfg, tools)
+				defer func() { _ = Cleanup(context.Background(), next.runDir, &out) }()
+				if code, err := next.Do(t.Context(), platform, []string{"ui"}, &out); code != 0 || err != nil {
+					t.Errorf("ui on the second boot = %d, %v", code, err)
+				}
 			} else {
 				// adb lists it, offline, for a moment after it ends.
 				for i := 0; listed(t.Context(), tools.ADB, dev.ID); i++ {

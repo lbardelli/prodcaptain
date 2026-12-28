@@ -35,7 +35,8 @@ const BootedAt = "2026-12-28T10:00:00Z"
 // The stubs. xcrun lists devices.json and runtimes.json, creates NEW-UDID,
 // and boots a simulator by listing it booted, as prodcaptain-shop, at
 // BootedAt. The emulator lists avds, and runs, with its serial in running,
-// until adb's emu kill removes it. adb lists the serial in running.
+// until adb's emu kill removes it. adb lists the serial in running, and its
+// uiautomator can't read the screen once for each line in moving, nor can idb.
 const (
 	xcrunStub = `#!/bin/sh
 stub=%s
@@ -58,6 +59,9 @@ devices) echo "List of devices attached"; if [ -s "$stub/running" ]; then printf
 *"getprop sys.boot_completed") if [ -s "$stub/running" ]; then echo 1; else echo "error: device not found" >&2; exit 1; fi; exit 0 ;;
 *"emu kill") rm -f "$stub/running"; exit 0 ;;
 *"exec-out screencap -p") echo png; exit 0 ;;
+*"uiautomator dump /dev/tty")
+  if [ -s "$stub/moving" ]; then sed -i '' 1d "$stub/moving"; echo "ERROR: could not get idle state."; exit 0; fi
+  echo '<?xml version="1.0"?><hierarchy rotation="0"><node text="Map"/></hierarchy>'; exit 0 ;;
 esac
 exit 0
 `
@@ -73,6 +77,7 @@ exit 0
 	idbStub = `#!/bin/sh
 stub=%s
 printf 'idb %%s\n' "$*" >> "$stub/calls"
+if [ "$1" = ui ] && [ -s "$stub/moving" ]; then sed -i '' 1d "$stub/moving"; echo "did not answer; retry the read" >&2; exit 1; fi
 exit 0
 `
 )
