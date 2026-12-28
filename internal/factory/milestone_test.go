@@ -323,10 +323,10 @@ func newRoundDelivery(t *testing.T) delivery {
 
 	ok := func(body string) ghtest.Reply { return ghtest.Reply{Header: ghtest.Head("200 OK"), Stdout: body} }
 	d.gh.On(t, "api --include repos/o/r/milestones/6", ok(`{"number": 6, "title": "Stage 6", "html_url": "https://github.com/o/r/milestone/6", "state": "open"}`))
-	d.gh.On(t, "api --include --paginate repos/o/r/issues?milestone=6&state=open&per_page=100", ok(`[
-	  {"number": 7, "title": "Add a thing", "body": "Make a.txt say fixed.", "html_url": "https://github.com/o/r/issues/7", "state": "open", "labels": []},
-	  {"number": 8, "title": "Verify release readiness", "body": "", "html_url": "https://github.com/o/r/issues/8", "state": "open", "labels": [{"name": "release"}]},
-	  {"number": 9, "title": "Use the thing", "body": "Use it.\n\n## Dependencies\n\n- Blocked by #7\n", "html_url": "https://github.com/o/r/issues/9", "state": "open", "labels": []}]`))
+	// The milestone's open issues: #7 leaves them once its merge closed it.
+	seven := `{"number": 7, "title": "Add a thing", "body": "Make a.txt say fixed.", "html_url": "https://github.com/o/r/issues/7", "state": "open", "labels": []},`
+	others := `{"number": 8, "title": "Verify release readiness", "body": "", "html_url": "https://github.com/o/r/issues/8", "state": "open", "labels": [{"name": "release"}]},
+	  {"number": 9, "title": "Use the thing", "body": "Use it.\n\n## Dependencies\n\n- Blocked by #7\n", "html_url": "https://github.com/o/r/issues/9", "state": "open", "labels": []}`
 	d.gh.On(t, "api --include --paginate repos/o/r/pulls?state=open&per_page=100", ok(`[]`))
 	d.gh.On(t, "api --include -X PUT repos/o/r/pulls/", ok(`{"merged": true}`))
 	// #9's child, as #7's in newDelivery.
@@ -379,6 +379,9 @@ case "$*" in
 "api --include -X PUT repos/o/r/pulls/30/merge "*) merged 30 "$(round)" ;;
 "api --include -X PUT repos/o/r/pulls/12/merge "*) merged 12 "$(branch ` + quote(b7) + `)" ;;
 "api --include -X PUT repos/o/r/pulls/13/merge "*) merged 13 "$(branch ` + quote(b9) + `)" ;;
+"api --include --paginate repos/o/r/issues?milestone=6&state=open&per_page=100")
+  first=` + quote(seven) + `; if [ -e "$stubdir/merged-12" ]; then first=; fi
+  printf 'HTTP/2.0 200 OK\n\r\n[%s%s]' "$first" ` + quote(others) + `; exit 0 ;;
 "api --include repos/o/r/issues/7"|"api --include repos/o/r/issues/7 "*)
   state=open; if [ -e "$stubdir/merged-12" ]; then state=closed; fi
   printf 'HTTP/2.0 200 OK\n\r\n{"number":7,"state":"%s"}' "$state"; exit 0 ;;
