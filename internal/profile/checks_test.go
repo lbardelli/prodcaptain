@@ -3,6 +3,7 @@ package profile
 import (
 	"bytes"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -32,7 +33,7 @@ func TestAddChecks(t *testing.T) {
 		t.Fatalf("the profile no longer loads: %v", err)
 	}
 	list, _ := again.Checks()
-	if len(list) != 2 || list[0].ID != "lint" || list[1] != (Check{ID: "test", Command: test.Command, Required: true, TimeoutS: 120}) {
+	if len(list) != 2 || list[0].ID != "lint" || !reflect.DeepEqual(list[1], Check{ID: "test", Command: test.Command, Required: true, TimeoutS: 120}) {
 		t.Errorf("checks = %+v; want lint, then test as given", list)
 	}
 	if !strings.Contains(string(again.Doc), "&& echo <ok>") {

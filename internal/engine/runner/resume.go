@@ -195,6 +195,7 @@ func PrepareResume(stateFilePath string, opts *Options) (*RunHandle, error) {
 		ParkInteractive:          opts.ParkInteractive,
 		AskInBox:                 opts.AskInBox,
 		AgentLaunch:              opts.AgentLaunch,
+		CheckService:             opts.CheckService,
 	}
 
 	return PrepareRun(&workflow, state.Params, resumeOpts)

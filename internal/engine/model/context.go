@@ -219,6 +219,10 @@ type ExecutionContext struct {
 	// environment (the billing check and environment cleanup).
 	AgentLaunch AgentLaunchFunc
 
+	// CheckService, when set, gives an edit step with the check tool its
+	// access to the run's check service, before its agent starts (ADR-024).
+	CheckService CheckServiceFunc
+
 	// IntakeHandoffContents is the handoff text interpolated into prompts as
 	// {{intake_handoff}} and automatically delivered to the first agent prompt.
 	// It is sealed in the route request and persisted across resume.
@@ -333,6 +337,7 @@ type RootContextOptions struct {
 	AskInBox                 bool
 	SessionDir               string
 	AgentLaunch              AgentLaunchFunc
+	CheckService             CheckServiceFunc
 	IntakeHandoffContents    string
 	IntakeHandoffDelivered   bool
 	IntakeParentRunID        string
@@ -414,6 +419,7 @@ func NewRootContext(opts *RootContextOptions) *ExecutionContext {
 		AskInBox:                 opts.AskInBox,
 		SessionDir:               opts.SessionDir,
 		AgentLaunch:              opts.AgentLaunch,
+		CheckService:             opts.CheckService,
 		IntakeHandoffContents:    opts.IntakeHandoffContents,
 		intakeHandoffState:       NewIntakeHandoffState(opts.IntakeHandoffDelivered),
 		IntakeParentRunID:        opts.IntakeParentRunID,
@@ -590,6 +596,7 @@ func NewLoopIterationContext(parent *ExecutionContext, opts LoopIterationOptions
 		AskInBox:                 parent.AskInBox,
 		SessionDir:               parent.SessionDir,
 		AgentLaunch:              parent.AgentLaunch,
+		CheckService:             parent.CheckService,
 		IntakeHandoffContents:    parent.IntakeHandoffContents,
 		intakeHandoffState:       parent.intakeHandoffState,
 		IntakeParentRunID:        parent.IntakeParentRunID,
@@ -660,6 +667,7 @@ func NewRepairAttemptContext(owner *ExecutionContext, checkID string, attempt in
 		AskInBox:                 owner.AskInBox,
 		SessionDir:               owner.SessionDir,
 		AgentLaunch:              owner.AgentLaunch,
+		CheckService:             owner.CheckService,
 		IntakeHandoffContents:    owner.IntakeHandoffContents,
 		intakeHandoffState:       owner.intakeHandoffState,
 		IntakeParentRunID:        owner.IntakeParentRunID,
@@ -752,6 +760,7 @@ func NewSubWorkflowContext(parent *ExecutionContext, opts *SubWorkflowContextOpt
 		AskInBox:                 parent.AskInBox,
 		SessionDir:               parent.SessionDir,
 		AgentLaunch:              parent.AgentLaunch,
+		CheckService:             parent.CheckService,
 		IntakeHandoffContents:    parent.IntakeHandoffContents,
 		intakeHandoffState:       parent.intakeHandoffState,
 		IntakeParentRunID:        parent.IntakeParentRunID,

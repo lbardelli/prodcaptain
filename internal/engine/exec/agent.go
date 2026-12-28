@@ -285,6 +285,23 @@ func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner Proc
 		return OutcomeFailed, nil
 	}
 
+	// An edit step with the check tool runs its checks, tasks and exec
+	// commands through the run's check service, with a token of its own that
+	// ends with it (ADR-024).
+	if step.HasTool(model.RunnerToolCheck) && step.ReadOnly == nil && ctx.CheckService != nil {
+		access, err := ctx.CheckService(ctx.Context(), stepPathString(ctx, step), cliName)
+		if err != nil {
+			emitAgentPreStartFailure(ctx, prefix, startTime, step, err.Error(), log)
+			return OutcomeFailed, nil
+		}
+		if access.End != nil {
+			defer access.End()
+		}
+		if access.Socket != "" {
+			asking.checks = &access
+		}
+	}
+
 	args, spawnEnv, resolvedModel, argsErr := buildStepInvocationAsking(step, ctx, profile, adapter, prompt, sessionID, isResume, invocationContext, asking)
 	if argsErr != nil {
 		emitAgentPreStartFailure(ctx, prefix, startTime, step, argsErr.Error(), log)
@@ -292,6 +309,9 @@ func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner Proc
 	}
 	// The agent, and any probe of its account, runs on the launch's account.
 	spawnEnv = append(spawnEnv, launch.Env...)
+	if asking.checks != nil {
+		spawnEnv = append(spawnEnv, asking.checks.Env...)
+	}
 	owner := sessionOwner(cliName, launch.Account)
 
 	var before readOnlyStart
@@ -320,6 +340,8 @@ func executeAgentStep(step *model.Step, ctx *model.ExecutionContext, runner Proc
 	)
 	// InvokeAgent passes DropEnv to both the headless and the direct spawn.
 	agentInvocation.DropEnv = append(append([]string(nil), agentInvocation.DropEnv...), launch.Drop...)
+	// No agent inherits another step's access to the check service.
+	agentInvocation.DropEnv = append(agentInvocation.DropEnv, model.CheckServiceEnv...)
 	if turn != nil {
 		if err := turn.start(); err != nil {
 			emitAgentFailure(ctx, prefix, startTime, string(mode), step, err.Error(), log)
@@ -824,6 +846,8 @@ func buildStepInvocation(
 type questionMode struct {
 	box   bool
 	hooks *agentcli.Questions
+	// checks is the step's access to the run's check service, nil for none.
+	checks *model.CheckAccess
 }
 
 // buildStepInvocationAsking is buildStepInvocation for a step that asks as
@@ -864,6 +888,13 @@ func buildStepInvocationAsking(
 			return nil, nil, "", fmt.Errorf("resolve the check command's executable: %w", err)
 		}
 		input.RunnerCommands = append(input.RunnerCommands, agentcli.RunnerCommand{Kind: agentcli.RunnerCommandCheck, Executable: executable})
+		// Tasks and exec commands run only through the check service.
+		if asking.checks != nil {
+			input.CheckSocket = asking.checks.Socket
+			input.RunnerCommands = append(input.RunnerCommands,
+				agentcli.RunnerCommand{Kind: agentcli.RunnerCommandTask, Executable: executable},
+				agentcli.RunnerCommand{Kind: agentcli.RunnerCommandExec, Executable: executable})
+		}
 	}
 	// An edit role writes a handoff, which its prompt tells it to check with
 	// `prodcaptain handoff validate` before it ends (#175): prompt.compose names

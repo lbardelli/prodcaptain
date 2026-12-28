@@ -46,6 +46,38 @@ type AgentLaunch struct {
 	Switch func(ctx context.Context, q Quota) (AccountSwitch, error)
 }
 
+// The environment of an edit step's access to the run's check service
+// (ADR-024): the socket, the run, the step and the token the service checks.
+// They are removed from every agent's inherited environment and set only on
+// the step the service gave them.
+const (
+	EnvCheckSocket = "PRODCAPTAIN_CHECK_SOCKET"
+	EnvCheckRun    = "PRODCAPTAIN_CHECK_RUN"
+	EnvCheckStep   = "PRODCAPTAIN_CHECK_STEP"
+	EnvCheckToken  = "PRODCAPTAIN_CHECK_TOKEN"
+)
+
+// CheckServiceEnv are the check service's variables.
+var CheckServiceEnv = []string{EnvCheckSocket, EnvCheckRun, EnvCheckStep, EnvCheckToken}
+
+// CheckServiceFunc gives the edit step at path, which runs on the CLI cli,
+// its access to the run's check service (ExecutionContext.CheckService). An
+// error refuses the step: it fails before its CLI starts.
+type CheckServiceFunc func(ctx context.Context, path, cli string) (CheckAccess, error)
+
+// CheckAccess is one edit step's access to the run's check service, through
+// which its agent runs `prodcaptain check`, `task` and `exec`.
+type CheckAccess struct {
+	// Env are the variables the agent gets: EnvCheckSocket and the others.
+	Env []string
+	// Socket is the service's socket, resolved, which a Codex step's
+	// permission profile allows and no other.
+	Socket string
+	// End revokes the access, once the step's agent has exited: a request
+	// after it is refused.
+	End func()
+}
+
 // AccountSwitch is what AgentLaunch.Switch decided.
 type AccountSwitch struct {
 	// From is the account that hit its limit, To the account the step runs

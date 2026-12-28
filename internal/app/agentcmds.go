@@ -12,6 +12,7 @@ import (
 	"prodcaptain/internal/engine/ask"
 	"prodcaptain/internal/engine/control"
 	"prodcaptain/internal/engine/interactive"
+	"prodcaptain/internal/factory/checks"
 )
 
 // watchdogPipe is the descriptor of the pipe whose end tells the watchdog that
@@ -66,6 +67,15 @@ func (a *app) internal(args []string) (any, error) {
 			return nil, errf(KindInvalidInput, "internal permission-host takes no arguments")
 		}
 		return map[string]string{}, agentcli.ServePermissionHost(a.stdin(), a.out)
+	case "socket-probe":
+		// Run inside Codex's sandbox by the check service's Codex probe: it
+		// prints what it reached, and its exit says whether only the allowed
+		// socket was.
+		a.streamed = true
+		if code := checks.SocketProbe(args[1:], a.out); code != 0 {
+			return nil, &Error{Kind: KindCheckRefused, Message: "the socket probe reached more, or less, than the check service's socket", exit: code}
+		}
+		return map[string]string{}, nil
 	case "watchdog":
 		parent := os.NewFile(watchdogPipe, "watchdog-parent")
 		if parent == nil {

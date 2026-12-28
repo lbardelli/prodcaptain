@@ -22,8 +22,8 @@ import (
 
 const (
 	profileUsage = "usage: prodcaptain profile import <oldfactory-profile.json> [--network <id,...>] [--json], prodcaptain profile show [<id>] [--json], " +
-		addCheckUsage + ", or " + profileSetUsage
-	addCheckUsage   = "prodcaptain profile add-check <id> [<profile>] --command=<command> [--timeout=<seconds>] [--optional] [--network] [--for=<run>] [--json]"
+		addCheckUsage + ", " + addTaskUsage + ", " + runtimeUsage + ", or " + profileSetUsage
+	addCheckUsage   = "prodcaptain profile add-check <id> [<profile>] --command=<command> [--timeout=<seconds>] [--optional] [--network] [--runtime] [--setup=<task,...>] [--artifacts=<path,...>] [--for=<run>] [--json]"
 	profileSetUsage = "prodcaptain profile set <key> [--profile=<id>] [--] <value> [--json], where the key is roles.<role>.<cli|model|effort|label> or budgets.<name>, and an empty value removes it"
 	configUsage     = "usage: prodcaptain config get [<key>] [--json], or prodcaptain config set <key> [--] <value> [--json]; a key is roles.<role>.<cli|model|effort|label>, budgets.<name> or models.<claude|codex>.<id>.<label|efforts|family>"
 )
@@ -56,6 +56,12 @@ func (a *app) profile(args []string) (any, error) {
 	for _, s := range args {
 		if s == "add-check" {
 			return a.profileAddCheck(args)
+		}
+		if s == "add-task" {
+			return a.profileAddTask(args)
+		}
+		if s == "runtime" {
+			return a.profileRuntime(args)
 		}
 		if s == "set" {
 			return a.profileSet(args)
@@ -547,6 +553,21 @@ func (a *app) profileAddCheck(args []string) (any, error) {
 				return nil, err
 			}
 			c.Network = v
+			continue
+		}
+		if v, ok, err := flagBool(s, "runtime"); ok {
+			if err != nil {
+				return nil, err
+			}
+			c.Runtime = v
+			continue
+		}
+		if v, ok := strings.CutPrefix(s, "--setup="); ok {
+			c.Setup = splitList(v)
+			continue
+		}
+		if v, ok := strings.CutPrefix(s, "--artifacts="); ok {
+			c.Artifacts = splitList(v)
 			continue
 		}
 		switch {

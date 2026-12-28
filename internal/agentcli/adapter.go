@@ -123,6 +123,10 @@ type BuildArgsInput struct {
 	OutputSchema string
 	// ReadOnly, when set, runs a read-only role (see ReadOnly).
 	ReadOnly *ReadOnly
+	// CheckSocket is the resolved path of the run's check service, which an
+	// edit step reaches to run checks, tasks and exec commands (ADR-024);
+	// "" for none. Codex's permission profile then allows that socket alone.
+	CheckSocket string
 }
 
 // RunnerCommandKind selects a fixed argv; callers never supply argv directly.
@@ -142,6 +146,14 @@ const (
 	// accepts it (#260): its grant covers the command followed by its
 	// arguments. Headless sessions get it too.
 	RunnerCommandPlanCheck
+	// RunnerCommandTask is `prodcaptain task <id>`, a task the run's check
+	// service runs (ADR-024): its grant covers the command followed by one
+	// task ID. Headless sessions get it too.
+	RunnerCommandTask
+	// RunnerCommandExec is `prodcaptain exec -- <command>`, a command the run's
+	// check service runs in the project's VM (ADR-024): its grant covers the
+	// command followed by its arguments. Headless sessions get it too.
+	RunnerCommandExec
 )
 
 // RunnerCommand describes one exact runner executable invocation.
@@ -160,16 +172,20 @@ func (c RunnerCommand) Args() []string {
 		return []string{"handoff", "validate"}
 	case RunnerCommandPlanCheck:
 		return []string{"plan", "check"}
+	case RunnerCommandTask:
+		return []string{"task"}
+	case RunnerCommandExec:
+		return []string{"exec"}
 	default:
 		return nil
 	}
 }
 
 // claudeRule is the Claude Code permission rule that grants the command: the
-// exact command, or, for a check, a handoff check or a plan check, the
-// command followed by its arguments.
+// exact command, or, for a check, a task, an exec command, a handoff check or
+// a plan check, the command followed by its arguments.
 func (c RunnerCommand) claudeRule() string {
-	if c.Kind == RunnerCommandCheck || c.Kind == RunnerCommandHandoffValidate || c.Kind == RunnerCommandPlanCheck {
+	if c.Kind != RunnerCommandCompleteStep {
 		return "Bash(" + c.ShellCommand() + ":*)"
 	}
 	return "Bash(" + c.ShellCommand() + ")"

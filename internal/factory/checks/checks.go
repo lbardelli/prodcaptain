@@ -149,6 +149,11 @@ func (r Runner) specFor(ctx context.Context, home, project, worktree string, c p
 
 // runOne runs check c in the sandbox of spec, with its output in outPath.
 func (r Runner) runOne(ctx context.Context, spec sandbox.Spec, c profile.Check, outPath string) (ran, error) {
+	return r.runOneTee(ctx, spec, c, outPath, nil)
+}
+
+// runOneTee is runOne, with the output also to tee, when it isn't nil.
+func (r Runner) runOneTee(ctx context.Context, spec sandbox.Spec, c profile.Check, outPath string, tee io.Writer) (ran, error) {
 	f, err := os.OpenFile(outPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) // #nosec G304 -- the run's own folder
 	if err != nil {
 		return ran{}, err
@@ -156,10 +161,21 @@ func (r Runner) runOne(ctx context.Context, spec sandbox.Spec, c profile.Check, 
 	// Through a pipe, never the file itself: the file is in ProdCaptain's run
 	// state, which the check may neither read nor write, so a command that
 	// examines its stdout, as cat does with fstat, would be refused.
-	o, err := spec.Run(ctx, r.exe(), r.getenv, time.Duration(c.TimeoutS)*time.Second, struct{ io.Writer }{f}, c.Command)
+	w := io.Writer(struct{ io.Writer }{f})
+	if tee != nil {
+		w = io.MultiWriter(f, tee)
+	}
+	res, err := r.runTo(ctx, spec, c, w, outPath)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
+	return res, err
+}
+
+// runTo runs check c in the sandbox of spec, with its output to w, which
+// writes outPath.
+func (r Runner) runTo(ctx context.Context, spec sandbox.Spec, c profile.Check, w io.Writer, outPath string) (ran, error) {
+	o, err := spec.Run(ctx, r.exe(), r.getenv, time.Duration(c.TimeoutS)*time.Second, w, c.Command)
 	if err != nil {
 		return ran{}, fmt.Errorf("check %s: %w", c.ID, err)
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -26,6 +27,7 @@ import (
 	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/selection"
+	"prodcaptain/internal/lima"
 	"prodcaptain/internal/profile"
 )
 
@@ -991,6 +993,11 @@ func settle(dir, action string, change func(*model.Lifecycle)) error {
 		}
 	}
 	if err := endGroups(s.state.Groups); err != nil {
+		return err
+	}
+	// And what it left running in the project's VM (runtime.json): a
+	// cleanup that fails records nothing, so a retry stops it.
+	if err := lima.Cleanup(context.Background(), dir, io.Discard); err != nil {
 		return err
 	}
 	return stateio.UpdateLifecycle(dir, func(l *model.Lifecycle) {

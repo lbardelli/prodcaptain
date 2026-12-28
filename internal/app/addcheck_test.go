@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -157,7 +158,7 @@ func TestProfileAddCheck(t *testing.T) {
 	d := w.call(t, "profile", "add-check", "unit", "--command=go test ./... && echo 'ok'", "--timeout=900", "--optional=false", "--network=true")
 	var added checkAdded
 	if d.Error != nil || json.Unmarshal(d.Result, &added) != nil || !added.Added || added.Continued ||
-		added.Check != (profile.Check{ID: "unit", Command: "go test ./... && echo 'ok'", Required: true, TimeoutS: 900, Network: true}) {
+		!reflect.DeepEqual(added.Check, profile.Check{ID: "unit", Command: "go test ./... && echo 'ok'", Required: true, TimeoutS: 900, Network: true}) {
 		t.Fatalf("add-check: %+v %s; want unit added, required, with the network", d.Error, d.Result)
 	}
 	p, err := profile.Load(w.vars["PRODCAPTAIN_HOME"], "demo")

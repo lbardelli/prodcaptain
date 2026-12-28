@@ -114,6 +114,9 @@ type Options struct {
 	// AgentLaunch is called before every agent process starts: the billing
 	// check and environment cleanup. Nil launches every agent as it is.
 	AgentLaunch model.AgentLaunchFunc
+	// CheckService gives an edit step with the check tool its access to the
+	// run's check service (ADR-024). Nil gives none.
+	CheckService model.CheckServiceFunc
 	// LastAgent restores the top-level scope's guarded execution reference on
 	// --resume; the full response is rebuilt from audit on demand.
 	LastAgent *model.ExecutionRef
@@ -654,6 +657,7 @@ func buildExecutionContext(
 		AskInBox:                 opts.AskInBox,
 		SessionDir:               sessionDir,
 		AgentLaunch:              opts.AgentLaunch,
+		CheckService:             opts.CheckService,
 		IntakeHandoffContents:    opts.IntakeHandoffContents,
 		IntakeHandoffDelivered:   opts.IntakeHandoffDelivered,
 		IntakeParentRunID:        opts.IntakeParentRunID,
