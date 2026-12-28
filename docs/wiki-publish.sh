@@ -35,6 +35,7 @@ for f in "$tmp/pages"/*.md; do
   sed -E \
     -e '1,5{/^# /d;}' \
     -e 's/\]\(([A-Za-z0-9_-]+)\.md(#[^)]*)?\)/](\1\2)/g' \
+    -e "s#href=\"([A-Za-z0-9_-]+)\.md\"#href=\"${repo}/wiki/\1\"#g" \
     -e "s#\]\(\.\./#](${repo}/blob/${tag}/docs/#g" \
     -e "s#(src=\"|srcset=\"|\]\()images/#\1${repo}/wiki/images/#g" \
     "$f" >"$tmp/wiki/$(basename "$f")"
