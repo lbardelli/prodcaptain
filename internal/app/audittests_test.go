@@ -522,9 +522,9 @@ func TestAuditTime(t *testing.T) {
 	}
 
 	// Without a timeout a check runs in prodcaptain's own process group, so a
-	// terminal's interrupt reaches it.
+	// terminal's interrupt reaches it. Not ps, which a check's sandbox denies.
 	pgid := w.path("pgid")
-	if code, _, stderr := w.run(t, "time", "pgid.json", "pgid=ps -o pgid= -p $$ >'"+pgid+"'"); code != 0 {
+	if code, _, stderr := w.run(t, "time", "pgid.json", "pgid=perl -e 'print getpgrp' >'"+pgid+"'"); code != 0 {
 		t.Fatalf("time without a timeout: exit %d, %s", code, stderr)
 	}
 	if got, err := os.ReadFile(pgid); err != nil || strings.TrimSpace(string(got)) != strconv.Itoa(syscall.Getpgrp()) {

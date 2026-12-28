@@ -2,6 +2,24 @@
 
 How to build and check ProdCaptain itself. To use it, start with the [README](README.md).
 
+## Status
+
+v1.0.0 is published, as a private GitHub release with its tarball, `checksums.txt`, `checksums.txt.sig` and `acceptance-report.json`. Install it as the user guide's [Installing from a release](docs/user-guide.md#installing-from-a-release) says. A source build is for working on ProdCaptain itself.
+
+Stages 1 to 6 are built, and their closeouts are done. Stage 7 delivered:
+
+- `tools/release`, which builds and publishes a release ([#78](https://github.com/lbardelli/prodcaptain/issues/78));
+- `prodcaptain update` ([#79](https://github.com/lbardelli/prodcaptain/issues/79));
+- `prodcaptain extension install` and `prodcaptain skills link`, which install a release's extension and link its skills ([#80](https://github.com/lbardelli/prodcaptain/issues/80));
+- `prodcaptain acceptance run` and `prodcaptain acceptance verify` ([#81](https://github.com/lbardelli/prodcaptain/issues/81));
+- the guide to installing from a release ([#82](https://github.com/lbardelli/prodcaptain/issues/82));
+- the rename to ProdCaptain ([#238](https://github.com/lbardelli/prodcaptain/issues/238), [ADR-022](docs/adr/ADR-022-rename-to-prodcaptain.md));
+- the published v1.0.0 ([#83](https://github.com/lbardelli/prodcaptain/issues/83)).
+
+In VS Code, an interactive step asks its questions in the box ([ADR-019](docs/adr/ADR-019-interactive-steps-ask-in-the-box.md)).
+
+What is left of Release 1 is the switchover, after which ProdCaptain builds itself ([#84](https://github.com/lbardelli/prodcaptain/issues/84)), Stage 7's three closeouts ([#85](https://github.com/lbardelli/prodcaptain/issues/85) to [#87](https://github.com/lbardelli/prodcaptain/issues/87)) and release readiness ([#88](https://github.com/lbardelli/prodcaptain/issues/88)). Until the switchover, the factory skills build ProdCaptain, as [docs/factory-workflow.md](docs/factory-workflow.md) describes.
+
 ## Developer setup
 
 You also need Go 1.27.5 and Node.js 24 with npm, from the official macOS installer at nodejs.org. `go.mod` pins the toolchain, so an older Go from 1.21 on downloads it. From the checkout:
@@ -38,7 +56,7 @@ The contract documents decide. Where another document disagrees with them, they 
 | [docs/plans/2026-12-14-prodcaptain-release-1.md](docs/plans/2026-12-14-prodcaptain-release-1.md) | The Release 1 plan. Progress is in its [milestones](https://github.com/lbardelli/prodcaptain/milestones) and the [ProdCaptain project](https://github.com/users/lbardelli/projects/10) |
 | [docs/2026-12-14-prodcaptain-solution-architecture.md](docs/2026-12-14-prodcaptain-solution-architecture.md) | The research and the alternatives. Parts predate later decisions |
 | [docs/2026-12-14-security.md](docs/2026-12-14-security.md) | The security baseline |
-| [docs/factory-workflow.md](docs/factory-workflow.md) | How ProdCaptain was built up to v1.0.0 |
+| [docs/factory-workflow.md](docs/factory-workflow.md) | How ProdCaptain is built until the switchover to itself ([#84](https://github.com/lbardelli/prodcaptain/issues/84)) |
 | [docs/project-shape.md](docs/project-shape.md) | Repository and GitHub project structure, as recommended before the build |
 | [docs/imports.md](docs/imports.md) | Where each imported file came from |
 | [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md) | The original project overview |
