@@ -44,11 +44,11 @@ func TestRunStatusWithRunsTheRecordedCLIWithUpdatesOff(t *testing.T) {
 }
 
 // In a run, a CLI its pins don't record is refused, even when one has been
-// installed since; the refusal says how to get one recorded.
+// installed since; the refusal says how to get one recorded: a resume does.
 func TestRunStatusWithRefusesAnUnrecordedCLI(t *testing.T) {
 	t.Parallel()
 	_, err := CheckBilling(context.Background(), Codex, []string{"PATH=/usr/bin:/bin"}, false, RunStatusWith(map[string]string{}))
-	if err == nil || !strings.Contains(err.Error(), "prodcaptain install-cli codex, then start a new run") {
-		t.Errorf("billing check = %v, want refused, naming install-cli and a new run", err)
+	if err == nil || !strings.Contains(err.Error(), "prodcaptain install-cli codex, then resume the run") {
+		t.Errorf("billing check = %v, want refused, naming install-cli and a resume", err)
 	}
 }

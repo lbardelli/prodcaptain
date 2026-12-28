@@ -354,7 +354,7 @@ ProdCaptain never resumes a session started by another account.
   2. ProdCaptain's own copy of the pinned version, in `~/.prodcaptain/cli/<provider>/<version>/`;
   3. a `claude` or `codex` on `PATH` that reports the pinned version. Unlike OldFactory's `selection.go:767-790`, the VS Code OpenAI extension's copy is not searched;
   4. any other version, with a `doctor` warning. On that version, a quota signal only stops the run and never switches accounts.
-- **What the run records.** The run records the version, the path and the source in `pins.json`.
+- **What the run records.** The run records the version, the path and the source in `pins.json`. When it found no CLI for a provider one of its roles uses, a resume records the one installed since. A CLI that is recorded never changes.
 - **Fixtures.** Quota and output fixtures for each version live in `internal/agentcli/testdata/<provider>/<version>/`.
 - **No updates.** Every agent child launches with `DISABLE_UPDATES=1` (Claude) or `-c check_for_update_on_startup=false` (Codex).
 - **Newer releases (SEC-2).** The check `cli.newer_release` compares each pin with the vendor's newest release, at most once a day. Claude's newest is `https://downloads.claude.ai/claude-code-releases/latest`, and Codex's is `gh api repos/openai/codex/releases/latest`.
