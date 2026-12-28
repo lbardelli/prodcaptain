@@ -1,74 +1,79 @@
 # ProdCaptain
 
-ProdCaptain runs an engineering process on GitHub projects with Claude Code and Codex. It takes a project from setup through design, backlog, delivery, review and recovery. You approve what the product should do. Agents do the work within it, and ProdCaptain makes every commit, push, pull request and issue itself.
+**Real software engineering with AI agents, not vibe coding.**
 
-It is one Go binary, `prodcaptain`, with a thin VS Code extension. Everything the extension does is a `prodcaptain` command.
+ProdCaptain runs Claude Code and Codex through a full development life cycle on your GitHub project. You decide what the product should do. Agents design, build and review it. ProdCaptain runs the checks, makes the commits and opens the pull requests.
 
-> [!IMPORTANT]
-> **v1.0.0** is the current release. [Install and Update](docs/wiki/Install-and-Update.md) covers the signed release and the source build.
+Use it from VS Code or the command line.
 
-## Documentation
+[Install](docs/wiki/Install-and-Update.md) · [Your first run](docs/wiki/Your-First-Run.md) · [Documentation](https://github.com/lbardelli/prodcaptain/wiki) · [Known limitations](docs/wiki/Known-Limitations.md)
 
-**[Start here: ProdCaptain documentation](docs/wiki/Home.md)**
+<!-- video: overview -->
 
-| I want to… | Read |
-| --- | --- |
-| Install it | [Install and Update](docs/wiki/Install-and-Update.md) |
-| Understand the process | [The Methodology](docs/wiki/The-Methodology.md) |
-| Choose a workflow | [Choose a Workflow](docs/wiki/Choose-a-Workflow.md) |
-| Fix a stuck run | [Recover a Run](docs/wiki/Recover-a-Run.md) |
-| Know what it can't do | [Known Limitations](docs/wiki/Known-Limitations.md) |
+## How it works
 
-[docs/user-guide.md](docs/user-guide.md) is the detailed guide that releases are tested against. Where it and the documentation pages disagree, the guide is right.
-
-## Requirements
-
-- a Mac with Apple silicon, the only supported platform;
-- git, and the GitHub CLI `gh`;
-- a Claude subscription, and a ChatGPT plan that includes Codex;
-- VS Code 1.100 or later, for the extension.
-
-## Developer setup
-
-You also need Go 1.27.5 and Node.js 24 with npm, from the official macOS installer at nodejs.org. `go.mod` pins the toolchain, so an older Go from 1.21 on downloads it. From the checkout:
-
-```sh
-go mod download && npm --prefix vscode ci    # deps
-go vet ./...                                 # go-vet
-go test ./...                                # go-test, formatting and the dependency allowlist included
-go tool govulncheck ./...                    # govulncheck
-go run ./cmd/prodcaptain doctor --leak-check    # leak-check
-npm --prefix vscode test                     # vscode-test: the extension's tests and its packaging
-go run ./cmd/prodcaptain secret-scan            # the secret scan, with nothing staged
+```mermaid
+flowchart LR
+  define["Write the<br/>user journeys"] --> approve{"You approve<br/>the contracts"}
+  approve --> plan["Plan, then<br/>review the plan"] --> issues["GitHub issues"]
+  issues --> build["Build<br/>and check"] --> review["Review, challenge,<br/>fix, verify"] --> merge{"You merge"}
 ```
 
-`npm --prefix vscode test` builds `prodcaptain` from the checkout and downloads VS Code 1.100.0 into `vscode/.vscode-test/` the first time.
+By default, nothing is merged without you. If a rule can't be met, the run stops and tells you why. [The methodology](docs/wiki/The-Methodology.md)
 
-These are the project's required checks. Each pull request must pass them, and the secret scan, on its head. There is no hosted CI ([ADR-010](docs/adr/ADR-010-local-release-and-ssh-signing.md)).
+## Highlights
 
-- **The dependency allowlist.** `TestDependencyAllowlist` keeps the binary, the tests and `go.mod` to the modules listed in [architecture, Repository and package layout](docs/architecture.md#repository-and-package-layout). `govulncheck` and `deadcode` are pinned as `go tool`s in `go.mod`, and stay out of the binary.
-- **The leak check.** It searches `skills workflows schemas cmd internal tools vscode testdata`, ignoring case, for terms that name a real project ([ADR-012](docs/adr/ADR-012-leak-check-product-vocabulary.md)). The terms come from every profile in `$PRODCAPTAIN_HOME/projects/` (default `~/.prodcaptain`) and `~/.factory/projects/`, and from a `leak-terms.txt` in either folder. ProdCaptain's own name is left out, and the report says so. The check passes only after a scan with at least one term.
+### Security from scratch
 
-Building and installing the binary are in the [user guide](docs/user-guide.md#building-and-installing-from-source).
+<!-- video: security -->
 
-## Contracts and design
+Setup asks what you are building and turns each security gap it finds into a numbered requirement. A review finding that cites one can't be waved away. Your project's checks run in a macOS sandbox, and ProdCaptain scans for secrets before each commit it makes.
 
-The contract documents decide. Where another document disagrees with them, they win.
+One limit to know: agents that edit code run under your macOS account, and ProdCaptain doesn't stop them from reading your credentials. [Security model](docs/wiki/Security-Model.md)
 
-| Document | What it holds |
-| --- | --- |
-| [docs/brief.md](docs/brief.md) | The product brief: problem, personas, goals, scope and success measures |
-| [docs/journeys.md](docs/journeys.md) | The user journeys and their step IDs (contract) |
-| [docs/architecture.md](docs/architecture.md) | The architecture, technology set, production requirements and security (contract) |
-| [docs/adr/](docs/adr/) | Architecture decision records (contract) |
-| [docs/plans/2026-12-14-prodcaptain-release-1.md](docs/plans/2026-12-14-prodcaptain-release-1.md) | The Release 1 plan. Progress is in its [milestones](https://github.com/lbardelli/prodcaptain/milestones) and the [ProdCaptain project](https://github.com/users/lbardelli/projects/10) |
-| [docs/2026-12-14-prodcaptain-solution-architecture.md](docs/2026-12-14-prodcaptain-solution-architecture.md) | The research and the alternatives. Parts predate later decisions |
-| [docs/2026-12-14-security.md](docs/2026-12-14-security.md) | The security baseline |
-| [docs/factory-workflow.md](docs/factory-workflow.md) | How ProdCaptain was built up to v1.0.0 |
-| [docs/project-shape.md](docs/project-shape.md) | Repository and GitHub project structure, as recommended before the build |
-| [docs/imports.md](docs/imports.md) | Where each imported file came from |
-| [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md) | The original project overview |
-| [docs/research/](docs/research/) | Research, test audits and the qualification record |
+### Reviews that get challenged
+
+<!-- video: review -->
+
+1. A reviewer that never saw the coding session looks for problems.
+2. A challenger accepts or rejects each finding.
+3. Only the accepted findings are fixed, and the checks run again.
+4. A verifier confirms each fix. If any is still open, the cycle repeats, up to a limit.
+
+[Independent review](docs/wiki/Independent-Review.md)
+
+### Contracts keep the product in shape
+
+<!-- video: contracts -->
+
+Your journeys, architecture and decision records are contracts. Every agent works from them, and only you can approve them. Change one character and the approval no longer applies. The product grows by decisions you made, not by what each prompt happened to add. [What contracts are](docs/wiki/What-Contracts-Are.md)
+
+### Complexity has to earn its place
+
+<!-- video: complexity -->
+
+- **Small changes stay small.** They skip the design phase and become one issue.
+- **New technology needs your approval.** An agent that needs a tool outside your approved set must stop.
+- **Gaps get the smallest answer.** When your documents are silent, the agent is told to take the smallest option they allow and list it as an assumption.
+- **Overengineering is a review finding.** The challenger also rejects suggestions that only add layers.
+
+[Choose a design path](docs/wiki/Choose-a-Design-Path.md)
+
+### Issues with a real project structure
+
+<!-- video: issues -->
+
+A reviewed plan becomes GitHub issues with acceptance criteria, dependencies, milestones and a place on your GitHub Project. Each one cites the journey steps and contracts it delivers. Deliver one issue, or let a whole milestone run one issue at a time. [Publish the backlog](docs/wiki/Publish-the-Backlog.md)
+
+## Get started
+
+You need a Mac with Apple silicon, git, the GitHub CLI, a Claude subscription and a ChatGPT plan that includes Codex. VS Code is optional.
+
+1. [Install the signed release](docs/wiki/Install-and-Update.md).
+2. Run `prodcaptain doctor` to [check your setup](docs/wiki/Check-Your-Setup.md).
+3. [Start a new project](docs/wiki/Start-a-New-Project.md) or [bring an existing one](docs/wiki/Onboard-an-Existing-Project.md).
+
+To work on ProdCaptain itself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
