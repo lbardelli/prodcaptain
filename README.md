@@ -27,8 +27,8 @@ By default, nothing is merged without you. If a rule can't be met, the run stops
 
 ## Start from where you are
 
-- **A new idea.** ProdCaptain interviews you about the idea, helps you write the brief, journeys and architecture, and publishes your first backlog. [Start a new project](docs/wiki/Start-a-New-Project.md)
-- **A project already under way.** It studies your code, issues and releases, shows you what it found, and asks about the intent that code can't show. You finish with approved contracts and one thing to work on next. [Onboard an existing project](docs/wiki/Onboard-an-Existing-Project.md)
+- **A new idea.** ProdCaptain interviews you, helps you write the brief, journeys and architecture, and publishes your first backlog. [Start a new project](docs/wiki/Start-a-New-Project.md)
+- **A project already under way.** It studies your code, issues and releases, then asks about the intent that code can't show. [Onboard an existing project](docs/wiki/Onboard-an-Existing-Project.md)
 
 ## Highlights
 
@@ -36,64 +36,45 @@ By default, nothing is merged without you. If a rule can't be met, the run stops
 
 <!-- video: journeys -->
 
-**For designers as much as developers.** You describe what people want to do, step by step, and what can go wrong. No code needed.
+**For designers as much as developers.** You describe what people want to do and what can go wrong. The journey builder asks one question at a time and draws the journey as you answer. No code needed. The approved journey then decides how the product behaves, and every planned issue cites it. [Why you write the journeys](docs/wiki/Why-You-Write-the-Journeys.md)
 
-The journey builder asks one question at a time, suggests answers, and draws the journey as you go. It is told never to invent a user, a goal or a step for you.
+### Built to scale or kept small: you choose
 
-The approved journey then decides how the product behaves. Issues cite its steps, and an agent must stop if the work contradicts a step its issue cites. [Why you write the journeys](docs/wiki/Why-You-Write-the-Journeys.md) · [Use the journey builder](docs/wiki/Use-the-Journey-Builder.md)
+[![A run stops at a technology outside the architecture](docs/videos/complexity.gif)](docs/videos/complexity.mp4)
 
-### Security from scratch
+For a change that needs new architecture, the design workflow researches your code, compares options for your expected load, cost and effort, and leans towards the simplest one that works. You choose, and each decision you agree to is recorded.
 
-[![A leaked key and an unauthorised commit each stop a run](docs/videos/security.gif)](docs/videos/security.mp4)
-
-Setup asks what you are building and turns each security gap it finds into a numbered requirement. A review finding that cites one can't be waved away. Your project's checks run in a macOS sandbox, and ProdCaptain scans for secrets before each commit it makes.
-
-One limit to know: agents that edit code run under your macOS account, and ProdCaptain doesn't stop them from reading your credentials. [Security model](docs/wiki/Security-Model.md)
-
-### Reviews that get challenged
-
-[![Three findings are challenged, one is fixed, two are rejected](docs/videos/review.gif)](docs/videos/review.mp4)
-
-1. A reviewer that never saw the coding session looks for problems.
-2. A challenger accepts or rejects each finding.
-3. Only the accepted findings are fixed, and the checks run again.
-4. A verifier confirms each fix. If any is still open, the cycle repeats, up to a limit.
-
-[Independent review](docs/wiki/Independent-Review.md)
-
-### More than one AI
-
-Don't want to trust Claude alone? Let ChatGPT review the code. By default, Claude Code writes the code and Codex, OpenAI's coding agent, reviews it. You can choose the tool, the model and the effort for each role: designer, implementer, reviewer and the others. [Roles and models](docs/wiki/Roles-and-Models.md)
+After that, complexity has to earn its place. Small changes skip the design phase, an agent must stop if it needs a technology you haven't approved, and review looks for overengineering. [Choose a design path](docs/wiki/Choose-a-Design-Path.md)
 
 ### Contracts keep the product in shape
 
 [![A contract changes, and the run that relies on it waits for approval](docs/videos/contracts.gif)](docs/videos/contracts.mp4)
 
-Your journeys, architecture and decision records are contracts. Every agent works from them, and only you can approve them. Change one character and the approval no longer applies. The product grows by decisions you made, not by what each prompt happened to add. [What contracts are](docs/wiki/What-Contracts-Are.md)
-
-### Complexity has to earn its place
-
-[![A run stops at a technology outside the architecture](docs/videos/complexity.gif)](docs/videos/complexity.mp4)
-
-- **Small changes stay small.** They skip the design phase and become one issue.
-- **New technology needs your approval.** An agent that needs a tool outside your approved set must stop.
-- **Gaps get the smallest answer.** When your documents are silent, the agent is told to take the smallest option they allow and list it as an assumption.
-- **Overengineering is a review finding.** The challenger also rejects suggestions that only add layers.
-
-[Choose a design path](docs/wiki/Choose-a-Design-Path.md)
+Your journeys, architecture and decision records are contracts. Agents work from them, and only you can approve them. The product grows by decisions you made, not by what each prompt happened to add. [What contracts are](docs/wiki/What-Contracts-Are.md)
 
 ### Issues with a real project structure
 
 [![A plan becomes three GitHub issues, and a milestone run delivers the first](docs/videos/issues.gif)](docs/videos/issues.mp4)
 
-A reviewed plan becomes GitHub issues with acceptance criteria, dependencies, milestones and a place on your GitHub Project. Each one cites the journey steps and contracts it delivers. Deliver one issue, or let a whole milestone run one issue at a time. [Publish the backlog](docs/wiki/Publish-the-Backlog.md)
+A reviewed plan becomes GitHub issues with acceptance criteria, dependencies, milestones and a place on your GitHub Project. Deliver one, or run a whole milestone one issue at a time. [Publish the backlog](docs/wiki/Publish-the-Backlog.md)
+
+### Reviews that get challenged, by more than one AI
+
+[![Three findings are challenged, one is fixed, two are rejected](docs/videos/review.gif)](docs/videos/review.mp4)
+
+Don't want to trust Claude alone? Let ChatGPT review the code. By default, Claude Code writes and Codex, OpenAI's coding agent, reviews. A challenger then accepts or rejects each finding, only the accepted ones are fixed, and a verifier checks each fix. You can choose the tool and model for each role. [Independent review](docs/wiki/Independent-Review.md) · [Roles and models](docs/wiki/Roles-and-Models.md)
+
+### Security from scratch
+
+[![A leaked key and an unauthorised commit each stop a run](docs/videos/security.gif)](docs/videos/security.mp4)
+
+Setup turns each security gap it finds into a numbered requirement, and a review finding that cites one can't be waved away. Your project's checks run in a macOS sandbox, and ProdCaptain scans for secrets before each commit it makes.
+
+One limit to know: agents that edit code run under your macOS account, and ProdCaptain doesn't stop them from reading your credentials. [Security model](docs/wiki/Security-Model.md)
 
 ### Budget control
 
-- **No endless loops.** You set how many times a run may repair a failed check, fix review findings or repeat research. When a budget runs out, the run stops and shows what is still open.
-- **No surprise API bill.** Runs use your Claude and ChatGPT subscriptions. API billing is refused unless you allow it for a project.
-
-Budgets limit repetition, not money or tokens. [Budgets](docs/wiki/Budgets.md) · [Billing](docs/wiki/Billing-and-Accounts.md)
+You set how many times a run may repeat repairs, review fixes and research. When a budget runs out, the run stops and shows what is still open. Budgets limit repetition, not money or tokens. Runs use your subscriptions, and API billing is refused unless you allow it. [Budgets](docs/wiki/Budgets.md)
 
 ## Roadmap
 
