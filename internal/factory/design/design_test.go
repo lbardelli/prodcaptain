@@ -327,7 +327,8 @@ func TestPlanReviewLoop(t *testing.T) {
 	first := "---\ncontract_manifest: " + ref + "\n---\n# Plan\n"
 	f.write(t, plan, first)
 	planned := f.ok(t, PlanName, "turn", "0")
-	if planned["plan_sha256"] != contract.SHA256([]byte(first)) || !strings.HasPrefix(planned["inputs"], plan+",") {
+	if planned["plan_sha256"] != contract.SHA256([]byte(first)) || !strings.HasPrefix(planned["inputs"], plan+",") ||
+		strings.Contains(planned["inputs"], review) {
 		t.Errorf("design.plan = %v", planned)
 	}
 	// The review's prose need not repeat the Blockers: the file the next
@@ -349,7 +350,10 @@ func TestPlanReviewLoop(t *testing.T) {
 	}
 	second := first + "\nPhase 2 delivers J2.7.\n"
 	f.write(t, plan, second)
-	f.ok(t, PlanName, "turn", "1")
+	// #252: a later reviewer reads the last review, to check its Blockers.
+	if planned = f.ok(t, PlanName, "turn", "1"); !strings.HasSuffix(planned["inputs"], ","+review) {
+		t.Errorf("turn 1's reviewer inputs = %q; want the last review %s among them", planned["inputs"], review)
+	}
 	f.answer(t, "plan-review-1.json", `{"verdict": "pass", "blockers": [], "review": "No Blocker."}`)
 	if got := f.ok(t, ReviewName, "turn", "1", "answer", "plan-review-1.json"); got["pass"] != "true" {
 		t.Errorf("a passing review: pass %q; want true", got["pass"])

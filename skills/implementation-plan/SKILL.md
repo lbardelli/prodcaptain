@@ -24,7 +24,7 @@ When a `FACTORY CONTRACT` block is present, it runs as an interactive step of a 
 - Take the feature brief, the approved manifest, the contract-doc update's summary, the research and, on the architecture path, the architecture document from the contract block and its input manifest.
 - Work with the operator in the session, as the steps say, and ask them what is open.
 - Write the plan at the path the arguments name, and no other file, with the `contract_manifest: <path>@<sha256>` the arguments give in its frontmatter.
-- When the arguments name a review of the plan, revise the plan to resolve every Blocker it lists, and keep the frontmatter. A fresh reviewer then reviews the new revision.
+- When the arguments name a review of the plan, revise the plan to resolve every Blocker it lists, and keep the frontmatter. Resolve each with the smallest change the contract documents need: correct or remove the step at fault before you add a procedure, and add none that no contract document or Blocker asks for. A fresh reviewer then reviews the new revision, with that review.
 - Run no `git` or `gh` writes. ProdCaptain reviews the plan and, once the review passes, publishes its issues with no pause.
 - Write the handoff the contract block names, per the handoff schema the contract block shows, with every key it requires, and check it as the block says: `done`, with `reason` null, the plan's path in the `summary` and the `guide_disposition`; or `blocked` with the `reason` when the plan can't be written.
 
