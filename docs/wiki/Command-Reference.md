@@ -106,7 +106,7 @@ Any long value can come from a file: `<name>-file=<path>`.
 
 ## Commands you don't run
 
-Agents, skills and the extension use these: `step complete`, `check`, `handoff validate`, `guard greenfield`, `onboarding verify-approval`, `onboarding check-citations`, `watch`, `text-file`, `dismiss newer-release`, and everything under `internal`.
+Agents, skills and the extension use these: `step complete`, `check`, `handoff validate`, `plan check`, `guard greenfield`, `onboarding verify-approval`, `onboarding check-citations`, `watch`, `text-file`, `dismiss newer-release`, and everything under `internal`.
 
 `acceptance` and `doctor --leak-check` are for maintaining ProdCaptain itself. They are described in the repository, not here.
 

@@ -19,6 +19,7 @@ import (
 	"prodcaptain/internal/factory/contract"
 	"prodcaptain/internal/factory/intake"
 	"prodcaptain/internal/factory/prompt"
+	"prodcaptain/internal/factory/publish"
 	"prodcaptain/internal/gitx/gittest"
 	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
@@ -316,6 +317,16 @@ func TestPlanReviewLoop(t *testing.T) {
 		strings.Contains(in["inputs"], review) || !strings.Contains(in["inputs"], c["manifest"]) {
 		t.Errorf("turn 0's plan input = %v", in)
 	}
+	// #260: the plan step checks the plan as design.plan does before the
+	// operator accepts it, with the command its grant allows.
+	check, err := prompt.PlanCheckCommand(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(in["args"], "Before you ask the operator to accept the plan, check it with exactly `"+check+"`") ||
+		!strings.HasSuffix(in["args"], "contract_manifest: "+ref+".") {
+		t.Errorf("turn 0's plan args = %q; want the plan check %q before the manifest", in["args"], check)
+	}
 	f.fails(t, PlanName, []string{"turn", "0"}, "there is no plan at "+plan, "write the plan to "+plan)
 	f.write(t, plan, "---\ncontract_manifest: docs/plans/other.json@abc\n---\n# Plan\n")
 	f.fails(t, PlanName, []string{"turn", "0"}, "not the approved manifest", "contract_manifest: "+ref)
@@ -324,6 +335,16 @@ func TestPlanReviewLoop(t *testing.T) {
 	f.write(t, plan, "---\ncontract_manifest: "+ref+"\n---\n# Plan\n\n#### Production criteria:\n- [ ] Deployment replays. Threshold: every migration.\n")
 	f.fails(t, PlanName, []string{"turn", "0"}, "line 7: production criterion \"Deployment replays. Threshold: every migration.\" has no **P<n>",
 		"number each production criterion of "+plan)
+	// #260: requirements that don't apply, listed as bare bullets, are
+	// refused with the form that lists them as the fix; in that form, the
+	// plan passes.
+	criteria := "---\ncontract_manifest: " + ref + "\n---\n# Plan\n\n#### Production criteria:\n" +
+		"- [ ] **P1 (replay).** Threshold: every migration. Verification: a test. Owner: operator. Timing: PR checks.\n"
+	f.write(t, plan, criteria+"- Reliability: availability (no service).\n")
+	f.fails(t, PlanName, []string{"turn", "0"}, "line 8: production criterion \"Reliability: availability (no service).\" has no **P<n>",
+		publish.NotApplicableRequirement)
+	f.write(t, plan, criteria+"- Not applicable — Reliability: availability: the product runs no service.\n")
+	f.ok(t, PlanName, "turn", "0")
 	first := "---\ncontract_manifest: " + ref + "\n---\n# Plan\n"
 	f.write(t, plan, first)
 	planned := f.ok(t, PlanName, "turn", "0")

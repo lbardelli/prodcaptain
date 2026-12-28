@@ -562,12 +562,20 @@ func (r *run) planInput() (steps.Result, error) {
 	if tests != "" {
 		files = s.Plan + ", the test commands it names to " + tests + ", and no other file"
 	}
-	// The test commands' format goes before the manifest, which stays the
-	// arguments' last sentence.
+	// The test commands' format and the plan check go before the manifest,
+	// which stays the arguments' last sentence.
 	format := ""
 	if tests != "" {
 		format = " " + checks.CandidatesFormat + " The code doesn't exist yet, so a command need not pass now."
 	}
+	// #260: the plan step checks the plan's production criteria as
+	// design.plan does, before the operator accepts it, not after.
+	check, err := prompt.PlanCheckCommand(s.Plan)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	format += " Before you ask the operator to accept the plan, check it with exactly `" + check +
+		"` from the worktree, and fix each line it names until it passes: after this step, ProdCaptain checks the plan the same way."
 	args := "Write the implementation plan for the " + briefKind(s) + " " + s.Brief + " to " + files + "." + format + " Its frontmatter cites the approved contract manifest: contract_manifest: " + ref + "."
 	if turn > 0 && r.exists(s.Plan) && r.exists(s.Review) {
 		inputs = append(inputs, s.Plan, s.Review)
@@ -608,7 +616,7 @@ func (r *run) plan() (steps.Result, error) {
 	}
 	if problems := publish.CriteriaProblems(string(text)); len(problems) > 0 {
 		return steps.Result{}, fail("the plan "+s.Plan+" has production criteria without their own **P<n>, which publication needs: "+strings.Join(problems, "; "),
-			r.resume("number each production criterion of "+s.Plan+" as "+publish.NumberedCriterion+", unique across the plan"))
+			r.resume(publish.CriteriaFix(s.Plan)))
 	}
 	sum := contract.SHA256(text)
 	for len(s.Reviews) <= turn {

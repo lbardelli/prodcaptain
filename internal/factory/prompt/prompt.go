@@ -324,6 +324,17 @@ func HandoffCommand(runID, rel string) (string, error) {
 	return agentcli.RunnerCommand{Kind: agentcli.RunnerCommandHandoffValidate, Executable: exe}.ShellCommand() + " " + rel + " --run " + runID, nil
 }
 
+// PlanCheckCommand is the command an edit role checks the plan it writes at
+// rel with, before the operator accepts it: `prodcaptain plan check`, as the
+// agent step's grant names it (#260).
+func PlanCheckCommand(rel string) (string, error) {
+	exe, err := engexec.ProdCaptainExecutable()
+	if err != nil {
+		return "", fmt.Errorf("resolve the plan check command's executable: %w", err)
+	}
+	return agentcli.RunnerCommand{Kind: agentcli.RunnerCommandPlanCheck, Executable: exe}.ShellCommand() + " " + rel, nil
+}
+
 // reference is one file of a skill's references/ folder, inlined in its
 // prompt.
 type reference struct{ path, text string }

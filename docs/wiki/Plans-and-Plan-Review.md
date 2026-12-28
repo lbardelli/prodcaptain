@@ -19,7 +19,11 @@ A production criterion turns "it should be fast" into something that can fail:
 
 > **P2 (Search is fast).** Threshold: 95 % of searches under 300 ms with 10,000 items. Verification: load test `search_p95`. Owner: developer. Timing: end of the phase.
 
-If none applies to a phase, the plan says so and why. Silence isn't accepted.
+If none applies to a phase, the plan says so and why. Silence isn't accepted. A requirement that doesn't apply to a phase with criteria gets its own line, with its reason:
+
+> Not applicable — Reliability: availability: the product runs no service.
+
+Before it asks you to accept the plan, the designer checks these lines with `prodcaptain plan check`, as the run does after you accept.
 
 ## Your part
 

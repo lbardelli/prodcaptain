@@ -3,6 +3,7 @@ package publish
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -85,6 +86,14 @@ func TestTemplateNumbersCriteria(t *testing.T) {
 	if !strings.Contains(section, "**P<n> (") {
 		t.Errorf("the template's production criterion has no **P<n> (<name>):\n%s", section)
 	}
+	// #260: the template lists a requirement that doesn't apply in the form
+	// the check accepts.
+	if !strings.Contains(section, "\n- Not applicable — [") {
+		t.Errorf("the template lists no requirement that doesn't apply as %s:\n%s", NotApplicableRequirement, section)
+	}
+	if !strings.Contains(skill, "`"+NotApplicableRequirement+"`") {
+		t.Errorf("the implementation-plan skill doesn't say how a requirement that doesn't apply is written: %s", NotApplicableRequirement)
+	}
 	if problems := CriteriaProblems(plan); len(problems) > 0 {
 		t.Errorf("a plan written from the template is refused: %q\n%s", problems, plan)
 	}
@@ -127,6 +136,56 @@ func TestNoneApplyPhasePublishes(t *testing.T) {
 	f.stops(t, ValidateName, steps.StatusFailed, "bare: no production criterion, and the plan has production criteria",
 		"`No production criterion applies: <reason>`", "blank: it says no production criterion applies, and gives no reason",
 		"both: it carries a production criterion and says none applies")
+}
+
+// #260: a plan that lists the production requirements that don't apply to a
+// phase, each as "Not applicable — <requirement>: <reason>", passes the
+// numbering check and publishes, with the items carrying only the numbered
+// criteria. Listed as bare bullets, as the release acceptance's plan did,
+// they park the run, naming each line, with that form as the fix; a "Not
+// applicable" with no requirement or reason is refused too.
+func TestNotApplicableRequirementsPublish(t *testing.T) {
+	t.Parallel()
+	head := "# A plan\n\n## User guide\n\n- **Path:** `docs/user-guide.md`.\n\n## Phase 1\n\n#### Production criteria:\n" +
+		"- [ ] **P15 (no repeated writes).** Threshold: exactly one issue per marker. Verification: a test. Owner: operator. Timing: PR checks.\n" + // line 10
+		"Not applicable to this increment, as `docs/architecture.md#production-requirements` states:\n"
+	bare := head + "- Reliability: availability (no service).\n" + // line 12
+		"- [ ] Not applicable:\n" + // line 13
+		"* Security: no network surface.\n" + // line 14
+		"- Not applicable — Reliability: availability:\n" + // line 15
+		"- Not applicable to this phase.\n" + // line 16
+		"- Not applicable — the product runs no service.\n" // line 17
+	got := CriteriaProblems(bare)
+	refused := func(n int, text string) string {
+		return fmt.Sprintf("line %d: %q doesn't name a requirement and its reason: write %s", n, text, NotApplicableRequirement)
+	}
+	want := []string{`line 12: production criterion "Reliability: availability (no service)." has no **P<n>`,
+		refused(13, "Not applicable:"),
+		`line 14: production criterion "Security: no network surface." has no **P<n>`,
+		refused(15, "Not applicable — Reliability: availability:"),
+		refused(16, "Not applicable to this phase."),
+		refused(17, "Not applicable — the product runs no service.")}
+	if !slices.Equal(got, want) {
+		t.Errorf("CriteriaProblems = %q; want %q", got, want)
+	}
+	f := setup(t)
+	f.writePlan(t, bare, "pass")
+	res := f.run(t, PrefetchName)
+	if res.Outcome.Status != steps.StatusBlocked || !strings.Contains(res.Outcome.Reason, "line 12:") || !strings.Contains(res.Outcome.Next, NotApplicableRequirement) {
+		t.Fatalf("prefetch of bare not-applicable bullets: %+v; want blocked, naming line 12, with the Not applicable form as its fix", res.Outcome)
+	}
+
+	// As the fix says: each written in that form, the plan goes on.
+	listed := head + "- Not applicable — Reliability: availability: the product runs no service.\n" +
+		"- [ ] Not applicable — Security: network exposure: the product listens on no port.\n"
+	if got := CriteriaProblems(listed); len(got) > 0 {
+		t.Fatalf("CriteriaProblems of listed requirements = %q; want none", got)
+	}
+	f.writePlan(t, listed, "pass")
+	f.issues(t)
+	f.ok(t, PrefetchName)
+	f.drafts(t, draft("a"), release("a"))
+	f.ok(t, ValidateName)
 }
 
 // structured is a fixture whose profile names the labels core and bug, the

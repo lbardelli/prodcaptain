@@ -98,7 +98,7 @@ func (p *publication) bindNumbered() (binding, error) {
 	}
 	if problems := CriteriaProblems(b.text); len(problems) > 0 {
 		return b, &parked{p.blocked("the plan "+b.Plan+" has production criteria without their own **P<n>: "+strings.Join(problems, "; "),
-			"number each production criterion of "+b.Plan+" as "+NumberedCriterion+", unique across the plan, then review it again with implementation-plan-review in a fresh session and save the review to "+b.Review)}
+			CriteriaFix(b.Plan)+", then review it again with implementation-plan-review in a fresh session and save the review to "+b.Review)}
 	}
 	return b, nil
 }

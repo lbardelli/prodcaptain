@@ -2374,7 +2374,8 @@ func TestBuildStepInvocationHeadlessDoesNotRequireCompletionExecutable(t *testin
 
 // A headless edit step with the check tool grants its agent `prodcaptain check
 // <id>`, one without it doesn't, and each grants `prodcaptain handoff validate`,
-// which checks its handoff (#175); a read-only step grants neither.
+// which checks its handoff (#175), and `prodcaptain plan check`, which checks a
+// plan it writes (#260); a read-only step grants none of them.
 func TestBuildStepInvocationGrantsTheCheckCommand(t *testing.T) {
 	executable := filepath.Join(t.TempDir(), "prodcaptain")
 	if err := os.WriteFile(executable, []byte("#!/bin/sh\n"), 0o700); err != nil {
@@ -2393,9 +2394,9 @@ func TestBuildStepInvocationGrantsTheCheckCommand(t *testing.T) {
 				granted = append(granted, args[i+1])
 			}
 		}
-		want := []string{"Bash(" + executable + " handoff validate:*)"}
+		want := []string{"Bash(" + executable + " handoff validate:*)", "Bash(" + executable + " plan check:*)"}
 		if tools != nil {
-			want = []string{"Bash(" + executable + " check:*)", "Bash(" + executable + " handoff validate:*)"}
+			want = append([]string{"Bash(" + executable + " check:*)"}, want...)
 		}
 		if !slices.Equal(granted, want) {
 			t.Errorf("tools %v: granted %q; want %q", tools, granted, want)
@@ -2407,7 +2408,7 @@ func TestBuildStepInvocationGrantsTheCheckCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range adapter.input.RunnerCommands {
-		if c.Kind == agentcli.RunnerCommandHandoffValidate {
+		if c.Kind == agentcli.RunnerCommandHandoffValidate || c.Kind == agentcli.RunnerCommandPlanCheck {
 			t.Errorf("a read-only step is granted %v", c.Args())
 		}
 	}

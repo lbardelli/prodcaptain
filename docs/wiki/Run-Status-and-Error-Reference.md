@@ -87,7 +87,7 @@ A refused command prints its kind in parentheses. With `--json` it is `error.kin
 
 **From agents, skills and maintenance**
 
-`handoff_invalid`, `control_error`, `greenfield_refused`, `approval_not_verified`, `citations_found`, `onboarding_check_error`, `leak_found`, `leak_check_error`, `leak_check_not_run`, `acceptance_failed`, `acceptance_refused`.
+`handoff_invalid`, `plan_invalid`, `control_error`, `greenfield_refused`, `approval_not_verified`, `citations_found`, `onboarding_check_error`, `leak_found`, `leak_check_error`, `leak_check_not_run`, `acceptance_failed`, `acceptance_refused`.
 
 `internal` is a defect in ProdCaptain. Report it with the message and the run's ID, without private content.
 
