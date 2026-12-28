@@ -974,11 +974,17 @@ func (r *reviewRun) readiness() (steps.Result, error) {
 	if err != nil {
 		return steps.Result{}, err
 	}
+	next := r.resumeAfter("resolve them")
 	if len(failed) > 0 {
-		problems = append(problems, "the required checks did not all pass on HEAD's tree "+tree+" (run them with checks.run): "+strings.Join(failed, "; "))
+		// The checks ran at earlier steps, which a resume doesn't run again:
+		// it would read the same results. A new run, which a failed run's
+		// rerun starts, checks the PR's head again, and settles every other
+		// problem with it (#251).
+		problems = append(problems, "the required checks did not all pass on HEAD's tree "+tree+": "+strings.Join(failed, "; "))
+		next = "read each failed check's output in the run folder's " + checks.CertDir + "/" + tree + "/ and fix its cause, then run it again with `prodcaptain rerun " + r.in.RunID() + "`"
 	}
 	if len(problems) > 0 {
-		return steps.Result{}, r.refuse(r.resumeAfter("resolve them"), "not ready: %s", strings.Join(problems, "; "))
+		return steps.Result{}, r.refuse(next, "not ready: %s", strings.Join(problems, "; "))
 	}
 	s, err := writeSummary(r.ctx, r.in, summaryOptions{outcome: "ready", unresolved: []string{}, file: ReadinessFile})
 	if err != nil {

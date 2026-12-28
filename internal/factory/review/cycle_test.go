@@ -926,8 +926,13 @@ func TestReviewReadiness(t *testing.T) {
 	r.record(t, deliver.LedgerFile, ledger)
 
 	// HEAD's tree must be certified by the required checks, as checks.run
-	// records them.
-	r.failed(t, ReadinessName, nil, "go-test missing")
+	// records them. A resume would read the same records, so the next action
+	// is a rerun, which runs them again (#251), and names no internal step.
+	missing := r.failed(t, ReadinessName, nil, "go-test missing")
+	if next := missing.Outcome.Next; !strings.Contains(next, "`prodcaptain rerun "+r.in.RunID()+"`") || strings.Contains(next, "resume") ||
+		strings.Contains(next+missing.Outcome.Reason, "checks.run") {
+		t.Errorf("readiness = %+v; want a rerun as the next action, and no resume or internal step", missing.Outcome)
+	}
 	p, err := profile.Load(home, "demo")
 	if err != nil {
 		t.Fatal(err)
