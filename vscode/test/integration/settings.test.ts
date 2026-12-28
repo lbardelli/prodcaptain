@@ -4,7 +4,7 @@
 // refused with its reason and changes no byte of the profile, and both
 // scopes fit a 420 px panel.
 import * as assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Browser, Frame } from 'playwright-core';
 import * as vscode from 'vscode';
@@ -43,6 +43,9 @@ describe('Settings against a real prodcaptain', function () {
 
   it("sets, refuses and removes the project's own budget by keyboard, and fits 420 px", async () => {
     const profile = join(process.env.PRODCAPTAIN_HOME ?? '', 'projects', 'demo.json');
+    // The demo profile is every later test's too: its bytes, to give back
+    // however this test ends.
+    const original = readFileSync(profile);
     await vscode.commands.executeCommand('prodcaptain.openSettings');
     page = await webview(browser);
     const tab = (scope: string) => page.locator(`#scope-tab-${scope}`);
@@ -101,9 +104,11 @@ describe('Settings against a real prodcaptain', function () {
       await keyboard.press('Enter');
       await until(async () => (await config()).project?.values['budgets.research']?.source !== 'project', 10000, 'the project value to go');
       await until(async () => (await research.locator('button.remove-project-value').count()) === 0, 10000, 'Remove to go');
-      const kept = JSON.parse(readFileSync(profile, 'utf8')) as Record<string, unknown>;
-      assert.deepEqual([kept.id, kept.lifecycle, Array.isArray(kept.checks), 'budgets' in kept], ['demo', 'inception', true, false], 'the profile kept its other keys');
+      assert.deepEqual(JSON.parse(readFileSync(profile, 'utf8')), JSON.parse(original.toString('utf8')), 'Remove left the profile as it was before the test');
     } finally {
+      if (!readFileSync(profile).equals(original)) {
+        writeFileSync(profile, original);
+      }
       await panelSize(browser, page, width, height);
       await panelSize(browser, page);
       await until(async () => (await page.evaluate(() => innerWidth)) === width, 5000, 'the panel to take its own width back');

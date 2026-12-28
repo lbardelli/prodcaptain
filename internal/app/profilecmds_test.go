@@ -147,9 +147,11 @@ func TestProfileSet(t *testing.T) {
 		{"profile set roles.nobody.cli codex", repo, KindInvalidInput, []string{"unknown setting"}},
 		{"profile set roles.reviewer.cli gemini", repo, KindInvalidInput, []string{"$.roles.reviewer.cli"}},
 		{"profile set models.codex.gpt-x.label X", repo, KindInvalidInput, []string{"model lists are not changed here"}},
-		{"profile set roles.reviewer.cli codex", home, KindInvalidInput, []string{"--profile=<id>"}},
+		// Every refusal appends the usage line, so each step asserts the
+		// text only its own reason gives.
+		{"profile set roles.reviewer.cli codex", home, KindInvalidInput, []string{"the current folder is not in a git checkout: name the profile with --profile=<id>"}},
 		{"profile set roles.reviewer.cli codex --profile=nosuch", home, KindProfileNotFound, nil},
-		{"profile set roles.reviewer.cli", repo, KindInvalidInput, []string{"usage: prodcaptain profile set"}},
+		{"profile set roles.reviewer.cli", repo, KindInvalidInput, []string{`"message":"usage: prodcaptain profile set`}},
 		{"profile set roles.reviewer.cli codex --for=x", repo, KindInvalidInput, []string{"does not take --for=x"}},
 		// An empty value removes the project's own, and the settings' applies.
 		{"profile set roles.reviewer.cli -- ''", sub, "", []string{`"own":null,"value":"claude","source":"settings"`}},
