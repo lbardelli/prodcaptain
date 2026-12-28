@@ -2,7 +2,8 @@
 // value comes from a prodcaptain --json command, through the shim: the webview
 // keeps no state of ProdCaptain's and decides nothing (ADR-006, P22). Each
 // action it can send is one a view model listed, or a config set of a key
-// the config view gave.
+// the config view gave, or a profile set of such a key for the project it
+// names.
 import type { Connection, PanelMessage } from '../src/panel';
 import type { BulkAction, HostCommand, Route, StartRoute } from '../src/router';
 import type { Envelope } from '../src/runner';
@@ -530,6 +531,24 @@ export interface ConfigView {
     refused?: string;
     actions: Action[];
   }[];
+  /** The open folder's project, whose values win over these (issue 272); absent without one, and no_project says why. */
+  project?: ConfigProject;
+  no_project?: string;
+}
+
+/** Where a value a run pins comes from. */
+export type ValueSource = 'project' | 'settings' | 'default';
+
+/** The open folder's project on Settings: each key of keys as its next run pins it, and where that comes from. */
+export interface ConfigProject {
+  id: string;
+  path: string;
+  /** Null is no value: the CLI's own default. */
+  values: Record<string, { value: string | number | null; source: ValueSource }>;
+  /** The providers the profile lists its own models for, which replace the settings' lists for it. */
+  model_lists: string[];
+  /** Why a run of the project is refused with these values. */
+  problem?: string;
 }
 
 /** One contract document on a completed onboarding's Run screen: its state now, and whether the run drafted it. */

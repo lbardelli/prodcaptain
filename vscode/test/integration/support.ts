@@ -49,3 +49,30 @@ export function webview(browser: Browser): Promise<Frame> {
     "the panel's webview",
   );
 }
+
+/**
+ * Sizes VS Code's window so the panel's page is width by height pixels, or
+ * back to its own size without them.
+ */
+export async function panelSize(browser: Browser, page: Frame, width?: number, height?: number): Promise<void> {
+  const top = browser.contexts().flatMap((c) => c.pages()).find((p) => p.frames().includes(page))!;
+  const cdp = await top.context().newCDPSession(top);
+  try {
+    await cdp.send('Emulation.clearDeviceMetricsOverride');
+    if (width === undefined || height === undefined) {
+      return;
+    }
+    // What VS Code draws around the panel stays; the panel takes the rest.
+    for (let i = 0; i < 3; i++) {
+      const [w, h] = await page.evaluate(() => [innerWidth, innerHeight]);
+      const [ow, oh] = await top.evaluate(() => [innerWidth, innerHeight]);
+      if (w === width && h === height) {
+        return;
+      }
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: ow + width - w, height: oh + height - h, deviceScaleFactor: 0, mobile: false });
+      await until(async () => (await page.evaluate(() => [innerWidth, innerHeight])).join() !== [w, h].join(), 5000, 'the panel to resize').catch(() => undefined);
+    }
+  } finally {
+    await cdp.detach();
+  }
+}

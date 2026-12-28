@@ -28,7 +28,7 @@ var commands = map[string][]string{
 	"skills":      {"link"},
 	"acceptance":  {"run", "verify"},
 	"account":     {"status", "add", "remove", "login", "order"},
-	"profile":     {"import", "show", "add-check"},
+	"profile":     {"import", "show", "add-check", "set"},
 	"config":      {"get", "set"},
 	"dismiss":     {"newer-release"},
 	"run":         nil,

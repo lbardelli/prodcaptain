@@ -246,13 +246,27 @@ export const ActionOutcomes = createContext<ReadonlyMap<number, boolean>>(new Ma
 
 /**
  * One setting's editor: its value, and Save once it changes, which runs
- * `config set <key> -- <value>`. An empty value removes the setting. The
- * value shown is the snapshot's: a snapshot with another value gives a fresh
- * editor, and once a save succeeds the editor shows the snapshot's value
- * again, also when the save left that value as it was. A refused save keeps
- * the draft, to correct.
+ * command, by default `config set <key>`, with `-- <value>`. An empty value
+ * removes the setting. The value shown is the snapshot's: a snapshot with
+ * another value gives a fresh editor, and once a save succeeds the editor
+ * shows the snapshot's value again, also when the save left that value as it
+ * was. A refused save keeps the draft, to correct. name is the field's name
+ * for a screen reader, with its scope; children follow Save, such as a note
+ * on where the value comes from.
  */
-export function Setting({ label, settingKey, value, send }: { label: string; settingKey: string; value: string; send: Send }) {
+export function Setting(props: {
+  label: string;
+  settingKey: string;
+  value: string;
+  send: Send;
+  command?: string[];
+  name?: string;
+  placeholder?: string;
+  autoFocus?: boolean;
+  children?: ReactNode;
+}) {
+  const { label, settingKey, value, send } = props;
+  const command = props.command ?? ['config', 'set', settingKey];
   const outcomes = useContext(ActionOutcomes);
   const [draft, setDraft] = useState(value);
   // The id of this editor's save, until its own outcome comes back; any
@@ -275,17 +289,24 @@ export function Setting({ label, settingKey, value, send }: { label: string; set
       onSubmit={(e) => {
         e.preventDefault();
         if (changed) {
-          setSaving(send(['config', 'set', settingKey, '--', draft]));
+          setSaving(send([...command, '--', draft]));
         }
       }}
     >
       <label>
         <span className="setting-label">{label}</span>
-        <input value={draft} placeholder="not set" onChange={(e) => setDraft(e.target.value)} />
+        <input
+          value={draft}
+          placeholder={props.placeholder ?? 'not set'}
+          aria-label={props.name}
+          autoFocus={props.autoFocus}
+          onChange={(e) => setDraft(e.target.value)}
+        />
       </label>
       <button type="submit" disabled={!changed} title={changed ? undefined : 'Save becomes available when you change the value.'}>
         Save
       </button>
+      {props.children}
     </form>
   );
 }

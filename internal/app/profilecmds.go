@@ -22,9 +22,10 @@ import (
 
 const (
 	profileUsage = "usage: prodcaptain profile import <oldfactory-profile.json> [--network <id,...>] [--json], prodcaptain profile show [<id>] [--json], " +
-		"or " + addCheckUsage
-	addCheckUsage = "prodcaptain profile add-check <id> [<profile>] --command=<command> [--timeout=<seconds>] [--optional] [--network] [--for=<run>] [--json]"
-	configUsage   = "usage: prodcaptain config get [<key>] [--json], or prodcaptain config set <key> [--] <value> [--json]; a key is roles.<role>.<cli|model|effort|label>, budgets.<name> or models.<claude|codex>.<id>.<label|efforts|family>"
+		addCheckUsage + ", or " + profileSetUsage
+	addCheckUsage   = "prodcaptain profile add-check <id> [<profile>] --command=<command> [--timeout=<seconds>] [--optional] [--network] [--for=<run>] [--json]"
+	profileSetUsage = "prodcaptain profile set <key> [--profile=<id>] [--] <value> [--json], where the key is roles.<role>.<cli|model|effort|label> or budgets.<name>, and an empty value removes it"
+	configUsage     = "usage: prodcaptain config get [<key>] [--json], or prodcaptain config set <key> [--] <value> [--json]; a key is roles.<role>.<cli|model|effort|label>, budgets.<name> or models.<claude|codex>.<id>.<label|efforts|family>"
 )
 
 // profileError gives an error of the profile package its kind. A fault in a
@@ -49,12 +50,15 @@ func profileError(err error) error {
 	}
 }
 
-// profile runs `prodcaptain profile import`, `prodcaptain profile show` and
-// `prodcaptain profile add-check`.
+// profile runs `prodcaptain profile import`, `prodcaptain profile show`,
+// `prodcaptain profile add-check` and `prodcaptain profile set`.
 func (a *app) profile(args []string) (any, error) {
 	for _, s := range args {
 		if s == "add-check" {
 			return a.profileAddCheck(args)
+		}
+		if s == "set" {
+			return a.profileSet(args)
 		}
 		if !strings.HasPrefix(s, "-") {
 			break
@@ -163,6 +167,175 @@ type configView struct {
 	Providers   []string        `json:"providers"`
 	ModelFields []string        `json:"model_fields"`
 	Accounts    []configAccount `json:"accounts"`
+	// Project is the open folder's project, whose values win over these
+	// (#272). It is absent when the folder has no profile, and NoProject
+	// says why.
+	Project   *configProject `json:"project,omitempty"`
+	NoProject string         `json:"no_project,omitempty"`
+}
+
+// configProject is what the next run of the open folder's project pins, as a
+// run resolves it (profile.Explain): each key of Keys with its value and the
+// layer it comes from. `profile set` changes the project's own values.
+type configProject struct {
+	ID     string                 `json:"id"`
+	Path   string                 `json:"path"`
+	Values map[string]configValue `json:"values"`
+	// ModelLists are the providers the profile lists its own models for:
+	// they replace the settings' lists for this project, and only an edit
+	// of the profile changes them.
+	ModelLists []string `json:"model_lists"`
+	// Problem is why a run of the project is refused with these values.
+	Problem string `json:"problem,omitempty"`
+}
+
+// configValue is one value a run pins: nil when no layer sets it, so the
+// CLI's own default applies, and its source, profile.FromProject,
+// FromSettings or FromDefault.
+type configValue struct {
+	Value  any    `json:"value"`
+	Source string `json:"source"`
+}
+
+// configProject is the open folder's project for Settings, or why there is
+// none.
+func (a *app) configProject(home string, settings profile.Layer) (*configProject, string) {
+	top, err := profile.Toplevel(a.env.dir)
+	if err != nil {
+		return nil, "The open folder is not in a git checkout, so only your settings for all projects show here. Open a project's folder to see and change its own values."
+	}
+	p, err := profile.ForWorktree(home, top)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, "No profile names the open folder, " + top + ", so only your settings for all projects show here. Set the project up from Home to give it its own values."
+	case err != nil:
+		return nil, "The open folder's profile can't be read, so only your settings for all projects show here: " + err.Error()
+	}
+	merged, sources, err := profile.Explain(p.Layer, settings)
+	out := &configProject{ID: p.ID, Path: p.Path, Values: map[string]configValue{}, ModelLists: slices.Sorted(maps.Keys(p.Models))}
+	if out.ModelLists == nil {
+		out.ModelLists = []string{}
+	}
+	for _, key := range profile.Keys() {
+		value, _ := merged.Get(key)
+		out.Values[key] = configValue{Value: value, Source: sources[key]}
+	}
+	if err != nil {
+		out.Problem = "A run of " + p.ID + " is refused with these values: " + err.Error()
+	}
+	return out, ""
+}
+
+// projectText prints the values the open folder's project sets itself, or
+// why there is no project.
+func (a *app) projectText(p *configProject, none string) {
+	if p == nil {
+		a.text("%s", none)
+		return
+	}
+	a.text("this project, %s (%s), sets for its runs, over your settings:", p.ID, p.Path)
+	for _, key := range profile.Keys() {
+		if v := p.Values[key]; v.Source == profile.FromProject {
+			a.setting("  "+key, v.Value)
+		}
+	}
+	for _, provider := range p.ModelLists {
+		a.text("  its own %s model list, which replaces yours: edit it in %s", provider, p.Path)
+	}
+	if p.Problem != "" {
+		a.text("%s", p.Problem)
+	}
+}
+
+// projectSetting is `prodcaptain profile set`'s result: the profile, the key,
+// the project's own value, nil once removed, and what its next run pins,
+// with where that comes from.
+type projectSetting struct {
+	Profile string `json:"profile"`
+	Path    string `json:"path"`
+	Key     string `json:"key"`
+	Own     any    `json:"own"`
+	Value   any    `json:"value"`
+	Source  string `json:"source"`
+}
+
+// profileSet runs `prodcaptain profile set` (#272): it sets one role field or
+// budget of the profile named by --profile, else the current checkout's, or
+// with an empty value removes it, so the user settings or the default apply
+// again. It is checked as `config set` checks a setting, and a refusal
+// changes nothing. Arguments after "--" are taken as given.
+func (a *app) profileSet(args []string) (any, error) {
+	var values []string
+	if i := slices.Index(args, "--"); i >= 0 {
+		args, values = args[:i], args[i+1:]
+	}
+	var words []string
+	var id string
+	named := false
+	for i := 0; i < len(args); i++ {
+		s := args[i]
+		switch {
+		case s == "--json":
+		case strings.HasPrefix(s, "--profile="):
+			id, named = strings.TrimPrefix(s, "--profile="), true
+		case s == "--profile" && i+1 < len(args):
+			i++
+			id, named = args[i], true
+		case strings.HasPrefix(s, "-"):
+			return nil, errf(KindInvalidInput, "profile set does not take %s\nusage: %s", s, profileSetUsage)
+		default:
+			words = append(words, s)
+		}
+	}
+	words = append(words, values...)
+	if len(words) != 3 || words[0] != "set" {
+		return nil, errf(KindInvalidInput, "usage: %s", profileSetUsage)
+	}
+	key, value := words[1], words[2]
+	home, err := a.home()
+	if err != nil {
+		return nil, err
+	}
+	var p *profile.Profile
+	if named {
+		p, err = profile.Load(home, id)
+	} else {
+		top, gitErr := profile.Toplevel(a.env.dir)
+		if gitErr != nil {
+			return nil, errf(KindInvalidInput, "the current folder is not in a git checkout: name the profile with --profile=<id>\nusage: %s", profileSetUsage)
+		}
+		p, err = profile.ForWorktree(home, top)
+	}
+	if err != nil {
+		return nil, profileError(err)
+	}
+	if err := profile.SetProject(home, p, key, value); err != nil {
+		return nil, profileError(err)
+	}
+	settings, err := profile.LoadSettings(home)
+	if err != nil {
+		return nil, profileError(err)
+	}
+	merged, sources, _ := profile.Explain(p.Layer, settings)
+	out := projectSetting{Profile: p.ID, Path: p.Path, Key: key, Source: sources[key]}
+	out.Own, _ = p.Layer.Get(key)
+	out.Value, _ = merged.Get(key)
+	if out.Own == nil {
+		a.text("%s is not set in %s: the next run of %s takes it from %s", key, p.Path, p.ID, sourceWords[out.Source])
+	} else {
+		a.text("%s = %v in %s: the next run of %s takes it from this project", key, out.Own, p.Path, p.ID)
+	}
+	if out.Source != profile.FromProject {
+		a.setting("  "+key, out.Value)
+	}
+	return out, nil
+}
+
+// sourceWords are the layers a run's value comes from, as people read them.
+var sourceWords = map[string]string{
+	profile.FromProject:  "this project",
+	profile.FromSettings: "your settings",
+	profile.FromDefault:  "the default",
 }
 
 // configAccount is one account of the registry. Its sign-in status is not
@@ -222,6 +395,7 @@ func (a *app) config(args []string) (any, error) {
 			}
 			v.Accounts = append(v.Accounts, c)
 		}
+		v.Project, v.NoProject = a.configProject(home, settings)
 		a.layer(effective)
 		for _, c := range v.Accounts {
 			if c.Refused != "" {
@@ -230,6 +404,7 @@ func (a *app) config(args []string) (any, error) {
 				a.text("account %s %d: %s billing; sign in with: prodcaptain account login %s %d", c.Provider, c.N, c.Billing, c.Provider, c.N)
 			}
 		}
+		a.projectText(v.Project, v.NoProject)
 		return v, nil
 	}
 	value, err := effective.Get(args[1])

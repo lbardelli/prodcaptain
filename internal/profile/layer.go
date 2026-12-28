@@ -124,6 +124,42 @@ func Resolve(override, profile, settings Layer) (Layer, error) {
 	if err := schema.Validate(nil, "settings", data); err != nil {
 		return Layer{}, fmt.Errorf("run override: %w", err)
 	}
+	merged := merge(override, profile, settings)
+	if err := checkRoles(merged); err != nil {
+		return Layer{}, err
+	}
+	return merged, nil
+}
+
+// The layers a value of the next run comes from, as Explain names them. The
+// default is the built-in one, or the CLI's own when Defaults sets none.
+const (
+	FromProject  = "project"
+	FromSettings = "settings"
+	FromDefault  = "default"
+)
+
+// Explain is what the next run of a project would pin, as Resolve gives it
+// with no run override: the merged layer, the layer each key of Keys comes
+// from (FromProject, FromSettings or FromDefault), and the error Resolve would
+// refuse the run with, nil when none. The merged layer is given also with an
+// error, so the operator sees what to change (#272).
+func Explain(profile, settings Layer) (merged Layer, sources map[string]string, err error) {
+	merged = merge(Layer{}, profile, settings)
+	sources = make(map[string]string, len(Keys()))
+	for _, key := range Keys() {
+		sources[key] = FromDefault
+		if v, _ := profile.Get(key); v != nil {
+			sources[key] = FromProject
+		} else if v, _ := settings.Get(key); v != nil {
+			sources[key] = FromSettings
+		}
+	}
+	return merged, sources, checkRoles(merged)
+}
+
+// merge is Resolve's merge, unchecked.
+func merge(override, profile, settings Layer) Layer {
 	merged := Defaults()
 	for _, layer := range []Layer{settings, profile, override} { // the last one wins
 		for name, role := range merged.Roles {
@@ -141,13 +177,18 @@ func Resolve(override, profile, settings Layer) (Layer, error) {
 		}
 		maps.Copy(merged.Models, layer.Models)
 	}
+	return merged
+}
+
+// checkRoles checks the merged roles against the merged model lists.
+func checkRoles(merged Layer) error {
 	for _, name := range slices.Sorted(maps.Keys(merged.Roles)) {
 		r := merged.Roles[name]
 		if err := checkModel(merged.Models, name, r.CLI, r.Model, r.Effort); err != nil {
-			return Layer{}, err
+			return err
 		}
 	}
-	return merged, nil
+	return nil
 }
 
 // Keys are the fixed names Get and set take: roles.<role>.<field> and
@@ -306,6 +347,11 @@ func (l *Layer) set(key, value string) error {
 		}
 		l.Budgets[name] = n
 		return nil
+	}
+	// The document's validation takes any effort: a run refuses an unknown
+	// one, so a setting refuses it first (#272).
+	if parts[2] == "effort" && value != "" && !slices.Contains(schema.Efforts, value) {
+		return fmt.Errorf("%s: %q is not an effort: use %s", key, value, strings.Join(schema.Efforts, ", "))
 	}
 	role := l.Roles[name]
 	*role.field(parts[2]) = value

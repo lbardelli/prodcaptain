@@ -81,6 +81,11 @@ function tab(m: Mounted, label: string): void {
   click(all(m, '[role="tab"]').find((t) => t.textContent === label)!);
 }
 
+/** Opens Settings' All projects scope, the user settings (issue 272). */
+function allProjects(m: Mounted): void {
+  click(m.container.querySelector('#scope-tab-all')!);
+}
+
 /** Opens the run's More actions menu. */
 function more(m: Mounted, where = '.run-header'): void {
   if (!m.container.querySelector(`${where} .menu`)) {
@@ -821,6 +826,7 @@ describe('webview', function () {
       const view = fixture('config').result as ConfigView;
       const m = mount();
       deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: fixture('config'), connection: { binary: '/usr/local/bin/prodcaptain', version: '1.2.3', live: 'stopped' } });
+      allProjects(m);
       const connection = m.container.querySelector('.connection')!;
       assert.ok(connection.textContent?.includes('/usr/local/bin/prodcaptain') && connection.textContent.includes('1.2.3'));
       assert.ok(connection.querySelector('.live-stopped'));
@@ -850,6 +856,7 @@ describe('webview', function () {
     it("signs in with the account's login action, which the shim runs as account login", () => {
       const view = fixture('config').result as ConfigView;
       const m = show('settings', 'config');
+      allProjects(m);
       for (const a of view.accounts) {
         const before = actions(m).length;
         click(m.container.querySelector(`[data-account="${a.provider} ${a.n}"] button.action-login`)!);
@@ -861,6 +868,7 @@ describe('webview', function () {
 
     it('saves a changed setting with config set, its value after --', () => {
       const m = show('settings', 'config');
+      allProjects(m);
       const save = (key: string, v: string) => {
         const form = m.container.querySelector(`[data-key="${key}"]`)!;
         assert.equal((form.querySelector('button') as HTMLButtonElement).disabled, true, `${key}: Save waits for a change`);
@@ -884,6 +892,7 @@ describe('webview', function () {
     it("shows the snapshot's value once its own save succeeds, also an unchanged one, and keeps a refused save's draft", () => {
       const config = fixture('config');
       const m = show('settings', 'config');
+      allProjects(m);
       const input = (key: string) => m.container.querySelector(`[data-key="${key}"] input`) as HTMLInputElement;
       const saveButton = (key: string) => m.container.querySelector(`[data-key="${key}"] button`) as HTMLButtonElement;
       const save = (key: string, v: string): number => {
@@ -919,6 +928,7 @@ describe('webview', function () {
       const input = (m: Mounted, key: string) => m.container.querySelector(`[data-key="${key}"] input`) as HTMLInputElement;
       const earlier = (): number => {
         const m = show('settings', 'config');
+        allProjects(m);
         click(m.container.querySelector('[data-account="claude 1"] button.action-login')!);
         const id = lastActionId(m);
         unmount(m);
@@ -931,6 +941,7 @@ describe('webview', function () {
       };
       let old = earlier();
       let m = show('settings', 'config');
+      allProjects(m);
       let mine = saveResearch(m);
       assert.notEqual(mine, old, 'a new load gives its actions new ids');
       deliver({ type: 'result', envelope: { v: 1, error: { kind: 'account_refused', message: 'sign-in failed' } }, id: old });
@@ -941,6 +952,7 @@ describe('webview', function () {
       unmount(m);
       old = earlier();
       m = show('settings', 'config');
+      allProjects(m);
       deliver({ type: 'result', envelope: { v: 1, result: {} }, id: old });
       mine = saveResearch(m);
       assert.notEqual(mine, old, 'a new load gives its actions new ids');
@@ -949,6 +961,133 @@ describe('webview', function () {
       deliver({ type: 'refused', message: 'not a command of the table', id: mine });
       deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: config });
       assert.equal(input(m, 'budgets.research').value, '', 'its own refusal keeps the draft');
+    });
+
+    // Issue 272: a project's own roles and budgets, and where each value of its next run comes from.
+    describe('This project', () => {
+      const scoped = (m: Mounted, key: string) => m.container.querySelector(`[data-scope="project"] [data-key="${key}"]`);
+
+      it('opens on This project, with each value the next run pins and its source, and the project values to change or remove', () => {
+        const view = fixture('config').result as ConfigView;
+        const project = view.project!;
+        const m = show('settings', 'config');
+        const tabs = all(m, '.scope-tabs [role="tab"]');
+        assert.deepEqual(
+          tabs.map((t) => [t.textContent, t.getAttribute('aria-selected'), t.getAttribute('tabindex')]),
+          [
+            [`This project: ${project.id}`, 'true', '0'],
+            ['All projects', 'false', '-1'],
+          ],
+        );
+        const panel = m.container.querySelector('[role="tabpanel"]')!;
+        assert.equal(panel.getAttribute('aria-labelledby'), 'scope-tab-project', 'the panel is named by its scope');
+        assert.equal(panel.textContent?.includes(project.path), true, "the profile's path");
+        for (const key of view.keys) {
+          const v = project.values[key];
+          const form = scoped(m, key);
+          assert.equal(form !== null, true, `an editor for ${key}`);
+          const own = (form!.querySelector('input') as HTMLInputElement).value;
+          assert.equal(own, v.source === 'project' ? String(v.value) : '', `${key}: the project's own value`);
+          const note = form!.querySelector('.setting-note')!;
+          assert.equal(note.getAttribute('data-source'), v.source, `${key}: where it comes from`);
+          const words = v.value === null ? "Next run: the CLI's own default." : `Next run: ${v.value}, from ${{ project: 'this project', settings: 'your settings for all projects', default: 'the default' }[v.source]}.`;
+          assert.equal(note.textContent, words, key);
+          assert.equal(form!.querySelector('button.remove-project-value') !== null, v.source === 'project', `${key}: Remove only for the project's own value`);
+        }
+        // The fixture's mix: the project's own, the settings' and the default.
+        assert.deepEqual(
+          ['roles.implementer.effort', 'budgets.remediation', 'roles.reviewer.model', 'roles.reviewer.cli'].map((k) => project.values[k].source),
+          ['project', 'project', 'settings', 'default'],
+        );
+        assert.equal(scoped(m, 'roles.reviewer.cli')!.querySelector('input')!.getAttribute('aria-label'), 'reviewer cli, this project');
+        assert.equal(m.container.querySelector('.accounts') === null, true, 'the accounts are all projects\'');
+        assert.deepEqual(actions(m), []);
+      });
+
+      it('saves a value for this project with profile set, and removes one with an empty value', () => {
+        const m = show('settings', 'config');
+        const form = scoped(m, 'roles.reviewer.cli')!;
+        assert.equal((form.querySelector('button[type="submit"]') as HTMLButtonElement).disabled, true, 'Save waits for a change');
+        type(form.querySelector('input') as HTMLInputElement, 'claude');
+        submit(form);
+        click(scoped(m, 'budgets.remediation')!.querySelector('button.remove-project-value')!);
+        type(scoped(m, 'roles.implementer.label')!.querySelector('input') as HTMLInputElement, '--json');
+        submit(scoped(m, 'roles.implementer.label')!);
+        assert.deepEqual(actions(m).map(spawned), [
+          ['profile', 'set', 'roles.reviewer.cli', '--profile=sample', '--json', '--', 'claude'],
+          ['profile', 'set', 'budgets.remediation', '--profile=sample', '--json', '--', ''],
+          ['profile', 'set', 'roles.implementer.label', '--profile=sample', '--json', '--', '--json'],
+        ]);
+      });
+
+      it('says under All projects which settings the project overrides, with its value, and goes to it', () => {
+        const view = fixture('config').result as ConfigView;
+        const m = show('settings', 'config');
+        allProjects(m);
+        assert.equal(m.container.querySelector('[role="tabpanel"]')!.getAttribute('aria-labelledby'), 'scope-tab-all');
+        const overridden = view.keys.filter((k) => m.container.querySelector(`[data-scope="all"] [data-key="${k}"] .overridden`) !== null);
+        assert.deepEqual(overridden, ['roles.implementer.effort', 'budgets.remediation']);
+        const note = m.container.querySelector('[data-key="budgets.remediation"] .overridden')!;
+        assert.equal(note.textContent, `This project, sample, overrides it: its runs use ${view.project!.values['budgets.remediation'].value}. Go to it`);
+        assert.equal((m.container.querySelector('[data-key="budgets.remediation"] input') as HTMLInputElement).value, String(view.budgets!.remediation), 'the setting itself');
+        assert.equal(m.container.querySelector('[data-key="roles.reviewer.cli"] input')!.getAttribute('aria-label'), 'reviewer cli, all projects');
+        click(note.querySelector('button.go-to-project')!);
+        assert.equal(m.container.querySelector('#scope-tab-project')!.getAttribute('aria-selected'), 'true');
+        const input = scoped(m, 'budgets.remediation')!.querySelector('input')!;
+        assert.equal(dom.window.document.activeElement === input, true, "the project's value takes the focus");
+        assert.deepEqual(actions(m), []);
+      });
+
+      it('moves between the scopes with the arrow keys, Home and End', () => {
+        const m = show('settings', 'config');
+        const key = (k: string) =>
+          act(() => {
+            (dom.window.document.activeElement ?? m.container).dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: k, bubbles: true }));
+          });
+        const selected = () => m.container.querySelector('.scope-tabs [aria-selected="true"]')!.id;
+        (m.container.querySelector('#scope-tab-project') as HTMLButtonElement).focus();
+        const steps: [string, string][] = [
+          ['ArrowRight', 'scope-tab-all'],
+          ['ArrowRight', 'scope-tab-project'],
+          ['ArrowLeft', 'scope-tab-all'],
+          ['Home', 'scope-tab-project'],
+          ['End', 'scope-tab-all'],
+        ];
+        for (const [k, want] of steps) {
+          key(k);
+          assert.equal(selected(), want, k);
+          assert.equal(dom.window.document.activeElement?.id, want, `${k} moves the focus`);
+        }
+        assert.equal(m.container.querySelector('[data-scope="all"] .accounts') !== null, true);
+      });
+
+      it("shows only All projects, and why, when the open folder has no project", () => {
+        const env = fixture('config');
+        const view = env.result as ConfigView;
+        delete view.project;
+        view.no_project = 'No profile names the open folder, /fixture/new, so only your settings for all projects show here.';
+        const m = mount();
+        deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: env });
+        assert.equal(m.container.querySelector('[role="tablist"]') === null, true, 'no scope to pick');
+        assert.equal(m.container.querySelector('.no-project h2')?.textContent, 'All projects');
+        assert.equal(m.container.querySelector('.no-project [role="status"]')?.textContent, view.no_project);
+        assert.equal(m.container.querySelector('[data-scope="all"]')?.getAttribute('aria-labelledby'), 'scope-all-title');
+        assert.equal(m.container.querySelector('.overridden') === null, true);
+        assert.equal(m.container.querySelector('[data-scope="all"] [data-key="budgets.remediation"] input') !== null, true);
+      });
+
+      it("says when the project lists its own models, and when its values refuse a run", () => {
+        const env = fixture('config');
+        const project = (env.result as ConfigView).project!;
+        project.model_lists = ['codex'];
+        project.problem = 'A run of sample is refused with these values: roles.reviewer.effort: gpt-y supports medium, not xhigh';
+        const m = mount();
+        deliver({ type: 'snapshot', route: { screen: 'settings' }, envelope: env });
+        assert.equal(m.container.querySelector('.project-scope .model-lists')?.textContent, 'This project lists its own codex models, which replace yours for its runs. Change them in its profile.');
+        assert.equal(m.container.querySelector('.project-scope .refused')?.textContent, project.problem);
+        allProjects(m);
+        assert.equal(m.container.querySelector('.models .model-lists')?.textContent?.startsWith('This project, sample, lists its own codex models'), true);
+      });
     });
   });
 

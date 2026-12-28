@@ -119,6 +119,133 @@
           }
         ]
       }
-    ]
+    ],
+    "project": {
+      "id": "sample",
+      "path": "/fixture/home/.prodcaptain/projects/sample.json",
+      "values": {
+        "budgets.check_repair": {
+          "value": 2,
+          "source": "default"
+        },
+        "budgets.journey_turns": {
+          "value": 200,
+          "source": "default"
+        },
+        "budgets.milestone_issues": {
+          "value": 100,
+          "source": "default"
+        },
+        "budgets.quota_retries": {
+          "value": 3,
+          "source": "default"
+        },
+        "budgets.remediation": {
+          "value": 4,
+          "source": "project"
+        },
+        "budgets.research": {
+          "value": 3,
+          "source": "default"
+        },
+        "roles.challenger.cli": {
+          "value": "claude",
+          "source": "default"
+        },
+        "roles.challenger.effort": {
+          "value": null,
+          "source": "default"
+        },
+        "roles.challenger.label": {
+          "value": null,
+          "source": "default"
+        },
+        "roles.challenger.model": {
+          "value": null,
+          "source": "default"
+        },
+        "roles.designer.cli": {
+          "value": "claude",
+          "source": "default"
+        },
+        "roles.designer.effort": {
+          "value": null,
+          "source": "default"
+        },
+        "roles.designer.label": {
+          "value": null,
+          "source": "default"
+        },
+        "roles.designer.model": {
+          "value": null,
+          "source": "default"
+        },
+        "roles.drafter.cli": {
+          "value": "claude",
+          "source": "default"
+        },
+        "roles.drafter.effort": {
+          "value": null,
+          "source": "default"
+        },
+        "roles.drafter.label": {
+          "value": null,
+          "source": "default"
+        },
+        "roles.drafter.model": {
+          "value": null,
+          "source": "default"
+        },
+        "roles.implementer.cli": {
+          "value": "claude",
+          "source": "default"
+        },
+        "roles.implementer.effort": {
+          "value": "high",
+          "source": "project"
+        },
+        "roles.implementer.label": {
+          "value": null,
+          "source": "default"
+        },
+        "roles.implementer.model": {
+          "value": null,
+          "source": "default"
+        },
+        "roles.reviewer.cli": {
+          "value": "codex",
+          "source": "default"
+        },
+        "roles.reviewer.effort": {
+          "value": null,
+          "source": "default"
+        },
+        "roles.reviewer.label": {
+          "value": null,
+          "source": "default"
+        },
+        "roles.reviewer.model": {
+          "value": "gpt-6.2-sol",
+          "source": "settings"
+        },
+        "roles.verifier.cli": {
+          "value": "claude",
+          "source": "default"
+        },
+        "roles.verifier.effort": {
+          "value": null,
+          "source": "default"
+        },
+        "roles.verifier.label": {
+          "value": null,
+          "source": "default"
+        },
+        "roles.verifier.model": {
+          "value": null,
+          "source": "default"
+        }
+      },
+      "model_lists": []
+    }
   }
 }
