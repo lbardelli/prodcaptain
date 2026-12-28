@@ -67,6 +67,9 @@ func (r Runner) Agent(ctx context.Context, dir, id string) (AgentRecord, string,
 	if err != nil {
 		return AgentRecord{}, "", err
 	}
+	if c.Runtime {
+		return AgentRecord{}, "", fmt.Errorf("the check %s runs in the project's VM, which only the run's check service reaches: %w", c.ID, ErrNoService)
+	}
 	folder := filepath.Join(runDir, AgentDir)
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		return AgentRecord{}, "", err

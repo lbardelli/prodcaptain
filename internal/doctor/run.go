@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -121,7 +122,7 @@ func runProfile(e Env) (*profile.Profile, error) {
 // checkRequiredChecks: a delivery is certified by its profile's required
 // checks, and a missing check is never a pass, so at least one must be
 // required (checks.require has the same rule).
-func checkRequiredChecks(_ context.Context, e Env) Result {
+func checkRequiredChecks(ctx context.Context, e Env) Result {
 	p, err := runProfile(e)
 	if err != nil {
 		return problem(StatusProblem, err.Error(), "import a profile for this checkout with prodcaptain profile import <oldfactory-profile.json>")
@@ -152,7 +153,58 @@ func checkRequiredChecks(_ context.Context, e Env) Result {
 		return Result{Status: StatusProblem, Summary: "no check is required", Problems: []Problem{{
 			Message: "no check is required in " + p.Path + ", and a missing check is never a pass", Fix: fix, AddCheck: true}}}
 	}
+	// The checks the run's issue lists under Required checks: add to the
+	// profile's; one the profile doesn't run refuses the run before any
+	// agent starts (J3.1).
+	if e.Issue != "" && e.RunDir != "" {
+		issue := strings.TrimPrefix(e.Issue, "#")
+		body, fail := issueBody(ctx, e, p, issue)
+		if fail != nil {
+			return *fail
+		}
+		extra := checks.RequiredByIssue(body)
+		if bad := checks.UnknownRequired(extra, list); len(bad) > 0 {
+			res := Result{Status: StatusProblem, Summary: fmt.Sprintf("issue #%s requires %d checks the profile doesn't run", issue, len(bad)), Problems: []Problem{}}
+			for _, b := range bad {
+				res.Problems = append(res.Problems, Problem{Message: "issue #" + issue + " requires the check " + b,
+					Fix: "add it to " + p.Path + " with `prodcaptain profile add-check <id> --command=<command>`, or correct the issue's Required checks: line, then resume the run"})
+			}
+			return res
+		}
+		for _, id := range extra {
+			if !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+	}
 	return ok(fmt.Sprintf("%d required: %s", len(ids), strings.Join(ids, ", ")))
+}
+
+// issueBody is the body of the run's issue, read from GitHub, as the run has
+// not fetched it yet; or the result that refuses the run when it can't be
+// read.
+func issueBody(ctx context.Context, e Env, p *profile.Profile, issue string) (string, *Result) {
+	repo, _, err := p.GitHub()
+	if err == nil && repo == "" {
+		err = fmt.Errorf("the profile %s has no github.repo", p.Path)
+	}
+	if err != nil {
+		res := problem(StatusProblem, err.Error(), "set github.repo in "+p.Path)
+		return "", &res
+	}
+	gh := ghx.Client{Dir: p.Worktree, Env: childEnv(e)}
+	data, err := gh.Read(ctx, "issue", "view", issue, "--repo", repo, "--json", "body")
+	var shape struct {
+		Body *string `json:"body"`
+	}
+	if err == nil && (json.Unmarshal(data, &shape) != nil || shape.Body == nil) {
+		err = fmt.Errorf("gh gave no body for it")
+	}
+	if err != nil {
+		res := problem(StatusProblem, fmt.Sprintf("cannot read issue #%s of %s: %v", issue, repo, err), fmt.Sprintf("check it with gh issue view %s --repo %s", issue, repo))
+		return "", &res
+	}
+	return *shape.Body, nil
 }
 
 // AddCheckCommand is the command that adds a required check to the profile

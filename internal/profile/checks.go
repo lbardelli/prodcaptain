@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"prodcaptain/internal/schema"
@@ -25,6 +26,17 @@ type Check struct {
 	// Network lets the check reach the network from the check sandbox
 	// (ADR-014). Every other check runs with none.
 	Network bool `json:"network"`
+	// Runtime runs the check in the project's VM, which the profile's
+	// runtime gives it (ADR-024), instead of under the seatbelt.
+	Runtime bool `json:"runtime,omitempty"`
+	// Setup are the IDs of the profile's tasks that certification runs, in
+	// order, before the check, such as a database reset, so the check starts
+	// from clean service state whatever an agent did with the services.
+	Setup []string `json:"setup,omitempty"`
+	// Artifacts are files or folders, relative to the worktree, that the
+	// check leaves as evidence, such as screenshots. Certification copies
+	// them into the check's record, with their sha256.
+	Artifacts []string `json:"artifacts,omitempty"`
 }
 
 // Checks are the profile's checks, in its order.
@@ -83,15 +95,29 @@ func ValidateCheck(c Check) error {
 		return refuse("the check "+c.ID+" has no command", "give the exact command that runs it, as you would type it in the project's folder")
 	case c.TimeoutS < 1:
 		return refuse(fmt.Sprintf("the check %s has the timeout %d", c.ID, c.TimeoutS), "give its timeout as a whole number of seconds, at least 1")
+	case c.Network && c.Runtime:
+		return refuse("the check "+c.ID+" has both --network and --runtime", "leave out --network: a runtime check reaches the internet only when the runtime has network on, as prodcaptain profile runtime lima --network sets")
+	}
+	for _, id := range c.Setup {
+		if !checkIDRe.MatchString(id) {
+			return refuse(fmt.Sprintf("the setup task %q of the check %s is not one word", id, c.ID), "name each setup task by its ID, as prodcaptain profile add-task gave it")
+		}
+	}
+	for _, path := range c.Artifacts {
+		if !filepath.IsLocal(path) {
+			return refuse(fmt.Sprintf("the artifact %q of the check %s is not a path inside the worktree", path, c.ID), "give each artifact as a path relative to the worktree, with no .. segment")
+		}
 	}
 	return nil
 }
 
 // sameCheck tells whether a check the profile holds is c, as the operator
-// gives it: the same ID, command, timeout, required and network, and run.
+// gives it: the same ID, command, timeout, required, network, runtime, setup
+// and artifacts, and run.
 func sameCheck(have, c Check) bool {
 	return have.ID == c.ID && have.Command == c.Command && have.TimeoutS == c.TimeoutS &&
-		have.Required == c.Required && have.Network == c.Network && have.NotApplicableReason == nil
+		have.Required == c.Required && have.Network == c.Network && have.NotApplicableReason == nil &&
+		have.Runtime == c.Runtime && slices.Equal(have.Setup, c.Setup) && slices.Equal(have.Artifacts, c.Artifacts)
 }
 
 // AddChecks adds the checks add to the profile p, in order, after its own
@@ -153,7 +179,17 @@ func AddChecks(home string, p *Profile, add []Check) ([]Check, error) {
 		}
 		list, _ := doc["checks"].([]any)
 		for _, c := range added {
-			list = append(list, map[string]any{"id": c.ID, "command": c.Command, "required": c.Required, "timeout_s": c.TimeoutS, "network": c.Network})
+			entry := map[string]any{"id": c.ID, "command": c.Command, "required": c.Required, "timeout_s": c.TimeoutS, "network": c.Network}
+			if c.Runtime {
+				entry["runtime"] = true
+			}
+			if len(c.Setup) > 0 {
+				entry["setup"] = c.Setup
+			}
+			if len(c.Artifacts) > 0 {
+				entry["artifacts"] = c.Artifacts
+			}
+			list = append(list, entry)
 		}
 		doc["checks"] = list
 		out, err := encode(doc)

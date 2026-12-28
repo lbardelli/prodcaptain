@@ -937,3 +937,68 @@ func openSteps(t *testing.T, path string) func(offset int) string {
 		return open[len(open)-1].label
 	}
 }
+
+// J3.1: a check the issue lists under Required checks: that the profile
+// doesn't have refuses the run at preflight, before any agent starts, naming
+// it with its fix; once the profile has it, the resumed run requires it.
+func TestDevelopIssueUnknownRequiredCheck(t *testing.T) {
+	t.Parallel()
+	d := newDelivery(t)
+	issue, _ := json.Marshal(map[string]any{"number": 8, "title": "Add a thing", "url": "https://github.com/o/r/issues/8", "labels": []any{},
+		"body": "Make a.txt say fixed.\n\nRequired checks: sql\n"})
+	d.gh.On(t, "issue view 8 --repo o/r --json", ghtest.Reply{Stdout: string(issue)})
+	d.phase(t, "implement", "echo fixed > a.txt\n"+handoffDone("Made a.txt say it.", "[]"))
+	d.phase(t, "remediate", remediate)
+
+	r := d.result(t, "run", "develop-issue", "issue=8", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, blocked, "preflight", "requires the check sql (the profile has no such check)", "prodcaptain profile add-check")
+	if d.recorded(t, "phases") != "" {
+		t.Fatal("an agent ran before preflight passed")
+	}
+	d.prodcaptain(t, "profile", "add-check", "sql", "--command=grep -q fixed a.txt", "--optional")
+	r = d.result(t, "resume", r.ID, "--wait")
+	want(t, r, runs.Completed, "", "", "")
+	tree := strings.TrimSpace(d.git(t, "rev-parse", "HEAD^{tree}"))
+	if _, err := os.Stat(filepath.Join(r.Dir, "checks", tree, "sql.json")); err != nil {
+		t.Errorf("the issue's sql check has no record on the delivered tree: %v", err)
+	}
+}
+
+// J3.4 (ADR-024): the implementer runs a check through the run's check
+// service, which its edit step gives it: it reads the check's output and
+// exit status as the command prints them, and the record is the run's
+// agent-checks/, never evidence.
+func TestDevelopIssueAgentCheckThroughTheService(t *testing.T) {
+	t.Parallel()
+	d := newDelivery(t)
+	// The prompt offers the check command only where the seatbelt applies,
+	// which a check's own sandbox can't nest; the service runs it anyway, with
+	// the binary that checks the handoff.
+	d.phase(t, "implement", `exe=$(printf '%s\n' "$args" | sed -n 's/.*check the handoff with exactly .\(.*\) handoff validate .*/\1/p' | head -1)
+cmd="$exe check"
+echo "${PRODCAPTAIN_CHECK_SOCKET:+socket}" > "$stub/service"
+echo fixed > a.txt
+eval "$cmd says-fixed" > "$stub/agent-check.out" 2>&1
+echo "exit $?" >> "$stub/agent-check.out"
+`+handoffDone("Made a.txt say it.", "[]"))
+	d.phase(t, "remediate", remediate)
+
+	r := d.result(t, "run", "develop-issue", "issue=7", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, runs.Completed, "", "", "")
+	if got := d.recorded(t, "service"); got != "socket\n" {
+		t.Errorf("the implementer's environment names the check service: %q; want it given", got)
+	}
+	if out := d.recorded(t, "agent-check.out"); !strings.Contains(out, "check says-fixed: PASS, exit 0") || !strings.HasSuffix(out, "exit 0\n") {
+		t.Errorf("the agent's check printed %q; want it passed through the service", out)
+	}
+	var rec map[string]any
+	data, err := os.ReadFile(filepath.Join(r.Dir, "agent-checks", "says-fixed.json"))
+	if err == nil {
+		err = json.Unmarshal(data, &rec)
+	}
+	if err != nil || rec["status"] != "PASS" || rec["delivery_evidence"] != false {
+		t.Errorf("the agent's record %s (%v); want PASS, never evidence", data, err)
+	}
+}

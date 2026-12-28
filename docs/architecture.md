@@ -293,7 +293,7 @@ Packages: `internal/agentcli` and `internal/accounts`. See [ADR-008](adr/ADR-008
 
 **The check service** (#258, [ADR-024](adr/ADR-024-project-runtime-for-checks.md)). An agent never starts a check, a task or a device operation itself; it asks the run:
 
-- **Where.** The driver, or the attach process, serves it on the run's control socket (`PRODCAPTAIN_CONTROL_SOCKET`), with the token of the step that is running.
+- **Where.** The driver, or the attach process, serves it on a socket of its own, apart from the run's control socket: `/tmp/prodcaptain-<uid>/<24hex>.check.sock`, mode 0600, named from the run folder's path, as Codex's permission profile allows one socket alone. An edit step's agent gets `PRODCAPTAIN_CHECK_SOCKET`, the run's ID in `PRODCAPTAIN_CHECK_RUN`, the step in `PRODCAPTAIN_CHECK_STEP`, and the token of the step that is running in `PRODCAPTAIN_CHECK_TOKEN`.
 - **What it accepts.** `prodcaptain check <id>`, `prodcaptain task <id>`, `prodcaptain exec -- <command>` and `prodcaptain device <ios|android> <operation>`, only from the edit step that is running, or from a certification check the run is running, each with its own token. A request from another step or run, or after the step ended, is refused and recorded. The IDs are the profile's checks and tasks.
 - **What it returns.** The command's output, as it comes, and its exit status. An agent's records go to the run's `agent-checks/`, and are never evidence.
 - **The same path for both providers,** in implementation, check repair and review fixes. The seatbelt never nests inside Codex's sandbox: the service runs the command outside it.
@@ -400,11 +400,11 @@ See [ADR-024](adr/ADR-024-project-runtime-for-checks.md) and [ADR-025](adr/ADR-0
 <!-- prodcaptain:later runtime-isolation -->
 From the proof on 2026-12-28 ([ADR-024](adr/ADR-024-project-runtime-for-checks.md#proof); the VM's full settings are in the [research note](research/2026-12-28-project-runtime-proof.md)):
 
-- **The worktree** is copied in, never mounted (`mounts: []`): before each command, the run sends the worktree's files, without `.git`, to the same path in the guest, and removes there what the worktree no longer has. What a command writes in the guest stays there; the run copies out only a check's artifacts.
+- **The worktree** is copied in, never mounted (`mounts: []`): before each command, the run sends the worktree's files, without `.git`, to the same path in the guest, and removes there what the worktree no longer has. What an agent's check, task or `exec` command writes in the guest stays there for the agent's next command. Before each certification run of a runtime check, before its setup tasks, the run first clears from the guest's copy every file and folder the worktree didn't send, so the setup tasks and the check run on the candidate tree alone. The run copies out only a check's artifacts.
 - **Two users in the guest.** The run uses Lima's own user, which has root. Checks, tasks, `exec` and the containers run as `runner`, with no `sudo`, on a rootless Docker Engine, so even a privileged container can't change the firewall or read the guest's root files.
 - **Network.** An nftables table in the guest, which only root can change, filters what `runner` and its containers send. The Mac (`192.168.5.2`), private and link-local addresses are always refused; the internet and DNS are allowed only with `network` on. With it off, DNS is refused for every guest user, as the guest's resolver runs as another user than `runner`. Traffic is refused with `reject`, never dropped, so a connection fails at once; a name lookup can still take a few seconds.
 - **Ports.** Lima's automatic port forwarding is off (one `ignore: true` rule for every port), so no guest port opens on the Mac unless the run forwards it.
-- **Versions.** Ubuntu 26.04 (Lima's `ubuntu-lts` image, pinned by its digest), Docker Engine 29.10.2, and Lima 2.3.2 at least, the only version the proof used.
+- **Versions.** Ubuntu 26.04 (Lima's `ubuntu-lts` image of 2026-12-12, the one the proof used, pinned by its digest), Docker Engine 29.10.2, which provisioning installs and checks at each start, and Lima 2.3.2 at least, the only version the proof used.
 - **Limits.** With `network` on, project code in the guest can send the worktree's files anywhere on the internet. A flaw in macOS Virtualization, Lima or the guest's kernel isn't covered.
 <!-- prodcaptain:end runtime-isolation -->
 
@@ -960,7 +960,7 @@ ProdCaptain itself runs no container. A project that configures a runtime has it
 | VS Code extension host | nothing directly: everything comes through `prodcaptain` commands and `watch` | the optional `prodcaptain.path` setting |
 | `prodcaptain <command> --json` | reads `~/.prodcaptain/**` and the worktree's git state; writes only through `internal/app` | `PRODCAPTAIN_HOME`, optional |
 | `prodcaptain watch --json` | reads the run folders and `config.json`; writes nothing | `PRODCAPTAIN_HOME`, optional |
-| Run driver | its run folder (holding the lock), the worktree (holding the claim), `quota.json`, the approvals (read) and the publish lock. It runs `git`, `gh`, `claude`, `codex` and `/usr/bin/sandbox-exec`; in a milestone run `/usr/bin/caffeinate` and `/usr/bin/pmset`; for a project with a runtime `limactl`; and for a mobile check `xcrun simctl`, the Android `emulator` and `adb`. It serves the check service on the control socket during edit steps and certification checks. | To agents it passes `CLAUDE_CONFIG_DIR` or `CODEX_HOME` per account, `PRODCAPTAIN_CONTROL_SOCKET`, `_RUN_ID`, `_STEP_ID`, `_ATTEMPT_ID` and `_TOKEN`, and `PRODCAPTAIN_EXECUTABLE` |
+| Run driver | its run folder (holding the lock), the worktree (holding the claim), `quota.json`, the approvals (read) and the publish lock. It runs `git`, `gh`, `claude`, `codex` and `/usr/bin/sandbox-exec`; in a milestone run `/usr/bin/caffeinate` and `/usr/bin/pmset`; for a project with a runtime `limactl`; and for a mobile check `xcrun simctl`, the Android `emulator` and `adb`. It serves the check service on its own socket, `/tmp/prodcaptain-<uid>/<24hex>.check.sock`, apart from the control socket, during edit steps and certification checks. | To agents it passes `CLAUDE_CONFIG_DIR` or `CODEX_HOME` per account, `PRODCAPTAIN_CONTROL_SOCKET`, `_RUN_ID`, `_STEP_ID`, `_ATTEMPT_ID` and `_TOKEN`, and `PRODCAPTAIN_EXECUTABLE`; to an edit step's agent, the check service's `PRODCAPTAIN_CHECK_SOCKET`, `_RUN`, `_STEP` and `_TOKEN` |
 | `/usr/bin/caffeinate -i -w <driver's process ID>` | nothing | started by a milestone run's driver; ends with it |
 | Attach process | the same as the driver, for one interactive step. It owns the control socket and the foreground terminal. | as the driver |
 | `prodcaptain internal ask-hook pre\|post <run-dir> <step>` | the step's record in `<run>/questions/`: `pre` reads it, and defers or answers the question tool; `post` adds the answers given in a terminal | started by Claude as a hook of the step |
@@ -995,6 +995,7 @@ prodcaptain/
 │   ├── install/            install-cli
 │   ├── steps/              built-in registry types only; versioned names
 │   ├── factory/            each of these registers its own built-ins: checks/ claim/ contract/ deliver/ design/ fetch/ form/ guard/ handoff/ inception/ intake/ milestone/ onboarding/ prompt/ publish/ review/; these register none: sandbox/ secretscan/ selection/ testaudit/; acceptance/ (Stage 7)
+│   ├── lima/               a project's runtime (ADR-024): its Lima VM, the worktree's copy in the guest, guest commands, the probe, runtime.json and its cleanup
 │   ├── profile/            profiles, user settings, merge and pins, format version and import
 │   ├── schema/             JSON Schema subset validator + per-schema rules
 │   ├── journeys/           journeys draft model, IDs, rendering, graph model

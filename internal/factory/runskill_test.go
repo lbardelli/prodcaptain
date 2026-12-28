@@ -55,6 +55,10 @@ func TestMain(m *testing.M) {
 		if fake := os.Getenv(fakeSandboxEnv); fake != "" {
 			checks.UseSandboxExec(fake)
 		}
+		// The run's check service binds its socket where a check's own
+		// sandbox allows it, and no pinned Codex runs its socket probe.
+		checks.UseSocketRoot(os.TempDir())
+		checks.UseCodexProbe(func(context.Context, string, string) error { return nil })
 		os.Exit(app.Main(os.Args[1:], os.Stdout, os.Stderr))
 	}
 	os.Exit(m.Run())

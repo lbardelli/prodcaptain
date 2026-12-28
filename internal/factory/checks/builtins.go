@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -15,6 +16,8 @@ import (
 
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/factory/secretscan"
+	"prodcaptain/internal/lima"
+	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
 )
@@ -34,6 +37,7 @@ func Register() {
 		steps.Register(RunName, Runner{}.Run)
 		steps.Register(RequireName, Runner{}.Require)
 		steps.Register(ConfirmName, Runner{}.Confirm)
+		runs.SetCheckService(Serve)
 	})
 }
 
@@ -92,9 +96,36 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 		// project's checks can't pass before its code exists (#198).
 		list = nil
 	}
+	rt, err := p.Runtime()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	tasks, err := p.Tasks()
+	if err != nil {
+		return steps.Result{}, err
+	}
+	// The checks the run's issue requires count as required (J3.5).
+	required, _, err := requiredSet(in.RunDir, list)
+	if err != nil {
+		return steps.Result{}, err
+	}
+	blocked := func(ref *lima.Refusal) steps.Result {
+		return steps.Result{Outcome: steps.Blocked(ref.Reason, ref.Next+"; then `prodcaptain resume "+in.RunID()+"`")}
+	}
+	var vm *lima.Session
+	tr := taskRunner{r: r, home: home, project: p, runDir: in.RunDir, worktree: in.ProjectRoot, vm: func() (*lima.Session, error) {
+		if vm == nil {
+			s, err := r.session(home, p, rt, in.RunDir, in.ProjectRoot)
+			if err != nil {
+				return nil, err
+			}
+			vm = s
+		}
+		return vm, nil
+	}}
 	specs := map[string]sandbox.Spec{}
 	for _, c := range list {
-		if c.NotApplicableReason != nil {
+		if c.NotApplicableReason != nil || c.Runtime {
 			continue
 		}
 		spec, err := r.specFor(ctx, home, p.ID, in.ProjectRoot, c, false)
@@ -128,13 +159,31 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 	}
 	for _, c := range list {
 		res := Result{ID: c.ID, Command: c.Command, Status: StatusNotApplicable, HeadSHA: head, TreeSHA: tree, ProfileSHA256: p.SHA256()}
-		line := Outcome{ID: c.ID, Required: c.Required}
+		line := Outcome{ID: c.ID, Required: required[c.ID]}
 		changed := false
 		if c.NotApplicableReason == nil {
 			outPath := filepath.Join(dir, c.ID+".out")
-			got, err := r.runOne(ctx, specs[c.ID], c, outPath)
+			got, err := r.certifyOne(ctx, tr, c, tasks, specs[c.ID], outPath)
+			if ref, ok := isRefusal(err); ok {
+				// A check that can't run is never a pass, nor its failure.
+				return blocked(ref), nil
+			}
 			if err != nil {
 				return steps.Result{}, err
+			}
+			if len(c.Artifacts) > 0 {
+				var s *lima.Session
+				if c.Runtime {
+					if s, err = tr.vm(); err != nil {
+						return steps.Result{}, err
+					}
+				}
+				if _, err := collectArtifacts(ctx, in.RunDir, dir, in.ProjectRoot, c, s, io.Discard); err != nil {
+					if ref, ok := isRefusal(err); ok {
+						return blocked(ref), nil
+					}
+					return steps.Result{}, err
+				}
 			}
 			res.Status, res.Exit, res.DurationMS, res.OutputTailPath = got.status, got.exit, got.duration, &outPath
 			line.Output, line.Next = outPath, got.next
@@ -156,7 +205,7 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 		if res.Status == StatusFail {
 			failedIDs = append(failedIDs, c.ID)
 			nexts = append(nexts, c.ID+": "+line.Next)
-			if c.Required {
+			if required[c.ID] {
 				failedRequired++
 			}
 		}
@@ -250,25 +299,44 @@ type Finding struct {
 	// as Certify finds it. Neither is part of checks.require's output.
 	Status   string `json:"-"`
 	Optional bool   `json:"-"`
+	// Log is the path of the check's output in the run folder, and
+	// Artifacts are the files it left as evidence, when its record on the
+	// tree names them (J3.9). Neither is part of checks.require's output.
+	Log       string     `json:"-"`
+	Artifacts []Artifact `json:"-"`
 }
 
 // Passed reports whether the check passed, or is NOT_APPLICABLE, on the tree.
 func (f Finding) Passed() bool { return f.State == statePass }
 
 // Line is the finding on one line: its ID, whether it is optional, and its
-// status when it passed, or else its state and why.
+// status when it passed, or else its state and why; then its log and its
+// artifacts, each by its path in the run folder, with an artifact's sha256.
 func (f Finding) Line() string {
 	text := "`" + f.ID + "`"
 	if f.Optional {
 		text += " (optional)"
 	}
-	if f.State == statePass {
-		return text + ": " + f.Status
+	switch {
+	case f.State == statePass:
+		text += ": " + f.Status
+	case f.Detail == "":
+		text += ": " + f.State
+	default:
+		text += ": " + f.State + " (" + f.Detail + ")"
 	}
-	if f.Detail == "" {
-		return text + ": " + f.State
+	if f.Log != "" {
+		text += "; log `" + f.Log + "`"
 	}
-	return text + ": " + f.State + " (" + f.Detail + ")"
+	for i, a := range f.Artifacts {
+		if i == 0 {
+			text += "; artifacts:"
+		} else {
+			text += ","
+		}
+		text += " `" + a.Path + "` (sha256 `" + a.SHA256 + "`)"
+	}
+	return text
 }
 
 // RequireOutput is checks.require's output.
@@ -283,7 +351,9 @@ type RequireOutput struct {
 // is now. A check with no record for that tree is missing, or stale when it
 // ran only on another tree or under another profile; a
 // missing, stale or failed check is never a pass, and fails the step, naming
-// each (P8). With no required check at all, it fails too.
+// each (P8). A check the run's issues require and the profile doesn't run
+// fails it too, named with its fix. With no required check at all, it fails
+// too.
 func (r Runner) Require(ctx context.Context, in steps.Input) (steps.Result, error) {
 	if in.RunDir == "" || in.ProjectRoot == "" {
 		return steps.Result{}, errors.New("checks.require needs a run and its worktree")
@@ -306,6 +376,22 @@ func (r Runner) Require(ctx context.Context, in steps.Input) (steps.Result, erro
 			ids = append(ids, c.ID)
 		}
 	}
+	// The checks the run's issue requires add to the profile's (J3.7). One
+	// the profile doesn't run, an ID that isn't valid among them, is a
+	// problem with its fix, as Certify and preflight name it.
+	var extra, unknown []string
+	if !docs {
+		if extra, err = IssueRequired(in.RunDir); err != nil {
+			return steps.Result{}, err
+		}
+		unknown = UnknownRequired(extra, list)
+	}
+	for _, id := range extra {
+		i := slices.IndexFunc(list, func(c profile.Check) bool { return c.ID == id })
+		if i >= 0 && list[i].NotApplicableReason == nil && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
 	for _, id := range strings.Split(in.With["checks"], ",") {
 		if id = strings.TrimSpace(id); id != "" && !slices.Contains(ids, id) {
 			if err := validID(id); err != nil {
@@ -314,7 +400,7 @@ func (r Runner) Require(ctx context.Context, in steps.Input) (steps.Result, erro
 			ids = append(ids, id)
 		}
 	}
-	if len(ids) == 0 {
+	if len(ids) == 0 && len(unknown) == 0 {
 		return steps.Result{Outcome: steps.Failed("no check is required, and a missing check is never a pass",
 			"add one with `prodcaptain profile add-check <id> --command=<command>`, or mark one required in "+p.Path+", then "+in.AbandonThenRerun())}, nil
 	}
@@ -323,11 +409,22 @@ func (r Runner) Require(ctx context.Context, in steps.Input) (steps.Result, erro
 		return steps.Result{}, err
 	}
 	found, problems := certify(in.RunDir, tree, ids, p.SHA256())
+	var fixes []string
+	if len(problems) > 0 {
+		fixes = append(fixes, "read each failed check's output in the run folder's "+CertDir+"/"+tree+"/ and fix its cause")
+	}
+	for _, bad := range unknown {
+		problems = append(problems, "the issue requires the check "+bad)
+	}
+	if len(unknown) > 0 {
+		fixes = append(fixes, "add each check the issue requires and the profile doesn't run to "+p.Path+
+			" with `prodcaptain profile add-check <id> --command=<command>`, or correct the issue's Required checks: line")
+	}
 	out := RequireOutput{TreeSHA: tree, Checks: found}
 	res := steps.Result{Outcome: steps.OK(), Output: out, Captures: map[string]string{"tree_sha": tree, "problems": strconv.Itoa(len(problems))}}
 	if len(problems) > 0 {
 		res.Outcome = steps.Failed("the required checks did not all pass on the candidate tree "+tree+": "+strings.Join(problems, "; "),
-			"read each failed check's output in the run folder's "+CertDir+"/"+tree+"/ and fix its cause; then "+in.AbandonThenRerun())
+			strings.Join(fixes, "; ")+"; then "+in.AbandonThenRerun())
 	}
 	return res, nil
 }
@@ -349,19 +446,27 @@ func (r Runner) Certify(runDir, tree string) ([]Finding, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	// The checks the run's issues require count as required (J3.8, J4.1).
+	set, extra, err := requiredSet(runDir, list)
+	if err != nil {
+		return nil, nil, err
+	}
 	found := []Finding{}
 	var problems []string
 	required := 0
 	for _, c := range list {
 		f := find(runDir, tree, c.ID, p.SHA256())
-		f.Optional = !c.Required
+		f.Optional = !set[c.ID]
 		found = append(found, f)
-		if c.Required {
+		if set[c.ID] {
 			required++
 			if f.State != statePass {
 				problems = append(problems, fmt.Sprintf("%s %s (%s)", c.ID, f.State, f.Detail))
 			}
 		}
+	}
+	for _, bad := range UnknownRequired(extra, list) {
+		problems = append(problems, "the issue requires the check "+bad)
 	}
 	scan := find(runDir, tree, secretscan.CheckID, p.SHA256())
 	found = append(found, scan)
@@ -416,6 +521,14 @@ func find(runDir, tree, id, profileSHA string) Finding {
 		f.State, f.Status = statePass, res.Status
 	default:
 		f.State, f.Detail = stateFailed, "its status is "+res.Status
+	}
+	if err == nil && res.TreeSHA == tree {
+		if res.OutputTailPath != nil {
+			if rel, relErr := filepath.Rel(runDir, *res.OutputTailPath); relErr == nil && filepath.IsLocal(rel) {
+				f.Log = filepath.ToSlash(rel)
+			}
+		}
+		f.Artifacts = readArtifacts(filepath.Join(runDir, CertDir, tree), id)
 	}
 	return f
 }

@@ -410,9 +410,10 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// A Claude implementer is told it may run `prodcaptain check <id>`, as its step's
-// check tool grants it, where the check sandbox applies. Codex's, and any
-// role where the sandbox doesn't apply, is told to run no checks. The prompt
+// A Claude or Codex implementer is told it may run `prodcaptain check <id>`,
+// as its step's check tool grants it, where the check sandbox applies: the
+// run's check service runs it outside the agent's own sandbox (ADR-024). Any
+// role where the sandbox doesn't apply is told to run no checks. The prompt
 // promises checks after the step only when the workflow says it runs them.
 func TestPromptComposeOffersTheCheckCommand(t *testing.T) {
 	const promise = "ProdCaptain runs every registered check after this"
@@ -426,7 +427,7 @@ func TestPromptComposeOffersTheCheckCommand(t *testing.T) {
 		usable          bool
 	}{
 		{"claude", "false", true}, {"claude", "true", true}, {"claude", "false", false},
-		{"codex", "false", true}, {"codex", "true", true},
+		{"codex", "false", true}, {"codex", "true", true}, {"codex", "false", false},
 	} {
 		t.Run(fmt.Sprintf("%s, checks after %s, sandbox usable %v", tc.provider, tc.after, tc.usable), func(t *testing.T) {
 			t.Setenv("PRODCAPTAIN_EXECUTABLE", exe)
@@ -438,7 +439,7 @@ func TestPromptComposeOffersTheCheckCommand(t *testing.T) {
 				t.Fatalf("prompt.compose = %+v, %v", res.Outcome, err)
 			}
 			text := res.Captures["prompt"]
-			offered := tc.provider == "claude" && tc.usable
+			offered := tc.usable
 			if strings.Contains(text, "`"+exe+" check <id>`") != offered || strings.Contains(text, "Run no checks") == offered ||
 				!strings.Contains(text, "The registered check IDs: go-test go-vet.") {
 				t.Errorf("the prompt offers `%s check <id>`: want %v, and otherwise to run no checks:\n%s", exe, offered, text)

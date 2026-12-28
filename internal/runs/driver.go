@@ -28,6 +28,7 @@ import (
 	"prodcaptain/internal/factory/claim"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/factory/selection"
+	"prodcaptain/internal/lima"
 	"prodcaptain/internal/profile"
 )
 
@@ -284,6 +285,16 @@ func execute(ctx context.Context, dir, seen string, out io.Writer, beforeLock fu
 	if at != nil {
 		opts.Until = at.park.Step
 	}
+	// The run's check service, served once the engine holds the run lock: an
+	// edit step with the check tool gets its access before its agent starts
+	// (ADR-024).
+	var service CheckService
+	opts.CheckService = func(ctx context.Context, path, cli string) (model.CheckAccess, error) {
+		if service == nil {
+			return model.CheckAccess{}, nil
+		}
+		return service.Access(ctx, path, cli)
+	}
 	if beforeLock != nil {
 		beforeLock()
 	}
@@ -321,6 +332,30 @@ func execute(ctx context.Context, dir, seen string, out io.Writer, beforeLock fu
 			fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
 		}
 	}()
+	// Whenever the driver exits, whether the run completed, failed, parked
+	// or was stopped, it stops what the run started in the project's VM
+	// (runtime.json), once the check service below has ended what it runs.
+	defer func() {
+		if err := lima.Cleanup(context.Background(), dir, out); err != nil {
+			fmt.Fprintf(out, "prodcaptain: warning: %v; run prodcaptain stop %s to stop it\n", err, run.ID)
+		}
+	}()
+	if newCheckService != nil {
+		svc, err := newCheckService(dir, run.Worktree, out, func(cli string) string {
+			path, _ := store.Executable(cli)
+			return path
+		})
+		if err != nil {
+			fmt.Fprintf(out, "prodcaptain: warning: the run's check service could not start, so its agents run no checks: %v\n", err)
+		} else {
+			service = svc
+			defer func() {
+				if err := svc.Close(); err != nil {
+					fmt.Fprintf(out, "prodcaptain: warning: %v\n", err)
+				}
+			}()
+		}
+	}
 	result := runner.ExecuteFromHandle(h, opts)
 	fmt.Fprintf(out, "prodcaptain: run %s ended: %s\n", run.ID, result)
 	if finishErr != nil {
@@ -535,6 +570,12 @@ func endOrphans(dir string) error {
 		return err
 	}
 	if err := endGroups(s.state.Groups); err != nil {
+		return fmt.Errorf("%w: %w", errOrphan, err)
+	}
+	// What a crashed driver left running in the project's VM, as the run's
+	// runtime.json records it, stops first; the run starts it again when a
+	// check needs it (J5.3).
+	if err := lima.Cleanup(context.Background(), dir, io.Discard); err != nil {
 		return fmt.Errorf("%w: %w", errOrphan, err)
 	}
 	return nil

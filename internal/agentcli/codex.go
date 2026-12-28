@@ -55,11 +55,19 @@ func (a *CodexAdapter) BuildArgsWithError(input *BuildArgsInput) ([]string, erro
 	resuming := sessionID != ""
 
 	if context.IsAutonomous() {
-		sandbox := "workspace-write"
-		if model.EffectiveAutonomousPermissionMode(input.PermissionMode) == model.PermissionModeYOLO {
-			sandbox = "danger-full-access"
+		yolo := model.EffectiveAutonomousPermissionMode(input.PermissionMode) == model.PermissionModeYOLO
+		switch {
+		case yolo:
+			args = append(args, "--sandbox", "danger-full-access")
+		case input.CheckSocket != "":
+			// The run's check service: the workspace's writes, and of the
+			// network only that socket (architecture, Agents, roles and
+			// accounts). No --sandbox flag, with which Codex ignores
+			// permission profiles.
+			args = append(args, CodexCheckServiceArgs(input.CheckSocket)...)
+		default:
+			args = append(args, "--sandbox", "workspace-write")
 		}
-		args = append(args, "--sandbox", sandbox)
 	}
 
 	if context.IsHeadless() {
@@ -94,6 +102,24 @@ func (a *CodexAdapter) BuildArgsWithError(input *BuildArgsInput) ([]string, erro
 	}
 	args = append(args, input.Prompt)
 	return args, nil
+}
+
+// CodexEditProfile is the name of the Codex permission profile an edit step
+// with the run's check service runs under. ProdCaptain passes it with -c and
+// never writes it to a Codex config file.
+const CodexEditProfile = "prodcaptain-edit"
+
+// CodexCheckServiceArgs are the arguments that give a Codex session the
+// workspace's writes and, of the network, the Unix socket socket alone: the
+// permission profile allows it, and the experimental network_proxy refuses
+// every other socket, the internet and the Mac's own ports, which the same
+// profile without it opens (research note, Codex and the socket). socket
+// is the resolved path, as /private/tmp/…, not /tmp/….
+func CodexCheckServiceArgs(socket string) []string {
+	return []string{"--enable", "network_proxy",
+		"-c", "permissions." + CodexEditProfile + `={extends=":workspace",network={enabled=true,mode="limited",unix_sockets={` + tomlString(socket) + `="allow"},domains={}}}`,
+		"-c", "default_permissions=" + tomlString(CodexEditProfile),
+		"-c", `approval_policy="never"`}
 }
 
 // codexReadOnlyArgs builds a read-only role's arguments (architecture,
