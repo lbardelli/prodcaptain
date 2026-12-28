@@ -3,6 +3,7 @@ package contract
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/gitx/gittest"
+	journeydraft "prodcaptain/internal/journeys"
 	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
 )
@@ -488,6 +490,112 @@ func TestManifest(t *testing.T) {
 		"contract-doc-update edited README.md outside context.docs", "revert README.md")
 	if res := x.run(t, ManifestName, "base_git_sha", base, "brief", "docs/plans/f.brief.md", "prior_outputs", "docs/x.md, README.md"); res.Outcome.Status != steps.StatusOK {
 		t.Errorf("a prior output: %+v; want ok", res)
+	}
+}
+
+// #248: a journeys document the journey builder wrote, changed by the
+// contract-doc update in the builder's layout, gets journeys.json written
+// from it, and its flowcharts drawn again, before the manifest lists it: the
+// document is then exactly what journeys.json renders to, and a resume does
+// the same again. A change outside the layout is refused with the two ways
+// back in step, and each clears the refusal. An edit to journeys.json alone
+// is still refused, and a hand-written document, with no journeys.json, is
+// left as it is.
+func TestManifestKeepsJourneysJSONInStep(t *testing.T) {
+	t.Parallel()
+	const companion = "docs/journeys.json"
+	x := setup(t, false)
+	d := journeydraft.New()
+	for _, f := range []struct {
+		slot journeydraft.Slot
+		text string
+	}{{journeydraft.Slot{Kind: journeydraft.KindPersonas}, "Operator: runs it"}, {journeydraft.Slot{Kind: journeydraft.KindGoals, Persona: "P1"}, "Ship"},
+		{journeydraft.Slot{Kind: journeydraft.KindSteps, Journey: "J1"}, "Build\nTag"}} {
+		if err := d.Fill(f.slot, f.text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	x.write(t, journeys, d.Markdown())
+	x.write(t, companion, string(d.JSON()))
+	gittest.Git(t, x.worktree, "add", "docs")
+	gittest.Git(t, x.worktree, "commit", "-q", "-m", "journeys")
+	base := strings.TrimSpace(gittest.Git(t, x.worktree, "rev-parse", "HEAD"))
+	x.write(t, "docs/plans/f.brief.md", "brief\n")
+	manifest := func() steps.Result {
+		t.Helper()
+		return x.run(t, ManifestName, "base_git_sha", base, "brief", "docs/plans/f.brief.md")
+	}
+	read := func(p string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(x.worktree, filepath.FromSlash(p)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	inStep := func(what, step string) {
+		t.Helper()
+		draft, err := journeydraft.Read([]byte(read(companion)))
+		if err != nil {
+			t.Fatalf("%s: journeys.json doesn't read: %v", what, err)
+		}
+		if doc := read(journeys); doc != draft.Markdown() || !strings.Contains(doc, step) {
+			t.Errorf("%s: the document is not journeys.json's rendering with %q:\n%s", what, step, doc)
+		}
+	}
+
+	x.write(t, journeys, strings.Replace(d.Markdown(), "| J1.2 | Tag |", "| J1.2 | Tag the release |", 1))
+	if res := manifest(); res.Outcome.Status != steps.StatusOK || res.Captures["changed"] != "1" {
+		t.Fatalf("contract.manifest after a change in the layout: %+v; want ok, the journeys changed", res)
+	}
+	inStep("a change in the layout", `J1_2["J1.2 Tag the release"]`)
+	var m Manifest
+	if err := json.Unmarshal([]byte(read("docs/plans/f.contracts.json")), &m); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(m.Docs, func(e ManifestDoc) bool { return e.Path == journeys && e.Changed && e.SHA256 == x.sha(t, journeys) }) {
+		t.Errorf("the manifest %+v doesn't list the journeys at the sha256 drawn again", m.Docs)
+	}
+	before := read(companion)
+	if res := manifest(); res.Outcome.Status != steps.StatusOK || read(companion) != before {
+		t.Errorf("again: %+v; want ok, with journeys.json the same", res)
+	}
+
+	// Outside the layout: refused, saying how to get back in step.
+	x.write(t, journeys, strings.Replace(read(journeys), "**Decisions:**", "Tagging needs CI.\n\n**Decisions:**", 1))
+	says(t, "outside the layout", manifest(), steps.StatusFailed, "docs/journeys.md changed outside the layout the journey builder writes", `"Tagging needs CI."`,
+		"keep the change to docs/journeys.md in that layout", "remove docs/journeys.json", "prodcaptain resume run-1")
+	// Back in the layout, it goes on.
+	x.write(t, journeys, strings.Replace(read(journeys), "Tagging needs CI.\n\n", "", 1))
+	if res := manifest(); res.Outcome.Status != steps.StatusOK {
+		t.Errorf("back in the layout: %+v; want ok", res)
+	}
+	// Or journeys.json removed: the document stays as written, for the next
+	// journey builder to convert.
+	outside := strings.Replace(read(journeys), "**Decisions:**", "Tagging needs CI.\n\n**Decisions:**", 1)
+	x.write(t, journeys, outside)
+	if err := os.Remove(filepath.Join(x.worktree, "docs", "journeys.json")); err != nil {
+		t.Fatal(err)
+	}
+	if res := manifest(); res.Outcome.Status != steps.StatusOK || read(journeys) != outside {
+		t.Errorf("journeys.json removed: %+v; want ok, with the document as written", res)
+	}
+
+	// journeys.json edited, with the document as it was: refused.
+	gittest.Git(t, x.worktree, "checkout", "-q", "--", "docs")
+	x.write(t, companion, strings.Replace(read(companion), `"Tag"`, `"Tag it"`, 1))
+	says(t, "journeys.json edited", manifest(), steps.StatusFailed, "contract-doc-update edited docs/journeys.json", "revert docs/journeys.json")
+
+	// A hand-written document, with no journeys.json: left as it is.
+	y := setup(t, false)
+	yBase := strings.TrimSpace(gittest.Git(t, y.worktree, "rev-parse", "HEAD"))
+	y.write(t, journeys, "# Journeys\n\nOperators export the summary.\n")
+	y.write(t, "docs/plans/f.brief.md", "brief\n")
+	if res := y.run(t, ManifestName, "base_git_sha", yBase, "brief", "docs/plans/f.brief.md"); res.Outcome.Status != steps.StatusOK {
+		t.Fatalf("a hand-written document: %+v; want ok", res)
+	}
+	if _, err := os.Stat(filepath.Join(y.worktree, "docs", "journeys.json")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a hand-written document got a journeys.json (%v); want none", err)
 	}
 }
 

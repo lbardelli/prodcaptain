@@ -45,6 +45,10 @@ const TurnBudgetExhausted = "journey_turn_budget_exhausted"
 // JSONFile is the name of the draft written beside the journeys document.
 const JSONFile = "journeys.json"
 
+// JSONBeside is the path of journeys.json beside the journeys document at
+// the worktree path doc.
+func JSONBeside(doc string) string { return path.Join(path.Dir(doc), JSONFile) }
+
 // Slug is the journeys' name in the contract manifest,
 // <plans_dir>/journeys.contracts.json.
 const Slug = "journeys"
@@ -148,7 +152,7 @@ func (b *builder) doc() (doc, draft string, o *steps.Outcome) {
 			"add {\"role\": \"user_journey\", \"path\": \"docs/journeys.md\"} to the profile's context.docs, then "+b.in.AbandonThenRerun())
 		return "", "", &f
 	}
-	return d.Path, path.Join(path.Dir(d.Path), JSONFile), nil
+	return d.Path, JSONBeside(d.Path), nil
 }
 
 func (b *builder) abs(p string) string { return filepath.Join(b.in.ProjectRoot, filepath.FromSlash(p)) }

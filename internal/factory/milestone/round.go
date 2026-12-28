@@ -19,6 +19,7 @@ import (
 	"prodcaptain/internal/factory/deliver"
 	"prodcaptain/internal/factory/handoff"
 	"prodcaptain/internal/gitx"
+	"prodcaptain/internal/journeys"
 	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
 )
@@ -362,6 +363,14 @@ func (m *milestoneRun) roundSave(_ context.Context) (steps.Result, error) {
 	carry := []string{}
 	for _, d := range r.Docs {
 		carry = append(carry, d.Path)
+		// contract.manifest writes journeys.json from a changed journeys
+		// document the builder wrote (#248): the branch takes it too.
+		if d.Role == "user_journey" {
+			j := journeys.JSONBeside(d.Path)
+			if _, err := os.Stat(filepath.Join(m.in.ProjectRoot, filepath.FromSlash(j))); err == nil {
+				carry = append(carry, j)
+			}
+		}
 	}
 	if len(carry) > 0 {
 		carry = append(carry, r.Manifest)

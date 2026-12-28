@@ -351,6 +351,19 @@ func TestRoundSaveAndMerge(t *testing.T) {
 	}
 }
 
+// #248: the round's branch takes the journeys.json that contract.manifest
+// wrote beside the changed journeys document, so the two stay in step on the
+// base branch.
+func TestRoundSaveCarriesJourneysJSON(t *testing.T) {
+	f := newRound(t)
+	write(t, filepath.Join(f.worktree, "docs", "journeys.json"), "{}\n")
+	manifest := f.approvedRound(t, map[string]string{"docs/journeys.md": roundJourneys, roundADR: adrTemplate})
+	res, err := f.call(t, context.Background(), RoundSaveName, nil)
+	if want := roundADR + ",docs/journeys.md,docs/journeys.json," + manifest; err != nil || res.Captures["carry"] != want {
+		t.Errorf("round_save carry = %q, %v; want %q", res.Captures["carry"], err, want)
+	}
+}
+
 // TestRoundMergeRefused: the round's pull request is not merged when the
 // merge would leave a document other than approved, as when the base branch
 // changed it since, or when GitHub refuses: the step fails with its next
