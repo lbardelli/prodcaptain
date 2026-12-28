@@ -64,8 +64,9 @@ func Attach(dir string, out io.Writer) (Info, error) {
 		return info, err
 	}
 	// A resume that stopped half-way is finished first: it may have moved
-	// the run off its interactive step.
-	if info, err = finishFirst(info); err != nil {
+	// the run off its interactive step. A run whose snapshot this binary can't
+	// run is refused before that.
+	if info, err = startResume(info); err != nil {
 		return info, err
 	}
 	if err := attachable(info); err != nil {

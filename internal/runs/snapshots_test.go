@@ -1,60 +1,25 @@
 package runs_test
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"prodcaptain/internal/app"
-	"prodcaptain/internal/engine/loader"
-	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/engine/workflowcatalog"
-	"prodcaptain/internal/steps"
+	"prodcaptain/internal/runs"
 )
 
 // snapshotsDir holds the workflow tree of every shipped release, from v1.0.0
 // (ADR-003): a run started by that release resumes from its own snapshot.
 const snapshotsDir = "../../testdata/snapshots"
 
-// prevalidate checks the workflow at path, and each sub-workflow it runs, as
-// a run loads them from its snapshot (loader.LoadWorkflow), and checks that
-// every built-in they name is in the current registry. It returns each
-// problem found.
-func prevalidate(path string, sub bool, seen map[string]bool) []error {
-	if seen[path] {
-		return nil
-	}
-	seen[path] = true
-	w, err := loader.LoadWorkflow(path, loader.Options{IsSubWorkflow: sub})
-	if err != nil {
-		return []error{fmt.Errorf("%s: %w", filepath.Base(path), err)}
-	}
-	var errs []error
-	var walk func([]model.Step)
-	walk = func(list []model.Step) {
-		for i := range list {
-			s := &list[i]
-			if s.Builtin != "" {
-				if _, ok := steps.Lookup(s.Builtin); !ok {
-					errs = append(errs, fmt.Errorf("%s: step %s: unknown builtin %s", filepath.Base(path), s.ID, s.Builtin))
-				}
-			}
-			if s.Workflow != "" {
-				errs = append(errs, prevalidate(loader.ResolveRelativeWorkflowPath(path, s.Workflow), true, seen)...)
-			}
-			walk(s.Steps)
-		}
-	}
-	walk(w.Steps)
-	return errs
-}
-
 // TestSupportedSnapshotsPrevalidate (P14): every supported snapshot's
-// workflows prevalidate against the current registry, so a run any supported
-// release started still resumes with this binary. A built-in renamed or
-// removed while a supported snapshot uses it fails here.
+// workflows prevalidate (runs.Prevalidate, the check every resume makes)
+// against the current registry, so a run any supported release started still
+// resumes with this binary. A built-in renamed or removed while a supported
+// snapshot uses it fails here.
 func TestSupportedSnapshotsPrevalidate(t *testing.T) {
 	app.RegisterBuiltins()
 	versions, err := os.ReadDir(snapshotsDir)
@@ -78,7 +43,7 @@ func TestSupportedSnapshotsPrevalidate(t *testing.T) {
 				continue
 			}
 			checked++
-			for _, err := range prevalidate(filepath.Join(dir, f.Name()), false, map[string]bool{}) {
+			for _, err := range runs.Prevalidate(filepath.Join(dir, f.Name())) {
 				t.Errorf("snapshot %s no longer prevalidates: %v", v.Name(), err)
 			}
 		}
@@ -111,7 +76,7 @@ func TestSnapshotPrevalidationFindsProblems(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tc.flow), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			errs := prevalidate(path, false, map[string]bool{})
+			errs := runs.Prevalidate(path)
 			if len(errs) != 1 || !strings.Contains(errs[0].Error(), tc.want) {
 				t.Fatalf("prevalidate: got %v, want one problem naming %q", errs, tc.want)
 			}
