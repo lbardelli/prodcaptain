@@ -9,10 +9,12 @@ import (
 	"slices"
 	"strings"
 
+	"prodcaptain/internal/devices"
 	"prodcaptain/internal/engine/model"
 	"prodcaptain/internal/factory/checks"
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/lima"
+	"prodcaptain/internal/profile"
 )
 
 // check runs `prodcaptain check <id>`, which an implementing agent may call
@@ -82,6 +84,18 @@ func (a *app) execCommand(args []string) (any, error) {
 		return nil, errf(KindInvalidInput, "usage: prodcaptain exec [--json] -- <command>")
 	}
 	return a.askService(checks.KindExec, "", args[i+1:])
+}
+
+// device runs `prodcaptain device <ios|android> <operation> [<arg>...]`
+// (ADR-025): an operation on the test device the run assigned, which the
+// run's check service runs, for the edit step's agent or for a mobile check
+// the run runs. Every other device is refused.
+func (a *app) device(args []string) (any, error) {
+	args = slices.DeleteFunc(slices.Clone(args), func(s string) bool { return s == "--json" })
+	if len(args) < 2 || (args[0] != profile.PlatformIOS && args[0] != profile.PlatformAndroid) {
+		return nil, errf(KindInvalidInput, "usage: %s", devices.Usage)
+	}
+	return a.askService(checks.KindDevice, args[0], args[1:])
 }
 
 // serviceResult is what check, task and exec report from the run's check

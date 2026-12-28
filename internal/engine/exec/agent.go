@@ -893,7 +893,8 @@ func buildStepInvocationAsking(
 			input.CheckSocket = asking.checks.Socket
 			input.RunnerCommands = append(input.RunnerCommands,
 				agentcli.RunnerCommand{Kind: agentcli.RunnerCommandTask, Executable: executable},
-				agentcli.RunnerCommand{Kind: agentcli.RunnerCommandExec, Executable: executable})
+				agentcli.RunnerCommand{Kind: agentcli.RunnerCommandExec, Executable: executable},
+				agentcli.RunnerCommand{Kind: agentcli.RunnerCommandDevice, Executable: executable})
 		}
 	}
 	// An edit role writes a handoff, which its prompt tells it to check with

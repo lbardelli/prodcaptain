@@ -3,6 +3,7 @@ package profile
 import (
 	"bytes"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -56,6 +57,35 @@ func TestRuntimeTasksAndRuntimeChecks(t *testing.T) {
 	}
 	if _, err := AddTask(home, p, Task{ID: "DB-Reset", Command: "other", TimeoutS: 1}); err == nil || !strings.Contains(err.Error(), "other values") {
 		t.Errorf("another task with the ID: %v; want a refusal", err)
+	}
+	// A service's ports, which a mobile check reaches on the Mac: only a
+	// service has them, each a port once; the fix its refusal names adds it.
+	backend := Task{ID: "backend", Command: "supabase start", TimeoutS: 300, Runtime: true, Ports: []int{54321}}
+	for _, bad := range []Task{backend, {ID: "b", Command: "c", TimeoutS: 1, Runtime: true, Service: true, Ports: []int{70000}},
+		{ID: "b", Command: "c", TimeoutS: 1, Runtime: true, Service: true, Ports: []int{8081, 8081}}} {
+		if _, err := AddTask(home, p, bad); err == nil {
+			t.Errorf("the task %+v: want a refusal", bad)
+		}
+	}
+	if err := ValidateTask(backend); err == nil || !strings.Contains(err.Error(), "add --service --runtime") {
+		t.Errorf("ports on a task that is not a service: %v; want a refusal naming --service", err)
+	}
+	unchanged("an invalid task's ports")
+	backend.Service = true
+	if added, err := AddTask(home, p, backend); err != nil || !added {
+		t.Fatalf("the backend service with its port: %t, %v; want it added", added, err)
+	}
+	if added, err := AddTask(home, p, backend); err != nil || added {
+		t.Errorf("the same service again = %t, %v; want nothing changed", added, err)
+	}
+	if tasks, _ := p.Tasks(); len(tasks) != 2 || !slices.Equal(tasks[1].Ports, []int{54321}) {
+		t.Errorf("the tasks as read back = %+v; want the backend's port", tasks)
+	}
+	edited := t.TempDir()
+	writeProfile(t, edited, "q", `{"version": 1, "id": "q", "worktree": "/tmp/q", "lifecycle": "active", "context": {"docs": []}, "runtime": {"kind": "lima"},
+  "tasks": [{"id": "db", "command": "c", "timeout_s": 1, "runtime": true, "ports": [5432]}]}`)
+	if _, err := Load(edited, "q"); err == nil || !strings.Contains(err.Error(), "ports") {
+		t.Errorf("a profile edited to give ports to a task that is not a service: %v; want it invalid", err)
 	}
 
 	if _, err := AddChecks(home, p, []Check{{ID: "sql", Command: "make test-db", Required: true, TimeoutS: 60, Runtime: true, Setup: []string{"seed"}}}); err == nil || !strings.Contains(err.Error(), "must name one of the profile's tasks") {

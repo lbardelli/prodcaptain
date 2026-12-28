@@ -154,6 +154,11 @@ const (
 	// check service runs in the project's VM (ADR-024): its grant covers the
 	// command followed by its arguments. Headless sessions get it too.
 	RunnerCommandExec
+	// RunnerCommandDevice is `prodcaptain device <ios|android> <operation>`,
+	// an operation on the run's test device, which the run's check service
+	// runs (ADR-025): its grant covers the command followed by its
+	// arguments. Headless sessions get it too.
+	RunnerCommandDevice
 )
 
 // RunnerCommand describes one exact runner executable invocation.
@@ -176,6 +181,8 @@ func (c RunnerCommand) Args() []string {
 		return []string{"task"}
 	case RunnerCommandExec:
 		return []string{"exec"}
+	case RunnerCommandDevice:
+		return []string{"device"}
 	default:
 		return nil
 	}

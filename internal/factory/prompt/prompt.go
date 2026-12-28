@@ -260,6 +260,14 @@ func compose(ctx context.Context, in steps.Input) (steps.Result, error) {
 		if rt != nil {
 			b.execCommand = runnerCommand(agentcli.RunnerCommandExec)
 		}
+		// The test devices of the profile's mobile checks (ADR-025).
+		list, err := prof.Checks()
+		if err != nil {
+			return steps.Result{}, err
+		}
+		if b.platforms = profile.MobilePlatforms(list); len(b.platforms) > 0 {
+			b.deviceCommand = runnerCommand(agentcli.RunnerCommandDevice)
+		}
 	}
 	if kind == "handoff" {
 		// The agent is shown the schema itself: schemas/ is a folder of
@@ -741,6 +749,10 @@ type block struct {
 	tasks       []string
 	taskCommand string
 	execCommand string
+	// platforms are the test devices of the profile's mobile checks, and
+	// deviceCommand the command the agent operates one with.
+	platforms     []string
+	deviceCommand string
 	// handoffSchema is what the block says of the handoff schema, when the
 	// output is a handoff; handoffCheck, the command an edit role checks its
 	// handoff with; retry, what was wrong with the handoff this agent step's
@@ -867,7 +879,15 @@ func (b block) String() string {
 			p("  without git metadata, and the services the run started; and of the")
 			p("  network only what the project's runtime allows.")
 		}
-		if b.taskCommand != "" || b.execCommand != "" {
+		if b.deviceCommand != "" {
+			p("- To install, launch, drive or look at the app on the run's test device,")
+			p("  run `%s <%s> <operation> [<arg>...]` from the worktree: install <app>,", b.deviceCommand, strings.Join(b.platforms, "|"))
+			p("  launch <app-id>, open-url <url>, tap <x> <y>, swipe <x1> <y1> <x2> <y2>,")
+			p("  type <text>, ui, screenshot <path>, logs, reset <app-id>, info, and for")
+			p("  android reverse <port>. Paths are in the worktree. It reaches only the")
+			p("  device the run assigned; never run xcrun simctl, idb, emulator or adb.")
+		}
+		if b.taskCommand != "" || b.execCommand != "" || b.deviceCommand != "" {
 			p("  The run's check service runs these too, only during this step: read the")
 			p("  output and the exit status, fix the cause and run them again.")
 		}

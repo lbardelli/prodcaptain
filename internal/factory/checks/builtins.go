@@ -163,7 +163,26 @@ func (r Runner) Run(ctx context.Context, in steps.Input) (steps.Result, error) {
 		changed := false
 		if c.NotApplicableReason == nil {
 			outPath := filepath.Join(dir, c.ID+".out")
-			got, err := r.certifyOne(ctx, tr, c, tasks, specs[c.ID], outPath)
+			spec := specs[c.ID]
+			end := func() {}
+			if len(c.Devices) > 0 {
+				// A mobile check reaches the run's devices through its
+				// check service, with a grant of its own (ADR-025).
+				svc := serviceFor(in.RunDir)
+				if svc == nil {
+					return blocked(&lima.Refusal{Reason: "the mobile check " + c.ID + " can't run: the run's check service, which runs its device operations, is not running",
+						Next: "read the driver's log for why the check service could not start"}), nil
+				}
+				env, stop, err := svc.checkGrant(c)
+				if err != nil {
+					return steps.Result{}, err
+				}
+				end = stop
+				spec.Sockets, spec.Env = slices.Clone(spec.Sockets), slices.Clone(spec.Env)
+				mobileSpec(&spec, svc.socket, env)
+			}
+			got, err := r.certifyOne(ctx, tr, c, tasks, spec, outPath)
+			end()
 			if ref, ok := isRefusal(err); ok {
 				// A check that can't run is never a pass, nor its failure.
 				return blocked(ref), nil

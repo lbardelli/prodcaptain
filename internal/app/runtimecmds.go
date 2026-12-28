@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	addTaskUsage = "prodcaptain profile add-task <id> [<profile>] --command=<command> [--timeout=<seconds>] [--runtime] [--service] [--json]"
+	addTaskUsage = "prodcaptain profile add-task <id> [<profile>] --command=<command> [--timeout=<seconds>] [--runtime] [--service] [--ports=<port,...>] [--json]"
 	runtimeUsage = "prodcaptain profile runtime lima|none [<profile>] [--network] [--cpus=<n>] [--memory=<GiB>] [--disk=<GiB>] [--json]"
 )
 
@@ -100,6 +100,15 @@ func (a *app) profileAddTask(args []string) (any, error) {
 		}
 		switch {
 		case s == "--json":
+		case strings.HasPrefix(s, "--ports="):
+			t.Ports = nil
+			for _, v := range strings.Split(strings.TrimPrefix(s, "--ports="), ",") {
+				n, err := strconv.Atoi(strings.TrimSpace(v))
+				if err != nil {
+					return nil, errf(KindInvalidInput, "--ports takes the service's ports in the VM, separated by commas, not %q\nusage: %s", v, addTaskUsage)
+				}
+				t.Ports = append(t.Ports, n)
+			}
 		case strings.HasPrefix(s, "--command="):
 			t.Command, hasCommand = strings.TrimPrefix(s, "--command="), true
 		case s == "--command" && i+1 < len(args):

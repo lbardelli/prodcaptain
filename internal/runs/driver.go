@@ -17,6 +17,7 @@ import (
 
 	"prodcaptain/internal/accounts"
 	"prodcaptain/internal/agentcli"
+	"prodcaptain/internal/devices"
 	"prodcaptain/internal/engine/config"
 	engine "prodcaptain/internal/engine/exec"
 	"prodcaptain/internal/engine/interactive"
@@ -339,6 +340,10 @@ func execute(ctx context.Context, dir, seen string, out io.Writer, beforeLock fu
 		if err := lima.Cleanup(context.Background(), dir, out); err != nil {
 			fmt.Fprintf(out, "prodcaptain: warning: %v; run prodcaptain stop %s to stop it\n", err, run.ID)
 		}
+		// And the test devices it booted (devices.json, ADR-025).
+		if err := devices.Cleanup(context.Background(), dir, out); err != nil {
+			fmt.Fprintf(out, "prodcaptain: warning: %v; run prodcaptain stop %s to stop it\n", err, run.ID)
+		}
 	}()
 	if newCheckService != nil {
 		svc, err := newCheckService(dir, run.Worktree, out, func(cli string) string {
@@ -576,6 +581,9 @@ func endOrphans(dir string) error {
 	// runtime.json records it, stops first; the run starts it again when a
 	// check needs it (J5.3).
 	if err := lima.Cleanup(context.Background(), dir, io.Discard); err != nil {
+		return fmt.Errorf("%w: %w", errOrphan, err)
+	}
+	if err := devices.Cleanup(context.Background(), dir, io.Discard); err != nil {
 		return fmt.Errorf("%w: %w", errOrphan, err)
 	}
 	return nil
