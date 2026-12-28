@@ -80,6 +80,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   // Home stops showing the newer-release warning Go names by key, until its words change (SEC-2).
   { id: 'dismiss-newer-release', parts: [lit('dismiss'), lit('newer-release'), word('key')] },
   { id: 'config-set', parts: [lit('config'), lit('set'), word('key'), { kind: 'rest', name: 'value' }] },
+  // One role field or budget of the project Settings names, over the settings; an empty value removes it (issue 272).
+  { id: 'profile-set', parts: [lit('profile'), lit('set'), word('key'), { kind: 'value', flag: '--profile', name: 'profile' }, { kind: 'rest', name: 'value' }] },
 ];
 
 /** A request the table accepted: its entry and the values it was given. */

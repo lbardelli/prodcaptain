@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -719,10 +720,146 @@ func TestSetSettings(t *testing.T) {
 		t.Errorf("after removing three settings (%v) (-want +got):\n%s", err, cmp.Diff(want, got))
 	}
 
-	for key, value := range map[string]string{"roles.reviewer": "codex", "budget.research": "1", "budgets.research": "many"} {
+	for key, value := range map[string]string{"roles.reviewer": "codex", "budget.research": "1", "budgets.research": "many", "roles.reviewer.effort": "huge"} {
 		if err := Set(home, key, value); err == nil {
 			t.Errorf("set %s to %s: accepted", key, value)
 		}
+	}
+}
+
+// #272: SetProject sets or removes one role field or budget of a profile,
+// checked as a setting is and against the settings it merges with; a refusal
+// leaves the file byte for byte, and a write keeps every other key and the
+// file's permissions. Explain then says what the next run pins and where
+// each value comes from, as Resolve pins it.
+func TestSetProject(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	for _, kv := range [][2]string{
+		{"models.codex.gpt-x.efforts", "medium,high"},
+		{"roles.reviewer.model", "gpt-x"},
+		{"roles.reviewer.effort", "medium"},
+		{"budgets.research", "4"},
+	} {
+		if err := Set(home, kv[0], kv[1]); err != nil {
+			t.Fatalf("set %s %s: %v", kv[0], kv[1], err)
+		}
+	}
+	const doc = `{"version": 1, "id": "sample", "worktree": "/w", "lifecycle": "inception", "context": {"docs": [{"role": "brief", "path": "docs/brief.md"}]},
+		"checks": [{"id": "test", "command": "make test && echo <ok>", "required": true, "timeout_s": 60, "not_applicable_reason": null}],
+		"roles": {"drafter": {"cli": "codex", "model": null}}, "doc_triage_max_items": 20}`
+	writeProfile(t, home, "sample", doc)
+	path := filepath.Join(projectsDir(home), "sample.json")
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Load(home, "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := LoadSettings(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// nextRun is what the project's next run pins, as run resolves it, and
+	// Explain's account of it.
+	nextRun := func() (Pins, map[string]string) {
+		t.Helper()
+		p, err := Load(home, "sample")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resolved, err := Resolve(Layer{}, p.Layer, settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		explained, sources, err := Explain(p.Layer, settings)
+		if err != nil || !cmp.Equal(explained, resolved) {
+			t.Errorf("Explain gives %v (-Resolve +Explain):\n%s", err, cmp.Diff(resolved, explained))
+		}
+		return NewPins(resolved, p.Doc), sources
+	}
+
+	for _, c := range []struct{ key, value, why string }{
+		{"roles.reviewer.cli", "claude", "gpt-x is a codex model"},
+		{"roles.reviewer.effort", "xhigh", "supports medium, high, not xhigh"},
+		{"roles.reviewer.effort", "huge", `"huge" is not an effort`},
+		{"roles.nobody.cli", "claude", "unknown setting"},
+		{"roles.reviewer.colour", "red", "unknown setting"},
+		{"budgets.research", "6", "$.budgets.research"},
+		{"budgets.research", "many", "takes a whole number"},
+		{"models.codex.gpt-y.label", "Y", "model lists are not changed here"},
+	} {
+		err := SetProject(home, p, c.key, c.value)
+		if err == nil || !strings.Contains(err.Error(), c.why) {
+			t.Errorf("set %s to %s: %v; want a refusal that says %q", c.key, c.value, err, c.why)
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != doc {
+			t.Errorf("after the refused %s = %s, the profile is %q (%v); want it unchanged", c.key, c.value, data, err)
+		}
+	}
+
+	for _, kv := range [][2]string{{"roles.reviewer.effort", "high"}, {"budgets.research", "5"}, {"roles.drafter.cli", ""}} {
+		if err := SetProject(home, p, kv[0], kv[1]); err != nil {
+			t.Fatalf("set %s to %q: %v", kv[0], kv[1], err)
+		}
+	}
+	if p.Roles["reviewer"].Effort != "high" || p.Budgets["research"] != 5 {
+		t.Errorf("SetProject left p at %+v; want it read again", p.Layer)
+	}
+	pins, sources := nextRun()
+	if pin := pins.Roles["reviewer"]; pin.Provider != "codex" || pin.Model != "gpt-x" || pin.Effort != "high" || pins.Budgets["research"] != 5 {
+		t.Errorf("the next run pins reviewer %+v and research %d; want codex, gpt-x from the settings, high and 5 from the project", pin, pins.Budgets["research"])
+	}
+	for key, want := range map[string]string{"roles.reviewer.effort": FromProject, "budgets.research": FromProject, "roles.reviewer.model": FromSettings,
+		"roles.reviewer.cli": FromDefault, "roles.drafter.cli": FromDefault, "budgets.remediation": FromDefault} {
+		if sources[key] != want {
+			t.Errorf("%s comes from %q; want %q", key, sources[key], want)
+		}
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o640 {
+		t.Errorf("the profile's permissions are %v; want 0640, as they were", info.Mode().Perm())
+	}
+	var before, after map[string]any
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if json.Unmarshal([]byte(doc), &before) != nil || json.Unmarshal(data, &after) != nil {
+		t.Fatalf("the profile is not JSON: %s", data)
+	}
+	before["roles"] = map[string]any{"drafter": map[string]any{"model": nil}, "reviewer": map[string]any{"effort": "high"}}
+	before["budgets"] = map[string]any{"research": 5.0}
+	if diff := cmp.Diff(before, after); diff != "" {
+		t.Errorf("the profile after the writes (-want +got):\n%s", diff)
+	}
+
+	// Removing the project's values gives the settings', or the default,
+	// back to the next run.
+	for _, key := range []string{"roles.reviewer.effort", "budgets.research", "roles.drafter.model"} {
+		if err := SetProject(home, p, key, ""); err != nil {
+			t.Fatalf("remove %s: %v", key, err)
+		}
+	}
+	pins, sources = nextRun()
+	if pins.Roles["reviewer"].Effort != "medium" || pins.Budgets["research"] != 4 || sources["roles.reviewer.effort"] != FromSettings || sources["budgets.research"] != FromSettings {
+		t.Errorf("after the removals the next run pins effort %q and research %d, from %s and %s; want medium and 4 from the settings",
+			pins.Roles["reviewer"].Effort, pins.Budgets["research"], sources["roles.reviewer.effort"], sources["budgets.research"])
+	}
+	if p.Doc == nil || strings.Contains(string(p.Doc), `"roles"`) || strings.Contains(string(p.Doc), `"budgets"`) {
+		t.Errorf("the profile still holds roles or budgets with nothing set: %s", p.Doc)
+	}
+	// Removing what isn't there changes no byte.
+	held := slices.Clone(p.Doc)
+	if err := SetProject(home, p, "roles.reviewer.cli", ""); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != string(held) {
+		t.Errorf("removing a value the profile doesn't set rewrote it: %q (%v); want %q", data, err, held)
 	}
 }
 

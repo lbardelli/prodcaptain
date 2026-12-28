@@ -80,6 +80,10 @@ describe('command table', () => {
       [['contracts'], ['contracts', '--json']],
       [['contracts', '--for', 'r1'], ['contracts', '--for=r1', '--json']],
       [['approve', 'r1', '--sha256', 'a'.repeat(64)], ['approve', 'r1', `--sha256=${'a'.repeat(64)}`, '--json']],
+      // Issue 272: a project's own value, after --, also an empty one or one that reads as a flag.
+      [['profile', 'set', 'roles.reviewer.cli', '--profile=sample', '--', 'claude'], ['profile', 'set', 'roles.reviewer.cli', '--profile=sample', '--json', '--', 'claude']],
+      [['profile', 'set', 'budgets.research', '--profile=sample', '--', ''], ['profile', 'set', 'budgets.research', '--profile=sample', '--json', '--', '']],
+      [['profile', 'set', 'roles.reviewer.label', '--profile=sample', '--', '--json'], ['profile', 'set', 'roles.reviewer.label', '--profile=sample', '--json', '--', '--json']],
     ];
     for (const [argv, want] of cases) {
       assert.deepEqual(toArgv(match(argv)), want, argv.join(' '));
@@ -104,6 +108,11 @@ describe('command table', () => {
       ['profile', 'import'],
       ['profile', 'import', '--network', 'deps'],
       ['profile', 'import', 'oldfactory.json', '--network=deps'],
+      // A project's value names its project, and comes after --.
+      ['profile', 'set', 'budgets.research', '--', '4'],
+      ['profile', 'set', 'budgets.research', '--profile=sample', '4'],
+      ['profile', 'set', '--profile=sample', '--', '4'],
+      ['profile', 'set', 'budgets.research', '--profile=sample', '--', '4', '--for=r1'],
       ['dismiss', 'newer-release'],
       ['dismiss', 'newer-release', '--json'],
       ['dismiss', 'sign-in', 'k'],

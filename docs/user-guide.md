@@ -664,7 +664,7 @@ prodcaptain config get models.codex
 
 - **Roles:** `roles.<role>.<field>`. The roles are `implementer`, `designer`, `reviewer`, `challenger`, `verifier` and `drafter`. The fields are:
   - `cli`: `claude` or `codex`. The default is `codex` for the reviewer and `claude` for every other role.
-  - `model` and `effort`: when not set, the CLI uses its own default. An effort is `low`, `medium`, `high` or `xhigh`; `run` and `rerun` refuse any other, and create no run.
+  - `model` and `effort`: when not set, the CLI uses its own default. An effort is `low`, `medium`, `high` or `xhigh`; `config set` and `profile set` refuse any other, and `run` and `rerun` refuse a profile or settings file that holds one, and create no run.
   - `label`: a name for the sign-in, shown to you only.
 - **Models:** `models.<provider>.<id>.<field>`, one list per provider (`claude` or `codex`) of the models you pick from. The list starts empty: add a model by setting one of its fields, and it goes last. The fields are:
   - `label`: a name shown to you;
@@ -684,6 +684,28 @@ prodcaptain config get models.codex
   | `quota_retries` | 3 | 10 |
 
 A profile can set the same `roles`, `budgets` and `models`. Each role field and budget is decided on its own: the profile first, then your settings, then the default. So a profile that sets only the reviewer's `cli` keeps the `model` from your settings. A provider's model list is taken whole: a profile that lists `codex` models replaces your `codex` list for that project, and keeps your `claude` list. The roles are then checked against the lists, so `run` refuses a profile whose role effort its listed model doesn't support.
+
+### A project's own roles and budgets
+
+`prodcaptain profile set` changes one role field or budget for one project, in its profile. By default it is the project of the checkout you are in; `--profile=<id>` names another. An empty value removes the project's value, so your setting, or the default, applies to it again:
+
+```sh
+prodcaptain profile set roles.reviewer.cli claude
+prodcaptain profile set budgets.remediation 6 --profile=sample
+prodcaptain profile set roles.reviewer.cli ""
+prodcaptain profile set roles.reviewer.label -- "-my label"
+```
+
+The keys are the `roles.<role>.<field>` and `budgets.<name>` keys above, checked as `config set` checks them: the role, the field and the effort must be known, a budget can't go above its ceiling, and the role, merged with your settings as a run merges it, must run a model its lists allow, at an effort that model supports. A refused value changes nothing in the profile, and the error says why. A write keeps every other key of the profile, and the file's permissions. A project's own model lists are not changed this way: edit them in the profile. The answer gives the project's own value (`own`, `null` once removed), the value its next run pins (`value`) and where that comes from (`source`: `project`, `settings` or `default`).
+
+`config get`, with no key, also shows the project of the checkout you are in: each role field and budget as its next run pins it, with its source, and the providers whose model list the project holds itself. In a folder that is not a git checkout, or one no profile names, it says so instead.
+
+**In VS Code**, Settings has two scopes, and the tabs at the top say which one you change:
+
+- **This project: *id*** is the profile of the open folder. Each role field and budget shows the project's own value, which you can change and save, and under it the value the next run will use and where it comes from: this project, your settings or the default. **Remove** takes the project's value away, so your setting or the default applies again. When the project lists its own models, it says so; when its values would refuse a run, it says why.
+- **All projects** is your settings, as `config set` changes them, with your accounts and model lists. A setting the open project overrides says so, with the project's value, and **Go to it** opens that value under This project.
+
+The arrow keys, Home and End move between the two tabs, and each field's name tells a screen reader its scope. With no folder open, or a folder no profile names, Settings shows only All projects and says why.
 
 A run pins these values when it starts (see [Runs](#runs)), the model lists included. A change to your settings or the profile applies to the next run, never to one already started. A role's model or effort changed on resume is checked against the run's pinned lists.
 
@@ -1315,7 +1337,7 @@ prodcaptain watch --json                            # a line each time a run or 
 
   It only reads: it writes no file, takes no lock, and reads nothing from you. It runs until its input closes (Ctrl-D in a terminal) or the program that started it ends, as when you close the VS Code window. It doesn't stop or slow a run, and a run keeps going if it ends. It takes no argument but `--json`. It writes the envelope only when it fails: then its last line is the envelope, with the error.
 - **Actions.** Every action a result offers is the command that does it, as `argv` after `prodcaptain`. A `run` action lists the workflow's parameters, each given as `<name>=<value>`, with its `choices` when only certain values exist, or `pick`, the `prodcaptain pick` list it comes from. A `resume` action lists the changes it may make (`role`, `provider`, `model` and `account`), each given as `--<name>=<value>`; at an interactive step it has none. An `approve` action carries the gate's manifest sha256, as `--sha256 <sha256>`, so it approves only what the gate showed. An `answer` action lists `answer`, the reply, which goes after `--`: at an interactive step's question in the box, the answers or the accept or change described in [Working with an agent in the box](#working-with-an-agent-in-the-box); the park's `data`, of kind `step`, holds the questions, the summary and the earlier answers. A problem whose fix is a command the extension runs (`account login`, `stop` or `abandon`) gives it as its `action`, the same command as its `fix` text; every other fix has none.
-- **`config get`**, with no key, adds `keys`, the role and budget keys `config set` takes; `providers` and `model_fields`, from which a model's key is made; and `accounts`, each with its `login` action, or why it is `refused`.
+- **`config get`**, with no key, adds `keys`, the role and budget keys `config set` takes; `providers` and `model_fields`, from which a model's key is made; `accounts`, each with its `login` action, or why it is `refused`; and `project`, the checkout's project: its `id`, its profile's `path`, `values`, each key with the `value` its next run pins (`null` for the CLI's own default) and its `source` (`project`, `settings` or `default`), `model_lists`, the providers it lists its own models for, and `problem`, when its values would refuse a run. Without a project, `no_project` says why. Settings changes a project's value with `profile set <key> --profile=<id> -- <value>`.
 - **Terminals.** `account login --json` answers with the terminal that runs the sign-in. `resume --json` on a run that waits at an interactive step answers the same way, with the terminal that runs `prodcaptain resume <run> --attach` in the run's checkout, except when `PRODCAPTAIN_ASK=box` is set, as the extension sets it on every command: the run then goes on in the box, and `run`, `resume` and `rerun` record that its interactive steps ask there.
 
 ## Repository settings

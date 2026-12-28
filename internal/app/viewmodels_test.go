@@ -857,6 +857,13 @@ func TestViewModelFixtures(t *testing.T) {
 			t.Fatalf("config set %v: %s", set, out)
 		}
 	}
+	// The project sets its own implementer effort and remediation budget,
+	// which win over the settings for it (#272).
+	for _, set := range [][]string{{"roles.implementer.effort", "high"}, {"budgets.remediation", "4"}} {
+		if out := w.call(t, w.repo, "profile", "set", set[0], set[1]); strings.Contains(out, `"error"`) {
+			t.Fatalf("profile set %v: %s", set, out)
+		}
+	}
 	record("config", w.repo, "config", "get")
 	// doctor's two answers: a problem, here content without its skills, is an
 	// error with the report in it; the content ProdCaptain ships passes.

@@ -184,7 +184,8 @@ func encode(v any) ([]byte, error) {
 // update replaces the file at path with what change returns for its content,
 // nil when there is no file. The flock on the file lock covers the read and the
 // write, so no concurrent change is lost, and the rename leaves a reader the
-// old document or the new one, never a part.
+// old document or the new one, never a part. A file that existed keeps its
+// permissions; a new one is the owner's only.
 func update(path, lock string, change func(old []byte) ([]byte, error)) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
@@ -198,9 +199,17 @@ func update(path, lock string, change func(old []byte) ([]byte, error)) error {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	info, statErr := os.Stat(path)
 	data, err := change(old)
 	if err != nil {
 		return err
 	}
-	return stateio.WriteFileDurable(path, data)
+	if err := stateio.WriteFileDurable(path, data); err != nil {
+		return err
+	}
+	if statErr == nil && info.Mode().Perm() != 0o600 {
+		// The rename left the temp file's 0600.
+		return os.Chmod(path, info.Mode().Perm())
+	}
+	return nil
 }

@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"prodcaptain/internal/schema"
 )
@@ -75,6 +77,101 @@ func Set(home, key, value string) error {
 		maps.Copy(doc, layer)
 		return nil
 	})
+}
+
+// SetProject changes one role field or budget of the profile p,
+// roles.<role>.<field> or budgets.<name>, as Set changes a user setting; an
+// empty value removes it, so the settings or the default apply to the project
+// again (#272). It is checked as Set checks a setting: an unknown key, effort
+// or number, a budget above its ceiling, and a role that, merged with the user
+// settings as a run merges them, runs a model the lists give another provider
+// or an effort its listed model doesn't support. A project's model lists are
+// not changed here. A refusal writes nothing. Every other key of the profile
+// keeps its value, and the file its permissions. p is read again.
+func SetProject(home string, p *Profile, key, value string) error {
+	if _, _, _, ok := modelKey(key); ok {
+		return fmt.Errorf("%s: a project's own model lists are not changed here: edit them in %s, or list the model in your settings with prodcaptain config set", key, p.Path)
+	}
+	var check Layer
+	if err := check.set(key, value); err != nil {
+		return err
+	}
+	settings, err := LoadSettings(home)
+	if err != nil {
+		return err
+	}
+	parts := strings.Split(key, ".")
+	next := &Profile{Path: p.Path}
+	err = update(p.Path, filepath.Join(projectsDir(home), ".lock"), func(old []byte) ([]byte, error) {
+		if old == nil {
+			return nil, fmt.Errorf("profile %s: %w", p.Path, fs.ErrNotExist)
+		}
+		if err := decode("profile-1", old, &Profile{}); err != nil {
+			return nil, fmt.Errorf("profile %s: %w", p.Path, err)
+		}
+		dec := json.NewDecoder(bytes.NewReader(old))
+		dec.UseNumber()
+		var doc map[string]any
+		if err := dec.Decode(&doc); err != nil {
+			return nil, fmt.Errorf("profile %s: %w", p.Path, err)
+		}
+		before, err := encode(doc)
+		if err != nil {
+			return nil, err
+		}
+		group, _ := doc[parts[0]].(map[string]any)
+		if group == nil {
+			group = map[string]any{}
+		}
+		if parts[0] == "budgets" {
+			if value == "" {
+				delete(group, parts[1])
+			} else {
+				group[parts[1]] = check.Budgets[parts[1]]
+			}
+		} else {
+			role, _ := group[parts[1]].(map[string]any)
+			if role == nil {
+				role = map[string]any{}
+			}
+			if value == "" {
+				delete(role, parts[2])
+			} else {
+				role[parts[2]] = value
+			}
+			if len(role) == 0 {
+				delete(group, parts[1])
+			} else {
+				group[parts[1]] = role
+			}
+		}
+		if len(group) == 0 {
+			delete(doc, parts[0])
+		} else {
+			doc[parts[0]] = group
+		}
+		out, err := encode(doc)
+		if err != nil {
+			return nil, err
+		}
+		if err := decode("profile-1", out, next); err != nil {
+			return nil, fmt.Errorf("profile %s: %w", p.Path, err)
+		}
+		if _, err := Resolve(Layer{}, next.Layer, settings); err != nil {
+			return nil, err
+		}
+		if bytes.Equal(out, before) {
+			// Nothing changed: the file stays byte for byte.
+			out = old
+		}
+		next.Doc = out
+		return out, nil
+	})
+	if err != nil {
+		return err
+	}
+	*p = *next
+	return nil
 }
 
 // UpdateSettings changes the user settings file as change says, under its
