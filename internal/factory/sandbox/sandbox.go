@@ -13,10 +13,13 @@
 //   - reads in the operator's home folder, except the worktree, the check home,
 //     and the folders on PATH with their toolchains;
 //   - reads and writes of credential paths, always;
-//   - lookups in macOS's credential store;
+//   - lookups in macOS's credential store, and of the iOS Simulator's
+//     services (ADR-025);
 //   - connections to Unix-domain sockets outside the worktree, the check home
 //     and the command's private temporary folder;
-//   - network, loopback included, unless the check sets network: true.
+//   - network, loopback included, unless the check sets network: true; a
+//     mobile check gets loopback, but never adb's server or an emulator's
+//     ports.
 package sandbox
 
 import (
@@ -76,9 +79,34 @@ type Spec struct {
 	// Denied are never read or written: credential paths.
 	Denied []string
 	// Network lets the command reach the network. Without it, loopback is
-	// denied too.
+	// denied too, unless Loopback.
 	Network bool
+	// Loopback, for a mobile check (ADR-025), gives the command the Mac's
+	// loopback, not the internet: bind any address, accept and connect on
+	// localhost only, as Gradle and Metro need.
+	Loopback bool
+	// DeniedPorts are loopback ports the command never connects to, whatever
+	// else it may: adb's server and the run's emulator, so loopback never
+	// reaches a device.
+	DeniedPorts []int
+	// Writable are more folders the command reads and writes: an iOS build's
+	// DARWIN_USER_TEMP_DIR and DARWIN_USER_CACHE_DIR.
+	Writable []string
+	// Sockets are more Unix-domain sockets the command reaches: the run's
+	// check service, which a mobile check's `prodcaptain device` asks.
+	Sockets []string
+	// Env are more variables the command gets: the check service's, for a
+	// mobile check.
+	Env []string
 }
+
+// simulatorService is the prefix of the iOS Simulator's Mach services, which
+// every check is denied: without the rule, any check controls every simulator
+// on the Mac, the operator's included (ADR-025, Proof).
+const simulatorService = "com.apple.CoreSimulator."
+
+// ADBPort is adb's server port, which no check reaches.
+const ADBPort = 5037
 
 // CheckHome is the check home of a project: HOME for its sandboxed checks.
 func CheckHome(home, project string) string {
@@ -277,6 +305,7 @@ func (s Spec) Profile() (text string, params []string) {
 	if s.Private != "" {
 		own = append(own, s.Private)
 	}
+	own = append(own, s.Writable...)
 	writable := append([]string{s.Worktree}, own...)
 	b.WriteString("(deny file-write*)\n")
 	rule("allow file-write*", append(subpaths(writable...),
@@ -311,6 +340,7 @@ func (s Spec) Profile() (text string, params []string) {
 		services = append(services, fmt.Sprintf("(global-name %q)", name))
 	}
 	rule("deny mach-lookup", services)
+	fmt.Fprintf(&b, "(deny mach-lookup (global-name-regex #\"^%s\"))\n", regexp.QuoteMeta(simulatorService))
 	// Unix-domain sockets: a connection to one is matched by its remote
 	// unix-socket address, never by a plain path filter, which the seatbelt
 	// accepts but doesn't apply to it. Every socket is denied, then only the
@@ -328,14 +358,49 @@ func (s Spec) Profile() (text string, params []string) {
 			sockets = append(sockets, fmt.Sprintf("(remote unix-socket (path-literal %q))", p))
 		}
 	}
+	for _, p := range s.Sockets {
+		if re, ok := pathRegex(p); ok {
+			sockets = append(sockets, `(remote unix-socket (path-regex #"`+strings.TrimSuffix(re, "($|/)")+`$"))`)
+		}
+	}
 	rule("allow network-outbound", sockets)
 	if !s.Network {
 		b.WriteString(`(deny network-outbound (remote ip "*:*"))
 (deny network-inbound (local ip "*:*"))
 (deny network-bind (local ip "*:*"))
 `)
+		if s.Loopback {
+			b.WriteString(`(allow network-bind (local ip "*:*"))
+(allow network-inbound (local ip "localhost:*"))
+(allow network-outbound (remote ip "localhost:*"))
+`)
+		}
+	}
+	// Last, so nothing above reopens them.
+	for _, port := range s.DeniedPorts {
+		fmt.Fprintf(&b, "(deny network-outbound (remote ip \"localhost:%d\"))\n", port)
 	}
 	return b.String(), params
+}
+
+// ForMobile makes s the spec of a mobile check (ADR-025): the Mac's loopback
+// without the internet, unless the check has the network; adb's server and
+// the emulator's ports denied; the build's Darwin folders writable; and the
+// run's check service reachable, with its variables, for `prodcaptain
+// device`. writable are the Darwin folders, as getconf gives them, and
+// emulatorPorts every port an emulator of the run may take.
+func (s *Spec) ForMobile(writable []string, emulatorPorts []int, socket string, env []string) {
+	s.Loopback = true
+	s.DeniedPorts = append([]int{ADBPort}, emulatorPorts...)
+	for _, d := range writable {
+		if filepath.IsAbs(d) {
+			s.Writable = append(s.Writable, realPath(d))
+		}
+	}
+	if socket != "" {
+		s.Sockets = append(s.Sockets, socket)
+	}
+	s.Env = append(s.Env, env...)
 }
 
 // ancestors are home and each folder between it and one of paths inside it,
@@ -395,6 +460,7 @@ func (s Spec) Command(ctx context.Context, exe string, getenv func(string) strin
 	if s.Private != "" {
 		cmd.Env = append(cmd.Env, "TMPDIR="+s.Private)
 	}
+	cmd.Env = append(cmd.Env, s.Env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	return cmd
 }

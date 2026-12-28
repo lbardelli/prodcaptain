@@ -132,6 +132,12 @@
         "problems": []
       },
       {
+        "id": "devices",
+        "status": "skipped",
+        "summary": "no project has a mobile check",
+        "problems": []
+      },
+      {
         "id": "cli.newer_release",
         "status": "ok",
         "summary": "no newer release than claude 2.1.332, codex 0.177.4",

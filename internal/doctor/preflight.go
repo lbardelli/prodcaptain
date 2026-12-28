@@ -145,6 +145,8 @@ func (r *Registry) Preflight(env func() (Env, error)) steps.Func {
 			// Lima, for a project with a runtime: a missing tool refuses the
 			// run before any agent starts (J3.1).
 			add(RuntimeCheck)
+			// The test devices, for a project with a mobile check (ADR-025).
+			add(DevicesCheck)
 			add("worktree.clean")
 		case ClassReadOnly:
 		default:

@@ -19,6 +19,40 @@ import (
 // least the minimum version pins.go names, and in doctor the runtime probe.
 const RuntimeCheck = "runtime"
 
+// projectProfiles are the profiles a project check looks at: in a run or a
+// checkout, its profile; else every readable profile. stop, when not nil, is
+// the check's result already.
+func projectProfiles(e Env) ([]*profile.Profile, *Result) {
+	var list []*profile.Profile
+	if e.Worktree != "" {
+		p, err := profile.ForWorktree(e.Home, e.Worktree)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, &Result{Status: StatusSkipped, Summary: "no profile for this checkout"}
+		}
+		if err != nil {
+			res := problem(StatusProblem, err.Error(), "correct or remove the profile the error names")
+			return nil, &res
+		}
+		return append(list, p), nil
+	}
+	entries, err := os.ReadDir(filepath.Join(e.Home, "projects"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		res := problem(StatusProblem, err.Error(), "make "+filepath.Join(e.Home, "projects")+" readable")
+		return nil, &res
+	}
+	for _, en := range entries {
+		id, isProfile := strings.CutSuffix(en.Name(), ".json")
+		if !isProfile || en.IsDir() {
+			continue
+		}
+		// A profile that can't be read is the profiles check's to report.
+		if p, err := profile.Load(e.Home, id); err == nil {
+			list = append(list, p)
+		}
+	}
+	return list, nil
+}
+
 // checkRuntime: a project with a runtime needs Lima at the minimum version
 // (J1.2, J3.1), and ProdCaptain never installs it: the fix is brew install
 // lima. doctor also runs the runtime probe for each one, which starts a
@@ -26,31 +60,9 @@ const RuntimeCheck = "runtime"
 // which runs it before it first uses the VM. A project with no runtime
 // starts no limactl.
 func checkRuntime(ctx context.Context, e Env) Result {
-	var list []*profile.Profile
-	if e.Worktree != "" {
-		p, err := profile.ForWorktree(e.Home, e.Worktree)
-		if errors.Is(err, fs.ErrNotExist) {
-			return Result{Status: StatusSkipped, Summary: "no profile for this checkout"}
-		}
-		if err != nil {
-			return problem(StatusProblem, err.Error(), "correct or remove the profile the error names")
-		}
-		list = append(list, p)
-	} else {
-		entries, err := os.ReadDir(filepath.Join(e.Home, "projects"))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return problem(StatusProblem, err.Error(), "make "+filepath.Join(e.Home, "projects")+" readable")
-		}
-		for _, en := range entries {
-			id, isProfile := strings.CutSuffix(en.Name(), ".json")
-			if !isProfile || en.IsDir() {
-				continue
-			}
-			// A profile that can't be read is the profiles check's to report.
-			if p, err := profile.Load(e.Home, id); err == nil {
-				list = append(list, p)
-			}
-		}
+	list, stop := projectProfiles(e)
+	if stop != nil {
+		return *stop
 	}
 	res := Result{Status: StatusOK, Problems: []Problem{}}
 	var summaries []string

@@ -604,8 +604,8 @@ func bfProfile(c *checker, n node) {
 // format left open are closed here.
 func profile1(c *checker, n node) {
 	c.profile(n, profileFormat{
-		keys:      []string{"version", "budgets", "models", "doc_triage_max_items", "runtime", "tasks"},
-		checkKeys: []string{"network", "runtime", "setup", "artifacts"},
+		keys:      []string{"version", "budgets", "models", "doc_triage_max_items", "runtime", "tasks", "devices"},
+		checkKeys: []string{"network", "runtime", "setup", "artifacts", "devices"},
 		roles:     allRoles,
 	})
 	c.projectRuntime(n)
@@ -720,7 +720,48 @@ func (c *checker) projectRuntime(n node) {
 			}
 			c.distinct(v.items())
 		})
+		opt(check, "devices", func(v node) {
+			c.array(v)
+			for _, d := range v.items() {
+				c.oneOf(d, Platforms...)
+				if d.isType("string") && !n.at("devices").has(d.text()) {
+					c.fail(d, "needs the profile's %s device: set it with prodcaptain profile devices %s", d.text(), d.text())
+				}
+			}
+			c.distinct(v.items())
+			if check.at("runtime").isTrue() {
+				c.fail(v, "is for a check that builds under the seatbelt on the Mac: a mobile check doesn't run in the runtime")
+			}
+		})
 	}
+	c.testDevices(n)
+}
+
+// Platforms are the test device platforms a mobile check may use (ADR-025).
+var Platforms = []string{"ios", "android"}
+
+// deviceWord is a device setting: one word, as it is an argument of a device
+// tool.
+var deviceWord = full("one identifier of letters, digits, dots, hyphens and underscores, starting with a letter or digit", `[A-Za-z0-9][A-Za-z0-9._-]*`)
+
+// testDevices checks a profile's test devices (ADR-025): the iOS Simulator's
+// device type and runtime, and the Android emulator's AVD.
+func (c *checker) testDevices(n node) {
+	opt(n, "devices", func(v node) {
+		if !c.only(v, Platforms...) {
+			return
+		}
+		opt(v, "ios", func(ios node) {
+			if c.only(ios, "device_type", "runtime") {
+				c.match(deviceWord, ios.at("device_type"), ios.at("runtime"))
+			}
+		})
+		opt(v, "android", func(android node) {
+			if c.only(android, "avd") {
+				c.match(deviceWord, android.at("avd"))
+			}
+		})
+	})
 }
 
 // settings checks the user settings, which apply to every project: a profile's

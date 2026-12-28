@@ -37,6 +37,11 @@ type Check struct {
 	// check leaves as evidence, such as screenshots. Certification copies
 	// them into the check's record, with their sha256.
 	Artifacts []string `json:"artifacts,omitempty"`
+	// Devices makes the check a mobile check (ADR-025): the test devices it
+	// uses, ios, android or both, which the run assigns it. Its build runs
+	// under the seatbelt; it reaches a device only through `prodcaptain
+	// device`.
+	Devices []string `json:"devices,omitempty"`
 }
 
 // Checks are the profile's checks, in its order.
@@ -97,6 +102,18 @@ func ValidateCheck(c Check) error {
 		return refuse(fmt.Sprintf("the check %s has the timeout %d", c.ID, c.TimeoutS), "give its timeout as a whole number of seconds, at least 1")
 	case c.Network && c.Runtime:
 		return refuse("the check "+c.ID+" has both --network and --runtime", "leave out --network: a runtime check reaches the internet only when the runtime has network on, as prodcaptain profile runtime lima --network sets")
+	case len(c.Devices) > 0 && c.Runtime:
+		return refuse("the check "+c.ID+" has both --devices and --runtime", "leave out --runtime: a mobile check builds its app under the seatbelt on the Mac, and its services run as tasks")
+	}
+	seenDevice := map[string]bool{}
+	for _, d := range c.Devices {
+		if !slices.Contains(Platforms, d) {
+			return refuse(fmt.Sprintf("the check %s names the device %q", c.ID, d), "give ios, android or both, separated by a comma")
+		}
+		if seenDevice[d] {
+			return refuse("the check "+c.ID+" names the device "+d+" twice", "name each device once")
+		}
+		seenDevice[d] = true
 	}
 	for _, id := range c.Setup {
 		if !checkIDRe.MatchString(id) {
@@ -117,7 +134,8 @@ func ValidateCheck(c Check) error {
 func sameCheck(have, c Check) bool {
 	return have.ID == c.ID && have.Command == c.Command && have.TimeoutS == c.TimeoutS &&
 		have.Required == c.Required && have.Network == c.Network && have.NotApplicableReason == nil &&
-		have.Runtime == c.Runtime && slices.Equal(have.Setup, c.Setup) && slices.Equal(have.Artifacts, c.Artifacts)
+		have.Runtime == c.Runtime && slices.Equal(have.Setup, c.Setup) && slices.Equal(have.Artifacts, c.Artifacts) &&
+		slices.Equal(have.Devices, c.Devices)
 }
 
 // AddChecks adds the checks add to the profile p, in order, after its own
@@ -188,6 +206,9 @@ func AddChecks(home string, p *Profile, add []Check) ([]Check, error) {
 			}
 			if len(c.Artifacts) > 0 {
 				entry["artifacts"] = c.Artifacts
+			}
+			if len(c.Devices) > 0 {
+				entry["devices"] = c.Devices
 			}
 			list = append(list, entry)
 		}

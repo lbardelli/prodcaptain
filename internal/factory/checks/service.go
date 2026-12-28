@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,18 +68,73 @@ type Service struct {
 
 	mu     sync.Mutex
 	active *grant
+	// checks are the grants of the mobile checks that run now, by step: each
+	// runs only device operations, on its own devices (ADR-025).
+	checks map[string]*grant
 	// codexProbe is the Codex socket probe's result, once it ran.
 	codexProbed bool
 	codexErr    error
 	execs       int
+	grants      int
+	devices     int
 }
 
-// grant is one edit step's access to the service.
+// grant is one edit step's access to the service, or one mobile check's.
 type grant struct {
 	step   string
 	token  string
 	ctx    context.Context
 	cancel context.CancelFunc
+	// platforms, for a mobile check's grant, are its devices; nil for an
+	// edit step, which may use every device of the profile's mobile checks.
+	platforms []string
+}
+
+var (
+	servicesMu sync.Mutex
+	services   = map[string]*Service{}
+)
+
+// serviceFor is the check service of the run in runDir, served by this
+// process; nil when there is none.
+func serviceFor(runDir string) *Service {
+	abs, err := filepath.Abs(runDir)
+	if err != nil {
+		return nil
+	}
+	servicesMu.Lock()
+	defer servicesMu.Unlock()
+	return services[abs]
+}
+
+// checkGrant gives mobile check c, which the run runs now for an agent or
+// for certification, its own access to the service: a token that runs only
+// device operations, on c's devices, until end. env are the variables the
+// check's command gets.
+func (s *Service) checkGrant(c profile.Check) (env []string, end func(), err error) {
+	token, err := newToken()
+	if err != nil {
+		return nil, nil, err
+	}
+	s.mu.Lock()
+	s.grants++
+	step := fmt.Sprintf("check:%s:%d", c.ID, s.grants)
+	ctx, cancel := context.WithCancel(s.ctx)
+	g := &grant{step: step, token: token, ctx: ctx, cancel: cancel, platforms: slices.Clone(c.Devices)}
+	if s.checks == nil {
+		s.checks = map[string]*grant{}
+	}
+	s.checks[step] = g
+	s.mu.Unlock()
+	end = func() {
+		s.mu.Lock()
+		delete(s.checks, step)
+		s.mu.Unlock()
+		cancel()
+	}
+	env = []string{model.EnvCheckSocket + "=" + s.socket, model.EnvCheckRun + "=" + s.runID,
+		model.EnvCheckStep + "=" + step, model.EnvCheckToken + "=" + token}
+	return env, end, nil
 }
 
 // serviceRequest is one request, a JSON line.
@@ -169,6 +225,9 @@ func StartService(runDir, worktree string, r Runner, log io.Writer, cliPath func
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Service{runID: filepath.Base(abs), runDir: abs, worktree: worktree, home: home, r: r, log: log, cliPath: cliPath,
 		socket: socket, listener: l, ctx: ctx, cancel: cancel}
+	servicesMu.Lock()
+	services[abs] = s
+	servicesMu.Unlock()
 	s.wg.Add(1)
 	go s.serve()
 	return s, nil
@@ -224,6 +283,11 @@ func newToken() (string, error) {
 // Close stops serving, ends every request that runs, and removes the
 // socket.
 func (s *Service) Close() error {
+	servicesMu.Lock()
+	if services[s.runDir] == s {
+		delete(services, s.runDir)
+	}
+	servicesMu.Unlock()
 	s.cancel()
 	err := s.listener.Close()
 	s.wg.Wait()
@@ -296,7 +360,7 @@ func (s *Service) handle(conn net.Conn) {
 		_, _ = io.Copy(io.Discard, conn)
 		cancel()
 	}()
-	fr, err := s.run(ctx, req, out)
+	fr, err := s.run(ctx, g, req, out)
 	if err != nil {
 		var ref *lima.Refusal
 		if errors.As(err, &ref) {
@@ -316,6 +380,16 @@ func (s *Service) handle(conn net.Conn) {
 func (s *Service) check(req serviceRequest) (*grant, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if g, ok := s.checks[req.Step]; ok && req.Run == s.runID {
+		// A mobile check's grant: device operations only.
+		switch {
+		case subtle.ConstantTimeCompare([]byte(req.Token), []byte(g.token)) != 1:
+			return nil, "the request does not come from the check that is running (" + g.step + "): its token is not that check's"
+		case req.Kind != KindDevice:
+			return nil, "a check's command may ask the run only for device operations, not " + strconv.Quote(req.Kind)
+		}
+		return g, ""
+	}
 	switch {
 	case req.Run != s.runID:
 		return nil, "the request is for run " + strconv.Quote(req.Run) + ", and this is run " + s.runID + "'s check service"
@@ -357,7 +431,7 @@ func (s *Service) refuse(out *frames, req serviceRequest, reason string) {
 }
 
 // run runs req, with its output to out, and returns its last frame.
-func (s *Service) run(ctx context.Context, req serviceRequest, out *frames) (Frame, error) {
+func (s *Service) run(ctx context.Context, g *grant, req serviceRequest, out *frames) (Frame, error) {
 	p, list, err := project(s.home, s.runDir)
 	if err != nil {
 		return Frame{}, err
@@ -391,6 +465,16 @@ func (s *Service) run(ctx context.Context, req serviceRequest, out *frames) (Fra
 			spec, err := s.r.specFor(ctx, s.home, p.ID, s.worktree, c, true)
 			if err != nil {
 				return ran{}, err
+			}
+			if len(c.Devices) > 0 {
+				// A mobile check reaches its devices through this service,
+				// with a grant of its own (ADR-025).
+				env, end, err := s.checkGrant(c)
+				if err != nil {
+					return ran{}, err
+				}
+				defer end()
+				mobileSpec(&spec, s.socket, env)
 			}
 			got, err := s.r.runTo(ctx, spec, c, w, outPath)
 			if got.next == NetworkHint {
@@ -434,8 +518,17 @@ func (s *Service) run(ctx context.Context, req serviceRequest, out *frames) (Fra
 			}
 			return runInVM(ctx, vm, command, int(ExecTimeout/time.Second), w, outPath)
 		})
+	case KindDevice:
+		s.mu.Lock()
+		s.devices++
+		n := s.devices
+		s.mu.Unlock()
+		command := "prodcaptain device " + req.ID + " " + shellJoin(req.Argv)
+		return s.record(folder, fmt.Sprintf("device-%d", n), command, false, out, func(w io.Writer, outPath string) (ran, error) {
+			return s.runDevice(ctx, g, p, list, req.ID, req.Argv, w, outPath)
+		})
 	}
-	return Frame{}, fmt.Errorf("the check service runs check, task and exec requests, not %q", req.Kind)
+	return Frame{}, fmt.Errorf("the check service runs check, task, exec and device requests, not %q", req.Kind)
 }
 
 // record runs fn with its output to name.out in folder and to out, and

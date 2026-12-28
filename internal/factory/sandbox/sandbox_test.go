@@ -156,6 +156,96 @@ func TestProfileSocketRules(t *testing.T) {
 	}
 }
 
+// Every check is denied the iOS Simulator's services (ADR-025). A mobile
+// check gets the Mac's loopback without the internet, its Darwin folders,
+// the run's check service socket and its variables; adb's server and the
+// emulator ports are denied after everything that allows loopback.
+func TestMobileRules(t *testing.T) {
+	t.Parallel()
+	s := sandbox.Spec{Worktree: "/w", CheckHome: "/h"}
+	text, _ := s.Profile()
+	deny := `(deny mach-lookup (global-name-regex #"^com\.apple\.CoreSimulator\."))`
+	if !strings.Contains(text, deny) {
+		t.Errorf("an ordinary check's profile lacks %s:\n%s", deny, text)
+	}
+	if strings.Contains(text, `(allow network-outbound (remote ip "localhost:*"))`) || strings.Contains(text, "5037") {
+		t.Errorf("an ordinary check gets loopback or device port rules:\n%s", text)
+	}
+	s.ForMobile([]string{"/var/folders/xy/T", "relative"}, []int{5554, 5555}, "/private/tmp/prodcaptain-501/ab.check.sock", []string{"PRODCAPTAIN_CHECK_TOKEN=t"})
+	text, params := s.Profile()
+	for _, want := range []string{
+		deny,
+		`(allow network-bind (local ip "*:*"))`,
+		`(allow network-inbound (local ip "localhost:*"))`,
+		`(allow network-outbound (remote ip "localhost:*"))`,
+		`(remote unix-socket (path-regex #"^/private/tmp/prodcaptain-501/ab\.check\.sock$"))`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("a mobile check's profile lacks %s:\n%s", want, text)
+		}
+	}
+	allow := strings.Index(text, `(allow network-outbound (remote ip "localhost:*"))`)
+	for _, port := range []string{"5037", "5554", "5555"} {
+		rule := `(deny network-outbound (remote ip "localhost:` + port + `"))`
+		if i := strings.Index(text, rule); i < allow {
+			t.Errorf("the profile denies port %s at %d, before loopback is allowed at %d, or not at all:\n%s", port, i, allow, text)
+		}
+	}
+	if !strings.Contains(strings.Join(params, " "), "/var/folders/xy/T") {
+		t.Errorf("the Darwin folder is not writable: %v", params)
+	}
+	if strings.Contains(strings.Join(params, " "), "relative") {
+		t.Errorf("a relative folder was made writable: %v", params)
+	}
+	cmd := s.Command(context.Background(), "/usr/bin/true", func(string) string { return "" }, "true")
+	if !slices.Contains(cmd.Env, "PRODCAPTAIN_CHECK_TOKEN=t") {
+		t.Errorf("the command's environment lacks the grant's variables: %v", cmd.Env)
+	}
+}
+
+// On a real seatbelt, a mobile check reaches a server on the Mac's loopback,
+// and not adb's server port, which stays denied with loopback allowed.
+func TestMobileLoopbackDeniesDevicePorts(t *testing.T) {
+	t.Parallel()
+	sandboxtest.Require(t)
+	listen := func() (net.Listener, string) {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					return
+				}
+				_ = c.Close()
+			}
+		}()
+		return l, strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+	}
+	open, openPort := listen()
+	defer func() { _ = open.Close() }()
+	device, devicePort := listen()
+	defer func() { _ = device.Close() }()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, _ := strconv.Atoi(devicePort)
+	s := sandbox.Spec{Worktree: root, CheckHome: root, UserHome: filepath.Join(root, "home")}
+	s.ForMobile(nil, []int{port}, "", nil)
+	if ok, out := run(t, s, sandbox.Exec, `/usr/bin/nc -v -z -G 3 127.0.0.1 "$1"`, openPort); !ok {
+		t.Errorf("a mobile check could not reach a server on loopback: %s", out)
+	}
+	if ok, out := run(t, s, sandbox.Exec, `/usr/bin/nc -v -z -G 3 127.0.0.1 "$1"`, devicePort); ok {
+		t.Errorf("a mobile check reached a denied device port: %s", out)
+	}
+	if ok, out := run(t, s, sandbox.Exec, `/usr/bin/xcrun simctl list devices`); ok && strings.Contains(out, "==") {
+		t.Errorf("a check listed the Mac's simulators: %s", out)
+	}
+}
+
 func TestEnvironment(t *testing.T) {
 	t.Parallel()
 	vars := map[string]string{

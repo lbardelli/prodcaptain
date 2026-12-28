@@ -15,6 +15,7 @@ import (
 	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/lima"
 	"prodcaptain/internal/lima/limatest"
+	"prodcaptain/internal/profile"
 	"prodcaptain/internal/steps"
 )
 
@@ -121,6 +122,43 @@ func TestServiceAcceptsOnlyTheRunningEditStep(t *testing.T) {
 	lines, err := os.ReadFile(filepath.Join(f.in.RunDir, AgentDir, RefusedFile))
 	if n := strings.Count(string(lines), "\n"); err != nil || n != 5 {
 		t.Errorf("%s has %d lines (%v); want each of the 5 refusals recorded:\n%s", RefusedFile, n, err, lines)
+	}
+}
+
+// ADR-025: a device operation runs only for a platform of the profile's
+// mobile checks, so a project with none has no device. A mobile check's own
+// grant runs device operations alone, on its own devices, and ends with the
+// check.
+func TestServiceDeviceRequests(t *testing.T) {
+	t.Parallel()
+	f := setup(t, check("unit", "true", true, ""))
+	s := f.startService(t)
+	ctx := context.Background()
+	implement, err := s.Access(ctx, "implement", "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer implement.End()
+	if _, err := Ask(ctx, envOf(implement.Env), KindDevice, "ios", []string{"info"}, io.Discard); err == nil || !strings.Contains(err.Error(), "no mobile check") {
+		t.Errorf("a device request in a project with no mobile check: %v; want it refused", err)
+	}
+	env, end, err := s.checkGrant(profile.Check{ID: "ios-smoke", Devices: []string{"ios"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Ask(ctx, envOf(env), KindCheck, "unit", nil, io.Discard); !refused(err, "only for device operations") {
+		t.Errorf("a check's grant asking for a check: %v; want a refusal", err)
+	}
+	if _, err := Ask(ctx, envOf(env), KindDevice, "android", []string{"info"}, io.Discard); err == nil || !strings.Contains(err.Error(), "may use the ios device, not android") {
+		t.Errorf("a check's grant on another platform: %v; want a refusal", err)
+	}
+	forged := append(slices.Clone(env), model.EnvCheckToken+"=forged")
+	if _, err := Ask(ctx, envOf(forged), KindDevice, "ios", []string{"info"}, io.Discard); !refused(err, "not that check's") {
+		t.Errorf("a forged check token: %v; want a refusal", err)
+	}
+	end()
+	if _, err := Ask(ctx, envOf(env), KindDevice, "ios", []string{"info"}, io.Discard); !refused(err, "does not come from the edit step") {
+		t.Errorf("after the check ended: %v; want a refusal", err)
 	}
 }
 
