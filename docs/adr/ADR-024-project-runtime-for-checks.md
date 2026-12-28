@@ -39,7 +39,37 @@ supersedes: null
 ## Proof
 
 <!-- prodcaptain:later proof -->
-#258 fills this in from the proof on a real Mac, before the runtime is built on: the setup; the commands; the results with Claude and with Codex against a local Supabase, each seeing a failing SQL test, reading its output, fixing the cause and passing in the same run; the start-up time; the memory use; the isolation limits, each with what enforces it; the guest image, the Docker Engine version and the minimum Lima version; and how each provider reaches the check service.
+Run by hand on 2026-12-28, on an Apple M5 Max with 36 GB of memory and macOS 27.2.1, before the runtime was built: an agent step can't start a VM. A small stand-in served the check service on a Unix socket, with a token, and ran each command in the VM. The project was an exported copy of one with a local Supabase of nine containers, 7 SQL test files and one planted bug. The setup and the commands are in the [research note](../research/2026-12-28-project-runtime-proof.md).
+
+**Lima meets the decision.**
+
+| What | Result |
+| --- | --- |
+| Claude Code 2.1.332 | Saw the SQL check fail (exit 3), read the assertion's message, fixed the migration, ran the reset task, and passed the check in the same session, in 47 s |
+| Codex 0.177.4 | The same, in 29 s, from inside its own sandbox. An earlier try stopped to ask a question, as its prompt allowed it only the two commands |
+| Requests the service must refuse | A wrong token and an unknown ID were refused |
+| VM creation, first time | 80 s, with the image download and the Docker Engine install |
+| Supabase start, first time | 38 s, with its images |
+| VM stop, then start | 5 s, then 6 s; the containers come back by themselves |
+| Database reset; SQL tests | About 7 s; under 1 s |
+| Memory | 8 GiB given to the VM; the VM's process on the Mac used 8.2 GB, as the guest's file cache fills it. In use inside the guest: 1.9 GB, of which the containers about 1.1 GB |
+| Disk | 11 GB |
+
+**Isolation**, each tried from a command in the guest and from a container:
+
+| Tried | Result | Enforced by |
+| --- | --- | --- |
+| The operator's home, credentials and `.git` | Not in the guest | No mounts; the files are copied in without `.git` |
+| A port on the Mac's `127.0.0.1` | Refused, from a privileged container on the guest's network too. The guest's root user does reach it, so the rule is what stops it | nftables in the guest, which `runner` can't change |
+| The operator's network | Refused | The same |
+| The internet and DNS, `network` off | Refused, while the database reset and the SQL tests pass from the cached images | The same |
+| The run's own database, from the guest and a container | Reached | |
+| The guest's ports from the Mac | Closed | Lima's port forwarding ignored |
+| Root in the guest, from `runner` or a privileged container | Refused | No `sudo`; rootless Docker Engine |
+
+**What the proof changed in the settings:** DNS had to be refused for every guest user, as the resolver runs as its own; dropped traffic made `npx` hang, so it is rejected; and a project's tool that looks for updates, as `npx` does, needs its offline mode when `network` is off.
+
+**Versions:** Ubuntu 26.04 (image of 2026-12-12), Docker Engine 29.10.2 rootless, Lima 2.3.2, which is the minimum version. How each provider reaches the service: [Agents, roles and accounts](../architecture.md#agents-roles-and-accounts).
 <!-- prodcaptain:end proof -->
 
 ## Consequences
