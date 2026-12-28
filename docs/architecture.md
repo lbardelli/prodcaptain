@@ -265,7 +265,7 @@ See [ADR-004](adr/ADR-004-builtin-steps.md).
   - reads of `~/.config/gh` and of other files in the home folder;
   - network;
   - Keychain lookups.
-- **Apple's tools.** Before a check runs, ProdCaptain looks up Apple's `git`, `make`, `python3` and compilers with `xcrun --find`, outside the sandbox and with the check home as `HOME`. `xcrun` caches each lookup in the operator's temporary folder, which a check can't write; without the cached lookup, each of these tools prints an error on the check's stderr (#249). The boundaries stay as they are, and no tool is run.
+- **Apple's tools.** Apple's `git`, `make`, `python3` and compilers in `/usr/bin` are found through `xcrun`, which caches each lookup in the operator's temporary folder. A check can't write that folder, and each of these tools would print an error on the check's stderr (#249). So a check's environment sets `xcrun_db`, the path of that cache, to a file in the check home. The boundaries stay as they are.
 - **Self-test.** `doctor`, and the start of every editing run, probe these boundaries, through one check in the shared registry ([Doctor](#doctor-and-leak-check-internaldoctor)). A failed probe refuses the run with a next action.
 - **Nesting.** The seatbelt can't nest. A test that calls `sandbox-exec` itself first probes it with a trivial profile, and skips when the probe fails. The release tool runs the full set unsandboxed, on merged code only.
 
@@ -889,7 +889,7 @@ There are no containers.
 | `prodcaptain internal ask-hook pre\|post <run-dir> <step>` | the step's record in `<run>/questions/`: `pre` reads it, and defers or answers the question tool; `post` adds the answers given in a terminal | started by Claude as a hook of the step |
 | `prodcaptain internal permission-host` | nothing: an MCP server on stdin and stdout that denies every permission prompt | started by Claude for a step that asks in the box |
 | Agent CLI children | their own process group, `cwd` at the worktree, a per-step timeout. Sessions live under the account's `CLAUDE_CONFIG_DIR/projects/` or `CODEX_HOME/sessions/`. | the cleaned environment ([Agents, roles and accounts](#agents-roles-and-accounts)) |
-| Check children (`sandbox-exec -p <profile> /bin/sh -c <check command>`) | the worktree; `HOME` is `~/.prodcaptain/checkhome/<project>/` | only `PATH`, `LANG`, `TERM`, `TMPDIR`, `USER`, `LOGNAME`, `SHELL` and `LC_*`, plus `PRODCAPTAIN_IN_SANDBOX=1` |
+| Check children (`sandbox-exec -p <profile> /bin/sh -c <check command>`) | the worktree; `HOME` is `~/.prodcaptain/checkhome/<project>/` | only `PATH`, `LANG`, `TERM`, `TMPDIR`, `USER`, `LOGNAME`, `SHELL` and `LC_*`, plus `xcrun_db` and `PRODCAPTAIN_IN_SANDBOX=1` |
 
 - **Test overrides:** `PRODCAPTAIN_GH`, `PRODCAPTAIN_CLAUDE`, `PRODCAPTAIN_CODEX` and `PRODCAPTAIN_CLOCK_FILE`.
 - **Concurrency:**
