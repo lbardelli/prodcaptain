@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"prodcaptain/internal/engine/interactive"
 	"prodcaptain/internal/engine/stateio"
 	"prodcaptain/internal/lima"
 	"prodcaptain/internal/profile"
@@ -120,6 +121,10 @@ type IOSRecord struct {
 	// found booted is never its own.
 	Booted    bool      `json:"booted"`
 	StartedAt time.Time `json:"started_at"`
+	// LastBootedAt is the simulator's lastBootedAt, as simctl lists it once
+	// the run's boot finished: while simctl still gives it, the simulator
+	// runs from the run's boot; empty until then.
+	LastBootedAt string `json:"last_booted_at,omitempty"`
 }
 
 // AndroidRecord is the emulator a run started.
@@ -131,6 +136,10 @@ type AndroidRecord struct {
 	Port      int       `json:"port"`
 	PID       int       `json:"pid"`
 	StartedAt time.Time `json:"started_at"`
+	// Identity is the emulator process's identity, its start time
+	// (interactive.ReadProcessIdentity): while PID still has it, the process
+	// is the one the run started; empty until it started.
+	Identity string `json:"identity,omitempty"`
 }
 
 // Record is what a run started on its test devices (devices.json).
@@ -165,9 +174,13 @@ func writeRecord(runDir string, rec Record) error {
 // started. It runs when the run's driver exits, whether the run completed,
 // failed, parked or was stopped, and when stop, resume, rerun or abandon
 // settles a run whose driver crashed. A run with no record starts no device
-// tool, and a device the run didn't start is never touched. The record goes
-// once every device is down; a cleanup that fails keeps it, so the next one
-// tries again.
+// tool. A device is stopped only while it is still the one the record says
+// the run started: the simulator while simctl gives it the lastBootedAt of
+// the run's boot, the emulator while its process has the identity of the one
+// the run started. Otherwise, as after a reboot or once another run or the
+// operator booted it, the record of it is dropped and nothing is touched. The
+// record goes once every device is down or dropped; a cleanup that fails
+// keeps it, so the next one tries again.
 func Cleanup(ctx context.Context, runDir string, out io.Writer) error {
 	rec, found, err := ReadRecord(runDir)
 	if err != nil || !found {
@@ -176,21 +189,18 @@ func Cleanup(ctx context.Context, runDir string, out io.Writer) error {
 	forget(runDir)
 	var errs []error
 	if r := rec.IOS; r != nil && r.Booted && r.UDID != "" {
-		got, err := output(ctx, r.Xcrun, "simctl", "shutdown", r.UDID)
-		if err != nil && !strings.Contains(string(got), "current state: Shutdown") {
-			errs = append(errs, fmt.Errorf("shut down the simulator %s the run booted: %w: %s; shut it down with xcrun simctl shutdown %s", r.Name, err, tail(got), r.UDID))
+		if err := shutdownSimulator(ctx, r, out); err != nil {
+			errs = append(errs, err)
 		} else {
-			fmt.Fprintf(out, "prodcaptain: shut down the run's simulator %s (%s)\n", r.Name, r.UDID)
 			rec.IOS = nil
 		}
 	} else {
 		rec.IOS = nil
 	}
 	if r := rec.Android; r != nil && r.Serial != "" {
-		if err := stopEmulator(ctx, r); err != nil {
+		if err := stopEmulator(ctx, r, out); err != nil {
 			errs = append(errs, err)
 		} else {
-			fmt.Fprintf(out, "prodcaptain: stopped the run's emulator %s\n", r.Serial)
 			rec.Android = nil
 		}
 	} else {
@@ -208,17 +218,44 @@ func Cleanup(ctx context.Context, runDir string, out io.Writer) error {
 	return nil
 }
 
-// stopEmulator stops the emulator r records: `adb emu kill`, then, while
-// adb still lists its serial, its process group, which only then is surely
-// the emulator's.
-func stopEmulator(ctx context.Context, r *AndroidRecord) error {
-	if !listed(ctx, r.ADB, r.Serial) {
+// shutdownSimulator shuts down the simulator r records, while simctl still
+// gives it the lastBootedAt of the run's boot. One simctl no longer lists,
+// or that was booted again since, is left as it is.
+func shutdownSimulator(ctx context.Context, r *IOSRecord, out io.Writer) error {
+	sim, err := simulatorByUDID(ctx, r.Xcrun, r.UDID)
+	if err != nil {
+		return fmt.Errorf("find the simulator %s the run booted: %w; shut it down with xcrun simctl shutdown %s, if it is the run's", r.Name, err, r.UDID)
+	}
+	if sim == nil || r.LastBootedAt == "" || sim.LastBootedAt != r.LastBootedAt {
+		fmt.Fprintf(out, "prodcaptain: the simulator %s (%s) is not the one the run booted any more; left as it is\n", r.Name, r.UDID)
 		return nil
 	}
-	_, _ = output(ctx, r.ADB, "-s", r.Serial, "emu", "kill")
+	got, err := output(ctx, r.Xcrun, "simctl", "shutdown", r.UDID)
+	if err != nil && !strings.Contains(string(got), "current state: Shutdown") {
+		return fmt.Errorf("shut down the simulator %s the run booted: %w: %s; shut it down with xcrun simctl shutdown %s", r.Name, err, tail(got), r.UDID)
+	}
+	fmt.Fprintf(out, "prodcaptain: shut down the run's simulator %s (%s)\n", r.Name, r.UDID)
+	return nil
+}
+
+// stopEmulator stops the emulator r records, while its process has the
+// identity of the one the run started: `adb emu kill` while adb lists its
+// serial, then, while the process still runs, its process group. An
+// emulator whose process is gone, or whose PID another process holds now, is
+// left as it is, and so is whatever holds its serial now.
+func stopEmulator(ctx context.Context, r *AndroidRecord, out io.Writer) error {
+	ours := func() bool { return r.PID > 0 && interactive.ProcessIdentityMatches(r.PID, r.Identity) }
+	if !ours() {
+		fmt.Fprintf(out, "prodcaptain: the emulator %s is not the one the run started any more; left as it is\n", r.Serial)
+		return nil
+	}
+	if listed(ctx, r.ADB, r.Serial) {
+		_, _ = output(ctx, r.ADB, "-s", r.Serial, "emu", "kill")
+	}
 	deadline := time.Now().Add(stopWait)
 	for time.Now().Before(deadline) {
-		if !listed(ctx, r.ADB, r.Serial) {
+		if !ours() {
+			fmt.Fprintf(out, "prodcaptain: stopped the run's emulator %s\n", r.Serial)
 			return nil
 		}
 		select {
@@ -227,12 +264,13 @@ func stopEmulator(ctx context.Context, r *AndroidRecord) error {
 		case <-time.After(pollEvery):
 		}
 	}
-	if r.PID > 0 {
-		if err := killGroup(r.PID); err == nil {
-			return nil
+	if ours() {
+		if err := killGroup(r.PID); err != nil {
+			return fmt.Errorf("the emulator %s the run started did not stop: %w; stop it with %s -s %s emu kill", r.Serial, err, r.ADB, r.Serial)
 		}
 	}
-	return fmt.Errorf("the emulator %s the run started did not stop; stop it with %s -s %s emu kill", r.Serial, r.ADB, r.Serial)
+	fmt.Fprintf(out, "prodcaptain: stopped the run's emulator %s\n", r.Serial)
+	return nil
 }
 
 // listed reports whether adb lists serial among its devices.

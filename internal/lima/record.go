@@ -38,6 +38,9 @@ type Record struct {
 	StartedAt time.Time `json:"started_at"`
 	// Services are the service tasks the run started in it.
 	Services []string `json:"services"`
+	// Forwards are the ports of its service tasks the run forwards to the
+	// Mac, for its mobile checks.
+	Forwards []Forward `json:"forwards,omitempty"`
 }
 
 // ReadRecord reads the run's record; found is false when it has none.
@@ -76,18 +79,21 @@ func recordService(runDir, id string) error {
 }
 
 // Cleanup stops what the run in runDir started in its project's VM, as its
-// runtime.json records it: the service tasks and containers, then the VM. It
-// runs when the run's driver exits, whether the run completed, failed,
-// parked or was stopped, and when stop, resume, rerun or abandon settles a
-// run whose driver crashed. A run with no record starts no limactl, and a VM
-// the run didn't start is never touched. The record goes once the VM is
-// stopped; a cleanup that fails keeps it, so the next one tries again.
+// runtime.json records it: the forwards of its services' ports to the Mac,
+// the service tasks and containers, then the VM. It runs when the run's
+// driver exits, whether the run completed, failed, parked or was stopped,
+// and when stop, resume, rerun or abandon settles a run whose driver
+// crashed. A run with no record starts no limactl, and a VM the run didn't
+// start is never touched, nor an ssh whose PID another process holds now.
+// The record goes once the VM is stopped; a cleanup that fails keeps it, so
+// the next one tries again.
 func Cleanup(ctx context.Context, runDir string, out io.Writer) error {
 	rec, found, err := ReadRecord(runDir)
 	if err != nil || !found {
 		return err
 	}
 	forget(runDir)
+	stopForwards(rec, out)
 	if rec.Started {
 		vm := VM{Limactl: rec.Limactl, Home: rec.LimaHome, Name: rec.Instance, Env: environ()}
 		status, err := vm.Status(ctx)

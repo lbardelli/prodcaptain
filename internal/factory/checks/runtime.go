@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -151,6 +152,14 @@ func (r Runner) certifyOne(ctx context.Context, tr taskRunner, c profile.Check, 
 	ok := false
 	if err == nil {
 		got, ok, err = tr.setup(ctx, c, tasks, w, outPath)
+	}
+	if err == nil && ok && len(c.Devices) > 0 {
+		// A mobile check reaches the services its setup started on the
+		// Mac's 127.0.0.1.
+		var env []string
+		if env, err = forwardServices(ctx, tr, tasks, w); err == nil {
+			spec.Env = append(slices.Clone(spec.Env), env...)
+		}
 	}
 	if err == nil && ok {
 		if c.Runtime {

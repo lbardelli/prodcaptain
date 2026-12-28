@@ -66,6 +66,9 @@ type VM struct {
 	Tmp string
 	// Env is the environment limactl runs with; LIMA_HOME is set on it.
 	Env []string
+	// SSH is the ssh that forwards a service's port to the Mac: EnvSSH's
+	// stub, else /usr/bin/ssh.
+	SSH string
 }
 
 // New is the VM of project, for ProdCaptain's home prodcaptainHome, run by
@@ -82,8 +85,12 @@ func New(prodcaptainHome, project string, getenv func(string) string) (VM, error
 			env = append(env, key+"="+v)
 		}
 	}
+	ssh := getenv(EnvSSH)
+	if ssh == "" {
+		ssh = defaultSSH
+	}
 	return VM{Limactl: path, Home: filepath.Join(prodcaptainHome, "lima"), Name: InstanceName(project),
-		Tmp: filepath.Join(prodcaptainHome, "tmp"), Env: env}, nil
+		Tmp: filepath.Join(prodcaptainHome, "tmp"), Env: env, SSH: ssh}, nil
 }
 
 // Find is the limactl getenv's environment runs: EnvLimactl, else limactl on

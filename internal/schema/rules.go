@@ -681,9 +681,22 @@ func (c *checker) projectRuntime(n node) {
 	opt(n, "tasks", func(v node) {
 		c.array(v)
 		for _, task := range v.items() {
-			if !c.only(task, "id", "command", "timeout_s", "runtime", "service") {
+			if !c.only(task, "id", "command", "timeout_s", "runtime", "service", "ports") {
 				continue
 			}
+			opt(task, "ports", func(v node) {
+				c.array(v)
+				for _, port := range v.items() {
+					c.integer(port, 1)
+					if port.isType("integer") && port.number() > 65535 {
+						c.fail(port, "is not a port: give a whole number from 1 to 65535")
+					}
+				}
+				c.distinct(v.items())
+				if !task.at("service").isTrue() {
+					c.fail(v, "is for a service task, whose ports a mobile check reaches: set service and runtime on it too")
+				}
+			})
 			c.match(taskID, task.at("id"))
 			c.nonblank(task.at("command"))
 			c.integer(task.at("timeout_s"), 1)

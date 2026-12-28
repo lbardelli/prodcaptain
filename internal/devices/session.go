@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"prodcaptain/internal/engine/interactive"
 	"prodcaptain/internal/profile"
 )
 
@@ -103,14 +104,16 @@ func (s *Session) ensure(ctx context.Context, platform string, out io.Writer) (D
 
 // simDevice is one simulator in `xcrun simctl list -j devices`.
 type simDevice struct {
-	UDID        string `json:"udid"`
-	Name        string `json:"name"`
-	State       string `json:"state"`
-	IsAvailable bool   `json:"isAvailable"`
+	UDID         string `json:"udid"`
+	Name         string `json:"name"`
+	State        string `json:"state"`
+	IsAvailable  bool   `json:"isAvailable"`
+	LastBootedAt string `json:"lastBootedAt"`
 }
 
-// simulators are the simulators of runtime, as simctl lists them.
-func simulators(ctx context.Context, xcrun, runtime string) ([]simDevice, error) {
+// allSimulators are the simulators of every runtime, by runtime, as simctl
+// lists them.
+func allSimulators(ctx context.Context, xcrun string) (map[string][]simDevice, error) {
 	got, err := output(ctx, xcrun, "simctl", "list", "-j", "devices")
 	if err != nil {
 		return nil, fmt.Errorf("xcrun simctl list devices: %w: %s", err, tail(got))
@@ -121,7 +124,30 @@ func simulators(ctx context.Context, xcrun, runtime string) ([]simDevice, error)
 	if err := json.Unmarshal(got, &list); err != nil {
 		return nil, fmt.Errorf("xcrun simctl list devices: %w", err)
 	}
-	return list.Devices[runtime], nil
+	return list.Devices, nil
+}
+
+// simulators are the simulators of runtime, as simctl lists them.
+func simulators(ctx context.Context, xcrun, runtime string) ([]simDevice, error) {
+	all, err := allSimulators(ctx, xcrun)
+	return all[runtime], err
+}
+
+// simulatorByUDID is the simulator udid, as simctl lists it; nil when it
+// lists none.
+func simulatorByUDID(ctx context.Context, xcrun, udid string) (*simDevice, error) {
+	all, err := allSimulators(ctx, xcrun)
+	if err != nil {
+		return nil, err
+	}
+	for _, list := range all {
+		for i := range list {
+			if list[i].UDID == udid {
+				return &list[i], nil
+			}
+		}
+	}
+	return nil, nil
 }
 
 // bootIOS boots the run's simulator, prodcaptain-<project>, which it creates
@@ -159,7 +185,9 @@ func (s *Session) bootIOS(ctx context.Context, out io.Writer) error {
 		}
 		sim = &simDevice{UDID: udid, Name: name, State: "Shutdown", IsAvailable: true}
 	}
-	mine := rec.IOS != nil && rec.IOS.Booted && rec.IOS.UDID == sim.UDID
+	// The run's own boot, only while simctl still gives the lastBootedAt it
+	// recorded: one booted again since is another's.
+	mine := rec.IOS != nil && rec.IOS.Booted && rec.IOS.UDID == sim.UDID && rec.IOS.LastBootedAt != "" && rec.IOS.LastBootedAt == sim.LastBootedAt
 	switch {
 	case sim.State == "Booted" && mine:
 		s.ios = rec.IOS
@@ -177,16 +205,41 @@ func (s *Session) bootIOS(ctx context.Context, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(out, "prodcaptain: booting the run's simulator %s (%s)\n", name, sim.UDID)
-	if got, err := output(ctx, xcrun, "simctl", "boot", sim.UDID); err != nil && !strings.Contains(string(got), "current state: Booted") {
+	if err := boot(ctx, xcrun, name, sim.UDID, ios); err != nil {
+		// Until its lastBootedAt is recorded, cleanup can't tell the
+		// simulator is the run's: a boot that failed shuts it down here.
+		_, _ = output(context.WithoutCancel(ctx), xcrun, "simctl", "shutdown", sim.UDID)
+		return err
+	}
+	if err := writeRecord(s.runDir, rec); err != nil {
+		return err
+	}
+	s.ios = ios
+	return nil
+}
+
+// boot boots the simulator udid, named name, waits for its boot, and records
+// the boot's lastBootedAt in ios: cleanup shuts the simulator down only while
+// simctl still gives it.
+func boot(ctx context.Context, xcrun, name, udid string, ios *IOSRecord) error {
+	if got, err := output(ctx, xcrun, "simctl", "boot", udid); err != nil && !strings.Contains(string(got), "current state: Booted") {
 		return refuse(fmt.Sprintf("the simulator %s could not boot: %v: %s", name, err, tail(got)),
-			"read the error; if the simulator is broken, delete it with xcrun simctl delete "+sim.UDID+" so the run creates it again, then resume this run")
+			"read the error; if the simulator is broken, delete it with xcrun simctl delete "+udid+" so the run creates it again, then resume this run")
 	}
 	bootCtx, cancel := context.WithTimeout(ctx, BootTimeout)
 	defer cancel()
-	if got, err := output(bootCtx, xcrun, "simctl", "bootstatus", sim.UDID, "-b"); err != nil {
-		return refuse(fmt.Sprintf("the simulator %s did not finish booting: %v: %s", name, err, tail(got)), "resume this run; if it fails again, delete the simulator with xcrun simctl delete "+sim.UDID)
+	if got, err := output(bootCtx, xcrun, "simctl", "bootstatus", udid, "-b"); err != nil {
+		return refuse(fmt.Sprintf("the simulator %s did not finish booting: %v: %s", name, err, tail(got)), "resume this run; if it fails again, delete the simulator with xcrun simctl delete "+udid)
 	}
-	s.ios = ios
+	booted, err := simulatorByUDID(ctx, xcrun, udid)
+	if err != nil {
+		return refuse(err.Error(), "check that xcrun simctl list works, then resume this run")
+	}
+	if booted == nil || booted.LastBootedAt == "" {
+		return refuse("the simulator "+name+" ("+udid+") booted, and simctl gives no lastBootedAt for it, which marks it as the run's",
+			"update Xcode, then resume this run")
+	}
+	ios.LastBootedAt = booted.LastBootedAt
 	return nil
 }
 
@@ -283,6 +336,15 @@ func (s *Session) startAndroid(ctx context.Context, out io.Writer) error {
 		_ = logFile.Close()
 	}()
 	android.PID = cmd.Process.Pid
+	// The process's identity marks the emulator as the run's: cleanup stops
+	// it only while its PID still has it.
+	id, err := interactive.ReadProcessIdentity(android.PID)
+	if err != nil {
+		_ = killGroup(android.PID)
+		return refuse(fmt.Sprintf("the emulator %s of the AVD %s ended as it started: %v", serial, avd, err),
+			"read "+logPath+"; check that the AVD starts with "+emulator+" -avd "+avd+" -read-only, then resume this run")
+	}
+	android.Identity = id
 	if err := writeRecord(s.runDir, rec); err != nil {
 		return err
 	}

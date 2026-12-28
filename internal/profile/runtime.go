@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"prodcaptain/internal/schema"
@@ -73,6 +74,10 @@ type Task struct {
 	// Service keeps the task running, such as a database, until the run
 	// stops it.
 	Service bool `json:"service,omitempty"`
+	// Ports are the ports a service task listens on in the VM, such as
+	// Metro's or the backend's: when a mobile check runs, the run forwards
+	// each to a port of the Mac's 127.0.0.1 it picks (ADR-025).
+	Ports []int `json:"ports,omitempty"`
 }
 
 // Runtime is the profile's runtime, nil when it has none: then nothing of the
@@ -129,6 +134,16 @@ func ValidateTask(t Task) error {
 		return refuse(fmt.Sprintf("the task %s has the timeout %d", t.ID, t.TimeoutS), "give its timeout as a whole number of seconds, at least 1")
 	case t.Service && !t.Runtime:
 		return refuse("the task "+t.ID+" is a service that doesn't run in the runtime", "add --runtime: a service runs in the project's VM, which the run stops")
+	case len(t.Ports) > 0 && !t.Service:
+		return refuse("the task "+t.ID+" has ports and is not a service", "add --service --runtime, or leave out --ports: only a service's ports are forwarded to the Mac")
+	}
+	for i, port := range t.Ports {
+		if port < 1 || port > 65535 {
+			return refuse(fmt.Sprintf("the task %s has the port %d", t.ID, port), "give each port as a whole number from 1 to 65535")
+		}
+		if slices.Contains(t.Ports[:i], port) {
+			return refuse(fmt.Sprintf("the task %s names the port %d twice", t.ID, port), "name each port once")
+		}
 	}
 	return nil
 }
@@ -228,7 +243,7 @@ func AddTask(home string, p *Profile, t Task) (bool, error) {
 	}
 	for _, h := range have {
 		if strings.EqualFold(h.ID, t.ID) {
-			if h == t {
+			if h.ID == t.ID && h.Command == t.Command && h.TimeoutS == t.TimeoutS && h.Runtime == t.Runtime && h.Service == t.Service && slices.Equal(h.Ports, t.Ports) {
 				return false, nil
 			}
 			return false, &CheckError{ID: t.ID, Message: "the profile " + p.Path + " already has a task " + h.ID + " with other values",
@@ -243,6 +258,9 @@ func AddTask(home string, p *Profile, t Task) (bool, error) {
 		}
 		if t.Service {
 			entry["service"] = true
+		}
+		if len(t.Ports) > 0 {
+			entry["ports"] = t.Ports
 		}
 		doc["tasks"] = append(list, entry)
 		return nil

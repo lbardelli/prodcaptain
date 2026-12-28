@@ -4,55 +4,18 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"prodcaptain/internal/devices/devicestest"
 	"prodcaptain/internal/lima"
 	"prodcaptain/internal/profile"
-)
-
-// The recording stubs of the device tools: each appends "<tool> <args>" to
-// calls, and answers as the real one would for what the package asks. No
-// simulator or emulator starts.
-const (
-	xcrunStub = `#!/bin/sh
-stub=%s
-printf 'xcrun %%s\n' "$*" >> "$stub/calls"
-case "$1 $2" in
-"simctl list")
-  if [ "$4" = runtimes ]; then cat "$stub/runtimes.json"; else cat "$stub/devices.json"; fi
-  exit 0 ;;
-"simctl create") echo NEW-UDID; exit 0 ;;
-"simctl io") for a; do last=$a; done; echo png > "$last"; exit 0 ;;
-esac
-exit 0
-`
-	adbStub = `#!/bin/sh
-stub=%s
-printf 'adb %%s\n' "$*" >> "$stub/calls"
-case "$*" in
-devices) echo "List of devices attached"; if [ -s "$stub/running" ]; then printf '%%s\tdevice\n' "$(cat "$stub/running")"; fi; exit 0 ;;
-*"getprop sys.boot_completed") if [ -s "$stub/running" ]; then echo 1; else echo "error: device not found" >&2; exit 1; fi; exit 0 ;;
-*"emu kill") rm -f "$stub/running"; exit 0 ;;
-*"exec-out screencap -p") echo png; exit 0 ;;
-esac
-exit 0
-`
-	emulatorStub = `#!/bin/sh
-stub=%s
-printf 'emulator %%s\n' "$*" >> "$stub/calls"
-if [ "$1" = -list-avds ]; then cat "$stub/avds" 2>/dev/null; exit 0; fi
-while [ $# -gt 0 ]; do if [ "$1" = -port ]; then echo "emulator-$2" > "$stub/running"; fi; shift; done
-exit 0
-`
-	idbStub = `#!/bin/sh
-stub=%s
-printf 'idb %%s\n' "$*" >> "$stub/calls"
-exit 0
-`
 )
 
 // A check's sandbox may deny listening on loopback: the stubs' emulator
@@ -62,63 +25,24 @@ func init() {
 	BootTimeout = 20 * time.Second
 }
 
+// stubs are the recording stubs of the device tools (devicestest), as the
+// tools a session runs.
 type stubs struct {
-	dir   string
+	*devicestest.Stub
 	tools Tools
 }
 
 func newStubs(t *testing.T) stubs {
 	t.Helper()
-	dir := t.TempDir()
-	write := func(name, script string) string {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(strings.ReplaceAll(script, "%%", "%")), 0o700); err != nil { // #nosec G306 -- a test stub
-			t.Fatal(err)
-		}
-		return p
-	}
-	q := "'" + dir + "'"
-	tools := Tools{
-		Xcrun:        write("xcrun", strings.Replace(xcrunStub, "%s", q, 1)),
-		IDB:          write("idb", strings.Replace(idbStub, "%s", q, 1)),
-		IDBCompanion: write("idb_companion", "#!/bin/sh\nexit 0\n"),
-		Emulator:     write("emulator", strings.Replace(emulatorStub, "%s", q, 1)),
-		ADB:          write("adb", strings.Replace(adbStub, "%s", q, 1)),
-	}
-	s := stubs{dir: dir, tools: tools}
-	s.set(t, "devices.json", `{"devices":{}}`)
-	s.set(t, "runtimes.json", `{"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-3","isAvailable":true}]}`)
-	return s
+	s := devicestest.New(t)
+	return stubs{Stub: s, tools: Find(func(k string) string { return s.Env()[k] })}
 }
 
-func (s stubs) set(t *testing.T, name, text string) {
-	t.Helper()
-	if err := os.WriteFile(filepath.Join(s.dir, name), []byte(text), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
+func (s stubs) set(t *testing.T, name, text string) { t.Helper(); s.Set(t, name, text) }
 
-func (s stubs) calls(t *testing.T) []string {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(s.dir, "calls"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return strings.Split(strings.TrimSpace(string(data)), "\n")
-}
+func (s stubs) calls(t *testing.T) []string { t.Helper(); return s.Calls(t) }
 
-func (s stubs) called(t *testing.T, want string) bool {
-	t.Helper()
-	for _, c := range s.calls(t) {
-		if c == want {
-			return true
-		}
-	}
-	return false
-}
+func (s stubs) called(t *testing.T, want string) bool { t.Helper(); return s.Called(t, want) }
 
 var testCfg = profile.Devices{
 	IOS:     &profile.IOSDevice{DeviceType: "com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation", Runtime: "com.apple.CoreSimulator.SimRuntime.iOS-27-3"},
@@ -197,6 +121,7 @@ func TestOperationRefusesAnotherDevice(t *testing.T) {
 	sess := Open(runDir, worktree, "shop", testCfg, s.tools)
 	var out bytes.Buffer
 	ctx := context.Background()
+	t.Cleanup(func() { _ = Cleanup(ctx, runDir, io.Discard) })
 	_, err := sess.Do(ctx, profile.PlatformIOS, []string{"launch", "com.example.app", "--device=OPERATOR-UDID"}, &out)
 	if !isRefusal(err) || !strings.Contains(err.Error(), "OPERATOR-UDID") || !strings.Contains(err.Error(), "not assigned to this run") {
 		t.Fatalf("launch on another simulator: %v; want a refusal naming it", err)
@@ -301,6 +226,146 @@ func TestAndroidEmulatorBelongsToTheRun(t *testing.T) {
 	}
 	if _, found, _ := ReadRecord(runDir); found {
 		t.Error("devices.json is still there after the cleanup")
+	}
+}
+
+// A device operation never writes a file outside the worktree, nor gives a
+// device tool one, whatever links a check placed in the worktree: a link at
+// the screenshot's name or its .part is replaced, never followed; a folder
+// link out of the worktree and an app that leads out through a link are
+// refused; the tool installs a copy made outside the worktree.
+func TestDeviceOperationsStayInTheWorktree(t *testing.T) {
+	t.Parallel()
+	s := newStubs(t)
+	runDir, worktree := newRun(t)
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "authorized_keys")
+	if err := os.WriteFile(secret, []byte("operator's key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := func(target, name string) {
+		t.Helper()
+		p := filepath.Join(worktree, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link(secret, ".artifacts/android.png.part")
+	link(secret, ".artifacts/ios.png")
+	link(secret, ".artifacts/both.png")
+	link(secret, ".artifacts/both.png.part")
+	link(outside, "out")
+	link(secret, "app.apk")
+	if err := os.MkdirAll(filepath.Join(worktree, "Shop.app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(worktree, "Shop.app", "Shop"), []byte("binary"), 0o755); err != nil { // #nosec G306 -- a test app
+		t.Fatal(err)
+	}
+	sess := Open(runDir, worktree, "shop", testCfg, s.tools)
+	ctx := context.Background()
+	t.Cleanup(func() { _ = Cleanup(ctx, runDir, io.Discard) })
+	var out bytes.Buffer
+	for _, op := range []struct {
+		platform, path string
+	}{
+		{profile.PlatformAndroid, ".artifacts/android.png"},
+		{profile.PlatformIOS, ".artifacts/ios.png"},
+		{profile.PlatformAndroid, ".artifacts/both.png"},
+		{profile.PlatformIOS, ".artifacts/both.png"},
+	} {
+		if exit, err := sess.Do(ctx, op.platform, []string{"screenshot", op.path}, &out); err != nil || exit != 0 {
+			t.Fatalf("%s screenshot %s: exit %d, %v: %s", op.platform, op.path, exit, err, out.String())
+		}
+		p := filepath.Join(worktree, filepath.FromSlash(op.path))
+		if info, err := os.Lstat(p); err != nil || !info.Mode().IsRegular() {
+			t.Errorf("%s screenshot %s: %v, %v; want a file in place of the link", op.platform, op.path, info, err)
+		}
+		if data, err := os.ReadFile(p); err != nil || strings.TrimSpace(string(data)) != "png" {
+			t.Errorf("%s screenshot %s = %q, %v; want the screen's png", op.platform, op.path, data, err)
+		}
+	}
+	for _, op := range []struct {
+		platform string
+		args     []string
+	}{
+		{profile.PlatformAndroid, []string{"screenshot", "out/shot.png"}},
+		{profile.PlatformIOS, []string{"screenshot", "out/shot.png"}},
+		{profile.PlatformAndroid, []string{"install", "app.apk"}},
+		{profile.PlatformIOS, []string{"install", "out"}},
+	} {
+		if _, err := sess.Do(ctx, op.platform, op.args, &out); !isRefusal(err) {
+			t.Errorf("%s %v: %v; want a refusal, as it leads out of the worktree", op.platform, op.args, err)
+		}
+	}
+	if data, err := os.ReadFile(secret); err != nil || string(data) != "operator's key\n" {
+		t.Errorf("the file outside the worktree is now %q, %v; want it unchanged", data, err)
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 1 {
+		t.Errorf("the folder outside the worktree holds %d entries; want only the operator's file", len(entries))
+	}
+	// The app the tool installs is a copy outside the worktree.
+	if exit, err := sess.Do(ctx, profile.PlatformIOS, []string{"install", "Shop.app"}, &out); err != nil || exit != 0 {
+		t.Fatalf("install Shop.app: exit %d, %v", exit, err)
+	}
+	var installed string
+	for _, c := range s.calls(t) {
+		if p, ok := strings.CutPrefix(c, "xcrun simctl install NEW-UDID "); ok {
+			installed = p
+		}
+		if strings.Contains(c, outside) || strings.Contains(c, worktree) {
+			t.Errorf("a device tool got a path outside ProdCaptain's copy: %q", c)
+		}
+	}
+	if installed == "" || filepath.Base(installed) != "Shop.app" {
+		t.Fatalf("installed %q; want a copy of Shop.app; calls:\n%s", installed, strings.Join(s.calls(t), "\n"))
+	}
+	if _, err := os.Stat(installed); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the app's copy %s is still there after the install: %v", installed, err)
+	}
+}
+
+// A stale record touches nothing: an emulator whose PID another process
+// holds now, and whose serial another emulator holds, gets no emu kill and
+// no signal; a simulator booted again since the run's boot is not shut down.
+// Both records are dropped.
+func TestCleanupLeavesDevicesTheRunNoLongerOwns(t *testing.T) {
+	t.Parallel()
+	s := newStubs(t)
+	runDir, _ := newRun(t)
+	// The operator's emulator now holds the serial.
+	s.set(t, "running", "emulator-5554")
+	other := exec.Command("sleep", "60")
+	other.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Process.Kill(); _ = other.Wait() })
+	s.set(t, "devices.json", `{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-3":[{"udid":"SIM","name":"prodcaptain-shop","state":"Booted","isAvailable":true,"lastBootedAt":"2026-12-28T11:00:00Z"}]}}`)
+	rec := Record{
+		IOS: &IOSRecord{Xcrun: s.tools.Xcrun, UDID: "SIM", Name: "prodcaptain-shop", Booted: true, LastBootedAt: "2026-12-28T10:00:00Z"},
+		Android: &AndroidRecord{Emulator: s.tools.Emulator, ADB: s.tools.ADB, AVD: "Pixel_8_API_35", Serial: "emulator-5554", Port: 5554,
+			PID: other.Process.Pid, Identity: "1.000000"},
+	}
+	if err := writeRecord(runDir, rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := Cleanup(context.Background(), runDir, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range s.calls(t) {
+		if strings.Contains(c, "emu kill") || strings.Contains(c, "shutdown") {
+			t.Errorf("cleanup of a stale record ran %q", c)
+		}
+	}
+	if err := other.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Errorf("the process that holds the recorded PID now was signalled: %v", err)
+	}
+	if _, found, _ := ReadRecord(runDir); found {
+		t.Error("devices.json is still there after the cleanup of a stale record")
 	}
 }
 

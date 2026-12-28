@@ -52,7 +52,7 @@ func Open(runDir, worktree, home string, vm VM, rt profile.Runtime) *Session {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.vm.Name != vm.Name || s.vm.Home != vm.Home || s.rt != rt {
+	if s.vm.Name != vm.Name || s.vm.Home != vm.Home || s.vm.SSH != vm.SSH || s.rt != rt {
 		s.ready = false
 	}
 	s.worktree, s.home, s.vm, s.rt = worktree, home, vm, rt
@@ -99,7 +99,7 @@ func (s *Session) ensure(ctx context.Context, out io.Writer) error {
 		return err
 	}
 	mine := found && rec.Started && rec.Instance == s.vm.Name
-	record := Record{Limactl: s.vm.Limactl, LimaHome: s.vm.Home, Instance: s.vm.Name, Started: true, StartedAt: time.Now().UTC(), Services: rec.Services}
+	record := Record{Limactl: s.vm.Limactl, LimaHome: s.vm.Home, Instance: s.vm.Name, Started: true, StartedAt: time.Now().UTC(), Services: rec.Services, Forwards: rec.Forwards}
 	switch status {
 	case StatusRunning:
 		if !mine {

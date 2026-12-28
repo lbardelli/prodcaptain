@@ -475,6 +475,16 @@ func (s *Service) run(ctx context.Context, g *grant, req serviceRequest, out *fr
 				}
 				defer end()
 				mobileSpec(&spec, s.socket, env)
+				// And the services the run started, on the Mac's 127.0.0.1.
+				tasks, err := p.Tasks()
+				if err != nil {
+					return ran{}, err
+				}
+				ports, err := forwardServices(ctx, tr, tasks, w)
+				if err != nil {
+					return ran{}, err
+				}
+				spec.Env = append(spec.Env, ports...)
 			}
 			got, err := s.r.runTo(ctx, spec, c, w, outPath)
 			if got.next == NetworkHint {

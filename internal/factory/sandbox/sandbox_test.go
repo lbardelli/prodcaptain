@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -241,8 +242,18 @@ func TestMobileLoopbackDeniesDevicePorts(t *testing.T) {
 	if ok, out := run(t, s, sandbox.Exec, `/usr/bin/nc -v -z -G 3 127.0.0.1 "$1"`, devicePort); ok {
 		t.Errorf("a mobile check reached a denied device port: %s", out)
 	}
-	if ok, out := run(t, s, sandbox.Exec, `/usr/bin/xcrun simctl list devices`); ok && strings.Contains(out, "==") {
-		t.Errorf("a check listed the Mac's simulators: %s", out)
+	// The simulator service: only where xcrun lists the Mac's simulators
+	// outside the sandbox does a failure inside it prove the deny.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	listed, err := exec.CommandContext(ctx, "/usr/bin/xcrun", "simctl", "list", "devices").CombinedOutput()
+	if err != nil || !strings.Contains(string(listed), "==") {
+		t.Logf("skipping the simulator service's deny: xcrun simctl list devices doesn't list the simulators outside the sandbox (%v): %s", err, listed)
+		return
+	}
+	ok, out := run(t, s, sandbox.Exec, `/usr/bin/xcrun simctl list devices`)
+	if ok || strings.Contains(out, "==") || !strings.Contains(out, "CoreSimulator") {
+		t.Errorf("xcrun simctl list devices in a check: ok %v, output:\n%s\nwant a failure that names CoreSimulator and lists no simulator", ok, out)
 	}
 }
 

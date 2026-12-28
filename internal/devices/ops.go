@@ -43,8 +43,8 @@ var (
 
 // Do runs one device operation, argv, on the run's device of platform, which
 // it boots first when needed, with the tool's output to out. It returns the
-// tool's exit status. A --device=<id> that names any other device than the
-// one assigned to the run is refused, and the operation never runs: no
+// tool's exit status. A --device=<id> is compared with the run's own device,
+// once that is booted: any other is refused before the operation runs, so no
 // operation reaches a device outside the run's assignment.
 func (s *Session) Do(ctx context.Context, platform string, argv []string, out io.Writer) (int, error) {
 	var named string
@@ -128,36 +128,141 @@ func validate(platform, op string, args []string) error {
 	return nil
 }
 
-// inWorktree is rel inside the worktree, resolved: a path whose folders
-// lead out of the worktree through a link is refused. For a file to write,
-// its folder is made.
-func (s *Session) inWorktree(rel string, write bool) (string, error) {
-	base, err := filepath.EvalSymlinks(s.worktree)
-	if err != nil {
-		return "", err
+// Every access of a device operation to the worktree goes through an
+// os.Root of it: a link a check placed in the worktree never leads a write,
+// or a device tool, outside it, whatever it points at and whenever it was
+// placed. A device tool never gets a path in the worktree: it reads an app
+// from, and writes a screenshot to, a fresh folder ProdCaptain makes outside
+// it.
+
+// pathRefusal is the refusal of rel, a path the worktree's root can't give:
+// missing, or leading out of the worktree through a link.
+func pathRefusal(rel string, err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return refuse(rel+" does not exist in the worktree", "build the app first, and give its path relative to the worktree")
 	}
-	path := filepath.Join(base, filepath.FromSlash(rel))
-	dir := filepath.Dir(path)
-	if write {
-		if err := os.MkdirAll(dir, 0o755); err != nil { // #nosec G301 -- a folder of the worktree
-			return "", err
+	return refuse(fmt.Sprintf("%s can't be used in the worktree: %v", rel, err), "give a path inside the worktree, with no link that leads out of it")
+}
+
+// localPath is rel, a path validate let through, as the worktree's root
+// takes it.
+func localPath(rel string) string { return filepath.Clean(filepath.FromSlash(rel)) }
+
+// save writes the file rel of the worktree with what fill writes, when fill
+// returns 0: into a fresh rel.part, made with O_EXCL after any file or link
+// of that name is removed, then renamed to rel, which replaces a file or a
+// link there and never follows it. A folder of rel is made in the worktree.
+func (s *Session) save(rel string, out io.Writer, fill func(w *os.File) (int, error)) (int, error) {
+	root, err := os.OpenRoot(s.worktree)
+	if err != nil {
+		return -1, err
+	}
+	defer root.Close()
+	name := localPath(rel)
+	if dir := filepath.Dir(name); dir != "." {
+		if err := root.MkdirAll(dir, 0o755); err != nil {
+			return -1, pathRefusal(rel, err)
 		}
 	}
-	check := path
-	if write {
-		check = dir
+	part := name + ".part"
+	if err := root.Remove(part); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return -1, pathRefusal(rel+".part", err)
 	}
-	real, err := filepath.EvalSymlinks(check)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", refuse(rel+" does not exist in the worktree", "build the app first, and give its path relative to the worktree")
+	f, err := root.OpenFile(part, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return -1, pathRefusal(rel+".part", err)
+	}
+	exit, err := fill(f)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil || exit != 0 {
+		_ = root.Remove(part)
+		return exit, err
+	}
+	if err := root.Rename(part, name); err != nil {
+		_ = root.Remove(part)
+		return -1, pathRefusal(rel, err)
+	}
+	fmt.Fprintf(out, "saved %s\n", filepath.ToSlash(name))
+	return 0, nil
+}
+
+// stage copies the app rel, a file or a folder, from the worktree into a
+// fresh folder outside it, for the device tool to install: a link in it that
+// leads out of the worktree is refused, a link to a file in it is copied as
+// that file, and a link to a folder is refused. done removes the copy.
+func (s *Session) stage(rel string) (path string, done func(), err error) {
+	root, err := os.OpenRoot(s.worktree)
+	if err != nil {
+		return "", nil, err
+	}
+	defer root.Close()
+	name := localPath(rel)
+	info, err := root.Stat(name)
+	if err != nil {
+		return "", nil, pathRefusal(rel, err)
+	}
+	tmp, err := os.MkdirTemp("", "prodcaptain-app-")
+	if err != nil {
+		return "", nil, err
+	}
+	done = func() { _ = os.RemoveAll(tmp) }
+	dest := filepath.Join(tmp, filepath.Base(name))
+	if info.IsDir() {
+		err = copyTree(root, rel, name, dest)
+	} else {
+		err = copyFile(root, rel, name, dest)
 	}
 	if err != nil {
-		return "", err
+		done()
+		return "", nil, err
 	}
-	if r, err := filepath.Rel(base, real); err != nil || (r != "." && !filepath.IsLocal(r)) {
-		return "", refuse(rel+" leads out of the worktree through a link", "give a path inside the worktree")
+	return dest, done, nil
+}
+
+// copyTree copies the folder name of root to dest.
+func copyTree(root *os.Root, rel, name, dest string) error {
+	return fs.WalkDir(root.FS(), filepath.ToSlash(name), func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return pathRefusal(rel, err)
+		}
+		sub, err := filepath.Rel(name, filepath.FromSlash(p))
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dest, sub)
+		if d.IsDir() {
+			return os.Mkdir(target, 0o700)
+		}
+		return copyFile(root, rel, filepath.FromSlash(p), target)
+	})
+}
+
+// copyFile copies the file name of root to dest, following a link only
+// inside the worktree; anything but a regular file is refused.
+func copyFile(root *os.Root, rel, name, dest string) error {
+	src, err := root.Open(name)
+	if err != nil {
+		return pathRefusal(rel, err)
 	}
-	return path, nil
+	defer src.Close()
+	info, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return refuse(fmt.Sprintf("%s holds %s, which is not a file", rel, filepath.ToSlash(name)), "give an app whose links, if any, lead to files inside it")
+	}
+	dst, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm()|0o600) // #nosec G304 -- a fresh folder of ProdCaptain's
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(dst, src)
+	if closeErr := dst.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 // iosOp runs op on the simulator udid: simctl for every operation but
@@ -172,10 +277,11 @@ func (s *Session) iosOp(ctx context.Context, udid, op string, args []string, out
 	}
 	switch op {
 	case "install":
-		path, err := s.inWorktree(args[0], false)
+		path, done, err := s.stage(args[0])
 		if err != nil {
 			return -1, err
 		}
+		defer done()
 		return run(ctx, out, xcrun, "simctl", "install", udid, path)
 	case "launch":
 		return run(ctx, out, xcrun, "simctl", "launch", udid, args[0])
@@ -202,11 +308,25 @@ func (s *Session) iosOp(ctx context.Context, udid, op string, args []string, out
 		}
 		return run(ctx, out, idb, "ui", "describe-all", "--udid", udid)
 	case "screenshot":
-		path, err := s.inWorktree(args[0], true)
-		if err != nil {
-			return -1, err
-		}
-		return run(ctx, out, xcrun, "simctl", "io", udid, "screenshot", "--type=png", path)
+		return s.save(args[0], out, func(w *os.File) (int, error) {
+			tmp, err := os.MkdirTemp("", "prodcaptain-shot-")
+			if err != nil {
+				return -1, err
+			}
+			defer os.RemoveAll(tmp)
+			shot := filepath.Join(tmp, "screen.png")
+			exit, err := run(ctx, out, xcrun, "simctl", "io", udid, "screenshot", "--type=png", shot)
+			if err != nil || exit != 0 {
+				return exit, err
+			}
+			src, err := os.Open(shot) // #nosec G304 -- the fresh folder above
+			if err != nil {
+				return -1, err
+			}
+			defer src.Close()
+			_, err = io.Copy(w, src)
+			return 0, err
+		})
 	case "logs":
 		return run(ctx, out, xcrun, "simctl", "spawn", udid, "log", "show", "--last", "5m", "--style", "compact")
 	case "reset":
@@ -232,10 +352,11 @@ func (s *Session) androidOp(ctx context.Context, serial, op string, args []strin
 	}
 	switch op {
 	case "install":
-		path, err := s.inWorktree(args[0], false)
+		path, done, err := s.stage(args[0])
 		if err != nil {
 			return -1, err
 		}
+		defer done()
 		return run(ctx, out, adb, "-s", serial, "install", "-r", path)
 	case "launch":
 		return shell("monkey", "-p", args[0], "-c", "android.intent.category.LAUNCHER", "1")
@@ -251,11 +372,7 @@ func (s *Session) androidOp(ctx context.Context, serial, op string, args []strin
 	case "ui":
 		return run(ctx, out, adb, "-s", serial, "exec-out", "uiautomator", "dump", "/dev/tty")
 	case "screenshot":
-		path, err := s.inWorktree(args[0], true)
-		if err != nil {
-			return -1, err
-		}
-		return screencap(ctx, adb, serial, path, out)
+		return s.save(args[0], out, func(w *os.File) (int, error) { return screencap(ctx, adb, serial, w, out) })
 	case "logs":
 		return run(ctx, out, adb, "-s", serial, "logcat", "-d", "-t", "2000")
 	case "reset":
@@ -266,27 +383,15 @@ func (s *Session) androidOp(ctx context.Context, serial, op string, args []strin
 	return -1, refuse("prodcaptain device android has no operation "+op, "use one of:\n"+Usage)
 }
 
-// screencap saves a PNG of the emulator's screen at path.
-func screencap(ctx context.Context, adb, serial, path string, out io.Writer) (int, error) {
-	tmp := path + ".part"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644) // #nosec G302 G304 -- a file of the worktree the check names
-	if err != nil {
-		return -1, err
+// screencap writes a PNG of the emulator's screen to w.
+func screencap(ctx context.Context, adb, serial string, w *os.File, out io.Writer) (int, error) {
+	if adb == "" {
+		return -1, errors.New("the device tool is not installed")
 	}
 	cmd := exec.CommandContext(ctx, adb, "-s", serial, "exec-out", "screencap", "-p") // #nosec G204 -- adb, with the run's serial
 	cmd.WaitDelay = 5 * time.Second
-	cmd.Stdout, cmd.Stderr = f, out
-	err = cmd.Run()
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	exit, err := exitOf(err)
-	if err != nil || exit != 0 {
-		_ = os.Remove(tmp)
-		return exit, err
-	}
-	fmt.Fprintf(out, "saved %s\n", path)
-	return 0, os.Rename(tmp, path)
+	cmd.Stdout, cmd.Stderr = w, out
+	return exitOf(cmd.Run())
 }
 
 // run runs exe with args, its output to out, and returns its exit status.

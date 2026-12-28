@@ -61,6 +61,41 @@ func mobileSpec(spec *sandbox.Spec, socket string, env []string) {
 	spec.ForMobile(darwinDirs(), devices.EmulatorPorts(), socket, env)
 }
 
+// EnvServicePort prefixes, in a mobile check, the variable that gives the
+// Mac's port of a service's port in the VM: PRODCAPTAIN_PORT_<guest
+// port>=<Mac port>.
+const EnvServicePort = "PRODCAPTAIN_PORT_"
+
+// forwardServices forwards, for a mobile check, every port of the run's
+// service tasks that the run started in its VM to a port of the Mac's
+// 127.0.0.1 the run picks, for the rest of the run (architecture, Reaching
+// the run's services), and returns the variables that give the check each
+// Mac port. A run that started no service in its VM forwards nothing.
+func forwardServices(ctx context.Context, tr taskRunner, tasks []profile.Task, w io.Writer) ([]string, error) {
+	rec, found, err := lima.ReadRecord(tr.runDir)
+	if err != nil || !found || !rec.Started {
+		return nil, err
+	}
+	var env []string
+	for _, t := range tasks {
+		if !t.Runtime || !t.Service || len(t.Ports) == 0 || !slices.Contains(rec.Services, t.ID) {
+			continue
+		}
+		s, err := tr.vm()
+		if err != nil {
+			return nil, err
+		}
+		for _, port := range t.Ports {
+			mac, err := s.Forward(ctx, t.ID, port, w)
+			if err != nil {
+				return nil, err
+			}
+			env = append(env, fmt.Sprintf("%s%d=%d", EnvServicePort, port, mac))
+		}
+	}
+	return env, nil
+}
+
 // devicePlatforms are the platforms the edit step's agent may operate: those
 // the profile's mobile checks use. A project with none has no device.
 func devicePlatforms(list []profile.Check) []string { return profile.MobilePlatforms(list) }
