@@ -44,6 +44,10 @@ One limit to know: agents that edit code run under your macOS account, and ProdC
 
 [Independent review](docs/wiki/Independent-Review.md)
 
+### More than one AI
+
+Don't want to trust Claude alone? Let ChatGPT review the code. By default, Claude Code writes the code and Codex, OpenAI's coding agent, reviews it. You can choose the tool, the model and the effort for each role: designer, implementer, reviewer and the others. [Roles and models](docs/wiki/Roles-and-Models.md)
+
 ### Contracts keep the product in shape
 
 [![A contract changes, and the run that relies on it waits for approval](docs/videos/contracts.gif)](docs/videos/contracts.mp4)
@@ -66,6 +70,25 @@ Your journeys, architecture and decision records are contracts. Every agent work
 [![A plan becomes three GitHub issues, and a milestone run delivers the first](docs/videos/issues.gif)](docs/videos/issues.mp4)
 
 A reviewed plan becomes GitHub issues with acceptance criteria, dependencies, milestones and a place on your GitHub Project. Each one cites the journey steps and contracts it delivers. Deliver one issue, or let a whole milestone run one issue at a time. [Publish the backlog](docs/wiki/Publish-the-Backlog.md)
+
+### Budget control
+
+- **No endless loops.** You set how many times a run may repair a failed check, fix review findings or repeat research. When a budget runs out, the run stops and shows what is still open.
+- **No surprise API bill.** Runs use your Claude and ChatGPT subscriptions. API billing is refused unless you allow it for a project.
+
+Budgets limit repetition, not money or tokens. [Budgets](docs/wiki/Budgets.md) · [Billing](docs/wiki/Billing-and-Accounts.md)
+
+## Roadmap
+
+| | Command line | VS Code extension |
+| --- | --- | --- |
+| **Mac** (Apple silicon) | Available | Available |
+| **Linux** | Planned | Planned |
+
+Also planned:
+
+- full Google Gemini integration;
+- a desktop version for several platforms.
 
 ## Get started
 
