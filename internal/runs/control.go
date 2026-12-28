@@ -2,6 +2,7 @@ package runs
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"prodcaptain/internal/accounts"
+	"prodcaptain/internal/agentcli"
 	"prodcaptain/internal/engine/ask"
 	"prodcaptain/internal/engine/interactive"
 	"prodcaptain/internal/engine/model"
@@ -309,7 +311,44 @@ func prepareResume(info Info, c Changes, asking string) (Info, string, error) {
 			return info, "", err
 		}
 	}
+	if err := recordNewCLIs(dir); err != nil {
+		return info, "", err
+	}
 	return info, seen, nil
+}
+
+// recordNewCLIs records in the pins of the run in dir the CLI of each
+// provider its roles use and the run has found none of, once there is one: a
+// preflight blocked on a missing CLI has the operator install it and resume.
+// No agent of the run ran on that provider yet, so the run still uses one
+// build of each CLI. One that is still missing is left to the check or the
+// launch that needs it.
+func recordNewCLIs(dir string) error {
+	pins, err := profile.ReadPins(dir)
+	if err != nil {
+		return err
+	}
+	found := map[string]profile.CLIPin{}
+	for _, role := range pins.Effective().Roles {
+		if _, recorded := pins.CLIs[role.Provider]; recorded {
+			continue
+		}
+		if _, done := found[role.Provider]; done {
+			continue
+		}
+		r, err := agentcli.Resolve(context.Background(), role.Provider, os.Getenv)
+		if errors.Is(err, agentcli.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		found[role.Provider] = profile.CLIPin{Path: r.Path, Version: r.Version, Source: r.Source}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	return profile.AddCLIs(dir, found)
 }
 
 // FinishResume is the status of the run in dir once a resume of it that

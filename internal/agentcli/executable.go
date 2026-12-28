@@ -157,10 +157,11 @@ func Resolve(ctx context.Context, name string, getenv func(string) string) (Reso
 }
 
 // UnrecordedError refuses to run the CLI of provider in a run whose pins
-// record none: the run found none when it started, and runs only the CLIs it
-// recorded then (ADR-015).
+// record none: the run found none when it started, or was last resumed, and
+// runs only the CLIs it recorded (ADR-015). A resume records one installed
+// since.
 func UnrecordedError(provider string) error {
-	return fmt.Errorf("the run recorded no %s CLI when it started, and runs only the CLIs it recorded: install it with prodcaptain install-cli %s, then start a new run", provider, provider)
+	return fmt.Errorf("the run has no %s CLI recorded, and runs only the CLIs it recorded: install it with prodcaptain install-cli %s, then resume the run", provider, provider)
 }
 
 // probeTimeout bounds a --version probe.

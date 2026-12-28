@@ -376,7 +376,7 @@ prodcaptain install-cli [claude|codex] [--prune] [--json]
 3. a `claude` or `codex` on your `PATH` that reports the tested version (`path`);
 4. else the first one on your `PATH`, whatever its version (`path_off_pin`). It still runs, and `doctor` warns about it.
 
-Every agent the run starts, and its billing check, uses the CLI recorded there. Each Claude Code agent runs with `DISABLE_UPDATES=1`, and each Codex agent with `-c check_for_update_on_startup=false`, so neither updates itself during a run. A Codex agent running ProdCaptain's copy gets the copy's `bin/` and `codex-path/` at the front of its `PATH`.
+Every agent the run starts, and its billing check, uses the CLI recorded there. Each Claude Code agent runs with `DISABLE_UPDATES=1`, and each Codex agent with `-c check_for_update_on_startup=false`, so neither updates itself during a run. If a run started without a CLI it needs, install it and resume the run: the resume records it. A CLI the run already recorded stays the same. A Codex agent running ProdCaptain's copy gets the copy's `bin/` and `codex-path/` at the front of its `PATH`.
 
 The reviewer runs on Codex by default, so `develop-issue` and `review-pr` need it unless you move the reviewer to Claude Code (`roles.reviewer.cli`). Sign in to each CLI with `prodcaptain account login claude 1` and `prodcaptain account login codex 1` (see [Setting up for the first time](#setting-up-for-the-first-time)). ProdCaptain's copy uses each CLI's default sign-in folder, as your own install does, so one sign-in serves both. `prodcaptain doctor` shows the version and path it found under `tool.claude` and `tool.codex`, and each account's sign-in under `accounts.signin`; the billing check before each launch checks the sign-in again.
 

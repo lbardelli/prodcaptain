@@ -482,6 +482,38 @@ func TestResumeFromEditNodeRefused(t *testing.T) {
 	}
 }
 
+// A run that found no CLI for a provider its roles use records the one there is
+// when it is resumed, as a preflight blocked on it asks (install-cli, then
+// resume). A CLI it recorded already stays as it was.
+func TestResumeRecordsAnInstalledCLI(t *testing.T) {
+	t.Parallel()
+	p, r := readOnlyRun(t)
+	pins, err := profile.ReadPins(r.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := pins.CLIs["codex"]
+	kept := profile.CLIPin{Path: pins.CLIs["claude"].Path, Version: "0.0.1", Source: "path_off_pin"}
+	if want.Path == "" || kept.Path == "" {
+		t.Fatalf("the run recorded %+v; want both CLIs", pins.CLIs)
+	}
+	pins.CLIs = map[string]profile.CLIPin{"claude": kept}
+	data, err := json.Marshal(pins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(r.Dir, profile.PinsFile), string(data), 0o600)
+
+	p.ok(t, "resume", r.ID, "--wait")
+	after, err := profile.ReadPins(r.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.CLIs["codex"] != want || after.CLIs["claude"] != kept {
+		t.Errorf("after the resume the run records %+v; want codex %+v added and claude %+v kept", after.CLIs, want, kept)
+	}
+}
+
 // J5.3, P9: resume on another provider or model records each change in
 // pins.json.changes[], with what it was, and a change of the reviewer or the
 // challenger writes independence.json again. A provider change with no model
