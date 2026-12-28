@@ -923,7 +923,7 @@ After the review cycle, the run decides whether the pull request is ready. It is
 - The run has recorded the pull request, and the head it pushed to it is HEAD.
 - Every required check, the secret scan included, passed on HEAD's tree under the current profile.
 
-Otherwise the step fails with `not ready:` and each problem, and `status` gives the next action. When the review cycle itself failed, read `summary.json`, then fix the pull request by hand or abandon the run.
+Otherwise the step fails with `not ready:` and each problem, and `status` gives the next action. When the review cycle itself failed, read `summary.json`, then fix the pull request by hand or abandon the run. When a required check didn't pass, as when its environment broke it, read each failed check's output in the run folder's `checks/<tree>/` and fix the cause, then run `prodcaptain rerun <run>`, as the next action says: the checks ran at an earlier step, so a resume would read the same results, while the new run checks the head again and reviews it.
 
 When it is ready, the run writes `readiness.json` and posts one readiness comment on the pull request. The comment starts with "Ready to merge", names the pull request and the head you approve by merging it, and lists:
 

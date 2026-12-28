@@ -327,7 +327,7 @@ func (r Runner) Require(ctx context.Context, in steps.Input) (steps.Result, erro
 	res := steps.Result{Outcome: steps.OK(), Output: out, Captures: map[string]string{"tree_sha": tree, "problems": strconv.Itoa(len(problems))}}
 	if len(problems) > 0 {
 		res.Outcome = steps.Failed("the required checks did not all pass on the candidate tree "+tree+": "+strings.Join(problems, "; "),
-			"run every check on this tree with checks.run, and fix each failed one, before this step; to start again, "+in.AbandonThenRerun())
+			"read each failed check's output in the run folder's "+CertDir+"/"+tree+"/ and fix its cause; then "+in.AbandonThenRerun())
 	}
 	return res, nil
 }

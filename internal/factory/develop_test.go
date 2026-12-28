@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -76,7 +77,9 @@ if printf '%%s\n' "$args" | grep -qx -- --json-schema; then
   case "$args" in
   *"Role: challenger"*)
     id=$(sed -n 's/.*"id": "\(F-[^"]*\)".*/\1/p' "$run/challenge/findings.json" | head -1)
-    answer='{"decisions":[{"finding_id":"'$id'","decision":"accepted","rationale":"real","invariant":"a.txt says fixed","narrowed_remedy":null,"assumptions":[],"follow_ups":[]}]}' ;;
+    answer='{"decisions":[{"finding_id":"'$id'","decision":"accepted","rationale":"real","invariant":"a.txt says fixed","narrowed_remedy":null,"assumptions":[],"follow_ups":[]}]}'
+    # $stub/challenger.sh may change the decision, as in rejecting it.
+    [ -e "$stub/challenger.sh" ] && . "$stub/challenger.sh" ;;
   *"Role: verifier"*)
     n=$(ls -d "$run"verify-* | sed 's/.*verify-//' | sort -n | tail -1)
     id=$(sed -n 's/.*"id": "\(F-[^"]*\)".*/\1/p' "$run/verify-$n/accepted.json" | head -1)
@@ -600,15 +603,7 @@ func TestReviewPR(t *testing.T) {
 	t.Parallel()
 	d := newDelivery(t)
 	d.phase(t, "remediate", remediate)
-	d.git(t, "switch", "-q", "-c", "feature")
-	write(t, filepath.Join(d.worktree, "a.txt"), "fixed\n", 0o644)
-	d.git(t, "commit", "-q", "-am", "theirs")
-	prHead := strings.TrimSpace(d.git(t, "rev-parse", "HEAD"))
-	d.git(t, "push", "-q", "origin", "feature")
-	d.git(t, "switch", "-q", "main")
-	view, _ := json.Marshal(map[string]any{"number": 12, "url": "https://github.com/o/r/pull/12", "baseRefName": "main", "headRefName": "feature",
-		"headRefOid": prHead, "state": "OPEN", "isCrossRepository": false, "body": "Their change.", "closingIssuesReferences": []any{}})
-	d.gh.On(t, "pr view 12 --repo o/r --json", ghtest.Reply{Stdout: string(view)})
+	prHead := d.openPR(t)
 
 	r := d.result(t, "run", "review-pr", "pr=12", "--wait")
 	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
@@ -634,6 +629,73 @@ func TestReviewPR(t *testing.T) {
 	}
 	if writes := d.writesOutsideBuiltins(t, r); len(writes) > 0 {
 		t.Errorf("writes outside deliver.* and comment.post:\n%s", strings.Join(writes, "\n"))
+	}
+}
+
+// openPR opens pull request #12 on origin's feature branch, whose one commit
+// makes a.txt say fixed, and leaves the worktree on main. It returns the PR's
+// head.
+func (d delivery) openPR(t *testing.T) string {
+	t.Helper()
+	d.git(t, "switch", "-q", "-c", "feature")
+	write(t, filepath.Join(d.worktree, "a.txt"), "fixed\n", 0o644)
+	d.git(t, "commit", "-q", "-am", "theirs")
+	prHead := strings.TrimSpace(d.git(t, "rev-parse", "HEAD"))
+	d.git(t, "push", "-q", "origin", "feature")
+	d.git(t, "switch", "-q", "main")
+	view, _ := json.Marshal(map[string]any{"number": 12, "url": "https://github.com/o/r/pull/12", "baseRefName": "main", "headRefName": "feature",
+		"headRefOid": prHead, "state": "OPEN", "isCrossRepository": false, "body": "Their change.", "closingIssuesReferences": []any{}})
+	d.gh.On(t, "pr view 12 --repo o/r --json", ghtest.Reply{Stdout: string(view)})
+	return prHead
+}
+
+// #251: a required check that fails for a cause outside the tree ends the
+// review at readiness. Its next action names no internal step, and once the
+// cause is fixed, following it brings the PR to readiness: a resume would
+// read the same failed result again, as the checks ran at an earlier step.
+func TestReviewPRAfterACheckFailedOutsideTheTree(t *testing.T) {
+	t.Parallel()
+	d := newDelivery(t)
+	// The check passes on the PR's tree only once the file outside the
+	// worktree, and outside the sandbox's denied home, exists.
+	outside, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := filepath.Join(outside, "ready")
+	command, _ := json.Marshal("grep -q fixed a.txt && test -e " + quote(ready))
+	w, _ := json.Marshal(d.worktree)
+	write(t, filepath.Join(d.envValue("PRODCAPTAIN_HOME"), "projects", "demo.json"), `{"version": 1, "id": "demo", "worktree": `+string(w)+`, "lifecycle": "active",
+  "context": {"docs": []}, "github": {"repo": "o/r", "base_branch": "main"},
+  "checks": [{"id": "says-fixed", "command": `+string(command)+`, "required": true, "timeout_s": 60}]}`, 0o600)
+	// The challenger rejects the reviewer's finding, so no remediation runs
+	// the checks again on a new tree.
+	d.phase(t, "challenger", `answer=$(printf '%s' "$answer" | sed 's/"accepted"/"rejected"/')`+"\n")
+	d.openPR(t)
+
+	r := d.result(t, "run", "review-pr", "pr=12", "--wait")
+	t.Cleanup(func() { d.prodcaptain(t, "stop", r.ID) })
+	want(t, r, runs.Failed, "readiness", "the required checks did not all pass on HEAD's tree", "prodcaptain rerun "+r.ID)
+	for _, text := range []string{r.Reason, r.Next} {
+		if strings.Contains(text, "checks.run") || strings.Contains(text, "prodcaptain resume") {
+			t.Errorf("readiness said %q; want no internal step and no resume, which reads the same failed result", text)
+		}
+	}
+	commands := regexp.MustCompile("`prodcaptain ([^`]+)`").FindAllStringSubmatch(r.Next, -1)
+	if len(commands) != 1 {
+		t.Fatalf("next action %q gives %d commands; want the one that brings the run to readiness", r.Next, len(commands))
+	}
+
+	write(t, ready, "", 0o644)
+	again := d.result(t, append(strings.Fields(commands[0][1]), "--wait")...)
+	t.Cleanup(func() { d.prodcaptain(t, "stop", again.ID) })
+	want(t, again, runs.Completed, "", "", "")
+	if again.ID == r.ID {
+		t.Errorf("the next action went on in run %s; want a new run", r.ID)
+	}
+	var readiness review.Summary
+	if data, err := os.ReadFile(filepath.Join(again.Dir, review.ReadinessFile)); err != nil || json.Unmarshal(data, &readiness) != nil || readiness.Outcome != "ready" {
+		t.Errorf("the new run's %s = %s (%v), want the PR ready", review.ReadinessFile, data, err)
 	}
 }
 
