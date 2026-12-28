@@ -338,8 +338,8 @@ describe('the Run screen against a real run', function () {
         view.step = step;
         view.next_step = { ...view.next_step, headline: mark };
         moved = { mark, message: { type: 'snapshot', route: { screen: 'run', runId: id }, envelope: env } };
-        await held();
-        await until(async () => (await page.locator('.next-step-headline').textContent()) === mark, 5000, `the screen to show the run at ${step}`);
+        // A late refresh can also come before the page shows it.
+        await until(async () => (await held()) && (await page.locator('.next-step-headline').textContent()) === mark, 5000, `the screen to show the run at ${step}`);
       };
       /** Waits until the card of step is centred, the run held at the step it was moved to. */
       const centred = (step: string, what: string) => until(async () => (await held()) && (await cardPlace(step)).off < 2, 5000, what);
