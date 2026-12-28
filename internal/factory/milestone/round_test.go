@@ -353,14 +353,53 @@ func TestRoundSaveAndMerge(t *testing.T) {
 
 // #248: the round's branch takes the journeys.json that contract.manifest
 // wrote beside the changed journeys document, so the two stay in step on the
-// base branch.
+// base branch, and so does it a journeys.json removed, as the manifest's
+// second way back in step leaves it: deliver.branch takes the deletion
+// onto the branch, and the tree deliver.commit commits holds it.
 func TestRoundSaveCarriesJourneysJSON(t *testing.T) {
-	f := newRound(t)
-	write(t, filepath.Join(f.worktree, "docs", "journeys.json"), "{}\n")
-	manifest := f.approvedRound(t, map[string]string{"docs/journeys.md": roundJourneys, roundADR: adrTemplate})
-	res, err := f.call(t, context.Background(), RoundSaveName, nil)
-	if want := roundADR + ",docs/journeys.md,docs/journeys.json," + manifest; err != nil || res.Captures["carry"] != want {
-		t.Errorf("round_save carry = %q, %v; want %q", res.Captures["carry"], err, want)
+	// deliver.branch runs as the workflow runs it, from the registry, on the
+	// process's environment.
+	deliver.Register()
+	branch, ok := steps.Lookup(deliver.BranchName)
+	if !ok {
+		t.Fatalf("%s is not registered", deliver.BranchName)
+	}
+	for _, removed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "written", true: "removed"}[removed], func(t *testing.T) {
+			f := newRound(t)
+			t.Setenv("PRODCAPTAIN_HOME", f.home)
+			jsonPath := filepath.Join(f.worktree, "docs", "journeys.json")
+			write(t, jsonPath, "{}\n")
+			if removed {
+				gittest.Git(t, f.worktree, "add", "docs/journeys.json")
+				gittest.Git(t, f.worktree, "commit", "-q", "-m", "journeys.json")
+				gittest.Git(t, f.worktree, "push", "-q", "origin", "HEAD:refs/heads/main")
+				if err := os.Remove(jsonPath); err != nil {
+					t.Fatal(err)
+				}
+			}
+			manifest := f.approvedRound(t, map[string]string{"docs/journeys.md": roundJourneys, roundADR: adrTemplate})
+			res, err := f.call(t, context.Background(), RoundSaveName, nil)
+			if want := roundADR + ",docs/journeys.md,docs/journeys.json," + manifest; err != nil || res.Captures["carry"] != want {
+				t.Fatalf("round_save carry = %q, %v; want %q", res.Captures["carry"], err, want)
+			}
+			in := steps.Input{StepID: "branch", RunDir: f.dir, ProjectRoot: f.worktree, WorkingDir: f.worktree,
+				With: map[string]string{"branch": "docs/milestone-m-1", "carry": res.Captures["carry"]}}
+			if res, err := branch(context.Background(), in); err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["result"] != "created" {
+				t.Fatalf("deliver.branch = %+v, %v; want the branch created with the round's files", res.Outcome, err)
+			}
+			tree, err := gitx.Repo{Dir: f.worktree}.WorktreeTree(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "A\tdocs/journeys.json"
+			if removed {
+				want = "D\tdocs/journeys.json"
+			}
+			if got := strings.TrimSpace(gittest.Git(t, f.worktree, "diff", "--name-status", "--no-renames", "HEAD", tree, "--", "docs/journeys.json")); got != want {
+				t.Errorf("the tree deliver.commit commits changes journeys.json as %q; want %q", got, want)
+			}
+		})
 	}
 }
 

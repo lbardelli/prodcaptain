@@ -350,7 +350,7 @@ func (m *milestoneRun) toBase(ctx context.Context, why string) (string, error) {
 // Captures: pr (true while the round's pull request is to be opened and
 // merged), carry (the files its branch takes: the changed documents and the
 // manifest), changed (their number), subject and title.
-func (m *milestoneRun) roundSave(_ context.Context) (steps.Result, error) {
+func (m *milestoneRun) roundSave(ctx context.Context) (steps.Result, error) {
 	r, err := m.readRound()
 	if err != nil {
 		return steps.Result{}, err
@@ -364,10 +364,15 @@ func (m *milestoneRun) roundSave(_ context.Context) (steps.Result, error) {
 	for _, d := range r.Docs {
 		carry = append(carry, d.Path)
 		// contract.manifest writes journeys.json from a changed journeys
-		// document the builder wrote (#248): the branch takes it too.
+		// document the builder wrote, or accepts it removed (#248): the
+		// branch takes the change too, a deletion included.
 		if d.Role == "user_journey" {
 			j := journeys.JSONBeside(d.Path)
-			if _, err := os.Stat(filepath.Join(m.in.ProjectRoot, filepath.FromSlash(j))); err == nil {
+			status, err := m.git.Run(ctx, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--", ":(literal)"+j)
+			if err != nil {
+				return steps.Result{}, err
+			}
+			if strings.TrimSpace(status) != "" {
 				carry = append(carry, j)
 			}
 		}
