@@ -19,6 +19,8 @@ supersedes: null
 
 **Superseded in part** by [ADR-023](ADR-023-milestone-contract-round.md) (#276): the report is no longer only a warning. Its contract approvals and unclear issues make a round, before the first issue, in which the operator approves the contract changes; after it, the run works unattended, as below.
 
+[ADR-027](ADR-027-descriptive-contract-edits.md) (#288) goes further: a failed report stops the run before the first issue.
+
 ## Context
 
 - **One issue stopped the milestone** (#205). Any child run that failed, blocked or asked a question stopped the milestone run with it. Overnight, every later issue waited until morning.
