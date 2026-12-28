@@ -127,16 +127,20 @@ func syncKey(worktree string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// syncState is the guest's folder of the lists of what each worktree's copy
+// last got.
+const syncState = `"$HOME/.cache/prodcaptain"`
+
 // syncScript receives the archive on standard input into the worktree's
 // copy at dir, then removes there each file the last sync sent and this one
 // doesn't: what the worktree no longer has. What a command wrote in the
-// guest stays. The whole script is one function, so bash has read it before
-// tar reads the archive from the same input.
+// guest stays, until cleanScript. The whole script is one function, so bash
+// has read it before tar reads the archive from the same input.
 func syncScript(dir string) string {
 	return `prodcaptain_sync() {
 set -eu
 dest=` + Quote(dir) + `
-state="$HOME/.cache/prodcaptain"
+state=` + syncState + `
 key=` + Quote(syncKey(dir)) + `
 mkdir -p "$state" "$dest"
 cd "$dest"
@@ -149,6 +153,42 @@ mv -f "$state/$key.new" "$state/$key.list"
 }
 prodcaptain_sync; exit $?
 `
+}
+
+// cleanScript removes from the worktree's copy at dir every file, link and
+// folder the last sync's list doesn't hold: what commands wrote there, and
+// ignored files among it. The copy then holds the synced files alone.
+func cleanScript(dir string) string {
+	return `prodcaptain_clean() {
+set -eu -o pipefail
+export LC_ALL=C
+list=` + syncState + `/` + Quote(syncKey(dir)+".list") + `
+[ -e "$list" ] || { echo "the worktree's copy has no sync list" >&2; return 1; }
+cd ` + Quote(dir) + `
+find . -mindepth 1 ! -type d -printf '%P\0' | sort -z | comm -z -23 - <(sort -z "$list") | xargs -0 -r rm -f --
+find . -mindepth 1 -depth -type d -empty -delete
+}
+prodcaptain_clean; exit $?
+`
+}
+
+// SyncClean is Sync, then the removal from the worktree's copy of everything
+// the sync didn't send: what commands wrote there, which certification never
+// runs on.
+func (v VM) SyncClean(ctx context.Context, worktree string, out io.Writer) error {
+	if err := v.Sync(ctx, worktree, out); err != nil {
+		return err
+	}
+	var tail bytes.Buffer
+	exit, err := v.Shell(ctx, cleanScript(worktree), nil, io.MultiWriter(out, &tail))
+	if err != nil {
+		return err
+	}
+	if exit != 0 {
+		return &Refusal{Reason: fmt.Sprintf("what commands wrote in the VM %s's copy of the worktree could not be removed, so certification can't run on the candidate tree alone: exit %d: %s", v.Name, exit, lastLine(tail.String())),
+			Next: "remove the VM with LIMA_HOME=" + v.Home + " " + v.Limactl + " delete --force " + v.Name + " so the run creates it again, then resume this run"}
+	}
+	return nil
 }
 
 // prepare makes the worktree's copy at its path in the guest, runner's.

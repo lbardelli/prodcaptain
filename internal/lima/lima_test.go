@@ -261,6 +261,14 @@ func TestSyncSendsOnlyTheWorktreesFiles(t *testing.T) {
 	if script := syncScript(w.worktree); !strings.Contains(script, "comm -z -23") || !strings.HasSuffix(script, "prodcaptain_sync; exit $?\n") {
 		t.Errorf("the sync script doesn't remove what the worktree no longer has, or isn't one function:\n%s", script)
 	}
+	// Certification's clean removes, against the same list, every file and
+	// folder the sync didn't send.
+	clean := cleanScript(w.worktree)
+	for _, want := range []string{`"$HOME/.cache/prodcaptain"/'` + syncKey(w.worktree) + ".list'", "comm -z -23 - <(sort -z \"$list\")", "-type d -empty -delete", "prodcaptain_clean; exit $?\n"} {
+		if !strings.Contains(clean, want) {
+			t.Errorf("the clean script lacks %q:\n%s", want, clean)
+		}
+	}
 }
 
 // An artifact whose path leaves the record's folder is refused.
@@ -318,12 +326,14 @@ func TestProbeResults(t *testing.T) {
 }
 
 // The VM's settings are the proof's: no mount, no SSH key, every port
-// ignored, the firewall that rejects the Mac and, with the network off, DNS.
+// ignored, the firewall that rejects the Mac and, with the network off, DNS,
+// and Docker Engine installed at the proof's version, checked at each start.
 func TestSettings(t *testing.T) {
 	t.Parallel()
 	got := Settings(profile.Runtime{Kind: profile.RuntimeLima, CPUs: 2}, false)
 	for _, want := range []string{"mounts: []", "loadDotSSHPubKeys: false", "ignore: true", `param: {network: "off"}`, "cpus: 2", "memory: 8GiB",
-		"disk: 60GiB", "th dport 53 $dns", "minimumLimaVersion: 2.3.2", "dockerd-rootless-setuptool.sh install"} {
+		"disk: 60GiB", "th dport 53 $dns", "minimumLimaVersion: 2.3.2", "dockerd-rootless-setuptool.sh install",
+		"https://get.docker.com | VERSION=29.10.2 sh", `[[ "$(docker --version)" == "Docker version 29.10.2, "* ]]`, `[[ "$(dockerd --version)" == "Docker version 29.10.2, "* ]]`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the settings lack %q", want)
 		}

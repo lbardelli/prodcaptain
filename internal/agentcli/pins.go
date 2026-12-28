@@ -46,6 +46,10 @@ var Pins = map[string]Pin{
 // Lima; doctor and preflight offer brew install lima.
 const MinLimaVersion = "2.3.2"
 
+// DockerVersion is the Docker Engine a project's VM installs and runs
+// (ADR-024): the version its proof on a real Mac used.
+const DockerVersion = "29.10.2"
+
 // Providers are the pinned CLIs, in the order install-cli installs them.
 var Providers = []string{"claude", "codex"}
 

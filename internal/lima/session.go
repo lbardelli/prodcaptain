@@ -227,6 +227,18 @@ func (s *Session) Run(ctx context.Context, command string, timeout time.Duration
 	return s.vm.Run(ctx, s.worktree, command, timeout, out)
 }
 
+// Clean makes the VM's copy of the worktree hold the worktree's synced files
+// and nothing else, after Ensure (SyncClean): certification runs a runtime
+// check, and its setup tasks, on the candidate tree alone.
+func (s *Session) Clean(ctx context.Context, out io.Writer) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ensure(ctx, out); err != nil {
+		return err
+	}
+	return s.vm.SyncClean(ctx, s.worktree, out)
+}
+
 // StartService starts the service task id, after Ensure, and records it.
 func (s *Session) StartService(ctx context.Context, id, command string, out io.Writer) (int, error) {
 	s.mu.Lock()

@@ -130,8 +130,10 @@ func (tr taskRunner) setup(ctx context.Context, c profile.Check, tasks []profile
 
 // certifyOne runs check c for certification, with its output in outPath:
 // its setup tasks first, then the check, in the VM for a runtime check, else
-// under the seatbelt of spec. An error that isRefusal names is a check that
-// can't run.
+// under the seatbelt of spec. For a runtime check, the VM's copy of the
+// worktree first loses what commands wrote there, so the setup tasks and the
+// check run on the candidate tree alone. An error that isRefusal names is a
+// check that can't run.
 func (r Runner) certifyOne(ctx context.Context, tr taskRunner, c profile.Check, tasks []profile.Task, spec sandbox.Spec, outPath string) (ran, error) {
 	f, err := os.OpenFile(outPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) // #nosec G304 -- the run's own folder
 	if err != nil {
@@ -139,7 +141,17 @@ func (r Runner) certifyOne(ctx context.Context, tr taskRunner, c profile.Check, 
 	}
 	// Through a pipe, never the file itself, as runOne does.
 	w := io.Writer(struct{ io.Writer }{f})
-	got, ok, err := tr.setup(ctx, c, tasks, w, outPath)
+	if c.Runtime {
+		var s *lima.Session
+		if s, err = tr.vm(); err == nil {
+			err = s.Clean(ctx, w)
+		}
+	}
+	var got ran
+	ok := false
+	if err == nil {
+		got, ok, err = tr.setup(ctx, c, tasks, w, outPath)
+	}
 	if err == nil && ok {
 		if c.Runtime {
 			var s *lima.Session
@@ -210,20 +222,35 @@ func collectArtifacts(ctx context.Context, runDir, dir, worktree string, c profi
 }
 
 // copyArtifacts copies the regular files of paths, files or folders under
-// worktree, into dest, keeping their relative paths. A link is never
-// followed.
+// worktree, into dest, keeping their relative paths. A link inside a folder
+// is never followed; a path whose folders or itself lead out of the worktree
+// through a link is refused, and nothing of it is copied.
 func copyArtifacts(worktree string, paths []string, dest string) ([]string, error) {
+	// The worktree's own path may go through a link, as /tmp does.
+	base, err := filepath.EvalSymlinks(worktree)
+	if err != nil {
+		return nil, err
+	}
 	var files []string
 	for _, p := range paths {
-		root := filepath.Join(worktree, filepath.FromSlash(p))
-		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		root, err := filepath.EvalSymlinks(filepath.Join(base, filepath.FromSlash(p)))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if rel, err := filepath.Rel(base, root); err != nil || !filepath.IsLocal(rel) {
+			return nil, fmt.Errorf("the artifact %q leads out of the worktree through a link, so it is not copied", p)
+		}
+		err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
 			if err != nil || !d.Type().IsRegular() {
 				return err
 			}
-			rel, err := filepath.Rel(worktree, path)
+			rel, err := filepath.Rel(base, path)
 			if err != nil || !filepath.IsLocal(rel) {
 				return err
 			}

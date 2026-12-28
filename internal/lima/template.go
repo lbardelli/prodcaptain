@@ -24,7 +24,8 @@ import (
 //     connection fails at once.
 //
 // The provisioning runs at every start, so a change of param.network takes
-// effect at the next one.
+// effect at the next one. Docker Engine is installed at DockerVersion, and a
+// start whose docker or dockerd reports another version fails.
 const settingsTemplate = `minimumLimaVersion: @MINIMUM@
 vmType: vz
 base: [template:_images/ubuntu-lts]
@@ -50,11 +51,13 @@ provision:
     id runner 2>/dev/null || useradd -m -u 2000 -s /bin/bash runner
     if ! command -v docker; then
       export DEBIAN_FRONTEND=noninteractive
-      curl -fsSL https://get.docker.com | sh
+      curl -fsSL https://get.docker.com | VERSION=@DOCKER@ sh
       systemctl disable --now docker.service docker.socket containerd.service || true
       systemctl mask docker.service docker.socket || true
       apt-get install -y uidmap dbus-user-session nftables nodejs npm
     fi
+    [[ "$(docker --version)" == "Docker version @DOCKER@, "* ]]
+    [[ "$(dockerd --version)" == "Docker version @DOCKER@, "* ]]
 - mode: system
   script: |
     #!/bin/bash
@@ -93,6 +96,6 @@ func Settings(rt profile.Runtime, network bool) string {
 	if network {
 		value = "on"
 	}
-	return strings.NewReplacer("@MINIMUM@", agentcli.MinLimaVersion, "@CPUS@", strconv.Itoa(cpus),
+	return strings.NewReplacer("@MINIMUM@", agentcli.MinLimaVersion, "@DOCKER@", agentcli.DockerVersion, "@CPUS@", strconv.Itoa(cpus),
 		"@MEMORY@", strconv.Itoa(memory), "@DISK@", strconv.Itoa(disk), "@NETWORK@", value).Replace(settingsTemplate)
 }

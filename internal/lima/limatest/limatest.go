@@ -25,9 +25,12 @@ type Stub struct {
 // script is the stub. It records "<args>" a line in calls. list prints the
 // instance with the status in state, if any; start and stop set it; a
 // command run as runner (bash -s) has its script saved and, unless it is a
-// sync, a pull, a probe or a stop of the services, run here with sh, with a
-// timeout that only runs its command. The probe prints every check ok, or a
-// failed mac check when probe-fail exists.
+// sync, a clean, a pull, a probe or a stop of the services, run here with
+// sh, with a timeout that only runs its command. As the worktree is its
+// guest's copy, the files a sync would send are already there, and a clean
+// removes the worktree's ignored files: all the real one would find there
+// that the sync didn't send, as git metadata never is in the guest. The
+// probe prints every check ok, or a failed mac check when probe-fail exists.
 const script = `#!/bin/sh
 stub=%s
 printf '%%s\n' "$*" >> "$stub/calls"
@@ -47,6 +50,13 @@ esac
 n=$(wc -l < "$stub/calls" | tr -d ' ')
 cat > "$stub/in-$n"
 if grep -aq prodcaptain_sync "$stub/in-$n"; then echo sync >> "$stub/guest"; exit 0; fi
+if grep -aq prodcaptain_clean "$stub/in-$n"; then
+  echo clean >> "$stub/guest"
+  dest=$(sed -n "s/^cd '\(.*\)'\$/\1/p" "$stub/in-$n")
+  cd "$dest" || exit 125
+  git ls-files -z --others --ignored --exclude-standard | xargs -0 rm -f --
+  exit 0
+fi
 if grep -aq 'docker pull' "$stub/in-$n"; then echo pull >> "$stub/guest"; exit 0; fi
 if grep -aq 'say() { echo "probe guest' "$stub/in-$n"; then
   echo probe >> "$stub/guest"
@@ -121,7 +131,7 @@ func (s *Stub) FailProbe(t *testing.T) { t.Helper(); s.write(t, "probe-fail", ""
 // Calls are the stub's calls so far, each its arguments joined by spaces.
 func (s *Stub) Calls(t *testing.T) []string { t.Helper(); return s.read(t, "calls") }
 
-// Guest is what the guest got so far, in order: sync, pull, probe,
+// Guest is what the guest got so far, in order: sync, clean, pull, probe,
 // stop-all, service or command.
 func (s *Stub) Guest(t *testing.T) []string { t.Helper(); return s.read(t, "guest") }
 

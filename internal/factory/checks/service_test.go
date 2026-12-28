@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"prodcaptain/internal/engine/model"
+	"prodcaptain/internal/factory/fetch"
 	"prodcaptain/internal/lima"
 	"prodcaptain/internal/lima/limatest"
 	"prodcaptain/internal/steps"
@@ -167,9 +168,11 @@ func (f *fixture) withLimactl(t *testing.T) *limatest.Stub {
 
 // An agent's task and exec command run in the project's VM, through the
 // service, which starts the VM at its first use; an agent's runtime check
-// runs there with no setup task. Certification runs the check's setup task
-// first, on the candidate tree, and a check that fails there fails, then
-// passes once fixed. The run's cleanup stops the VM it started.
+// runs there with no setup task. Certification first removes what commands
+// wrote in the VM, then runs the check's setup task, on the candidate tree
+// alone: a check that passed only on a file exec wrote fails there, then
+// passes once the tree holds the fix. The run's cleanup stops the VM it
+// started.
 func TestRuntimeChecksTasksAndExec(t *testing.T) {
 	t.Parallel()
 	f := setup(t)
@@ -213,11 +216,25 @@ func TestRuntimeChecksTasksAndExec(t *testing.T) {
 	}
 	access.End()
 
-	// Certification: the setup task first, then the check.
-	if err := os.Remove(filepath.Join(f.in.ProjectRoot, "resets.log")); err != nil {
-		t.Fatal(err)
-	}
+	// Certification: what commands wrote goes first, status.txt, which only
+	// exec wrote, and the agent's resets.log among it; then the setup task,
+	// then the check, which fails without the file.
+	n := len(stub.Guest(t))
 	res, err := f.r.Run(ctx, f.in)
+	if err != nil || res.Captures["failed"] != "1" || res.Captures["failed_ids"] != "sql" {
+		t.Fatalf("checks.run = %+v, %v; want the sql check failed on the candidate tree, which lacks the file exec wrote", res, err)
+	}
+	if guest := stub.Guest(t)[n:]; len(guest) < 3 || !slices.Equal(guest[:3], []string{"sync", "clean", "sync"}) {
+		t.Errorf("certification sent the guest %q; want the copy synced and cleaned before the setup task", guest)
+	}
+	if resets, err := os.ReadFile(filepath.Join(f.in.ProjectRoot, "resets.log")); err != nil || string(resets) != "reset\n" {
+		t.Errorf("resets.log = %q (%v); want the agent's removed, then the setup task run once, before the check", resets, err)
+	}
+
+	// The fix in the candidate tree passes.
+	writeFile(t, filepath.Join(f.in.ProjectRoot, ".gitignore"), "resets.log\n.prodcaptain/\n")
+	writeFile(t, filepath.Join(f.in.ProjectRoot, "status.txt"), "fixed\n")
+	res, err = f.r.Run(ctx, f.in)
 	if err != nil || res.Outcome.Status != steps.StatusOK || res.Captures["failed"] != "0" {
 		t.Fatalf("checks.run = %+v, %v; want the sql check passed", res, err)
 	}
@@ -264,6 +281,28 @@ func TestIssueRequiredChecks(t *testing.T) {
 	if err != nil || !named {
 		t.Errorf("Certify problems = %q, %v; want the unknown sql named", problems, err)
 	}
+
+	// review-pr: a closing issue's token that isn't a valid ID, and one no
+	// check of the profile has, are named problems with their fix, never a
+	// with.checks error; correcting the issue's line clears them.
+	if err := os.Remove(filepath.Join(f.in.RunDir, fetch.IssueFile)); err != nil {
+		t.Fatal(err)
+	}
+	closing := filepath.Join(f.in.RunDir, fetch.ClosingIssuesFile)
+	writeFile(t, closing, `[{"number": 8, "title": "t", "body": "Required checks: `+"`sql/e2e`"+`, lint", "url": "u", "labels": []}]`)
+	req, err = f.r.Require(ctx, f.in)
+	for _, want := range []string{"the issue requires the check sql/e2e (the profile has no such check)", "the issue requires the check lint (the profile has no such check)"} {
+		if err != nil || req.Outcome.Status == steps.StatusOK || !strings.Contains(req.Outcome.Reason, want) {
+			t.Errorf("checks.require = %+v, %v; want it failed, naming %q", req.Outcome, err, want)
+		}
+	}
+	if !strings.Contains(req.Outcome.Next, "prodcaptain profile add-check") || !strings.Contains(req.Outcome.Next, "correct the issue's Required checks: line") {
+		t.Errorf("checks.require next = %q; want add-check, or the issue's line corrected", req.Outcome.Next)
+	}
+	writeFile(t, closing, `[{"number": 8, "title": "t", "body": "Required checks: unit", "url": "u", "labels": []}]`)
+	if req, err = f.r.Require(ctx, f.in); err != nil || req.Outcome.Status != steps.StatusOK {
+		t.Errorf("checks.require after the issue's line was corrected = %+v, %v; want it passed", req.Outcome, err)
+	}
 }
 
 // A check's artifacts are copied into its record on the tree, each with its
@@ -290,5 +329,21 @@ func TestArtifactsRecorded(t *testing.T) {
 	line := found[i].Line()
 	if !strings.Contains(line, "log `checks/"+tree+"/shots.out`") || !strings.Contains(line, "(sha256 `"+found[i].Artifacts[0].SHA256+"`)") {
 		t.Errorf("line = %q; want the log and the artifact with its sha256", line)
+	}
+
+	// An artifact whose folder a check made a link out of the worktree is
+	// refused, and nothing of it is copied.
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "sql.xml"), "outside\n")
+	if err := os.Symlink(outside, filepath.Join(f.in.ProjectRoot, "reports")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"reports/sql.xml", "reports"} {
+		dest := t.TempDir()
+		files, err := copyArtifacts(f.in.ProjectRoot, []string{p}, dest)
+		entries, _ := os.ReadDir(dest)
+		if err == nil || !strings.Contains(err.Error(), "leads out of the worktree") || len(files) != 0 || len(entries) != 0 {
+			t.Errorf("copyArtifacts(%q) = %q, %v, and %d entries copied; want it refused, nothing copied", p, files, err, len(entries))
+		}
 	}
 }

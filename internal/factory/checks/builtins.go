@@ -17,6 +17,7 @@ import (
 	"prodcaptain/internal/factory/sandbox"
 	"prodcaptain/internal/factory/secretscan"
 	"prodcaptain/internal/lima"
+	"prodcaptain/internal/profile"
 	"prodcaptain/internal/runs"
 	"prodcaptain/internal/steps"
 )
@@ -350,7 +351,9 @@ type RequireOutput struct {
 // is now. A check with no record for that tree is missing, or stale when it
 // ran only on another tree or under another profile; a
 // missing, stale or failed check is never a pass, and fails the step, naming
-// each (P8). With no required check at all, it fails too.
+// each (P8). A check the run's issues require and the profile doesn't run
+// fails it too, named with its fix. With no required check at all, it fails
+// too.
 func (r Runner) Require(ctx context.Context, in steps.Input) (steps.Result, error) {
 	if in.RunDir == "" || in.ProjectRoot == "" {
 		return steps.Result{}, errors.New("checks.require needs a run and its worktree")
@@ -373,14 +376,23 @@ func (r Runner) Require(ctx context.Context, in steps.Input) (steps.Result, erro
 			ids = append(ids, c.ID)
 		}
 	}
-	// The checks the run's issue requires add to the profile's (J3.7).
-	var extra []string
+	// The checks the run's issue requires add to the profile's (J3.7). One
+	// the profile doesn't run, an ID that isn't valid among them, is a
+	// problem with its fix, as Certify and preflight name it.
+	var extra, unknown []string
 	if !docs {
 		if extra, err = IssueRequired(in.RunDir); err != nil {
 			return steps.Result{}, err
 		}
+		unknown = UnknownRequired(extra, list)
 	}
-	for _, id := range append(extra, strings.Split(in.With["checks"], ",")...) {
+	for _, id := range extra {
+		i := slices.IndexFunc(list, func(c profile.Check) bool { return c.ID == id })
+		if i >= 0 && list[i].NotApplicableReason == nil && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	for _, id := range strings.Split(in.With["checks"], ",") {
 		if id = strings.TrimSpace(id); id != "" && !slices.Contains(ids, id) {
 			if err := validID(id); err != nil {
 				return steps.Result{}, fmt.Errorf("with.checks: %w", err)
@@ -388,7 +400,7 @@ func (r Runner) Require(ctx context.Context, in steps.Input) (steps.Result, erro
 			ids = append(ids, id)
 		}
 	}
-	if len(ids) == 0 {
+	if len(ids) == 0 && len(unknown) == 0 {
 		return steps.Result{Outcome: steps.Failed("no check is required, and a missing check is never a pass",
 			"add one with `prodcaptain profile add-check <id> --command=<command>`, or mark one required in "+p.Path+", then "+in.AbandonThenRerun())}, nil
 	}
@@ -397,11 +409,22 @@ func (r Runner) Require(ctx context.Context, in steps.Input) (steps.Result, erro
 		return steps.Result{}, err
 	}
 	found, problems := certify(in.RunDir, tree, ids, p.SHA256())
+	var fixes []string
+	if len(problems) > 0 {
+		fixes = append(fixes, "read each failed check's output in the run folder's "+CertDir+"/"+tree+"/ and fix its cause")
+	}
+	for _, bad := range unknown {
+		problems = append(problems, "the issue requires the check "+bad)
+	}
+	if len(unknown) > 0 {
+		fixes = append(fixes, "add each check the issue requires and the profile doesn't run to "+p.Path+
+			" with `prodcaptain profile add-check <id> --command=<command>`, or correct the issue's Required checks: line")
+	}
 	out := RequireOutput{TreeSHA: tree, Checks: found}
 	res := steps.Result{Outcome: steps.OK(), Output: out, Captures: map[string]string{"tree_sha": tree, "problems": strconv.Itoa(len(problems))}}
 	if len(problems) > 0 {
 		res.Outcome = steps.Failed("the required checks did not all pass on the candidate tree "+tree+": "+strings.Join(problems, "; "),
-			"read each failed check's output in the run folder's "+CertDir+"/"+tree+"/ and fix its cause; then "+in.AbandonThenRerun())
+			strings.Join(fixes, "; ")+"; then "+in.AbandonThenRerun())
 	}
 	return res, nil
 }
